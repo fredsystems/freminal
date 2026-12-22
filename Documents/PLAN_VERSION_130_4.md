@@ -2097,6 +2097,15 @@ they pin behaviour) and the reference-entry and changelog wording done. Callgrin
 scrolls (correct); the new mode `lf_full_mi` (cursor inside) is 42.0 M → 8,101.0 M, about
 2.8 k → 540 k per line feed, the B.40 cost.
 
+**Re-review of 213.8 (2026-12-22).** R1: NEL tested the margins after its carriage return
+(column 0); it now indexes from the current column and then returns the carriage, as xterm's
+`CASE_NEL` (`xtermIndex`, then `CarriageReturn`); a test from inside margins 3–5 and from
+outside margins 1–5 fails first. R2: widening the last cell of the bottom row from outside the
+margins stopped wrapping; `can_line_feed_from_cursor_row` is true at the region bottom again (a
+wrap from outside lands on the same row) and the attach passes the cell's own wrap column to
+the landing prediction and the advance, so the widen lands at the left margin as text does
+(test fails first). R4 became 213.C6 (Task 194). Callgrind unchanged on the text path.
+
 - **Scope:** `freminal-buffer/src/**` and tests, `docs/vt/sequences/**`,
   `changelog.d/declrmm-full-width-scroll.toml`.
 - **What:** every finding of the two 213.7 reviews (listed with dispositions in 213.7's Done
@@ -2174,12 +2183,31 @@ scrolls (correct); the new mode `lf_full_mi` (cursor inside) is 42.0 M → 8,101
     `cursor_margin_column()`, tests from the review's repros.
   - **Scheduling:** this task, 213.8.
 
+- **213.C6 — on a DECDWL row the wrap column is the halved margin, not xterm's last column.**
+  - **Surface:** 213.8 re-review R4. On a double-width row, freminal wraps text at the halved
+    wrap column derived from the right margin. xterm's `dotext` runs the text to `last_col`; when
+    that is past `rgt_marg`, the wrap starts outside the margins and `xtermIndex` does not
+    scroll.
+  - **Impact:** with DECLRMM on, partial margins and a DECDWL bottom row whose cursor sits
+    between the halved edge and the right margin, freminal scrolls the margin columns where
+    xterm does not. Pre-existing (the DECDWL wrap column); rare.
+  - **Scope of fix:** the wrap column of a double-width row (`wrap_bounds_at` and the halving
+    in `insert_text`), then `wrap_starts_outside_margins` follows.
+  - **Approach:** derive the double-width wrap column as xterm does (`last_col` from the line's
+    width, not the margin) and check the margin test against it.
+  - **Verification:** a DECDWL bottom-row test against xterm's result; the `decdwl` callgrind
+    mode.
+  - **Scheduling:** Task 194 (pending-wrap cursor state), next in Lane A, which reworks where
+    the wrap column and the pending wrap sit.
+
 ### Cross-lane notes (Task 213)
 
 - **Task 194 (Lane A, next):** pending wrap at the right margin interacts with the wrap paths
-  213.3 and 213.4 change (`wrap_landing_row`, `advance_row_for_wrap`); 194 starts from them.
+  213.3, 213.4 and 213.8 change (`wrap_landing_row`, `advance_row_for_wrap`, the source wrap
+  column of `wrap_starts_outside_margins`); 194 starts from them and owns 213.C6.
 - **Task 142 (unscroll, `CSI + T`):** pulls lines back from scrollback; 213.4 changes when
-  lines enter scrollback (never with partial margins), which 142's tests should assume.
+  lines enter scrollback (never with partial margins), which 142's tests should assume. 142
+  owns 213.C4 (whether SU saves to the scrollback).
 - **Task 143 (DECCARA):** unaffected; rectangles do not scroll.
 
 ---

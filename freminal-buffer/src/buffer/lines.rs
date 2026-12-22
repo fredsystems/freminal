@@ -550,11 +550,13 @@ impl Buffer {
         self.lnm_enabled = old_lnm;
     }
 
-    /// NEL – Next Line (CR + LF with scrolling in DECSTBM region).
+    /// NEL – Next Line (index, then CR; scrolls in a DECSTBM region).
     pub fn handle_nel(&mut self) {
-        // Explicit CR then LF – this is allowed to honor LNM.
+        // xterm `CASE_NEL`: index from the current column (a cursor outside
+        // the left and right margins only moves down), then return the
+        // carriage. The implied CR of LNM is the same CR.
+        self.handle_ind();
         self.handle_cr();
-        self.handle_lf();
     }
 
     /// RI – Reverse Index.
@@ -2130,6 +2132,11 @@ mod declrmm_confinement_tests {
                 buf.set_cursor_pos(Some(outside), Some(2));
                 buf.handle_nel();
                 assert_screen_untouched(&buf, &format!("{screen:?} NEL at column {outside}"));
+                assert_eq!(
+                    (buf.cursor().pos.x, buf.cursor().pos.y),
+                    (0, screen_index(&buf, 2)),
+                    "{screen:?} NEL at column {outside} returns the carriage"
+                );
 
                 // Above the bottom margin the index still moves the cursor down.
                 let mut buf = full_screen_grid_on(screen, Some(Margins::Partial));
@@ -2377,6 +2384,38 @@ mod declrmm_confinement_tests {
                     assert_eq!(text_of(&buf, bottom), "          ");
                 }
             }
+        }
+    }
+
+    #[test]
+    fn next_line_indexes_from_the_current_column_then_returns_the_carriage() {
+        for screen in BOTH_SCREENS {
+            // Inside the margins the margin columns scroll, and the cursor
+            // returns to column 0 afterwards.
+            let mut buf = full_screen_grid_on(screen, Some(Margins::Partial));
+            buf.set_cursor_pos(Some(3), Some(2));
+            buf.handle_nel();
+            assert_eq!(
+                screen_texts(&buf),
+                ["abmnofghij", "klwxypqrst", "uv   z0123"],
+                "{screen:?}"
+            );
+            assert_eq!(
+                (buf.cursor().pos.x, buf.cursor().pos.y),
+                (0, screen_index(&buf, 2)),
+                "{screen:?}"
+            );
+
+            // Right of the margins nothing scrolls, and the carriage returns.
+            let mut buf = full_screen_grid_on(screen, Some(Margins::Partial));
+            buf.set_cursor_pos(Some(8), Some(2));
+            buf.handle_nel();
+            assert_screen_untouched(&buf, &format!("{screen:?}"));
+            assert_eq!(
+                (buf.cursor().pos.x, buf.cursor().pos.y),
+                (0, screen_index(&buf, 2)),
+                "{screen:?}"
+            );
         }
     }
 }
