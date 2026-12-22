@@ -242,3 +242,12 @@ fn the_wide_glyph_rule_holds_after_ich_pushes_a_head_into_the_last_column() {
     );
     assert_eq!(result, Ok(()));
 }
+
+#[test]
+fn the_wide_glyph_rule_holds_after_dch_on_a_head() {
+    let result = run_checked_regression(
+        "dch_on_wide_head",
+        &["Text", "CursorPosition", "DeleteChars"],
+    );
+    assert_eq!(result, Ok(()));
+}

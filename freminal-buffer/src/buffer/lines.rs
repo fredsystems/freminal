@@ -832,7 +832,7 @@ impl Buffer {
             self.rows[row].delete_cells_at_with_right_limit(
                 col,
                 n,
-                (self.scroll_region_left, self.scroll_region_right + 1),
+                self.scroll_region_right + 1,
                 &tag,
             );
         } else {
@@ -952,21 +952,66 @@ mod declrmm_wide_glyph_tests {
     }
 
     #[test]
-    fn dch_on_a_wide_head_with_margins_removes_the_whole_glyph() {
+    fn dch_on_a_wide_head_with_margins_blanks_the_glyph_and_deletes_one_column() {
         let mut buf = buffer_with_margins();
         buf.set_cursor_pos(Some(1), Some(0));
         buf.delete_chars(1);
-        // a, 文 and x are what is left, no filler without its head.
+        // 中 is blanked and one column goes, so 文 moves exactly one column
+        // and its head is on column 2.
         assert_eq!(
             roles(&buf),
             [
+                CellRole::Narrow,
                 CellRole::Narrow,
                 CellRole::WideHead,
                 CellRole::WideContinuation,
                 CellRole::Narrow
             ]
         );
-        assert_eq!(buf.rows()[0].cells()[1].tchar(), &TChar::from('文'));
+        assert_eq!(buf.rows()[0].cells()[2].tchar(), &TChar::from('文'));
+    }
+
+    #[test]
+    fn dch_on_a_continuation_with_margins_blanks_the_glyph_and_deletes_one_column() {
+        let mut buf = buffer_with_margins();
+        buf.set_cursor_pos(Some(2), Some(0));
+        buf.delete_chars(1);
+        assert_eq!(
+            roles(&buf),
+            [
+                CellRole::Narrow,
+                CellRole::Narrow,
+                CellRole::WideHead,
+                CellRole::WideContinuation,
+                CellRole::Narrow
+            ]
+        );
+    }
+
+    #[test]
+    fn dch_ending_inside_a_glyph_with_margins_blanks_it_and_deletes_the_count() {
+        // Two columns from column 0 of `a中b` end on 中's continuation.
+        let mut buf = Buffer::new(10, 3);
+        let text: Vec<TChar> = "a中b".chars().map(TChar::from).collect();
+        buf.insert_text(&text);
+        buf.set_declrmm(Declrmm::Enabled);
+        buf.set_left_right_margins(1, 8);
+        buf.set_cursor_pos(Some(0), Some(0));
+        buf.delete_chars(2);
+        assert!(roles(&buf).iter().all(|role| *role == CellRole::Narrow));
+        assert_eq!(buf.rows()[0].cells()[1].tchar(), &TChar::Ascii(b'b'));
+    }
+
+    #[test]
+    fn dch_on_a_cut_glyph_with_margins_blanks_with_the_erase_tag() {
+        let mut buf = buffer_with_margins();
+        buf.set_cursor_pos(Some(2), Some(0));
+        buf.current_tag.colors = StateColors::default().with_background_color(TerminalColor::Red);
+        buf.delete_chars(1);
+        // The blank left of 文 is half of what was 中.
+        let cell = &buf.rows()[0].cells()[1];
+        assert_eq!(roles(&buf)[1], CellRole::Narrow);
+        assert_eq!(cell.tag().colors.background_color, TerminalColor::Red);
     }
 
     #[test]
@@ -1233,5 +1278,81 @@ mod left_margin_wide_glyph_tests {
         let mut buf = buffer_with_glyph_across_the_left_margin();
         buf.insert_spaces(1);
         assert_eq!(shape(&buf), "ab___cdefh");
+    }
+}
+
+#[cfg(test)]
+mod dch_wide_glyph_placement_tests {
+    //! DCH deletes the placements over a glyph it blanks, the half outside the
+    //! deleted columns included.
+
+    use std::sync::Arc;
+
+    use freminal_common::buffer_states::{
+        format_tag::FormatTag, kitty_graphics::ImageUsageHint, tchar::TChar,
+    };
+
+    use crate::{
+        buffer::{Buffer, images::native_size},
+        image_store::{
+            AnimationControl, ImagePixelFormat, ImageProtocol, InlineImage, next_image_id,
+            next_placement_instance_id,
+        },
+    };
+
+    /// A one-cell sixel image over column 1 of row 0, with `a中b` stored in the
+    /// row beneath it (the glyph's head is column 1, its continuation column 2).
+    fn glyph_under_placement() -> (Buffer, u64) {
+        let mut buf = Buffer::new(10, 4);
+        let image = InlineImage {
+            id: next_image_id(),
+            pixels: Arc::from(vec![0u8; 4]),
+            pixel_format: ImagePixelFormat::Rgba8,
+            width_px: 8,
+            height_px: 16,
+            frames: Vec::new(),
+            root_gap_ms: 0,
+            animation: AnimationControl::default(),
+            usage_hint: ImageUsageHint::Persistent,
+        };
+        let id = image.id;
+        buf.image_store_mut().insert(image);
+        buf.place_image_at(
+            id,
+            0,
+            1,
+            native_size(1, 1),
+            ImageProtocol::Sixel,
+            None,
+            None,
+            0,
+            None,
+            next_placement_instance_id(),
+            None,
+        );
+        let cells: Vec<TChar> = "a中b".chars().map(TChar::from).collect();
+        buf.rows[0].insert_text(0, &cells, &FormatTag::default());
+        assert!(is_placed(&buf, id));
+        (buf, id)
+    }
+
+    fn is_placed(buf: &Buffer, id: u64) -> bool {
+        buf.placements().iter().any(|p| p.key.image_id == id)
+    }
+
+    #[test]
+    fn a_placement_over_the_blanked_head_is_deleted_by_dch_on_the_continuation() {
+        let (mut buf, id) = glyph_under_placement();
+        buf.set_cursor_pos(Some(2), Some(0));
+        buf.delete_chars(1);
+        assert!(!is_placed(&buf, id));
+    }
+
+    #[test]
+    fn a_placement_over_the_blanked_head_is_deleted_by_dch_ending_on_the_continuation() {
+        let (mut buf, id) = glyph_under_placement();
+        buf.set_cursor_pos(Some(0), Some(0));
+        buf.delete_chars(2);
+        assert!(!is_placed(&buf, id));
     }
 }

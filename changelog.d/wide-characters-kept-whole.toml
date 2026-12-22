@@ -17,4 +17,9 @@ Inserting blanks (ICH) inside a wide character now clears that character and ins
 requested number of columns at the cursor, as xterm does. Before, the character was split in two,
 or moved along with the text. A wide character that an insert pushes against the right edge, with
 only its first column left on the line, is cleared rather than left half drawn.
+
+Deleting characters (DCH) inside a wide character now clears that character and removes exactly the
+requested number of columns from the cursor, as xterm does. Before, deleting one column on a wide
+character removed both of its columns, which left the rest of the line a column away from where the
+program expected it.
 """

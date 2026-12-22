@@ -245,38 +245,30 @@ fn head_of_continuation(cells: &[Cell], col: usize) -> Option<usize> {
 /// holds a continuation, its head and every continuation after it. Anything
 /// else at `col` is left alone.
 fn blank_glyph_split_at(cells: &mut [Cell], col: usize, tag: &FormatTag) {
-    let Some(head) = head_of_continuation(cells, col) else {
-        return;
-    };
+    if let Some(head) = head_of_continuation(cells, col) {
+        blank_glyph_from(cells, head, tag);
+    }
+}
+
+/// Blank, with `tag`, the whole wide glyph that column `col` is inside, whether
+/// `col` holds its head or one of its continuations. Anything else at `col` is
+/// left alone.
+fn blank_glyph_containing(cells: &mut [Cell], col: usize, tag: &FormatTag) {
+    if cells.get(col).is_some_and(Cell::is_head) {
+        blank_glyph_from(cells, col, tag);
+    } else {
+        blank_glyph_split_at(cells, col, tag);
+    }
+}
+
+/// Blank, with `tag`, the head at `head` and every continuation after it.
+fn blank_glyph_from(cells: &mut [Cell], head: usize, tag: &FormatTag) {
     cells[head] = Cell::blank_with_tag(tag.clone());
     for cell in cells.iter_mut().skip(head + 1) {
         if !cell.is_continuation() {
             break;
         }
         *cell = Cell::blank_with_tag(tag.clone());
-    }
-}
-
-/// Where an insert or delete at `col` starts, inside the margins that begin at
-/// `left_limit`: the head of the wide glyph `col` is on, or `col` itself.
-///
-/// A glyph whose head is left of the margin cannot be moved or deleted from
-/// the margin's side without a cell crossing it, so it is blanked whole with
-/// `tag` (the head outside the margin too) and the operation starts at `col`,
-/// now a blank.
-fn glyph_start_within_margin(
-    cells: &mut [Cell],
-    col: usize,
-    left_limit: usize,
-    tag: &FormatTag,
-) -> usize {
-    match head_of_continuation(cells, col) {
-        Some(head) if head < left_limit => {
-            blank_glyph_split_at(cells, col, tag);
-            col
-        }
-        Some(head) => head,
-        None => col,
     }
 }
 
@@ -1882,21 +1874,18 @@ impl Row {
     /// `tag`) are inserted at the end of `[right_limit-n, right_limit)`.
     /// Cells outside `[col, right_limit)` are not affected.
     ///
-    /// Wide glyphs are kept whole, as `delete_cells_at` keeps them: a cursor on
-    /// a continuation backs up to the head and deletes the whole glyph, a
-    /// cursor on a head deletes its continuation with it, and a glyph the
-    /// deleted range ends inside is blanked with `tag`. A glyph that straddles
-    /// the right limit is blanked whole too, reaching one cell past the limit,
-    /// because the shift would otherwise leave its halves apart. A cursor on a
-    /// continuation whose head is left of `left_limit` (the first element of
-    /// `margins`, which is `(left_limit, right_limit)`) blanks that glyph whole,
-    /// the head outside the margin too, and deletes from the cursor column as
-    /// for a blank cell there.
+    /// Wide glyphs are never left in halves, as `delete_cells_at` keeps them:
+    /// the glyph the cursor is inside (on its head or a continuation, its head
+    /// left of the left margin too) and a glyph the deleted range ends inside
+    /// are blanked with `tag`, and exactly `n` columns are deleted from the
+    /// cursor column. A glyph that straddles the right limit is blanked whole
+    /// too, reaching one cell past the limit, because the shift would otherwise
+    /// leave its halves apart.
     pub fn delete_cells_at_with_right_limit(
         &mut self,
         col: usize,
         n: usize,
-        (left_limit, right_limit): (usize, usize),
+        right_limit: usize,
         tag: &FormatTag,
     ) {
         self.ensure_live();
@@ -1922,14 +1911,12 @@ impl Row {
         // A glyph that straddles the limit goes before anything moves.
         blank_glyph_split_at(cells, limit, tag);
 
-        // The deletion starts at the head of the glyph the cursor is on, and a
-        // head takes its continuation with it.
-        let start = glyph_start_within_margin(cells, col, left_limit, tag);
-        let mut logical_end = start.saturating_add(n);
-        if cells[start].is_head() {
-            logical_end = logical_end.max(start + cells[start].columns());
-        }
-        let delete_n = logical_end.saturating_sub(start).min(limit - start);
+        // The glyph the cursor is inside is blanked, its head left of the left
+        // margin too, and exactly `n` columns are deleted from the cursor
+        // column.
+        blank_glyph_containing(cells, col, tag);
+        let start = col;
+        let delete_n = n.min(limit - start);
 
         // A glyph the deleted range ends inside would be left with its
         // continuation alone at the start of the shifted cells.
@@ -1963,9 +1950,10 @@ impl Row {
     ///   no-op.
     /// - If `n` exceeds the cells to the right of `col`, everything from `col` onward
     ///   is removed.
-    /// - Wide-glyph cleanup: if `col` lands on a continuation cell, back up to its
-    ///   head and extend the deletion to cover the whole glyph. If `col` lands on a
-    ///   head, extend the deletion to include all its trailing continuation cells.
+    /// - Wide-glyph cleanup, as in xterm: the glyph `col` is inside (on its head
+    ///   or a continuation) and a glyph the deleted range ends inside are blanked
+    ///   with `tag`, and exactly `n` columns are deleted from `col`, never
+    ///   backing up to the head.
     /// - BCE: the `tag` parameter is used for any blank cells created during
     ///   wide-glyph boundary cleanup (e.g. when a deletion splits a wide glyph), and
     ///   for the cells vacated at the right edge of the row. When `tag` is visually
@@ -1983,52 +1971,17 @@ impl Row {
 
         let cells = self.cells_vec_mut();
 
-        // --- Wide-glyph cleanup: find the real start of deletion --------
-        let mut start = col;
-
-        // If we land on a continuation, walk back to the head and include it.
-        if start < cells.len() && cells[start].is_continuation() {
-            let mut head = start;
-            while head > 0 && cells[head].is_continuation() {
-                head -= 1;
-            }
-            // head is now either the wide head or position 0.
-            if cells[head].is_head() {
-                start = head;
-            }
-        }
-
-        // Extend deletion to cover any trailing continuations of a head at `start`.
-        // `logical_end` is the unclamped end of the deleted columns; `end` is the
-        // same bound clamped to the stored cells.
-        let mut logical_end = start.saturating_add(n);
-        let mut end = logical_end.min(cells.len());
-
-        // If the cell at `start` is a wide head, make sure we include all of its
-        // continuation cells (they may already be covered, but let's be safe).
-        if start < cells.len() && cells[start].is_head() {
-            let head_width = cells[start].columns();
-            logical_end = logical_end.max(start + head_width);
-            end = end.max((start + head_width).min(cells.len()));
-        }
-
-        // Also extend `end` if it cuts through a wide glyph (continuation at `end`
-        // whose head is before `end`): we blank the whole glyph.
-        if end < cells.len() && cells[end].is_continuation() {
-            // Walk back to find head
-            let mut head = end;
-            while head > 0 && cells[head].is_continuation() {
-                head -= 1;
-            }
-            if cells[head].is_head() {
-                // Replace the head+continuations with blanks rather than splitting.
-                let head_width = cells[head].columns();
-                let replace_end = (head + head_width).min(cells.len());
-                for cell in cells.iter_mut().take(replace_end).skip(head) {
-                    *cell = Cell::blank_with_tag(tag.clone());
-                }
-            }
-        }
+        // --- Wide-glyph cleanup ------------------------------------------
+        // The glyph the cursor is inside is blanked, then so is a glyph the
+        // deleted range ends inside, so no half survives the shift. Exactly `n`
+        // columns are then deleted from `col`. `logical_end` is the unclamped
+        // end of the deleted columns; `end` is the same bound clamped to the
+        // stored cells.
+        let start = col;
+        let logical_end = start.saturating_add(n);
+        blank_glyph_containing(cells, start, tag);
+        blank_glyph_split_at(cells, logical_end, tag);
+        let end = logical_end.min(cells.len());
 
         // --- Remove the range [start..end] by draining it ---------------
         if start < end {
@@ -2938,7 +2891,7 @@ mod tests {
         // Delete 1 cell at col 1 with right_limit=4
         // Cells in [1, 4): 'B', 'C', 'D' → delete B, C shifts to 1, D to 2,
         // blank fills at 3 (limit-1)
-        row.delete_cells_at_with_right_limit(1, 1, (0, 4), &tag);
+        row.delete_cells_at_with_right_limit(1, 1, 4, &tag);
 
         assert_eq!(row.resolve_cell(0).tchar(), &TChar::Ascii(b'A'));
         assert_eq!(row.resolve_cell(1).tchar(), &TChar::Ascii(b'C'));
@@ -2957,7 +2910,7 @@ mod tests {
         row.insert_text(0, &text, &tag);
         let cells_before: Vec<_> = row.cells().to_vec();
 
-        row.delete_cells_at_with_right_limit(1, 0, (0, 5), &tag);
+        row.delete_cells_at_with_right_limit(1, 0, 5, &tag);
         assert_eq!(row.cells(), cells_before.as_slice());
     }
 
@@ -2969,7 +2922,7 @@ mod tests {
         row.insert_text(0, &text, &tag);
         let cells_before: Vec<_> = row.cells().to_vec();
 
-        row.delete_cells_at_with_right_limit(5, 2, (0, 5), &tag);
+        row.delete_cells_at_with_right_limit(5, 2, 5, &tag);
         assert_eq!(row.cells(), cells_before.as_slice());
     }
 
@@ -2982,7 +2935,7 @@ mod tests {
         let cells_before: Vec<_> = row.cells().to_vec();
 
         // col=5 is beyond stored cells (only 2), so noop
-        row.delete_cells_at_with_right_limit(5, 2, (0, 8), &tag);
+        row.delete_cells_at_with_right_limit(5, 2, 8, &tag);
         assert_eq!(row.cells(), cells_before.as_slice());
     }
 
@@ -2996,7 +2949,7 @@ mod tests {
         assert_eq!(row.cells().len(), 3);
 
         // Delete 1 cell at col 1, limit = 8 → extends storage to 8, then shifts
-        row.delete_cells_at_with_right_limit(1, 1, (0, 8), &tag);
+        row.delete_cells_at_with_right_limit(1, 1, 8, &tag);
 
         assert_eq!(row.resolve_cell(0).tchar(), &TChar::Ascii(b'A'));
         assert_eq!(row.resolve_cell(1).tchar(), &TChar::Ascii(b'C'));
@@ -3007,36 +2960,38 @@ mod tests {
     // -----------------------------------------------------------------------
 
     #[test]
-    fn delete_cells_at_on_continuation_backs_up_to_head() {
+    fn delete_cells_at_on_continuation_blanks_the_glyph_and_deletes_one_column() {
         // Place: 'A'(0), 'あ'(1-2), 'B'(3)
         let mut row = Row::new(10);
         let tag = FormatTag::default();
         let text = vec![TChar::Ascii(b'A'), TChar::from('あ'), TChar::Ascii(b'B')];
         row.insert_text(0, &text, &tag);
 
-        // Delete 1 cell at col 2 (the continuation) — should back up to col 1 (the head)
-        // and delete both head + continuation
+        // Delete 1 cell at col 2 (the continuation): the glyph is blanked and
+        // exactly one column goes, so 'B' moves one column.
         row.delete_cells_at(2, 1, &tag);
 
-        // 'A' remains at col 0, 'B' shifts left
         assert_eq!(row.resolve_cell(0).tchar(), &TChar::Ascii(b'A'));
-        // The wide char (2 cells) was deleted, so B is now at col 1
-        assert_eq!(row.resolve_cell(1).tchar(), &TChar::Ascii(b'B'));
+        assert_eq!(row.resolve_cell(1).tchar(), &TChar::Space);
+        assert!(!row.cells()[1].is_head() && !row.cells()[1].is_continuation());
+        assert_eq!(row.resolve_cell(2).tchar(), &TChar::Ascii(b'B'));
     }
 
     #[test]
-    fn delete_cells_at_on_head_deletes_full_wide_char() {
+    fn delete_cells_at_on_head_blanks_the_glyph_and_deletes_one_column() {
         // Place: 'あ'(0-1), 'B'(2)
         let mut row = Row::new(10);
         let tag = FormatTag::default();
         let text = vec![TChar::from('あ'), TChar::Ascii(b'B')];
         row.insert_text(0, &text, &tag);
 
-        // Delete 1 cell at col 0 (the head) — should extend to delete continuation too
+        // Delete 1 cell at col 0 (the head): the glyph is blanked and exactly
+        // one column goes, so 'B' moves one column.
         row.delete_cells_at(0, 1, &tag);
 
-        // 'B' should shift to col 0
-        assert_eq!(row.resolve_cell(0).tchar(), &TChar::Ascii(b'B'));
+        assert_eq!(row.resolve_cell(0).tchar(), &TChar::Space);
+        assert!(!row.cells()[0].is_head() && !row.cells()[0].is_continuation());
+        assert_eq!(row.resolve_cell(1).tchar(), &TChar::Ascii(b'B'));
     }
 
     #[test]
@@ -3384,7 +3339,7 @@ mod tests {
             7
         ]);
         let tag = FormatTag::default();
-        row.delete_cells_at_with_right_limit(0, 1, (0, 5), &tag);
+        row.delete_cells_at_with_right_limit(0, 1, 5, &tag);
         // After operation, cells.len should be truncated to <= width
         assert!(row.cells().len() <= 5);
     }
@@ -3544,7 +3499,7 @@ mod tests {
         ]);
         let tag = FormatTag::default();
         // Delete 1 cell at col 0, limit 5: shift left, fill right with blank
-        row.delete_cells_at_with_right_limit(0, 1, (0, 5), &tag);
+        row.delete_cells_at_with_right_limit(0, 1, 5, &tag);
         // After delete: [B, blank, blank, blank, blank] → all trailing blanks trimmed
         // Final should be just [B]
         assert_eq!(row.cells().len(), 1);
@@ -4233,25 +4188,82 @@ mod right_limit_wide_glyph_tests {
     }
 
     fn delete(row: &mut Row, col: usize, n: usize, limit: usize) {
-        row.delete_cells_at_with_right_limit(col, n, (0, limit), &FormatTag::default());
+        row.delete_cells_at_with_right_limit(col, n, limit, &FormatTag::default());
     }
 
     fn insert(row: &mut Row, col: usize, n: usize, limit: usize) {
         row.insert_spaces_at_with_right_limit(col, n, &FormatTag::default(), limit);
     }
 
-    #[test]
-    fn dch_on_a_head_takes_the_continuation_with_it() {
-        let mut row = row_of("A中B");
-        delete(&mut row, 1, 1, 8);
-        assert_eq!(shape(&row, 4), "AB__");
+    fn delete_unlimited(row: &mut Row, col: usize, n: usize) {
+        row.delete_cells_at(col, n, &FormatTag::default());
+    }
+
+    /// Both deletes on `a中b`, the limited one with a limit that encloses the
+    /// content, must give `expected`.
+    fn assert_dch_on_a_wide_row(col: usize, n: usize, expected: &str) {
+        let mut row = row_of("a中b");
+        delete(&mut row, col, n, 8);
+        assert_eq!(shape(&row, 4), expected, "limited, column {col}, count {n}");
+        assert_only_narrow_cells(&row, 4);
+
+        let mut row = row_of("a中b");
+        delete_unlimited(&mut row, col, n);
+        assert_eq!(
+            shape(&row, 4),
+            expected,
+            "unlimited, column {col}, count {n}"
+        );
+        assert_only_narrow_cells(&row, 4);
     }
 
     #[test]
-    fn dch_on_a_continuation_deletes_the_whole_glyph() {
-        let mut row = row_of("A中B");
-        delete(&mut row, 2, 1, 8);
-        assert_eq!(shape(&row, 4), "AB__");
+    fn dch_on_a_head_blanks_the_glyph_and_deletes_one_column() {
+        assert_dch_on_a_wide_row(1, 1, "a_b_");
+    }
+
+    #[test]
+    fn dch_on_a_continuation_blanks_the_glyph_and_deletes_one_column() {
+        assert_dch_on_a_wide_row(2, 1, "a_b_");
+    }
+
+    #[test]
+    fn dch_ending_inside_a_glyph_blanks_it_and_deletes_exactly_the_count() {
+        assert_dch_on_a_wide_row(0, 2, "_b__");
+    }
+
+    #[test]
+    fn dch_covering_a_glyph_deletes_it_whole() {
+        assert_dch_on_a_wide_row(1, 2, "ab__");
+    }
+
+    #[test]
+    fn dch_on_a_cut_glyph_blanks_with_the_erase_tag_background() {
+        let red = FormatTag {
+            colors: StateColors::default().with_background_color(TerminalColor::Red),
+            ..FormatTag::default()
+        };
+        let plain_red = |row: &Row, col: usize| {
+            let cell = &row.cells()[col];
+            assert!(!cell.is_head() && !cell.is_continuation(), "column {col}");
+            assert_eq!(*cell.tag(), red, "column {col}");
+        };
+
+        // The cursor on the head: the blank left behind at column 1 is red.
+        let mut row = row_of("a中b");
+        row.delete_cells_at(1, 1, &red);
+        plain_red(&row, 1);
+        let mut row = row_of("a中b");
+        row.delete_cells_at_with_right_limit(1, 1, 8, &red);
+        plain_red(&row, 1);
+
+        // The range ending inside the glyph: the blank that remains at column 0.
+        let mut row = row_of("a中b");
+        row.delete_cells_at(0, 2, &red);
+        plain_red(&row, 0);
+        let mut row = row_of("a中b");
+        row.delete_cells_at_with_right_limit(0, 2, 8, &red);
+        plain_red(&row, 0);
     }
 
     #[test]
@@ -4536,7 +4548,7 @@ mod right_limit_wide_glyph_tests {
     fn dch_on_a_filler_at_the_left_margin_blanks_the_head_outside_it() {
         // The glyph 中 is on columns 2 and 3; the left margin is column 3.
         let mut row = row_of("ab中cdefgh");
-        row.delete_cells_at_with_right_limit(3, 1, (3, 10), &FormatTag::default());
+        row.delete_cells_at_with_right_limit(3, 1, 10, &FormatTag::default());
         // The head outside the margin is blanked with its filler, the cells
         // left of it are untouched, and the margin shifts from the cursor.
         assert_eq!(shape(&row, 10), "ab_cdefgh_");
@@ -4605,13 +4617,6 @@ mod right_limit_wide_glyph_tests {
         assert_eq!(shape(&row, 5), "ab_V~");
         assert!(row.cells()[3].is_head());
         assert!(row.cells()[4].is_continuation());
-    }
-
-    #[test]
-    fn a_head_inside_the_margin_is_still_backed_up_to() {
-        let mut row = row_of("ab中cdefgh");
-        row.delete_cells_at_with_right_limit(3, 1, (2, 10), &FormatTag::default());
-        assert_eq!(shape(&row, 10), "abcdefgh__");
     }
 
     #[test]

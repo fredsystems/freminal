@@ -229,9 +229,10 @@ fn dch_blanks_a_split_wide_glyph_with_the_background_only() {
 }
 
 #[test]
-fn dch_of_a_wide_head_fills_every_vacated_column() {
-    // Deleting one column that holds a wide head removes both of its columns,
-    // so two columns are vacated at the right edge.
+fn dch_of_a_wide_head_blanks_the_glyph_and_vacates_one_column() {
+    // Deleting one column that holds a wide head blanks the glyph with the
+    // erase tag and removes exactly one column, so one column is vacated at
+    // the right edge.
     let mut buf = Buffer::new(WIDTH, HEIGHT);
     buf.insert_text(&[TChar::Ascii(b'A'), emoji("🙂"), TChar::Ascii(b'C')]);
     buf.set_format(loud_tag());
@@ -239,15 +240,16 @@ fn dch_of_a_wide_head_fills_every_vacated_column() {
     buf.delete_chars(1);
 
     assert_eq!(buf.rows()[0].resolve_cell(0).tchar(), &TChar::Ascii(b'A'));
-    assert_eq!(buf.rows()[0].resolve_cell(1).tchar(), &TChar::Ascii(b'C'));
-    for col in 2..WIDTH - 2 {
+    assert_erased(&buf, 0, 1..2);
+    assert_eq!(buf.rows()[0].resolve_cell(2).tchar(), &TChar::Ascii(b'C'));
+    for col in 3..WIDTH - 1 {
         assert_eq!(
             buf.rows()[0].resolve_cell(col).tag(),
             &FormatTag::default(),
             "col {col} is outside the vacated columns"
         );
     }
-    assert_erased(&buf, 0, WIDTH - 2..WIDTH);
+    assert_erased(&buf, 0, WIDTH - 1..WIDTH);
 }
 
 #[test]

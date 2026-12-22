@@ -1240,6 +1240,14 @@ count: **4** (only the margin-scroll class). Callgrind: `ich` +0.59%, `ich_m` +0
 
 #### 207.7 — DCH at a glyph it cuts
 
+**Done (2026-12-21).** Both DCH paths blank the glyph the cursor is inside
+(`blank_glyph_containing`) and one the range ends inside, then delete exactly `n` columns;
+`glyph_start_within_margin` and the limited path's left limit are removed. Six tests reversed
+(plus one each in `tests/erase_bce_tests.rs` and `tests/stored_widths.rs` that asserted the old
+column count), new row, `Buffer` and placement tests; reproducer `dch_on_wide_head` (passes the
+structural oracle either way; the column count is pinned by the unit tests). 400-input count:
+**4**. Callgrind: `dch` −0.61%, `dch_m` −0.80%, `dch_w` −1.27%.
+
 - **Scope:** `freminal-buffer/src/row.rs` (`delete_cells_at`,
   `delete_cells_at_with_right_limit`, tests), `freminal-buffer/src/buffer/lines.rs` (tests),
   `freminal-buffer/src/buffer/mod.rs` (tests), the changelog fragment.

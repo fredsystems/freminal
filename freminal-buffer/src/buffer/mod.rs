@@ -3148,6 +3148,7 @@ mod insert_space_tests {
 #[cfg(test)]
 mod dch_tests {
     use super::*;
+    use crate::cell::CellRole;
 
     /// Construct a `TChar::Ascii` from a char for brevity.
     fn a(c: char) -> TChar {
@@ -3239,26 +3240,54 @@ mod dch_tests {
         assert_eq!(&row[..2], "AB", "stored cells must be unchanged");
     }
 
-    /// DCH on a wide (2-column) character at the cursor removes both the head
-    /// and its continuation cell.
+    /// DCH on a wide (2-column) character's head blanks the glyph and deletes
+    /// exactly one column, as xterm does.
     #[test]
-    fn dch_wide_head() {
+    fn dch_wide_head_blanks_the_glyph_and_deletes_one_column() {
         // Width 10; insert the wide char "あ" (display width 2) followed by "BC".
-        // Cursor at col 0, delete 1 → head + continuation gone, "BC" shifts left.
+        // Cursor at col 0, delete 1 -> the glyph is blanked, one column goes.
         let wide = TChar::from('あ');
         let mut buf = Buffer::new(10, 5);
         buf.insert_text(&[wide, a('B'), a('C')]);
         buf.cursor.pos.x = 0;
         buf.delete_chars(1);
 
-        // After deletion the wide glyph (2 cols) is removed; "BC" starts at col 0.
         let row = cell_str(&buf, 0);
-        assert_eq!(
-            &row[..2],
-            "BC",
-            "wide head+continuation removed, BC shifts left"
-        );
+        assert_eq!(&row[..3], " BC", "one blank, then BC one column left");
+        assert_eq!(buf.rows()[0].resolve_cell(0).role(), CellRole::Narrow);
         assert_eq!(buf.cursor.pos.x, 0, "cursor must not move");
+    }
+
+    /// DCH on a continuation blanks the glyph and deletes exactly one column.
+    #[test]
+    fn dch_wide_continuation_blanks_the_glyph_and_deletes_one_column() {
+        let mut buf = Buffer::new(10, 5);
+        buf.insert_text(&[a('a'), TChar::from('中'), a('b')]);
+        buf.cursor.pos.x = 2;
+        buf.delete_chars(1);
+
+        let row = cell_str(&buf, 0);
+        assert_eq!(&row[..3], "a b");
+        assert_eq!(buf.rows()[0].resolve_cell(1).role(), CellRole::Narrow);
+        assert_eq!(buf.cursor.pos.x, 2, "cursor must not move");
+    }
+
+    /// A range that covers the whole glyph removes it, and a range that ends
+    /// inside it blanks it and removes exactly the requested columns.
+    #[test]
+    fn dch_range_over_and_into_a_wide_glyph() {
+        let mut buf = Buffer::new(10, 5);
+        buf.insert_text(&[a('a'), TChar::from('中'), a('b')]);
+        buf.cursor.pos.x = 1;
+        buf.delete_chars(2);
+        assert_eq!(&cell_str(&buf, 0)[..2], "ab");
+
+        let mut buf = Buffer::new(10, 5);
+        buf.insert_text(&[a('a'), TChar::from('中'), a('b')]);
+        buf.cursor.pos.x = 0;
+        buf.delete_chars(2);
+        assert_eq!(&cell_str(&buf, 0)[..2], " b");
+        assert_eq!(buf.rows()[0].resolve_cell(0).role(), CellRole::Narrow);
     }
 }
 
