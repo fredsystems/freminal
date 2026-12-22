@@ -17,6 +17,7 @@ use std::time::Duration;
 
 use conv2::ConvUtil;
 use egui::Rect;
+use freminal_common::colors::CursorColors;
 use freminal_terminal_emulator::io::SelectionShape;
 use freminal_terminal_emulator::snapshot::TerminalSnapshot;
 
@@ -465,8 +466,8 @@ pub(super) struct DrawnCursor {
     pub(super) pos: freminal_common::buffer_states::cursor::CursorPos,
     /// How the cursor was drawn ([`DirtyTrackingOutcome::cursor_appearance`]).
     pub(super) appearance: CursorAppearance,
-    /// The cursor colour override in the snapshot.
-    pub(super) color_override: Option<(u8, u8, u8)>,
+    /// The cursor and cursor-text colour settings in the snapshot.
+    pub(super) colors: CursorColors,
     /// The top-left corner of the cursor's own cell in physical pixels, not
     /// clamped to the pane, when a cursor is drawn: where a lock's glyph is
     /// painted, whatever part of its extent reaches past the pane's edge.
@@ -512,7 +513,7 @@ impl PaneRenderCache {
         self.previous_cursor_quad = drawn.quad;
         self.previous_cursor_origin = drawn.origin;
         self.previous_cursor_appearance = drawn.appearance;
-        self.previous_cursor_color_override = drawn.color_override;
+        self.previous_cursor_colors = drawn.colors;
     }
 }
 
@@ -1251,10 +1252,7 @@ pub(super) fn evaluate_frame_dirty_state(
     // The colour comparison is a few bytes and usually equal, so it runs
     // first and the image scan only when the cursor colours did change.
     let indexed_image_colors_changed = cache.last_rebuild_cursor_colors
-        != Some(CursorImageColors::of(
-            snap.theme,
-            snap.cursor_color_override,
-        ))
+        != Some(CursorImageColors::of(snap.theme, snap.cursor_colors))
         && snap
             .images()
             .values()
@@ -1288,7 +1286,7 @@ pub(super) fn evaluate_frame_dirty_state(
         )
         || snap.cursor_pos != cache.previous_cursor_pos
         || cursor_appearance != cache.previous_cursor_appearance
-        || snap.cursor_color_override != cache.previous_cursor_color_override
+        || snap.cursor_colors.cursor != cache.previous_cursor_colors.cursor
         || cursor_animating
         || view_state.cursor_visual_col.to_bits() != previous_visual_col.to_bits()
         || view_state.cursor_visual_row.to_bits() != previous_visual_row.to_bits();
@@ -1304,7 +1302,14 @@ pub(super) fn evaluate_frame_dirty_state(
     // (`ExtraCursorBaseline::text_damage_rows`), both known at the call site.
     // It is folded into the bounded rebuild as one more row source, never
     // `Full`.
-    let text_overrides_changed = extra_text == TextOverrideChange::Changed;
+    //
+    // The text under the main cursor (OSC 21 `cursor_text`) joins it: it is
+    // the same kind of per-cell foreground colour, so a change of that
+    // setting takes the same rebuild, with the cursor's old and new rows as
+    // the extra row source (`cursor_text_damage_rows`). It is BOUNDABLE-NOW
+    // on the same grounds: the cursor cell's extent is known here.
+    let cursor_text_changed = snap.cursor_colors.text != cache.previous_cursor_colors.text;
+    let text_overrides_changed = extra_text == TextOverrideChange::Changed || cursor_text_changed;
 
     // A text-blink visibility change requires rebuilding the foreground
     // vertex buffer (glyphs are included or excluded per run).  This is
@@ -1444,6 +1449,40 @@ pub(super) fn evaluate_frame_dirty_state(
     }
 }
 
+/// The screen rows whose foreground must be rebuilt because the colour of the
+/// text under the main cursor changed: the cursor's row on the last drawn
+/// frame and on this one, ascending, without duplicates. Empty when the
+/// `cursor_text` setting did not change, because the cursor cell's foreground
+/// is then already drawn correctly.
+///
+/// Damage classification (`freminal-damage-model`): BOUNDABLE-NOW, both
+/// extents are single cursor cells known at the decision point. A row that is
+/// not on screen (scrolled off or inside a fold) is dropped: it has no pixels
+/// to repaint.
+#[must_use]
+pub(super) fn cursor_text_damage_rows(
+    snap: &TerminalSnapshot,
+    cache: &PaneRenderCache,
+    layout: &FoldLayout,
+) -> Vec<usize> {
+    if snap.cursor_colors.text == cache.previous_cursor_colors.text {
+        return Vec::new();
+    }
+    let screen_row = |cursor_row: usize| {
+        layout
+            .row_map
+            .snapshot_to_rendered(cursor_row.saturating_add(snap.window_extra_rows))
+            .and_then(|rendered| layout.rendered_to_screen(rendered))
+    };
+    let mut rows: Vec<usize> = [snap.cursor_pos.y, cache.previous_cursor_pos.y]
+        .into_iter()
+        .filter_map(screen_row)
+        .collect();
+    rows.sort_unstable();
+    rows.dedup();
+    rows
+}
+
 #[cfg(test)]
 mod evaluate_frame_dirty_state_tests {
     //! Unit tests for [`evaluate_frame_dirty_state`], calling
@@ -1467,6 +1506,7 @@ mod evaluate_frame_dirty_state_tests {
     use freminal_common::buffer_states::ftcs::MarkerKey;
     use freminal_common::buffer_states::modes::decscnm::ScreenInversion;
     use freminal_common::buffer_states::row_number::RowNumber;
+    use freminal_common::colors::ColorSetting;
     use freminal_common::config::CommandBlocksConfig;
     use freminal_common::config::UnfocusedCursorStyle;
     use freminal_common::cursor::CursorVisualStyle;
@@ -1563,13 +1603,11 @@ mod evaluate_frame_dirty_state_tests {
         cache.previous_cursor_blink_phase = CursorBlinkPhase::from_blink_on(cursor_blink_on);
         cache.previous_cursor_pos = snap.cursor_pos;
         cache.previous_cursor_appearance = cursor_appearance;
-        cache.previous_cursor_color_override = snap.cursor_color_override;
+        cache.previous_cursor_colors = snap.cursor_colors;
         // The cursor colours the last full rebuild resolved indexed images
         // under, so a settled cache agrees with `snap`'s own.
-        cache.last_rebuild_cursor_colors = Some(CursorImageColors::of(
-            snap.theme,
-            snap.cursor_color_override,
-        ));
+        cache.last_rebuild_cursor_colors =
+            Some(CursorImageColors::of(snap.theme, snap.cursor_colors));
         cache.previous_text_blink_slow_visible = true;
         cache.previous_text_blink_fast_visible = true;
         cache
@@ -2269,6 +2307,76 @@ mod evaluate_frame_dirty_state_tests {
 
         assert!(!outcome.cursor_state_changed);
         assert_eq!(outcome.rebuild, VertexRebuild::Bounded);
+    }
+
+    /// The text under the main cursor is baked into the foreground, so a
+    /// change of the `cursor_text` setting must rebuild it, bounded, even
+    /// though nothing about the cursor itself moved. The cursor-colour
+    /// control case below still takes the cursor-only path.
+    #[test]
+    fn a_cursor_text_colour_change_forces_the_bounded_foreground_rebuild() {
+        let render_state = render_state_with_deco_verts(true);
+        let mut view_state = ViewState::new();
+        let snap = base_snapshot();
+        let cache = settled_cache(&snap, true, solid());
+
+        let mut recoloured_cursor = snap.clone();
+        recoloured_cursor.cursor_colors.cursor = ColorSetting::Fixed((1, 2, 3));
+        let control = call(
+            &recoloured_cursor,
+            &mut view_state,
+            &cache,
+            &render_state,
+            true,
+            solid(),
+        );
+        assert_eq!(control.rebuild, VertexRebuild::CursorOnly);
+
+        for text in [ColorSetting::Fixed((4, 5, 6)), ColorSetting::Dynamic] {
+            let mut recoloured_text = snap.clone();
+            recoloured_text.cursor_colors.text = text;
+            let outcome = call(
+                &recoloured_text,
+                &mut view_state,
+                &cache,
+                &render_state,
+                true,
+                solid(),
+            );
+            assert!(
+                !outcome.cursor_state_changed,
+                "{text:?}: the cursor is settled"
+            );
+            assert_eq!(outcome.rebuild, VertexRebuild::Bounded, "{text:?}");
+            assert_eq!(outcome.changed_rows, ChangedRows::None, "{text:?}");
+        }
+    }
+
+    /// The rows a cursor-text change damages are the cursor's row on the last
+    /// drawn frame and on this one, and none when the setting is unchanged.
+    #[test]
+    fn cursor_text_damage_rows_are_the_old_and_new_cursor_rows() {
+        let mut snap = base_snapshot();
+        let layout = FoldLayout::new(&snap, &std::collections::HashSet::new());
+        let mut cache = settled_cache(&snap, true, solid());
+
+        assert!(
+            cursor_text_damage_rows(&snap, &cache, &layout).is_empty(),
+            "an unchanged setting damages nothing"
+        );
+
+        snap.cursor_colors.text = ColorSetting::Fixed((4, 5, 6));
+        let same_row = cursor_text_damage_rows(&snap, &cache, &layout);
+        assert_eq!(same_row.len(), 1, "old and new cursor rows coincide");
+
+        cache.previous_cursor_pos.y = snap.cursor_pos.y.saturating_add(1);
+        let moved = cursor_text_damage_rows(&snap, &cache, &layout);
+        assert_eq!(moved.len(), 2, "the old and the new row are both damaged");
+        assert!(
+            moved.windows(2).all(|w| w[0] < w[1]),
+            "sorted, no duplicates"
+        );
+        assert!(moved.contains(&same_row[0]));
     }
 
     /// With no extras before or now, a fresh empty allocation (the snapshot
@@ -4532,7 +4640,7 @@ mod evaluate_frame_dirty_state_tests {
     /// `snap` with its OSC 12 cursor colour set, nothing else touched.
     fn with_cursor_colour(snap: &TerminalSnapshot) -> TerminalSnapshot {
         let mut recoloured = snap.clone();
-        recoloured.cursor_color_override = Some((1, 2, 3));
+        recoloured.cursor_colors.cursor = ColorSetting::Fixed((1, 2, 3));
         recoloured
     }
 
@@ -4701,9 +4809,12 @@ mod evaluate_frame_dirty_state_tests {
         let recoloured = with_cursor_colour(&snap);
 
         // The frame is drawn (cursor-only paths record the cursor baselines
-        // exactly like this), which moves `previous_cursor_color_override`...
+        // exactly like this), which moves `previous_cursor_colors`...
         cache.record_cursor_frame(drawn_frame(&recoloured, solid(), CursorFocus::Focused));
-        assert_eq!(cache.previous_cursor_color_override, Some((1, 2, 3)));
+        assert_eq!(
+            cache.previous_cursor_colors.cursor,
+            ColorSetting::Fixed((1, 2, 3))
+        );
 
         // ...but not the colours the image was uploaded under, so the image
         // is still seen as stale on the next frame.
@@ -4735,9 +4846,9 @@ mod evaluate_frame_dirty_state_tests {
         // What the full-rebuild block records.
         cache.last_rebuild_cursor_colors = Some(CursorImageColors::of(
             recoloured.theme,
-            recoloured.cursor_color_override,
+            recoloured.cursor_colors,
         ));
-        cache.previous_cursor_color_override = recoloured.cursor_color_override;
+        cache.previous_cursor_colors = recoloured.cursor_colors;
         let mut view_state = ViewState::new();
         let render_state = render_state_with_deco_verts(true);
 
@@ -5007,7 +5118,7 @@ mod evaluate_frame_dirty_state_tests {
             focus,
             pos: snap.cursor_pos,
             appearance,
-            color_override: snap.cursor_color_override,
+            colors: snap.cursor_colors,
             origin: None,
             quad: None,
         })
@@ -5111,11 +5222,11 @@ mod evaluate_frame_dirty_state_tests {
     /// A cursor colour override change on a skipped frame is still a change
     /// on the next frame.
     #[test]
-    fn color_override_change_on_a_skipped_frame_is_still_a_change_on_the_next_frame() {
+    fn colour_change_on_a_skipped_frame_is_still_a_change_on_the_next_frame() {
         let settled = base_snapshot();
         let mut cache = settled_cache(&settled, true, solid());
         let mut recoloured = base_snapshot();
-        recoloured.cursor_color_override = Some((1, 2, 3));
+        recoloured.cursor_colors.cursor = ColorSetting::Fixed((1, 2, 3));
 
         cache.record_cursor_frame(CursorFrame::Skipped);
 
@@ -5141,14 +5252,14 @@ mod evaluate_frame_dirty_state_tests {
         let mut cache = PaneRenderCache::new();
         let mut snap = base_snapshot();
         snap.cursor_pos.x = 4;
-        snap.cursor_color_override = Some((9, 8, 7));
+        snap.cursor_colors.cursor = ColorSetting::Fixed((9, 8, 7));
 
         cache.record_cursor_frame(CursorFrame::Drawn(DrawnCursor {
             blink_phase: CursorBlinkPhase::Off,
             focus: CursorFocus::InactivePane,
             pos: snap.cursor_pos,
             appearance: CursorAppearance::Hollow,
-            color_override: snap.cursor_color_override,
+            colors: snap.cursor_colors,
             origin: None,
             quad: None,
         }));
@@ -5157,7 +5268,10 @@ mod evaluate_frame_dirty_state_tests {
         assert_eq!(cache.previous_cursor_focus, CursorFocus::InactivePane);
         assert_eq!(cache.previous_cursor_pos, snap.cursor_pos);
         assert_eq!(cache.previous_cursor_appearance, CursorAppearance::Hollow);
-        assert_eq!(cache.previous_cursor_color_override, Some((9, 8, 7)));
+        assert_eq!(
+            cache.previous_cursor_colors.cursor,
+            ColorSetting::Fixed((9, 8, 7))
+        );
 
         cache.record_cursor_frame(CursorFrame::Skipped);
 
@@ -5165,7 +5279,10 @@ mod evaluate_frame_dirty_state_tests {
         assert_eq!(cache.previous_cursor_focus, CursorFocus::InactivePane);
         assert_eq!(cache.previous_cursor_pos, snap.cursor_pos);
         assert_eq!(cache.previous_cursor_appearance, CursorAppearance::Hollow);
-        assert_eq!(cache.previous_cursor_color_override, Some((9, 8, 7)));
+        assert_eq!(
+            cache.previous_cursor_colors.cursor,
+            ColorSetting::Fixed((9, 8, 7))
+        );
     }
 
     /// Draw params for a cursor at a fractional visual position, as a
@@ -5401,7 +5518,7 @@ mod evaluate_frame_dirty_state_tests {
                 focus: CursorFocus::Focused,
                 pos: snap.cursor_pos,
                 appearance: solid(),
-                color_override: None,
+                colors: CursorColors::default(),
                 origin: None,
                 quad,
             })

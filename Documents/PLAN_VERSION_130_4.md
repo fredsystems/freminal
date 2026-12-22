@@ -596,6 +596,14 @@ fields, shared by `ResolvedColors::resolve` and `ColorState`'s invalidation so a
 
 #### 144.6 — Snapshot transport for the cursor colours and the bell colour
 
+**Done (2026-12-22).**
+
+- A `cursor_text` change joins the extra cursors' text-override rebuild, bounded to the
+  cursor's old and new rows (`cursor_text_damage_rows`).
+- Mechanical edits outside the listed files: `cursor_blink.rs`, `headless.rs`,
+  `decorations.rs`, `render_loop_bench.rs`.
+- `ColorState::dynamic` is now test-only.
+
 - **Scope:** `freminal-terminal-emulator/src/snapshot.rs`, `interface.rs`,
   `terminal_handler/mod.rs`, and the GUI's change tracking (`gui/terminal/widget.rs`,
   `gui/frame_dirty.rs`).

@@ -62,7 +62,7 @@ use freminal_common::{
         unicode_cells::{self, Cluster},
         window_manipulation::WindowManipulation,
     },
-    colors::{ColorPalette, DynamicColorSlot, ResolvedColors},
+    colors::{ColorPalette, ColorSetting, CursorColors, DynamicColorSlot, ResolvedColors},
     config::FileTransferPassword,
     cursor::CursorVisualStyle,
     host_capabilities::{FileTransferPolicy, HostCapabilities, Osc99Support},
@@ -874,12 +874,20 @@ impl TerminalHandler {
         self.s8c1t_mode = mode;
     }
 
-    /// Get the dynamic cursor color override (set via OSC 12).
-    ///
-    /// Returns `None` when the theme default should be used.
+    /// The main cursor's colour (OSC 12, OSC 21 `cursor`) and the colour of
+    /// the text under it (OSC 21 `cursor_text`).
     #[must_use]
-    pub const fn cursor_color_override(&self) -> Option<(u8, u8, u8)> {
-        self.color_state.dynamic(DynamicColorSlot::Cursor)
+    pub const fn cursor_colors(&self) -> CursorColors {
+        CursorColors {
+            cursor: self.color_state.setting(DynamicColorSlot::Cursor),
+            text: self.color_state.setting(DynamicColorSlot::CursorText),
+        }
+    }
+
+    /// The visual-bell flash colour (OSC 21 `visual_bell`).
+    #[must_use]
+    pub const fn visual_bell_color(&self) -> ColorSetting {
+        self.color_state.setting(DynamicColorSlot::VisualBell)
     }
 
     /// Record the current DECSCNM state, as of the OSC output about to be
@@ -5501,9 +5509,10 @@ mod tests {
     }
 
     #[test]
-    fn cursor_color_override_accessor() {
+    fn cursor_colors_and_visual_bell_accessors_default() {
         let handler = TerminalHandler::new(80, 24);
-        assert!(handler.cursor_color_override().is_none());
+        assert_eq!(handler.cursor_colors(), CursorColors::default());
+        assert_eq!(handler.visual_bell_color(), ColorSetting::Default);
     }
 
     #[test]

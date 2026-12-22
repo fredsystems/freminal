@@ -56,7 +56,9 @@ use freminal_common::buffer_states::format_tag::FormatTag;
 use freminal_common::buffer_states::modes::decscnm::ScreenInversion;
 use freminal_common::buffer_states::row_number::RowNumber;
 use freminal_common::buffer_states::tchar::TChar;
-use freminal_common::colors::{ColorPalette, DynamicColorOverrides, ResolvedColors, TerminalColor};
+use freminal_common::colors::{
+    ColorPalette, ColorSetting, DynamicColorOverrides, ResolvedColors, TerminalColor,
+};
 use freminal_common::config::Config;
 use freminal_common::cursor::CursorVisualStyle;
 use freminal_common::themes::CATPPUCCIN_MOCHA;
@@ -1667,7 +1669,7 @@ fn bench_bg_instances(c: &mut Criterion) {
             appearance: CursorAppearance::Solid(CursorVisualStyle::BlockCursorSteady),
             col: 0.0,
             row: 0.0,
-            color: cursor_f(&CATPPUCCIN_MOCHA, None),
+            color: cursor_f(&CATPPUCCIN_MOCHA, ColorSetting::Default),
             x_scale: 1.0,
             blink_on: CursorBlinkPhase::On,
             block: None,
@@ -1731,7 +1733,7 @@ fn bench_bg_instances_full_extras(c: &mut Criterion) {
             appearance: CursorAppearance::Solid(CursorVisualStyle::BlockCursorSteady),
             col: 0.0,
             row: 0.0,
-            color: cursor_f(&CATPPUCCIN_MOCHA, None),
+            color: cursor_f(&CATPPUCCIN_MOCHA, ColorSetting::Default),
             x_scale: 1.0,
             blink_on: CursorBlinkPhase::On,
             block: None,
@@ -1745,7 +1747,7 @@ fn bench_bg_instances_full_extras(c: &mut Criterion) {
                     row: f32::from(u16::try_from(row).unwrap_or(0)),
                     col: 0.0,
                     cells: width,
-                    color: cursor_f(&CATPPUCCIN_MOCHA, None),
+                    color: cursor_f(&CATPPUCCIN_MOCHA, ColorSetting::Default),
                     x_scale: 1.0,
                     blink_on: CursorBlinkPhase::On,
                 })
@@ -1864,7 +1866,7 @@ fn bench_bg_instances_decorated_group(
             appearance: CursorAppearance::Solid(CursorVisualStyle::BlockCursorSteady),
             col: 0.0,
             row: 0.0,
-            color: cursor_f(&CATPPUCCIN_MOCHA, None),
+            color: cursor_f(&CATPPUCCIN_MOCHA, ColorSetting::Default),
             x_scale: 1.0,
             blink_on: CursorBlinkPhase::On,
             block: None,
@@ -2031,7 +2033,7 @@ fn bench_bg_instances_indexed(c: &mut Criterion) {
             appearance: CursorAppearance::Solid(CursorVisualStyle::BlockCursorSteady),
             col: 0.0,
             row: 0.0,
-            color: cursor_f(&CATPPUCCIN_MOCHA, None),
+            color: cursor_f(&CATPPUCCIN_MOCHA, ColorSetting::Default),
             x_scale: 1.0,
             blink_on: CursorBlinkPhase::On,
             block: None,
@@ -2140,7 +2142,7 @@ fn bench_bg_instances_partial_dirty(c: &mut Criterion) {
         appearance: CursorAppearance::Solid(CursorVisualStyle::BlockCursorSteady),
         col: 0.0,
         row: 0.0,
-        color: cursor_f(&CATPPUCCIN_MOCHA, None),
+        color: cursor_f(&CATPPUCCIN_MOCHA, ColorSetting::Default),
         x_scale: 1.0,
         blink_on: CursorBlinkPhase::On,
         block: None,

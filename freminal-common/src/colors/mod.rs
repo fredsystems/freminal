@@ -14,6 +14,7 @@
 //! - `x11_names` / `wide_gamut`: named-colour and wide-gamut spec support.
 
 mod cell_relative;
+mod cursor_colors;
 mod dynamic;
 mod palette;
 mod resolved;
@@ -22,6 +23,7 @@ mod wide_gamut;
 mod x11_names;
 
 pub use cell_relative::CellRelativeColor;
+pub use cursor_colors::CursorColors;
 pub use dynamic::{ColorSetting, DynamicColorOverrides, DynamicColorSlot};
 pub use palette::{ColorPalette, PALETTE_SIZE, default_palette_rgb};
 pub use resolved::{DynamicContent, ResolvedColors};

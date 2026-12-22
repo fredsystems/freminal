@@ -33,7 +33,7 @@
 //! cursor colours, so the spec's take-the-colour-from-the-cell fallback never
 //! applies.
 
-use freminal_common::colors::{CellRelativeColor, ResolvedColors};
+use freminal_common::colors::{CellRelativeColor, ColorSetting, CursorColors, ResolvedColors};
 use freminal_common::themes::ThemePalette;
 use freminal_terminal_emulator::ImagePixelFormat;
 
@@ -76,15 +76,17 @@ pub struct CursorImageColors {
 }
 
 impl CursorImageColors {
-    /// The cursor colours a pane draws with: `cursor_color_override` (OSC 12)
+    /// The cursor colours a pane draws with: the fixed cursor colour (OSC 12)
     /// or else `theme`'s cursor, and `theme`'s cursor text colour.
     #[must_use]
-    pub const fn of(theme: &ThemePalette, cursor_color_override: Option<(u8, u8, u8)>) -> Self {
+    pub const fn of(theme: &ThemePalette, colors: CursorColors) -> Self {
         Self {
-            cursor: match cursor_color_override {
-                Some(rgb) => rgb,
-                None => theme.cursor,
+            cursor: match colors.cursor {
+                ColorSetting::Fixed(rgb) => rgb,
+                // TODO(144): a dynamic cursor takes the cell's foreground
+                ColorSetting::Default | ColorSetting::Dynamic => theme.cursor,
             },
+            // TODO(144): index 253 follows cursor_text
             cursor_text: theme.cursor_text,
         }
     }
@@ -377,17 +379,29 @@ mod tests {
         assert_eq!(after.rgb(12), before.rgb(12), "other entries unchanged");
     }
 
+    fn fixed_cursor(rgb: (u8, u8, u8)) -> CursorColors {
+        CursorColors {
+            cursor: ColorSetting::Fixed(rgb),
+            text: ColorSetting::Default,
+        }
+    }
+
     #[test]
     fn indices_252_and_253_come_from_the_cursor_colours() {
         let theme = &CATPPUCCIN_MOCHA;
         let resolved = marker_colors();
 
-        let themed = ImagePaletteColors::new(&resolved, CursorImageColors::of(theme, None));
+        let themed = ImagePaletteColors::new(
+            &resolved,
+            CursorImageColors::of(theme, CursorColors::default()),
+        );
         assert_eq!(themed.rgb(252), theme.cursor);
         assert_eq!(themed.rgb(253), theme.cursor_text);
 
-        let overridden =
-            ImagePaletteColors::new(&resolved, CursorImageColors::of(theme, Some((11, 22, 33))));
+        let overridden = ImagePaletteColors::new(
+            &resolved,
+            CursorImageColors::of(theme, fixed_cursor((11, 22, 33))),
+        );
         assert_eq!(overridden.rgb(252), (11, 22, 33), "OSC 12 wins for 252");
         assert_eq!(
             overridden.rgb(253),
@@ -400,14 +414,14 @@ mod tests {
     fn cursor_image_colors_of_matches_the_drawn_cursor_choice() {
         let theme = &CATPPUCCIN_MOCHA;
         assert_eq!(
-            CursorImageColors::of(theme, None),
+            CursorImageColors::of(theme, CursorColors::default()),
             CursorImageColors {
                 cursor: theme.cursor,
                 cursor_text: theme.cursor_text,
             }
         );
         assert_eq!(
-            CursorImageColors::of(theme, Some((1, 2, 3))).cursor,
+            CursorImageColors::of(theme, fixed_cursor((1, 2, 3))).cursor,
             (1, 2, 3)
         );
     }

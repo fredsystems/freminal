@@ -145,6 +145,7 @@ impl ColorState {
     }
 
     /// The explicit colour of `slot`, or `None` if it is unset or dynamic.
+    #[cfg(test)]
     pub(super) const fn dynamic(&self, slot: DynamicColorSlot) -> Option<(u8, u8, u8)> {
         self.dynamic.fixed(slot)
     }

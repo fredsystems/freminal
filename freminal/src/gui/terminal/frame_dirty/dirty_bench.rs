@@ -184,11 +184,9 @@ impl DirtyFrame {
         cache.previous_cursor_blink_phase = CursorBlinkPhase::from_blink_on(true);
         cache.previous_cursor_pos = snap.cursor_pos;
         cache.previous_cursor_appearance = appearance;
-        cache.previous_cursor_color_override = snap.cursor_color_override;
-        cache.last_rebuild_cursor_colors = Some(CursorImageColors::of(
-            snap.theme,
-            snap.cursor_color_override,
-        ));
+        cache.previous_cursor_colors = snap.cursor_colors;
+        cache.last_rebuild_cursor_colors =
+            Some(CursorImageColors::of(snap.theme, snap.cursor_colors));
         cache.previous_text_blink_slow_visible = true;
         cache.previous_text_blink_fast_visible = true;
 

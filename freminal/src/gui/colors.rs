@@ -5,7 +5,7 @@
 
 use conv2::ConvUtil;
 use egui::Color32;
-use freminal_common::colors::{ResolvedColors, TerminalColor};
+use freminal_common::colors::{ColorSetting, ResolvedColors, TerminalColor};
 use freminal_common::themes::ThemePalette;
 
 /// Convert an `(r, g, b)` tuple to a `Color32`.
@@ -51,15 +51,14 @@ pub const fn selection_fg_f(colors: &ResolvedColors) -> [f32; 4] {
     )
 }
 
-/// Cursor color as `[f32; 4]` from the active theme, with optional override.
+/// Cursor color as `[f32; 4]`: the explicit colour when the cursor is
+/// [`ColorSetting::Fixed`], else the active theme's cursor colour.
 #[must_use]
-pub const fn cursor_f(
-    theme: &ThemePalette,
-    cursor_color_override: Option<(u8, u8, u8)>,
-) -> [f32; 4] {
-    match cursor_color_override {
-        Some(rgb) => rgb_to_f32(rgb),
-        None => rgb_to_f32(theme.cursor),
+pub const fn cursor_f(theme: &ThemePalette, cursor: ColorSetting) -> [f32; 4] {
+    match cursor {
+        ColorSetting::Fixed(rgb) => rgb_to_f32(rgb),
+        // TODO(144): a dynamic cursor takes the cell's foreground
+        ColorSetting::Default | ColorSetting::Dynamic => rgb_to_f32(theme.cursor),
     }
 }
 
@@ -419,7 +418,7 @@ mod tests {
             "selection_fg_f mismatch"
         );
 
-        let cur = cursor_f(THEME, None);
+        let cur = cursor_f(THEME, ColorSetting::Default);
         let expected = f4(THEME.cursor);
         assert!(
             cur.iter()

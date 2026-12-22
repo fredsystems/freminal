@@ -129,7 +129,9 @@ impl TerminalHandler {
 #[cfg(test)]
 mod tests {
     use freminal_common::{
-        buffer_states::modes::s8c1t::S8c1t, colors::DynamicColorSlot, pty_write::PtyWrite,
+        buffer_states::modes::s8c1t::S8c1t,
+        colors::{ColorSetting, DynamicColorSlot},
+        pty_write::PtyWrite,
         themes::CATPPUCCIN_MOCHA,
     };
 
@@ -478,15 +480,18 @@ mod tests {
     }
 
     #[test]
-    fn cursor_color_override_accessor_reflects_set_value() {
+    fn cursor_colors_accessor_reflects_set_value() {
         let (mut handler, _rx) = handler_with_rx();
-        assert_eq!(handler.cursor_color_override(), None);
+        assert_eq!(handler.cursor_colors().cursor, ColorSetting::Default);
 
         feed(&mut handler, b"\x1b]12;rgb:12/34/56\x1b\\");
-        assert_eq!(handler.cursor_color_override(), Some((0x12, 0x34, 0x56)));
+        assert_eq!(
+            handler.cursor_colors().cursor,
+            ColorSetting::Fixed((0x12, 0x34, 0x56))
+        );
 
         feed(&mut handler, b"\x1b]112\x1b\\");
-        assert_eq!(handler.cursor_color_override(), None);
+        assert_eq!(handler.cursor_colors().cursor, ColorSetting::Default);
     }
 
     // ------------------------------------------------------------------

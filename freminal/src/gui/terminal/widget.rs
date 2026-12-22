@@ -24,7 +24,7 @@ use freminal_common::{
         pointer_shape::PointerShape, progress::ProgressState, row_number::RowNumber, tchar::TChar,
         url::Url,
     },
-    colors::ResolvedColors,
+    colors::{CursorColors, ResolvedColors},
     config::{Config, MacosOptionAsAlt, UnfocusedCursorStyle},
     selection_policy::{MiddleClickPaste, PrimaryOnSelect},
     send_or_log,
@@ -71,8 +71,8 @@ use super::{
     frame_dirty::{
         BackgroundImagePresence, BackgroundImageStyle, CommandBlockOverlayStyle, CursorFrame,
         CursorFrameInputs, CursorQuadRect, DrawnCursor, FrameDirtyContext, FrameDirtyGeometry,
-        FrameDirtyObservations, VertexRebuild, effective_cursor_blink_phase,
-        evaluate_frame_dirty_state,
+        FrameDirtyObservations, VertexRebuild, cursor_text_damage_rows,
+        effective_cursor_blink_phase, evaluate_frame_dirty_state,
         extra_cursors::{
             DrawnExtras, ExtraCursorBaseline, ExtraCursorFrame, ExtraCursorFrameInputs, ExtraQuads,
             build_extra_cursor_frame, extra_cursor_quads, with_extra_cursor_damage,
@@ -1759,7 +1759,7 @@ pub struct PaneRenderCache {
     /// solid-to-hollow switch is a change even when the cursor did not move).
     pub(super) previous_cursor_appearance: CursorAppearance,
     /// Cursor color override from the most recently rendered frame.
-    pub(super) previous_cursor_color_override: Option<(u8, u8, u8)>,
+    pub(super) previous_cursor_colors: CursorColors,
     /// The extra cursors on screen after the most recently drawn frame: the
     /// snapshot allocation, how they were drawn, and one rect per drawn run.
     /// Advances with the other cursor baselines, only on a frame that drew.
@@ -2020,7 +2020,7 @@ pub struct PaneRenderCache {
     /// after [`Self::invalidate_content`]).
     ///
     /// Recorded only by the full-rebuild block, never by the cursor-only path:
-    /// the cursor-only path advances `previous_cursor_color_override` every
+    /// the cursor-only path advances `previous_cursor_colors` every
     /// frame, so comparing against that would lose the difference between the
     /// colours the image texture was last uploaded under and the colours now.
     /// Compared in `evaluate_frame_dirty_state` to decide whether a visible
@@ -2163,7 +2163,7 @@ impl PaneRenderCache {
             previous_cursor_quad: None,
             previous_cursor_origin: None,
             previous_cursor_appearance: CursorAppearance::Hidden,
-            previous_cursor_color_override: None,
+            previous_cursor_colors: CursorColors::default(),
             previous_extra_cursors: ExtraCursorBaseline::none(),
             last_rendered_visible: None,
             last_rendered_reflow: ReflowGeneration::ZERO,
@@ -2940,10 +2940,11 @@ pub(super) fn cursor_only_damage_with_extras(
 /// this stays `Copy` despite the added lifetime.
 #[derive(Clone, Copy)]
 struct BoundedDamageSpans<'a> {
-    /// The screen rows whose text the extra cursors recolour differently from
-    /// what is on screen: the rows of the old and the new overrides, sorted
-    /// and deduplicated (`ExtraCursorBaseline::text_damage_rows`). Empty when
-    /// the recoloured text is unchanged.
+    /// The screen rows whose text the cursors recolour differently from what
+    /// is on screen: the rows of the old and the new extra-cursor overrides
+    /// (`ExtraCursorBaseline::text_damage_rows`) and of the main cursor's cell
+    /// when its text colour changed (`cursor_text_damage_rows`), sorted and
+    /// deduplicated. Empty when the recoloured text is unchanged.
     text_override_rows: &'a [usize],
     /// The screen rows this build drew that a settled atlas shortfall had left
     /// out: nothing else says their pixels changed. Empty unless an earlier
@@ -4265,7 +4266,7 @@ impl FreminalTerminalWidget {
             // before the dirty decision because a change in the recoloured
             // text is one of its inputs. The cursor colour and the effective
             // blink phase are the ones the main cursor is drawn with.
-            let cursor_color = cursor_f(snap.theme, snap.cursor_color_override);
+            let cursor_color = cursor_f(snap.theme, snap.cursor_colors.cursor);
             let extra_frame = build_extra_cursor_frame(&ExtraCursorFrameInputs {
                 snap,
                 layout: &layout,
@@ -4325,7 +4326,12 @@ impl FreminalTerminalWidget {
             let extra_quads = extra_cursor_quads(&extra_draws, cell_w, cell_h);
             // The rows whose recoloured text differs from what is on screen
             // (empty when it does not).
-            let extra_text_rows = cache.previous_extra_cursors.text_damage_rows(&extra_text);
+            let mut extra_text_rows = cache.previous_extra_cursors.text_damage_rows(&extra_text);
+            // The text under the main cursor is recoloured the same way, so
+            // its rows join the same row source when that setting changed.
+            extra_text_rows.extend(cursor_text_damage_rows(snap, cache, &layout));
+            extra_text_rows.sort_unstable();
+            extra_text_rows.dedup();
             let cursor_draw = CursorDrawParams {
                 appearance: cursor_appearance.clone(),
                 col: view_state.cursor_visual_col,
@@ -4831,8 +4837,7 @@ impl FreminalTerminalWidget {
                     // direct-colour pane pays one small copy and compare per
                     // rebuild and nothing per frame. Replaced (and the
                     // generation bumped) only when they differ exactly.
-                    let cursor_colors =
-                        CursorImageColors::of(snap.theme, snap.cursor_color_override);
+                    let cursor_colors = CursorImageColors::of(snap.theme, snap.cursor_colors);
                     rs_ref
                         .image_palette
                         .replace_if_changed(ImagePaletteColors::new(
@@ -5109,7 +5114,7 @@ impl FreminalTerminalWidget {
                 focus: cursor_focus_now,
                 pos: snap.cursor_pos,
                 appearance: cursor_appearance,
-                color_override: snap.cursor_color_override,
+                colors: snap.cursor_colors,
                 quad: drawn_quad,
                 origin: drawn_quad.map(|_| cursor_draw.pixel_origin(cell_w, cell_h)),
             })
@@ -5938,7 +5943,7 @@ impl FreminalTerminalWidget {
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
                 pane_diagnostics::buffers_summary(
                     &rs,
-                    cursor_f(snap.theme, snap.cursor_color_override),
+                    cursor_f(snap.theme, snap.cursor_colors.cursor),
                 )
             };
             tracing::debug!(
@@ -7142,7 +7147,10 @@ mod patch_cursor_only_deco_verts_tests {
             appearance,
             col: 2.0,
             row: 1.0,
-            color: cursor_f(&CATPPUCCIN_MOCHA, None),
+            color: cursor_f(
+                &CATPPUCCIN_MOCHA,
+                freminal_common::colors::ColorSetting::Default,
+            ),
             x_scale: 1.0,
             blink_on,
             block: None,
@@ -11261,7 +11269,10 @@ mod pane_cursor_focus_geometry_tests {
             appearance: state.appearance,
             col: 3.0,
             row: 1.0,
-            color: cursor_f(&CATPPUCCIN_MOCHA, None),
+            color: cursor_f(
+                &CATPPUCCIN_MOCHA,
+                freminal_common::colors::ColorSetting::Default,
+            ),
             x_scale: 1.0,
             blink_on: CursorBlinkPhase::On,
             block: None,

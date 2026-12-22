@@ -2081,7 +2081,10 @@ mod tests {
             appearance: CursorAppearance::Hidden,
             col: 0.0,
             row: 0.0,
-            color: cursor_f(&themes::CATPPUCCIN_MOCHA, None),
+            color: cursor_f(
+                &themes::CATPPUCCIN_MOCHA,
+                freminal_common::colors::ColorSetting::Default,
+            ),
             x_scale: 1.0,
             blink_on: CursorBlinkPhase::Off,
             block: None,
@@ -2100,7 +2103,10 @@ mod tests {
             appearance,
             col: gl_f32(pos.x),
             row: gl_f32(pos.y),
-            color: cursor_f(&themes::CATPPUCCIN_MOCHA, None),
+            color: cursor_f(
+                &themes::CATPPUCCIN_MOCHA,
+                freminal_common::colors::ColorSetting::Default,
+            ),
             x_scale: 1.0,
             blink_on,
             block: None,
@@ -4661,7 +4667,7 @@ mod tests {
         cursor_pos: CursorPos,
         cursor_visual_style: &CursorVisualStyle,
         theme: &ThemePalette,
-        cursor_color_override: Option<(u8, u8, u8)>,
+        cursor_color: freminal_common::colors::ColorSetting,
     ) -> Vec<f32> {
         let appearance = if show_cursor {
             CursorAppearance::Solid(cursor_visual_style.clone())
@@ -4673,7 +4679,7 @@ mod tests {
             cursor_pos,
             CursorBlinkPhase::from_blink_on(cursor_blink_on),
         );
-        cursor.color = cursor_f(theme, cursor_color_override);
+        cursor.color = cursor_f(theme, cursor_color);
         build_cursor_verts_only(cell_width, cell_height, &cursor)
     }
 
@@ -4689,7 +4695,7 @@ mod tests {
             CursorPos { x: 0, y: 0 },
             &CursorVisualStyle::BlockCursorSteady,
             &themes::CATPPUCCIN_MOCHA,
-            None,
+            freminal_common::colors::ColorSetting::Default,
         );
         assert!(verts.is_empty(), "hidden cursor should produce no verts");
     }
@@ -4707,7 +4713,7 @@ mod tests {
                 CursorPos { x: 1, y: 2 },
                 &CursorVisualStyle::BlockCursorSteady,
                 &themes::CATPPUCCIN_MOCHA,
-                None,
+                freminal_common::colors::ColorSetting::Default,
             );
             assert_eq!(
                 verts.len(),
@@ -4728,7 +4734,7 @@ mod tests {
             CursorPos { x: 0, y: 0 },
             &CursorVisualStyle::BlockCursorBlink,
             &themes::CATPPUCCIN_MOCHA,
-            None,
+            freminal_common::colors::ColorSetting::Default,
         );
         assert!(verts.is_empty(), "blink-off cursor should produce no verts");
     }
@@ -4774,7 +4780,7 @@ mod tests {
             CursorPos { x: 0, y: 0 },
             &CursorVisualStyle::BlockCursorBlink,
             &themes::CATPPUCCIN_MOCHA,
-            None,
+            freminal_common::colors::ColorSetting::Default,
         );
 
         // Simulate the partial-update patch: mutate full_deco in-place to
@@ -4900,7 +4906,10 @@ mod tests {
             appearance,
             col: 2.3,
             row: 3.7,
-            color: cursor_f(&themes::CATPPUCCIN_MOCHA, None),
+            color: cursor_f(
+                &themes::CATPPUCCIN_MOCHA,
+                freminal_common::colors::ColorSetting::Default,
+            ),
             x_scale,
             blink_on,
             block: None,
@@ -5002,7 +5011,10 @@ mod tests {
                 [0x4213_3333, 0x426C_CCCD, 0x4219_9999, 0x4296_6666],
             ),
         ];
-        let color = cursor_f(&themes::CATPPUCCIN_MOCHA, None);
+        let color = cursor_f(
+            &themes::CATPPUCCIN_MOCHA,
+            freminal_common::colors::ColorSetting::Default,
+        );
 
         for (scale, style, bits) in cases {
             let [x0, y0, x1, y1] = bits.map(f32::from_bits);
