@@ -9,9 +9,13 @@
 
 use crate::ansi::{FreminalAnsiParser, StringScan};
 use crate::ansi_components::osc::{
-    MAX_OSC_BYTES, MAX_OSC_CLIPBOARD_BYTES, MAX_OSC_FILE_TRANSFER_BYTES,
-    MAX_OSC_KITTY_CLIPBOARD_BYTES, MAX_OSC_PROGRAM_STATUS_BYTES, MAX_OSC_TEXT_SIZING_BYTES,
+    AnsiOscParser, AnsiOscParserState, MAX_OSC_BYTES, MAX_OSC_CLIPBOARD_BYTES,
+    MAX_OSC_FILE_TRANSFER_BYTES, MAX_OSC_KITTY_CLIPBOARD_BYTES, MAX_OSC_PROGRAM_STATUS_BYTES,
+    MAX_OSC_TEXT_SIZING_BYTES,
 };
+use freminal_common::buffer_states::modes::s8c1t::S8c1t;
+use freminal_common::buffer_states::osc::AnsiOscType;
+use freminal_common::buffer_states::terminal_output::TerminalOutput;
 
 const BEL: u8 = 0x07;
 const ESC: u8 = 0x1b;
@@ -332,6 +336,226 @@ fn two_sequences_back_to_back_with_text_between() {
     input.extend(base64ish(300));
     input.extend_from_slice(b"\x1b\\\x1b]2;two\x07tail");
     assert_matches_per_byte(&input, CHUNKINGS);
+}
+
+fn parser_after(bytes: &[u8]) -> AnsiOscParser {
+    let mut parser = AnsiOscParser::new();
+    for &b in bytes {
+        let _ = parser.push(b);
+    }
+    parser
+}
+
+fn bulk_parser() -> FreminalAnsiParser {
+    FreminalAnsiParser::with_string_scan(StringScan::Bulk)
+}
+
+fn push_in_reads(
+    parser: &mut FreminalAnsiParser,
+    input: &[u8],
+    size: usize,
+) -> Vec<TerminalOutput> {
+    input
+        .chunks(size.max(1))
+        .flat_map(|chunk| parser.push(chunk))
+        .collect()
+}
+
+#[test]
+fn run_stops_before_each_control_byte() {
+    let parser = parser_after(b"2;");
+    for stop in [BEL, ESC, CAN, SUB, 0x00, 0x0a, 0x7f] {
+        for s8c1t in [S8c1t::SevenBit, S8c1t::EightBit] {
+            let bytes = [b'a', b'b', b'c', stop, b'd', b'e'];
+            assert_eq!(parser.body_run_len(&bytes, s8c1t), 3, "stop {stop:#04x}");
+        }
+    }
+}
+
+#[test]
+fn run_takes_the_whole_slice_when_nothing_ends_it() {
+    let parser = parser_after(b"2;");
+    assert_eq!(parser.body_run_len(b"plain text", S8c1t::SevenBit), 10);
+    assert_eq!(parser.body_run_len(b"", S8c1t::SevenBit), 0);
+}
+
+#[test]
+fn run_includes_high_bytes_only_under_seven_bit_controls() {
+    let parser = parser_after(b"2;");
+    let bytes = [b'a', 0x80, 0xc5, 0x9c, 0xff, b'z'];
+    assert_eq!(parser.body_run_len(&bytes, S8c1t::SevenBit), 6);
+    assert_eq!(parser.body_run_len(&bytes, S8c1t::EightBit), 1);
+    assert_eq!(parser.body_run_len(&[0x9c, b'a'], S8c1t::EightBit), 0);
+    assert_eq!(parser.body_run_len(&[0x80, b'a'], S8c1t::EightBit), 0);
+}
+
+#[test]
+fn no_run_after_a_stored_esc() {
+    let parser = parser_after(b"2;title\x1b");
+    assert_eq!(parser.body_run_len(b"more", S8c1t::SevenBit), 0);
+}
+
+#[test]
+fn no_run_while_the_number_is_unfinished_past_the_smallest_cap() {
+    let parser = AnsiOscParser::with_unfinished_number(MAX_OSC_PROGRAM_STATUS_BYTES + 10);
+    assert_eq!(parser.body_run_len(b"0000", S8c1t::SevenBit), 0);
+}
+
+#[test]
+fn no_run_once_the_sequence_has_ended() {
+    let finished = parser_after(b"2;t\x07");
+    assert_eq!(finished.body_run_len(b"abc", S8c1t::SevenBit), 0);
+    let cancelled = parser_after(b"2;t\x18");
+    assert_eq!(cancelled.body_run_len(b"abc", S8c1t::SevenBit), 0);
+}
+
+#[test]
+fn overflow_runs_only_when_the_previous_byte_is_not_esc() {
+    let mut body = b"5113;".to_vec();
+    body.extend(std::iter::repeat_n(b'a', MAX_OSC_FILE_TRANSFER_BYTES));
+    let parser = parser_after(&body);
+    assert!(matches!(parser.state, AnsiOscParserState::Overflow { .. }));
+    assert_eq!(parser.body_run_len(b"abc\x07", S8c1t::SevenBit), 3);
+
+    body.push(ESC);
+    let after_esc = parser_after(&body);
+    assert!(matches!(
+        after_esc.state,
+        AnsiOscParserState::Overflow { .. }
+    ));
+    assert_eq!(after_esc.body_run_len(b"abc", S8c1t::SevenBit), 0);
+}
+
+#[test]
+fn run_is_cut_at_the_room_left_under_the_cap() {
+    let mut body = b"2;".to_vec();
+    body.extend(std::iter::repeat_n(
+        b'a',
+        MAX_OSC_PROGRAM_STATUS_BYTES - 3 - body.len(),
+    ));
+    let parser = parser_after(&body);
+    assert_eq!(parser.params.len(), MAX_OSC_PROGRAM_STATUS_BYTES - 3);
+    assert_eq!(parser.body_run_len(&[b'a'; 10], S8c1t::SevenBit), 3);
+    assert_eq!(parser.body_run_len(b"ab", S8c1t::SevenBit), 2);
+
+    let full = parser_after(&{
+        let mut b = body.clone();
+        b.extend_from_slice(b"aaa");
+        b
+    });
+    assert_eq!(full.body_run_len(b"a", S8c1t::SevenBit), 0);
+}
+
+#[test]
+fn push_body_run_matches_pushing_each_byte() {
+    let mut by_run = parser_after(b"2;ab");
+    by_run.push_body_run(b"cdef");
+    assert_eq!(by_run, parser_after(b"2;abcdef"));
+
+    let mut overflowed = b"5113;".to_vec();
+    overflowed.extend(std::iter::repeat_n(b'a', MAX_OSC_FILE_TRANSFER_BYTES));
+    let mut by_run = parser_after(&overflowed);
+    by_run.push_body_run(b"cdef");
+    overflowed.extend_from_slice(b"cdef");
+    assert_eq!(by_run, parser_after(&overflowed));
+}
+
+#[test]
+fn run_never_crosses_a_terminator_through_the_parser() {
+    for terminator in [&[BEL][..], b"\x1b\\", b"\x1b[A", &[CAN][..], &[SUB][..]] {
+        for number in ["2", "52", "5113"] {
+            let input = terminated(osc(number, 5_000, b'x'), terminator);
+            assert_matches_per_byte(&input, CHUNKINGS);
+            let mut input = s8c1t_on();
+            input.push(OSC8);
+            input.extend_from_slice(number.as_bytes());
+            input.push(b';');
+            input.extend(std::iter::repeat_n(b'x', 5_000));
+            input.push(ST8);
+            input.extend_from_slice(b"tail");
+            assert_matches_per_byte(&input, CHUNKINGS);
+        }
+    }
+}
+
+fn has_oversize(output: &[TerminalOutput]) -> bool {
+    output.iter().any(|o| {
+        matches!(
+            o,
+            TerminalOutput::OscResponse(
+                AnsiOscType::KittyFileTransferOversize | AnsiOscType::KittyClipboardOversize
+            )
+        )
+    })
+}
+
+#[test]
+fn kitty_packets_at_the_cap_dispatch_and_one_over_is_dropped() {
+    let cases = [
+        ("5113", MAX_OSC_FILE_TRANSFER_BYTES),
+        ("5522", MAX_OSC_KITTY_CLIPBOARD_BYTES),
+    ];
+    for (number, cap) in cases {
+        for size in [4096, usize::MAX] {
+            let mut at_cap = bulk_parser();
+            let output = push_in_reads(
+                &mut at_cap,
+                &terminated(osc_with_body_len(number, cap), &[BEL]),
+                size,
+            );
+            assert!(!has_oversize(&output), "{number} at the cap, reads {size}");
+
+            let mut over = bulk_parser();
+            let output = push_in_reads(
+                &mut over,
+                &terminated(osc_with_body_len(number, cap + 1), &[BEL]),
+                size,
+            );
+            assert!(has_oversize(&output), "{number} one over, reads {size}");
+        }
+    }
+}
+
+#[test]
+fn title_at_the_default_cap_dispatches_and_one_over_is_dropped() {
+    for size in [4096, usize::MAX] {
+        let mut at_cap = bulk_parser();
+        let output = push_in_reads(
+            &mut at_cap,
+            &terminated(osc_with_body_len("2", MAX_OSC_BYTES), &[BEL]),
+            size,
+        );
+        assert!(!output.is_empty(), "reads {size}");
+
+        let mut over = bulk_parser();
+        let output = push_in_reads(
+            &mut over,
+            &terminated(osc_with_body_len("2", MAX_OSC_BYTES + 1), &[BEL]),
+            size,
+        );
+        assert!(output.is_empty(), "reads {size}: {output:?}");
+    }
+}
+
+#[test]
+fn trace_redaction_counts_the_true_length_of_a_bulk_scanned_body() {
+    let mut input = b"\x1b]52;c;".to_vec();
+    input.extend(base64ish(10_000));
+    input.push(BEL);
+
+    let mut bulk = bulk_parser();
+    let mut per_byte = FreminalAnsiParser::with_string_scan(StringScan::PerByte);
+    let _ = bulk.push(&input);
+    let _ = per_byte.push(&input);
+
+    let trace = bulk.current_trace_str();
+    assert_eq!(trace, per_byte.current_trace_str());
+    assert!(trace.contains("OSC 52 ("), "{trace}");
+    assert!(trace.contains(" bytes, redacted)"), "{trace}");
+    assert!(!trace.contains("ABCDEFGH"), "{trace}");
+    // The count is the whole sequence: `ESC ]`, the body and the BEL.
+    let expected = format!("OSC 52 ({} bytes, redacted)", input.len());
+    assert!(trace.contains(&expected), "{trace} vs {expected}");
 }
 
 #[test]

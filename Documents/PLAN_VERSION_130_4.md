@@ -3043,6 +3043,22 @@ switch.
 
 #### 196.4 — Bulk runs in the OSC string state
 
+**Done (2026-12-22).** `AnsiOscParser::body_run_len` / `push_body_run` (`osc.rs`) and
+`FreminalAnsiParser::take_osc_run` (`ansi.rs`); 12 new tests (run boundaries per byte class and
+mode, the cut at the cap, no run after ESC, in `Pending` or after the end, cap dispatch and drop
+through runs for OSC 2, 5113 and 5522, trace redaction length), and the 27 differential tests
+now compare two different paths. Review rounds: a run attempt at the top of every iteration
+cost every state a call per byte (`ascii` +7.2%, `kitty_apc` +8.6%); it moved into the OSC
+arm's `Continue` branch, after the byte that keeps the sequence open. Driving the per-byte
+iterator by hand and computing an absolute index per byte each cost about 3 Ir per byte of
+plain text; the loop is now a `for` over a segment inside an outer `'segments` loop, and the
+absolute position is computed only where a run or a tmux stop needs it. Callgrind against
+`e9b13402` (measured region): `osc52_1mib` −81.7%, `osc5113_packets` −82.2%,
+`osc52_reads_4096` −81.6%, `osc2_utf8_titles` −83.4%, `osc52_s8c1t` −84.3%,
+`osc_oversize_4mib` −94.3%, `osc_hyperlinks` −41.3%, `osc_prompts` −26.2%, `e2e_osc5113`
+−81.8%, `e2e_osc52` −81.4%, `e2e_prompts` −18.5%; non-target `kitty_apc` −4.75%, `ascii`
+−2.18%, `sgr` −1.01%, `e2e_ascii` −1.16% (none over the +2% line).
+
 - **Scope:** `freminal-terminal-emulator/src/ansi.rs` (`push_to_limit`'s loop and the `Osc`
   arm), `freminal-terminal-emulator/src/ansi_components/osc.rs`, the 196.3 test module.
 - **What:**

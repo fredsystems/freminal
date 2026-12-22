@@ -821,7 +821,8 @@ impl FreminalAnsiParser {
     ///                  (not followed by '\') also ends it: the body so far is
     ///                  dispatched and the ESC starts a new escape sequence
     ///                  (Escape state, next byte its second). CAN (0x18) and
-    ///                  SUB (0x1A) cancel it: nothing is dispatched.
+    ///                  SUB (0x1A) cancel it: nothing is dispatched. Runs of
+    ///                  plain body bytes are taken in one step.
     /// Standard       — handles two-byte Fe sequences (ESC # Pn, ESC ( G, …).
     ///                  A designator (ESC ( ) * +) also takes extra
     ///                  intermediates (ESC ( % 5) and is ignored as a whole.
@@ -868,6 +869,39 @@ impl FreminalAnsiParser {
         self.push_to_limit(incoming, PushLimit::ThroughTmuxPassthrough)
     }
 
+    /// Take a run of plain OSC body bytes from the start of `rest` in one
+    /// step and return its length; zero when the byte-at-a-time path must
+    /// handle `rest`.
+    ///
+    /// The effects are exactly those of feeding the bytes singly: the trace
+    /// advances, the OSC parser takes the bytes, and under S8C1T the UTF-8
+    /// tracker ends at none, because an ASCII byte never continues a
+    /// character.
+    #[inline]
+    fn take_osc_run(&mut self, rest: &[u8]) -> usize {
+        // Shipped builds always scan in bulk; the choice exists for tests.
+        #[cfg(any(test, feature = "test-utils"))]
+        if self.string_scan != StringScan::Bulk {
+            return 0;
+        }
+        let ParserInner::Osc(parser) = &mut self.inner else {
+            return 0;
+        };
+        let run_len = parser.body_run_len(rest, self.s8c1t_mode);
+        if run_len == 0 {
+            return 0;
+        }
+        let Some(run) = rest.get(..run_len) else {
+            return 0;
+        };
+        self.seq_trace.push_slice(run);
+        parser.push_body_run(run);
+        if self.s8c1t_mode == S8c1t::EightBit {
+            self.string_utf8 = Utf8Tracker::NONE;
+        }
+        run_len
+    }
+
     // Inherently large: the ANSI parser state machine handles many escape sequence prefixes
     // (ESC, CSI, OSC, DCS, APC, SOS, PM, ST). Each branch is essential and tightly coupled to
     // the parser state. Splitting would fragment the state machine without reducing complexity.
@@ -879,281 +913,305 @@ impl FreminalAnsiParser {
         let mut output = Vec::new();
         let mut consumed = incoming.len();
 
-        for (index, &b) in incoming.iter().enumerate() {
-            self.seq_trace.push(b);
-            let emitted_from = output.len();
+        // The segment loop lets a run of plain OSC body bytes be skipped
+        // without driving the per-byte iterator by hand, which slows the hot
+        // path for every other state.
+        let mut start = 0;
+        'segments: loop {
+            let segment = incoming.get(start..).unwrap_or_default();
+            for (offset, &b) in segment.iter().enumerate() {
+                self.seq_trace.push(b);
+                let emitted_from = output.len();
 
-            match &mut self.inner {
-                ParserInner::Empty => {
-                    if self
-                        .ansi_parser_inner_empty(b, &mut data_output, &mut output)
-                        .is_err()
-                    {
-                        continue;
-                    }
-
-                    data_output.push(b);
-                }
-                ParserInner::Escape => {
-                    self.ansiparser_inner_escape(b, &mut data_output, &mut output);
-                }
-                ParserInner::Standard(parser) => {
-                    match parser.standard_parser_inner(b, &mut output) {
-                        ParserOutcome::Finished => {
-                            self.inner = ParserInner::Empty;
-                            if output[emitted_from..].contains(&TerminalOutput::Invalid) {
-                                debug!(
-                                    "Invalid ANSI sequence; recent={}",
-                                    self.current_trace_escaped()
-                                );
-                            }
-                        }
-                        ParserOutcome::Continue => (),
-                        // we cannot hit this branch right now because the standard parser does not return ParserOutcome::InvalidParserFailure
-                        ParserOutcome::InvalidParserFailure(_message) => unreachable!(),
-                        // `b` is an ESC inside an ESC-intermediate sequence
-                        // (`ESC (`, `ESC SP`, ...): the sequence is abandoned
-                        // and the ESC starts a new one, as it does in CSI.
-                        ParserOutcome::FinishedAtEsc => {
-                            self.restart_escape_with(b, &mut data_output, &mut output);
-                        }
-                        ParserOutcome::Invalid(message) => {
-                            // All invalid sequences emit `TerminalOutput::Invalid` here.
-                            output.push(TerminalOutput::Invalid);
-                            debug!(
-                                "Invalid ANSI sequence: {}; recent={}",
-                                message,
-                                self.current_trace_escaped()
-                            );
-                            self.inner = ParserInner::Empty;
-                        }
-                    }
-                }
-                ParserInner::Dcs(parser) => {
-                    let outcome = if self.string_utf8.is_c1_st(b, self.s8c1t_mode) {
-                        parser.terminate_c1_st(&mut output)
-                    } else {
-                        parser.dcs_parser_inner(b, &mut output)
-                    };
-                    // A DCS body is always content (sixel, a tmux-wrapped
-                    // clipboard write, ...), so none of it stays in the trace,
-                    // whichever sequence fails next.
-                    self.redact_ended_string(StringLabel::Dcs, &outcome);
-                    match outcome {
-                        ParserOutcome::Finished => {
-                            self.inner = ParserInner::Empty;
-                        }
-                        ParserOutcome::FinishedAtEsc
-                            if limit == PushLimit::ThroughTmuxPassthrough
-                                && output[emitted_from..].iter().any(is_tmux_passthrough) =>
+                match &mut self.inner {
+                    ParserInner::Empty => {
+                        if self
+                            .ansi_parser_inner_empty(b, &mut data_output, &mut output)
+                            .is_err()
                         {
-                            // A bare ESC ended a `DCS tmux;` wrapper. Its payload
-                            // may change the parser's mode, so the ESC stays
-                            // pending and `b`, its second byte, is left for the
-                            // caller to feed again once the payload is applied
-                            // (`resume_pending_escape` picks the escape table).
-                            // The caller feeds `b` again and it is traced then,
-                            // so it leaves the trace now rather than twice.
-                            self.seq_trace.drop_last_byte();
+                            continue;
+                        }
+
+                        data_output.push(b);
+                    }
+                    ParserInner::Escape => {
+                        self.ansiparser_inner_escape(b, &mut data_output, &mut output);
+                    }
+                    ParserInner::Standard(parser) => {
+                        match parser.standard_parser_inner(b, &mut output) {
+                            ParserOutcome::Finished => {
+                                self.inner = ParserInner::Empty;
+                                if output[emitted_from..].contains(&TerminalOutput::Invalid) {
+                                    debug!(
+                                        "Invalid ANSI sequence; recent={}",
+                                        self.current_trace_escaped()
+                                    );
+                                }
+                            }
+                            ParserOutcome::Continue => (),
+                            // we cannot hit this branch right now because the standard parser does not return ParserOutcome::InvalidParserFailure
+                            ParserOutcome::InvalidParserFailure(_message) => unreachable!(),
+                            // `b` is an ESC inside an ESC-intermediate sequence
+                            // (`ESC (`, `ESC SP`, ...): the sequence is abandoned
+                            // and the ESC starts a new one, as it does in CSI.
+                            ParserOutcome::FinishedAtEsc => {
+                                self.restart_escape_with(b, &mut data_output, &mut output);
+                            }
+                            ParserOutcome::Invalid(message) => {
+                                // All invalid sequences emit `TerminalOutput::Invalid` here.
+                                output.push(TerminalOutput::Invalid);
+                                debug!(
+                                    "Invalid ANSI sequence: {}; recent={}",
+                                    message,
+                                    self.current_trace_escaped()
+                                );
+                                self.inner = ParserInner::Empty;
+                            }
+                        }
+                    }
+                    ParserInner::Dcs(parser) => {
+                        let outcome = if self.string_utf8.is_c1_st(b, self.s8c1t_mode) {
+                            parser.terminate_c1_st(&mut output)
+                        } else {
+                            parser.dcs_parser_inner(b, &mut output)
+                        };
+                        // A DCS body is always content (sixel, a tmux-wrapped
+                        // clipboard write, ...), so none of it stays in the trace,
+                        // whichever sequence fails next.
+                        self.redact_ended_string(StringLabel::Dcs, &outcome);
+                        match outcome {
+                            ParserOutcome::Finished => {
+                                self.inner = ParserInner::Empty;
+                            }
+                            ParserOutcome::FinishedAtEsc
+                                if limit == PushLimit::ThroughTmuxPassthrough
+                                    && output[emitted_from..].iter().any(is_tmux_passthrough) =>
+                            {
+                                // A bare ESC ended a `DCS tmux;` wrapper. Its payload
+                                // may change the parser's mode, so the ESC stays
+                                // pending and `b`, its second byte, is left for the
+                                // caller to feed again once the payload is applied
+                                // (`resume_pending_escape` picks the escape table).
+                                // The caller feeds `b` again and it is traced then,
+                                // so it leaves the trace now rather than twice.
+                                self.seq_trace.drop_last_byte();
+                                self.inner = ParserInner::Escape;
+                                self.string_utf8 = Utf8Tracker::NONE;
+                                consumed = start.saturating_add(offset);
+                                for emitted in &output[emitted_from..] {
+                                    apply_parser_mode_change(
+                                        emitted,
+                                        &mut self.vt52_mode,
+                                        &mut self.s8c1t_mode,
+                                    );
+                                }
+                                break 'segments;
+                            }
+                            ParserOutcome::FinishedAtEsc => {
+                                self.restart_escape_with(b, &mut data_output, &mut output);
+                            }
+                            ParserOutcome::Continue => (),
+                            ParserOutcome::Invalid(_) | ParserOutcome::InvalidParserFailure(_) => {
+                                output.push(TerminalOutput::Invalid);
+                                self.inner = ParserInner::Empty;
+                            }
+                        }
+                    }
+                    ParserInner::Apc(parser) => {
+                        let outcome = if self.string_utf8.is_c1_st(b, self.s8c1t_mode) {
+                            parser.terminate_c1_st(&mut output)
+                        } else {
+                            parser.apc_parser_inner(b, &mut output)
+                        };
+                        // An APC body is always content (kitty graphics, with
+                        // base64 data and file paths), so none of it stays in the
+                        // trace.
+                        self.redact_ended_string(StringLabel::Apc, &outcome);
+                        match outcome {
+                            ParserOutcome::Finished => {
+                                self.inner = ParserInner::Empty;
+                            }
+                            ParserOutcome::FinishedAtEsc => {
+                                self.restart_escape_with(b, &mut data_output, &mut output);
+                            }
+                            ParserOutcome::Continue => (),
+                            ParserOutcome::Invalid(_) | ParserOutcome::InvalidParserFailure(_) => {
+                                output.push(TerminalOutput::Invalid);
+                                self.inner = ParserInner::Empty;
+                            }
+                        }
+                    }
+                    ParserInner::Csi(parser) => {
+                        // ECMA-48 §5.5: C0 control characters received during a
+                        // control sequence are executed immediately; the control
+                        // sequence continues parsing afterwards.
+                        // ESC (0x1B) is special: it aborts the current CSI and
+                        // starts a new escape sequence.
+                        if b == 0x1B {
+                            self.recycle_csi_buffers();
                             self.inner = ParserInner::Escape;
-                            self.string_utf8 = Utf8Tracker::NONE;
-                            consumed = index;
-                            for emitted in &output[emitted_from..] {
-                                apply_parser_mode_change(
-                                    emitted,
-                                    &mut self.vt52_mode,
-                                    &mut self.s8c1t_mode,
-                                );
-                            }
-                            break;
+                            continue;
                         }
-                        ParserOutcome::FinishedAtEsc => {
-                            self.restart_escape_with(b, &mut data_output, &mut output);
+                        if b < 0x20 {
+                            // Execute C0 control inline; CSI parsing continues.
+                            let _ = self.ansi_parser_inner_empty(b, &mut data_output, &mut output);
+                            continue;
                         }
-                        ParserOutcome::Continue => (),
-                        ParserOutcome::Invalid(_) | ParserOutcome::InvalidParserFailure(_) => {
-                            output.push(TerminalOutput::Invalid);
-                            self.inner = ParserInner::Empty;
-                        }
-                    }
-                }
-                ParserInner::Apc(parser) => {
-                    let outcome = if self.string_utf8.is_c1_st(b, self.s8c1t_mode) {
-                        parser.terminate_c1_st(&mut output)
-                    } else {
-                        parser.apc_parser_inner(b, &mut output)
-                    };
-                    // An APC body is always content (kitty graphics, with
-                    // base64 data and file paths), so none of it stays in the
-                    // trace.
-                    self.redact_ended_string(StringLabel::Apc, &outcome);
-                    match outcome {
-                        ParserOutcome::Finished => {
-                            self.inner = ParserInner::Empty;
-                        }
-                        ParserOutcome::FinishedAtEsc => {
-                            self.restart_escape_with(b, &mut data_output, &mut output);
-                        }
-                        ParserOutcome::Continue => (),
-                        ParserOutcome::Invalid(_) | ParserOutcome::InvalidParserFailure(_) => {
-                            output.push(TerminalOutput::Invalid);
-                            self.inner = ParserInner::Empty;
-                        }
-                    }
-                }
-                ParserInner::Csi(parser) => {
-                    // ECMA-48 §5.5: C0 control characters received during a
-                    // control sequence are executed immediately; the control
-                    // sequence continues parsing afterwards.
-                    // ESC (0x1B) is special: it aborts the current CSI and
-                    // starts a new escape sequence.
-                    if b == 0x1B {
-                        self.recycle_csi_buffers();
-                        self.inner = ParserInner::Escape;
-                        continue;
-                    }
-                    if b < 0x20 {
-                        // Execute C0 control inline; CSI parsing continues.
-                        let _ = self.ansi_parser_inner_empty(b, &mut data_output, &mut output);
-                        continue;
-                    }
 
-                    match parser.ansiparser_inner_csi(b, &mut output) {
-                        ParserOutcome::Finished => {
-                            self.recycle_csi_buffers();
-                            self.inner = ParserInner::Empty;
-                            if output[emitted_from..].contains(&TerminalOutput::Invalid) {
+                        match parser.ansiparser_inner_csi(b, &mut output) {
+                            ParserOutcome::Finished => {
+                                self.recycle_csi_buffers();
+                                self.inner = ParserInner::Empty;
+                                if output[emitted_from..].contains(&TerminalOutput::Invalid) {
+                                    debug!(
+                                        "Invalid ANSI sequence; recent={}",
+                                        self.current_trace_escaped()
+                                    );
+                                }
+                            }
+                            ParserOutcome::Continue => (),
+                            // CSI aborts on ESC above and never returns this;
+                            // handled for completeness rather than as a panic path.
+                            ParserOutcome::FinishedAtEsc => {
+                                self.recycle_csi_buffers();
+                                self.restart_escape_with(b, &mut data_output, &mut output);
+                            }
+                            ParserOutcome::InvalidParserFailure(message) => {
                                 debug!(
-                                    "Invalid ANSI sequence; recent={}",
+                                    "Invalid ANSI sequence: {}; recent={}",
+                                    message,
                                     self.current_trace_escaped()
                                 );
+                                self.recycle_csi_buffers();
+                                self.inner = ParserInner::Empty;
+                                output.push(TerminalOutput::Invalid);
                             }
-                        }
-                        ParserOutcome::Continue => (),
-                        // CSI aborts on ESC above and never returns this;
-                        // handled for completeness rather than as a panic path.
-                        ParserOutcome::FinishedAtEsc => {
-                            self.recycle_csi_buffers();
-                            self.restart_escape_with(b, &mut data_output, &mut output);
-                        }
-                        ParserOutcome::InvalidParserFailure(message) => {
-                            debug!(
-                                "Invalid ANSI sequence: {}; recent={}",
-                                message,
-                                self.current_trace_escaped()
-                            );
-                            self.recycle_csi_buffers();
-                            self.inner = ParserInner::Empty;
-                            output.push(TerminalOutput::Invalid);
-                        }
-                        ParserOutcome::Invalid(message) => {
-                            debug!(
-                                "Invalid ANSI sequence: {}; recent={}",
-                                message,
-                                self.current_trace_escaped()
-                            );
-                            self.recycle_csi_buffers();
-                            self.inner = ParserInner::Empty;
-                            output.push(TerminalOutput::Invalid);
-                        }
-                    }
-                }
-                ParserInner::Osc(parser) => {
-                    let outcome = if self.string_utf8.is_c1_st(b, self.s8c1t_mode) {
-                        parser.terminate_c1_st(&mut output)
-                    } else {
-                        parser.ansiparser_inner_osc(b, &mut output)
-                    };
-                    // An OSC body is content unless its number is structural,
-                    // so its bytes leave the trace as the sequence ends, before
-                    // any diagnostic can render them.
-                    if !matches!(outcome, ParserOutcome::Continue)
-                        && let Some(label) = parser.trace_redaction()
-                    {
-                        self.redact_ended_string(StringLabel::Osc(label), &outcome);
-                    }
-                    match outcome {
-                        ParserOutcome::Finished => {
-                            self.inner = ParserInner::Empty;
-                            if output[emitted_from..].contains(&TerminalOutput::Invalid) {
+                            ParserOutcome::Invalid(message) => {
                                 debug!(
-                                    "Invalid ANSI sequence; recent={}",
+                                    "Invalid ANSI sequence: {}; recent={}",
+                                    message,
                                     self.current_trace_escaped()
                                 );
+                                self.recycle_csi_buffers();
+                                self.inner = ParserInner::Empty;
+                                output.push(TerminalOutput::Invalid);
                             }
                         }
-                        ParserOutcome::FinishedAtEsc => {
-                            self.restart_escape_with(b, &mut data_output, &mut output);
+                    }
+                    ParserInner::Osc(parser) => {
+                        let outcome = if self.string_utf8.is_c1_st(b, self.s8c1t_mode) {
+                            parser.terminate_c1_st(&mut output)
+                        } else {
+                            parser.ansiparser_inner_osc(b, &mut output)
+                        };
+                        // An OSC body is content unless its number is structural,
+                        // so its bytes leave the trace as the sequence ends, before
+                        // any diagnostic can render them.
+                        if !matches!(outcome, ParserOutcome::Continue)
+                            && let Some(label) = parser.trace_redaction()
+                        {
+                            self.redact_ended_string(StringLabel::Osc(label), &outcome);
                         }
-                        ParserOutcome::Continue => (),
-                        // we cannot hit this branch right now because the osc parser does not return ParserOutcome::InvalidParserFailure
-                        ParserOutcome::InvalidParserFailure(_message) => unreachable!(),
-                        ParserOutcome::Invalid(message) => {
-                            // All invalid sequences emit `TerminalOutput::Invalid` here.
-                            output.push(TerminalOutput::Invalid);
-                            debug!(
-                                "Invalid ANSI sequence: {}; recent={}",
-                                message,
-                                self.current_trace_escaped()
-                            );
-                            self.inner = ParserInner::Empty;
+                        match outcome {
+                            ParserOutcome::Finished => {
+                                self.inner = ParserInner::Empty;
+                                if output[emitted_from..].contains(&TerminalOutput::Invalid) {
+                                    debug!(
+                                        "Invalid ANSI sequence; recent={}",
+                                        self.current_trace_escaped()
+                                    );
+                                }
+                            }
+                            ParserOutcome::FinishedAtEsc => {
+                                self.restart_escape_with(b, &mut data_output, &mut output);
+                            }
+                            ParserOutcome::Continue => {
+                                // `b` emitted nothing and the parser is still in
+                                // the OSC state, so a run of plain body bytes
+                                // right after it emits nothing and changes no
+                                // mode either: take it in one step and resume
+                                // after it. Skipping this iteration's end checks
+                                // is correct: nothing was emitted, no mode
+                                // changed, and the parser is still in a string
+                                // state, so the UTF-8 reset does not apply.
+                                let after = start.saturating_add(offset).saturating_add(1);
+                                let run =
+                                    self.take_osc_run(incoming.get(after..).unwrap_or_default());
+                                if run > 0 {
+                                    start = after.saturating_add(run);
+                                    continue 'segments;
+                                }
+                            }
+                            // we cannot hit this branch right now because the osc parser does not return ParserOutcome::InvalidParserFailure
+                            ParserOutcome::InvalidParserFailure(_message) => unreachable!(),
+                            ParserOutcome::Invalid(message) => {
+                                // All invalid sequences emit `TerminalOutput::Invalid` here.
+                                output.push(TerminalOutput::Invalid);
+                                debug!(
+                                    "Invalid ANSI sequence: {}; recent={}",
+                                    message,
+                                    self.current_trace_escaped()
+                                );
+                                self.inner = ParserInner::Empty;
+                            }
                         }
                     }
-                }
-                ParserInner::Vt52Escape => {
-                    push_data_if_non_empty(&mut data_output, &mut output);
-                    self.handle_vt52_escape(b, &mut data_output, &mut output);
-                }
-                ParserInner::Vt52CursorAddress(row_opt) => {
-                    push_data_if_non_empty(&mut data_output, &mut output);
-                    match row_opt {
-                        None => {
-                            // First parameter byte: row
-                            *row_opt = Some(b);
-                        }
-                        Some(row_byte) => {
-                            // Second parameter byte: col — emit the cursor position.
-                            // Both are offset by 0x20; 1-indexed for SetCursorPos.
-                            let row = usize::from(row_byte.saturating_sub(0x1F));
-                            let col = usize::from(b.saturating_sub(0x1F));
-                            output.push(TerminalOutput::SetCursorPos {
-                                x: Some(col),
-                                y: Some(row),
-                            });
-                            self.inner = ParserInner::Empty;
+                    ParserInner::Vt52Escape => {
+                        push_data_if_non_empty(&mut data_output, &mut output);
+                        self.handle_vt52_escape(b, &mut data_output, &mut output);
+                    }
+                    ParserInner::Vt52CursorAddress(row_opt) => {
+                        push_data_if_non_empty(&mut data_output, &mut output);
+                        match row_opt {
+                            None => {
+                                // First parameter byte: row
+                                *row_opt = Some(b);
+                            }
+                            Some(row_byte) => {
+                                // Second parameter byte: col — emit the cursor position.
+                                // Both are offset by 0x20; 1-indexed for SetCursorPos.
+                                let row = usize::from(row_byte.saturating_sub(0x1F));
+                                let col = usize::from(b.saturating_sub(0x1F));
+                                output.push(TerminalOutput::SetCursorPos {
+                                    x: Some(col),
+                                    y: Some(row),
+                                });
+                                self.inner = ParserInner::Empty;
+                            }
                         }
                     }
+                    ParserInner::Vt52Ignore => {
+                        self.handle_vt52_ignore(b, &mut data_output, &mut output);
+                    }
+                    ParserInner::Vt52NonAscii { table, prefix } => {
+                        let (table, prefix) = (*table, *prefix);
+                        self.vt52_non_ascii_byte(table, prefix, b, &mut data_output, &mut output);
+                    }
                 }
-                ParserInner::Vt52Ignore => {
-                    self.handle_vt52_ignore(b, &mut data_output, &mut output);
-                }
-                ParserInner::Vt52NonAscii { table, prefix } => {
-                    let (table, prefix) = (*table, *prefix);
-                    self.vt52_non_ascii_byte(table, prefix, b, &mut data_output, &mut output);
-                }
-            }
 
-            if !matches!(
-                self.inner,
-                ParserInner::Osc(_) | ParserInner::Dcs(_) | ParserInner::Apc(_)
-            ) {
-                self.string_utf8 = Utf8Tracker::NONE;
-            }
+                if !matches!(
+                    self.inner,
+                    ParserInner::Osc(_) | ParserInner::Dcs(_) | ParserInner::Apc(_)
+                ) {
+                    self.string_utf8 = Utf8Tracker::NONE;
+                }
 
-            // A mode change (S8C1T/S7C1T, DECANM, RIS) must govern the next
-            // byte of this same read, not the next read, so the parser applies
-            // it here, as it emits the output.  The `continue` paths above
-            // emit only C0 / C1 controls, none of which change a mode.
-            let mut tmux_passthrough_ended = false;
-            for emitted in &output[emitted_from..] {
-                apply_parser_mode_change(emitted, &mut self.vt52_mode, &mut self.s8c1t_mode);
-                tmux_passthrough_ended |=
-                    limit == PushLimit::ThroughTmuxPassthrough && is_tmux_passthrough(emitted);
+                // A mode change (S8C1T/S7C1T, DECANM, RIS) must govern the next
+                // byte of this same read, not the next read, so the parser applies
+                // it here, as it emits the output.  The `continue` paths above
+                // emit only C0 / C1 controls, none of which change a mode.
+                let mut tmux_passthrough_ended = false;
+                for emitted in &output[emitted_from..] {
+                    apply_parser_mode_change(emitted, &mut self.vt52_mode, &mut self.s8c1t_mode);
+                    tmux_passthrough_ended |=
+                        limit == PushLimit::ThroughTmuxPassthrough && is_tmux_passthrough(emitted);
+                }
+                if tmux_passthrough_ended {
+                    consumed = start.saturating_add(offset).saturating_add(1);
+                    break 'segments;
+                }
             }
-            if tmux_passthrough_ended {
-                consumed = index + 1;
-                break;
-            }
+            break;
         }
 
         // Flush any accumulated data
