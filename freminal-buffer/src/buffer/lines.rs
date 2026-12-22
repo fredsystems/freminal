@@ -76,10 +76,10 @@ impl Buffer {
     }
 
     /// `cols` of `row`, widened to whole wide glyphs: a start on a filler
-    /// moves back to its head, and an end on a filler moves on past it. ICH and
-    /// DCH blank or move a glyph they cut whole, so what they touch is the
-    /// widened range.
-    fn glyph_aligned_span(
+    /// moves back to its head, and an end on a filler moves on past it. ICH,
+    /// DCH, ECH, EL and ED blank or move a glyph they cut whole, so what they
+    /// touch is the widened range.
+    pub(super) fn glyph_aligned_span(
         &self,
         row: usize,
         cols: std::ops::Range<usize>,
@@ -97,6 +97,18 @@ impl Buffer {
             end += 1;
         }
         start..end.max(start)
+    }
+
+    /// Delete the sixel and iTerm2 placements over `col_span` columns of text
+    /// written at `col`, widened to whole wide glyphs. An empty span writes
+    /// nothing on the row (a wide cluster that wraps instead), so it touches
+    /// no placement.
+    pub(super) fn clear_images_under_text(&mut self, row: usize, col: usize, col_span: usize) {
+        if col_span == 0 {
+            return;
+        }
+        let touched = self.glyph_aligned_span(row, col..col.saturating_add(col_span));
+        self.clear_images_overwritten_by_text(row, touched.start, touched.len());
     }
 
     /// Move the cursor to the left margin (column 0 while DECLRMM is off), as
@@ -741,7 +753,8 @@ impl Buffer {
         let row = self.cursor.pos.y;
         let col = self.cursor.pos.x;
 
-        if row >= self.rows.len() || self.cursor_margin_column() == MarginColumn::Outside {
+        if n == 0 || row >= self.rows.len() || self.cursor_margin_column() == MarginColumn::Outside
+        {
             return;
         }
 
@@ -753,6 +766,10 @@ impl Buffer {
         } else {
             self.width
         };
+        // At or past the right margin (a pending wrap) nothing shifts.
+        if col >= right {
+            return;
+        }
         let touched = self.glyph_aligned_span(row, col..right);
         self.delete_overwritten_placements(&TouchedCells::in_rows(row..row + 1, touched));
 
@@ -767,7 +784,7 @@ impl Buffer {
                 col,
                 n,
                 &tag,
-                (self.scroll_region_left, self.scroll_region_right + 1),
+                self.scroll_region_right + 1,
             );
         } else {
             self.rows[row].insert_spaces_at(col, n, &tag);
@@ -792,27 +809,29 @@ impl Buffer {
         let row = self.cursor.pos.y;
         let col = self.cursor.pos.x;
 
-        if row >= self.rows.len() || self.cursor_margin_column() == MarginColumn::Outside {
-            // No such row, or the cursor is outside the margins: nothing to
-            // delete.
+        if n == 0 || row >= self.rows.len() || self.cursor_margin_column() == MarginColumn::Outside
+        {
+            // Nothing to delete: no cells asked for, no such row, or the
+            // cursor is outside the margins.
             return;
         }
-
-        // Delete the sixel and iTerm2 placements over the cells being
-        // deleted.
-        let end_col = if self.declrmm_enabled == Declrmm::Enabled {
-            col.saturating_add(n).min(self.scroll_region_right + 1)
-        } else {
-            col.saturating_add(n)
-        };
-        let touched = self.glyph_aligned_span(row, col..end_col);
-        self.delete_overwritten_placements(&TouchedCells::in_rows(row..row + 1, touched));
 
         let right = if self.declrmm_enabled == Declrmm::Enabled {
             self.scroll_region_right + 1
         } else {
             self.width
         };
+        // At or past the right margin (a pending wrap) nothing shifts.
+        if col >= right {
+            return;
+        }
+
+        // Delete the sixel and iTerm2 placements over the cells being
+        // deleted.
+        let end_col = col.saturating_add(n).min(right);
+        let touched = self.glyph_aligned_span(row, col..end_col);
+        self.delete_overwritten_placements(&TouchedCells::in_rows(row..row + 1, touched));
+
         // A glyph that straddles the right margin is blanked whole, the half
         // outside the margin too, so the placements over it go as well.
         if self.declrmm_enabled == Declrmm::Enabled
@@ -832,7 +851,7 @@ impl Buffer {
             self.rows[row].delete_cells_at_with_right_limit(
                 col,
                 n,
-                (self.scroll_region_left, self.scroll_region_right + 1),
+                self.scroll_region_right + 1,
                 &tag,
             );
         } else {
@@ -926,7 +945,10 @@ mod line_feed_row_reuse_tests {
 mod declrmm_wide_glyph_tests {
     //! ICH and DCH with left/right margins set keep wide glyphs whole.
 
-    use freminal_common::buffer_states::{modes::declrmm::Declrmm, tchar::TChar};
+    use freminal_common::{
+        buffer_states::{cursor::StateColors, modes::declrmm::Declrmm, tchar::TChar},
+        colors::TerminalColor,
+    };
 
     use crate::{
         buffer::Buffer,
@@ -949,29 +971,30 @@ mod declrmm_wide_glyph_tests {
     }
 
     #[test]
-    fn dch_on_a_wide_head_with_margins_removes_the_whole_glyph() {
+    fn dch_on_a_wide_head_with_margins_blanks_the_glyph_and_deletes_one_column() {
         let mut buf = buffer_with_margins();
         buf.set_cursor_pos(Some(1), Some(0));
         buf.delete_chars(1);
-        // a, 文 and x are what is left, no filler without its head.
+        // 中 is blanked and one column goes, so 文 moves exactly one column
+        // and its head is on column 2.
         assert_eq!(
             roles(&buf),
             [
+                CellRole::Narrow,
                 CellRole::Narrow,
                 CellRole::WideHead,
                 CellRole::WideContinuation,
                 CellRole::Narrow
             ]
         );
-        assert_eq!(buf.rows()[0].cells()[1].tchar(), &TChar::from('文'));
+        assert_eq!(buf.rows()[0].cells()[2].tchar(), &TChar::from('文'));
     }
 
     #[test]
-    fn ich_on_a_continuation_with_margins_keeps_the_glyph_whole() {
+    fn dch_on_a_continuation_with_margins_blanks_the_glyph_and_deletes_one_column() {
         let mut buf = buffer_with_margins();
         buf.set_cursor_pos(Some(2), Some(0));
-        buf.insert_spaces(1);
-        // The blank goes in before 中, which moves right with its filler.
+        buf.delete_chars(1);
         assert_eq!(
             roles(&buf),
             [
@@ -979,11 +1002,88 @@ mod declrmm_wide_glyph_tests {
                 CellRole::Narrow,
                 CellRole::WideHead,
                 CellRole::WideContinuation,
+                CellRole::Narrow
+            ]
+        );
+    }
+
+    #[test]
+    fn dch_ending_inside_a_glyph_with_margins_blanks_it_and_deletes_the_count() {
+        // Two columns from column 0 of `a中b` end on 中's continuation.
+        let mut buf = Buffer::new(10, 3);
+        let text: Vec<TChar> = "a中b".chars().map(TChar::from).collect();
+        buf.insert_text(&text);
+        buf.set_declrmm(Declrmm::Enabled);
+        buf.set_left_right_margins(1, 8);
+        buf.set_cursor_pos(Some(0), Some(0));
+        buf.delete_chars(2);
+        assert!(roles(&buf).iter().all(|role| *role == CellRole::Narrow));
+        assert_eq!(buf.rows()[0].cells()[1].tchar(), &TChar::Ascii(b'b'));
+    }
+
+    #[test]
+    fn dch_on_a_cut_glyph_with_margins_blanks_with_the_erase_tag() {
+        let mut buf = buffer_with_margins();
+        buf.set_cursor_pos(Some(2), Some(0));
+        buf.current_tag.colors = StateColors::default().with_background_color(TerminalColor::Red);
+        buf.delete_chars(1);
+        // The blank left of 文 is half of what was 中.
+        let cell = &buf.rows()[0].cells()[1];
+        assert_eq!(roles(&buf)[1], CellRole::Narrow);
+        assert_eq!(cell.tag().colors.background_color, TerminalColor::Red);
+    }
+
+    #[test]
+    fn ich_on_a_continuation_with_margins_blanks_the_glyph_and_inserts_at_the_cursor() {
+        let mut buf = buffer_with_margins();
+        buf.set_cursor_pos(Some(2), Some(0));
+        buf.insert_spaces(1);
+        // 中 is blanked on both its columns, the inserted blank is a third, and
+        // 文 moves exactly one column.
+        assert_eq!(
+            roles(&buf),
+            [
+                CellRole::Narrow,
+                CellRole::Narrow,
+                CellRole::Narrow,
+                CellRole::Narrow,
                 CellRole::WideHead,
                 CellRole::WideContinuation,
                 CellRole::Narrow
             ]
         );
+    }
+
+    #[test]
+    fn ich_pushing_a_head_into_the_last_margin_column_blanks_it() {
+        // 中 on columns 3 and 4, the margins on columns 0 to 4: one blank in
+        // front of it pushes the head onto the last margin column and its
+        // filler off it.
+        let mut buf = Buffer::new(10, 3);
+        let text: Vec<TChar> = "abc中xy".chars().map(TChar::from).collect();
+        buf.insert_text(&text);
+        buf.set_declrmm(Declrmm::Enabled);
+        buf.set_left_right_margins(1, 5);
+        buf.set_cursor_pos(Some(0), Some(0));
+        buf.insert_spaces(1);
+        assert!(roles(&buf).iter().all(|role| *role == CellRole::Narrow));
+    }
+
+    #[test]
+    fn ich_on_a_continuation_with_margins_blanks_with_the_erase_tag() {
+        let mut buf = buffer_with_margins();
+        buf.set_cursor_pos(Some(2), Some(0));
+        buf.current_tag.colors = StateColors::default().with_background_color(TerminalColor::Red);
+        buf.insert_spaces(1);
+        for col in 1..=3 {
+            let cell = &buf.rows()[0].cells()[col];
+            assert_eq!(roles(&buf)[col], CellRole::Narrow, "column {col}");
+            assert_eq!(
+                cell.tag().colors.background_color,
+                TerminalColor::Red,
+                "column {col}"
+            );
+        }
     }
 }
 
@@ -1197,5 +1297,141 @@ mod left_margin_wide_glyph_tests {
         let mut buf = buffer_with_glyph_across_the_left_margin();
         buf.insert_spaces(1);
         assert_eq!(shape(&buf), "ab___cdefh");
+    }
+}
+
+#[cfg(test)]
+mod dch_wide_glyph_placement_tests {
+    //! DCH deletes the placements over a glyph it blanks, the half outside the
+    //! deleted columns included.
+
+    use std::sync::Arc;
+
+    use freminal_common::buffer_states::{
+        format_tag::FormatTag, kitty_graphics::ImageUsageHint, modes::declrmm::Declrmm,
+        tchar::TChar,
+    };
+
+    use crate::{
+        buffer::{Buffer, images::native_size},
+        image_store::{
+            AnimationControl, ImagePixelFormat, ImageProtocol, InlineImage, next_image_id,
+            next_placement_instance_id,
+        },
+    };
+
+    /// A one-cell sixel image over column 1 of row 0, with `a中b` stored in the
+    /// row beneath it (the glyph's head is column 1, its continuation column 2).
+    fn glyph_under_placement() -> (Buffer, u64) {
+        text_under_placement("a中b", 1)
+    }
+
+    /// A one-cell sixel image over column `placement_col` of row 0, with `text`
+    /// stored in the row beneath it. The image is placed first, as a placement
+    /// overwrites the cells under it.
+    fn text_under_placement(text: &str, placement_col: usize) -> (Buffer, u64) {
+        let mut buf = Buffer::new(10, 4);
+        let image = InlineImage {
+            id: next_image_id(),
+            pixels: Arc::from(vec![0u8; 4]),
+            pixel_format: ImagePixelFormat::Rgba8,
+            width_px: 8,
+            height_px: 16,
+            frames: Vec::new(),
+            root_gap_ms: 0,
+            animation: AnimationControl::default(),
+            usage_hint: ImageUsageHint::Persistent,
+        };
+        let id = image.id;
+        buf.image_store_mut().insert(image);
+        buf.place_image_at(
+            id,
+            0,
+            placement_col,
+            native_size(1, 1),
+            ImageProtocol::Sixel,
+            None,
+            None,
+            0,
+            None,
+            next_placement_instance_id(),
+            None,
+        );
+        let cells: Vec<TChar> = text.chars().map(TChar::from).collect();
+        buf.rows[0].insert_text(0, &cells, &FormatTag::default());
+        assert!(is_placed(&buf, id));
+        (buf, id)
+    }
+
+    /// Row 0 holds `abcdefg中` under a placement over the glyph's head at
+    /// column 7, with the right margin at column 7 so the glyph straddles it
+    /// (its continuation is column 8). The cursor is the pending-wrap position
+    /// one past the margin, column 8.
+    fn glyph_across_the_right_margin_with_a_pending_wrap() -> (Buffer, u64) {
+        let (mut buf, id) = text_under_placement("abcdefg中", 7);
+        buf.set_declrmm(Declrmm::Enabled);
+        buf.set_left_right_margins(1, 8);
+        buf.cursor.pos.y = 0;
+        buf.cursor.pos.x = 8;
+        assert_eq!(buf.pending_wrap_column(0, 8), Some(7));
+        (buf, id)
+    }
+
+    #[test]
+    fn ich_at_a_pending_wrap_leaves_a_placement_over_a_glyph_across_the_margin() {
+        let (mut buf, id) = glyph_across_the_right_margin_with_a_pending_wrap();
+        buf.insert_spaces(1);
+        assert!(is_placed(&buf, id), "no cell changed");
+        assert_eq!(buf.rows[0].resolve_cell(7).tchar(), &TChar::from('中'));
+        assert!(buf.rows[0].resolve_cell(8).is_continuation());
+    }
+
+    #[test]
+    fn dch_at_a_pending_wrap_leaves_a_placement_over_a_glyph_across_the_margin() {
+        let (mut buf, id) = glyph_across_the_right_margin_with_a_pending_wrap();
+        buf.delete_chars(1);
+        assert!(is_placed(&buf, id), "no cell changed");
+        assert_eq!(buf.rows[0].resolve_cell(7).tchar(), &TChar::from('中'));
+        assert!(buf.rows[0].resolve_cell(8).is_continuation());
+    }
+
+    fn is_placed(buf: &Buffer, id: u64) -> bool {
+        buf.placements().iter().any(|p| p.key.image_id == id)
+    }
+
+    #[test]
+    fn a_placement_over_the_blanked_head_is_deleted_by_dch_on_the_continuation() {
+        let (mut buf, id) = glyph_under_placement();
+        buf.set_cursor_pos(Some(2), Some(0));
+        buf.delete_chars(1);
+        assert!(!is_placed(&buf, id));
+    }
+
+    #[test]
+    fn a_placement_over_the_blanked_head_is_deleted_by_dch_ending_on_the_continuation() {
+        let (mut buf, id) = glyph_under_placement();
+        buf.set_cursor_pos(Some(0), Some(0));
+        buf.delete_chars(2);
+        assert!(!is_placed(&buf, id));
+    }
+
+    #[test]
+    fn dch_of_zero_cells_on_a_continuation_leaves_the_placement_and_row() {
+        let (mut buf, id) = glyph_under_placement();
+        buf.set_cursor_pos(Some(2), Some(0));
+        buf.delete_chars(0);
+        assert!(is_placed(&buf, id));
+        assert_eq!(buf.rows[0].resolve_cell(1).tchar(), &TChar::from('中'));
+        assert!(buf.rows[0].resolve_cell(2).is_continuation());
+    }
+
+    #[test]
+    fn ich_of_zero_cells_leaves_the_placement_and_row() {
+        let (mut buf, id) = glyph_under_placement();
+        buf.set_cursor_pos(Some(2), Some(0));
+        buf.insert_spaces(0);
+        assert!(is_placed(&buf, id));
+        assert_eq!(buf.rows[0].resolve_cell(1).tchar(), &TChar::from('中'));
+        assert!(buf.rows[0].resolve_cell(2).is_continuation());
     }
 }

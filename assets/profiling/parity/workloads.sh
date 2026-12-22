@@ -9,15 +9,16 @@ readonly PARITY_SYSTEM_BASH="/run/current-system/sw/bin/bash"
 declare -gx PARITY_NEW_WINDOW_ADDRESS=''
 declare -gx PARITY_NEW_WINDOW_PID=''
 
-# OSC 133 byte sequences for the sustained-output-marked workload. Freminal
-# only records a prompt row and command block for markers tagged
-# `freminal=1;fid=<id>` (freminal-common `parse_ftcs_params`); WezTerm and
-# Ghostty ignore the extra key=value options. These printf formats are the
-# single source of truth: a unit test in freminal-terminal-emulator reads this
-# file and replays exactly these bytes, so changing them here without updating
-# that test fails `cargo test`. `%d` is the per-burst command id.
-readonly PARITY_MARKED_PROMPT_FORMAT='\033]133;A;freminal=1;fid=%d\007Parity prompt>\033]133;B;freminal=1;fid=%d\007\033]133;C;freminal=1;fid=%d\007'
-readonly PARITY_MARKED_FINISH_FORMAT='\033]133;D;0;freminal=1;fid=%d\007'
+# OSC 133 byte sequences for the sustained-output-marked workload. The markers
+# carry `aid=freminal-<n>`, the identifier freminal's own shell integration
+# uses (freminal-common `parse_ftcs_params`), so they stay freminal's own even
+# where another integration is running in the pane; WezTerm and Ghostty ignore
+# the extra key=value options. These printf formats are the single source of
+# truth: a unit test in freminal-terminal-emulator reads this file and replays
+# exactly these bytes, so changing them here without updating that test fails
+# `cargo test`. `%d` is the per-burst command id.
+readonly PARITY_MARKED_PROMPT_FORMAT='\033]133;A;aid=freminal-%d\007Parity prompt>\033]133;B;aid=freminal-%d\007\033]133;C;aid=freminal-%d\007'
+readonly PARITY_MARKED_FINISH_FORMAT='\033]133;D;0;aid=freminal-%d\007'
 
 # Workload tools resolve from the BTOP_BIN, HTOP_BIN and WATCH_BIN variables the
 # runner sets from pins.sh (or from the environment), never from PATH, so a

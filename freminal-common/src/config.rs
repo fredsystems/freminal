@@ -1127,12 +1127,11 @@ pub struct ShellIntegrationConfig {
     /// there.  Has no effect unless `set_term_program` is also `true`, and
     /// applies to panes spawned after the change.
     pub sudo_preserve_terminfo: bool,
-    /// When `true`, a shell-integration command-end marker (OSC 133 `D`
-    /// carrying freminal's own `freminal=1;fid=` tag) that closes an open
-    /// command block turns off the input-reporting modes a crashed or killed
-    /// program can leave on, so they do not print garbage at the prompt:
-    /// mouse tracking and encoding, focus reporting (`?1004`), the kitty
-    /// keyboard flags on both screens, modifyOtherKeys, in-band resize
+    /// When `true`, closing a command block (an OSC 133 `D` marker, or the
+    /// next prompt starting) turns off the input-reporting modes a crashed or
+    /// killed program can leave on, so they do not print garbage at the
+    /// prompt: mouse tracking and encoding, focus reporting (`?1004`), the
+    /// kitty keyboard flags on both screens, modifyOtherKeys, in-band resize
     /// (`?2048`) and the application escape key (`?7727`).  Bracketed paste,
     /// DECCKM, keypad mode, DECBKM and alternate scroll are left alone.
     ///
@@ -1496,8 +1495,8 @@ pub struct NotificationsConfig {
     /// - `{command}` — the command text (or `Command` if it scrolled out
     ///   of the buffer before extraction);
     /// - `{duration}` — human-readable elapsed time (e.g. `3s`, `2m15s`);
-    /// - `{exit_code}` — the numeric exit code, or `?` when the shell
-    ///   omitted it;
+    /// - `{exit_code}` — the numeric exit code, or `?` when there is no number
+    ///   (the shell omitted it, or reported a failure without one);
     /// - `{cwd}` — the working directory captured at prompt start, or an
     ///   empty string when unknown;
     /// - `{tab_name}` — the display name of the tab the command ran in.

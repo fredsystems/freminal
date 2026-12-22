@@ -465,9 +465,10 @@ pub struct TerminalSnapshot {
     /// input, or command output region.
     pub ftcs_state: FtcsState,
 
-    /// Exit code from the most recent `OSC 133 ; D` marker, if any.
-    ///
-    /// The GUI can use this to display command success/failure indicators.
+    /// The exit code number to show for the most recent `OSC 133 ; D` marker,
+    /// if any.  It is the number, not the outcome: `err=0` gives `Some(0)` for
+    /// a command that failed, and a non-numeric `err=` gives `None` for one
+    /// that failed too.  The outcome is the command block's `status()`.
     pub last_exit_code: Option<i32>,
 
     /// Logical row numbers where OSC 133 prompt-start markers fired.

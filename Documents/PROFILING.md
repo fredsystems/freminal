@@ -748,20 +748,21 @@ prompts and command blocks, and every 25th burst idles for 0.15 s instead of
 compaction and compression engage. All three terminals receive identical
 bytes; the shell, not `wtype`, expands the `\033` and `\007` escapes.
 
-Freminal only honours an OSC 133 `A`/`B`/`C`/`D` marker tagged
-`freminal=1;fid=<id>` (`parse_ftcs_params`), so the workload emits
-`133;A;freminal=1;fid=$n`, `133;B;freminal=1;fid=$n`,
-`133;C;freminal=1;fid=$n` and `133;D;0;freminal=1;fid=$n`, with `$n` the burst
-counter. An earlier revision emitted bare `133;A` and friends, which Freminal
-silently ignored: it recorded no prompt row and no command block, so the
-"marked" samples were plain `sustained-output` under another name. The printf
-formats live in `workloads.sh` (`PARITY_MARKED_PROMPT_FORMAT` and
-`PARITY_MARKED_FINISH_FORMAT`); the integration test
+The workload's markers carry `aid=freminal-<n>`, the identifier freminal's
+own shell integration uses, so Freminal treats them as its own and keeps
+building their command blocks even if another integration marks the pane too:
+it emits `133;A;aid=freminal-$n`, `133;B;aid=freminal-$n`,
+`133;C;aid=freminal-$n` and `133;D;0;aid=freminal-$n`, with `$n` the burst
+counter. Markers without that prefix would also record blocks, but only until
+freminal's own markers appear in the pane, so the prefix keeps the measured
+work independent of what else the pane runs. The printf formats live in
+`workloads.sh` (`PARITY_MARKED_PROMPT_FORMAT` and `PARITY_MARKED_FINISH_FORMAT`);
+the integration test
 `freminal-terminal-emulator/tests/parity_marked_workload.rs` reads that file,
 expands exactly those formats, replays the bytes through a headless emulator
 and asserts that every burst yields a prompt row and a finished command block
-with exit code 0, so the workload cannot regress to untagged marks without
-failing `cargo test`. The peers tolerate the extra options: Ghostty's OSC 133
+with exit code 0, so the workload cannot drift from what the emulator records
+without failing `cargo test`. The peers tolerate the extra options: Ghostty's OSC 133
 parser reads options by key and ignores unknown or malformed ones; WezTerm
 ignores unknown `key=value` options on `A`, `C` and `D`, but treats a `B`
 that carries any parameter as an unrecognised sequence (it is dropped without

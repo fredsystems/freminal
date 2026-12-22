@@ -5,7 +5,8 @@ syntax = "CSI Ps J"
 status = "done"
 summary = "Erases part of the display: 0 to the end, 1 from the start, 2 the whole screen, or 3 the screen plus scrollback, or 22 moves the screen into scrollback."
 description = '''
-Erased cells take only the current background colour (BCE).
+Erased cells take only the current background colour (BCE). An erase that
+starts or ends inside a wide character clears the whole character.
 
 `CSI 22 J` is a kitty extension that first moves the screen into the scrollback; see [move screen to scrollback](/docs/vt/csi-move-to-scrollback/).
 '''
@@ -16,6 +17,10 @@ take only the current background colour (BCE, Task 48; background-only
 since Task 140.2)". `csi_commands/ed.rs`: `EraseDisplayMode` has variants
 `CursorToEnd` (0), `StartToCursor` (1), `All` (2), `AllWithScrollback` (3)
 and `ScreenToScrollback` (22, kitty's extension; see that entry).
+
+The partial row at the cursor is erased as EL: ED 0 from a continuation blanks
+the head too (xterm `ClearBelow` through `ClearRight`), and ED 1 ending on a
+head blanks its continuation (xterm `ClearAbove` through `ClearLeft`).
 '''
 
 [[reference]]

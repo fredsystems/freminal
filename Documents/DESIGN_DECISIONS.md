@@ -1006,41 +1006,90 @@ distributes `wezterm.sh` via `/etc/profile.d/` on packaged installs and
 relies on users sourcing it manually otherwise — a less ambitious model
 than Ghostty's.
 
-### The `freminal=1; fid=<id>` marker convention
+### The OSC 133 marker convention (`aid=freminal-<pid>`)
 
-When sourced inside a freminal session, our shell scripts emit OSC 133
-markers tagged with two parameters that no other emitter uses:
-
-- `freminal=1` — sentinel saying "this marker was emitted by freminal's
-  integration." Presence is the gate that distinguishes our markers from
-  Starship's, WezTerm's, iTerm2's, etc.
-- `fid=<id>` — a freminal-specific block ID (matching A and D pairs).
-  Format is shell-side opaque (currently `<pid>-<counter>`). Required for
-  correlation when multiple emitters interleave A and D markers within
-  the same prompt cycle.
-
-Example:
+freminal parses OSC 133 as the
+[semantic prompts proposal](https://gitlab.freedesktop.org/Per_Bothner/specifications/-/blob/master/proposals/semantic-prompts.md)
+defines it, so a marker means the same thing whoever sent it: `A` (with
+`k=i|s|c|r`), `N`, `B`, `I`, `C`, `D` with a status or `err=`, `P`, `L`, and
+kitty's `k`. The proposal's `aid=<id>` option names the command a marker
+belongs to, and freminal's own shell scripts use it:
 
 ```text
-OSC 133 ; A ; freminal=1 ; fid=12345-1 ST
-OSC 133 ; B ; freminal=1 ; fid=12345-1 ST
-OSC 133 ; C ; freminal=1 ; fid=12345-1 ST
-OSC 133 ; D ; 0 ; freminal=1 ; fid=12345-1 ST
+OSC 133 ; A ; aid=freminal-12345 ST
+OSC 133 ; B ; aid=freminal-12345 ST
+OSC 133 ; C ; aid=freminal-12345 ST
+OSC 133 ; D ; 0 ; aid=freminal-12345 ST
 ```
 
-The parser (`parse_ftcs_params` in `freminal-common/src/buffer_states/ftcs.rs`)
-requires `freminal=1` for A/B/C/D markers. Markers without it return `None`
-and never reach the buffer. WezTerm/Starship/iTerm2 emissions are silently
-dropped at the parser layer. The shell-side emitters continue to run (we
-do not attempt to disable them), but their output is microseconds-per-
-prompt of harmless noise. P (prompt property) does not require the
-`freminal=1` gate because it is informational-only and has no effect on
-buffer state.
+The identifier is `freminal-<pid>`, the shell's PID, with no per-command
+counter. The `freminal-` prefix is how the parser recognises a marker as
+freminal's own (`parse_ftcs_params` and `MarkerKey` in
+`freminal-common/src/buffer_states/ftcs.rs`). The earlier scheme tagged every
+marker `freminal=1;fid=<pid>-<counter>` and dropped everything else. It was
+replaced because it used two options no other tool knows and a per-command
+counter the shells had to maintain, while the proposal already provides an
+identifier. A counter is not needed: a `D` closes the innermost open block
+with its `aid` (below), so one identifier per shell session is enough. The scripts are at `# freminal-shell-integration v6`; their marker
+functions are `__freminal_mark_prompt_start` and the `__FREMINAL_MARK_A` /
+`__FREMINAL_MARK_B` strings. The bash and zsh scripts also strip a prompt wrap
+left by the old form: the load guard returns early on a re-source, so this only
+matters for a new shell that inherits an exported `PS1`/`PROMPT` still holding
+the old wrap (for example `exec bash` from a shell started by an older
+freminal).
 
-`Buffer::start_command_block(cwd, fid)` and `finish_command_block(exit_code, fid)`
-take the `fid` and use it for explicit A/D correlation. There is no
-"most-recent-open" fallback: a D whose `fid` matches no open block is a
-no-op.
+**The old form is still accepted for this release.** `freminal=1` with
+`fid=<id>` parses as freminal's own marker with `aid = fid`, so a shell that
+loaded the previous scripts and is still running keeps working after an
+upgrade. Its removal is scheduled for the next minor release; no script emits
+it any more.
+
+An `aid` is capped at 128 bytes (`MAX_FTCS_AID_LEN`) because every command
+block stores it, and program-supplied text must be bounded; an over-cap or
+non-UTF-8 `aid` drops the marker.
+
+Blocks are keyed by an origin (`Freminal` or `Foreign`) plus the `aid`, and
+the buffer API takes that key (`Buffer::start_command_block` and
+`finish_command_block` with a `MarkerKey`). The rules the handler applies
+(`handle_osc_ftcs` in `terminal_handler/osc.rs`), all decided by the
+maintainer on 2026-12-21:
+
+- A primary prompt (`A` or `N` with no `k`, or `k=i`) opens a block. A `k=s`,
+  `k=c` or `k=r` prompt never does. The proposal and kitty's shell-developer
+  notes use `k=s` for secondary prompts, so counting them would give one
+  command several blocks.
+- A repeated `A` before `C`, a repeated `C` and a `D` that names nothing open
+  are no-ops. zsh redraws its prompt, and the repeated `A` used to make a
+  duplicate block.
+- A `D` closes the innermost open block with its key and every block opened
+  after it; the nested ones get no exit code. This is the rule of the DomTerm
+  reference implementation the proposal was written from. A foreign `D` with
+  no `aid` closes the innermost open foreign block. A ruling of 2026-12-21
+  extends this to a foreign `B`, `I` or `C` with no `aid`: it acts on the
+  innermost open foreign block, whatever its `aid`, and a `C` records that
+  block's key as the running command. With an `aid`, and for freminal's own
+  markers, the key must match exactly.
+- An `A` or `N` after `C` with no `D` closes that block with no exit code.
+  kitty's notes make `D` optional, and shells that never send one would
+  otherwise leave every block open.
+- `err=` on a `D` follows the semantic-prompts proposal, and supersedes the
+  earlier rule (a number is the exit code, an empty value is success, anything
+  else gives no code), which misread the proposal. With `err=` present, an
+  empty value is success and any non-empty value, `0` and non-numeric text
+  included, is a failure; it overrides the number after `D`. A numeric value is
+  shown as the exit code (`err=0` is a failure with code 0); a non-numeric one
+  is a failure with no number. The block records this as a `FinishVerdict`
+  beside `exit_code`, which stays "the number to show", and its status is
+  `FailedWithoutCode` when there is no number. Without `err=`, the number after
+  `D` decides: `0` is success, another number a failure, and a missing or
+  non-numeric one gives no code and an unknown status.
+- `N` and `I` are recognised. Fresh-line behaviour (`L`, and `A` starting on a
+  fresh line) is not implemented; it is in `FUTURE_PLANS.md` B.39.
+- Program status (OSC 7501) counts a primary `A` or `N` as a prompt start.
+
+OSC 7 also accepts `kitty-shell-cwd://`, the scheme kitty's shell integration
+uses, with the path taken verbatim and the same host, absolute-path, control
+character and Windows rules as `file://`.
 
 `[shell_integration] set_term_program` gates both `TERM_PROGRAM` and the
 shell injection, because the two are coupled: a user who opts out of one
@@ -1055,25 +1104,29 @@ reporting mouse, focus, resize and key events into whatever reads the PTY
 next, usually the shell prompt. freminal fixes this in two places, and
 only those two.
 
-**Reset on a trusted OSC 133 D.** A `D` that carries `freminal=1;fid=`
-and closes an open command block (`finish_command_block` returned a block)
-means the shell is at its prompt again, so whatever ran under it is over.
+**Reset on any OSC 133 close.** A `D` that closes an open command block
+(`finish_command_block` returned a block), or an `A` or `N` that closes the
+previous command's block because the shell never sent a `D`, means the shell
+is at its prompt again, so whatever ran under it is over. It does not matter
+whether the marker was freminal's own or another tool's: the reset applies to
+whichever markers the pane is currently accepting (see the latch under "Why we
+do NOT attempt to detect and disable other FTCS emitters"). Kitty's notes make
+`D` optional, so a shell that never sends one would otherwise never reset.
 `TerminalState::sync_mode_flags` then runs one named operation,
 `InputReportingReset`, when the capability
 `HostCapabilities::command_end_mode_reset` is `Enabled`. The operation has
 two halves that always run together, because the state lives in two owners:
 the handler (modifyOtherKeys, `?7727`, `?2048`, both kitty stacks) and
 `TerminalState`'s `TerminalModes` (mouse tracking and encoding, `?1004`).
-An untagged `D`, a `D` with an unknown `fid` and a `D` with no open block
-(the first prompt) reset nothing. Eviction prunes an open block whose
-prompt row left the scrollback, so a `D` also counts as closing when its
-`fid` is the running command's (remembered from its trusted `C`);
-otherwise a command whose output outgrew the scrollback would skip the
-reset. The hook runs at every tmux passthrough
-depth, as the rest of `sync_mode_flags` does, and writes nothing back to
-the application. Trust: the `fid` filters foreign emitters but does not
-authenticate, and a forged `D` can only move modes toward their defaults,
-which any program can already do with `?1000l`.
+A `D` that matches no open block (the first prompt, or a repeated `D`) resets
+nothing. Eviction prunes an open block whose prompt row left the scrollback, so a
+`D` also counts as closing when it ends the command the shell started running
+(remembered from that command's `C`); otherwise a command whose output outgrew
+the scrollback would skip the reset. The hook runs at every tmux passthrough depth,
+as the rest of `sync_mode_flags` does, and writes nothing back to the application.
+Trust: the `aid` does not authenticate, and a forged `D` can only move modes toward
+their defaults, which any program can already do with `?1000l`; that bound is why a
+tagged and an untagged close may both reset.
 
 **A "Reset Terminal" action.** `KeyAction::ResetTerminal` (default
 `Ctrl+Shift+Delete`, also in the Edit menu) sends `InputEvent::ResetTerminal`;
@@ -1243,9 +1296,9 @@ surface beyond a `tracing::warn!` log line. Failure paths:
 
 The shell user's environment may include WezTerm's `wezterm.sh`,
 Starship's `starship init`, iTerm2's `iterm2_shell_integration.zsh`,
-Kitty's integration, etc. — any of these distributed by packaging or
-sourced manually by the user. They emit OSC 133 markers that lack our
-`freminal=1` parameter.
+kitty's integration, etc. — any of these distributed by packaging or
+sourced manually by the user — and fish emits OSC 133 markers natively.
+None of them carries `aid=freminal-<pid>`.
 
 Earlier designs considered detecting these (via env vars like
 `$WEZTERM_PANE`, `$ITERM_SHELL_INTEGRATION_INSTALLED`) and disabling
@@ -1258,12 +1311,27 @@ them. This was rejected because:
   in ways that affect their experience outside freminal (e.g. unsetting
   Starship's OSC 133 emission would also affect non-freminal terminals
   they later launch).
-- Parser-side filtering on `freminal=1` is correct and complete: other
-  emitters' markers are silently dropped without touching the user's
-  shell configuration.
 
-The cost is microseconds-per-prompt of dropped marker traffic, which is
-not measurable in practice.
+**What freminal does instead: a per-pane latch.** The first design ignored
+every marker without freminal's tag. That left panes with no command blocks
+whenever freminal's own integration was absent (a shell freminal does not
+inject into, ssh to a host with a tool that marks prompts, fish's native
+markers, Starship), even though those markers say the same thing. So now:
+
+- `TerminalHandler` holds a `ShellIntegrationPresence` (`NotSeen` or `Active`)
+  per pane. While it is `NotSeen`, markers from any emitter build command
+  blocks.
+- The first marker with a `freminal-` `aid` (or the legacy tagged form)
+  switches it to `Active`. From then on markers from other emitters are
+  ignored in that pane, and the open blocks they left are removed at that
+  moment. Without the latch, freminal's integration running alongside
+  another tool would open two blocks for every command.
+- RIS clears the latch, so a pane that was reset goes back to using whichever
+  tool marks it next. DECSTR keeps it, since a soft reset does not restart the
+  shell.
+
+Blocks are keyed by origin and `aid`, so a foreign `aid` can never close
+freminal's block.
 
 ---
 
@@ -1271,8 +1339,8 @@ not measurable in practice.
 
 ### Block lifecycle and coordinates
 
-A `CommandBlock` is created by OSC 133 A, annotated by B and C, and closed by D, all correlated by
-`fid` (see "Shell Integration Architecture"). Blocks live on the primary screen only: alternate
+A `CommandBlock` is created by OSC 133 A, annotated by B and C, and closed by D, all keyed by the
+sender's origin (freminal or foreign) plus its `aid` (see "Shell Integration Architecture"). Blocks live on the primary screen only: alternate
 screen entry and exit neither clear nor extend them, and the GUI suppresses the gutter, hover and
 duration label while the alternate screen is active. A block's row fields are buffer row numbers,
 never snapshot rows. Anything that draws or hits a block must translate to the visible window first
@@ -2142,7 +2210,8 @@ Task 159 extended this to the GUI's own anchors; see "GUI Anchors Follow Reflows
 - `sustained-output` repeats `seq 1 200`, so the screen is identical after each burst and row epochs
   make Freminal paint almost nothing. `sustained-output-varying` (`seq n n+199`) removes that effect;
   Freminal still used the least CPU and GPU of the three.
-- An OSC 133 workload only exercises blocks if the marks carry freminal's `freminal=1;fid=` parameters.
+- An OSC 133 workload exercises blocks reliably only if the marks carry freminal's `aid=freminal-<n>`
+  identifier: unprefixed marks build blocks only until freminal's own markers appear in the pane.
 
 ---
 

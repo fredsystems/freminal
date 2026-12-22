@@ -19,7 +19,8 @@
 
 use freminal_common::{
     buffer_states::{
-        cursor::StateColors, format_tag::FormatTag, row_number::RowNumber, tchar::TChar,
+        cursor::StateColors, format_tag::FormatTag, ftcs::MarkerKey, row_number::RowNumber,
+        tchar::TChar,
     },
     colors::TerminalColor,
 };
@@ -498,11 +499,11 @@ fn a_saved_cursor_on_a_row_the_parked_primary_screen_drops_has_a_slot_inside_the
 fn a_finished_block_ending_on_a_row_the_parked_screen_drops_is_clamped_not_cleared() {
     let mut buf = Buffer::new(10, 6).with_scrollback_limit(50);
     buf.mark_prompt_row();
-    let _ = buf.start_command_block(None, "blk".to_owned());
+    let _ = buf.start_command_block(None, MarkerKey::freminal("blk"));
     let top = buf.cursor_row_number();
     buf.set_cursor_pos(Some(0), Some(5));
     buf.set_cursor_pos(Some(0), Some(4));
-    let _ = buf.finish_command_block(Some(0), "blk");
+    let _ = buf.finish_command_block(Some(0), &MarkerKey::freminal("blk"));
     buf.set_cursor_pos(Some(0), Some(0));
     assert_eq!(buf.rows().len(), 6, "setup");
 
@@ -522,10 +523,10 @@ fn a_finished_block_ending_on_a_row_the_parked_screen_drops_is_clamped_not_clear
 fn a_width_change_with_a_drop_on_the_parked_screen_clamps_a_blocks_end_too() {
     let mut buf = Buffer::new(10, 6).with_scrollback_limit(50);
     buf.mark_prompt_row();
-    let _ = buf.start_command_block(None, "blk".to_owned());
+    let _ = buf.start_command_block(None, MarkerKey::freminal("blk"));
     buf.set_cursor_pos(Some(0), Some(5));
     buf.set_cursor_pos(Some(0), Some(4));
-    let _ = buf.finish_command_block(Some(0), "blk");
+    let _ = buf.finish_command_block(Some(0), &MarkerKey::freminal("blk"));
     buf.set_cursor_pos(Some(0), Some(0));
 
     // The reflow renumbers the parked rows and the drop removes rows 3 to 5.
@@ -547,14 +548,14 @@ fn a_width_change_with_a_drop_on_the_parked_screen_clamps_a_blocks_end_too() {
 fn block_with_boundaries_below_the_cursor() -> Buffer {
     let mut buf = Buffer::new(10, 6).with_scrollback_limit(50);
     buf.mark_prompt_row();
-    let _ = buf.start_command_block(None, "blk".to_owned());
+    let _ = buf.start_command_block(None, MarkerKey::freminal("blk"));
     buf.set_cursor_pos(Some(0), Some(5));
     buf.set_cursor_pos(Some(0), Some(3));
-    buf.mark_command_start_row("blk");
+    buf.mark_command_start_row(&MarkerKey::freminal("blk"));
     buf.set_cursor_pos(Some(0), Some(4));
-    buf.mark_output_start_row("blk");
+    buf.mark_output_start_row(&MarkerKey::freminal("blk"));
     buf.set_cursor_pos(Some(0), Some(5));
-    let _ = buf.finish_command_block(Some(0), "blk");
+    let _ = buf.finish_command_block(Some(0), &MarkerKey::freminal("blk"));
     buf.set_cursor_pos(Some(0), Some(0));
     buf
 }

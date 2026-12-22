@@ -10004,6 +10004,7 @@ mod gutter_hover_trigger_tests {
     //! cells does not tint a command block.
     use super::*;
     use freminal_common::buffer_states::command_block::{CommandBlock, CommandBlockId};
+    use freminal_common::buffer_states::ftcs::MarkerKey;
     use freminal_common::buffer_states::row_number::RowNumber;
     use freminal_common::config::{CommandBlocksConfig, GutterPosition};
     use freminal_terminal_emulator::snapshot::TerminalSnapshot;
@@ -10020,7 +10021,7 @@ mod gutter_hover_trigger_tests {
         snap.scroll_offset = 0;
         let block = CommandBlock {
             id: CommandBlockId::next(),
-            fid: "t".to_owned(),
+            key: MarkerKey::freminal("t"),
             prompt_start_row: RowNumber::new(1),
             command_start_row: Some(RowNumber::new(1)),
             output_start_row: Some(RowNumber::new(2)),
@@ -10030,6 +10031,7 @@ mod gutter_hover_trigger_tests {
             started_at: SystemTime::UNIX_EPOCH,
             executed_at: Some(SystemTime::UNIX_EPOCH),
             finished_at: Some(SystemTime::UNIX_EPOCH),
+            verdict: freminal_common::buffer_states::command_block::FinishVerdict::FromExitCode,
         };
         snap.command_blocks = std::sync::Arc::from(vec![block]);
         snap
@@ -10148,6 +10150,7 @@ mod image_row_mapping_tests {
     //! row the text of the image's origin row lands on, and the image follows.
     use super::*;
     use freminal_common::buffer_states::command_block::{CommandBlock, CommandBlockId};
+    use freminal_common::buffer_states::ftcs::MarkerKey;
     use freminal_terminal_emulator::{
         AnimationControl, ImageLayer, ImagePixelFormat, ImageSizeMode, ImageUsageHint,
         PlaceholderRun, PlacementInstance, PlacementSize, PlacementsGeneration, ResolvedPlacement,
@@ -10172,7 +10175,7 @@ mod image_row_mapping_tests {
         let id = CommandBlockId::next();
         let block = CommandBlock {
             id,
-            fid: "t".to_owned(),
+            key: MarkerKey::freminal("t"),
             prompt_start_row: RowNumber::new(13),
             command_start_row: Some(RowNumber::new(13)),
             output_start_row: Some(RowNumber::new(14)),
@@ -10182,6 +10185,7 @@ mod image_row_mapping_tests {
             started_at: SystemTime::UNIX_EPOCH,
             executed_at: Some(SystemTime::UNIX_EPOCH),
             finished_at: Some(SystemTime::UNIX_EPOCH),
+            verdict: freminal_common::buffer_states::command_block::FinishVerdict::FromExitCode,
         };
         snap.command_blocks = Arc::from(vec![block]);
         let image = InlineImage {

@@ -1,4 +1,4 @@
-# freminal-shell-integration v5
+# freminal-shell-integration v6
 #
 # Freminal fish integration — installed under `vendor_conf.d/` and loaded
 # automatically by fish when Freminal prepends our resources directory to
@@ -8,8 +8,9 @@
 #
 # Emits OSC 133 (FinalTerm/FTCS) prompt + command markers and OSC 7 cwd
 # updates so Freminal can render command blocks, exit-status gutters, and
-# command-aware navigation.  Every emitted marker carries
-# `freminal=1;fid=$fish_pid-<N>` where N is a per-prompt counter.
+# command-aware navigation.  The markers are canonical OSC 133 and each one
+# carries the option `aid=freminal-<pid>` (`<pid>` is `$fish_pid`), which is
+# how Freminal recognises them as its own.
 #
 # This file is overwritten on every freminal launch — do NOT edit it.
 # To opt out, set `[shell_integration] set_term_program = false` in
@@ -35,47 +36,52 @@ if __freminal_should_init
     functions -e __freminal_should_init
     set -g __freminal_shell_integration_loaded 1
 
-    # Per-command counter used to give each command lifecycle a unique `fid`
-    # (A→B→C→D all share one fid; the next command gets a fresh one).  The fid
-    # identifies a *command lifecycle*, not an individual marker emission.
-    set -g __freminal_fid_counter 0
-    set -g __freminal_fid_payload "freminal=1;fid=$fish_pid-0"
+    # The identity every marker carries.
+    set -g __freminal_aid "freminal-$fish_pid"
 
-    # Roll the counter forward and refresh __freminal_fid_payload.  Called
-    # once per prompt cycle from the fish_prompt event handler.
-    function __freminal_fid_next
-        set -g __freminal_fid_counter (math $__freminal_fid_counter + 1)
-        set -g __freminal_fid_payload "freminal=1;fid=$fish_pid-$__freminal_fid_counter"
+    # Print the prompt-start marker.
+    function __freminal_mark_prompt_start
+        printf '\033]133;A;aid=%s\007' $__freminal_aid
     end
 
     # ── fish_prompt event (A and B markers) ──────────────────────────────────
     # fish_prompt event handlers fire BEFORE the user's fish_prompt function
     # body executes.  vendor_conf.d guarantees we're registered before user
     # themes (Tide, Starship, etc.) get a chance to install their own handlers.
+    #
+    # fish emits no fish_preexec/fish_postexec for an empty
+    # command line, so the previous prompt's block would stay open and the next
+    # A would look like a redraw.  When a prompt was already sent and no command
+    # started since, close that block first with a D that has no exit code (the
+    # command did not run to completion).
     function __freminal_fish_prompt --on-event fish_prompt
-        __freminal_fid_next
-        printf '\033]133;A;%s\007' $__freminal_fid_payload
+        if set -q __freminal_prompted; and not set -q __freminal_command_ran
+            printf '\033]133;D;aid=%s\007' $__freminal_aid
+        end
+        set -e __freminal_command_ran
+        set -g __freminal_prompted 1
+        __freminal_mark_prompt_start
         # We cannot inject B between the prompt text and the user's typed input
         # without overriding fish_prompt itself (which would conflict with user
         # themes).  Emitting B immediately after A still allows Freminal to
-        # bracket the prompt region; user input still follows visually.  A and
-        # B share the same fid (this command's lifecycle).
-        printf '\033]133;B;%s\007' $__freminal_fid_payload
+        # bracket the prompt region; user input still follows visually.
+        printf '\033]133;B;aid=%s\007' $__freminal_aid
     end
 
     # ── fish_preexec event (C marker) ────────────────────────────────────────
-    # C marks the start of command execution; shares the fid established at
-    # the most recent fish_prompt.  No fid roll here.
+    # C marks the start of command execution; it carries the same aid as the
+    # A/B markers of the prompt the user just submitted.
     function __freminal_fish_preexec --on-event fish_preexec
-        printf '\033]133;C;%s\007' $__freminal_fid_payload
+        set -g __freminal_command_ran 1
+        printf '\033]133;C;aid=%s\007' $__freminal_aid
     end
 
     # ── fish_postexec event (D marker + OSC 7 cwd) ───────────────────────────
-    # D closes this command's block, reusing the same fid as A/B/C.  The next
-    # fish_prompt will roll the counter for the next command's lifecycle.
+    # D closes this command's block.  Freminal pairs it with the command's A
+    # by the aid.
     function __freminal_fish_postexec --on-event fish_postexec
         set -l __freminal_exit $status
-        printf '\033]133;D;%s;%s\007' $__freminal_exit $__freminal_fid_payload
+        printf '\033]133;D;%s;aid=%s\007' $__freminal_exit $__freminal_aid
         set -l __freminal_hostname (hostname 2>/dev/null; or echo localhost)
         printf '\033]7;file://%s%s\007' $__freminal_hostname $PWD
     end

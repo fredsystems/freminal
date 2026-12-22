@@ -1,0 +1,14 @@
+family = "osc"
+mnemonic = "FTCS_INPUT_END"
+name = "End of Prompt, Input to End of Line"
+syntax = "OSC 133 ; I [ ; aid=id ] ST"
+status = "done"
+summary = "Marks the end of the prompt and the start of typed input, like B."
+concepts = ["osc-parsing", "osc-133-freminal"]
+description = '''
+Freminal treats `I` exactly like `B`, including how a marker with no `aid` from another tool picks its block.
+'''
+
+[[reference]]
+source = "semantic-prompts"
+section = "Commands"

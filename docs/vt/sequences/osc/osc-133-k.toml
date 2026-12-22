@@ -1,0 +1,19 @@
+family = "osc"
+mnemonic = "FTCS_KITTY_PROMPT_MARK"
+name = "Kitty Prompt Mark"
+syntax = "OSC 133 ; k ; ... ST"
+status = "stub"
+summary = "A prompt mark sent by kitty's shell integration; freminal accepts it and does nothing."
+concepts = ["osc-parsing", "osc-133-freminal"]
+description = '''
+Freminal consumes the marker so that it never shows up as text, and ignores it
+on purpose: these marks are prompt-rewriting sentinels with no terminal
+semantics.
+'''
+
+[gap]
+importance = "not-planned"
+
+[[reference]]
+source = "kitty-shell-integration"
+section = "Notes for shell developers"

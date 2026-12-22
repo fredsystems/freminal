@@ -7,10 +7,9 @@
 //!
 //! That workload (`assets/profiling/parity/workloads.sh`) wraps every output
 //! burst in OSC 133 marks so each terminal records prompts and command blocks.
-//! Freminal silently ignores any OSC 133 `A`/`B`/`C`/`D` marker that lacks
-//! `freminal=1;fid=<id>`, so an untagged workload would measure plain
-//! `sustained-output` while being labelled as the command-block case -- a
-//! failure that produces plausible-looking numbers.
+//! The workload's marks carry `aid=freminal-<n>`, so they stay freminal's own
+//! even where another shell integration is running; the formats are pinned here
+//! so the script cannot drift from what the emulator records.
 //!
 //! These tests extract the workload's own printf formats from the shell script
 //! (the single source of truth), expand them exactly as `printf` does, replay
@@ -87,14 +86,14 @@ fn burst(id: u64) -> Vec<u8> {
 fn expanded_formats_are_the_tagged_osc_133_sequences() {
     assert_eq!(
         expand_printf(&script_format("PARITY_MARKED_PROMPT_FORMAT"), 7),
-        b"\x1b]133;A;freminal=1;fid=7\x07Parity prompt>\
-          \x1b]133;B;freminal=1;fid=7\x07\
-          \x1b]133;C;freminal=1;fid=7\x07"
+        b"\x1b]133;A;aid=freminal-7\x07Parity prompt>\
+          \x1b]133;B;aid=freminal-7\x07\
+          \x1b]133;C;aid=freminal-7\x07"
             .as_slice()
     );
     assert_eq!(
         expand_printf(&script_format("PARITY_MARKED_FINISH_FORMAT"), 7),
-        b"\x1b]133;D;0;freminal=1;fid=7\x07".as_slice()
+        b"\x1b]133;D;0;aid=freminal-7\x07".as_slice()
     );
 }
 
@@ -119,7 +118,10 @@ fn marked_workload_records_prompt_rows_and_finished_command_blocks() {
         "every burst must open and close its own command block"
     );
     for (index, block) in snap.command_blocks.iter().enumerate() {
-        assert_eq!(block.fid, (index + 1).to_string());
+        assert_eq!(
+            block.key.aid.as_deref(),
+            Some(format!("freminal-{}", index + 1).as_str())
+        );
         assert!(block.command_start_row.is_some(), "B must be recorded");
         assert!(block.output_start_row.is_some(), "C must be recorded");
         assert!(block.end_row.is_some(), "D must finish the block");
@@ -128,13 +130,12 @@ fn marked_workload_records_prompt_rows_and_finished_command_blocks() {
 }
 
 #[test]
-fn bare_osc_133_marks_would_record_nothing() {
-    // The pre-fix workload bytes. Pinning this documents *why* the tag is
-    // required, so nobody "simplifies" the script back to bare marks.
+fn bare_osc_133_marks_record_a_block_until_freminal_is_seen() {
     let (mut emu, _rx) = TerminalEmulator::new_headless(None);
     emu.handle_incoming_data(b"\x1b]133;A\x07Parity prompt>\x1b]133;B\x07\x1b]133;C\x07");
     emu.handle_incoming_data(b"1\r\n2\r\n\x1b]133;D;0\x07");
     let snap = emu.build_snapshot();
-    assert!(snap.prompt_rows.is_empty());
-    assert!(snap.command_blocks.is_empty());
+    assert_eq!(snap.prompt_rows.len(), 1);
+    assert_eq!(snap.command_blocks.len(), 1);
+    assert_eq!(snap.command_blocks[0].exit_code, Some(0));
 }

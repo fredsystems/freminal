@@ -39,6 +39,13 @@ the emoji, precedes the selector. A cell
 holds at most 256 bytes of text; a code point that would grow it past that
 is dropped.
 
+A wide character is never left half drawn by an edit. An erase (ECH, EL, ED)
+that starts or ends inside one clears the whole character. ICH and DCH clear
+a wide character they cut, then open or remove exactly the requested number
+of columns at the cursor. With left and right margins set, a scroll or line
+insert or delete clears a wide character crossing a margin, both halves, on
+every line it touches.
+
 ## Explicit width
 
 The kitty text-sizing protocol lets a client tell the terminal exactly how

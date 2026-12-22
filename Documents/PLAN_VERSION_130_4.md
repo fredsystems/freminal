@@ -100,38 +100,38 @@ Why each lane is ordered as it is:
 
 ## Tasks
 
-| #   | Task                                      | Milestone | Scope | Status    | Depends on                         |
-| --- | ----------------------------------------- | --------- | ----- | --------- | ---------------------------------- |
-| 142 | Unscroll (`CSI Ps + T`)                   | v0.13.4   | M     | Planned   | 128                                |
-| 143 | DECCARA / DECSACE                         | v0.13.4   | M     | Planned   | 128, 140                           |
-| 144 | Color Control (OSC 21) & Colour Stack     | v0.13.4   | L     | Planned   | 128, 129, 130, 132                 |
-| 145 | Kitty Shell-Integration Compatibility     | v0.13.4   | M     | Planned   | 129; R145.1, R145.2 ruled          |
-| 180 | Tab Groups and Tab Bar Revamp             | v0.13.4   | L     | Stub      | 97                                 |
-| 181 | Shell Prompt After Reset Terminal         | v0.13.4   | S     | Stub      | 170                                |
-| 105 | Kitty Drag & Drop (OSC 72)                | v0.13.4   | XL    | Planned   | 102, 133; windowing DnD capability |
-| 189 | Kitty Keyboard: Lock-State Bits           | v0.13.4   | S     | Stub      | 137; winit lock state              |
-| 199 | Wakeable PTY Reader                       | v0.13.4   | M     | Stub      | 197                                |
-| 200 | SGR Decoration Completion                 | v0.13.4   | L     | Stub      | 104, 140                           |
-| 201 | Program-Status Attention                  | v0.13.4   | M     | Stub      | 76, 186                            |
-| 202 | Kitty File Transmission Consent           | v0.13.4   | M     | Stub      | 133, 146, 148, 187                 |
-| 203 | Triple-Click Line Selection on Wide Words | v0.13.4   | S     | Stub      | 104                                |
-| 207 | Wide-Glyph Integrity Across Buffer Ops    | v0.13.4   | L     | Stub      | 104, 195                           |
-| 190 | Kitty 1.0 Input Protocols                 | v0.13.4   | L     | Tentative | kitty 1.0; 128–130, 141            |
-| 191 | Kitty 1.0 Text and Rendering              | v0.13.4   | XL    | Tentative | kitty 1.0; 104                     |
-| 192 | Kitty 1.0 Small Additions                 | v0.13.4   | M     | Tentative | kitty 1.0; 105, 135                |
-| 193 | Cluster and Block-Text Reclamation        | v0.13.4   | L     | Stub      | 104                                |
-| 194 | Pending-Wrap Cursor State                 | v0.13.4   | M     | Stub      | 104                                |
-| 196 | OSC Parser Bulk Terminator Scan           | v0.13.4   | M     | Stub      | 102                                |
-| 208 | Nix Binary Cache (Cachix)                 | v0.13.4   | S     | Stub      | None                               |
-| 209 | Website Config Reference (freminal side)  | v0.13.4   | M     | Stub      | 19                                 |
-| 210 | FREC Compression                          | v0.13.4   | M     | Stub      | 59                                 |
-| 211 | Click to Move the Cursor at a Prompt      | v0.13.4   | M     | Stub      | 145                                |
-| 212 | macOS Option-as-Alt Check (137.C17)       | v0.13.4   | S     | Stub      | 137, 152; maintainer macOS run     |
-| 213 | DECLRMM Full-Width Region Scroll          | v0.13.4   | M     | Stub      | 117, 177; Lane A after 207         |
-| 214 | OS Dark-Mode Preference as an Enum        | v0.13.4   | S     | Stub      | 52, 183                            |
-| 215 | Keep a Scrolled-Back View Through Output  | v0.13.4   | M     | Stub      | 159, 177; R215.1 ruled             |
-| 216 | Website: Hide a Stale Nightly             | v0.13.4   | S     | Stub      | 19; Lane F, after 208–210          |
-| 217 | Nightly Fuzz Keeps Crash Details          | v0.13.4   | S     | Stub      | 165, 195; Lane F, first            |
+| #   | Task                                      | Milestone | Scope | Status      | Depends on                         |
+| --- | ----------------------------------------- | --------- | ----- | ----------- | ---------------------------------- |
+| 142 | Unscroll (`CSI Ps + T`)                   | v0.13.4   | M     | Planned     | 128                                |
+| 143 | DECCARA / DECSACE                         | v0.13.4   | M     | Planned     | 128, 140                           |
+| 144 | Color Control (OSC 21) & Colour Stack     | v0.13.4   | L     | Planned     | 128, 129, 130, 132                 |
+| 145 | Kitty Shell-Integration Compatibility     | v0.13.4   | M     | In progress | 129; R145.1, R145.2 ruled          |
+| 180 | Tab Groups and Tab Bar Revamp             | v0.13.4   | L     | Stub        | 97                                 |
+| 181 | Shell Prompt After Reset Terminal         | v0.13.4   | S     | Stub        | 170                                |
+| 105 | Kitty Drag & Drop (OSC 72)                | v0.13.4   | XL    | Planned     | 102, 133; windowing DnD capability |
+| 189 | Kitty Keyboard: Lock-State Bits           | v0.13.4   | S     | Stub        | 137; winit lock state              |
+| 199 | Wakeable PTY Reader                       | v0.13.4   | M     | Stub        | 197                                |
+| 200 | SGR Decoration Completion                 | v0.13.4   | L     | Stub        | 104, 140                           |
+| 201 | Program-Status Attention                  | v0.13.4   | M     | Stub        | 76, 186                            |
+| 202 | Kitty File Transmission Consent           | v0.13.4   | M     | Stub        | 133, 146, 148, 187                 |
+| 203 | Triple-Click Line Selection on Wide Words | v0.13.4   | S     | Stub        | 104                                |
+| 207 | Wide-Glyph Integrity Across Buffer Ops    | v0.13.4   | L     | In progress | 104, 195                           |
+| 190 | Kitty 1.0 Input Protocols                 | v0.13.4   | L     | Tentative   | kitty 1.0; 128–130, 141            |
+| 191 | Kitty 1.0 Text and Rendering              | v0.13.4   | XL    | Tentative   | kitty 1.0; 104                     |
+| 192 | Kitty 1.0 Small Additions                 | v0.13.4   | M     | Tentative   | kitty 1.0; 105, 135                |
+| 193 | Cluster and Block-Text Reclamation        | v0.13.4   | L     | Stub        | 104                                |
+| 194 | Pending-Wrap Cursor State                 | v0.13.4   | M     | Stub        | 104                                |
+| 196 | OSC Parser Bulk Terminator Scan           | v0.13.4   | M     | Stub        | 102                                |
+| 208 | Nix Binary Cache (Cachix)                 | v0.13.4   | S     | Stub        | None                               |
+| 209 | Website Config Reference (freminal side)  | v0.13.4   | M     | Stub        | 19                                 |
+| 210 | FREC Compression                          | v0.13.4   | M     | Stub        | 59                                 |
+| 211 | Click to Move the Cursor at a Prompt      | v0.13.4   | M     | Stub        | 145                                |
+| 212 | macOS Option-as-Alt Check (137.C17)       | v0.13.4   | S     | Stub        | 137, 152; maintainer macOS run     |
+| 213 | DECLRMM Full-Width Region Scroll          | v0.13.4   | M     | Stub        | 117, 177; Lane A after 207         |
+| 214 | OS Dark-Mode Preference as an Enum        | v0.13.4   | S     | Stub        | 52, 183                            |
+| 215 | Keep a Scrolled-Back View Through Output  | v0.13.4   | M     | Stub        | 159, 177; R215.1 ruled             |
+| 216 | Website: Hide a Stale Nightly             | v0.13.4   | S     | Stub        | 19; Lane F, after 208–210          |
+| 217 | Nightly Fuzz Keeps Crash Details          | v0.13.4   | S     | Stub        | 165, 195; Lane F, first            |
 
 ---
 
@@ -273,7 +273,7 @@ Re-check the R18 note above against Task 136's per-cell fill before deciding on 
 - kitty master reworked OSC 10–19, 21 and 110–119 for correctness; re-read the spec at
   activation.
 
-## Task 145 — Kitty Shell-Integration Compatibility (stub, v0.13.4; ruled 2026-12-21)
+## Task 145 — Kitty Shell-Integration Compatibility (activated 2026-12-21, v0.13.4)
 
 **Goal.** Accept the shell-integration escape codes that kitty's own scripts, fish 3.8+ and
 nushell emit.
@@ -293,7 +293,8 @@ reverses a recorded design decision, so it waited on the maintainer.
 
 - **R145.1: foreign and untagged OSC 133 markers drive command blocks** in panes where
   freminal's own shell integration is not active. This reverses the `DESIGN_DECISIONS.md`
-  section "The `freminal=1; fid=<id>` marker convention".
+  section "The `freminal=1; fid=<id>` marker convention" (retitled "The OSC 133 marker
+  convention (`aid=freminal-<pid>`)" in 145.9).
   - freminal's scripts move to canonical OSC 133 carrying the semantic-prompts spec's `aid=`
     parameter. `aid`'s semantics are recalled, not yet re-read: verify them against the
     semantic-prompts spec at activation before relying on them.
@@ -314,8 +315,8 @@ reverses a recorded design decision, so it waited on the maintainer.
 
 **Activation checklist (what changes when this lands).**
 
-- Rewrite the `DESIGN_DECISIONS.md` section "The `freminal=1; fid=<id>` marker convention" to
-  the R145.1 rule. It is deliberately left unchanged until then.
+- Rewrite the `DESIGN_DECISIONS.md` section "The `freminal=1; fid=<id>` marker convention" (now
+  "The OSC 133 marker convention (`aid=freminal-<pid>`)") to the R145.1 rule. It is deliberately left unchanged until then.
 - The `freminal-shell-integration` skill: the `freminal=1;fid=` gate, the marker format, and
   the one-version acceptance of the old form.
 - The `docs/vt` OSC 133 entries (`docs/vt/sequences/osc/osc-133-*.toml`) and the
@@ -342,6 +343,669 @@ reverses a recorded design decision, so it waited on the maintainer.
 
 **Re-audit additions (2026-12-18).** OSC 9;9 is a second working-directory path (Task 188
 routes it through the OSC 7 sink); reuse that sink here rather than adding another.
+
+### 145 — Activation (2026-12-21)
+
+Branch `task-145/shell-integration-compat` from `main` at `60bc2fd2`, worktree
+`/home/fred/GitHub/freminal-145`. Lane E, first of 145 → 181 → 211.
+
+#### 145 — What the sources say (read 2026-12-21)
+
+**The semantic-prompts proposal** (Per Bothner, `proposals/semantic-prompts.md` on
+gitlab.freedesktop.org, read in full through the GitLab files API; last changed 2019-10-17, so
+not a moving target). Behaviour it states:
+
+- **`aid` is an application identifier**, an arbitrary string chosen by the application,
+  "suggested" to be or contain its process id. Its purpose is tracking **nesting**: a command
+  sequence may run inside the output of another command (a REPL started from the shell).
+- **`A`** (options `aid`, `cl`): first a *fresh-line* (if the cursor is not in the first column,
+  do `\r\n`), then start a new command and enter prompt mode, as if followed by `P;k=i`.
+- **`N`** (options `aid`, `cl`): like `A`, but first, when an open command with a matching `aid`
+  exists, finish the innermost such command and every command nested inside it. No `aid` means
+  the empty `aid`.
+- **`P`** (option `k`): explicit prompt start, optional after `A`/`N`. `k=i` (default) primary,
+  `k=r` right prompt, `k=c` continuation (earlier lines editable), `k=s` secondary (not).
+- **`B`**: end of prompt, start of input. **`I`**: the same, input ends at end of line.
+- **`C`**: end of input, start of output.
+- **`D [; exit-code] options`** (options `aid`, `err`): end of the current command. The exit code
+  may be absent when there are no options or the command was cancelled (no `C`); `err=` takes
+  precedence over it (empty = success, any non-empty value = error). The proposal does **not**
+  spell out how a `D`'s `aid` selects the command it ends.
+- **`L`**: fresh-line only.
+- **Options**: `name=value` (or any string without control characters or `;`); a terminal
+  **must ignore** an option it does not recognise. `cl=` (`line`, `m`, `v`, `w`) asks the
+  terminal to turn clicks into cursor keys (Task 211's subject); `move-keys=` overrides the keys.
+- The proposal's fish example also emits `133;Z;aid=…` on shell exit; `Z` is mentioned (under
+  `err=`) but never defined.
+- `redraw=`, `special_key=`, `click_events=`, `cmdline=`, `cmdline_url=` and `k=s` **on `A`** are
+  **not** in the proposal: they are kitty extensions (below).
+
+**DomTerm** (the proposal author's reference implementation, BSD licence, `hlib/domterm-parser.js`
+read as the tie-breaker for `D`): a `D` closes the innermost open command whose `aid` equals the
+`D`'s `aid`, closing everything nested inside it; a `D` without `aid` matches only a command that
+also has none. `A` opens a nested command and closes nothing; only `N` closes implicitly. A
+repeated `A` while still in prompt or input mode reuses the current command.
+
+**kitty** ("Notes for shell developers" on sw.kovidgoyal.net, documentation only, clean room).
+Kitty's minimal protocol is `A` before PS1, **`A;k=s` before PS2** (so an `A` carrying `k=s` is
+a secondary prompt, **not** a new command), `C` before running a command, and an **optional**
+`D;<status>`. So a kitty-style emitter may never send `D`. Extra `A` options: `redraw=0`,
+`special_key=1`, `click_events=1|2`; extra `C` options: `cmdline=` (`%q`-quoted) and
+`cmdline_url=` (URL-encoded). No `aid`.
+
+- Kitty's bash integration also emits `133;k;<name>_kitty` sentinels (start, end,
+  start_secondary, end_secondary, start_suffix, end_suffix) as prompt-rewriting markers; they
+  carry no semantics for the terminal.
+- Its scripts report the directory as `OSC 7;kitty-shell-cwd://<host><path>` with the path
+  **not** percent-encoded. Kitty's receiving side (read for behaviour only) takes the text after
+  the host verbatim for `kitty-shell-cwd://` and percent-decodes only `file://`.
+- **Clean-room warning for implementers:** the kitty shell-integration documentation page embeds
+  kitty's GPL script source. Implementers must not open it; everything needed is written here.
+
+**fish** (fishshell.com "Terminal compatibility", MIT): fish emits `133;A;click_events=1`,
+`133;B`, `133;C;cmdline_url=…` and `133;D;<status>` itself, with no `aid`. So in a fish pane
+with freminal's integration, fish's own untagged markers arrive alongside freminal's.
+
+**WezTerm** docs say it supports OSC 133 and link the same proposal, with no extra semantics.
+Ghostty's docs document no OSC 133 options. Neither changes anything above.
+
+#### 145 — Premises checked against `main` (`60bc2fd2`)
+
+- **Held.** `parse_ftcs_params` (`freminal-common/src/buffer_states/ftcs.rs`) returns `None` for
+  untagged `A`/`B`/`C`/`D`; `P` is accepted from anyone; `k=s` maps to `Initial` today.
+- **Held.** `handle_osc_ftcs` (`ansi_components/osc.rs`) pushes `PromptStartSeen` for **any**
+  bare `A` (including `A;k=s`), drops known untagged markers silently, and warns on anything else,
+  so `133;k;…` warns on every prompt.
+- **Held.** OSC 7 rejects every scheme but `file://` with a warn (`Osc7Rejection::NotFileScheme`,
+  `terminal_handler/shell_integration.rs`, reached through `apply_reported_cwd` in
+  `terminal_handler/osc.rs`, the sink OSC 9;9 shares).
+- **Held.** Blocks are keyed by `fid` only (`Buffer::start_command_block`,
+  `mark_command_start_row`, `mark_output_start_row`, `finish_command_block` in
+  `freminal-buffer/src/buffer/lifecycle.rs`); `A` never closes an earlier block;
+  `running_command_fid` and `CommandBlockClosure` drive the Task 170 reset
+  (`TerminalState::reset_input_reporting_on_command_end`); RIS clears `ftcs_state`,
+  `last_exit_code` and `running_command_fid` (`terminal_handler/reset.rs`).
+- **Held.** Every test the stub lists exists under the names given (the `D` parser test is
+  `parse_d_without_freminal_returns_none`). Also pinning the drop:
+  `osc133_ftcs_plain_marker_silently_consumed` (`ansi_components/osc.rs`) and the
+  `parse_*_without_fid_returns_none` tests (`ftcs.rs`).
+- **Held.** The GUI reads `CommandBlock` but never `fid` outside tests, so the correlation key
+  is internal to the emulator and buffer.
+- **Found.** zsh emits `A` and `B` from `PROMPT`, so every prompt redraw (`zle reset-prompt`,
+  a resize) re-emits `A` with the same `fid` and opens a duplicate block (145.C1).
+- **Found.** `fid=` also appears in `assets/profiling/parity/workloads.sh`,
+  `Documents/PROFILING.md`, `freminal-buffer/benches/buffer_row_bench.rs` (through the buffer
+  API), `config_example.toml` (the `reset_input_modes_on_command_end` comment),
+  `docs/shell-integration.md` (lines 22 and 149), `Documents/KITTY_PROTOCOL_REFERENCE.md`
+  (program-status notes) and the `freminal-kitty-protocol-work` skill.
+- **Consequence of R145.1, noted, not a premise failure.** Foreign blocks feed everything a
+  block feeds: gutters, fold, the command-finished notification and bell, the close guard
+  (`close_guard.rs` asks before closing a pane whose block is `Running`), and the program-status
+  prompt signal. A foreign emitter that never sends `D` would leave blocks `Running` forever and
+  make the close guard ask every time; Q145.3 addresses that.
+
+#### 145 — "freminal's integration is active in this pane"
+
+Defined as a per-pane latch on `TerminalHandler`, a named enum
+`ShellIntegrationPresence { NotSeen, Active }` (not a bool: it crosses into the snapshot only if
+a later task needs it, and `freminal-state-representation` asks for the enum regardless).
+
+- **Turns on** when the handler applies the first OSC 133 marker that is freminal's own (new form
+  per Q145.1, or the old `freminal=1;fid=` form). Nothing else turns it on: not
+  `TERM_PROGRAM`, not spawn-time injection, not OSC 1338, not OSC 7.
+- **While `NotSeen`**, every marker drives command blocks.
+- **While `Active`**, markers that are not freminal's are consumed with no effect on blocks,
+  state or the Task 170 reset. ("Untagged" in R145.1 is read as "not freminal's": a foreign
+  marker carrying its own `aid`, such as a REPL nested inside freminal's shell, is ignored too.)
+  The program-status prompt signal is unaffected by the latch (Q145.6 covers `k=s`).
+- **Turning off.** It cannot be detected that the shell `exec`'d another shell, or that an
+  `ssh` session started a remote shell, so none of those turn it off. While `Active`, a remote
+  fish's native markers inside `ssh` are ignored and the `ssh` command stays one local block,
+  which is the same outcome as today. Whether RIS turns it off is Q145.4.
+- **Nested shells.** A nested shell that inherits freminal's injection (fish always does, via
+  `XDG_DATA_DIRS`) emits freminal markers with its own `aid` (its own pid), so nesting follows
+  the `aid` rules: the inner shell's blocks open inside the outer command's output and close on
+  their own `D`. A nested shell without freminal's injection emits foreign markers, ignored
+  while `Active`.
+- **tmux.** tmux does not forward OSC 133 from its panes unless the program wraps it in DCS
+  passthrough, and the handler already processes passthrough payloads like top-level output. So
+  freminal markers arriving through passthrough latch the outer pane like any other; tmux's own
+  redraws make any such blocks' rows approximate. This is today's behaviour for tagged markers
+  and is not changed.
+- **Open untagged blocks at the moment of latching** (fish's own `A` can arrive before freminal's
+  first `A`): handled per Q145.4.
+
+#### 145 — Questions for the maintainer
+
+- **Q145.1 — How freminal's own markers are recognised in the canonical form.**
+  (a) The `aid` value carries a fixed prefix: `aid=freminal-<shell pid>` (the proposal suggests
+  an `aid` contain the pid). Canonical, one option. (b) Canonical `aid=<pid>` plus a
+  `freminal=1` option, which other terminals must ignore. (c) A per-spawn random token in the
+  environment, used as the `aid` prefix, so output that is merely `cat`-ed cannot claim to be
+  freminal's. Every form is forgeable by a program that tries (today's `freminal=1` is too), and
+  (c) adds a secret that nested shells and `sudo` must carry. **Recommendation: (a).** It retires
+  `freminal=1` as R145.1 intends, and a per-prompt counter is no longer needed because each
+  shell sends `D` before its next `A`.
+- **Q145.2 — Which block a `D` closes.** (a) DomTerm's rule: the innermost open block whose `aid`
+  equals the `D`'s `aid` (no `aid` matches only no `aid`), and every open block opened after it.
+  (b) As (a), but a foreign `D` **without** `aid` closes the innermost open foreign block
+  whatever its `aid`. Emitters that put `aid` on `A` but not on `D` would otherwise leave blocks
+  stuck `Running`. (c) Most recent open block regardless of `aid`. **Recommendation: (b).**
+  freminal's own `D` always carries its `aid`, so (b) changes nothing for freminal's blocks.
+  Blocks closed because they are nested inside the closed one finish with no exit code
+  (`CommandStatus::Unknown`).
+- **Q145.3 — An `A` that arrives while a block with the same `aid` (or both without one) has
+  reached `C` but has no `D`.** R145.1 already makes an `A` before `C` a no-op (a prompt redraw,
+  or Ctrl-C at the prompt). After `C`, the command ran and its emitter did not send `D`, which
+  kitty's protocol allows. (a) Close that block (and blocks nested in it) with no exit code, as
+  the proposal's `N` does, then open the new one. (b) Leave it `Running` and open the new one
+  (the proposal's `A`, which nests). **Recommendation: (a)**; under (b) the close guard asks for
+  every kitty-style pane forever. An `A` with a different `aid` nests under either option.
+  - **Q145.3b:** under (a), does that implicit close run the Task 170 input-reporting reset?
+    R145.2 says "any `D` that closes a block". **Recommendation: yes**, because the command is
+    over either way. Without it, kitty-style panes never get the reset.
+- **Q145.4 — Latch lifetime and the blocks it supersedes.** (a) The latch is cleared by RIS
+  (hard reset) and kept by DECSTR, like `running_command_fid` today; when it turns on, open
+  foreign blocks are **removed**. Fish's own `A` would otherwise leave a duplicate `Running`
+  block beside freminal's. (b) The latch is never cleared for the life of the pane. (c) As (a),
+  but open foreign blocks are finished as `Unknown` rather than removed. **Recommendation: (a).**
+  After Reset Terminal, freminal's next prompt re-latches. Task 181 may make that immediate.
+- **Q145.5 — The rest of the proposal: `L`, `N`, `I` and the fresh-line on `A`/`N`.**
+  (a) Implement all of it in 145: `L` and `A`/`N` do a fresh-line, `N` closes per its `aid`
+  rule, `I` acts as `B`. (b) Recognise `N` (as `A` plus the implicit close) and `I` (as `B`),
+  consume `L` silently, and do **not** add the fresh-line in 145. The entries then document
+  `osc-133-a` as `partial` and `osc-133-l` as `stub` with a gap, scheduled as a follow-up task.
+  (c) As (b), but `N` and `I` are consumed silently too. **Recommendation: (b).** The fresh-line
+  moves the cursor on every prompt from every emitter, freminal's included (for example after
+  zsh's `PROMPT_SP` mark), which is a visible change outside this task's goal and wants its own
+  test pass. `N` and `I` cost nothing extra once the `aid` rules exist.
+- **Q145.6 — Program status and secondary prompts.** The Program Status Protocol (rev. 0.4,
+  "Lifetime") drops `working` and `blocked` records when "a new shell prompt begins (OSC 133 A)".
+  kitty's `A;k=s` is a PS2 continuation, not a new prompt, but `PromptStartSeen` fires for it
+  today. (a) `PromptStartSeen` fires only for an `A` (or `N`) whose `k` is absent or `i`.
+  (b) Leave Task 186's behaviour as it is. **Recommendation: (a)**, with the
+  `program_status.rs` tests extended and the `osc-7501` entry's description updated.
+- **Q145.7 — The `D` exit status from `err=`.** The proposal gives `err=` precedence over the
+  numeric code: empty means success, and any other value is an error, non-numeric included
+  (`err=CANCEL`). (a) Parse `err=`: a numeric value is the exit code, empty is `0`, and a
+  non-numeric value finishes the block as `CommandStatus::Unknown` with no code.
+  (b) Ignore `err=` and use only the positional code. **Recommendation: (a).** No new status
+  variant is added: the GUI has nothing to show for a non-numeric error today.
+
+**Rulings (maintainer, 2026-12-21): every question as recommended.**
+
+- **R145.3 (Q145.1):** freminal's markers are recognised by an `aid` starting `freminal-`
+  (`aid=freminal-<shell pid>`).
+- **R145.4 (Q145.2):** a `D` closes the innermost open block whose `aid` equals its own, and every
+  open block opened after it; a foreign `D` without `aid` closes the innermost open foreign block.
+- **R145.5 (Q145.3):** an `A` after `C` with no `D` closes that block (and blocks nested in it)
+  with no exit code.
+- **R145.6 (Q145.3b):** that implicit close runs the input-reporting reset too.
+- **R145.7 (Q145.4):** RIS clears the latch and DECSTR keeps it; open foreign blocks are removed
+  when the latch turns on.
+- **R145.8 (Q145.5):** `N` and `I` are recognised; the fresh-line is deferred (145.C4, recorded
+  as `FUTURE_PLANS.md` B.39).
+- **R145.9 (Q145.6):** program status counts only an `A` or `N` with no `k` or `k=i` as a prompt
+  start.
+- **R145.10 (Q145.7), superseded by R145.11:** `err=` is parsed: a number is the exit code, empty is success, anything
+  else finishes with no code.
+- **R145.11 (145.C7; maintainer, 2026-12-21; supersedes R145.10): `err=` follows the proposal.**
+  When `D` carries `err=`, it decides and overrides the positional code: an empty value is
+  success; any non-empty value, `0` and non-numeric text included, is a failure. A numeric value
+  is shown as the exit code; a non-numeric one finishes the block as failed with no number, a new
+  named status (`freminal-state-representation`). Without `err=`, the positional code decides:
+  `0` is success, another number a failure, none (or non-numeric) unknown. This is the proposal's
+  `D` command read in full (orchestrator confirmation, 2026-12-21).
+- **R145.12 (145.C8; orchestrator, under the maintainer's delegation, 2026-12-21; extends
+  R145.4): a foreign `B`, `I` or `C` with no `aid` acts on the innermost open foreign block**,
+  whatever its `aid`, as an aid-less foreign `D` does. The orchestrator's message cited R145.2;
+  the aid-less `D` rule it extends is R145.4.
+
+Decided here (no question): an `aid` longer than `MAX_FTCS_AID_LEN = 128` bytes, or not valid
+UTF-8, drops the whole marker with a payload-free debug line. The `aid` is program-supplied text
+stored in every block, up to the scrollback cap, so it gets a named cap with boundary tests
+(`freminal-trust-boundary`). Unknown options are ignored, as the proposal requires. The
+`kitty-shell-cwd://` path is taken verbatim (not percent-decoded), behind the same host check,
+absolute-path rule, control-character rule and Windows path style as `file://`.
+
+#### 145 — Subtasks
+
+Written against the recommendations. A ruling that differs changes the named subtasks before
+they start. Every subtask's verification includes `cargo xtask test` and
+`cargo clippy --workspace --all-targets --all-features -- -D warnings`, run from the worktree
+through `nix develop . --command …`. Tests are written first and shown failing.
+
+##### 145.1 — OSC 7 accepts `kitty-shell-cwd://`
+
+- **Scope:** `freminal-terminal-emulator/src/terminal_handler/shell_integration.rs`; the OSC 7
+  tests in `freminal-terminal-emulator/tests/integration_osc.rs` if a stream-level test fits
+  there.
+- **What:** in `parse_osc7_uri_styled`, accept `kitty-shell-cwd://` as a second scheme through
+  a private `Osc7Scheme { File, KittyShellCwd }`. The host is split and checked exactly as for
+  `file://`. For `KittyShellCwd` the path is **not** percent-decoded, and must still be UTF-8,
+  absolute, free of control characters, and pass the Windows local-drive rule.
+  `NotFileScheme` keeps its name and gets a message naming both schemes. Nothing else changes;
+  OSC 9;9 is untouched.
+- **Tests:** table rows for kitty URIs: local, `localhost`, empty and foreign host; a path with a
+  literal `%41` kept verbatim; a control character; a relative path; the Windows style. One
+  handler-level test that `OSC 7;kitty-shell-cwd://…` sets the cwd and logs no warn
+  (`log_capture`).
+- **Stop if** the host rules seem to need to differ for the kitty scheme.
+- **Done (2026-12-21, `496d59d6`).** `Osc7Scheme`; verbatim kitty paths; table, Windows-style and
+  no-warn handler tests.
+
+##### 145.2 — FTCS marker types and parser (`freminal-common`)
+
+- **Scope:** `freminal-common/src/buffer_states/ftcs.rs`; the `Ftcs` `Display` test in
+  `freminal-common/src/buffer_states/osc.rs`; the mechanical call-site follow-through (below)
+  in `freminal-terminal-emulator/src/ansi_components/osc.rs` and
+  `freminal-terminal-emulator/src/terminal_handler/osc.rs`, with their existing tests.
+- **What:** replace the `fid`-carrying variants with an origin-aware shape:
+  - `MarkerOrigin { Freminal, Foreign }`;
+  - `MarkerKey { origin: MarkerOrigin, aid: Option<String> }`, where `aid` holds the
+    `freminal-…` value for the new form and the `fid` value for the old `freminal=1;fid=` form;
+  - `FtcsMarker::PromptStart { key, kind: PromptKind }` and `NewCommand { key, kind }` (`N`);
+  - `CommandStart { key }` for both `B` and `I`;
+  - `OutputStart { key }` for `C`;
+  - `CommandFinished { key, exit: Option<i32>, status: FinishStatus }` for `D`;
+  - `PromptProperty(PromptKind)` for `P`;
+  - `FreshLine` (`L`) and `KittyPromptMark` (`k`), both consumed.
+
+  `PromptKind` gains `Secondary` (`k=s`). `FinishStatus` encodes the Q145.7 outcome
+  (`Code(i32)`, `NoCode`).
+  - **Freminal form** (Q145.1 (a)): an `aid` starting `freminal-` → `MarkerOrigin::Freminal`.
+  - **Old form:** `freminal=1` with `fid=<v>` → `Freminal`, key `fid` value, accepted for one
+    version (145.C2).
+  - Anything else → `Foreign`. A `freminal-…` `aid` together with `freminal=1;fid=` is the new
+    form.
+
+  `MAX_FTCS_AID_LEN = 128`. `is_known_ftcs_marker` learns `N`, `I`, `L`, `k`. `Display`
+  round-trips each variant.
+- **Tests:** the `parse_*_without_freminal_tag_returns_none` and `*_without_fid_*` tests are
+  reversed to assert `Foreign` markers. New tests: both freminal forms; kitty's `A;k=s`,
+  `A;redraw=0;click_events=1`, `C;cmdline_url=…`, `D;1`; fish's markers; `D;0;err=`,
+  `D;1;err=CANCEL`, `D;;err=2`; `aid` at 128 and 129 bytes, and non-UTF-8; options in any order;
+  unknown options ignored.
+- **Not here:** buffer and handler wiring (145.3, 145.4). The crate must still build, so 145.2
+  lands with the mechanical follow-through in `ansi_components/osc.rs` and
+  `terminal_handler/osc.rs`: the same behaviour, with the handler dropping `Foreign` markers
+  and passing a `Freminal` key's `aid` string to today's `fid`-keyed buffer API, so the suite
+  stays green.
+- **Done (2026-12-21, `45300b66`).** As specified, plus `PromptKind::from_value`. The empty
+  `aid=` is treated as no `aid`.
+
+##### 145.3 — Parse layer: consume `k`, `L`; program-status prompt signal
+
+- **Scope:** `freminal-terminal-emulator/src/ansi_components/osc.rs`;
+  `freminal-terminal-emulator/tests/program_status.rs`.
+- **What:** `handle_osc_ftcs` emits every parsed marker (the handler decides). `133;k;…` and
+  `L` produce no output and no log. `PromptStartSeen` fires for `A`/`N` whose kind is `Initial`
+  only (Q145.6 (a)). The unrecognised-marker warn stays for genuinely unknown letters (`Z`
+  included, at debug instead of warn per the proposal's own use of it; see 145.C3).
+- **Tests:** reverse `osc133_ftcs_foreign_marker_silently_consumed`,
+  `osc133_known_foreign_marker_consumed_without_output` and
+  `osc133_ftcs_plain_marker_silently_consumed`. Add: `k` sentinels make no output or warn;
+  `A;k=s` does not fire `PromptStartSeen`; `program_status.rs` cases for `A;k=s` and `N`;
+  re-read `an_untagged_prompt_start_*` against R145.1.
+- **Done (2026-12-21, `1fbdca75`).** `is_primary_prompt_start`; `k`, `L` and `Z` consumed with
+  no output (145.C3's code half); program-status tests for `k=s`, `k=c`, `N` and `k=i`.
+
+##### 145.4 — Buffer: blocks keyed by origin and `aid`
+
+- **Scope:** `freminal-common/src/buffer_states/command_block.rs`;
+  `freminal-buffer/src/buffer/lifecycle.rs` (the OSC 133 command-block API and its tests);
+  `freminal-buffer/benches/buffer_row_bench.rs` (call-site update only);
+  `freminal/src/gui/pty.rs` and `freminal/src/gui/terminal/input.rs` (test constructors only).
+- **What:** `CommandBlock.fid: String` becomes `key: MarkerKey`. The API:
+  - `start_command_block(cwd, key)`;
+  - `mark_command_start_row(&key)` and `mark_output_start_row(&key)`, which act on the
+    innermost open block with that key;
+  - `finish_command_block(exit, &key) -> Vec<CommandBlock>`, which finishes the innermost open
+    block with that key and every open block after it (`Unknown`), per Q145.2;
+  - `finish_innermost_foreign_open_block(exit)` for the Q145.2 (b) aid-less foreign `D`;
+  - `remove_open_blocks(origin)` for Q145.4 (a).
+
+  No new row references, so no `ReflowRemap` change (`freminal-row-addressing`).
+- **Tests:** nesting (inner `D` closes inner only; outer `D` closes both), same key reused
+  after close, the aid-less foreign rule, removal, the eviction cap unchanged.
+- **Bench:** `buffer_row_bench` eviction benches must still compile and run.
+- **Done (2026-12-21, `9d461d82`).** As specified; `mark_*` now act on open blocks only. Beyond
+  the listed GUI files, the test constructors in eleven more `freminal/src/gui/` files and one doc
+  comment in `folding.rs` changed, all mechanically (no non-test GUI code read `fid`). The
+  handler test `finish_by_correct_fid_only` became `finish_by_correct_key_only`, because
+  finishing an outer block now closes the blocks nested in it (R145.4).
+
+##### 145.5 — Handler: latch, repeated markers, implicit close, the reset
+
+- **Scope:** `freminal-terminal-emulator/src/terminal_handler/osc.rs` (`handle_osc_ftcs`,
+  `CommandBlockClosure`); `terminal_handler/mod.rs` (the new field);
+  `terminal_handler/reset.rs`; `terminal_handler/shell_integration.rs` tests;
+  `freminal-terminal-emulator/src/interface.rs` tests;
+  `freminal-terminal-emulator/tests/command_end_mode_reset.rs`.
+- **What:**
+  - `ShellIntegrationPresence` latch as defined above.
+  - Repeated markers are no-ops: an `A` while the innermost open block with its key has no `C`;
+    a `C` while it already has one; a `D` that matches no open block.
+  - An `A` after `C` with no `D` closes implicitly (Q145.3 (a)), and `N` likewise.
+  - `running_command_fid` becomes `running_command: Option<MarkerKey>`.
+  - `CommandBlockClosure::Closed` for any explicit or implicit close (R145.2, Q145.3b).
+  - RIS clears the latch (Q145.4 (a)); DECSTR keeps it.
+- **Tests:** reverse `foreign_osc_133_markers_produce_no_command_blocks`,
+  `plain_osc_133_markers_without_freminal_tag_produce_no_blocks`,
+  `foreign_marker_rejection_is_handled_at_parse_layer`, `an_untagged_d_resets_nothing` and
+  `a_d_through_tmux_passthrough_that_is_untagged_resets_nothing`. Add stream-level tests:
+  - kitty minimal (`A`, `A;k=s`, `C`, no `D`, `A`);
+  - fish with and without freminal's integration (fish's own untagged `A` first, then freminal's);
+  - Apple-style `aid` on `A` only;
+  - a nested REPL with another `aid`;
+  - zsh prompt redraw (145.C1);
+  - the latch ignoring a foreign `D` mid-command;
+  - RIS and DECSTR;
+  - each R145.2 reset case, including through tmux passthrough.
+- **Stop if** any GUI consumer (close guard, notifications, fold) needs a change to keep its
+  tests green: that is outside this scope and goes back to the lead.
+- **Done (2026-12-21, `e923f239`).** As specified; the reset also runs after `A` and `N`.
+  `foreign_marker_rejection_is_handled_at_parse_layer` had already gone in 145.2. An `A` or `N`
+  with the running command's key ends it even when eviction pruned its block, so no stale claim
+  survives; a different-key `A` no longer clears it. New `tests/osc133_foreign_blocks.rs`
+  (19 stream tests); no GUI change was needed.
+
+##### 145.6 — Shell scripts move to the canonical form (all three shells)
+
+- **Scope:** `shell-integration/bash/freminal-init.bash`, `shell-integration/zsh/freminal-integration`,
+  `shell-integration/fish/vendor_conf.d/freminal.fish`, `shell-integration/README.md`,
+  `freminal/src/shell_integration.rs` (version constant), the script behaviour tests under
+  `freminal/src/shell_integration/`.
+- **What:** emit `OSC 133;A;aid=freminal-<pid>`, `B;aid=…`, `C;aid=…` and `D;<status>;aid=…`, with
+  no per-command counter. The pid is `$$` in bash and zsh and `$fish_pid` in fish; a bash
+  subshell's `$$` is its parent's, which is correct here.
+  - Delete the fid counter machinery and its comments.
+  - Keep each marker's emission in one named function per shell (`__freminal_mark_prompt_start`,
+    and so on). Task 181 can then re-emit a prompt start from a redraw hook without
+    duplicating code.
+  - Bump `# freminal-shell-integration v5` → `v6` in all three files and
+    `FREMINAL_SHELL_INTEGRATION_VERSION` to `6`.
+  - Clean room: written from this plan and the proposal, never from kitty's or Ghostty's GPL
+    scripts.
+- **Also (from v0.13.2, entry 19.C9; maintainer, 2026-12-21):** fix two stale comments in the
+  same change, comment-only:
+  - the zsh header says the file is sourced after the user's zsh startup files have run; it
+    is sourced during zsh's first startup file, after only the user's own `.zshenv` and before
+    `.zprofile`, `.zshrc` and `.zlogin`;
+  - the guard comments in the bash and zsh scripts name "the persisted copy in
+    ~/.local/share/freminal". The scripts are synced to `shell_integration_dir()`
+    (`freminal-common/src/config.rs`); the comments describe its real locations, checked
+    against the code.
+- **Tests:** each shell's emitted bytes under a fake terminal (the existing
+  `sudo_wrapper_tests.rs` pattern): the `aid` is present and constant across prompts, `D` is
+  sent before the next `A`, and nothing contains `fid=`. Missing `zsh` or `fish` skips visibly.
+- **Done (2026-12-21, `ed69f1cf`).** As specified, with the 19.C9 comments fixed. `__FREMINAL_MARK_A`
+  and `__FREMINAL_MARK_B` hold the prompt wrap and `__freminal_mark_prompt_start` prints `A`. The
+  bash and zsh strip functions remove both the old and the new wrap. `zsh/.zshenv` got only its
+  version marker, which the version test requires. `marker_tests.rs` runs all three shells.
+
+##### 145.7 — Fuzz coverage
+
+- **Scope:** `fuzz/dict/ansi.dict` and its mapping in `xtask/src/fuzz/dictionary.rs` if needed;
+  `fuzz/seeds/terminal_state/`; the `terminal_state` oracle module under `fuzz/src/` (new file if
+  none fits); `fuzz/nightly-plan.txt` only if minutes must move.
+- **What:** OSC 133 is untrusted program output. Add dictionary tokens (`133;A;aid=`,
+  `aid=freminal-`, `133;N`, `133;I`, `133;L`, `133;k;`, `k=s`, `err=`, `kitty-shell-cwd://`) and
+  byte-exact seeds (kitty minimal, fish mixed, nested `aid`, latch then foreign `D`, RIS
+  mid-command, an over-cap `aid`).
+  - Add a command-block oracle checked after every step: for every block, `prompt_start_row` ≤
+    its later rows; the number of blocks never exceeds the scrollback cap; after the first
+    freminal marker, no foreign-origin block is ever opened; no `aid` longer than the cap is
+    stored. The oracle reads the snapshot's command blocks, and has unit tests that fail on a
+    hand-made violation.
+  - Run `terminal_state` for 10 minutes and record exec/s, `cov`, `ft` and findings in the Done
+    note.
+- **Stop if** the oracle needs an API the snapshot does not expose.
+- **Done (2026-12-21, `1cfd5d0c`).** Nine dictionary tokens; eleven `osc133_*` / `osc7_*` seeds.
+  The oracle in `fuzz/src/command_blocks.rs` checks the cap, increasing ids, the `aid` cap and
+  "no open foreign block beside a freminal one" on every snapshot, legacy path included. The
+  planned row-order rule was dropped: markers record the cursor's row and a program may move the
+  cursor between them (fold ranges and command history already skip reversed ranges); the
+  reproducer is the seed `osc133_cursor_up_between_markers`. 10-minute `terminal_state` run:
+  83,236 execs, 138 exec/s at the end, `cov` 29,098, `ft` 133,415, no findings (local corpus,
+  not a cold start).
+
+##### 145.8 — Reference data, user docs, config comment, changelog
+
+- **Scope:** `docs/vt/sequences/osc/osc-133-{a,b,c,d,p}.toml`; new `osc-133-n.toml`,
+  `osc-133-i.toml`, `osc-133-l.toml`, `osc-133-k.toml`; `docs/vt/sequences/osc/osc-7.toml`;
+  `osc-7501.toml` (Q145.6); `docs/vt/concepts/osc-133-freminal.md` (same slug, rewritten); the
+  generated `Documents/ESCAPE_SEQUENCE_*.md` via `cargo xtask vt render`;
+  `docs/shell-integration.md`; `config_example.toml` (the `reset_input_modes_on_command_end`
+  comment, and the `config.rs` doc comment if `site-data` exports it); one `changelog.d/`
+  fragment.
+- **What:** statuses as implemented (`osc-133-a` `partial` and `osc-133-l` `stub` under
+  Q145.5 (b), each with a gap pointing at the follow-up release). The `semantic-prompts` source
+  is cited with its section names, and kitty's shell-integration page added as a `de-facto`
+  source if it is not already one. The concept page describes the latch, the `aid` rules and the
+  one-version acceptance of the old form, in users' words.
+- **Verification:** `cargo xtask vt check`, `cargo xtask site-data` (it must still generate),
+  `cargo xtask changelog check`, `cargo xtask lint-markdown`.
+- **Done (2026-12-21, `36b2ab4e`).** `osc-133-a` and `osc-133-n` `partial` (fresh line), `osc-133-l`
+  and `osc-133-k` `stub`, the rest `done`; every gap `low`, none planned. No `Z` entry: the
+  proposal names no behaviour to cite. The kitty source already existed. Fragment
+  `changelog.d/osc-133-other-shells.toml`.
+
+##### 145.9 — Durable documents and skills
+
+- **Scope:** `Documents/DESIGN_DECISIONS.md` (rewrite "The `freminal=1; fid=<id>` marker
+  convention", the Task 170 reset paragraph, "Why we do NOT attempt to detect and disable other
+  FTCS emitters", and the line about parity workloads); the `freminal-shell-integration` and
+  `freminal-kitty-protocol-work` skills; `Documents/KITTY_PROTOCOL_REFERENCE.md` (the
+  program-status prompt note); `Documents/PROFILING.md` and
+  `assets/profiling/parity/workloads.sh` (marked workload moves to the new form).
+- **What:** record R145.1, R145.2 and the Q145 rulings as the current design, with the reasons
+  (spec citations), and the old form's removal schedule (145.C2).
+- **Done (2026-12-21, `30581705`).** The `DESIGN_DECISIONS.md` section is retitled "The OSC 133
+  marker convention (`aid=freminal-<pid>`)". The parity workload, its test and `PROFILING.md`
+  use the new form; the kitty-protocol skill loses its Task 145 stop gate.
+
+##### 145.10 — Performance gate
+
+- **Scope:** read-only measurement plus a results note here.
+- **What:** callgrind Ir against `main` for the `buffer_row_bench` eviction benches (command
+  blocks every N lines) and an ANSI-parser bench over an OSC 133-dense stream (add one to the
+  existing parser bench file if none covers OSC 133; `freminal-bench-table` names it). Gate:
+  above +2% is explained here; above +5% stops. `CommandBlock` grows by an enum tag plus
+  `Option<String>`. Its size is reported, but it is not `Cell` or `Row`.
+- **Done (2026-12-21).** Callgrind Ir, base `60bc2fd2` against `a9f77709`, one run each, driven
+  through `TerminalState::handle_incoming_data` (so parser, handler and buffer together) by a
+  scratch driver outside the repo. No new bench was needed: `bench_parse_osc_heavy` (`prompts`)
+  and `buffer_row_bench`'s eviction benches already cover OSC 133, and both compile.
+
+  | Workload                                         | Base                  | Branch                | Change     |
+  | ------------------------------------------------ | --------------------- | --------------------- | ---------- |
+  | `osc133_tagged`: 400 old-form A/B/C/D cycles     | 24,483,150            | 24,642,171            | +0.65%     |
+  | `osc`: OSC 8 links plus 100 untagged prompts     | 11,849,390            | 11,943,522            | +0.79%     |
+  | `evict_blocks`: 14,000 lines, a prompt every 20  | 177,498,043           | 176,139,439           | -0.77%     |
+  | `evict_dense`: 14,000 lines, a prompt every line | 1,158,222,343         | 1,163,823,467         | +0.48%     |
+  | `text_lines` / `parse` / `ascii` (no OSC 133)    | 1.72M / 1.11M / 1.61M | 1.70M / 1.09M / 1.59M | -1% to -2% |
+  | `osc133_aid`: 400 `aid=freminal-` cycles         | 19,780,415            | 21,918,590            | +10.8%     |
+  | `osc133_foreign`: 400 fish-style untagged cycles | 16,829,801            | 17,952,918            | +6.7%      |
+
+  The gate passes on every workload whose work is the same on both sides. The last two rows are
+  not like for like: base dropped both marker forms at the parser, and the branch builds, marks
+  and closes a command block for each cycle, about 5.3k and 2.8k Ir per prompt. That is the
+  feature (R145.1, R145.3). 145.C5 and 145.C6 were fixed before this measurement (before them:
+  `osc133_tagged` +10.9%, `evict_dense` +35%). `CommandBlock` grows from 168 to 176 bytes; it is
+  neither `Cell` nor `Row`, and there is at most one per retained prompt.
+
+#### 145 — Execution order
+
+145.1 is independent and may run first or alongside 145.2. Then 145.2 → 145.3 → 145.4 → 145.5
+in order: shared types first, each leaving the suite green. 145.6 starts after 145.5, since the
+scripts' new form must be accepted end to end before the scripts emit it. Then 145.7, 145.8,
+145.9 and 145.10. One editor for the shell scripts throughout (Lane E).
+
+#### 145 — Cleanup entries
+
+- **145.C1 — zsh prompt redraw duplicates the block.** *Surface:* zsh emits `A`/`B` from
+  `PROMPT`, so a redraw re-emits `A` with the same `fid` and `start_command_block` opens a second
+  block. *Impact:* duplicate gutters and fold entries after a redraw. *Fix:* R145.1's
+  repeated-`A` no-op (145.5). *Verification:* a stream test with two `A`s and one key, then one
+  block. *Scheduled:* 145.5. **Done** in `e923f239` (`a_repeated_prompt_start_*` stream tests).
+- **145.C2 — Remove the old `freminal=1;fid=` form.** *Surface:* `parse_ftcs_params`'s legacy
+  branch. *Impact:* none while accepted; R145.1 limits it to one version. *Fix:* delete the
+  branch, its tests and its docs mention. *Verification:* the reversed tests. *Scheduled:* the
+  first release after v0.13.4; the maintainer gives it a task number when that version is
+  activated.
+- **145.C3 — `133;Z` warns.** *Surface:* the proposal's own fish example sends `Z` on shell exit,
+  and freminal warns on it as unrecognised. *Impact:* log noise. *Fix:* consume `Z` at debug
+  level with a `stub` entry. *Scheduled:* 145.3 and 145.8. **Done:** code in `1fbdca75`; the
+  `osc-133-z` `stub` entry cites the proposal's "Standard options" and "Omitted-newline sequence",
+  where `Z` is named beside `D` but never defined, so freminal still does nothing with it.
+- **145.C4 — Fresh-line (`L`, and on `A`/`N`).** *Surface:* R145.8 defers it. *Impact:* a
+  prompt after output without a final newline starts mid-line (today's behaviour). *Fix:*
+  implement the proposal's fresh-line with its own tests and a visible-behaviour review.
+  *Scheduled:* `FUTURE_PLANS.md` B.39; it is not in v0.13.4 because it changes the cursor at
+  every prompt from every emitter and needs its own visible-behaviour pass.
+- **145.C5 — OSC 133 cost on the tagged workload.** *Surface:* the early callgrind read after
+  145.5 (driver `/tmp/opencode/irdrv145`, base `60bc2fd2`): `osc133_tagged` (old-form markers,
+  the same work on both sides) 24.48M → 27.16M Ir, +10.9%. *Cause:* `is_primary_prompt_start`
+  re-scans every OSC 133 body (B, C and D too, about 1.2M), and `finish_open_blocks_from` walks
+  the block deque from index 0 on every close (about 0.96M). *Fix:* derive the prompt-start
+  signal from the parsed marker (scan only when parsing failed), and start the close walk at the
+  matched index. *Verification:* the 145.10 gate. *Scheduled:* 145.10, before its measurement.
+  **Done** in `05d1fd47`: 27.16M → 25.20M Ir (+2.9% over base; the rest is key matching).
+- **145.C6 — Open-block lookup walks every retained block.** *Surface:* the 145.10 probe
+  `evict_dense` (a prompt cycle on every line, 14,000 lines): 1,158M → 1,567M Ir, +35%, about
+  29k Ir per prompt at the 10,000-block cap. *Cause:* `innermost_open_index` scans backwards
+  over every block on each `A`, normally with nothing open. *Fix:* `CommandBlockLog` keeps an
+  exact open-block count, maintained by every mutator (closure-based mutable access so `end_row`
+  cannot change behind it), and the lookup returns at once when nothing is open. *Verification:*
+  count tests, debug recount, the probe. *Scheduled:* 145.10, before its results note.
+  **Done** in `a9f77709`: `evict_dense` +35% → +0.48%.
+- **145.C7 — `err=` disagrees with the proposal.** *Surface:* `exit_status` in
+  `freminal-common/src/buffer_states/ftcs.rs`, implementing R145.10. Re-reading the proposal's
+  `D` command and "Standard options" during 145.10: an empty `err=` is success, and **any
+  non-empty value is an error, "even 0"**, need not be an integer, and takes precedence over the
+  positional code. R145.10 (recommended by the lead from an incomplete reading) maps `err=0` to
+  exit code 0, so a success, and `err=CANCEL` to no code, so status unknown. *Impact:* a program
+  using `err=` the proposal's way gets success or unknown where it meant failure: wrong gutter
+  colour, notification and status. Nothing freminal itself emits uses `err=`. *Fix options:* (a)
+  keep R145.10; (b) follow the proposal: any non-empty `err=` is a failure, a numeric one keeps
+  its number and a non-numeric one needs a "failed, no numeric code" status. `CommandBlock`
+  stores `exit_code: Option<i32>` and derives status from it, so (b) is a type change reaching the
+  GUI's status consumers. *Verification:* parser tests for `err=0`, `err=CANCEL`, `err=` and
+  precedence; a GUI status test for the new case. *Scheduled:* Task 145, after the maintainer
+  rules on (a) or (b); raised in the 145 lead's report.
+  **Ruled (b), R145.11, 2026-12-21. Done** in `7465fb10`: `FinishStatus::{Failed,
+  FailedWithoutCode}`, `CommandBlock.verdict: FinishVerdict`, `CommandStatus::FailedWithoutCode`
+  (failure gutter, error notification with no number, history badge `ER`).
+- **145.C8 — `B` and `C` without an `aid` miss a block opened with one.** *Surface:* the final
+  review (R2): an emitter that puts `aid` on `A` only (`A;aid=123`, `B`, `C`, `D;0`) gets its
+  block closed by R145.4's aid-less foreign `D` rule, but its `B` and `C` match nothing, so the
+  block has no command or output row, no `executed_at`, and `running_command` is never set (no
+  close guard, duration includes typing). *Fix options:* (a) keep it, documented; (b) extend
+  R145.4's fallback to `B` and `C`: a foreign `B`/`C` with no `aid` acts on the innermost open
+  foreign block. (b) extends a ruling, so it waits for the maintainer. *Verification:* the
+  pinning test `osc133_foreign_blocks` (aid on `A` only) flips under (b). *Scheduled:* Task 145,
+  after the maintainer rules; raised in the 145 lead's report. **Ruled (b), R145.12, 2026-12-21.**
+  **Done** in `4cf4a744` (`marker_target_index`; seed `osc133_aid_on_a_only`). Ir after it:
+  `osc133_foreign` 17,928,731 (was 17,952,918), `osc133_aid` 21,977,560 (was 21,918,590).
+- **145.C9 — "Open" meant `end_row` unset.** *Surface:* the final review (R6):
+  `drop_alternate_marks` clears `end_row` on a block finished on the alternate screen, so the
+  lookups (`innermost_open_index`, `remove_open_blocks`, `open_count`) saw a finished block as
+  open; a later `A`/`N`/`D` with its key re-finished it (duplicate event, overwritten exit code,
+  spurious reset). *Fix:* `CommandBlock::is_open()` (`finished_at` unset, as `status()`) used by
+  the log, the lookups and the fuzz oracle. *Verification:* an alternate-screen test. *Scheduled:*
+  the review-fix round of Task 145. **Done** in `7465fb10`.
+- **145.C10 — Empty Enter marks the empty prompt as failed (bash, zsh).** *Surface:* the bash
+  3.2 pty run for PR #692's macOS failure: after `false`, an empty Enter makes `PROMPT_COMMAND`
+  (zsh: `precmd`) send `D;1;aid=…` with the previous `$?`, so the empty prompt's block is shown
+  as failed. Pre-existing (v5 did the same with its `fid`). *Fix:* as fish already does, send a
+  code-less `D;aid=…` when no `C` was sent since the last prompt; the proposal omits the code for
+  a command that never ran. *Verification:* `marker_tests` cases for both shells, run under bash
+  5 and bash 3.2. *Scheduled:* the PR #692 fix round. **Done** in `2ee15e21`; the first prompt
+  no longer sends `D;0` (it never matched a block), as in fish.
+- **145.C11 — bash's DEBUG filter hid `_`-named commands and fired before the first prompt.**
+  *Surface:* CodeRabbit on PR #692 (comment 5012635033), confirmed through the real DEBUG trap in
+  an interactive bash 3.2.57 and 5.3 under a pty. The trap skipped every command matching `_*`,
+  so a user's `_build` that exits 3 sent no `C` and, after 145.C10, a code-less `D` that lost the
+  failure. The same run showed that a command after the script in `.bashrc` got a `C`, and the
+  first prompt then sent `D;0`. zsh's `preexec` and fish's `fish_preexec` have no such filter.
+  *Fix:* the trap emits `C` only after the prompt hook has armed it, and it tells prompt
+  machinery apart by an exact match against a whole `PROMPT_COMMAND` entry instead of the `_`
+  prefix. A sentinel at the front of `PROMPT_COMMAND` was rejected because it would clobber
+  `$?` and `PIPESTATUS` for the entries after it. *Verification:* `marker_tests` through the real
+  trap: `_build` gives `D;3`, an empty line with an underscore-named prompt hook gives no `C`,
+  and an rc command after the source gives nothing before the first `A`; run under bash 3.2.57
+  and 5. *Scheduled:* the PR #692 fix round. **Done** in the commit after `6dd27e59`
+  (tests drive an interactive bash through the real trap; array `PROMPT_COMMAND` on bash 5.1+).
+  Second round (CodeRabbit 5013225261): on bash 4.4+ a PS0 fragment (no fork, prints nothing,
+  ignored when PS0 is rendered inside a function) marks a submitted line, so a typed command equal
+  to a `PROMPT_COMMAND` entry keeps its `C`; the whole-entry text match remains only for bash
+  < 4.4, where that case is a documented limit. A top-level `${PS0@P}` render from a prompt hook
+  still counts as a submission (documented limit). Checked by hand with bash-preexec 0.7.0 and
+  Starship 1.28.0 in both load orders: one `C` per command, status kept, their hooks unchanged.
+- **145.C12 — Starship loaded after the bash script removes the A/B wrap.** *Surface:* the
+  bash-preexec/Starship check for 145.C11, confirmed on `main`'s script too (pre-existing).
+  Starship wraps a string `PROMPT_COMMAND` as `starship_precmd_pre`, the old entries,
+  `starship_precmd_post`; our hook is re-armed to the end only for an array `PROMPT_COMMAND`, so
+  `_post` rewrites PS1 after our wrap and no `A`/`B` reach the terminal (`C`/`D` stay correct).
+  *Impact:* no prompt marks or command blocks start for bash + Starship when Starship is
+  initialised after freminal's script (the usual order with automatic injection). *Approach:*
+  not a plain move-to-end: after `starship_precmd_post` the `$?` our hook reads is no longer the
+  command's status, so the wrap must be re-applied after `_post` while the status is still taken
+  before it (for example a status capture early and a wrap-only step last). *Verification:* a
+  marker test with a stand-in framework that wraps `PROMPT_COMMAND` the same way, plus a manual
+  Starship run. *Scheduled:* fixed in PR #692 (orchestrator ruling, 2026-12-22). **Done** in the
+  commit after `1bc2639e`: the wrap is a separate `__freminal_wrap_prompt` entry kept last in
+  `PROMPT_COMMAND` (string or array), moved only when PS1 reached the main hook unwrapped; the
+  main hook stays put and returns the status it read. No front entry and no Starship names.
+  Limits: the first prompt after a framework rewrites `PROMPT_COMMAND` has no A/B (bash already
+  runs the old string); bash 3.2 clears `PIPESTATUS` under any DEBUG trap. Real Starship 1.28.0
+  and bash-preexec 0.7.0 checked by hand in every order on bash 5.3.
+- **145.C13 — bash 5.3 with `promptvars` off shows the wrap's `\[`/`\]`.** *Surface:* checking
+  CodeRabbit 5014043608 (PS0 under `shopt -u promptvars`) on PR #692. In a real pty on bash
+  5.3.20 with `promptvars` off, bash still decodes `\033` but prints `\[` and `\]` literally, so
+  every prompt shows them around the A/B markers; 3.2.57 and 4.4.18 do not. *Impact:* visible
+  noise in the prompt for bash 5.3 users with `promptvars` off; markers still arrive. *Fix:* with
+  `promptvars` off, wrap with readline's raw ignore bytes (`\001` … `\002`) instead of `\[`/`\]`;
+  the strip removes either form. *Verification:* marker tests switching `promptvars` off and on,
+  and a pty check of prompt width on 3.2, 4.4 and 5.3. *Attempted* in the PR #692 fix round and
+  backed out: bash 3.2.57's readline does not treat raw `\001`/`\002` in PS1 as zero-width (a
+  pty run with a 40-character line scrolls early), so the raw form needs a version gate whose
+  cut-off (where `\[` starts printing literally with `promptvars` off) is between 4.4.18 and
+  5.3.20 and has not been tested. *Scheduled:* Task 181 (Lane E, shell scripts), as a subtask
+  added at its activation: find the cut-off and gate the raw wrap on it.
+- **145.C14 — Parent-aid strip tests failed when the shell's pid began with `111`.** *Surface:*
+  one unexplained `zsh_strip_removes_old_and_new_wrap_only` failure in the PR #692 fix round.
+  `assert_one_current_wrap` asserted that the prompt does not contain `freminal-111` (the
+  fixture's parent aid), which the current aid `freminal-<pid>` contains whenever the pid starts
+  with `111` (about 0.24% of runs with `pid_max` 4194304). Affected the bash and zsh tests.
+  *Fix:* the parent aid is `freminal-0111`; no pid starts with `0`. *Verification:* the strip
+  tests on bash 3.2.57, 4.4.18, 5.3.20 and zsh. **Done** in the PR #692 fix round.
+
+- **Final review (2026-12-21).** Whole-branch review: R1 fish empty prompts (fixed), R2 → 145.C8,
+  R3–R5, R7, R9–R13, R15, R16 fixed, R6 → 145.C9 (fixed), R8 commented as defensive, R14 scope note
+  corrected; all in `7465fb10`. Re-review of that round: ten findings (wording, docs, `Display`
+  and nesting tests), all fixed in `69699078`.
+- **PR #692 review (2026-12-22).** CI: the bash marker test used `${PS1@P}` (bash 4.4+), so macOS's
+  bash 3.2 lost the A/B output; the script itself works on bash 3.2 (checked with a local 3.2.57
+  build, interactively and in the marker tests), and the test now renders `PS1` portably. A
+  rustdoc link to a private item broke `check-docs`. CodeRabbit: ten findings, nine fixed (an
+  aid-less `D` closing a nested prompt dropped the outer running claim; bool parameters; inherited
+  wrappers with another pid; `BASH_ENV`; `k`/`Z` `not-planned`; docs on the persistent marker
+  choice); the OSC 7 kitty citation was unverified and is removed rather than replaced by kitty's
+  GPL script. All in `2ee15e21`, with 145.C10.
+
+#### 145 — Cross-lane notes
+
+- **Task 181 (next in Lane E):** 145.6 keeps each marker's emission in one named function per
+  shell, so a redraw-on-reset hook can call the prompt-start function. Under Q145.4 (a), RIS
+  clears the latch, and the redrawn prompt's `A` re-latches at once.
+- **Task 211 (Lane E):** `cl=` (proposal) and `click_events=` / `special_key=` (kitty) are parsed
+  as ignored options in 145. 211 extends `PromptStart` with them and needs `MarkerKey` to find
+  the prompt's input region.
+- **Task 186 (merged):** Q145.6 changes which `A` counts as a prompt start for program status.
+- **Lane D (Tasks 201, 202) and Lane C:** no shared files found. Task 203 and 211 share
+  `input.rs`, as recorded above; 145.4 touches only test constructors there.
 
 ## Task 180 — Tab groups and tab bar visual revamp (stub, v0.13.4)
 
@@ -855,7 +1519,7 @@ The conflict is in the file, not in the logic; whichever lands second resolves i
 
 ---
 
-## Task 207 — Wide-Glyph Integrity Across Buffer Operations (stub, v0.13.4)
+## Task 207 — Wide-Glyph Integrity Across Buffer Operations (v0.13.4; activated 2026-12-21)
 
 **Goal.** No buffer operation leaves half of a wide glyph behind: every continuation cell
 directly follows its head and every head keeps its continuation, so what is drawn matches the
@@ -881,7 +1545,7 @@ Task 195 fixed the DECLRMM-limited ICH and DCH (195.C4, with the right-margin st
 R195.4: blank the whole glyph, both halves) and ECH under margins (195.C8); those set the
 conventions the rest should follow.
 
-**Order (decide details at activation).**
+**Order (from the stub).**
 
 1. Settle which shapes are legitimate in a stored row (trimmed trailing continuations,
    pending-wrap at the last column, a wide glyph at the last column with autowrap off) against
@@ -890,6 +1554,633 @@ conventions the rest should follow.
    `freminal-bench-table` (text writes are the hottest path).
 3. Switch `multicell_ops`'s wide-glyph check from `WideGlyphRule::Skipped` to `Checked`; the
    400-input noise set and a 300 s run must be clean.
+
+### Task 207 — activation findings (2026-12-21, against `60bc2fd2`)
+
+**Method.** The 400 inputs are `noise(seed * 7919 + 1, 600)` for seeds 0–399, the generator
+`deterministic_noise_passes_every_oracle` uses for seeds 0–63. Each runs through
+`Session::with_wide_glyph_rule(header, WideGlyphRule::Checked)`. An input counts only when it
+also passes with the rule skipped. A run stops at its first failure, so the counts are first
+failures: a later class can hide behind an earlier one (the direct probes below cover that).
+The scratch harness was not committed.
+
+**Count today: 169 of 400** (Task 195 counted 166; the three extra follow from 195.17's review
+fixes, which changed what earlier operations leave). By the operation the check failed after:
+
+| Failure             | After                              | Count |
+| ------------------- | ---------------------------------- | ----- |
+| `HeadWithoutFiller` | Text (head then a narrow cell)     | 120   |
+| `HeadWithoutFiller` | Text (head then another head)      | 2     |
+| `HeadWithoutFiller` | Block (head then a narrow cell)    | 28    |
+| `HeadWithoutFiller` | Block (head then another head)     | 1     |
+| `HeadWithoutFiller` | ScrollUp, ScrollDown, ReverseIndex | 8     |
+| `HeadWithoutFiller` | InsertLines, DeleteLines           | 2     |
+| `OrphanFiller`      | EraseLine (6), EraseDisplay (1)    | 7     |
+| `OrphanFiller`      | InsertLines                        | 1     |
+
+**Root cause 1, 152 of the 169: trimming drops a trailing continuation.**
+`trim_trailing_blanks` (`freminal-buffer/src/row.rs`) pops every trailing cell whose text is a
+space with a default tag, and a `WideContinuation` is one. Six callers run it: ICH (both
+paths), DCH (both), ECH and EL 0. A row ending in `中` is stored as a bare head. The check
+allowed that shape ("a head may be the last stored cell"), but nothing else in the buffer
+does. The next write to the right finds no cell to clean up and pads the gap with a narrow
+blank. In insert mode, `中文` on a fresh row is ICH 2, `中`, ICH 2 (which trims the first
+continuation), `文`, and the row stores `W.W~`. The head draws two columns, the blank a third,
+and `文` lands one column right of where it is stored. With DECAWM off, the overflow is drawn at
+`limit - 2` over the trimmed column, so it misses the old head and stores `xWW~`. The margin
+scrolls and IL/DL pad the destination rows to the margin with narrow blanks, which gives the
+same shape. Making the trim stop at a continuation (an experiment, reverted) takes the count
+from 169 to 17, adds no failure under the other oracles, and breaks one existing test:
+`ich_that_leaves_the_glyph_room_keeps_it`, which asserts the trimmed shape.
+
+**The other 17 (with that experiment applied), three classes:**
+
+| Class                                                          | Inputs                               | Count |
+| -------------------------------------------------------------- | ------------------------------------ | ----- |
+| EL 1 / ED 1 ending on a head leaves its continuation           | 1, 112, 133, 147, 230, 291, 323, 379 | 8     |
+| Unlimited ICH on a continuation, or pushing a head to the edge | 49, 127, 186, 264, 300               | 5     |
+| DECLRMM line moves split a glyph straddling a margin           | 5, 232, 271, 273                     | 4     |
+
+Seeds 49 (an insert-mode block opening its columns with ICH), 127 (insert-mode text with the
+cursor on a continuation) and 264 (insert-mode text on a DECDHL row) are the ICH class
+reached through IRM.
+
+**Direct probes** (10×4 buffer, the rule checked, trim experiment applied), for classes a
+first failure can hide:
+
+- **ECH** starting on a continuation (`a中b`, ECH 1 at column 2) leaves an orphan head. ECH
+  ending inside a glyph is already handled.
+- **EL 0 / ED 0** starting on a continuation leaves the head as the last stored cell. That
+  passed only through the "may be trimmed" exemption, and it is a real bug: the head still
+  draws over the erased column.
+- **EL 1 / ED 1** ending on a head leave its continuation.
+- **ICH (unlimited)** on a continuation splits the glyph.
+- **Text:** a wide cluster whose second column lands on another glyph's head (`ab中`, CUP to
+  column 1, `文`) orphans that glyph's continuation (`xW~~`). The write's continuation loop
+  cleans up a block under its second column but not a wide head. **This is the text-write hot
+  path.**
+- **SU, SD, IL, DL** with DECLRMM orphan the inside half of a glyph straddling either margin.
+- **Already correct:** DCH (both paths; see Q207.1 for the semantics), attach (VS16 widening
+  before a head and at the last column, VS15 narrowing), a narrow write over either half, a
+  resize that cuts a glyph on the alternate screen, a width-changing reflow, a DECDWL row, and
+  DECAWM-off overflow.
+
+**Stored-row shapes settled.** None of the stub's candidate shapes is legitimate:
+
+- **Trimmed trailing continuation:** not legitimate (Q207.2). It is the source of root cause 1.
+- **Pending wrap at the last column:** the cursor is at `x == width` (or `right + 1`), and the
+  row holds its last glyph whole. No special shape is stored.
+- **Wide glyph at the last column with DECAWM off:** it is drawn at `limit - 2`, whole
+  (`insert_text_no_auto_wrap_wide_with_one_column_left_covers_last_two`).
+- **Head in the last column:** never legitimate. A cluster that does not fit is left over or
+  drawn at `limit - 2`, a non-reflowing resize blanks a glyph it cuts, and a glyph that ICH
+  pushes there is blanked (R195.4).
+
+So the check's rule becomes: every continuation directly follows a head and every head is
+directly followed by its continuation, with no exception. The "last stored cell" exemption was
+the artefact the stub suspected: it hid the EL 0 / ED 0 bug and the trimmed shape that
+root cause 1 turns into `W.W~`.
+
+**Not reproduced:** orphan continuations after attaching marks or selectors (the stub's second
+class). None remains once the trim keeps continuations, and the attach probes pass. 207.3 keeps
+two attach cases as guards.
+
+**Semantics sources read (2026-12-21).** xterm (`ThomasDickey/xterm-snapshots`, master):
+`util.c` `DamagedCells`, `ClearRight` (ECH, EL 0, and ED 0 through `ClearBelow`), `ClearLeft`
+(EL 1, and ED 1 through `ClearAbove`), `InsertChar` (`RepairInsertChar`), `DeleteChar` and
+`scrollInMargins`; `screen.c`, the rectangle-fill straddle repair. kitty (`kovidgoyal/kitty`,
+master), `kitty/screen.c` `screen_insert_characters`, `remove_characters`,
+`screen_erase_characters` and `screen_erase_in_line`, read only as a tie-breaker (clean room,
+`freminal-kitty-protocol-work`). What they say:
+
+- **ECH, EL 0, ED 0:** `ClearRight` widens the erase to whole glyphs at both ends. A cursor on a
+  continuation blanks its head too.
+- **EL 1, ED 1:** `ClearLeft` blanks the continuation of a head under the cursor.
+- **ICH:** with the cursor on a continuation, xterm blanks the glyph from its head through the
+  cursor column, then inserts at the cursor column. A glyph the shift cuts at the edge is
+  blanked. kitty's `nuke_split_multicell_char_at_left_boundary` does the same.
+- **DCH:** xterm blanks the glyph the cursor is inside and any glyph the deleted range ends
+  inside, then deletes exactly `n` columns from the cursor column. kitty blanks the incomplete
+  characters the shift leaves, with the same result.
+- **Margin scrolls:** `scrollInMargins` blanks a glyph straddling the left or right margin
+  (both halves) before the cells move, on the rows it reads from.
+
+### Rulings (maintainer, 2026-12-21)
+
+All four questions below were ruled as recommended:
+
+- **R207.1 (Q207.1 = (a)):** ICH and DCH follow xterm and kitty: the cut glyph is blanked and
+  exactly `n` columns shift from the cursor column; the eight listed tests are reversed.
+- **R207.2 (Q207.2 = (a)):** glyph pairs are always stored whole; the trim never drops a
+  continuation and the check has no exemption.
+- **R207.3 (Q207.3 = (a)):** a margin-confined line move blanks straddlers on every row it
+  touches, with the erase tag.
+- **R207.4 (Q207.4 = (a)):** `WideGlyphRule` and its constructors are deleted; the rule is always
+  checked.
+
+### Questions for the maintainer (Task 207)
+
+- **Q207.1 — ICH and DCH at a glyph they cut.** Today freminal "backs up" when the cursor is on
+  a continuation. ICH inserts before the head and the glyph moves whole. DCH deletes the whole
+  glyph, and DCH on a head takes its continuation with it, so DCH `n` can remove `n + 1`
+  columns. This is in both the margin-limited path (195.C4) and the unlimited DCH. xterm and
+  kitty agree on something else: blank the glyph that is cut, then shift exactly `n` columns at
+  the cursor column. On `a中b` (columns 0–3):
+
+  - DCH 1 at column 2: xterm and kitty give `a b`; freminal gives `ab`.
+  - DCH 1 at column 1: xterm and kitty give `a b`; freminal gives `ab`.
+  - ICH 1 at column 2: xterm and kitty blank `中`, then insert at column 2; freminal inserts
+    before `中` and moves it whole.
+
+  The options:
+
+  - *(a)* Follow xterm and kitty in both paths, and in the unlimited ICH, which today splits
+    the glyph. This reverses the 195.C4 behaviour and these tests:
+    - `row.rs`: `ich_on_a_continuation_inserts_before_the_glyph`,
+      `dch_on_a_continuation_deletes_the_whole_glyph`,
+      `dch_on_a_head_takes_the_continuation_with_it`,
+      `delete_cells_at_on_continuation_backs_up_to_head`,
+      `delete_cells_at_on_head_deletes_full_wide_char`;
+    - `buffer/lines.rs`: `ich_on_a_continuation_with_margins_keeps_the_glyph_whole`,
+      `dch_on_a_wide_head_with_margins_removes_the_whole_glyph`;
+    - `buffer/mod.rs`: `dch_wide_head`.
+
+    The `csi-ich` and `csi-dch` notes change too.
+  - *(b)* Keep freminal's back-up, and give the unlimited ICH the limited path's back-up so
+    the two agree. 207.7 is then withdrawn.
+
+  **Recommendation: (a).** Both reference implementations agree, and an application tracks
+  columns: DCH `n` removing `n + 1` columns leaves the rest of its line one column away from
+  where it thinks it is. R195.4 (blank a straddler whole) is already this rule at the margins,
+  and the left-margin case (`dch_on_a_filler_at_the_left_margin_blanks_the_head_outside_it`)
+  already behaves like xterm.
+- **Q207.2 — The stored-row invariant.**
+  - *(a)* Strict pairs: `trim_trailing_blanks` never pops a `WideContinuation`, and the check
+    drops the "head may be the last stored cell" exemption.
+  - *(b)* Keep a trimmed continuation legal, and make every path that extends a row past a
+    bare head store the continuation again. That is the text write's pad, the blank
+    `resize`s in ICH, ECH and `place_multicell_block`, the margin-scroll destination pad, and
+    more.
+
+  **Recommendation: (a).** It is one condition in one helper that the text path never calls.
+  It removes 152 of the 169 failures, and it makes the invariant checkable without exceptions.
+  The cost is one more stored cell on a row that ends in a wide glyph. `Cell` and `Row` do not
+  change size.
+- **Q207.3 — Margin-confined line moves and a glyph straddling a margin.** xterm's
+  `scrollInMargins` blanks the straddler whole, but only on the rows it copies from. A
+  destination row that is never a source (the top `n` rows of a scroll up) keeps the outside
+  half while its inside half is overwritten, so xterm itself can show a split glyph there.
+  - *(a)* Blank every straddler on every row of the region the move writes or reads, before the
+    cells move, with the erase tag (as R195.4 does for ICH and DCH).
+  - *(b)* Copy xterm exactly: source rows only.
+
+  **Recommendation: (a).** It is the only option that meets the task's goal. It differs from
+  xterm only where xterm leaves a broken glyph.
+- **Q207.4 — `WideGlyphRule` once the rule is on.**
+  - *(a)* Delete the enum, `Oracles::with_wide_glyph_rule` and `Session::with_wide_glyph_rule`,
+    and check the rule always, like every other oracle.
+  - *(b)* Keep it, defaulting to `Checked`.
+
+  **Recommendation: (a).** A `Skipped` variant nothing uses is dead configuration in a test
+  harness.
+
+### Execution model (Task 207)
+
+Strictly sequential, one implementer at a time, in `/home/fred/GitHub/freminal-207` on
+`task-207/wide-glyph-integrity`. Each subtask is committed with the suite green before the
+next starts, and each gets its own benchmark gate (`freminal-bench-table`, "Gate rules"). 207.3
+goes first because it removes most of the noise, so every later count measures one class.
+
+Every fix subtask's Done note records the 400-input first-failure count after it. That count
+comes from a scratch harness that is not committed; 207.9 commits the 400 set as a test.
+
+**Benchmark base.** An archive of `60bc2fd2` (the branch point).
+
+- **Callgrind:** the driver at `/tmp/opencode/irdrv195b` (binary `irdrv104`) has its `base`
+  crate repointed to that archive when Phase 2 starts. Its edit modes run on an all-`x` screen
+  and never reach a wide-glyph branch, so before 207.3 the driver gains `*_w` modes. These are
+  driver-only and never committed. They fill the screen with `中` (a glyph at every even
+  column) before the same operations: `ich_w`, `dch_w`, `ech_w`, `el0_w`, `el1_w`, `ed0_w`,
+  `ed1_w`, `cjk_over` (CJK text written one column off over a CJK screen), and `su_mw`,
+  `sd_mw`, `il_mw`, `dl_mw`. The four margin modes use `?69h` with `CSI 2;99 s` on 100
+  columns, so a glyph straddles both margins.
+- **Ir gate against base:** above +2% is explained in the Done note; above +5% is a stop.
+- **Timed runs:** pinned with `taskset -c 10` and `setarch -R`, with PSI `some avg10` below 2.
+
+**Fuzzing decision.** `multicell_ops` reaches every operation here directly through
+`Buffer`. Text writes and insert mode go through the driver as the handler does. No capability
+gate applies. The oracle is the wide-glyph rule, checked after every operation from 207.9 on.
+
+### Subtasks (Task 207)
+
+#### 207.1 — Audit: legitimate row shapes and failure classes (READ-ONLY)
+
+**Done (2026-12-21, at activation).** See "activation findings" above: the counts, the root
+cause, the three remaining classes, the probes, the settled shapes and the sources read. The
+rule for the check is R207.2: strict pairs, no exemption.
+
+#### 207.2 — Benchmark for line edits over wide glyphs
+
+**Done (2026-12-21).** Group `bench_wide_line_edits` (8 IDs) and its catalog row. Base
+`before_207` captured on an archive of `60bc2fd2` with the file copied in (machine under load,
+CPU PSI `avg60` about 15: timed gates use interleaved base/HEAD runs, callgrind is primary).
+
+- **Scope:** `freminal-buffer/benches/buffer_row_bench.rs`;
+  `.opencode/skills/freminal-bench-table/SKILL.md` (one row in the `buffer_row_bench.rs`
+  table).
+- **What:** a new group, `bench_wide_line_edits`, defined by `bench_wide_line_edits`.
+  - **Fixture:** a 120×40 `Buffer`, every row filled with 60 `中` (each row with one
+    `insert_text` and a CR LF), built in untimed setup (`iter_batched`, `LargeInput`).
+  - **Timed unit:** the operation applied once at a fixed odd column (on a continuation) of
+    each of the 40 rows.
+  - **IDs:** `ich_on_continuation` (ICH 3), `dch_on_continuation` (DCH 3),
+    `ech_from_continuation` (ECH 5), `el0_from_continuation`, `el1_to_head` (cursor on a
+    head), `text_over_offset` (`文文文文` written at an odd column), `su_margins_straddle` and
+    `sd_margins_straddle` (DECLRMM on, margins 2–119 one-based, SU or SD by 1 over the whole
+    screen).
+  - **API:** public `Buffer` API that exists on `60bc2fd2` only (`set_cursor_pos`,
+    `insert_spaces`, `delete_chars`, `erase_chars`, `erase_line_to_end`,
+    `erase_line_to_beginning`, `insert_text`, `set_declrmm`, `set_left_right_margins`,
+    `scroll_region_up_n`, `scroll_region_down_n`), so the same file runs on base and on HEAD.
+- **Deliverable:** the group and its catalog row. A base capture is saved as `before_207` from
+  the archive with the file copied in.
+- **Verification:** `cargo bench -p freminal-buffer --bench buffer_row_bench -- bench_wide_line_edits`
+  on base and HEAD; `cargo xtask test`;
+  `cargo clippy --workspace --all-targets --all-features -- -D warnings`.
+- **Prohibitions:** no production code; do not touch other benchmark groups; do not start
+  207.3.
+- **Stop:** report the files changed and the base numbers.
+
+#### 207.3 — Rows keep a trailing continuation
+
+**Done (2026-12-21).** The trim stops at a continuation; nine tests that fail first, two
+guards, the reproducer `insert_mode_wide_pair_continuation` and the changelog fragment.
+400-input count: **17** (as predicted). Callgrind against base: every gated mode within
+±0.4% except `el0` +3.07% and `el0_w` +3.50% (explained: the one role test per trailing blank
+EL 0 pops, about 2.7 Ir per popped cell inside `Row::clear_from`, which now inlines the trim)
+and `dch_w` −2.90%, `il_mw` −5.38% (fewer cells re-padded). Criterion runs were taken at CPU
+PSI `avg10` 20–35 (other lanes building) and are not usable as a gate; Ir is the gate of record.
+
+- **Scope:** `freminal-buffer/src/row.rs` (`trim_trailing_blanks` and tests),
+  `freminal-buffer/src/buffer/mod.rs` (tests only), `fuzz/regressions/multicell_ops/` (one new
+  input), `fuzz/src/multicell_ops/tests.rs` (one test),
+  `changelog.d/wide-characters-kept-whole.toml` (new).
+- **What (Q207.2 (a)):** `trim_trailing_blanks` stops at a cell whose role is
+  `CellRole::WideContinuation`, whatever its text and tag. The doc comment says why: a
+  continuation is half of the glyph before it, not a blank. Nothing else changes.
+- **Tests (each fails before the change):**
+  - A trailing `中` keeps its continuation after each of the six trimming callers:
+    `insert_spaces_at`, `insert_spaces_at_with_right_limit`, `erase_cells_at`, `clear_from`,
+    `delete_cells_at` and `delete_cells_at_with_right_limit`, each acting right of the glyph.
+  - `ich_that_leaves_the_glyph_room_keeps_it` reversed: the shape is `__AW~` and the
+    continuation is stored.
+  - `Buffer`: insert mode (ICH by the cluster's width, then the cluster, as the handler does)
+    writing `中文` on an empty row stores `中`, continuation, `文`, continuation.
+  - The same with DECAWM off on a 4-column row and `a👩🇺👩` stores only whole pairs.
+  - Two guards that pass before and after: VS16 widening a cell before a head, and at the last
+    column.
+- **Fuzz:** a minimised input that decodes to insert mode then `Text("中文")` goes in
+  `fuzz/regressions/multicell_ops/`, with a `tests.rs` test that runs it with the rule checked
+  (the pattern of `the_wide_glyph_rule_holds_after_dch_with_margins_on_a_wide_glyph`).
+- **Changelog:** a new `fixed` fragment in area `terminal`. Wide characters written after an
+  insert, or in insert mode, are no longer drawn a column away from where they are stored.
+  207.4–207.8 extend its `details`.
+- **Gates:**
+  - Callgrind: `ich`, `dch`, `ech`, `el0`, `ed0`, `ich_m`, `dch_m`, `ech_m` and every `*_w`
+    mode.
+  - Criterion: `bench_wide_line_edits`, `bench_erase_display`, `bench_erase_display_full`,
+    `bench_cursor_ops`.
+  - Memory per row grows by at most one cell, for a row ending in a wide glyph.
+    `size_of::<Cell>()` and `size_of::<Row>()` do not change.
+- **Verification:** `cargo xtask test`; clippy as above; `cargo fmt --all -- --check`;
+  `nix develop .#fuzz --command cargo xtask fuzz-replay`.
+- **Prohibitions:** do not touch the oracle's rule or `WideGlyphRule` (207.9); fix no other
+  class; do not start 207.4.
+- **Stop:** report the files changed, the gate numbers and the 400-input count (17 expected).
+
+#### 207.4 — A wide glyph written over another glyph's head
+
+**Done (2026-12-21).** The continuation loop sends a `WideHead` (and, as before, a block) at
+the new glyph's second column through `cleanup_wide_overwrite_in`; four tests (three fail
+first, one guard) and the reproducer `wide_write_over_second_column_head`. 400-input count:
+**17** (this class is never a first failure in the set; the direct probe found it). Callgrind:
+`ascii` +0.00%, `cjk` +0.30%, `emoji` +0.07%, `combining` +0.00%, `decdwl` −0.27%, `cjk_over`
++0.11%. Criterion and `render_terminal_text_bursty` not usable as gates (CPU PSI `avg10` 15–30);
+Ir is the gate of record.
+
+- **Scope:** `freminal-buffer/src/row.rs` (`insert_clusters_with_limit`, its continuation
+  loop, tests), `freminal-buffer/src/buffer/mod.rs` (tests), `fuzz/regressions/multicell_ops/`
+  and `fuzz/src/multicell_ops/tests.rs` (one input and its test), the 207.3 changelog
+  fragment.
+- **What:** in the loop that writes a wide cluster's continuation, a `WideHead` at `idx` has its
+  trailing continuations blanked to default blanks before the continuation is written, as the
+  `WideHead` arm of `cleanup_wide_overwrite_in` does. The `Multicell` handling there is
+  unchanged. Only a cluster wider than one column reaches the loop, so the narrow fast path
+  pays nothing.
+- **Tests (each fails first):**
+  - Row: `ab中`, then `文` at column 1, stores `a`, `文`, its continuation and a blank, with no
+    continuation at column 3.
+  - `Buffer`: the same through `insert_clusters` after `set_cursor_pos`.
+  - DECAWM off: a wide overflow drawn at `limit - 2` whose second column is the head of a
+    glyph that straddles `limit` is checked whole (a guard if R195.4 already blanks it).
+- **Gates (text writes are the hottest path):**
+  - Callgrind: `ascii`, `cjk`, `emoji`, `combining`, `decdwl`, `cjk_over`.
+  - Criterion, `buffer_row_bench`: `buffer_insert_large_line`, `buffer_insert_chunks`,
+    `bench_insert_with_color_changes`, `softwrap_heavy`, `bench_cursor_ops`,
+    `bench_wide_line_edits/text_over_offset`.
+  - Criterion, `buffer_benches`: `bench_parse_plain_text`, `bench_parse_cup_writes`,
+    `bench_insert_text_over_images`, and `bench_flood_pipeline` on both IDs.
+  - `render_terminal_text_bursty`, read from alternated direct runs of the bench binary.
+- **Verification:** as 207.3.
+- **Prohibitions:** no change to the narrow fast path; do not start 207.5.
+- **Stop:** report the files changed, the gate numbers and the 400-input count.
+
+#### 207.5 — ECH, EL and ED blank whole glyphs at their edges
+
+**Done (2026-12-21).** ECH, EL 0 and ED 0 starting on a continuation blank its head; EL 1 and
+ED 1 ending on a head blank its continuation; the placement spans go through
+`Buffer::glyph_aligned_span` (now shared with `erase.rs`). Row and `Buffer` tests (13 fail
+first, one guard) and reproducers `el_1_through_wide_head` and `ech_from_wide_continuation`;
+EL 0 from a continuation passes the oracle before the fix (the exemption 207.9 removes), so it
+is covered by the unit tests. 400-input count: **9**. Callgrind against base: `el0` +3.62%
+cumulative (+0.55% over 207.3: the O(1) head check and the span), `el0_w` +2.56%, every other
+erase mode within +0.8%.
+
+- **Scope:** `freminal-buffer/src/row.rs` (`erase_cells_at`, `clear_from`, `clear_to`, tests),
+  `freminal-buffer/src/buffer/erase.rs` (placement spans, tests), fuzz regression and test,
+  the changelog fragment.
+- **What (xterm `ClearRight` and `ClearLeft`; no open semantics):**
+  - ECH, EL 0, and ED 0's cursor row: a cursor on a continuation blanks that glyph's head too,
+    with the same erase tag. ECH's existing extension at its far end is kept.
+  - EL 1, and ED 1's cursor row: a cursor on a head blanks its continuation too, with the erase
+    tag.
+  - The span each passes to `clear_images_overwritten_by_text` or
+    `delete_overwritten_placements` widens to the cells it blanks (`Buffer::glyph_aligned_span`,
+    as ICH and DCH use). EL 1 and ED 1 already pass whole rows.
+  - R195.2 stands: ECH ignores the margins.
+  - A pending-wrap cursor (`x == width` or `right + 1`) is not touched: that is Task 194
+    (195.C9).
+- **Tests (each fails first):** each of the five cases on `a中b`, at the row and `Buffer`
+  levels. A widened blank carries the erase tag's background (BCE). A sixel or iTerm2
+  placement over the blanked head is deleted.
+- **Gates:** callgrind `ech`, `ech_m`, `el0`, `el1`, `ed0`, `ed1` and their `*_w`; criterion
+  `bench_erase_display`, `bench_erase_display_full`, `bench_erase_display_bce`, and
+  `bench_wide_line_edits` (`ech_from_continuation`, `el0_from_continuation`, `el1_to_head`).
+- **Verification:** as 207.3.
+- **Prohibitions:** no pending-wrap handling; do not start 207.6.
+- **Stop:** report the files changed, the gate numbers and the 400-input count.
+
+#### 207.6 — ICH at a glyph it cuts
+
+**Done (2026-12-21).** Both ICH paths share `blank_glyphs_cut_before_insert` (the glyph the
+cursor is inside and the limit straddler) and `blank_head_cut_off_at_limit` (a head the shift
+leaves in the last column); the blanks go in at the cursor column. The limited path no longer
+reads a left limit, so its parameter is removed. Three tests reversed, eleven new (two guards),
+reproducers `ich_on_wide_continuation` and `ich_pushes_wide_head_to_last_column`. 400-input
+count: **4** (only the margin-scroll class). Callgrind: `ich` +0.59%, `ich_m` +0.08%, `ich_w`
++1.16%.
+
+- **Scope:** `freminal-buffer/src/row.rs` (`insert_spaces_at`,
+  `insert_spaces_at_with_right_limit`, the shared helpers `glyph_start_within_margin`,
+  `blank_glyph_split_at` and `head_of_continuation`, tests),
+  `freminal-buffer/src/buffer/lines.rs` (`insert_spaces` placement span, tests),
+  `freminal-buffer/src/buffer/mod.rs` (ICH placement tests), fuzz regression and test, the
+  changelog fragment.
+- **What, under Q207.1 (a):**
+  - A cursor on a continuation blanks that glyph (head and continuation, erase tag); the blanks
+    then go in at the cursor column.
+  - A glyph the shift cuts at the right edge or limit (head left in the last column,
+    continuation discarded) is blanked, and so is one straddling the limit before the shift
+    (R195.4, unchanged).
+  - The left-margin straddler keeps its current rule, which is already this one.
+  - The unlimited and limited paths share one helper for the cut-glyph step.
+  - **Under (b) instead:** the unlimited path backs up to the head as the limited path does.
+- **Tests:**
+  - Reverse the ICH tests Q207.1 lists.
+  - New: unlimited ICH on a continuation; unlimited ICH pushing a head into the last column; an
+    insert-mode wide write after a cut (seed 127's shape); and an insert-mode block whose
+    opening pushes a head into the last column (seed 49's shape).
+  - The placement over a blanked head is deleted.
+- **Gates:** callgrind `ich`, `ich_m`, `ich_w`; criterion
+  `bench_wide_line_edits/ich_on_continuation`.
+- **Verification:** as 207.3.
+- **Prohibitions:** no pending-wrap handling (Task 194); do not start 207.7.
+- **Stop:** report the files changed, the gate numbers and the 400-input count.
+
+#### 207.7 — DCH at a glyph it cuts
+
+**Done (2026-12-21).** Both DCH paths blank the glyph the cursor is inside
+(`blank_glyph_containing`) and one the range ends inside, then delete exactly `n` columns;
+`glyph_start_within_margin` and the limited path's left limit are removed. Six tests reversed
+(plus one each in `tests/erase_bce_tests.rs` and `tests/stored_widths.rs` that asserted the old
+column count), new row, `Buffer` and placement tests; reproducer `dch_on_wide_head` (passes the
+structural oracle either way; the column count is pinned by the unit tests). 400-input count:
+**4**. Callgrind: `dch` −0.61%, `dch_m` −0.80%, `dch_w` −1.27%.
+
+- **Scope:** `freminal-buffer/src/row.rs` (`delete_cells_at`,
+  `delete_cells_at_with_right_limit`, tests), `freminal-buffer/src/buffer/lines.rs` (tests),
+  `freminal-buffer/src/buffer/mod.rs` (tests), the changelog fragment.
+- **What, under Q207.1 (a):** the glyph the cursor is inside (on its head or its continuation)
+  and a glyph the deleted range ends inside are blanked with the erase tag, then exactly `n`
+  columns are deleted from the cursor column. The right-limit straddler (R195.4) and the
+  left-margin straddler keep their rules. The placement span stays glyph-aligned. **Under (b)
+  instead:** withdrawn (the number is kept).
+- **Tests:** reverse the DCH tests Q207.1 lists. `a中b`: DCH 1 at column 1 gives `a b`, DCH 1
+  at column 2 gives `a b`, DCH 2 at column 0 gives a blank then `b`; the same with margins.
+- **Gates:** callgrind `dch`, `dch_m`, `dch_w`; criterion
+  `bench_wide_line_edits/dch_on_continuation`.
+- **Verification:** as 207.3.
+- **Prohibitions:** no pending-wrap handling (Task 194); do not start 207.8.
+- **Stop:** report the files changed, the gate numbers and the 400-input count.
+
+#### 207.8 — Margin-confined line moves blank straddling glyphs
+
+**Done (2026-12-21).** `Buffer::blank_margin_straddlers` runs before any cell moves in both
+column-confined scrolls (the only DECLRMM line-move paths: SU, SD, IL, DL, LF/IND/RI/NEL at a
+margin, the autowrap scroll) and in the equivalence tests' reference shifts. It blanks a glyph
+across either margin with the erase tag and deletes placements over exactly the outside cell it
+blanked (a first version widened the band for every row and deleted untouched placements;
+fixed in review with a test). Ten tests in `buffer/margin_scroll_wide_tests.rs` (seven fail
+first, three guards), reproducers `margin_su_through_left_straddler` and
+`margin_ri_through_right_straddler`. 400-input count: **0**. Callgrind: `su_m`, `sd_m`, `il_m`,
+`dl_m` +0.25%; `*_mw` +0.57% to +0.85%; `lf_region`, `ri_region` +0.01%.
+
+- **Scope:** `freminal-buffer/src/buffer/scroll.rs` (`scroll_slice_up_columns`,
+  `scroll_slice_down_columns`), a new test module
+  `freminal-buffer/src/buffer/margin_scroll_wide_tests.rs` (registered in `buffer/mod.rs`),
+  fuzz regression and test, the changelog fragment.
+- **What, under Q207.3 (a):**
+  - Before the cells move, on every row from `first` to `last`, a glyph straddling the left
+    margin (continuation at `left`) or the right margin (continuation at `right + 1`) is
+    blanked whole with the erase tag.
+  - Placements over a blanked straddler are deleted, as DCH deletes the one over its right
+    straddler.
+  - Every DECLRMM line move goes through these two functions: SU, SD, IL, DL, and
+    LF/IND/RI/NEL at a margin, including the autowrap scroll.
+- **Tests (each fails first):** SU, SD, IL, DL and RI, each with a left and a right straddler,
+  on a source row and on a destination-only row; the erase tag's background; block marks
+  unchanged.
+- **Gates:**
+  - Callgrind: `su_m`, `sd_m`, `il_m`, `dl_m` and their `*_mw`.
+  - Criterion: `bench_region_scroll_declrmm`, `bench_region_scroll`, and
+    `bench_wide_line_edits` (`su_margins_straddle`, `sd_margins_straddle`).
+- **Verification:** as 207.3.
+- **Prohibitions:** no change to the scroll without DECLRMM; do not start 207.9.
+- **Stop:** report the files changed, the gate numbers and the 400-input count (0 expected).
+
+#### 207.9 — The wide-glyph rule on in `multicell_ops`
+
+**Done (2026-12-21).** `WideGlyphRule` and both constructors are deleted; `check_wide_glyphs`
+has no exemption and runs after every operation; the noise test runs all 400 seeds (about 4 s);
+the ten per-reproducer tests fold into one that checks each input's decoded operations (the
+replay of every regression input under every oracle already covers the rule); the README's
+oracle column names the rule. `fuzz-replay`: every target ok (`multicell_ops` 57 inputs).
+300 s run pinned to one core: 252,440 runs, `cov` 10240, `ft` 43624, exec/s 2,427 at its peak
+and 838 at the end (the corpus grew to 4,072 inputs), **no findings**.
+
+- **Scope:** `fuzz/src/multicell_ops/oracles.rs`, `driver.rs`, `mod.rs`, `tests.rs`; and
+  `fuzz/README.md` if it names the rule.
+- **What:**
+  - `check_wide_glyphs` drops the `may_be_trimmed` exemption.
+  - Under Q207.4 (a): delete `WideGlyphRule`, `Oracles::with_wide_glyph_rule` and
+    `Session::with_wide_glyph_rule`, and check the rule after every operation. Under (b): make
+    `Checked` the default.
+  - The module and oracle doc comments state the strict rule.
+  - `deterministic_noise_passes_every_oracle` runs seeds 0–399.
+  - The per-reproducer `Checked` tests from 207.3–207.8 fold into
+    `every_regression_input_passes_every_oracle`.
+- **Tests:** "a head as the last stored cell fails" (reversing the second half of
+  `a_filler_after_its_head_passes_and_a_trimmed_filler_does_too`); the existing oracle unit
+  tests.
+- **Verification:**
+  - `nix develop .#fuzz --command cargo xtask fuzz-replay`.
+  - A 300 s pinned run (`nix develop .#fuzz --command cargo xtask fuzz multicell_ops --time 300`)
+    is clean. The Done note records exec/s, `cov`, `ft` and findings.
+  - A finding is a new `207.CN` entry, fixed with its reproducer before this subtask is
+    committed.
+- **Prohibitions:** no production change beyond a finding's own cleanup entry.
+- **Stop:** report the run figures.
+
+#### 207.10 — Escape-sequence reference data
+
+**Done (2026-12-21).** The nine CSI entries, IND, RI and NEL, and `concepts/text-and-width.md`
+state what happens to a cut wide character, with the xterm (and agreeing kitty) functions in
+`internal_notes` and the deliberate difference from `scrollInMargins` recorded. `vt check`,
+`lint-markdown` and `site-data` pass; the generated coverage and gaps files are unchanged.
+
+- **Scope:**
+  - `docs/vt/sequences/csi/`: `csi-ich.toml`, `csi-dch.toml`, `csi-ech.toml`, `csi-el.toml`,
+    `csi-ed.toml`, `csi-su.toml`, `csi-sd.toml`, `csi-il.toml`, `csi-dl.toml`.
+  - `docs/vt/sequences/c1/`: `c1-ind.toml`, `c1-ri.toml`, `c1-nel.toml`.
+  - `docs/vt/concepts/text-and-width.md`, and the generated files `cargo xtask vt` writes.
+- **What (`freminal-escape-sequence-docs`):** each entry's `description` states what happens
+  to a wide character the operation cuts. Its `internal_notes` cite the xterm function, and
+  kitty where it agrees. Notes this task makes untrue are corrected: the ICH note's "the glyph
+  moves whole" and "xterm leaves an orphan half" under Q207.1 (a).
+- **Verification:** `cargo xtask vt check`; `cargo xtask lint-markdown`.
+- **Stop:** report the files changed.
+
+#### 207.11 — Final gates and reviews
+
+**Done (2026-12-21).** Every gate above passes on `dea4662d` and again after the review fixes.
+Two reviews: spec conformance (R1–R4) and adversarial (R1–R8). The fixes are in `d7eb711b`.
+Three cleanup entries came out of them: 207.C1 goes to Task 194, 207.C2 is fixed here, and
+207.C3 goes to Task 213.
+
+- **Gates:** every Phase 2 gate in the activation brief: `cargo xtask test`, clippy, fmt,
+  machete, `cargo deny check`, `check-windows`, `check-macos`, `check-docs`, `lint-markdown`,
+  `changelog check`, `vt check`, `nix build .#freminal -L --no-link`, `fuzz-replay`.
+- **Reviews:** a spec-conformance `reviewer` (the sources above against each changed
+  operation) and an adversarial `reviewer` over the whole branch diff. Every finding is fixed
+  or becomes a numbered `207.CN` entry. Then the PR body, which records the fuzzing decision.
+
+### Cleanup entries (Task 207)
+
+- **207.C1 — The attributes of a displaced glyph half.**
+  - **Surface:** `Row::cleanup_wide_overwrite_in` (`freminal-buffer/src/row.rs`), the `WideHead`
+    and `WideContinuation` arms. A write over one half of a wide glyph blanks the other half with
+    `FormatTag::default()`. That covers narrow writes over either half and, since 207.4, a wide
+    write whose second column lands on a head.
+  - **Impact:** xterm's `ScrnWriteText` (`screen.c`) turns the displaced half into a space and
+    keeps that cell's attributes. In freminal the cell loses its background, so a coloured row
+    shows a default-background gap where xterm shows the row's colour. Which cells are blanked
+    already matches xterm; only the attributes differ. Found in the 207.11 spec review (R4).
+    The behaviour predates the task: 207.4 only reuses the existing rule.
+  - **Scope of fix:** the two arms, plus tests on a coloured row for narrow and wide writes over
+    either half.
+  - **Approach:** first read kitty's overwrite path (`screen.c`, `nuke_multicell_char_at` and
+    the code around it) as a tie-breaker. If kitty agrees with xterm, keep the displaced cell's
+    tag and replace only its text and role. If kitty disagrees, raise it as a question.
+  - **Verification:** the new tests fail first. The text-write callgrind modes `ascii`, `cjk`,
+    `emoji`, `combining` and `cjk_over` stay within the gate, because this arm is on the narrow
+    path.
+  - **Scheduling:** Task 194, next in Lane A. It works on the same text-write path at the last
+    column, and this needs a semantics check this task's rulings do not cover.
+- **207.C2 — Timed benchmark gates on a quiet machine.**
+  - **Surface:** the Criterion gates listed for 207.3, 207.4, 207.5, 207.6 and 207.8, and
+    `render_terminal_text_bursty`.
+  - **Impact:** every timed run in this task was at CPU PSI `avg10` 15–40, with other lanes
+    building, so none is usable. Callgrind Ir is the gate of record: the text path is within
+    ±0.30% and line edits within +3.62% (`el0`, explained in 207.3).
+  - **Approach:** interleaved base/HEAD runs of the two bench binaries (base: an archive of
+    `60bc2fd2` with this branch's `buffer_row_bench.rs` copied in), pinned with
+    `taskset -c 10 setarch -R`, at PSI `some avg10` below 2. Cover `bench_wide_line_edits`,
+    the 207.4 list and the erase and region-scroll groups.
+  - **Verification:** no group regresses by more than 15% (`performance-benchmarks`).
+  - **Status: fixed in this task (2026-12-21).**
+    - **First pass:** three alternating rounds of the gated groups. Half the base rounds ran at
+      PSI 40–46. Using the fastest run per ID, five IDs showed +17% to +37%.
+    - **Re-run of those IDs:** five alternating rounds, each started only at PSI `avg10` below 2
+      (0.4–1.9 measured). Median changes against base:
+      - `erase_display_to_scrollback`: +0.7%, −8.7% and +6.6%;
+      - `insert_chunks_1000_mixed`: +0.9%;
+      - `insert_chunks_1000_emoji_zwj_flags`: +8.0% (fastest run +2.6%; callgrind `emoji`
+        +0.07%);
+      - `ech_from_continuation`: +12.3%, and `el0_from_continuation`: +8.8%. These two are the
+        fixed operations on the case they fix: they blank one more cell and keep a continuation
+        they used to drop.
+    - Callgrind for `edsb` and `edsb80` is −0.00% and +0.01%.
+    - In the first pass, every other gated ID was between −11% and +5%.
+    - No ID regresses past 15%.
+- **207.C3 — IL and DL on the bottom row of the scroll region do nothing.**
+  - **Surface:** the `first >= last` early return in `scroll_slice_up`, `scroll_slice_down`,
+    `scroll_slice_up_columns` and `scroll_slice_down_columns`
+    (`freminal-buffer/src/buffer/scroll.rs`). `column_scroll_up_invalid_range_is_noop`
+    (`buffer/mod.rs`) pins that no-op.
+  - **Impact:** with the cursor on the region's bottom row, IL 1 and DL 1 leave that row
+    unchanged, with or without DECLRMM. xterm's `InsertLine` and `DeleteLine` (`util.c`) clamp
+    `amount` to `bot_marg - cur_row + 1` (1 there), and `ScrnInsertLine` / `ScrnDeleteLine`
+    then clear that line, within the margins when they are set. Found in the 207.11
+    adversarial review (R4), and confirmed against xterm's source. It predates the task.
+  - **Scope of fix:** the four functions, or their IL/DL callers when `first == last`. Other
+    callers (SU, SD, the region-confined LF) must keep their behaviour on a one-row region.
+    Check that too against xterm's `xtermScroll` and `scrollInMargins` before changing it.
+  - **Verification:** IL and DL at the bottom row, with and without margins, clear the row with
+    the erase tag (tests fail first). The `il`, `dl`, `il_m` and `dl_m` callgrind modes stay
+    within the gate. `multicell_ops` still passes.
+  - **Scheduling:** Task 213 (DECLRMM full-width region scroll), next in Lane A, which reworks
+    the same IL/DL and region-scroll paths (`scroll.rs`, `lines.rs`). It is outside 207's
+    subject, which is wide glyphs.
+
+### Cross-lane notes (Task 207)
+
+- **Task 194 (next in Lane A).** 207 owns what happens to a glyph that ICH, DCH or ECH cut:
+  the `Row` functions and the placement spans the `Buffer` callers pass. 207 touches no case
+  where the cursor holds a pending wrap (`x == width` or `x == right + 1`), adds no test there,
+  and leaves `wrap_bounds_at` and `last_wrap_column` alone. 194 maps a pending-wrap cursor to
+  the last column and calls the same `Row` functions, so it inherits 207's glyph rule without
+  touching it. In particular, under Q207.1 (a), DCH at the last column on a continuation
+  blanks the head and deletes one column. 195.C9's ECH case (erase from the last column
+  written) is 194's.
+- **Task 143 (DECCARA).** xterm's rectangle fill repairs a glyph the rectangle's edge cuts
+  (`screen.c`). DECCARA changes only attributes, but a rectangle edge through a glyph still
+  needs a rule: both halves or neither. 143 decides it at activation.
+- **Task 142 (unscroll).** It moves rows through the scroll paths 207.8 fixes, and is checked
+  by the rule from 207.9 on.
+- **Task 200 (Lane C)** waits for Lane A's `Cell` changes. 207 changes neither `Cell` nor `Row`
+  in size or layout.
+- **Task 203 (Lane D)** reads the rows 207 fixes (selection on wide words). There is no file
+  overlap.
 
 ---
 
