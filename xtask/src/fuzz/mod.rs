@@ -531,9 +531,20 @@ fn fuzz_one(ctx: &FuzzContext, session: &Session, request: &FuzzRequest<'_>) -> 
     );
     if let Some(before) = before {
         // Finishing the logs must not turn a completed fuzz run into a failure.
-        match worker::finish(&artifacts) {
+        let run = if result.is_ok() {
+            worker::WorkerRun::Completed
+        } else {
+            worker::WorkerRun::DidNotComplete
+        };
+        match worker::finish(&artifacts, run) {
             Ok(report) => {
-                if let Some(warning) = worker::jobs_warning(target, report.jobs) {
+                // A run that did not complete has already been reported as an
+                // infrastructure failure; a zero job count would only repeat it.
+                let warning = match run {
+                    worker::WorkerRun::Completed => worker::jobs_warning(target, report.jobs),
+                    worker::WorkerRun::DidNotComplete => None,
+                };
+                if let Some(warning) = warning {
                     tracing::warn!("{warning}");
                 } else {
                     tracing::info!(

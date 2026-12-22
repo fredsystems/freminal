@@ -19,8 +19,13 @@
 //! `argv[0]` set to this executable (see [`WorkerSetup`]); every job then
 //! lands in [`worker_main`], which runs the real binary with the same
 //! arguments and output, waits, and keeps the tail of the job log when the job
-//! did not end cleanly. After the run [`finish`] names each kept log after the
-//! artifact it records.
+//! did not end cleanly. A log that records the finding libFuzzer saved is
+//! written straight to `<artifact>.log` (a second log of the same finding is
+//! dropped); one that records none is kept as `worker-<pid>-<n>.log`, and
+//! [`finish`] renames any such log that turns out to name an artifact.
+//!
+//! A worker never changes its job's exit code: reporting problems and keeping
+//! the log are best effort, and a panic while keeping is caught.
 //!
 //! libFuzzer re-running `argv[0]` for fork jobs is an implementation detail,
 //! not a documented interface. Every worker invocation therefore appends one
@@ -79,14 +84,22 @@ const JOBS_FILE: &str = ".jobs";
 /// last keep-going run: a decimal number and a newline.
 const COUNT_FILE: &str = "fork-worker-jobs";
 
-/// The most `*.log` files the log directory may hold before a worker stops
-/// keeping more.
+/// The kept-log counter inside the log directory: every log a worker keeps in
+/// this run appends one byte (`O_APPEND`), so the file's length is the number
+/// of logs kept so far. [`begin`] resets it.
+const KEPT_FILE: &str = ".kept";
+
+/// The prefix of a kept log that is not (yet) named after an artifact.
+const UNNAMED_PREFIX: &str = "worker-";
+
+/// The most logs one run may keep before a worker stops keeping more.
 ///
 /// A pathological run (every job failing at start) would otherwise write one
 /// log per job, hundreds in seconds. The check is made by each worker on its
-/// own, so concurrent workers can overshoot it by the number of jobs.
+/// own, so concurrent workers can overshoot it by the number of jobs. Logs left
+/// by earlier runs do not count.
 #[cfg(unix)]
-const MAX_KEPT_LOGS: usize = 64;
+const MAX_KEPT_LOGS: u64 = 64;
 
 /// The most bytes a worker keeps of one job log: the **tail**, because a panic
 /// and its backtrace come last.
@@ -153,8 +166,10 @@ fn worker_exe(_sandbox: Sandbox) -> Result<PathBuf> {
 /// Prepare a keep-going run of the target whose artifacts directory is
 /// `artifacts`.
 ///
-/// Removes the previous run's count and job counter, creates the log directory
-/// and locates the executable. Returns `None`, after a warning, when the
+/// Removes the previous run's count, job counter and kept-log counter, and the
+/// unnamed logs it left (they cannot be matched to anything now; logs named
+/// after an artifact stay beside the artifact), creates the log directory and
+/// locates the executable. Returns `None`, after a warning, when the
 /// substitution cannot be set up; the run then proceeds without it, the job
 /// count is 0 and [`jobs_warning`] says so afterwards.
 pub(super) fn begin(artifacts: &Path, sandbox: Sandbox) -> Option<WorkerSetup> {
@@ -164,6 +179,8 @@ pub(super) fn begin(artifacts: &Path, sandbox: Sandbox) -> Option<WorkerSetup> {
     let log_dir = log_dir_of(artifacts);
     let prepared = fs::create_dir_all(&log_dir)
         .and_then(|()| remove_if_exists(&log_dir.join(JOBS_FILE)))
+        .and_then(|()| remove_if_exists(&log_dir.join(KEPT_FILE)))
+        .and_then(|()| remove_unnamed_logs(&log_dir))
         .wrap_err_with(|| format!("could not prepare {}", log_dir.display()))
         .and_then(|()| worker_exe(sandbox));
     match prepared {
@@ -182,8 +199,18 @@ pub(super) fn begin(artifacts: &Path, sandbox: Sandbox) -> Option<WorkerSetup> {
 pub(super) struct WorkerReport {
     /// How many fork jobs ran through a worker.
     pub(super) jobs: u64,
-    /// How many logs the log directory holds.
-    pub(super) kept: usize,
+    /// How many logs this run kept.
+    pub(super) kept: u64,
+}
+
+/// Whether the fuzz run itself completed, as far as [`finish`] is concerned.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum WorkerRun {
+    /// The fuzz binary ran to its end (with or without findings).
+    Completed,
+    /// The run failed for an infrastructure reason (missing binary, bad flags,
+    /// spawn failure, interruption); its job count means nothing.
+    DidNotComplete,
 }
 
 /// The kept log name for a worker's log: `<artifact>.log` when the log records
@@ -219,18 +246,33 @@ fn kept_logs(log_dir: &Path) -> io::Result<Vec<PathBuf>> {
     Ok(logs)
 }
 
-/// Rename each unnamed `worker-*.log` after the artifact it records.
+/// Whether `path` is a log not yet named after an artifact.
+fn is_unnamed_log(path: &Path) -> bool {
+    path.file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| name.starts_with(UNNAMED_PREFIX))
+}
+
+/// Delete every unnamed `worker-*.log` in `log_dir`.
+fn remove_unnamed_logs(log_dir: &Path) -> io::Result<()> {
+    for path in kept_logs(log_dir)? {
+        if is_unnamed_log(&path) {
+            remove_if_exists(&path)?;
+        }
+    }
+    Ok(())
+}
+
+/// Rename each unnamed `worker-*.log` that records an artifact after it, and
+/// return how many were deleted instead.
 ///
 /// A log whose artifact already has a log (the same input found twice) is
 /// deleted: the first one already says what the crash is. A log that records no
 /// artifact keeps its `worker-` name.
-fn name_logs(log_dir: &Path) -> io::Result<()> {
+fn name_logs(log_dir: &Path) -> io::Result<u64> {
+    let mut deleted = 0;
     for path in kept_logs(log_dir)? {
-        let unnamed = path
-            .file_name()
-            .and_then(|name| name.to_str())
-            .is_some_and(|name| name.starts_with("worker-"));
-        if !unnamed {
+        if !is_unnamed_log(&path) {
             continue;
         }
         let contents = fs::read(&path)?;
@@ -240,34 +282,46 @@ fn name_logs(log_dir: &Path) -> io::Result<()> {
         let target = log_dir.join(named);
         if target.exists() {
             fs::remove_file(&path)?;
+            deleted += 1;
         } else {
             fs::rename(&path, &target)?;
         }
     }
-    Ok(())
+    Ok(deleted)
 }
 
 /// Finish a keep-going run of the target whose artifacts directory is
-/// `artifacts`: write the job count, remove the counter and name the kept logs.
+/// `artifacts`: write the job count, remove the counters and name the kept
+/// logs.
 ///
 /// This runs whatever the fuzz run's result was, and also when [`begin`]
-/// returned `None` (the count is then 0). The count file is written first so a
-/// failure while naming logs cannot lose it. A failure here is the caller's to
-/// report; it must not turn a finished fuzz run into a failed one.
-pub(super) fn finish(artifacts: &Path) -> Result<WorkerReport> {
+/// returned `None` (the count is then 0). The count file is written only when
+/// `run` is [`WorkerRun::Completed`]; otherwise any count file is removed, as
+/// the number would describe a run that never happened. The count file is
+/// handled first so a failure while naming logs cannot lose it. A failure here
+/// is the caller's to report; it must not turn a finished fuzz run into a
+/// failed one.
+pub(super) fn finish(artifacts: &Path, run: WorkerRun) -> Result<WorkerReport> {
     let log_dir = log_dir_of(artifacts);
     let jobs_file = log_dir.join(JOBS_FILE);
     let jobs = fs::metadata(&jobs_file).map_or(0, |meta| meta.len());
     let count_file = artifacts.join(COUNT_FILE);
-    fs::write(&count_file, format!("{jobs}\n"))
-        .wrap_err_with(|| format!("could not write {}", count_file.display()))?;
+    match run {
+        WorkerRun::Completed => fs::write(&count_file, format!("{jobs}\n"))
+            .wrap_err_with(|| format!("could not write {}", count_file.display()))?,
+        WorkerRun::DidNotComplete => remove_if_exists(&count_file)
+            .wrap_err_with(|| format!("could not remove {}", count_file.display()))?,
+    }
     remove_if_exists(&jobs_file)
         .wrap_err_with(|| format!("could not remove {}", jobs_file.display()))?;
-    name_logs(&log_dir)
+    let deleted = name_logs(&log_dir)
         .wrap_err_with(|| format!("could not name logs in {}", log_dir.display()))?;
-    let kept = kept_logs(&log_dir)
-        .wrap_err_with(|| format!("could not list {}", log_dir.display()))?
-        .len();
+    let kept_file = log_dir.join(KEPT_FILE);
+    let kept = fs::metadata(&kept_file)
+        .map_or(0, |meta| meta.len())
+        .saturating_sub(deleted);
+    remove_if_exists(&kept_file)
+        .wrap_err_with(|| format!("could not remove {}", kept_file.display()))?;
     Ok(WorkerReport { jobs, kept })
 }
 
@@ -303,17 +357,44 @@ enum JobOutcome {
     NotStarted(io::Error),
 }
 
+/// Write a worker note to `out`, ignoring a failure to write it.
+///
+/// `eprintln!` panics when standard error cannot be written (a full disk or a
+/// closed descriptor), and a worker must never panic: that would change the
+/// job's exit code.
+#[cfg(unix)]
+fn note_to(out: &mut impl Write, message: &str) {
+    let _ = writeln!(out, "xtask worker: {message}");
+}
+
+/// Write a worker note to standard error; see [`note_to`].
+#[cfg(unix)]
+fn note(message: &str) {
+    note_to(&mut io::stderr(), message);
+}
+
+/// Append one byte to the counter `name` in `log_dir`.
+#[cfg(unix)]
+fn append_byte(log_dir: &Path, name: &str) -> io::Result<()> {
+    OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(log_dir.join(name))
+        .and_then(|mut file| file.write_all(b"."))
+}
+
 /// Append one byte to the job counter. Never affects the job.
 #[cfg(unix)]
 fn count_job(log_dir: &Path) {
-    let counted = OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(log_dir.join(JOBS_FILE))
-        .and_then(|mut file| file.write_all(b"."));
-    if let Err(err) = counted {
-        eprintln!("xtask worker: could not count the job: {err}");
+    if let Err(err) = append_byte(log_dir, JOBS_FILE) {
+        note(&format!("could not count the job: {err}"));
     }
+}
+
+/// How many logs this run has kept so far; an unreadable counter reads as 0.
+#[cfg(unix)]
+fn kept_count(log_dir: &Path) -> u64 {
+    fs::metadata(log_dir.join(KEPT_FILE)).map_or(0, |meta| meta.len())
 }
 
 /// A new read-only open of the file behind `fd`, or `None` when `fd` is not a
@@ -362,41 +443,79 @@ fn read_tail(log: &File) -> io::Result<(Vec<u8>, u64)> {
     Ok((tail, omitted))
 }
 
-/// Keep the tail of the job log behind `log_fd` as a new
-/// `worker-<pid>-<n>.log` file in `log_dir`, unless the directory already holds
-/// [`MAX_KEPT_LOGS`] logs.
+/// Create a new log file in `log_dir`: `named` when the log records an
+/// artifact, otherwise the first free `worker-<pid>-<n>.log`.
+///
+/// `None` means `named` already exists, so the finding already has a log.
+#[cfg(unix)]
+fn create_log(log_dir: &Path, named: Option<&str>) -> io::Result<Option<File>> {
+    let create = |name: &str| {
+        OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(log_dir.join(name))
+    };
+    if let Some(name) = named {
+        return match create(name) {
+            Ok(file) => Ok(Some(file)),
+            Err(err) if err.kind() == ErrorKind::AlreadyExists => Ok(None),
+            Err(err) => Err(err),
+        };
+    }
+    // A pid is unique among live workers, so a collision means a log left by
+    // an earlier process with the same pid; a handful of attempts is plenty.
+    for attempt in 0_u32..1000 {
+        match create(&format!(
+            "{UNNAMED_PREFIX}{}-{attempt}.log",
+            std::process::id()
+        )) {
+            Ok(file) => return Ok(Some(file)),
+            Err(err) if err.kind() == ErrorKind::AlreadyExists => {}
+            Err(err) => return Err(err),
+        }
+    }
+    Ok(None)
+}
+
+/// Keep the tail of the job log behind `log_fd` in `log_dir`, unless this run
+/// has already kept [`MAX_KEPT_LOGS`] logs.
+///
+/// The log is written to `<artifact>.log` when the tail records the finding
+/// libFuzzer saved, else to `worker-<pid>-<n>.log`. A log of a finding that
+/// already has one is dropped and uses no slot of the cap.
 #[cfg(unix)]
 fn keep_tail(log_fd: BorrowedFd<'_>, log_dir: &Path) -> io::Result<()> {
-    if kept_logs(log_dir)?.len() >= MAX_KEPT_LOGS {
+    if kept_count(log_dir) >= MAX_KEPT_LOGS {
         return Ok(());
     }
     let Some(log) = reopen_for_reading(log_fd)? else {
         return Ok(());
     };
     let (tail, omitted) = read_tail(&log)?;
-    // A pid is unique among live workers, so a collision means a log left by
-    // an earlier process with the same pid; a handful of attempts is plenty.
-    for attempt in 0_u32..1000 {
-        let name = format!("worker-{}-{attempt}.log", std::process::id());
-        let created = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(log_dir.join(name));
-        match created {
-            Ok(mut file) => {
-                if omitted > 0 {
-                    writeln!(
-                        file,
-                        "[xtask worker: the first {omitted} bytes of this job's output are omitted]"
-                    )?;
-                }
-                return file.write_all(&tail);
-            }
-            Err(err) if err.kind() == ErrorKind::AlreadyExists => {}
-            Err(err) => return Err(err),
-        }
+    let named = named_after_artifact(&String::from_utf8_lossy(&tail));
+    let Some(mut file) = create_log(log_dir, named.as_deref())? else {
+        return Ok(());
+    };
+    // Counted once the file exists, so a failed write still uses its slot.
+    append_byte(log_dir, KEPT_FILE)?;
+    if omitted > 0 {
+        writeln!(
+            file,
+            "[xtask worker: the first {omitted} bytes of this job's output are omitted]"
+        )?;
     }
-    Ok(())
+    file.write_all(&tail)
+}
+
+/// Run `keep`, which keeps a job log, so that it can neither fail nor panic
+/// into the caller: the job's exit code is already decided.
+#[cfg(unix)]
+fn keep_best_effort(keep: impl FnOnce() -> io::Result<()>) {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(keep)) {
+        Ok(Ok(())) => {}
+        Ok(Err(err)) => note(&format!("could not keep the job log: {err}")),
+        Err(_) => note("could not keep the job log: internal panic"),
+    }
 }
 
 /// Run one fork job: the real `binary` with `args`.
@@ -405,8 +524,8 @@ fn keep_tail(log_fd: BorrowedFd<'_>, log_dir: &Path) -> io::Result<()> {
 /// job log) unless `redirect` names a file, which then receives both.
 ///
 /// The job counts itself first. A clean exit keeps nothing; any other end keeps
-/// the tail of the job log (best effort: an error while keeping is reported on
-/// standard error and never changes the outcome).
+/// the tail of the job log (best effort: an error or panic while keeping is
+/// reported on standard error and never changes the outcome).
 #[cfg(unix)]
 fn run_job(
     binary: &Path,
@@ -440,9 +559,7 @@ fn run_job(
     if let Some(dir) = log_dir {
         let stdout = io::stdout();
         let log_fd = redirect.map_or_else(|| stdout.as_fd(), AsFd::as_fd);
-        if let Err(err) = keep_tail(log_fd, dir) {
-            eprintln!("xtask worker: could not keep the job log: {err}");
-        }
+        keep_best_effort(|| keep_tail(log_fd, dir));
     }
     let code = status
         .code()
@@ -465,7 +582,7 @@ fn worker_job(
     match run_job(binary, args, log_dir, redirect) {
         JobOutcome::Finished(code) => code,
         JobOutcome::NotStarted(err) => {
-            eprintln!("xtask worker: could not start {}: {err}", binary.display());
+            note(&format!("could not start {}: {err}", binary.display()));
             fallback(binary, args)
         }
     }
@@ -477,7 +594,7 @@ fn worker_job(
 #[cfg(unix)]
 fn exec_fallback(binary: &Path, args: &[OsString]) -> i32 {
     let err = Command::new(binary).args(args).exec();
-    eprintln!("xtask worker: could not run {}: {err}", binary.display());
+    note(&format!("could not run {}: {err}", binary.display()));
     127
 }
 
@@ -603,6 +720,7 @@ mod tests {
         let logs = artifacts.join(LOG_DIR_NAME);
         fs::create_dir(&logs).unwrap();
         fs::write(logs.join(JOBS_FILE), b"....").unwrap();
+        fs::write(logs.join(KEPT_FILE), b"....").unwrap();
         fs::write(
             logs.join("worker-1-0.log"),
             "panic A\nTest unit written to /a/t/crash-aaa\n",
@@ -620,13 +738,17 @@ mod tests {
         )
         .unwrap();
 
-        let report = finish(artifacts).unwrap();
+        let report = finish(artifacts, WorkerRun::Completed).unwrap();
         assert_eq!(report, WorkerReport { jobs: 4, kept: 3 });
         assert_eq!(
             fs::read_to_string(artifacts.join(COUNT_FILE)).unwrap(),
             "4\n"
         );
         assert!(!logs.join(JOBS_FILE).exists(), "the counter is removed");
+        assert!(
+            !logs.join(KEPT_FILE).exists(),
+            "the kept counter is removed"
+        );
         let mut names: Vec<String> = kept_logs(&logs)
             .unwrap()
             .iter()
@@ -645,11 +767,61 @@ mod tests {
     #[test]
     fn finish_without_a_counter_writes_zero() {
         let dir = freminal_common::test_temp::tempdir().unwrap();
-        let report = finish(dir.path()).unwrap();
+        let report = finish(dir.path(), WorkerRun::Completed).unwrap();
         assert_eq!(report, WorkerReport { jobs: 0, kept: 0 });
         assert_eq!(
             fs::read_to_string(dir.path().join(COUNT_FILE)).unwrap(),
             "0\n"
+        );
+    }
+
+    #[test]
+    fn a_run_that_did_not_complete_leaves_no_count_file() {
+        let dir = freminal_common::test_temp::tempdir().unwrap();
+        let artifacts = dir.path();
+        let logs = artifacts.join(LOG_DIR_NAME);
+        fs::create_dir(&logs).unwrap();
+        fs::write(artifacts.join(COUNT_FILE), "9\n").unwrap();
+        fs::write(logs.join(JOBS_FILE), b"..").unwrap();
+        fs::write(
+            logs.join("worker-1-0.log"),
+            "Test unit written to /a/t/crash-aaa\n",
+        )
+        .unwrap();
+
+        finish(artifacts, WorkerRun::DidNotComplete).unwrap();
+        assert!(
+            !artifacts.join(COUNT_FILE).exists(),
+            "a stale or zero count would raise a false worker warning"
+        );
+        assert!(
+            logs.join("crash-aaa.log").exists(),
+            "logs are still named when the run did not complete"
+        );
+
+        // With no previous count file either, none is created.
+        let empty = freminal_common::test_temp::tempdir().unwrap();
+        finish(empty.path(), WorkerRun::DidNotComplete).unwrap();
+        assert!(!empty.path().join(COUNT_FILE).exists());
+    }
+
+    #[test]
+    fn begin_removes_stale_unnamed_logs_and_the_kept_counter_only() {
+        let dir = freminal_common::test_temp::tempdir().unwrap();
+        let artifacts = dir.path();
+        let logs = artifacts.join(LOG_DIR_NAME);
+        fs::create_dir(&logs).unwrap();
+        fs::write(logs.join(KEPT_FILE), vec![b'.'; 70]).unwrap();
+        fs::write(logs.join("worker-1-0.log"), "stale\n").unwrap();
+        fs::write(logs.join("worker-2-3.log"), "stale\n").unwrap();
+        fs::write(logs.join("crash-aaa.log"), "named\n").unwrap();
+        begin(artifacts, Sandbox::None);
+        assert!(!logs.join(KEPT_FILE).exists());
+        assert!(!logs.join("worker-1-0.log").exists());
+        assert!(!logs.join("worker-2-3.log").exists());
+        assert!(
+            logs.join("crash-aaa.log").exists(),
+            "a log named after an artifact stays beside the artifact"
         );
     }
 
@@ -757,24 +929,63 @@ mod tests {
             assert_eq!(tail.len(), note.len() + 256 * 1024);
         }
 
+        fn kept_counter(logs: &Path, bytes: u64) {
+            let len = usize::try_from(bytes).unwrap();
+            fs::write(logs.join(KEPT_FILE), vec![b'.'; len]).unwrap();
+        }
+
         fn a_worker_stops_keeping_logs_at_the_count_cap() {
             let dir = freminal_common::test_temp::tempdir().unwrap();
             let d = dir.path();
             let failing = stub(d, "failing", "exit 3");
             let logs = d.join("logs");
             fs::create_dir(&logs).unwrap();
-            for n in 0..MAX_KEPT_LOGS {
-                fs::write(logs.join(format!("old-{n}.log")), "x").unwrap();
-            }
+            kept_counter(&logs, MAX_KEPT_LOGS);
             let (code, kept, counted) = run(d, &failing, &[]);
-            assert_eq!((code, kept.len(), counted), (3, MAX_KEPT_LOGS, 1));
-            fs::remove_file(logs.join("old-0.log")).unwrap();
+            assert_eq!((code, kept.len(), counted), (3, 0, 1));
+            kept_counter(&logs, MAX_KEPT_LOGS - 1);
             let (_, kept, _) = run(d, &failing, &[]);
-            assert_eq!(
-                kept.len(),
-                MAX_KEPT_LOGS,
-                "one slot was free, so one log is kept"
+            assert_eq!(kept.len(), 1, "one slot was free, so one log is kept");
+            let (_, kept, _) = run(d, &failing, &[]);
+            assert_eq!(kept.len(), 1, "the slot is used, so nothing more is kept");
+            assert_eq!(kept_count(&logs), MAX_KEPT_LOGS);
+        }
+
+        fn logs_of_earlier_runs_do_not_count_toward_the_cap() {
+            let dir = freminal_common::test_temp::tempdir().unwrap();
+            let d = dir.path();
+            let failing = stub(d, "failing", "exit 3");
+            let logs = d.join("logs");
+            fs::create_dir(&logs).unwrap();
+            for n in 0..MAX_KEPT_LOGS {
+                fs::write(logs.join(format!("worker-old-{n}.log")), "x").unwrap();
+                fs::write(logs.join(format!("crash-old-{n}.log")), "x").unwrap();
+            }
+            let (_, kept, _) = run(d, &failing, &[]);
+            let expected = 2 * usize::try_from(MAX_KEPT_LOGS).unwrap() + 1;
+            assert_eq!(kept.len(), expected, "this run still keeps its log");
+        }
+
+        fn a_duplicate_finding_is_dropped_without_using_a_slot() {
+            let dir = freminal_common::test_temp::tempdir().unwrap();
+            let d = dir.path();
+            let finding = stub(
+                d,
+                "finding",
+                "echo panic; echo \"Test unit written to /a/t/$1\"; exit 77",
             );
+            let logs = d.join("logs");
+            fs::create_dir(&logs).unwrap();
+            for _ in 0..3 {
+                let (code, kept, _) = run(d, &finding, &["crash-aaa"]);
+                assert_eq!((code, kept.len()), (77, 1));
+            }
+            assert!(logs.join("crash-aaa.log").is_file(), "named at keep time");
+            assert_eq!(kept_count(&logs), 1, "two duplicates used no slot");
+            let (_, kept, _) = run(d, &finding, &["oom-bbb"]);
+            assert_eq!(kept.len(), 2);
+            assert!(logs.join("oom-bbb.log").is_file());
+            assert_eq!(kept_count(&logs), 2);
         }
 
         fn a_worker_that_cannot_start_the_binary_falls_back_to_running_it() {
@@ -805,6 +1016,8 @@ mod tests {
         fn worker_scenarios_run_in_sequence() {
             a_worker_keeps_the_tail_of_a_failed_job_only();
             a_worker_stops_keeping_logs_at_the_count_cap();
+            logs_of_earlier_runs_do_not_count_toward_the_cap();
+            a_duplicate_finding_is_dropped_without_using_a_slot();
             a_worker_that_cannot_start_the_binary_falls_back_to_running_it();
             a_missing_log_directory_does_not_stop_the_job();
         }
@@ -857,6 +1070,37 @@ mod tests {
                 |_, _| panic!("the fallback must not run"),
             );
             assert_eq!(code, 4);
+        }
+
+        /// A writer that fails every write, like a full disk or closed stderr.
+        struct FailingWriter;
+
+        impl Write for FailingWriter {
+            fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+                Err(io::Error::from_raw_os_error(28))
+            }
+
+            fn flush(&mut self) -> io::Result<()> {
+                Err(io::Error::from_raw_os_error(28))
+            }
+        }
+
+        #[test]
+        fn a_note_that_cannot_be_written_does_not_panic() {
+            note_to(&mut FailingWriter, "could not keep the job log: ENOSPC");
+        }
+
+        #[test]
+        fn a_note_is_written_with_its_prefix() {
+            let mut out = Vec::new();
+            note_to(&mut out, "hello");
+            assert_eq!(out, b"xtask worker: hello\n");
+        }
+
+        #[test]
+        fn a_panic_while_keeping_a_log_does_not_escape() {
+            keep_best_effort(|| panic!("internal bug"));
+            keep_best_effort(|| Err(io::Error::from_raw_os_error(28)));
         }
 
         #[test]
