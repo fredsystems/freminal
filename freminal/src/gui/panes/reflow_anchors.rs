@@ -48,7 +48,7 @@ use freminal_terminal_emulator::{
 use tracing::debug;
 
 use crate::gui::tabs::TabManager;
-use crate::gui::view_state::{LogicalCell, SelectionState, ViewState};
+use crate::gui::view_state::{LogicalCell, SelectionState, SelectionUnit, ViewState};
 
 /// What [`follow_reflow`] did to a pane's anchors.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -104,9 +104,17 @@ impl Translation<'_> {
         let carry = |endpoint: Option<LogicalCell>| {
             endpoint.map_or(Some(None), |cell| self.cell(cell).map(Some))
         };
+        // A unit whose text is gone is dropped; the selection itself is kept.
+        let unit = selection.unit.and_then(|unit| {
+            Some(SelectionUnit {
+                start: self.cell(unit.start)?,
+                end: self.cell(unit.end)?,
+            })
+        });
         Some(SelectionState {
             anchor: carry(selection.anchor)?,
             end: carry(selection.end)?,
+            unit,
             ..selection.clone()
         })
     }
@@ -344,6 +352,7 @@ mod tests {
                 end: Some(at(&self.emu, SELECTION_END)),
                 is_selecting: false,
                 shape,
+                unit: None,
             };
             self.view.last_click_pos = Some(at(&self.emu, CLICK));
             self.view.context_menu_cell = Some(at(&self.emu, MENU));
@@ -403,6 +412,26 @@ mod tests {
             Some(char_of(SELECTION_END.0, SELECTION_END.1)),
             "fixture: the old row numbers name other text after the reflow"
         );
+    }
+
+    #[test]
+    fn a_selection_unit_follows_a_reflow_with_the_selection() {
+        let mut world = World::new(40);
+        world.hold_anchors(SelectionShape::Linear);
+        let (start, end) = (world.view.selection.anchor, world.view.selection.end);
+        world.view.selection.unit = start
+            .zip(end)
+            .map(|(start, end)| SelectionUnit { start, end });
+
+        world.resize(20);
+        let snap = world.snapshot();
+        assert_eq!(world.follow(&snap), ReflowFollow::Followed);
+
+        world.assert_anchors_on_their_text(&snap, SelectionShape::Linear);
+        let unit = world.view.selection.unit.expect("the unit is kept");
+        assert_eq!(Some(unit.start), world.view.selection.anchor);
+        assert_eq!(Some(unit.end), world.view.selection.end);
+        assert_ne!(Some(unit.end), end, "fixture: the reflow moved the cell");
     }
 
     #[test]
@@ -470,6 +499,7 @@ mod tests {
             end: Some(LogicalCell { row: blank, col: 4 }),
             is_selecting: false,
             shape: SelectionShape::Linear,
+            unit: None,
         };
         world.view.last_click_pos = Some(LogicalCell { row: blank, col: 1 });
         world.view.context_menu_cell = Some(LogicalCell {
@@ -495,6 +525,32 @@ mod tests {
     }
 
     #[test]
+    fn a_selection_unit_on_a_dropped_row_is_dropped_but_the_selection_is_kept() {
+        let (mut world, prompt, blank) = world_with_a_prompt_over_blank_rows();
+        let on_prompt = |col| LogicalCell { row: prompt, col };
+        // The endpoints are on the surviving prompt row; the unit's far cell
+        // is on a row the height-only resize removes.
+        world.view.selection = SelectionState {
+            anchor: Some(on_prompt(0)),
+            end: Some(on_prompt(4)),
+            is_selecting: false,
+            shape: SelectionShape::Linear,
+            unit: Some(SelectionUnit {
+                start: on_prompt(0),
+                end: LogicalCell { row: blank, col: 4 },
+            }),
+        };
+
+        world.emu.handle_resize_event(40, 6, 8, 16);
+        let snap = world.snapshot();
+        assert_eq!(world.follow(&snap), ReflowFollow::Followed);
+
+        assert_eq!(world.view.selection.anchor, Some(on_prompt(0)));
+        assert_eq!(world.view.selection.end, Some(on_prompt(4)));
+        assert_eq!(world.view.selection.unit, None, "the unit's text is gone");
+    }
+
+    #[test]
     fn a_selection_on_kept_rows_survives_a_height_only_resize_unchanged() {
         let (mut world, prompt, _blank) = world_with_a_prompt_over_blank_rows();
         let held = SelectionState {
@@ -508,6 +564,7 @@ mod tests {
             }),
             is_selecting: false,
             shape: SelectionShape::Linear,
+            unit: None,
         };
         world.view.selection = held.clone();
 

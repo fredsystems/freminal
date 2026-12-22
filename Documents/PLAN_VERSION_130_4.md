@@ -58,7 +58,7 @@ code as it then exists.
 | A    | Buffer correctness | 207 → 213 → 194 → 142 → 143 → 193 → 220 | Strictly sequential                                |
 | B    | PTY                | 199                                     | Also closes 197.C3 and 102.C42                     |
 | C    | Parser and render  | 196 → 144 → 200                         | 200 waits for Lane A's 194                         |
-| D    | GUI and policy     | 203 → 202 → 201 → 214 → 215 → 180       | 180 last: it rewrites the strip                    |
+| D    | GUI and policy     | 203 → 221 → 202 → 201 → 214 → 215 → 180 | 180 last: it rewrites the strip                    |
 | E    | Shell integration  | 145 → 181 → 219 → 211                   | One editor for the shell scripts                   |
 | F    | Infrastructure     | 217, 218, 208, 209, 210, 216            | 209 before Lane D reaches 202; 208 with maintainer |
 | —    | Maintainer         | 212                                     | macOS run by the maintainer; no lane               |
@@ -118,7 +118,7 @@ Why each lane is ordered as it is:
 | 200 | SGR Decoration Completion                 | v0.13.4   | L     | Stub        | 104, 140                           |
 | 201 | Program-Status Attention                  | v0.13.4   | M     | Stub        | 76, 186                            |
 | 202 | Kitty File Transmission Consent           | v0.13.4   | M     | Stub        | 133, 146, 148, 187                 |
-| 203 | Triple-Click Line Selection on Wide Words | v0.13.4   | S     | Stub        | 104                                |
+| 203 | Triple-Click Line Selection on Wide Words | v0.13.4   | S     | Complete    | 104                                |
 | 207 | Wide-Glyph Integrity Across Buffer Ops    | v0.13.4   | L     | Complete    | 104, 195                           |
 | 190 | Kitty 1.0 Input Protocols                 | v0.13.4   | L     | Tentative   | kitty 1.0; 128–130, 141            |
 | 191 | Kitty 1.0 Text and Rendering              | v0.13.4   | XL    | Tentative   | kitty 1.0; 104                     |
@@ -139,6 +139,7 @@ Why each lane is ordered as it is:
 | 218 | Shell Tests Isolated From the Host's /etc | v0.13.4   | S     | Complete    | 145; Lane F, after 217             |
 | 219 | Bash Reads the System Startup Files       | v0.13.4   | M     | Stub        | 218; Lane E, after 181             |
 | 220 | Line-Size Controls With L/R Margins       | v0.13.4   | M     | Stub        | 194; Lane A after 193              |
+| 221 | Triple-Click Selects the Logical Line     | v0.13.4   | M     | Stub        | 203; Lane D, after 203             |
 
 ---
 
@@ -3127,7 +3128,7 @@ and "since" version from the start.
 
 ---
 
-## Task 203 — Triple-Click Line Selection on Wide Words (stub, v0.13.4)
+## Task 203 — Triple-Click Line Selection on Wide Words (v0.13.4; activated 2026-12-22)
 
 **Goal.** A triple-click selects the line on a word more than one column wide, as it does on a
 single-column word. Scheduled on 2026-12-20 (maintainer). Depends on Task 104, whose pinning
@@ -3153,6 +3154,286 @@ lands, and the press handler clears an existing selection before it counts click
 
 **Expected merge conflict.** Task 211 (Lane E) also edits `freminal/src/gui/terminal/input.rs`.
 The conflict is in the file, not in the logic; whichever lands second resolves it.
+
+### Task 203 — activation findings (2026-12-22, against `e9b13402`)
+
+- **The cause is confirmed, and it is not about width.** The primary-press arm of
+  `write_input_to_terminal` (`freminal/src/gui/terminal/input.rs`, the `if
+  view_state.selection.has_selection()` block before `register_click`) clears any existing
+  selection, sets `click_count = 0` and `continue`s before the click is counted. The second
+  click's word selection is a real selection (`anchor != end`) whenever the word covers more
+  than one column, so the third press always lands in that branch. Only a one-column word
+  (a single narrow character, or a delimiter) has `anchor == end`; its release collapses it
+  (`finalize_selection_drag`), and the third press then reaches `register_click` and counts 3.
+  So triple-click fails on every word of two or more columns: `hello` as much as `中文`, an
+  emoji, or an OSC 66 block. The stub's "wide words" title is the symptom the Task 104
+  implementer saw first, not the boundary of the bug.
+- **Why the suite never saw it.** The view-state tests `triple_click_sets_line_selection` and
+  `triple_click_release_without_move_keeps_line` (`freminal/src/gui/view_state.rs`) call
+  `register_click` three times and then set the selection by hand. They never run the press
+  handler, so the dismiss branch is outside them. The only test that drives the real handler
+  through three presses is the Task 104 pinning test, which pins the defect.
+- **Tasks 207 and 213 do not touch this path.** Word and line boundaries come from
+  `word_boundaries` / `line_boundaries` over `snap.visible_chars` and `snap.visible_widths`
+  (`view_state.rs`); a wide glyph and an OSC 66 block are one entry with a span, so the
+  boundaries are already width-correct (Task 104's
+  `a_double_click_on_a_block_selects_all_of_it_and_copies` covers the block). Task 194
+  (pending wrap) changes the cursor, not selection; no dependency.
+- **What "line" means today.** `line_boundaries` returns column 0 to the last stored cell of
+  the one visual row clicked; a drag after a triple click snaps each row the same way. The
+  snapshot carries no soft-wrap flag per row, so the GUI cannot see that a row continues.
+- **Reference behaviour (cited from the sources, for the questions below).**
+  - xterm (`button.c`, `EvalSelectUnit` and `ComputeSelect`): the unit cycles through the
+    configured `onNClicks` map, `selectMap[numberOfClicks % maxClicks]`; with the default
+    map (char, word, line) a fourth click is a character click again. `Select_LINE` starts at
+    column 0, extends both ways over soft-wrapped rows (`LineTstWrapped`, `isPrevWrapped`)
+    and trims trailing blanks on the last row (`trimLastLine`).
+  - kitty (`kitty/options/definition.py`, `mouse.c`, `screen.c`): `left triplepress` maps to
+    `mouse_selection line`. After a third press the click queue is emptied, so a fourth
+    press is a fresh single press. A line selection runs from the first to the last
+    non-blank cell, extended over continued (soft-wrapped) rows, into scrollback above and
+    below the viewport (`continue_line_upwards`, `continue_line_downwards`, and their
+    scrollback variants).
+  - Both start a new selection on a single press over an old one; freminal's single press
+    only dismisses (a deliberate existing rule, kept).
+- **A second, pre-existing defect in the same drag arm (203.C1).** The double-click drag looks
+  up word boundaries with the pointer's screen row `y`; the triple-click drag and both press
+  branches use the snapshot row `snap_y`, which adds `window_extra_rows`. With a folded
+  command block in view the two differ, so a word drag snaps to the word on the wrong row.
+- **Performance.** The press handler and the boundary helpers run once per click or per drag
+  motion; no benchmark in `freminal/benches/` reaches them, and `freminal-bench-table` lists
+  none for selection. No before/after capture is needed; recorded here so the review does
+  not re-ask.
+- **Fuzzing.** Mouse clicks are the user's own input, not bytes a program can send; no fuzz
+  target reaches `write_input_to_terminal`, and none is needed for this change.
+
+### Rulings (orchestrator, 2026-12-22)
+
+Sources: xterm `button.c` (`EvalSelectUnit`, `ComputeSelect` / `Select_LINE`); kitty
+`kitty/options/definition.py` (`select_line left triplepress`), `kitty/mouse.c`
+(`multi_click_count`, `add_press`) and `kitty/screen.c` (`screen_selection_range_for_line_`,
+`continue_line_upwards` / `continue_line_downwards` and their scrollback variants).
+
+- **R203.1: (a).** The click is counted first. A press that continues a multi-click sequence
+  replaces the selection with the word or line; a press that starts a new sequence on an
+  existing selection only dismisses it and does not count towards a sequence.
+- **R203.2: (a).** After three the count cycles back to one, so a fourth quick click is a
+  single click and dismisses the line, as in xterm (`selectMap[numberOfClicks % maxClicks]`)
+  and kitty (the click queue is emptied after a third press).
+- **R203.3: (a).** Task 203 keeps the visual row. The soft-wrapped logical line, into
+  scrollback, is Task 221 (stub below, Lane D after 203). Task 203's wrapped-line test is
+  named so that Task 221 reverses it deliberately.
+- **R203.4:** no change in Task 203; the blank-trim rule is decided in Task 221.
+
+### Questions for the maintainer (Task 203)
+
+- **R203.1 — What a press that continues a multi-click sequence does to the selection.**
+  Options: (a) count the click first; a press that continues a sequence (count 2 or 3)
+  replaces the selection with the word or line, and only a press that starts a new sequence
+  dismisses an existing selection; a dismissing press does not seed a sequence (today's
+  behaviour for the click after a dismissal is kept). (b) Leave the dismiss rule and special
+  case "the selection is the word the last click made". Recommendation: (a). It is the
+  approach 104.C33 recorded, it is how xterm and kitty treat the second and third press, and
+  (b) would need the handler to remember which selection it made.
+- **R203.2 — The fourth rapid click.** Options: (a) the count cycles after three, as in xterm
+  and kitty, so a fourth click is a single click again, which in freminal dismisses the line;
+  (b) the count stays at 3 (today's cap in `register_click`), so a fourth click re-selects
+  the line. Recommendation: (a), matching both references; it changes `register_click`'s cap
+  to a cycle.
+- **R203.3 — Does a triple click select the visual row or the whole soft-wrapped line?** xterm
+  and kitty agree: the whole logical line across soft wraps (kitty into scrollback too).
+  freminal selects the one visual row clicked. Options: (a) keep the visual row in Task 203
+  (the stub's scope) and schedule the logical line as a new task; (b) do it here. Doing it
+  here means publishing a per-row soft-wrap flag in `TerminalSnapshot`
+  (`freminal-terminal-emulator`) and carrying it through the drag snapping, which is a
+  snapshot-boundary change and well beyond the stub. Recommendation: (a), with a new task in
+  v0.13.4 Lane D, and Task 203's tests pin the visual-row behaviour on a wrapped line so the
+  later task flips them deliberately.
+- **R203.4 — Blank cells at the line's ends.** xterm starts at column 0 and trims trailing
+  blanks; kitty trims both ends; freminal starts at column 0 and ends at the last stored
+  cell. Recommendation: no change in Task 203 (the copied text is what the extraction makes
+  of the range either way); fold the choice into R203.3's new task, where the line extent is
+  being redefined anyway.
+
+### Execution model (Task 203)
+
+Sequential, one implementer at a time, in this worktree (R203.1–R203.4 ruled). Lane D has
+no other task running. Task 211 (Lane E) edits the same file:
+expect a textual conflict only.
+
+### Subtasks (Task 203)
+
+#### 203.1 — Audit (READ-ONLY)
+
+Done at activation: the findings above.
+
+#### 203.2 — Count the click before dismissing (104.C33)
+
+Done (`bdc7ee53`): the press counts first; the count cycles 3 → 1; 13 handler tests.
+
+Scope: `freminal/src/gui/terminal/input.rs` (the primary-press arm of
+`write_input_to_terminal` and its tests), `freminal/src/gui/view_state.rs` (`register_click`
+and its tests).
+
+What: per R203.1 and R203.2. Call `register_click` before the dismiss
+check; if the count is 1 and a selection exists, clear it, reset `click_count` to 0 and
+`last_click_time` / `last_click_pos` to `None`, and `continue` (the dismissal neither starts
+a selection nor seeds a sequence); otherwise run the existing count 1 / 2 / 3 branches.
+`register_click` cycles 3 → 1 instead of capping. Rename and reverse the Task 104 pinning
+test to `a_third_click_on_a_block_selects_its_line`.
+
+Deliverable: the fix and handler-level tests driven through `write_input_to_terminal`
+(`drive` / `drive_on`), each shown to fail on `e9b13402`:
+
+- triple-click on an ASCII word, a CJK word, a wide emoji, a word with combining marks, and
+  an OSC 66 block (top row and lower row) selects the row (`line_boundaries`), and the
+  release keeps it and publishes one extraction;
+- a triple-click on a row in scrollback (scrolled back, `scroll_offset > 0`) selects that
+  row by its stable row number;
+- a triple-click with a fold's extra rows in the window (`window_extra_rows > 0`) selects
+  the clicked row;
+- a fourth rapid click behaves per R203.2;
+- a click after the timeout on an existing selection still only dismisses it, and the next
+  click starts a fresh single click (not a double);
+- `register_click` unit tests for the cycle.
+
+Verification: `cargo xtask test`; `cargo clippy --workspace --all-targets --all-features --
+-D warnings`; the implementer reports each new test failing before the fix.
+
+Prohibitions: no change to word or line boundary rules, the drag arm, the release path or
+the selection model; no snapshot change.
+
+Stop: report files changed, the before/after test runs and the verification output.
+
+#### 203.3 — A wrapped line pins the visual-row rule (R203.3)
+
+Done (`c1676be1`).
+
+Scope: `freminal/src/gui/terminal/input.rs` tests.
+
+What: a handler-level test on a snapshot whose text runs on across two rows (as a soft wrap
+flattens): a triple-click on either row selects only that row. Named
+`a_triple_click_on_a_wrapped_row_selects_only_that_row`, with a comment that Task 221
+reverses it when the logical line lands.
+
+Verification and prohibitions as 203.2; test-only.
+
+#### 203.4 — The double-click drag uses the snapshot row (203.C1)
+
+Done (`98e684a5`).
+
+Scope: `freminal/src/gui/terminal/input.rs` (the `click_count == 2` branch of the
+`PointerMoved` selection update, and a test).
+
+What: compute `snap_y` as the triple-click branch does and pass it, not `y`, to
+`word_boundaries`. Test: with `window_extra_rows > 0`, a double-click then a drag onto a word
+on another row snaps to that row's word; fails on `e9b13402`.
+
+Verification and prohibitions as 203.2.
+
+#### 203.5 — Changelog fragment
+
+Done: `changelog.d/triple-click-line-selection.toml`.
+
+Scope: `changelog.d/`. A `fixed` fragment: triple-click selects the line on a word of more
+than one character. Verification: `cargo xtask changelog check`.
+
+#### 203.6 — Reviews and full gates
+
+Reviews done 2026-12-22 (findings and dispositions under "Review findings (Task 203)"); the
+fixes are 203.7.
+
+A spec/behaviour review and an adversarial review (reviewer sub-agents) over the branch
+diff; every finding fixed or recorded as `203.C<n>`. Gates: `cargo xtask test`, clippy, fmt,
+machete, `cargo deny check`, `check-windows`, `check-macos`, `check-docs`, `lint-markdown`,
+`changelog check`, `vt check`, `nix build .#freminal`.
+
+#### 203.7 — Review fixes
+
+Done (`8341d8e2`).
+
+Scope: `freminal/src/gui/terminal/input.rs`, `freminal/src/gui/view_state.rs`,
+`changelog.d/triple-click-line-selection.toml`. What: a single-click drag that keeps a
+selection ends the click sequence (`finalize_selection_drag`), so a quick click near the
+drag's start dismisses it as before; word and line presses set the shape to linear (203.C2);
+accurate cycle documentation; one click per drive in the multi-click tests; real-fold tests;
+the handler re-implementations in `view_state.rs` replaced by handler-level tests (203.C3);
+the changelog says "wider than one cell". Each new behaviour test failed with its fix
+reverted.
+
+#### 203.8 — A wobble is still a click
+
+Done (`610ad747`). A verification review of `8341d8e2` (V) found that ending the sequence after any
+kept single-click drag lost a double click whose first press wobbled across a cell edge (a
+regression from `e9b13402`). The sequence now ends only when the drag's end left the
+double-click radius; the block-shape tests drive an Alt wobble through the handler; the
+reference claims name xterm's `EvalSelectUnit` and kitty's `add_press`.
+
+#### 203.9 — A word or line drag keeps the clicked unit whole (203.C4)
+
+Done (`0de33de4`).
+
+From the PR #697 review. Scope: `freminal/src/gui/view_state.rs` (`SelectionUnit`, the
+`SelectionState::unit` field), `freminal/src/gui/terminal/input.rs` (press branches, the drag
+arm, tests), `freminal/src/gui/panes/reflow_anchors.rs` (the unit is translated with the
+selection). A double or triple click records the word or line it selected; a drag sets both
+endpoints so that unit stays whole on whichever side the pointer is, as xterm
+(`ComputeSelect`) and kitty (the selection's `initial_extent`) do.
+
+### Review findings (Task 203)
+
+Spec/behaviour review (S) and adversarial review (A), 2026-12-22, over `e9b13402..1b2015e0`:
+
+- **A-R1 / S-R3 — a quick click after a short drag replaced it with a word.** Fixed in 203.7:
+  a kept single-click drag ends the sequence (xterm counts from the release and would select
+  the word; freminal keeps its own dismiss rule here, as on `e9b13402`).
+- **A-R2 / S-R4 — Block shape carried into word and line selections.** Fixed in 203.7 (203.C2).
+- **A-R3 — other actions between clicks do not break a sequence.** Accepted as xterm does;
+  documented in the press handler (203.7).
+- **A-R4 — sequences in one drive relied on the wall clock.** Fixed in 203.7.
+- **A-R5 / S-R9 — the fourth-click test fails on `e9b13402` at its fixture.** Accepted: the
+  defect prevents reaching the state; the cycle is pinned by the `register_click` tests.
+- **S-R1 — fifth and sixth quick clicks differ from xterm and kitty.** Within R203.2 (which
+  rules the fourth); the shift by one follows from R203.1's dismissal. Documented on
+  `register_click` (203.7).
+- **S-R2 — stale "capped" doc on `click_count`.** Fixed in 203.7.
+- **S-R5 — view-state tests re-implement the handler.** Fixed in 203.7 (203.C3).
+- **S-R6 — fold tests had no real fold.** Fixed in 203.7.
+- **S-R7 — wrapped-row test checked twice.** Fixed in 203.7.
+- **S-R8 — changelog understated the fix.** Fixed in 203.7.
+- **S-R10 — the dismissal's `click_count = 0` and the drag arm.** Commented in 203.7.
+- **V-R1 — a wobbling first click lost the double click.** Fixed in 203.8 (`610ad747`).
+- **V-R2 — block-shape fixture not reachable through the handler.** Fixed in 203.8: driven
+  through an Alt wobble.
+- **V-R3 — the `click_count = 0` comment and field doc.** Fixed in 203.8.
+- **V-R4 — unsourced reference claims in comments.** Fixed in 203.8.
+- **V-R5 — the fold fixture's row count.** Fixed in 203.8 (32 rows).
+
+### Cleanup entries (Task 203)
+
+- **203.C1 — The double-click drag reads the wrong row with a fold in view.** Surface: Task
+  203 activation. Impact: with a folded command block in the window, dragging after a
+  double-click snaps to a word on another row. Scope: the `click_count == 2` branch of the
+  `PointerMoved` selection update in `input.rs`. Approach: use `snap_y`. Verification: a
+  handler test with `window_extra_rows > 0`. Scheduling: this task, subtask 203.4. Fixed in
+  `98e684a5`.
+- **203.C2 — A block selection's shape survives into a word or line selection.** Surface: both
+  Task 203 reviews. Impact: after an Alt+drag, a double or triple click selected a rectangle.
+  Pre-existing; reachable once the third click is counted. Scope: the count 2 and 3 press
+  branches in `input.rs`. Approach: set the shape to linear there. Verification: two handler
+  tests that fail without it. Scheduling: this task, 203.7; fixed in `8341d8e2`.
+- **203.C3 — View-state tests re-implement the press handler.** Surface: Task 203 spec review.
+  Impact: they set the selection by hand and hid 104.C33. Scope: `view_state.rs` tests.
+  Approach: delete them and the `release_end_col` mirror; add handler-level replacements for
+  word selection, word and line release, and upward word and line drags. Verification: the
+  replacements pass through `write_input_to_terminal`. Scheduling: this task, 203.7; fixed in `8341d8e2`.
+- **203.C4 — A word or line drag drops part of the clicked unit when it goes backwards.**
+  Surface: PR #697 review (CodeRabbit). Impact: double-click `qux` and drag up, and `ux` is
+  not selected; triple-click a row and drag up, and all of that row but its first column is
+  lost. Pre-existing: the drag arm only ever moved the far endpoint, and the deleted
+  view-state test `triple_click_drag_upward_preserves_anchor_line` pinned the same range.
+  xterm and kitty both keep the whole unit. Scope, approach and verification: subtask
+  203.9. Scheduling: this task, 203.9; fixed in `0de33de4`.
 
 ---
 
@@ -5034,6 +5315,40 @@ line-width op under `?69`) that make a line double under DECLRMM.
 double-size tests that set the size before DECLRMM unchanged.
 
 Decomposed at activation.
+
+---
+
+## Task 221 — Triple-Click Selects the Logical Line (stub, v0.13.4)
+
+**Goal.** A triple-click selects the whole logical line: every row joined to the clicked one
+by a soft wrap, above and below, including rows in scrollback and below the viewport, as
+xterm and kitty do. Added on 2026-12-22 by the orchestrator (ruling R203.3). Depends on Task
+203. Lane D, after 203.
+
+**Background.** Task 203 fixed triple-click reaching line selection, and kept freminal's
+visual-row line: `line_boundaries` (`freminal/src/gui/view_state.rs`) selects column 0 to the
+last stored cell of the one row clicked, and the triple-click drag snaps per row. The GUI
+cannot do better today because `TerminalSnapshot` carries no per-row soft-wrap state. xterm
+(`button.c`, `Select_LINE`: `LineTstWrapped`, `isPrevWrapped`, `trimLastLine`) and kitty
+(`screen.c`: `continue_line_upwards` / `continue_line_downwards` and their scrollback
+variants) both extend over soft-wrapped rows.
+
+**Scope.**
+
+- Publish a per-row soft-wrap state in `TerminalSnapshot`, as a named domain enum (not a
+  `bool`), per `freminal-architecture` and `freminal-state-representation`; it crosses the
+  snapshot boundary. Rows outside the flattened window (scrollback above, rows below a
+  scrolled-back viewport) need a way to be reached; decide at activation whether the
+  snapshot carries enough rows or the selection end is resolved on the PTY side.
+- Extend the triple-click press and the triple-click drag to the logical line's first and
+  last rows.
+- Decide the blank-trim rule (R203.4): xterm starts at column 0 and trims trailing blanks;
+  kitty trims leading and trailing blanks; freminal today runs from column 0 to the last
+  stored cell.
+- Reverse Task 203's `a_triple_click_on_a_wrapped_row_selects_only_that_row`.
+
+**Decide at activation.** The enum's name and where it lives; how off-window rows are
+reached; the blank-trim rule; the `build_snapshot` benchmark impact (`freminal-bench-table`).
 
 ---
 
