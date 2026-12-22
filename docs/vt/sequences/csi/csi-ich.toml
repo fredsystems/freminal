@@ -18,7 +18,8 @@ continuation, including its half left of the margin (a cursor further right
 leaves that character alone).
 
 Clears a pending wrap: the next printed character is written where the cursor is, with no wrap
-first.
+first. While the cursor is outside the left and right margins nothing happens, and a pending wrap
+stays (xterm `InsertChar` returns before `ResetWrap`).
 '''
 example = 'printf "\e[2@"'
 internal_notes = '''

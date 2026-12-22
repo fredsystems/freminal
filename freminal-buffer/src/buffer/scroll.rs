@@ -422,15 +422,33 @@ impl Buffer {
     /// the line below it no longer continues anything. The
     /// origin follows the join (`SoftWrap` for a continuation, `HardBreak`
     /// for a line start) and is left alone when the join already agrees.
+    ///
+    /// This changes the statement the row makes about the row above it, so
+    /// what that row recorded about where it wrapped no longer holds and is
+    /// cleared. [`Self::restore_slot_join`] is for a slot that gets back the
+    /// join it had.
     fn set_slot_join(&mut self, slot: usize, join: RowJoin) {
         if self.rows[slot].join == join {
             return;
         }
-        // The statement about the row above changed, so what that row recorded
-        // about where it wrapped no longer holds.
         if let Some(above) = slot.checked_sub(1) {
             self.rows[above].clear_wrap_column();
         }
+        self.apply_slot_join(slot, join);
+    }
+
+    /// Give the top slot of a scrolled slice back the join it had before the
+    /// scroll. The row above the slice did not change, so the statement about
+    /// it is the same and its record of where it wrapped stays (xterm's line
+    /// scrolls touch only the lines of the region).
+    fn restore_slot_join(&mut self, slot: usize, join: RowJoin) {
+        if self.rows[slot].join != join {
+            self.apply_slot_join(slot, join);
+        }
+    }
+
+    /// Store `join` on the row in `slot`, with the origin it implies.
+    fn apply_slot_join(&mut self, slot: usize, join: RowJoin) {
         let row = &mut self.rows[slot];
         row.join = join;
         row.origin = match join {
@@ -480,7 +498,7 @@ impl Buffer {
         // New blank row at `last` — no cached representation yet.
         self.rows.cache_mut()[last] = None;
 
-        self.set_slot_join(first, top_slot_join);
+        self.restore_slot_join(first, top_slot_join);
         // The blank at `last` has no wrapped flag, so a row below the slice no
         // longer continues anything.
         if last + 1 < self.rows.len() {
@@ -537,7 +555,7 @@ impl Buffer {
         // New blank row at `first` — no cached representation yet.
         self.rows.cache_mut()[first] = None;
 
-        self.set_slot_join(first, top_slot_join);
+        self.restore_slot_join(first, top_slot_join);
 
         // The row after the blank (the old top row, or for a one-row slice the
         // row below it) follows a blank line, so a continuation it carried has

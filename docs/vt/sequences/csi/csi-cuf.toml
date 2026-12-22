@@ -8,8 +8,8 @@ description = '''
 Clears a pending wrap: the next printed character is written where the cursor is, with no wrap
 first. From a pending wrap at a right margin the move starts on the margin column and stops there.
 With left and right margins set the move stops at the right margin, unless the cursor is already
-right of it, when it runs to the last column. On a double-width line it stops at the halved last
-column.
+right of it, when it runs to the last column. Without left and right margins, on a double-width
+line it stops at the halved last column.
 '''
 example = 'printf "\e[5C"'
 internal_notes = '''

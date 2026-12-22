@@ -845,8 +845,10 @@ impl Buffer {
                     parked.rows.len()
                 );
             }
+            // As for the active cursor: inside the width, or on column 0 of a
+            // zero-width buffer.
             debug_assert!(
-                parked.reflow_anchor.pos.x < self.width,
+                parked.reflow_anchor.pos.x < self.width.max(1),
                 "parked {name} reflow_anchor.x {} >= width {}",
                 parked.reflow_anchor.pos.x,
                 self.width

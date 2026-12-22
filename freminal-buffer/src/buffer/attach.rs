@@ -32,7 +32,7 @@ use freminal_common::buffer_states::{
     unicode_cells::{self, Attach},
 };
 
-use crate::row::RowJoin;
+use crate::row::{LineWidth, RowJoin};
 
 use super::{Buffer, WrapLanding, WrapState};
 
@@ -135,9 +135,10 @@ impl Buffer {
     /// line from here so they cannot disagree.
     pub(in crate::buffer) const fn line_bounds(
         &self,
-        double_width: bool,
+        line_width: LineWidth,
         col: usize,
     ) -> (usize, usize) {
+        let double_width = line_width.is_double_width();
         let last_col = self.width.saturating_sub(1);
         let (right, left) = if matches!(self.declrmm_enabled, Declrmm::Enabled) {
             (self.scroll_region_right, self.scroll_region_left)
@@ -160,7 +161,7 @@ impl Buffer {
     /// Where the line a write at column `col` of row `row_idx` lands on ends: its
     /// wrap column (see [`Self::line_bounds`]), never past the width.
     pub(in crate::buffer) fn line_end_at(&self, row_idx: usize, col: usize) -> usize {
-        self.line_bounds(self.row_is_double_width(row_idx), col)
+        self.line_bounds(self.row_line_width(row_idx), col)
             .0
             .min(self.width)
     }
@@ -544,7 +545,7 @@ impl Buffer {
         // `wrap_bounds_at`). Anything that wraps lands inside the margins, so
         // the landing row uses the margin span.
         let (_, base_wrap_start_col) = self.base_wrap_bounds();
-        let (wrap_col, wrap_start_col) = self.line_bounds(self.row_is_double_width(row_idx), col);
+        let (wrap_col, wrap_start_col) = self.line_bounds(self.row_line_width(row_idx), col);
         let limit = wrap_col.min(self.width);
         let Some(target) = self.rows[row_idx].char_at(col) else {
             return AttachOutcome::Ignored;

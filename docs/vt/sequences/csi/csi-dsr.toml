@@ -10,7 +10,8 @@ description = """
 with left/right margins enabled, the column) is reported relative to the
 margins rather than the screen. A bare `CSI n` or `CSI ; n` gets no reply.
 
-A cursor with a pending wrap is reported on the last column of its line, not one past it.
+The report names the cursor's own column, never one past it: the last column of the line after
+text fills it, or an inner column when a back tab left the wrap pending there.
 """
 internal_notes = """
 Only the first two parameters are read, each capped at 65535 (an oversized Ps

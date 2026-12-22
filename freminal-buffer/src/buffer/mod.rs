@@ -25,7 +25,7 @@ use crate::{
     image_store::ImageStore,
     placement_store::PlacementStore,
     response::InsertResponse,
-    row::{Row, RowJoin, RowOrigin},
+    row::{LineWidth, Row, RowJoin, RowOrigin},
 };
 
 pub use attach::{AttachOutcome, PrevCellRef};
@@ -1148,7 +1148,7 @@ impl Buffer {
             // `line_width` (e.g. a DoubleWidth row followed by Normal soft-wrap
             // continuations) and each row must wrap at its own width.
             let (wrap_col, wrap_start_col) =
-                self.line_bounds(self.row_is_double_width(row_idx), line_col);
+                self.line_bounds(self.row_line_width(row_idx), line_col);
 
             // Drop glyphs wider than a fresh row can ever hold; see
             // `skip_unplaceable_glyphs`. `start > 0` here means a discard (or
@@ -1501,14 +1501,14 @@ impl Buffer {
     /// Keep this in step with `advance_row_for_wrap`; `insert_text` checks the
     /// two agree in debug builds.
     fn landing_row_span_for_wrap(&self, row_idx: usize, source_wrap_col: usize) -> usize {
-        let landing_is_double_width = match self.wrap_landing_row(row_idx, source_wrap_col) {
-            WrapLanding::Fresh => false,
-            WrapLanding::Existing(landing) => self.row_is_double_width(landing),
+        let landing_width = match self.wrap_landing_row(row_idx, source_wrap_col) {
+            WrapLanding::Fresh => LineWidth::Normal,
+            WrapLanding::Existing(landing) => self.row_line_width(landing),
         };
 
         // A wrap lands on the left margin.
         let (_, left) = self.base_wrap_bounds();
-        let (wrap_col, wrap_start_col) = self.line_bounds(landing_is_double_width, left);
+        let (wrap_col, wrap_start_col) = self.line_bounds(landing_width, left);
         self.fresh_span_of(wrap_col, wrap_start_col)
     }
 
@@ -1548,8 +1548,15 @@ impl Buffer {
     /// `row_idx`: the margin-derived span, halved on a DECDWL/DECDHL row.
     fn row_fresh_span(&self, row_idx: usize) -> usize {
         let (_, left) = self.base_wrap_bounds();
-        let (wrap_col, wrap_start_col) = self.line_bounds(self.row_is_double_width(row_idx), left);
+        let (wrap_col, wrap_start_col) = self.line_bounds(self.row_line_width(row_idx), left);
         self.fresh_span_of(wrap_col, wrap_start_col)
+    }
+
+    /// The line width of row `row_idx`, normal for a row that does not exist.
+    fn row_line_width(&self, row_idx: usize) -> LineWidth {
+        self.rows
+            .get(row_idx)
+            .map_or(LineWidth::Normal, |row| row.line_width)
     }
 
     /// Whether row `row_idx` exists and is DECDWL/DECDHL.
@@ -6844,7 +6851,6 @@ mod declrmm_tests {
 #[cfg(test)]
 mod line_width_tests {
     use super::*;
-    use crate::row::LineWidth;
 
     #[test]
     fn default_rows_have_normal_line_width() {
@@ -11126,7 +11132,6 @@ mod scrollback_compaction_tests {
 #[cfg(test)]
 mod wrap_landing_tests {
     use super::*;
-    use crate::row::LineWidth;
 
     const WIDTH: usize = 6;
     const HEIGHT: usize = 4;

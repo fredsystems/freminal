@@ -110,7 +110,7 @@ impl Buffer {
     /// pending wrap.
     pub(in crate::buffer) fn wrap_column_for_row(&self, row_idx: usize) -> usize {
         let (_, left) = self.base_wrap_bounds();
-        self.line_bounds(self.row_is_double_width(row_idx), left).0
+        self.line_bounds(self.row_line_width(row_idx), left).0
     }
 
     /// Whether the cursor holds a pending wrap: a print reached the last

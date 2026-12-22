@@ -324,11 +324,11 @@ impl Buffer {
         line_col: &mut usize,
     ) -> Option<BlockFit> {
         let mut row_idx = self.cursor.pos.y;
-        let on_double_width = self.row_is_double_width(row_idx);
-        if rows > 1 && on_double_width {
+        let line_width = self.row_line_width(row_idx);
+        if rows > 1 && line_width.is_double_width() {
             return None;
         }
-        let (wrap_col, wrap_start_col) = self.line_bounds(on_double_width, *line_col);
+        let (wrap_col, wrap_start_col) = self.line_bounds(line_width, *line_col);
         let limit = wrap_col.min(self.width);
         // A cursor holding a pending wrap starts the block at the line's end,
         // where it wraps; with DECAWM off it starts at the cursor.
@@ -349,6 +349,16 @@ impl Buffer {
                 // Wrap only if the block fits the row the wrap lands on, so a
                 // block no row can hold adds no blank line.
                 let source_col = self.wrap_source_column(wrap_col);
+                // The wrap moves the cursor, scrolls or pushes a row, so the
+                // block must be known to fit where it lands before anything
+                // runs, the consumed wrap of a line with no room included. A
+                // wrap onto a fresh row lands on a single-width row in the
+                // same region, and nothing above it is reached.
+                if let WrapLanding::Existing(landing) = self.wrap_landing_row(row_idx, source_col)
+                    && self.block_verdict_at(landing, rows) == BlockVerdict::Refused
+                {
+                    return None;
+                }
                 let landing_span = self.landing_row_span_for_wrap(row_idx, source_col);
                 if columns > landing_span {
                     self.wrap_onto_a_line_with_no_room(
@@ -357,15 +367,6 @@ impl Buffer {
                         source_col,
                         landing_span,
                     );
-                    return None;
-                }
-                // The wrap moves the cursor, scrolls or pushes a row, so the
-                // block must be known to fit where it lands before it runs. A
-                // wrap onto a fresh row lands on a single-width row in the
-                // same region, and nothing above it is reached.
-                if let WrapLanding::Existing(landing) = self.wrap_landing_row(row_idx, source_col)
-                    && self.block_verdict_at(landing, rows) == BlockVerdict::Refused
-                {
                     return None;
                 }
                 row_idx = self.advance_row_for_wrap(row_idx, wrap_start_col, source_col);
@@ -563,8 +564,7 @@ impl Buffer {
         columns: usize,
         line_col: &mut usize,
     ) -> Option<ScreenMotion> {
-        let (wrap_col, wrap_start_col) =
-            self.line_bounds(self.row_is_double_width(row_idx), *line_col);
+        let (wrap_col, wrap_start_col) = self.line_bounds(self.row_line_width(row_idx), *line_col);
         self.leave_cursor_after_write(row_idx, resume, wrap_col);
         if resume + columns <= wrap_col.min(self.width) {
             return Some(ScreenMotion::Still);

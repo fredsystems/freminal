@@ -219,14 +219,33 @@ pub struct Input {
     pub ops: Vec<Op>,
 }
 
-/// The number of operation tags; a tag byte is reduced modulo this.
-///
-/// Tags are only ever appended, so a tag byte below the old count keeps the
-/// operation it always had. A byte at or above it now selects a newer
-/// operation or wraps differently, so an unseeded corpus input changes meaning
-/// when this grows; the committed seeds and regressions use small tag bytes
-/// and are unaffected.
+/// The number of operation tags.
 const OP_FAMILIES: u8 = 41;
+
+/// The tags the first generation of operations has. A tag byte below
+/// [`NEW_OPS_START`] is reduced modulo this, as it always was.
+const FIRST_OP_FAMILIES: u8 = 31;
+
+/// The first tag byte that selects one of the operations added after the
+/// first [`FIRST_OP_FAMILIES`]: the last `OP_FAMILIES - FIRST_OP_FAMILIES`
+/// byte values, one each, in tag order.
+///
+/// Growing the modulus would change what every tag byte at or above the old
+/// count decodes to, and with it the meaning of every saved input. A reserved
+/// block at the top of the byte range leaves every other byte alone. A later
+/// generation of operations takes the block below this one and moves nothing
+/// that is already there; `decoded_corpus.golden` pins what the committed
+/// inputs decode to.
+const NEW_OPS_START: u8 = u8::MAX - (OP_FAMILIES - FIRST_OP_FAMILIES) + 1;
+
+/// The operation tag a tag byte selects.
+const fn tag_of(byte: u8) -> u8 {
+    if byte >= NEW_OPS_START {
+        FIRST_OP_FAMILIES + (byte - NEW_OPS_START)
+    } else {
+        byte % FIRST_OP_FAMILIES
+    }
+}
 
 struct Reader<'a> {
     rest: &'a [u8],
@@ -295,7 +314,7 @@ fn pick<T: Copy, const N: usize>(table: &[T; N], byte: u8) -> T {
 }
 
 fn decode_op(reader: &mut Reader<'_>, rows: usize) -> Op {
-    let tag = reader.byte() % OP_FAMILIES;
+    let tag = tag_of(reader.byte());
     match tag {
         0 => {
             let sizing = reader.sizing();
@@ -504,7 +523,12 @@ mod tests {
     fn every_operation_tag_decodes_to_a_distinct_family() {
         let mut families = std::collections::BTreeSet::new();
         for tag in 0..OP_FAMILIES {
-            let input = decode_input(&[0, 0, 0, 0, tag]);
+            let byte = if tag < FIRST_OP_FAMILIES {
+                tag
+            } else {
+                NEW_OPS_START + (tag - FIRST_OP_FAMILIES)
+            };
+            let input = decode_input(&[0, 0, 0, 0, byte]);
             let [op] = input.ops.as_slice() else {
                 panic!("tag {tag} gave {:?}", input.ops);
             };

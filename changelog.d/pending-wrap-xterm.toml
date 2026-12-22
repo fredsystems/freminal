@@ -7,7 +7,9 @@ column instead of one past it. The next printed character still wraps first, unl
 the pending wrap the way xterm does.
 
 - Cursor movement, carriage return, line feed, insert and delete, `ECH`, `EL 0`, `ED 0`, `ED 2` and
-  `DECALN` clear a pending wrap; tabs, `EL 1`, `EL 2`, `ED 1`, `SU` and `SD` leave it in place.
+  `DECALN` clear a pending wrap; tabs, `EL 1`, `EL 2`, `SU` and `SD` leave it in place. `ED 1`
+  leaves it too, except with the cursor on the bottom right cell of the screen, where it clears it
+  as xterm does.
 - Tabs stop at the right margin when left and right margins are set, and a tab from right of the
   margin moves back to it.
 - Soft reset (`DECSTR`) keeps a pending wrap on the live cursor and saves the home position with no
@@ -23,7 +25,8 @@ the pending wrap the way xterm does.
   colours and attributes.
 - Restoring a saved cursor brings back a pending wrap even when the margins have changed since the
   save.
-- Cursor forward stops at the right margin when margins are set, and at the halved last column on
+- Cursor forward stops at the right margin when it starts at or left of it, and at the last column
+  when it starts right of it. Without left and right margins it stops at the halved last column on
   double-width lines.
 - Switching to the alternate screen with `?1049`, or leaving it with `?1047`, clears a pending wrap,
   as the screen clear does in xterm; `?47` leaves it alone.

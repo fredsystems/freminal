@@ -14,15 +14,20 @@
 use std::sync::Arc;
 
 use freminal_common::buffer_states::{
-    kitty_graphics::ImageUsageHint, modes::declrmm::Declrmm, tchar::TChar,
+    cell_width::WidthSource,
+    kitty_graphics::ImageUsageHint,
+    modes::{declrmm::Declrmm, irm::Irm},
+    tchar::TChar,
+    text_sizing::{TextScale, TextSizing},
 };
 
 use crate::{
     buffer::{
-        Buffer, ImagePlacementMode, PlaceImageRequest, PlacementCursor, WrapState,
+        Buffer, ImagePlacementMode, MulticellBlock, PlaceImageRequest, PlacementCursor, WrapState,
         images::native_size,
     },
     image_store::{AnimationControl, ImageProtocol, InlineImage, next_image_id},
+    row::LineWidth,
 };
 
 fn letters(s: &str) -> Vec<TChar> {
@@ -123,19 +128,25 @@ fn a_wrap_that_leaves_the_cursor_on_its_row_records_nothing_on_the_row_above() {
 
 #[test]
 fn a_wrap_outside_the_margins_at_the_region_bottom_records_nothing_on_the_row_above() {
+    // Row 3 wrapped onto row 4 at column 7, inside margins on columns 1 to 8.
     let mut buf = Buffer::new(12, 5);
     buf.switch_to_alternate();
-    buf.set_cursor_pos(Some(0), Some(3));
-    buf.insert_text(&letters("abcdefghijklmn"));
-    assert_eq!(buf.rows()[3].wrap_column(), Some(11), "setup");
-
     buf.set_declrmm(Declrmm::Enabled);
+    buf.set_left_right_margins(1, 8);
+    buf.set_cursor_pos(Some(0), Some(3));
+    buf.insert_text(&letters("abcdefghi"));
+    assert_eq!(buf.rows()[3].wrap_column(), Some(7), "setup");
+
+    // Text from column 9, right of the new margins, runs to the screen edge
+    // (columns 9 to 11) and then wraps with the cursor on the last row, where
+    // it cannot move down: no line wrapped off row 3, whose record must stay.
     buf.set_left_right_margins(4, 6);
     buf.set_cursor_pos(Some(9), Some(4));
-    buf.insert_text(&letters("AB"));
+    buf.insert_text(&letters("ABCD"));
+    assert_eq!(buf.cursor().pos.y, 4, "the cursor stayed on the last row");
     assert_eq!(
         buf.rows()[3].wrap_column(),
-        Some(11),
+        Some(7),
         "row 3 did not wrap again"
     );
 }
@@ -238,5 +249,158 @@ fn a_placement_that_does_not_move_the_cursor_leaves_a_settled_cursor_alone() {
     assert_eq!(
         (buf.cursor().pos.x, buf.cursor().pos.y, buf.wrap_state()),
         (3, 1, WrapState::Settled)
+    );
+}
+
+// ── a zero-width buffer ──────────────────────────────────────────────────
+
+#[test]
+fn a_zero_width_buffer_keeps_its_invariants_with_a_screen_parked() {
+    let mut buf = Buffer::new(0, 4);
+    buf.switch_to_alternate();
+    buf.debug_assert_invariants();
+    buf.switch_to_primary();
+    buf.debug_assert_invariants();
+}
+
+// ── the record above a scrolled region ───────────────────────────────────
+
+/// A 20 by 5 buffer whose row 0 wrapped at column 9 onto row 1 (through
+/// margins that are gone again), with a line on row 2, and the scroll region
+/// on rows 2 to 3 (1-based).
+fn wrapped_row_above_a_region() -> Buffer {
+    let mut buf = Buffer::new(20, 5);
+    buf.set_declrmm(Declrmm::Enabled);
+    buf.set_left_right_margins(1, 10);
+    buf.set_cursor_pos(Some(0), Some(0));
+    buf.insert_text(&letters("abcdefghijk"));
+    assert_eq!(buf.rows()[0].wrap_column(), Some(9), "setup");
+    buf.set_declrmm(Declrmm::Disabled);
+    buf.set_cursor_pos(Some(0), Some(2));
+    buf.insert_text(&letters("line"));
+    buf.set_scroll_region(2, 3);
+    buf
+}
+
+#[test]
+fn scrolling_up_a_region_leaves_the_record_of_the_row_above_it() {
+    let mut buf = wrapped_row_above_a_region();
+    buf.scroll_region_up_n(1);
+    assert_eq!(buf.rows()[0].wrap_column(), Some(9));
+}
+
+#[test]
+fn scrolling_down_a_region_leaves_the_record_of_the_row_above_it() {
+    let mut buf = wrapped_row_above_a_region();
+    buf.scroll_region_down_n(1);
+    assert_eq!(buf.rows()[0].wrap_column(), Some(9));
+}
+
+#[test]
+fn a_record_inside_a_scrolled_region_moves_with_its_row() {
+    let mut buf = Buffer::new(20, 5);
+    buf.set_declrmm(Declrmm::Enabled);
+    buf.set_left_right_margins(1, 10);
+    buf.set_cursor_pos(Some(0), Some(2));
+    buf.insert_text(&letters("abcdefghijk"));
+    buf.set_declrmm(Declrmm::Disabled);
+    assert_eq!(buf.rows()[2].wrap_column(), Some(9), "setup");
+    buf.set_scroll_region(2, 4);
+    buf.scroll_region_up_n(1);
+    assert_eq!(buf.rows()[1].wrap_column(), Some(9));
+    assert_eq!(buf.rows()[2].wrap_column(), None);
+    buf.scroll_region_down_n(1);
+    assert_eq!(buf.rows()[2].wrap_column(), Some(9));
+    assert_eq!(buf.rows()[1].wrap_column(), None);
+}
+
+// ── a block that is refused on the row a wrap lands on ───────────────────
+
+/// A 20 by 4 buffer with margins on columns 10 to 17 (0-based), row 1 filled
+/// to the right margin so the cursor holds a pending wrap there, and row 2
+/// double width, so a wrap lands on a line with no room.
+fn pending_wrap_above_a_double_width_row() -> Buffer {
+    let mut buf = Buffer::new(20, 4);
+    buf.set_declrmm(Declrmm::Enabled);
+    buf.set_left_right_margins(11, 18);
+    buf.set_cursor_pos(Some(10), Some(1));
+    buf.insert_text(&letters("abcdefgh"));
+    buf.save_cursor();
+    buf.set_cursor_pos(Some(0), Some(2));
+    buf.set_cursor_line_width(LineWidth::DoubleWidth);
+    buf.restore_cursor();
+    assert_eq!(
+        (buf.cursor().pos.x, buf.cursor().pos.y, buf.wrap_state()),
+        (17, 1, WrapState::Pending),
+        "setup"
+    );
+    buf
+}
+
+fn block_of(scale: u8) -> (TextSizing, MulticellBlock) {
+    (
+        TextSizing {
+            scale: TextScale::new(scale).expect("a valid scale"),
+            ..TextSizing::default()
+        },
+        MulticellBlock {
+            text: TChar::Ascii(b'm'),
+            width: 1,
+            source: WidthSource::Natural,
+        },
+    )
+}
+
+/// The role of every cell of `row`, as text.
+fn roles(row: &crate::row::Row) -> String {
+    use std::fmt::Write as _;
+    let mut out = String::new();
+    for cell in row.cells() {
+        write!(out, "{:?}", cell.role()).expect("writing to a string");
+    }
+    out
+}
+
+/// Everything a refused block must leave alone.
+fn snapshot(buf: &Buffer) -> String {
+    let rows: Vec<String> = buf
+        .rows()
+        .iter()
+        .map(|row| {
+            format!(
+                "{:?}|{:?}|{:?}|{:?}|{}",
+                row.join,
+                row.origin,
+                row.line_width,
+                row.wrap_column(),
+                roles(row)
+            )
+        })
+        .collect();
+    format!(
+        "{rows:?} {:?} {:?}",
+        (buf.cursor().pos.x, buf.cursor().pos.y),
+        buf.wrap_state()
+    )
+}
+
+#[test]
+fn a_tall_block_the_landing_row_refuses_changes_nothing() {
+    let mut buf = pending_wrap_above_a_double_width_row();
+    let before = snapshot(&buf);
+    let (sizing, block) = block_of(2);
+    buf.insert_multicells(sizing, &[block], Irm::Replace);
+    assert_eq!(snapshot(&buf), before);
+}
+
+#[test]
+fn a_single_row_block_on_a_line_with_no_room_still_takes_the_wrap() {
+    let mut buf = pending_wrap_above_a_double_width_row();
+    let (sizing, block) = block_of(1);
+    buf.insert_multicells(sizing, &[block], Irm::Replace);
+    assert_eq!(
+        (buf.cursor().pos.x, buf.cursor().pos.y, buf.wrap_state()),
+        (10, 2, WrapState::Settled),
+        "the wrap is taken and the block dropped"
     );
 }

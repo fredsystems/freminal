@@ -1805,6 +1805,38 @@ cursor on column 9 after the size change, which it relied on before. Entries `es
 `esc-decdhl-top`, `esc-decdhl-bottom`; one changelog bullet. No vttest golden or seed changed.
 Callgrind against the 213 tip: `decdwl` +0.96%, `moves` and text modes unchanged.
 
+#### 194.13 — PR #696 review fixes
+
+**Done (2026-12-22).** Twelve CodeRabbit findings, each checked against the code and xterm's
+source; all fixed, none declined. Every one was introduced on this branch (none is a
+pre-existing bug), so none is a cleanup entry.
+
+- A zero-width buffer panicked in debug builds once a screen was parked: 194.4 made the parked
+  anchor check `x < width`; it now allows column 0 at width 0, as the live-cursor check does.
+  Unreachable by the fuzzers (every grid width is at least 1); a unit test fails first.
+- A region scroll cleared the wrap record of the row above the region when it gave the top slot
+  back its own join (194.10): `restore_slot_join` keeps it, as xterm's `ScrnDeleteLine` and
+  `ScrnInsertLine` (`screen.c`) touch only the region's lines. Tests for SU and SD fail first;
+  a guard pins a record inside the region.
+- A tall block refused on the row its wrap lands on consumed the wrap first when that row had
+  no room (194.5's `wrap_onto_a_line_with_no_room` ran before 213.C9's check): the refusal is
+  now decided before any wrap. A test compares every row, the cursor and the wrap state; a guard
+  keeps a one-row block consuming the wrap.
+- `multicell_ops` op tags: growing the tag modulus from 31 to 41 (194.C2) changed what every tag
+  byte at or above 31 decodes to. Bytes 0–245 keep `byte % 31`; bytes 246–255 select the ten
+  new operations. Two regressions used byte 255 as a tag and were rewritten to 7, what `main`
+  decoded it to. `decoded_corpus.golden`, generated with `main`'s decoder (`e9b13402`), pins
+  the decode of every committed seed and regression; all 60 inputs that exist on `main` decode
+  as they did there.
+- The outside-margin wrap test never wrapped; it now types past the edge, and fails with the
+  wrap recorded on the row above.
+- `line_bounds` takes `LineWidth` instead of a bool.
+- Wording: ED 1 at the bottom-right cell clears a pending wrap (xterm `do_erase_display`,
+  `util.c`); CUF stops at the right margin only from at or left of it and halves only without
+  margins (`CursorForward`, `cursor.c`); CBT and CHT keep a pending wrap that wraps only with
+  DECAWM on; DCH and ICH leave it while the cursor is outside the margins (`InsertChar`,
+  `DeleteChar` return before `ResetWrap`); DSR and CPR report the cursor's own column.
+
 ### Cleanup entries (Task 194)
 
 Carried in: 175.C10–C14 (194.4, 194.5), 104.C26 (cases 1 and 2: 194.4, 194.6), 195.C9 (194.4),
