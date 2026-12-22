@@ -9,6 +9,7 @@
 
 use std::sync::Arc;
 
+use super::color_stack::ColorStackEntry;
 use freminal_common::{
     buffer_states::modes::decscnm::ScreenInversion,
     colors::{
@@ -220,6 +221,40 @@ impl ColorState {
     /// Invalidates only if the resolved content colours change.
     pub(super) fn reset_dynamic_all(&mut self) {
         self.apply_dynamic_to_all(DynamicColorOverrides::reset_all);
+    }
+
+    /// A copy of every override, for the colour stack to save.
+    ///
+    /// The theme and the screen-wide reverse-video state are not overrides and
+    /// are not part of the copy.
+    pub(super) fn snapshot_overrides(&self) -> ColorStackEntry {
+        ColorStackEntry {
+            palette: self.palette.clone(),
+            dynamic: self.dynamic,
+        }
+    }
+
+    /// Replace every override with the saved `entry`.
+    ///
+    /// The cache is dropped only if a resolved content colour really changes:
+    /// the content contribution differs, or some palette index shows a
+    /// different colour. An entry whose overrides differ only in settings that
+    /// do not show (the cursor slots, or an override equal to the theme's own
+    /// value) keeps the cached Arc.
+    pub(super) fn restore_overrides(&mut self, entry: &ColorStackEntry) {
+        let palette_differs = self.palette != entry.palette;
+        // Only compare the 256 effective colours when the overrides differ.
+        let palette_shows_change = palette_differs
+            && (0..=u8::MAX)
+                .any(|idx| self.palette.rgb(idx, self.theme) != entry.palette.rgb(idx, self.theme));
+        let content_before = self.content_contribution();
+        if palette_differs {
+            self.palette.clone_from(&entry.palette);
+        }
+        self.dynamic = entry.dynamic;
+        if palette_shows_change || self.content_contribution() != content_before {
+            self.resolved = None;
+        }
     }
 
     /// The fully resolved content colours, rebuilt only if stale.
@@ -617,6 +652,35 @@ mod tests {
             s.set_screen_inversion(ScreenInversion::Reversed);
         }));
         assert_eq!(s.screen_inversion(), ScreenInversion::Reversed);
+    }
+
+    #[test]
+    fn restore_of_overrides_equal_to_the_theme_keeps_the_arc() {
+        let mut s = state();
+        let saved = {
+            s.set_palette(1, CATPPUCCIN_MOCHA.ansi[1]);
+            s.set_dynamic(DynamicColorSlot::Foreground, CATPPUCCIN_MOCHA.foreground);
+            s.snapshot_overrides()
+        };
+        s.reset_palette_all();
+        s.reset_dynamic_all();
+        assert!(!changed_by(&mut s, |s| s.restore_overrides(&saved)));
+        // The override itself is back, though it shows nothing new.
+        assert_eq!(
+            s.dynamic(DynamicColorSlot::Foreground),
+            Some(CATPPUCCIN_MOCHA.foreground)
+        );
+        assert_eq!(*s.palette(), saved.palette);
+    }
+
+    #[test]
+    fn restore_of_a_different_palette_or_foreground_builds_a_new_arc() {
+        let mut s = state();
+        let defaults = s.snapshot_overrides();
+        s.set_palette(1, (1, 2, 3));
+        assert!(changed_by(&mut s, |s| s.restore_overrides(&defaults)));
+        s.set_dynamic(DynamicColorSlot::Foreground, (1, 2, 3));
+        assert!(changed_by(&mut s, |s| s.restore_overrides(&defaults)));
     }
 
     #[test]

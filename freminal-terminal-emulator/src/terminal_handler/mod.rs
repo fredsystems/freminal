@@ -88,6 +88,8 @@ pub use batch_attention::BatchAttention;
 mod chunk_assembler;
 use chunk_assembler::BoundedChunkAssembler;
 mod color_control;
+mod color_stack;
+use color_stack::ColorStack;
 mod color_state;
 use color_state::ColorState;
 mod consent_requests;
@@ -393,6 +395,9 @@ pub struct TerminalHandler {
     /// The theme, the OSC 4 palette overrides, the OSC 10/11/12/17/19 dynamic
     /// overrides and the cached [`ResolvedColors`] derived from them.
     color_state: ColorState,
+    /// The saved colour overrides (`XTPUSHCOLORS`, `OSC 30001`), shared by the
+    /// primary and the alternate screen.
+    color_stack: ColorStack,
     /// Whether DECCOLM (132-column mode switching) is allowed.
     /// Controlled by `CSI?40h` / `CSI?40l` (`AllowColumnModeSwitch`).
     allow_column_mode_switch: AllowColumnModeSwitch,
@@ -713,6 +718,7 @@ impl TerminalHandler {
             ftcs_state: FtcsState::default(),
             last_exit_code: None,
             color_state: ColorState::new(&freminal_common::themes::CATPPUCCIN_MOCHA),
+            color_stack: ColorStack::default(),
             allow_column_mode_switch: AllowColumnModeSwitch::AllowColumnModeSwitch,
             allow_alt_screen: AllowAltScreen::Allow,
             pre_deccolm_width: None,
@@ -2515,6 +2521,9 @@ impl TerminalHandler {
             TerminalOutput::ModifyOtherKeys(level) => {
                 self.modify_other_keys_level = *level;
             }
+            TerminalOutput::PushColors(index) => self.push_colors(*index),
+            TerminalOutput::PopColors(index) => self.pop_colors(*index),
+            TerminalOutput::ReportColorStack => self.report_color_stack(),
             TerminalOutput::Enq => {
                 // ENQ — transmit answerback message.
                 // Most modern terminals send an empty string; we do the same.
@@ -2533,9 +2542,6 @@ impl TerminalHandler {
             // `ColorThemeReport` (DSR `?996`) — falls through to the catch-all:
             //   the colour scheme is `TerminalState`-owned, which answers it in
             //   stream order.
-            //
-            // `PushColors`, `PopColors`, `ReportColorStack` — TODO(144): applied
-            //   by the colour stack; ignored by this catch-all until then.
             //
             // `_` (catch-all) — forward compatibility: new `TerminalOutput`
             //   variants added in future will not cause a compile error or

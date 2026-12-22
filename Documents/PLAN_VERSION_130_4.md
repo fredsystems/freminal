@@ -566,6 +566,13 @@ fields, shared by `ResolvedColors::resolve` and `ColorState`'s invalidation so a
 
 #### 144.5 — The colour stack
 
+**Done (2026-12-22).**
+
+- A pop moves only the pointer and keeps the entry, as xterm does, so a later indexed restore
+  of that slot still finds it.
+- An ignored push builds no entry.
+- The colour reset moved into a `reset_colors` helper in `reset.rs`.
+
 - **Scope:** a new `terminal_handler/color_stack.rs`, `terminal_handler/color_state.rs`,
   `terminal_handler/mod.rs`, `terminal_handler/reset.rs`.
 - **What:**

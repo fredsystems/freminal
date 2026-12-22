@@ -11,6 +11,7 @@
 
 use std::sync::Arc;
 
+use freminal_common::buffer_states::color_stack::ColorStackIndex;
 use freminal_common::buffer_states::{
     command_block::CommandBlock,
     file_transfer::FtError,
@@ -346,8 +347,12 @@ impl TerminalHandler {
             // OSC 21 — kitty colour control.
             AnsiOscType::ColorControl(items) => self.handle_osc_color_control(items),
 
-            // TODO(144): applied by the colour stack
-            AnsiOscType::PushColors | AnsiOscType::PopColors | AnsiOscType::NoOp => {}
+            // OSC 30001 / OSC 30101 — kitty's push and pop of the colour stack,
+            // the same stack `CSI # P` and `CSI # Q` use.
+            AnsiOscType::PushColors => self.push_colors(ColorStackIndex::Top),
+            AnsiOscType::PopColors => self.pop_colors(ColorStackIndex::Top),
+
+            AnsiOscType::NoOp => {}
         }
     }
 
