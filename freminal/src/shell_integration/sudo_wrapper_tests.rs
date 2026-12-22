@@ -19,7 +19,7 @@ use std::path::Path;
 use std::process::Command;
 
 use super::sync_to_disk;
-use super::test_shells::{HostStartup, TestShell, export_path, quote};
+use super::test_shells::{HostStartup, TestShell, export_path, isolate_shell_env, quote};
 
 const PRESERVED: &str = "[--preserve-env=TERMINFO]";
 
@@ -114,14 +114,17 @@ fn run_sudo_with_host(
     let path = format!(
         "{}:{}",
         bin.display(),
-        std::env::var("PATH").unwrap_or_default()
+        std::env::var_os("PATH")
+            .unwrap_or_default()
+            .to_string_lossy()
     );
-    // zsh reads `/etc/zshenv` even under `-f` (zsh manual, "STARTUP/SHUTDOWN
-    // FILES": it "cannot be overridden"), and fish's `--no-config` ("Do not read
-    // configuration files") is the only thing keeping its files out; a host
-    // file may replace `PATH` and hide the fake `sudo`, so the command sets it
-    // again first.  Bash under `--norc` reads nothing, and does the same for
-    // uniformity.
+    // zsh reads the global zshenv (`/etc/zshenv`, or the build's own etc
+    // directory) even under `-f` (zsh manual, "STARTUP/SHUTDOWN FILES": it
+    // "cannot be overridden"), and fish under `--no-config` reads no
+    // configuration file (`fish --help`: "Do not read configuration files").
+    // A host file may replace `PATH` and hide the fake `sudo`, so the command
+    // sets it again first.  Bash under `--norc -c` reads only `$BASH_ENV`,
+    // which the helper removes; it sets `PATH` too, for uniformity.
     let set_path = export_path(shell, &path);
     let command = format!(
         "{host_line}\n{set_path}\n{prelude}\n{source}\n{postlude}\nsudo {}",
@@ -141,6 +144,7 @@ fn run_sudo_with_host(
         .env("TERM_PROGRAM", "freminal")
         .env_remove("TERMINFO")
         .env_remove("FREMINAL_SHELL_FEATURES");
+    isolate_shell_env(&mut cmd);
     if let Some(features) = env.features {
         cmd.env("FREMINAL_SHELL_FEATURES", features);
     }
