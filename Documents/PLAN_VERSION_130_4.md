@@ -2230,6 +2230,30 @@ user-visible: it needs a changelog fragment, `config_example.toml`, the user doc
 migration of the old bool through the real load path (`ConfigPartial` / `apply_partial`,
 `freminal-config-options`) with tests, so `true` and `false` keep their meaning.
 
+**Rulings after the branch reviews (2026-12-22, maintainer, relayed by the orchestrator).**
+
+- **R202.10 — Real PTY backpressure, in this task (202.C12, option a).** The PTY read channel
+  becomes bounded (about 64 reads, around 256 KiB; the exact number justified in the code), so
+  a hold stalls the child through the kernel PTY buffer instead of queueing its output. This
+  widens Task 202 to the read path in `freminal-terminal-emulator/src/io/pty.rs` and
+  `interface.rs`, and fixes Task 102's file-transfer hold too (202.C13). Required: closing the
+  pane or dropping the emulator while the reader is blocked on a full channel ends the reader
+  promptly (tested through a dropped receiver, not a timeout); a flooding child under a held
+  `t=f` keeps the channel at or below the bound, and the child is shown blocked if that is
+  observable hermetically; no path may block the GUI or the PTY consumer on that channel (every
+  sender and receiver audited, including the wake-on-close reader, recording taps and drain
+  loops). Gate: callgrind against `main` by the orchestrator; timed flood runs here only with
+  PSI below 2; over +2 % Ir explained, over 5 % a stop. Doc comments and plan text that say the
+  hold throttles the child are made true.
+- **R202.11 — Long paths in the prompt (202.C8).** Amends R202.9's body. When the shown claim
+  is longer than 256 bytes, the claim line is "…" followed by its last 200 bytes (cut forward
+  to the next grapheme boundary, never inside an escape) and " (N bytes)", N being the claim's
+  full length. When the claim has a `..` component, a line follows it: "This path contains
+  "..", so it may point outside the folder it starts with." The buttons stay on screen: if the
+  dialog can be pushed off screen another way (a long name alone), its height is capped or the
+  body scrolls with the buttons pinned. Tests: the padded `./`…`../.ssh/id_rsa` case, the
+  exact 256-byte edge, and a non-ASCII path.
+
 **Subtasks (revised after the rulings).**
 
 | #     | Subtask                                                                                     | Status  |
@@ -2352,11 +2376,8 @@ Cleanup entries (from the spec-conformance and security reviews of the branch):
   commands in one tmux wrapper or the `e=` feature query. New op tags 10–13 (0–9 unchanged),
   five seeds, and an offer oracle (`t=` listed exactly under allow or a grant). 300 s run:
   about 510 exec/s, `cov` 6875 -> 6980, `ft` 22791 -> 25879, no findings.
-- **202.C8 (awaiting maintainer ruling).** A padded path (`./` repeated, then `../`) pushes the
-  real target to the end of a long block and the buttons off screen. Proposed: past about 256
-  bytes show `…` and the last about 200 bytes with the byte count, and a warning line when the
-  path has `..` components. Changes R202.9's body, so it needs a ruling; it is done in this task
-  once ruled.
+- **202.C8 (ruled R202.11; in progress).** A padded path (`./` repeated, then `../`) pushes the
+  real target to the end of a long block and the buttons off screen. Fix per R202.11.
 - **202.C9 (fixed).** On OpenBSD `t=s` prompted and held, then always failed. It is now refused
   at the gate there: uniform `EBADF`, no prompt, no hold, no notice.
 - **202.C10 (no change).** A later config layer whose `[security]` table omits
@@ -2364,12 +2385,13 @@ Cleanup entries (from the spec-conformance and security reviews of the branch):
   `[keybindings]` layers whole, as `docs/configuration.md` says; the result is never `allow`.
 - **202.C11 (fixed).** Module docs said a kept command runs at the cursor it arrived at (a
   resize while waiting moves it) and implied the hold throttles the child. Corrected.
-- **202.C12 (awaiting maintainer ruling; blocking).** While a request waits, the consumer stops
-  reading but the PTY reader thread keeps sending 4 KiB reads into an unbounded channel
+- **202.C12 (ruled R202.10; in progress).** While a request waits, the consumer stops reading
+  but the PTY reader thread keeps sending 4 KiB reads into an unbounded channel
   (`interface.rs`), so `t=f` followed by a flood grows memory without bound for up to 30 s per
-  request, repeatably. Task 102's file-transfer hold has the same hole behind an off-by-default
-  policy. Options: a bounded read channel (real backpressure; touches the PTY I/O path and
-  needs the flood benchmarks), or a queued-bytes cap that refuses the waiting request early.
+  request, repeatably. Fix per R202.10: a bounded read channel.
+- **202.C13 (Task 102; fixed by 202.C12).** Task 102's file-transfer hold (OSC 5113, a partly
+  applied packet) has the same unbounded queueing behind an off-by-default policy. The bounded
+  channel of 202.C12 stalls the child for that hold too.
 
 Spec-review findings settled by the rulings, no change: the prompt's "and delete it after
 reading" (R202.9), Escape on the prompt meaning a sticky Deny (R202.5), and the 30 s timeout
