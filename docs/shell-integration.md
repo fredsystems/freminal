@@ -146,7 +146,7 @@ Gutters and blocks do not appear:
 
 Other points:
 
-- **Two tools mark the same prompt.** In a pane where freminal's own scripts are running, freminal ignores other tools' OSC 133 markers (Starship, fish's built-in ones, kitty's), so they cannot create duplicate blocks. Where freminal's scripts are not running, such as in a shell that freminal did not load them into, those tools' markers drive command blocks instead. Reporting your directory twice (OSC 7) is harmless.
+- **Two tools mark the same prompt.** Once a pane has seen freminal's own scripts, freminal ignores other tools' OSC 133 markers (Starship, fish's built-in ones, kitty's) in that pane, so they cannot create duplicate blocks. This holds even in a nested shell that does not run freminal's scripts, until a full reset (RIS or the Reset Terminal action). In a pane that has never seen freminal's scripts, those tools' markers drive command blocks instead. Reporting your directory twice (OSC 7) is harmless.
 - **Errors in `~/.bashrc` are hidden.** Freminal's bash loader silences the error messages of your startup files (their normal output still shows) so that a broken one cannot stop the integration from loading. Run `source ~/.bashrc` in the pane to see the messages.
 - **`sudo` refuses to run.** Turn off `sudo_preserve_terminfo`, as above.
 - **Changes have no effect.** Settings that change how a pane is started apply to new panes only.
