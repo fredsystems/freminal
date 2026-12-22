@@ -2253,6 +2253,16 @@ migration of the old bool through the real load path (`ConfigPartial` / `apply_p
   dialog can be pushed off screen another way (a long name alone), its height is capped or the
   body scrolls with the buttons pinned. Tests: the padded `./`…`../.ssh/id_rsa` case, the
   exact 256-byte edge, and a non-ASCII path.
+- **R202.12 — The read-channel micro-bench (orchestrator, provisional).** With the bound,
+  `bench_pty_read_channel/drain_batch64_4k` is about 2x slower and noisy (median 2.7 ms against
+  1.23 ms): its consumer never parses, so it measures only the producer/consumer wake handoff.
+  Accepted (option a) on condition that a real flood with a real PTY child (`seq 1 3000000`,
+  64 MiB of `a`), timed from spawn to the child's exit with the output parsed, has a median
+  within 5 % of `e9b13402` over five interleaved passes each at PSI below 2. If worse, a bound
+  of 256 is measured the same way and both sets go back to the orchestrator. The bench-table
+  row then says the micro-bench is not a regression gate. Code check: the consumer removes one
+  read at a time and parses it before the next `try_recv`, so slots free during parsing and the
+  reader refills in parallel.
 
 **Subtasks (revised after the rulings).**
 
@@ -2376,8 +2386,14 @@ Cleanup entries (from the spec-conformance and security reviews of the branch):
   commands in one tmux wrapper or the `e=` feature query. New op tags 10–13 (0–9 unchanged),
   five seeds, and an offer oracle (`t=` listed exactly under allow or a grant). 300 s run:
   about 510 exec/s, `cov` 6875 -> 6980, `ft` 22791 -> 25879, no findings.
-- **202.C8 (ruled R202.11; in progress).** A padded path (`./` repeated, then `../`) pushes the
-  real target to the end of a long block and the buttons off screen. Fix per R202.11.
+- **202.C8 (fixed, R202.11).** A padded path (`./` repeated, then `../`) pushed the real target
+  to the end of a long block and the buttons off screen. `freminal/src/gui/consent/claim.rs`
+  shows a claim over 256 bytes as `…`, its last 200 bytes (cut forward to a whole grapheme or
+  escape) and its length in bytes of the escaped text, which is never shorter than the raw
+  claim; a `..` component adds the ruled warning line. Beyond the ruling, a claim whose escaped
+  form passed the shared 4096-byte display cap (so its end is lost) adds "This path is too long
+  to show in full, so where it points is not visible." No height cap was needed: the claim line
+  is now at most about 260 bytes, and a test bounds the body height.
 - **202.C9 (fixed).** On OpenBSD `t=s` prompted and held, then always failed. It is now refused
   at the gate there: uniform `EBADF`, no prompt, no hold, no notice.
 - **202.C10 (no change).** A later config layer whose `[security]` table omits
