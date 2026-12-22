@@ -159,6 +159,9 @@ pub enum TerminalOutput {
     ScrollUp(usize),
     /// SD — Scroll Down Ps lines (content moves down, blank at top)
     ScrollDown(usize),
+    /// Unscroll (kitty `CSI Ps + T`) — scroll down Ps lines, pulling the
+    /// newest scrollback lines back onto the top of the screen
+    Unscroll(usize),
     Delete(usize),
     Erase(usize),
     Sgr(SelectGraphicRendition),
@@ -349,6 +352,7 @@ impl std::fmt::Display for TerminalOutput {
             Self::DeleteLines(n) => write!(f, "DeleteLines({n})"),
             Self::ScrollUp(n) => write!(f, "ScrollUp({n})"),
             Self::ScrollDown(n) => write!(f, "ScrollDown({n})"),
+            Self::Unscroll(n) => write!(f, "Unscroll({n})"),
             Self::Delete(n) => write!(f, "Delete({n})"),
             Self::Erase(n) => write!(f, "Erase({n})"),
             Self::Sgr(sgr) => write!(f, "Sgr({sgr:?})"),

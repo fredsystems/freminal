@@ -538,6 +538,15 @@ impl ReflowRemap {
         }
     }
 
+    /// Append `later` to this remap, so the result translates a row number
+    /// through this remap and then through `later`.
+    ///
+    /// A splice that composes with the stage before it into one splice is
+    /// merged into it, so chaining many splices does not grow the remap.
+    pub fn append(&mut self, later: Self) {
+        self.chain(later);
+    }
+
     /// Append `later`'s stages without merging: the reference the merge is
     /// checked against.
     #[cfg(test)]

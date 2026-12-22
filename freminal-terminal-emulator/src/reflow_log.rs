@@ -34,6 +34,7 @@
 
 use std::collections::VecDeque;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use freminal_buffer::buffer::ReflowRemap;
 
@@ -60,11 +61,43 @@ impl ReflowGeneration {
     }
 }
 
+/// The newest generation that has been handed to a snapshot.
+///
+/// It lives inside the log, behind an atomic, because the log is shared with
+/// snapshots through an `Arc` and marking a generation published must not
+/// unshare it: a mutation through `Arc::make_mut` on every snapshot build
+/// would copy the log each time. Only the thread that owns the emulator
+/// writes or reads it for a decision, so relaxed ordering is enough; the
+/// value a snapshot's copy of the log shows is never consulted.
+#[derive(Debug, Default)]
+struct PublishedMark(AtomicU64);
+
+impl PublishedMark {
+    fn get(&self) -> ReflowGeneration {
+        ReflowGeneration(self.0.load(Ordering::Relaxed))
+    }
+
+    fn set(&self, generation: ReflowGeneration) {
+        self.0.store(generation.0, Ordering::Relaxed);
+    }
+}
+
+impl Clone for PublishedMark {
+    fn clone(&self) -> Self {
+        Self(AtomicU64::new(self.0.load(Ordering::Relaxed)))
+    }
+}
+
 /// One entry of a [`ReflowLog`]: its generation and its row translation (a
-/// reflow, or blank rows dropped from the bottom).
+/// reflow, blank rows dropped from the bottom, or rows moved by a splice).
+///
+/// An entry translates row numbers of the generation it starts after into
+/// those of its own generation. That is the generation before it unless
+/// entries were folded together on overflow, which widens the span.
 #[derive(Debug, Clone)]
 pub struct ReflowEntry {
     generation: ReflowGeneration,
+    start: ReflowGeneration,
     remap: Arc<ReflowRemap>,
 }
 
@@ -73,6 +106,13 @@ impl ReflowEntry {
     #[must_use]
     pub const fn generation(&self) -> ReflowGeneration {
         self.generation
+    }
+
+    /// The generation whose row numbers this entry translates from. A
+    /// consumer that has applied exactly this generation can apply the entry.
+    #[must_use]
+    pub const fn start(&self) -> ReflowGeneration {
+        self.start
     }
 
     /// How the resize moved every row.
@@ -102,13 +142,14 @@ pub enum ReflowSince<'a> {
 ///
 /// - It never holds more than [`MAX_REFLOW_LOG_ENTRIES`] entries, however
 ///   few are acknowledged.
-/// - Entries are ordered oldest first, with consecutive generations ending at
-///   [`Self::latest`].
+/// - Entries are ordered oldest first and end at [`Self::latest`]; each one
+///   starts at the generation the one before it ends at.
 /// - Generations are never reused.
 #[derive(Debug, Clone, Default)]
 pub struct ReflowLog {
     latest: ReflowGeneration,
     entries: VecDeque<ReflowEntry>,
+    published: PublishedMark,
 }
 
 impl ReflowLog {
@@ -137,20 +178,73 @@ impl ReflowLog {
         self.entries.iter()
     }
 
-    /// Record a reflow, returning the generation it was stamped with.
+    /// Note that the newest generation has been handed to a snapshot, so a
+    /// consumer may have applied it. Takes `&self`: the log is shared with
+    /// snapshots and must stay shared.
+    pub fn mark_published(&self) {
+        self.published.set(self.latest);
+    }
+
+    /// Record a row translation as a new generation, returning the
+    /// generation it was stamped with.
     ///
-    /// The oldest entries are dropped while the log exceeds
-    /// [`MAX_REFLOW_LOG_ENTRIES`].
+    /// When the log exceeds [`MAX_REFLOW_LOG_ENTRIES`] the two oldest entries
+    /// are folded into one if both are splice-only, because rows that only
+    /// moved can be translated through the combined span; otherwise the
+    /// oldest is dropped. Either way a consumer that falls behind the log
+    /// gets a [`ReflowSince::Gap`], never a partial chain.
     pub fn push(&mut self, remap: ReflowRemap) -> ReflowGeneration {
+        let start = self.latest;
         self.latest = self.latest.next();
         self.entries.push_back(ReflowEntry {
             generation: self.latest,
+            start,
             remap: Arc::new(remap),
         });
         while self.entries.len() > MAX_REFLOW_LOG_ENTRIES {
-            self.entries.pop_front();
+            self.shed_oldest();
         }
         self.latest
+    }
+
+    /// Record a row translation that follows everything recorded so far.
+    ///
+    /// If the newest entry has not been handed to a snapshot yet
+    /// ([`Self::mark_published`]), no consumer can have applied it, so the
+    /// translation is chained onto it and the generation does not change.
+    /// This keeps a burst of translations within one batch of output to one
+    /// entry. Otherwise it is a new generation, as [`Self::push`].
+    pub fn record(&mut self, remap: ReflowRemap) -> ReflowGeneration {
+        let published = self.published.get();
+        if let Some(newest) = self.entries.back_mut()
+            && newest.generation > published
+        {
+            Arc::make_mut(&mut newest.remap).append(remap);
+            return self.latest;
+        }
+        self.push(remap)
+    }
+
+    /// Make room by removing the oldest entry, first folding it into the
+    /// next one when both are splice-only.
+    fn shed_oldest(&mut self) {
+        let foldable = matches!(
+            (self.entries.front(), self.entries.get(1)),
+            (Some(older), Some(newer))
+                if older.remap.is_splice_only() && newer.remap.is_splice_only()
+        );
+        let Some(older) = self.entries.pop_front() else {
+            return;
+        };
+        if !foldable {
+            return;
+        }
+        if let Some(newer) = self.entries.front_mut() {
+            let mut merged = Arc::unwrap_or_clone(older.remap);
+            merged.append(ReflowRemap::clone(&newer.remap));
+            newer.remap = Arc::new(merged);
+            newer.start = older.start;
+        }
     }
 
     /// Forget every entry and advance [`Self::latest`], for a reset that
@@ -180,17 +274,20 @@ impl ReflowLog {
         if applied >= self.latest {
             return ReflowSince::Current;
         }
-        // Entries are consecutive and end at `latest`, so the first missed
-        // generation is held exactly when the oldest entry is no newer.
-        let first_missed = applied.next();
-        match self.entries.front() {
-            Some(oldest) if oldest.generation <= first_missed => ReflowSince::Stages(
-                self.entries
-                    .iter()
-                    .filter(|entry| entry.generation > applied)
-                    .map(ReflowEntry::remap)
-                    .collect(),
-            ),
+        // Each entry starts where the one before it ends, so the missed
+        // chain is complete exactly when the first entry the consumer has not
+        // applied starts at the generation it has. An entry folded on
+        // overflow spans several generations: a consumer inside the span (or
+        // before it) cannot be carried across and gets a gap.
+        let mut missed = self
+            .entries
+            .iter()
+            .filter(|entry| entry.generation > applied)
+            .peekable();
+        match missed.peek() {
+            Some(first) if first.start == applied => {
+                ReflowSince::Stages(missed.map(ReflowEntry::remap).collect())
+            }
             _ => ReflowSince::Gap,
         }
     }
@@ -965,6 +1062,232 @@ mod tests {
             emu.extract_selection_text(first_piece, 0, first_piece, 3, SelectionShape::Block),
             "L042",
             "the untranslated numbers name other text after the reflow"
+        );
+    }
+
+    // ── Row renumbering by scrolling ────────────────────────────────────────
+
+    /// A 20x10 emulator with scrollback, `STATUS` on the last screen row and
+    /// a scroll region over the rows above it, the cursor on the region's
+    /// bottom row. A line feed there scrolls a line into the scrollback and
+    /// moves the status line's row number up by one.
+    ///
+    /// Returns the emulator with the log emptied and everything published.
+    fn status_line_emulator() -> (TerminalEmulator, RowNumber) {
+        let (mut emu, _rx) = TerminalEmulator::new_headless(None);
+        emu.handle_resize_event(20, 10, 8, 16);
+        for n in 0..30 {
+            emu.handle_incoming_data(format!("line {n:02}\r\n").as_bytes());
+        }
+        emu.handle_incoming_data(b"\x1b[10;1HSTATUS\x1b[1;9r\x1b[9;1H");
+        let latest = emu.build_snapshot().reflow_latest;
+        emu.internal.handler.acknowledge_reflow(latest);
+        let row = row_of_status(&emu);
+        (emu, row)
+    }
+
+    /// The row currently holding the text `STATUS`, found by its text.
+    fn row_of_status(emu: &TerminalEmulator) -> RowNumber {
+        (0..400)
+            .map(RowNumber::new)
+            .find(|&row| {
+                emu.extract_selection_text(row, 0, row, 5, SelectionShape::Linear) == "STATUS"
+            })
+            .unwrap_or(RowNumber::ZERO)
+    }
+
+    /// Carry a cell through every stage, oldest first.
+    fn carry(stages: &[&ReflowRemap], row: RowNumber, col: usize) -> Option<(RowNumber, usize)> {
+        stages.iter().try_fold((row, col), |(row, col), stage| {
+            match stage.follow_cell(row, col) {
+                MappedCell::At(row, col) => Some((row, col)),
+                MappedCell::Gone => None,
+            }
+        })
+    }
+
+    /// Scroll the region by `lines` lines in one batch.
+    fn scroll_region(emu: &mut TerminalEmulator, lines: usize) {
+        emu.handle_incoming_data("\n".repeat(lines).as_bytes());
+    }
+
+    #[test]
+    fn a_batch_that_scrolls_many_times_records_one_entry_that_follows_the_status_line() {
+        let (mut emu, status) = status_line_emulator();
+        assert_ne!(status, RowNumber::ZERO, "fixture: the status line is found");
+        let before = emu.build_snapshot().reflow_latest;
+
+        scroll_region(&mut emu, 5);
+
+        let snapshot = emu.build_snapshot();
+        assert_eq!(snapshot.reflow_latest, before.next());
+        assert_eq!(held_entries(&snapshot), 1);
+        let stage = only_stage_since(&snapshot, before);
+        let (row, col) = stage
+            .map_cell(status, 2)
+            .unwrap_or((RowNumber::ZERO, usize::MAX));
+        assert_eq!((row, col), (status.saturating_add(5), 2));
+        assert_eq!(row_of_status(&emu), row, "the text is where the stage says");
+    }
+
+    #[test]
+    fn a_translation_recorded_before_any_snapshot_is_chained_into_the_same_entry() {
+        let (mut emu, status) = status_line_emulator();
+        let before = emu.build_snapshot().reflow_latest;
+
+        scroll_region(&mut emu, 2);
+        scroll_region(&mut emu, 3);
+
+        let snapshot = emu.build_snapshot();
+        assert_eq!(
+            snapshot.reflow_latest,
+            before.next(),
+            "the second batch did not start a generation"
+        );
+        assert_eq!(held_entries(&snapshot), 1);
+        let stage = only_stage_since(&snapshot, before);
+        assert_eq!(
+            stage.map_cell(status, 0),
+            Some((status.saturating_add(5), 0)),
+            "both batches' moves apply, in order"
+        );
+    }
+
+    #[test]
+    fn a_translation_after_a_snapshot_is_a_new_generation() {
+        let (mut emu, status) = status_line_emulator();
+        let before = emu.build_snapshot().reflow_latest;
+
+        scroll_region(&mut emu, 2);
+        let first = emu.build_snapshot();
+        scroll_region(&mut emu, 3);
+        let second = emu.build_snapshot();
+
+        assert_eq!(first.reflow_latest, before.next());
+        assert_eq!(second.reflow_latest, before.next().next());
+        assert_eq!(held_entries(&first), 1, "the published entry is untouched");
+        assert_eq!(held_entries(&second), 2);
+        let ReflowSince::Stages(stages) = second.reflow_since(before) else {
+            panic!("both entries are held");
+        };
+        assert_eq!(stages.len(), 2);
+        assert_eq!(
+            carry(&stages, status, 0),
+            Some((status.saturating_add(5), 0))
+        );
+        let ReflowSince::Stages(tail) = second.reflow_since(first.reflow_latest) else {
+            panic!("a consumer that applied the first entry needs the second");
+        };
+        assert_eq!(
+            carry(&tail, status.saturating_add(2), 0),
+            Some((status.saturating_add(5), 0))
+        );
+    }
+
+    #[test]
+    fn building_snapshots_does_not_unshare_the_log() {
+        let (mut emu, _status) = status_line_emulator();
+        scroll_region(&mut emu, 1);
+        let first = emu.build_snapshot();
+        let second = emu.build_snapshot();
+        let (Some(first_log), Some(second_log)) = (&first.reflow_log, &second.reflow_log) else {
+            panic!("the entry is held until it is acknowledged");
+        };
+        assert!(Arc::ptr_eq(first_log, second_log));
+    }
+
+    /// Nine published single-line scrolls from a log that starts empty, so the
+    /// ninth overflows the cap.
+    fn nine_published_scrolls(emu: &mut TerminalEmulator) {
+        for _ in 0..=MAX_REFLOW_LOG_ENTRIES {
+            scroll_region(emu, 1);
+            let _ = emu.build_snapshot();
+        }
+    }
+
+    #[test]
+    fn overflowing_splice_only_entries_fold_instead_of_dropping() {
+        let (mut emu, status) = status_line_emulator();
+        let start = emu.build_snapshot().reflow_latest;
+
+        nine_published_scrolls(&mut emu);
+
+        let snapshot = emu.build_snapshot();
+        assert_eq!(held_entries(&snapshot), MAX_REFLOW_LOG_ENTRIES);
+        // Folding keeps the newest generation and the number of entries at the
+        // cap; the oldest entry now spans two generations.
+        assert_eq!(
+            snapshot.reflow_latest,
+            (0..=MAX_REFLOW_LOG_ENTRIES).fold(start, |g, _| g.next())
+        );
+
+        // A consumer at the folded entry's start is carried through all of it.
+        let ReflowSince::Stages(stages) = snapshot.reflow_since(start) else {
+            panic!("a consumer at the start of the folded entry is not behind a gap");
+        };
+        assert_eq!(stages.len(), MAX_REFLOW_LOG_ENTRIES);
+        let moved = status.saturating_add(MAX_REFLOW_LOG_ENTRIES + 1);
+        assert_eq!(carry(&stages, status, 3), Some((moved, 3)));
+        assert_eq!(row_of_status(&emu), moved);
+
+        // A consumer strictly inside the folded span, or before it, cannot be
+        // carried across.
+        assert!(matches!(
+            snapshot.reflow_since(start.next()),
+            ReflowSince::Gap
+        ));
+        assert!(matches!(
+            snapshot.reflow_since(ReflowGeneration::ZERO),
+            ReflowSince::Gap
+        ));
+        // One that applied the folded entry's end needs only the later ones.
+        let ReflowSince::Stages(tail) = snapshot.reflow_since(start.next().next()) else {
+            panic!("the entries after the folded one are held");
+        };
+        assert_eq!(tail.len(), MAX_REFLOW_LOG_ENTRIES - 1);
+    }
+
+    #[test]
+    fn overflow_with_a_reflow_entry_drops_the_oldest() {
+        let (mut emu, _status) = status_line_emulator();
+        let start = emu.build_snapshot().reflow_latest;
+        emu.handle_resize_event(10, 10, 8, 16);
+        let _ = emu.build_snapshot();
+        // A resize may move the margins; set the region and cursor again.
+        emu.handle_incoming_data(b"\x1b[1;9r\x1b[9;1H");
+        for _ in 0..MAX_REFLOW_LOG_ENTRIES {
+            scroll_region(&mut emu, 1);
+            let _ = emu.build_snapshot();
+        }
+
+        let snapshot = emu.build_snapshot();
+        assert_eq!(held_entries(&snapshot), MAX_REFLOW_LOG_ENTRIES);
+        assert!(
+            matches!(snapshot.reflow_since(start), ReflowSince::Gap),
+            "the reflow fell off the log"
+        );
+        assert!(
+            matches!(snapshot.reflow_since(start.next()), ReflowSince::Stages(_)),
+            "the entries after it are all held, unfolded"
+        );
+    }
+
+    #[test]
+    fn a_request_tagged_before_a_scroll_is_carried_through_it() {
+        let (mut emu, status) = status_line_emulator();
+        let before = emu.build_snapshot().reflow_latest;
+        let request = |emu: &TerminalEmulator| {
+            emu.extract_selection_text_since(before, status, 0, status, 5, SelectionShape::Linear)
+        };
+        assert_eq!(request(&emu), "STATUS", "fixture");
+
+        scroll_region(&mut emu, 4);
+
+        assert_eq!(request(&emu), "STATUS", "the old row number is translated");
+        assert_ne!(
+            emu.extract_selection_text(status, 0, status, 5, SelectionShape::Linear),
+            "STATUS",
+            "the untranslated number now names other text"
         );
     }
 

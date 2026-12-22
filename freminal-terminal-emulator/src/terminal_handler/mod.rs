@@ -1696,9 +1696,25 @@ impl TerminalHandler {
     /// that may do either (a resize, DECCOLM): left alone, the remaps of
     /// successive resizes would accumulate in the buffer. Does nothing when
     /// the operation neither reflowed nor dropped rows.
+    /// Each resize is its own generation, so the entries stay one per resize.
     fn record_reflow_remap(&mut self) {
         if let Some(remap) = self.buffer.take_reflow_remap() {
             Arc::make_mut(&mut self.reflow_log).push(remap);
+        }
+    }
+
+    /// Move the translation left by scrolling into the reflow log.
+    ///
+    /// The buffer leaves a translation behind when rows are renumbered in
+    /// the middle of the store (unscroll, a scroll at the bottom of a region
+    /// that starts on the first row). The emulator takes it once after each
+    /// batch of output. It is chained onto the newest entry while that entry
+    /// has not reached a snapshot, so a batch that scrolled many times costs
+    /// one entry however many lines moved. Does nothing when the buffer has
+    /// no translation pending.
+    pub(crate) fn record_scroll_reflow_remap(&mut self) {
+        if let Some(remap) = self.buffer.take_reflow_remap() {
+            Arc::make_mut(&mut self.reflow_log).record(remap);
         }
     }
 
@@ -1714,9 +1730,13 @@ impl TerminalHandler {
     ///
     /// With no entries there is nothing to translate through, so no `Arc` is
     /// cloned: a snapshot built in steady state pays no reference-count
-    /// traffic for the log.
+    /// traffic for the log. Handing the generation out marks it published
+    /// (through the log's own interior mark, which keeps the log shared), so
+    /// a later translation starts a new generation rather than rewriting one
+    /// a consumer may have applied.
     #[must_use]
     pub fn reflow_snapshot(&self) -> (ReflowGeneration, Option<Arc<ReflowLog>>) {
+        self.reflow_log.mark_published();
         let log = if self.reflow_log.is_empty() {
             None
         } else {
@@ -1808,6 +1828,9 @@ impl TerminalHandler {
             }
             TerminalOutput::ScrollDown(n) => {
                 self.handle_scroll_down(*n);
+            }
+            TerminalOutput::Unscroll(n) => {
+                self.handle_unscroll(*n);
             }
             TerminalOutput::Delete(n) => {
                 self.handle_delete_chars(*n);

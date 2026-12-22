@@ -1182,6 +1182,11 @@ impl TerminalState {
         // it, as it does when the read ends at the wrapper.
         self.parse_and_process(&incoming);
 
+        // Rows renumbered by scrolling during the batch leave one pending
+        // translation in the buffer; move it into the reflow log once, so the
+        // batch is one entry however many lines it scrolled.
+        self.handler.record_scroll_reflow_remap();
+
         // Drain window commands queued by the new handler into the shared vec
         // so that the GUI's existing drain loop in handle_window_manipulation
         // can consume them.
