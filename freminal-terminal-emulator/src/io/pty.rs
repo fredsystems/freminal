@@ -11,7 +11,7 @@ use std::{collections::HashMap, io::Write, path::Path, path::PathBuf};
 use super::child_exit_status::ChildExitStatus;
 use super::pane_teardown::{ChildTeardown, log_child_exit};
 #[cfg(unix)]
-use super::reader_wake::{ReaderStop, ReaderWake, Readiness, reader_wake};
+use super::reader_wake::{ReaderOwner, ReaderStop, ReaderWake, Readiness, reader_wake};
 use super::shell_features::{SudoTerminfo, apply_shell_features_env};
 use super::spawn_failure::{ProbeContext, SpawnFailure, SpawnedProgramKind, from_spawn_error};
 use super::term_program_env::TermProgramEnv;
@@ -475,7 +475,7 @@ enum ReaderStep {
 /// Otherwise it tells the writer thread not to wait for it.
 #[cfg(unix)]
 fn initial_reader_wait(wake: &ReaderWake, reader: &dyn portable_pty::PtyReader) -> ReaderWait {
-    if reader.as_fd().is_some() {
+    if reader.wait_fd().is_some() {
         ReaderWait::Wakeable
     } else {
         warn!("PTY reader has no descriptor to wait on; falling back to blocking reads");
@@ -497,7 +497,7 @@ fn await_output(
         return ReaderStep::Read;
     }
     let readiness = reader
-        .as_fd()
+        .wait_fd()
         .map_or(Readiness::Unwakeable, |fd| wake.wait(fd));
     match readiness {
         Readiness::Output => ReaderStep::Read,
@@ -1254,7 +1254,7 @@ pub fn run_terminal(
     // after each read burst — see the `echo_off` handling below. This clone
     // is an independent fd referring to the same pty, so `get_termios()` on
     // it reports the same flags the master would.
-    let mut reader = pair
+    let reader = pair
         .master
         .try_clone_reader_termios()
         .map_err(|e| PtyInitError::Spawn(e.to_string()))?;
@@ -1294,8 +1294,17 @@ pub fn run_terminal(
         .spawn(move || {
             let buf = &mut [0u8; 4096];
             let mut delivery = ReaderDelivery::Forwarding;
+            // One owner for the reader and its wake half: however this thread
+            // ends, the reader's descriptor is released before the wake half,
+            // so it is gone by the time the writer thread's `stop` returns.
+            #[cfg(not(unix))]
+            let mut reader = reader;
             #[cfg(unix)]
-            let mut wait = initial_reader_wait(&wake, &*reader);
+            let mut owner = ReaderOwner::new(reader, wake);
+            #[cfg(unix)]
+            let (reader, wake) = (&mut owner.reader, &owner.wake);
+            #[cfg(unix)]
+            let mut wait = initial_reader_wait(wake, &**reader);
             #[cfg(not(unix))]
             let wait = ReaderWait::Blocking;
 
@@ -1311,15 +1320,14 @@ pub fn run_terminal(
             // may be mid-`eglSwapBuffers`, causing heap corruption → SIGSEGV.
             loop {
                 // On Unix the reader waits for output or for its pane to
-                // close. On the close it lets go of its copy of the master
-                // before its wake half, so the writer thread's drop of the
-                // master is the last close and hangs the line up. The output
-                // did not end, so the teardown is not told it did.
+                // close. On the close the thread ends and `owner` lets go of
+                // its copy of the master before its wake half, so the writer
+                // thread's drop of the master is the last close and hangs the
+                // line up. The output did not end, so the teardown is not told
+                // it did.
                 #[cfg(unix)]
-                if await_output(&wake, &*reader, &mut wait) == ReaderStep::Stop {
+                if await_output(wake, &**reader, &mut wait) == ReaderStep::Stop {
                     debug!("PTY reader woken by its pane's close; reader thread exiting");
-                    drop(reader);
-                    drop(wake);
                     return;
                 }
                 let Ok(amount_read) = reader.read(buf) else {

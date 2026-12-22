@@ -7,26 +7,35 @@
 //!
 //! The reader thread holds its own descriptor for the master side of the
 //! pseudo-terminal and would otherwise stay blocked in `read()` until the child
-//! writes or every slave descriptor closes. POSIX says the last close of a
-//! pseudo-terminal master hangs the line up: afterwards reads from the terminal
-//! return end of file and writes fail with `EIO`. With the reader parked in
-//! `read()` the master is never closed for the last time, so a process that
-//! still holds the terminal (a job that ignores `SIGHUP`) would keep a working
-//! terminal after its pane closed, and the reader thread would never end.
+//! writes or every slave descriptor closes. POSIX requires only that the last
+//! close of a pseudo-terminal master sends `SIGHUP` to the controlling
+//! process. Linux and macOS also apply the modem-disconnect rules to it:
+//! afterwards reads from the terminal return end of file and writes fail with
+//! `EIO`. With the reader parked in `read()` the master is never closed for the
+//! last time, so a process that still holds the terminal (a job that ignores
+//! `SIGHUP` with `trap '' HUP` or `disown -h`) would keep a working terminal
+//! after its pane closed, and the reader thread would never end.
 //!
 //! The reader therefore waits for either of two things before each read: output
 //! on its master descriptor, or a wake from the writer thread. The wake is the
 //! closing of a pipe's write end ([`ReaderStop::stop`]); no byte is written, so
 //! a writer thread that unwinds wakes the reader as well. On a wake the reader
 //! lets go of its master descriptor, and the writer thread's drop of the master
-//! is then the last close.
+//! is then normally the last close. A child being forked at that moment (another
+//! pane spawning) holds a copy of every descriptor until it execs, so the
+//! hangup can come that much later; that is harmless.
 //!
 //! The wait uses `filedescriptor::poll`, which has no timeout here: an idle
 //! pane blocks in the kernel and uses no CPU. It is `poll(2)` on Linux and the
-//! BSDs and `select(2)` on macOS, where `poll(2)` does not support devices. A
-//! descriptor at or above `FD_SETSIZE` makes `select(2)` fail; the reader then
-//! reports it ([`ReaderWake::report_unwakeable`]) and goes back to blocking
-//! reads, and [`ReaderStop::stop`] does not wait for it.
+//! BSDs and `select(2)` on macOS, where `poll(2)` does not support devices.
+//! `filedescriptor`'s poll rejects a descriptor at or above `FD_SETSIZE` before
+//! it calls `select(2)`; the reader then reports it
+//! ([`ReaderWake::report_unwakeable`]) and goes back to blocking reads, and
+//! [`ReaderStop::stop`] does not wait for it.
+//!
+//! [`ReaderOwner`] keeps the reader and its wake half together so that, on
+//! every way the reader thread can end, the reader's descriptor is released
+//! before the wake half is.
 
 use std::os::fd::{AsRawFd, BorrowedFd};
 
@@ -66,6 +75,29 @@ pub struct ReaderUnwakeable;
 pub struct ReaderWake {
     wake: FileDescriptor,
     released: Sender<ReaderUnwakeable>,
+}
+
+/// Everything the reader thread holds for one pane: the reader (the thread's
+/// copy of the master descriptor) and its [`ReaderWake`].
+///
+/// However the thread ends (woken, end of file, a read error, a failed send,
+/// a panic), dropping this releases the reader first and the wake half second.
+/// [`ReaderStop::stop`] returns when the wake half goes, so the descriptor
+/// copy is already gone by then. The order is the order of the fields: `reader`
+/// must stay declared before `wake`.
+#[derive(Debug)]
+pub struct ReaderOwner<R> {
+    /// The thread's copy of the master descriptor; dropped first.
+    pub(super) reader: R,
+    /// The wake half; dropped after `reader`.
+    pub(super) wake: ReaderWake,
+}
+
+impl<R> ReaderOwner<R> {
+    /// Put the reader and its wake half under one owner.
+    pub const fn new(reader: R, wake: ReaderWake) -> Self {
+        Self { reader, wake }
+    }
 }
 
 /// The writer thread's half: ends the reader's wait.
@@ -167,16 +199,20 @@ impl ReaderStop {
 
 #[cfg(test)]
 mod tests {
-    use super::{PollOutcome, ReaderStop, ReaderWake, Readiness, classify_poll, reader_wake};
+    use super::{
+        PollOutcome, ReaderOwner, ReaderStop, ReaderWake, Readiness, classify_poll, reader_wake,
+    };
     use filedescriptor::{Error, POLLHUP, POLLIN, Pipe};
     use std::io::Write;
     use std::os::fd::AsFd;
-    use std::sync::atomic::{AtomicBool, Ordering};
-    use std::sync::{Arc, mpsc};
+    use std::sync::{Arc, Mutex, mpsc};
     use std::time::Duration;
 
     /// Upper bound on every wait in these tests; never a pause.
     const DEADLINE: Duration = Duration::from_secs(10);
+
+    /// How long a test watches for a call that must not return.
+    const RETURN_WINDOW: Duration = Duration::from_millis(200);
 
     fn pipe() -> Pipe {
         Pipe::new().expect("pipe")
@@ -240,23 +276,42 @@ mod tests {
     #[test]
     fn stop_returns_only_after_the_reader_half_is_dropped() {
         let (wake, stop) = wake_pair();
-        let released = Arc::new(AtomicBool::new(false));
-        let released_by_stopper = Arc::clone(&released);
-        let (done_tx, done_rx) = mpsc::channel();
+        let output = pipe();
+        // The reader half lives on a thread that sees the wake, then holds the
+        // half until told to let go.
+        let (hold_tx, hold_rx) = mpsc::channel::<()>();
+        let (woken_tx, woken_rx) = mpsc::channel::<Readiness>();
+        let reader = std::thread::spawn(move || {
+            let _ = woken_tx.send(wake.wait(output.read.as_fd()));
+            let _ = hold_rx.recv_timeout(DEADLINE);
+            drop(wake);
+        });
+        let (stopped_tx, stopped_rx) = mpsc::channel::<()>();
         let stopper = std::thread::spawn(move || {
             stop.stop();
-            let _ = done_tx.send(released_by_stopper.load(Ordering::SeqCst));
+            let _ = stopped_tx.send(());
         });
+        // The wake means `stop` has dropped the write end and is now waiting
+        // for the reader half.
+        assert_eq!(woken_rx.recv_timeout(DEADLINE), Ok(Readiness::Woken));
 
-        released.store(true, Ordering::SeqCst);
-        drop(wake);
-
+        // The reader half is still held, so `stop` must not return. There is
+        // no event to wait for in a `stop` that is correct, so the test watches
+        // for a window: a `stop` that returns early does so within it, and a
+        // correct one never fails the test whatever the machine's load.
         assert_eq!(
-            done_rx.recv_timeout(DEADLINE),
-            Ok(true),
-            "stop returned before the reader half was dropped"
+            stopped_rx.recv_timeout(RETURN_WINDOW),
+            Err(mpsc::RecvTimeoutError::Timeout),
+            "stop returned while the reader half was still held"
+        );
+        hold_tx.send(()).expect("release the reader half");
+
+        assert!(
+            stopped_rx.recv_timeout(DEADLINE).is_ok(),
+            "stop did not return once the reader half was dropped"
         );
         stopper.join().expect("stopper thread");
+        reader.join().expect("reader thread");
     }
 
     #[test]
@@ -273,6 +328,66 @@ mod tests {
         assert!(done_rx.recv_timeout(DEADLINE).is_ok());
         stopper.join().expect("stopper thread");
         drop(wake);
+    }
+
+    /// A reader double that records, as it is dropped, whether the wake half
+    /// still lives: the stop side's `released` channel is empty while it does
+    /// and disconnected once it is gone.
+    struct DropProbe {
+        released: crossbeam_channel::Receiver<super::ReaderUnwakeable>,
+        seen: Arc<Mutex<Option<crossbeam_channel::TryRecvError>>>,
+    }
+
+    impl Drop for DropProbe {
+        fn drop(&mut self) {
+            if let Ok(mut seen) = self.seen.lock() {
+                *seen = self.released.try_recv().err();
+            }
+        }
+    }
+
+    fn owner_with_probe() -> (
+        ReaderOwner<DropProbe>,
+        ReaderStop,
+        Arc<Mutex<Option<crossbeam_channel::TryRecvError>>>,
+    ) {
+        let (wake, stop) = wake_pair();
+        let seen = Arc::new(Mutex::new(None));
+        let probe = DropProbe {
+            released: stop.released.clone(),
+            seen: Arc::clone(&seen),
+        };
+        (ReaderOwner::new(probe, wake), stop, seen)
+    }
+
+    #[test]
+    fn the_reader_is_released_before_the_wake_half() {
+        let (owner, _stop, seen) = owner_with_probe();
+
+        drop(owner);
+
+        assert_eq!(
+            *seen.lock().expect("lock"),
+            Some(crossbeam_channel::TryRecvError::Empty),
+            "the wake half was already gone when the reader was dropped"
+        );
+    }
+
+    #[test]
+    fn the_reader_is_released_before_the_wake_half_when_the_thread_panics() {
+        let (owner, _stop, seen) = owner_with_probe();
+
+        let ended = std::thread::spawn(move || {
+            let _owner = owner;
+            panic!("the reader thread failed");
+        })
+        .join();
+
+        assert!(ended.is_err());
+        assert_eq!(
+            *seen.lock().expect("lock"),
+            Some(crossbeam_channel::TryRecvError::Empty)
+        );
     }
 
     fn poll_error(kind: std::io::ErrorKind) -> filedescriptor::Result<usize> {

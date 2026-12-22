@@ -754,6 +754,10 @@ facts; nothing is assumed.
   output until the pane closes.
 - **R199.5 = (A).** A desktop parity `flood` run on `main` and on the branch, arranged by the
   orchestrator with the maintainer. The lane prepares the commands and does not start it.
+  *Amended 2026-12-21 (maintainer):* the `flood` run is off the merge path. Task 199 merges
+  on the callgrind gate plus timed runs on a quiet machine, arranged by the orchestrator. The
+  `flood` run moves to the maintainer's checklist, comparing the commit before 199's merge with
+  the one after.
 
 **Execution.** The subtasks run strictly in order on one branch. 199.6 is independent of
 199.2–199.5, but it edits `pane_teardown.rs` and so follows them. Each subtask leaves
@@ -1042,7 +1046,7 @@ Each mode is three passes through `handle_incoming_data`, the parser or the pump
 Every mode moves by the same 1.8k–5.3k instructions, a fixed cost outside the measured paths
 (no code on those paths changed). All are well under the 2% threshold. The reader thread's added
 cost is the `poll` system call, which callgrind does not count; 199.1 timed it at 0.46–0.52 µs
-per read. The desktop `flood` run (R199.5) waits for the maintainer.
+per read. The desktop `flood` run is on the maintainer's checklist (R199.5, as amended).
 
 #### 199.8 — Documents, changelog, fuzz decision
 
@@ -1081,6 +1085,72 @@ forwards output unchanged.
   the child exits. The reader then stops reading, and the job blocks once the buffer fills,
   until the pane closes. *Fix:* 199.5, per Q199.4. *Verification:* the `Hold` harness test in
   199.5. *Scheduled:* this task, 199.5. *Done:* fixed in 199.5.
+- **199.C2 — A concurrent fork delays the hangup, and one test assumed it could not.**
+  *Surface:* `closing_a_pane_hangs_up_a_job_that_ignores_sighup` (`io/pane_teardown.rs`), plus
+  the "last close" wording in `reader_wake.rs` and `DESIGN_DECISIONS.md`. *Impact:* the test
+  failed once in `nix build .#freminal`, with `wrote eof`. `cargo test` runs tests as threads of
+  one process, and a child forked by another test holds a copy of every descriptor, this pane's
+  master included, until it execs. So the master's drop was not the last close, freminal's
+  signals ended `sleep` first, and the job's write landed before the hangup. Production has the
+  same window when another pane spawns at that moment. The hangup is then late by one
+  fork-to-exec, which is harmless. *Fix:* the job reads first, which blocks until the hangup and
+  then returns end of file, and writes after. State the window where the docs say "last close".
+  *Verification:* the test, 60 runs, and `nix build .#freminal`. *Scheduled:* this task.
+  *Done:* the job reads `<&1` (the slave; a background job's stdin is `/dev/null`), then
+  writes. 40 in-process runs of the emulator lib were clean.
+- **199.C3 — The drain after a child's exit has no total bound (pre-existing).** *Surface:* the
+  `recv(child_exit)` branch of `spawn_pty_consumer_thread` (`freminal/src/gui/pty.rs`).
+  *Impact:* the drain ends only after 200 ms without output. A background job that writes more
+  often than that keeps the consumer draining forever. It never reaches the exit policy or the
+  new `reader_shutdown` store, so the pane neither closes nor holds. *Fix:* end the drain after
+  200 ms without output or 1 s in total, whichever comes first. *Verification:* a harness test
+  that keeps sending output after the child's exit and expects `PaneDeath` before the
+  deadline. *Scheduled:* this task. *Done:* `drain_after_child_exit`; both tests timed out
+  before the fix.
+- **199.C4 — Review: documentation accuracy.** *Surface:* the changelog fragment,
+  `pane_teardown.rs` and `reader_wake.rs` docs, `DESIGN_DECISIONS.md`, `ATTRIBUTIONS.md`,
+  `gui/pty.rs`. *Fix:*
+  - `nohup` redirects a terminal's standard streams, so it is not an example: say "a job that
+    ignores `SIGHUP` and still has the terminal open" (R1).
+  - POSIX requires only the `SIGHUP`. End of file and `EIO` are the modem-disconnect rules,
+    which Linux and XNU apply to a master close (R4).
+  - XNU refuses to attach `EVFILT_PROC` to an exited process, so the answer is `ESRCH`, never an
+    immediate `NOTE_EXIT`. State that the wait's correctness rests on this, and what a hang
+    would cost (R6).
+  - `filedescriptor` rejects a descriptor at or above `FD_SETSIZE` before `select` (R8).
+  - The module doc should say the kernel now signals on the close and freminal repeats the
+    signals (R8).
+  - The read-closed branches' comment: the store has no effect there (R10).
+  - `ATTRIBUTIONS.md` portable-pty 0.11.0 (R3).
+  - A pid-reuse note on `JobGuard` (R13).
+
+  *Verification:* lint-markdown, check-docs, changelog check. *Scheduled:* this task. *Done.*
+- **199.C5 — The reader's descriptor drop order on every exit (R7).** *Surface:* the reader
+  thread in `io/pty.rs`. *Impact:* only the `Woken` path drops the reader before the wake. On
+  the other returns, closure capture order decides. *Fix:* one owner whose `Drop` releases the
+  reader before the wake. *Verification:* a unit test of the drop order. *Scheduled:* this task.
+  *Done:* `ReaderOwner`, field order, with tests for a normal end and a panic.
+- **199.C6 — Review: test robustness (R9, R12).** *Surface:* `reader_wake.rs` and
+  `pane_teardown.rs` tests, and `PtyReader::as_fd`. *Fix:*
+  - `stop_returns_only_after_the_reader_half_is_dropped` becomes deterministic.
+  - The lock test runs on a helper thread under `DEADLINE`.
+  - The orphaned `sleep 60` is reaped.
+  - `touch` paths are quoted.
+  - `PtyReader::as_fd` is renamed `wait_fd`, so it no longer shadows `AsFd::as_fd`.
+
+  *Verification:* the tests, check-windows, check-macos. *Scheduled:* this task. *Done.*
+- **199.C7 — The foreground group after the kernel's own hangup (R5).** *Surface:*
+  `ChildTeardown::hang_up` (`pane_teardown.rs`). *Impact:* the line close sends the kernel's
+  `SIGHUP` to the leader. A leader that exits and is reaped before `signal_and_wait` skips
+  freminal's foreground-group signal. The job then relies on the kernel signalling the old
+  foreground group at the leader's exit (Linux `disassociate_ctty`). Signalling a group after
+  the leader is reaped is rejected: its id can be reused, which is what Task 197 prevents.
+  *Fix:* document that reliance in `hang_up`. Add a real-PTY test where the leader exits on
+  the hangup and a foreground job in its own group, with a `HUP` trap, records the signal.
+  *Verification:* that test on Linux and in `nix build`; macOS CI. *Scheduled:* this task.
+  *Done:* the test uses `set -m`. Because the kernel and freminal can both signal the job, it
+  accepts one or more reports. It cannot force the "reaped first" order without changing
+  `hang_up`, so it proves the job is hung up either way.
 
 ---
 

@@ -135,8 +135,8 @@ impl Read for PtyFd {
 }
 
 impl crate::PtyReader for PtyFd {
-    fn as_fd(&self) -> Option<std::os::fd::BorrowedFd<'_>> {
-        Some(AsFd::as_fd(&self.0))
+    fn wait_fd(&self) -> Option<std::os::fd::BorrowedFd<'_>> {
+        Some(self.0.as_fd())
     }
 
     fn get_termios(&self) -> Option<nix::sys::termios::Termios> {
@@ -565,7 +565,7 @@ mod termios_reader_tests {
             .try_clone_reader_termios()
             .expect("try_clone_reader_termios");
         let raw = reader
-            .as_fd()
+            .wait_fd()
             .expect("a pty reader has a descriptor")
             .as_raw_fd();
         assert_ne!(

@@ -2,7 +2,7 @@ kind = "fixed"
 area = "tabs-and-panes"
 summary = "Closing a pane hangs up its terminal, so background jobs that ignore `SIGHUP` see end of file instead of keeping a working terminal."
 details = """
-A job started with `nohup`, disowned, or run under a shell that does not hang up its jobs used to
+A job that ignores `SIGHUP` (`trap '' HUP`, `disown -h`) and still has the terminal open used to
 keep a usable terminal after its pane, tab or window closed, and a thread stayed behind waiting
 on it. The terminal is now hung up as a real one is when its window closes: the job's reads
 return end of file and its writes fail. On macOS, closing a pane also can no longer signal a

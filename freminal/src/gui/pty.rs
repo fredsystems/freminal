@@ -715,6 +715,33 @@ fn finish_before_pane_ends(emulator: &mut TerminalEmulator) {
     emulator.finish_deferred_output();
 }
 
+/// How long the drain after a child's exit waits for more output before it
+/// decides the output has ended.
+const EXIT_DRAIN_IDLE: std::time::Duration = std::time::Duration::from_millis(200);
+
+/// The longest the drain after a child's exit runs in total. A background job
+/// that keeps the terminal open and writes more often than [`EXIT_DRAIN_IDLE`]
+/// would otherwise keep the drain going forever, and the pane would neither
+/// close nor hold.
+const EXIT_DRAIN_TOTAL: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// Apply the output still queued after the child exited, until none arrives
+/// for [`EXIT_DRAIN_IDLE`], the channel closes, or [`EXIT_DRAIN_TOTAL`] has
+/// passed since the drain started, whichever comes first.
+fn drain_after_child_exit(rx: &Receiver<PtyRead>, mut apply: impl FnMut(PtyRead)) {
+    let total_deadline = std::time::Instant::now() + EXIT_DRAIN_TOTAL;
+    loop {
+        let remaining = total_deadline.saturating_duration_since(std::time::Instant::now());
+        if remaining.is_zero() {
+            return;
+        }
+        match rx.recv_timeout(remaining.min(EXIT_DRAIN_IDLE)) {
+            Ok(read) => apply(read),
+            Err(_) => return,
+        }
+    }
+}
+
 /// Forward every window command the emulator has queued to the GUI, and say
 /// whether there were any.
 fn forward_queued_window_commands(
@@ -2658,9 +2685,9 @@ fn spawn_pty_consumer_thread(
                                 finish_before_pane_ends(&mut emulator);
                                 match exit_policy {
                                     PaneExitPolicy::Close => {
-                                        // The read receiver is about to drop: tell the reader
-                                        // its failed sends are expected, so it discards a
-                                        // background job's output until the pane closes.
+                                        // The read channel closed because the reader has
+                                        // already ended, so this store has no effect here;
+                                        // it is kept so every exit path is the same.
                                         reader_shutdown.store(true, Ordering::Release);
                                         info!("PTY read channel closed; signaling tab death");
                                         post_event(&mut emulator, &window_cmd_tx, &arc_swap, &repaint_handle, RepaintRequest::Requested);
@@ -2671,9 +2698,9 @@ fn spawn_pty_consumer_thread(
                                         return;
                                     }
                                     PaneExitPolicy::Hold => {
-                                        // The read receiver is about to drop: tell the reader
-                                        // its failed sends are expected, so it discards a
-                                        // background job's output until the pane closes.
+                                        // The read channel closed because the reader has
+                                        // already ended, so this store has no effect here;
+                                        // it is kept so every exit path is the same.
                                         reader_shutdown.store(true, Ordering::Release);
                                         // A child that closed its end of the
                                         // PTY but keeps running shows as
@@ -2703,16 +2730,15 @@ fn spawn_pty_consumer_thread(
                         recv(input_rx) -> msg => Some(msg),
                         recv(child_exit) -> status => {
                             info!("Child process exited; draining remaining PTY output");
-                            let drain_deadline = std::time::Duration::from_millis(200);
                             // Nothing can hold the output any more, so the
                             // drain below is applied as it is read instead
                             // of piling up behind a held packet.
                             finish_before_pane_ends(&mut emulator);
-                            while let Ok(read) = pty_read_rx.recv_timeout(drain_deadline) {
+                            drain_after_child_exit(&pty_read_rx, |read| {
                                 emulator.handle_incoming_data(
                                     &read.buf[0..read.read_amount],
                                 );
-                            }
+                            });
                             finish_before_pane_ends(&mut emulator);
 
                             match exit_policy {
@@ -4117,6 +4143,43 @@ mod tests {
         drop(pty_read_tx);
         assert_eq!(pty_dead_rx.recv_timeout(EXIT_WAIT), Ok(PaneDeath::Held));
         assert!(reader_shutdown.load(Ordering::Acquire));
+    }
+
+    /// A background job that keeps writing to the terminal, more often than
+    /// the drain's idle wait, must not keep the drain after the child's exit
+    /// going: the pane still reaches its exit policy.
+    fn assert_a_steady_writer_cannot_hold_the_drain(policy: PaneExitPolicy, expected: PaneDeath) {
+        let h = exit_harness(policy);
+        let (stop_tx, stop_rx) = crossbeam_channel::bounded::<()>(0);
+        let writer_tx = h.pty_read_tx.clone();
+        let writer = std::thread::spawn(move || {
+            // The interval is the writer's pace, not a wait for anything.
+            while stop_rx
+                .recv_timeout(std::time::Duration::from_millis(10))
+                .is_err_and(|e| e == crossbeam_channel::RecvTimeoutError::Timeout)
+            {
+                if writer_tx.send(pty_read("x")).is_err() {
+                    return;
+                }
+            }
+        });
+
+        h.child_exit_tx.send(ChildExitStatus::Exited(0)).unwrap();
+        let death = h.pty_dead_rx.recv_timeout(EXIT_WAIT);
+
+        drop(stop_tx);
+        writer.join().unwrap();
+        assert_eq!(death, Ok(expected));
+    }
+
+    #[test]
+    fn a_job_that_keeps_writing_cannot_hold_the_drain_open_with_close() {
+        assert_a_steady_writer_cannot_hold_the_drain(PaneExitPolicy::Close, PaneDeath::Closed);
+    }
+
+    #[test]
+    fn a_job_that_keeps_writing_cannot_hold_the_drain_open_with_hold() {
+        assert_a_steady_writer_cannot_hold_the_drain(PaneExitPolicy::Hold, PaneDeath::Held);
     }
 
     fn pty_read(text: &str) -> PtyRead {
