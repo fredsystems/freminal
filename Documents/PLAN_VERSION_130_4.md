@@ -763,6 +763,18 @@ merges, then a fresh `main`): above +2% explain, above +5% stop. Timed runs with
 
 #### 194.1 — `bench_lf_heavy` is bimodal (213.C7)
 
+**Done (2026-12-22).** Cause: glibc gives the freed heap top back to the OS. Each iteration
+grows about 25 MB of rows and drops them inside the timed routine; whether glibc trims them
+depends on its dynamic trim threshold (raised to twice the largest freed mmapped block, capped
+at 32 MiB), so on what ran earlier in the process. When it trims, the next iteration faults
+every page back (about 6.3 k faults per iteration): the 3.4 ms mode. Proof: with
+`GLIBC_TUNABLES=glibc.malloc.trim_threshold=1073741824` every run was 0.84 ms (0.84 M faults
+per run), without it 3.4 ms (7.6 M). Not a code cost: the benchmark's allocator state. Fix
+(benchmark only): `settle_heap_trim_threshold()` frees one 31 MiB block once per process
+before `bench_lf_heavy` and `bench_lf_heavy_bce`, the state a long-running process reaches.
+After: six solo runs 769–798 µs, three runs with the BCE twin 776–797 µs and 818–862 µs, all at
+125–145 k faults per run, PSI below 2. 213.C7 fixed.
+
 - **Scope:** `freminal-buffer/benches/buffer_row_bench.rs` (`bench_lf_heavy`), and the code it
   exercises only if the cause is there.
 - **What:** find why a run lands at about 0.82 ms or about 3.4 ms on unchanged code while
