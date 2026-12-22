@@ -1066,6 +1066,13 @@ Verification: `cargo xtask lint-markdown`, `cargo xtask changelog check`.
 
 Stop: report and await review.
 
+Done (2026-12-21). `DESIGN_DECISIONS.md`: the Task 197 section's paragraph on the watcher and
+the drain is corrected, and there is a new section, "Wakeable PTY Reader and a Real Hangup
+(Task 199)". The changelog fragment is `changelog.d/pane-close-hangs-up-terminal.toml`
+(`fixed`, `tabs-and-panes`, Linux and macOS). Fuzz decision: no fuzzing is needed. No byte from
+the terminal decides when the reader is woken or how the line is closed, and the reader
+forwards output unchanged.
+
 **Cleanup entries.**
 
 - **199.C1 — A held pane drops its read receiver without flagging it.** *Surface:* the two
