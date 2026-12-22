@@ -25,6 +25,7 @@ mod changelog;
 mod cli;
 mod config;
 mod docs;
+mod home_manager;
 mod keybindings;
 pub mod output;
 mod published;
@@ -51,9 +52,10 @@ use sha2::{Digest, Sha256};
 
 use crate::published_text::PublishedText;
 
-/// The version of the bundle format. A change a reader of the bundle would
-/// break on bumps this.
-const SCHEMA_VERSION: u32 = 1;
+/// The version of the bundle format. Any change to the shape of a file bumps
+/// this, because the website validates the bundle strictly and rejects a shape
+/// it does not know.
+const SCHEMA_VERSION: u32 = 2;
 
 /// The directory inside the output directory, and the top-level directory of
 /// the tarball.
@@ -650,7 +652,7 @@ mod tests {
         let bundle = build_bundle(root.path(), &options()).unwrap();
 
         let manifest = json(&bundle, "manifest.json");
-        assert_eq!(manifest["schema_version"], 1);
+        assert_eq!(manifest["schema_version"], 2);
         assert_eq!(manifest["channel"], "nightly");
         assert_eq!(manifest["version"], "9.8.7-beta.1");
         assert_eq!(manifest["tag"], "nightly-20261214");
@@ -1032,6 +1034,9 @@ mod tests {
             description: String::new(),
             values: Vec::new(),
             deprecated: false,
+            settings: Vec::new(),
+            home_manager: None,
+            since: "0.1.0".to_owned(),
         };
 
         let value = serde_json::to_value(&option).unwrap();

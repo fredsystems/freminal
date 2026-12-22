@@ -53,6 +53,10 @@ pub struct ConfigSection {
     pub description: String,
     /// The options of the section, in file order.
     pub options: Vec<ConfigOption>,
+    /// The Home Manager option the section is set through
+    /// (`programs.freminal.settings.<section>`), shown with the section, or
+    /// `null` when the Home Manager module does not pass the section through.
+    pub home_manager: Option<String>,
 }
 
 /// One option of a configuration section.
@@ -73,6 +77,27 @@ pub struct ConfigOption {
     pub values: Vec<ConfigValue>,
     /// Whether the site marks the option as deprecated.
     pub deprecated: bool,
+    /// The places in the Settings window where the option can be set, shown
+    /// as "Settings > Tab > Heading"; empty when the window has no control
+    /// for it and the option can only be set in the configuration file.
+    pub settings: Vec<ConfigSettingsLocation>,
+    /// The Home Manager option that sets this option
+    /// (`programs.freminal.settings.<section>.<key>`), shown beside the
+    /// option, or `null` when the Home Manager module does not set it.
+    pub home_manager: Option<String>,
+    /// The release that introduced the option, such as `0.9.0` (no leading
+    /// `v`), shown as "Since 0.9.0".
+    pub since: String,
+}
+
+/// One place in the Settings window where an option has a control.
+#[derive(Debug, Serialize)]
+pub struct ConfigSettingsLocation {
+    /// The tab, as the Settings window labels it.
+    pub tab: String,
+    /// The heading inside the tab, as the Settings window draws it, or
+    /// `null` when the control sits directly in the tab.
+    pub group: Option<String>,
 }
 
 /// One accepted value of an enumerated configuration option.

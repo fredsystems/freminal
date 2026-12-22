@@ -27,16 +27,132 @@
 //! The order of `properties` in the schema is declaration order only when
 //! `serde_json` keeps insertion order, which is why xtask enables its
 //! `preserve_order` feature.
+//!
+//! # Where each published fact comes from
+//!
+//! - `description`, `type`, `default` and `values`: the schema and
+//!   `Config::default()`, as above.
+//! - `settings` and `since` of an option: its row in
+//!   [`freminal_common::config_reference::OPTION_REFERENCES`], looked up by
+//!   `section.key`. The tab and heading are the labels the Settings window
+//!   shows. An option without a row, or a row without an option, is an error.
+//! - `home_manager` of a section or option: the Home Manager module
+//!   (`nix/home-manager-module.nix`), read by [`super::home_manager`]. A
+//!   section or key the module sets that the configuration does not have is an
+//!   error.
+
+use std::collections::BTreeSet;
 
 use color_eyre::{
     eyre::{bail, eyre},
     Result,
 };
 use freminal_common::config::Config;
+use freminal_common::config_reference::{OptionReference, OPTION_REFERENCES};
 use regex::Regex;
 use serde_json::Value;
 
-use super::output;
+use super::{
+    home_manager::{self, HomeManagerModule, PassedThrough},
+    output,
+};
+
+/// The option reference rows and Home Manager data options are described
+/// from, and which rows have been used so far.
+struct Reference<'a> {
+    /// One row per configuration option.
+    rows: &'a [OptionReference],
+    /// What the Home Manager module passes through.
+    module: &'a HomeManagerModule,
+    /// The keys of the rows that an exported option has used.
+    used: BTreeSet<&'static str>,
+}
+
+/// The facts about one option that come from the reference rows and the Home
+/// Manager module, not from the schema.
+struct Located {
+    /// The places the option is set in the Settings window.
+    settings: Vec<output::ConfigSettingsLocation>,
+    /// The Home Manager option, if the module sets it.
+    home_manager: Option<String>,
+    /// The release that introduced the option.
+    since: String,
+}
+
+impl<'a> Reference<'a> {
+    const fn new(rows: &'a [OptionReference], module: &'a HomeManagerModule) -> Self {
+        Self {
+            rows,
+            module,
+            used: BTreeSet::new(),
+        }
+    }
+
+    /// The reference facts for option `path` of `section`, marking its row
+    /// as used.
+    fn locate(&mut self, section: &str, path: &str) -> Result<Located> {
+        let key = format!("{section}.{path}");
+        let Some(row) = self.rows.iter().find(|row| row.key == key) else {
+            bail!(
+                "`{key}` has no row in the option reference; add a row to \
+                 `freminal_common::config_reference::OPTION_REFERENCES`"
+            );
+        };
+        self.used.insert(row.key);
+        Ok(Located {
+            settings: row
+                .settings
+                .locations()
+                .iter()
+                .map(|location| output::ConfigSettingsLocation {
+                    tab: location.tab().label().to_owned(),
+                    group: location.group().map(|group| group.label().to_owned()),
+                })
+                .collect(),
+            home_manager: self.module.key_option(section, path),
+            since: row.since.to_string(),
+        })
+    }
+
+    /// An error naming the first row no exported option used.
+    fn check_every_row_used(&self) -> Result<()> {
+        if let Some(stale) = self.rows.iter().find(|row| !self.used.contains(row.key)) {
+            bail!(
+                "the option reference has a row for `{}`, but no such option is exported; remove \
+                 it from `freminal_common::config_reference::OPTION_REFERENCES`",
+                stale.key
+            );
+        }
+        Ok(())
+    }
+}
+
+/// An error when the Home Manager module passes through a section or key that
+/// `sections` does not have.
+fn check_module_matches(
+    sections: &[output::ConfigSection],
+    module: &HomeManagerModule,
+) -> Result<()> {
+    for (name, passed) in module.sections() {
+        let Some(section) = sections.iter().find(|section| section.key == name) else {
+            bail!(
+                "the Home Manager module sets section `{name}`, which the configuration does not \
+                 have"
+            );
+        };
+        if let PassedThrough::Keys(keys) = passed {
+            for key in keys {
+                if !section.options.iter().any(|option| option.key == *key) {
+                    bail!(
+                        "the Home Manager module sets `{name}.{key}`, which the configuration \
+                         does not have"
+                    );
+                }
+            }
+        }
+    }
+    Ok(())
+}
 
 /// The top-level properties of `Config` that are not sections, and why none
 /// of them is published.
@@ -60,12 +176,21 @@ pub(super) fn config() -> Result<output::ConfigFile> {
     let schema = schemars::schema_for!(Config).to_value();
     let defaults = toml::Value::try_from(Config::default())
         .map_err(|error| eyre!("Config::default() does not serialise to TOML: {error}"))?;
-    sections(&schema, &defaults)
+    let module = home_manager::real_module()?;
+    sections(
+        &schema,
+        &defaults,
+        &mut Reference::new(OPTION_REFERENCES, &module),
+    )
 }
 
 /// The sections of the configuration described by `schema`, with defaults
-/// read from `defaults`.
-fn sections(schema: &Value, defaults: &toml::Value) -> Result<output::ConfigFile> {
+/// read from `defaults` and the facts about each option from `reference`.
+fn sections(
+    schema: &Value,
+    defaults: &toml::Value,
+    reference: &mut Reference<'_>,
+) -> Result<output::ConfigFile> {
     let properties =
         object(schema, "properties").ok_or_else(|| eyre!("the Config schema has no properties"))?;
     let mut sections = Vec::new();
@@ -95,20 +220,28 @@ fn sections(schema: &Value, defaults: &toml::Value) -> Result<output::ConfigFile
                 definition,
                 defaults.get(name.as_str()),
                 &mut Vec::new(),
+                name,
+                reference,
             )?,
+            home_manager: reference.module.section_option(name),
         });
     }
+    check_module_matches(&sections, reference.module)?;
+    reference.check_every_row_used()?;
     Ok(output::ConfigFile { sections })
 }
 
 /// The options of the table `definition`, with the defaults found in
 /// `defaults`. `prefix` is the dotted path of the table inside its section; an
-/// option in a nested table is listed under its full dotted path.
+/// option in a nested table is listed under its full dotted path. `section`
+/// is the table the options belong to.
 fn options(
     schema: &Value,
     definition: &Value,
     defaults: Option<&toml::Value>,
     prefix: &mut Vec<String>,
+    section: &str,
+    reference: &mut Reference<'_>,
 ) -> Result<Vec<output::ConfigOption>> {
     let mut options = Vec::new();
     let Some(properties) = object(definition, "properties") else {
@@ -120,10 +253,13 @@ fn options(
         let default = defaults.and_then(|table| table.get(name.as_str()));
         prefix.push(name.clone());
         if resolved.get("properties").is_some() {
-            options.extend(self::options(schema, resolved, default, prefix)?);
+            options.extend(self::options(
+                schema, resolved, default, prefix, section, reference,
+            )?);
         } else {
             let path = prefix.join(".");
-            options.push(option(schema, &path, property, resolved, default)?);
+            let located = reference.locate(section, &path)?;
+            options.push(option(schema, &path, property, resolved, default, located)?);
         }
         prefix.pop();
     }
@@ -138,9 +274,13 @@ fn option(
     property: &Value,
     resolved: &Value,
     default: Option<&toml::Value>,
+    located: Located,
 ) -> Result<output::ConfigOption> {
     let description = description(property);
     Ok(output::ConfigOption {
+        settings: located.settings,
+        home_manager: located.home_manager,
+        since: located.since,
         key: path.to_owned(),
         kind: type_name(schema, resolved)
             .ok_or_else(|| eyre!("`{path}` has a type this export cannot name: {resolved}"))?,
@@ -403,6 +543,7 @@ fn link_at(text: &str) -> Option<Link<'_>> {
 mod tests {
     use std::collections::BTreeSet;
 
+    use freminal_common::config_reference::{ReleaseVersion, SettingsControl};
     use serde_json::json;
 
     use super::*;
@@ -714,7 +855,7 @@ mod tests {
             }
         });
 
-        let error = sections(&schema, &toml::Value::Table(toml::Table::new())).unwrap_err();
+        let error = synthetic(&schema, &empty_defaults(), &[]).unwrap_err();
 
         let message = error.to_string();
         assert!(
@@ -748,7 +889,7 @@ mod tests {
         let defaults: toml::Value =
             toml::from_str("[outer]\nflat = true\n[outer.inner]\nleaf = 7\n").unwrap();
 
-        let file = sections(&schema, &defaults).unwrap();
+        let file = synthetic(&schema, &defaults, &["outer.inner.leaf", "outer.flat"]).unwrap();
 
         let options = &file.sections[0].options;
         let keys: Vec<&str> = options.iter().map(|o| o.key.as_str()).collect();
@@ -785,7 +926,7 @@ mod tests {
             "properties": { "s": { "$ref": "#/$defs/S", "description": "Section." } }
         });
 
-        let file = sections(&schema, &toml::Value::Table(toml::Table::new())).unwrap();
+        let file = synthetic(&schema, &empty_defaults(), &["s.map", "s.mode"]).unwrap();
 
         let options = &file.sections[0].options;
         assert_eq!(options[0].kind, "table of string");
@@ -807,9 +948,265 @@ mod tests {
             "properties": { "s": { "$ref": "#/$defs/S", "description": "Section." } }
         });
 
-        let error = sections(&schema, &toml::Value::Table(toml::Table::new())).unwrap_err();
+        let error = synthetic(&schema, &empty_defaults(), &["s.odd"]).unwrap_err();
 
         assert!(error.to_string().contains("`odd`"), "{error}");
+    }
+
+    /// A schema with section `s` holding boolean option `a`.
+    fn one_option_schema() -> Value {
+        json!({
+            "$defs": {
+                "S": {
+                    "type": "object",
+                    "properties": { "a": { "type": "boolean", "description": "A." } }
+                }
+            },
+            "properties": { "s": { "$ref": "#/$defs/S", "description": "Section." } }
+        })
+    }
+
+    #[test]
+    fn an_option_without_a_reference_row_is_an_error_naming_the_key() {
+        let error = synthetic(&one_option_schema(), &empty_defaults(), &[]).unwrap_err();
+
+        let message = error.to_string();
+        assert!(message.contains("`s.a`"), "{message}");
+        assert!(message.contains("OPTION_REFERENCES"), "{message}");
+    }
+
+    #[test]
+    fn a_reference_row_without_an_option_is_an_error_naming_the_row() {
+        let error =
+            synthetic(&one_option_schema(), &empty_defaults(), &["s.a", "s.ghost"]).unwrap_err();
+
+        let message = error.to_string();
+        assert!(message.contains("`s.ghost`"), "{message}");
+        assert!(message.contains("OPTION_REFERENCES"), "{message}");
+    }
+
+    #[test]
+    fn the_module_filling_in_synthetic_options_sets_their_home_manager_paths() {
+        let module = home_manager::parse(
+            "cfg = config.programs.freminal;\ns = cfg.settings;\nx = { inherit (s.s) a; };\n",
+        )
+        .unwrap();
+        let rows = rows_for(&["s.a"]);
+
+        let file = sections(
+            &one_option_schema(),
+            &empty_defaults(),
+            &mut Reference::new(&rows, &module),
+        )
+        .unwrap();
+
+        assert_eq!(
+            file.sections[0].home_manager.as_deref(),
+            Some("programs.freminal.settings.s")
+        );
+        assert_eq!(
+            file.sections[0].options[0].home_manager.as_deref(),
+            Some("programs.freminal.settings.s.a")
+        );
+    }
+
+    #[test]
+    fn a_module_key_the_configuration_does_not_have_is_an_error() {
+        let module = home_manager::parse(
+            "cfg = config.programs.freminal;\ns = cfg.settings;\nx = { inherit (s.s) a nope; };\n",
+        )
+        .unwrap();
+        let rows = rows_for(&["s.a"]);
+
+        let error = sections(
+            &one_option_schema(),
+            &empty_defaults(),
+            &mut Reference::new(&rows, &module),
+        )
+        .unwrap_err();
+
+        assert!(error.to_string().contains("`s.nope`"), "{error}");
+    }
+
+    #[test]
+    fn a_module_section_the_configuration_does_not_have_is_an_error() {
+        let module = home_manager::parse(
+            "cfg = config.programs.freminal;\ns = cfg.settings;\nx = { inherit (s.gone) a; };\n",
+        )
+        .unwrap();
+        let rows = rows_for(&["s.a"]);
+
+        let error = sections(
+            &one_option_schema(),
+            &empty_defaults(),
+            &mut Reference::new(&rows, &module),
+        )
+        .unwrap_err();
+
+        assert!(error.to_string().contains("`gone`"), "{error}");
+    }
+
+    /// Every real option has a row and every row has an option.
+    #[test]
+    fn the_exported_options_are_exactly_the_reference_rows() {
+        let file = real();
+
+        let mut exported: Vec<String> = file
+            .sections
+            .iter()
+            .flat_map(|section| {
+                section
+                    .options
+                    .iter()
+                    .map(move |option| format!("{}.{}", section.key, option.key))
+            })
+            .collect();
+        exported.sort();
+        let mut rows: Vec<String> = OPTION_REFERENCES
+            .iter()
+            .map(|row| row.key.to_owned())
+            .collect();
+        rows.sort();
+
+        assert_eq!(exported.len(), OPTION_REFERENCES.len());
+        assert_eq!(exported, rows);
+    }
+
+    #[test]
+    fn every_live_option_has_its_home_manager_path_and_keybindings_is_one_option() {
+        let file = real();
+
+        for section in &file.sections {
+            for option in &section.options {
+                if option.deprecated {
+                    continue;
+                }
+                assert_eq!(
+                    option.home_manager.as_deref(),
+                    Some(
+                        format!("programs.freminal.settings.{}.{}", section.key, option.key)
+                            .as_str()
+                    ),
+                    "{}.{}",
+                    section.key,
+                    option.key
+                );
+            }
+        }
+        let keybindings = file
+            .sections
+            .iter()
+            .find(|section| section.key == "keybindings")
+            .unwrap();
+        assert_eq!(
+            keybindings.home_manager.as_deref(),
+            Some("programs.freminal.settings.keybindings")
+        );
+    }
+
+    /// The versions of the changelog, and the workspace version without its
+    /// pre-release suffix.
+    fn release_versions() -> (BTreeSet<semver::Version>, semver::Version) {
+        let root = super::super::workspace_root().unwrap();
+        let released = crate::changelog::load_data(root)
+            .unwrap()
+            .versions
+            .iter()
+            .map(|released| semver::Version::parse(&released.version).unwrap())
+            .collect();
+        let workspace =
+            semver::Version::parse(&super::super::workspace_version(root).unwrap()).unwrap();
+        let core = semver::Version::new(workspace.major, workspace.minor, workspace.patch);
+        (released, core)
+    }
+
+    #[test]
+    fn every_since_is_a_released_version_or_the_upcoming_one_and_none_is_later() {
+        let (released, core) = release_versions();
+        let file = real();
+
+        for section in &file.sections {
+            for option in &section.options {
+                let since = semver::Version::parse(&option.since).unwrap();
+                let name = format!("{}.{}", section.key, option.key);
+                assert!(
+                    released.contains(&since) || since == core,
+                    "{name}: since {since} is neither released nor {core}"
+                );
+                assert!(since <= core, "{name}: since {since} is after {core}");
+            }
+        }
+    }
+
+    #[test]
+    fn sample_options_carry_their_reference_facts() {
+        let file = real();
+
+        let paste = option_of(&file, "paste_guard.enabled");
+        assert_eq!(paste.settings.len(), 1);
+        assert_eq!(paste.settings[0].tab, "Security");
+        assert_eq!(paste.settings[0].group.as_deref(), Some("Paste Guard"));
+        assert_eq!(
+            paste.home_manager.as_deref(),
+            Some("programs.freminal.settings.paste_guard.enabled")
+        );
+        assert_eq!(paste.since, "0.9.0");
+
+        assert_eq!(
+            option_of(&file, "bell.on_command_finished").settings.len(),
+            2
+        );
+        assert!(option_of(&file, "theme.name").settings.is_empty());
+    }
+
+    #[test]
+    fn the_published_json_leaks_no_rust_names_or_source_paths() {
+        let text = String::from_utf8(super::super::json_bytes(&real()).unwrap()).unwrap();
+
+        for forbidden in [
+            ".rs",
+            "::",
+            "freminal-common",
+            "freminal_common",
+            "OptionReference",
+            "SettingsGroup",
+            "SettingsTab",
+            "NotShown",
+            "/home/",
+        ] {
+            assert!(
+                !text.contains(forbidden),
+                "config.json contains `{forbidden}`"
+            );
+        }
+    }
+
+    /// An empty set of defaults.
+    fn empty_defaults() -> toml::Value {
+        toml::Value::Table(toml::Table::new())
+    }
+
+    /// One reference row per key, none shown in the Settings window.
+    fn rows_for(keys: &[&'static str]) -> Vec<OptionReference> {
+        keys.iter()
+            .map(|key| OptionReference {
+                key,
+                settings: SettingsControl::NotShown,
+                since: ReleaseVersion::new(0, 1, 0),
+            })
+            .collect()
+    }
+
+    /// `schema` exported against reference rows for `keys` and a Home Manager
+    /// module that sets nothing.
+    fn synthetic(
+        schema: &Value,
+        defaults: &toml::Value,
+        keys: &[&'static str],
+    ) -> Result<output::ConfigFile> {
+        let rows = rows_for(keys);
+        let module = HomeManagerModule::default();
+        sections(schema, defaults, &mut Reference::new(&rows, &module))
     }
 
     #[test]
