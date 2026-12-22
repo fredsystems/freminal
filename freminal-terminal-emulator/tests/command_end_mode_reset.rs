@@ -217,12 +217,27 @@ fn the_reset_writes_nothing_to_the_pty() {
 }
 
 #[test]
-fn an_untagged_d_resets_nothing() {
+fn an_untagged_d_that_closes_no_block_resets_nothing() {
+    // Only an aid-less foreign block could take it, and none is open.
     let mut rig = Rig::ready();
 
     rig.feed(UNTAGGED_D);
 
     assert!(rig.all_set());
+    assert!(rig.outside_modes_survive());
+}
+
+#[test]
+fn an_untagged_d_that_closes_a_foreign_block_resets_the_set() {
+    let mut rig = Rig::new(CommandEndModeReset::Enabled);
+    for body in [&b"A"[..], b"C"] {
+        rig.feed(&[b"\x1b]133;", body, b"\x1b\\"].concat());
+    }
+    rig.set_modes();
+
+    rig.feed(UNTAGGED_D);
+
+    assert!(rig.all_reset());
     assert!(rig.outside_modes_survive());
 }
 
@@ -301,7 +316,7 @@ fn a_block_opened_and_closed_through_nested_tmux_passthrough_resets_the_set() {
 }
 
 #[test]
-fn a_d_through_tmux_passthrough_that_is_untagged_resets_nothing() {
+fn an_untagged_d_through_tmux_passthrough_that_closes_no_block_resets_nothing() {
     let mut rig = Rig::ready();
 
     rig.feed(&tmux_wrap(UNTAGGED_D));
@@ -398,14 +413,17 @@ fn a_second_d_for_an_evicted_command_resets_nothing() {
 }
 
 #[test]
-fn a_new_prompt_forgets_the_running_command() {
+fn a_new_prompt_with_the_running_commands_key_ends_it() {
     let mut rig = a_running_command_whose_block_was_evicted();
 
-    // The next prompt starts without a command having run under it.
-    rig.feed(&marker("A", "blk2"));
-    rig.feed(&trusted_d(FID));
+    // The next prompt of the same shell ends the command, which closes it.
+    rig.feed(&marker("A", FID));
+    assert!(rig.all_reset(), "the new prompt closed the running command");
 
-    assert!(rig.all_set(), "the prompt ended the old command's claim");
+    // The claim is gone: a repeated prompt starts no new close.
+    rig.set_modes();
+    rig.feed(&marker("A", FID));
+    assert!(rig.all_set());
 }
 
 #[test]

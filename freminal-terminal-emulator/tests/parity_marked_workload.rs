@@ -7,10 +7,9 @@
 //!
 //! That workload (`assets/profiling/parity/workloads.sh`) wraps every output
 //! burst in OSC 133 marks so each terminal records prompts and command blocks.
-//! Freminal silently ignores any OSC 133 `A`/`B`/`C`/`D` marker that lacks
-//! `freminal=1;fid=<id>`, so an untagged workload would measure plain
-//! `sustained-output` while being labelled as the command-block case -- a
-//! failure that produces plausible-looking numbers.
+//! The workload's marks carry `freminal=1;fid=<id>`, so they stay freminal's own
+//! even where another shell integration is running; the formats are pinned here
+//! so the script cannot drift from what the emulator records.
 //!
 //! These tests extract the workload's own printf formats from the shell script
 //! (the single source of truth), expand them exactly as `printf` does, replay
@@ -131,13 +130,12 @@ fn marked_workload_records_prompt_rows_and_finished_command_blocks() {
 }
 
 #[test]
-fn bare_osc_133_marks_would_record_nothing() {
-    // The pre-fix workload bytes. Pinning this documents *why* the tag is
-    // required, so nobody "simplifies" the script back to bare marks.
+fn bare_osc_133_marks_record_a_block_until_freminal_is_seen() {
     let (mut emu, _rx) = TerminalEmulator::new_headless(None);
     emu.handle_incoming_data(b"\x1b]133;A\x07Parity prompt>\x1b]133;B\x07\x1b]133;C\x07");
     emu.handle_incoming_data(b"1\r\n2\r\n\x1b]133;D;0\x07");
     let snap = emu.build_snapshot();
-    assert!(snap.prompt_rows.is_empty());
-    assert!(snap.command_blocks.is_empty());
+    assert_eq!(snap.prompt_rows.len(), 1);
+    assert_eq!(snap.command_blocks.len(), 1);
+    assert_eq!(snap.command_blocks[0].exit_code, Some(0));
 }

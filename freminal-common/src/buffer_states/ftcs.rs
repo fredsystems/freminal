@@ -85,6 +85,20 @@ pub enum MarkerOrigin {
     Foreign,
 }
 
+/// Whether freminal's own shell integration has emitted a marker in a pane.
+///
+/// Until it has, markers from other emitters drive command blocks; from then
+/// on, only freminal's own markers do, so two integrations running at once do
+/// not produce duplicate blocks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ShellIntegrationPresence {
+    /// No marker of freminal's own shell integration has been seen.
+    #[default]
+    NotSeen,
+    /// freminal's own shell integration has emitted a marker.
+    Active,
+}
+
 /// Who emitted a marker and the application identifier it carried.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MarkerKey {

@@ -887,6 +887,10 @@ mod tests {
     #[test]
     fn ftcs_command_start_sets_in_command() {
         let mut handler = TerminalHandler::new(80, 24);
+        handler.handle_osc(&AnsiOscType::Ftcs(FtcsMarker::PromptStart {
+            key: MarkerKey::freminal("test"),
+            kind: PromptKind::Initial,
+        }));
         handler.handle_osc(&AnsiOscType::Ftcs(FtcsMarker::CommandStart {
             key: MarkerKey::freminal("test"),
         }));
@@ -896,6 +900,10 @@ mod tests {
     #[test]
     fn ftcs_output_start_sets_in_output() {
         let mut handler = TerminalHandler::new(80, 24);
+        handler.handle_osc(&AnsiOscType::Ftcs(FtcsMarker::PromptStart {
+            key: MarkerKey::freminal("test"),
+            kind: PromptKind::Initial,
+        }));
         handler.handle_osc(&AnsiOscType::Ftcs(FtcsMarker::OutputStart {
             key: MarkerKey::freminal("test"),
         }));
@@ -1361,18 +1369,43 @@ mod tests {
 
     // ── New tests: foreign-marker rejection ─────────────────────────────
 
-    /// Markers from another emitter parse, but the handler ignores them: no
-    /// state change and no blocks.
+    /// Markers from another emitter drive command blocks while freminal's own
+    /// shell integration has not been seen.
     #[test]
-    fn foreign_markers_parse_but_the_handler_ignores_them() {
-        use freminal_common::buffer_states::ftcs::parse_ftcs_params;
+    fn foreign_markers_drive_blocks_while_freminal_is_not_seen() {
+        use freminal_common::buffer_states::ftcs::{ShellIntegrationPresence, parse_ftcs_params};
         let mut handler = TerminalHandler::new(80, 24);
-        for body in [&b"A;aid=12345"[..], b"C", b"D;0;aid=12345", b"A", b"D;0"] {
+        for body in [&b"A;aid=12345"[..], b"C;aid=12345", b"D;4;aid=12345"] {
             let marker = parse_ftcs_params(body).expect("a foreign marker parses");
             handler.handle_osc(&AnsiOscType::Ftcs(marker));
         }
         assert_eq!(handler.ftcs_state(), FtcsState::None);
-        assert!(handler.buffer().command_blocks().is_empty());
+        assert_eq!(handler.last_exit_code(), Some(4));
+        assert_eq!(handler.buffer().command_blocks().len(), 1);
+        assert_eq!(
+            handler.shell_integration_presence(),
+            ShellIntegrationPresence::NotSeen
+        );
+    }
+
+    /// Once freminal's own marker has been seen, foreign markers do nothing.
+    #[test]
+    fn foreign_markers_are_ignored_once_freminal_is_active() {
+        use freminal_common::buffer_states::ftcs::{ShellIntegrationPresence, parse_ftcs_params};
+        let mut handler = TerminalHandler::new(80, 24);
+        let own = parse_ftcs_params(b"A;aid=freminal-1").expect("parses");
+        handler.handle_osc(&AnsiOscType::Ftcs(own));
+        assert_eq!(
+            handler.shell_integration_presence(),
+            ShellIntegrationPresence::Active
+        );
+        for body in [&b"A;aid=12345"[..], b"C", b"D;0;aid=12345", b"A", b"D;0"] {
+            let marker = parse_ftcs_params(body).expect("a foreign marker parses");
+            handler.handle_osc(&AnsiOscType::Ftcs(marker));
+        }
+        assert_eq!(handler.ftcs_state(), FtcsState::InPrompt);
+        assert_eq!(handler.last_exit_code(), None);
+        assert_eq!(handler.buffer().command_blocks().len(), 1);
     }
 
     /// A `D` closes the block with its key.  The second block is nested in the

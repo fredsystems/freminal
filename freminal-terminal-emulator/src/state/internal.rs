@@ -393,43 +393,48 @@ impl TerminalState {
                 self.modes.meta_sends_escape = MetaSendsEscape::default();
                 self.modes.alt_sends_escape = AltSendsEscape::default();
             }
-            // OSC 133 D that closed an open command block: the shell is at
-            // its prompt again, so whatever program ran under it is over.
+            // An OSC 133 marker that closed an open command block: the shell
+            // is at its prompt again, so whatever program ran under it is
+            // over.  A `D` closes a block explicitly; an `A` or `N` closes
+            // the previous block of its key implicitly when the shell moved
+            // on without a `D`.  The reset runs for any close, tagged or not.
             // `TerminalState` runs this, not the handler, because the reset
             // spans both owners and must run in event order; it sits here
             // beside the other cross-owner mode work, and the `Ftcs` match
             // keeps the cost off every other output.  The handler has already
-            // applied this `D`, so its answer is current, and it is read only
-            // here, so it cannot leak to a later one.  The reset also runs for
-            // a `D` reparsed from a tmux passthrough payload, at that depth,
-            // and for a shell nested directly in the PTY (an inner `bash`
-            // with its own `fid`) closing one of its own blocks: that shell is
-            // at its own prompt then, so the reset is just as correct.  A `D`
-            // that ends the command the shell started running counts even if
-            // scrollback eviction pruned that command's block.
+            // applied the marker, so its answer is current, and it is read
+            // only here, so it cannot leak to a later one.  The reset also
+            // runs for a marker reparsed from a tmux passthrough payload, at
+            // that depth, and for a shell nested directly in the PTY (an
+            // inner `bash` with its own `aid`) closing one of its own blocks:
+            // that shell is at its own prompt then, so the reset is just as
+            // correct.  A `D` that ends the command the shell started running
+            // counts even if scrollback eviction pruned that command's block.
             //
             // Limitation: if an outer full-screen program that uses input
             // reporting forwards a nested shell's OSC 133 markers to the
-            // terminal, that shell's `D` resets modes the outer program still
-            // owns.  freminal's own shell integration does not wrap its
+            // terminal, that shell's close resets modes the outer program
+            // still owns.  freminal's own shell integration does not wrap its
             // markers for passthrough, so this needs an outer program that
             // forwards them; a user who hits it turns the reset off with
             // `[shell_integration] reset_input_modes_on_command_end = false`.
             //
-            // Trust: the `fid` filters foreign emitters but does not
-            // authenticate, so any program can forge a `D` for an open block.
-            // The effect is bounded: the reset only moves modes toward their
-            // defaults, which a program can already do with `?1000l` and the
-            // like, and it writes nothing back to the application.
-            TerminalOutput::OscResponse(AnsiOscType::Ftcs(FtcsMarker::CommandFinished {
-                ..
-            })) => self.reset_input_reporting_on_command_end(),
+            // Trust: any program's marker can close a block, so any program
+            // can trigger the reset.  The effect is bounded: the reset only
+            // moves modes toward their defaults, which a program can already
+            // do with `?1000l` and the like, and it writes nothing back to
+            // the application.
+            TerminalOutput::OscResponse(AnsiOscType::Ftcs(
+                FtcsMarker::CommandFinished { .. }
+                | FtcsMarker::PromptStart { .. }
+                | FtcsMarker::NewCommand { .. },
+            )) => self.reset_input_reporting_on_command_end(),
             _ => {}
         }
     }
 
     /// The hook for a command-end marker: run the input-reporting reset when
-    /// the `D` the handler just applied closed an open block and the host
+    /// the `D`, `A` or `N` the handler just applied closed an open block and the host
     /// capability asks for it.
     ///
     /// The closure answer is taken first whatever the capability is, so it is

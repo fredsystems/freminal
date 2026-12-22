@@ -247,22 +247,15 @@ fn other_osc_133_markers_do_not_drop_anything() {
 }
 
 #[test]
-fn an_untagged_prompt_start_does_not_open_a_command_block() {
+fn an_untagged_prompt_start_opens_a_command_block_until_freminal_is_seen() {
     let mut rig = Rig::new();
-    let handler = &rig.emu.internal.handler;
-    let ftcs_before = handler.ftcs_state();
-    let blocks_before = handler.buffer().command_blocks().len();
-    let prompts_before = handler.buffer().prompt_rows().len();
-    let exit_before = handler.last_exit_code();
 
     rig.feed(b"\x1b]133;A\x1b\\");
-    rig.feed(b"\x1b]133;A;cl=m;aid=1\x1b\\");
 
     let handler = &rig.emu.internal.handler;
-    assert_eq!(handler.ftcs_state(), ftcs_before);
-    assert_eq!(handler.buffer().command_blocks().len(), blocks_before);
-    assert_eq!(handler.buffer().prompt_rows().len(), prompts_before);
-    assert_eq!(handler.last_exit_code(), exit_before);
+    assert_eq!(handler.ftcs_state(), FtcsState::InPrompt);
+    assert_eq!(handler.buffer().command_blocks().len(), 1);
+    assert_eq!(handler.buffer().prompt_rows().len(), 1);
 }
 
 #[test]
