@@ -852,3 +852,63 @@ fn an_attach_naming_a_wide_continuation_is_ignored() {
 
     assert_eq!(snapshot(&buf), before);
 }
+
+// ── apply_attach: widening on a one-row screen ───────────────────────────
+
+#[test]
+fn widening_in_the_last_column_of_a_one_row_alternate_screen_clears_the_row_and_wraps() {
+    let mut buf = Buffer::new(6, 1);
+    buf.switch_to_alternate();
+    write(&mut buf, "abcdef");
+    assert_eq!(buf.cursor().pos.x, 6, "pending wrap");
+
+    assert_eq!(
+        widen_last_cell(&mut buf),
+        AttachOutcome::Applied(CellWidth::Double)
+    );
+
+    assert_eq!(buf.rows().len(), 1);
+    assert_eq!(text_at(&buf, 0, 0), "e\u{FE0F}");
+    assert_eq!(
+        &roles(&buf.rows()[0])[..2],
+        &[CellRole::WideHead, CellRole::WideContinuation]
+    );
+    for col in 2..6 {
+        assert_eq!(
+            buf.rows()[0].resolve_cell(col).tchar(),
+            &TChar::Space,
+            "column {col} was cleared by the scroll"
+        );
+    }
+    assert_eq!((buf.cursor().pos.x, buf.cursor().pos.y), (2, 0));
+}
+
+#[test]
+fn widening_at_the_right_margin_of_a_one_row_primary_screen_clears_only_the_margins() {
+    let mut buf = Buffer::new(8, 1);
+    write(&mut buf, "abcdefgh");
+    buf.set_declrmm(Declrmm::Enabled);
+    buf.set_left_right_margins(3, 6);
+    buf.set_cursor_pos(Some(6), Some(0));
+
+    assert_eq!(
+        widen_last_cell(&mut buf),
+        AttachOutcome::Applied(CellWidth::Double)
+    );
+
+    assert_eq!(buf.rows().len(), 1, "nothing was pushed");
+    assert_eq!(buf.max_scroll_offset(), 0);
+    assert_eq!(text_at(&buf, 0, 0), "a");
+    assert_eq!(text_at(&buf, 0, 1), "b");
+    assert_eq!(text_at(&buf, 0, 2), "e\u{FE0F}");
+    assert_eq!(text_at(&buf, 0, 6), "g");
+    assert_eq!(text_at(&buf, 0, 7), "h");
+    for col in 4..6 {
+        assert_eq!(
+            buf.rows()[0].resolve_cell(col).tchar(),
+            &TChar::Space,
+            "margin column {col} was cleared by the scroll"
+        );
+    }
+    assert_eq!((buf.cursor().pos.x, buf.cursor().pos.y), (4, 0));
+}

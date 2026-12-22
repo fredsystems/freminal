@@ -284,21 +284,19 @@ impl Buffer {
     /// Scroll DECSTBM region UP by 1 (primary buffer)
     pub(in crate::buffer) fn scroll_region_up_primary(&mut self) {
         let (t, b) = self.scroll_region_rows();
-        if t <= b {
-            self.erase_blocks_torn_by_scroll(t, b, IndexDirection::Up, 1);
-            self.scroll_slice_up_confined(t, b);
-            self.scroll_placements_up(1);
-        }
+        debug_assert!(t <= b, "the scroll region is never inverted");
+        self.erase_blocks_torn_by_scroll(t, b, IndexDirection::Up, 1);
+        self.scroll_slice_up_confined(t, b);
+        self.scroll_placements_up(1);
     }
 
     /// Scroll DECSTBM region DOWN by 1 (primary buffer)
     pub(in crate::buffer) fn scroll_region_down_primary(&mut self) {
         let (t, b) = self.scroll_region_rows();
-        if t <= b {
-            self.erase_blocks_torn_by_scroll(t, b, IndexDirection::Down, 1);
-            self.scroll_slice_down_confined(t, b);
-            self.scroll_placements_down(1);
-        }
+        debug_assert!(t <= b, "the scroll region is never inverted");
+        self.erase_blocks_torn_by_scroll(t, b, IndexDirection::Down, 1);
+        self.scroll_slice_down_confined(t, b);
+        self.scroll_placements_down(1);
     }
 
     /// Check whether the cursor is at the bottom margin of the DECSTBM
@@ -379,9 +377,7 @@ impl Buffer {
     /// If no scroll region is set, operates on the whole screen.
     pub fn scroll_region_up_n(&mut self, n: usize) {
         let (t, b) = self.scroll_region_rows();
-        if t > b {
-            return;
-        }
+        debug_assert!(t <= b, "the scroll region is never inverted");
         // Region indices are inclusive, so region has (b - t + 1) rows.
         let region_size = b - t + 1;
         let clamped = n.min(region_size);
@@ -397,9 +393,7 @@ impl Buffer {
     /// If no scroll region is set, operates on the whole screen.
     pub fn scroll_region_down_n(&mut self, n: usize) {
         let (t, b) = self.scroll_region_rows();
-        if t > b {
-            return;
-        }
+        debug_assert!(t <= b, "the scroll region is never inverted");
         // Region indices are inclusive, so region has (b - t + 1) rows.
         let region_size = b - t + 1;
         let clamped = n.min(region_size);
@@ -410,8 +404,9 @@ impl Buffer {
         self.scroll_placements_down(clamped);
     }
 
-    /// Give the row in `slot`, the top slot of a whole-row scroll, the `join`
-    /// the slot had before the scroll.
+    /// Give the row in `slot` the `join` a whole-row scroll leaves it with:
+    /// the join the top slot had before the scroll, or a new logical line for
+    /// the row below a blank the scroll exposed.
     ///
     /// xterm keeps its "this line wrapped" flag on the line that wraps, so a
     /// scroll moves it with the rows and leaves the line above the scrolled
@@ -419,10 +414,13 @@ impl Buffer {
     /// continuation row, which makes a row's `join` a statement about the row
     /// above it. That row is outside the slice and did not change, so the
     /// statement about it must not change either; a row scrolled into the slot
-    /// would otherwise claim to continue a row it was never wrapped from. The
+    /// would otherwise claim to continue a row it was never wrapped from. For
+    /// the same reason the row below an exposed blank starts a new line:
+    /// xterm clears the wrapped flag of a cleared line (`ScrnClearLines`), so
+    /// the line below it no longer continues anything. The
     /// origin follows the join (`SoftWrap` for a continuation, `HardBreak`
     /// for a line start) and is left alone when the join already agrees.
-    fn restore_top_slot_join(&mut self, slot: usize, join: RowJoin) {
+    fn set_slot_join(&mut self, slot: usize, join: RowJoin) {
         let row = &mut self.rows[slot];
         if row.join == join {
             return;
@@ -444,7 +442,7 @@ impl Buffer {
     ///
     /// Rows move with their `join`, except the one landing in slot `first`:
     /// the row above the slice did not change, so the slot keeps the join it
-    /// had. See [`Self::restore_top_slot_join`].
+    /// had. See [`Self::set_slot_join`].
     pub(in crate::buffer) fn scroll_slice_up(&mut self, first: usize, last: usize) {
         if first > last {
             return;
@@ -475,7 +473,12 @@ impl Buffer {
         // New blank row at `last` — no cached representation yet.
         self.rows.cache_mut()[last] = None;
 
-        self.restore_top_slot_join(first, top_slot_join);
+        self.set_slot_join(first, top_slot_join);
+        // The blank at `last` has no wrapped flag, so a row below the slice no
+        // longer continues anything.
+        if last + 1 < self.rows.len() {
+            self.set_slot_join(last + 1, RowJoin::NewLogicalLine);
+        }
 
         // This loop rotates already-clean row-cache
         // entries between row indices (a moved row's cache moves with it)
@@ -506,6 +509,7 @@ impl Buffer {
         }
 
         let top_slot_join = self.rows[first].join;
+        let bottom_slot_join = self.rows[last].join;
 
         // As in `scroll_slice_up`, rows move by swapping, not by cloning: the
         // row that was in slot `last` is carried up to `first` and replaced
@@ -526,18 +530,19 @@ impl Buffer {
         // New blank row at `first` — no cached representation yet.
         self.rows.cache_mut()[first] = None;
 
-        self.restore_top_slot_join(first, top_slot_join);
+        self.set_slot_join(first, top_slot_join);
 
-        // The old top row now follows the blank row, not the row above the
-        // slice, so a continuation it carried no longer has anything to
-        // continue. A one-row slice has no such row.
-        if first < last {
-            let moved = &mut self.rows[first + 1];
-            if moved.join == RowJoin::ContinueLogicalLine {
-                moved.join = RowJoin::NewLogicalLine;
-                moved.origin = RowOrigin::HardBreak;
-                self.rows.cache_mut()[first + 1] = None;
-            }
+        // The row after the blank (the old top row, or for a one-row slice the
+        // row below it) follows a blank line, so a continuation it carried has
+        // nothing to continue.
+        if first + 1 < self.rows.len() {
+            self.set_slot_join(first + 1, RowJoin::NewLogicalLine);
+        }
+        // The line now in slot `last` is the one that was above it and keeps
+        // its wrapped flag, so the row below the slice continues it exactly
+        // when the discarded bottom row did.
+        if first < last && last + 1 < self.rows.len() {
+            self.set_slot_join(last + 1, bottom_slot_join);
         }
 
         // Same rationale as the equivalent comment in
@@ -552,7 +557,7 @@ impl Buffer {
     /// Column-selective scroll-up: shifts cells within `[left_col, right_col]`
     /// on rows `[first, last]` up by `n` lines, without touching cells outside
     /// that horizontal range. Used by SU, IL/DL and the margin-confined line
-    /// feed paths when DECLRMM is active.
+    /// feed paths when the margins are narrower than the screen.
     ///
     /// Every cell moves once: row `r` takes the margin columns of row `r + n`,
     /// and the rows that have no row `n` below them are blank, as `n` repeated
@@ -975,8 +980,8 @@ mod column_scroll_equivalence_tests {
 
         /// Column-selective scroll-down: shifts cells within `[left_col, right_col]`
         /// on rows `[first, last]` down by one, without touching cells outside that
-        /// horizontal range.  Used by `insert_lines` / `delete_lines` when DECLRMM
-        /// is active.
+        /// horizontal range.  Used by `insert_lines` / `delete_lines` when the margins
+        /// are narrower than the screen.
         fn reference_one_line_down(
             &mut self,
             first: usize,
@@ -1190,5 +1195,104 @@ mod column_scroll_equivalence_tests {
                 assert_eq!(row.cells()[col].tchar(), &TChar::Space);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod blank_row_join_tests {
+    //! A whole-row scroll exposes a blank line, and xterm clears the wrapped
+    //! flag of a cleared line (`ScrnClearLines`). The row below the blank must
+    //! then start a new logical line instead of continuing it, or a later
+    //! reflow merges it into the blank and the blank line vanishes.
+
+    use freminal_common::buffer_states::tchar::TChar;
+
+    use crate::{buffer::Buffer, row::RowJoin};
+
+    /// A 10 by 4 grid: `top`, `mid`, then `0123456789ABCDE` wrapped over rows 2
+    /// and 3. The scroll region is rows 1 to 3 (1-based), leaving the continuation
+    /// row below it.
+    fn wrapped_pair_below_region() -> Buffer {
+        let mut buf = Buffer::new(10, 4);
+        for (row, text) in [(0, "top"), (1, "mid"), (2, "0123456789ABCDE")] {
+            buf.set_cursor_pos(Some(0), Some(row));
+            let cells: Vec<TChar> = text.chars().map(TChar::from).collect();
+            buf.insert_text(&cells);
+        }
+        assert_eq!(buf.rows()[3].join, RowJoin::ContinueLogicalLine);
+        buf.set_scroll_region(1, 3);
+        buf.set_cursor_pos(Some(0), Some(2));
+        buf
+    }
+
+    fn texts(buf: &Buffer) -> Vec<String> {
+        buf.rows()
+            .iter()
+            .map(|row| {
+                (0..buf.terminal_width())
+                    .map(|col| {
+                        let text = row.resolve_cell(col).into_utf8(buf.clusters());
+                        if text.is_empty() {
+                            " ".to_owned()
+                        } else {
+                            text
+                        }
+                    })
+                    .collect::<String>()
+                    .trim_end()
+                    .to_owned()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn insert_line_on_the_bottom_row_keeps_the_blank_line_through_a_reflow() {
+        let mut buf = wrapped_pair_below_region();
+        buf.insert_lines(1);
+        assert_eq!(buf.rows()[3].join, RowJoin::NewLogicalLine);
+        buf.set_size(20, 4, 0);
+        assert_eq!(texts(&buf), ["top", "mid", "", "ABCDE"]);
+    }
+
+    #[test]
+    fn delete_line_on_the_bottom_row_keeps_the_blank_line_through_a_reflow() {
+        let mut buf = wrapped_pair_below_region();
+        buf.delete_lines(1);
+        assert_eq!(buf.rows()[3].join, RowJoin::NewLogicalLine);
+        buf.set_size(20, 4, 0);
+        assert_eq!(texts(&buf), ["top", "mid", "", "ABCDE"]);
+    }
+
+    #[test]
+    fn scroll_up_leaves_the_row_below_the_exposed_blank_a_new_line() {
+        let mut buf = wrapped_pair_below_region();
+        buf.scroll_region_up_n(1);
+        assert_eq!(buf.rows()[3].join, RowJoin::NewLogicalLine);
+        buf.set_size(20, 4, 0);
+        assert_eq!(texts(&buf), ["mid", "0123456789", "", "ABCDE"]);
+    }
+
+    #[test]
+    fn scroll_down_gives_the_row_below_the_region_the_join_of_the_discarded_bottom_row() {
+        // The line that moves into the bottom slot keeps its wrapped flag, so
+        // the row below continues it exactly when the discarded row did.
+        let mut buf = wrapped_pair_below_region();
+        buf.scroll_region_down_n(1);
+        assert_eq!(buf.rows()[3].join, RowJoin::NewLogicalLine);
+
+        let mut buf = Buffer::new(10, 4);
+        for (row, text) in [(0, "top"), (1, "0123456789ABC"), (3, "tail")] {
+            buf.set_cursor_pos(Some(0), Some(row));
+            let cells: Vec<TChar> = text.chars().map(TChar::from).collect();
+            buf.insert_text(&cells);
+        }
+        // Rows 1 and 2 are one wrapped line; row 3 is a separate line.
+        assert_eq!(buf.rows()[2].join, RowJoin::ContinueLogicalLine);
+        assert_eq!(buf.rows()[3].join, RowJoin::NewLogicalLine);
+        buf.set_scroll_region(2, 3);
+        buf.scroll_region_down_n(1);
+        // The first half of the wrapped line moved into the bottom slot with
+        // its flag, ahead of `tail`.
+        assert_eq!(buf.rows()[3].join, RowJoin::ContinueLogicalLine);
     }
 }

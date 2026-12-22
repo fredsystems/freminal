@@ -9,7 +9,8 @@ without scrolling (the same rule as Index), and a scroll at the bottom margin
 follows the Index rule: with left and right margins narrower than the screen
 only the cells between them move, nothing enters the scrollback, and a wide
 character crossing a margin is cleared, both halves, on every line it touches;
-otherwise whole lines scroll. The 8-bit form (`0x85`) acts only when S8C1T
+otherwise whole lines scroll. A cursor outside the margins only moves
+down and nothing scrolls, as in xterm. The 8-bit form (`0x85`) acts only when S8C1T
 is active, in ANSI mode, and at a UTF-8 character boundary."""
 internal_notes = """`TerminalOutput::NextLine`; 7-bit dispatch
 `standard.rs:302`, 8-bit dispatch `ansi.rs:569`. Below-margin rule:

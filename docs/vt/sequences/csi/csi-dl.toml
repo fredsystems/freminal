@@ -21,12 +21,12 @@ example = 'printf "\e[2M"'
 internal_notes = '''
 COVERAGE: "Deletes n lines at cursor position. New whole-row blanks use
 default attributes (not BCE: deliberate, kitty parity). The margin-confined
-fill takes the current background only, and the path is picked by
+fill takes the current background only". The path is picked by
 `declrmm_margins_are_partial()` (DECLRMM on and the margins narrower than the
 screen), as xterm picks `scroll_full_line` in `DeleteLine`. On the region's
 bottom row the slice primitives clear the one-row slice (xterm
 `ScrnInsertLine`/`ScrnDeleteLine` clear the amount before moving the lines
-between)."
+between).
 
 `Buffer::delete_lines` returns before touching placements, blocks or cells when
 the cursor column is outside the margins (VT510 DL.html: "DL has no effect

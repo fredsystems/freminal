@@ -2070,6 +2070,44 @@ no BCE concept page. Fragment `changelog.d/declrmm-full-width-scroll.toml` (fixe
   diff. Every finding is fixed or becomes a numbered cleanup entry with a home.
 - Full gates per the v0.13.4 brief, and the timed set on a quiet machine.
 
+#### 213.8 — Review fixes
+
+**Done (2026-12-22).** A: after a whole-row blank the row below it starts a new logical line
+(`scroll_slice_up`: row `last + 1`; `scroll_slice_down`: row `first + 1`, one-row slice
+included), and a multi-row scroll down gives row `last + 1` the discarded bottom row's join
+(xterm keeps the wrap flag on the line that wraps; `ScrnClearLines` clears it); the join helper
+is renamed `set_slot_join`. Four tests fail first, including the reflow repro (the blank line
+now survives `set_size(20, 4, 0)`). Declined: by xterm's model the blank exposed at the bottom
+of a scroll up would continue the line above; freminal keeps the existing rule that an exposed
+blank row starts a new logical line (xterm does not reflow, so the flag has no visible effect
+there, and the rule keeps the blank line through a resize). B (213.C5): `handle_lf` and
+`handle_ri` skip the scroll when `cursor_margin_column()` is outside, and an autowrap whose
+text ran past the right margin to the screen edge (`wrap_starts_outside_margins`) stays on the
+cursor's row at the left margin (`xtermIndex` → `CursorDown`, then `set_cur_col(left)`); the
+wrap column is threaded through `take_wrap`, `wrap_if_placeable` and the landing prediction.
+Tests on both screens fail first; guards pass. One test moved its cursor inside the margins.
+C: two attach tests (one-row alternate, one-row primary with partial margins) fail with the
+old `can_line_feed_from_cursor_row`. Nits, the spec review's test gaps (all pass already;
+they pin behaviour) and the reference-entry and changelog wording done. Callgrind against
+`base-a7f8`: text `ascii` +0.50%, `cjk` +0.08%, `emoji` +0.02%, `combining` +0.11%, `decdwl`
++0.07%, `wrap_full` +0.19%, `lf_full` +0.34%; whole-row `il` +1.56%, `sd` +1.28%,
+`ri_region` +1.24% (the join fix-up below the blank); `il_bot` +4.33%, `dl_bot` +3.96%,
+`il_bot_m` +54.0%, `dl_bot_m` +54.0% (behaviour change: these used to do nothing; reported).
+`lf_full_m` −7.1% because its cursor is at column 1, outside margins 2–99, and no longer
+scrolls (correct); the new mode `lf_full_mi` (cursor inside) is 42.0 M → 8,101.0 M, about
+2.8 k → 540 k per line feed, the B.40 cost.
+
+- **Scope:** `freminal-buffer/src/**` and tests, `docs/vt/sequences/**`,
+  `changelog.d/declrmm-full-width-scroll.toml`.
+- **What:** every finding of the two 213.7 reviews (listed with dispositions in 213.7's Done
+  note): the join of the row below a whole-row blank (adversarial R1, xterm `ScrnClearLines`
+  clears the cleared line's wrap flag); index and reverse index with the cursor outside
+  narrower margins (213.C5); a test for `can_line_feed_from_cursor_row`; stale comments,
+  unreachable guards and weak assertions; the spec review's test gaps; the reference-entry and
+  changelog wording (spec R1–R4, R6, R7; adversarial R8).
+- **Tests:** each behaviour fix fails first; the gap tests pin existing behaviour.
+- **Verification:** the full gates of 213.7; callgrind against `base-a7f8`.
+
 ### Cleanup entries (Task 213)
 
 - **213.C1 — a full-screen region ignores partial margins.**
@@ -2108,6 +2146,33 @@ no BCE concept page. Fragment `changelog.d/declrmm-full-width-scroll.toml` (fixe
   - **Scheduling:** a performance item outside this correctness task: `FUTURE_PLANS.md`
     B.40 (added on this branch, 2026-12-22, at the orchestrator's direction), with the
     measured numbers, trigger and scope.
+
+- **213.C4 — SU and a top-anchored region do not save to scrollback; xterm can.**
+  - **Surface:** spec review R5. `scroll_region_up_n` and the region scroll rotate rows and
+    never push; only LF/IND/wrap on a full-screen region whose margins do not confine the
+    scroll push (`bottom_scroll_feeds_scrollback`).
+  - **Impact:** xterm with a scrollbar (`scroll_all_lines` = `scrollWidget && !whichBuf &&
+    top_marg == 0`, `util.c`) saves lines scrolled off by SU, and lines scrolled from a region
+    anchored at the top, into the scrollback; freminal discards them. Pre-existing, and what
+    kitty's unscroll (`CSI Ps + T`) can bring back depends on it.
+  - **Scope of fix:** a decision first (save or not, and for which operations), then
+    `scroll_region_up_n` / `scroll_region_up_primary`.
+  - **Approach:** decide against kitty's behaviour for SU and its unscroll spec, which defines
+    what returns from the scrollback; 213.8 documents the current difference in the SU and IND
+    entries meanwhile.
+  - **Verification:** per the decision; unscroll's tests.
+  - **Scheduling:** Task 142 (unscroll), next-but-one in Lane A, which must settle what SU puts
+    in the scrollback.
+- **213.C5 — index and reverse index scroll with the cursor outside narrower margins.**
+  - **Surface:** adversarial review R2. `handle_lf` (both screens), `handle_ri` and the
+    autowrap scroll do not test the cursor column.
+  - **Impact:** xterm's `xtermIndex` and `RevIndex` (`cursor.c`) only move the cursor when
+    DECLRMM is on and the cursor column is outside the margins. freminal scrolls the margin
+    columns. Pre-existing for partial regions; 213.4 sends the full-screen region down the same
+    path.
+  - **Scope of fix, approach, verification:** 213.8 (item B): gate the scroll on
+    `cursor_margin_column()`, tests from the review's repros.
+  - **Scheduling:** this task, 213.8.
 
 ### Cross-lane notes (Task 213)
 

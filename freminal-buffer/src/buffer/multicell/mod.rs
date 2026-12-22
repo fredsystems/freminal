@@ -338,18 +338,23 @@ impl Buffer {
                 // Wrap only if the block fits the row the wrap lands on, so a
                 // block no row can hold adds no blank line.
                 let (margin_col, margin_start_col) = self.base_wrap_bounds();
-                let landing_span =
-                    self.landing_row_span_for_wrap(row_idx, margin_col, margin_start_col);
+                let landing_span = self.landing_row_span_for_wrap(
+                    row_idx,
+                    margin_col,
+                    margin_start_col,
+                    base_wrap_col,
+                );
                 if columns > landing_span {
                     return None;
                 }
                 if rows > 1
-                    && let WrapLanding::Existing(landing) = self.wrap_landing_row(row_idx)
+                    && let WrapLanding::Existing(landing) =
+                        self.wrap_landing_row(row_idx, base_wrap_col)
                     && self.row_is_double_width(landing)
                 {
                     return None;
                 }
-                row_idx = self.advance_row_for_wrap(row_idx, wrap_start_col);
+                row_idx = self.advance_row_for_wrap(row_idx, wrap_start_col, base_wrap_col);
                 col = wrap_start_col;
                 *line = self.base_wrap_bounds();
             }
@@ -527,17 +532,18 @@ impl Buffer {
             return Some(ScreenMotion::Still);
         }
         let (margin_col, margin_start_col) = self.base_wrap_bounds();
-        let landing_span = self.landing_row_span_for_wrap(row_idx, margin_col, margin_start_col);
+        let landing_span =
+            self.landing_row_span_for_wrap(row_idx, margin_col, margin_start_col, base_wrap_col);
         if columns > landing_span {
             return None;
         }
         // A wrap onto a fresh row pushes or scrolls; one onto an existing row
         // only moves the cursor.
-        let motion = match self.wrap_landing_row(row_idx) {
+        let motion = match self.wrap_landing_row(row_idx, base_wrap_col) {
             WrapLanding::Fresh => ScreenMotion::Scrolled,
             WrapLanding::Existing(_) => ScreenMotion::Still,
         };
-        self.advance_row_for_wrap(row_idx, wrap_start_col);
+        self.advance_row_for_wrap(row_idx, wrap_start_col, base_wrap_col);
         *line = self.base_wrap_bounds();
         Some(motion)
     }

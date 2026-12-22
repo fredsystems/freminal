@@ -34,7 +34,7 @@ use freminal_common::buffer_states::{
 
 use crate::row::RowJoin;
 
-use super::{Buffer, WrapLanding, row_wrap_bounds};
+use super::{Buffer, WrapLanding, lines::MarginColumn, row_wrap_bounds};
 
 /// The cell a code point arriving next would attach to, as found by
 /// [`Buffer::previous_cell_for_attach`].
@@ -558,7 +558,12 @@ impl Buffer {
 
         let cursor_row = self.cursor.pos.y;
         let landing_span = if row_idx == cursor_row {
-            self.landing_row_span_for_wrap(row_idx, base_wrap_col, base_wrap_start_col)
+            self.landing_row_span_for_wrap(
+                row_idx,
+                base_wrap_col,
+                base_wrap_start_col,
+                base_wrap_col,
+            )
         } else {
             self.row_fresh_span(cursor_row, base_wrap_col, base_wrap_start_col)
         };
@@ -571,7 +576,7 @@ impl Buffer {
             // blanked, a row is pushed or scrolled, or a placement is deleted:
             // a pair that cannot be written must leave everything as it was.
             let landing_fits = if row_idx == cursor_row {
-                match self.wrap_landing_row(row_idx) {
+                match self.wrap_landing_row(row_idx, base_wrap_col) {
                     WrapLanding::Fresh => true,
                     WrapLanding::Existing(landing) => {
                         self.row_fits_wide_pair(landing, base_wrap_start_col)
@@ -589,7 +594,7 @@ impl Buffer {
             // scrolls if required.
             self.rows[row_idx].blank_cell(col);
             let target_row = if row_idx == cursor_row {
-                self.advance_row_for_wrap(row_idx, base_wrap_start_col)
+                self.advance_row_for_wrap(row_idx, base_wrap_start_col, base_wrap_col)
             } else {
                 cursor_row
             };
@@ -665,7 +670,12 @@ impl Buffer {
     /// scroll: false below the bottom margin on the last screen row. At the
     /// bottom margin the region always scrolls, whatever its height.
     fn can_line_feed_from_cursor_row(&self) -> bool {
-        self.is_cursor_at_scroll_region_bottom() || !self.is_cursor_on_last_screen_row()
+        if self.is_cursor_at_scroll_region_bottom() {
+            // Outside the margins the index is a cursor down that stops at the
+            // bottom margin: there is no row to go to.
+            return self.cursor_margin_column() == MarginColumn::Inside;
+        }
+        !self.is_cursor_on_last_screen_row()
     }
 }
 

@@ -9,7 +9,8 @@ description = """Below the bottom margin the cursor stops at the last row
 without scrolling, as xterm's `CursorDown` does. At the bottom margin the
 scroll follows the Index rule: with left and right margins narrower than the
 screen only the cells between them move and nothing enters the scrollback,
-even for a full-screen region; otherwise whole lines scroll."""
+even for a full-screen region; otherwise whole lines scroll. A cursor outside the margins only
+moves down and nothing scrolls, as in xterm."""
 internal_notes = """Task 148.C3. The bottom-margin scroll takes `scrollInMargins` or the whole-line
 path by `declrmm_margins_are_partial()` (xterm `xtermScroll`, `scroll_full_line`); the
 primary full-screen push to scrollback requires that the margins do not confine the scroll."""

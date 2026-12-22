@@ -11,9 +11,11 @@ column: each cluster is drawn at the last column, the cursor stays pending-wrap,
 wider than the whole line is dropped. DECLRMM margins and DECDWL/DECDHL halving apply as with
 auto-wrap on (Task 134.11). With auto-wrap on, a wrap at the bottom of a scroll region that
 shifts whole rows records the wrap on the exposed bottom row, so the two rows are one logical
-line for reverse-wrap and reflow; a scroll confined to margins narrower than the screen, or the
-clearing of a one-row screen's only row, does not
-(Task 177.4; see `?45`).
+line for reverse-wrap and reflow; a scroll confined to margins narrower than the screen does not,
+and neither does a one-row region on the alternate screen or a one-row screen with margins
+narrower than the screen (Task 177.4; see `?45`). With the cursor outside narrower margins the
+wrap is a cursor down that stops at the bottom margin, so nothing scrolls and the text continues
+on the same row at the left margin.
 """
 
 [[reference]]

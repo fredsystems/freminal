@@ -15,6 +15,14 @@ Inserting or deleting lines (IL, DL) with the cursor on the bottom row of the sc
 clears that row, as xterm does, and removes sixel and iTerm2 images over it. Before, nothing
 happened.
 
-On a one-row screen, scrolling up or down, an index, a reverse index and an autowrap at the margin
-now clear the row, or only the cells between narrow margins, as xterm does.
+On a one-row screen, scrolling up or down and a reverse index now clear the row, and so do an
+index or an autowrap on the alternate screen or with margins narrower than the screen, or only the
+cells between narrow margins, as xterm does.
+
+With margins narrower than the screen, a line feed, index, next line or autowrap with the cursor
+outside the margins now moves the cursor without scrolling, and a reverse index with the cursor
+outside the margins only moves it up, as in xterm.
+
+A line that wrapped onto the row below a scrolled, inserted or deleted blank line no longer
+disappears when the window is resized afterwards: the blank line is kept.
 """

@@ -8,8 +8,9 @@ summary = "Allows DECSLRM to set independent left and right scroll margins."
 description = """
 With this mode on and the margins narrower than the screen, scrolling, inserting
 and deleting lines move only the cells between the margins. With the margins at
-the full width (the default, or `CSI 1 ; <width> s`) the mode changes nothing:
-whole lines scroll, as with the mode off.
+the full width (the default, or `CSI 1 ; <width> s`) the mode changes nothing
+about scrolling, inserting or deleting lines: whole lines scroll, as with the
+mode off. While the mode is on, a bare `CSI s` is DECSLRM, not save cursor.
 """
 internal_notes = """
 Gates `DECSLRM` (`CSI Pl;Pr s`) (Task 20). Every scroll asks

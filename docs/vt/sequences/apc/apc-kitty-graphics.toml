@@ -64,9 +64,10 @@ evicted. `z` below -1,073,741,824 draws under cell backgrounds, other negative `
 of 0 or more over text; ties break by lower image id. `c` or `r` alone derives the other axis from
 the aspect ratio; `c` with `r` stretches. After a placement the cursor is right by its columns and
 down by its rows (a cursor inside DECSTBM margins stops on the bottom margin; `C=1`, `U=1` and
-relative placements move nothing and make no room). SU, SD, IND and RI move placements (confined
-to DECSTBM rows and, when the margins are narrower than the screen, DECLRMM columns, clipping or deleting at the edge); IL and DL do not. A width
-change keeps an anchor on its origin cell. Relative placements (`P`/`Q`/`H`/`V`) follow their
+relative placements move nothing and make no room). SU, SD, IND and RI move placements
+(confined to DECSTBM rows and, when the margins are narrower than the screen, DECLRMM columns,
+clipping or deleting at the edge); IL and DL do not. A width change keeps an anchor on its origin
+cell. Relative placements (`P`/`Q`/`H`/`V`) follow their
 parent, cascade on its removal (a virtual parent too: by delete, by re-transmit or by eviction
 over the cap, and a later virtual placement under the same name does not take the children),
 check `EINVAL`, `ECYCLE` and `ETOODEEP` (root plus 8 links accepted) in kitty's order, and a

@@ -21,11 +21,11 @@ example = 'printf "\e[2L"'
 internal_notes = '''
 COVERAGE: "Inserts n blank lines. New whole-row blanks use default
 attributes (not BCE: deliberate, kitty parity). The margin-confined fill takes
-the current background only, and the path is picked by
+the current background only". The path is picked by
 `declrmm_margins_are_partial()` (DECLRMM on and the margins narrower than the
 screen), as xterm picks `scroll_full_line` in `InsertLine`. On the region's bottom
 row the slice primitives clear the one-row slice (xterm `ScrnInsertLine`/
-`ScrnDeleteLine` clear the amount before moving the lines between)."
+`ScrnDeleteLine` clear the amount before moving the lines between).
 
 `Buffer::insert_lines` returns before touching placements, blocks or cells when
 the cursor column is outside the margins (VT510 IL.html: "IL has no effect

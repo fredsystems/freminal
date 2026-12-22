@@ -31,7 +31,7 @@ use crate::buffer::{
 /// Whether the cursor's column lets ICH, DCH, IL and DL act: with DECLRMM on
 /// they have no effect while the cursor is outside the left and right margins.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum MarginColumn {
+pub(super) enum MarginColumn {
     /// The cursor is between the margins, or DECLRMM is off.
     Inside,
     /// DECLRMM is on and the cursor is left or right of the margins.
@@ -62,7 +62,7 @@ impl Buffer {
     /// always so while DECLRMM is off. A cursor holding a pending wrap sits on
     /// the last column written, so it counts as that column and not as the
     /// column past the right margin that [`Buffer::cursor`] records it at.
-    fn cursor_margin_column(&self) -> MarginColumn {
+    pub(super) fn cursor_margin_column(&self) -> MarginColumn {
         if self.declrmm_enabled != Declrmm::Enabled {
             return MarginColumn::Inside;
         }
@@ -73,6 +73,15 @@ impl Buffer {
         } else {
             MarginColumn::Outside
         }
+    }
+
+    /// Whether an autowrap from a line whose wrap column is `source_wrap_col`
+    /// starts with the cursor outside the left and right margins: the text was
+    /// written right of the right margin, so it ran to the screen edge. xterm
+    /// indexes with `CursorDown` then (`xtermIndex`), which never scrolls.
+    pub(super) const fn wrap_starts_outside_margins(&self, source_wrap_col: usize) -> bool {
+        matches!(self.declrmm_enabled, Declrmm::Enabled)
+            && source_wrap_col > self.scroll_region_right + 1
     }
 
     /// `cols` of `row`, widened to whole wide glyphs: a start on a filler
@@ -358,6 +367,9 @@ impl Buffer {
     /// When the cursor is at the bottom margin the region scrolls up by one line.
     /// In `LNM` (new-line) mode an implicit CR is also applied.
     pub fn handle_lf(&mut self) {
+        // Outside the left and right margins the index is a cursor down that
+        // stops at the bottom margin and never scrolls (xterm `xtermIndex`).
+        let outside_margins = self.cursor_margin_column() == MarginColumn::Outside;
         // Clear the implicit pending-wrap state.  When the cursor is at
         // `x == width` (one past the last column) it means a character was
         // just written at the rightmost column and the next printable
@@ -452,7 +464,7 @@ impl Buffer {
                         while self.cursor.pos.y >= self.rows.len() {
                             self.push_row(RowOrigin::HardBreak, RowJoin::NewLogicalLine);
                         }
-                    } else {
+                    } else if !outside_margins {
                         // At bottom margin → scroll region UP
                         self.scroll_region_up_primary();
                         // cursor stays in place
@@ -499,7 +511,7 @@ impl Buffer {
                         if self.cursor.pos.y + 1 < self.height {
                             self.cursor.pos.y += 1;
                         }
-                    } else {
+                    } else if !outside_margins {
                         // Confine to DECSLRM margins when they are narrower than
                         // the screen (mirrors IL/DL); full-row scroll otherwise.
                         self.erase_blocks_torn_by_scroll(
@@ -549,6 +561,9 @@ impl Buffer {
     /// Move the cursor up; at the top margin of DECSTBM region,
     /// scroll the region down by one line (blank line at top).
     pub fn handle_ri(&mut self) {
+        // Outside the left and right margins the reverse index is a cursor up
+        // that stops at the top margin and never scrolls (xterm `RevIndex`).
+        let outside_margins = self.cursor_margin_column() == MarginColumn::Outside;
         // Clear implicit pending-wrap state (same as handle_lf).
         if self.cursor.pos.x >= self.width {
             self.cursor.pos.x = self.width.saturating_sub(1);
@@ -562,7 +577,7 @@ impl Buffer {
                     if sy > self.scroll_region_top {
                         // move up inside region
                         self.cursor.pos.y -= 1;
-                    } else {
+                    } else if !outside_margins {
                         // at top margin → scroll region DOWN
                         self.scroll_region_down_primary();
                     }
@@ -586,7 +601,7 @@ impl Buffer {
                 if y >= self.scroll_region_top && y <= self.scroll_region_bottom {
                     if y > self.scroll_region_top {
                         self.cursor.pos.y -= 1;
-                    } else {
+                    } else if !outside_margins {
                         // Confine to DECSLRM margins when they are narrower than
                         // the screen (mirrors IL/DL); full-row scroll otherwise.
                         self.erase_blocks_torn_by_scroll(
@@ -1692,7 +1707,13 @@ mod declrmm_confinement_tests {
             buf.scroll_region_up_n(1);
             assert_eq!(background_of(&buf, 2, 4), TerminalColor::Red, "{screen:?}");
             // The columns outside the margins keep their own cells.
-            assert_ne!(background_of(&buf, 2, 0), TerminalColor::Red, "{screen:?}");
+            assert_eq!(
+                background_of(&buf, 2, 0),
+                TerminalColor::DefaultBackground,
+                "{screen:?}"
+            );
+            let bottom = index(&buf, 2);
+            assert_eq!(text_of(&buf, bottom), "a        j", "{screen:?}");
         }
     }
 
@@ -1701,16 +1722,18 @@ mod declrmm_confinement_tests {
         for screen in BOTH_SCREENS {
             let mut buf = grid(screen, Margins::Partial);
             make_row_double_width(&mut buf, 2);
+            // An index scrolls only with the cursor between the margins.
+            buf.set_cursor_pos(Some(3), Some(2));
             buf.handle_lf();
             let idx = index(&buf, 1);
             assert_eq!(buf.rows()[idx].line_width, LineWidth::Normal, "{screen:?}");
 
-            let mut buf = grid(Screen::Primary, Margins::Partial);
+            let mut buf = grid(screen, Margins::Partial);
             buf.set_cursor_pos(Some(0), Some(2));
             let text: Vec<TChar> = "abcdefghijk".chars().map(TChar::from).collect();
             buf.insert_text(&text);
             let idx = index(&buf, 2);
-            assert_eq!(buf.rows()[idx].join, RowJoin::NewLogicalLine);
+            assert_eq!(buf.rows()[idx].join, RowJoin::NewLogicalLine, "{screen:?}");
         }
     }
 
@@ -1734,7 +1757,15 @@ mod declrmm_confinement_tests {
     /// `margins` is `Partial`. `None` leaves DECLRMM off. The cursor is at the
     /// left of the bottom row.
     fn full_screen_grid(margins: Option<Margins>) -> Buffer {
+        full_screen_grid_on(Screen::Primary, margins)
+    }
+
+    /// [`full_screen_grid`] on `screen`.
+    fn full_screen_grid_on(screen: Screen, margins: Option<Margins>) -> Buffer {
         let mut buf = Buffer::new(WIDTH, 3);
+        if matches!(screen, Screen::Alternate) {
+            buf.switch_to_alternate();
+        }
         for (row, text) in ROW_TEXTS.iter().enumerate() {
             buf.set_cursor_pos(Some(0), Some(row));
             let cells: Vec<TChar> = text.chars().map(TChar::from).collect();
@@ -1776,6 +1807,8 @@ mod declrmm_confinement_tests {
     #[test]
     fn a_line_feed_at_the_bottom_with_partial_margins_moves_only_the_margin_columns() {
         let mut buf = full_screen_grid(Some(Margins::Partial));
+        // An index scrolls only with the cursor between the margins.
+        buf.set_cursor_pos(Some(3), Some(2));
         buf.handle_lf();
         assert_eq!(
             screen_texts(&buf),
@@ -1783,7 +1816,7 @@ mod declrmm_confinement_tests {
         );
         assert_eq!(buf.rows().len(), 3, "no row was pushed");
         assert_eq!(buf.max_scroll_offset(), 0, "nothing entered the scrollback");
-        assert_eq!((buf.cursor().pos.x, buf.cursor().pos.y), (0, 2));
+        assert_eq!((buf.cursor().pos.x, buf.cursor().pos.y), (3, 2));
     }
 
     #[test]
@@ -1959,8 +1992,10 @@ mod declrmm_confinement_tests {
         buf.insert_text(&cells);
         if let Some(margins) = margins {
             buf.set_declrmm(Declrmm::Enabled);
-            if matches!(margins, Margins::Partial) {
-                buf.set_left_right_margins(3, 5);
+            match margins {
+                Margins::Unset => {}
+                Margins::Full => buf.set_left_right_margins(1, WIDTH),
+                Margins::Partial => buf.set_left_right_margins(3, 5),
             }
         }
         buf.set_format(red_background());
@@ -1990,7 +2025,12 @@ mod declrmm_confinement_tests {
         assert_eq!(buf.max_scroll_offset(), 0);
     }
 
-    const ONE_ROW_FORMS: [Option<Margins>; 2] = [None, Some(Margins::Partial)];
+    const ONE_ROW_FORMS: [Option<Margins>; 4] = [
+        None,
+        Some(Margins::Unset),
+        Some(Margins::Full),
+        Some(Margins::Partial),
+    ];
 
     #[test]
     fn scroll_up_and_down_clear_the_only_row_of_a_one_row_screen() {
@@ -2060,6 +2100,283 @@ mod declrmm_confinement_tests {
             assert_eq!(buf.max_scroll_offset(), 1, "{margins:?}");
             assert_eq!(text_of(&buf, 0), "abcdefghij", "{margins:?}");
             assert_eq!(text_of(&buf, 1), "          ", "{margins:?}");
+        }
+    }
+
+    // ── The cursor outside the left and right margins ────────────────────
+
+    /// The buffer row index of row `row` of the three-row grid.
+    fn screen_index(buf: &Buffer, row: usize) -> usize {
+        buf.rows().len() - 3 + row
+    }
+
+    fn assert_screen_untouched(buf: &Buffer, label: &str) {
+        assert_eq!(screen_texts(buf), ROW_TEXTS, "{label}");
+        assert_eq!(buf.rows().len(), 3, "{label}");
+        assert_eq!(buf.max_scroll_offset(), 0, "{label}");
+    }
+
+    #[test]
+    fn an_index_with_the_cursor_outside_the_margins_moves_the_cursor_without_scrolling() {
+        for screen in BOTH_SCREENS {
+            for outside in [0, 7] {
+                let mut buf = full_screen_grid_on(screen, Some(Margins::Partial));
+                buf.set_cursor_pos(Some(outside), Some(2));
+                buf.handle_lf();
+                assert_screen_untouched(&buf, &format!("{screen:?} LF at column {outside}"));
+                assert_eq!(buf.cursor().pos.y, screen_index(&buf, 2), "{screen:?} LF");
+
+                let mut buf = full_screen_grid_on(screen, Some(Margins::Partial));
+                buf.set_cursor_pos(Some(outside), Some(2));
+                buf.handle_nel();
+                assert_screen_untouched(&buf, &format!("{screen:?} NEL at column {outside}"));
+
+                // Above the bottom margin the index still moves the cursor down.
+                let mut buf = full_screen_grid_on(screen, Some(Margins::Partial));
+                buf.set_cursor_pos(Some(outside), Some(0));
+                buf.handle_lf();
+                assert_eq!(
+                    buf.cursor().pos.y,
+                    screen_index(&buf, 1),
+                    "{screen:?} LF above"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_reverse_index_with_the_cursor_outside_the_margins_moves_the_cursor_without_scrolling() {
+        for screen in BOTH_SCREENS {
+            for outside in [0, 7] {
+                let mut buf = full_screen_grid_on(screen, Some(Margins::Partial));
+                buf.set_cursor_pos(Some(outside), Some(0));
+                buf.handle_ri();
+                assert_screen_untouched(&buf, &format!("{screen:?} RI at column {outside}"));
+                assert_eq!(buf.cursor().pos.y, screen_index(&buf, 0), "{screen:?} RI");
+
+                let mut buf = full_screen_grid_on(screen, Some(Margins::Partial));
+                buf.set_cursor_pos(Some(outside), Some(2));
+                buf.handle_ri();
+                assert_eq!(
+                    buf.cursor().pos.y,
+                    screen_index(&buf, 1),
+                    "{screen:?} RI below"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn an_index_and_a_reverse_index_inside_the_margins_still_scroll() {
+        for screen in BOTH_SCREENS {
+            let mut buf = full_screen_grid_on(screen, Some(Margins::Partial));
+            buf.set_cursor_pos(Some(2), Some(2));
+            buf.handle_lf();
+            assert_eq!(
+                screen_texts(&buf),
+                ["abmnofghij", "klwxypqrst", "uv   z0123"],
+                "{screen:?}"
+            );
+
+            let mut buf = full_screen_grid_on(screen, Some(Margins::Partial));
+            buf.set_cursor_pos(Some(4), Some(0));
+            buf.handle_ri();
+            assert_eq!(
+                screen_texts(&buf),
+                ["ab   fghij", "klcdepqrst", "uvmnoz0123"],
+                "{screen:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_autowrap_from_outside_the_margins_stays_on_the_bottom_row_at_the_left_margin() {
+        // The text starts right of the right margin, so it runs to the screen
+        // edge (X and Y), and the wrap is a cursor down that stops at the
+        // bottom margin (xterm `WrapLine` -> `xtermIndex`) and returns to the
+        // left margin: Z overwrites column 2 of the same row.
+        for screen in BOTH_SCREENS {
+            let mut buf = full_screen_grid_on(screen, Some(Margins::Partial));
+            buf.set_cursor_pos(Some(8), Some(2));
+            let cells: Vec<TChar> = "XYZ".chars().map(TChar::from).collect();
+            buf.insert_text(&cells);
+            assert_eq!(
+                screen_texts(&buf),
+                ["abcdefghij", "klmnopqrst", "uvZxyz01XY"],
+                "{screen:?}"
+            );
+            assert_eq!(buf.rows().len(), 3, "{screen:?}");
+            assert_eq!(buf.max_scroll_offset(), 0, "{screen:?}");
+            assert_eq!(
+                (buf.cursor().pos.x, buf.cursor().pos.y),
+                (3, screen_index(&buf, 2)),
+                "{screen:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_autowrap_that_starts_left_of_the_margins_still_scrolls_at_the_right_margin() {
+        // The text runs from column 0 to the right margin, so the cursor is
+        // inside the margins when it wraps.
+        for screen in BOTH_SCREENS {
+            let mut buf = full_screen_grid_on(screen, Some(Margins::Partial));
+            buf.set_cursor_pos(Some(0), Some(2));
+            let cells: Vec<TChar> = "ABCDEF".chars().map(TChar::from).collect();
+            buf.insert_text(&cells);
+            assert_eq!(
+                screen_texts(&buf),
+                ["abmnofghij", "klCDEpqrst", "ABF  z0123"],
+                "{screen:?}"
+            );
+            assert_eq!(buf.max_scroll_offset(), 0, "{screen:?}");
+        }
+    }
+
+    // ── Full margins behave as no margins ────────────────────────────────
+
+    #[test]
+    fn reverse_index_and_scroll_down_move_a_double_width_row_down_with_its_line() {
+        for screen in BOTH_SCREENS {
+            for margins in FULL_FORMS {
+                let mut buf = grid(screen, margins);
+                make_row_double_width(&mut buf, 1);
+                buf.set_cursor_pos(Some(0), Some(1));
+                buf.handle_ri();
+                let idx = index(&buf, 2);
+                assert_eq!(
+                    buf.rows()[idx].line_width,
+                    LineWidth::DoubleWidth,
+                    "RI {screen:?} {margins:?}"
+                );
+
+                let mut buf = grid(screen, margins);
+                make_row_double_width(&mut buf, 1);
+                buf.scroll_region_down_n(1);
+                let idx = index(&buf, 2);
+                assert_eq!(
+                    buf.rows()[idx].line_width,
+                    LineWidth::DoubleWidth,
+                    "SD {screen:?} {margins:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn whole_row_scrolls_expose_a_row_with_default_attributes() {
+        for margins in FULL_FORMS {
+            // SD and RI expose the top row of the region (row 1).
+            let mut buf = grid(Screen::Primary, margins);
+            buf.set_format(red_background());
+            buf.scroll_region_down_n(1);
+            assert_eq!(
+                background_of(&buf, 1, 4),
+                TerminalColor::DefaultBackground,
+                "SD {margins:?}"
+            );
+
+            let mut buf = grid(Screen::Primary, margins);
+            buf.set_format(red_background());
+            buf.set_cursor_pos(Some(0), Some(1));
+            buf.handle_ri();
+            assert_eq!(
+                background_of(&buf, 1, 4),
+                TerminalColor::DefaultBackground,
+                "RI {margins:?}"
+            );
+
+            // LF and an autowrap at the region bottom expose row 2.
+            let mut buf = grid(Screen::Primary, margins);
+            buf.set_format(red_background());
+            buf.set_cursor_pos(Some(0), Some(2));
+            buf.handle_lf();
+            assert_eq!(
+                background_of(&buf, 2, 4),
+                TerminalColor::DefaultBackground,
+                "LF {margins:?}"
+            );
+
+            let mut buf = grid(Screen::Primary, margins);
+            buf.set_format(red_background());
+            buf.set_cursor_pos(Some(0), Some(2));
+            let text: Vec<TChar> = "abcdefghijk".chars().map(TChar::from).collect();
+            buf.insert_text(&text);
+            assert_eq!(
+                background_of(&buf, 2, 4),
+                TerminalColor::DefaultBackground,
+                "wrap {margins:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn insert_and_delete_lines_move_line_width_and_keep_the_top_slot_join() {
+        for screen in BOTH_SCREENS {
+            for margins in FULL_FORMS {
+                let label = format!("{screen:?} {margins:?}");
+                // IL on row 1 pushes the double-width row 1 down to row 2.
+                let mut buf = grid(screen, margins);
+                make_row_double_width(&mut buf, 1);
+                let top = index(&buf, 1);
+                buf.rows[top].join = RowJoin::ContinueLogicalLine;
+                buf.set_cursor_pos(Some(0), Some(1));
+                buf.insert_lines(1);
+                assert_eq!(buf.rows()[top].line_width, LineWidth::Normal, "IL {label}");
+                assert_eq!(
+                    buf.rows()[top + 1].line_width,
+                    LineWidth::DoubleWidth,
+                    "IL {label}"
+                );
+                assert_eq!(
+                    buf.rows()[top].join,
+                    RowJoin::ContinueLogicalLine,
+                    "IL keeps the top slot's join {label}"
+                );
+
+                // DL on row 1 pulls the double-width row 2 up to row 1.
+                let mut buf = grid(screen, margins);
+                make_row_double_width(&mut buf, 2);
+                let top = index(&buf, 1);
+                buf.rows[top].join = RowJoin::ContinueLogicalLine;
+                buf.set_cursor_pos(Some(0), Some(1));
+                buf.delete_lines(1);
+                assert_eq!(
+                    buf.rows()[top].line_width,
+                    LineWidth::DoubleWidth,
+                    "DL {label}"
+                );
+                assert_eq!(
+                    buf.rows()[top].join,
+                    RowJoin::ContinueLogicalLine,
+                    "DL keeps the top slot's join {label}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_cleared_bottom_row_keeps_the_join_of_its_slot() {
+        for screen in BOTH_SCREENS {
+            for margins in FULL_FORMS {
+                for insert in [true, false] {
+                    let mut buf = grid(screen, margins);
+                    let bottom = index(&buf, 2);
+                    buf.rows[bottom].join = RowJoin::ContinueLogicalLine;
+                    buf.set_cursor_pos(Some(0), Some(2));
+                    if insert {
+                        buf.insert_lines(1);
+                    } else {
+                        buf.delete_lines(1);
+                    }
+                    assert_eq!(
+                        buf.rows()[bottom].join,
+                        RowJoin::ContinueLogicalLine,
+                        "{screen:?} {margins:?} insert {insert}"
+                    );
+                    assert_eq!(text_of(&buf, bottom), "          ");
+                }
+            }
         }
     }
 }
