@@ -309,13 +309,13 @@ into v0.14.0–v0.16.0 and v0.20.0) and remaining Category C housekeeping (Task 
 | 201 | Program-Status Attention                    | `PLAN_VERSION_130_4.md` (Task 201)            | Stub        | Tasks 76, 186                 |
 | 202 | Kitty File Transmission Consent             | `PLAN_VERSION_130_4.md` (Task 202)            | Stub        | Tasks 133, 146, 148, 187      |
 | 203 | Triple-Click Line Selection on Wide Words   | `PLAN_VERSION_130_4.md` (Task 203)            | Stub        | Task 104                      |
-| 207 | Wide-Glyph Integrity Across Buffer Ops      | `PLAN_VERSION_130_4.md` (Task 207)            | In progress | Tasks 104, 195                |
+| 207 | Wide-Glyph Integrity Across Buffer Ops      | `PLAN_VERSION_130_4.md` (Task 207)            | Complete    | Tasks 104, 195                |
 | 208 | Nix Binary Cache (Cachix)                   | `PLAN_VERSION_130_4.md` (Task 208)            | Stub        | None                          |
 | 209 | Website Config Reference (freminal side)    | `PLAN_VERSION_130_4.md` (Task 209)            | Stub        | Task 19                       |
 | 210 | FREC Compression                            | `PLAN_VERSION_130_4.md` (Task 210)            | Stub        | Task 59                       |
 | 211 | Click to Move the Cursor at a Prompt        | `PLAN_VERSION_130_4.md` (Task 211)            | Stub        | Task 145                      |
 | 212 | macOS Option-as-Alt Check (137.C17)         | `PLAN_VERSION_130_4.md` (Task 212)            | Stub        | Tasks 137, 152; macOS run     |
-| 213 | DECLRMM Full-Width Region Scroll            | `PLAN_VERSION_130_4.md` (Task 213)            | Stub        | Tasks 117, 177                |
+| 213 | DECLRMM Full-Width Region Scroll            | `PLAN_VERSION_130_4.md` (Task 213)            | In progress | Tasks 117, 177                |
 | 214 | OS Dark-Mode Preference as an Enum          | `PLAN_VERSION_130_4.md` (Task 214)            | Stub        | Tasks 52, 183                 |
 | 215 | Keep a Scrolled-Back View Through Output    | `PLAN_VERSION_130_4.md` (Task 215)            | Stub        | Tasks 159, 177                |
 | 206 | Spawn Error Details                         | See `DESIGN_DECISIONS.md`                     | Complete    | Task 198                      |
@@ -1002,7 +1002,8 @@ Update this section as tasks complete:
 | 204  | 2026-12-20 | 2026-12-21 | 204.1-204.10, C1-C4 (R204.2: C4 ruled no change); merged via PR #679 (`6bc87058`)                         |
 | 205  | 2026-12-20 | 2026-12-21 | 205.1-205.9, C1-C2 (C2 ruled: --workspace coverage in the dependency PR); merged via PR #680 (`75a8f9a8`) |
 | 206  | 2026-12-20 | 2026-12-21 | 206.1-206.4, from 198.C3; merged via PR #681 (`da2bfb8f`)                                                 |
-| 207  | 2026-12-21 |            | Activated 2026-12-21; R207.1-R207.4 ruled; 207.1-207.11 done; C1 to 194, C3 to 213                        |
+| 207  | 2026-12-21 | 2026-12-22 | 207.1-207.11, C2 (C1 to 194, C3 to 213); merged via PR #691 (`a7f8e091`)                                  |
+| 213  | 2026-12-22 |            | Activated 2026-12-22; 207.C3 and 213.C1 in scope                                                          |
 
 ---
 

@@ -110,7 +110,7 @@ Why each lane is ordered as it is:
 | 201 | Program-Status Attention                  | v0.13.4   | M     | Stub        | 76, 186                            |
 | 202 | Kitty File Transmission Consent           | v0.13.4   | M     | Stub        | 133, 146, 148, 187                 |
 | 203 | Triple-Click Line Selection on Wide Words | v0.13.4   | S     | Stub        | 104                                |
-| 207 | Wide-Glyph Integrity Across Buffer Ops    | v0.13.4   | L     | In progress | 104, 195                           |
+| 207 | Wide-Glyph Integrity Across Buffer Ops    | v0.13.4   | L     | Complete    | 104, 195                           |
 | 190 | Kitty 1.0 Input Protocols                 | v0.13.4   | L     | Tentative   | kitty 1.0; 128–130, 141            |
 | 191 | Kitty 1.0 Text and Rendering              | v0.13.4   | XL    | Tentative   | kitty 1.0; 104                     |
 | 192 | Kitty 1.0 Small Additions                 | v0.13.4   | M     | Tentative   | kitty 1.0; 105, 135                |
@@ -122,7 +122,7 @@ Why each lane is ordered as it is:
 | 210 | FREC Compression                          | v0.13.4   | M     | Stub        | 59                                 |
 | 211 | Click to Move the Cursor at a Prompt      | v0.13.4   | M     | Stub        | 145                                |
 | 212 | macOS Option-as-Alt Check (137.C17)       | v0.13.4   | S     | Stub        | 137, 152; maintainer macOS run     |
-| 213 | DECLRMM Full-Width Region Scroll          | v0.13.4   | M     | Stub        | 117, 177; Lane A after 207         |
+| 213 | DECLRMM Full-Width Region Scroll          | v0.13.4   | M     | In progress | 117, 177; Lane A after 207         |
 | 214 | OS Dark-Mode Preference as an Enum        | v0.13.4   | S     | Stub        | 52, 183                            |
 | 215 | Keep a Scrolled-Back View Through Output  | v0.13.4   | M     | Stub        | 159, 177; R215.1 ruled             |
 
@@ -1743,11 +1743,13 @@ Decomposed after the run, from its result.
 
 ---
 
-## Task 213 — DECLRMM Full-Width Region Scroll on the Primary Screen (stub, v0.13.4)
+## Task 213 — DECLRMM Full-Width Region Scroll on the Primary Screen (v0.13.4; activated 2026-12-22)
 
 **Goal.** With DECLRMM on and the left/right margins at full width, scroll whole lines on the
 primary screen as xterm does, rather than confining the scroll to columns. Added on 2026-12-21
-(maintainer) from v0.13.2 entry 177.C1. Lane A, after Task 207.
+(maintainer) from v0.13.2 entry 177.C1. Lane A, after Task 207. At activation it also took
+207.C3 (IL and DL do nothing on the region's bottom row) and 213.C1 (partial margins ignored
+by a full-screen region's scroll), which live in the same functions.
 
 **Evidence.** `Buffer::region_wrap_scrolls_whole_rows` (`freminal-buffer/src/buffer/scroll.rs`)
 treats the primary screen's region scroll as column-confined whenever DECLRMM is enabled; the
@@ -1764,28 +1766,263 @@ region scroll it predicts: `scroll_slice_up_confined`, `scroll_slice_down_confin
 IL/DL and the wrap scroll. The attempt had 16 new tests, 9 of which failed before the change;
 vttest goldens were unchanged. Check DECDWL rows move with their line as in xterm.
 
-**Decisions to rule at activation (carried from 177.C1).**
+### Task 213 — activation findings (2026-12-22, against `a7f8e091`)
 
-1. `primary_declrmm_column_scroll_keeps_the_double_width_row`
-   (`freminal-buffer/tests/wide_glyph_wider_than_line.rs`) asserts the old rule with full-width
-   margins. Proposed: switch it to partial margins (`set_left_right_margins(1, 2)`) so it guards
-   the confined case.
-2. `shift_placements_for_lines` (`freminal-buffer/src/buffer/lines.rs`) returns early whenever
-   DECLRMM is on. Proposed: use `declrmm_margins_are_partial()`, or IL/DL with full-width
-   margins neither move nor delete sixel and iTerm2 placements.
-3. **The exposed blank row's background.** The confined fill uses the current background (BCE,
-   as xterm always does); the whole-row path uses default attributes (freminal's documented
-   kitty-parity rule, see `DESIGN_DECISIONS.md`, "Background Color Erase (BCE)"). With DECLRMM
-   on, full margins and a non-default background, this fix changes the blank row from BCE to
-   default. Maintainer to rule: BCE or default.
+Every premise in the stub holds. Probes were run as a throwaway integration test (deleted) on a
+10×3 primary buffer with rows `A…`, `B…`, `C…`:
 
-**Verification.** Failing tests first (DECLRMM on, full margins: a region-bottom wrap marks the
-continuation; a DECDWL row moves with its line; IL/DL move placements); vttest goldens
-unchanged; the cursor-ops and scroll rows of `freminal-bench-table`. Once done, the
-escape-sequence entries that state the confinement rule (SU, SD, IL, DL, DECSLRM, `?69`, BCE if
-it changes, `?7`, `?45`) say "margins narrower than the screen".
+- **177.C1 confirmed.** DECLRMM on, margins 1–10 (full), region rows 1–2, `xyz` written to the
+  last columns of row 2 and then `w`: the region scrolls by moving cells, and the row `w` lands
+  on stays `NewLogicalLine`. xterm moves whole lines there, and freminal's own whole-row wrap
+  marks the row `ContinueLogicalLine`.
+- **207.C3 confirmed.** IL 1 and DL 1 with the cursor on the region's bottom row leave the row
+  unchanged, with DECLRMM off and with it on. xterm clears it (below).
+- **The confinement rule is wider than the stub says.** On the alternate screen only the wrap
+  uses the partial-margins test (`scroll_region_up_for_wrap`); its LF/IND, RI, SU, SD, IL and
+  DL go through `scroll_slice_{up,down}_confined{,_n}`, which confine whenever DECLRMM is on.
+  Moving those two functions to `declrmm_margins_are_partial()` therefore changes both screens,
+  as the approach already says. Every caller is listed in 213.3.
+- **New: 213.C1.** With partial margins (columns 3–5) and a full-screen region, LF at the
+  bottom and an autowrap at the bottom push a whole row into scrollback: every column scrolls
+  and `max_scroll_offset` becomes 1. xterm's `xtermScroll` calls `scrollInMargins` whenever
+  `scroll_full_line` is false, whatever the region, so nothing enters scrollback and only the
+  margin columns move. The full-screen fast path is chosen in five places with no margin test:
+  `handle_lf` (`lines.rs`), `wrap_landing_row` and `advance_row_for_wrap` (`buffer/mod.rs`),
+  `can_line_feed_from_cursor_row` (`attach.rs`) and `scroll_keeps_row_widths`
+  (`multicell/mod.rs`, which encodes the "whole-screen push" exception on purpose).
+- **Already on the partial-margins test:** `scroll_placements` (`images.rs`),
+  `scroll_covers_whole_screen` (`multicell/mod.rs`) and the alternate wrap. The placement scroll
+  and the cell scroll disagree today with full margins; after 213.3 they agree.
+- **A one-row region cannot be set.** `set_scroll_region` resets to full screen when
+  `top >= bottom`, as xterm does, so `first == last` reaches the scroll primitives only from IL
+  and DL on the bottom row, or on a one-row screen (213.C2).
+- **Emulator side.** `freminal-terminal-emulator` only forwards; the decisions are all in
+  `freminal-buffer`.
 
-Decomposed at activation.
+**Sources read.** xterm `util.c`: `xtermScroll` (`scroll_full_line = left == 0 && right ==
+max_col`; `scrollInMargins` when false, else `ScrnDeleteLine`, into the save buffer when
+`scroll_all_lines`), `scrollInMargins` (the margin fill is `ClearCells`, which takes the
+current background), `InsertLine` and `DeleteLine` (amount clamped to `bot_marg - cur_row + 1`,
+so 1 on the bottom row; `scroll_full_line` picks `ScrnInsertLine` / `ScrnDeleteLine` or
+`scrollInMargins`). xterm `screen.c`: `ScrnInsertLine` and `ScrnDeleteLine` clear `n` lines
+with `ScrnClearLines` before moving `last - where` lines, so with `n == 1` on the bottom row the
+row is cleared and nothing moves; `ScrnClearLines` fills with the current colours
+(`TERM_COLOR_FLAGS`). `DESIGN_DECISIONS.md`, "Background Color Erase (BCE)" (Task 140): whole-row
+IL, DL, SU, SD and line-feed scrolls fill with default attributes (kitty parity); only the
+DECLRMM column-confined fill takes the background.
+
+### Questions for the maintainer (Task 213)
+
+None needs a new maintainer decision: xterm or an earlier ruling settles each. They are
+recorded so the orchestrator can confirm them.
+
+- **Q213.1 — the test that pins the old rule.**
+  `primary_declrmm_column_scroll_keeps_the_double_width_row`
+  (`freminal-buffer/tests/wide_glyph_wider_than_line.rs`) asserts the confined wrap with full
+  margins (a width-3 buffer, no margins set).
+  - *(a)* Give it partial margins (`set_left_right_margins(1, 2)`) so it keeps guarding the
+    confined case, and add a full-margin twin that asserts the row moves with its line.
+  - *(b)* Delete it.
+  - **Recommendation: (a).** The confined case still exists and still needs a guard.
+- **Q213.2 — placements on IL and DL.** `shift_placements_for_lines` (`lines.rs`) returns
+  whenever DECLRMM is on.
+  - *(a)* Use `declrmm_margins_are_partial()`, as `scroll_placements` already does.
+  - *(b)* Leave it.
+  - **Recommendation: (a).** Under (b), IL and DL with full margins would move whole rows and
+    leave sixel and iTerm2 placements behind over other text.
+- **Q213.3 — the exposed blank row's background with full margins.** Today the confined fill
+  takes the current background; the whole-row path takes default attributes. xterm uses the
+  current background on both paths (`ClearCells`, `ScrnClearLines`).
+  - *(a)* Default attributes, as every other whole-row scroll in freminal.
+  - *(b)* The current background on this path only.
+  - **Recommendation: (a).** The Task 140 ruling in `DESIGN_DECISIONS.md` ("Background Color
+    Erase (BCE)") already decides that whole-row scrolls fill with default attributes and that
+    only the column-confined fill takes the background. With full margins the scroll is a
+    whole-row scroll, so (a) is that ruling applied, and DECLRMM on with full margins looks the
+    same as DECLRMM off. The visible change: an application that sets `?69` and a background
+    colour and then scrolls with full margins gets default-coloured blank rows, as it already
+    does without `?69`.
+- **Q213.4 — the fill for 207.C3.** IL or DL on the bottom row clears that row.
+  - **Recommendation:** the fill of the path the operation takes: default attributes for a
+    whole-row IL/DL, the erase tag within the margins (with straddlers blanked) for a confined
+    one. That is xterm's choice of path (`scroll_full_line`) with Q213.3's fill.
+- **Q213.5 — 213.C1 in this task.**
+  - **Recommendation: fix it here (213.4).** It is the same predicate in the same functions,
+    xterm settles the behaviour, and leaving it would keep the partial-margins case wrong on
+    the commonest region, the full screen.
+
+### Execution model (Task 213)
+
+Strictly sequential, one implementer at a time, in `/home/fred/GitHub/freminal-213` on
+`task-213/declrmm-fullwidth-scroll`. Each subtask is committed with the suite green before the
+next starts, and each has its own benchmark gate.
+
+**Benchmark base.** `/tmp/opencode/base-a7f8`, an archive of `a7f8e091` (`main` with Task 207).
+
+- **Callgrind:** the driver at `/tmp/opencode/irdrv213` (binary `irdrv104`, copied from the 207
+  driver with its `base` crate pointed at `base-a7f8` and `new` at this worktree). A sanity run
+  at activation gave 0.00% on `il`, `dl`, `su_m`, `lf_region`, `lf_full` and `ascii`. 213.2
+  adds the modes this task needs; they are driver-only and never committed.
+- **Ir gate against base:** above +2% is explained in the Done note; above +5% is a stop. The
+  modes whose behaviour the task changes on purpose (full margins, partial margins on a
+  full-screen region) are reported, not gated: they now do different work.
+- **Timed runs:** `bench_region_scroll`, `bench_region_scroll_declrmm`, `bench_lf_heavy`,
+  `bench_lf_heavy_bce` and `bench_cursor_ops` (`freminal-bench-table`), pinned with
+  `taskset -c 10` and `setarch -R`, CPU PSI `some avg10` below 2, interleaved base/HEAD rounds.
+  15% regression threshold. `bench_region_scroll_declrmm` uses partial margins (11–290 on 300
+  columns), so its behaviour does not change.
+
+**Fuzzing decision.** `multicell_ops` drives `Buffer` directly, including DECLRMM, DECSLRM,
+DECSTBM, the scrolls and IL/DL; no capability gate applies. Its oracles (the buffer invariants
+and the wide-glyph rule) catch a scroll that breaks a pair or the row store. They do not
+compare against xterm, so the behaviour itself is pinned by unit tests. 213.6 replays the
+seeds and runs the target for 300 s; a seed is added only if a fixed path is not already in
+the corpus.
+
+### Subtasks (Task 213)
+
+#### 213.1 — Audit (READ-ONLY)
+
+**Done (2026-12-22, at activation).** See "activation findings" above.
+
+#### 213.2 — Callgrind modes for the changed paths (driver only)
+
+- **Scope:** `/tmp/opencode/irdrv213/{base,new}/src` only. Nothing in the repository.
+- **What:** modes that reach the changed branches, the same source in both crates:
+  - full margins (`?69h`, `CSI 1;<width> s`) with a partial region (`CSI 5;25 r`): `su_mf`,
+    `sd_mf`, `il_mf`, `dl_mf`, `lf_region_mf`, `ri_region_mf`, `wrap_region_mf` (autowrap at
+    the region bottom);
+  - partial margins (`CSI 2;99 s`) with a full-screen region: `lf_full_m`, `wrap_full_m`;
+  - the bottom row: `il_bot`, `dl_bot` (`CSI 25;1H`, IL 1 / DL 1, region 5–25, with and
+    without margins).
+- **Deliverable:** base numbers for every new mode and the existing `il`, `dl`, `su`, `sd`,
+  `*_m`, `lf_region`, `ri_region`, `lf_full`, `ascii` modes; recorded in 213.3's Done note.
+- **Stop:** report the base numbers.
+
+#### 213.3 — One confinement rule: margins narrower than the screen (177.C1)
+
+- **Scope:** `freminal-buffer/src/buffer/scroll.rs` (`scroll_slice_up_confined_n`,
+  `scroll_slice_down_confined_n`, `region_wrap_scrolls_whole_rows`, the alternate branch of
+  `scroll_region_up_for_wrap` and the doc comments of all four), `freminal-buffer/src/buffer/lines.rs`
+  (`shift_placements_for_lines`, Q213.2 (a); the comments in `handle_lf` and `handle_ri`'s
+  alternate branches that say "when DECLRMM is active"), `freminal-buffer/src/buffer/multicell/mod.rs`
+  (`scroll_keeps_row_widths`: confined iff `declrmm_margins_are_partial()`, keeping the
+  whole-screen-push exception until 213.4), tests in those files and in
+  `freminal-buffer/tests/wide_glyph_wider_than_line.rs` (Q213.1 (a)).
+- **What:** every scroll that asks "confined to columns?" asks
+  `declrmm_margins_are_partial()`, on both screens. With full margins the scroll is the
+  whole-row scroll, with its default-attribute fill (Q213.3 (a)), its join rule and its
+  `line_width` moving with the row. The alternate wrap's own `if` collapses into the shared
+  function.
+- **Tests (each fails before the change, DECLRMM on with full margins unless stated):**
+  - primary, region 2–3 of 4 rows: an autowrap at the region bottom marks the landing row
+    `ContinueLogicalLine`;
+  - primary: LF at the region bottom moves a DECDWL row up with its line, and SU moves it;
+  - alternate: LF at the region bottom moves a DECDWL row (the alternate wrap already did);
+  - primary and alternate: IL and DL move a sixel placement with the rows;
+  - primary, red background set: SU's exposed row has default attributes;
+  - guard (passes before and after): the same cases with margins 2–(width−1) stay confined and
+    take the erase tag;
+  - Q213.1: the existing test with `set_left_right_margins(1, 2)`, plus its full-margin twin.
+- **Verification:** `cargo xtask test`; clippy `-D warnings`; vttest goldens unchanged (they run
+  in `cargo xtask test`); callgrind against base for every 213.2 mode; the timed set.
+- **Prohibitions:** no change to the full-screen fast path (213.4) or to IL/DL on the bottom
+  row (213.5); no docs/vt edits (213.6).
+- **Stop:** report the hunks, each test and whether it failed before, and the numbers.
+
+#### 213.4 — A full-screen region honours partial margins (213.C1)
+
+- **Scope:** `freminal-buffer/src/buffer/scroll.rs` (one new predicate),
+  `freminal-buffer/src/buffer/lines.rs` (`handle_lf`), `freminal-buffer/src/buffer/mod.rs`
+  (`wrap_landing_row`, `advance_row_for_wrap`), `freminal-buffer/src/buffer/attach.rs`
+  (`can_line_feed_from_cursor_row`), `freminal-buffer/src/buffer/multicell/mod.rs`
+  (`scroll_keeps_row_widths`), and their tests.
+- **What:** one predicate on `Buffer`, "a scroll at the bottom of this region pushes the top
+  row into scrollback": primary screen, full-screen region, and margins not partial. All five
+  sites use it instead of their own full-screen test. With partial margins the full-screen
+  region takes the region path (`scroll_region_up_primary`, confined), as xterm's
+  `scrollInMargins` does: nothing enters scrollback, only the margin columns move, and the
+  straddlers are blanked (Task 207's `blank_margin_straddlers`). `scroll_keeps_row_widths`
+  becomes `declrmm_margins_are_partial()`.
+- **Tests (each fails before):** partial margins 3–5 on a 10×3 primary screen with the full
+  region: LF at the bottom row moves only columns 3–5 and leaves `max_scroll_offset` at 0; an
+  autowrap at the bottom row does the same and lands at the left margin; a multicell block
+  scroll keeps row widths. Guards: full margins, and DECLRMM off, still push to scrollback.
+- **Verification:** as 213.3; `lf_full`, `ascii` and `bench_lf_heavy*` are the hot-path gates
+  (one more comparison per bottom-row LF).
+- **Stop:** as 213.3.
+
+#### 213.5 — IL and DL on the region's bottom row (207.C3)
+
+- **Scope:** `freminal-buffer/src/buffer/lines.rs` (`insert_lines`, `delete_lines`) and, if the
+  clear is cleaner there, the `first >= last` handling of `scroll_slice_up`, `scroll_slice_down`,
+  `scroll_slice_up_columns` and `scroll_slice_down_columns` (`scroll.rs`); tests; the
+  `column_scroll_up_invalid_range_is_noop` test (`buffer/mod.rs`) is updated only if the
+  primitive changes.
+- **What:** IL n and DL n with the cursor on the bottom row clear that row with the path's fill
+  (Q213.4): whole row with default attributes, or the margin columns with the erase tag and
+  the straddlers blanked. Placements over the cleared cells are deleted, blocks torn by it are
+  erased, and the cursor moves to the left margin, as for any IL/DL.
+- **213.C2 check first:** on a one-row screen (`Buffer::new(w, 1)`), what xterm's `xtermScroll`
+  (SU, LF at the bottom) and `RevScroll` (SD, RI) do with `limit == 1`, against freminal's
+  `t >= b` returns. If they differ, the fix is in this subtask (same primitives); if they
+  agree, the Done note says so and 213.C2 closes.
+- **Tests (each fails before):** IL 1 and DL 1 on the bottom row, DECLRMM off, full margins and
+  partial margins; with a red background (default fill on the whole-row path, erase tag on the
+  confined one); a placement over the row is deleted. Guards: IL/DL one row above the bottom
+  unchanged; SU/SD unchanged.
+- **Verification:** as 213.3; `il`, `dl`, `il_m`, `dl_m`, `il_bot`, `dl_bot`.
+- **Stop:** as 213.3.
+
+#### 213.6 — Reference entries, changelog and fuzzing
+
+- **Scope:** `docs/vt/sequences/` entries that state the confinement rule: `csi-su`, `csi-sd`,
+  `csi-il`, `csi-dl`, `c1-ind`, `c1-ri`, `c1-nel`, `csi-decslrm`, `dec-mode-69`, `dec-mode-7`,
+  `dec-mode-45` (and the BCE concept page if it names the rule);
+  `changelog.d/` (one fragment); `fuzz/regressions/` only if a fixed path is not in the corpus.
+- **What:** each entry says "with DECLRMM on and margins narrower than the screen" where it
+  says "with DECLRMM on" today; IL and DL say the bottom row is cleared. The changelog
+  fragment covers: full-width margins scroll whole lines (wrapping, double-width rows and
+  images move with them); IL and DL on the bottom row of the region clear it; partial
+  margins on a full-screen region no longer push lines into scrollback.
+- **Verification:** `cargo xtask vt check`, `cargo xtask changelog check`,
+  `cargo xtask lint-markdown`; `fuzz-replay`; a 300 s pinned `multicell_ops` run.
+- **Stop:** report the entries changed and the fuzz result.
+
+#### 213.7 — Reviews and full gates
+
+- A spec-conformance review (xterm `xtermScroll`, `scrollInMargins`, `InsertLine`,
+  `DeleteLine`, `ScrnInsertLine`, `ScrnDeleteLine`) and an adversarial review of the branch
+  diff. Every finding is fixed or becomes a numbered cleanup entry with a home.
+- Full gates per the v0.13.4 brief, and the timed set on a quiet machine.
+
+### Cleanup entries (Task 213)
+
+- **213.C1 — a full-screen region ignores partial margins.**
+  - **Surface:** found at activation (probe). `handle_lf`'s full-screen fast path,
+    `wrap_landing_row`, `advance_row_for_wrap`, `can_line_feed_from_cursor_row` and
+    `scroll_keeps_row_widths` test only the region, never the margins.
+  - **Impact:** with DECLRMM on, partial margins and no DECSTBM region, LF and autowrap at
+    the bottom row scroll every column and push a row into scrollback. xterm moves only the
+    margin columns and saves nothing. Pre-existing.
+  - **Scope of fix, approach, verification:** 213.4.
+  - **Scheduling:** this task, 213.4.
+- **213.C2 — a one-row screen's scrolls.**
+  - **Surface:** the `t >= b` returns in `scroll_region_up_n`, `scroll_region_down_n` and the
+    `first >= last` returns in the scroll primitives.
+  - **Impact:** unknown until checked: on a one-row screen SU, SD, LF and RI may differ from
+    xterm, which clears (or saves) the one line.
+  - **Scope of fix, approach, verification:** 213.5 checks xterm first and fixes it there if
+    it differs.
+  - **Scheduling:** this task, 213.5.
+
+### Cross-lane notes (Task 213)
+
+- **Task 194 (Lane A, next):** pending wrap at the right margin interacts with the wrap paths
+  213.3 and 213.4 change (`wrap_landing_row`, `advance_row_for_wrap`); 194 starts from them.
+- **Task 142 (unscroll, `CSI + T`):** pulls lines back from scrollback; 213.4 changes when
+  lines enter scrollback (never with partial margins), which 142's tests should assume.
+- **Task 143 (DECCARA):** unaffected; rectangles do not scroll.
 
 ---
 
