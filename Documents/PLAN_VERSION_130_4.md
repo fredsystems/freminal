@@ -883,6 +883,8 @@ scripts' new form must be accepted end to end before the scripts emit it. Then 1
   foreign block. (b) extends a ruling, so it waits for the maintainer. *Verification:* the
   pinning test `osc133_foreign_blocks` (aid on `A` only) flips under (b). *Scheduled:* Task 145,
   after the maintainer rules; raised in the 145 lead's report. **Ruled (b), R145.12, 2026-12-21.**
+  **Done** in `4cf4a744` (`marker_target_index`; seed `osc133_aid_on_a_only`). Ir after it:
+  `osc133_foreign` 17,928,731 (was 17,952,918), `osc133_aid` 21,977,560 (was 21,918,590).
 - **145.C9 — "Open" meant `end_row` unset.** *Surface:* the final review (R6):
   `drop_alternate_marks` clears `end_row` on a block finished on the alternate screen, so the
   lookups (`innermost_open_index`, `remove_open_blocks`, `open_count`) saw a finished block as
