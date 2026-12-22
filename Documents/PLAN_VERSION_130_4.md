@@ -508,6 +508,24 @@ a later task needs it, and `freminal-state-representation` asks for the enum reg
   (b) Ignore `err=` and use only the positional code. **Recommendation: (a).** No new status
   variant is added: the GUI has nothing to show for a non-numeric error today.
 
+**Rulings (maintainer, 2026-12-21): every question as recommended.**
+
+- **R145.3 (Q145.1):** freminal's markers are recognised by an `aid` starting `freminal-`
+  (`aid=freminal-<shell pid>`).
+- **R145.4 (Q145.2):** a `D` closes the innermost open block whose `aid` equals its own, and every
+  open block opened after it; a foreign `D` without `aid` closes the innermost open foreign block.
+- **R145.5 (Q145.3):** an `A` after `C` with no `D` closes that block (and blocks nested in it)
+  with no exit code.
+- **R145.6 (Q145.3b):** that implicit close runs the input-reporting reset too.
+- **R145.7 (Q145.4):** RIS clears the latch and DECSTR keeps it; open foreign blocks are removed
+  when the latch turns on.
+- **R145.8 (Q145.5):** `N` and `I` are recognised; the fresh-line is deferred (145.C4, recorded
+  as `FUTURE_PLANS.md` B.25).
+- **R145.9 (Q145.6):** program status counts only an `A` or `N` with no `k` or `k=i` as a prompt
+  start.
+- **R145.10 (Q145.7):** `err=` is parsed: a number is the exit code, empty is success, anything
+  else finishes with no code.
+
 Decided here (no question): an `aid` longer than `MAX_FTCS_AID_LEN = 128` bytes, or not valid
 UTF-8, drops the whole marker with a payload-free debug line. The `aid` is program-supplied text
 stored in every block, up to the scrollback cap, so it gets a named cap with boundary tests
@@ -739,9 +757,11 @@ scripts' new form must be accepted end to end before the scripts emit it. Then 1
 - **145.C3 — `133;Z` warns.** *Surface:* the proposal's own fish example sends `Z` on shell exit,
   and freminal warns on it as unrecognised. *Impact:* log noise. *Fix:* consume `Z` at debug
   level with a `stub` entry. *Scheduled:* 145.3 and 145.8.
-- **145.C4 — Fresh-line (`L`, and on `A`/`N`).** Exists only if Q145.5 is ruled (b) or (c).
-  *Fix:* implement the proposal's fresh-line with its own tests and a visible-behaviour review.
-  *Scheduled:* a follow-up the maintainer numbers when ruling Q145.5.
+- **145.C4 — Fresh-line (`L`, and on `A`/`N`).** *Surface:* R145.8 defers it. *Impact:* a
+  prompt after output without a final newline starts mid-line (today's behaviour). *Fix:*
+  implement the proposal's fresh-line with its own tests and a visible-behaviour review.
+  *Scheduled:* `FUTURE_PLANS.md` B.25; it is not in v0.13.4 because it changes the cursor at
+  every prompt from every emitter and needs its own visible-behaviour pass.
 
 #### 145 — Cross-lane notes
 
