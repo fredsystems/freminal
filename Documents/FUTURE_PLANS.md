@@ -714,6 +714,39 @@ verified by the existing confinement tests, the `bench_region_scroll_declrmm` gr
 callgrind modes `su_m`, `sd_m`, `il_m`, `dl_m` and `lf_full_mi`, the line feed with the cursor
 inside the margins; `lf_full_m` starts outside them, does not scroll, and is only a control).
 
+### B.44 — Should DL at the Top of the Screen Save to the Scrollback (xterm)
+
+**Severity: Low** | **Reference: Task 142 (cleanup entry 142.C2)**
+
+xterm's `DeleteLine` (`util.c`) saves the deleted lines to the scrollback when the cursor is on
+the top row of a full-width scroll region whose top margin is the first row, on the main screen,
+and its `canSave` argument allows it. kitty's `screen_delete_lines` never saves, and freminal
+follows kitty: DL rotates the region and discards. Task 142 aligned SU, LF, IND, NEL and the
+autowrap with both terminals (they agree there); DL is where they differ.
+
+**Open question:** which terminal to follow. First confirm from xterm's `charproc.c` whether
+`CSI Ps M` reaches `DeleteLine` with `canSave` set, since an internal caller may be the only
+one that does. **Approach if xterm wins:** DL with the cursor on row 0 of a region that adjoins
+the scrollback becomes a save splice (`splice_below_region`) of the deleted count, as SU is.
+**Trigger:** a maintainer decision, or an application found to rely on either behaviour.
+**Scope:** Small (`delete_lines` in `freminal-buffer/src/buffer/lines.rs`, its tests, the
+`csi-dl` entry and a changelog fragment).
+
+### B.45 — Fuzz Command Blocks and Placements Through Row Splices
+
+**Severity: Low** | **Reference: Task 142 (cleanup entry 142.C4)**
+
+The `multicell_ops` target's differential oracle follows row content and prompt marks through
+every remap a scroll splice records, but it has no operation that creates a command block or an
+image placement, so the splice's remap of those two is pinned only by the deterministic
+equivalence test (`freminal-buffer/src/buffer/splice_remap_tests.rs`), not fuzzed.
+
+**Approach:** append extended operations (the 245 escape) that open and close a command block
+at the cursor and place a small image, and extend the oracle to check that each survivor sits
+on the content it was on. **Trigger:** the next task that adds `multicell_ops` operations
+(Tasks 193 and 220 are expected to), or a remap bug in either. **Scope:** Small (`fuzz/` only;
+seeds add golden lines, existing lines unchanged).
+
 ---
 
 ### A.2 — Split Panes

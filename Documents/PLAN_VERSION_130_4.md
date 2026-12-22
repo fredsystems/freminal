@@ -294,6 +294,43 @@ kitty's behaviour, read for behaviour only (clean room):
     first visible row's content.
   - **Status:** scheduled to Task 215 (R142.4).
 
+- **142.C2 — DL on the top row: xterm saves, kitty and freminal discard.**
+  - **Surface:** 142.10 spec-conformance review (R1).
+  - **Impact:** R142.3 cites xterm's `scroll_all_lines`, which covers SU, LF, IND, NEL and the
+    autowrap. xterm's `DeleteLine` has its own save path (cursor on row 0 of a full-width,
+    top-anchored region on the main screen, when `canSave`); kitty never saves on DL. freminal
+    follows kitty, unchanged by this task.
+  - **Scope of fix:** a decision; if xterm's rule is chosen, `delete_lines` and its tests.
+  - **Approach:** confirm the `CSI M` → `canSave` path in xterm's `charproc.c`, then decide.
+    The divergence is recorded in the `csi-dl` entry's internal notes now.
+  - **Verification:** the `csi-dl` entry states the behaviour; a test pins whichever rule.
+  - **Status:** scheduled to `FUTURE_PLANS.md` B.44 (needs a maintainer decision on which
+    terminal to follow; not in this task's rulings).
+
+- **142.C3 — a search corpus reply in flight across a renumbering is accepted.**
+  - **Surface:** 142.10 review fix S2 (GUI search translation).
+  - **Impact:** `step_corpus` accepts a corpus reply requested before a reflow or splice; its
+    row numbers are the old ones, so until the next refresh the matches can name the wrong rows
+    when the buffer extent happens to be unchanged. Pre-existing for resizes; splices make
+    renumbering per batch, so it is likelier now. Highlights only; nothing is written.
+  - **Scope of fix:** the GUI search corpus request/reply (`view_state.rs`, the corpus
+    request path).
+  - **Approach:** tag each corpus request with the reflow generation it was made at and
+    translate (or discard) a reply through `reflow_since` on arrival.
+  - **Verification:** a GUI test that issues a request, scrolls a top-anchored region, then
+    delivers the old reply and checks the match rows.
+  - **Status:** scheduled to Task 215, which reworks how GUI row anchors follow output.
+
+- **142.C4 — command blocks and placements are not fuzzed through splices.**
+  - **Surface:** 142.10 adversarial review (R5) and the oracle work that answered it.
+  - **Impact:** `multicell_ops` has no operation that creates either, so a remap bug for them
+    would be found only by the deterministic equivalence test, not by fuzzing.
+  - **Scope of fix:** `fuzz/` (two extended operations and the oracle).
+  - **Approach:** see `FUTURE_PLANS.md` B.45.
+  - **Verification:** a scratch-copy break-check of each part of `record_splice_remap` fires.
+  - **Status:** scheduled to `FUTURE_PLANS.md` B.45, triggered by the next task that adds
+    `multicell_ops` operations (193 and 220 are expected to).
+
 ### Design after the rulings (orchestrator, 2026-12-22)
 
 The row-number audit (142.0) is the evidence for each point.
@@ -4767,6 +4804,8 @@ resize.
 - Interaction with Task 211 and mouse reporting (a scrolled-back view with mouse reporting on).
 - 142.C1: an unscroll (`CSI Ps + T`) and a save from a top-anchored region renumber rows and
   move the window start; the anchored view follows them through the same `ReflowRemap`.
+- 142.C3: a search corpus reply requested before a reflow or splice arrives with the old row
+  numbers; tag requests with their reflow generation and translate the reply on arrival.
 
 **Verification.** Tests that a scrolled-back view stays on the same logical row through output,
 through eviction, and through a width-changing resize followed by output; a manual check in a
