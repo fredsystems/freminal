@@ -157,7 +157,7 @@ impl Buffer {
     /// Text sizing blocks that the range cuts are blanked in the copy.
     #[must_use]
     pub fn capture_visible_rows(&self, first: usize, last: usize) -> Option<CapturedRows> {
-        if first > last {
+        if first > last || last >= self.height {
             return None;
         }
         let mut cell_rows = Vec::with_capacity(last - first + 1);
@@ -239,6 +239,14 @@ impl Buffer {
             })
             .collect();
         blank_cut_blocks(&mut cell_rows);
+
+        // A block already on the screen that reaches into the rows about to be
+        // replaced would be left torn: its other rows would keep cells whose
+        // origin is gone. Erase such blocks whole, as a clear of those rows
+        // does. Blocks wholly inside the replaced rows go with the rewrite
+        // itself, and blocks wholly below are not touched.
+        let visible_start = self.visible_window_start(0);
+        self.erase_blocks_in_screen_rows(visible_start..visible_start + count);
 
         for (screen_row, (cells, captured)) in cell_rows.into_iter().zip(&rows.rows).enumerate() {
             let index = self.buffer_row_for_screen_row(screen_row);

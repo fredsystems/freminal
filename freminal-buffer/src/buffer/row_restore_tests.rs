@@ -531,3 +531,89 @@ fn a_blank_with_a_background_colour_is_content() {
 
     assert_eq!(buf.last_non_blank_screen_row(1), Some(1));
 }
+
+#[test]
+fn an_oversized_range_captures_nothing_without_allocating() {
+    let buf = Buffer::new(10, 4);
+    assert!(buf.capture_visible_rows(0, usize::MAX).is_none());
+    assert!(buf.capture_visible_rows(0, usize::MAX / 2).is_none());
+    assert!(buf.capture_visible_rows(3, 4).is_none());
+}
+
+#[test]
+fn a_range_ending_on_the_last_screen_row_still_captures() {
+    let mut buf = Buffer::new(10, 4);
+    for _ in 0..3 {
+        write(&mut buf, "x");
+        next_line(&mut buf);
+    }
+    write(&mut buf, "y");
+
+    let captured = buf.capture_visible_rows(0, 3).unwrap();
+
+    assert_eq!(captured.row_count(), 4);
+}
+
+/// A buffer with the two-by-two block on rows `top` and `top + 1`.
+fn buffer_with_block_at(top: usize) -> Buffer {
+    let mut buf = Buffer::new(10, 6);
+    for _ in 0..4 {
+        write(&mut buf, "ab");
+        next_line(&mut buf);
+    }
+    for (offset, cells) in two_by_two_block().into_iter().enumerate() {
+        buf.rows[top + offset].clear();
+        for cell in cells {
+            buf.rows[top + offset].cells_mut_push(cell);
+        }
+    }
+    buf
+}
+
+#[test]
+fn restoring_over_the_top_of_a_block_erases_the_rest_of_it() {
+    let mut source = Buffer::new(10, 6);
+    write(&mut source, "new");
+    let captured = source.capture_visible_rows(0, 0).unwrap();
+    let mut buf = buffer_with_block_at(0);
+    assert_eq!(
+        block_cells_in(&buf, 1),
+        2,
+        "setup: the block spans rows 0-1"
+    );
+
+    assert_eq!(buf.restore_rows_at_top(&captured), RestoreOutcome::Restored);
+
+    assert_eq!(row_text(&buf, 0), "new");
+    assert_eq!(block_cells_in(&buf, 0), 0);
+    assert_eq!(block_cells_in(&buf, 1), 0, "no orphan cells of the block");
+}
+
+#[test]
+fn a_block_wholly_below_the_restored_rows_is_untouched() {
+    let mut source = Buffer::new(10, 6);
+    write(&mut source, "new");
+    let captured = source.capture_visible_rows(0, 0).unwrap();
+    let mut buf = buffer_with_block_at(2);
+
+    assert_eq!(buf.restore_rows_at_top(&captured), RestoreOutcome::Restored);
+
+    assert_eq!(block_cells_in(&buf, 2), 2);
+    assert_eq!(block_cells_in(&buf, 3), 2);
+}
+
+#[test]
+fn a_block_wholly_inside_the_restored_rows_is_replaced() {
+    let mut source = Buffer::new(10, 6);
+    write(&mut source, "one");
+    next_line(&mut source);
+    write(&mut source, "two");
+    let captured = source.capture_visible_rows(0, 1).unwrap();
+    let mut buf = buffer_with_block_at(0);
+
+    assert_eq!(buf.restore_rows_at_top(&captured), RestoreOutcome::Restored);
+
+    assert_eq!(row_text(&buf, 0), "one");
+    assert_eq!(row_text(&buf, 1), "two");
+    assert_eq!(block_cells_in(&buf, 0) + block_cells_in(&buf, 1), 0);
+}

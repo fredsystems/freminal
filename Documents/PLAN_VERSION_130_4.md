@@ -1422,6 +1422,27 @@ re-planned, keeping their numbers.
   character starts a continuation row; a short line comes back `Settled`. Review note kept, not
   changed: the auto-wrap mode after the restore is the reset's (on), documented on
   `restore_prompt_after_reset`.
+- **181.C2 — `capture_visible_rows` sized its copy before checking the range.** *Found:* PR #698
+  review (CodeRabbit). Both vectors were allocated from `last - first + 1` before any row was
+  checked against the screen, so `(0, usize::MAX)` overflowed (a panic in debug, a wrap in
+  release) and `(0, usize::MAX / 2)` asked for a huge allocation before returning `None`.
+  *Impact:* public buffer API only; the handler's capture passes rows that exist on screen.
+  *Fix:* reject `last >= height` with `first > last`, before allocating. *Verification:*
+  `an_oversized_range_captures_nothing_without_allocating` (panicked with overflow before the
+  fix), `a_range_ending_on_the_last_screen_row_still_captures`. **Fixed** (commit below).
+- **181.C3 — `restore_rows_at_top` could tear a text sizing block already on screen.** *Found:*
+  PR #698 review (CodeRabbit). Only the incoming rows' blocks were reconciled, so a block taller
+  than the replaced rows kept its lower rows with no origin ("a block is stored whole or not at
+  all"). *Impact:* public buffer API only: Reset Terminal restores into the single fresh row RIS
+  leaves, and the `terminal_state` fuzz target does the same, so neither reaches it; the
+  `multicell_ops` oracle checks whole blocks but never calls the restore, and
+  `debug_assert_invariants` does not check it. *Fix:* erase every tall block touching the
+  replaced rows first, with the helper ED 2 uses (`erase_blocks_in_screen_rows`). *Verification:*
+  `restoring_over_the_top_of_a_block_erases_the_rest_of_it` (failed before the fix),
+  `a_block_wholly_below_the_restored_rows_is_untouched`,
+  `a_block_wholly_inside_the_restored_rows_is_replaced`. No fuzz change: the paths that can
+  reach the method in production are fuzzed; the API contract is pinned by these tests.
+  **Fixed** (commit below).
 
 ---
 
