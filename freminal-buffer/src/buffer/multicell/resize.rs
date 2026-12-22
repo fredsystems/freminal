@@ -79,6 +79,12 @@ fn block_runs(row_idx: usize, row: &Row, runs: &mut Vec<BlockRun>) {
 /// Blank `run` and, when it starts at its block's left edge, the block's
 /// other rows that still hold it. Rows are the whole of the grid, scrollback
 /// included: a resize leaves no torn block anywhere.
+///
+/// A row of the block's span with no block mark holds no block cell, so there
+/// is nothing on it to blank and it is not touched. That matters in
+/// scrollback: a block whose top row scrolled off the screen can have lost its
+/// lower rows to a scroll, and a row that took their place may be compressed.
+/// Every marked row the caller passes must already be decompressed.
 fn blank_run_and_block(rows: &mut [Row], run: BlockRun, tag: &FormatTag) {
     rows[run.row].blank_cells(run.start..run.start + run.len, tag);
     if run.first.dx() != 0 {
@@ -94,6 +100,9 @@ fn blank_run_and_block(rows: &mut [Row], run: BlockRun, tag: &FormatTag) {
         }
         if row_idx >= rows.len() {
             break;
+        }
+        if rows[row_idx].blocks() == RowBlocks::Absent {
+            continue;
         }
         let Some(row_geometry) = u8::try_from(offset)
             .ok()
@@ -332,6 +341,51 @@ mod tests {
         buf.insert_multicells(scaled(2), &[block(b'a', 1), block(b'Z', 1)], Irm::Replace);
         assert_eq!(block_cells_held(&buf), 8);
         buf
+    }
+
+    /// A 20-column, 4-row buffer whose first row holds the top of a block 3
+    /// rows tall while its two lower rows are blank, as a scroll leaves a
+    /// block that straddled the top of the screen; the rows are then pushed
+    /// into scrollback and the two lower rows compressed.
+    fn compressed_scrollback_with_a_block_missing_its_lower_rows() -> Buffer {
+        let mut buf = Buffer::new(20, 4).with_scrollback_limit(1000);
+        buf.insert_multicells(scaled(3), &[block(b'a', 1)], Irm::Replace);
+        assert_eq!(buf.rows[2].blocks(), RowBlocks::Tall);
+        for lower in [1, 2] {
+            let mut row = Row::new(20);
+            row.blank_cells(0..20, &FormatTag::default());
+            buf.rows[lower] = row;
+            buf.rows.cache_mut()[lower] = None;
+        }
+        buf.set_cursor_pos(Some(0), Some(3));
+        for _ in 0..600 {
+            buf.handle_lf();
+            buf.handle_cr();
+            buf.insert_text(&[TChar::Ascii(b'x'); 10]);
+        }
+        let _ = buf.compact_idle_scrollback(usize::MAX);
+        // The block's top row stays out of the compressed run, so restoring it
+        // does not restore the rows below it.
+        buf.rows[0].ensure_live();
+        let _ = buf.compress_idle_scrollback(usize::MAX);
+        assert!(!buf.rows[0].is_evicted());
+        assert!(
+            buf.rows[2].is_evicted(),
+            "the replaced lower rows are compressed"
+        );
+        buf
+    }
+
+    #[test]
+    fn a_resize_erases_a_scrolled_off_block_whose_lower_rows_are_compressed() {
+        let mut buf = compressed_scrollback_with_a_block_missing_its_lower_rows();
+        // Too short for the block: it is erased, and the rows that no longer
+        // hold it are left as they are.
+        let _ = buf.set_size(20, 2, 0);
+        let len = buf.rows.len();
+        buf.ensure_decompressed(0..len);
+        assert_eq!(block_cells_held(&buf), 0);
+        assert_marks_cover_cells(&buf);
     }
 
     #[test]
