@@ -504,7 +504,7 @@ impl Buffer {
             return;
         };
         let row = self.cursor_row_number();
-        if let Some(block) = self.command_blocks.iter_mut().nth(index)
+        if let Some(block) = self.command_blocks.get_mut(index)
             && block.command_start_row.is_none()
         {
             block.command_start_row = Some(row);
@@ -524,7 +524,7 @@ impl Buffer {
             return;
         };
         let row = self.cursor_row_number();
-        if let Some(block) = self.command_blocks.iter_mut().nth(index)
+        if let Some(block) = self.command_blocks.get_mut(index)
             && block.output_start_row.is_none()
         {
             block.output_start_row = Some(row);
@@ -545,10 +545,11 @@ impl Buffer {
         let row = self.cursor_row_number();
         let now = SystemTime::now();
         let mut finished = Vec::new();
-        for (position, block) in self.command_blocks.iter_mut().enumerate() {
-            if position < index || block.end_row.is_some() {
+        for (offset, block) in self.command_blocks.tail_mut(index).enumerate() {
+            if block.end_row.is_some() {
                 continue;
             }
+            let position = index + offset;
             block.end_row = Some(row);
             block.exit_code = if position == index { exit_code } else { None };
             block.finished_at = Some(now);

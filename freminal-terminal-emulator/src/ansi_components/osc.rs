@@ -6,7 +6,8 @@
 use crate::ansi::{ParserOutcome, PrevByte, parse_param_as};
 use crate::ansi_components::tracer::{Decimal, lossy_sequence_for_log_bounded};
 use freminal_common::buffer_states::ftcs::{
-    FtcsMarker, MAX_FTCS_ITEMS, is_known_ftcs_marker, is_primary_prompt_start, parse_ftcs_params,
+    FtcsMarker, MAX_FTCS_ITEMS, PromptKind, is_known_ftcs_marker, is_primary_prompt_start,
+    parse_ftcs_params,
 };
 use freminal_common::buffer_states::osc::{AnsiOscToken, AnsiOscType, OscTarget, UrlResponse};
 use freminal_common::buffer_states::program_status::{
@@ -925,11 +926,22 @@ fn handle_osc_ftcs(raw_params: &[u8], output: &mut Vec<TerminalOutput>) {
     // A new primary prompt from any emitter ends in-flight program-status
     // records; a secondary or continuation prompt does not. The signal is
     // pushed first and carries nothing.
-    if is_primary_prompt_start(body) {
+    // The parsed marker answers this for every body that parses; only a body
+    // that does not (an `A` whose identifier is unusable still starts a
+    // prompt) needs the separate scan.
+    let parsed = parse_ftcs_params(body);
+    let starts_primary_prompt = match &parsed {
+        Some(FtcsMarker::PromptStart { kind, .. } | FtcsMarker::NewCommand { kind, .. }) => {
+            *kind == PromptKind::Initial
+        }
+        Some(_) => false,
+        None => is_primary_prompt_start(body),
+    };
+    if starts_primary_prompt {
         output.push(TerminalOutput::OscResponse(AnsiOscType::PromptStartSeen));
     }
 
-    match parse_ftcs_params(body) {
+    match parsed {
         // Fresh-line and kitty prompt marks have no effect here.
         Some(FtcsMarker::FreshLine | FtcsMarker::KittyPromptMark) => {
             tracing::debug!("OSC 133: marker without an effect ignored");
@@ -1471,6 +1483,18 @@ mod tests {
                 "{seq:?} must not signal a prompt start"
             );
         }
+    }
+
+    #[test]
+    fn osc133_prompt_start_signal_survives_an_unusable_identifier() {
+        // The marker does not parse (identifier over the cap), but a primary
+        // prompt start is still a prompt start and signals it; a secondary
+        // one does not.
+        let over = "a".repeat(freminal_common::buffer_states::ftcs::MAX_FTCS_AID_LEN + 1);
+        let primary = feed_osc(format!("133;A;aid={over}\x07").as_bytes());
+        assert_eq!(primary, [prompt_start_seen()]);
+        let secondary = feed_osc(format!("133;A;k=s;aid={over}\x07").as_bytes());
+        assert!(secondary.is_empty(), "{secondary:?}");
     }
 
     #[test]

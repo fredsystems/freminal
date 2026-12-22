@@ -138,14 +138,26 @@ impl CommandBlockLog {
         self.touch();
     }
 
-    /// Mutable iteration. The generation advances up front, because the caller
-    /// may edit any block it visits. Callers are the OSC 133 marker handlers,
-    /// which run once per shell prompt cycle.
-    pub(in crate::buffer) fn iter_mut(
+    /// Mutable access to the block at `index`, without visiting the ones
+    /// before it. The generation advances up front, because the caller may
+    /// edit the block, and even when `index` is out of range. Callers are the
+    /// OSC 133 marker handlers, which run once per shell prompt cycle.
+    pub(in crate::buffer) fn get_mut(&mut self, index: usize) -> Option<&mut CommandBlock> {
+        self.touch();
+        self.blocks.get_mut(index)
+    }
+
+    /// Mutable iteration over the blocks from `start` to the newest, without
+    /// walking the ones before it. The generation advances up front, because
+    /// the caller may edit any block it visits. A `start` past the end yields
+    /// nothing.
+    pub(in crate::buffer) fn tail_mut(
         &mut self,
+        start: usize,
     ) -> std::collections::vec_deque::IterMut<'_, CommandBlock> {
         self.touch();
-        self.blocks.iter_mut()
+        let start = start.min(self.blocks.len());
+        self.blocks.range_mut(start..)
     }
 }
 
@@ -219,15 +231,42 @@ mod tests {
     }
 
     #[test]
-    fn iter_mut_advances_the_generation() {
+    fn tail_mut_from_the_start_advances_the_generation() {
         let mut log = CommandBlockLog::new();
         log.push_back(block("a"));
         let before = log.generation();
-        for b in log.iter_mut() {
+        for b in log.tail_mut(0) {
             b.exit_code = Some(3);
         }
         assert_ne!(log.generation(), before);
         assert_eq!(log.front().unwrap().exit_code, Some(3));
+    }
+
+    #[test]
+    fn get_mut_and_tail_mut_advance_the_generation_and_reach_only_their_blocks() {
+        let mut log = CommandBlockLog::new();
+        for aid in ["a", "b", "c"] {
+            log.push_back(block(aid));
+        }
+
+        let before = log.generation();
+        log.get_mut(1).unwrap().exit_code = Some(1);
+        assert_ne!(log.generation(), before);
+        assert_eq!(log[1].exit_code, Some(1));
+
+        let before = log.generation();
+        assert!(log.get_mut(9).is_none());
+        assert_ne!(log.generation(), before);
+
+        let before = log.generation();
+        for b in log.tail_mut(1) {
+            b.exit_code = Some(7);
+        }
+        assert_ne!(log.generation(), before);
+        assert_eq!(log[0].exit_code, None);
+        assert_eq!(log[1].exit_code, Some(7));
+        assert_eq!(log[2].exit_code, Some(7));
+        assert_eq!(log.tail_mut(99).count(), 0);
     }
 
     #[test]
@@ -256,8 +295,11 @@ mod tests {
         assert!(log.changed_since_checkpoint(), "retain_mut");
 
         log.checkpoint();
-        let _ = log.iter_mut().count();
-        assert!(log.changed_since_checkpoint(), "iter_mut");
+        let _ = log.tail_mut(0).count();
+        assert!(log.changed_since_checkpoint(), "tail_mut");
+        log.checkpoint();
+        let _ = log.get_mut(0);
+        assert!(log.changed_since_checkpoint(), "get_mut");
 
         log.checkpoint();
         log.clear();
