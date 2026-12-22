@@ -965,8 +965,10 @@ scripts' new form must be accepted end to end before the scripts emit it. Then 1
   backed out: bash 3.2.57's readline does not treat raw `\001`/`\002` in PS1 as zero-width (a
   pty run with a 40-character line scrolls early), so the raw form needs a version gate whose
   cut-off (where `\[` starts printing literally with `promptvars` off) is between 4.4.18 and
-  5.3.20 and has not been tested. *Scheduled:* Task 181 (Lane E, shell scripts): subtask 181.4
-  (cut-off found at activation: 5.3; see Q181.7).
+  5.3.20 and has not been tested. *Closed as not a bug* (R181.8, 2026-12-22): the cause is a
+  bash built without readline (nixpkgs' plain `bash`, used by the dev shell), not bash 5.3;
+  unpatched 5.3.0, 5.3 with all 20 official patches and `bashInteractive` 5.3p20 decode the
+  brackets. See Task 181.4.
 - **145.C14 — Parent-aid strip tests failed when the shell's pid began with `111`.** *Surface:*
   one unexplained `zsh_strip_removes_old_and_new_wrap_only` failure in the PR #692 fix round.
   `assert_one_current_wrap` asserted that the prompt does not contain `freminal-111` (the
@@ -1173,6 +1175,10 @@ integration, or a program running) the reset is exactly today's.
 - **R181.6 — Q181.6: modes stay reset; documented.** Orchestrator, as recommended.
 - **R181.7 — Q181.7: gate 145.C13 on `BASH_VERSINFO` 5.3 or later with `promptvars` off, after
   confirming unpatched 5.3.0 behaves as 5.3.20.** Orchestrator, as recommended.
+- **R181.8 — Q181.8: withdraw 181.4; close 145.C13 as not a bug.** Orchestrator ruling,
+  2026-12-22. The literal `\[`/`\]` comes from a bash built without readline, which is no
+  interactive bash: unpatched 5.3.0, upstream 5.3 with all 20 official patches, and nixpkgs'
+  `bashInteractive` 5.3p20 all decode them. R181.7's gate is therefore not implemented.
 
 #### 181 — Premise check for R181.1 (2026-12-22)
 
@@ -1222,10 +1228,15 @@ harness is `/tmp/opencode/t181/restore_premise.py` (scratch, not in the repo).
   an `@P` probe: the probe tests a related but different behaviour. 181.4 confirms 5.3.0 behaves
   as 5.3.20.
 
+- **Q181.8 — 181.4 after the C13 finding.** *Recommendation:* withdraw 181.4 and close 145.C13
+  with the finding: no interactive bash with a line editor shows the problem, and a raw
+  `\001`/`\002` wrap in a readline-less bash would print those bytes itself. The version gate
+  of R181.7 would also have been wrong (it keys on 5.3, and the cause is the build).
+  Orchestrator's call, since it changes R181.7.
+
 #### 181 — Subtasks
 
-Order: 181.1 → 181.2 → 181.3 → 181.5 (mechanism, needs Q181.1 = (a)); 181.4 is independent of
-them and may run first; 181.6 last. If Q181.1 is (b) or (c), 181.1–181.3 are withdrawn and
+Order: 181.1 → 181.2 → 181.3 → 181.5 → 181.6 (181.4 withdrawn, R181.8). If Q181.1 is (b) or (c), 181.1–181.3 are withdrawn and
 re-planned, keeping their numbers.
 
 ##### 181.1 — Buffer: copy visible rows out and back in
@@ -1286,7 +1297,7 @@ re-planned, keeping their numbers.
 - **Prohibitions:** the reset bytes and their order do not change.
 - **Stop:** the capture or restore needs the GUI thread (it must stay on the PTY thread).
 
-##### 181.4 — bash 5.3: the prompt wrap with `promptvars` off (145.C13)
+##### 181.4 — bash 5.3: the prompt wrap with `promptvars` off (145.C13) — withdrawn (R181.8)
 
 - **Scope:** `shell-integration/bash/freminal-init.bash`; `freminal/src/shell_integration.rs`
   (version constant); `freminal/src/shell_integration/marker_tests.rs`.
@@ -1302,6 +1313,13 @@ re-planned, keeping their numbers.
   Build bash 5.3.0 (unpatched, GPG-checked) and confirm it behaves as 5.3.20.
 - **Verification:** `cargo xtask test`; clippy; shellcheck; the marker tests under each bash.
 - **Stop:** 5.3.0 differs from 5.3.20, or the raw form is not zero-width on 5.3 (report).
+- **Held (2026-12-22): the stop fired, and the premise is wrong.** Unpatched 5.3.0 decodes
+  `\[`/`\]` with `promptvars` off, and so does upstream 5.3 with all 20 official patches built
+  from source (every patch GPG-checked). The literal brackets come from nixpkgs' plain `bash`
+  5.3p20, which is built **without readline**; nixpkgs' `bashInteractive` 5.3p20 (with
+  readline) decodes them like every other version. So 145.C13 is not a bash 5.3 change: it shows
+  only in a bash with no line editor and `promptvars` off. The dev shell's `bash` is that
+  readline-less build. See Q181.8.
 
 ##### 181.5 — Docs and changelog
 
