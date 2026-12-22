@@ -1,17 +1,27 @@
 family = "csi"
 mnemonic = "XTPOPCOLORS"
 name = "Pop Colours From Stack"
-syntax = "CSI Ps # Q"
-status = "missing"
-summary = "Not supported; freminal does not recognise this sequence."
-description = "In xterm and kitty, this pops the top of the colour stack and restores the dynamic and ANSI palette colours."
-internal_notes = """
-Status confirmed per the 183.10 audit (R183.10: unrouted CSI is `missing`).
-`dispatch_csi`'s group match has no `(CsiPrefix::None, CsiIntermediate::Hash)`
-arm, so it falls to the outer `_ => None` (csi_dispatch.rs:99), and
-`warn_unhandled` logs and drops it (csi_dispatch.rs:102-105). No arm is
-specific to this sequence, so `stub` does not apply.
-"""
+syntax = "CSI Ps ; … # Q"
+status = "done"
+summary = "Restores the colours saved on top of the colour stack, or from a numbered slot."
+description = '''
+With no parameter or 0 it pops the top of the colour stack and restores the
+palette and dynamic colour overrides saved there; a pop on an empty stack does
+nothing. With a parameter from 1 to 10 it restores that slot without moving the
+stack pointer, and does nothing if the slot was never filled. Several
+parameters are applied one after another, an empty parameter counts as 0, a
+parameter over 10 is ignored, and at most 16 parameters are examined. A
+parameter that is not a plain number makes the whole sequence ignored.
+A pop keeps the stored entry in its slot. Colours saved at their default follow
+the theme current at the restore.
+'''
+internal_notes = '''
+Routed through the `Hash` arm of `dispatch_csi` into
+`ansi_components/csi_commands/xtcolors.rs` (`TerminalOutput::PopColors`) and
+handled in `terminal_handler/color_stack.rs`. The restore goes through
+`ColorState`'s mutators with effective-change invalidation, so a pop that
+changes nothing keeps the same resolved `Arc`.
+'''
 
 [[reference]]
 source = "xterm-ctlseqs"
@@ -20,7 +30,3 @@ anchor = "h4-Functions-using-CSI-_-ordered-by-the-final-character-lparen-s-rpare
 [[reference]]
 source = "kitty-color-stack"
 anchor = "saving-and-restoring-colors"
-
-[gap]
-importance = "low"
-planned = "v0.13.4"

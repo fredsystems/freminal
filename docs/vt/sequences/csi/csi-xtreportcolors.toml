@@ -2,16 +2,21 @@ family = "csi"
 mnemonic = "XTREPORTCOLORS"
 name = "Report Colour Stack"
 syntax = "CSI # R"
-status = "missing"
-summary = "Not supported; freminal does not recognise this sequence."
-description = "In xterm and kitty, this reports the current entry on the colour-palette stack and how many entries it holds."
-internal_notes = """
-Status confirmed per the 183.10 audit (R183.10: unrouted CSI is `missing`).
-`dispatch_csi`'s group match has no `(CsiPrefix::None, CsiIntermediate::Hash)`
-arm, so it falls to the outer `_ => None` (csi_dispatch.rs:99), and
-`warn_unhandled` logs and drops it (csi_dispatch.rs:102-105). No arm is
-specific to this sequence, so `stub` does not apply.
-"""
+status = "done"
+summary = "Reports the current position on the colour stack and how many entries it holds."
+description = '''
+Replies `CSI idx ; count # Q`, where `count` is the number of entries on the
+stack and `idx` is the index of the top entry (`count` minus one, or 0 when the
+stack is empty). This is the form xterm's documentation and kitty describe;
+xterm's own source sends a different layout, which freminal does not copy.
+Parameters are ignored.
+'''
+internal_notes = '''
+Routed through the `Hash` arm of `dispatch_csi` into
+`ansi_components/csi_commands/xtcolors.rs` (`TerminalOutput::ReportColorStack`)
+and answered by `terminal_handler/color_stack.rs` through `write_csi_response`,
+so the reply follows S8C1T and keeps stream order before a following DA1.
+'''
 
 [[reference]]
 source = "xterm-ctlseqs"
@@ -20,7 +25,3 @@ anchor = "h4-Functions-using-CSI-_-ordered-by-the-final-character-lparen-s-rpare
 [[reference]]
 source = "kitty-color-stack"
 anchor = "saving-and-restoring-colors"
-
-[gap]
-importance = "low"
-planned = "v0.13.4"

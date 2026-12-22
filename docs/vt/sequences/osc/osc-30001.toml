@@ -1,19 +1,29 @@
 family = "osc"
 name = "Kitty Push Colors Onto Stack"
 syntax = "OSC 30001 ST"
-status = "missing"
-summary = "Not implemented: saving the current color theme onto a stack has no effect."
+status = "done"
+summary = "Saves the current colors on the color stack."
 concepts = ["osc-parsing"]
 description = '''
-Kitty's original (pre-xterm) color-stack push, saving the default
-foreground, background, selection and cursor colors and the 256-color
-ANSI table so a full-screen app can restore the user's theme on exit.
+Kitty's color-stack push, so a full-screen program can restore the user's
+colors when it exits. It does the same as `CSI # P` with no parameter: the
+current palette and dynamic color overrides (default foreground and
+background, selection, cursor, the text under the cursor and the visual bell)
+go on the top of a stack of ten. What is saved is the overrides, not the
+resulting colors, so a color that was at its default when saved follows the
+theme in effect when it is restored. A push onto a full stack is ignored.
+The stack is shared by the main and alternate screens of a pane and is cleared
+by a full reset (RIS); a soft reset (DECSTR) keeps it.
+'''
+internal_notes = '''
+Parsed to `AnsiOscType::PushColors` (`ansi_components/osc.rs`, allowlisted as a
+structural OSC in `ansi_components/tracer.rs` because it has no body) and
+handled by `TerminalHandler::push_colors` in `terminal_handler/color_stack.rs`,
+on the same `ColorStack` as `CSI # P`. The stack lives beside `ColorState`;
+`reset.rs` clears it on a hard reset and keeps it on a soft one. kitty drops the
+oldest entry on a full stack, freminal ignores the push (as xterm does).
 '''
 
 [[reference]]
 source = "kitty-color-stack"
 anchor = "saving-and-restoring-colors"
-
-[gap]
-importance = "low"
-planned = "v0.13.4"

@@ -695,6 +695,17 @@ ramp. Bell damage is unchanged.
 
 #### 144.10 — Docs
 
+**Done (2026-12-22).**
+
+- The six entries are updated: OSC 21 is `partial` (the transparent colours wait for Task 225),
+  and the other five are `done`.
+- Also updated: OSC 12/17/19, RIS and DECSTR.
+- `KITTY_PROTOCOL_REFERENCE.md` has a new colour-control section and an updated roadmap row.
+  `docs/kitty-protocols.md` is updated, and the changelog fragment is
+  `kitty-color-control.toml`.
+- Every published claim was checked against the code. Seven mismatches were fixed in review,
+  including the dynamic bell, the cursor-text conditions and the parameter rules.
+
 - **Scope:** `docs/vt/sequences/osc/osc-21.toml`, `osc-30001.toml`, `osc-30101.toml`,
   `docs/vt/sequences/csi/csi-xtpushcolors.toml`, `csi-xtpopcolors.toml`,
   `csi-xtreportcolors.toml`, the regenerated `Documents/ESCAPE_SEQUENCE_*.md`,
@@ -798,6 +809,19 @@ ramp. Bell damage is unchanged.
     seeds and regressions, recorded from the target before the move, shows the decoding is
     unchanged.
   - **Status:** fixed (`test: 144.C5`).
+- **144.C6 — DECSTR's entry said the palette survives.**
+  - **Found:** in 144.10. `csi-decstr.toml` said DECSTR leaves the palette alone, but
+    `reset_colors` resets the OSC 4 palette on both kinds of reset. This predates the task.
+  - **Fix:** the description now matches `reset.rs`: the palette is reset, and the OSC 10–19
+    and OSC 21 overrides and the colour stack are kept.
+  - **Verification:** `vt check`.
+  - **Status:** fixed in 144.10.
+- **144.C7 — BEL's entry described only a tab-bar flash.**
+  - **Found:** in 144.10. `c0-bel.toml` did not describe the pane flash overlay, the `[bell]`
+    modes or the attention request, and carried stale line numbers. This predates the task.
+  - **Fix:** the entry is rewritten from the code, including the OSC 21 `visual_bell` tint.
+  - **Verification:** `vt check`.
+  - **Status:** fixed in 144.10.
 
 ## Task 225 — Transparent Background Colours at Their Own Opacity (stub, v0.13.4)
 

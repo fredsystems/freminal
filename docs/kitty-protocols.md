@@ -22,7 +22,7 @@ Each section links to the generated reference for the sequence, which lists the 
 | Text sizing (OSC 66)               | Works             |
 | File transfer (OSC 5113)           | Works with limits |
 | Clipboard (OSC 5522)               | Works with limits |
-| Colour control (OSC 21)            | Not supported     |
+| Colour control (OSC 21)            | Works with limits |
 | Multiple cursors                   | Works             |
 | Unscroll                           | Not supported     |
 | DECCARA                            | Not supported     |
@@ -284,13 +284,23 @@ A program can ask to be told about pastes instead of receiving the pasted text (
 
 Where only text can be reached, a program that writes another type is told the clipboard cannot hold it, and a read leaves non-text types out. A program that asks for the PRIMARY selection where there is none is told it is not supported. The macOS and Windows backends have not been run on those systems by the freminal developers yet; if something does not behave as described, please [open an issue](https://github.com/fredsystems/freminal/issues).
 
+## Colour control
+
+Programs can set, reset and query freminal's colours with [OSC 21](/docs/vt/osc-21/), one sequence that names the colours instead of numbering them. The keys are palette entries `0` to `255`, `foreground`, `background`, `selection_background`, `selection_foreground`, `cursor`, `cursor_text` and `visual_bell`:
+
+```sh
+printf '\e]21;foreground=?;cursor_text=#101010\e\\'
+```
+
+Freminal answers a query with `rgb:rr/gg/bb`. A key without a single colour is answered with nothing after the equals sign, and a key freminal does not know comes back as `unknown=` followed by its name in base64. An empty value (`selection_background=`) makes the colour dynamic: selected text is drawn in reverse video, the cursor takes the colour of the text under it, and the text under the cursor takes the cell's background. A dynamic `visual_bell` keeps the usual flash, and a colour you set tints it. The text under the cursor changes colour only while the cursor is a focused, visible, solid block: a bar or underline cursor, an unfocused cursor, a blinking cursor in its off phase, and a cursor over scaled text leave it alone. With no `cursor_text` set, the text keeps its own colour.
+
+A full-screen program can save the user's colours and put them back when it exits, with kitty's [OSC 30001](/docs/vt/osc-30001/) and [OSC 30101](/docs/vt/osc-30101/) or xterm's [XTPUSHCOLORS](/docs/vt/csi-xtpushcolors/), [XTPOPCOLORS](/docs/vt/csi-xtpopcolors/) and [XTREPORTCOLORS](/docs/vt/csi-xtreportcolors/). The stack holds ten entries and is shared by a pane's main and alternate screens. It saves the changes a program made, so a colour you never changed follows your theme when it is restored. A push onto a full stack is ignored. A full reset (RIS) clears the stack and every colour change. A soft reset (DECSTR) puts the palette back but keeps the other colour changes and the stack. A push or pop applies each number it is given, in order, and ignores a number above 10; a number that is not plain digits makes the whole sequence ignored.
+
+Limits: freminal does not draw `transparent_background_color1` to `transparent_background_color7`, so it answers them as unknown and does not save them. Kitty's own window-chrome keys such as `url_color` are answered as unknown too, and setting a palette entry to an empty value is ignored. A request is limited to 16 KiB and 512 fields.
+
 ## Not supported
 
 For each protocol below, freminal does not act on the sequence: it is consumed, and nothing is shown or replied.
-
-### Colour control (OSC 21) and the colour stack
-
-Setting or querying named colours with OSC 21 has no effect, and neither does kitty's colour stack ([OSC 30001](/docs/vt/osc-30001/), [OSC 30101](/docs/vt/osc-30101/) and [XTPUSHCOLORS](/docs/vt/csi-xtpushcolors/)). The ordinary xterm colour sequences, such as [OSC 4](/docs/vt/osc-4/) and [OSC 10](/docs/vt/osc-10/), work. See [OSC 21](/docs/vt/osc-21/).
 
 ### Unscroll and DECCARA
 
