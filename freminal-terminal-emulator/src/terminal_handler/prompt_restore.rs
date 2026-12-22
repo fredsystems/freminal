@@ -36,6 +36,7 @@ use freminal_buffer::{
 use freminal_common::buffer_states::{
     buffer_type::BufferType,
     ftcs::{FtcsState, MarkerKey, MarkerOrigin, ShellIntegrationPresence},
+    modes::declrmm::Declrmm,
 };
 
 use super::TerminalHandler;
@@ -107,6 +108,8 @@ impl TerminalHandler {
     ///
     /// - the primary screen is active (on the alternate screen a program owns
     ///   the display, not a shell prompt);
+    /// - the scroll region is the whole screen and left/right margins are off
+    ///   (inside a region the prompt's rows are not where its row numbers say);
     /// - the innermost open command block has not reached `C`;
     /// - the block's first row is on the visible screen and the cursor is at
     ///   or below it.
@@ -119,6 +122,14 @@ impl TerminalHandler {
         if self.buffer.kind() != BufferType::Primary {
             return None;
         }
+        // Inside a scroll region the rows do not follow the scroll the way the
+        // block's row numbers do, so which rows make up the prompt is a guess.
+        let last_row = self.buffer.terminal_height().saturating_sub(1);
+        if self.buffer.scroll_region() != (0, last_row)
+            || self.buffer.is_declrmm_enabled() == Declrmm::Enabled
+        {
+            return None;
+        }
         let block = self
             .buffer
             .command_blocks()
@@ -128,7 +139,13 @@ impl TerminalHandler {
         if block.output_start_row.is_some() {
             return None;
         }
-        let phase = if block.command_start_row.is_some() {
+        // The phase follows the translated offset: a `B` that arrived above
+        // the prompt's first row has no place in the restored rows, so the
+        // prompt comes back without it.
+        let command_start_row = block
+            .command_start_row
+            .and_then(|row| row.rows_after(block.prompt_start_row));
+        let phase = if command_start_row.is_some() {
             PromptPhase::Command
         } else {
             PromptPhase::Prompt
@@ -150,9 +167,7 @@ impl TerminalHandler {
             cursor_column: cursor.x,
             key: block.key.clone(),
             phase,
-            command_start_row: block
-                .command_start_row
-                .and_then(|row| row.rows_after(block.prompt_start_row)),
+            command_start_row,
             cwd: block.cwd.clone(),
         })
     }
@@ -186,6 +201,10 @@ impl TerminalHandler {
     /// written to the child. A prompt that was freminal's own latches the pane
     /// as a received `A` would; one from another emitter leaves the latch as
     /// the reset left it.
+    ///
+    /// The re-opened block's start time is the time of the restore, not of the
+    /// original prompt. Nothing reads it before `C` (a running command is
+    /// timed from `C`), so it is not carried over.
     ///
     /// A cursor that was in the pending-wrap position (one past the last
     /// column) comes back on the last column.
@@ -227,7 +246,7 @@ mod tests {
             command_block::CommandStatus,
             ftcs::{FtcsState, MarkerKey, ShellIntegrationPresence, parse_ftcs_params},
             mode::Mode,
-            modes::xtextscrn::XtExtscrn,
+            modes::{declrmm::Declrmm, xtextscrn::XtExtscrn},
             osc::AnsiOscType,
             terminal_output::TerminalOutput,
         },
@@ -236,6 +255,7 @@ mod tests {
 
     use super::{PromptPhase, PromptRestore};
     use crate::terminal_handler::TerminalHandler;
+    use freminal_buffer::row::LineWidth;
 
     const KEY: &str = "freminal-100";
 
@@ -554,5 +574,86 @@ mod tests {
 
         assert_eq!(row_text(&handler, 0), "");
         assert!(handler.buffer().command_blocks().is_empty());
+    }
+
+    #[test]
+    fn a_scroll_region_captures_nothing() {
+        let mut handler = TerminalHandler::new(10, 10);
+        handler.process_outputs(&[
+            TerminalOutput::SetTopAndBottomMargins {
+                top_margin: 1,
+                bottom_margin: 5,
+            },
+            TerminalOutput::SetCursorPos {
+                x: Some(1),
+                y: Some(5),
+            },
+        ]);
+        prompt_with_input(&mut handler, "abcdefghijklmn");
+        assert!(handler.capture_prompt_for_reset().is_none());
+    }
+
+    #[test]
+    fn left_right_margin_mode_captures_nothing() {
+        let mut handler = handler_at_a_prompt("abc");
+        assert!(handler.capture_prompt_for_reset().is_some(), "setup");
+        handler.process_outputs(&[TerminalOutput::Mode(Mode::Declrmm(Declrmm::Enabled))]);
+        assert!(handler.capture_prompt_for_reset().is_none());
+    }
+
+    #[test]
+    fn a_command_start_above_the_prompt_comes_back_as_a_prompt() {
+        let mut handler = TerminalHandler::new(80, 24);
+        newline(&mut handler);
+        newline(&mut handler);
+        marker(&mut handler, format!("A;aid={KEY}").as_bytes());
+        handler.handle_data(b"$ ");
+        // The `B` arrives with the cursor on a row above the prompt's first.
+        handler.process_outputs(&[TerminalOutput::SetCursorPos {
+            x: Some(1),
+            y: Some(1),
+        }]);
+        marker(&mut handler, format!("B;aid={KEY}").as_bytes());
+        handler.process_outputs(&[TerminalOutput::SetCursorPos {
+            x: Some(3),
+            y: Some(3),
+        }]);
+
+        let restore = handler.capture_prompt_for_reset().expect("an open prompt");
+        assert_eq!(restore.phase(), PromptPhase::Prompt);
+        assert_eq!(restore.command_start_row, None);
+        handler.full_reset();
+        handler.restore_prompt_after_reset(restore);
+
+        assert_eq!(handler.ftcs_state(), FtcsState::InPrompt);
+        assert_eq!(handler.buffer().command_blocks()[0].command_start_row, None);
+    }
+
+    #[test]
+    fn a_cursor_above_the_prompt_captures_nothing() {
+        let mut handler = handler_at_a_prompt("abc");
+        handler.process_outputs(&[TerminalOutput::SetCursorPos {
+            x: Some(1),
+            y: Some(1),
+        }]);
+        assert!(handler.capture_prompt_for_reset().is_none());
+    }
+
+    #[test]
+    fn a_double_width_row_comes_back_double_width() {
+        let mut handler = TerminalHandler::new(40, 10);
+        marker(&mut handler, format!("A;aid={KEY}").as_bytes());
+        handler.process_outputs(&[TerminalOutput::DoubleWidthLine]);
+        handler.handle_data(b"$ ");
+        marker(&mut handler, format!("B;aid={KEY}").as_bytes());
+        handler.handle_data(b"ab");
+        let widths = |h: &TerminalHandler| h.buffer().rows()[0].line_width;
+        let before = widths(&handler);
+        assert_ne!(before, LineWidth::Normal, "setup: the row is double width");
+
+        let (handler, _) = round_trip(handler);
+
+        assert_eq!(widths(&handler), before);
+        assert_eq!(row_text(&handler, 0), "$ ab");
     }
 }

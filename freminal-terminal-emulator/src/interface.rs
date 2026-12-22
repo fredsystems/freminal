@@ -807,9 +807,16 @@ impl TerminalEmulator {
 
     /// Copy out the shell prompt that is open, to keep across a full reset.
     ///
-    /// See [`TerminalHandler::capture_prompt_for_reset`](crate::terminal_handler::TerminalHandler::capture_prompt_for_reset).
+    /// Returns `None` while output is held behind a partly applied
+    /// file-transfer packet. See
+    /// [`TerminalHandler::capture_prompt_for_reset`](crate::terminal_handler::TerminalHandler::capture_prompt_for_reset).
     #[must_use]
     pub fn capture_prompt_for_reset(&self) -> Option<PromptRestore> {
+        // Bytes fed while output is held are kept unparsed, so a reset fed now
+        // would take effect after the restore instead of before it.
+        if self.internal.defers_new_input() {
+            return None;
+        }
         self.internal.handler.capture_prompt_for_reset()
     }
 

@@ -63,15 +63,16 @@ prefix.
 - A full reset (RIS, `ESC c`, or the Reset Terminal action) forgets this and
   the pane goes back to using whichever tool marks it next. A soft reset
   (DECSTR) keeps it.
-- The exception is the Reset Terminal action with freminal's own prompt open
-  (an `A` seen, no `C`): the restored prompt, described next, is opened again
-  as if its `A` had just arrived, so the pane stays latched. A prompt from
+- The exception is the Reset Terminal action when freminal's own prompt is put
+  back (see below): the restored prompt is opened again as if its `A` had just
+  arrived, so the pane stays latched. When no freminal prompt is put back, the
+  latch is forgotten as for any full reset. A prompt from
   another tool is restored the same way but does not latch the pane.
 
 ## Reset Terminal keeps an open prompt
 
-When the Reset Terminal action runs while a prompt block is open (an `A` was
-seen, a `B` perhaps, and no `C`), freminal copies the rows from the start of
+When the Reset Terminal action runs while a prompt block is open (an `A` or `N`
+was seen, a `B` perhaps, and no `C`), freminal copies the rows from the start of
 the prompt through the end of the line holding the cursor, runs the reset, and
 writes those rows back at the top of the cleared screen. The cursor returns to
 its place in them and the block is opened again with the same identifier and
@@ -80,8 +81,11 @@ block starting on the first row. No prompt event or notification is produced and
 nothing is sent to the program: the shell's line editor still believes its
 prompt is on screen, and it is.
 
-Nothing is restored while a command runs, on the alternate screen, when the
-prompt has scrolled into scrollback, or when no integration has marked a prompt.
+Nothing is restored while a command runs, on the alternate screen, when a
+scroll region or left/right margins are set, when the prompt has scrolled into
+scrollback, when the screen's width changed during the reset, when output is
+held behind a partly applied file transfer, or when no integration has marked a
+prompt.
 The modes the shell had set stay reset until its next prompt, so a paste is not
 bracketed until then. An `ESC c` sent by a program does none of this.
 

@@ -220,8 +220,14 @@ impl Buffer {
             let index = self.buffer_row_for_screen_row(screen_row);
             let row = &mut self.rows[index];
             row.clear();
-            row.origin = captured.origin;
-            row.join = captured.join;
+            // Nothing sits above the first restored row for it to continue.
+            if screen_row == 0 {
+                row.origin = RowOrigin::HardBreak;
+                row.join = RowJoin::NewLogicalLine;
+            } else {
+                row.origin = captured.origin;
+                row.join = captured.join;
+            }
             row.line_width = captured.line_width;
             for cell in cells {
                 row.cells_mut_push(cell);

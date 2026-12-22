@@ -7,6 +7,7 @@
 
 use freminal_common::{
     buffer_states::{
+        cluster_table::{ClusterTable, MAX_CLUSTER_BYTES, MAX_MULTICELL_TEXT_BYTES},
         cursor::CursorPos,
         format_tag::FormatTag,
         tchar::TChar,
@@ -379,4 +380,105 @@ fn a_block_the_screen_height_cuts_is_blanked() {
 
     assert_eq!(target.rows()[0].cells().len(), 2, "blanked, not dropped");
     assert_eq!(block_cells_in(&target, 0), 0);
+}
+
+#[test]
+fn the_first_restored_row_never_continues_a_line_above_it() {
+    let mut buf = Buffer::new(10, 5);
+    write(&mut buf, "abcdefghijklmno");
+    // Capture only the continuation row, as a prompt that begins on one would.
+    let captured = buf.capture_visible_rows(1, 1).unwrap();
+    assert_eq!(buf.rows()[1].join, RowJoin::ContinueLogicalLine);
+
+    buf.full_reset();
+    buf.restore_rows_at_top(&captured);
+
+    assert_eq!(row_text(&buf, 0), "klmno");
+    assert_eq!(buf.rows()[0].origin, RowOrigin::HardBreak);
+    assert_eq!(buf.rows()[0].join, RowJoin::NewLogicalLine);
+}
+
+/// Fill `table` with distinct `len`-byte entries until `intern` refuses one.
+fn fill_table(table: &mut ClusterTable, len: usize, intern: fn(&mut ClusterTable, &str) -> bool) {
+    let mut i = 0usize;
+    while intern(table, &format!("{i:0>len$}")) {
+        i += 1;
+    }
+}
+
+#[test]
+fn a_cluster_the_full_table_refuses_becomes_the_replacement_character() {
+    let family = "\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}";
+    let mut source = Buffer::new(20, 5);
+    write(&mut source, &format!("x{family}y"));
+    let captured = source.capture_visible_rows(0, 0).unwrap();
+
+    let mut target = Buffer::new(20, 5);
+    fill_table(target.clusters_mut(), MAX_CLUSTER_BYTES, |table, text| {
+        table.intern(text).is_some()
+    });
+    let full = target.clusters().len();
+    assert!(
+        target.clusters_mut().intern(family).is_none(),
+        "setup: full"
+    );
+
+    assert_eq!(
+        target.restore_rows_at_top(&captured),
+        RestoreOutcome::Restored
+    );
+
+    assert_eq!(row_text(&target, 0), "x\u{FFFD}y");
+    assert_eq!(target.clusters().len(), full, "the table did not grow");
+}
+
+#[test]
+fn a_text_sizing_block_the_full_table_refuses_keeps_its_shape_as_spaces() {
+    let long_text = "\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}".repeat(8);
+    let mut source = Buffer::new(10, 4);
+    write(&mut source, "ab");
+    next_line(&mut source);
+    write(&mut source, "cd");
+    let id = source.clusters_mut().intern_multicell(&long_text).unwrap();
+    for (row, cells) in two_by_two_block().into_iter().enumerate() {
+        source.rows[row].clear();
+        for cell in cells {
+            let geometry = cell.multicell().unwrap();
+            source.rows[row].cells_mut_push(Cell::new_multicell(
+                TChar::Cluster(id),
+                FormatTag::default(),
+                geometry,
+                freminal_common::buffer_states::cell_width::WidthSource::Explicit,
+            ));
+        }
+    }
+    let captured = source.capture_visible_rows(0, 1).unwrap();
+
+    let mut target = Buffer::new(10, 4);
+    fill_table(
+        target.clusters_mut(),
+        MAX_MULTICELL_TEXT_BYTES,
+        |table, text| table.intern_multicell(text).is_some(),
+    );
+    assert!(
+        target.clusters_mut().intern_multicell(&long_text).is_none(),
+        "setup: full"
+    );
+    let full = target.clusters().len();
+
+    assert_eq!(
+        target.restore_rows_at_top(&captured),
+        RestoreOutcome::Restored
+    );
+
+    assert_eq!(block_cells_in(&target, 0), 2, "the block keeps its cells");
+    assert_eq!(block_cells_in(&target, 1), 2);
+    assert!(
+        target.rows()[0]
+            .cells()
+            .iter()
+            .all(|cell| *cell.tchar() == TChar::Space),
+        "their text is replaced by a space"
+    );
+    assert_eq!(target.clusters().len(), full, "the table did not grow");
 }

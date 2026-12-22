@@ -7927,4 +7927,51 @@ mod tests {
             "row 0 reports a content change"
         );
     }
+    #[cfg(unix)]
+    #[test]
+    fn a_reset_that_is_held_back_restores_no_prompt() {
+        use freminal_common::buffer_states::{
+            ftcs::parse_ftcs_params, osc::AnsiOscType, terminal_output::TerminalOutput,
+        };
+
+        let (mut emu, _home, _write_rx) = emulator_holding_a_large_delta();
+        assert_eq!(emu.internal.handler.file_transfer_hold(), InputHold::Held);
+        // A prompt open on the second row, put in place directly because
+        // bytes fed now would be held back too.
+        let handler = &mut emu.internal.handler;
+        handler.process_outputs(&[TerminalOutput::CarriageReturn, TerminalOutput::Newline]);
+        let marker =
+            |handler: &mut freminal_terminal_emulator::terminal_handler::TerminalHandler,
+             body: &str| {
+                let marker = parse_ftcs_params(body.as_bytes()).unwrap();
+                handler.handle_osc(&AnsiOscType::Ftcs(marker));
+            };
+        marker(handler, &format!("A;aid={PROMPT_AID}"));
+        handler.handle_data(b"$ ");
+        marker(handler, &format!("B;aid={PROMPT_AID}"));
+        handler.handle_data(b"abc");
+        assert_eq!(emu.internal.handler.buffer().command_blocks().len(), 1);
+
+        assert!(
+            emu.capture_prompt_for_reset().is_none(),
+            "a reset that will not take effect yet has nothing to restore"
+        );
+        reset_terminal(&mut emu, ChildLife::Running);
+
+        let handler = &emu.internal.handler;
+        assert_eq!(
+            handler.buffer().command_blocks().len(),
+            1,
+            "no second block was opened"
+        );
+        let top = handler.buffer().screen_row_index(0).unwrap();
+        assert!(
+            handler.buffer().rows()[top].cells().iter().all(|cell| {
+                cell.into_utf8(handler.buffer().clusters())
+                    .trim()
+                    .is_empty()
+            }),
+            "nothing was written to the top row"
+        );
+    }
 }

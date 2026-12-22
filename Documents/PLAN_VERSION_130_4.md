@@ -1179,6 +1179,16 @@ integration, or a program running) the reset is exactly today's.
   2026-12-22. The literal `\[`/`\]` comes from a bash built without readline, which is no
   interactive bash: unpatched 5.3.0, upstream 5.3 with all 20 official patches, and nixpkgs'
   `bashInteractive` 5.3p20 all decode them. R181.7's gate is therefore not implemented.
+- **R181.9 — rows captured (amends R181.4).** Orchestrator ruling, 2026-12-22, on the 181.6
+  adversarial review's finding that a multi-line command with the cursor moved back to its first
+  line, or fish's completion pager, lost its lower rows (the shells redraw only lines they think
+  changed). Capture from the prompt start through the furthest of: the end of the cursor's
+  wrapped line, the `B` row, and the last non-blank row below the cursor, capped at the screen
+  bottom. While no `C` has been seen, rows below the prompt start were drawn after `A` or were
+  already visible; restoring rows the user could see beats dropping lines the shell will not
+  redraw. The re-opened block's command-start row lies inside the restored rows (asserted by
+  tests, not clamped). The pty premise check is extended to those two cases; a shell that still
+  misbehaves is a stop, not a shell-specific workaround.
 
 #### 181 — Premise check for R181.1 (2026-12-22)
 
@@ -1191,6 +1201,15 @@ line wrapped over two rows then deleted back across the wrap, Tab completion, an
 prompt (bash and zsh). All 11 matched the run without a reset. Negative controls: the cursor
 one column off differed in 5 of 8 cases, and not restoring the rows differed in all 11. The
 harness is `/tmp/opencode/t181/restore_premise.py` (scratch, not in the repo).
+
+**Re-run for R181.9 (2026-12-22).** The first run's `bash` was the dev shell's readline-less
+build, so its bash rows proved nothing about line editing; the re-run uses nixpkgs'
+`bashInteractive` 5.3p20 with zsh 5.9 and fish 4.9.3, and captures per R181.9. Added cases: a
+multi-line `for`/`do`/`done` command with the cursor moved back to its first line before the
+reset, then edited and submitted; and fish with its completion pager open below the prompt, then
+Tab, Tab, Enter, Enter. All 15 cases match the run without a reset at every step. With R181.4's
+rows instead, the multi-line case differs on bash and zsh and the pager case on fish (the lower
+rows stay blank). Harness: `/tmp/opencode/t181/restore_premise2.py` (scratch).
 
 #### 181 — Questions
 

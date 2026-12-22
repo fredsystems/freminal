@@ -140,11 +140,13 @@ The Reset Terminal action (`Ctrl+Shift+Delete` by default, or the Edit menu) cle
 
 With shell integration, either freminal's own or another prompt that sends OSC 133 markers, a reset at an open prompt keeps the prompt. Once everything is cleared, freminal puts the prompt, and whatever you had typed after it, back at the top of the screen with the cursor where it was, so you can carry on editing the line. Nothing is sent to the shell, and a reset from a program (`ESC c`) is not affected.
 
-Without shell integration, or while a command is running, the screen is left blank and the prompt comes back when you press Enter.
+Without shell integration, the screen is left blank and the prompt comes back when you press Enter. While a command is running, the screen is left blank too, and the prompt comes back when the command finishes.
+
+The prompt is also left out when it has scrolled off the screen, when the screen's width changed, on the alternate screen (a full-screen program such as an editor), when a scroll region is set, or when output is being held back, for example during a file transfer.
 
 The modes the shell had set stay reset until its next prompt. For example, a paste is not bracketed until the shell draws its next prompt.
 
-When the prompt that comes back is freminal's own, the pane stays tied to freminal's integration, as it was before the reset. In any other case the reset makes the pane forget it, as described under [Troubleshooting](#troubleshooting).
+When freminal's own prompt is put back, the pane stays tied to freminal's integration, as it was before the reset. When no freminal prompt is put back, for any of the reasons above, the reset makes the pane forget it, as described under [Troubleshooting](#troubleshooting).
 
 ## Troubleshooting
 
@@ -154,7 +156,7 @@ Gutters and blocks do not appear:
 2. Run `echo $0` or `ps -p $$`. Only bash, zsh and fish are supported.
 3. In bash or zsh, run `echo $__FREMINAL_SHELL_INTEGRATION_LOADED`. It prints `1` once the script has run. In fish, run `echo $__freminal_shell_integration_loaded`.
 4. Check `[command_blocks]` is not disabled and `gutter` is not `"off"`.
-5. The scripts load automatically only in a shell freminal itself starts. A pane that runs a command instead of a shell loads none, and neither does a shell you start from inside one. Open a new pane with a shell, or [load the scripts by hand](#load-the-scripts-by-hand) in the shell you are using. In a shell freminal did not load its scripts into, the prompt markers the shell or another tool sends natively (fish 4, for example) give you command blocks only while that pane has not seen freminal's integration. Once it has, the pane ignores native markers, even from a nested shell without freminal's scripts, until the pane is fully reset: a program sending RIS, or the Reset Terminal action when no freminal prompt is open (see [Reset Terminal and your prompt](#reset-terminal-and-your-prompt)).
+5. The scripts load automatically only in a shell freminal itself starts. A pane that runs a command instead of a shell loads none, and neither does a shell you start from inside one. Open a new pane with a shell, or [load the scripts by hand](#load-the-scripts-by-hand) in the shell you are using. In a shell freminal did not load its scripts into, the prompt markers the shell or another tool sends natively (fish 4, for example) give you command blocks only while that pane has not seen freminal's integration. Once it has, the pane ignores native markers, even from a nested shell without freminal's scripts, until the pane is fully reset: a program sending RIS, or the Reset Terminal action when no freminal prompt is put back (see [Reset Terminal and your prompt](#reset-terminal-and-your-prompt)).
 
 Other points:
 
