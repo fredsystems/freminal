@@ -136,15 +136,20 @@ use crate::draw_hold::{DrawHold, FrameHold, SYNC_UPDATES_TIMEOUT_MS, SyncHold};
 use crate::error::InterfaceError;
 use crate::io::pane_spawn_env::ResolvedProgram;
 use crate::io::{FreminalPtyInputOutput, GuiReply, PaneSpawnEnv, PtySpawnConfig, ReplyQueue};
-use crate::io::{FreminalTerminalSize, PtyRead, PtyWrite, SelectionShape};
+use crate::io::{
+    FreminalTerminalSize, PtyRead, PtyWrite, SelectionShape, SelectionUnitKind, UnitRequestId,
+};
 use crate::reflow_log::{ReflowGeneration, ReflowSince};
-use crate::snapshot::{ProgramStatusEntry, TerminalSnapshot};
+use crate::snapshot::{
+    ProgramStatusEntry, ResolvedSelectionUnit, TerminalSnapshot, UnitResolution,
+};
 use crate::state::{ResumedOutput, TerminalSections, internal::TerminalState};
 use crate::terminal_handler::{ConsentReceipt, PacedProgress, PtyResizeSend, PumpTrigger};
 use crossbeam_channel::{Receiver, unbounded};
 use freminal_buffer::buffer::{CommandBlocksGeneration, MappedCell};
 use freminal_buffer::image_store::InlineImage;
 use freminal_buffer::placement_store::{PlaceholderRun, PlacementsGeneration, ResolvedPlacement};
+use freminal_buffer::row::RowJoin;
 
 use freminal_common::buffer_states::buffer_type::BufferType;
 use freminal_common::buffer_states::command_block::CommandBlock;
@@ -343,6 +348,11 @@ pub struct TerminalEmulator {
     /// while the generation is unchanged the same `Arc` is handed out again
     /// and the GUI can tell "nothing new" with `Arc::ptr_eq`.
     program_status_cache: Option<(u64, Arc<[ProgramStatusEntry]>)>,
+
+    /// The answer to the newest selection-unit request, published by every
+    /// snapshot until a newer answer replaces it. See
+    /// [`Self::resolve_selection_unit`].
+    resolved_unit: Option<ResolvedSelectionUnit>,
     /// The `Arc<ExtraCursors>` handed to the last snapshot, with the key it
     /// was built for: the extras' generation, the resolved-colour `Arc` the
     /// palette lookup used, and whether the view was scrolled back.
@@ -475,6 +485,7 @@ impl TerminalEmulator {
             previous_visible_snap: None,
             command_blocks_cache: None,
             program_status_cache: None,
+            resolved_unit: None,
             extra_cursors_cache: None,
             image_placements_cache: None,
             multicells_cache: None,
@@ -519,6 +530,7 @@ impl TerminalEmulator {
             previous_visible_snap: None,
             command_blocks_cache: None,
             program_status_cache: None,
+            resolved_unit: None,
             extra_cursors_cache: None,
             image_placements_cache: None,
             multicells_cache: None,
@@ -641,6 +653,7 @@ impl TerminalEmulator {
             previous_visible_snap: None,
             command_blocks_cache: None,
             program_status_cache: None,
+            resolved_unit: None,
             extra_cursors_cache: None,
             image_placements_cache: None,
             multicells_cache: None,
@@ -1337,6 +1350,22 @@ impl TerminalEmulator {
                 .visible_line_widths_extended(scroll_offset, extra_rows),
         );
 
+        // ── Per-row soft-wrap state and the wrap at the window's edges ───────
+        //
+        // Rebuilt every snapshot: a join-only change leaves a row's epoch
+        // alone, so this cannot ride the epoch-keyed reuse below.
+        let row_joins: Arc<[RowJoin]> = Arc::from(
+            self.internal
+                .handler
+                .buffer()
+                .visible_row_joins_extended(scroll_offset, extra_rows),
+        );
+        let join_below_window = self
+            .internal
+            .handler
+            .buffer()
+            .join_below_window(scroll_offset, extra_rows);
+
         // ── Per-row content epochs ───────────────────────────────────────────
         //
         // Must run after `flatten_visible` above and with the same
@@ -1464,6 +1493,9 @@ impl TerminalEmulator {
             multicells,
             image_placeholder_runs,
             visible_line_widths,
+            row_joins,
+            join_below_window,
+            resolved_unit: self.resolved_unit,
             reflow_latest,
             reflow_log,
             cursor_color_override: self.internal.handler.cursor_color_override(),
@@ -1471,6 +1503,50 @@ impl TerminalEmulator {
             progress: self.internal.handler.progress(),
             program_status,
         }
+    }
+
+    /// Resolve the unit around the cell `(row, col)`, numbered as of the
+    /// reflow generation `reflow`, and keep the answer for the snapshots that
+    /// follow (the newest answer replaces the one before it).
+    ///
+    /// The cell is carried through every reflow since `reflow` exactly as
+    /// [`Self::extract_selection_text_since`] carries its corners. A cell whose
+    /// row was evicted or dropped before a later entry, a log that no longer
+    /// reaches back to `reflow`, and a row the active screen does not hold all
+    /// answer [`UnitResolution::Gone`], so the requester can stop waiting.
+    pub fn resolve_selection_unit(
+        &mut self,
+        request: UnitRequestId,
+        kind: SelectionUnitKind,
+        row: RowNumber,
+        col: usize,
+        reflow: ReflowGeneration,
+    ) {
+        let log = self.internal.handler.reflow_log();
+        let current = log.latest();
+        let cell = match log.since(reflow) {
+            ReflowSince::Current => Some((row, col)),
+            ReflowSince::Stages(stages) => {
+                stages.iter().try_fold((row, col), |(row, col), stage| {
+                    match stage.follow_cell(row, col) {
+                        MappedCell::At(row, col) => Some((row, col)),
+                        MappedCell::Gone => None,
+                    }
+                })
+            }
+            ReflowSince::Gap => None,
+        };
+        let buffer = self.internal.handler.buffer();
+        let extent = cell.and_then(|(row, col)| match kind {
+            SelectionUnitKind::Word => buffer.resolve_word_around(row, col),
+            SelectionUnitKind::Line => buffer.resolve_line_around(row),
+        });
+        self.resolved_unit = Some(ResolvedSelectionUnit {
+            request,
+            kind,
+            reflow: current,
+            resolution: extent.map_or(UnitResolution::Gone, UnitResolution::Resolved),
+        });
     }
 
     /// The program-status entries for a snapshot, reusing the previous slice

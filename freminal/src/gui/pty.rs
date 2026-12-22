@@ -182,7 +182,8 @@ fn send_clipboard_reply(clipboard_tx: &crossbeam_channel::Sender<String>, text: 
 ///   on).
 /// - `Repaint`: `Resize`, `ScrollOffset`, `ThemeChange`, `CursorConfigChange`,
 ///   `AutoDetectUrls`, `ClearScrollback` (all mutate
-///   snapshot-visible state), and `RequestSearchBuffer` / `ExtractSelection`
+///   snapshot-visible state), `ResolveSelectionUnit` (it stores the answer the
+///   next snapshot publishes), and `RequestSearchBuffer` / `ExtractSelection`
 ///   (read-only, but the GUI POLLS `search_buffer_rx` / `clipboard_rx` on a
 ///   LATER frame, so each needs a guaranteed wake or the result can stall while
 ///   the terminal is idle and the cursor-blink wake is suppressed).
@@ -245,6 +246,7 @@ const fn input_event_needs_repaint(event: &InputEvent) -> bool {
         | InputEvent::ThemeChange(_)
         | InputEvent::RequestSearchBuffer
         | InputEvent::ExtractSelection { .. }
+        | InputEvent::ResolveSelectionUnit { .. }
         | InputEvent::AutoDetectUrls(_)
         | InputEvent::ClearScrollback
         // A held pane ignores the reset (`reset_terminal`), but this
@@ -1027,7 +1029,8 @@ const fn input_event_scrollback_touch(event: &InputEvent) -> ScrollbackTouch {
         }
         InputEvent::ScrollOffset { .. }
         | InputEvent::RequestSearchBuffer
-        | InputEvent::ExtractSelection { .. } => ScrollbackTouch::Read,
+        | InputEvent::ExtractSelection { .. }
+        | InputEvent::ResolveSelectionUnit { .. } => ScrollbackTouch::Read,
     }
 }
 
@@ -2561,6 +2564,20 @@ fn spawn_pty_consumer_thread(
                             );
                             send_clipboard_reply(clipboard_tx, text);
                         }
+                        InputEvent::ResolveSelectionUnit {
+                            request,
+                            kind,
+                            row,
+                            col,
+                            reflow,
+                        } => {
+                            // Read-only. The answer rides the next snapshot
+                            // (published by the trailing `post_event`, which
+                            // this event's Repaint classification wakes the
+                            // GUI for); the cell is carried through any
+                            // reflow that landed after the GUI numbered it.
+                            emulator.resolve_selection_unit(request, kind, row, col, reflow);
+                        }
                         InputEvent::Consent { id, answer } => {
                             // The answer to a consent request. The handler has
                             // routed it to the request's owner and forgotten
@@ -3040,7 +3057,11 @@ mod tests {
     };
     use freminal_common::pty_write::PtyWrite;
     use freminal_terminal_emulator::ReflowGeneration;
-    use freminal_terminal_emulator::io::{SelectionShape, WindowStateReport};
+    use freminal_terminal_emulator::io::{
+        SelectionShape, SelectionUnitKind, UnitRequestId, WindowStateReport,
+    };
+    use freminal_terminal_emulator::snapshot::UnitResolution;
+    use freminal_terminal_emulator::{UnitCell, UnitExtent};
 
     /// Helper: build a fresh `CommandBlock` with the given fid.
     fn block_with_fid(fid: &str) -> CommandBlock {
@@ -3367,6 +3388,15 @@ mod tests {
             &DRACULA
         )));
         assert!(input_event_needs_repaint(&InputEvent::RequestSearchBuffer));
+        assert!(input_event_needs_repaint(
+            &InputEvent::ResolveSelectionUnit {
+                request: UnitRequestId::FIRST,
+                kind: SelectionUnitKind::Word,
+                row: RowNumber::ZERO,
+                col: 0,
+                reflow: ReflowGeneration::ZERO,
+            }
+        ));
         assert!(input_event_needs_repaint(&InputEvent::ExtractSelection {
             start_row: RowNumber::ZERO,
             start_col: 0,
@@ -4322,6 +4352,51 @@ mod tests {
         wait_for_snapshot(h, |snap| {
             snap.term_width == 40 && snap.reflow_latest > ReflowGeneration::ZERO
         })
+    }
+
+    /// A selection-unit request travels the whole PTY-side path: the event goes
+    /// in, the consumer thread resolves it against its buffer, and the next
+    /// snapshot it publishes carries the answer with the request's id.
+    #[test]
+    fn a_selection_unit_request_is_answered_in_the_next_snapshot() {
+        let h = exit_harness(PaneExitPolicy::Close);
+        h.input_tx.send(resize(40)).unwrap();
+        h.pty_read_tx
+            .send(pty_read(&format!("{}\r\nZ", "x".repeat(60))))
+            .unwrap();
+        let shown = wait_for_snapshot(&h, |snap| {
+            snap.term_width == 40 && visible_text(snap).ends_with('Z')
+        });
+        let first_row = shown.row_base;
+        let request = UnitRequestId::FIRST.next();
+
+        // Clicked on the second of the line's two rows.
+        h.input_tx
+            .send(InputEvent::ResolveSelectionUnit {
+                request,
+                kind: SelectionUnitKind::Line,
+                row: RowNumber::new(first_row.get() + 1),
+                col: 3,
+                reflow: shown.reflow_latest,
+            })
+            .unwrap();
+        let answered = wait_for_snapshot(&h, |snap| snap.resolved_unit.is_some());
+        let answer = answered.resolved_unit.unwrap();
+        assert_eq!(answer.request, request);
+        assert_eq!(answer.kind, SelectionUnitKind::Line);
+        assert_eq!(
+            answer.resolution,
+            UnitResolution::Resolved(UnitExtent {
+                start: UnitCell {
+                    row: first_row,
+                    col: 0
+                },
+                end: UnitCell {
+                    row: RowNumber::new(first_row.get() + 1),
+                    col: 19
+                },
+            })
+        );
     }
 
     /// The GUI's acknowledgement reaches the emulator and the snapshot the
@@ -6970,6 +7045,13 @@ mod tests {
                 end_col: 1,
                 reflow: ReflowGeneration::ZERO,
                 shape: SelectionShape::Linear,
+            },
+            InputEvent::ResolveSelectionUnit {
+                request: UnitRequestId::FIRST,
+                kind: SelectionUnitKind::Line,
+                row: RowNumber::ZERO,
+                col: 0,
+                reflow: ReflowGeneration::ZERO,
             },
         ] {
             arming.ticked(CompactionBacklog::Drained);

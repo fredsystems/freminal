@@ -36,6 +36,7 @@ pub use cursor::WrapState;
 pub(in crate::buffer) use flatten::MergeCache;
 pub use flatten::{ArcFlattenResult, AutoUrlRange, RowCacheEntry};
 pub use images::{ImagePlacementMode, PlaceImageRequest, PlaceImageResult, PlacementCursor};
+pub use logical_line::{UnitCell, UnitExtent};
 pub use multicell::MulticellBlock;
 use multicell::WrapRule;
 pub use reflow_remap::{MappedCell, ReflowRemap};
@@ -88,6 +89,7 @@ mod image_tall_placement_tests;
 mod images;
 mod lifecycle;
 mod lines;
+mod logical_line;
 #[cfg(test)]
 mod margin_scroll_wide_tests;
 mod multicell;

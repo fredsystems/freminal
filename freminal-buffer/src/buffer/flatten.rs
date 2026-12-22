@@ -534,7 +534,7 @@ fn append_row_tags(
 /// lower row, which keeps the text after the block at the right column without
 /// repeating it.
 #[inline(never)]
-fn block_entry_text(geometry: MulticellGeometry, text: TChar) -> TChar {
+pub(super) fn block_entry_text(geometry: MulticellGeometry, text: TChar) -> TChar {
     if geometry.dy() == 0 {
         text
     } else {

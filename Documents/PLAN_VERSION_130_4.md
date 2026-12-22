@@ -5227,6 +5227,10 @@ Done at activation: the findings above.
 
 #### 221.2 — Publish the soft wrap; resolve off-window units on demand (R221.1, R221.5, R221.6)
 
+Done: `row_joins`, `join_below_window`, `InputEvent::ResolveSelectionUnit` and
+`resolved_unit`; bench IDs `bench_build_snapshot_wrapped_line/*` (the worst-case snapshot
+and the per-request resolvers).
+
 Scope: `freminal-common/src/buffer_states/tchar.rs` (the word-character predicate, moved
 from the GUI with its tests), `freminal/src/gui/view_state.rs` (call it there; delete the
 local copy), `freminal-buffer/src/buffer/logical_line.rs` (new: the whole-unit walks around a

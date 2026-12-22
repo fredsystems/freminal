@@ -2159,20 +2159,6 @@ fn next_gapful_frame(img: &InlineImage, from: u32, frame_count: u32) -> Option<F
         })
 }
 
-/// Returns `true` if `tc` is a word character for selection purposes.
-///
-/// Word characters are ASCII alphanumerics, `_`, and any non-ASCII Unicode
-/// grapheme (treated conservatively as a word constituent).  Spaces and
-/// newlines are not word characters.
-const fn is_word_char(tc: &TChar) -> bool {
-    match tc {
-        TChar::Ascii(b) => b.is_ascii_alphanumeric() || *b == b'_',
-        // Non-ASCII graphemes (e.g. accented letters, CJK) are word chars.
-        TChar::Utf8(..) | TChar::Cluster(_) => true,
-        TChar::Space | TChar::NewLine => false,
-    }
-}
-
 /// Walk `visible_chars` and collect all displayable cells for `screen_row`.
 ///
 /// Returns a `Vec<(start_display_col, column_span, TChar)>` for each
@@ -2238,7 +2224,7 @@ fn collect_row_cells(
 /// `TerminalSnapshot::visible_widths`).  `screen_row` is **screen-relative**
 /// (0 = first visible row).
 ///
-/// Word characters are defined by [`is_word_char`]: ASCII alphanumerics, `_`,
+/// Word characters are defined by [`TChar::is_selection_word_char`]: ASCII alphanumerics, `_`,
 /// and non-ASCII Unicode graphemes.
 ///
 /// Returns `(start_col, end_col)` as **inclusive** display-column indices for
@@ -2269,34 +2255,34 @@ pub(crate) fn word_boundaries(
         // Re-enter the function logic at the word-expansion step by
         // treating the last cell as the hit.
         let hit = last;
-        if !is_word_char(&cells[hit].2) {
+        if !cells[hit].2.is_selection_word_char() {
             return (cells[hit].0, cells[hit].0 + cells[hit].1 - 1);
         }
         let mut start = hit;
-        while start > 0 && is_word_char(&cells[start - 1].2) {
+        while start > 0 && cells[start - 1].2.is_selection_word_char() {
             start -= 1;
         }
         let mut end = hit;
-        while end + 1 < cells.len() && is_word_char(&cells[end + 1].2) {
+        while end + 1 < cells.len() && cells[end + 1].2.is_selection_word_char() {
             end += 1;
         }
         return (cells[start].0, cells[end].0 + cells[end].1 - 1);
     };
 
-    if !is_word_char(&cells[hit].2) {
+    if !cells[hit].2.is_selection_word_char() {
         // Clicked on a delimiter — select just that cell.
         return (cells[hit].0, cells[hit].0 + cells[hit].1 - 1);
     }
 
     // Expand left while the preceding cell is also a word char.
     let mut start = hit;
-    while start > 0 && is_word_char(&cells[start - 1].2) {
+    while start > 0 && cells[start - 1].2.is_selection_word_char() {
         start -= 1;
     }
 
     // Expand right while the following cell is also a word char.
     let mut end = hit;
-    while end + 1 < cells.len() && is_word_char(&cells[end + 1].2) {
+    while end + 1 < cells.len() && cells[end + 1].2.is_selection_word_char() {
         end += 1;
     }
 
@@ -2331,7 +2317,6 @@ pub(crate) fn line_boundaries(
 mod tests {
     use super::*;
     use crate::gui::test_support::natural_widths;
-    use freminal_common::buffer_states::cluster_table::ClusterTable;
     use freminal_common::buffer_states::command_block::{CommandBlock, CommandBlockId};
     use freminal_common::buffer_states::ftcs::MarkerKey;
     use freminal_common::buffer_states::row_number::RowNumber;
@@ -5675,21 +5660,6 @@ mod tests {
             }],
         );
         assert_eq!(a.render_epoch(), b.render_epoch());
-    }
-
-    /// A grapheme longer than the inline `Utf8` capacity is held as a
-    /// `Cluster`; it is a word constituent exactly like any other non-ASCII
-    /// grapheme.
-    #[test]
-    fn is_word_char_treats_a_cluster_as_a_word_character() {
-        let cluster = TChar::from_cluster(
-            "e\u{0301}\u{0301}\u{0301}\u{0301}\u{0301}\u{0301}\u{0301}",
-            &mut ClusterTable::new(),
-        );
-        assert!(matches!(cluster, TChar::Cluster(_)));
-        assert!(is_word_char(&cluster));
-        assert!(is_word_char(&TChar::from('é')));
-        assert!(!is_word_char(&TChar::Space));
     }
 
     // ── Paste guard mode ───────────────────────────────────────────────

@@ -64,7 +64,7 @@ pub use freminal_buffer::placement_store::{
 // The row translation a reflow produces, and the bounded log of recent ones
 // every snapshot carries, so the GUI can follow its row anchors through a
 // reflow without depending on `freminal-buffer` directly.
-pub use freminal_buffer::buffer::{MappedCell, ReflowRemap};
+pub use freminal_buffer::buffer::{MappedCell, ReflowRemap, UnitCell, UnitExtent};
 pub use reflow_log::{
     MAX_REFLOW_LOG_ENTRIES, ReflowEntry, ReflowGeneration, ReflowLog, ReflowSince,
 };
@@ -72,8 +72,9 @@ pub use reflow_log::{
 // The usage hint stored on images and frames; re-exported alongside them.
 pub use freminal_common::buffer_states::kitty_graphics::ImageUsageHint;
 
-// Re-export `LineWidth` for the renderer to apply DECDWL / DECDHL scaling.
-pub use freminal_buffer::row::LineWidth;
+// Re-export `LineWidth` for the renderer to apply DECDWL / DECDHL scaling, and
+// `RowJoin` for the per-row soft-wrap state a snapshot carries.
+pub use freminal_buffer::row::{LineWidth, RowJoin};
 
 /// The URL schemes auto-detection recognises; the GUI link allow-list tests
 /// itself against this so the two cannot drift.
