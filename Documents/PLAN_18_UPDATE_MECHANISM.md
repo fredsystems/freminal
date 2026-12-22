@@ -14,7 +14,7 @@ the new release to `~/Downloads` and see platform-specific installation instruct
 
 This plan covers the **client-side** implementation only (the `freminal` and `freminal-common`
 crates, plus the deploy workflow). The update feed is a static file served by the project
-website, a separate repo described in `PLAN_19_UPDATE_SERVICE_AND_WEBSITE.md`.
+website, a separate repo (see `DESIGN_DECISIONS.md`, "Website and the Site-Data Bundle (Task 19)").
 
 ## Current State
 

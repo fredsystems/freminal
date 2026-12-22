@@ -1119,10 +1119,13 @@ two halves that always run together, because the state lives in two owners:
 the handler (modifyOtherKeys, `?7727`, `?2048`, both kitty stacks) and
 `TerminalState`'s `TerminalModes` (mouse tracking and encoding, `?1004`).
 A `D` that matches no open block (the first prompt, or a repeated `D`) resets
-nothing. The hook runs at every tmux passthrough depth, as the rest of
-`sync_mode_flags` does, and writes nothing back to the application. Trust: the
-`aid` does not authenticate, and a forged `D` can only move modes toward their
-defaults, which any program can already do with `?1000l`; that bound is why a
+nothing. Eviction prunes an open block whose prompt row left the scrollback, so a
+`D` also counts as closing when it ends the command the shell started running
+(remembered from that command's `C`); otherwise a command whose output outgrew
+the scrollback would skip the reset. The hook runs at every tmux passthrough depth,
+as the rest of `sync_mode_flags` does, and writes nothing back to the application.
+Trust: the `aid` does not authenticate, and a forged `D` can only move modes toward
+their defaults, which any program can already do with `?1000l`; that bound is why a
 tagged and an untagged close may both reset.
 
 **A "Reset Terminal" action.** `KeyAction::ResetTerminal` (default
@@ -3108,9 +3111,10 @@ on either backend; it was a missing feature, added by Task 161.
 ### Results, and benchmark rules
 
 At 144 Hz, 3 × 30 s medians: CPU down 4–20% on every steady workload, wakeups down 31–68%. Against
-peers: below Ghostty everywhere but the flood; below WezTerm on idle, btop, htop, page scroll and
-sustained output; still above WezTerm on `watch` (+11%), status line (+73%) and spinner (+66%,
-4.9 against 2.95 ms/s); see `FUTURE_PLANS.md` B.29. Keystroke latency 2.36 ms median against
+peers: below Ghostty everywhere but the unpaced flood, where every terminal saturates and CPU per
+second is not a fair comparison (see "Full-Redraw Shaping and Flood Cost"); below WezTerm on idle,
+btop, htop, page scroll and sustained output; still above WezTerm on `watch` (+11%), status line
+(+73%) and spinner (+66%, 4.9 against 2.95 ms/s); see `FUTURE_PLANS.md` B.29. Keystroke latency 2.36 ms median against
 WezTerm 0.34 and Ghostty 7.4; 2.1 ms of it, echo arrival to frame commit, is unattributed.
 
 - Gate every hot-crate change on its own capture before the next: a new module and a `nix`
@@ -3226,6 +3230,284 @@ general rules are in the `freminal-row-addressing` skill.
   closes only from input aimed at it.
 - Benchmark fixtures acknowledge their setup reflow, and one row measures a pending reflow, so the
   clean `build_snapshot` rows stay comparable.
+
+---
+
+## Full-Redraw Shaping and Flood Cost (Tasks 162, 163, 174)
+
+Three follow-ups to Task 156: what a full-screen redraw costs to shape, what a raw output flood
+costs per line, and why the first flood comparison could not answer its question. Method and
+harness are in `PROFILING.md`; the bench rows are in the `freminal-bench-table` skill.
+
+### Rules that governed the fixes
+
+- **A fix is taken only if the profile attributes at least 5% to it and the code stays simple.**
+  Small wins bought with complex code were declined even when they passed the gate.
+- **Profile before fixing.** A benchmark was built first for the case nothing modelled (every row
+  changing, colour runs, non-ASCII), then profiled, and each candidate carried its measured share.
+- **Shares rise as the dominant cost goes.** Removing 36% scales the rest by about 1.56x, so a
+  candidate under 5% is re-profiled after the big fix before it is dropped.
+- **Instruction counts and sample shares, not wall time,** when other builds share the machine.
+  Copy-only changes (`rep movsb`) retire almost no instructions and need cycles from a quiet slot.
+
+### Full-redraw shaping (Task 162)
+
+`shaping_full_redraw` models a btop-like screen (box drawing, braille, digits, an 8–16 colour
+palette, every row changing every frame), so every row misses the line cache. Baseline on the
+laptop at 2.0 GHz: 124x31 about 2.3 ms, 200x50 about 9.3 ms. The 4.06x growth for 2.6x the
+cells was the clue: cost scaled with cells times tags.
+
+- **A per-cell reverse scan of the format-tag list was about 36% of the time.** It became a
+  forward `TagCursor` seeded by binary search, which relies on snapshot tags being sorted and
+  disjoint (the buffer's merge paths guarantee it). 124x31 −45%, 200x50 −73%.
+- **The run-cache key cloned its text on every lookup and SipHashed it (about 12%).** It is now one
+  foldhash over borrowed slices, with owned text stored only on insert and collisions resolved by
+  comparing slices. The hasher is randomly seeded, and the structural bound is two generations,
+  each holding at most one call's runs (`freminal-trust-boundary`).
+- **A bucketed `HashMap<u64, Vec<_>>` added an allocation per entry** and made freeing the previous
+  generation 7.4% of the row; a `hashbrown::HashTable` that stores the hash removed it.
+- Net: about 20 M to under 10 M instructions per frame; 124x31 with ligatures 2.28 → 0.97 ms. On
+  `btop-default`, total frame p99 4.09 → 3.15 ms and frames over 4 ms from 8 to 1.
+
+Not taken: reusing the harfrust buffer (allocation was about 0.5%); a same-glyph memo (the whole
+glyph lookup is about 5%, so the memo's ceiling is below the bar); colour-agnostic shaping runs,
+which were conditional on the row staying above about 1.5 ms (it fell to about 1.0 ms; see
+`FUTURE_PLANS.md` B.32).
+
+### Flood cost per line (Task 163)
+
+`flood_pipeline` benches the whole PTY-consumer drain (parse, handle, one `build_snapshot()`); gate
+on both ids, because the batch-1 id stands in for the window's real snapshot frequency. A window
+profile showed it a fair gate (same stages, about 85% of consumer cycles), though 20–25% high in
+absolute cost. The cost was about 3,700 user instructions per `seq` line. The premise that a new row
+is filled to full width was **refuted**: rows are sparse and trimmed.
+
+- **Append without writing a blank first.** Inserting resized the row with a blank 64-byte cell and
+  immediately overwrote it; a width-1 append at the end of the row now pushes the final cell.
+  −12% instructions per line; other insert rows −30% to −45%.
+- **One spare cell vector.** Eviction keeps the evicted row's cleared vector and the next new row
+  is built from it, bounded at 512 cells (32 KiB) so one wide line cannot pin memory, and counted
+  in the heap accounting. In a flood the evicted row is always live, so every new row reuses one.
+  −10% per line; eviction rows −25%.
+- **A boxed row-cache slot.** The slot is 8 bytes instead of 144, so a `RowStore` slot went from
+  284 to 148 bytes and compaction copies half as much: flood rows −10% to −12%, scrollback
+  snapshots −11% to −14%, for one allocation per rebuilt visible row. A test pins the slot at one
+  word.
+
+Declined after measuring:
+
+- **Keeping the parser's data capacity across reads** (−4% of the flood) measured −18% on ASCII
+  and +15% to +34% on CJK, combining and emoji: instructions fell everywhere, but branch
+  mispredictions rose 5–10x because a larger function fell out of line and changed the per-byte
+  loop's layout. Gate parser changes on the non-ASCII rows, not on ASCII alone.
+- **Compacting dead slots more eagerly:** no measurable gain, and the dead-slot bound doubles.
+- **A ring layout for `RowStore`** breaks its contiguous-slice contract; **batched eviction** saves
+  1–2% and lets scrollback exceed its limit; **shrinking `Cell` or `Row`** touches every reader;
+  **memset blank fill** cannot work, because a blank cell is not all-zero bytes.
+- Pooling flatten-cache entries and reusing the output vector across reads measured 2–3.5% and
+  under 3% in the bench, adjacent to the layout-sensitive parser (`FUTURE_PLANS.md` B.32).
+
+### The flood gap was saturation (Task 174)
+
+`throughput` is an unthrottled flood, so every terminal saturates (1.6–1.9 cores) and CPU time per
+second measures occupancy: a reading of "freminal +260–310 ms/s over the peers" could not tell a gap
+from saturation, and an efficiency gain shows up as more lines per second, not less CPU. The harness
+now counts lines and derives lines/s and CPU per million lines, and adds paced workloads at fixed
+rates (800,000 and 1,900,000 lines/s, about 25% and 60% of the slowest terminal's ceiling), where
+CPU per second is CPU per unit of work. A sample outside the rate tolerance is invalid. Per-thread
+CPU comes from `schedstat`, so no freminal change was made for measurement.
+
+Result: freminal's unpaced ceiling (3.70 M lines/s) is above WezTerm (3.53 M) and Ghostty (3.16 M),
+and at equal work it uses the least CPU per line of the four terminals measured. **The earlier flood
+gap was saturation, not inefficiency.** Paced, the consumer does not saturate, so the declined
+candidates stay declined. Unpaced, the reader (about 841,000 reads/s of about 30 bytes) and the
+consumer each sit near one core: the ceiling is a read-size question, not a parser one.
+
+---
+
+## System Font Fallback: a Coverage Index (Task 164)
+
+The old fallback walked every installed face on the GUI thread when shaping met a code point the
+primary, bundled and emoji faces lack. Each step read a whole font file, so finding the one system
+font that covers a glyph cost hundreds of milliseconds on first use and again after a settings
+rebuild. A stream of distinct uncovered code points from terminal output cost one full walk each,
+which is a trust-boundary concern as well as a latency one.
+
+- **The index is built from installed fonts only, never from terminal bytes.** For each
+  file-backed face, in fontdb order, it stores the face's path and collection index and its coverage
+  as sorted, coalesced ranges; a lookup returns the first face that covers the code point, the same
+  winner the walk would pick. Files are read through fontdb's memory-mapped access, so freminal
+  needs no `unsafe`.
+- **One index per process, built on a background thread, shared by every window, never persisted.**
+  The GUI takes no lock (it is published through an `ArcSwapOption`). A font installed mid-session is
+  picked up on restart.
+- **The walk stays as the fallback while the index builds**, so nothing is slower than before; once
+  the index is ready an uncovered code point costs no file reads and a hit reads only the winning
+  face.
+- **The result cache is bounded** (4096 entries, cleared when full), so distinct uncovered code points
+  from output cannot grow it.
+- **swash's charmap enumeration is used rather than a new direct dependency.** It iterates every code
+  point of a format-12 group, so a malformed font with a huge group would slow the background build;
+  accepted, because a slow build only delays the index (the walk covers the gap). Measured: 438.6 ms
+  for 4,770 real faces. Reopen if a slow build is reported.
+- Measured: a new uncovered code point 5.16 ms → 832 ns on a 200-face fixture (the gate was 100x);
+  first use of an unseen code point end to end, slowest frame 115.7 → 8.8 ms.
+
+### The Settings font picker: the uniform-ASCII rule (Task 178)
+
+fontdb's `monospaced` flag is the `post` table's `isFixedPitch`, which the non-Mono Nerd Font
+variants clear because of their wide icon glyphs, although their text cells are uniform. A family is
+therefore listed if fontdb flags it monospaced, or if one of its faces maps at least 90 of the 95
+printable ASCII characters with one non-zero advance (unscaled units, so equality is exact).
+
+- A character counts only if the cmap lists it directly. swash aliases U+0020–U+00FF onto U+F020…
+  for a symbol cmap, so a dingbat font with one advance would otherwise be offered and draw no text.
+  Coverage lookups keep the alias, where it is correct.
+- The check runs on the index build thread (about 1 µs per face), and the picker uses fontdb's flag
+  alone until the index is ready, so the list can grow the next time Settings opens. Only families
+  the renderer's own database can load are listed.
+- A lookup-miss regression of 8–12% with unchanged lookup code is unexplained (`FUTURE_PLANS.md`
+  B.25).
+
+---
+
+## A Pending Shader Clear Must Not Create the Window FBO (Task 166)
+
+After Apply in Settings, the main window's grid stayed blank until the pointer entered it. Three
+hypotheses were refuted by a desktop run with Wayland protocol logging: damage (the rebuild frame's
+damage is the whole pane rect), compositor frame-callback withholding (every commit got its callback
+within 30 ms) and swap damage narrower than the grid.
+
+The cause was not font-specific. Apply queued a window-shader clear whenever no shader was
+configured; the next frame's pre-pane callback created the window FBO for that pending clear, the
+panes drew into it, and the post callback took the clear and destroyed the FBO without compositing
+it. That frame's pixels were lost and nothing redrew them.
+
+- A clear never creates the FBO. It destroys an existing one before the panes draw, because panes
+  pick their render target when they draw.
+- A clear is queued only when a shader is active; otherwise a pending compile is cancelled, so an
+  Apply with no shader no longer recompiles a passthrough program.
+- The renderer's lazy GPU init runs before the FBO is created, because init deletes the FBO. A failed
+  first compile on a window with no user shader releases the FBO after compositing, so the window
+  does not stay in passthrough mode repainting every 16 ms.
+- The render-target choice lives inside the pane paint callback, which no headless harness reaches,
+  so that wiring is covered by a manual check; the renderer logic has recording-GL tests.
+
+---
+
+## Chrome Fonts Depend on the Family Alone (Task 167)
+
+A font-size change stalled about 230 ms, once for the Settings preview and once on Apply, with
+0.2 ms of shaping. At least 95% was system-font resolution (each full font-database scan cost
+150–170 ms and ran once or twice); egui's own font rebuild was 3–6 ms.
+
+- **egui's font definitions carry no size**, so the chrome font configuration has no size and a
+  size-only change does nothing to the chrome fonts. The preview stays; it was made cheap, not
+  removed.
+- **`ChromeFonts` owns a window's chrome definitions, keyed by family.** Asking for the family in
+  place is a no-op; a family whose file could not be read is retried.
+- **System resolution happens once per process:** one font-database scan, the emoji choice and the
+  last-resort reads, shared as `Arc` blobs.
+- **The named-family cache keeps only the latest resolution.** An unbounded cache would keep every
+  file the user previews while browsing (tens of MB for CJK families). A name with no match is
+  memoised; a failed read is not, since that failure is about the file.
+- **The face index travels with the bytes**, so face N of a `.ttc` reaches egui as face N, and the
+  colour-font check tests the face that is drawn.
+- Measured: size change 143 / 234 ms (default / named family) → 0.007 ms; warm family change
+  0.5–2.2 ms. The first construction (about 185 ms) is paid once at startup, as before.
+- The Settings window has its own egui context without the chrome fonts, so its sample does not show
+  the drafted family (`FUTURE_PLANS.md` B.21).
+- Tests never scan the host's fonts (about 0.8 s and host-dependent): they construct the font
+  manager on an empty database, and one named test keeps the real constructor. Benches keep the scan
+  in untimed setup.
+
+---
+
+## Resize Keeps the Cursor on Screen (Task 168)
+
+A primary-screen resize used to leave the cursor in scrollback, so the next write landed in a
+history row. It happened on a narrowing reflow and equally on a height shrink: no height path clamped
+the cursor into the visible window. Row identity rules are in the `freminal-row-addressing` skill.
+
+- **Keep content, not the cursor's line.** Peers split in two. One family (xterm, VTE, Alacritty on a
+  height change) keeps the cursor on its line and drops everything below it, whatever it holds. The
+  other (kitty, WezTerm, Ghostty, Alacritty on a width change) keeps non-blank content, drops trailing
+  blank rows, and when the cursor's line still leaves the screen pins the cursor to the top row at
+  its old column. freminal follows the second: no output is ever lost; the price is that, in the rare
+  case the cursor's own line goes into history, the cursor leaves its line.
+- **Drop only what the resize needs.** After the reflow and height change, blank rows below the cursor
+  are dropped, but only as many as the first row of the cursor's logical line sits above the window.
+  A width-only grow drops none, and after `clear` the prompt stays on the top row. Counting from the
+  line's first row keeps a wrapped prompt or long command on the top row after a narrowing. Rejected:
+  dropping every blank row on any resize (a resize after `clear` pulled the cleared history back), and
+  dropping up to the full height reduction. The count includes distance the line was already above
+  the window, so a height grow can drop a blank row too; only blank rows go, and a test pins it.
+- **Blank means blank by content:** every cell a default space, however it got there. This is
+  stricter than all three peers: a background-coloured or hyperlinked blank row is kept, because
+  dropping it would lose a coloured fill. A row an image placement touches is never blank, and the
+  cursor's row is never dropped.
+- **Dropped rows are a remap, not silence.** Popping rows re-issues row numbers, so a GUI anchor on a
+  popped row would alias the next row pushed. The drop records an O(1) cut stage in the reflow log
+  (kept rows map to themselves, dropped rows are gone). Rejected: the GUI dropping anchors when the
+  next row number moves backwards, which a pop followed by new rows between two frames hides, and
+  which cannot fix an in-flight copy. See "GUI Anchors Follow Reflows (Task 159)".
+- **Marks and the saved cursor** on dropped rows are clamped to the last surviving row; a DECSC slot on
+  a dropped row is never restored onto history.
+- **Reverse index stays on screen.** RI tested the cursor's stored-row index rather than its screen
+  row, so on the top screen row it stepped into scrollback. Invariant: the primary cursor stays in the
+  visible window. Kitty `C=1` and iTerm2 `doNotMoveCursor` cannot reach scrollback either; tests pin
+  them.
+
+### Follow-ups (Task 177)
+
+- **Kitty virtual-placement children protect their rows.** The placement floor for the drop is
+  computed after the reflow, when the placeholders are nearly always above the window, so resolving
+  against the live screen protected nothing. It resolves against the window extended upward by the
+  drop limit (slightly conservative). Deletes keep the unextended window.
+- **A scrolled-back view keeps its place across a resize**, translated on the PTY side: the view's top
+  row is noted by `RowNumber` and followed through the reflow log. Translating the GUI's offset was
+  rejected, because it is a mirror of the snapshot. Output still resets the view to the bottom, so a
+  shell's redraw after the resize undoes it at a prompt (Task 215).
+- **An autowrap at a region bottom marks the line wrapped** when the wrap scrolls whole rows, on both
+  screens, so reverse wrap, reflow and URL grouping see one line, as in xterm. Column-confined scrolls
+  and one-row regions keep a new logical line (deviations; full-width region scrolling under DECLRMM
+  is Task 213). Whole-row scroll primitives keep the top row's own join, and a row pushed below an
+  inserted blank starts a new line.
+
+---
+
+## Reverse Wraparound and Cursor Back Follow xterm (Task 175)
+
+BS, CUB and VT52 `ESC D` share one routine shaped after xterm's `CursorBack` (described, not
+copied). No per-step loop runs over the application-supplied count: the column is closed-form and
+the `?1045` cycle through the scroll region is reduced modulo its height.
+
+- **Rules.** Both reverse-wrap modes need DECAWM. A pending wrap only clears (it consumes one move
+  when a mode is set). Margins are the DECLRMM margins or the full width. `?45` wraps only into a row
+  above that autowrap continued; `?1045` wraps into any row, and from the region's top row to its
+  bottom row. The cursor never enters scrollback; on the top screen row above the region it stays put
+  (xterm leaves this undefined; Ghostty also stops). Double-width target rows land on the full right
+  margin, as in xterm.
+- **Deliberate deviations from xterm.** A count from a pending wrap with a reverse-wrap mode moves
+  `n - 1` columns, not xterm's `n - 2` (an apparent xterm off-by-one; BS is the same either way).
+  After a failed `?45` wrap below a region the cursor stays on the last row reached; xterm leaves it
+  one row up.
+- **Entering VT52 mode saves and clears what xterm clears** (DECAWM, `?45`, `?1045`, DECLRMM and its
+  margins, DECOM, IRM, LNM including the Enter key's copy, and the SGR rendition); `ESC <` restores
+  them. The OSC 8 hyperlink is kept. DECSCNM is left alone: xterm clears the flag without repainting,
+  so its screen stays reversed. RIS drops the save; DECSTR keeps it.
+- **Origin mode honours the left margin.** With DECOM and DECLRMM on, absolute column moves and the
+  home position are margin-relative and clamped, and CPR reports margin-relative columns. DECRC with
+  DECOM caps the row at the region bottom and the column at the right margin (upper bounds only, as in
+  xterm).
+- **Private status reports as xterm answers them, truthfully.** `CSI ? 6 n` is DECXCPR, a named
+  report form rather than a bool, and private replies carry the `?` introducer. freminal answers the
+  DEC private queries xterm answers, with truthful values, and never one xterm does not; `CSI ? 25 n`
+  says user-defined keys are locked, because freminal has no DECUDK (xterm says unlocked). Plain and
+  private DSR read the first two parameters, each saturating at 65,535; `CSI n` with no parameter
+  gets no reply.
+- Measured: the routine costs about the same as the old CUB path. The pending-wrap cursor state, the
+  remaining parity items and a failed benchmark attempt are Task 194.
 
 ---
 
@@ -4393,6 +4675,255 @@ privileges; inside a pane it does not, which is why the local forms above use `-
 
 ---
 
+## Changelog: Fragments and Retroactive History (Task 182)
+
+### One structured source, past and future
+
+Every user-visible change is one TOML entry. Unreleased changes are fragments,
+`changelog.d/<slug>.toml`, one file per change, so parallel worktrees never conflict on a shared
+file. At release time the fragments are folded into `changelog/vX.Y.Z.toml` and deleted.
+`CHANGELOG.md` is generated from that data and committed; `cargo xtask changelog check` fails when
+it differs from a fresh render. The schema rejects unknown fields and has closed enums for kind and
+area, so adding an area is a deliberate change, not an escape hatch. Procedures are in the
+`freminal-changelog` and `freminal-release` skills.
+
+_Rejected:_ git-cliff, changie and towncrier. They work from commit messages, which are exactly the
+noise the changelog filters out (thousands of commits, many fixing work that never shipped), or add
+a tool to the dev shell for a few hundred lines of Rust.
+
+### What gets an entry
+
+The filter is the user's view between two tags: what someone on the previous tag would notice.
+Included: features, behaviour changes, fixes to behaviour that shipped in an earlier tag,
+performance a user can notice (with the measured figure), security fixes (with advisories),
+removals, and breaking changes with a migration note. Excluded: dependency, flake, CI and tooling
+changes, internal docs, refactors with no observable effect, and fixes to work that never shipped,
+which belong in the feature's own entry.
+
+Published text carries no internal references: no task or subtask numbers, no plan document names.
+PR, issue and advisory links are public and allowed. The check (`xtask/src/published_text.rs`) is
+shared with the escape-sequence data and the website bundle. It exempts version numbers, but only
+numeric ones, so "Task 5.1" cannot slip through.
+
+### Versions are the real tags
+
+The history covers the stable GitHub releases, not plan versions; nightlies are not versions.
+`roadmap` records the plan versions a tag delivered where they differ (v0.11.0 and v0.11.1 were
+never tagged; v0.11.2 delivered both). The v0.1.0 entry is a baseline, not a history of the commits
+before it. `date` is the GitHub publication date (UTC). The history was written directly as version
+files, never as fragments.
+
+### `CHANGELOG.md` lists released versions only
+
+An Unreleased section made every two PRs that each add a fragment conflict on it, which defeated the
+fragment design. Unreleased changes are published through `changelog notes unreleased` (the nightly
+release body) and the website bundle.
+
+### The changelog is the release notes
+
+A tagged release's GitHub body is that version's section; a tag with no version file fails the
+release on purpose. A nightly's body is the unreleased notes, with a fallback line when empty.
+GitHub's generated notes are off, and xtask logs go to stderr so a log line cannot land in a release
+body. Every earlier release body was rewritten from the history; every PR the old generated lists
+named is still on GitHub.
+
+### Gates
+
+- `cargo xtask precommit` runs `changelog check`, so the hooks and CI enforce it.
+- A PR that touches a product path adds a fragment or carries the `no-changelog` label. The product
+  paths are named constants, and the decision is a pure function over the `(status, path)` list from
+  `git diff -z`, so quoted or tabbed paths cannot slip past.
+- The `changelog` CI job is inside the required check (success or skipped; merge-group runs skip
+  it). It reads labels when it runs, so after adding the label the failed job is re-run; a failing
+  label lookup fails the step rather than skipping the check.
+- Changelog data and `CHANGELOG.md` are forced to LF in `.gitattributes`; otherwise a Windows
+  checkout breaks the golden tests and the staleness check.
+- Under a commit hook git exports `GIT_DIR` and `GIT_INDEX_FILE`, and a test's `git init` then
+  re-initialised the shared repository as bare, breaking every worktree. Test helpers drop every
+  inherited `GIT_*` variable, and a test that runs git builds its environment as one map (duct's
+  `full_env` discards `.env` calls chained after it).
+- CI had two copies of the Rust version: the toolchain action's input, which Renovate updates, and a
+  job-level `RUSTUP_TOOLCHAIN`, which it does not. Jobs that pin a version now export
+  `RUSTUP_TOOLCHAIN` from the install step's output, so the version exists in one place
+  (`toolchain-ownership`).
+
+### Release procedure rulings
+
+The tag goes on the final merge commit on `main`, annotated (`git tag -a`), and an agent creates and
+pushes it only when the maintainer says so in that session. Betas are bumped on request, never
+tagged, and reach users only through nightlies. A stable release has its own `release/vX.Y.Z` PR
+(changelog fold and highlights, dependency refresh if needed, the bump), which merges last, then the
+tag; the next beta bump follows in a small PR. Outward-facing steps (deleting remote branches or
+tags, creating labels, rewriting published release bodies) need the maintainer's go-ahead at the
+time. The ordered procedure is the `freminal-release` skill.
+
+---
+
+## Escape-Sequence Reference as Data (Task 183)
+
+`docs/vt/` holds one TOML entry per sequence, a source registry and hand-written concept pages. It
+replaced four hand-written documents that had drifted apart (coverage, gaps, supported control
+codes, SGR). Coverage and gaps are generated by `cargo xtask vt render`; the other two were deleted.
+`cargo xtask precommit` runs `vt check`. The same data feeds the website bundle, so every protocol
+task writes data, not markdown. Schema and field rules are in `xtask/src/vt/` and the
+`freminal-escape-sequence-docs` skill. Entries' internal notes cite the rulings below by number.
+
+### The R183 rulings
+
+- **R183.1 — One source for all four documents.** Where the old documents disagreed, the code
+  decided: a coverage document that cannot be checked against the code rots.
+- **R183.2 — Prose becomes concept pages** (`docs/vt/concepts/`), published with the data.
+- **R183.3 — The "Last updated" logs are retired** to git history; user-visible behaviour changes go
+  in the changelog.
+- **R183.4 — Every entry cites at least one source**, in order of preference: a published
+  specification with its section (ECMA-48, DEC STD 070 and the VT510 manual, an RFC); else the
+  de-facto reference (xterm ctlseqs, the kitty protocol pages, iTerm2, the OSC 8 spec); else, for
+  freminal's own extensions, a freminal document. A reference names exactly one of a section or an
+  anchor. Only what was verified in the source is cited; a section number is never guessed, and an
+  entry with no findable source is reported.
+- **R183.5 — One file per sequence.** A row covering several sequences is split; a range of identical
+  meaning may stay one entry (`codes = "30-37"`). Modes are keyed by number.
+- **R183.6 — Status follows the code.** `done`: handled. `partial`: handled in part. `stub`:
+  freminal has code for that specific sequence and ignores it. `missing`: not recognised. A gap is
+  present if and only if the status is not `done`; `planned` is a release, never a task number.
+- **R183.7 — Behaviour the documents got wrong is documented truthfully** and fixed in its own small
+  change, with the entry updated afterwards (see below).
+- **R183.8 — Gap importance** defaults to `not-planned` if any source document said so, else `low`;
+  the maintainer raises items to `medium`.
+- **R183.9 — Placement.** A C1 control is one `c1` entry covering its 7-bit and 8-bit forms; SM, RM,
+  DECSET and DECRST are entries only through their modes; OSC 133 is one set of `osc` entries;
+  keyboard-protocol gaps go in the keyboard entries' `gap`, which makes them `partial`.
+- **R183.10 — Unrouted CSI is `missing`**, as unknown ESC and OSC already are; `stub` only when
+  freminal has code for that sequence. A sequence deliberately ignored is `stub` with importance
+  `not-planned` (the HP escapes, KAM, SRM, `?1001`, `?1034`).
+- **R183.11 — DECSCLM (`?4`) is `stub`, `not-planned`:** it can never be set, DECRQM reports it
+  permanently reset, and smooth scroll is deliberately not implemented.
+
+Internal notes are never published; published fields follow the changelog's published-text rules,
+and `vt check` applies them to the concept pages too. A user-facing summary of a non-done entry says
+what freminal does, not what the spec describes.
+
+### Behaviour fixed rather than documented around
+
+- **DECID:** ANSI-mode `ESC Z` and 8-bit `0x9A` answer like DA1.
+- **OSC 0, 1 and 2:** OSC 1 sets the icon name only, OSC 2 the title only, OSC 0 both. The title
+  stack (`CSI 22/23 ; Ps t`) holds both labels; an empty-stack pop changes nothing; RIS changes
+  neither label, as in xterm.
+- **Mouse limits:** the default encoding clamps to 223 and `?1005` to 2015, as xterm does. Motion
+  de-duplication compares the position as encoded for the active encoding. The last of `?1005`,
+  `?1006` and `?1016` set wins (one `MouseEncoding`).
+- **Theme report:** `?2031` is a plain reporting flag. The GUI pushes the effective colour scheme to
+  the PTY thread, which answers `?996` from it and reports a change once. `Ps = 1` is dark and
+  `Ps = 2` light (the old reply said light for dark). Layout panes are seeded with the window's
+  effective palette and scheme at spawn.
+- **XTWINOPS sizes** are `ResizeExtent::{KeepCurrent, Display, Exact}`: omitted keeps the current
+  size, 0 is the display, and exact `CSI 4 t` sizes are physical pixels divided by the scale
+  factor. `CSI Ps t` with Ps of 24 or more is a lines resize, never a title change.
+
+Open: a resize after a maximise in the same drain keeps the pre-maximise size (`FUTURE_PLANS.md`
+B.26); the OS dark-mode preference is still a `bool` (Task 214).
+
+---
+
+## Website and the Site-Data Bundle (Task 19)
+
+freminal.com is the project site: downloads, user docs, a generated configuration, keybinding, theme
+and escape-sequence reference, the changelog, and the update feed the in-app update check will read
+(`PLAN_18_UPDATE_MECHANISM.md`). It lives in a separate public repository,
+`fredsystems/freminal-website`. This section records why the freminal side is shaped as it is; the
+mechanics are in the `freminal-site-data`, `freminal-user-docs` and `freminal-release` skills.
+
+### freminal owns the facts, the website owns the presentation
+
+Nothing that describes freminal's behaviour is written by hand in the website repository: layout,
+styling and the landing page live there, and everything else is generated from, or written in, this
+repository, changing in the same PR as the code it describes. A site with hand-copied facts drifts.
+
+_Withdrawn:_ a Cloudflare Worker with a KV cache and an invalidation token serving the update
+check, plus a site on Cloudflare Pages with client-side JavaScript on the download page. It put
+runtime services, a second source of truth and an external dependency in the path of a terminal's
+update check. It was replaced by a static site and a static feed file, with nothing running at serve
+time.
+
+### A `site-data` bundle per release and nightly
+
+- **CI runs `cargo xtask site-data` on every PR**, so a change that breaks the export fails here, not
+  in the website's build days later.
+- **Release and nightly workflows attach the bundle and notify the website**, which verifies its
+  SHA-256, commits the extracted data into its own tree and deploys from that commit: the image build
+  needs no network, and its history shows what changed in the docs per release. A daily sync catches a
+  missed notification, so a failed notification never fails a release (it is a separate,
+  `continue-on-error` job).
+- **Two channels, no per-version archive.** The site shows the latest stable docs and nightly docs
+  marked as unreleased; the changelog is the history. A missing channel is never a build failure.
+- **Cross-repository access uses a GitHub App, not a personal token**, with write access to the
+  website repository only. Its private key is a secret of the `site-sync` environment, which only
+  `main` and `v*` tags may use: a repository secret was readable from any branch's workflow. Never
+  move it back.
+- **Releases and nightlies publish `SHA256SUMS`**, and release bundles carry `assets.json` (name,
+  size, SHA-256 and URL of each asset), so the feed is built with no API calls.
+
+### What is published, and what never is
+
+- **Output types are separate from input types**, so a field added to an input schema is never
+  published by accident; escape-sequence internal notes have no output field at all.
+- **The bundle is the contract between the repositories:** reproducible (sorted keys, fixed archive
+  order and times), with a `schema_version` bumped on breaking changes.
+- **Published text carries no internal references**, checked by the same rule as the changelog; a
+  violation fails the export.
+- **The configuration reference comes from the code:** a JSON schema derived on `Config` behind a
+  feature only xtask enables, descriptions from doc comments, defaults from `Config::default()`. A
+  test requires every option and enum value to carry a doc comment, because that comment is the
+  published description. `config_example.toml` stays as the hand-written example.
+- **Themes and keybindings** are exported from the code, and the site renders each theme as a
+  terminal mock-up, so there are no screenshots to go stale.
+- **Escape-sequence data** is exported after the same validation as `cargo xtask vt check`; the
+  generated coverage and gaps files stay in the repository for agents.
+
+### User docs live in `docs/`
+
+The published prose (installation, configuration, layouts, shell integration, terminfo, recording,
+kitty protocols) is `docs/*.md` with three front-matter fields. It is written for users and checked
+against the code, not against older documents: writing the first set found about a dozen stale
+reference-document claims and six product bugs, all fixed before release. Format references
+(`LAYOUT_FORMAT.md`, `FREC_FORMAT.md`) stay in `Documents/`. A change that alters something a page
+describes updates the page in the same PR. Nightly docs show unreleased behaviour by design.
+
+### The feed is a static file
+
+`https://freminal.com/v1/latest.json` is generated by the website's build from the stable bundle's
+manifest and `assets.json`, in the format in `PLAN_18_UPDATE_MECHANISM.md`, so the feed moves with
+the site. A missing feed is normal until the first stable bundle.
+
+### Website-side choices that constrain freminal's data
+
+The site is static output served by an unprivileged nginx container with no API calls or writable
+paths, behind the maintainer's proxy; it uses no JavaScript beyond the theme switch and search as a
+progressive enhancement, so the download page lists every platform rather than detecting one. Stable
+docs are at `/docs/`, nightly at `/nightly/docs/`. Emulator-rendered examples are `FUTURE_PLANS.md`
+B.22; generating the Home Manager module's options from the schema is B.34.
+
+---
+
+## Pre-Release Fixes From the User Docs (Task 184)
+
+Writing the user docs checked every documented fact against the code and found product bugs, which
+were fixed before the release rather than documented around.
+
+- **`[close_guard] guard_app_quit` governs Quit All only.** Off, Quit All closes every window
+  without asking. Quit and a plain window close are window closes and stay guarded whatever it says.
+- **Default layout.** The Settings picker saves the layout's file stem, which is what startup looks
+  up. Startup falls back to a display-name match, so configs the picker already wrote still load; a
+  file-name match wins.
+- **Reload Config** is available whenever any config file was loaded, and re-reads exactly the list
+  startup used, computed once.
+- **Layout `monitor`.** The semantics are in `LAYOUT_FORMAT.md`; the resolution is a pure function
+  returning a physical or logical placement, because macOS desktop coordinates are points.
+- **Home Manager.** An unset option is omitted from the generated TOML, so the code default applies
+  (the module had pinned the scrollback limit to 4000 against a code default of 10000).
+
+---
+
 ## Freminal-Owned Clipboard (Task 160)
 
 freminal owns copy, paste and the PRIMARY selection on every platform. The platform backends live in
@@ -4451,7 +4982,9 @@ frame, because Mutter sends no selection to a data device bound later.
   seat. It is adapted from smithay-clipboard's `state.rs` (MIT; `ATTRIBUTIONS.md`) onto the same
   sctk 0.19.2 winit uses, so no second copy of sctk is in the graph. `dispatch()` drains only the
   events already queued for the guest and never reads the socket; socket reads stay with winit.
-- **arboard** on X11, macOS and Windows, and as the Wayland fallback. arboard is built with
+- **arboard** as the text fallback. Task 146 gave X11, macOS and Windows native backends (see
+  "Kitty Clipboard (OSC 5522)"); arboard serves when one cannot start, and as the Wayland
+  fallback. arboard is built with
   `wayland-data-control`, so on a compositor that offers data-control the fallback uses it rather
   than XWayland. If the guest cannot start (no data device manager, a registry or round-trip
   failure) the host logs a payload-free warning and builds arboard; a clipboard that cannot start
@@ -4538,8 +5071,10 @@ waker is called after the lock is released.
   sync would make the guest release, and so destroy, a live selection; the `info` log makes that
   visible. The live `test-wayland` run reads every focused copy from another client and from
   freminal, so a confirmation that misfired on sway would fail it. The behaviour on GNOME and KDE
-  has not been checked by hand yet; that manual check is deferred with the other compositor checks
-  of the v0.13.2 clipboard work.
+  has not been checked by hand yet; it is a row of the clipboard checklist in `PROFILING.md`.
+  A primary `selection` that carries no offer is not acceptance. Waiting for `cancelled` instead of
+  a sync was rejected: Mutter drops a stale-serial `set_selection` without sending it, so GNOME
+  would have kept serving a copy it does not own.
 
 ### The caps
 
@@ -4548,26 +5083,24 @@ and which cap applies depends on the backend:
 
 | Limit                                             | Value   | Applies to                                           | What happens beyond it                                                                                                                                                                                            |
 | ------------------------------------------------- | ------- | ---------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Read size (`READ_CAP`)                            | 64 MiB  | Wayland guest reads; arboard reads on Linux          | Guest: the excess is dropped as it arrives, the prefix is delivered, a payload-free `warn` is logged. arboard: the cap is applied after the read, because arboard's own read is not memory-bounded                |
-| Read stall (`READ_STALL_TIMEOUT`)                 | 2 s     | Wayland guest reads; arboard reads on Linux          | Guest: a read with no byte for 2 s completes `Failed(TimedOut)`, and the clock restarts on every chunk. arboard: the read returns in one piece, so it has 2 s to answer at all, then completes `Failed(TimedOut)` |
-| Read total (`READ_TOTAL_TIMEOUT`)                 | 60 s    | Wayland guest reads                                  | A read that is still running after 60 s completes `Failed(TimedOut)`, however steadily bytes arrive; an owner that trickles a byte inside every stall window cannot hold a read thread and a paste slot for ever  |
-| arboard read workers (`MAX_ARBOARD_READ_WORKERS`) | 4       | arboard reads on Linux                               | A worker whose owner never writes cannot be interrupted and stays blocked, so a fifth read is refused at once with `Failed(TimedOut)`; at most four threads are ever stranded                                     |
-| Send stall (`SEND_STALL_TIMEOUT`)                 | 2 s     | Wayland guest sends                                  | A send whose reader makes no progress for 2 s is abandoned                                                                                                                                                        |
+| Read size (`READ_CAP`)                            | 64 MiB  | Guest and X11 reads; arboard fallback on Linux       | Guest: the excess is dropped as it arrives, the prefix is delivered, a payload-free `warn` is logged. arboard: the cap is applied after the read, because arboard's own read is not memory-bounded                |
+| Read stall (`READ_STALL_TIMEOUT`)                 | 2 s     | Guest and X11 reads; arboard fallback on Linux       | Guest: a read with no byte for 2 s completes `Failed(TimedOut)`, and the clock restarts on every chunk. arboard: the read returns in one piece, so it has 2 s to answer at all, then completes `Failed(TimedOut)` |
+| Read total (`READ_TOTAL_TIMEOUT`)                 | 60 s    | Wayland guest and X11 reads                          | A read that is still running after 60 s completes `Failed(TimedOut)`, however steadily bytes arrive; an owner that trickles a byte inside every stall window cannot hold a read thread and a paste slot for ever  |
+| arboard read workers (`MAX_ARBOARD_READ_WORKERS`) | 4       | arboard fallback reads on Linux                      | A worker whose owner never writes cannot be interrupted and stays blocked, so a fifth read is refused at once with `Failed(TimedOut)`; at most four threads are ever stranded                                     |
+| Send stall (`SEND_STALL_TIMEOUT`)                 | 2 s     | Wayland guest and X11 sends                          | A send whose reader makes no progress for 2 s is abandoned                                                                                                                                                        |
 | Send threads (`MAX_SEND_THREADS`)                 | 16      | Wayland guest sends                                  | A request over 16 live send threads is answered with an empty paste, so a client that pastes repeatedly cannot start unbounded threads                                                                            |
 | In-flight pastes (`MAX_PENDING_PASTES`)           | 16      | Windowing layer's own pastes                         | A paste request over the cap is dropped and pastes nothing; the clipboard is not asked. There is no application path any more                                                                                     |
 | In-flight app reads (`MAX_PENDING_APP_READS`)     | 16      | Application reads                                    | A request over the cap completes at once as a failed read                                                                                                                                                         |
 | OSC 52 query reply                                | 100 KiB | Allowed OSC 52 queries                               | The text is truncated to 100 KiB, at a character boundary, before it is base64-encoded and sent back; the reply payload is validated as strict base64 by the PTY-side serialiser                                  |
 | Fallback retry (`FALLBACK_RETRY_INTERVAL`)        | 30 s    | Unfocused-copy arboard fallback on the Wayland guest | If arboard failed to open, a later fallback copy tries again, but no more often than once per 30 s; a copy sooner than that is answered `Unavailable` without trying                                              |
 
-- **Wayland guest:** 64 MiB, a 2 s stall and a 60 s total on reads; a 2 s stall on sends; 16 send
-  threads.
-- **arboard on Linux (X11, and the Wayland fallback):** each read runs on a short-lived worker
+- **Wayland guest and the X11 backend:** 64 MiB, a 2 s stall and a 60 s total on reads; a 2 s stall
+  on sends; 16 send threads on the guest.
+- **arboard fallback on Linux:** each read runs on a short-lived worker
   (`freminal-clip-arboard`) with a supervisor (`freminal-clip-read`) that waits 2 s for the answer. The
   64 MiB cap is applied to the text after arboard returns it; arboard's own read is not
   memory-bounded, so a very large selection is still held in memory once before it is cut. A worker
   whose owner never writes stays blocked, at most four of them.
-- **arboard on macOS and Windows:** reads are synchronous on the main thread and unchanged, with no
-  size cap and no timeout, as they were before the clipboard moved into freminal.
 - **Windowing layer:** 16 in-flight pastes and 16 in-flight application reads.
 - **OSC 52:** the 100 KiB reply cap, with the payload checked as strict base64 on the PTY thread
   before it is written; a denied query is answered on the PTY thread (see "The OSC 52 query reply").
@@ -4592,6 +5125,28 @@ second reader on the display fd, the same pattern as the worker it would replace
 nine wakes a second idle), so it was not chosen. The behaviour depends on a winit internal and is
 assumption A16 in `EGUI_UPGRADE_ASSUMPTIONS.md`, guarded by the live test `cargo xtask test-wayland`.
 
+Measured on Hyprland: under `Wait`, a `wl-paste` against an idle freminal timed out; under
+`WaitUntil` both selections answered in 46–47 ms. Against the earlier hybrid, wakes per update fell
+from 9.56 to 8.53 (spinner) and 31.40 to 29.67 (btop), all of it main-thread timer wakes. A
+`cancelled` still unread on the socket is invisible to a paste made in that window, so a stale own
+copy can be served once; dispatching before each operation narrows this and cannot close it
+(smithay-clipboard accepts the same).
+
+### Why the live test uses sway, not weston
+
+weston offers no PRIMARY selection and does not check selection serials, so a serial bug would pass
+under it. `cargo xtask test-wayland` runs sway headless with `wtype`, and fails if the guest's idle
+control flow is `Wait`.
+
+### Paste shortcuts are the windowing layer's
+
+With egui-winit's `clipboard` feature off, its stub turns a paste shortcut into an empty paste or
+nothing and consumes the key, so the windowing layer intercepts paste shortcuts itself on every
+platform and suppresses egui-winit's. Each request yields exactly one paste event, even when empty.
+A paste whose pane is no longer active is kept for that pane and delivered through the paste guard
+when the user returns: nothing goes where the user did not aim it. Clipboard types' `Debug` impls
+print lengths only, so a log or panic message cannot carry clipboard text.
+
 ### What was removed
 
 The earlier hybrid (Task 156) and everything it needed are gone: the data-control probe and its
@@ -4604,9 +5159,10 @@ longer matters for the clipboard.
 
 ### The OSC 52 query reply
 
-OSC 52 _write_ goes through egui's `copy_text`, which reaches the clipboard through the windowing
-layer's copy routing (`CopyText` as CLIPBOARD, `TextSelectionSettled` as PRIMARY; `CopyImage` is
-dropped). OSC 52 _query_ depends on `[security] allow_clipboard_read`:
+OSC 52 _write_ is carried out at the `WindowHandle` (see "Kitty Clipboard (OSC 5522)"); egui
+text-field copies reach the clipboard through the windowing layer's copy routing (`CopyText` as
+CLIPBOARD, `TextSelectionSettled` as PRIMARY; `CopyImage` is dropped). OSC 52 _query_ depends on
+`[security] allow_clipboard_read`:
 
 - **Denied (the default)** is answered on the PTY thread, in stream order. The read policy is part
   of `HostCapabilities` as a named enum (`ClipboardRead { Denied, Allowed }`), so the handler
@@ -4675,6 +5231,22 @@ context menu), and wheel events and unshifted buttons are reported as before. Sh
 terminal's even with `middle_click_paste = false`: the press then does nothing rather than reaching
 the application, so the Shift rule does not depend on a paste setting. "Reporting on" means
 one of the four tracking levels; a mode query is not one.
+
+### Copy ordering and paste queues (both selections)
+
+- Every copy request, CLIPBOARD or PRIMARY, takes a number from one process-wide counter, and a
+  completion older than the newest already delivered to its destination is dropped: a late copy
+  from one pane used to overwrite a newer one from another.
+- A pane holds at most 8 pending pastes, each with its own guard mode; one arriving at a full queue
+  is dropped. The queue drains in order, for the active pane only, and waits while the paste-confirm
+  dialog is open.
+- An OSC 52 read checks `allow_clipboard_read` again when it completes, so turning it off meanwhile
+  yields the empty denial.
+- A PRIMARY copy has no size cap, like an explicit Copy: the selection is the user's own.
+- A plain left click on an inactive pane focuses it; its release and any drag after it are the
+  terminal's, so an application never sees a release with no press.
+
+---
 
 ## Tab Width and Overflow (Task 97)
 
@@ -4772,6 +5344,13 @@ right-click menu. `show_tab_bar` reports them as `TabBarPopup`, and that value f
 `PopupPresence` (`OpenPopup::TabBarMenu`) and `ui_overlay_open`, the same paths a menu-bar dropdown
 takes. While one is open the frame presents in full and the terminal under it takes no input. The
 frame that closes it is presented as well.
+
+### Cost
+
+The tab bar runs one to three hidden sizing passes a frame. Measured on the real tab bar: 4 tabs
+18 → 24 µs, 8 long-titled tabs 24 → 43–63 µs, 40 overflowing tabs 105 → 46–68 µs (only shown tabs
+are drawn). The worst case, about 60 µs per drawn chrome frame, is under 1% of a 144 Hz frame; the
+maintainer accepted the rise over the 5% gate.
 
 ---
 
@@ -5586,3 +6165,74 @@ and `fuzz/README.md`; these are the reasons behind it.
   for an unavailable PRIMARY and a text-only backend depend on platform capability and are
   covered by integration tests; the clipboard targets report PRIMARY and every type as
   available.
+
+### Nightly time, reach and heat (Task 165)
+
+- **The time plan is tuned on measured coverage growth.** The first plan was weighted from one run
+  taken before most v0.13 work landed. Eight nightly runs showed the parse-only targets had plateaued
+  (55 of 200 minutes for nothing new) while the terminal-stream targets, which sit on the trust
+  boundary, grew every night. The plan was cut to 90 minutes and weighted toward `terminal_state`. A
+  plateaued target is moved by dictionaries and seeds, not by time. `cargo xtask fuzz-report` gives
+  the retune metric, the last-quarter share of coverage growth.
+- **Reach before time.** The v0.13 handler code was reachable only through `terminal_state`, and the
+  largest gaps were code it never called, so the harness was extended rather than the minutes: OSC 99
+  enabled, a resize at the midpoint, the idle compaction tick, scrolled snapshots, every drained reply
+  checked, a size table that reaches edge widths (the old `1 + b % 300` on a `u8` never exceeded 256),
+  and per-target input limits. Inputs starting `FF FF` replay the old layout, so older reproducers stay
+  valid.
+- **The reply invariant.** A reply is one well-framed sequence: ESC and BEL only as framing, no other
+  C0 and no DEL, no `DCS tmux;`, a CSI is parameters, intermediates and one final byte. It is checked
+  on every `terminal_state` reply and in `gui_reply`; application text reaches replies only
+  hex-encoded, numeric or sanitised.
+- **Caps above the input limit** are reached by `string_caps` expanding a short spec. The two 64 MiB
+  caps are fed at most 1 MiB, because a full feed takes 30–95 s in the instrumented build; their
+  boundaries are unit-tested. A fuzz-only production hook was rejected. That target alone runs with a
+  raised slow-unit report threshold, since the nightly counts slow units as findings.
+- **Count instructions before calling anything superlinear.** An instrumented build costs about
+  20,000 instructions per byte through the emulator, and wall-clock times from a loaded machine made
+  two hot paths look superlinear (Tasks 171 and 173).
+- **Saved layouts serialise in sorted key order** (`BTreeMap`): the round-trip check had compensated
+  for `HashMap` order and failed intermittently; it now compares documents exactly.
+- **`TMPDIR` goes to the runner's tmpfs.** libFuzzer fork mode writes per-job files under `TMPDIR`,
+  which the dev shell put on the root disk (50–90 GB a night).
+- **The drive-temperature alert on the nightly host is a CPU and case-cooling problem**, not disk:
+  the drive follows CPU temperature (r 0.95) and ambient (r 0.99), not write rate (r 0.20), and
+  halving the workers did not stop it. Eight workers stay the default; the remedy is host
+  configuration, outside this repository.
+- Deferred targets are in `FUTURE_PLANS.md` B.33. Extracting the shell-history parsers for a target
+  was rejected: about 150 lines moved for the user's own file.
+
+### ESC-dense strings parse linearly (Task 171)
+
+An early finding reported that a DCS body repeating `ESC ESC` blocks was superlinear (2.9 s at
+1 MiB, 14.9 s at 2 MiB). It was refuted: instruction counts scale with input (release parser about
+221 instructions per byte, about 631 through the emulator; 15.9x for 16x the input). The figures
+were wall-clock times of an instrumented build at a load average of 25–34. The profile is flat, so
+there is no single step to fix, and the constant factor was declined. No code changed.
+
+### A cheap debug consistency check (Task 173)
+
+The debug-only buffer consistency check walked every row's block reference on each line feed, about
+1.9 M instructions per line feed, past the fuzz timeout on 13 bytes of line feeds. Rather than bound
+the harness, the check was made amortised O(1) without losing coverage where the invariant can
+change: a debug-only tally of block references and live rows is compared on every call, eviction
+asserts its block fell by exactly the rows released, and the full walk runs only after compression,
+decompression, ED 3, resize, alternate-screen switches and full reset (and on every call under
+`cfg(test)`). The tally cannot see offsetting errors or a wrong block id; the walk can, and a test
+pins it. That input fell from 515 G to 29.8 G instructions. Release code is unchanged.
+
+---
+
+## CI Pins and Live-Test Coverage (Tasks 169, 179)
+
+- **A pinned action carries the exact tag at that SHA** (`# v7.0.1`, not `# v7`): a major-only
+  comment hides how old a pin is, and one was wrong (a `v3` tag pointed at a different commit).
+  `dtolnay/rust-toolchain` is published by branch, so its comment names the branch; the SHA stays
+  pinned and Renovate keeps both current. The README CI badge filters on `merge_group`, because CI
+  runs only on pull requests and the merge queue and an unfiltered badge showed a stale `push` run.
+- **The live Wayland clipboard test uploads its own coverage.** The Wayland guest is reached only by
+  that headless-sway test, so it showed as uncovered. `cargo xtask test-wayland --coverage` writes a
+  separate lcov report, uploaded under its own Codecov flag with carryforward. Carryforward reuses
+  hits as uploaded and does not follow edits, so a PR that changes the guest dispatches the workflow
+  on its head before reading patch coverage. It stays dispatch-only (sway and a long instrumented
+  build), with the existing test timeouts unchanged. An empty report fails the run.

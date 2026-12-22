@@ -30,6 +30,12 @@ Also on 2026-12-21, while the v0.13.x plans were being retired, the maintainer a
 (macOS Option-as-Alt check, from v0.13.1 entries 152.C2 and 137.C17), 213 (DECLRMM full-width
 region scroll, from v0.13.2 entry 177.C1), 214 (OS dark-mode preference as an enum, from v0.13.2
 entry 183.C13) and 215 (keep a scrolled-back view through output, from v0.13.2 entry 177.C3).
+On 2026-12-22 the maintainer added Task 216 (hide a nightly older than the release on the
+website), after the v0.13.3 release showed v0.13.3's entries as unreleased, and Task 217
+(nightly fuzz keeps crash details), after issue #690's two crashes on `main` left no backtrace. Task 218 (shell tests isolated from the host's `/etc`) was added and
+activated on 2026-12-22, after the nix-darwin package build failed a bash marker test; its
+activation found that the injected bash reads no system startup file, and Task 219 was added
+the same day (R218.1).
 Every task is an enriched stub, decomposed at activation.
 
 ## Scope (maintainer, 2026-12-21)
@@ -53,8 +59,8 @@ code as it then exists.
 | B    | PTY                | 199                               | Also closes 197.C3 and 102.C42                     |
 | C    | Parser and render  | 196 → 144 → 200                   | 200 waits for Lane A's 194                         |
 | D    | GUI and policy     | 203 → 202 → 201 → 214 → 215 → 180 | 180 last: it rewrites the strip                    |
-| E    | Shell integration  | 145 → 181 → 211                   | One editor for the shell scripts                   |
-| F    | Infrastructure     | 208, 209, 210                     | 209 before Lane D reaches 202; 208 with maintainer |
+| E    | Shell integration  | 145 → 181 → 219 → 211             | One editor for the shell scripts                   |
+| F    | Infrastructure     | 217, 218, 208, 209, 210, 216      | 209 before Lane D reaches 202; 208 with maintainer |
 | —    | Maintainer         | 212                               | macOS run by the maintainer; no lane               |
 | —    | Blocked            | 105, 189                          | Windowing stack; see the stubs                     |
 
@@ -82,11 +88,14 @@ Why each lane is ordered as it is:
   Tasks 214 and 215 are independent of the strip and of each other; they run before 180 so
   the strip rewrite comes last.
 - **Lane E.** Task 181's mechanism may be a shell-integration hook. Running it after Task 145
-  keeps the shell scripts with one editor. Task 211 builds on the command-block model Task 145
-  changes.
-- **Lane F.** The three tasks share no code and may run in any order, except that Task 209
-  lands before Lane D reaches Task 202. Task 208 runs in a dedicated session with the
-  maintainer, who owns the cache and its secret.
+  keeps the shell scripts with one editor. Task 219 changes the bash script's startup and
+  follows 181 for the same reason; it needs Task 218's host-startup hook. Task 211 builds on
+  the command-block model Task 145 changes.
+- **Lane F.** The tasks share no code and may run in any order, except that Task 209
+  lands before Lane D reaches Task 202. Task 218 went first, because it unblocks the downstream
+  nix-darwin build. Task 217 is next: it is small, and each nightly without it can lose
+  another crash. Task 216 (done in the website repository) was not prioritised. Task 208
+  runs in a dedicated session with the maintainer, who owns the cache and its secret.
 - **Across lanes.** Tasks 203 (Lane D) and 211 (Lane E) both edit
   `freminal/src/gui/terminal/input.rs`: expect a merge conflict in the file, not in the logic.
 - **Blocked.** Tasks 105 and 189 wait on winit; neither has an approved FFI route.
@@ -100,17 +109,17 @@ Why each lane is ordered as it is:
 | 142 | Unscroll (`CSI Ps + T`)                   | v0.13.4   | M     | Planned     | 128                                |
 | 143 | DECCARA / DECSACE                         | v0.13.4   | M     | Planned     | 128, 140                           |
 | 144 | Color Control (OSC 21) & Colour Stack     | v0.13.4   | L     | Planned     | 128, 129, 130, 132                 |
-| 145 | Kitty Shell-Integration Compatibility     | v0.13.4   | M     | In progress | 129; R145.1, R145.2 ruled          |
+| 145 | Kitty Shell-Integration Compatibility     | v0.13.4   | M     | Complete    | 129; R145.1, R145.2 ruled          |
 | 180 | Tab Groups and Tab Bar Revamp             | v0.13.4   | L     | Stub        | 97                                 |
 | 181 | Shell Prompt After Reset Terminal         | v0.13.4   | S     | Stub        | 170                                |
 | 105 | Kitty Drag & Drop (OSC 72)                | v0.13.4   | XL    | Planned     | 102, 133; windowing DnD capability |
 | 189 | Kitty Keyboard: Lock-State Bits           | v0.13.4   | S     | Stub        | 137; winit lock state              |
-| 199 | Wakeable PTY Reader                       | v0.13.4   | M     | In progress | 197                                |
+| 199 | Wakeable PTY Reader                       | v0.13.4   | M     | Complete    | 197                                |
 | 200 | SGR Decoration Completion                 | v0.13.4   | L     | Stub        | 104, 140                           |
 | 201 | Program-Status Attention                  | v0.13.4   | M     | Stub        | 76, 186                            |
 | 202 | Kitty File Transmission Consent           | v0.13.4   | M     | Stub        | 133, 146, 148, 187                 |
 | 203 | Triple-Click Line Selection on Wide Words | v0.13.4   | S     | Stub        | 104                                |
-| 207 | Wide-Glyph Integrity Across Buffer Ops    | v0.13.4   | L     | In progress | 104, 195                           |
+| 207 | Wide-Glyph Integrity Across Buffer Ops    | v0.13.4   | L     | Complete    | 104, 195                           |
 | 190 | Kitty 1.0 Input Protocols                 | v0.13.4   | L     | Tentative   | kitty 1.0; 128–130, 141            |
 | 191 | Kitty 1.0 Text and Rendering              | v0.13.4   | XL    | Tentative   | kitty 1.0; 104                     |
 | 192 | Kitty 1.0 Small Additions                 | v0.13.4   | M     | Tentative   | kitty 1.0; 105, 135                |
@@ -125,6 +134,10 @@ Why each lane is ordered as it is:
 | 213 | DECLRMM Full-Width Region Scroll          | v0.13.4   | M     | Stub        | 117, 177; Lane A after 207         |
 | 214 | OS Dark-Mode Preference as an Enum        | v0.13.4   | S     | Stub        | 52, 183                            |
 | 215 | Keep a Scrolled-Back View Through Output  | v0.13.4   | M     | Stub        | 159, 177; R215.1 ruled             |
+| 216 | Website: Hide a Stale Nightly             | v0.13.4   | S     | Complete    | 19; Lane F, after 208–210          |
+| 217 | Nightly Fuzz Keeps Crash Details          | v0.13.4   | S     | Stub        | 165, 195; Lane F, first            |
+| 218 | Shell Tests Isolated From the Host's /etc | v0.13.4   | S     | In progress | 145; Lane F, after 217             |
+| 219 | Bash Reads the System Startup Files       | v0.13.4   | M     | Stub        | 218; Lane E, after 181             |
 
 ---
 
@@ -990,6 +1003,10 @@ scripts' new form must be accepted end to end before the scripts emit it. Then 1
 
 #### 145 — Cross-lane notes
 
+- **Task 218 (Lane F):** the test-hermeticity follow-up to this task's marker tests; the
+  nix-darwin package build failed `bash_underscore_command_gets_c_and_its_exit_status` because
+  the host's `/etc/bashrc` reset `PATH`.
+
 - **Task 181 (next in Lane E):** 145.6 keeps each marker's emission in one named function per
   shell, so a redraw-on-reset hook can call the prompt-start function. Under Q145.4 (a), RIS
   clears the latch, and the redrawn prompt's `A` re-latches at once.
@@ -1035,7 +1052,7 @@ branch: it is activated in its own session, against the code as it then exists.
   collapsed state must be sampled too, or changes will not repaint
   (`freminal-damage-model`).
 - Saved layouts round-trip through the layout module and its fuzz target (`layout_toml`,
-  with the deterministic key order from 165.6); the new fields need both.
+  with its deterministic `BTreeMap` key order); the new fields need both.
 - A theme or style option that changes appearance needs a `VisualPreview` field
   (`freminal-pending-visual-preview`) and the config wiring checklist
   (`freminal-config-options`).
@@ -3144,6 +3161,314 @@ resize.
 **Verification.** Tests that a scrolled-back view stays on the same logical row through output,
 through eviction, and through a width-changing resize followed by output; a manual check in a
 real bash and zsh at a prompt (needs the desktop).
+
+Decomposed at activation.
+
+---
+
+## Task 216 — Website: Hide a Nightly Older Than the Release (v0.13.4; complete 2026-12-22)
+
+**Goal.** The website never pairs a release with a nightly built before it. Added on 2026-12-22
+(maintainer). Lane F, after Tasks 208–210; not prioritised.
+
+**Evidence.** The v0.13.3 release notified the website at 23:08 UTC on 2026-12-21. The image
+built from that sync paired stable v0.13.3 with `nightly-20261221` (version `0.13.3-beta.1`),
+which was built before the release:
+
+- the changelog page's "Unreleased" section, rendered from the nightly's `changelog.json`
+  `unreleased` list (`src/data/changelog.ts` in the website), listed every entry v0.13.3 had
+  just shipped;
+- the nightly download section (`ChannelDownloads.astro`) linked a build older than the release.
+
+The data from both channels is correct; the website's pairing of them is wrong. It stays wrong
+until the next nightly sync, and it happens on every release.
+
+**Proposed approach.** In the website's data loader, treat the nightly channel as absent when
+its manifest `version` is not newer than the stable manifest's under semver precedence
+(`0.13.3-beta.1` < `0.13.3`; `0.13.4-beta.1` > `0.13.3`). The site already renders correctly
+with no nightly data (it ran that way before the first nightly), so the "Unreleased" section,
+the nightly download link and the `/nightly/` pages disappear together. They return with the
+first nightly after the post-release beta bump (`freminal-release`).
+
+**Scope.** The website repository (`fredsystems/freminal-website`) only: no freminal change and
+no `site-data` schema change.
+
+**Open questions (decide at activation).**
+
+- Whether `/nightly/` URLs redirect to their stable pages while the nightly is hidden, rather
+  than returning 404.
+- Whether the changelog shows a line such as "No changes since v0.13.3" instead of omitting
+  the section.
+
+**Verification.** Tests in the website for a nightly older than, equal to and newer than stable,
+and for no stable data. A build with stable v0.13.3 and `nightly-20261221` shows no "Unreleased"
+section and no nightly link; with `nightly-20261222` both are present.
+
+**Done (2026-12-22).** Implemented in the website repository, fredsystems/freminal-website PR #10
+(merge `a824a598`); no freminal change.
+
+---
+
+## Task 217 — Nightly Fuzz Keeps Crash Details (stub, v0.13.4)
+
+**Goal.** Every crash the nightly fuzz run finds arrives with its panic message and backtrace.
+Added on 2026-12-22 (maintainer). Lane F, first.
+
+**Evidence (issue #690).** The nightly of 2026-12-22 fuzzed `main` at `60bc2fd2`. The
+`terminal_state` target reported two crashes: the run's crash counter went 0, 1, 2, and the
+log shows two `ERROR: libFuzzer: deadly signal` lines. The cause is lost:
+
+- **No backtrace.** `xtask fuzz` in keep-going mode passes `-fork=N -ignore_crashes=1`
+  (`xtask/src/fuzz/args.rs`). In fork mode each worker's output, panic and backtrace included,
+  goes to the worker's own temporary directory, which the workflow
+  (`.github/workflows/fuzz-nightly.yml`) never collects. The parent log has only the bare
+  signal line. Reproduced locally: a known crash run with the nightly's flags writes the input
+  but no backtrace to the parent's output.
+- **The crashes were real and deterministic.** Both inputs crash `main` at `a7fccad7` and
+  `v0.13.3` on a `debug_assert!` in `cells_vec_mut`, fixed as 213.C8.
+
+**Ruling (maintainer, 2026-12-22).** The earlier triage's clean replays were wrong, and a saved
+backtrace would have identified the crash at once. The process-global-counters theory is
+withdrawn, and with it the "make inputs independent" step; the task keeps the per-worker crash
+logs and the replay of new findings.
+
+**Proposed approach.**
+
+1. **Collect worker output.** Give each fork worker's output a collected location, or run the
+   workers so their output reaches the job log. Upload it with the findings artifact.
+2. **Replay new findings immediately.** After the run, replay each new finding in stop mode
+   (no fork) and put the panic and backtrace in the findings issue. When a replay does not
+   crash, say so in the issue.
+
+**Open questions (decide at activation).**
+
+- Whether the replay step runs in the nightly job, or as a job triggered by its findings.
+
+**Verification.** A deliberately crashing test target, run with the nightly's flags in CI or
+locally, produces an issue body containing the panic message and a backtrace. A finding whose
+replay does not crash is reported as not reproducing.
+
+Decomposed at activation.
+
+---
+
+## Task 218 — Shell Tests Isolated From the Host's /etc (v0.13.4; activated 2026-12-22)
+
+**Goal.** Every test that starts a real bash, zsh or fish gets the same result whatever the
+build host's system startup files (`/etc/bashrc`, `/etc/profile`, `/etc/zshenv`,
+`/etc/fish/...`) do. Test infrastructure only: no product change, no changelog fragment (the
+PR carries `no-changelog`). Approved by the maintainer on 2026-12-22; Lane F, after 217.
+
+**Evidence.** fredsystems/nixos PR #3426 bumps the freminal flake input to `a7fccad7`. Its
+Darwin CI builds the freminal package with `doCheck` on two self-hosted nix-darwin Macs, and
+on both, in both attempts, `marker_tests::bash_underscore_command_gets_c_and_its_exit_status`
+fails: `bash: _build: command not found`, `D;127` instead of `D;3`. It passes in freminal's own
+CI, `Nix package macos-latest` included.
+
+**Root cause (confirmed).**
+
+1. nixpkgs builds bash with `SYS_BASHRC="/etc/bashrc"`. An interactive bash started with
+   `--rcfile` reads `/etc/bashrc` first (strace of nixpkgs bash 5.3: `/etc/bashrc`, then the
+   rcfile). The file is the compile-time `SYS_BASHRC` build option, which the upstream manual
+   does not document (`/etc/bash.bashrc` on Debian); bash skips it under `--norc`, in POSIX
+   mode, and when invoked as `sh`.
+2. Nix builds on macOS have no filesystem sandbox by default, so the host's `/etc` is visible.
+3. nix-darwin's `/etc/bashrc` sources its set-environment, which assigns `PATH`, dropping the
+   `<tmp>/bin` that `run_interactive_bash` prepended through the environment.
+4. GitHub's macOS image has Apple's `/etc/bashrc`, which leaves `PATH` alone; Linux builds are
+   sandboxed and have no host `/etc`.
+5. The other marker tests run builtins (`false`), which need no `PATH`.
+
+**Reproduced on Linux (activation, 2026-12-22).** NixOS's `/etc/bashrc` and `/etc/zshenv`
+source set-environment only when `__NIXOS_SET_ENVIRONMENT_DONE` (and `__ETC_PROFILE_DONE`) are
+unset; a desktop session sets them, a build does not. Running
+`env -u __NIXOS_SET_ENVIRONMENT_DONE -u __ETC_PROFILE_DONE -u __ETC_BASHRC_SOURCED -u
+__ETC_ZSHENV_SOURCED cargo nextest run -p freminal shell_integration` on `39a4d1f0` fails the
+same bash test with the same output, **and six zsh `sudo_wrapper_tests`** (the fake `sudo` on
+`PATH` is lost): `zsh_scan_is_independent_of_ksh_arrays`, `commands_get_preserve_env`,
+`edit_invocations_are_left_unchanged`, `feature_list_is_matched_by_whole_item`,
+`feature_absent_leaves_sudo_alone`, `no_terminfo_means_no_wrapper`. They pass on the nix-darwin
+builders only because the package build has no zsh (skipped); a nix-darwin developer running
+`cargo xtask test` would hit them. zsh reads `/etc/zshenv` even under `-f` (zsh manual,
+"Startup/Shutdown Files": "Commands are first read from /etc/zshenv; this cannot be
+overridden"; `NO_RCS` and `NO_GLOBAL_RCS` act only on the files after it).
+
+### Audit (2026-12-22; final against `68871e8e`)
+
+| Test (helper)                                    | Startup files it reads                        | Depends on                      | Fix                              |
+| ------------------------------------------------ | --------------------------------------------- | ------------------------------- | -------------------------------- |
+| `marker_tests` bash, `run_interactive_bash`      | system bashrc (`SYS_BASHRC`), then `--rcfile` | `PATH` (`_build`), prompt state | rcfile sets `PATH`, resets state |
+| `marker_tests` bash, `run_shell`, `bash_has_ps0` | `$BASH_ENV` only (`--norc -c`), removed       | builtins only                   | none                             |
+| `marker_tests` zsh, `run_shell`                  | global zshenv (`-f -c`)                       | builtins and functions only     | none; comment says why           |
+| `marker_tests` fish, `run_shell`                 | none (`--no-config`)                          | builtins only                   | none                             |
+| `sudo_wrapper_tests` bash, `run_sudo_with_host`  | `$BASH_ENV` only, now removed                 | `PATH` (fake `sudo`)            | env isolation, `PATH` in `-c`    |
+| `sudo_wrapper_tests` zsh, `run_sudo_with_host`   | global zshenv (`-f -c`)                       | `PATH` (fake `sudo`)            | `PATH` set first in `-c`         |
+| `sudo_wrapper_tests` fish, `run_sudo_with_host`  | none (`--no-config`)                          | `PATH` (fake `sudo`)            | `PATH` set first (uniformity)    |
+| `pty.rs` `run_terminal` tests (`shell: None`)    | none: they run `/bin/sh -c`, non-interactive  | inherited `PATH` for coreutils  | none                             |
+| `pane_teardown.rs` `/bin/sh -c` panes            | none                                          | —                               | none                             |
+| `pane_teardown.rs` `bash --norc --noprofile -i`  | none                                          | the test's own typed prompt     | none                             |
+
+zsh options a global zshenv sets (for example `KSH_ARRAYS`, `NO_UNSET`) persist under `-f`. The
+integration's functions run under `emulate -L zsh`, and no zsh test today depends on an option
+its top-level `setopt PROMPT_SUBST` line could meet; a test that does must reset it in its `-c`
+command, as the sudo helper does for `PATH`.
+
+**Maintainer ruling.**
+
+- **R218.1 — freminal's injected bash reads no system startup file (product).** freminal
+  starts bash as `bash --posix` with `ENV=freminal-init.bash` (`pty.rs`, around line 857). In
+  POSIX mode an interactive bash reads only `$ENV` (bash manual, "Bash Startup Files": "No other
+  startup files are read"). The script then sources `~/.bash_profile` / `~/.bash_login` /
+  `~/.profile` (login) or `~/.bashrc`, but never `/etc/profile` or `/etc/bashrc` /
+  `/etc/bash.bashrc`. strace on activation: `bash --posix -i` and `bash --posix -l -i` with
+  `ENV` set open only the `ENV` file; `bash --rcfile f -i` opens `/etc/bashrc`, `/etc/profile`,
+  `/etc/bashrc`, then `f`. So under freminal, bash users lose whatever their system's
+  interactive init does (on NixOS and nix-darwin: `programs.bash.*` init, completion, the
+  set-environment fallback; on Fedora: `/etc/profile.d` for non-login shells) unless their own
+  dot files source it. zsh (`ZDOTDIR`) and fish (`XDG_DATA_DIRS`) injection keep the system
+  files. Not recorded in `DESIGN_DECISIONS.md`. *Why it blocks this task:* if the script is
+  changed to source the system files itself, the marker tests that source the script would read
+  the host's `/etc/bashrc` inside the integration, after the rcfile's own setup, and 218.1's
+  design (set `PATH` in the rcfile before sourcing) would no longer isolate them. *Options:*
+  (a) keep the behaviour, record it as a decision, and Task 218 proceeds as decomposed below;
+  (b) a product task (Lane E, after 181) makes the script mimic bash's system-file order, and
+  Task 218's helpers gain a way to point that step at a fake system file; (c) (b) first, then
+  218. **Ruled (maintainer, 2026-12-22): (b).** Task 218 proceeds as decomposed, and 218.3's
+  hook is designed so a later task can point the integration's own system-file step at the
+  same fake file. The product change is Task 219 (Lane E, after 181).
+
+### Subtasks (Task 218)
+
+Each subtask: action class IMPLEMENTATION; scope limited to the files named; no product code
+(`shell-integration/`, non-test Rust); verification `cargo xtask test`, `cargo clippy
+--workspace --all-targets --all-features -- -D warnings`, `cargo machete`; stop after
+verification, no commit (the task lead commits).
+
+- **218.1 — `run_interactive_bash` sets `PATH` itself.** *Scope:*
+  `freminal/src/shell_integration/marker_tests.rs`. *Change:* the rcfile assigns `PATH` (the
+  fixture `bin` first, then the test process's `PATH`, quoted) before sourcing the integration,
+  so nothing `/etc/bashrc` did can remove it. `_build` is still found through `PATH`, never by
+  absolute path; no assertion changes. *Deliverable:* the diff and the 218.3 check passing.
+- **218.2 — Audit and fix the other real-shell tests.** *Scope:* `marker_tests.rs`,
+  `sudo_wrapper_tests.rs`, and test modules in `freminal-terminal-emulator/src/io/pty.rs` and
+  `pane_teardown.rs` (test code only). *Change:* finish the table above (the `pty.rs`
+  `shell: None` tests; fish `--no-config` confirmed against fish's documentation). zsh: the
+  `-c` command assigns `PATH` first, since `/etc/zshenv` cannot be skipped (cite the zsh
+  manual). fish: keep `--no-config` and cite fish's documentation. Bash `--norc` helpers need
+  nothing. Any other variable a startup file sets that a test depends on is reset the same
+  way. No assertion changes. *Deliverable:* the completed table in this section and the diff.
+- **218.3 — Regression check that runs in `cargo xtask test`.** *Scope:* the two test modules
+  above. *Mechanism (R218.1):* the helpers take a host-startup snippet, written to a file under
+  the test's temporary directory (one fake system file per shell) and sourced where the host's
+  file runs; the path is exposed so Task 219 can hand the same file to the integration's
+  system-file step. It runs: the first lines of the bash rcfile (where `/etc/bashrc` has just finished)
+  and the start of the zsh and fish `-c` command (after `/etc/zshenv`). A test per helper runs
+  a prologue that does what nix-darwin's set-environment does (`PATH` reset to a directory
+  without the fixtures) and asserts the normal result. It fails on `39a4d1f0` (`_build` and the
+  fake `sudo` not found) and passes after 218.1–218.2; it needs no namespace, root or extra
+  tool, so it runs in the Nix build and on every CI platform. A real-`/etc` check was
+  considered: `unshare` and `bwrap` are not in the dev shells (`flake-dev-shell-discipline`),
+  unprivileged user namespaces are restricted on Ubuntu 24.04 runners, and Darwin has none; the
+  NixOS guard reproduction above is host-specific. *Deliverable:* the tests and their recorded
+  failure on the pre-fix code.
+- **218.4 — Record.** *Scope:* this section and Task 145's. A Done note here; in Task 145's
+  section, a line that its test-hermeticity follow-up is Task 218.
+
+### Done (Task 218)
+
+- **218.1–218.3** in `87e94b7a`, review fixes in `68871e8e`. The interactive bash rcfile merges
+  stderr, runs the fake host file, sets `PATH`, then clears `PROMPT_COMMAND`, `PS0`, the DEBUG,
+  ERR and RETURN traps, `nounset`, `errexit`, `functrace`, `errtrace`, `posix`, `extdebug` and
+  aliases. The sudo helper sets `PATH` first in every shell's `-c` command and, like the marker
+  helpers, strips `BASH_ENV`, `ENV`, `POSIXLY_CORRECT`, `SHELLOPTS` and exported `BASH_FUNC_*`
+  functions. The shared helpers live in `freminal/src/shell_integration/test_shells.rs`;
+  `HostStartup::path` gives Task 219 the fake system file's path. `run_shell` has no host hook:
+  its tests run only builtins (see the table).
+- **Regression checks** (`bash_underscore_command_is_found_after_the_host_file_resets_path`,
+  `bash_host_prompt_state_does_not_leak_into_the_session`,
+  `wrapper_finds_sudo_after_the_host_file_resets_path`). Each fix reverted on its own makes one
+  fail: `PATH` gives `_build: command not found` / `D;127`; the sudo `PATH` line gives "command
+  not found: sudo" on bash, zsh and fish; each of `PROMPT_COMMAND`, `PS0`, the DEBUG and ERR
+  traps, `nounset`, `errexit` and the aliases shows its leak; `functrace` shows stray `C`
+  markers when both its reset and `shopt -u extdebug` (which also clears it) are removed.
+- **Verification.** The NixOS real-`/etc` reproduction passes (40/40), also with a hostile
+  `BASH_ENV` and an exported `BASH_FUNC_printf%%`; `cargo xtask test` 17884/17884; clippy,
+  `cargo machete`, fmt, `cargo xtask check-macos` and `nix build .#freminal` pass.
+
+### Cleanup entries (Task 218)
+
+- **218.C1 — A user `set -o functrace` (or `extdebug`) before the hooks breaks bash markers
+  (product).** *Surface:* the adversarial review of 218.3. With `functrace` on when the
+  integration installs its DEBUG trap, the trap fires inside functions and `PROMPT_COMMAND`
+  entries and emits stray `C` markers (observed: `C`, `A`, `B`, `D;3`, `C`, …). A user's
+  `~/.bashrc` (sourced by the script before the hooks) is enough. *Impact:* broken command
+  blocks for bash users with `set -T` or `extdebug`. *Approach:* the trap handler ignores
+  calls from inside functions (`FUNCNAME` depth), or the script records and clears `functrace`
+  around its own hooks; decide at activation. *Verification:* a marker test with `set -T` and
+  one with `shopt -s extdebug` before the hooks; the markers match a bare bash's.
+  *Scheduled:* Task 219 (Lane E, the same script's startup), as a subtask added at activation.
+
+### Review findings (Task 218)
+
+- **Spec review (`87e94b7a`).** R1 (system bashrc is a build option, not in the manual), R2
+  (`bash -c` reads `BASH_ENV`), R3 (fish variant hypothetical), R4 (broader reset, visible reset
+  errors), R5 (distro claim), R6 ("global zshenv") fixed in `68871e8e` and this section; R7 (zsh
+  option leakage) recorded under the table above.
+- **Adversarial review (`87e94b7a`).** R1 (sudo helper env isolation) and R5 (`BASH_FUNC_*`)
+  fixed in `68871e8e`; R2 (shell options) fixed there, its `functrace` part recorded as 218.C1;
+  R3 (`run_shell` host hook could not fail) resolved by removing it; R4 (records) this section;
+  R6 (`var_os`) and R7 (empty `PATH` component comment) fixed in `68871e8e`.
+- **Final branch review (`0f58d2c4`).** No blocking or should-fix findings; every earlier
+  disposition re-verified by removing each reset in turn. Nits R1 (POSIX mode in the rcfile
+  comment), R2 (218.C1 verification clause) and R3 (Lane F order wording) fixed in the
+  following commit.
+- **PR #694 review (CodeRabbit 5019473402).** `HostStartup::install` substituted the host-etc
+  directory unquoted, so a space in the temporary path turned the `PATH` reset into a
+  one-command assignment (bash, zsh) or two list items (fish). Fixed in the PR #694 fix round:
+  the directory and the `source` line are quoted per shell (fish's single quotes also escape
+  `\\` and `\'`), with a test using a directory holding a space, a quote and two backslashes;
+  it fails unquoted on all three shells and with bash-style quoting on fish.
+
+**Verification (task).** As above, plus `cargo xtask check-macos` and `nix build .#freminal`
+(the sandboxed test suite); the NixOS guard reproduction passes; a spec review (bash, zsh and
+fish startup-file semantics) and an adversarial review, findings fixed or scheduled as
+`218.C<n>`.
+
+---
+
+## Task 219 — Bash Integration Reads the System Startup Files (stub, v0.13.4)
+
+**Goal.** With shell integration on, bash reads the system interactive and login startup files
+that the same bash would read without freminal.
+
+**Evidence (Task 218 activation, R218.1).** freminal starts bash as `bash --posix` with
+`ENV=freminal-init.bash`. In POSIX mode an interactive bash reads only `$ENV` (bash manual,
+"Bash Startup Files"), and the script sources only the user's dot files. strace of nixpkgs bash
+5.3: `bash --posix -i` and `bash --posix -l -i` with `ENV` set open only the `ENV` file;
+`bash --rcfile f -i` opens `/etc/bashrc`, `/etc/profile` (from NixOS's `/etc/bashrc`), then `f`.
+zsh and fish injection keep the system files.
+
+**Rule.** Determine the files from the bash manual and the distributions' bash builds, under
+the clean-room rule (`freminal-shell-integration`): kitty's and Ghostty's GPL bash scripts are
+not read.
+
+**Open questions (decide at activation).**
+
+- Which files the user's bash itself reads. `SYS_BASHRC` is a compile-time setting and
+  distributions differ: `/etc/bash.bashrc` on Debian, `/etc/bashrc` on Fedora and NixOS, and
+  Fedora's skeleton `~/.bashrc` sources `/etc/bashrc` itself, so it could run twice.
+- Login versus non-login: `/etc/profile` for a login shell, the system bashrc for an
+  interactive non-login one.
+- Avoiding double sourcing, both with dot files that source the system file and with system
+  files that guard themselves.
+
+**Also at activation.** Cleanup entry 218.C1 (a user's `functrace` or `extdebug` breaks the
+bash markers) is added as a subtask: it lives in the same script's startup.
+
+**Depends on.** Task 218's host-startup hook (218.3): the marker tests point the
+integration's system-file step at the fake file, so they stay hermetic. Shell-script edits
+follow `freminal-shell-integration` (all three shells considered, version marker bumped); a
+user-visible change, so a changelog fragment.
 
 Decomposed at activation.
 

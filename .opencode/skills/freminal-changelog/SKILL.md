@@ -112,7 +112,7 @@ set.
 ## Rules
 
 - **No internal references.** No task or subtask numbers (`Task 148`,
-  `148.4`, `126.C1`), no plan document names (`PLAN_VERSION_130_2`,
+  `148.4`, `126.C1`), no plan document names (`PLAN_VERSION_130_4`,
   `MASTER_PLAN`) in `summary`, `details`, `migration` or `highlights`. PR,
   issue and advisory references are fine — they are public. `cargo xtask
   changelog check` enforces the patterns it can detect, but review for the

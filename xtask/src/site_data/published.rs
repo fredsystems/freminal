@@ -166,7 +166,7 @@ mod tests {
     #[test]
     fn every_kind_of_field_is_checked_and_named() {
         let mut config = config_with_description("Fine.");
-        config.sections[0].description = "Section, see PLAN_VERSION_130_2.".to_owned();
+        config.sections[0].description = "Section, see PLAN_VERSION_999_9.".to_owned();
         config.sections[0].options[0].values[0].description = "Value <b>bold</b>.".to_owned();
         let mut cli = clean_cli();
         cli.about = "About Task 5.".to_owned();
