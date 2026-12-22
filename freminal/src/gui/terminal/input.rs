@@ -1785,12 +1785,15 @@ pub(super) fn write_input_to_terminal(params: WriteInputParams<'_, '_>) -> Write
                     // anchor evicted since the last frame still orders
                     // correctly (it is simply earlier).
                     let end_row = snap.row_number_at(abs_row);
+                    // Snapshot-row index for `visible_chars` lookups (word and
+                    // line boundaries), accounting for the extra-row fold
+                    // window; the screen row `y` is not an index into it.
+                    let snap_y = abs_row.saturating_sub(
+                        visible_window_start(snap).saturating_sub(snap.window_extra_rows),
+                    );
                     let end_col = if view_state.click_count >= 3 {
                         // Triple-click drag — snap end to line boundaries.
                         let anchor_row = view_state.selection.anchor.map_or(end_row, |a| a.row);
-                        let snap_y = abs_row.saturating_sub(
-                            visible_window_start(snap).saturating_sub(snap.window_extra_rows),
-                        );
                         let (line_start, line_end) = crate::gui::view_state::line_boundaries(
                             &snap.visible_chars,
                             &snap.visible_widths,
@@ -1808,7 +1811,7 @@ pub(super) fn write_input_to_terminal(params: WriteInputParams<'_, '_>) -> Write
                         let (word_start, word_end) = crate::gui::view_state::word_boundaries(
                             &snap.visible_chars,
                             &snap.visible_widths,
-                            y,
+                            snap_y,
                             x,
                         );
                         if end_row > anchor_row || (end_row == anchor_row && word_end >= anchor_col)
@@ -4628,6 +4631,48 @@ mod multi_click_selection_tests {
 
         // Window start 76 on screen row 2 is buffer row 78.
         assert_triple_click_selects_row(&snap, (2, 2), 5, 78);
+    }
+
+    #[test]
+    fn a_double_click_drag_with_fold_rows_snaps_to_the_word_under_the_pointer() {
+        // The window carries 3 extra rows above the screen's first, so screen
+        // row `y` is snapshot row `y + 3`. Screen row 2 is snapshot row 5 and
+        // screen row 4 is snapshot row 7. Snapshot row 4 (what screen row 4
+        // would be if it were read as a snapshot row) holds a delimiter at the
+        // pointer's column, so reading the wrong row ends the drag at column 8
+        // instead of the word's end at column 9.
+        let mut snap = snapshot();
+        snap.total_rows = 100;
+        snap.window_extra_rows = 3;
+        let mut rows = vec![Cells::new(); 8];
+        rows[4] = ascii("aa bb cc dd ee ff");
+        rows[5] = ascii("hello world");
+        rows[7] = ascii("foo barbaz");
+        let snap = with_rows(snap, &rows);
+
+        let mut vs = ViewState::new();
+        let _ = drive_on(&snap, &mut vs, click(cell_centre(2, 2)));
+        pin_previous_click_to_now(&mut vs);
+        let drop_at = cell_centre(8, 4);
+        let sent = drive_on(
+            &snap,
+            &mut vs,
+            vec![
+                button(true, cell_centre(2, 2)),
+                Event::PointerMoved(drop_at),
+                button(false, drop_at),
+            ],
+        );
+
+        // Window start 76: screen row 2 is buffer row 78, screen row 4 is 80.
+        assert_eq!(vs.selection.anchor, Some(logical(0, 78)), "the first word");
+        assert_eq!(
+            vs.selection.end,
+            Some(logical(9, 80)),
+            "the end of `barbaz` on the pointer's row"
+        );
+        assert!(!vs.selection.is_selecting, "the release settled it");
+        assert_eq!(extractions(&sent), 1, "{sent:?}");
     }
 
     #[test]
