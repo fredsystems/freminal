@@ -26,7 +26,7 @@ and plan document maintenance rules.
 | v0.12.0 | Scrollback Memory & Performance          | (retired — see DESIGN_DECISIONS.md)                                   | 118–125                                                 | Complete    |
 | v0.13.0 | Kitty: Foundations & Safety              | (retired — see DESIGN_DECISIONS.md)                                   | 126–132, 138–140, 147–151                               | Complete    |
 | v0.13.1 | Kitty: Shipped-Protocol Conformance      | (retired — see DESIGN_DECISIONS.md)                                   | 134–137, 152–159                                        | Complete    |
-| v0.13.2 | Clipboard, Changelog & Website           | `PLAN_VERSION_130_2.md`                                               | 19, 97, 160–179, 182–184                                | Complete    |
+| v0.13.2 | Clipboard, Changelog & Website           | (retired — see DESIGN_DECISIONS.md)                                   | 19, 97, 160–179, 182–184                                | Complete    |
 | v0.13.3 | Kitty: Text Sizing, Transfer & Clipboard | (retired — see DESIGN_DECISIONS.md)                                   | 102–104, 133, 141, 146, 185–188, 195, 197, 198, 204–206 | Complete    |
 | v0.13.4 | Kitty: Drag & Drop                       | `PLAN_VERSION_130_4.md`                                               | 105, 142–145, 180, 181, 189–194, 196, 199–203, 207–215  | Planned     |
 | v0.14.0 | Power-User Toolkit                       | `PLAN_VERSION_140.md`                                                 | 78–83, 96                                               | Stub        |
@@ -45,7 +45,8 @@ features on top of latent correctness debt.
 **Retiring completed plans.** Once a version is complete and nothing open still depends on its
 plan document, the document is deleted: its durable decisions move to `DESIGN_DECISIONS.md` (and
 format specs to their own reference documents), open items move to `FUTURE_PLANS.md` or a later
-stub, and the full text stays in git history. v0.3.0–v0.12.0 and v0.13.3 have been retired this way.
+stub, and the full text stays in git history. v0.3.0–v0.13.3 have been retired this way; the
+v0.13.x overview, `PLAN_VERSION_130.md`, stays until v0.13.4 ships.
 
 **Tiered planning.** Per the `freminal-version-activation` skill, plan documents are written
 in two tiers. An activated version carries a **full per-subtask breakdown**, written against the
@@ -158,7 +159,7 @@ into v0.14.0–v0.16.0 and v0.20.0) and remaining Category C housekeeping (Task 
 | 16  | Github Action for building and releasing    | `PLAN_16_GITHUB_ACTIONS.md`                   | Complete    | None                          |
 | 17  | Update readme                               | `PLAN_17_UPDATE_README.md`                    | Complete    | None                          |
 | 18  | Client-Side Update Mechanism                | `PLAN_VERSION_160.md` (Task 18)               | Stub        | Tasks 2, 3, 19                |
-| 19  | Website & Update Feed (freminal.com)        | `PLAN_19_UPDATE_SERVICE_AND_WEBSITE.md`       | Complete    | Tasks 182, 183; separate repo |
+| 19  | Website & Update Feed (freminal.com)        | See `DESIGN_DECISIONS.md`                     | Complete    | Tasks 182, 183; separate repo |
 | 20  | DEC Private Mode Coverage                   | `PLAN_20_DEC_MODE_COVERAGE.md`                | Complete    | None                          |
 | 21  | Tab Stop Correctness                        | `PLAN_21_TAB_STOPS.md`                        | Complete    | None                          |
 | 22  | vttest Integration Test Suite               | `PLAN_22_VTTEST_INTEGRATION.md`               | Complete    | None                          |
@@ -216,7 +217,7 @@ into v0.14.0–v0.16.0 and v0.20.0) and remaining Category C housekeeping (Task 
 | 94  | Tab Title Precedence (OSC vs custom)        | See `DESIGN_DECISIONS.md`                     | Complete    | v0.8.0 (71.1)                 |
 | 95  | Persist Custom Tab Names in Layouts         | See `DESIGN_DECISIONS.md`                     | Complete    | v0.8.0 (71.1), Task 61        |
 | 96  | Per-Pane Title Bar                          | `PLAN_VERSION_140.md` (Task 96)               | Stub        | Task 58                       |
-| 97  | Dynamic Tab Width & Overflow                | `PLAN_VERSION_130_2.md` (Task 97)             | Complete    | v0.8.0 (71.1)                 |
+| 97  | Dynamic Tab Width & Overflow                | See `DESIGN_DECISIONS.md`                     | Complete    | v0.8.0 (71.1)                 |
 | 98  | Block Close on Running Commands             | See `DESIGN_DECISIONS.md`                     | Complete    | Task 72                       |
 | 99  | Kitty Desktop Notifications (OSC 99)        | See `KITTY_PROTOCOL_REFERENCE.md`             | Complete    | v0.9.0 (Task 76)              |
 | 100 | Kitty Graphics Protocol Completion          | See `KITTY_PROTOCOL_REFERENCE.md`             | Complete    | Task 13                       |
@@ -265,31 +266,31 @@ into v0.14.0–v0.16.0 and v0.20.0) and remaining Category C housekeeping (Task 
 | 143 | DECCARA / DECSACE                           | `PLAN_VERSION_130_4.md` (Task 143)            | Planned     | Tasks 128, 140                |
 | 144 | Color Control (OSC 21) & Colour Stack       | `PLAN_VERSION_130_4.md` (Task 144)            | Planned     | Tasks 128–130, 132            |
 | 145 | Kitty Shell-Integration Compatibility       | `PLAN_VERSION_130_4.md` (Task 145)            | Planned     | Task 129                      |
-| 160 | Freminal-Owned Clipboard                    | `PLAN_VERSION_130_2.md` (Task 160)            | Complete    | Task 156 (hybrid clipboard)   |
-| 161 | PRIMARY Selection                           | `PLAN_VERSION_130_2.md` (Task 161)            | Complete    | Task 160                      |
-| 162 | Full-Redraw Shaping Cost                    | `PLAN_VERSION_130_2.md` (Task 162)            | Complete    | Task 156                      |
-| 163 | Output-Flood CPU Against Peers              | `PLAN_VERSION_130_2.md` (Task 163)            | Complete    | Task 156                      |
-| 164 | System Fallback Coverage Index              | `PLAN_VERSION_130_2.md` (Task 164)            | Complete    | None                          |
-| 165 | Fuzzing Review: Time, Load, Coverage        | `PLAN_VERSION_130_2.md` (Task 165)            | Complete    | None                          |
-| 166 | Full Present After a Font Change            | `PLAN_VERSION_130_2.md` (Task 166)            | Complete    | Task 164                      |
-| 167 | Font-Change Stall: Chrome Font Reuse        | `PLAN_VERSION_130_2.md` (Task 167)            | Complete    | Task 164                      |
-| 168 | Cursor Left in Scrollback After Reflow      | `PLAN_VERSION_130_2.md` (Task 168)            | Complete    | None                          |
-| 169 | CI Action Pins: Exact Tag Comments          | `PLAN_VERSION_130_2.md` (Task 169)            | Complete    | Tasks 160, 165                |
-| 170 | Stale Input-Reporting Modes (#617)          | `PLAN_VERSION_130_2.md` (Task 170)            | Complete    | None                          |
-| 171 | Superlinear ESC-Dense String Parsing        | `PLAN_VERSION_130_2.md` (Task 171)            | Complete    | None                          |
-| 172 | Nix Package Rebuilds on Every Commit        | `PLAN_VERSION_130_2.md` (Task 172)            | Complete    | None                          |
-| 173 | Cheap Debug Buffer Consistency Check        | `PLAN_VERSION_130_2.md` (Task 173)            | Complete    | None                          |
-| 174 | Flood Comparison: CPU per Line              | `PLAN_VERSION_130_2.md` (Task 174)            | Complete    | Task 163                      |
-| 175 | Reverse-Wraparound Parity with xterm        | `PLAN_VERSION_130_2.md` (Task 175)            | Complete    | Task 168                      |
-| 176 | Clipboard Review Follow-Ups                 | `PLAN_VERSION_130_2.md` (Task 176)            | Complete    | Tasks 160, 161                |
-| 177 | Reflow and Image Review Follow-Ups          | `PLAN_VERSION_130_2.md` (Task 177)            | Complete    | Task 168                      |
-| 178 | Settings Picker: Non-Mono Nerd Fonts        | `PLAN_VERSION_130_2.md` (Task 178)            | Complete    | Task 161                      |
-| 179 | Coverage From the Live Wayland Test         | `PLAN_VERSION_130_2.md` (Task 179)            | Complete    | Task 160                      |
+| 160 | Freminal-Owned Clipboard                    | See `DESIGN_DECISIONS.md`                     | Complete    | Task 156 (hybrid clipboard)   |
+| 161 | PRIMARY Selection                           | See `DESIGN_DECISIONS.md`                     | Complete    | Task 160                      |
+| 162 | Full-Redraw Shaping Cost                    | See `DESIGN_DECISIONS.md`                     | Complete    | Task 156                      |
+| 163 | Output-Flood CPU Against Peers              | See `DESIGN_DECISIONS.md`                     | Complete    | Task 156                      |
+| 164 | System Fallback Coverage Index              | See `DESIGN_DECISIONS.md`                     | Complete    | None                          |
+| 165 | Fuzzing Review: Time, Load, Coverage        | See `DESIGN_DECISIONS.md`                     | Complete    | None                          |
+| 166 | Full Present After a Font Change            | See `DESIGN_DECISIONS.md`                     | Complete    | Task 164                      |
+| 167 | Font-Change Stall: Chrome Font Reuse        | See `DESIGN_DECISIONS.md`                     | Complete    | Task 164                      |
+| 168 | Cursor Left in Scrollback After Reflow      | See `DESIGN_DECISIONS.md`                     | Complete    | None                          |
+| 169 | CI Action Pins: Exact Tag Comments          | See `DESIGN_DECISIONS.md`                     | Complete    | Tasks 160, 165                |
+| 170 | Stale Input-Reporting Modes (#617)          | See `DESIGN_DECISIONS.md`                     | Complete    | None                          |
+| 171 | Superlinear ESC-Dense String Parsing        | See `DESIGN_DECISIONS.md`                     | Complete    | None                          |
+| 172 | Nix Package Rebuilds on Every Commit        | See `DESIGN_DECISIONS.md`                     | Complete    | None                          |
+| 173 | Cheap Debug Buffer Consistency Check        | See `DESIGN_DECISIONS.md`                     | Complete    | None                          |
+| 174 | Flood Comparison: CPU per Line              | See `DESIGN_DECISIONS.md`                     | Complete    | Task 163                      |
+| 175 | Reverse-Wraparound Parity with xterm        | See `DESIGN_DECISIONS.md`                     | Complete    | Task 168                      |
+| 176 | Clipboard Review Follow-Ups                 | See `DESIGN_DECISIONS.md`                     | Complete    | Tasks 160, 161                |
+| 177 | Reflow and Image Review Follow-Ups          | See `DESIGN_DECISIONS.md`                     | Complete    | Task 168                      |
+| 178 | Settings Picker: Non-Mono Nerd Fonts        | See `DESIGN_DECISIONS.md`                     | Complete    | Task 161                      |
+| 179 | Coverage From the Live Wayland Test         | See `DESIGN_DECISIONS.md`                     | Complete    | Task 160                      |
 | 180 | Tab Groups and Tab Bar Revamp               | `PLAN_VERSION_130_4.md` (Task 180)            | Stub        | Task 97                       |
 | 181 | Shell Prompt After Reset Terminal           | `PLAN_VERSION_130_4.md` (Task 181)            | Stub        | Task 170                      |
-| 182 | Changelog: Fragments and History            | `PLAN_VERSION_130_2.md` (Task 182)            | Complete    | None                          |
-| 183 | Escape-Sequence Reference as Data           | `PLAN_VERSION_130_2.md` (Task 183)            | Complete    | Task 182                      |
-| 184 | Pre-Release Fixes From the User Docs        | `PLAN_VERSION_130_2.md` (Task 184)            | Complete    | Task 19 (Phase C)             |
+| 182 | Changelog: Fragments and History            | See `DESIGN_DECISIONS.md`                     | Complete    | None                          |
+| 183 | Escape-Sequence Reference as Data           | See `DESIGN_DECISIONS.md`                     | Complete    | Task 182                      |
+| 184 | Pre-Release Fixes From the User Docs        | See `DESIGN_DECISIONS.md`                     | Complete    | Task 19 (Phase C)             |
 | 185 | Layout Picker                               | See `DESIGN_DECISIONS.md`                     | Complete    | Task 184                      |
 | 186 | Kitty Program Status (OSC 7501)             | See `DESIGN_DECISIONS.md`                     | Complete    | Tasks 72, 129, 130, 131       |
 | 187 | Graphics `t=s` Non-Blocking Open            | See `DESIGN_DECISIONS.md`                     | Complete    | Tasks 135, 148                |
@@ -980,12 +981,12 @@ Update this section as tasks complete:
 | 174  | 2026-12-13 | 2026-12-13 | 174.1-174.5; CPU per line, paced rates; PR #625 (`7b512164`)                                              |
 | 175  | 2026-12-13 | 2026-12-13 | 175.1-175.4, C2-C9 (C1 to 177); xterm CursorBack; PR #625 (`7b512164`)                                    |
 | 176  | 2026-12-13 | 2026-12-13 | 176.1-176.4; per-seat copies, bound pastes; PR #625 (`7b512164`)                                          |
-| 178  | 2026-12-13 | 2026-12-13 | 178.1-178.3, C1 (C2 open); uniform-ASCII picker; PR #625 (`7b512164`)                                     |
+| 178  | 2026-12-13 | 2026-12-13 | 178.1-178.3, C1 (C2 to B.25); uniform-ASCII picker; PR #625 (`7b512164`)                                  |
 | 179  | 2026-12-13 | 2026-12-13 | 179.1-179.3; test-wayland --coverage, wayland flag; PR #625 (`7b512164`)                                  |
-| 177  | 2026-12-13 | 2026-12-14 | 177.1-177.4, 177.3 fixes (C1, C3 deferred); PR #627 (`a5373afd`)                                          |
+| 177  | 2026-12-13 | 2026-12-14 | 177.1-177.4, 177.3 fixes (C1 to 213, C3 to 215); PR #627 (`a5373afd`)                                     |
 | 182  | 2026-12-14 | 2026-12-14 | 182.1-182.13, C1-C2 (C2 via PR #630); merged via PR #629 (`030542da`)                                     |
 | 183  | 2026-12-14 | 2026-12-14 | 183.1-183.11; 284 entries, 37 sources; C1-C10 in follow-up PRs; merged via PR #632 (`463ecdd0`)           |
-| 184  | 2026-12-14 | 2026-12-15 | 184.1–184.3, 184.5–184.9, C1 open; 184.4 → Task 185; merged via PR #644 (`189e3ddc`)                      |
+| 184  | 2026-12-14 | 2026-12-15 | 184.1–184.3, 184.5–184.9, C1 fixed by 185; 184.4 → Task 185; merged via PR #644 (`189e3ddc`)              |
 | 141  | 2026-12-17 | 2026-12-19 | Activated 2026-12-17; merged via PR #656 (`bdfff3a7`)                                                     |
 | 103  | 2026-12-17 | 2026-12-19 | Activated 2026-12-17; merged via PR #658 (`7291fab8`)                                                     |
 | 133  | 2026-12-17 | 2026-12-19 | Activated 2026-12-17; merged via PR #654 (`5fc3e9d1`)                                                     |
@@ -1014,7 +1015,6 @@ Update this section as tasks complete:
 - `Documents/LAYOUT_FORMAT.md` — Saved layout TOML format reference
 - `Documents/DECOUPLING_FRAMEWORK.md` — decision record for the egui main-window rewrite question (reopened, leaning against); not a plan document and not tracked in this file
 - `Documents/PLAN_VERSION_130.md` — v0.13.x "Kitty: Full Protocol Compliance" overview (audit, milestones, cross-milestone decisions)
-- `Documents/PLAN_VERSION_130_2.md` — v0.13.2 "Clipboard, Changelog & Website" (97, 160–179, 182–184; Task 19 phases A and C)
 - `Documents/PLAN_VERSION_130_4.md` — v0.13.4 stubs (105, 142–145, 180, 181, 189, 193, 194, 196, 199–203, 207–215; kitty 1.0 watch 190–192); scope, lanes and 145 rulings 2026-12-21
 - `Documents/PLAN_VERSION_140.md` — v0.14.0 "Power-User Toolkit" (stubs, Tasks 78–83, 96)
 - `Documents/PLAN_VERSION_150.md` — v0.15.0 "Remote" (stub, Task 86)
@@ -1024,5 +1024,4 @@ Update this section as tasks complete:
 - `Documents/PLAN_VERSION_190.md` — v0.19.0 "AI Assist — Generative" (stub, Task 87b)
 - `Documents/PLAN_VERSION_200.md` — v0.20.0 "Event Hook API" (stub, Task 84)
 - `Documents/PLAN_18_UPDATE_MECHANISM.md` — Client-side update mechanism (Task 18's detail document; v0.16.0 stub)
-- `Documents/PLAN_19_UPDATE_SERVICE_AND_WEBSITE.md` — Website and update feed at freminal.com (complete 2026-12-17)
 - `config_example.toml` — Current config format

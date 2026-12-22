@@ -1808,11 +1808,15 @@ until a session is available and are not release-blocking). Note the
 | OSC 52 write, then paste elsewhere; OSC 52 query reply         | yes      | yes   | yes     | deferred | deferred |
 | Large paste (over 1 MiB) completes; a stalled source times out | yes      | n/a   | n/a     | deferred | deferred |
 | OSC 52 write while freminal is unfocused, then paste elsewhere | yes      | yes   | yes     | deferred | deferred |
+| A copy the compositor rejects (stale serial) is not kept       | n/a      | n/a   | n/a     | deferred | deferred |
 
 - The first row is the one a regression in the idle control flow breaks: with the
   loop idle (no output, no blinking, no pointer motion), the paste in the other
   application must complete at once. `cargo xtask test-wayland` checks the same
   thing against a headless sway.
+- The stale-serial row is checked live on sway (wlroots), where a rejected source
+  is destroyed and sends `cancelled`, so the copy is dropped either way. GNOME's
+  Mutter sends nothing, which is the case the row exists to check.
 - The OSC 52 query reply only exists with `[security] allow_clipboard_read =
   true`; with the default it is denied on the PTY thread, in stream order.
 - A stalled source (a client that offers a selection and never writes) must give

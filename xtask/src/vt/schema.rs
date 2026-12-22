@@ -1030,7 +1030,7 @@ mod tests {
 
     #[test]
     fn internal_notes_may_name_tasks_but_a_reference_section_may_not() {
-        let notes = valid_with("internal_notes = \"Task 123 audit; see PLAN_VERSION_130_2.\"");
+        let notes = valid_with("internal_notes = \"Task 123 audit; see PLAN_VERSION_999_9.\"");
 
         assert_empty(&problems_of(&notes));
     }

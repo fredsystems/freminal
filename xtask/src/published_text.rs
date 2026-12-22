@@ -247,7 +247,7 @@ mod tests {
             "see 75.C3",
             "cleanup 137.26b",
             "in 0.13.2, from 148.4",
-            "listed in PLAN_VERSION_130_2.md",
+            "listed in PLAN_VERSION_999_9.md",
             "see MASTER_PLAN",
             "See Task 5.1.",
             "Task 5.1",

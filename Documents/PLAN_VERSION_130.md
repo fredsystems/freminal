@@ -26,7 +26,7 @@ span milestones. Each milestone's tasks live in their own document:
 | --------- | ------------------------------------------ | ------------------------------------------------------- | ----------------------------------------------------- | ----------- |
 | v0.13.0   | Foundations, Safety & Small Conformance    | 126–132, 138–140, 147–151                               | (retired — see DESIGN_DECISIONS.md)                   | Complete    |
 | v0.13.1   | Shipped-Protocol Conformance (heavy)       | 134–137, 152–159                                        | (retired — see DESIGN_DECISIONS.md)                   | Complete    |
-| v0.13.2   | Clipboard, Changelog & Website             | 19, 97, 160–179, 182–184                                | `PLAN_VERSION_130_2.md`                               | Complete    |
+| v0.13.2   | Clipboard, Changelog & Website             | 19, 97, 160–179, 182–184                                | (retired — see DESIGN_DECISIONS.md)                   | Complete    |
 | v0.13.3   | New Protocols: Text Sizing, Transfer, Clip | 102–104, 133, 141, 146, 185–188, 195, 197, 198, 204–206 | (retired — see DESIGN_DECISIONS.md)                   | Complete    |
 | v0.13.4   | Drag & Drop                                | 105, 142–145, 180, 181, 189–194, 196, 199–203, 207–215  | `PLAN_VERSION_130_4.md`                               | Planned     |
 

@@ -371,7 +371,7 @@ branch: it is activated in its own session, against the code as it then exists.
   collapsed state must be sampled too, or changes will not repaint
   (`freminal-damage-model`).
 - Saved layouts round-trip through the layout module and its fuzz target (`layout_toml`,
-  with the deterministic key order from 165.6); the new fields need both.
+  with its deterministic `BTreeMap` key order); the new fields need both.
 - A theme or style option that changes appearance needs a `VisualPreview` field
   (`freminal-pending-visual-preview`) and the config wiring checklist
   (`freminal-config-options`).
