@@ -936,6 +936,19 @@ master), `kitty/screen.c` `screen_insert_characters`, `remove_characters`,
 - **Margin scrolls:** `scrollInMargins` blanks a glyph straddling the left or right margin
   (both halves) before the cells move, on the rows it reads from.
 
+### Rulings (maintainer, 2026-12-21)
+
+All four questions below were ruled as recommended:
+
+- **R207.1 (Q207.1 = (a)):** ICH and DCH follow xterm and kitty: the cut glyph is blanked and
+  exactly `n` columns shift from the cursor column; the eight listed tests are reversed.
+- **R207.2 (Q207.2 = (a)):** glyph pairs are always stored whole; the trim never drops a
+  continuation and the check has no exemption.
+- **R207.3 (Q207.3 = (a)):** a margin-confined line move blanks straddlers on every row it
+  touches, with the erase tag.
+- **R207.4 (Q207.4 = (a)):** `WideGlyphRule` and its constructors are deleted; the rule is always
+  checked.
+
 ### Questions for the maintainer (Task 207)
 
 - **Q207.1 — ICH and DCH at a glyph they cut.** Today freminal "backs up" when the cursor is on
