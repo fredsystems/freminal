@@ -61,7 +61,7 @@ pub(in crate::buffer) struct CommandBlockLog {
     /// The generation at which the owner last vouched for some property of
     /// the contents (see [`Self::checkpoint`]). `None` until it has.
     checkpoint: Option<CommandBlocksGeneration>,
-    /// How many of `blocks` have no `end_row`. Maintained by every mutator.
+    /// How many of `blocks` are open (not finished). Maintained by every mutator.
     open_count: usize,
 }
 
@@ -104,7 +104,7 @@ impl CommandBlockLog {
         self.generation = CommandBlocksGeneration::next();
     }
 
-    /// How many blocks are open (have no `end_row`). Exact, and O(1): it lets
+    /// How many blocks are open (not finished). Exact, and O(1): it lets
     /// a caller that is looking for an open block skip the scan when there
     /// are none, which is the usual state at a shell prompt.
     pub(in crate::buffer) const fn open_count(&self) -> usize {
@@ -112,7 +112,7 @@ impl CommandBlockLog {
     }
 
     const fn is_open(block: &CommandBlock) -> bool {
-        block.end_row.is_none()
+        block.is_open()
     }
 
     fn recount_open(&self) -> usize {
@@ -186,7 +186,7 @@ impl CommandBlockLog {
     /// and return its result (`None` if `index` is out of range). The
     /// generation advances up front, because `f` may edit the block, and even
     /// when `index` is out of range. The open count follows whatever `f` does
-    /// to the block's `end_row`: the log hands out no bare `&mut CommandBlock`
+    /// to the block's `finished_at`: the log hands out no bare `&mut CommandBlock`
     /// so that the count cannot be changed behind its back. Callers are the
     /// OSC 133 marker handlers, which run once per shell prompt cycle.
     pub(in crate::buffer) fn update<R>(
@@ -345,7 +345,7 @@ mod tests {
 
     fn closed(aid: &str) -> CommandBlock {
         let mut b = block(aid);
-        b.end_row = Some(RowNumber::ZERO);
+        b.finished_at = Some(std::time::SystemTime::now());
         b
     }
 
@@ -393,7 +393,7 @@ mod tests {
         assert_eq!(log.open_count(), 1);
         // Closing a block from inside the closure is counted too.
         log.retain_mut(|b| {
-            b.end_row = Some(RowNumber::ZERO);
+            b.finished_at = Some(std::time::SystemTime::now());
             true
         });
         assert_eq!(log.open_count(), 0);
@@ -406,16 +406,16 @@ mod tests {
         log.push_back(block("b"));
         assert_eq!(log.open_count(), 2);
 
-        log.update(0, |b| b.end_row = Some(RowNumber::ZERO));
+        log.update(0, |b| b.finished_at = Some(std::time::SystemTime::now()));
         assert_eq!(log.open_count(), 1);
         // Editing without changing openness leaves the count alone.
         log.update(0, |b| b.exit_code = Some(1));
         assert_eq!(log.open_count(), 1);
-        log.update(0, |b| b.end_row = None);
+        log.update(0, |b| b.finished_at = None);
         assert_eq!(log.open_count(), 2);
         // Out of range changes nothing.
         assert!(
-            log.update(5, |b| b.end_row = Some(RowNumber::ZERO))
+            log.update(5, |b| b.finished_at = Some(std::time::SystemTime::now()))
                 .is_none()
         );
         assert_eq!(log.open_count(), 2);
@@ -427,13 +427,13 @@ mod tests {
         for aid in ["a", "b", "c"] {
             log.push_back(block(aid));
         }
-        log.update_from(1, |_, b| b.end_row = Some(RowNumber::ZERO));
+        log.update_from(1, |_, b| b.finished_at = Some(std::time::SystemTime::now()));
         assert_eq!(log.open_count(), 1);
-        log.update_from(0, |_, b| b.end_row = Some(RowNumber::ZERO));
+        log.update_from(0, |_, b| b.finished_at = Some(std::time::SystemTime::now()));
         assert_eq!(log.open_count(), 0);
         log.update_from(0, |i, b| {
             if i != 1 {
-                b.end_row = None;
+                b.finished_at = None;
             }
         });
         assert_eq!(log.open_count(), 2);

@@ -209,6 +209,104 @@ echo PID:$fish_pid
     check_cycle(shell, &output, false);
 }
 
+/// fish emits no pre/post-exec events for an empty or cancelled command line,
+/// so the next prompt must close the open block itself (a `D` without an exit
+/// code) before it opens the next one.
+#[test]
+fn fish_empty_prompt_closes_the_open_block_without_a_code() {
+    let shell = TestShell::Fish;
+    if !shell.is_installed() {
+        eprintln!("SKIP: fish is not installed");
+        return;
+    }
+    let body = r"
+emit fish_prompt
+emit fish_prompt
+echo
+echo PID:$fish_pid
+";
+    let output = run_shell(shell, "", body);
+    let aid = format!("aid=freminal-{}", reported_pid(&output));
+    assert_eq!(
+        osc133_payloads(&output),
+        vec![
+            format!("A;{aid}"),
+            format!("B;{aid}"),
+            format!("D;{aid}"),
+            format!("A;{aid}"),
+            format!("B;{aid}"),
+        ],
+        "unexpected markers in {output:?}"
+    );
+}
+
+/// A prompt after a command that ran must not add a second `D`: the
+/// post-exec one already closed the block.
+#[test]
+fn fish_normal_cycles_emit_exactly_one_d_per_command() {
+    let shell = TestShell::Fish;
+    if !shell.is_installed() {
+        eprintln!("SKIP: fish is not installed");
+        return;
+    }
+    let body = r"
+emit fish_prompt
+emit fish_preexec
+emit fish_postexec
+emit fish_prompt
+emit fish_preexec
+emit fish_postexec
+emit fish_prompt
+echo
+echo PID:$fish_pid
+";
+    let output = run_shell(shell, "", body);
+    let payloads = osc133_payloads(&output);
+    let ds = payloads.iter().filter(|p| p.starts_with("D;")).count();
+    assert_eq!(ds, 2, "one D per command in {payloads:?}");
+    assert!(
+        payloads.iter().all(|p| !p.starts_with("D;aid=")),
+        "no code-less D after a command that ran: {payloads:?}"
+    );
+}
+
+/// Zsh's strip removes the current wrap and the retired-form wrap, and leaves
+/// the user's own prompt text (including a look-alike marker) alone.
+#[test]
+fn zsh_strip_removes_old_and_new_wrap_only() {
+    let shell = TestShell::Zsh;
+    if !shell.is_installed() {
+        eprintln!("SKIP: zsh is not installed");
+        return;
+    }
+    let body = r#"
+PROMPT=$'%{\033]133;A;${__FREMINAL_FID_PAYLOAD}\007%}user %# %{\033]133;B;${__FREMINAL_FID_PAYLOAD}\007%}'
+__freminal_strip_prompt_wrap
+print -r -- "OLD:$PROMPT"
+
+PROMPT='user> '
+__freminal_precmd
+case "$PROMPT" in
+*'133;A;aid=freminal-'*'133;B;aid=freminal-'*) print WRAPPED:yes ;;
+*) print WRAPPED:no ;;
+esac
+__freminal_strip_prompt_wrap
+print -r -- "NEW:$PROMPT"
+
+PROMPT=$'%{\033]133;A;aid=someone-else\007%}mine $ '
+__freminal_strip_prompt_wrap
+print -r -- "OTHER:$PROMPT"
+"#;
+    let output = run_shell(shell, "", body);
+    assert!(output.contains("OLD:user %# \n"), "old wrap: {output:?}");
+    assert!(output.contains("WRAPPED:yes\n"), "new wrap: {output:?}");
+    assert!(output.contains("NEW:user> \n"), "new wrap: {output:?}");
+    assert!(
+        output.contains("OTHER:%{\u{1b}]133;A;aid=someone-else\u{7}%}mine $ "),
+        "user text: {output:?}"
+    );
+}
+
 /// Strip must remove the current wrap and a wrap in the retired form, and
 /// leave the user's own prompt text (including a look-alike marker) alone.
 #[test]

@@ -23,7 +23,7 @@ are kept; the least recently updated one is dropped to make room.
 
 `working` and `blocked` records are dropped when the shell process exits and
 when a new primary shell prompt starts (`OSC 133 ; A` with no `k` or `k=i`, or
-`OSC 133 ; N`, from any tool; `k=s`, `k=c` and `k=r` prompts do not count). `idle`, `done` and `error` records are kept.
+`OSC 133 ; N` with no `k` or `k=i`, from any tool; `k=s`, `k=c` and `k=r` prompts do not count). `idle`, `done` and `error` records are kept.
 A full reset removes every record; a soft reset and switching between the
 primary and alternate screen leave them alone.
 

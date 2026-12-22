@@ -817,6 +817,7 @@ mod tests {
             started_at: executed,
             executed_at: Some(executed),
             finished_at: Some(executed + Duration::from_secs(dur_secs)),
+            verdict: freminal_common::buffer_states::command_block::FinishVerdict::FromExitCode,
         }
     }
 

@@ -135,9 +135,33 @@ impl MarkerKey {
 pub enum FinishStatus {
     /// The command reported an exit code (`0` = success).
     Code(i32),
-    /// The marker carried no usable exit code (absent, non-numeric, or an
-    /// `err=` value that is not a number).
+    /// The marker carried no usable exit code (the positional code is absent
+    /// or not a number) and no `err=` option.
     NoCode,
+    /// The marker's `err=` option said the command failed, with a numeric
+    /// value (which may be `0`: any non-empty `err=` is a failure).
+    Failed(i32),
+    /// The marker's `err=` option said the command failed, with a value that
+    /// is not a number (`err=CANCEL`).
+    FailedNoCode,
+}
+
+impl From<Option<i32>> for FinishStatus {
+    /// A plain exit code, or none: what a `D` without `err=` reports.
+    fn from(code: Option<i32>) -> Self {
+        code.map_or(Self::NoCode, Self::Code)
+    }
+}
+
+impl FinishStatus {
+    /// The number to show as the command's exit code, if the marker had one.
+    #[must_use]
+    pub const fn exit_code(self) -> Option<i32> {
+        match self {
+            Self::Code(code) | Self::Failed(code) => Some(code),
+            Self::NoCode | Self::FailedNoCode => None,
+        }
+    }
 }
 
 /// A single FTCS marker.
@@ -234,8 +258,11 @@ impl fmt::Display for FtcsMarker {
             }
             Self::CommandFinished { key, status } => {
                 write!(f, "D")?;
-                if let FinishStatus::Code(code) = status {
-                    write!(f, ";{code}")?;
+                match status {
+                    FinishStatus::Code(code) => write!(f, ";{code}")?,
+                    FinishStatus::Failed(code) => write!(f, ";err={code}")?,
+                    FinishStatus::FailedNoCode => write!(f, ";err=failed")?,
+                    FinishStatus::NoCode => {}
                 }
                 write_aid(f, key)
             }
@@ -387,17 +414,24 @@ fn marker_key(fields: &FtcsFields<'_>) -> Option<MarkerKey> {
 
 /// The status a `D` marker reports.
 ///
+/// The status a `D` marker reports, following the semantic-prompts proposal.
+///
 /// An `err=` option takes precedence over the positional code: an empty value
-/// means success, a numeric one is the code, anything else is an error with no
-/// code. Without `err=`, item 1 is the code when it parses as an `i32`.
+/// means success, and any non-empty value (including `0`) means the command
+/// failed, with the value as its code when it is a number. Without `err=`,
+/// item 1 is the code when it parses as an `i32`, and a missing or
+/// non-numeric one gives no code.
 fn finish_status(fields: &FtcsFields<'_>) -> FinishStatus {
-    let text = match fields.err {
-        Some("") => return FinishStatus::Code(0),
-        Some(err) => Some(err),
-        None => fields.exit_code_text,
-    };
-    text.and_then(|s| s.parse::<i32>().ok())
-        .map_or(FinishStatus::NoCode, FinishStatus::Code)
+    match fields.err {
+        Some("") => FinishStatus::Code(0),
+        Some(err) => err
+            .parse::<i32>()
+            .map_or(FinishStatus::FailedNoCode, FinishStatus::Failed),
+        None => fields
+            .exit_code_text
+            .and_then(|s| s.parse::<i32>().ok())
+            .map_or(FinishStatus::NoCode, FinishStatus::Code),
+    }
 }
 
 /// Parse an FTCS marker from the body that follows `OSC 133 ;`.
@@ -418,7 +452,7 @@ fn finish_status(fields: &FtcsFields<'_>) -> FinishStatus {
 /// is the older `freminal=1` plus `fid=<id>` form, which is accepted for one
 /// version (the `aid=` wins when both are present); anything else is foreign,
 /// keeping its `aid` if it had one. A `D` takes its status from `err=` when
-/// present, otherwise from item 1.
+/// present (any non-empty value is a failure), otherwise from item 1.
 ///
 /// Returns `None` for unrecognised markers, empty bodies, and markers whose
 /// `aid=` is not UTF-8 or whose identifier is longer than [`MAX_FTCS_AID_LEN`].
@@ -840,10 +874,34 @@ mod tests {
     }
 
     #[test]
-    fn parse_d_non_numeric_err_is_no_code() {
+    fn parse_d_empty_err_overrides_a_failing_positional_code() {
+        assert_eq!(
+            parse_ftcs_params(b"D;1;err="),
+            Some(finished(foreign(None), FinishStatus::Code(0)))
+        );
+    }
+
+    #[test]
+    fn parse_d_non_numeric_err_is_a_failure_with_no_code() {
+        assert_eq!(
+            parse_ftcs_params(b"D;0;err=CANCEL"),
+            Some(finished(foreign(None), FinishStatus::FailedNoCode))
+        );
         assert_eq!(
             parse_ftcs_params(b"D;1;err=CANCEL"),
-            Some(finished(foreign(None), FinishStatus::NoCode))
+            Some(finished(foreign(None), FinishStatus::FailedNoCode))
+        );
+        assert_eq!(
+            parse_ftcs_params(b"D;;err=CANCEL"),
+            Some(finished(foreign(None), FinishStatus::FailedNoCode))
+        );
+    }
+
+    #[test]
+    fn parse_d_err_zero_is_a_failure_with_code_zero() {
+        assert_eq!(
+            parse_ftcs_params(b"D;0;err=0"),
+            Some(finished(foreign(None), FinishStatus::Failed(0)))
         );
     }
 
@@ -851,12 +909,37 @@ mod tests {
     fn parse_d_numeric_err_takes_precedence_over_positional() {
         assert_eq!(
             parse_ftcs_params(b"D;;err=2"),
-            Some(finished(foreign(None), FinishStatus::Code(2)))
+            Some(finished(foreign(None), FinishStatus::Failed(2)))
         );
         assert_eq!(
             parse_ftcs_params(b"D;0;err=2"),
-            Some(finished(foreign(None), FinishStatus::Code(2)))
+            Some(finished(foreign(None), FinishStatus::Failed(2)))
         );
+    }
+
+    #[test]
+    fn parse_d_without_err_uses_the_positional_code() {
+        assert_eq!(
+            parse_ftcs_params(b"D;3"),
+            Some(finished(foreign(None), FinishStatus::Code(3)))
+        );
+        assert_eq!(
+            parse_ftcs_params(b"D"),
+            Some(finished(foreign(None), FinishStatus::NoCode))
+        );
+        // A non-numeric positional code is not an `err=`.
+        assert_eq!(
+            parse_ftcs_params(b"D;CANCEL"),
+            Some(finished(foreign(None), FinishStatus::NoCode))
+        );
+    }
+
+    #[test]
+    fn finish_status_exit_code_is_the_number_to_show() {
+        assert_eq!(FinishStatus::Code(3).exit_code(), Some(3));
+        assert_eq!(FinishStatus::Failed(0).exit_code(), Some(0));
+        assert_eq!(FinishStatus::NoCode.exit_code(), None);
+        assert_eq!(FinishStatus::FailedNoCode.exit_code(), None);
     }
 
     #[test]

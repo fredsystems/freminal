@@ -178,10 +178,14 @@ pub(super) fn command_finished_request(
         tab_name,
     );
 
-    // A non-zero exit is an error notification; success / unknown-exit
-    // (shell omitted the code) are informational "finished" notifications.
+    // A non-zero exit, or a failure the shell reported without a number
+    // (`err=`), is an error notification; success / unknown-exit (shell
+    // omitted the code) are informational "finished" notifications.
     // `Running` was already excluded by the status check above.
-    let kind = if matches!(status, CommandStatus::Failure(_)) {
+    let kind = if matches!(
+        status,
+        CommandStatus::Failure(_) | CommandStatus::FailedWithoutCode
+    ) {
         NotificationKind::Error
     } else {
         NotificationKind::CommandFinished
@@ -203,8 +207,8 @@ pub(super) fn command_finished_request(
 /// - `{command}` — `command` trimmed, or `"Command"` when empty;
 /// - `{duration}` — [`format_command_duration`] of the block's duration, or
 ///   an empty string when the duration is unknown;
-/// - `{exit_code}` — the block's exit code, or `"?"` when the shell omitted
-///   it;
+/// - `{exit_code}` — the block's exit code, or `"?"` when there is no number
+///   (the shell omitted it, or reported a failure that has none);
 /// - `{cwd}` — the block's captured working directory, or an empty string;
 /// - `{tab_name}` — `tab_name` verbatim.
 ///
@@ -1397,6 +1401,7 @@ mod tests {
             started_at: executed,
             executed_at: Some(executed),
             finished_at: Some(executed + Duration::from_secs(dur_secs)),
+            verdict: freminal_common::buffer_states::command_block::FinishVerdict::FromExitCode,
         }
     }
 
@@ -1447,6 +1452,7 @@ mod tests {
             started_at: std::time::SystemTime::now(),
             executed_at: Some(std::time::SystemTime::now()),
             finished_at: None,
+            verdict: freminal_common::buffer_states::command_block::FinishVerdict::FromExitCode,
         };
         let config = enabled_config(0.0);
         assert!(command_finished_request(&running, "ls", "tab", &config).is_none());
@@ -1476,6 +1482,7 @@ mod tests {
             started_at: started,
             executed_at: None,
             finished_at: Some(started + Duration::from_secs(30)),
+            verdict: freminal_common::buffer_states::command_block::FinishVerdict::FromExitCode,
         };
         let config = enabled_config(0.0);
         assert!(
@@ -1504,6 +1511,28 @@ mod tests {
         assert_eq!(req.kind, NotificationKind::Error);
         assert!(req.body.contains("exit 127"), "body: {}", req.body);
         assert!(req.body.contains("nope"), "body: {}", req.body);
+    }
+
+    #[test]
+    fn command_finished_request_failure_without_a_code_is_error_kind_with_no_number() {
+        use freminal_common::buffer_states::ftcs::FinishStatus;
+        let mut block = finished_block(None, 30);
+        block.record_finish(FinishStatus::FailedNoCode);
+        let config = enabled_config(1.0);
+        let req = command_finished_request(&block, "nope", "tab", &config).expect("request");
+        assert_eq!(req.kind, NotificationKind::Error);
+        assert!(req.body.contains("exit ?"), "no number in {}", req.body);
+    }
+
+    #[test]
+    fn command_finished_request_reported_failure_with_code_zero_is_error_kind() {
+        use freminal_common::buffer_states::ftcs::FinishStatus;
+        let mut block = finished_block(None, 30);
+        block.record_finish(FinishStatus::Failed(0));
+        let config = enabled_config(1.0);
+        let req = command_finished_request(&block, "nope", "tab", &config).expect("request");
+        assert_eq!(req.kind, NotificationKind::Error);
+        assert!(req.body.contains("exit 0"), "body: {}", req.body);
     }
 
     #[test]
@@ -1559,6 +1588,7 @@ mod tests {
             started_at: executed,
             executed_at: Some(executed),
             finished_at: Some(executed + Duration::from_secs(dur_secs)),
+            verdict: freminal_common::buffer_states::command_block::FinishVerdict::FromExitCode,
         }
     }
 

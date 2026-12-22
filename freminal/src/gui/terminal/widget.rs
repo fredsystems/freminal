@@ -10031,6 +10031,7 @@ mod gutter_hover_trigger_tests {
             started_at: SystemTime::UNIX_EPOCH,
             executed_at: Some(SystemTime::UNIX_EPOCH),
             finished_at: Some(SystemTime::UNIX_EPOCH),
+            verdict: freminal_common::buffer_states::command_block::FinishVerdict::FromExitCode,
         };
         snap.command_blocks = std::sync::Arc::from(vec![block]);
         snap
@@ -10184,6 +10185,7 @@ mod image_row_mapping_tests {
             started_at: SystemTime::UNIX_EPOCH,
             executed_at: Some(SystemTime::UNIX_EPOCH),
             finished_at: Some(SystemTime::UNIX_EPOCH),
+            verdict: freminal_common::buffer_states::command_block::FinishVerdict::FromExitCode,
         };
         snap.command_blocks = Arc::from(vec![block]);
         let image = InlineImage {

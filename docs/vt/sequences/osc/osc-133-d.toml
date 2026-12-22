@@ -8,12 +8,16 @@ concepts = ["osc-parsing", "osc-133-freminal"]
 description = '''
 Closes the innermost open command block with the same `aid`, and every block
 opened after it; those get no exit code. A `D` with no `aid` closes the
-innermost open block from the same kind of emitter. A `D` that matches no open
-block changes nothing.
+innermost open block from a tool other than freminal's own integration, whatever
+its `aid`. A `D` that matches no open block changes nothing.
 
-The exit code is the number after `D`. An `err=` option takes precedence: a
-number is the exit code, an empty value is success, and any other text means
-failure with no code.
+The exit code is the number after `D`; a missing or non-numeric one gives no
+code and an unknown status. An `err=` option follows the semantic-prompts
+proposal and takes precedence over that number: a missing or empty `err=` means
+success, and any non-empty value means the command failed, `0` and text such as
+`CANCEL` included. A numeric `err=` value is shown as the exit code (`err=0` is a
+failure with code 0, `err=2` a failure with code 2); a non-numeric one is a
+failure with no number.
 
 Whenever a block closes, whether by `D` or implicitly by the next `A` or `N`,
 and also when a `D` ends a running command whose block has already scrolled out

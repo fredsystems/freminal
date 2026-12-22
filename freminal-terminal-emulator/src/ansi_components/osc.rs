@@ -1564,10 +1564,10 @@ mod tests {
 
     #[test]
     fn osc133_ftcs_unknown_marker_consumed_and_logged() {
-        // OSC 133 ; Z BEL — `Z` is NOT a known FTCS marker, so this
-        // is treated as an unrecognised/malformed OSC 133: no buffer output,
-        // but it IS logged at warn (with the raw sequence) so a new/unknown
-        // OSC 133 variant surfaces for auditing rather than vanishing.
+        // OSC 133 ; E BEL — `E` is NOT a known FTCS marker, so this is
+        // treated as an unrecognised OSC 133: no buffer output, but it IS
+        // logged at warn so a new/unknown OSC 133 variant surfaces for
+        // auditing rather than vanishing.  The log line carries no payload.
         let output = feed_osc(b"133;E\x07");
         assert_eq!(output, []);
         let events = crate::log_capture::capture(|| {

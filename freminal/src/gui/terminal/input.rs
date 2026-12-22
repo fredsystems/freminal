@@ -2345,6 +2345,7 @@ mod fold_target_tests {
             started_at: SystemTime::UNIX_EPOCH,
             executed_at: Some(SystemTime::UNIX_EPOCH),
             finished_at: Some(SystemTime::UNIX_EPOCH),
+            verdict: freminal_common::buffer_states::command_block::FinishVerdict::FromExitCode,
         }
     }
 
@@ -2362,6 +2363,7 @@ mod fold_target_tests {
             started_at: SystemTime::UNIX_EPOCH,
             executed_at: None,
             finished_at: None,
+            verdict: freminal_common::buffer_states::command_block::FinishVerdict::FromExitCode,
         }
     }
 
@@ -2673,6 +2675,7 @@ mod scroll_window_tests {
             started_at: SystemTime::UNIX_EPOCH,
             executed_at: Some(SystemTime::UNIX_EPOCH),
             finished_at: Some(SystemTime::UNIX_EPOCH),
+            verdict: freminal_common::buffer_states::command_block::FinishVerdict::FromExitCode,
         }
     }
 
@@ -5902,6 +5905,7 @@ mod logical_row_seam_tests {
             started_at: SystemTime::UNIX_EPOCH,
             executed_at: Some(SystemTime::UNIX_EPOCH),
             finished_at: Some(SystemTime::UNIX_EPOCH),
+            verdict: freminal_common::buffer_states::command_block::FinishVerdict::FromExitCode,
         }]);
         let mut vs = ViewState::new();
         let (tx, rx) = crossbeam_channel::unbounded();

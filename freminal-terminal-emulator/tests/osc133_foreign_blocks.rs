@@ -307,6 +307,130 @@ fn n_closes_the_open_block_with_its_aid_before_c() {
 }
 
 #[test]
+fn n_after_c_closes_the_block_with_no_code_and_opens_a_new_one() {
+    let mut rig = Rig::new();
+    rig.markers(&["A;aid=x", "C;aid=x"]);
+
+    rig.markers(&["N;aid=x"]);
+
+    assert_eq!(
+        rig.statuses(),
+        vec![CommandStatus::Unknown, CommandStatus::Running]
+    );
+    let blocks = rig.state.handler.buffer().command_blocks();
+    assert_eq!(blocks[0].exit_code, None);
+    assert!(blocks[0].executed());
+    assert!(!blocks[1].executed());
+}
+
+#[test]
+fn the_implicit_close_by_n_runs_the_input_reporting_reset() {
+    let mut rig = Rig::new();
+    rig.markers(&["A;aid=x", "C;aid=x"]);
+    rig.set_mouse();
+
+    rig.markers(&["N;aid=x"]);
+
+    assert!(rig.mouse_is_reset());
+}
+
+#[test]
+fn i_marks_the_command_input_start_like_b() {
+    let mut rig = Rig::new();
+    rig.markers(&["A;aid=x"]);
+    assert!(
+        rig.state.handler.buffer().command_blocks()[0]
+            .command_start_row
+            .is_none()
+    );
+
+    rig.markers(&["I;aid=x"]);
+
+    assert!(
+        rig.state.handler.buffer().command_blocks()[0]
+            .command_start_row
+            .is_some()
+    );
+}
+
+#[test]
+fn b_and_c_without_an_aid_do_not_match_a_block_opened_with_one() {
+    // The block is keyed by the `aid` its `A` carried, so a `B` and a `C` that
+    // name none belong to a different (nameless) key and mark nothing.  A `D`
+    // with no `aid` still closes the innermost open foreign block.
+    let mut rig = Rig::new();
+    rig.markers(&["A;aid=123", "B", "C", "D;0"]);
+
+    assert_eq!(rig.statuses(), vec![CommandStatus::Success]);
+    let block = &rig.state.handler.buffer().command_blocks()[0];
+    assert!(block.command_start_row.is_none());
+    assert!(block.output_start_row.is_none());
+}
+
+#[test]
+fn an_outer_d_that_closes_a_nested_block_ends_the_inner_running_command_too() {
+    let mut rig = Rig::new();
+    rig.markers(&[
+        "A;aid=freminal-1",
+        "C;aid=freminal-1",
+        "A;aid=freminal-2",
+        "C;aid=freminal-2",
+    ]);
+
+    // The outer `D` closes both blocks.
+    rig.markers(&["D;0;aid=freminal-1"]);
+    assert_eq!(
+        rig.statuses(),
+        vec![CommandStatus::Success, CommandStatus::Unknown]
+    );
+    rig.set_mouse();
+
+    // The inner command ended with it: its own `D` later has nothing to end.
+    rig.markers(&["D;0;aid=freminal-2"]);
+
+    assert!(!rig.mouse_is_reset());
+}
+
+#[test]
+fn err_with_a_non_numeric_value_fails_the_block_without_a_code() {
+    let mut rig = Rig::new();
+    rig.markers(&["A", "C", "D;0;err=CANCEL"]);
+    assert_eq!(rig.statuses(), vec![CommandStatus::FailedWithoutCode]);
+    assert_eq!(
+        rig.state.handler.buffer().command_blocks()[0].exit_code,
+        None
+    );
+}
+
+#[test]
+fn err_follows_the_semantic_prompts_rules_end_to_end() {
+    let mut rig = Rig::new();
+    rig.markers(&[
+        "A;aid=a",
+        "C;aid=a",
+        "D;0;err=0;aid=a",
+        "A;aid=b",
+        "C;aid=b",
+        "D;1;err=;aid=b",
+        "A;aid=c",
+        "C;aid=c",
+        "D;0;err=2;aid=c",
+        "A;aid=d",
+        "C;aid=d",
+        "D;3;aid=d",
+    ]);
+    assert_eq!(
+        rig.statuses(),
+        vec![
+            CommandStatus::Failure(0),
+            CommandStatus::Success,
+            CommandStatus::Failure(2),
+            CommandStatus::Failure(3),
+        ]
+    );
+}
+
+#[test]
 fn a_secondary_prompt_with_no_open_block_creates_nothing() {
     let mut rig = Rig::new();
     rig.markers(&["A;k=s"]);

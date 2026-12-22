@@ -356,6 +356,12 @@ pub struct TerminalHandler {
     /// eviction prunes a block whose prompt row left the scrollback even while
     /// it is open, so a command whose output outgrew the scrollback has no
     /// block when its `D` arrives.  The `D` still ends that command.
+    ///
+    /// This is one claim, the newest `C`: with nested commands (an inner `A`
+    /// and `C` before the outer one's `D`) the inner `C` replaces the outer
+    /// one's claim.  A `D` or an implicit close clears it when the marker names
+    /// its key or when any block it finishes has that key, so an outer `D`
+    /// that closes nested blocks does not leave the inner claim behind.
     running_command: Option<MarkerKey>,
     /// Whether freminal's own shell integration has emitted a marker in this
     /// pane.  Once it has, markers from other emitters are ignored.

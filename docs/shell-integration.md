@@ -142,7 +142,7 @@ Gutters and blocks do not appear:
 2. Run `echo $0` or `ps -p $$`. Only bash, zsh and fish are supported.
 3. In bash or zsh, run `echo $__FREMINAL_SHELL_INTEGRATION_LOADED`. It prints `1` once the script has run. In fish, run `echo $__freminal_shell_integration_loaded`.
 4. Check `[command_blocks]` is not disabled and `gutter` is not `"off"`.
-5. The scripts load automatically only in a shell freminal itself starts. A pane that runs a command instead of a shell loads none, and neither does a shell you start from inside one. Open a new pane with a shell, or [load the scripts by hand](#load-the-scripts-by-hand) in the shell you are using.
+5. The scripts load automatically only in a shell freminal itself starts. A pane that runs a command instead of a shell loads none, and neither does a shell you start from inside one. Open a new pane with a shell, or [load the scripts by hand](#load-the-scripts-by-hand) in the shell you are using. In a shell freminal did not load its scripts into, the prompt markers the shell or another tool sends natively (fish 4, for example) still give you command blocks.
 
 Other points:
 

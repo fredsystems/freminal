@@ -146,7 +146,8 @@ impl ThemePalette {
     /// sensible default derived from the palette's normal ANSI colors:
     ///
     /// - [`CommandStatus::Success`] -> `gutter_success` or green (`ansi[2]`).
-    /// - [`CommandStatus::Failure`] -> `gutter_failure` or red (`ansi[1]`).
+    /// - [`CommandStatus::Failure`] and [`CommandStatus::FailedWithoutCode`]
+    ///   -> `gutter_failure` or red (`ansi[1]`).
     /// - [`CommandStatus::Running`] -> `gutter_running` or yellow (`ansi[3]`).
     /// - [`CommandStatus::Unknown`] -> the normal-white ANSI color
     ///   (`ansi[7]`); there is no dedicated override for the unknown
@@ -159,10 +160,12 @@ impl ThemePalette {
                 Some(c) => c,
                 None => self.ansi[2],
             },
-            CommandStatus::Failure(_) => match self.gutter_failure {
-                Some(c) => c,
-                None => self.ansi[1],
-            },
+            CommandStatus::Failure(_) | CommandStatus::FailedWithoutCode => {
+                match self.gutter_failure {
+                    Some(c) => c,
+                    None => self.ansi[1],
+                }
+            }
             CommandStatus::Running => match self.gutter_running {
                 Some(c) => c,
                 None => self.ansi[3],
@@ -2089,6 +2092,20 @@ mod tests {
         assert_eq!(t.gutter_color_for(CommandStatus::Running), t.ansi[3]);
         // Unknown has no override; it always uses normal white (ansi[7]).
         assert_eq!(t.gutter_color_for(CommandStatus::Unknown), t.ansi[7]);
+    }
+
+    #[test]
+    fn gutter_color_for_a_failure_without_a_code_is_the_failure_color() {
+        let mut t = CATPPUCCIN_MOCHA;
+        assert_eq!(
+            t.gutter_color_for(CommandStatus::FailedWithoutCode),
+            t.ansi[1]
+        );
+        t.gutter_failure = Some((4, 5, 6));
+        assert_eq!(
+            t.gutter_color_for(CommandStatus::FailedWithoutCode),
+            (4, 5, 6)
+        );
     }
 
     #[test]

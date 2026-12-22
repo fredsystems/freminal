@@ -35,12 +35,14 @@ set +o posix
 # file is only sourced by freminal's own bash spawn (via `bash --posix`
 # + `ENV=`), so this guard is purely defensive.
 #
-# Freminal syncs the scripts to the shell-integration directory it resolves at
-# startup: `$FREMINAL_RESOURCES_DIR/shell-integration` if set, else a packaged
-# `<XDG_DATA_DIRS entry>/freminal/shell-integration`, else the per-user default
-# (`$XDG_CONFIG_HOME/freminal/shell-integration`, normally
+# Freminal finds the shell-integration directory at startup:
+# `$FREMINAL_RESOURCES_DIR/shell-integration` if set, else a packaged
+# `<XDG_DATA_DIRS entry>/freminal/shell-integration`, else the per-user default.
+# It uses the first two as shipped and never writes into them; only the
+# per-user default (`$XDG_CONFIG_HOME/freminal/shell-integration`, normally
 # `~/.config/freminal/shell-integration`, on Linux and the BSDs;
-# `~/Library/Application Support/Freminal/shell-integration` on macOS).
+# `~/Library/Application Support/Freminal/shell-integration` on macOS) is
+# synced from the scripts bundled in the binary.
 if [ "${TERM_PROGRAM:-}" != "freminal" ]; then
 	# `return` works when this file is sourced (the normal path) and fails
 	# (silenced via redirect) if it was ever exec'd directly; `exit` is the
@@ -94,7 +96,8 @@ __FREMINAL_MARK_A='\[\033]133;A;aid='"${__FREMINAL_AID}"'\007\]'
 __FREMINAL_MARK_B='\[\033]133;B;aid='"${__FREMINAL_AID}"'\007\]'
 
 # Print the prompt-start marker.  For a caller that has to announce a prompt
-# start outside the PS1 wrap.
+# start outside the PS1 wrap.  It carries the same marker as
+# __FREMINAL_MARK_A above; the two must change together.
 __freminal_mark_prompt_start() {
 	printf '\033]133;A;aid=%s\007' "${__FREMINAL_AID}"
 }
@@ -281,8 +284,10 @@ __freminal_prompt_command() {
 # literally; only the exact marker text is removed, never the user's own text.
 #
 # A wrap in the earlier payload form (`freminal=1;fid=...`, stored with a
-# literal `${__FREMINAL_FID_PAYLOAD}` reference) is stripped too, so a shell
-# that re-sources this file after an upgrade does not keep the old wrap.
+# literal `${__FREMINAL_FID_PAYLOAD}` reference) is stripped too.  The load
+# guard returns early on a re-source, so this only matters for a new shell that
+# inherits an exported PS1 still holding the old wrap (e.g. `exec bash` from a
+# shell started by an older freminal).
 __freminal_strip_ps1_wrap() {
 	# shellcheck disable=SC2016
 	local old_a='\[\033]133;A;${__FREMINAL_FID_PAYLOAD}\007\]'

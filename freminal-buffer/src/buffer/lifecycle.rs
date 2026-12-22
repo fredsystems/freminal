@@ -15,7 +15,7 @@ use freminal_common::buffer_states::{
     command_block::{CommandBlock, CommandBlockId},
     cursor::CursorState,
     format_tag::FormatTag,
-    ftcs::{MarkerKey, MarkerOrigin},
+    ftcs::{FinishStatus, MarkerKey, MarkerOrigin},
     modes::{decawm::Decawm, declrmm::Declrmm, decom::Decom, lnm::Lnm},
     row_number::RowNumber,
 };
@@ -293,13 +293,14 @@ impl Buffer {
     /// and sets `end_row` to an alternate number, so clearing `end_row` here
     /// leaves a block that is finished (`finished_at.is_some()`, so its status
     /// is not `Running`) but has `end_row == None`. Consumers keyed on
-    /// `end_row.is_none()` therefore see it as having no row extent (not
-    /// foldable, gutter extends to the running extent), and the close guard,
-    /// which reads `status()` plus `output_start_row.is_some()`, does not
-    /// treat it as running because `status()` comes from `finished_at`. A
-    /// cleared `output_start_row` likewise means "no recorded output".
-    /// `finish_command_block` selects open blocks by `end_row.is_none()`, so a
-    /// later `D` carrying the same key could match such a block again.
+    /// `end_row` therefore see it as having no row extent (not foldable,
+    /// gutter extends to the running extent), and the close guard, which
+    /// reads `status()` plus `output_start_row.is_some()`, does not treat it
+    /// as running because `status()` comes from `finished_at`. A cleared
+    /// `output_start_row` likewise means "no recorded output". Openness is
+    /// decided by `finished_at` ([`CommandBlock::is_open`]), so such a block
+    /// stays finished: a later `A`, `N` or `D` carrying its key does not
+    /// match it, and it is not counted as open.
     pub(in crate::buffer) fn drop_alternate_marks(&mut self) {
         // Alternate marks are only ever recorded while the alternate screen
         // is active (a mark takes the active store's row number), and they
@@ -492,7 +493,7 @@ impl Buffer {
         }
         self.command_blocks
             .iter()
-            .rposition(|block| block.end_row.is_none() && matches(&block.key))
+            .rposition(|block| block.is_open() && matches(&block.key))
     }
 
     /// The innermost open block whose key equals `key`: the newest block with
@@ -542,24 +543,24 @@ impl Buffer {
     }
 
     /// Finish the open block at `index` and every open block opened after it
-    /// (nested inside it).  The block at `index` takes `exit_code`; the nested
-    /// ones finish with no exit code.  All get `end_row` at the cursor's row
-    /// number and `finished_at = now`.  Returns clones of the blocks finished,
-    /// oldest first.
-    fn finish_open_blocks_from(
-        &mut self,
-        index: usize,
-        exit_code: Option<i32>,
-    ) -> Vec<CommandBlock> {
+    /// (nested inside it).  The block at `index` takes `status`; the nested
+    /// ones finish with no exit code and no reported failure.  All get
+    /// `end_row` at the cursor's row number and `finished_at = now`.  Returns
+    /// clones of the blocks finished, oldest first.
+    fn finish_open_blocks_from(&mut self, index: usize, status: FinishStatus) -> Vec<CommandBlock> {
         let row = self.cursor_row_number();
         let now = SystemTime::now();
         let mut finished = Vec::new();
         self.command_blocks.update_from(index, |position, block| {
-            if block.end_row.is_some() {
+            if !block.is_open() {
                 return;
             }
             block.end_row = Some(row);
-            block.exit_code = if position == index { exit_code } else { None };
+            block.record_finish(if position == index {
+                status
+            } else {
+                FinishStatus::NoCode
+            });
             block.finished_at = Some(now);
             finished.push(block.clone());
         });
@@ -569,8 +570,8 @@ impl Buffer {
     /// Finish the innermost open block whose key equals `key`, and every open
     /// block opened after it (nested inside it).
     ///
-    /// The matched block takes `exit_code`; the nested ones finish with no
-    /// exit code.  Each gets `end_row` at the cursor's row number and
+    /// The matched block takes `status` (a plain `Option<i32>` exit code
+    /// converts); the nested ones finish with no exit code.  Each gets `end_row` at the cursor's row number and
     /// `finished_at = Some(SystemTime::now())`.
     ///
     /// Returns clones of every block finished, oldest first (so the handler
@@ -580,12 +581,13 @@ impl Buffer {
     #[must_use]
     pub fn finish_command_block(
         &mut self,
-        exit_code: Option<i32>,
+        status: impl Into<FinishStatus>,
         key: &MarkerKey,
     ) -> Vec<CommandBlock> {
+        let status = status.into();
         self.innermost_open_index(|candidate| candidate == key)
             .map_or_else(Vec::new, |index| {
-                self.finish_open_blocks_from(index, exit_code)
+                self.finish_open_blocks_from(index, status)
             })
     }
 
@@ -596,11 +598,12 @@ impl Buffer {
     #[must_use]
     pub fn finish_innermost_foreign_open_block(
         &mut self,
-        exit_code: Option<i32>,
+        status: impl Into<FinishStatus>,
     ) -> Vec<CommandBlock> {
+        let status = status.into();
         self.innermost_open_index(|key| key.origin == MarkerOrigin::Foreign)
             .map_or_else(Vec::new, |index| {
-                self.finish_open_blocks_from(index, exit_code)
+                self.finish_open_blocks_from(index, status)
             })
     }
 
@@ -608,8 +611,7 @@ impl Buffer {
     /// rows are left alone.  The generation does not move when there is
     /// nothing to remove.
     pub fn remove_open_blocks(&mut self, origin: MarkerOrigin) {
-        let is_target =
-            |block: &CommandBlock| block.end_row.is_none() && block.key.origin == origin;
+        let is_target = |block: &CommandBlock| block.is_open() && block.key.origin == origin;
         if !self.command_blocks.iter().any(is_target) {
             return;
         }
@@ -1518,6 +1520,7 @@ mod command_block_tests {
             started_at: SystemTime::now(),
             executed_at: Some(SystemTime::now()),
             finished_at: Some(SystemTime::now()),
+            verdict: freminal_common::buffer_states::command_block::FinishVerdict::FromExitCode,
             cwd: None,
             exit_code: Some(0),
         };
@@ -1782,6 +1785,44 @@ mod command_block_tests {
         let keys: Vec<_> = buf.command_blocks.iter().map(|b| b.key.clone()).collect();
         assert_eq!(keys, vec![foreign(Some("closed")), fk("freminal-1")]);
         assert_eq!(buf.prompt_rows().len(), 1, "prompt rows are untouched");
+    }
+
+    #[test]
+    fn a_block_finished_on_the_alternate_screen_stays_finished_after_leaving_it() {
+        let mut buf = make_buf();
+        buf.start_command_block(None, fk("k"));
+        buf.switch_to_alternate();
+        let finished = buf.finish_command_block(Some(7), &fk("k"));
+        assert_eq!(finished.len(), 1);
+        buf.switch_to_primary();
+
+        // Leaving the alternate screen cleared the alternate end_row.
+        assert!(buf.command_blocks[0].end_row.is_none());
+        assert_eq!(buf.command_blocks[0].exit_code, Some(7));
+        assert_eq!(buf.command_blocks.open_count(), 0, "not counted as open");
+        assert!(buf.open_command_block(&fk("k")).is_none());
+
+        // Neither a second D nor a block-finishing implicit close touches it.
+        let before = buf.command_blocks_generation();
+        assert!(buf.finish_command_block(Some(1), &fk("k")).is_empty());
+        assert!(buf.finish_innermost_foreign_open_block(Some(1)).is_empty());
+        assert_eq!(buf.command_blocks_generation(), before);
+        assert_eq!(buf.command_blocks[0].exit_code, Some(7), "code kept");
+        assert_eq!(buf.command_blocks[0].status(), CommandStatus::Failure(7));
+    }
+
+    #[test]
+    fn remove_open_blocks_keeps_a_block_finished_on_the_alternate_screen() {
+        let mut buf = make_buf();
+        buf.start_command_block(None, foreign(Some("x")));
+        buf.switch_to_alternate();
+        let _ = buf.finish_command_block(Some(0), &foreign(Some("x")));
+        buf.switch_to_primary();
+        assert!(buf.command_blocks[0].end_row.is_none());
+
+        buf.remove_open_blocks(MarkerOrigin::Foreign);
+
+        assert_eq!(buf.command_blocks.len(), 1, "the finished block stays");
     }
 
     #[test]

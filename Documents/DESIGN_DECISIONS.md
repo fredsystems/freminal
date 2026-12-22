@@ -1026,8 +1026,11 @@ counter the shells had to maintain, while the proposal already provides an
 identifier. A counter is not needed: a `D` closes the innermost open block
 with its `aid` (below), so one identifier per shell session is enough. The scripts are at `# freminal-shell-integration v6`; their marker
 functions are `__freminal_mark_prompt_start` and the `__FREMINAL_MARK_A` /
-`__FREMINAL_MARK_B` strings, and the bash and zsh scripts strip a prompt wrap
-left by the old form when they are re-sourced after an upgrade.
+`__FREMINAL_MARK_B` strings. The bash and zsh scripts also strip a prompt wrap
+left by the old form: the load guard returns early on a re-source, so this only
+matters for a new shell that inherits an exported `PS1`/`PROMPT` still holding
+the old wrap (for example `exec bash` from a shell started by an older
+freminal).
 
 **The old form is still accepted for this release.** `freminal=1` with
 `fid=<id>` parses as freminal's own marker with `aid = fid`, so a shell that
@@ -1059,8 +1062,17 @@ maintainer on 2026-12-21:
 - An `A` or `N` after `C` with no `D` closes that block with no exit code.
   kitty's notes make `D` optional, and shells that never send one would
   otherwise leave every block open.
-- `err=` on a `D`: a number is the exit code, an empty value is success, and
-  anything else gives no code.
+- `err=` on a `D` follows the semantic-prompts proposal, and supersedes the
+  earlier rule (a number is the exit code, an empty value is success, anything
+  else gives no code), which misread the proposal. A missing or empty `err=` is
+  success; any non-empty value, `0` and non-numeric text included, is a
+  failure; `err=` takes precedence over the positional code. A numeric value is
+  shown as the exit code (`err=0` is a failure with code 0); a non-numeric one
+  is a failure with no number. The block records this as a `FinishVerdict`
+  beside `exit_code`, which stays "the number to show", and its status is
+  `FailedWithoutCode` when there is no number. Without `err=`, the positional
+  code works as before: a number is the code, and a missing or non-numeric one
+  gives no code and an unknown status.
 - `N` and `I` are recognised. Fresh-line behaviour (`L`, and `A` starting on a
   fresh line) is not implemented; it is in `FUTURE_PLANS.md` B.25.
 - Program status (OSC 7501) counts a primary `A` or `N` as a prompt start.

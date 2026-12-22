@@ -30,8 +30,14 @@ and its `aid`. After that:
 - A repeated `A` before the command's output has started (a prompt redraw)
   changes nothing, and neither does a repeated `C`.
 - A `D` closes the innermost open block with the same `aid`, along with every
-  block opened after it; those get no exit code. A `D` that matches no open
-  block changes nothing.
+  block opened after it; those get no exit code. A `D` with no `aid` closes the
+  innermost open block from a tool other than freminal's own integration,
+  whatever its `aid`. A `D` that matches no open block changes nothing.
+- On a `D`, the number after it is the exit code; a missing or non-numeric one
+  gives no code and an unknown status. An `err=` option takes precedence, as
+  the proposal says: empty means success, and any other value means the command
+  failed. A numeric value is shown as the exit code (`err=0` is a failure with
+  code 0) and a non-numeric one (`err=CANCEL`) is a failure with no number.
 - An `A` or `N` that arrives after the output started and before any `D`
   closes that block with no exit code, so shells that never send `D` still
   get complete blocks. `N` also closes the innermost open block with the same

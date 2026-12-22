@@ -9745,6 +9745,7 @@ mod frameless_pass_tests {
             started_at: executed,
             executed_at: Some(executed),
             finished_at: Some(executed + Duration::from_secs(30)),
+            verdict: freminal_common::buffer_states::command_block::FinishVerdict::FromExitCode,
         }
     }
 

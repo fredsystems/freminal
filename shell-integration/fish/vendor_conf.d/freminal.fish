@@ -48,7 +48,18 @@ if __freminal_should_init
     # fish_prompt event handlers fire BEFORE the user's fish_prompt function
     # body executes.  vendor_conf.d guarantees we're registered before user
     # themes (Tide, Starship, etc.) get a chance to install their own handlers.
+    #
+    # fish emits no fish_preexec/fish_postexec for an empty or cancelled
+    # command line, so the previous prompt's block would stay open and the next
+    # A would look like a redraw.  When a prompt was already sent and no command
+    # started since, close that block first with a D that has no exit code (the
+    # command did not run to completion).
     function __freminal_fish_prompt --on-event fish_prompt
+        if set -q __freminal_prompted; and not set -q __freminal_command_ran
+            printf '\033]133;D;aid=%s\007' $__freminal_aid
+        end
+        set -e __freminal_command_ran
+        set -g __freminal_prompted 1
         __freminal_mark_prompt_start
         # We cannot inject B between the prompt text and the user's typed input
         # without overriding fish_prompt itself (which would conflict with user
@@ -61,6 +72,7 @@ if __freminal_should_init
     # C marks the start of command execution; it carries the same aid as the
     # A/B markers of the prompt the user just submitted.
     function __freminal_fish_preexec --on-event fish_preexec
+        set -g __freminal_command_ran 1
         printf '\033]133;C;aid=%s\007' $__freminal_aid
     end
 

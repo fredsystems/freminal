@@ -524,8 +524,13 @@ a later task needs it, and `freminal-state-representation` asks for the enum reg
   as `FUTURE_PLANS.md` B.25).
 - **R145.9 (Q145.6):** program status counts only an `A` or `N` with no `k` or `k=i` as a prompt
   start.
-- **R145.10 (Q145.7):** `err=` is parsed: a number is the exit code, empty is success, anything
+- **R145.10 (Q145.7), superseded by R145.11:** `err=` is parsed: a number is the exit code, empty is success, anything
   else finishes with no code.
+- **R145.11 (145.C7; maintainer, 2026-12-21; supersedes R145.10): `err=` follows the proposal.**
+  A missing or empty `err=` is success; any non-empty value, `0` and non-numeric text included,
+  is a failure; `err=` takes precedence over the positional code. A numeric value is shown as the
+  exit code; a non-numeric one finishes the block as failed with no number, a new named status
+  (`freminal-state-representation`). Without `err=`, the positional code works as before.
 
 Decided here (no question): an `aid` longer than `MAX_FTCS_AID_LEN = 128` bytes, or not valid
 UTF-8, drops the whole marker with a payload-free debug line. The `aid` is program-supplied text
@@ -635,7 +640,9 @@ through `nix develop . --command …`. Tests are written first and shown failing
 - **Tests:** nesting (inner `D` closes inner only; outer `D` closes both), same key reused
   after close, the aid-less foreign rule, removal, the eviction cap unchanged.
 - **Bench:** `buffer_row_bench` eviction benches must still compile and run.
-- **Done (2026-12-21, `9d461d82`).** As specified; `mark_*` now act on open blocks only. The
+- **Done (2026-12-21, `9d461d82`).** As specified; `mark_*` now act on open blocks only. Beyond
+  the listed GUI files, the test constructors in eleven more `freminal/src/gui/` files and one doc
+  comment in `folding.rs` changed, all mechanically (no non-test GUI code read `fid`). The
   handler test `finish_by_correct_fid_only` became `finish_by_correct_key_only`, because
   finishing an outer block now closes the blocks nested in it (R145.4).
 
@@ -858,6 +865,23 @@ scripts' new form must be accepted end to end before the scripts emit it. Then 1
   GUI's status consumers. *Verification:* parser tests for `err=0`, `err=CANCEL`, `err=` and
   precedence; a GUI status test for the new case. *Scheduled:* Task 145, after the maintainer
   rules on (a) or (b); raised in the 145 lead's report.
+  **Ruled (b), R145.11, 2026-12-21;** implemented in the review-fix round.
+- **145.C8 — `B` and `C` without an `aid` miss a block opened with one.** *Surface:* the final
+  review (R2): an emitter that puts `aid` on `A` only (`A;aid=123`, `B`, `C`, `D;0`) gets its
+  block closed by R145.4's aid-less foreign `D` rule, but its `B` and `C` match nothing, so the
+  block has no command or output row, no `executed_at`, and `running_command` is never set (no
+  close guard, duration includes typing). *Fix options:* (a) keep it, documented; (b) extend
+  R145.4's fallback to `B` and `C`: a foreign `B`/`C` with no `aid` acts on the innermost open
+  foreign block. (b) extends a ruling, so it waits for the maintainer. *Verification:* the
+  pinning test `osc133_foreign_blocks` (aid on `A` only) flips under (b). *Scheduled:* Task 145,
+  after the maintainer rules; raised in the 145 lead's report.
+- **145.C9 — "Open" meant `end_row` unset.** *Surface:* the final review (R6):
+  `drop_alternate_marks` clears `end_row` on a block finished on the alternate screen, so the
+  lookups (`innermost_open_index`, `remove_open_blocks`, `open_count`) saw a finished block as
+  open; a later `A`/`N`/`D` with its key re-finished it (duplicate event, overwritten exit code,
+  spurious reset). *Fix:* `CommandBlock::is_open()` (`finished_at` unset, as `status()`) used by
+  the log, the lookups and the fuzz oracle. *Verification:* an alternate-screen test. *Scheduled:*
+  the review-fix round of Task 145.
 
 #### 145 — Cross-lane notes
 

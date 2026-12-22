@@ -16,7 +16,7 @@ use std::fmt;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime};
 
-use super::ftcs::MarkerKey;
+use super::ftcs::{FinishStatus, MarkerKey};
 use super::row_number::RowNumber;
 
 /// Process-global monotonic counter for allocating `CommandBlockId` values.
@@ -54,6 +54,9 @@ pub enum CommandStatus {
     Failure(i32),
     /// Finished but no exit code was provided in the `D` marker.
     Unknown,
+    /// The shell reported the command failed (`err=` on the `D` marker) with
+    /// a value that is not a number, so there is no code to show.
+    FailedWithoutCode,
 }
 
 impl fmt::Display for CommandStatus {
@@ -63,8 +66,25 @@ impl fmt::Display for CommandStatus {
             Self::Success => write!(f, "Success"),
             Self::Failure(code) => write!(f, "Failure({code})"),
             Self::Unknown => write!(f, "Unknown"),
+            Self::FailedWithoutCode => write!(f, "Failed"),
         }
     }
+}
+
+/// Whether the shell said outright that a finished command failed.
+///
+/// Kept apart from [`CommandBlock::exit_code`], which stays "the number to
+/// show": a `D` with `err=0` is a failure that has the code `0`, and one with
+/// `err=CANCEL` is a failure with no code, neither of which the code alone can
+/// say.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum FinishVerdict {
+    /// The outcome follows from [`CommandBlock::exit_code`]: `0` is success,
+    /// another number a failure, and no number is unknown.
+    #[default]
+    FromExitCode,
+    /// The shell reported failure through `err=`.
+    ReportedFailure,
 }
 
 /// A single shell command's full lifecycle.
@@ -100,6 +120,10 @@ pub struct CommandBlock {
     /// Exit code from `OSC 133 D ; <code>`.  `None` if not yet finished or
     /// if the shell omitted the code.
     pub exit_code: Option<i32>,
+
+    /// Whether the shell reported failure outright, rather than leaving it to
+    /// [`Self::exit_code`].  See [`FinishVerdict`].
+    pub verdict: FinishVerdict,
 
     /// CWD captured from OSC 7 at the time of prompt start.
     pub cwd: Option<String>,
@@ -138,6 +162,7 @@ impl CommandBlock {
             output_start_row: None,
             end_row: None,
             exit_code: None,
+            verdict: FinishVerdict::FromExitCode,
             cwd,
             started_at: SystemTime::now(),
             executed_at: None,
@@ -145,20 +170,43 @@ impl CommandBlock {
         }
     }
 
-    /// Status derived from `finished_at` and `exit_code`.
+    /// Record how the block finished, from the `D` marker's status.  Sets
+    /// `exit_code` and `verdict`; leaves the finish time and row to the caller.
+    pub const fn record_finish(&mut self, status: FinishStatus) {
+        self.exit_code = status.exit_code();
+        self.verdict = match status {
+            FinishStatus::Code(_) | FinishStatus::NoCode => FinishVerdict::FromExitCode,
+            FinishStatus::Failed(_) | FinishStatus::FailedNoCode => FinishVerdict::ReportedFailure,
+        };
+    }
+
+    /// Status derived from `finished_at`, `verdict` and `exit_code`.
     ///
     /// - `finished_at` is `None` ⇒ [`CommandStatus::Running`]
-    /// - `finished_at` is `Some` and `exit_code == Some(0)` ⇒ [`CommandStatus::Success`]
-    /// - `finished_at` is `Some` and `exit_code == Some(n)` where `n != 0` ⇒ `Failure(n)`
-    /// - `finished_at` is `Some` and `exit_code` is `None` ⇒ [`CommandStatus::Unknown`]
+    /// - `verdict` is [`FinishVerdict::ReportedFailure`] ⇒ `Failure(n)` when
+    ///   there is a code `n` (even `0`), else [`CommandStatus::FailedWithoutCode`]
+    /// - `exit_code == Some(0)` ⇒ [`CommandStatus::Success`]
+    /// - `exit_code == Some(n)` where `n != 0` ⇒ `Failure(n)`
+    /// - no `exit_code` ⇒ [`CommandStatus::Unknown`]
     #[must_use]
     pub const fn status(&self) -> CommandStatus {
-        match (self.finished_at, self.exit_code) {
-            (None, _) => CommandStatus::Running,
-            (Some(_), Some(0)) => CommandStatus::Success,
-            (Some(_), Some(n)) => CommandStatus::Failure(n),
-            (Some(_), None) => CommandStatus::Unknown,
+        match (self.finished_at, self.verdict, self.exit_code) {
+            (None, _, _) => CommandStatus::Running,
+            (Some(_), FinishVerdict::FromExitCode, Some(0)) => CommandStatus::Success,
+            (Some(_), _, Some(n)) => CommandStatus::Failure(n),
+            (Some(_), FinishVerdict::ReportedFailure, None) => CommandStatus::FailedWithoutCode,
+            (Some(_), FinishVerdict::FromExitCode, None) => CommandStatus::Unknown,
         }
+    }
+
+    /// Whether the block is still open: no `D` (or implicit close) has
+    /// finished it, so `finished_at` is `None`.  This is the same predicate as
+    /// `status() == CommandStatus::Running`.  It deliberately does not look at
+    /// `end_row`, which is cleared when a block finished on the alternate
+    /// screen loses its alternate row number.
+    #[must_use]
+    pub const fn is_open(&self) -> bool {
+        self.finished_at.is_none()
     }
 
     /// Whether a command actually executed in this block.
@@ -342,6 +390,78 @@ mod tests {
         block.finished_at = Some(SystemTime::now());
         block.exit_code = None;
         assert_eq!(block.status(), CommandStatus::Unknown);
+    }
+
+    // ── record_finish() and the reported-failure verdict ────────────────
+
+    fn finished_with(status: FinishStatus) -> CommandBlock {
+        let mut block = CommandBlock::new_running(RowNumber::ZERO, None, MarkerKey::freminal("f1"));
+        block.finished_at = Some(SystemTime::now());
+        block.record_finish(status);
+        block
+    }
+
+    #[test]
+    fn record_finish_maps_every_status_to_a_command_status() {
+        assert_eq!(
+            finished_with(FinishStatus::Code(0)).status(),
+            CommandStatus::Success
+        );
+        assert_eq!(
+            finished_with(FinishStatus::Code(3)).status(),
+            CommandStatus::Failure(3)
+        );
+        assert_eq!(
+            finished_with(FinishStatus::NoCode).status(),
+            CommandStatus::Unknown
+        );
+        assert_eq!(
+            finished_with(FinishStatus::Failed(0)).status(),
+            CommandStatus::Failure(0)
+        );
+        assert_eq!(
+            finished_with(FinishStatus::Failed(2)).status(),
+            CommandStatus::Failure(2)
+        );
+        assert_eq!(
+            finished_with(FinishStatus::FailedNoCode).status(),
+            CommandStatus::FailedWithoutCode
+        );
+    }
+
+    #[test]
+    fn record_finish_keeps_exit_code_as_the_number_to_show() {
+        assert_eq!(finished_with(FinishStatus::Failed(0)).exit_code, Some(0));
+        assert_eq!(finished_with(FinishStatus::FailedNoCode).exit_code, None);
+    }
+
+    #[test]
+    fn a_running_block_is_running_whatever_its_verdict() {
+        let mut block = CommandBlock::new_running(RowNumber::ZERO, None, MarkerKey::freminal("f1"));
+        block.record_finish(FinishStatus::FailedNoCode);
+        assert_eq!(block.status(), CommandStatus::Running);
+    }
+
+    #[test]
+    fn failed_without_code_displays_as_failed() {
+        assert_eq!(CommandStatus::FailedWithoutCode.to_string(), "Failed");
+    }
+
+    // ── is_open() ───────────────────────────────────────────────────────
+
+    #[test]
+    fn is_open_follows_finished_at_not_end_row() {
+        let mut block = CommandBlock::new_running(RowNumber::ZERO, None, MarkerKey::freminal("f1"));
+        assert!(block.is_open());
+        // A finished block whose end_row was cleared stays finished.
+        block.finished_at = Some(SystemTime::now());
+        block.end_row = None;
+        assert!(!block.is_open());
+        assert_ne!(block.status(), CommandStatus::Running);
+        // An end_row alone does not close a block.
+        block.finished_at = None;
+        block.end_row = Some(RowNumber::new(3));
+        assert!(block.is_open());
     }
 
     // ── duration() ──────────────────────────────────────────────────────

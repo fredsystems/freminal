@@ -572,7 +572,7 @@ const fn entry_badge(kind: &EntryKind) -> &'static str {
             ..
         } => "OK",
         EntryKind::Live {
-            status: CommandStatus::Failure(_),
+            status: CommandStatus::Failure(_) | CommandStatus::FailedWithoutCode,
             ..
         } => "ER",
         EntryKind::Live {
@@ -678,6 +678,7 @@ mod tests {
             started_at: SystemTime::UNIX_EPOCH,
             executed_at: Some(SystemTime::UNIX_EPOCH),
             finished_at: Some(SystemTime::UNIX_EPOCH + Duration::from_secs(1)),
+            verdict: freminal_common::buffer_states::command_block::FinishVerdict::FromExitCode,
         }
     }
 
@@ -1115,6 +1116,17 @@ mod tests {
                 status: CommandStatus::Unknown,
             }),
             "??"
+        );
+    }
+
+    #[test]
+    fn entry_badge_marks_a_failure_without_a_code_as_failed() {
+        assert_eq!(
+            entry_badge(&EntryKind::Live {
+                id: CommandBlockId::next(),
+                status: CommandStatus::FailedWithoutCode,
+            }),
+            "ER"
         );
     }
 }

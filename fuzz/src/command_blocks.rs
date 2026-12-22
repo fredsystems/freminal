@@ -94,7 +94,7 @@ pub fn check_command_blocks(
                 len: aid.len(),
             });
         }
-        if has_freminal && block.key.origin == MarkerOrigin::Foreign && block.end_row.is_none() {
+        if has_freminal && block.key.origin == MarkerOrigin::Foreign && block.is_open() {
             return Err(CommandBlockViolation::OpenForeignBesideFreminal { id: block.id });
         }
     }
@@ -115,7 +115,18 @@ mod tests {
         block.command_start_row = Some(RowNumber::new(5));
         block.output_start_row = Some(RowNumber::new(6));
         block.end_row = Some(RowNumber::new(9));
+        block.finished_at = Some(std::time::SystemTime::now());
         block
+    }
+
+    #[test]
+    fn finished_foreign_block_without_end_row_beside_freminal_passes() {
+        // A block finished on the alternate screen loses its end_row when the
+        // screen is left; it is still finished.
+        let mut foreign = finished(block(MarkerKey::foreign(None)));
+        foreign.end_row = None;
+        let blocks = [foreign, block(MarkerKey::freminal("freminal-1"))];
+        assert_eq!(check_command_blocks(&blocks, 2), Ok(()));
     }
 
     #[test]

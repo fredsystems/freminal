@@ -12,11 +12,9 @@
 use std::sync::Arc;
 
 use freminal_common::buffer_states::{
+    command_block::CommandBlock,
     file_transfer::FtError,
-    ftcs::{
-        FinishStatus, FtcsMarker, FtcsState, MarkerKey, MarkerOrigin, PromptKind,
-        ShellIntegrationPresence,
-    },
+    ftcs::{FtcsMarker, FtcsState, MarkerKey, MarkerOrigin, PromptKind, ShellIntegrationPresence},
     kitty_graphics::{KittyParseError, parse_kitty_graphics},
     osc::{AnsiOscType, UrlResponse},
     url::Url,
@@ -363,11 +361,12 @@ impl TerminalHandler {
         }
     }
 
-    /// Whether the `D` the handler applied last closed an open block, and
-    /// forget the answer.
+    /// Whether the `A`, `N` or `D` the handler applied last closed an open
+    /// block, and forget the answer.
     ///
-    /// Every `D` writes the answer, and `TerminalState` reads it right after
-    /// the handler applied that `D`, so the value is the answer for that `D`.
+    /// Every `A`, `N` and `D` writes the answer, and `TerminalState` reads it
+    /// right after the handler applied that marker, so the value is the
+    /// answer for that marker.
     /// Reading it resets it to [`CommandBlockClosure::NotClosed`], so an answer
     /// can never be read a second time.
     pub(crate) const fn take_command_block_closure(&mut self) -> CommandBlockClosure {
@@ -414,6 +413,9 @@ impl TerminalHandler {
         {
             self.shell_integration_presence = ShellIntegrationPresence::Active;
             self.buffer.remove_open_blocks(MarkerOrigin::Foreign);
+            // Drop a claim that no later marker could end, because foreign
+            // markers are ignored from now on.  Housekeeping with no visible
+            // effect.
             if self
                 .running_command
                 .as_ref()
@@ -472,10 +474,7 @@ impl TerminalHandler {
             }
             FtcsMarker::CommandFinished { status, .. } => {
                 self.last_command_block_closure = CommandBlockClosure::NotClosed;
-                let exit_code = match status {
-                    FinishStatus::Code(code) => Some(*code),
-                    FinishStatus::NoCode => None,
-                };
+                let status = *status;
                 let names_any_foreign = key.origin == MarkerOrigin::Foreign && key.aid.is_none();
                 // A `D` closes the command it names even when scrollback
                 // eviction pruned that command's block, so a command whose
@@ -487,21 +486,19 @@ impl TerminalHandler {
                         .as_ref()
                         .is_some_and(|running| running.origin == MarkerOrigin::Foreign);
                     (
-                        self.buffer.finish_innermost_foreign_open_block(exit_code),
+                        self.buffer.finish_innermost_foreign_open_block(status),
                         ends,
                     )
                 } else {
                     let ends = self.running_command.as_ref() == Some(key);
-                    (self.buffer.finish_command_block(exit_code, key), ends)
+                    (self.buffer.finish_command_block(status, key), ends)
                 };
                 if finished.is_empty() && !ends_running {
                     // A repeated or unmatched `D`.
                     return;
                 }
-                if ends_running {
-                    self.running_command = None;
-                }
-                self.last_exit_code = exit_code;
+                self.clear_running_command_for(&finished, ends_running);
+                self.last_exit_code = status.exit_code();
                 self.ftcs_state = FtcsState::None;
                 self.last_command_block_closure = CommandBlockClosure::Closed;
                 self.pending_command_events.extend(finished);
@@ -509,6 +506,20 @@ impl TerminalHandler {
             // Never reached: these carry no key, so `marker_key` is `None`.
             FtcsMarker::PromptProperty(_) | FtcsMarker::FreshLine | FtcsMarker::KittyPromptMark => {
             }
+        }
+    }
+
+    /// Forget the running command when the marker just handled ended it:
+    /// `ends_running` says the marker named it, and a finished block with the
+    /// same key also ends it, so an outer `D` that closes nested blocks does
+    /// not leave an inner command's claim behind.
+    fn clear_running_command_for(&mut self, finished: &[CommandBlock], ends_running: bool) {
+        let finished_running = self
+            .running_command
+            .as_ref()
+            .is_some_and(|running| finished.iter().any(|block| &block.key == running));
+        if ends_running || finished_running {
+            self.running_command = None;
         }
     }
 
@@ -526,9 +537,7 @@ impl TerminalHandler {
             Vec::new()
         };
         let ends_running = self.running_command.as_ref() == Some(key);
-        if ends_running {
-            self.running_command = None;
-        }
+        self.clear_running_command_for(&finished, ends_running);
         if !finished.is_empty() || ends_running {
             self.last_command_block_closure = CommandBlockClosure::Closed;
         }
