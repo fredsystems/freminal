@@ -3086,6 +3086,9 @@ to R209.4 are ruled.
       its tab.
   - Prohibitions: no other GUI change; no new `bool`s (`freminal-state-representation`).
   - Stop condition: `cargo xtask test` and clippy are green.
+  - **Done (2026-12-22).** `SettingsControl::NotShown` is the deliberate mark for no control.
+    Every row was checked against `settings.rs`. Review fixes: the rows name their release in
+    full, and a count-only test was dropped in favour of 209.3's schema check.
 - **209.3 — Export the new fields (IMPLEMENTATION).**
   - Scope: `xtask/src/site_data/{config.rs,output.rs,mod.rs}` and, if needed, a new
     `xtask/src/site_data/home_manager.rs`.

@@ -13,68 +13,12 @@ use freminal_common::config::{
     self, BackgroundImageMode, Config, CursorShapeConfig, FileTransferPassword, GutterPosition,
     TabBarPosition, TabTitlePolicy, ThemeMode, UnfocusedCursorStyle,
 };
+use freminal_common::config_reference::SettingsGroup;
+pub use freminal_common::config_reference::SettingsTab;
 use freminal_common::keybindings::{BindingMap, KeyAction, KeyCombo};
 use freminal_common::term_name::{TermPlatform, validate_term_name};
 use freminal_common::themes;
 use std::path::PathBuf;
-
-/// Which tab is currently active in the settings modal.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SettingsTab {
-    Font,
-    Cursor,
-    Theme,
-    Shell,
-    Scrollback,
-    Logging,
-    Ui,
-    Tabs,
-    ShellIntegration,
-    Bell,
-    Notifications,
-    Security,
-    Keybindings,
-    Startup,
-}
-
-impl SettingsTab {
-    /// All tabs in display order.
-    const ALL: [Self; 14] = [
-        Self::Font,
-        Self::Cursor,
-        Self::Theme,
-        Self::Shell,
-        Self::Scrollback,
-        Self::Logging,
-        Self::Ui,
-        Self::Tabs,
-        Self::ShellIntegration,
-        Self::Bell,
-        Self::Notifications,
-        Self::Security,
-        Self::Keybindings,
-        Self::Startup,
-    ];
-
-    const fn label(self) -> &'static str {
-        match self {
-            Self::Font => "Font",
-            Self::Cursor => "Cursor",
-            Self::Theme => "Theme",
-            Self::Shell => "Shell",
-            Self::Scrollback => "Scrollback",
-            Self::Logging => "Logging",
-            Self::Ui => "UI",
-            Self::Tabs => "Tabs",
-            Self::ShellIntegration => "Shell Integration",
-            Self::Bell => "Bell",
-            Self::Notifications => "Notifications",
-            Self::Security => "Security",
-            Self::Keybindings => "Keybindings",
-            Self::Startup => "Startup",
-        }
-    }
-}
 
 /// The result of showing the settings modal for one frame.
 ///
@@ -1804,7 +1748,7 @@ impl SettingsModal {
     #[allow(clippy::too_many_lines)]
     fn show_shell_integration_tab(&mut self, ui: &mut Ui) {
         // ── Shell Integration section ────────────────────────────────────────
-        ui.heading("Shell Integration");
+        ui.heading(SettingsGroup::ShellIntegration.label());
         ui.add_space(4.0);
         ui.colored_label(
             ui.visuals().weak_text_color(),
@@ -1883,7 +1827,7 @@ impl SettingsModal {
         ui.add_space(8.0);
 
         // ── Command Blocks section ───────────────────────────────────────────
-        ui.heading("Command Blocks");
+        ui.heading(SettingsGroup::CommandBlocks.label());
         ui.add_space(4.0);
         ui.colored_label(
             ui.visuals().weak_text_color(),
@@ -1971,7 +1915,7 @@ impl SettingsModal {
         ui.add_space(8.0);
 
         // ── Progress Indicator section ───────────────────────────────────────
-        ui.heading("Progress Indicator");
+        ui.heading(SettingsGroup::ProgressIndicator.label());
         ui.add_space(4.0);
         ui.colored_label(
             ui.visuals().weak_text_color(),
@@ -2052,7 +1996,7 @@ impl SettingsModal {
         );
 
         ui.add_space(12.0);
-        ui.heading("Sources");
+        ui.heading(SettingsGroup::NotificationSources.label());
         ui.checkbox(
             &mut self.draft.notifications.osc_9,
             "OSC 9 (iTerm2 / WezTerm text)",
@@ -2092,7 +2036,7 @@ impl SettingsModal {
         );
 
         ui.add_space(12.0);
-        ui.heading("Routing");
+        ui.heading(SettingsGroup::NotificationRouting.label());
         Self::notification_routing_row(ui, "Errors", &mut self.draft.notifications.routing_error);
         Self::notification_routing_row(
             ui,
@@ -2112,7 +2056,7 @@ impl SettingsModal {
         self.show_freminal_toast_routing_section(ui);
 
         ui.add_space(12.0);
-        ui.heading("Template");
+        ui.heading(SettingsGroup::NotificationTemplate.label());
         ui.label("Command-finished notification body:");
         ui.add(
             egui::TextEdit::singleline(&mut self.draft.notifications.command_finished_template)
@@ -2136,7 +2080,7 @@ impl SettingsModal {
         );
 
         ui.add_space(12.0);
-        ui.heading("Bell");
+        ui.heading(SettingsGroup::NotificationBell.label());
         ui.checkbox(
             &mut self.draft.bell.on_command_finished,
             "Ring bell on command completion",
@@ -2248,7 +2192,7 @@ impl SettingsModal {
         }
 
         ui.add_space(12.0);
-        ui.heading("OSC 99 filters");
+        ui.heading(SettingsGroup::Osc99Filters.label());
         ui.label("Drop matching kitty notifications (one rule per line):");
         let response = ui.add(
             egui::TextEdit::multiline(&mut self.osc99_filters_text)
@@ -2291,7 +2235,7 @@ impl SettingsModal {
     /// function under the `too_many_lines` threshold.
     fn show_freminal_toast_routing_section(&mut self, ui: &mut Ui) {
         ui.add_space(12.0);
-        ui.heading("Freminal toasts");
+        ui.heading(SettingsGroup::FreminalToasts.label());
         ui.colored_label(
             ui.visuals().weak_text_color(),
             "In-app toasts for freminal's own events. Each can be shown as a \
@@ -2604,7 +2548,7 @@ impl SettingsModal {
 
     /// The Close Guard subsection of the Security tab.
     fn show_close_guard_section(&mut self, ui: &mut Ui) {
-        ui.heading("Close Guard");
+        ui.heading(SettingsGroup::CloseGuard.label());
         ui.add_space(4.0);
         ui.colored_label(
             ui.visuals().weak_text_color(),
@@ -2634,7 +2578,7 @@ impl SettingsModal {
 
     /// The Paste Guard subsection of the Security tab.
     fn show_paste_guard_section(&mut self, ui: &mut Ui) {
-        ui.heading("Paste Guard");
+        ui.heading(SettingsGroup::PasteGuard.label());
         ui.add_space(4.0);
         ui.colored_label(
             ui.visuals().weak_text_color(),
@@ -3154,12 +3098,12 @@ impl SettingsModal {
     // ── Startup tab ──────────────────────────────────────────────────────────
 
     fn show_startup_tab(&mut self, ui: &mut Ui) {
-        ui.heading("Startup & Layouts");
+        ui.heading(SettingsGroup::StartupAndLayouts.label());
         ui.add_space(8.0);
 
         // ── Session restore ─────────────────────────────────────────────────
         ui.group(|ui| {
-            ui.label(egui::RichText::new("Session Restore").strong());
+            ui.label(egui::RichText::new(SettingsGroup::SessionRestore.label()).strong());
             ui.add_space(4.0);
             ui.checkbox(
                 &mut self.draft.startup.restore_last_session,
@@ -3201,7 +3145,7 @@ impl SettingsModal {
         const NONE_LABEL: &str = "(none)";
 
         ui.group(|ui| {
-            ui.label(egui::RichText::new("Default Layout").strong());
+            ui.label(egui::RichText::new(SettingsGroup::DefaultLayout.label()).strong());
             ui.add_space(4.0);
 
             // Selected layout name, or the NONE_LABEL sentinel.
@@ -3340,7 +3284,7 @@ impl SettingsModal {
     /// [`Self::show_startup_layout_group`].
     fn show_layout_library_group(&mut self, ui: &mut Ui) {
         ui.group(|ui| {
-            ui.label(egui::RichText::new("Layout Library").strong());
+            ui.label(egui::RichText::new(SettingsGroup::LayoutLibrary.label()).strong());
             ui.add_space(4.0);
 
             if self.discovered_layouts.is_empty() {
@@ -3732,24 +3676,6 @@ mod tests {
             StyleProfile::Modern,
             "the chrome style picker must default to Modern"
         );
-    }
-
-    #[test]
-    fn settings_tab_labels() {
-        assert_eq!(SettingsTab::Font.label(), "Font");
-        assert_eq!(SettingsTab::Cursor.label(), "Cursor");
-        assert_eq!(SettingsTab::Theme.label(), "Theme");
-        assert_eq!(SettingsTab::Shell.label(), "Shell");
-        assert_eq!(SettingsTab::Scrollback.label(), "Scrollback");
-        assert_eq!(SettingsTab::Logging.label(), "Logging");
-        assert_eq!(SettingsTab::Ui.label(), "UI");
-        assert_eq!(SettingsTab::Tabs.label(), "Tabs");
-        assert_eq!(SettingsTab::ShellIntegration.label(), "Shell Integration");
-        assert_eq!(SettingsTab::Bell.label(), "Bell");
-        assert_eq!(SettingsTab::Notifications.label(), "Notifications");
-        assert_eq!(SettingsTab::Security.label(), "Security");
-        assert_eq!(SettingsTab::Keybindings.label(), "Keybindings");
-        assert_eq!(SettingsTab::Startup.label(), "Startup");
     }
 
     #[test]
