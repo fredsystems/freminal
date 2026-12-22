@@ -1052,6 +1052,10 @@ rule for the check is pending Q207.2.
 
 #### 207.2 — Benchmark for line edits over wide glyphs
 
+**Done (2026-12-21).** Group `bench_wide_line_edits` (8 IDs) and its catalog row. Base
+`before_207` captured on an archive of `60bc2fd2` with the file copied in (machine under load,
+CPU PSI `avg60` about 15: timed gates use interleaved base/HEAD runs, callgrind is primary).
+
 - **Scope:** `freminal-buffer/benches/buffer_row_bench.rs`;
   `.opencode/skills/freminal-bench-table/SKILL.md` (one row in the `buffer_row_bench.rs`
   table).
