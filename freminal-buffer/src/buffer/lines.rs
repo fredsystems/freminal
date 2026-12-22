@@ -31,7 +31,7 @@ use crate::buffer::{
 /// Whether the cursor's column lets ICH, DCH, IL and DL act: with DECLRMM on
 /// they have no effect while the cursor is outside the left and right margins.
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum MarginColumn {
+enum MarginColumn {
     /// The cursor is between the margins, or DECLRMM is off.
     Inside,
     /// DECLRMM is on and the cursor is left or right of the margins.
@@ -62,7 +62,7 @@ impl Buffer {
     /// always so while DECLRMM is off. A cursor holding a pending wrap sits on
     /// the last column written, so it counts as that column and not as the
     /// column past the right margin that [`Buffer::cursor`] records it at.
-    pub(super) fn cursor_margin_column(&self) -> MarginColumn {
+    fn cursor_margin_column(&self) -> MarginColumn {
         if self.declrmm_enabled != Declrmm::Enabled {
             return MarginColumn::Inside;
         }
@@ -2415,6 +2415,21 @@ mod declrmm_confinement_tests {
                 (buf.cursor().pos.x, buf.cursor().pos.y),
                 (0, screen_index(&buf, 2)),
                 "{screen:?}"
+            );
+
+            // With the left margin at column 1, column 0 is inside the
+            // margins, so only the order of index and carriage return decides
+            // that a cursor right of them does not scroll.
+            let mut buf = full_screen_grid_on(screen, None);
+            buf.set_declrmm(Declrmm::Enabled);
+            buf.set_left_right_margins(1, 5);
+            buf.set_cursor_pos(Some(8), Some(2));
+            buf.handle_nel();
+            assert_screen_untouched(&buf, &format!("{screen:?} margins 1-5"));
+            assert_eq!(
+                (buf.cursor().pos.x, buf.cursor().pos.y),
+                (0, screen_index(&buf, 2)),
+                "{screen:?} margins 1-5"
             );
         }
     }
