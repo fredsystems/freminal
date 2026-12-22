@@ -368,6 +368,11 @@ The row-number audit (142.0) is the evidence for each point.
 
 #### 142.1 — `ReflowRemap` splice stage
 
+**Done (2026-12-22, `4f1d9e94`).** `SpliceStage` with all mappings, `chain` merging (with an
+`old_end` continuity guard), `is_splice_only`; a 400-seed property test against the unmerged
+chain. A splice's `old_base` is its namespace's first number, so `first_retained` leaves rows
+above the splice alone.
+
 - **Scope:** `freminal-buffer/src/buffer/reflow_remap.rs` only (with its tests).
 - **What:**
   - Add `SpliceStage { at: RowNumber, removed: usize, inserted: usize, old_end: RowNumber }`
@@ -384,6 +389,9 @@ The row-number audit (142.0) is the evidence for each point.
   and unmerged chains agree on random sequences (property test).
 
 #### 142.2 — `RowStore` middle insert and remove
+
+**Done (2026-12-22, `3184362d`).** `insert_rows` and `remove_rows`, lockstep and numbering
+tests including after eviction; `pop`'s doc widened.
 
 - **Scope:** `freminal-buffer/src/buffer/row_store.rs` only.
 - **What:**
