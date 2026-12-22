@@ -2942,6 +2942,20 @@ The stub's premise holds. Every OSC body byte goes through the whole per-byte ma
     `send_plain/4MiB`) and record the result. Any decode work becomes a numbered cleanup entry
     for a later task, not part of 196.
 
+### Rulings (orchestrator, 2026-12-22)
+
+- **R196.1:** Q196.1 (a). Runs in `Params` and in `Overflow`: a hostile multi-megabyte OSC is
+  the case that costs most today, and `Overflow` is the simpler of the two.
+- **R196.2:** Q196.2 (a). Base64, URLs and UTF-8 titles are all inside it; folding ignored
+  bytes in would turn one copy into a filter for bytes no real payload carries.
+- **R196.3:** Q196.3 (a). Only running both paths can show a run is indistinguishable from the
+  per-byte machine. The switch must stay out of every shipped build: `cargo machete` and the
+  release build stay clean, checked with `nix build .#freminal`.
+- **R196.4:** Q196.4 (a). APC and DCS are out of scope, recorded as 196.C1 with the
+  control-bench numbers and a home in `FUTURE_PLANS.md` or a named later task.
+- **R196.5:** Q196.5. Base64 decoding is measured only (196.6); any decode work becomes a
+  numbered cleanup entry.
+
 ### Execution model (Task 196)
 
 Strictly sequential, one implementer at a time, in `/home/fred/GitHub/freminal-196` on
@@ -2973,6 +2987,17 @@ and `0x9C`, CAN/SUB and every terminator split across reads. `fuzz-replay` and a
 **Done (2026-12-22, at activation).** See "activation findings" above.
 
 #### 196.2 — Bulk-OSC parser benchmark and base numbers
+
+**Done (2026-12-22).** `bench_parse_osc_bulk` with the six IDs, catalog row added. Base Ir
+(callgrind driver, `e9b13402`, measured region only): `osc52_1mib` 233.7 M (about 222 Ir per
+byte), `osc5113_packets` 79.1 M, `osc52_reads_4096` 233.7 M, `osc2_utf8_titles` 88.9 M,
+`osc52_s8c1t` 272.5 M, `osc_oversize_4mib` 759.2 M; controls `osc_hyperlinks` 33.0 M,
+`osc_prompts` 22.2 M, `kitty_apc` 6.9 M, `ascii` 25.3 M, `sgr` 116.5 M; end to end
+(`TerminalState::handle_incoming_data`) `e2e_ascii` 47.5 M, `e2e_osc5113` 79.5 M, `e2e_osc52`
+234.6 M, `e2e_prompts` 31.5 M. HEAD equals base on every mode (0.00%). A first timed run gives
+`osc52_1mib` 7.40 ms (135 MiB/s), `osc5113_packets` 2.51 ms, `osc2_utf8_titles` 3.17 ms,
+`osc52_s8c1t` 8.32 ms, `osc_oversize_4mib` 34.9 ms, `osc52_1mib_reads_4096` 7.41 ms. The bench
+file is copied into the base archive so interleaved timed runs compare the same corpora.
 
 - **Scope:** `freminal-terminal-emulator/benches/buffer_benches.rs`,
   `.opencode/skills/freminal-bench-table/SKILL.md` (one catalog row); the callgrind driver

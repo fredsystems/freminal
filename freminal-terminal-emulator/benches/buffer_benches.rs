@@ -559,6 +559,146 @@ fn bench_parse_osc_heavy(c: &mut Criterion) {
 }
 
 // ---------------------------------------------------------------
+// bench_parse_osc_bulk
+// ---------------------------------------------------------------
+
+/// Base64 bytes in the large OSC 52 body.
+const OSC_BULK_1MIB: usize = 1024 * 1024;
+/// Number of OSC 5113 data packets in the `osc5113_packets` stream.
+const OSC_BULK_PACKETS: usize = 64;
+/// Base64 bytes per OSC 5113 data packet.
+const OSC_BULK_PACKET_BODY: usize = 5464;
+/// Number of OSC 2 titles in the `osc2_utf8_titles` stream.
+const OSC_BULK_TITLES: usize = 2000;
+/// Exact byte length of each OSC 2 title body.
+const OSC_BULK_TITLE_LEN: usize = 200;
+/// Body size of the over-cap OSC 2 sequence (the parser drops it).
+const OSC_BULK_OVERSIZE: usize = 4 * 1024 * 1024;
+/// Read size for the chunked-feed variant.
+const OSC_BULK_READ_SIZE: usize = 4096;
+
+/// `len` deterministic bytes drawn from the base64 alphabet `A-Za-z0-9+/`.
+fn base64_body(len: usize) -> Vec<u8> {
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    (0..len).map(|i| ALPHABET[(i * 7 + i / 64) % 64]).collect()
+}
+
+/// One OSC 52 clipboard write of 1 MiB of base64, `ESC \`-terminated.
+fn osc52_1mib_payload() -> Vec<u8> {
+    let mut payload = Vec::with_capacity(OSC_BULK_1MIB + 16);
+    payload.extend_from_slice(b"\x1b]52;c;");
+    payload.extend_from_slice(&base64_body(OSC_BULK_1MIB));
+    payload.extend_from_slice(b"\x1b\\");
+    payload
+}
+
+/// A file-transfer stream: `OSC_BULK_PACKETS` OSC 5113 data packets, each
+/// carrying `OSC_BULK_PACKET_BODY` bytes of base64, `ESC \`-terminated.
+fn osc5113_packets_payload() -> Vec<u8> {
+    let body = base64_body(OSC_BULK_PACKET_BODY);
+    let mut payload = Vec::with_capacity(OSC_BULK_PACKETS * (OSC_BULK_PACKET_BODY + 40));
+    for i in 0..OSC_BULK_PACKETS {
+        payload.extend_from_slice(format!("\x1b]5113;ac=data;id=t{i};d=").as_bytes());
+        payload.extend_from_slice(&body);
+        payload.extend_from_slice(b"\x1b\\");
+    }
+    payload
+}
+
+/// A title body of exactly `OSC_BULK_TITLE_LEN` bytes of valid UTF-8 mixing
+/// CJK, accented Latin and ASCII: a repeated sample cut at a char boundary,
+/// then padded with ASCII.
+fn utf8_title_body() -> String {
+    let sample = "日本語のタイトル café déjà vu naïve ascii title ";
+    let mut text = sample.repeat(OSC_BULK_TITLE_LEN / sample.len() + 2);
+    let mut cut = OSC_BULK_TITLE_LEN;
+    while !text.is_char_boundary(cut) {
+        cut -= 1;
+    }
+    text.truncate(cut);
+    while text.len() < OSC_BULK_TITLE_LEN {
+        text.push('x');
+    }
+    text
+}
+
+/// `OSC_BULK_TITLES` OSC 2 window titles of 200 UTF-8 bytes, BEL-terminated.
+fn osc2_utf8_titles_payload() -> Vec<u8> {
+    let title = utf8_title_body();
+    let mut payload = Vec::with_capacity(OSC_BULK_TITLES * (OSC_BULK_TITLE_LEN + 8));
+    for _ in 0..OSC_BULK_TITLES {
+        payload.extend_from_slice(b"\x1b]2;");
+        payload.extend_from_slice(title.as_bytes());
+        payload.push(0x07);
+    }
+    payload
+}
+
+/// The 1 MiB OSC 52 write under S8C1T: `ESC SP G` first, then the 8-bit OSC
+/// (0x9D) introducer and the 8-bit ST (0x9C) terminator.
+fn osc52_s8c1t_payload() -> Vec<u8> {
+    let mut payload = Vec::with_capacity(OSC_BULK_1MIB + 16);
+    payload.extend_from_slice(b"\x1b G");
+    payload.push(0x9D);
+    payload.extend_from_slice(b"52;c;");
+    payload.extend_from_slice(&base64_body(OSC_BULK_1MIB));
+    payload.push(0x9C);
+    payload
+}
+
+/// An OSC 2 body of 4 MiB, over the parser's OSC size cap, BEL-terminated.
+fn osc_oversize_payload() -> Vec<u8> {
+    let mut payload = Vec::with_capacity(OSC_BULK_OVERSIZE + 8);
+    payload.extend_from_slice(b"\x1b]2;");
+    payload.extend_from_slice(&base64_body(OSC_BULK_OVERSIZE));
+    payload.push(0x07);
+    payload
+}
+
+fn bench_parse_osc_bulk(c: &mut Criterion) {
+    let osc52 = osc52_1mib_payload();
+    let whole_stream = [
+        ("osc52_1mib", osc52.clone()),
+        ("osc5113_packets", osc5113_packets_payload()),
+        ("osc2_utf8_titles", osc2_utf8_titles_payload()),
+        ("osc52_s8c1t", osc52_s8c1t_payload()),
+        ("osc_oversize_4mib", osc_oversize_payload()),
+    ];
+
+    let mut group = c.benchmark_group("bench_parse_osc_bulk");
+    for (name, payload) in &whole_stream {
+        group.throughput(Throughput::Bytes(
+            u64::try_from(payload.len()).unwrap_or(u64::MAX),
+        ));
+        group.bench_function(BenchmarkId::from_parameter(name), |b| {
+            b.iter_batched(
+                FreminalAnsiParser::new,
+                |mut parser| {
+                    std::hint::black_box(parser.push(payload));
+                },
+                BatchSize::SmallInput,
+            );
+        });
+    }
+
+    group.throughput(Throughput::Bytes(
+        u64::try_from(osc52.len()).unwrap_or(u64::MAX),
+    ));
+    group.bench_function(BenchmarkId::from_parameter("osc52_1mib_reads_4096"), |b| {
+        b.iter_batched(
+            FreminalAnsiParser::new,
+            |mut parser| {
+                for read in osc52.chunks(OSC_BULK_READ_SIZE) {
+                    std::hint::black_box(parser.push(read));
+                }
+            },
+            BatchSize::SmallInput,
+        );
+    });
+    group.finish();
+}
+
+// ---------------------------------------------------------------
 // bench_parse_sixel — Sixel decoder on a realistic 400x300 image
 // ---------------------------------------------------------------
 
@@ -2473,6 +2613,7 @@ criterion_group!(
         bench_parse_osc9,
         bench_parse_kitty_apc_chunks,
         bench_parse_osc_heavy,
+        bench_parse_osc_bulk,
         bench_parse_sixel,
         bench_encode_key,
         bench_parse_cup_writes,
