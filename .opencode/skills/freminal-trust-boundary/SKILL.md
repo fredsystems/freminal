@@ -20,7 +20,7 @@ procedure is in `fuzz/README.md`.
   it; otherwise state the reason for the number.
 - **A loop driven by a stream count must make progress** each iteration, or stop.
 - **Dangerous actions are policies under `[security]`, off or narrowest by default:**
-  `allow_window_ops` (off), `allow_kitty_file_transfer` (off), `allow_clipboard_write`
+  `allow_window_ops` (off), `allow_kitty_file_transfer` (`ask`: the shared consent prompt), `allow_clipboard_write`
   (`active_pane`), `allow_clipboard_read`. A new action of this kind gets a policy, wired per
   `freminal-config-options`, checked before any side effect. Report-only queries stay
   available.

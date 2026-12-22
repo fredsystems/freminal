@@ -450,10 +450,11 @@ def step_13_shared_memory() -> None:
         "object's name. Expect the orange square to appear and an OK "
         "response; freminal unlinks the shm object after a successful "
         "read, so our own unlink may report 'already gone' -- that's "
-        "expected and handled below. Needs `allow_kitty_file_transfer = "
-        "true` in the `[security]` section of freminal's config.toml: it is "
-        "off by default, and then freminal refuses every t=f/t=t/t=s "
-        "transmission with the same file-read error reply and draws nothing.",
+        "expected and handled below. With the default "
+        "`allow_kitty_file_transfer = \"ask\"` freminal shows a prompt first "
+        "and the image appears only once you allow it; with \"deny\" "
+        "freminal refuses every t=f/t=t/t=s transmission with the same "
+        "file-read error reply and draws nothing. \"allow\" skips the prompt.",
     )
     try:
         import multiprocessing.shared_memory as shm_module

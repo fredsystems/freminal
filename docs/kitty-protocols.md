@@ -41,14 +41,29 @@ kitten icat picture.png
 
 Freminal supports the PNG format and raw 24-bit and 32-bit pixel data, relative placements, Unicode placeholders, layering above and below text, and images that scroll with their text. A placement follows its text through scrolling and window resizes. Details are on the [kitty graphics](/docs/vt/apc-kitty-graphics/) reference page, and the [APC string limits](vt/concepts/dcs-apc-limits.md) apply. When a program replaces an image by sending it in pieces, freminal usually waits for the last piece before redrawing, and only for a moment, so images a program updates many times a second do not flicker.
 
-Reading an image from a file or shared memory on your machine is off by default, because a program, including one on a remote host, could otherwise make the terminal read paths of its choosing. Images sent directly through the terminal always work, so `kitten icat --transfer-mode=stream` is unaffected. To let programs ask the terminal to read local files, set this in your config:
+### Images from files
+
+Some programs do not send the image through the terminal. Instead they ask the terminal to read it from a file or a shared-memory object on your machine. Image viewers and editor image plugins (for example in Neovim) often do this. Freminal asks you before it reads such an image, because a program, including one on a remote host, could otherwise make the terminal read paths of its choosing. Images sent directly through the terminal never need your permission, so `kitten icat --transfer-mode=stream` always works.
+
+When a program asks to read an image file, freminal shows a prompt naming the tab, the pane and the path the program gave. The pane's output pauses until you answer:
+
+- **Allow** reads this one image.
+- **Allow for this pane** reads this image and every later one from the same pane, without asking, until the pane closes.
+- **Deny** refuses this image and every later one from the same pane, without asking again, until the pane closes.
+
+If you do not answer within 30 seconds, that image is refused and the pane carries on; the next image asks again. A refused image gets the same failure reply as an unreadable file, so the program cannot tell a refusal from a missing file. The first time a pane refuses an image, a toast says so and names the setting below; `routing_kitty_file_images` in the `[notifications]` section turns that toast off.
+
+The setting is `allow_kitty_file_transfer` in the `[security]` section:
 
 ```toml
 [security]
-allow_kitty_file_transfer = true
+# "ask" (the default), "allow" to read image files without asking, or "deny" to refuse them all.
+allow_kitty_file_transfer = "ask"
 ```
 
-While it is off, a program that asks for a file read gets a generic failure reply and nothing is read, deleted or probed. On OpenBSD, reading from shared memory is always refused, even with this setting on, because the system's shared-memory call can be made to hang the terminal; send images directly or as files there. See [configuration](configuration.md) for how config files work, and the [config reference](/docs/config/) for the option.
+An older config that sets it to `true` or `false` keeps working: `true` means `"allow"` and `false` means `"deny"`. Changing the setting clears every pane's earlier Allow or Deny answer. You can also change it in the Settings window, on the Security tab.
+
+A program that first checks whether file transmission works gets "no" until the pane is allowed, and then usually sends its images directly instead, with no prompt. On OpenBSD, reading from shared memory is always refused, even when allowed, because the system's shared-memory call can be made to hang the terminal; send images directly or as files there. See [configuration](configuration.md) for how config files work, and the [config reference](/docs/config/) for the option.
 
 ## Keyboard
 

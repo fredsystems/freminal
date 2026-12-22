@@ -4768,7 +4768,7 @@ mod tests {
     }
 
     /// Like [`kitty_handler`], with file-backed transmission (`t=f`, `t=t`,
-    /// `t=s`) enabled, as `[security] allow_kitty_file_transfer = true` does.
+    /// `t=s`) enabled, as `[security] allow_kitty_file_transfer = "allow"` does.
     /// Tests that exercise reading must start from this one; the default
     /// handler refuses those media.
     fn kitty_handler_allowing_files() -> (TerminalHandler, crossbeam_channel::Receiver<PtyWrite>) {
