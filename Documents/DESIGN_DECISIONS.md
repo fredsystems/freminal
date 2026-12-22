@@ -4231,12 +4231,13 @@ a reproducer without its fix turns `main` red.
 Each is a `[security]` policy checked before any side effect, off or narrowest by default.
 
 - **Kitty graphics file and shared-memory transmission** (`t=f`, `t=t`, `t=s`;
-  `allow_kitty_file_transfer`; off here, since Task 202 `ask` by default). It reads, and for
-  `t=t`/`t=s` deletes, a path the sender chooses, and replies would let a remote party probe the
-  disk. Refused means nothing is opened, read or deleted and the reply is the same failed-open
-  `EBADF` as an unreadable file; when allowed, every failure on a file-backed medium collapses
-  to that one reply. A Windows UNC or device path is refused before any filesystem
-  call, because resolving it contacts the host and leaks an NTLMv2 challenge-response.
+  `allow_kitty_file_transfer`, `ask` by default; it was off before Task 202). It reads, and
+  for `t=t`/`t=s` deletes, a path the sender chooses, and replies would let a remote party probe
+  the disk. Refused means nothing is opened, read or deleted and the reply is the same
+  failed-open `EBADF` as an unreadable file; when allowed, every failure on a file-backed
+  medium collapses to that one reply. A Windows UNC or device path is refused before any
+  filesystem call, because resolving it contacts the host and leaks an NTLMv2
+  challenge-response.
 - **OSC 52 write** (`allow_clipboard_write`, `active_pane`). Only the active pane of the focused
   window may write; a write from a background tab, an unfocused split or an unfocused window is
   dropped with no toast, because a background program could otherwise replace what the user

@@ -2324,7 +2324,56 @@ migration of the old bool through the real load path (`ConfigPartial` / `apply_p
   `DESIGN_DECISIONS.md` (security default, three consent protocols), changelog fragment
   `kitty-image-files-ask.toml`, `test-scripts/kitty_graphics.py`, the trust-boundary skill.
 
-Cleanup entries: none yet.
+Cleanup entries (from the spec-conformance and security reviews of the branch):
+
+- **202.C1 (fixed).** After the program ended, an unasked pane became `Denied`, so a host
+  medium still in the held output raised the "blocked" toast though nobody denied anything.
+  Now the pane becomes `PaneImageGrant::Ended`: uniform `EBADF`, no notice. A user's Deny
+  before the exit keeps its notice. Tests in `tests/kitty_image_consent.rs`.
+- **202.C2 (fixed).** A request nobody could be asked about (`NotAsked`) raised the "blocked"
+  toast, whose advice names a policy that may already be `ask`. R202.8 does not list it as a
+  trigger: it now raises no notice and leaves the once-per-pane latch unused. Tests.
+- **202.C3 (fixed).** The notice is latched in the emulator, so dropping it at the full Report
+  budget silenced it for the pane's life; a program could pre-fill the budget. It is now
+  admitted past the cap like a matched withdrawal (at most one over the cap per pane), still
+  counted so release stays symmetric. Test in `freminal/src/gui/pty.rs`.
+- **202.C4 (fixed).** No test covered the hold through `DCS tmux` passthrough. Two tests: one
+  wrapped `t=f` asks and holds the DA1 behind it; two in one wrapper are held one at a time.
+- **202.C5 (fixed).** The config schema described only the three strings, rejecting the legacy
+  booleans freminal still reads. The field's schema is now `anyOf` the policy and a deprecated
+  boolean; the site-data exporter skips deprecated alternatives, so `config.json` is
+  byte-identical. An xtask test checks the schema accepts `true`, `false`, `"allow"`, `"ask"`,
+  `"deny"` and rejects others.
+- **202.C6 (fixed).** The fuzz oracle licensed a whole step for an Allow-once answer, so a
+  leak of the one-time grant to a command released by the same answer would pass. The licence
+  is now scoped to the answered command; ledger and session tests, and an integration test
+  with two `t=f` in one read.
+- **202.C7 (fixed).** The consent harness did not reach chunked transfers, `a=f` frames, two
+  commands in one tmux wrapper or the `e=` feature query. New op tags 10–13 (0–9 unchanged),
+  five seeds, and an offer oracle (`t=` listed exactly under allow or a grant). 300 s run:
+  about 510 exec/s, `cov` 6875 -> 6980, `ft` 22791 -> 25879, no findings.
+- **202.C8 (awaiting maintainer ruling).** A padded path (`./` repeated, then `../`) pushes the
+  real target to the end of a long block and the buttons off screen. Proposed: past about 256
+  bytes show `…` and the last about 200 bytes with the byte count, and a warning line when the
+  path has `..` components. Changes R202.9's body, so it needs a ruling; it is done in this task
+  once ruled.
+- **202.C9 (fixed).** On OpenBSD `t=s` prompted and held, then always failed. It is now refused
+  at the gate there: uniform `EBADF`, no prompt, no hold, no notice.
+- **202.C10 (no change).** A later config layer whose `[security]` table omits
+  `allow_kitty_file_transfer` resets it to `ask`, even over an earlier `deny`. Every section but
+  `[keybindings]` layers whole, as `docs/configuration.md` says; the result is never `allow`.
+- **202.C11 (fixed).** Module docs said a kept command runs at the cursor it arrived at (a
+  resize while waiting moves it) and implied the hold throttles the child. Corrected.
+- **202.C12 (awaiting maintainer ruling; blocking).** While a request waits, the consumer stops
+  reading but the PTY reader thread keeps sending 4 KiB reads into an unbounded channel
+  (`interface.rs`), so `t=f` followed by a flood grows memory without bound for up to 30 s per
+  request, repeatably. Task 102's file-transfer hold has the same hole behind an off-by-default
+  policy. Options: a bounded read channel (real backpressure; touches the PTY I/O path and
+  needs the flood benchmarks), or a queued-bytes cap that refuses the waiting request early.
+
+Spec-review findings settled by the rulings, no change: the prompt's "and delete it after
+reading" (R202.9), Escape on the prompt meaning a sticky Deny (R202.5), and the 30 s timeout
+starting at the request rather than when the prompt is shown (R202.4).
 
 ---
 

@@ -2357,7 +2357,10 @@ results only (kitty 0.51.1 and master).
   medium waits for the user, holding the pane's output, and a load query (`a=q`)
   of one is refused until the pane is granted. kitty reads host media without
   asking. A program cannot read the user's files on a remote party's say-so,
-  and a probe never raises a prompt.
+  and a probe never raises a prompt. While a request waits, replies to later
+  queries in the pane's output (including the DA1 of the spec's "query, then
+  DA1" support check) wait with it, up to the 30 second timeout. Their order is
+  kept, but they are not immediate.
 - **A `..` shared-memory name component is rejected.** The spec and kitty accept
   it; no legitimate name form needs one.
 - **No `t=s` on OpenBSD.** The spec allows shared memory on every POSIX system;
