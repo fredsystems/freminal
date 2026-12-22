@@ -64,6 +64,7 @@ unconditionally: there is no per-row incremental vertex path today.
 | LF-heavy scroll with BCE background                                                                                                   | `bench_lf_heavy_bce`                              | `bench_lf_heavy_bce`                  |
 | Scrolls inside a partial DECSTBM region (LF/IND, autowrap, SU, SD, IL, DL; primary and alternate)                                     | `bench_region_scroll`                             | `bench_region_scroll`                 |
 | Scrolls with DECLRMM margins set on a 300x120 screen (SU and SD by 1, 10 and 120 lines)                                               | `bench_region_scroll_declrmm`                     | `bench_region_scroll_declrmm`         |
+| Line edits over wide glyphs (ICH, DCH, ECH, EL 0/1, text one column off, DECLRMM SU/SD with straddling glyphs) on a 120x40 CJK screen | `bench_wide_line_edits`                           | `bench_wide_line_edits`               |
 | Buffer resize / reflow                                                                                                                | `buffer_resize`                                   | `bench_resize`                        |
 | Extreme softwrap                                                                                                                      | `softwrap_heavy`                                  | `bench_softwrap_heavy`                |
 | Visible-window flatten                                                                                                                | `bench_visible_flatten`                           | `bench_visible_flatten`               |
@@ -363,7 +364,7 @@ following the hard way:
   `CRITERION_HOME` set), never from `cargo bench`'s baseline comparison.** Comparison mode
   reports a double-digit regression (15-21% across the gate history) that direct runs of the
   same commit do not; the cause is Criterion's baseline loading interacting with the bench
-  binary's own allocation pattern, not production code (Task 156.13 gate). Run the binary with
+  binary's own allocation pattern, not production code (Task 156 gate). Run the binary with
   `--bench`, or Criterion runs it in test mode and reports no timings:
   `CRITERION_HOME="$(mktemp -d)" target/release/deps/render_loop_bench-<hash> --bench render_terminal_text_bursty`.
   Use a fresh `CRITERION_HOME` for every run: with an earlier result in the directory, Criterion

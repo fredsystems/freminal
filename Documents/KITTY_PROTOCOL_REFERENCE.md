@@ -2762,13 +2762,7 @@ listed under "Documented differences from kitty (text cells)" below.
 2. **`U+1160` and `U+FFA0` are width 1.** Both are
    `Other_Default_Ignorable_Code_Point` but neither is `M*` or `Cf`, so the spec
    text gives them width 1. kitty's generator gives them 0.
-3. **A diacritic after a Unicode-placeholder cell is dropped when it arrives in a
-   later read.** freminal stores a placeholder cell as a blank plus an image
-   placement, not as `U+10EEEE` text, so there is no text for the diacritic to
-   attach to; the cell is left unchanged. kitty keeps `U+10EEEE` as the cell's text
-   and attaches it. Diacritics that arrive in the same read as the placeholder are
-   unaffected.
-4. **DECLRMM margins.** kitty has no left and right margins and the spec is silent.
+3. **DECLRMM margins.** kitty has no left and right margins and the spec is silent.
    Under DECLRMM the previous cell at the left margin of a soft-wrapped row is the
    last in-margin cell of the row above, and column 0 outside the margins has no
    previous cell, because text never wraps to it. A cursor at the left margin of a row that
@@ -2776,7 +2770,7 @@ listed under "Documented differences from kitty (text cells)" below.
    column left of the margin may hold text: the margin is where the row's text
    starts. Without DECLRMM the previous cell
    at column 0 is the last cell of the soft-wrapped row above, as the spec says.
-5. **VS15 after a mark.** The spec says both variation selectors test "the last
+4. **VS15 after a mark.** The spec says both variation selectors test "the last
    code point in the previous cell", and freminal follows it for VS15 as for VS16:
    `U+1F600 U+0301 U+FE0E` keeps two columns, because the last code point is the
    mark. kitty narrows only a cell whose base is a natural-width, width-2 emoji

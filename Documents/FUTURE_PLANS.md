@@ -335,7 +335,7 @@ fuzz or trust-boundary finding that drives it. **Scope:** Small to medium.
 
 ### B.18 — Notice an Echo Change That No Output Follows
 
-**Severity: Low** | **Reference: Task 155.C5(b)**
+**Severity: Low** | **Reference: Task 155 (`DESIGN_DECISIONS.md`, "Every Display Change Gets a Frame")**
 
 The PTY reader refreshes the `echo_off` flag (lock icon, hidden cursor) only after a read. A
 program that restores echo and then prints nothing (`sudo` or `ssh` before a silent command)
@@ -357,9 +357,9 @@ scrollback, a large paste, a font or size change (atlas rebuild and placement re
 layout, the first frame of a new tab or pane (GL programs and atlas built lazily), session
 restore, opening the Settings window, a big kitty image upload. Profile each (the
 `frame-profiling` feature, `perf` with frame-pointer builds as in Task 156), list every one over
-1 ms with its cause, and rank them. Task 156.17's per-phase frame-time breakdown is the starting
-point; it found isolated frames of 1.1–2.1 ms under an output flood and one 1.5 ms spinner frame
-(156.C17), each with a different dominant phase. **Trigger:** maintainer request, or a reported hitch. **Scope:** Medium (investigation);
+1 ms with its cause, and rank them. Task 156's per-phase frame-time breakdown is the starting
+point; it found isolated frames of 1.1–2.1 ms under an output flood and one 1.5 ms spinner frame,
+each with a different dominant phase. **Trigger:** maintainer request, or a reported hitch. **Scope:** Medium (investigation);
 fixes are scheduled per finding into a version, or left here.
 
 ---
@@ -442,7 +442,126 @@ dependency).
 
 ---
 
-### B.25 — Semantic-Prompts Fresh-Line (OSC 133 `L`, and on `A` / `N`)
+### B.25 — Font Fallback Lookup Miss About 8–12% Slower (cause unknown)
+
+**Severity: Low** | **Reference: Task 178.C2**
+
+After the last Task 178 commits (the uniform-ASCII Settings font picker), the
+`fallback_index/lookup/miss` row of `freminal/benches/font_fallback_bench.rs` measured +12.1% and
++8.2% in two interleaved passes (about 185 → 205 ns), against −4.9% / +0.4% at the earlier gate;
+`lookup/hit` was flat (+0.5% / +0.3%) and `build/200_faces` +9.2% / +8.5% (an accepted build-time
+cost). The lookup code and `IndexedFace` did not change; the later commits added only build-time
+state (the family set and the direct ASCII bitmap). The likely cause is the allocation layout of
+each face's ranges after a busier build, since a miss binary-searches every face's ranges, but it
+is not confirmed. **Impact:** about 20 ns per lookup of a code point no font covers, paid once,
+because the result is cached (`system_fallback_cache`). **Investigate:** compare instruction
+counts before and after (equal counts mean layout, not code) before changing anything.
+**Trigger:** a fallback-heavy profile that shows the miss path, or a later change to
+`fallback_index`. **Scope:** Small.
+
+---
+
+### B.26 — A Resize After a Maximise in the Same Drain Keeps the Old Size
+
+**Severity: Low** | **Reference: Task 183.C12**
+
+When one frame's window-manipulation drain holds a maximise or fullscreen request (XTWINOPS)
+followed by a resize that omits an axis, the omitted axis resolves from the last queued resize,
+not from the maximised size, which xterm would use. freminal learns the maximised size only after
+the window manager applies it, a frame later, so matching xterm means holding a resize with an
+omitted axis that follows a maximise or fullscreen in the same drain until the next frame's
+measured size, then resolving it. Both operations are behind `[security] allow_window_ops`, off
+by default, and the sequence is unlikely. **Trigger:** a report from a program that relies on
+it. **Scope:** Small to Medium (a deferred-resize state in the window-command drain).
+
+---
+
+### B.27 — `config.json` Embeds a Website URL Path
+
+**Severity: Low** | **Reference: Task 19.C16**
+
+The `site-data` `config.json` keybindings section description embeds the site path
+`/docs/keybindings/` (`KEYBINDINGS_POINTER` in `xtask/src/site_data/config.rs`), tying
+freminal's published data to the website's URL layout. **Fix when taken up:** export a
+structured cross-reference (for example `reference: "keybindings"`) instead of a URL in the text,
+with a `manifest.json` `schema_version` bump and the website's schema changed in step
+(`freminal-site-data`). **Trigger:** the website's URL layout changes, or a second cross-reference
+is needed. **Scope:** Small, in both repositories.
+
+---
+
+### B.28 — Windows Manual Verification Backlog
+
+**Severity: Low** | **Reference: Tasks 148, 149**
+
+Behaviour that compiles and passes `cargo xtask check-windows` but has never been run on
+Windows, because no Windows machine was available to those tasks and no CI job exercises it:
+
+- the kitty graphics `t=s` read on Windows (`MapViewOfFile`; `S=` required; capped at 400 MiB):
+  an oversize or missing `S=` is refused;
+- the refusal of Windows UNC and device paths before any filesystem call
+  (`freminal_common::windows_path`: kitty file transmission, `HISTFILE`);
+- the Windows notification toast (OSC 9 and the Settings "Test Notification" button): title,
+  body, silent, short, the PowerShell app id, and an `Error` toast that is no longer a reminder.
+
+**Trigger:** the first Windows manual run, which Task 88 (v0.16.0) needs for 137.C16 anyway; run
+this list in the same session and file any failure as a fix. **Scope:** Small (a manual run).
+
+---
+
+### B.29 — Steady-Load Residuals Against WezTerm
+
+**Severity: Low** | **Reference: Task 156 (`DESIGN_DECISIONS.md`, "Steady-Load CPU")**
+
+After Task 156, freminal is below Ghostty on every steady workload except the flood, but still
+above WezTerm on small updates: `watch` +11%, a status line +73%, a spinner +66% (4.9 against
+2.95 ms/s). Left open when the task closed:
+
+- the egui chrome pass (menu and tab bar) is laid out on every drawn frame, about a quarter of
+  the per-frame pass; the earlier chrome cache was deleted in Task 124, so a fresh design is
+  needed;
+- of the 2.36 ms keystroke latency (WezTerm 0.34 ms), 2.1 ms from the echo's PTY read to the
+  frame commit is unattributed;
+- the pointer-motion workload (`run-matrix.sh pointer-screen`) was never run against the peers
+  (skipped by maintainer ruling); its per-event cost runs with no frame.
+
+**Trigger:** a user report of small-update CPU or typing latency, or a chrome-layout design.
+**Scope:** Medium (investigation first; each lever gated on the parity harness).
+
+---
+
+### B.30 — Skip the Previous-Cell Lookup for Plain ASCII Runs
+
+**Severity: Low** | **Reference: Task 134 (`DESIGN_DECISIONS.md`, "Unicode Width and
+Segmentation")**
+
+Each `Data` chunk looks up the previous cell once, because a new code point may continue its
+cluster. Deferring the lookup past the first code point is unsafe (a Prepend cell continues with
+ASCII), so the remaining idea is a per-row "all cells ASCII" summary that would let a plain run
+skip the lookup. It is a representation change and was not taken while the hot paths were already
+faster than their base. **Trigger:** a profile showing the lookup on a text-heavy path. **Scope:**
+Small to Medium (a row summary kept in step by every cell writer, gated on the parser and buffer
+benchmarks).
+
+---
+
+### B.31 — `fuzz-replay` Once Failed to Find `target/debug/xtask`
+
+**Severity: Low** | **Reference: Task 159 (seen once, 2026-12-08)**
+
+One `nix develop .#fuzz --command cargo xtask fuzz-replay` run failed with ENOENT on
+`target/debug/xtask` and passed on re-run. The suspected cause, unconfirmed, is the `default` and
+`fuzz` dev shells building the same xtask binary with different toolchains into one target
+directory, so one shell's build replaces the binary while the other runs it. ENOENT on exec
+also fits a binary whose ELF interpreter is missing in the other shell. **Trigger:** a second
+occurrence. **Approach:** reproduce by alternating the two shells' `cargo xtask` runs in one
+checkout; if confirmed, give the `fuzz` shell its own `CARGO_TARGET_DIR` for xtask
+(`flake-dev-shell-discipline`). Per `flaky-tests-are-bugs`, a recurrence is root-caused, not
+retried. **Scope:** Small.
+
+---
+
+### B.39 — Semantic-Prompts Fresh-Line (OSC 133 `L`, and on `A` / `N`)
 
 **Severity: Low** | **Reference: Task 145.C4 (R145.8)**
 
@@ -508,24 +627,15 @@ Audit). May need a final verification pass.
 
 ### C.2 — Task 18: Client-Side Update Mechanism
 
-**Plan:** `Documents/PLAN_18_UPDATE_MECHANISM.md`
-
-Background HTTP check against `https://freminal.com/v1/latest.json`, version comparison, menu bar indicator,
-and modal dialog for downloading updates.
-
-**Status:** Pending. Depends on Tasks 2, 3, 16 (all complete).
+**Status:** Moved to v0.16.0 on 2026-12-21, as an enriched stub (`PLAN_VERSION_160.md`,
+Task 18; detail in `PLAN_18_UPDATE_MECHANISM.md`). Task 19 has published the feed it reads.
 
 ---
 
 ### C.3 — Task 19: Website & Update Feed
 
-**Plan:** `Documents/PLAN_19_UPDATE_SERVICE_AND_WEBSITE.md`
-
-The project website at `freminal.com` (separate repository, self-hosted container), rendering
-data freminal publishes with each release and nightly, plus the static update feed
-`https://freminal.com/v1/latest.json`. Re-planned and activated on 2026-12-14.
-
-**Status:** Complete (2026-12-17); its freminal-side phases shipped in v0.13.2.
+**Status:** Complete (2026-12-17); no longer a backlog item. freminal.com is live and its
+freminal-side phases shipped in v0.13.2.
 
 ---
 
@@ -536,4 +646,5 @@ data freminal publishes with each release and nightly, plus the static update fe
 - B.9 (Logging Hygiene) was added 2026-05-17 from a `bugs.txt` audit item.
 - A.2 (Split Panes) is subsumed by Task 58 (Built-in Multiplexer) in v0.5.0.
 - Task 56 (Session Restore) is subsumed by Task 61 (Saved Layouts) in v0.7.0.
-- Category C items remain tracked in `MASTER_PLAN.md` with their existing plan documents.
+- Category C items remain tracked in `MASTER_PLAN.md`. C.2 and C.3 are kept only as pointers:
+  Task 18 is now in v0.16.0 and Task 19 is complete.

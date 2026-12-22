@@ -146,7 +146,7 @@ fn erasing_a_head_stored_double_takes_its_continuation() {
 }
 
 #[test]
-fn deleting_a_head_stored_double_removes_both_of_its_columns() {
+fn deleting_a_head_stored_double_blanks_the_glyph_and_removes_one_column() {
     let mut row = Row::new(10);
     let tag = FormatTag::default();
     row.insert_clusters(
@@ -161,8 +161,9 @@ fn deleting_a_head_stored_double_removes_both_of_its_columns() {
 
     row.delete_cells_at(0, 1, &tag);
 
-    assert_eq!(row.cells()[0].tchar(), &TChar::from('b'));
-    assert_eq!(row.cells()[1].tchar(), &TChar::from('c'));
+    assert_eq!(row.cells()[0].tchar(), &TChar::Space);
+    assert_eq!(row.cells()[1].tchar(), &TChar::from('b'));
+    assert_eq!(row.cells()[2].tchar(), &TChar::from('c'));
     assert!(row.cells().iter().all(|c| !c.is_continuation()));
 }
 

@@ -1,5 +1,10 @@
 # PLAN 18 — Client-Side Update Mechanism
 
+**Status:** Stub, v0.16.0 (`PLAN_VERSION_160.md`, Task 18). This document is the task's detail
+document. Its design predates the stub; the subtask list below is historical and is
+re-decomposed at activation against the code as it then exists. Refreshed 2026-12-21 against
+`main`.
+
 ## Overview
 
 Add an automatic update checker to Freminal that periodically queries an update service for the
@@ -13,9 +18,11 @@ website, a separate repo described in `PLAN_19_UPDATE_SERVICE_AND_WEBSITE.md`.
 
 ## Current State
 
-- **Version:** `0.1.4` in workspace `Cargo.toml`; `flake.nix` has hardcoded `"0.1.0"` (out of
-  sync). `CARGO_PKG_VERSION` is available at runtime via `env!()` and is already used in
-  XTVERSION responses and the `TERM_PROGRAM_VERSION` env var.
+- **Version:** the workspace `Cargo.toml` and `flake.nix` carry the same version string, kept
+  in step by `cargo xtask bump-version` (it rewrites both, including the macOS bundle versions
+  in `flake.nix`). `CARGO_PKG_VERSION` is available at runtime via `env!()` and is already used
+  in XTVERSION responses and the `TERM_PROGRAM_VERSION` env var. Betas carry a pre-release
+  suffix (`0.13.4-beta.1`), which SemVer orders below the release.
 - **No update checking exists.** Zero network calls, zero version comparison code.
 - **No HTTP client dependency.** The crate graph has no HTTP library.
 - **Config system:** `Config` struct in `freminal-common/src/config.rs` with layered loading
@@ -25,7 +32,10 @@ website, a separate repo described in `PLAN_19_UPDATE_SERVICE_AND_WEBSITE.md`.
 "home-manager"`. Does not currently expose any update-related options.
 - **Deploy workflow:** `.github/workflows/deploy.yaml` — 4 parallel build jobs (linux-amd64,
   linux-arm64, windows, macos-arm64). Raw binaries are uploaded uncompressed alongside packaged
-  formats (.deb, .AppImage, .app.zip). No SHA256 checksums. No webhook.
+  formats (.deb, .AppImage, .app.zip). The release job attaches the `site-data.tar.gz` bundle
+  and a `SHA256SUMS` file written last, over every other release file. A `notify-website` job
+  then sends a `repository_dispatch` to the website repository; a failed dispatch only warns,
+  and the website's daily sync picks the bundle up anyway.
 - **Settings modal pattern:** `SettingsModal` in `freminal/src/gui/settings.rs` provides the
   template for modal dialogs: `open()/show()/is_open` pattern, draft state, `SettingsAction` enum.
 - **GUI architecture:** Lock-free rendering via `ArcSwap<TerminalSnapshot>`. GUI sends events
@@ -141,6 +151,23 @@ fn check_for_update(current_version: &str) -> Result<Option<UpdateInfo>, UpdateC
 
 ### Service API Contract
 
+Decided with the website (Task 19, 2026-12-14), and binding on this task:
+
+- **Stable channel only.** The feed describes the latest stable release. There is no nightly
+  feed: nightlies are published as docs and downloads on the site, never offered as updates.
+- **A static file built with the site.** `https://freminal.com/v1/latest.json` is generated at
+  the website's build time from the stable `site-data` bundle. A new release dispatches to the
+  website repository, which rebuilds the site and with it the feed. There is no server, KV
+  cache, Worker or invalidation token.
+- **Built from the bundle, with no API calls.** Releases attach `SHA256SUMS`, and `site-data`
+  records each attached asset's name, size, SHA-256 and URL (`assets.json`, written only by the
+  release and nightly workflows), so every asset field below comes from the bundle.
+- **A missing feed is normal.** While no stable bundle exists the site omits `/v1/latest.json`,
+  so the client must treat a 404 (and any other failure) as "no update known", silently.
+- **The response format below is this task's proposal.** The website generates it; the exact
+  fields are reconciled with the website's generator at activation. The `assets` entries match
+  the `site-data` `Asset` type (`name`, `size`, `sha256`, `url`).
+
 The update check hits `GET https://freminal.com/v1/latest.json` which returns:
 
 ```json
@@ -235,33 +262,21 @@ Replace the raw binary copies in each build job with compressed versions:
 
 This reduces asset sizes from ~38 MB to ~10-12 MB.
 
-#### SHA256SUMS
+#### SHA256SUMS (done)
 
-Add a step after all artifacts are downloaded in the `release` job:
+Already in place: the release job writes `SHA256SUMS` over every other release file and
+attaches it, and the nightly job does the same.
 
-```yaml
-- name: Generate SHA256SUMS
-  run: |
-    cd artifacts
-    sha256sum * > SHA256SUMS
-```
+#### Update Feed Refresh (done)
 
-The `SHA256SUMS` file is included in the release assets.
+There is no invalidation webhook. The feed is a static file built with the website: the
+release workflow's dispatch to the website repository rebuilds the site, and with it
+`/v1/latest.json`.
 
-#### Update Feed Refresh
+### flake.nix Version Sync (superseded)
 
-There is no invalidation webhook. The feed is a static file built with the website
-(`PLAN_19_UPDATE_SERVICE_AND_WEBSITE.md`, R19.9): the release workflow's dispatch to the
-website repository rebuilds the site, and with it `/v1/latest.json`.
-
-### Fix flake.nix Version Sync
-
-The `version = "0.1.0"` in `flake.nix` line 77 is out of sync with the workspace `Cargo.toml`
-(`0.1.4`). Fix by reading it from `Cargo.toml` at build time:
-
-```nix
-version = (builtins.fromTOML (builtins.readFile ./Cargo.toml)).workspace.package.version;
-```
+No longer needed: `cargo xtask bump-version` writes the same version into `Cargo.toml` and
+`flake.nix`, so the two cannot drift through the release procedure.
 
 ## Affected Files
 
@@ -279,8 +294,7 @@ version = (builtins.fromTOML (builtins.readFile ./Cargo.toml)).workspace.package
 | `freminal/src/gui/update_modal.rs`      | Update dialog modal UI                                                             |
 | `freminal/src/gui/mod.rs`               | Add update indicator to menu bar, wire update_rx, add update_modal                 |
 | `freminal/src/main.rs`                  | Spawn background check thread, create update channel, pass to GUI                  |
-| `.github/workflows/deploy.yaml`         | Compress binaries, SHA256SUMS                                                      |
-| `flake.nix`                             | Fix hardcoded version                                                              |
+| `.github/workflows/deploy.yaml`         | Compress binaries (`SHA256SUMS` already written)                                   |
 | `Cargo.toml` (workspace)                | Add `ureq`, `semver`, `serde_json` to workspace deps                               |
 
 ## Subtasks
@@ -365,22 +379,12 @@ version = (builtins.fromTOML (builtins.readFile ./Cargo.toml)).workspace.package
   - Remove the raw uncompressed binary copy from each job.
   - **Verify:** Workflow YAML is valid. Manual: push a test tag and verify artifacts.
 
-- [ ] **18.10** Deploy workflow: SHA256SUMS
-  - In the `release` job, after downloading artifacts:
-    - Generate `SHA256SUMS` file: `cd artifacts && sha256sum * > SHA256SUMS`
-    - Add `SHA256SUMS` to the release assets (already picked up by `files: artifacts/*`).
-  - No webhook: the website's rebuild refreshes the feed (Task 19, R19.9).
-  - **Verify:** Workflow YAML is valid.
+- [x] **18.10** Deploy workflow: SHA256SUMS
+  - **Done** by Task 19: the release and nightly jobs write and attach `SHA256SUMS`, and the
+    website's rebuild refreshes the feed.
 
-- [ ] **18.11** Fix flake.nix version sync
-  - Change the hardcoded `version = "0.1.0"` in `flake.nix` to read from workspace
-    `Cargo.toml`:
-
-    ```nix
-    version = (builtins.fromTOML (builtins.readFile ./Cargo.toml)).workspace.package.version;
-    ```
-
-  - **Verify:** `nix build` succeeds. Version in built package matches `Cargo.toml`.
+- [x] **18.11** Fix flake.nix version sync
+  - **Superseded:** `cargo xtask bump-version` keeps `flake.nix` and `Cargo.toml` in step.
 
 ## Verification
 

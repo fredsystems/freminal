@@ -8,7 +8,8 @@ description = '''
 Erased cells take only the current background colour (BCE). The left and right
 margins do not matter: with DECLRMM on, the erase still runs from the cursor
 towards the screen edge, wherever the cursor is. The count is clamped at the
-screen edge.
+screen edge. An erase that starts or ends inside a wide character clears the
+whole character, with the erase background colour.
 '''
 example = 'printf "\e[2X"'
 internal_notes = '''
@@ -18,9 +19,10 @@ background colour (BCE, Task 48; background-only since Task 140.2)".
 `Buffer::erase_chars` has no DECLRMM branch (VT510 ECH.html: "ECH works inside
 or outside the scrolling margins"; xterm `CASE_ECH` calls `do_erase_char`,
 which calls `ClearRight`, and `ClearRight` has no margin check). A wide glyph
-the end of the erase cuts is blanked whole; a glyph the start cuts (the cursor
-on a continuation) is not repaired yet, unlike xterm's `DamagedCurCells`
-repair.
+the erase cuts at either end is blanked whole, with the erase tag: the cursor
+on a continuation blanks its head too. This is xterm's `ClearRight`, which
+widens the erase to whole glyphs at both ends (`DamagedCells`); kitty's
+`screen_erase_characters` agrees.
 '''
 
 [[reference]]

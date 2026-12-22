@@ -59,14 +59,15 @@ impl Buffer {
         let row = self.cursor.pos.y;
         let col = self.cursor.pos.x;
 
-        if row >= self.rows.len() {
-            // Row doesn't exist yet — nothing to erase.
+        if row >= self.rows.len() || n == 0 {
+            // Row doesn't exist yet, or no cell is erased.
             return;
         }
 
         // Delete the sixel and iTerm2 placements over the cells about to be
         // erased.
-        self.clear_images_overwritten_by_text(row, col, n);
+        let touched = self.glyph_aligned_span(row, col..col.saturating_add(n));
+        self.clear_images_overwritten_by_text(row, touched.start, touched.len());
 
         let tag = self.erase_tag();
         // A block that meets the erased cells is erased whole, on every row it
@@ -174,9 +175,10 @@ impl Buffer {
 
         // Delete the sixel and iTerm2 placements over the cells about to be
         // erased: the cursor row from the cursor on, and every row below.
+        let first_col = self.glyph_aligned_span(cursor_y, cursor_x..cursor_x).start;
         self.delete_overwritten_placements(&TouchedCells::in_rows(
             cursor_y..visible_end,
-            cursor_x..usize::MAX,
+            first_col..usize::MAX,
         ));
 
         let tag = self.erase_tag();
@@ -330,9 +332,10 @@ impl Buffer {
         let cursor_x = self.cursor.pos.x;
 
         if cursor_y < self.rows.len() {
+            let first_col = self.glyph_aligned_span(cursor_y, cursor_x..cursor_x).start;
             self.delete_overwritten_placements(&TouchedCells::in_rows(
                 cursor_y..cursor_y + 1,
-                cursor_x..usize::MAX,
+                first_col..usize::MAX,
             ));
 
             let tag = self.erase_tag();
@@ -503,5 +506,236 @@ mod ech_margin_tests {
                 );
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod wide_glyph_edge_tests {
+    //! ECH, EL and ED blank a wide glyph whole when the cursor or the end of the
+    //! erase meets one of its halves, and delete the placements over the whole
+    //! blanked glyph.
+
+    use std::sync::Arc;
+
+    use freminal_common::{
+        buffer_states::{
+            cursor::StateColors, format_tag::FormatTag, kitty_graphics::ImageUsageHint,
+            tchar::TChar,
+        },
+        colors::TerminalColor,
+    };
+
+    use crate::{
+        buffer::{Buffer, images::native_size},
+        cell::CellRole,
+        image_store::{
+            AnimationControl, ImagePixelFormat, ImageProtocol, InlineImage, next_image_id,
+            next_placement_instance_id,
+        },
+    };
+
+    /// `a中b` on row 0 of a 10x4 buffer: `a` at 0, `中` at 1 and 2, `b` at 3.
+    fn glyph_buffer() -> Buffer {
+        let mut buf = Buffer::new(10, 4);
+        let cells: Vec<TChar> = "a中b".chars().map(TChar::from).collect();
+        buf.insert_text(&cells);
+        buf
+    }
+
+    /// The first four cells of row 0 by role: `n`, `H`, `C`, `M` (multicell).
+    fn roles(buf: &Buffer) -> String {
+        (0..4)
+            .map(|col| match buf.rows()[0].resolve_cell(col).role() {
+                CellRole::Narrow => 'n',
+                CellRole::WideHead => 'H',
+                CellRole::WideContinuation => 'C',
+                CellRole::Multicell(_) => 'M',
+            })
+            .collect()
+    }
+
+    fn text(buf: &Buffer) -> String {
+        (0..4)
+            .map(|col| match buf.rows()[0].resolve_cell(col).tchar() {
+                TChar::Ascii(byte) if *byte != b' ' => char::from(*byte),
+                _ => '.',
+            })
+            .collect()
+    }
+
+    fn cursor_at(buf: &mut Buffer, x: usize) {
+        buf.cursor.pos.y = 0;
+        buf.cursor.pos.x = x;
+    }
+
+    #[test]
+    fn ech_on_a_continuation_blanks_the_whole_glyph() {
+        let mut buf = glyph_buffer();
+        assert_eq!(roles(&buf), "nHCn");
+        cursor_at(&mut buf, 2);
+        buf.erase_chars(1);
+        assert_eq!(roles(&buf), "nnnn");
+        assert_eq!(text(&buf), "a..b");
+    }
+
+    #[test]
+    fn el_0_on_a_continuation_blanks_the_whole_glyph() {
+        let mut buf = glyph_buffer();
+        cursor_at(&mut buf, 2);
+        buf.erase_line_to_end();
+        assert_eq!(roles(&buf), "nnnn");
+        assert_eq!(text(&buf), "a...");
+    }
+
+    #[test]
+    fn ed_0_on_a_continuation_blanks_the_whole_glyph() {
+        let mut buf = glyph_buffer();
+        cursor_at(&mut buf, 2);
+        buf.erase_to_end_of_display();
+        assert_eq!(roles(&buf), "nnnn");
+        assert_eq!(text(&buf), "a...");
+    }
+
+    #[test]
+    fn el_1_on_a_head_blanks_the_whole_glyph() {
+        let mut buf = glyph_buffer();
+        cursor_at(&mut buf, 1);
+        buf.erase_line_to_beginning();
+        assert_eq!(roles(&buf), "nnnn");
+        assert_eq!(text(&buf), "...b");
+    }
+
+    #[test]
+    fn ed_1_on_a_head_blanks_the_whole_glyph() {
+        let mut buf = glyph_buffer();
+        cursor_at(&mut buf, 1);
+        buf.erase_to_beginning_of_display();
+        assert_eq!(roles(&buf), "nnnn");
+        assert_eq!(text(&buf), "...b");
+    }
+
+    #[test]
+    fn widened_blanks_carry_the_current_background() {
+        let red = FormatTag {
+            colors: StateColors::default().with_background_color(TerminalColor::Red),
+            ..FormatTag::default()
+        };
+        for col_and_erase in [0, 1, 2] {
+            let mut buf = glyph_buffer();
+            buf.current_tag.colors = red.colors;
+            match col_and_erase {
+                0 => {
+                    cursor_at(&mut buf, 2);
+                    buf.erase_chars(1);
+                }
+                1 => {
+                    cursor_at(&mut buf, 2);
+                    buf.erase_line_to_end();
+                }
+                _ => {
+                    cursor_at(&mut buf, 1);
+                    buf.erase_line_to_beginning();
+                }
+            }
+            // Columns 1 and 2 are the glyph's two halves.
+            for col in 1..3 {
+                let cell = buf.rows()[0].resolve_cell(col);
+                assert_eq!(cell.role(), CellRole::Narrow, "case {col_and_erase}");
+                assert_eq!(*cell.tag(), red, "case {col_and_erase} column {col}");
+            }
+        }
+    }
+
+    /// A one-cell sixel image over column `col` of row 0, with `a中b` stored
+    /// in the row beneath it.
+    ///
+    /// Placing an image blanks the cells it covers and a text write deletes
+    /// the placements it lands on, so the glyph is stored straight into the row
+    /// after the image is placed.
+    fn glyph_under_placement(col: usize) -> (Buffer, u64) {
+        let mut buf = Buffer::new(10, 4);
+        let id = place_at(&mut buf, col);
+        let cells: Vec<TChar> = "a中b".chars().map(TChar::from).collect();
+        buf.rows[0].insert_text(0, &cells, &FormatTag::default());
+        assert_eq!(roles(&buf), "nHCn");
+        assert!(is_placed(&buf, id));
+        (buf, id)
+    }
+
+    /// Place a one-cell sixel image at row 0, column `col`.
+    fn place_at(buf: &mut Buffer, col: usize) -> u64 {
+        let image = InlineImage {
+            id: next_image_id(),
+            pixels: Arc::from(vec![0u8; 4]),
+            pixel_format: ImagePixelFormat::Rgba8,
+            width_px: 8,
+            height_px: 16,
+            frames: Vec::new(),
+            root_gap_ms: 0,
+            animation: AnimationControl::default(),
+            usage_hint: ImageUsageHint::Persistent,
+        };
+        let id = image.id;
+        buf.image_store_mut().insert(image);
+        buf.place_image_at(
+            id,
+            0,
+            col,
+            native_size(1, 1),
+            ImageProtocol::Sixel,
+            None,
+            None,
+            0,
+            None,
+            next_placement_instance_id(),
+            None,
+        );
+        id
+    }
+
+    fn is_placed(buf: &Buffer, id: u64) -> bool {
+        buf.placements().iter().any(|p| p.key.image_id == id)
+    }
+
+    #[test]
+    fn a_placement_over_the_blanked_head_is_deleted_by_ech_from_the_continuation() {
+        let (mut buf, id) = glyph_under_placement(1);
+        cursor_at(&mut buf, 2);
+        buf.erase_chars(1);
+        assert!(!is_placed(&buf, id));
+    }
+
+    #[test]
+    fn a_placement_over_the_blanked_head_is_deleted_by_el_0_from_the_continuation() {
+        let (mut buf, id) = glyph_under_placement(1);
+        cursor_at(&mut buf, 2);
+        buf.erase_line_to_end();
+        assert!(!is_placed(&buf, id));
+    }
+
+    #[test]
+    fn a_placement_over_the_blanked_head_is_deleted_by_ed_0_from_the_continuation() {
+        let (mut buf, id) = glyph_under_placement(1);
+        cursor_at(&mut buf, 2);
+        buf.erase_to_end_of_display();
+        assert!(!is_placed(&buf, id));
+    }
+
+    #[test]
+    fn ech_of_zero_cells_on_a_continuation_leaves_the_placement_and_row() {
+        let (mut buf, id) = glyph_under_placement(1);
+        cursor_at(&mut buf, 2);
+        buf.erase_chars(0);
+        assert!(is_placed(&buf, id));
+        assert_eq!(roles(&buf), "nHCn");
+        assert_eq!(buf.rows()[0].resolve_cell(1).tchar(), &TChar::from('中'));
+    }
+
+    #[test]
+    fn a_placement_left_of_the_blanked_glyph_survives() {
+        let (mut buf, id) = glyph_under_placement(0);
+        cursor_at(&mut buf, 2);
+        buf.erase_chars(1);
+        assert!(is_placed(&buf, id));
     }
 }

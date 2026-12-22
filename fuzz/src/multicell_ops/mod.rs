@@ -31,10 +31,11 @@
 //!   was in that state earlier and has since scrolled wholly into history.
 //! - **Row marks cover the cells**: a row's block mark is at least what its
 //!   cells need.
-//! - **Wide glyphs are whole** (off by default, see [`WideGlyphRule`]): every
-//!   filler cell directly follows a head, and every head is directly followed
-//!   by its filler unless it is the last stored cell of a row with room for
-//!   one.
+//! - **Wide glyphs are whole**: every filler cell directly follows a head,
+//!   and every head is directly followed by its filler, with no exception for
+//!   a head that is the last stored cell. What is drawn must match what is
+//!   stored, and a head without its filler draws one column wide while the
+//!   buffer holds it as two.
 //! - **The cursor is on a row** and at most one column past the right edge.
 //! - **Compaction is lossless**: after an idle compaction every retained row
 //!   holds exactly what it held before.
@@ -69,4 +70,4 @@ pub use ops::{
     AlternateEntry, EraseDisplay, EraseLine, Header, Input, MAX_OPS, Op, SCROLLBACK_LIMITS,
     SNAPSHOT_SPACINGS, decode_input,
 };
-pub use oracles::{FlattenVector, OracleFailure, WideGlyphRule};
+pub use oracles::{FlattenVector, OracleFailure};

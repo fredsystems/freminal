@@ -6,10 +6,12 @@
 //! The oracles: the rules the buffer is held to, checked after operations.
 //!
 //! Two kinds run. The **structure** oracles read the rows after every
-//! operation: the cursor, the row block marks, and that every text sizing
-//! block is whole. The **snapshot** oracles run the flatten the way a frame
-//! does and read what it produced: the extracted spans, the row epochs, and
-//! that the incremental flatten agrees with a full merge.
+//! operation: the cursor, the row block marks, that every text sizing block
+//! is whole, and that every wide glyph is whole (a filler directly after every
+//! head and a head directly before every filler, with no exemption). The
+//! **snapshot** oracles run the flatten the way a frame does and read what it
+//! produced: the extracted spans, the row epochs, and that the incremental
+//! flatten agrees with a full merge.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -60,8 +62,7 @@ pub enum OracleFailure {
     },
     /// A wide glyph's filler cell is not right after a head.
     OrphanFiller { row: usize, col: usize },
-    /// A wide glyph's head has no filler after it, though the row goes on or
-    /// has room for one.
+    /// A wide glyph's head has no filler directly after it.
     HeadWithoutFiller { row: usize, col: usize },
     /// A block cell's column offset reaches left of the row.
     OffsetLeftOfRow { row: usize, col: usize },
@@ -159,25 +160,6 @@ struct WindowRender {
     epochs: Arc<[u64]>,
 }
 
-/// Whether the wide glyph rule ([`OracleFailure::OrphanFiller`],
-/// [`OracleFailure::HeadWithoutFiller`]) is held to.
-///
-/// The rule is correct and unit-tested, but it catches wide-glyph splits that
-/// other `freminal-buffer` operations already made before this harness
-/// existed (an insert that starts inside a glyph, an erase that ends inside
-/// one, a trailing filler trimmed from a row, and similar). Those are being
-/// fixed separately, so the rule is skipped by default: holding to it now
-/// would fail on almost every input for reasons unrelated to what a given
-/// input exercises.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub enum WideGlyphRule {
-    /// Every row is checked.
-    Checked,
-    /// No row is checked.
-    #[default]
-    Skipped,
-}
-
 /// Whether the lower rows of a block must exist.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum LowerRows {
@@ -249,8 +231,6 @@ fn check_block_rows(
 /// The oracles' memory between operations.
 #[derive(Default)]
 pub struct Oracles {
-    /// Whether the wide glyph rule is held to.
-    wide_glyphs: WideGlyphRule,
     /// Every tall block seen in a state the buffer is documented to leave partial
     /// ([`Exemption`]), by what it is.
     /// Each screen keeps its own, since the rows of the one not showing are
@@ -324,16 +304,6 @@ impl Oracles {
         Self::default()
     }
 
-    /// A fresh set of oracles that also hold to the wide glyph rule as `rule`
-    /// says.
-    #[must_use]
-    pub fn with_wide_glyph_rule(rule: WideGlyphRule) -> Self {
-        Self {
-            wide_glyphs: rule,
-            ..Self::default()
-        }
-    }
-
     /// Forget the blocks that were partial: after a reflow or a reset they
     /// are erased or gone, and one that is left must be whole.
     pub fn forget_rows(&mut self) {
@@ -388,9 +358,7 @@ impl Oracles {
                     needed,
                 });
             }
-            if self.wide_glyphs == WideGlyphRule::Checked {
-                check_wide_glyphs(index, row)?;
-            }
+            check_wide_glyphs(index, row)?;
             for (col, cell) in cells.iter().enumerate() {
                 if let Some(geometry) = cell.multicell() {
                     self.check_block_cell(rows, screen_start, clusters, (index, col), geometry)?;
@@ -622,10 +590,10 @@ impl Oracles {
 }
 
 /// The wide glyph rule for one row: every filler cell directly follows a head,
-/// and every head is directly followed by its filler. A head may be the last
-/// stored cell while the row has room for its filler, because storage trims
-/// trailing blanks and a filler is one; a head in the last column of the row
-/// has no room for one.
+/// and every head is directly followed by its filler, with no exception: a
+/// head that is the last stored cell fails too. What is drawn must match what
+/// is stored, so a head never stands without the filler that gives it its
+/// second column.
 fn check_wide_glyphs(index: usize, row: &Row) -> Result<(), OracleFailure> {
     let cells = row.cells();
     for (col, cell) in cells.iter().enumerate() {
@@ -634,8 +602,7 @@ fn check_wide_glyphs(index: usize, row: &Row) -> Result<(), OracleFailure> {
         }
         if cell.is_head() {
             let has_filler = cells.get(col + 1).is_some_and(Cell::is_continuation);
-            let may_be_trimmed = col + 1 == cells.len() && col + 1 < row.max_width();
-            if !has_filler && !may_be_trimmed {
+            if !has_filler {
                 return Err(OracleFailure::HeadWithoutFiller { row: index, col });
             }
         }
@@ -826,10 +793,13 @@ mod tests {
     }
 
     #[test]
-    fn a_filler_after_its_head_passes_and_a_trimmed_filler_does_too() {
+    fn a_filler_after_its_head_passes_and_a_head_as_the_last_stored_cell_fails() {
         assert_eq!(wide_check("xW~x"), Ok(()));
-        // The filler is a trailing blank, which storage trims.
-        assert_eq!(wide_check("xW"), Ok(()));
+        assert_eq!(wide_check("xW~"), Ok(()));
+        assert_eq!(
+            wide_check("xW"),
+            Err(OracleFailure::HeadWithoutFiller { row: 0, col: 1 })
+        );
     }
 
     #[test]
@@ -853,12 +823,10 @@ mod tests {
     }
 
     #[test]
-    fn the_wide_glyph_rule_is_held_to_only_when_asked() {
+    fn every_row_check_holds_to_the_wide_glyph_rule() {
         let rows = vec![row_of(wide_cells("~Wx"))];
-        let clusters = ClusterTable::new();
-        assert_eq!(Oracles::new().check_rows(&rows, 0, &clusters), Ok(()));
         assert_eq!(
-            Oracles::with_wide_glyph_rule(WideGlyphRule::Checked).check_rows(&rows, 0, &clusters),
+            check(&rows, 0),
             Err(OracleFailure::OrphanFiller { row: 0, col: 0 })
         );
     }
