@@ -1811,6 +1811,18 @@ row is cleared and nothing moves; `ScrnClearLines` fills with the current colour
 IL, DL, SU, SD and line-feed scrolls fill with default attributes (kitty parity); only the
 DECLRMM column-confined fill takes the background.
 
+### Rulings (orchestrator, 2026-12-22, under the maintainer's delegation)
+
+All as recommended below; logged for the maintainer's review.
+
+- **R213.1:** the pinned test gets partial margins, plus a full-margin twin (Q213.1 (a)).
+- **R213.2:** `shift_placements_for_lines` uses `declrmm_margins_are_partial()` (Q213.2 (a)).
+- **R213.3:** a full-margin scroll's exposed rows take default attributes, per Task 140's BCE
+  ruling (Q213.3 (a)).
+- **R213.4:** IL and DL on the bottom row clear it with the fill of the path they take
+  (Q213.4).
+- **R213.5:** 213.C1 is fixed in this task, as 213.4 (Q213.5).
+
 ### Questions for the maintainer (Task 213)
 
 None needs a new maintainer decision: xterm or an earlier ruling settles each. They are
@@ -1886,6 +1898,15 @@ the corpus.
 **Done (2026-12-22, at activation).** See "activation findings" above.
 
 #### 213.2 — Callgrind modes for the changed paths (driver only)
+
+**Done (2026-12-22).** 15 modes added to both driver crates (`su_mf`, `sd_mf`, `il_mf`,
+`dl_mf`, `lf_region_mf`, `ri_region_mf`, `wrap_region_mf`, `wrap_region`, `lf_full_m`,
+`wrap_full_m`, `wrap_full`, `il_bot`, `dl_bot`, `il_bot_m`, `dl_bot_m`). Before any change HEAD
+equals base on all of them and on the existing modes (0.00%). Base Ir: `su_mf` 1,976.8 M,
+`sd_mf` 1,977.1 M, `il_mf` 749.7 M, `dl_mf` 736.0 M, `lf_region_mf` 5,892.1 M, `ri_region_mf`
+3,944.4 M, `wrap_region_mf` 2,003.6 M (the confined path, about 30× the whole-row `su` 53.8 M,
+`lf_region` 68.8 M, `wrap_region` 74.4 M); `lf_full_m` 40.7 M against `lf_full` 40.8 M (213.C1:
+partial margins still take the whole-screen push); `il_bot` 39.0 M, `dl_bot` 39.1 M.
 
 - **Scope:** `/tmp/opencode/irdrv213/{base,new}/src` only. Nothing in the repository.
 - **What:** modes that reach the changed branches, the same source in both crates:
