@@ -3971,8 +3971,16 @@ stop after verification, no commit (the task lead commits), no next subtask.
 - **217.C1 — The replay watchdog kills only the replay process (xtask).** *Surface:* review
   round B. A child process that outlived the replay and held the output pipe would keep the
   replay step running until its 15-minute timeout (the later steps still run). *Impact:* none
-  today: no fuzz target starts a process. *Approach, verification:* see `FUTURE_PLANS.md` B.41.
-  *Scheduled:* `FUTURE_PLANS.md` B.41, triggered by the first fuzzed code that starts a process.
+  today: no fuzz target starts a process. *Approach, verification:* see `FUTURE_PLANS.md` B.43.
+  *Scheduled:* `FUTURE_PLANS.md` B.43, triggered by the first fuzzed code that starts a process.
+- **196.C2 (from Task 196): fixed in 217.6.** Since Task 196 the `ansi_parser` target runs the
+  bulk parser and the per-byte reference on every input, at about 420 to 470 inputs/s against
+  about 1,150 before (Task 196's figures), and its "Plateaued" entry in `fuzz/nightly-plan.txt`
+  was wrong. **217.6:** `ansi_parser` gets 4 minutes instead of 1: the old minute ran about
+  69,000 inputs, the same count now takes about 2.7 minutes, and the bulk path has had no
+  nightly time. The minutes are added (total 90 to 93; no other entry was plateaued with minutes
+  to spare), and 93 plus the 35-minute overhead allowance stays inside the 290-minute limit.
+  The stale comment is replaced with the reason; `fuzz/README.md` gives the new total.
 
 ### Review findings (Task 217)
 

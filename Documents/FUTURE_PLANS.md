@@ -714,7 +714,7 @@ verified by the existing confinement tests, the `bench_region_scroll_declrmm` gr
 callgrind modes `su_m`, `sd_m`, `il_m`, `dl_m` and `lf_full_mi`, the line feed with the cursor
 inside the margins; `lf_full_m` starts outside them, does not scroll, and is only a control).
 
-### B.41 — Fuzz Replay Watchdog Kills the Whole Process Tree
+### B.43 — Fuzz Replay Watchdog Kills the Whole Process Tree
 
 **Severity: Low** | **Reference: Task 217 (cleanup entry 217.C1)**
 

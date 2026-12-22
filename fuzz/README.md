@@ -542,7 +542,7 @@ and the job runs on a self-hosted machine, so only maintainer-controlled code ma
 reach it.
 
 **Time plan.** Each target's minutes come from [`nightly-plan.txt`](nightly-plan.txt)
-(90 minutes in total). Targets whose coverage was still growing get more time,
+(93 minutes in total). Targets whose coverage was still growing get more time,
 and plateaued ones get a short top-up run. Retune it after long runs: compare
 `cov` / `ft` growth over the last quarter of each target's run. A manual
 dispatch with `minutes_per_target` set gives every target that many minutes
