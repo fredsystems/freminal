@@ -485,6 +485,14 @@ replaces the rotation).
 
 #### 142.5 — Emulator: dispatch, handler and the reflow log
 
+**Done (2026-12-22, `d588a06a`).** `CSI Ps + T` routes to `TerminalOutput::Unscroll` (SD's
+parameter rules, its own parser failure); the batch end moves the buffer's pending scroll remap
+into the log, chained into an unpublished newest entry; `reflow_snapshot` marks publication
+through an interior mark, so building a snapshot never unshares the log; overflow folds two
+splice-only entries, and `since` gives `Gap` to a consumer inside a fold. Deviation: resize and
+DECCOLM keep their own `record_reflow_remap`, which always opens a generation (one entry per
+resize, as before); only the batch-end path chains.
+
 - **Scope:**
   - `csi_dispatch.rs`: route `(None, Plus)` + `T` and add it to the module-doc table;
   - a new `csi_commands/unscroll.rs`, with SD's parameter rules;
@@ -503,6 +511,12 @@ replaces the rotation).
 
 #### 142.6 — GUI: anchors follow a splice
 
+**Done (2026-12-22, `991117da`).** Six tests in `reflow_anchors.rs`; no production change. A
+status-line selection follows line feeds at the region bottom; a selection on rows an unscroll
+removes is dropped, one on restored rows kept; search highlights are dropped; a selection
+survives `2 * MAX_REFLOW_LOG_ENTRIES` unfollowed published batches (the pane's applied
+generation is the fold's start, so `Stages`); a full-screen flood records nothing (`Current`).
+
 - **Scope:** `freminal/src/gui/panes/reflow_anchors.rs` tests (code only if a test fails).
 - **What:**
   - A selection on a status line follows it through a save-splice.
@@ -512,6 +526,33 @@ replaces the rotation).
 
 #### 142.7 — Fuzz coverage
 
+**Done (2026-12-22, `e673dd35`, `8665eda9`).** Rulings R142.5 and R142.6 (orchestrator).
+
+- **Escape scheme (R142.5):** the tag space had no free reserved tag (bytes 246–255 hold the
+  ten newer ops). Byte 245 is now a prefix: the next byte selects an extended op. Extended ops
+  are appended, never renumbered; a selector past the end wraps modulo their count; a 245 at
+  the end of the input reads the missing selector and count as zero, giving `Unscroll(1)`.
+  Bytes 0–244 still decode as `% 31`, 246–255 as before. `Unscroll(n)` is extended op 0
+  (`Buffer::unscroll_n`, count drawn like SU/SD).
+- **Rewrites:** none needed. Walking the decoder over every committed `multicell_ops` seed and
+  regression found no byte 245 in any position, so no file changed and there was nothing to
+  `cmp`.
+- **Golden (R142.6):** `e673dd35` left `decoded_corpus.golden` byte-identical. The new seed
+  `unscroll_after_region_saves_to_scrollback` adds exactly one line: `git diff e673dd35 --
+  decoded_corpus.golden` is one added line, no removed lines, every existing line present and
+  unchanged; `every_committed_input_decodes_to_what_it_always_did` passes. `SEED_FAMILIES`
+  gained the seed's row and the reached-family count went from 39 to 40.
+- **Oracle:** a row-numbering check after every op (window is `min(height, rows)` rows,
+  numbers consecutive and round-tripping, `next_row_number` and `scrollback_extent`
+  consistent), beside the block, epoch and flatten oracles.
+- **Reach:** `multicell_ops` drives `Buffer` directly, so the save splice (`ScrollRegion` with
+  top 1, then `LineFeed`, `ScrollUp`, `Text`) and the unscroll are reached with no gate.
+  `terminal_state` reaches `CSI Ps + T` through the parser: `ansi.dict` gained `+T` tokens and a
+  seed (`unscroll_region_and_save_splice`) covers region 1;N-1, line feeds, `CSI 3+T`, `CSI 2S`,
+  `CSI 99+T`. Nightly minutes unchanged.
+- **Runs:** `fuzz-replay` green (19 targets); `multicell_ops` 300 s, 235,438 runs;
+  `terminal_state` 300 s sandboxed, 44,164 runs; no crashes.
+
 - **Scope:** `fuzz/src/multicell_ops/ops.rs` (an `Unscroll(n)` op on a new tag after the last,
   so the existing tags stay stable), plus any seeds or dictionary entries.
 - **What:**
@@ -520,6 +561,14 @@ replaces the rotation).
   - Run `fuzz-replay` and a `multicell_ops` run, and record the decision.
 
 #### 142.8 — Benchmarks
+
+**Done (2026-12-22, `8109552b`).** Callgrind Ir against `0eb83276`: every existing mode
+within ±0.13%. Changed behaviour: `lf_top` −14.2%, `wrap_top` −9.5%, `su_top` −27.3%,
+`su_full` −33.5% (a splice replaces the rotation). Unscroll (the base ignored the sequence):
+`unscroll_mid` (plain SD) 52.4M against `sd`'s 51.6M on the same region; `unscroll_full`'s
+unscroll costs 28.3M, below a full-screen SD (58.6M); `unscroll_top` −4.0% overall. Criterion
+IDs `su_saving_region`, `unscroll_full_screen`, `unscroll_top_anchored_region` and
+`unscroll_lower_top_region` added to `bench_region_scroll`.
 
 - **Scope:** `target/irdrv142/{base,new}`, with the base from `0eb83276`, plus `unscroll` IDs
   in `bench_region_scroll` (`freminal-buffer/benches/buffer_row_bench.rs`).
@@ -534,6 +583,11 @@ replaces the rotation).
   reported and explained, not gated against a base that did different work.
 
 #### 142.9 — Reference data and docs
+
+**Done (2026-12-22, `737c1d60`).** `csi-unscroll` is `done`; SD, SU, LF, IND and NEL state
+the saving rule; coverage and gaps regenerated; `KITTY_PROTOCOL_REFERENCE.md` Unscroll section
+and v0.13.4 row; `docs/kitty-protocols.md`; fragments `unscroll.toml` (added) and
+`scrollback-saved-from-top-anchored-regions.toml` (changed).
 
 - the `csi-unscroll`, `csi-sd`, `csi-su` and `esc-ind`/`c0-lf` entries where they state when
   scrollback is fed;
