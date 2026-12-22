@@ -789,6 +789,17 @@ After: six solo runs 769–798 µs, three runs with the BCE twin 776–797 µs a
 
 #### 194.2 — Callgrind modes for cursor movement and pending wraps (driver only)
 
+**Done (2026-12-22).** Driver `/tmp/opencode/irdrv194` (copied from 213's), three sides:
+`base-a7f8` (the gate of record), the 213 tip (the worktree's binary at `6c6fb9f6`, whose
+library code equals `b796084d`; used to attribute each subtask) and the worktree. New modes:
+`moves` (100,000 alternating relative moves on `Buffer`), `cup_print`, `pend_moves` (a row filled
+to the edge, then one of 24 movers, then a print), `tabs`, `bs_rev`, `cup_rm1` (DECLRMM 4–50, CUP
+to column 51, print), `attach_wrap` (VS16 after CR on a margin-wrapped row). Base Ir: `moves`
+10.90 M (equal on all three sides), `cup_print` 110.66 M, `pend_moves` 34.63 M, `tabs` 153.79 M,
+`bs_rev` 181.27 M, `cup_rm1` 167.48 M (344.93 M at the 213 tip: its bottom-row wraps take the
+column-confined scroll, B.40), `attach_wrap` 126.36 M (132.21 M at the 213 tip). The text and
+line modes equal 213's final numbers.
+
 - **Scope:** the out-of-tree driver (`/tmp/opencode/irdrv213`, copied to a 194 driver).
 - **What:** modes `moves` (the `alternating_dx_dy` pattern), `cup_print` (CUP then text, 80×24),
   `pend_moves` (fill a row, then each mover of the list, then print), `tabs`, `bs_rev`
