@@ -16,13 +16,14 @@ use std::sync::{Arc, Weak};
 use crossbeam_channel::Sender;
 use freminal_common::buffer_states::consent::{
     ClaimedText, ClipboardLocation, ClipboardOperation, ConsentAnswer, ConsentDecision, ConsentId,
-    ConsentNotAsked, ConsentProtocol, RequestedKind, RequestedPaths, SessionChoice,
+    ConsentNotAsked, ConsentProtocol, PathFit, RequestedKind, RequestedPaths, SessionChoice,
     TransferDirection,
 };
 use freminal_terminal_emulator::io::InputEvent;
 
 use super::Decision;
 use super::arming::Arming;
+use super::claim;
 use crate::gui::panes::PaneId;
 
 /// The widest the prompt body may grow.
@@ -288,7 +289,14 @@ impl ProtocolPrompt {
         match &self.arrival.protocol {
             ConsentProtocol::ImageFile { shown, .. } => {
                 ui.add_space(8.0);
-                ui.add(egui::Label::new(egui::RichText::new(shown.as_str()).monospace()).wrap());
+                let claim = claim::view(shown);
+                ui.add(egui::Label::new(egui::RichText::new(&claim.line).monospace()).wrap());
+                if claim.parent == claim::ParentComponent::Present {
+                    ui.colored_label(ui.visuals().warn_fg_color, claim::PARENT_COMPONENT_WARNING);
+                }
+                if claim.fit == PathFit::Cut {
+                    ui.colored_label(ui.visuals().warn_fg_color, claim::END_NOT_SHOWN_NOTE);
+                }
                 ui.colored_label(
                     ui.visuals().weak_text_color(),
                     "(the program's claim, not checked)",
@@ -701,6 +709,34 @@ mod tests {
         assert!(all.contains("/a\\u{202E}b.png"), "{all}");
         assert!(!all.contains('\u{202E}'), "{all}");
         assert!(all.contains("the program's claim"), "{all}");
+    }
+
+    #[test]
+    fn a_padded_image_file_claim_shows_its_end_and_the_warning_in_a_bounded_body() {
+        let raw = format!("/home/u/Pictures/{}../.ssh/id_rsa", "./".repeat(2000));
+        let long = image_prompt(ImageFileMedium::File, &raw);
+        let (texts, height) = render_body(&long);
+        let all = texts.join("\n");
+        assert!(all.contains("../.ssh/id_rsa (4031 bytes)"), "{all}");
+        assert!(all.contains(claim::PARENT_COMPONENT_WARNING), "{all}");
+        assert!(
+            !all.contains("/home/u/Pictures"),
+            "the padded start is not shown: {all}"
+        );
+
+        let (_, short_height) = render_body(&image_prompt(ImageFileMedium::File, "/a.png"));
+        assert!(
+            height < short_height + 200.0,
+            "the body must stay short enough to keep the buttons on screen: {height} vs {short_height}"
+        );
+    }
+
+    #[test]
+    fn a_short_image_file_claim_without_dots_has_no_warning() {
+        let (texts, _) = render_body(&image_prompt(ImageFileMedium::File, "/a/b..c.png"));
+        let all = texts.join("\n");
+        assert!(!all.contains(claim::PARENT_COMPONENT_WARNING), "{all}");
+        assert!(all.contains("/a/b..c.png"), "{all}");
     }
 
     #[test]

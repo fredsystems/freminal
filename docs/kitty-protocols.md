@@ -45,7 +45,7 @@ Freminal supports the PNG format and raw 24-bit and 32-bit pixel data, relative 
 
 Some programs do not send the image through the terminal. Instead they ask the terminal to read it from a file or a shared-memory object on your machine. Image viewers and editor image plugins (for example in Neovim) often do this. Freminal asks you before it reads such an image, because a program, including one on a remote host, could otherwise make the terminal read paths of its choosing. Images sent directly through the terminal never need your permission, so `kitten icat --transfer-mode=stream` always works.
 
-When a program asks to read an image file, freminal shows a prompt naming the tab, the pane and the path the program gave. The pane's output pauses until you answer:
+When a program asks to read an image file, freminal shows a prompt naming the tab, the pane and the path the program gave. A very long path is shown as its end with its length, and a path containing `..` gets a warning line. The pane's output pauses until you answer:
 
 - **Allow** reads this one image.
 - **Allow for this pane** reads this image and every later one from the same pane, without asking, until the pane closes.

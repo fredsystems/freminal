@@ -29,6 +29,7 @@
 
 mod arming;
 mod broadcast;
+mod claim;
 mod close;
 mod outcome;
 mod paste;

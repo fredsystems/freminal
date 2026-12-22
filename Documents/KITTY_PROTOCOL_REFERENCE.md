@@ -1789,7 +1789,9 @@ Under `"ask"` (differs from kitty, which reads host media without asking):
 - A transmit, transmit-and-display, put or animation frame that names a host
   medium is kept, whole (a chunked one at its final chunk), and the user is asked
   through the shared consent prompt, which shows the tab, the pane and the path
-  or name as the program's claim. The pane's later output is held until the
+  or name as the program's claim (a claim over 256 bytes is shown as `…`, its
+  last 200 bytes and its length, with a warning line when it has a `..`
+  component). The pane's later output is held until the
   answer, so the command runs at its stream position and cursor, and replies to
   later queries (DA1 included) stay in order. Keys still reach the program.
 - **Allow** runs that command only. **Allow for this pane** runs it and grants
