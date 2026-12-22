@@ -1896,6 +1896,18 @@ forwards output unchanged.
   `trap '' HUP`. The drain applies the `rx.len()` reads queued at its start, then the bounds.
   The unit test failed on the old drain (34 of 50 applied). The harness backlog test passes
   either way and stays as an end-to-end check.
+- **199.C9 — Two real-PTY tests fail on macOS CI (PR #693).** *Surface:*
+  `closing_a_pane_hangs_up_a_job_that_ignores_sighup` gave `xeof failed`, and
+  `a_job_still_writing_after_its_child_exits_is_hung_up_when_the_pane_closes` gave `bgended`.
+  *Cause:* the test scripts, not the product. A shell's `printf` builtin writes through stdio
+  (bash 3.2 and 5.3 `builtins/printf.def`: on a failed `fflush` only `clearerr`). Apple's libc
+  `__sflush` (`stdio/FreeBSD/fflush.c`) keeps the bytes it failed to write in the buffer.
+  glibc's `new_do_write` resets the buffer whatever was written. So on macOS the job's failed
+  terminal write (`x`, `bg`) was flushed into the report by its next `printf`. The failures
+  themselves prove the hang-up works: `w=failed`, and the write loop ended. *Fix:* each
+  terminal write runs in a subshell, which owns its own buffer. The assertions are unchanged.
+  *Verification:* the tests on Linux (bash 5.3, and busybox in `nix build`), check-macos, and
+  macOS CI after the push. *Scheduled:* this task. *Done.*
 
 ---
 

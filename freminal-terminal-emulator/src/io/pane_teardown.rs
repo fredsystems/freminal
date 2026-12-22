@@ -778,7 +778,10 @@ mod pane_close_tests {
     // that read has returned. The read blocks until the hangup, which can
     // come later than the pane's close when a concurrently forked child holds
     // a copy of the master until it execs; a write first could land before the
-    // hangup.
+    // hangup. The write runs in a subshell: a shell's `printf` builtin writes
+    // through stdio, and macOS's stdio keeps bytes it failed to write in the
+    // buffer (glibc drops them), so in the job's own shell the failed `x` would
+    // be flushed into the report by the next `printf`.
     #[test]
     fn closing_a_pane_hangs_up_a_job_that_ignores_sighup() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -791,7 +794,7 @@ mod pane_close_tests {
         let script = format!(
             "( trap '' HUP; printf 'arm''ed\\n'; IFS= read -r _ < '{go}'; \
                if IFS= read -r _ <&1; then r=line; else r=eof; fi; \
-               if printf x 2>/dev/null; then w=wrote; else w=failed; fi; \
+               if ( printf x ) 2>/dev/null; then w=wrote; else w=failed; fi; \
                printf '%s %s\\n' \"$r\" \"$w\" > '{report}' ) & \
              echo job=$!; exec sleep 600",
             go = go.display(),
@@ -877,10 +880,13 @@ mod pane_close_tests {
         }
         // The child leaves only once the job has written `armed`, so the
         // job's first line is already in the terminal when the child exits.
+        // Each write to the terminal runs in a subshell, so the `bg` that
+        // finally fails stays in that subshell's stdio buffer (macOS keeps
+        // unwritten bytes there) instead of reaching the report.
         let script = format!(
             "( trap '' HUP; printf 'arm''ed\\n'; printf x > '{armed}'; \
                IFS= read -r _ < '{go}'; \
-               while printf bg 2>/dev/null; do :; done; \
+               while ( printf bg ) 2>/dev/null; do :; done; \
                printf 'ended\\n' > '{report}' ) & \
              echo job=$!; IFS= read -r _ < '{armed}'; exit 0",
             go = go.display(),
