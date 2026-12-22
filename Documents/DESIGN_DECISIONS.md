@@ -267,27 +267,28 @@ or requires GUI).
 | --- | --- | --------------------------------- | ------------------------------------ |
 | 0   | 1   | `DISAMBIGUATE_ESCAPE`             | Yes — encoding active                |
 | 1   | 2   | `REPORT_EVENT_TYPES`              | Yes — press/repeat/release           |
-| 2   | 4   | `REPORT_ALTERNATE_KEYS`           | Yes — shifted-key, best-effort       |
+| 2   | 4   | `REPORT_ALTERNATE_KEYS`           | Yes — shifted and base-layout keys   |
 | 3   | 8   | `REPORT_ALL_KEYS_AS_ESCAPE_CODES` | Yes — encoding active                |
 | 4   | 16  | `REPORT_ASSOCIATED_TEXT`          | Yes — IME / multi-char text reported |
 
-Encoding activates whenever any of `flags & (1 | 8)` is set.
+The kitty encoding applies whenever any of flags 1, 2 or 8 is set; flags 4 and 16 alone leave the
+legacy encoding in force. Task 137 rewrote the encoder; its decisions are in "Keyboard
+Conformance: Key Identity and the Encoder (Task 137)".
 
 ### Flag 2 — event types (Task 50)
 
 Press is the default. Repeat is emitted when winit reports `repeat: true` on a
-key-down. Release is emitted on key-up. Winit's key-up events do not include
-the character for modifier-only keys (e.g. a bare Ctrl release), so release
-encoding is best-effort for modifier-only keys and fully correct for keys with
-a keycode.
+key-down. Release is emitted on key-up. Modifier and lock keys are reported, press and
+release, only under flag 8, and Enter, Tab and Backspace send no release
+without flag 8. Every key event carries a windowing-built record of its
+identity (Task 137).
 
 ### Flag 4 — alternate (shifted) keys (Task 50)
 
-When the user presses `Shift+A`, the protocol requires reporting both the
-base key `a` (65) and the shifted form `A` (97) as `CSI 65:97 ; 2 u`. Winit
-exposes the physical key and the logical key; we use both to populate the
-base/shifted pair. Keyboard layouts without a distinct shifted form omit the
-second field.
+Alternates follow the code point of a `CSI u` form that is already an escape code because of
+another flag: `CSI <key>[:<shifted>[:<base-layout>]] ...`, the unshifted key first. `Shift+a` is
+`CSI 97:65;2u`. The shifted key is present only while Shift is held and it differs; the
+base-layout key only when it differs from the key (`<key>::<base>` without a shifted key).
 
 ### Flag 16 — associated text (Task 50)
 
@@ -303,8 +304,9 @@ decimal Unicode codepoints.
 - `event-type`: 1=press (default), 2=repeat, 3=release
 
 **Functional key encoding:** Arrow/Home/End/F1-F12 use legacy `CSI ~ / CSI [letter]` format with
-modifiers inserted. Escape/Enter/Tab/Backspace use `CSI u` format with their legacy C0 codes
-(27, 13, 9, 127).
+modifiers inserted. Escape uses `CSI 27 u` under flag 1. Enter, Tab and Backspace keep their
+legacy bytes unless a modifier is held or flag 8 is set, so `reset` can still be typed after a
+program exits without restoring the flags.
 
 ### Separate stacks per screen
 
@@ -802,16 +804,17 @@ macOS keep delivering redraws; Windows is compile-checked only.
   and minimised state on `WindowGeometry` (named enums, `Unknown` where the platform cannot
   tell, Wayland's minimised state included). `WindowHandle::request_close` closes through
   `App::on_close_requested`, as an OS close does, so guards and auto-save run.
-- **The window-command drain is egui-free.** It reads a `ViewportFacts` value (read once
-  per frame, remembered for frameless passes) and appends `ViewportEffect`s instead of
-  touching egui. In a frame the effects are applied at once. Outside a frame the replies
-  and GUI-state writes happen immediately, and the effects queue (bounded) for the next
-  frame, ahead of that frame's own, in arrival order. A query after a queued effect sees
-  the pre-effect state, as one inside a frame already does (egui applies viewport commands
-  after the pass). Calling egui outside a pass was rejected: it relies on undocumented
-  egui behaviour. A window that has never had a frame has no facts to answer from (a reply
-  would invent a window of size zero), so its commands stay queued for its first frame;
-  the rest of a frameless pass still runs.
+- **The window-command drain is egui-free.** It reads a `ViewportFacts` value (read once per frame,
+  remembered for frameless passes) and appends `ViewportEffect`s instead of touching egui. In a
+  frame the effects are applied at once. Outside a frame the replies and GUI-state writes happen
+  immediately, and the effects queue (bounded) for the next frame, ahead of that frame's own, in
+  arrival order. A query after a queued effect sees the pre-effect state, as one inside a frame
+  already does (egui applies viewport commands after the pass). Calling egui outside a pass was
+  rejected: it relies on undocumented egui behaviour. Stopping a pane's drain at its first command
+  that needs egui was rejected too: shells set the title at every prompt, so most replies would have
+  stayed stuck. A window that has never had a frame has no facts to answer from (a reply would
+  invent a window of size zero), so its commands stay queued for its first frame; the rest of a
+  frameless pass still runs.
 - **What a window that is not shown cannot wait for is applied at once.** The last title
   a frameless drain produced is set on the OS window through the windowing layer
   (`WindowHandle::set_title`) as well as queued, so egui's own record is brought in line by
@@ -1630,11 +1633,12 @@ The alternate screen keeps its strict `rows.len() == height` invariant and top-a
 ## Kitty Keyboard: Raw-Key Delivery and the Transition Rule (Task 114)
 
 egui's `Key` enum has no variant for keypad operators, media keys, or Print/Pause/Menu; winit's
-`KeyCode` carries them all. `Handler::window_event` in `freminal-windowing` intercepts only that blocked
-physical-key set and calls `App::on_raw_key_event`; egui-winit stays the translator for every other key.
-A raw-winit-primary rewrite was rejected as far larger and riskier (Task 137 revisits that choice). The
-GUI does not encode in the callback: it queues onto `PerWindowState.pending_raw_keys` and drains in
-`update()`, where the active pane's super state, keyboard-mode snapshot and input funnel are in scope.
+`KeyCode` carries them all. `Handler::window_event` in `freminal-windowing` intercepts only that
+blocked physical-key set and calls `App::on_raw_key_event`; egui-winit stays the translator for
+every other key. A raw-winit-primary rewrite was rejected as far larger and riskier; Task 137 kept
+that boundary and added a per-key record beside egui's events. The GUI does not encode in the
+callback: it queues onto `PerWindowState.pending_raw_keys` and drains in `update()`, where the
+active pane's super state, keyboard-mode snapshot and input funnel are in scope.
 
 The protocol reports **transitions; it does not diff state.** Rules for any lock-key or modifier work:
 
@@ -2127,50 +2131,7 @@ keeps its cursor-quad-last invariant, which makes the cursor-only patch offset s
 - Result: a 200-line burst at capacity fell from 4.39 ms to ~118 us; eviction no longer scales with
   retained rows. `sustained-output` became 8.9 ms/s versus 19.2 and 37.5.
 
-### GUI anchors follow reflows through a bounded log
-
-The `ReflowRemap` above fixes the emulator's own references, but the GUI also holds row numbers
-outside it: the selection's endpoints, the last click, the context-menu cell, the selection an
-in-flight copy will clear, and the copy request itself. A width change renumbers every row, so each
-of these must be translated or it names different text.
-
-- **A log, not the latest remap.** The snapshot carries a `ReflowLog`: each reflow is stamped with a
-  generation, and the GUI translates its anchors through every entry newer than the generation it last
-  applied. Handing over only the latest remap loses a reflow whenever the GUI skips snapshots (many
-  are published per frame) or a hidden tab is not drawn. Composing the remaps into one was rejected:
-  it needs new composition code over every row and still has to know how far the GUI has got, which
-  the generation already tells it.
-- **An empty log costs a snapshot no reference-count traffic.** The snapshot carries the newest
-  generation as a plain value (`reflow_latest`) and the log itself only while it holds entries
-  (`Option<Arc<ReflowLog>>`). In steady state (nothing reflowed, or everything acknowledged) there is
-  no `Arc` to clone, so every snapshot build avoids an atomic increment and its matching decrement;
-  cloning it unconditionally measured as a regression of several percent on every clean
-  `build_snapshot` path. While a reflow is unacknowledged the clean path measured about 8% slower
-  (about 105 to 113 ns, `build_snapshot_80x24_clean_pending_reflow`); the acknowledged steady state
-  measured within about 2 to 4% of the baseline from before the log. Consumers ask `TerminalSnapshot::reflow_since`, which answers `Current` from the generation alone
-  and reports a gap for a consumer that is behind with no log to translate through.
-- **Acknowledged on the input channel.** After applying, the GUI sends `InputEvent::ReflowApplied`,
-  and the PTY thread prunes the log through that generation. Riding the same channel as resizes keeps
-  the acknowledgement ordered with the reflows it answers. A copy request carries the generation its
-  row numbers are in, and the PTY thread translates it through any later reflow before extracting, so
-  a resize between forming and serving a copy does not change the text.
-- **Bounded.** The log holds at most `MAX_REFLOW_LOG_ENTRIES`, whether or not anything is
-  acknowledged, so the PTY side stays bounded when the GUI never answers (a window that is not
-  drawing). A GUI that falls behind the oldest entry gets a gap and drops its anchors; dropping is
-  always safe, translating through an incomplete chain is not.
-- **Every pane, every frame, hidden tabs included.** A hidden tab's PTY thread still reflows when the
-  window resizes, so waiting until the tab is shown could find its reflows already dropped. The common
-  frame has no reflow: one snapshot load and one generation comparison per pane
-  (`hidden_sizing/follow_reflows/steady/16x4`).
-- **A reflow is not a content change.** The content-changed selection auto-clear is skipped on the
-  frame that first draws a reflowed pane, because the translated selection still names the same text.
-  Text rewritten after that frame clears the selection as before.
-- **Past-the-end rows keep their distance.** An anchor beyond the last row (Select All in a young
-  terminal, a click below the text) has no text to follow; `ReflowRemap::follow_cell` keeps its
-  distance from the end of the rows.
-- **A block selection follows its corners, not its rectangle.** Each of the two corners follows its
-  own cell, so after a re-wrap the rectangle between them covers different text; a rectangle has no
-  reflow-invariant meaning, and following the corners is the chosen behaviour.
+Task 159 extended this to the GUI's own anchors; see "GUI Anchors Follow Reflows (Task 159)".
 
 ### Benchmark-validity cautions
 
@@ -2178,6 +2139,290 @@ of these must be translated or it names different text.
   make Freminal paint almost nothing. `sustained-output-varying` (`seq n n+199`) removes that effect;
   Freminal still used the least CPU and GPU of the three.
 - An OSC 133 workload only exercises blocks if the marks carry freminal's `freminal=1;fid=` parameters.
+
+---
+
+## Unicode Width and Segmentation (Task 134)
+
+Ordinary text is split into cells exactly per the kitty text-sizing spec's algorithm ("The
+algorithm for splitting text into cells"). An application predicts where the cursor lands from
+that algorithm, so a terminal that splits differently desynchronises the cursor. The rule tables
+and per-rule behaviour are in `KITTY_PROTOCOL_REFERENCE.md`, "Splitting text into cells"; the
+version policy is in the `freminal-unicode-tables` skill.
+
+### Positional, per code point, no anchor state
+
+- Each code point is handled against the _previous cell_: the cell at `x - 1` on the cursor's row,
+  the last column when pending-wrap, or the last cell of the row above at the start column of a row
+  that soft-wrapped into this one. Under DECLRMM the start column is the left margin, and a cursor
+  there on a row that did not soft-wrap (a hard line break) has no previous cell; see
+  `KITTY_PROTOCOL_REFERENCE.md`, "Splitting text into cells", difference 3.
+- Nothing remembers "the last cell written". Clusters therefore continue across reads and across an
+  SGR, and cursor motion needs no reset. Segmenting inside one `Data` chunk was the original defect:
+  a mark, VS16, ZWJ tail or SARA AM arriving in a later read became its own cell.
+- A stored `TChar::Space` (erased or written) is a previous cell; only positions past the row's
+  stored cells have none. This differs from kitty and is intentional: freminal cannot tell an erased
+  cell from a written space without a new representation, and attaching is the safer result.
+- Under DECLRMM the soft-wrap start column is the left margin. Column 0 outside the margins has no
+  previous cell, because text never wraps to it (the spec and kitty are silent; kitty has no
+  margins).
+
+### One replaceable module; tables generated, not wrapped
+
+- `freminal-common/src/buffer_states/unicode_cells/` owns every Unicode decision: code point width,
+  discarded code points, the UAX #29 boundary, the VS15 / VS16 / SARA AM effects, the 256-byte cell
+  cap, lossy decode, and the segmenter. Nothing else calls `unicode-segmentation`; the upstream
+  algorithm is volatile, hence one module.
+- Widths come from tables generated by `cargo xtask unicode-tables` from vendored UCD files. The
+  output is committed, and a drift test regenerates it in memory and asserts byte equality.
+- _Rejected: wrapping `unicode-width`._ Measured against the spec's rules at Unicode 17, 5,531 of
+  1,111,933 code points disagreed (lone regional indicators, 438 marks, 4,054 non-marks given 0,
+  `U+17D8` given 3, 1,027 code points unassigned at 17 but wide at 18), and `UnicodeWidthStr`
+  applies script-ligature rules. Overrides plus a mark table would be larger and less auditable than
+  a standalone table of about 462 ranges. _Also rejected:_ `unicode-properties` (Unicode 18) and
+  `unicode-general-category` (Unicode 16, misses 42 marks).
+- Width follows the spec's priority order: regional indicators 2; East Asian `W` / `F` 2;
+  emoji-sequence leads 2; marks (`M*`, `Cf`, emoji modifiers) 0; everything else 1. A cell is never
+  wider than 2 (`CellWidth { Single, Double }`).
+- VS16 widens only when the cell's text ends in a `Basic_Emoji ... FE0F` code point; VS15 narrows
+  only when it ends in a `Basic_Emoji`. The sets come from `emoji-sequences.txt`, not
+  `emoji-variation-sequences.txt`, which would widen the keycap bases (`#` + FE0F stays 1). Both
+  selectors test the last code point, per the spec.
+- Two deliberate width differences from kitty (the full list is in `KITTY_PROTOCOL_REFERENCE.md`):
+  `U+1160` and `U+FFA0` are width 1 per the spec text (kitty's generator gives 0); VS15 after a mark
+  keeps two columns, because the last code point is the mark (kitty tests the base).
+- `unicode-segmentation`'s `GraphemeCursor` misses the boundary after a Prepend character when the
+  next code point is handed over alone, so the cell's last code point is handed over together with
+  the new one, pinned by a test. All 766 `GraphemeBreakTest.txt` vectors pass. A test requires the
+  tables' Unicode version to equal the segmentation crate's.
+
+### Width is stored once, on the cell
+
+- `Cell` carries `role: CellRole` and `width_source: WidthSource { Natural, Explicit }`. The enum
+  replaced an `is_wide_head` / `is_wide_continuation` bool pair that could represent an impossible
+  state. `Explicit` is what OSC 66 `w=` sets, and the VS / SARA AM rules leave it alone.
+- The snapshot carries `visible_widths` parallel to `visible_chars`; the row cache stores widths as
+  wide-head indices, so an all-narrow row allocates nothing; the search corpus carries the same
+  widths. Every GUI-side recompute was deleted, and `unicode-width` left the workspace.
+- A cell's stored width, not anything recomputed from its text, is what a row lays out.
+
+### Long clusters: a per-pane cluster table, `TChar` stays `Copy`
+
+- `TChar` is 16 bytes: tag, 14 inline bytes, length. Cell text over 14 bytes is
+  `TChar::Cluster(ClusterId)`, an id into a per-pane, append-only, deduplicated table shared by both
+  screens, read by a snapshot through a cheap view. The natural width is packed into the id's top
+  three bits, so code that writes cells without the tables (REP, DECALN) needs none. The table never
+  shrinks; RIS keeps it, because snapshot-side holders of ids outlive RIS.
+- Caps: 256 bytes per cell, 1 MiB of cluster text per table, 65,536 entries (the entry cap binds for
+  15- and 16-byte clusters). A full table costs 5–7 MiB per pane. Past a cap, new long clusters in
+  that pane are U+FFFD until it closes. Multicell text has its own budgets (Task 104).
+- Copy-on-write copies the entry list once per snapshot cycle while the table grows: O(n) per cycle,
+  bounded by the cap, accepted. Paged storage is `FUTURE_PLANS.md` B.17.
+- _Rejected: `TChar::Cluster(Arc<Box<str>>)`._ It removes `Copy`, and measured 2.5–5x on hot paths
+  (`bench_visible_flatten` +495%). _Also rejected: `Arc<str>`_, which makes `TChar` 24 bytes.
+
+### Ordinary-text conformance
+
+- _Invalid UTF-8_: each maximal subpart becomes one U+FFFD and the valid text either side is kept
+  (the whole chunk used to be dropped). Truncated tails are held back for the next read.
+- _Discarded code points_ (never cells): NUL, `Cc` including the UTF-8 encodings of U+0080–9F, and
+  the 66 noncharacters. The unassigned C0 bytes are ignored in ground state; CAN and SUB still
+  cancel sequences.
+- _DECAWM off_: a cluster that does not fit is drawn at `limit - width` and the cursor ends
+  pending-wrap, so a wide cluster with one column left covers the last two. The old behaviour
+  discarded the rest of the text. xterm differs only by dropping a wide cluster that does not fit;
+  the spec and kitty are followed.
+- _Widening attach in the last column_ (DECAWM on): the old cell is blanked, the row is marked
+  soft-wrapped, and the widened cluster is written on the next row; with DECAWM off, or when no line
+  feed is possible, it is written over the last two columns with pending-wrap. The attach returns
+  what it actually stored (`AttachOutcome`), so REP repeats only what was drawn, at the width drawn.
+  An attach does not honour IRM: a widening VS16 overwrites the next cell, as kitty does.
+
+### Rendering whole clusters
+
+- The shaper receives every code point of a cell, width on the first and 0 on the rest, so column
+  arithmetic is unchanged. The first code point picks the face and the cluster is shaped as a unit.
+- Placement rule (spec-silent, chosen for grid integrity): a cell's first glyph is always drawn; a
+  further colour glyph never is, so an unfused ZWJ sequence shows its first component; a further
+  non-colour glyph is drawn only if its pen position is strictly inside the cell's columns. Drawing
+  the parts side by side spilled into neighbouring cells.
+- Glyphs are clipped to the cell's vertical extent, so tall stacked marks lose their tops. A program
+  that needs the room uses OSC 66 `s=2` (Task 104).
+- ASCII runs are hashed as length-prefixed byte slices: a per-`TChar` dispatch was latency-bound on
+  the hasher's dependent multiply chain.
+
+### Benchmark method
+
+The gate was 5% on hot-path groups, confirmed on re-run on a quiet machine, with the base
+re-captured beside the change and identical sample settings on both sides. These findings recur:
+
+- _glibc's dynamic trim threshold._ Benchmarks that drop and rebuild a `Buffer` every iteration
+  measure the allocator as well as the code: glibc raises the threshold to the largest chunk freed
+  so far. Shrinking `TChar` from 18 to 16 bytes made the largest chunk smaller (9.97 against
+  10.49 MB), so each drop trimmed and re-faulted the heap: `insert_chunks_1000_combining` read
+  +25–28% at equal instructions, page faults 4.16 M → 8.32 M, against about 124 k for every build
+  with `MALLOC_TRIM_THRESHOLD_=2147483648`. Procedure: pin that value identically on both sides,
+  also run unpinned, and confirm the pin moves only the allocator-sensitive rows (a shift over 5% on
+  any other row means the pin may hide a change). See `PROFILING.md`, "Allocator-sensitive
+  benchmarks". It has no real-use effect: freminal trims only once per quiet settle after idle
+  compaction, sets no `mallopt` values, and no steady path frees and rebuilds a multi-megabyte
+  allocation.
+- _`iter_batched` drops its input inside the timed span._ Alt-screen leave spent about 85% of its
+  timed region in `Vec<Cell>` drop; such rows use `iter_batched_ref`. Instruction counts
+  (`perf stat -e instructions:u`, fixed iteration budget) are repeatable under load where wall time
+  is not.
+- _A store-forwarding stall._ Building an inline `TChar` on the stack (narrow stores) and moving it
+  into the vector (wide loads) stalled 76% of the hot closure's samples; the constructors write the
+  value in the vector's storage.
+- _`RowCacheEntry` is pinned at 152 bytes or less._ It is copied on every eviction and push; growing
+  it to 176 bytes cost 16% more bytes copied and 27% more L1 misses on `seq_200_burst`. Optional
+  fields are `Box<[T]>`, which allocates nothing when empty. A test pins the size.
+- Layout and allocator noise sits at 3–7% on some rows. Where instructions are equal or lower and
+  the sign flips with `GLIBC_TUNABLES`, the cause is code layout or heap state and is not chased
+  (example: a byte-identical `shape_visible_cache_hit` whose start address mod 64 moved).
+- Result: `seq_200_burst` −11%, eviction rows −11% to −22%, dirty snapshots −17% to −42%. The one
+  real cost, the cluster shaping row (+24%, about 70% more code points shaped), is accepted.
+  Compacted scrollback memory fell about 6% from the 16-byte `TChar`.
+
+---
+
+## Kitty Graphics Protocol Conformance (Task 135)
+
+The spec decides behaviour; kitty's source is read for observable behaviour only, as a tie-breaker
+where the spec is silent (GPLv3: prose, no code). Every accepted difference is listed in
+"Documented differences from kitty (graphics)" in `KITTY_PROTOCOL_REFERENCE.md`; the reasons are
+here.
+
+### Replies
+
+- **No id, no reply.** A reply is built only when the client sent `i` or `I`; with neither, every
+  action is silent, errors included. Replying `i=0;...` (the old behaviour) told a client nothing
+  and polluted the input of programs that never asked.
+- **One typed error, one reply path.** `KittyGraphicsError` has one variant per wire code and its
+  `Display` is the wire text; a single reply function owns the `q` policy (`q>=1` drops `OK`,
+  `q>=2` drops errors). Reply strings used to be literals with `q` re-implemented at each site. Only
+  the code before the colon is contract.
+- **`i` and `I` together is `EINVAL`**, checked first on every action. For a chunked command the
+  first chunk's ids and `q` apply, replaced by the last chunk's `q` when non-zero.
+- **Parse errors in the control data stay silent**, as in kitty.
+- **Invented codes removed** (`EPERM`, `EIO`, `ENOTSUP`); `ENODATA`, `EFBIG`, `EBADPNG`, `ENOMEM`
+  (PNG over the dimension limit) and `ENOSPC` (frame pool) added. `EILSEQ` is not sent: a
+  continuation's target cannot vanish between chunks in this model.
+- **The host-medium collapse stays.** Every `t=f` / `t=t` / `t=s` failure, decode errors included,
+  answers one `EBADF`, so a remote party cannot tell "exists and readable" from "missing"
+  (`freminal-trust-boundary`). kitty reports a decode failure of a file it read as `EBADPNG`
+  (accepted divergence).
+
+### Image ids: two spaces separated by range
+
+Kitty client ids are the store keys `1..=u32::MAX`; the process-global counter used by sixel,
+iTerm2 and id-less kitty images starts at `2^32` (`FIRST_AUTO_IMAGE_ID`). A client `i=` can
+therefore never overwrite another protocol's image, and the store key equals the id the client
+sees. An `I`-only transmit takes the smallest unused client id in that store, so the echoed `i=` is
+always a `u32`.
+
+- _Rejected: a per-store `u64` allocator._ One pane's primary and alternate stores could hold the
+  same id, which the GUI could tell apart only by `Arc` address (an ABA hazard).
+- _Rejected: a client-id to internal-id map._ The placeholder path would have had to translate ids.
+- A re-transmit of an existing id frees the old image's placements, frames and animation state
+  before the new data is validated, so a failed re-transmit leaves the id gone (kitty's order).
+
+### Transmission and limits
+
+- **`a=q` runs the whole load** (consent, medium, `S` / `O`, inflate, decode, limits) and stores
+  nothing; a marked `t=t` file or `t=s` object is consumed as for a transmit.
+- **10,000 px per side** (`EINVAL` for raw formats; PNG is checked in its header through the
+  decoder's limits, `ENOMEM`, before any allocation).
+- **`f=100` is PNG only.** The decoder used to sniff GIF, JPEG and WebP too, which widened the
+  decoder surface reachable from terminal output.
+- **`o=z` inflates to at most the size the other keys imply**: `s*v*bpp` for raw (longer is
+  `EINVAL`, shorter `ENODATA`), `S` for PNG (the data cap when `S` is absent; kitty assumes 100 KB).
+  A compressed stream is not bounded by the pixel count, so a file read under `o=z` is bounded by
+  `S` and the file cap only.
+- **`S` / `O` for files**: nothing is allocated from `S` before the read confirms the bytes exist;
+  a short read or an offset at or past the end is the collapsed `EBADF`.
+- **Data cap 400 MiB**, kitty's 400,000,000 bytes; the difference is under 5% (accepted).
+- **Shared-memory names follow the spec**: with or without a leading `/`, passed unmodified to
+  `shm_open` (kitty restored this for sandboxed macOS clients). Empty, NUL, a `..` component and a
+  name over the platform maximum are refused; the `..` rule is defence in depth (accepted
+  divergence).
+- **Quotas.** Base images evict at 320 MiB (unplaced transient, unplaced persistent, then placed,
+  oldest first). Animation frames do not: kitty refuses a new frame with `ENOSPC`, so freminal does
+  too, and frame data never evicts other images.
+- **Indexed formats `f=8` / `f=16`** are stored as indices and resolved to RGBA by the GUI at upload
+  from the pane's current colours, re-uploaded when they change. Index 254 is ANSI blue (freminal
+  has no URL-hover colour). A cursor-colour change while a visible indexed image exists forces a
+  whole-pane rebuild; bounding it to the image quads was classified BOUNDABLE-WITH-WORK and
+  declined, because OSC 12 is rare and the signal is gated on indexed images.
+- **The `a=q,e=` feature query** reports only keys freminal supports, default-valued keys omitted.
+  `t=f` / `t=t` / `t=s` are reported only while `[security]` allows kitty file transmission
+  (truthful capability; kitty reports them unconditionally).
+
+### Host files
+
+- **Deleting a marked `t=t` file is attempted whenever the open succeeded**, whatever the read's
+  outcome (kitty's behaviour); not when policy refuses before the open or the open fails. The
+  attempt can fail and the file then stays: on Unix when `unlinkat` fails (for example the parent
+  directory is not writable) or the entry changed after the read, on Windows when `DELETE` access
+  is refused (below). A failed deletion is logged and does not affect the data already read.
+- **Windows** opens without delete-on-close (it cannot be withdrawn once the open succeeds),
+  rejects a non-regular or reparse-point handle, requires `GetFinalPathNameByHandleW` to equal the
+  canonical path exactly (case-sensitive on purpose: a false mismatch costs a refused read, a false
+  match could accept a swapped entry), then marks that same handle for deletion after the read. A
+  refused `DELETE` access falls back to a plain read that is never deleted. Unix is described under
+  "Security Defaults and Disclosure (Task 148)".
+
+### Animation
+
+- **Seek is a one-shot, not a sticky current frame.** `a=a,c=N` used to re-snap the GUI clock every
+  tick. Seeks, loop resets and frame deletions are one-shot events the tick consumes once;
+  deletions are a bounded history (8) replayed in order, past which the clock resets to frame 1.
+- Gapless frames are skipped in playback; a new frame without `z` gets 40 ms; playback advances one
+  gapful frame per tick with no wall-clock catch-up (kitty's scan advances one per scan).
+- `d=f` / `d=F` delete frame `r` and renumber later frames; deleting the root promotes frame 2.
+- Cost: the one-shot machinery first measured +28% on `image_animation_tick`. Borrowing the control
+  instead of copying it per image per tick, short-circuiting when no generation changed, and
+  computing gaps only when a frame is due brought it to +3%. The gap is not cached in the clock: a
+  stored gap can change with no generation change.
+
+### A dropped chunk must not leave a transfer receiving
+
+An oversize `_G` APC is dropped by the parser before the handler sees it, so a chunked transfer used
+to stay receiving and the next chunk was appended after a hole. Only the parser knows a drop
+happened, so it emits a payload-free `KittyGraphicsDropped` at the terminator; the handler answers
+`EFBIG` under the transfer's ids and `q` and swallows the tail. The same applies to a `DCS tmux;`
+wrapper over its cap and to a payload dropped for tmux nesting depth. The detectors scan a bounded
+prefix (4096 bytes) and replay it through a parser seeded with the S8C1T / DECANM state in force,
+so they report a drop exactly where the real parser would have run the chunk.
+
+### Window and cell size
+
+- `CSI 14 t` is the pane's **text area** (`rows*cell_h` by `cols*cell_w`), answered on the PTY
+  thread so it precedes a following DA1. `CSI 14;2 t` and `CSI 15 t` are the window and screen in
+  **physical** pixels, answered by the GUI. The parse table used to be reversed and answered in egui
+  points.
+- `TIOCGWINSZ` pixel size is always `cols*cell_w` by `rows*cell_h`; a dimension over `u16::MAX` is
+  sent as 0 rather than failing the resize.
+- **The cell size is `Unknown` until the GUI's first resize** (`CellSizeKnowledge`): until then the
+  size reports, DECCOLM and the XTSMGRAPHICS sixel geometry answer 0 or their failure status rather
+  than computing from an invented 8x16. Image layout keeps the 8x16 fallback. Rejected: staying
+  silent until known, and answering from the placeholder.
+
+### Conformance and fuzzing
+
+`freminal-terminal-emulator/tests/kitty_graphics_conformance.rs` is written from the spec.
+Host-media limits are unreachable from raw-stream fuzzing under `--sandbox none`, because the stream
+chooses its own paths, so `terminal_state_host_media` builds the commands itself and names only
+files and shm objects inside a per-iteration private fixture; raw-byte path traversal is
+deliberately not fuzzed by it.
+
+### Codegen-only regressions
+
+Two `instanced_bg*` regressions (+20%, +8%) came from inlining flips, not new work: crate-level
+inlining of the colour conversion changed, and `f32::mul_add` compiles to a software `fmaf` on the
+target. The conversion is a private `#[inline]` core behind an `#[inline(never)]` public wrapper,
+and a run's colour is converted only when it changes. `suboptimal_flops` is a hard lint and
+`inline_always` is denied, so neither is suppressed.
 
 ---
 
@@ -2301,6 +2546,616 @@ deleting or re-transmitting the image leaves the text, which shows again under a
 placement. The image a cell shows is resolved when its row is flattened, from the row's own cells,
 so nothing remembers state across a cursor move and no handler state can go stale. The cost is a
 placeholder test per cell in `flatten_row`, kept to a first-variant check.
+
+### Layers and draw order
+
+`ImageLayer::from_z`: below `-1,073,741,824` is below cell backgrounds, other negative values are
+below text, `z >= 0` is above text. The order is base fill, background image, below-background
+images, cell backgrounds, below-text images, decorations, glyphs, above-text images, held in one
+function for both the full and the cursor-only path. Ties sort by `(z, image id, instance)`:
+freminal keeps the spec's "lower id" where kitty uses creation order.
+
+### Scrolling and erasing
+
+- Only index commands move placements (LF / IND, RI, SU, SD); IL and DL do not, as in kitty. With
+  margins, only a placement entirely inside the scrolled area moves; one moved partly out keeps a
+  permanent row clip, one moved wholly out is deleted.
+- Only ED 2, ED 3, RIS and entering `?1049` remove placements, after which ED 2 / 3 free every image
+  left with none.
+- A scroll that discards the top line (SU, or LF on the alternate screen) clips or removes an image
+  over it; kitty keeps it, because its SU feeds scrollback.
+
+### Relative placements
+
+Children are anchors resolved at flatten time, by parent _instance_, not by key: anchoring by key
+was the bug that let a child follow a re-created parent. Parent removal cascades and frees the
+cascaded children's images. `Q=0` takes the parent image's oldest placement (kitty's choice is hash
+order). A re-put that pushes descendants past depth 8 answers `ETOODEEP`, per the spec (kitty
+accepts and silently does not draw). A virtual parent's origin is the top-left of its placeholder
+runs in the extended window; a child whose placeholders left that window is not drawn (cost-bound,
+differs from kitty).
+
+### Placeholder resolution
+
+Contain-fit and centre in the virtual rectangle, always below text. Missing diacritics inherit from
+the cell to the left on the same row. Placement id 0 selects the newest virtual placement
+(deterministic; the spec allows any). A non-zero id with no match draws nothing, with no fallback to
+id 0. A placement split by a fold draws only its first contiguous part (documented limit).
+
+### Deletes are geometric, on the store
+
+Deletes never go through cells; positional targets use resolved positions and never match virtual
+placements. Lowercase frees image data only for images the client cannot name; uppercase frees when
+no placement remains; an image emptied by a cascade is freed either way. Accepted as implemented:
+`d=I` that matches nothing does not free the image, and `d=a` / `d=p` also select sixel and iTerm2
+placements.
+
+### Reflow and the cache
+
+A reflow drops a tall placement whose first shown row is gone or would land above row 0: moving the
+origin and raising the clip was rejected, because the clip cannot express the offset. The GPU cache
+holds one screen's textures at a time, so switching screens drops the other's.
+
+---
+
+## Keyboard Conformance: Key Identity and the Encoder (Task 137)
+
+The goal is that the bytes for every key event match the kitty keyboard spec for every flag
+combination, legacy mode included. The spec comes first; kitty's behaviour is the tie-breaker only
+where the spec is silent, read for behaviour with no code copied (GPLv3). xterm governs flag 0 and
+`modifyOtherKeys`. Wire-level detail is in `KITTY_PROTOCOL_REFERENCE.md` (keyboard section).
+
+### Key identity: stay on egui, add a side channel
+
+The fix needs identity egui does not carry: the logical key without modifiers, text with all
+modifiers, location, physical key and per-side modifiers.
+
+- _Rejected: widening the Task 114 raw-winit intercept to every key._ It would reverse Task 114 and
+  make the binding map, overlays, IME and text widgets depend on a hand-rolled translator.
+- _Chosen:_ egui-winit stays the translator. `freminal-windowing` builds a plain-data `KeyRecord`
+  for every `KeyboardInput` it forwards and delivers it through `App::on_key_record`. Windowing
+  reports what winit and egui-winit did and makes no input-policy decision. The Task 114
+  blocked-key intercept builds a record the same way (with no egui event).
+
+**Correlating records with egui events.** egui-winit's emission rules depend on private tables, on
+`allow_ime` and on clipboard contents, so a positional predictor desynchronises for good after one
+miss; matching by (key, pressed) is ambiguous within a frame; matching text by string fails because
+egui can take text from `logical_key.to_text()`. Windowing therefore measures the length of
+`RawInput::events` around each `on_window_event` call and stores per record the indices of the
+events it produced (`EmittedEvents`), plus an origin (`KeyOrigin`: physical or focus-synthesized).
+Every forwarded event gets a record, even one that produced nothing. Rejected as well: mirroring
+egui-winit's rules (drifts on every upgrade), building egui events ourselves (that is the raw-winit
+option), a FIFO with resync. The GUI takes the queue once per window per pass, before any early
+return. Records with no egui event (Hyper, Meta, AltGr, extra media and lock keys) are encoded
+straight from the record.
+
+**Per-side modifiers.** winit's per-side state is populated only on macOS, and elsewhere a modifier
+key's own event arrives before its `ModifiersChanged`, which caused stale modifier bits on
+modifier-key events. The window tracks sides from physical key events and uses `ModifiersChanged`
+only to clear a modifier whose aggregate is false, never to set a side.
+
+- A record carries the state after its own event. Focus loss clears everything; focus gain clears
+  nothing, because X11 and Windows replay synthetic presses.
+- `AltGraph` is not Alt: the aggregate Alt is false while AltGr is held on Windows and X11.
+- `ModifierSide::Unknown` means "held per the aggregate, side not observed" and counts as held
+  (Wayland, a Super held before focus). On macOS an aggregate held with no side named reports
+  `Unknown`, not the carried side.
+- Hyper and Meta are tracked from their own key events only; the aggregate never reports them.
+- The state is window-level and record-driven, which fixed three per-pane faults: an inactive pane
+  started stale, suppressor frames never updated it, and a Super held at focus-in was missed.
+
+### One mode-free event, encoded per destination
+
+`TerminalInput::to_payload` could not express modifiers on text keys or on Enter / Tab / Backspace /
+Escape, key identity (unshifted, shifted, base layout) or a pure-text event; extending it in place
+would have grown into the same thing with worse names. It was replaced by `KeyEvent` (identity,
+modifiers, event type, text, no mode state) plus `EncodeModes`, read from a pane's snapshot.
+Encoding is per destination, so broadcast input encodes each key under each target pane's own
+DECCKM, keypad mode, kitty flags, S8C1T and DECARM, with no new PTY channel.
+
+The harness is a shared vector table (about 720 vectors) with four lists: known deviations (each
+stores today's bytes, so a still-wrong change is visible), open, accepted divergences and
+unrepresentable (asserted, never skipped). A hand-written GUI model cannot track GUI fixes, so the
+GUI half runs on the real GUI path.
+
+### Rulings
+
+| Ruling | Decision                                                                                   | Reason                                                                                          |
+| ------ | ------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------- |
+| D1     | Legacy Ctrl+Shift+digit or punctuation sends `CSI <unshifted>;6u`.                         | The spec says "any other combination of modifiers"; kitty's shifted key loses Ctrl on Ctrl+#.   |
+| D2     | A text key's release under flag 2 without flag 8 is reported.                              | A release produces no text, and "report event types" says releases are reported (kitty too).    |
+| D3     | Modified Enter, Tab, Backspace under flag 1 use `CSI u`; unmodified keep legacy bytes.     | The exception exists so `reset` can be typed after a crash, which needs only unmodified keys.   |
+| D4     | NumLock on: the keypad sends its character even under DECKPAM; `?1035` reports set.        | xterm's default; `smkx` enables DECKPAM for every curses program, so SS3 broke numpad digits.   |
+| D5     | Pure text is `CSI 0;;<cps>u` under flags 8+16, raw UTF-8 under flag 8 alone.               | The spec names key 0 under flag 16 and is silent for 8 alone; the tie-breaker gives raw.        |
+| D6     | Lock keys report under flag 8, without lock bits.                                          | The events are required; the missing bit is the deviation every flag-8 key carries.             |
+| D7     | Legacy F13–F35, media, print and pause send `CSI u`.                                       | "Any key events not described … use the standard CSI u encoding."                               |
+| D8     | A lone Ctrl+V reaches the application; paste stays on `BindingMap`, Paste and macOS Cmd+V. | The windowing intercept was a hard-coded shortcut and broke vim visual-block and quoted-insert. |
+| D9     | Alt+key at `modifyOtherKeys` 1 is the ESC prefix; `CSI 27;3;<c>~` only at level 2.         | Matches what xterm sends, not its documentation.                                                |
+| D10    | Composed text (AltGr, macOS Option) uses the physical key's unshifted code.                | Key 0 is only for no key information, and press and release codes must match.                   |
+| D11    | IME is deferred to Task 88; the pure-text path is ready for it.                            | The terminal widget never enables IME, so no `Event::Ime` arrives.                              |
+| D12    | The `KeyEvent` encoder and the ratcheted harness above.                                    | See above.                                                                                      |
+| D13–14 | For a lone Ctrl+V off macOS, egui's clipboard shortcuts are off for that one event only.   | A global switch would also remove Ctrl+C/X/V from egui text fields.                             |
+| D15    | Ctrl+Shift+V does not paste into an egui text field; Ctrl+V does.                          | Bindings are suppressed under overlays (D8).                                                    |
+| D16    | The bound paste is one frame asynchronous; two in a frame keep the last guard mode.        | The paste is requested from windowing and injected as an event.                                 |
+| D17    | macOS Cmd+V chords paste as before, carrying the guard bypass as a `PasteGuardMode`.       | `BindingModifiers` has no Command.                                                              |
+| D18    | If the V-position key has a non-Latin logical key, the physical V counts as Ctrl+V.        | The base-layout rule.                                                                           |
+
+Windowing gained only mechanism for paste (a request, the one-event shortcut toggle, a shared
+clipboard read); the paste-guard policy stays in the GUI.
+
+### Other durable answers
+
+- Legacy Ctrl+`-` sends `-`: keys not in the spec's table are left untouched, and xterm agrees.
+- Flag 2 alone is non-legacy. The base-layout key is omitted when it equals the key; flag 4 alone
+  sends no alternates (spec over kitty); associated text is omitted for chords and releases.
+- Modified F3 is `CSI 13;m~`, because `CSI R` collides with the cursor position report.
+- Legacy Ctrl or Alt on a non-ASCII key follows kitty (spec silent): if the key's base-layout key is
+  ASCII that key is encoded (Ctrl+с on a Russian layout is `0x03`), otherwise `CSI <cp>;<m>u`.
+- VT52 mode encodes every key in the legacy family, 7-bit, ignoring kitty flags,
+  `modifyOtherKeys` and `?7727`.
+- Under a kitty flag, a text-producing keypad operator sends its character, not `CSI u`.
+- Not deliverable: ISO_LEVEL5_SHIFT and MEDIA_REVERSE (winit has no key) and the lock bits (Task
+  189).
+- Broadcast: a typed key or paste fans out to the tab's running panes, each encoded or bracketed
+  from its own snapshot; the paste guard asks once; mouse reports are not broadcast; a held pane is
+  never a destination (Task 159).
+
+### Testability limits that shaped the design
+
+`App::update` cannot run headless (`WindowHandle` needs a live event loop, and `update` touches the
+GL context eagerly), so the pass prologue is a `PerWindowState` method and the terminal widget's
+`show` runs headless. `winit::KeyEvent` cannot be constructed, so the tracker and record builder are
+pure functions over plain data behind a thin untested `from_winit`.
+
+---
+
+## macOS Option as Alt (Task 152)
+
+`[keyboard] macos_option_as_alt = "none" | "left" | "right" | "both"` (default `none`), as kitty
+and Ghostty offer. The mechanism is winit's native Option-as-Alt, not a base key carried through
+windowing.
+
+- _Why not the base key._ winit's macOS key-without-modifiers comes from `UCKeyTranslate` with
+  modifiers 0, so it drops Shift too and Option+Shift+b would send `ESC b`; kitty and Ghostty send
+  `ESC B`. winit's `set_option_as_alt` rebuilds the event with Shift kept and Option dropped, before
+  dead-key handling, so the text is already the base character.
+- _Split._ Windowing owns mechanism (its own `OptionAsAlt` type and
+  `WindowHandle::set_option_as_alt`, a no-op off macOS). The GUI owns policy: terminal windows get
+  the configured value at creation and on every config apply; the Settings window always gets none,
+  so its text fields compose.
+- _The GUI's ESC-prefix rule matches winit's exactly_, so they cannot disagree: `Left` needs the Alt
+  side Left or Both, `Right` needs Right or Both, `Both` any side, `None` never; `Unknown` matches
+  neither single side; Ctrl or Cmd held means no prefix and composed text.
+- Dead keys and IME on the non-Alt side are untouched by construction. Elsewhere Alt is always the
+  prefix; AltGr and Ctrl+Alt never are.
+- Known difference: Ctrl+Option or Cmd+Option loses the Alt bit under the kitty flags, because one
+  modifier set feeds every encoding. Whether to change that, and the unrun macOS checklist, are Task
+  212.
+
+---
+
+## Cursor-Trail Damage (Task 153)
+
+The rule is in "Damage Model (Task 124)": cursor damage is the quad actually drawn, old and new.
+Task 153 made it hold with the cursor trail.
+
+- **Draw and damage read one record.** `CursorQuadRect` is the pixel rect built from the quad
+  builders' own origin and x-scale and kept on the pane's render cache. _Drawn_ means the builder
+  emitted vertices. A second coordinate transform for damage was rejected: that is how the bound
+  drifted from the animated quad.
+- **The glide's last step must be drawn.** When the animation converges (under 0.01 cell) it snaps
+  to the target. A change of the _visual_ position counts as a cursor-state change, so the snap
+  frame takes the cursor-only path; keying on the real position left the quad up to about 0.2 px
+  short until the next cursor change.
+- **The pixel test needs a faithful negative control.** The old bug is modelled as the real cursor
+  jumping to the glide's target while the quad glides toward it. Modelling it as the integer part of
+  the animated position hid the bug, because full-width row runs happened to cover every quad.
+- **Cost.** Two cell rects instead of a row run cost nothing once written into one pre-sized buffer
+  (`cursor_only_steady_glide` 18.5 → 13.8 ns); a first version doubled it through a reallocation.
+  Gate a refactor against the old arm's real work, or the comparison flatters the branch.
+
+---
+
+## xdg-terminal-exec and Which Pane Runs the Command (Task 154)
+
+Launchers pass a key's flag whenever the desktop key is present, so each `X-TerminalArg*` key lands
+with its flag; a key without its flag fails every launch. Values not ending in `=` are separate
+arguments and launchers place options before `-e`; parse tests cover both forms and that order.
+
+### `--app-id`
+
+Applies to every terminal window the process opens (a launcher-opened app is one window group),
+from one function with fallback `freminal` (also for an empty value); there is no config field. The
+Settings window keeps `freminal-settings`: it is not a terminal window, and compositor rules
+written for it keep working.
+
+### A command-line command runs only in the startup pane
+
+Every spawn used to read the command-line command, so new tabs, splits, New Window and every layout
+leaf re-ran `freminal btop`, ignoring `--shell`, config and a leaf's `shell`. kitty and Alacritty
+open the shell there.
+
+- The program is a named choice (`PaneProgram::{Shell, Command}`). One function, keyed by
+  `PaneSpawnSite` (`Startup`, `StartupLayoutFirstPane`, `LayoutPane`, `NewTab`, `Split`,
+  `NewWindow`), yields the program and the exit policy for every spawn. A bare default would let a
+  new tab inherit the command or `--hold`.
+- **`--layout` positionals are layout variables, not a command:** `$1`, `$2` as `LAYOUT_FORMAT.md`
+  documents. Layout leaves never receive the command; each runs its own `shell`. `--layout` with
+  `-e` is a parse error (a layout has no single command pane). Keeping the old "command in every
+  leaf" was rejected.
+- A command-line command skips a configured `[startup] layout`, as it already skipped session
+  restore, so `freminal -e btop` opens btop alone.
+
+### `--hold`
+
+- After the child exits the pane keeps its final output, gets a dim `[process exited with status N]`
+  line (`with signal SIGTERM`; `[process exited]` when unknown) and accepts no input except a key
+  that closes it, as foot and Alacritty do. It never starts a shell (kitty's `--hold` drops to a
+  prompt).
+- It applies to the pane running the command or, with no command, the first pane of the first tab
+  of the first window (including a layout's or restored session's first pane).
+- The line is local output fed to the emulator after the final drain, preceded by CAN, SGR 0,
+  `ESC ( B` and SI so a program that left a charset or SGR state cannot corrupt it. Nothing is
+  written to the PTY.
+- The exit status comes from the child watcher; the vendored `portable-pty` gained
+  `ExitStatus::signal_number` because it kept only the `strsignal` text.
+- The PTY thread owns the emulator and posts the final snapshot and a held death; the GUI decides
+  closing. The thread keeps serving resize, scroll, theme, search and selection.
+- `PaneLife::gate_input` is the one gate: any key, text or paste that would reach the program closes
+  the pane; freminal's own bindings are matched first. Mouse reports and focus events are dropped
+  without closing. A held pane is treated as legacy keyboard and mouse-tracking off, so a key
+  release or a modifier press cannot close it before a shortcut completes, and local selection
+  works.
+- A held pane's reaped child pid is cleared, so new tabs and session saves never read the working
+  directory of a reused pid. A child that closes its PTY but keeps running shows `[process exited]`
+  after a bounded wait (documented limit).
+
+---
+
+## Every Display Change Gets a Frame (Task 155)
+
+An audit enumerated every path that changes what a frame draws and how that frame gets scheduled.
+The reported bug, a zoom taking up to 500 ms to show, was one case of four shared causes; each got a
+structural fix, not a per-call-site patch.
+
+### How frames were lost
+
+- A frame that consumed egui input gets two implicit follow-ups (probed at egui 0.37: delay 0, 0,
+  then none). Every key and menu action is applied _after_ the pane and chrome draw, so it was shown
+  only by that implicit follow-up, which nothing in freminal requested.
+- The windowing scheduler turned that follow-up into 500 ms: its "suppressed pointer" flag was
+  _assigned_ on every pointer event, so a suppressed `CursorMoved` between the key and the frame
+  re-set it.
+- A single min-merged deadline slot per window dropped any later deadline whenever an earlier frame
+  ran.
+- Shared producers (toasts, shader hot-reload, history loaders) changed state no window was told
+  about.
+
+### Windowing: no lost deadlines
+
+- **`InputSinceFrame`** classifies input since the last frame and only moves toward "real input"
+  until a frame consumes it; it replaced the assigned flag.
+- **`RepaintSchedule`** keeps every requested deadline across earlier frames, with "next frame"
+  requests kept apart from at-or-after deadlines. Deadlines within 16 ms collapse into a group
+  anchored on its _first_ member (chained merging delayed the first without bound), capped at 8.
+  Accepted cost: a debounced Settings field can cost one extra Settings-window frame per keystroke,
+  bounded by the cap. Idle frame counts are unchanged.
+
+### GUI: one owner for post-draw frames
+
+- **`FollowUpFrame`** on the per-window state is raised by everything applied after the draw (action
+  dispatch, only when an action changed something; tab and menu actions; paste; pane focus; layout
+  application; the OSC 99 wake; the shader hand-off) and flushed as one repaint request at the end
+  of `update()`.
+- The window-command drain stays after the tab bar draws, because size reports read the central
+  panel's geometry; a drain that changes tab-visible state requests a follow-up instead.
+- **Shared producers wake their displays.** The toast stack records "changed since drained"
+  (`ToastChange`) and every terminal window is woken once per change, since every window draws every
+  toast. Shader hot-reload wakes the windows it hands a shader to; history loaders wake through
+  `RepaintProxy`; toast fades wake at the next fade or hold boundary, polling every 250 ms while
+  settled.
+- **The pointer-motion gate uses the hover resolver itself.** The widget publishes its hover targets
+  (gutter strip, fold placeholders, OSC 22 shape) and the gate calls the same resolution the cursor
+  icon uses, so the two cannot drift. A hand-maintained trigger list was the cause of the gap.
+- **Time-based emulator state is armed by the PTY thread.** The idle wake delay is the earliest of
+  the compaction cadence (only with a backlog), the progress and the synchronized-update deadlines,
+  re-armed after each snapshot; a no-repaint publish whose build changed time-based state is
+  upgraded to a wake.
+- **Copy is asynchronous (`CopyTracker`).** The GUI used to block 100 ms on the selection reply; on
+  timeout it copied nothing and the late reply was pasted by the _next_ copy. The GUI now counts
+  outstanding requests and completes on the last reply. Replies carry no id, and adding one would
+  have changed `InputEvent` in the emulator crate, so the reply channel is unbounded (bounded in
+  practice by user-initiated copies). A 2 s timeout toasts "Copy failed".
+- **`echo_off` is stored before the read is announced**, so a frame never sees new bytes with the
+  old echo state.
+
+### Zoom entry points
+
+Window-menu Zoom In / Out / Reset dispatch the same `KeyAction`s and show the bound shortcut.
+Ctrl-alone plus the wheel zooms one step per notch (pixel deltas accumulate, at most 10 steps per
+event) and is consumed: never reported to the application, never scrolled, also while search is
+open.
+
+### A repaint requested is not a repaint presented
+
+Each newly found display change was given a damage classification (`freminal-damage-model`):
+
+- Background-image opacity, fit and a queued clear are pane content changes (BOUNDABLE-NOW).
+  `BackgroundImagePresence::{Absent, Configured, Clearing}` lets an absent pane read nothing; a
+  cache-based "presence changed" rule was rejected because a skipped-draw frame could apply a load
+  unobserved and leave a later clear undetected.
+- Moved chrome (menu, tab bar, central and pane rects as drawn) is a layout change (GLOBAL); pane
+  rects catch a keyboard-resized divider that leaves the PTY grid unchanged.
+- Closing a popup was `FrameDamage::None`, because "overlay open" was a level; the open-popup set is
+  now diffed frame to frame. A cleared bell flash and the recording dot are chrome signals too.
+- **Exact comparison, not change counters.** The sampled chrome fields are written from a dozen
+  places; counters could not be proven complete, and a missed writer under-reports damage. The live
+  values are compared to the previous snapshot in place, destructured without `..` so a new field
+  fails to compile until it is compared.
+
+### Smaller decisions
+
+- Toggle Menu Bar is session-only, so Settings Apply cannot save it.
+- OS dark-mode detection reads egui's system theme, never `Visuals::dark_mode`, which freminal
+  itself sets from the palette.
+- The dirty-decision benchmark regressed +14% after a refactor, not from new logic: a larger
+  function lost the inlining of a per-frame map build that ran even for an empty image store.
+  Comparing in place removed the allocation. Read the profile before trimming the logic you wrote.
+
+---
+
+## Steady-Load CPU: Diagnose, Then Fix (Task 156)
+
+Task 156 found and removed CPU freminal spent against Ghostty and WezTerm on steady workloads (a
+full-screen program refreshing itself, a spinner, a status line). The method is in
+`PROFILING.md`; the harness is `assets/profiling/parity/` (`run-matrix.sh steady`, `latency`,
+`capture-steady.sh`). This section keeps what the measurements decided.
+
+### The report did not reproduce; the gap was elsewhere
+
+The trigger was an eyeball reading of about 0.3% for btop against 0.0% for the peers. Measured
+on the same laptop, freminal was already the lowest of the three (6.83 ms/s against WezTerm 8.75
+and Ghostty 11.92); btop's per-process figure is a share of all 16 threads, so 0.3% was about
+7x what freminal used. The harness found a different, real gap instead: small updates (spinner,
+status line, `watch`), where freminal spent 1.5–1.7x WezTerm's CPU and woke about 2.2x as often
+per frame.
+
+Measure frames and wakeups, not only CPU. Per update the spinner cost about 17 wakeups (WezTerm
+8.2) and drew about twice as many frames as updates. Parser and buffer cost were minor (the PTY
+consumer was about 3% of samples); egui's per-frame pass was about 48%, chrome about 27% of it.
+
+### Ranked causes
+
+1. **A second, empty frame after every update.** A new snapshot requested a 16 ms follow-up
+   repaint that found nothing new, resolved to `FrameDamage::None`, and still ran the whole egui
+   pass: half of all frames. Removing it cut process instructions by 31%. The PTY thread's own
+   wake already pairs every snapshot with a frame, so the per-pane repaint decision
+   (`pane_repaint_need`) now asks only for the text-blink tick and the cursor-blink period.
+   Invariant: a snapshot published while a frame is running is drawn by the next wake.
+2. **egui-winit's clipboard worker** shared winit's Wayland connection, so every compositor
+   event batch woke it and the main thread: about 6 of 17 wakes per update. See "Clipboard
+   option space" below; the design that replaced it is "Freminal-Owned Clipboard (Task 160)".
+3. **Chrome laid out every frame.** Not fixed: a chrome cache was tried and deleted in Task 124;
+   halving the frames halves the chrome passes.
+4. **The whole pane re-shaped on every drawn frame.** Fixed for shaping only (below). Per-row
+   instance rebuild stays refuted (Task 125).
+5. **The deferred frame:** a PTY request armed a plain 16 ms timer, one extra wake and up to 16 ms
+   of latency.
+6. **The idle compaction tick**, re-armed after every update with nothing to compact, with two
+   full scrollback scans each time.
+7. **Background-tab output:** each hidden update cost a full egui pass that resolved to `None`,
+   about 55% of a visible spinner's cost, for nothing presented.
+
+### What was changed
+
+**PTY-requested frames are paced from the monitor, with a 4 ms coalescing window.** The obvious
+fix for cause 5 (`max(now, last_frame + 16 ms)`) was built and rejected: the old 16 ms deferral
+was also what coalesced a chunked redraw into one frame (btop writes its redraw from two threads
+about 12–13 ms apart), so removing it raised frames (btop 31 → 45 per 30 s; sustained output
++14%). Adopted: a PTY frame is due at `max(now + 4 ms, last_frame_start + monitor_interval)`,
+the interval from the window's monitor refresh rate clamped to 30–240 Hz (60 Hz fallback). egui's
+own delays, pointer scheduling and the watchdog keep their 16 ms floor. Accepted cost: btop +0.5
+frames/s. On the flood it raised presented frames from 61 to 144/s at flat CPU. The refresh rate
+is cached and refreshed on geometry events, so a rate change on the same monitor is seen at the
+next move, resize or scale change.
+
+**The idle compaction tick arms only on evidence:** a backlog left by the previous tick, a change
+in the scrollback extent (oldest retained row and first visible row) in either direction, a
+reshape, or a read of scrollback. The first visible row moves backwards when the window grows and
+a width reflow renumbers forward, so the signal is direction-agnostic. An owed trim cannot be
+stranded, because only a tick that did work sets the trim debt.
+
+**Shaping skips re-hashing lines that cannot have changed.** `shape_visible` keys each line by
+`LineKey`: the row's logical number, its content epoch and a digest of its text-sizing blocks. The
+epoch is kept only when the row renders identically and stamps are never reused, so no snapshot
+field was needed. A key match reuses the cached run; a mismatch falls back to the content hash,
+which stays the authority. Lines with no stable key (placeholders, search overlays) always hash.
+Measured: `shape_visible_cache_hit` −85%, `identical_redraw` −94%, `partial_dirty_200x50` −29%. It
+does not help a program that rewrites most lines (btop); see "Full-Redraw Shaping Cost (Task 162)".
+
+**The glyph cache is keyed and bounded.** It uses `foldhash` with a per-process seed, so a program
+choosing code points cannot predict collisions, at near-Fx speed (unkeyed Fx was rejected).
+foldhash does not claim full HashDoS resistance, so a cap bounds the map: `GLYPH_CACHE_CAP` =
+65,536 entries (about 4 MiB; a CJK-heavy session uses about 20k), cleared at the cap. The cache
+is terminal-controlled, so it must have a cap (`freminal-trust-boundary`).
+
+**A hidden pane's plain output posts no repaint.** `PaneVisibility { Shown, Hidden }` lives in an
+atomic the GUI syncs from the active tab. The PTY thread skips the repaint request only when the
+pane is hidden, the wake is plain output (no window commands or events, no time-driven repaint)
+and the echo state has not changed (the tab bar draws the password lock from it). Snapshots are
+always published. A hidden spinner went from 3.3 wakes per update to 0.7/s total. **Ordering is
+load-bearing:** the PTY thread publishes, then reads visibility; the GUI stores `Shown` before it
+loads any pane snapshot and requests a follow-up frame when it reveals a pane; both sides are
+`SeqCst`. Otherwise a publish can land after a frame loaded the old snapshot, with no wake to draw
+it. Replies, window commands, a child exit and hidden-sizing answers still wake (Tasks 155, 157).
+
+**Swap damage reports the rect list; drawing stays on the box.** The swap is given this frame's
+rects united with the buffer-age history's (a safe over-report), capped at 16 rects, above which
+it reports the box. Clear, clip, draw and `PresentRegion` stay on one bounding box
+(`freminal-damage-model`).
+
+**Hidden-tab sizing allocates nothing per frame.** Tree visitors replace `Vec` walks; the steady
+check returns early only when geometry, cell size and the walked targets are unchanged (split
+ratios have no generation counter, so grids are computed). A hidden tab with its own zoom is
+measured with `FontManager::cell_size_at` (memoised, no atlas work). A one-tab idle window skips
+the work entirely (13.9 → 3.6 ns).
+
+**The tab-bar lock is chrome damage**, folded into the tab-title change; before, a frame whose
+only change was a lock could resolve to `None`.
+
+**Wayland ETOOMANYREFS: freminal does not raise `RLIMIT_NOFILE`.** winit exits on any Wayland
+flush error. The cause was other programs holding the user's in-flight `SCM_RIGHTS` fds at the
+per-user limit (a stuck input-sharing tool and hundreds of stale portal sockets). Raising the limit
+would paper over a broken system. Instead, after an event-loop failure, `fd_passing_probe` sends one
+fd over a fresh socketpair (safe `sendmsg`, no `unsafe`) and on ETOOMANYREFS reports an actionable
+error. The parity harness got matching desktop guards (see `agents.md`, "Performance parity
+harness").
+
+### Clipboard option space
+
+The worker polls winit's display fd because it must track focus, serials and selection offers
+continuously, so idle wakes are inherent to any second thread on that fd. winit exposes no
+connection, queue or serial, so any clipboard on its connection needs one `unsafe`. Mutter sends no
+selection to a data device bound while the client already has focus, which rules out a lazily
+started worker on GNOME. Rejected: arboard only (GNOME falls back to the XWayland clipboard, and
+PRIMARY needs data-control); an own connection with core protocols (no focus or serial, so copies
+are dropped); a lazy worker. A data-control hybrid shipped here (about 17 → 9 wakes per update) and
+was replaced by Task 160's main-thread guest clipboard. Terminal-text PRIMARY was never implemented
+on either backend; it was a missing feature, added by Task 161.
+
+### Refuted or declined levers
+
+- **Multi-rect drawing** (scissored passes or a stencil): 600–900 lines at medium-high risk, since
+  one egui clip cannot express disjoint rects and translucent primitives would double-blend. Rects
+  are already full-width row runs, so the box only ever costs vertical space; the CPU rebuild, not
+  the box, dominated.
+- **Plain `max(now, last + 16 ms)` pacing:** raises frames (above).
+- **Raising `RLIMIT_NOFILE`:** declined (above).
+- **A chrome layout cache:** deleted in Task 124, not reintroduced.
+- **A second btop frame each second** is not a freminal bug: btop writes the clock and the data
+  redraw from two threads.
+
+### Results, and benchmark rules
+
+At 144 Hz, 3 × 30 s medians: CPU down 4–20% on every steady workload, wakeups down 31–68%. Against
+peers: below Ghostty everywhere but the flood; below WezTerm on idle, btop, htop, page scroll and
+sustained output; still above WezTerm on `watch` (+11%), status line (+73%) and spinner (+66%,
+4.9 against 2.95 ms/s); see `FUTURE_PLANS.md` B.29. Keystroke latency 2.36 ms median against
+WezTerm 0.34 and Ghostty 7.4; 2.1 ms of it, echo arrival to frame commit, is unattributed.
+
+- Gate every hot-crate change on its own capture before the next: a new module and a `nix`
+  feature flag moved shaping by 8–15% with no shaping code changed.
+- Shaping rows and `damage_decision/bounded_scattered_rows` are code-layout sensitive (12.5 M
+  against 232 M L1 icache misses for the same work). Settle them with alternated runs of the base
+  and head bench binaries, never one Criterion comparison.
+- The idle-tick groups are bimodal on the desktop, and `render_terminal_text_bursty` reads high
+  only in Criterion's baseline-comparison mode; gate both from alternated direct runs.
+- Keystroke latency is measured from the client's own log (key press to the first buffer commit at
+  or after the echo's PTY read), which excludes compositor and scan-out time.
+
+---
+
+## Hidden Tabs Are Kept at Their Real Size (Task 158)
+
+The first switch to a background tab flashed a reflow: panes started from a 100x100 model, spawned
+at the whole window's grid, and only the active tab was ever resized. The fix is structural and
+GUI-side.
+
+- **The emulator starts at the spawn size** (`TerminalState::with_size`) and records the spawn cell
+  size as reported, so a hidden pane answers the size reports correctly before any resize. The
+  spawn grid seeds the last-sent size, so a pane already at its size gets no redundant `SIGWINCH`.
+- **One pane-grid function**, free of egui, serves active and hidden panes.
+- **Settle, then batch.** The active tab follows a resize live. Hidden panes retarget after a 150 ms
+  settle (restarted on each change), so a pane reflows once per drag however long it lasts, then
+  dispatch K at a time, K being half the cores clamped to 1–8. A pane completes when its published
+  snapshot reports the target grid (the snapshot wakes the GUI; no polling) or after a 1 s timeout
+  (DECCOLM, a held synchronized update or a dead PTY never report). The queue is
+  most-recently-shown first; switching to a queued tab takes it out of the queue and the live path
+  resizes it that frame. A tab switch that changes only the hidden set does not restart the settle.
+- **The batch budget is app-wide.** A per-window K would multiply reflow threads by the window
+  count. The frameless pass (Task 157) releases a hidden window's finished or timed-out resizes, so
+  they cannot hold slots.
+- **Startup sizing waits for a stable layout.** Chrome heights are known only after the first frame,
+  so hidden tabs are sized on the first frame whose geometry equals the previous one (normally frame
+  2), with a settle fallback if it never stabilises.
+- **Per-tab zoom.** A hidden tab is measured at its active pane's font size through
+  `FontManager::cell_size_at` (memoised, no atlas work), and the cell size is stored per tab: per
+  target cost +10%.
+- **A steady frame allocates nothing.** The check walks the layout with visitors and compares to
+  the stored key; grids are computed rather than keyed on pane id, because split ratios have no
+  generation counter.
+- Runtime layout loads spawn at the window's grid, not 100x100.
+- Per-site spawn choices are named functions pinned by tests, because `NewWindow` and `Startup`
+  spawn inside the window-creation callback.
+
+---
+
+## GUI Anchors Follow Reflows (Task 159)
+
+The emulator's own references follow a width reflow through `ReflowRemap` (see "Performance Parity
+and the `RowStore` (Task 125)"). The GUI also holds row numbers outside it: the selection's
+endpoints and its held copy, the last click, the context-menu cell, and an in-flight copy request.
+A width change renumbers every row, so each must be translated or it names different text. The
+general rules are in the `freminal-row-addressing` skill.
+
+- **A log, not the latest remap.** The snapshot carries a `ReflowLog`: each reflow is stamped with a
+  generation, and the GUI translates its anchors through every entry newer than the generation it
+  last applied. Handing over only the latest remap loses a reflow whenever the GUI skips snapshots
+  (many are published per frame) or a hidden tab is not drawn. Composing the remaps into one was
+  rejected: it needs new composition code over every row and still has to know how far the GUI has
+  got, which the generation already tells it.
+- **An empty log costs a snapshot no reference-count traffic.** The snapshot carries the newest
+  generation as a plain value (`reflow_latest`) and the log itself only while it holds entries
+  (`Option<Arc<ReflowLog>>`). In steady state (nothing reflowed, or everything acknowledged) there
+  is no `Arc` to clone, so every snapshot build avoids an atomic increment and its matching
+  decrement; cloning it unconditionally measured as a regression of several percent on every clean
+  `build_snapshot` path. While a reflow is unacknowledged the clean path measured about 8% slower
+  (about 105 to 113 ns, `build_snapshot_80x24_clean_pending_reflow`); the acknowledged steady state
+  measured within about 2 to 4% of the baseline from before the log. Consumers ask
+  `TerminalSnapshot::reflow_since`, which answers `Current` from the generation alone and reports a
+  gap for a consumer that is behind with no log to translate through.
+- **Acknowledged on the input channel.** After applying, the GUI sends `InputEvent::ReflowApplied`,
+  and the PTY thread prunes the log through that generation. Riding the same channel as resizes
+  keeps the acknowledgement ordered with the reflows it answers. A copy request carries the
+  generation its row numbers are in, and the PTY thread translates it through any later reflow
+  before extracting, so a resize between forming and serving a copy does not change the text.
+- **Bounded.** The log holds at most `MAX_REFLOW_LOG_ENTRIES`, whether or not anything is
+  acknowledged, so the PTY side stays bounded when the GUI never answers (a window that is not
+  drawing). A GUI that falls behind the oldest entry gets a gap and drops its anchors; dropping is
+  always safe, translating through an incomplete chain is not.
+- **Every pane, every frame, hidden tabs included.** A hidden tab's PTY thread still reflows when
+  the window resizes, so waiting until the tab is shown could find its reflows already dropped. The
+  common frame has no reflow: one snapshot load and one generation comparison per pane
+  (`hidden_sizing/follow_reflows/steady/16x4`).
+- **A reflow is not a content change.** The content-changed selection auto-clear is skipped on the
+  frame that first draws a reflowed pane, because the translated selection still names the same
+  text. Text rewritten after that frame clears the selection as before.
+- **Past-the-end rows keep their distance.** An anchor beyond the last row (Select All in a young
+  terminal, a click below the text) has no text to follow; `ReflowRemap::follow_cell` keeps its
+  distance from the end of the rows.
+- **A block selection follows its corners, not its rectangle.** Each of the two corners follows its
+  own cell, so after a re-wrap the rectangle between them covers different text; a rectangle has no
+  reflow-invariant meaning, and following the corners is the chosen behaviour.
+- **What is not translated.** Search matches are dropped and the search corpus refresh is made due
+  (one in-flight reply may still be shown for a frame). The render cache's previous selection, the
+  hover and gutter caches, folded blocks (keyed by block id) and copy-command-output are not row
+  anchors and are left alone.
+- **A gap clears.** An anchor whose cell was evicted, or a consumer behind the oldest log entry
+  (the log holds 8), drops the anchor; an in-flight copy with a gap extracts nothing.
+- **The frameless pass follows reflows too** (Task 157), or a window that gets no frames never
+  translates its anchors. The order of the three follow sites within `App::update` is held by
+  comments only (accepted).
+- **Sizing runs once before drawing.** Hidden-pane sizing is one phase before the drawing loop; the
+  order of shown and hidden panes is not observable, because the active tab is never a hidden
+  target.
+- **Copying a soft-wrapped line** joins its rows without a newline and trims only at a hard line end
+  (block selection unchanged). Accepted ambiguities: a row one column short before a wide glyph
+  copies with no space, and a row wrapped inside DECSLRM margins pads to the full row width.
+- **A selection's shape crosses the GUI→PTY channel as `SelectionShape`**, not a bool.
+- **Broadcast skips panes whose child has exited** (`PaneLife::takes_broadcast_input`); a held pane
+  closes only from input aimed at it.
+- Benchmark fixtures acknowledge their setup reflow, and one row measures a pending reflow, so the
+  clean `build_snapshot` rows stay comparable.
 
 ---
 
@@ -3669,7 +4524,7 @@ assumption A16 in `EGUI_UPGRADE_ASSUMPTIONS.md`, guarded by the live test `cargo
 
 ### What was removed
 
-The earlier hybrid (Task 156.19) and everything it needed are gone: the data-control probe and its
+The earlier hybrid (Task 156) and everything it needed are gone: the data-control probe and its
 `clipboard backend chosen` variants, hiding the Wayland display handle from egui-winit, the
 second-window paste workaround and `read_shared_clipboard`, the `wl-clipboard-rs` direct dependency
 (it remains in the graph only through arboard's `wayland-data-control`), and

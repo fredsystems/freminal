@@ -249,13 +249,13 @@ DECRARA is out of scope; kitty does not implement it.
   shows through. A replace blend for the fill would fix it but needs `blend_func` in the
   frozen GL facade; decide here alongside per-colour opacity.
 
-**Absorbs 136 D4 follow-up (user ruling 2026-12-06).** Task 136.16 makes freminal follow
+**Absorbs 136 D4 follow-up (user ruling 2026-12-06).** Task 136 made freminal follow
 kitty's `background_opacity` rule: below full opacity only default-background cells are
 translucent and every other background is opaque, with the base fill drawn only under
 default-background cells and outside the grid. kitty's exception list,
 `transparent_background_colors` (each colour translucent at its own `@alpha`, settable through
-OSC 21 `transparent_background_colorN`), is added here, on top of 136.16's per-cell base fill.
-Re-check the R18 note above against 136.16's per-cell fill before deciding on `blend_func`.
+OSC 21 `transparent_background_colorN`), is added here, on top of Task 136's per-cell base fill.
+Re-check the R18 note above against Task 136's per-cell fill before deciding on `blend_func`.
 
 **Re-audit additions (2026-12-18).**
 
