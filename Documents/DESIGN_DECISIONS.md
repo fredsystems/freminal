@@ -1064,15 +1064,15 @@ maintainer on 2026-12-21:
   otherwise leave every block open.
 - `err=` on a `D` follows the semantic-prompts proposal, and supersedes the
   earlier rule (a number is the exit code, an empty value is success, anything
-  else gives no code), which misread the proposal. A missing or empty `err=` is
-  success; any non-empty value, `0` and non-numeric text included, is a
-  failure; `err=` takes precedence over the positional code. A numeric value is
+  else gives no code), which misread the proposal. With `err=` present, an
+  empty value is success and any non-empty value, `0` and non-numeric text
+  included, is a failure; it overrides the number after `D`. A numeric value is
   shown as the exit code (`err=0` is a failure with code 0); a non-numeric one
   is a failure with no number. The block records this as a `FinishVerdict`
   beside `exit_code`, which stays "the number to show", and its status is
-  `FailedWithoutCode` when there is no number. Without `err=`, the positional
-  code works as before: a number is the code, and a missing or non-numeric one
-  gives no code and an unknown status.
+  `FailedWithoutCode` when there is no number. Without `err=`, the number after
+  `D` decides: `0` is success, another number a failure, and a missing or
+  non-numeric one gives no code and an unknown status.
 - `N` and `I` are recognised. Fresh-line behaviour (`L`, and `A` starting on a
   fresh line) is not implemented; it is in `FUTURE_PLANS.md` B.25.
 - Program status (OSC 7501) counts a primary `A` or `N` as a prompt start.

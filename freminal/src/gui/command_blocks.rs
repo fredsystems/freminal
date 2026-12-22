@@ -127,8 +127,9 @@ pub fn gutter_status_for_row(
 
 /// Whether a command block can be folded.
 ///
-/// Only finished blocks (those with an `end_row`) are foldable; a running
-/// block has no defined output range to collapse, so a gutter click on it
+/// Only blocks with an end row are foldable; a running block (or one
+/// finished on the alternate screen, which has none) has no defined output
+/// range to collapse, so a gutter click on it
 /// is a no-op (it still focuses the pane).  This mirrors the
 /// `command_start_row.is_some() && end_row.is_some()` guard used by the
 /// `FoldPreviousCommand` keybinding.

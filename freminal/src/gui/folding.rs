@@ -30,7 +30,7 @@
 //!   prompt and command line stay visible above the placeholder.
 //!   Shells that don't emit OSC 133 C fall back to `command_start_row`
 //!   (the pre-fix behaviour: command line is folded with the output).
-//! - Running blocks (`end_row.is_none()`) cannot be folded, matching the
+//! - Blocks with no end row (running ones, and ones finished on the alternate screen) cannot be folded, matching the
 //!   spec (`Documents/DESIGN_DECISIONS.md`, "Command Blocks,
 //!   Gutters and Fold").
 //! - Degenerate ranges where `start > end_row` are dropped.

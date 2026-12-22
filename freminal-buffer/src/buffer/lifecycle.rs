@@ -571,7 +571,8 @@ impl Buffer {
     /// block opened after it (nested inside it).
     ///
     /// The matched block takes `status` (a plain `Option<i32>` exit code
-    /// converts); the nested ones finish with no exit code.  Each gets `end_row` at the cursor's row number and
+    /// converts); the nested ones finish with no exit code.  Each gets
+    /// `end_row` at the cursor's row number and
     /// `finished_at = Some(SystemTime::now())`.
     ///
     /// Returns clones of every block finished, oldest first (so the handler

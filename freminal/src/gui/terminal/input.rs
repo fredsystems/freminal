@@ -470,7 +470,8 @@ pub(in crate::gui) const fn egui_mods_to_binding_mods(m: Modifiers) -> BindingMo
 ///    which is always *after* every completed block, so case 1 never
 ///    matches and this fallback is the path users actually exercise.
 ///
-/// Running blocks (`end_row.is_none()`) and blocks that never saw an OSC
+/// Blocks with no end row (running ones, and ones finished on the alternate
+/// screen) and blocks that never saw an OSC
 /// 133 `C` marker (`command_start_row.is_none()`) are not foldable and
 /// are excluded from both passes.
 ///
@@ -508,8 +509,8 @@ fn find_fold_target(snap: &TerminalSnapshot) -> Option<CommandBlockId> {
 /// command block, if both bounds are present.
 ///
 /// Blocks without an OSC 133 `C` marker (`output_start_row == None`) or
-/// still-running blocks (`end_row == None`) cannot have their output
-/// copied and return `None`.
+/// blocks with no end row (still running, or finished on the alternate screen)
+/// cannot have their output copied and return `None`.
 ///
 /// The bounds are buffer indices of the snapshot whose oldest retained row is
 /// numbered `row_base` (the block stores logical row numbers).
@@ -551,7 +552,7 @@ fn find_block_at_cursor(snap: &TerminalSnapshot) -> Option<&CommandBlock> {
 ///
 /// Used by the right-click "Copy Command Output" menu entry and by
 /// `CopyCommandOutputAtCursor` to map a visible row back to a block.
-/// Running blocks (no `end_row`) and blocks missing
+/// Blocks with no end row (running, or finished on the alternate screen) and blocks missing
 /// `command_start_row` are skipped. If multiple blocks cover the same
 /// row (which should not happen for well-formed OSC 133 streams), the
 /// first match in insertion order wins.

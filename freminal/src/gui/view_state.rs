@@ -1721,8 +1721,8 @@ impl ViewState {
         }
     }
 
-    /// Fold every completed block in `blocks`. Running blocks (those without
-    /// a recorded `end_row`) are skipped.
+    /// Fold every completed block in `blocks`. Blocks with no end row
+    /// (running ones, and ones finished on the alternate screen) are skipped.
     pub fn fold_all<'a, I>(&mut self, blocks: I)
     where
         I: IntoIterator<Item = &'a freminal_common::buffer_states::command_block::CommandBlock>,

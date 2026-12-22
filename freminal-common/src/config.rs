@@ -1495,8 +1495,8 @@ pub struct NotificationsConfig {
     /// - `{command}` — the command text (or `Command` if it scrolled out
     ///   of the buffer before extraction);
     /// - `{duration}` — human-readable elapsed time (e.g. `3s`, `2m15s`);
-    /// - `{exit_code}` — the numeric exit code, or `?` when the shell
-    ///   omitted it;
+    /// - `{exit_code}` — the numeric exit code, or `?` when there is no number
+    ///   (the shell omitted it, or reported a failure without one);
     /// - `{cwd}` — the working directory captured at prompt start, or an
     ///   empty string when unknown;
     /// - `{tab_name}` — the display name of the tab the command ran in.

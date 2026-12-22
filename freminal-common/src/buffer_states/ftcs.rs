@@ -412,8 +412,6 @@ fn marker_key(fields: &FtcsFields<'_>) -> Option<MarkerKey> {
     ))
 }
 
-/// The status a `D` marker reports.
-///
 /// The status a `D` marker reports, following the semantic-prompts proposal.
 ///
 /// An `err=` option takes precedence over the positional code: an empty value
@@ -635,6 +633,22 @@ mod tests {
             "D;aid=foo"
         );
         assert_eq!(
+            FtcsMarker::CommandFinished {
+                key: fk("foo"),
+                status: FinishStatus::Failed(0)
+            }
+            .to_string(),
+            "D;err=0;aid=foo"
+        );
+        assert_eq!(
+            FtcsMarker::CommandFinished {
+                key: fk("foo"),
+                status: FinishStatus::FailedNoCode
+            }
+            .to_string(),
+            "D;err=failed;aid=foo"
+        );
+        assert_eq!(
             FtcsMarker::PromptProperty(PromptKind::Right).to_string(),
             "P;k=r"
         );
@@ -677,6 +691,14 @@ mod tests {
             FtcsMarker::CommandFinished {
                 key: fk("freminal-6"),
                 status: FinishStatus::NoCode,
+            },
+            FtcsMarker::CommandFinished {
+                key: fk("freminal-7"),
+                status: FinishStatus::Failed(0),
+            },
+            FtcsMarker::CommandFinished {
+                key: fk("freminal-8"),
+                status: FinishStatus::FailedNoCode,
             },
             FtcsMarker::PromptProperty(PromptKind::Secondary),
             FtcsMarker::FreshLine,

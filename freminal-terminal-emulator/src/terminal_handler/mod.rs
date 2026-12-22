@@ -384,7 +384,9 @@ pub struct TerminalHandler {
     shell_histfile: Option<PathBuf>,
     /// Current FTCS (OSC 133) shell integration state.
     ftcs_state: FtcsState,
-    /// Exit code from the most recent `OSC 133 ; D [; exitcode]` marker.
+    /// The exit code number to show for the most recent `OSC 133 ; D` marker:
+    /// the number, not the outcome (`err=0` is `Some(0)` for a failure, a
+    /// non-numeric `err=` is `None`).  The outcome is the block's `status()`.
     last_exit_code: Option<i32>,
     /// The theme, the OSC 4 palette overrides, the OSC 10/11/12/17/19 dynamic
     /// overrides and the cached [`ResolvedColors`] derived from them.

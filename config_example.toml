@@ -581,7 +581,8 @@ limit = 10000
 # Template for the body of command-finished notifications.  Tokens:
 #   {command}   - the command text (or "Command" if it scrolled away)
 #   {duration}  - human-readable elapsed time (e.g. "3s", "2m15s")
-#   {exit_code} - the numeric exit code, or "?" if the shell omitted it
+#   {exit_code} - the numeric exit code, or "?" if there is no number (the
+#                 shell omitted it, or reported a failure without one)
 #   {cwd}       - the working directory at prompt start, or empty
 #   {tab_name}  - the display name of the tab the command ran in
 # Default: "{command} finished in {duration} (exit {exit_code})".

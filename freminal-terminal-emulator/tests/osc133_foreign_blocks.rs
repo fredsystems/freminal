@@ -436,3 +436,31 @@ fn a_secondary_prompt_with_no_open_block_creates_nothing() {
     rig.markers(&["A;k=s"]);
     assert_eq!(rig.statuses(), Vec::<CommandStatus>::new());
 }
+
+#[test]
+fn n_closing_a_nested_running_block_ends_its_running_claim_too() {
+    let mut rig = Rig::new();
+    rig.markers(&[
+        "A;aid=freminal-k1",
+        "C;aid=freminal-k1",
+        "A;aid=freminal-k2",
+        "C;aid=freminal-k2",
+    ]);
+
+    // `N` for the outer key implicitly closes it and the nested block.
+    rig.markers(&["N;aid=freminal-k1"]);
+    assert_eq!(
+        rig.statuses(),
+        vec![
+            CommandStatus::Unknown,
+            CommandStatus::Unknown,
+            CommandStatus::Running
+        ]
+    );
+    rig.set_mouse();
+
+    // The nested command ended with it: its own `D` has nothing to end.
+    rig.markers(&["D;0;aid=freminal-k2"]);
+
+    assert!(!rig.mouse_is_reset());
+}

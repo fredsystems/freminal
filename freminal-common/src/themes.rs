@@ -53,7 +53,7 @@ pub struct ThemePalette {
     pub gutter_success: Option<(u8, u8, u8)>,
 
     /// Command-block gutter color for a failed command (OSC 133 non-zero
-    /// exit code).  `None` falls back to the normal-red ANSI color
+    /// exit code, or a failure the shell reported through `err=`).  `None` falls back to the normal-red ANSI color
     /// (`ansi[1]`).  See [`ThemePalette::gutter_color_for`].
     pub gutter_failure: Option<(u8, u8, u8)>,
 

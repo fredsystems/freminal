@@ -49,7 +49,7 @@ if __freminal_should_init
     # body executes.  vendor_conf.d guarantees we're registered before user
     # themes (Tide, Starship, etc.) get a chance to install their own handlers.
     #
-    # fish emits no fish_preexec/fish_postexec for an empty or cancelled
+    # fish emits no fish_preexec/fish_postexec for an empty
     # command line, so the previous prompt's block would stay open and the next
     # A would look like a redraw.  When a prompt was already sent and no command
     # started since, close that block first with a D that has no exit code (the
