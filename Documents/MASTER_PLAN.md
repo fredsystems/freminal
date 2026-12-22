@@ -25,7 +25,7 @@ and plan document maintenance rules.
 | v0.11.1 | Correctness Fixes                        | (retired — see DESIGN_DECISIONS.md)                                   | 115–117                                                 | Complete    |
 | v0.12.0 | Scrollback Memory & Performance          | (retired — see DESIGN_DECISIONS.md)                                   | 118–125                                                 | Complete    |
 | v0.13.0 | Kitty: Foundations & Safety              | (retired — see DESIGN_DECISIONS.md)                                   | 126–132, 138–140, 147–151                               | Complete    |
-| v0.13.1 | Kitty: Shipped-Protocol Conformance      | `PLAN_VERSION_130_1.md`                                               | 134–137, 152–159                                        | Complete    |
+| v0.13.1 | Kitty: Shipped-Protocol Conformance      | (retired — see DESIGN_DECISIONS.md)                                   | 134–137, 152–159                                        | Complete    |
 | v0.13.2 | Clipboard, Changelog & Website           | `PLAN_VERSION_130_2.md`                                               | 19, 97, 160–179, 182–184                                | Complete    |
 | v0.13.3 | Kitty: Text Sizing, Transfer & Clipboard | (retired — see DESIGN_DECISIONS.md)                                   | 102–104, 133, 141, 146, 185–188, 195, 197, 198, 204–206 | Complete    |
 | v0.13.4 | Kitty: Drag & Drop                       | `PLAN_VERSION_130_4.md`                                               | 105, 142–145, 180, 181, 189–194, 196, 199–203, 207–215  | Planned     |
@@ -49,8 +49,7 @@ stub, and the full text stays in git history. v0.3.0–v0.12.0 and v0.13.3 have 
 
 **Tiered planning.** Per the `freminal-version-activation` skill, plan documents are written
 in two tiers. An activated version carries a **full per-subtask breakdown**, written against the
-current code (v0.13.1 is the latest, partly: its Phase 2 tasks are decomposed when Phase 2
-starts). v0.13.2 is fully activated: Tasks 160–169 and 171–173 were decomposed between 2026-12-10
+current code (`PLAN_VERSION_130_4.md` is the current example). v0.13.2 is fully activated: Tasks 160–169 and 171–173 were decomposed between 2026-12-10
 and 2026-12-12, Tasks 97, 170 and 174–179 on 2026-12-13 (Activation 2), Tasks 182 and 183 on
 2026-12-14, and Task 19 on 2026-12-14. On 2026-12-14 v0.13.2 was re-scoped to what `main` holds
 plus Task 19's freminal-side phases: Tasks 141 and 103 moved to v0.13.3, and 142–145, 180 and
@@ -254,10 +253,10 @@ into v0.14.0–v0.16.0 and v0.20.0) and remaining Category C housekeeping (Task 
 | 131 | Screen-Scoped State & Reset Lifecycle       | See `DESIGN_DECISIONS.md`                     | Complete    | Task 130.1-130.3 (foundation) |
 | 132 | Colour Foundation                           | See `DESIGN_DECISIONS.md`                     | Complete    | Task 126                      |
 | 133 | Shared Consent Prompt                       | See `DESIGN_DECISIONS.md`                     | Complete    | None                          |
-| 134 | Unicode Width & Segmentation Conformance    | `PLAN_VERSION_130_1.md` (Task 134)            | Complete    | None                          |
-| 135 | Graphics Protocol Conformance               | `PLAN_VERSION_130_1.md` (Task 135)            | Complete    | Tasks 126, 129–131            |
-| 136 | Graphics Placement Model & Z-Layers         | `PLAN_VERSION_130_1.md` (Task 136)            | Complete    | Tasks 134, 135 (part A)       |
-| 137 | Keyboard Protocol Conformance               | `PLAN_VERSION_130_1.md` (Task 137)            | Complete    | Tasks 128, 131; option (b)    |
+| 134 | Unicode Width & Segmentation Conformance    | See `DESIGN_DECISIONS.md`                     | Complete    | None                          |
+| 135 | Graphics Protocol Conformance               | See `DESIGN_DECISIONS.md`                     | Complete    | Tasks 126, 129–131            |
+| 136 | Graphics Placement Model & Z-Layers         | See `DESIGN_DECISIONS.md`                     | Complete    | Tasks 134, 135 (part A)       |
+| 137 | Keyboard Protocol Conformance               | See `DESIGN_DECISIONS.md`                     | Complete    | Tasks 128, 131; option (b)    |
 | 138 | Desktop Notifications (OSC 99) Conformance  | See `DESIGN_DECISIONS.md`                     | Complete    | Tasks 129, 130                |
 | 139 | Pointer Shapes (OSC 22) Completion          | See `DESIGN_DECISIONS.md`                     | Complete    | Tasks 129–131                 |
 | 140 | Underline & SGR Parity                      | See `DESIGN_DECISIONS.md`                     | Complete    | None                          |
@@ -328,14 +327,14 @@ into v0.14.0–v0.16.0 and v0.20.0) and remaining Category C housekeeping (Task 
 | 149 | zbus 6 Migration & Notification Backends    | See `DESIGN_DECISIONS.md`                     | Complete    | Task 138                      |
 | 150 | Desktop Notification Backend Extraction     | See `DESIGN_DECISIONS.md`                     | Complete    | Task 149                      |
 | 151 | Own TERM & Terminfo Distribution            | See `DESIGN_DECISIONS.md`                     | Complete    | Task 140                      |
-| 152 | macOS Option as Alt & Per-Side Alt          | `PLAN_VERSION_130_1.md` (Task 152)            | Complete    | Task 147; Tasks 137.3–137.4   |
-| 153 | Cursor-Trail Damage (#592)                  | `PLAN_VERSION_130_1.md` (Task 153)            | Complete    | Task 134 (merge order)        |
-| 154 | xdg-terminal-exec: --app-id, --hold (#593)  | `PLAN_VERSION_130_1.md` (Task 154)            | Complete    | `main` merged (#594, #595)    |
-| 155 | Missing-Repaint Audit & Fixes (#570)        | `PLAN_VERSION_130_1.md` (Task 155)            | Complete    | None                          |
-| 156 | Steady-Load CPU Diagnosis & Fixes           | `PLAN_VERSION_130_1.md` (Task 156)            | Complete    | None                          |
-| 157 | Replies While a Window Is Hidden            | `PLAN_VERSION_130_1.md` (Task 157)            | Complete    | Task 155                      |
-| 158 | Hidden-Tab Sizing (first-switch flash)      | `PLAN_VERSION_130_1.md` (Task 158)            | Complete    | Task 154 (shared files)       |
-| 159 | GUI Anchors Through Reflow                  | `PLAN_VERSION_130_1.md` (Task 159)            | Complete    | Task 158 (same lane)          |
+| 152 | macOS Option as Alt & Per-Side Alt          | See `DESIGN_DECISIONS.md`                     | Complete    | Task 147; Tasks 137.3–137.4   |
+| 153 | Cursor-Trail Damage (#592)                  | See `DESIGN_DECISIONS.md`                     | Complete    | Task 134 (merge order)        |
+| 154 | xdg-terminal-exec: --app-id, --hold (#593)  | See `DESIGN_DECISIONS.md`                     | Complete    | `main` merged (#594, #595)    |
+| 155 | Missing-Repaint Audit & Fixes (#570)        | See `DESIGN_DECISIONS.md`                     | Complete    | None                          |
+| 156 | Steady-Load CPU Diagnosis & Fixes           | See `DESIGN_DECISIONS.md`                     | Complete    | None                          |
+| 157 | Replies While a Window Is Hidden            | See `DESIGN_DECISIONS.md`                     | Complete    | Task 155                      |
+| 158 | Hidden-Tab Sizing (first-switch flash)      | See `DESIGN_DECISIONS.md`                     | Complete    | Task 154 (shared files)       |
+| 159 | GUI Anchors Through Reflow                  | See `DESIGN_DECISIONS.md`                     | Complete    | Task 158 (same lane)          |
 
 ---
 
@@ -600,7 +599,8 @@ decisions of the retired point-release plans, and the remaining `PLAN_VERSION_13
 for the per-task breakdowns and stubs. Tasks
 126–132, 138, 139, 140, 147, 148, 149, 150 and 151 are fully decomposed and complete. v0.13.1 was
 activated on 2026-11-21: Tasks 134, 135 (part A), 137.1–137.4 and 152 are decomposed; 136,
-135 part B and the rest of 137 are decomposed when its Phase 2 starts. Task 126 lands first (safety gate). Then Task 127 (#531) and
+135 part B and the rest of 137 were decomposed when its Phase 2 started (plan since retired;
+see `DESIGN_DECISIONS.md`). Task 126 lands first (safety gate). Then Task 127 (#531) and
 Task 128 (CSI dispatch foundation) run in parallel worktrees. The earlier breakdowns of
 Tasks 102–104 were superseded by enriched stubs after the audit found factual errors in them.
 Tasks 102 and 103 were originally planned for v0.12.0 and moved to v0.13.0 when v0.12.0 was
@@ -950,7 +950,7 @@ Update this section as tasks complete:
 | 140  | 2026-11-19 | 2026-11-19 | 140.1-140.5, C1-C6, two review passes; merged via PR #587 (`13f73832`)                                    |
 | 151  | 2026-11-19 | 2026-11-20 | 151.1-151.12, C1-C8, two review passes; merged via PR #588 (`2ee931b8`)                                   |
 | 147  | 2026-11-19 | 2026-11-20 | All subtasks + C1-C5, three review rounds; merged via PR #589 (`7cbaa865`)                                |
-| 134  | 2026-11-21 | 2026-12-06 | All subtasks + C1-C37; merged into v0.13.1-conformance (not yet on main)                                  |
+| 134  | 2026-11-21 | 2026-12-06 | All subtasks + C1-C37; merged into v0.13.1-conformance; on main in v0.13.1                                |
 | 135  | 2026-11-21 | 2026-12-08 | Part A 2026-11-23; part B (deletes) in Task 136; merged into v0.13.1                                      |
 | 137  | 2026-11-23 | 2026-12-07 | 137.1-137.26, C1-C18 (C7/C16 to 88, C17 152.C2, C18 159); merged to v0.13.1                               |
 | 155  | 2026-12-06 | 2026-12-06 | 155.1-155.2m, C1-C15, 16 review findings; merged into v0.13.1-conformance                                 |
@@ -960,7 +960,7 @@ Update this section as tasks complete:
 | 154  | 2026-12-06 | 2026-12-06 | 154.1-154.3 (+1b), C1; merged into v0.13.1-conformance (C2 to Task 158)                                   |
 | 158  | 2026-12-06 | 2026-12-07 | 158.1-158.9b, C1-C9 (C3/C8 to 156, C7/C9 to 159); merged into v0.13.1-conformance                         |
 | 157  | 2026-12-07 | 2026-12-07 | 157.1-157.5, C1-C3, review R1-R15; Hyprland check passed; merged to v0.13.1                               |
-| 159  | 2026-12-08 | 2026-12-08 | 159.1-159.8, C1-C5 (C5 to release seq.); 136.C16, 158.C7/C9, 137.C18; in v0.13.1                          |
+| 159  | 2026-12-08 | 2026-12-08 | 159.1-159.8, C1-C5 (C5 to B.31); 136.C16, 158.C7/C9, 137.C18; in v0.13.1                                  |
 | 156  | 2026-12-07 | 2026-12-10 | 156.1-156.20, C1-C22 (C8 to 161, C11/C17 to 162, C16 to 163); in v0.13.1                                  |
 | 164  | 2026-12-10 | 2026-12-11 | 164.1-164.6, C1-C5 (C4 to 166, C5 to 167); merged via PR #622 (`49698003`)                                |
 | 160  | 2026-12-10 | 2026-12-12 | 160.1-160.14, C1-C13; freminal-owned clipboard; PR #622 (`49698003`)                                      |
@@ -1014,7 +1014,6 @@ Update this section as tasks complete:
 - `Documents/LAYOUT_FORMAT.md` — Saved layout TOML format reference
 - `Documents/DECOUPLING_FRAMEWORK.md` — decision record for the egui main-window rewrite question (reopened, leaning against); not a plan document and not tracked in this file
 - `Documents/PLAN_VERSION_130.md` — v0.13.x "Kitty: Full Protocol Compliance" overview (audit, milestones, cross-milestone decisions)
-- `Documents/PLAN_VERSION_130_1.md` — v0.13.1 tasks (134–137, 152–159)
 - `Documents/PLAN_VERSION_130_2.md` — v0.13.2 "Clipboard, Changelog & Website" (97, 160–179, 182–184; Task 19 phases A and C)
 - `Documents/PLAN_VERSION_130_4.md` — v0.13.4 stubs (105, 142–145, 180, 181, 189, 193, 194, 196, 199–203, 207–215; kitty 1.0 watch 190–192); scope, lanes and 145 rulings 2026-12-21
 - `Documents/PLAN_VERSION_140.md` — v0.14.0 "Power-User Toolkit" (stubs, Tasks 78–83, 96)

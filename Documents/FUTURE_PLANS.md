@@ -335,7 +335,7 @@ fuzz or trust-boundary finding that drives it. **Scope:** Small to medium.
 
 ### B.18 — Notice an Echo Change That No Output Follows
 
-**Severity: Low** | **Reference: Task 155.C5(b)**
+**Severity: Low** | **Reference: Task 155 (`DESIGN_DECISIONS.md`, "Every Display Change Gets a Frame")**
 
 The PTY reader refreshes the `echo_off` flag (lock icon, hidden cursor) only after a read. A
 program that restores echo and then prints nothing (`sudo` or `ssh` before a silent command)
@@ -357,9 +357,9 @@ scrollback, a large paste, a font or size change (atlas rebuild and placement re
 layout, the first frame of a new tab or pane (GL programs and atlas built lazily), session
 restore, opening the Settings window, a big kitty image upload. Profile each (the
 `frame-profiling` feature, `perf` with frame-pointer builds as in Task 156), list every one over
-1 ms with its cause, and rank them. Task 156.17's per-phase frame-time breakdown is the starting
-point; it found isolated frames of 1.1–2.1 ms under an output flood and one 1.5 ms spinner frame
-(156.C17), each with a different dominant phase. **Trigger:** maintainer request, or a reported hitch. **Scope:** Medium (investigation);
+1 ms with its cause, and rank them. Task 156's per-phase frame-time breakdown is the starting
+point; it found isolated frames of 1.1–2.1 ms under an output flood and one 1.5 ms spinner frame,
+each with a different dominant phase. **Trigger:** maintainer request, or a reported hitch. **Scope:** Medium (investigation);
 fixes are scheduled per finding into a version, or left here.
 
 ---
@@ -506,6 +506,58 @@ Windows, because no Windows machine was available to those tasks and no CI job e
 
 **Trigger:** the first Windows manual run, which Task 88 (v0.16.0) needs for 137.C16 anyway; run
 this list in the same session and file any failure as a fix. **Scope:** Small (a manual run).
+
+---
+
+### B.29 — Steady-Load Residuals Against WezTerm
+
+**Severity: Low** | **Reference: Task 156 (`DESIGN_DECISIONS.md`, "Steady-Load CPU")**
+
+After Task 156, freminal is below Ghostty on every steady workload except the flood, but still
+above WezTerm on small updates: `watch` +11%, a status line +73%, a spinner +66% (4.9 against
+2.95 ms/s). Left open when the task closed:
+
+- the egui chrome pass (menu and tab bar) is laid out on every drawn frame, about a quarter of
+  the per-frame pass; the earlier chrome cache was deleted in Task 124, so a fresh design is
+  needed;
+- of the 2.36 ms keystroke latency (WezTerm 0.34 ms), 2.1 ms from the echo's PTY read to the
+  frame commit is unattributed;
+- the pointer-motion workload (`run-matrix.sh pointer-screen`) was never run against the peers
+  (skipped by maintainer ruling); its per-event cost runs with no frame.
+
+**Trigger:** a user report of small-update CPU or typing latency, or a chrome-layout design.
+**Scope:** Medium (investigation first; each lever gated on the parity harness).
+
+---
+
+### B.30 — Skip the Previous-Cell Lookup for Plain ASCII Runs
+
+**Severity: Low** | **Reference: Task 134 (`DESIGN_DECISIONS.md`, "Unicode Width and
+Segmentation")**
+
+Each `Data` chunk looks up the previous cell once, because a new code point may continue its
+cluster. Deferring the lookup past the first code point is unsafe (a Prepend cell continues with
+ASCII), so the remaining idea is a per-row "all cells ASCII" summary that would let a plain run
+skip the lookup. It is a representation change and was not taken while the hot paths were already
+faster than their base. **Trigger:** a profile showing the lookup on a text-heavy path. **Scope:**
+Small to Medium (a row summary kept in step by every cell writer, gated on the parser and buffer
+benchmarks).
+
+---
+
+### B.31 — `fuzz-replay` Once Failed to Find `target/debug/xtask`
+
+**Severity: Low** | **Reference: Task 159 (seen once, 2026-12-08)**
+
+One `nix develop .#fuzz --command cargo xtask fuzz-replay` run failed with ENOENT on
+`target/debug/xtask` and passed on re-run. The suspected cause, unconfirmed, is the `default` and
+`fuzz` dev shells building the same xtask binary with different toolchains into one target
+directory, so one shell's build replaces the binary while the other runs it. ENOENT on exec
+also fits a binary whose ELF interpreter is missing in the other shell. **Trigger:** a second
+occurrence. **Approach:** reproduce by alternating the two shells' `cargo xtask` runs in one
+checkout; if confirmed, give the `fuzz` shell its own `CARGO_TARGET_DIR` for xtask
+(`flake-dev-shell-discipline`). Per `flaky-tests-are-bugs`, a recurrence is root-caused, not
+retried. **Scope:** Small.
 
 ---
 
