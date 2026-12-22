@@ -2065,6 +2065,33 @@ no BCE concept page. Fragment `changelog.d/declrmm-full-width-scroll.toml` (fixe
 
 #### 213.7 — Reviews and full gates
 
+**Done (2026-12-22).** Reviews:
+
+- **Spec conformance** (xterm `xtermScroll`, `scrollInMargins`, `RevScroll`, `InsertLine`,
+  `DeleteLine`, `ScrnInsertLine`, `ScrnDeleteLine`): no blocking finding; every path picks
+  xterm's scroll. R1–R4, R6–R8 (entry and changelog wording, test gaps) fixed in 213.8; R5 is
+  213.C4 (Task 142).
+- **Adversarial:** R1 (reflow deleted a blank cleared by IL/DL/SU), R2 (213.C5), R3 (an
+  untested `can_line_feed_from_cursor_row`) and nits R4–R9 fixed in 213.8.
+- **Re-review of 213.8:** R1 (NEL tested the margins after its carriage return) and R2 (a widen
+  from outside the margins stopped wrapping) fixed; R4 is 213.C6 (Task 194). Confirmation pass:
+  no blocking or should-fix finding; nits N1 (`MarginColumn` and `cursor_margin_column` back to
+  private) and N2 (a NEL case with the left margin at column 1) fixed in `48fa8f25`.
+
+Fuzzing: a 300 s `multicell_ops` run pinned to one core after 213.6 (354,872 runs, cov 10274,
+ft 45797, no finding) and another on the final commit (see the task's final report);
+`fuzz-replay` all 19 targets ok. No seed added: every fixed path is reached by the existing
+corpus through `Buffer` (DECLRMM, DECSLRM, DECSTBM, scrolls, IL/DL, NEL, autowrap).
+
+Timed runs (`buffer_row_bench`, `taskset -c 10`, `setarch -R`, alternating base/HEAD rounds,
+CPU PSI `avg10` below 2; medians of rounds 1–4, round 5 dropped at PSI 6.9):
+`bench_cursor_ops/cup_then_data_24x80` +1.3%, `bench_lf_heavy_bce` +1.3%,
+`bench_region_scroll/{alt_lf,lf,wrap}_at_region_bottom` −3.8%, −4.8%, −2.1%,
+`bench_region_scroll_declrmm/*` −1.5% to +0.8%. `bench_lf_heavy/lf_4100_times` is bimodal on
+both trees (about 0.82 ms or 3.4 ms per run, independent of the code; 213.C7); eight more
+alternating rounds of that ID alone, round 7 dropped at PSI 9.0: base median 3.521 ms, HEAD
+3.476 ms (−1.3%). No ID regresses past 15%.
+
 - A spec-conformance review (xterm `xtermScroll`, `scrollInMargins`, `InsertLine`,
   `DeleteLine`, `ScrnInsertLine`, `ScrnDeleteLine`) and an adversarial review of the branch
   diff. Every finding is fixed or becomes a numbered cleanup entry with a home.
@@ -2199,6 +2226,24 @@ the landing prediction and the advance, so the widen lands at the left margin as
     mode.
   - **Scheduling:** Task 194 (pending-wrap cursor state), next in Lane A, which reworks where
     the wrap column and the pending wrap sit.
+
+- **213.C7 — `bench_lf_heavy/lf_4100_times` is bimodal.**
+  - **Surface:** found in 213.7's timed runs. On the base tree and on HEAD alike a run lands at
+    about 0.82 ms or about 3.4 ms (4×), whichever the run hits, with the code unchanged;
+    `bench_lf_heavy_bce`, the same workload with a background colour, is stable at 0.85 ms.
+  - **Impact:** a median over a few rounds can show a large swing with no code change, so the
+    ID cannot gate on its own. Pre-existing; a measurement problem, not a code regression
+    (callgrind `lf_full` is flat).
+  - **Scope of fix:** the benchmark (`freminal-buffer/benches/buffer_row_bench.rs`,
+    `bench_lf_heavy`), possibly its setup (`iter_batched` with `SmallInput` and a fresh
+    `Buffer::new(80, 24)` growing to 4,100 rows).
+  - **Approach:** find which mode is the outlier (allocator growth, page faults or transparent
+    huge pages on the row store's growth are the first suspects; compare with
+    `bench_lf_heavy_bce`), then make the setup deterministic, for example by reserving or by
+    `LargeInput`.
+  - **Verification:** ten alternating runs land in one mode.
+  - **Scheduling:** Task 194 (next in Lane A), whose line-feed and wrap changes gate on this
+    ID; fix it before relying on it there.
 
 ### Cross-lane notes (Task 213)
 
