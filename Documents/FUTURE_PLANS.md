@@ -747,6 +747,21 @@ on the content it was on. **Trigger:** the next task that adds `multicell_ops` o
 (Tasks 193 and 220 are expected to), or a remap bug in either. **Scope:** Small (`fuzz/` only;
 seeds add golden lines, existing lines unchanged).
 
+### B.54 — The VT420 Rectangle Set, and DA1 Feature 28
+
+**Severity: Low** | **Reference: Task 143 (cleanup entry 143.C1)**
+
+DA1 feature 28 ("rectangular editing" in xterm's control sequences) means the whole VT420
+rectangle set: DECCRA (`CSI … $ v`), DECERA (`$ z`), DECFRA (`$ x`), DECSERA (`$ {`), DECCARA,
+DECRARA (`$ t`) and DECSACE. freminal implements DECCARA and DECSACE only, and DECRARA is not
+planned, so 28 is not advertised; a capability answer must be truthful.
+
+**Approach:** reuse DECCARA's rectangle resolution (origin mode, margins, clamping) and its
+extent walker. DECFRA and DECERA follow xterm's `ScrnFillRectangle` / `ScrnWipeRectangle`,
+including the wide-glyph repair at the rectangle's edges; DECSERA honours DECSCA. Then add 28
+to the DA1 reply and its pinned tests. **Trigger:** a maintainer decision to implement the set
+(DECRARA would need to be scoped in). **Scope:** Medium (buffer, parser, docs, fuzzing).
+
 ---
 
 ### A.2 — Split Panes

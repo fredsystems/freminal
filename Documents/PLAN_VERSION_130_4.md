@@ -815,17 +815,16 @@ win every disagreement with kitty; each kitty difference is listed as a known di
   continuation alike, exactly when its head's column is in the extent (xterm changes per column
   and draws a wide glyph with its head's attributes; kitty also draws a wide glyph's text with
   its first cell's attributes). Keeps one tag per glyph.
-
-### Open questions (Task 143)
-
-- **Q143.1 — text-sizing blocks.** A block draws each row with that row's `dx == 0` cell's
-  tag. (a) Per row: a block's row changes, all its cells alike, exactly when that row's
-  `dx == 0` cell is in the extent; rows of the block outside the extent keep their attributes.
-  This is R143.10 applied per row, closest to kitty (per cell), and never touches a row outside
-  the extent. (b) The whole block changes when its top-left cell is in the extent, rows outside
-  the extent included. (c) The whole block changes only when it lies wholly inside. Recommended:
-  (a).
-- **Q143.2 — a FUTURE_PLANS number** (B.54 onward) for 143.C1.
+- **R143.11 (orchestrator, Q143.1 (a)): text-sizing blocks, per row.** A block's row changes,
+  all its cells alike, exactly when that row's leftmost block cell (`dx == 0`) is in the
+  extent; rows of the block outside the extent keep their attributes. No spec covers blocks;
+  this never touches a row outside the extent and is R143.10 applied per row. Tests cut a
+  block vertically and horizontally in both extents, and the result holds through reflow.
+- **R143.12 (orchestrator): stored blanks are bounded.** Rectangle mode stores default blanks
+  only up to the rectangle's right edge, which is at most the screen width, and only on rows
+  of the visible window: a row never grows past the screen width, and no scrollback row is
+  touched. A test runs a full-screen rectangle on an empty screen and checks every row's stored
+  length is at most the screen width.
 
 ### Cleanup entries (Task 143)
 
@@ -839,7 +838,7 @@ win every disagreement with kitty; each kitty difference is listed as a known di
     DECERA follow xterm's `ScrnFillRectangle` / `ScrnWipeRectangle`, including the wide-glyph
     repair at the edges.
   - **Verification:** each sequence's VT entry is `done`, and a DA1 test expects 28.
-  - **Status:** scheduled to `FUTURE_PLANS.md` (number requested, Q143.2).
+  - **Status:** scheduled to `FUTURE_PLANS.md` B.54 (orchestrator, 2026-12-22).
 
 ### Design (Task 143)
 
@@ -849,7 +848,7 @@ win every disagreement with kitty; each kitty difference is listed as a known di
   Vec<SelectGraphicRendition> }` (raw 1-based values, `None` for absent or 0) and
   `SelectAttributeChangeExtent(AttributeChangeExtent)`.
 - **Buffer.** `Buffer::change_attributes(area, extent, &mut dyn FnMut(&mut FormatTag))`
-  resolves the area (R143.1), walks the extent (R143.2, R143.3), applies R143.10 and Q143.1,
+  resolves the area (R143.1), walks the extent (R143.2, R143.3), applies R143.10 and R143.11,
   remembers the last tag's result, and marks only changed rows dirty. `Row` gains one in-place
   tag primitive over a column range (`pub(crate)`), with an enum choosing whether undrawn
   columns are stored first.
@@ -876,8 +875,10 @@ win every disagreement with kitty; each kitty difference is listed as a known di
   `attributes_tests.rs`, registered in `buffer/mod.rs`.
 - **Tests:** defaults; clamping past the page; DECOM with and without DECLRMM; invalid
   rectangles; rectangle and stream shapes (one row, two rows, many rows, Pl > Pr on different
-  rows in stream); stream skips undrawn columns, rectangle stores them; wide glyphs cut at each
-  edge (R143.10); blocks cut horizontally and vertically (Q143.1); cursor, pending wrap, text
+  rows in stream); stream skips undrawn columns, rectangle stores them, and a full-screen
+  rectangle on an empty screen stores at most the screen width per row (R143.12); wide glyphs
+  cut at each edge (R143.10); blocks cut vertically and horizontally in both extents, then
+  reflowed (R143.11); cursor, pending wrap, text
   and placements unchanged; the alternate screen; with scrollback present (window rows only);
   only touched rows re-flatten (epochs of other rows unchanged); the memo gives the same result
   as no memo.
