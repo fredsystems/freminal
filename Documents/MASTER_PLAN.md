@@ -1002,7 +1002,7 @@ Update this section as tasks complete:
 | 204  | 2026-12-20 | 2026-12-21 | 204.1-204.10, C1-C4 (R204.2: C4 ruled no change); merged via PR #679 (`6bc87058`)                         |
 | 205  | 2026-12-20 | 2026-12-21 | 205.1-205.9, C1-C2 (C2 ruled: --workspace coverage in the dependency PR); merged via PR #680 (`75a8f9a8`) |
 | 206  | 2026-12-20 | 2026-12-21 | 206.1-206.4, from 198.C3; merged via PR #681 (`da2bfb8f`)                                                 |
-| 145  | 2026-12-21 |            | 145.1-145.10, C1, C3, C5-C7, C9 (C2 next minor, C4 B.39, C8 ruling); PR pending                           |
+| 145  | 2026-12-21 |            | 145.1-145.10, C1, C3, C5-C7, C9 (C2 next minor, C4 B.39, C8 R145.12); PR pending                          |
 | 207  | 2026-12-21 |            | Activated 2026-12-21; R207.1-R207.4 ruled; 207.1-207.11 done; C1 to 194, C3 to 213                        |
 
 ---
