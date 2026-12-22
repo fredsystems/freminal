@@ -23,7 +23,7 @@ use freminal_common::buffer_states::{
 
 use super::{
     ops::{AlternateEntry, EraseDisplay, EraseLine, Header, Op},
-    oracles::{OracleFailure, Oracles, WideGlyphRule},
+    oracles::{OracleFailure, Oracles},
 };
 
 /// An oracle failure and the operation it followed.
@@ -52,15 +52,6 @@ impl Session {
                 .with_scrollback_limit(header.scrollback_limit),
             insert_mode: Irm::Replace,
             oracles: Oracles::new(),
-        }
-    }
-
-    /// A session whose oracles hold to the wide glyph rule as `rule` says.
-    #[must_use]
-    pub fn with_wide_glyph_rule(header: Header, rule: WideGlyphRule) -> Self {
-        Self {
-            oracles: Oracles::with_wide_glyph_rule(rule),
-            ..Self::new(header)
         }
     }
 

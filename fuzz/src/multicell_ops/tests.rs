@@ -11,7 +11,6 @@ use std::path::{Path, PathBuf};
 use super::{
     driver::Session,
     ops::{Op, decode_input},
-    oracles::WideGlyphRule,
     test_support::noise,
 };
 
@@ -143,118 +142,54 @@ fn the_reflow_reproducer_is_two_blocks_whose_rows_the_reflow_joins() {
 
 #[test]
 fn deterministic_noise_passes_every_oracle() {
-    for seed in 0..64 {
+    for seed in 0..400 {
         let bytes = noise(seed * 7919 + 1, 600);
         assert_eq!(run_bytes(&bytes), Ok(()), "noise seed {seed}");
     }
 }
 
-#[test]
-fn the_wide_glyph_rule_holds_after_dch_with_margins_on_a_wide_glyph() {
-    let bytes =
-        crate::corpus_files::read(&corpus_dir("regressions").join("dch_declrmm_orphan_filler"));
-    let input = decode_input(&bytes);
-    let families: Vec<String> = input.ops.iter().map(family).collect();
-    assert_eq!(
-        families,
-        [
+/// Regression inputs that reproduce a wide-glyph split, and the operations
+/// each decodes to. The inputs also run under every oracle in
+/// `every_regression_input_passes_every_oracle`; this pins what they exercise.
+const WIDE_GLYPH_REGRESSIONS: &[(&str, &[&str])] = &[
+    (
+        "dch_declrmm_orphan_filler",
+        &[
             "Text",
             "LeftRightMarginMode",
             "LeftRightMargins",
-            "DeleteChars"
-        ]
-    );
-    let result =
-        Session::with_wide_glyph_rule(input.header, WideGlyphRule::Checked).run(&input.ops, 1);
-    assert_eq!(result, Ok(()));
-}
-
-#[test]
-fn the_wide_glyph_rule_holds_after_insert_mode_writes_two_wide_glyphs() {
-    let bytes = crate::corpus_files::read(
-        &corpus_dir("regressions").join("insert_mode_wide_pair_continuation"),
-    );
-    let input = decode_input(&bytes);
-    let families: Vec<String> = input.ops.iter().map(family).collect();
-    assert_eq!(families, ["InsertMode", "Text"]);
-    let result =
-        Session::with_wide_glyph_rule(input.header, WideGlyphRule::Checked).run(&input.ops, 1);
-    assert_eq!(result, Ok(()));
-}
-
-#[test]
-fn the_wide_glyph_rule_holds_after_a_wide_write_lands_on_another_glyphs_head() {
-    let bytes = crate::corpus_files::read(
-        &corpus_dir("regressions").join("wide_write_over_second_column_head"),
-    );
-    let input = decode_input(&bytes);
-    let families: Vec<String> = input.ops.iter().map(family).collect();
-    assert_eq!(families, ["Text", "CursorMove", "Text"]);
-    let result =
-        Session::with_wide_glyph_rule(input.header, WideGlyphRule::Checked).run(&input.ops, 1);
-    assert_eq!(result, Ok(()));
-}
-
-/// Run the regression input `name` with the wide-glyph rule checked and
-/// confirm it decodes to the operations in `expected`.
-fn run_checked_regression(name: &str, expected: &[&str]) -> Result<(), String> {
-    let bytes = crate::corpus_files::read(&corpus_dir("regressions").join(name));
-    let input = decode_input(&bytes);
-    let families: Vec<String> = input.ops.iter().map(family).collect();
-    assert_eq!(families, expected);
-    Session::with_wide_glyph_rule(input.header, WideGlyphRule::Checked)
-        .run(&input.ops, 1)
-        .map_err(|failure| format!("{failure:?}"))
-}
-
-#[test]
-fn the_wide_glyph_rule_holds_after_el_1_ends_on_a_head() {
-    let result = run_checked_regression(
+            "DeleteChars",
+        ],
+    ),
+    (
+        "insert_mode_wide_pair_continuation",
+        &["InsertMode", "Text"],
+    ),
+    (
+        "wide_write_over_second_column_head",
+        &["Text", "CursorMove", "Text"],
+    ),
+    (
         "el_1_through_wide_head",
         &["Text", "CursorPosition", "EraseLine"],
-    );
-    assert_eq!(result, Ok(()));
-}
-
-#[test]
-fn the_wide_glyph_rule_holds_after_ech_starts_on_a_continuation() {
-    let result = run_checked_regression(
+    ),
+    (
         "ech_from_wide_continuation",
         &["Text", "CursorPosition", "EraseChars"],
-    );
-    assert_eq!(result, Ok(()));
-}
-
-#[test]
-fn the_wide_glyph_rule_holds_after_ich_on_a_continuation() {
-    let result = run_checked_regression(
+    ),
+    (
         "ich_on_wide_continuation",
         &["Text", "CursorPosition", "InsertChars"],
-    );
-    assert_eq!(result, Ok(()));
-}
-
-#[test]
-fn the_wide_glyph_rule_holds_after_ich_pushes_a_head_into_the_last_column() {
-    let result = run_checked_regression(
+    ),
+    (
         "ich_pushes_wide_head_to_last_column",
         &["Text", "Text", "Text", "CursorPosition", "InsertChars"],
-    );
-    assert_eq!(result, Ok(()));
-}
-
-#[test]
-fn the_wide_glyph_rule_holds_after_dch_on_a_head() {
-    let result = run_checked_regression(
+    ),
+    (
         "dch_on_wide_head",
         &["Text", "CursorPosition", "DeleteChars"],
-    );
-    assert_eq!(result, Ok(()));
-}
-
-#[test]
-fn the_wide_glyph_rule_holds_after_su_with_a_glyph_on_the_left_margin() {
-    let result = run_checked_regression(
+    ),
+    (
         "margin_su_through_left_straddler",
         &[
             "Text",
@@ -262,13 +197,8 @@ fn the_wide_glyph_rule_holds_after_su_with_a_glyph_on_the_left_margin() {
             "LeftRightMargins",
             "ScrollUp",
         ],
-    );
-    assert_eq!(result, Ok(()));
-}
-
-#[test]
-fn the_wide_glyph_rule_holds_after_ri_with_a_glyph_on_the_right_margin() {
-    let result = run_checked_regression(
+    ),
+    (
         "margin_ri_through_right_straddler",
         &[
             "Text",
@@ -280,6 +210,15 @@ fn the_wide_glyph_rule_holds_after_ri_with_a_glyph_on_the_right_margin() {
             "LeftRightMargins",
             "ReverseIndex",
         ],
-    );
-    assert_eq!(result, Ok(()));
+    ),
+];
+
+#[test]
+fn the_wide_glyph_regressions_decode_to_the_operations_they_reproduce() {
+    for (name, expected) in WIDE_GLYPH_REGRESSIONS {
+        let bytes = crate::corpus_files::read(&corpus_dir("regressions").join(name));
+        let families: Vec<String> = decode_input(&bytes).ops.iter().map(family).collect();
+        assert_eq!(&families, expected, "regression {name}");
+        assert_eq!(run_bytes(&bytes), Ok(()), "regression {name}");
+    }
 }

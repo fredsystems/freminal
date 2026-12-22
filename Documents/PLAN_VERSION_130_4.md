@@ -1301,6 +1301,14 @@ first, three guards), reproducers `margin_su_through_left_straddler` and
 
 #### 207.9 — The wide-glyph rule on in `multicell_ops`
 
+**Done (2026-12-21).** `WideGlyphRule` and both constructors are deleted; `check_wide_glyphs`
+has no exemption and runs after every operation; the noise test runs all 400 seeds (about 4 s);
+the ten per-reproducer tests fold into one that checks each input's decoded operations (the
+replay of every regression input under every oracle already covers the rule); the README's
+oracle column names the rule. `fuzz-replay`: every target ok (`multicell_ops` 57 inputs).
+300 s run pinned to one core: 252,440 runs, `cov` 10240, `ft` 43624, exec/s 2,427 at its peak
+and 838 at the end (the corpus grew to 4,072 inputs), **no findings**.
+
 - **Scope:** `fuzz/src/multicell_ops/oracles.rs`, `driver.rs`, `mod.rs`, `tests.rs`; and
   `fuzz/README.md` if it names the rule.
 - **What:**
