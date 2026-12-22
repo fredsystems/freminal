@@ -14,6 +14,8 @@ pub mod pane_spawn_env;
 pub use pane_spawn_env::{PaneProgram, PaneSpawnEnv};
 mod pane_teardown;
 pub mod pty;
+#[cfg(unix)]
+mod reader_wake;
 pub use pty::{FreminalPtyInputOutput, PtySpawnConfig, ReplyQueue};
 pub mod shell_features;
 pub use shell_features::SudoTerminfo;

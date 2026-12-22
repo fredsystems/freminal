@@ -6,24 +6,23 @@
 //! Ending a pane's child process when the pane closes.
 //!
 //! A pane closes when every sender of its write channel is gone, and the PTY
-//! writer thread then drops the writer and the master. That alone does not
-//! hang the terminal up: the reader thread holds its own clone of the master
-//! descriptor and stays parked in `read()` until the child writes something
-//! or every slave descriptor closes. The writer thread therefore sends the
-//! signals a hangup leads to. On a real hangup the kernel sends `SIGHUP` and
+//! writer thread then drops the writer and the master. The reader thread holds
+//! its own copy of the master descriptor, so on Unix the writer first wakes the
+//! reader, which lets go of its copy, and the master's drop is then the last
+//! close: the kernel hangs the line up. A process still holding the terminal (a
+//! `nohup` or disowned job) reads end of file and its writes fail with `EIO`,
+//! and the reader thread ends (see `reader_wake`).
+//!
+//! The signals then go out. On a real hangup the kernel sends `SIGHUP` and
 //! `SIGCONT` to the session leader (POSIX, "General Terminal Interface", modem
 //! disconnect; Linux `tty_signal_session_leader`), and the same pair to the
 //! terminal's foreground process group once the leader exits (Linux
 //! `disassociate_ctty`). Freminal signals the child, the session leader, and
-//! the foreground group straight away: a leader such as `su` that blocks
-//! `SIGHUP` waits for that group and would never exit. A child that ignores
-//! `SIGHUP` is killed after [`HANGUP_GRACE`]. Nothing is ever written into the
-//! terminal: a newline written on close completes the line the user was still
-//! typing, and the shell would run it.
-//!
-//! Unlike a real hangup the line stays usable: a process outside the
-//! foreground group that ignores `SIGHUP` (a `nohup` or disowned job) keeps
-//! its terminal, and the reader thread stays parked until it writes.
+//! the foreground group itself: a leader such as `su` that blocks `SIGHUP`
+//! waits for that group and would never exit. A child that ignores `SIGHUP` is
+//! killed after [`HANGUP_GRACE`]. Nothing is ever written into the terminal: a
+//! newline written on close completes the line the user was still typing, and
+//! the shell would run it.
 //!
 //! [`ChildTeardown`] is the state the reader, writer and child-watcher threads
 //! share so a child that already ended is never signalled, and so the watcher
@@ -115,8 +114,9 @@ impl ChildTeardown {
         self.stage.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Whether the child-watcher thread has reaped the child. After its pane
-    /// closes, the reader thread keeps draining the terminal until then.
+    /// Whether the child-watcher thread has reaped the child. A reader that
+    /// cannot be woken when its pane closes keeps draining the terminal until
+    /// then.
     #[must_use]
     pub fn child_reaped(&self) -> bool {
         *self.lock() == ChildStage::Reaped
@@ -480,6 +480,47 @@ mod pane_close_tests {
             }
         }
 
+        /// Read output until the background job has announced `armed` (it
+        /// ignores `SIGHUP` from then on) and its pid as `job=<pid>`, and
+        /// return the pid. Panics at the deadline.
+        fn wait_for_armed_job(&mut self) -> i32 {
+            let deadline = Instant::now() + DEADLINE;
+            loop {
+                let text = String::from_utf8_lossy(&self.output).into_owned();
+                if text.contains("armed")
+                    && let Some(start) = text.find("job=")
+                {
+                    let rest = &text[start + "job=".len()..];
+                    if let Some(end) = rest.find(|c: char| !c.is_ascii_digit())
+                        && let Ok(pid) = rest[..end].parse()
+                    {
+                        return pid;
+                    }
+                }
+                let left = deadline.saturating_duration_since(Instant::now());
+                match self.read_rx.recv_timeout(left) {
+                    Ok(read) => self.output.extend_from_slice(&read.buf[..read.read_amount]),
+                    Err(e) => panic!("waiting for the job: {e}; output so far {text:?}"),
+                }
+            }
+        }
+
+        /// Wait for the child to end after the pane closed, and kill it if it
+        /// is still running at the deadline.
+        fn exit_status(result: &RunTerminalResult) -> Option<ChildExitStatus> {
+            let status = result.child_exit_rx.recv_timeout(DEADLINE).ok();
+            if status.is_none()
+                && let Some(pid) = result.child_pid.and_then(|p| i32::try_from(p).ok())
+            {
+                // Do not leave the shell behind when the assertion fails.
+                let _ = nix::sys::signal::kill(
+                    nix::unistd::Pid::from_raw(pid),
+                    nix::sys::signal::Signal::SIGKILL,
+                );
+            }
+            status
+        }
+
         /// Close the pane the way the PTY consumer thread does when the GUI
         /// drops it, and return how the child ended, or `None` if it was still
         /// running at the deadline.
@@ -495,17 +536,46 @@ mod pane_close_tests {
             drop(read_rx);
             drop(write_tx);
             drop(reply_tx);
-            let status = result.child_exit_rx.recv_timeout(DEADLINE).ok();
-            if status.is_none()
-                && let Some(pid) = result.child_pid.and_then(|p| i32::try_from(p).ok())
-            {
-                // Do not leave the shell behind when the assertion fails.
-                let _ = nix::sys::signal::kill(
-                    nix::unistd::Pid::from_raw(pid),
-                    nix::sys::signal::Signal::SIGKILL,
-                );
+            Self::exit_status(&result)
+        }
+
+        /// Close the pane as [`Self::close`] does, but keep the output
+        /// receiver, so the reader's sends keep succeeding and only its own
+        /// exit ends the channel.
+        fn close_keeping_output(self) -> (Option<ChildExitStatus>, Receiver<PtyRead>) {
+            let Self {
+                result,
+                write_tx,
+                reply_tx,
+                read_rx,
+                ..
+            } = self;
+            drop(write_tx);
+            drop(reply_tx);
+            (Self::exit_status(&result), read_rx)
+        }
+    }
+
+    /// Kills a background job a test started, when dropped armed, so a failing
+    /// test leaves nothing behind.
+    struct JobGuard(Option<nix::unistd::Pid>);
+
+    impl JobGuard {
+        const fn new(pid: i32) -> Self {
+            Self(Some(nix::unistd::Pid::from_raw(pid)))
+        }
+
+        /// The job has ended on its own; its pid must not be signalled.
+        const fn disarm(&mut self) {
+            self.0 = None;
+        }
+    }
+
+    impl Drop for JobGuard {
+        fn drop(&mut self) {
+            if let Some(pid) = self.0 {
+                let _ = nix::sys::signal::kill(pid, nix::sys::signal::Signal::SIGKILL);
             }
-            status
         }
     }
 
@@ -572,14 +642,11 @@ mod pane_close_tests {
         );
     }
 
-    // A child that writes to the terminal while it exits must be able to
-    // finish. Its writes block once the terminal's buffer is full (and on
-    // macOS a session leader's exit waits for its output to be read), so the
-    // reader has to keep draining the terminal after the pane closes, until
-    // the child is reaped; otherwise the child is still blocked when the
-    // grace period ends and is killed.
+    // A child that writes to the terminal while it exits must still be able to
+    // exit. The line is hung up when the pane closes, so its writes fail with
+    // `EIO` instead of filling the terminal's buffer and blocking it.
     #[test]
-    fn output_written_while_the_child_exits_is_drained_after_the_close() {
+    fn a_child_writing_while_it_exits_still_exits_after_the_close() {
         let mut pane = Pane::spawn(
             "/bin/sh",
             &[
@@ -594,6 +661,81 @@ mod pane_close_tests {
         let status = pane.close();
 
         assert_eq!(status, Some(ChildExitStatus::Exited(3)));
+    }
+
+    // Closing the pane must hang its terminal up for a process that ignores
+    // `SIGHUP` (a `nohup` or disowned job), which no signal ends: its next
+    // write fails and its next read returns end of file. The job waits on a
+    // FIFO until the pane has closed, so it cannot act before.
+    #[test]
+    fn closing_a_pane_hangs_up_a_job_that_ignores_sighup() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let go = dir.path().join("go");
+        let report = dir.path().join("report");
+        for fifo in [&go, &report] {
+            nix::unistd::mkfifo(fifo, nix::sys::stat::Mode::from_bits_truncate(0o600))
+                .expect("mkfifo");
+        }
+        let script = format!(
+            "( trap '' HUP; printf 'arm''ed\\n'; IFS= read -r _ < '{go}'; \
+               if printf x 2>/dev/null; then w=wrote; else w=failed; fi; \
+               if IFS= read -r _; then r=line; else r=eof; fi; \
+               printf '%s %s\\n' \"$w\" \"$r\" > '{report}' ) & \
+             echo job=$!; exec sleep 600",
+            go = go.display(),
+            report = report.display(),
+        );
+        let mut pane = Pane::spawn("/bin/sh", &["-c", &script], None);
+        let mut job = JobGuard::new(pane.wait_for_armed_job());
+
+        let status = pane.close();
+        assert!(status.is_some(), "the child must end when its pane closes");
+
+        let (report_tx, report_rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = report_tx.send(std::fs::read_to_string(&report));
+        });
+        std::thread::spawn(move || {
+            let _ = std::fs::write(&go, "go\n");
+        });
+        let Ok(Ok(text)) = report_rx.recv_timeout(DEADLINE) else {
+            panic!("the job never reported what the terminal did after the close");
+        };
+        job.disarm();
+
+        assert_eq!(text, "failed eof\n");
+    }
+
+    // The reader thread must end once its pane closes even when a process
+    // that ignores `SIGHUP` still holds the terminal and writes nothing:
+    // waiting for the child to write or for every slave descriptor to close
+    // would never end.
+    #[test]
+    fn the_reader_thread_ends_after_the_close_while_a_job_holds_the_terminal() {
+        let mut pane = Pane::spawn(
+            "/bin/sh",
+            &[
+                "-c",
+                "( trap '' HUP; printf 'arm''ed\\n'; exec sleep 600 ) & echo job=$!; exec sleep 600",
+            ],
+            None,
+        );
+        let _job = JobGuard::new(pane.wait_for_armed_job());
+
+        let (status, output) = pane.close_keeping_output();
+        assert!(status.is_some(), "the child must end when its pane closes");
+
+        let deadline = Instant::now() + DEADLINE;
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            match output.recv_timeout(left) {
+                Ok(_) => {}
+                Err(crossbeam_channel::RecvTimeoutError::Disconnected) => break,
+                Err(crossbeam_channel::RecvTimeoutError::Timeout) => {
+                    panic!("the reader thread was still running after its pane closed");
+                }
+            }
+        }
     }
 }
 

@@ -919,6 +919,17 @@ the signal set (Q199.1). No change to `gui/pty.rs`.
 
 Stop: report, including the 10-run results, and await review.
 
+Done (2026-12-21). The items in `reader_wake.rs` are `pub` inside the private module (clippy's
+`redundant_pub_crate`). `Readiness::Unwakeable` carries no text, and the log line is fixed.
+Leaking the wake's write end made both real-PTY tests fail. Ten runs of the PTY and teardown
+filter were clean (99/99 each), and 60 stress runs of the two new tests were clean. They pass in
+`nix build .#freminal`. During that work one flake surfaced: the kernel's hangup reached the job
+before it had ignored `SIGHUP`. It was fixed before the clean runs: the job now prints `armed`
+after its trap, and the test waits for that. The read loop's error arm moved inside the loop
+(clippy's `while_let_loop` on Windows), with no change in behaviour. Gate: only the reader
+thread changed, which no Criterion bench covers. The wait's cost per read is the 199.1 figure,
+and the callgrind gate for the branch is 199.7.
+
 #### 199.5 — The consumer flags every expected end of the read channel (102.C42, 199.C1)
 
 Scope: `freminal/src/gui/pty.rs` (`spawn_pty_consumer_thread`'s exit branches, the
