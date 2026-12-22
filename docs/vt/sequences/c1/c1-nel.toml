@@ -34,7 +34,8 @@ xterm's `scrollInMargins` repair loop (util.c) walks the rows `amount` lines
 away from every row of the region, the source rows plus up to `amount` rows
 outside it, so a row that only receives cells can keep a split character.
 
-xterm runs `xtermIndex` (through `CursorDown`) and `CarriageReturn` (`cursor.c`), both of which call `ResetWrap`."""
+xterm runs `xtermIndex` (through `CursorDown`) and `CarriageReturn` (`cursor.c`), both of which
+call `ResetWrap`."""
 
 [[reference]]
 source = "ecma-48"

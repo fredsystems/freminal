@@ -18,7 +18,9 @@ internal_notes = """Task 148.C3. The bottom-margin scroll takes `scrollInMargins
 path by `declrmm_margins_are_partial()` (xterm `xtermScroll`, `scroll_full_line`); the
 primary full-screen push to scrollback requires that the margins do not confine the scroll.
 
-xterm `xtermIndex` (`cursor.c`) moves with `CursorDown`, which calls `ResetWrap`, at the bottom margin and elsewhere. A wrap taken by an autowrapping print is the print path, not this control."""
+xterm `xtermIndex` (`cursor.c`) moves with `CursorDown`, which calls `ResetWrap`, at the bottom
+margin and elsewhere. A wrap taken by an autowrapping print is the print path, not this
+control."""
 
 [[reference]]
 source = "ecma-48"

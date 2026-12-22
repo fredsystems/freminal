@@ -16,9 +16,10 @@ next line or autowrap with the cursor outside the margins only moves the cursor 
 reverse index only moves it up; nothing scrolls. Text printed with the cursor right of the
 right margin runs to the screen edge, then wraps to the left margin, as in xterm. A pending wrap
 waits on the right margin column itself, so the column just after the margin is right of it. A
-resize revalidates the margins: full-width margins follow the new width, margins that no longer fit reset to full width, and a still-valid pair is kept. The plain
-`CSI s` form is ambiguous with SCOSC (Save Cursor Position) and is disambiguated by parameter
-count and by whether DECLRMM is enabled; see `csi-scosc.toml`.
+resize revalidates the margins: full-width margins follow the new width, margins that no longer
+fit reset to full width, and a still-valid pair is kept. The plain `CSI s` form is ambiguous with
+SCOSC (Save Cursor Position) and is disambiguated by parameter count and by whether DECLRMM is
+enabled; see `csi-scosc.toml`.
 
 Setting the margins homes the cursor, which clears a pending wrap.
 '''

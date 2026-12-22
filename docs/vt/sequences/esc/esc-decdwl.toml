@@ -22,8 +22,9 @@ applies 2x x-scale (Task 49). The discard-on-overflow behaviour is Task
 148.5 (before, it wrapped without progress); `insert_text` checks
 `LineWidth` to halve the wrap column (Task 117, v0.11.1).
 
-xterm `dotext` (`charproc.c`): `real_rmargin = rmargin / 2`, `last_col = max_col / 2`, `right = cur_col > real_rmargin ? last_col : real_rmargin`; the scroll test
-(`xtermIndex`) uses the unhalved margins. The left margin is not halved.
+xterm `dotext` (`charproc.c`): `real_rmargin = rmargin / 2`, `last_col = max_col / 2`,
+`right = cur_col > real_rmargin ? last_col : real_rmargin`; the scroll test (`xtermIndex`) uses
+the unhalved margins. The left margin is not halved.
 '''
 
 [[reference]]
