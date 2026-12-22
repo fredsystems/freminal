@@ -1,4 +1,4 @@
-# freminal-shell-integration v5
+# freminal-shell-integration v6
 # shellcheck shell=bash
 #
 # Freminal bash integration — loaded automatically when Freminal spawns bash.
@@ -11,8 +11,9 @@
 #
 # Emits OSC 133 (FinalTerm/FTCS) prompt + command markers and OSC 7 cwd
 # updates so Freminal can render command blocks, exit-status gutters, and
-# command-aware navigation.  Every emitted marker carries
-# `freminal=1;fid=$$-<N>` where N is a per-prompt counter.
+# command-aware navigation.  The markers are canonical OSC 133 and each one
+# carries the option `aid=freminal-<pid>` (`<pid>` is this shell's `$$`),
+# which is how Freminal recognises them as its own.
 #
 # This file is overwritten on every freminal launch — do NOT edit it.
 # To opt out of shell-integration injection, set
@@ -28,11 +29,20 @@ set +o posix
 # spawn (when [shell_integration] set_term_program = true, which is the
 # default).  If this script is ever sourced under a different terminal
 # (ghostty, wezterm, kitty, iTerm, etc.) — for example because a user
-# manually sourced the persisted copy in ~/.local/share/freminal — we must
+# manually sourced a copy from the shell-integration directory — we must
 # not install hooks or emit OSC 133 sequences, since those terminals'
 # parsers may treat unrecognised tokens as errors.  Under normal use this
 # file is only sourced by freminal's own bash spawn (via `bash --posix`
 # + `ENV=`), so this guard is purely defensive.
+#
+# Freminal finds the shell-integration directory at startup:
+# `$FREMINAL_RESOURCES_DIR/shell-integration` if set, else a packaged
+# `<XDG_DATA_DIRS entry>/freminal/shell-integration`, else the per-user default.
+# It uses the first two as shipped and never writes into them; only the
+# per-user default (`$XDG_CONFIG_HOME/freminal/shell-integration`, normally
+# `~/.config/freminal/shell-integration`, on Linux and the BSDs;
+# `~/Library/Application Support/Freminal/shell-integration` on macOS) is
+# synced from the scripts bundled in the binary.
 if [ "${TERM_PROGRAM:-}" != "freminal" ]; then
 	# `return` works when this file is sourced (the normal path) and fails
 	# (silenced via redirect) if it was ever exec'd directly; `exit` is the
@@ -73,6 +83,24 @@ if [ -n "${__FREMINAL_SHELL_INTEGRATION_LOADED:-}" ]; then
 	return 0 2>/dev/null || true
 fi
 __FREMINAL_SHELL_INTEGRATION_LOADED=1
+
+# The identity every marker carries.  A subshell's `$$` is its parent's, which
+# is what we want: the aid names the shell session, not the subshell.
+__FREMINAL_AID="freminal-$$"
+
+# The prompt-start and prompt-end markers as they are stored in PS1: the
+# literal characters `\[`, `\033`, `\007`, `\]` that bash interprets when it
+# draws the prompt.  They are built once here and embedded in PS1 (a `$(...)`
+# in PS1 would fork on every prompt).
+__FREMINAL_MARK_A='\[\033]133;A;aid='"${__FREMINAL_AID}"'\007\]'
+__FREMINAL_MARK_B='\[\033]133;B;aid='"${__FREMINAL_AID}"'\007\]'
+
+# Print the prompt-start marker.  For a caller that has to announce a prompt
+# start outside the PS1 wrap.  It carries the same marker as
+# __FREMINAL_MARK_A above; the two must change together.
+__freminal_mark_prompt_start() {
+	printf '\033]133;A;aid=%s\007' "${__FREMINAL_AID}"
+}
 
 # ── OSC 1338 HISTFILE report ────────────────────────────────────
 # Report the shell-evaluated $HISTFILE so freminal can seed the Quick
@@ -207,70 +235,112 @@ if [[ ",${FREMINAL_SHELL_FEATURES:-}," == *",sudo,"* && -n "${TERMINFO:-}" ]]; t
 	}
 fi
 
-# Per-command counter used to give each command lifecycle a unique `fid`
-# (A→B→C→D all share one fid; the next command gets a fresh one).
+# ── "A command line was submitted" signal (bash 4.4+: PS0) ───────────────────
+# The C marker must go out for the user's command, and for nothing else the
+# DEBUG trap sees: after an empty line bash still runs PROMPT_COMMAND, and
+# other tools' hooks in it are simple commands like any other.  Bash 4.4+
+# expands PS0 once for every line it is about to run, in the main shell, and
+# not for an empty or comment-only line, so PS0 is an exact signal.  Older bash
+# (3.2 on macOS) has no PS0 and falls back to a text match in the trap.
 #
-# Why split into `next` + a stored payload, rather than echoing from a
-# function?  The natural `$(__freminal_fid_payload)` invocation runs in a
-# subshell and cannot mutate parent state — so the counter would reset to
-# 0 on every call.  Instead, the parent shell calls `__freminal_fid_next`
-# as a plain command (no subshell) to roll the counter forward at command
-# boundaries, and any consumer reads `${__FREMINAL_FID_PAYLOAD}` directly.
+# The fragment below sits in PS0 and prints nothing.  `${anchor:0:N}` with a
+# non-empty anchor is a substring of length N; N is an arithmetic expansion
+# that sets __FREMINAL_SUBMITTED and evaluates to 0, so the result is empty and
+# nothing forks.  The assignment happens only when no shell function is running
+# (`${#FUNCNAME[@]}` is 0): a prompt framework that renders `${PS0@P}` from a
+# function of its own, to show or measure it, therefore cannot fake a
+# submission.  One rendered from the top level of a PROMPT_COMMAND string can;
+# that is a limit, and costs a spurious C for a later hook entry after an empty
+# line.
 #
-# The fid identifies a *command lifecycle*, not an individual marker
-# emission.  All four FTCS markers for the same command (A from PS1
-# start, B from PS1 end, C from the DEBUG trap, D from the next
-# PROMPT_COMMAND) carry the same fid; the buffer keys the start/output/end
-# rows on that fid to stitch the block back together.  Nested or
-# concurrent shells get unique fids via the `$$` prefix (different PIDs).
-__FREMINAL_FID_COUNTER=0
-__FREMINAL_FID_PAYLOAD="freminal=1;fid=$$-0"
+# The fragment is appended to the user's PS0, never replacing it, and
+# re-appended from the prompt hook when something later assigned PS0 without
+# it.  It holds nothing shell-specific (no pid), so an exported PS0 inherited
+# from a parent freminal shell already contains it and is not given a second
+# copy.
+#
+# PS0 is expanded only while the `promptvars` option is on; with it off bash
+# prints PS0 as text.  So the prompt hook decides, every cycle, which signal the
+# trap uses (`__FREMINAL_SUBMIT_SIGNAL`: `ps0` or `text`) and keeps our fragment
+# out of PS0 while it is off, leaving the user's own text as it was.  The option
+# is never changed here.
+if [ "${BASH_VERSINFO[0]}" -gt 4 ] || { [ "${BASH_VERSINFO[0]}" -eq 4 ] && [ "${BASH_VERSINFO[1]}" -ge 4 ]; }; then
+	__FREMINAL_PS0_SUPPORT=supported
+	__FREMINAL_PS0_ANCHOR=x
+	# shellcheck disable=SC2016
+	__FREMINAL_PS0_FRAGMENT='${__FREMINAL_PS0_ANCHOR:0:$((${#FUNCNAME[@]}==0?(__FREMINAL_SUBMITTED=1):0,0))}'
+else
+	__FREMINAL_PS0_SUPPORT=unsupported
+fi
 
-# Roll the counter forward and refresh __FREMINAL_FID_PAYLOAD.  Must be
-# called as a plain command (not inside `$(…)`) so the assignments stick.
-__freminal_fid_next() {
-	__FREMINAL_FID_COUNTER=$((__FREMINAL_FID_COUNTER + 1))
-	__FREMINAL_FID_PAYLOAD="freminal=1;fid=$$-${__FREMINAL_FID_COUNTER}"
+# Choose this cycle's submit signal and bring PS0 in line with it: with PS0
+# expanded (bash 4.4+, `promptvars` on) the fragment is appended unless PS0
+# already holds it; otherwise the signal is `text` and any copy of the fragment
+# is removed from PS0.
+__freminal_arm_ps0() {
+	__FREMINAL_SUBMIT_SIGNAL=text
+	[ "${__FREMINAL_PS0_SUPPORT}" = "supported" ] || return 0
+	if shopt -q promptvars; then
+		__FREMINAL_SUBMIT_SIGNAL=ps0
+		case "${PS0:-}" in
+		*"${__FREMINAL_PS0_FRAGMENT}"*) ;;
+		*) PS0="${PS0:-}${__FREMINAL_PS0_FRAGMENT}" ;;
+		esac
+	else
+		case "${PS0:-}" in
+		*"${__FREMINAL_PS0_FRAGMENT}"*) PS0="${PS0//"${__FREMINAL_PS0_FRAGMENT}"/}" ;;
+		esac
+	fi
 }
+__freminal_arm_ps0
 
-# ── PROMPT_COMMAND hook (D marker + OSC 7 cwd + PS1 re-wrap for A and B) ─────
-# Runs just before bash draws the next prompt.  We capture $? at the very
-# top because any subsequent command would overwrite it.
+# ── PROMPT_COMMAND hooks (D marker + OSC 7 cwd; PS1 wrap for A and B) ─────────
+# Two entries of PROMPT_COMMAND, both ours:
 #
-# We deliberately re-wrap PS1 every cycle (rather than once at startup)
-# because prompt frameworks like oh-my-posh, Starship, and Powerline-shell
-# overwrite PS1 from their own PROMPT_COMMAND entries.  By re-wrapping every
-# cycle from a hook that's appended to PROMPT_COMMAND (and re-armed to the
-# end), we guarantee our A/B wrap survives any framework that ran earlier in
-# the chain.
+#   __freminal_prompt_command  D marker, OSC 7, per-cycle state, and the hook
+#                              upkeep.  Runs just before bash draws the next
+#                              prompt.  We capture $? at the very top because
+#                              any subsequent command would overwrite it, and
+#                              hand it back on return so a hook after us sees
+#                              the status it would have seen without us.
+#   __freminal_wrap_prompt     Wraps PS1 with the A and B markers.  It must run
+#                              LAST: prompt frameworks like oh-my-posh,
+#                              Starship and Powerline-shell overwrite PS1 from
+#                              their own PROMPT_COMMAND entries, and Starship
+#                              wraps the whole existing PROMPT_COMMAND between
+#                              its own first and last entries, so a wrap that
+#                              ran earlier is replaced.  It reads and changes
+#                              nothing but PS1 and returns the status it was
+#                              given, so it is invisible to every other hook.
+#
+# We re-wrap PS1 every cycle (rather than once at startup) for the same
+# reason, and `__freminal_rearm_prompt_command` keeps both entries at the end
+# of PROMPT_COMMAND, in that order, whatever a framework did to it.
 __freminal_prompt_command() {
 	local __freminal_exit=$?
 
-	# D marker closes the *previous* command, so it uses the current
-	# (about-to-be-replaced) fid payload.
-	printf '\033]133;D;%s;%s\007' "${__freminal_exit}" "${__FREMINAL_FID_PAYLOAD}"
+	# D marker closes the previous prompt's block.  Freminal pairs it with the
+	# block's A by the aid.  `$?` is the previous command's status only when a
+	# command ran (C was emitted since the last prompt); after an empty or
+	# cancelled line it is stale, so the D carries no exit code.  The first
+	# prompt of the session closes nothing.
+	if [ "${__FREMINAL_C_EMITTED:-0}" = "1" ]; then
+		printf '\033]133;D;%s;aid=%s\007' "${__freminal_exit}" "${__FREMINAL_AID}"
+	elif [ -n "${__FREMINAL_PROMPTED:-}" ]; then
+		printf '\033]133;D;aid=%s\007' "${__FREMINAL_AID}"
+	fi
+	__FREMINAL_PROMPTED=1
 
-	# Roll the fid forward for the upcoming command lifecycle.  The new
-	# fid is shared by A (prompt start), B (prompt end), C (DEBUG trap
-	# when the user runs a command), and the next prompt_command's D.
-	__freminal_fid_next
-
-	# Allow the DEBUG trap to emit exactly one C for the upcoming command.
+	# Allow the DEBUG trap to emit exactly one C for the upcoming command, once
+	# a command line has been submitted.
 	__FREMINAL_C_EMITTED=0
+	__FREMINAL_SUBMITTED=0
+	__freminal_arm_ps0
 
 	# OSC 7 cwd notification.
 	local __freminal_hostname
 	__freminal_hostname="$(hostname 2>/dev/null || echo localhost)"
 	printf '\033]7;file://%s%s\007' "${__freminal_hostname}" "${PWD}"
-
-	# Re-wrap PS1.  Strip any prior wrap first to avoid stacking.
-	# `\[...\]` tells readline these sequences are zero-width.
-	# `${__FREMINAL_FID_PAYLOAD}` is re-expanded by bash at every prompt
-	# redraw (promptvars shopt is on by default), picking up the value
-	# set just above (and any subsequent rolls — but no further rolls
-	# happen until the next prompt_command).
-	__freminal_strip_ps1_wrap
-	PS1='\[\033]133;A;${__FREMINAL_FID_PAYLOAD}\007\]'"${PS1}"'\[\033]133;B;${__FREMINAL_FID_PAYLOAD}\007\]'
 
 	__freminal_rearm_prompt_command
 
@@ -279,6 +349,19 @@ __freminal_prompt_command() {
 	# clobber our trap; re-running the installer keeps our `preexec_functions`
 	# entry / DEBUG trap in place.  Idempotent.
 	__freminal_install_c_hook
+
+	return "${__freminal_exit}"
+}
+
+# Wrap PS1 with the A and B markers.  Strip any prior wrap first to avoid
+# stacking; `\[...\]` tells readline these sequences are zero-width.  The
+# status it was entered with is returned unchanged, so a hook before or after
+# it sees the `$?` it would see without us.
+__freminal_wrap_prompt() {
+	local __freminal_status=$?
+	__freminal_strip_ps1_wrap
+	PS1="${__FREMINAL_MARK_A}${PS1}${__FREMINAL_MARK_B}"
+	return "${__freminal_status}"
 }
 
 # Strip any existing freminal A/B wrap from PS1 (defensive: avoids stacking
@@ -286,45 +369,200 @@ __freminal_prompt_command() {
 #
 # PS1 stores the markers as a literal string containing the four-character
 # sequences `\[`, `\033`, `\007`, `\]` (bash does NOT mutate PS1 — those
-# escapes are only interpreted at draw time by readline / promptvars).  We
-# therefore need to match those literal characters as a glob pattern in
-# `${var//pat/repl}`.
+# escapes are only interpreted at draw time by readline / promptvars).  The
+# patterns are quoted so every character, including `[` and `]`, matches
+# literally; only the exact marker text is removed, never the user's own text.
 #
-# Glob escaping:
-#   `\\` matches a single literal `\`
-#   `\[` matches a single literal `[`
-#   `\]` matches a single literal `]`
-# So the pair of characters `\[` in PS1 is matched by the four-char glob
-# `\\\[` (literal-backslash + literal-`[`).
+# A wrap in the earlier payload form (`freminal=1;fid=...`, stored with a
+# literal `${__FREMINAL_FID_PAYLOAD}` reference) is stripped too.  The load
+# guard returns early on a re-source, so this only matters for a new shell that
+# inherits an exported PS1 still holding the old wrap (e.g. `exec bash` from a
+# shell started by an older freminal).
 __freminal_strip_ps1_wrap() {
-	# Single quotes are required: `${__FREMINAL_FID_PAYLOAD}` must be stored
-	# as a literal pattern (it appears verbatim in PS1, since PS1 is itself
-	# stored with the unexpanded `${…}` reference — bash only expands it at
-	# prompt-draw time via promptvars).  Double quotes would interpolate the
-	# variable here and break the match.
 	# shellcheck disable=SC2016
-	local marker_a='\\\[\\033]133;A;${__FREMINAL_FID_PAYLOAD}\\007\\\]'
+	local old_a='\[\033]133;A;${__FREMINAL_FID_PAYLOAD}\007\]'
 	# shellcheck disable=SC2016
-	local marker_b='\\\[\\033]133;B;${__FREMINAL_FID_PAYLOAD}\\007\\\]'
-	PS1="${PS1//${marker_a}/}"
-	PS1="${PS1//${marker_b}/}"
+	local old_b='\[\033]133;B;${__FREMINAL_FID_PAYLOAD}\007\]'
+	__freminal_strip_ps1_marker A
+	__freminal_strip_ps1_marker B
+	PS1="${PS1//"${old_a}"/}"
+	PS1="${PS1//"${old_b}"/}"
 }
 
-# If PROMPT_COMMAND is an array (bash 5.1+), move our entry to the end.
-# Otherwise it's a string; we can't reliably re-order entries inside a
-# string PROMPT_COMMAND, so we just ensure we're present.
+# Remove every canonical freminal marker of one kind (`A` or `B`) from PS1,
+# whatever shell's pid its aid names: a prompt exported by another freminal
+# shell (a parent that started this one) carries that shell's aid, and left in
+# place it would stack with the wrap this shell adds.  The marker is exactly
+# `\[\033]133;<kind>;aid=freminal-<digits>\007\]`; anything else, a look-alike
+# aid included, stays.  Written with plain pattern removal so it runs on
+# bash 3.2.
+__freminal_strip_ps1_marker() {
+	local head='\[\033]133;'"$1"';aid=freminal-'
+	local tail='\007\]'
+	local kept="" before rest digits after
+	local remaining="${PS1}"
+	while :; do
+		case "${remaining}" in
+		*"${head}"*) ;;
+		*) break ;;
+		esac
+		before="${remaining%%"${head}"*}"
+		rest="${remaining#*"${head}"}"
+		digits="${rest%%[!0123456789]*}"
+		after="${rest#"${digits}"}"
+		kept="${kept}${before}"
+		if [ -n "${digits}" ] && [ "${after#"${tail}"}" != "${after}" ]; then
+			remaining="${after#"${tail}"}"
+		else
+			kept="${kept}${head}"
+			remaining="${rest}"
+		fi
+	done
+	PS1="${kept}${remaining}"
+}
+
+# Succeeds when PS1 still carries the A and B markers this shell added.
+__freminal_ps1_is_wrapped() {
+	case "${PS1}" in
+	*"${__FREMINAL_MARK_A}"*"${__FREMINAL_MARK_B}"*) return 0 ;;
+	esac
+	return 1
+}
+
+# Keep our entries in PROMPT_COMMAND in order and where they work: the main
+# hook, and the wrap after whatever sets PS1.
+#
+# Whether anything runs after the wrap and replaces PS1 is learned from PS1
+# itself: when PS1 reaches this hook without our markers, an entry after the
+# wrap (or nobody yet, on the first cycle) wrote it, so the wrap is moved to the
+# very end.  When PS1 arrives wrapped the order already works and is left
+# alone, which matters to frameworks that keep their own entry last (such as
+# bash-preexec, whose closing entry would otherwise be moved over again every
+# prompt).
+#
+# An array (bash 5.1+) has the main hook moved to its end every cycle, as it
+# always was; a string keeps the main hook where it is (a string cannot be
+# reordered reliably) and moves only the wrap.  An element of an array may hold
+# several entries (a framework that joined the old string into one), so ours are
+# cut out of the elements by __freminal_cut_entry rather than compared whole.
 __freminal_rearm_prompt_command() {
 	if [[ "$(declare -p PROMPT_COMMAND 2>/dev/null)" =~ "declare -a" ]]; then
-		local i new=()
-		for i in "${PROMPT_COMMAND[@]}"; do
-			[ "$i" = "__freminal_prompt_command" ] || new+=("$i")
+		local element i new=() move_wrap=yes
+		if __freminal_ps1_is_wrapped; then
+			move_wrap=no
+			case "${PROMPT_COMMAND[*]}" in
+			*__freminal_wrap_prompt*) ;;
+			*) move_wrap=yes ;;
+			esac
+		fi
+		for element in "${PROMPT_COMMAND[@]}"; do
+			__freminal_cut_entry "${element}" __freminal_prompt_command
+			i="${__freminal_cut_result}"
+			if [ "${move_wrap}" = "yes" ]; then
+				__freminal_cut_entry "${i}" __freminal_wrap_prompt
+				i="${__freminal_cut_result}"
+			fi
+			if [ -n "${i//[[:space:];]/}" ]; then
+				new+=("${i}")
+			fi
 		done
 		new+=(__freminal_prompt_command)
+		if [ "${move_wrap}" = "yes" ]; then
+			new+=(__freminal_wrap_prompt)
+		fi
 		PROMPT_COMMAND=("${new[@]}")
+	else
+		case "${PROMPT_COMMAND-}" in
+		*__freminal_wrap_prompt*)
+			__freminal_ps1_is_wrapped || __freminal_wrap_entry_last
+			;;
+		*) __freminal_wrap_entry_last ;;
+		esac
 	fi
 }
 
-# Append our hook to PROMPT_COMMAND rather than replacing it.
+# Set `__freminal_cut_result` to the string $1 with every whole occurrence of
+# the entry $2 cut out.  Entries are separated by `;` or a newline; an
+# occurrence is whole when only blanks lie between it and the separators (or an
+# end of the string) on both sides, so `x__freminal_wrap_prompt` and
+# `__freminal_wrap_prompt_x` stay.  An occurrence goes together with one
+# neighbouring separator; no other text is touched.  Pure parameter expansion,
+# for bash 3.2.
+__freminal_cut_entry() {
+	local pc="$1" entry="$2"
+	local newline=$'\n'
+	local kept before after lead trail
+	kept=""
+	while :; do
+		case "${pc}" in
+		*"${entry}"*) ;;
+		*) break ;;
+		esac
+		before="${pc%%"${entry}"*}"
+		after="${pc#*"${entry}"}"
+		lead="${kept}${before}"
+		lead="${lead%"${lead##*[![:blank:]]}"}"
+		trail="${after#"${after%%[![:blank:]]*}"}"
+		if { [ -z "${lead}" ] || [ "${lead: -1}" = ";" ] || [ "${lead: -1}" = "${newline}" ]; } &&
+			{ [ -z "${trail}" ] || [ "${trail:0:1}" = ";" ] || [ "${trail:0:1}" = "${newline}" ]; }; then
+			before="${before%"${before##*[![:blank:]]}"}"
+			kept="${kept}${before}"
+			if [ -n "${trail}" ]; then
+				# Drop the separator that followed it.
+				after="${trail:1}"
+			else
+				# It was the last entry: drop the separator before it.
+				after=""
+				kept="${kept%[;"${newline}"]}"
+			fi
+			pc="${after}"
+		else
+			kept="${kept}${before}${entry}"
+			pc="${after}"
+		fi
+	done
+	__freminal_cut_result="${kept}${pc}"
+}
+
+# Make `__freminal_wrap_prompt` the last entry of a string PROMPT_COMMAND: if the
+# string already ends with it as a whole entry, leave it alone; otherwise cut
+# every occurrence out (see __freminal_cut_entry) and append it on a new line.
+__freminal_wrap_entry_last() {
+	local entry=__freminal_wrap_prompt
+	local pc="${PROMPT_COMMAND-}"
+	local newline=$'\n'
+	local before lead trail
+
+	# Drop trailing whitespace and `;` (they separate nothing).
+	while :; do
+		trail="${pc%[[:space:];]}"
+		[ "${trail}" = "${pc}" ] && break
+		pc="${trail}"
+	done
+
+	# Already last?  The entry must be the whole final entry.
+	if [ "${pc%"${entry}"}" != "${pc}" ]; then
+		before="${pc%"${entry}"}"
+		before="${before%"${before##*[![:blank:]]}"}"
+		lead="${before: -1}"
+		if [ -z "${before}" ] || [ "${lead}" = ";" ] || [ "${lead}" = "${newline}" ]; then
+			return 0
+		fi
+	fi
+
+	__freminal_cut_entry "${pc}" "${entry}"
+	pc="${__freminal_cut_result}"
+
+	# PROMPT_COMMAND is a string here: arrays are handled by the caller.
+	# shellcheck disable=SC2178
+	if [ -n "${pc}" ]; then
+		PROMPT_COMMAND="${pc}${newline}${entry}"
+	else
+		PROMPT_COMMAND="${entry}"
+	fi
+}
+
+# Append our hooks to PROMPT_COMMAND rather than replacing it, the wrap last.
 if [[ "$(declare -p PROMPT_COMMAND 2>/dev/null)" =~ "declare -a" ]]; then
 	PROMPT_COMMAND+=(__freminal_prompt_command)
 else
@@ -334,11 +572,11 @@ else
 		PROMPT_COMMAND="__freminal_prompt_command"
 	fi
 fi
+__freminal_rearm_prompt_command
 
 # ── C marker (command execution start) ───────────────────────────────────────
-# C must fire once, just before the user's command runs, carrying the fid
-# established at the most recent PROMPT_COMMAND (the same fid embedded in the
-# A/B markers of the prompt the user just submitted).  freminal computes the
+# C must fire once, just before the user's command runs, carrying the same aid
+# as the A/B markers of the prompt the user just submitted.  freminal computes the
 # command's duration from C->D, so a missing C makes the duration fall back
 # to the prompt-start time (A->D) — which over-reports by however long the
 # user sat at the prompt.
@@ -359,27 +597,84 @@ fi
 # any framework's install each cycle and composes our handler in front of
 # whatever DEBUG trap currently exists.
 __freminal_emit_c() {
-	printf '\033]133;C;%s\007' "${__FREMINAL_FID_PAYLOAD}"
+	__FREMINAL_C_EMITTED=1
+	printf '\033]133;C;aid=%s\007' "${__FREMINAL_AID}"
 }
 
 # The DEBUG trap fires before every simple command, so it needs guards:
 #   1. During tab-completion ($COMP_LINE is set).
-#   2. When $BASH_COMMAND is empty.
-#   3. When the command is one of our own internal helpers.
-#   4. When the command is part of the prompt machinery (PROMPT_COMMAND,
-#      bash-preexec, WezTerm, Starship); those are not user commands.
-#   5. Only once per command lifecycle (a compound command / pipeline fires
-#      DEBUG per simple command; we want a single C per submitted command).
+#   2. Inside a `bind -x` handler ($READLINE_LINE is set), such as a fuzzy
+#      finder's key binding: it runs under DEBUG but is not a submitted command.
+#   3. When $BASH_COMMAND is empty.
+#   4. When the command is one of our own internal helpers, or belongs to
+#      bash-preexec, WezTerm or Starship by name, or is a `return` (bash 3.2
+#      runs DEBUG for the `return` that ends a hook function).
+#   5. Before the first prompt, and between a command's C and the next prompt:
+#      only the prompt hook arms C (it sets the flag to exactly 0), so a line of
+#      an rc file run after this script is sourced gets none, and a command
+#      fires one C however many simple commands it runs.
+#   6. Before a command line has been submitted.  Other tools' prompt hooks
+#      (direnv's, for example) run before ours after an empty line and must not
+#      look like a command.  On bash 4.4+ the PS0 signal decides this exactly
+#      (see "A command line was submitted" above).  Older bash has no PS0, so
+#      the command is compared with the entries of PROMPT_COMMAND instead,
+#      checked only when C would otherwise be emitted so the cost is bounded;
+#      that match has the limits described at
+#      `__freminal_is_prompt_command_entry`.
+#
+# Nothing in the trap forks: it uses parameter expansion only.
 __freminal_debug_trap() {
 	[ -n "${COMP_LINE+x}" ] && return 0
+	[ -n "${READLINE_LINE+x}" ] && return 0
 	[ -z "${BASH_COMMAND:-}" ] && return 0
 	case "${BASH_COMMAND}" in
-	__freminal_* | __bp_* | __wezterm_* | starship_* | _*) return 0 ;;
+	__freminal_* | __bp_* | __wezterm_* | starship_* | return | return\ *) return 0 ;;
 	esac
-	# Emit C only once between prompts.  Reset to 0 in PROMPT_COMMAND.
-	[ "${__FREMINAL_C_EMITTED:-0}" = "1" ] && return 0
+	[ "${__FREMINAL_C_EMITTED:-}" = "0" ] || return 0
+	if [ "${__FREMINAL_SUBMIT_SIGNAL}" = "ps0" ]; then
+		[ "${__FREMINAL_SUBMITTED:-}" = "1" ] || return 0
+	else
+		__freminal_is_prompt_command_entry && return 0
+	fi
 	__FREMINAL_C_EMITTED=1
 	__freminal_emit_c
+}
+
+# Sets `__freminal_trimmed` to $1 without leading and trailing whitespace.
+__freminal_trim() {
+	__freminal_trimmed="${1#"${1%%[![:space:]]*}"}"
+	__freminal_trimmed="${__freminal_trimmed%"${__freminal_trimmed##*[![:space:]]}"}"
+}
+
+# Succeeds when $BASH_COMMAND, trimmed, equals one whole entry of
+# PROMPT_COMMAND: every element (a string, or an array on bash 5.1+) split on
+# `;` and newlines, each piece trimmed.  The match is textual, so it covers
+# the simple commands such hooks are made of (`_direnv_hook`,
+# `starship_precmd`, `hook arg`).  A compound entry such as
+# `if ...; then ...; fi` is not matched, and a user command typed exactly like
+# an entry gets no C.  Used only on bash older than 4.4; later versions know
+# exactly when a line was submitted (PS0) and these limits do not apply.
+__freminal_is_prompt_command_entry() {
+	local element rest entry
+	local newline=$'\n'
+	__freminal_trim "${BASH_COMMAND}"
+	local command="${__freminal_trimmed}"
+	for element in "${PROMPT_COMMAND[@]}"; do
+		rest="${element//"${newline}"/;}"
+		while [ -n "${rest}" ]; do
+			entry="${rest%%;*}"
+			if [ "${entry}" = "${rest}" ]; then
+				rest=""
+			else
+				rest="${rest#*;}"
+			fi
+			__freminal_trim "${entry}"
+			if [ -n "${__freminal_trimmed}" ] && [ "${__freminal_trimmed}" = "${command}" ]; then
+				return 0
+			fi
+		done
+	done
+	return 1
 }
 
 # Install (or re-install) our DEBUG trap, composing IN FRONT of any existing

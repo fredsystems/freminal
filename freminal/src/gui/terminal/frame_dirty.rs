@@ -1464,6 +1464,7 @@ mod evaluate_frame_dirty_state_tests {
     };
     use crate::gui::view_state::SearchState;
     use freminal_common::buffer_states::buffer_type::BufferType;
+    use freminal_common::buffer_states::ftcs::MarkerKey;
     use freminal_common::buffer_states::modes::decscnm::ScreenInversion;
     use freminal_common::buffer_states::row_number::RowNumber;
     use freminal_common::config::CommandBlocksConfig;
@@ -5574,7 +5575,7 @@ mod evaluate_frame_dirty_state_tests {
         use std::time::SystemTime;
         CommandBlock {
             id: CommandBlockId::next(),
-            fid: "t".to_owned(),
+            key: MarkerKey::freminal("t"),
             prompt_start_row: RowNumber::new(prompt),
             command_start_row: Some(RowNumber::new(prompt)),
             output_start_row: Some(RowNumber::new(output_start)),
@@ -5584,6 +5585,7 @@ mod evaluate_frame_dirty_state_tests {
             started_at: SystemTime::UNIX_EPOCH,
             executed_at: Some(SystemTime::UNIX_EPOCH),
             finished_at: Some(SystemTime::UNIX_EPOCH),
+            verdict: freminal_common::buffer_states::command_block::FinishVerdict::FromExitCode,
         }
     }
 

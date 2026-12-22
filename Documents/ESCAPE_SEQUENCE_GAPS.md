@@ -41,6 +41,9 @@ Every sequence freminal does not fully support, most important first, then in th
 | `OSC 116 ST`                                  | Reset the Tektronix Background Color                        | osc       | stub    | low         | —       |
 | `OSC 118 ST`                                  | Reset the Tektronix Cursor Color                            | osc       | stub    | low         | —       |
 | `OSC 13 ; spec ST`                            | Set or Query the Pointer Foreground Color                   | osc       | stub    | low         | —       |
+| `OSC 133 ; A [ ; aid=id ] [ ; k=kind ] ST`    | FTCS_PROMPT — Prompt Start                                  | osc       | partial | low         | —       |
+| `OSC 133 ; L ST`                              | FTCS_FRESH_LINE — Fresh Line                                | osc       | stub    | low         | —       |
+| `OSC 133 ; N [ ; aid=id ] [ ; k=kind ] ST`    | FTCS_NEW_COMMAND — New Command                              | osc       | partial | low         | —       |
 | `OSC 14 ; spec ST`                            | Set or Query the Pointer Background Color                   | osc       | stub    | low         | —       |
 | `OSC 15 ; spec ST`                            | Set or Query the Tektronix Foreground Color                 | osc       | stub    | low         | —       |
 | `OSC 16 ; spec ST`                            | Set or Query the Tektronix Background Color                 | osc       | stub    | low         | —       |
@@ -85,6 +88,8 @@ Every sequence freminal does not fully support, most important first, then in th
 | `CSI 74 m`                                    | Subscript                                                   | sgr       | stub    | not-planned | —       |
 | `CSI 75 m`                                    | Neither Superscript Nor Subscript                           | sgr       | stub    | not-planned | —       |
 | `CSI 8 m`                                     | Conceal or Hide                                             | sgr       | stub    | not-planned | —       |
+| `OSC 133 ; k ; ... ST`                        | FTCS_KITTY_PROMPT_MARK — Kitty Prompt Mark                  | osc       | stub    | not-planned | —       |
+| `OSC 133 ; Z ST`                              | FTCS_COMMAND_END_ALT — Command End (Z)                      | osc       | stub    | not-planned | —       |
 | `DCS @kitty-… ST`                             | Kitty Kitten Transport                                      | dcs       | stub    | not-planned | —       |
 | `CSI ? 1001 h`                                | Hilite Mouse Tracking                                       | dec-mode  | stub    | not-planned | —       |
 | `CSI ? 1034 h`                                | Meta Sets the Eighth Bit                                    | dec-mode  | stub    | not-planned | —       |

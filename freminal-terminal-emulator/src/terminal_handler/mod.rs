@@ -20,7 +20,7 @@ use freminal_common::{
         consent::{ConsentAnswer, ConsentId, ConsentProtocol, SessionChoice},
         cursor::CursorPos,
         format_tag::FormatTag,
-        ftcs::FtcsState,
+        ftcs::{FtcsState, MarkerKey, ShellIntegrationPresence},
         kitty_graphics::{KittyAction, KittyControlData},
         mode::{Mode, SetMode},
         modes::ReportMode,
@@ -348,15 +348,24 @@ pub struct TerminalHandler {
     /// Written by every `D`, read by `TerminalState` right after the handler
     /// applied that same `D`.
     last_command_block_closure: CommandBlockClosure,
-    /// The `fid` of the command the shell has started running, from its
-    /// trusted OSC 133 `C` until the matching `D`, the next prompt (`A`) or a
-    /// full reset; `None` while no command is known to be running.
+    /// The key of the command the shell has started running, from its
+    /// OSC 133 `C` until the matching `D`, the next prompt with the same key
+    /// or a full reset; `None` while no command is known to be running.
     ///
     /// Kept apart from the buffer's command blocks because scrollback
     /// eviction prunes a block whose prompt row left the scrollback even while
     /// it is open, so a command whose output outgrew the scrollback has no
     /// block when its `D` arrives.  The `D` still ends that command.
-    running_command_fid: Option<String>,
+    ///
+    /// This is one claim, the newest `C`: with nested commands (an inner `A`
+    /// and `C` before the outer one's `D`) the inner `C` replaces the outer
+    /// one's claim.  A `D` or an implicit close clears it when the marker names
+    /// its key or when any block it finishes has that key, so an outer `D`
+    /// that closes nested blocks does not leave the inner claim behind.
+    running_command: Option<MarkerKey>,
+    /// Whether freminal's own shell integration has emitted a marker in this
+    /// pane.  Once it has, markers from other emitters are ignored.
+    shell_integration_presence: ShellIntegrationPresence,
     /// Last graphic character written (for REP — CSI b).
     ///
     /// Stored with its width so REP repeats the cell as it was drawn.
@@ -375,7 +384,9 @@ pub struct TerminalHandler {
     shell_histfile: Option<PathBuf>,
     /// Current FTCS (OSC 133) shell integration state.
     ftcs_state: FtcsState,
-    /// Exit code from the most recent `OSC 133 ; D [; exitcode]` marker.
+    /// The exit code number to show for the most recent `OSC 133 ; D` marker:
+    /// the number, not the outcome (`err=0` is `Some(0)` for a failure, a
+    /// non-numeric `err=` is `None`).  The outcome is the block's `status()`.
     last_exit_code: Option<i32>,
     /// The theme, the OSC 4 palette overrides, the OSC 10/11/12/17/19 dynamic
     /// overrides and the cached [`ResolvedColors`] derived from them.
@@ -691,7 +702,8 @@ impl TerminalHandler {
             window_commands: Vec::new(),
             pending_command_events: Vec::new(),
             last_command_block_closure: CommandBlockClosure::NotClosed,
-            running_command_fid: None,
+            running_command: None,
+            shell_integration_presence: ShellIntegrationPresence::NotSeen,
             last_graphic_char: None,
             ascii_cell_scratch: Vec::new(),
             current_working_directory: None,
@@ -1428,6 +1440,13 @@ impl TerminalHandler {
     #[must_use]
     pub const fn last_exit_code(&self) -> Option<i32> {
         self.last_exit_code
+    }
+
+    /// Whether freminal's own shell integration has emitted a marker in this
+    /// pane.
+    #[must_use]
+    pub const fn shell_integration_presence(&self) -> ShellIntegrationPresence {
+        self.shell_integration_presence
     }
 
     /// Drain and return all pending command-finished events.
@@ -4490,29 +4509,32 @@ mod tests {
 
     #[test]
     fn ftcs_state_machine() {
-        use freminal_common::buffer_states::ftcs::{FtcsMarker, FtcsState};
+        use freminal_common::buffer_states::ftcs::{
+            FinishStatus, FtcsMarker, FtcsState, MarkerKey, PromptKind,
+        };
 
         let mut handler = TerminalHandler::new(80, 24);
         assert_eq!(handler.ftcs_state(), FtcsState::None);
 
         handler.handle_osc(&AnsiOscType::Ftcs(FtcsMarker::PromptStart {
-            fid: "sm1".to_owned(),
+            key: MarkerKey::freminal("sm1"),
+            kind: PromptKind::Initial,
         }));
         assert_eq!(handler.ftcs_state(), FtcsState::InPrompt);
 
         handler.handle_osc(&AnsiOscType::Ftcs(FtcsMarker::CommandStart {
-            fid: "sm1".to_owned(),
+            key: MarkerKey::freminal("sm1"),
         }));
         assert_eq!(handler.ftcs_state(), FtcsState::InCommand);
 
         handler.handle_osc(&AnsiOscType::Ftcs(FtcsMarker::OutputStart {
-            fid: "sm1".to_owned(),
+            key: MarkerKey::freminal("sm1"),
         }));
         assert_eq!(handler.ftcs_state(), FtcsState::InOutput);
 
         handler.handle_osc(&AnsiOscType::Ftcs(FtcsMarker::CommandFinished {
-            exit_code: Some(0),
-            fid: "sm1".to_owned(),
+            status: FinishStatus::Code(0),
+            key: MarkerKey::freminal("sm1"),
         }));
         assert_eq!(handler.ftcs_state(), FtcsState::None);
         assert_eq!(handler.last_exit_code(), Some(0));
@@ -4520,26 +4542,30 @@ mod tests {
 
     #[test]
     fn ftcs_command_finished_no_exit_code() {
-        use freminal_common::buffer_states::ftcs::FtcsMarker;
+        use freminal_common::buffer_states::ftcs::{
+            FinishStatus, FtcsMarker, MarkerKey, PromptKind,
+        };
 
         let mut handler = TerminalHandler::new(80, 24);
         handler.handle_osc(&AnsiOscType::Ftcs(FtcsMarker::PromptStart {
-            fid: "test".to_owned(),
+            key: MarkerKey::freminal("test"),
+            kind: PromptKind::Initial,
         }));
         handler.handle_osc(&AnsiOscType::Ftcs(FtcsMarker::CommandFinished {
-            exit_code: None,
-            fid: "test".to_owned(),
+            status: FinishStatus::NoCode,
+            key: MarkerKey::freminal("test"),
         }));
         assert_eq!(handler.last_exit_code(), None);
     }
 
     #[test]
     fn ftcs_prompt_property_is_no_op() {
-        use freminal_common::buffer_states::ftcs::{FtcsMarker, FtcsState, PromptKind};
+        use freminal_common::buffer_states::ftcs::{FtcsMarker, FtcsState, MarkerKey, PromptKind};
 
         let mut handler = TerminalHandler::new(80, 24);
         handler.handle_osc(&AnsiOscType::Ftcs(FtcsMarker::PromptStart {
-            fid: "test".to_owned(),
+            key: MarkerKey::freminal("test"),
+            kind: PromptKind::Initial,
         }));
         handler.handle_osc(&AnsiOscType::Ftcs(FtcsMarker::PromptProperty(
             PromptKind::Initial,

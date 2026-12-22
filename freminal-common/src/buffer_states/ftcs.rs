@@ -3,37 +3,66 @@
 // license that can be found in the LICENSE file or at
 // https://opensource.org/licenses/MIT.
 
-//! OSC 133 — `FinalTerm` / Shell Integration (FTCS) protocol.
+//! OSC 133 — `FinalTerm` / semantic-prompt (FTCS) markers.
 //!
-//! These types represent the FTCS markers that shells emit to delineate
-//! prompt, command, and output regions:
+//! These types represent the markers that shells emit to delineate prompt,
+//! command, and output regions:
 //!
-//! - `OSC 133 ; A ; freminal=1 ; fid=<id> ST` — Prompt start
-//! - `OSC 133 ; B ; freminal=1 ; fid=<id> ST` — Prompt end / command input start
-//! - `OSC 133 ; C ; freminal=1 ; fid=<id> ST` — Command end / output start (pre-execution)
-//! - `OSC 133 ; D [; exitcode] ; freminal=1 ; fid=<id> ST` — Command finished
-//! - `OSC 133 ; P ; k=<kind> ST` — Prompt property (kind: `i`=initial, `c`=continuation, `r`=right)
+//! - `OSC 133 ; A [; aid=<id>] [; k=<kind>] ST` — Prompt start
+//! - `OSC 133 ; N [; aid=<id>] [; k=<kind>] ST` — Like `A`, but first closes the
+//!   innermost open command with the same `aid`
+//! - `OSC 133 ; B [; aid=<id>] ST` (or `I`) — Prompt end / command input start
+//! - `OSC 133 ; C [; aid=<id>] ST` — Command end / output start (pre-execution)
+//! - `OSC 133 ; D [; exitcode] [; aid=<id>] [; err=<value>] ST` — Command finished
+//! - `OSC 133 ; P ; k=<kind> ST` — Prompt property
+//! - `OSC 133 ; L ST` — Fresh line
+//! - `OSC 133 ; k ; ... ST` — A prompt-rewriting sentinel with no terminal meaning
 //!
-//! Markers from foreign emitters (`WezTerm`, Starship, iTerm2, Kitty) that lack
-//! `freminal=1` are silently dropped by [`parse_ftcs_params`] to prevent duplicate
-//! command blocks when multiple shell integrations are simultaneously active.
-//!
-//! The `P` (`PromptProperty`) marker does not require `freminal=1` — it is
-//! informational only and carries no semantic effect on the buffer.
+//! Markers from any emitter are parsed by [`parse_ftcs_params`]. Each `A`, `N`,
+//! `B`, `I`, `C` and `D` carries a [`MarkerKey`] whose [`MarkerOrigin`] says
+//! whether freminal's own shell integration emitted it: an `aid=` starting with
+//! `freminal-` marks freminal's markers. The older form
+//! `freminal=1;fid=<id>` is still accepted as freminal's, for one version.
+//! Unknown options are ignored.
 
 use std::fmt;
 
 use crate::key_value::{KeyValueItem, KeyValueSeparator, tokenize};
 
-/// The kind of prompt annotated by an `OSC 133 ; P ; k=<kind>` marker.
+/// Longest program-supplied identifier (`aid=` or `fid=` value) a marker may
+/// carry, in bytes.
+///
+/// The identifier is stored in every command block, so it is capped: a marker
+/// whose identifier is longer is dropped whole.
+pub const MAX_FTCS_AID_LEN: usize = 128;
+
+/// The prefix of an `aid=` value that marks a marker as freminal's own.
+const FREMINAL_AID_PREFIX: &str = "freminal-";
+
+/// The kind of prompt annotated by a `k=<kind>` option.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PromptKind {
     /// `i` — Initial / primary prompt (PS1).
     Initial,
-    /// `c` — Continuation prompt (PS2).
+    /// `c` — Continuation prompt.
     Continuation,
+    /// `s` — Secondary prompt (PS2).
+    Secondary,
     /// `r` — Right-aligned prompt (RPROMPT).
     Right,
+}
+
+impl PromptKind {
+    /// The kind a `k=` value names; any unknown value is [`Self::Initial`].
+    #[must_use]
+    pub fn from_value(value: &str) -> Self {
+        match value {
+            "c" => Self::Continuation,
+            "s" => Self::Secondary,
+            "r" => Self::Right,
+            _ => Self::Initial,
+        }
+    }
 }
 
 impl fmt::Display for PromptKind {
@@ -41,71 +70,205 @@ impl fmt::Display for PromptKind {
         match self {
             Self::Initial => write!(f, "i"),
             Self::Continuation => write!(f, "c"),
+            Self::Secondary => write!(f, "s"),
             Self::Right => write!(f, "r"),
         }
     }
 }
 
-/// A single FTCS marker, as emitted by the freminal shell integration scripts.
+/// Whether a marker came from freminal's own shell integration.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MarkerOrigin {
+    /// Emitted by freminal's shell integration.
+    Freminal,
+    /// Emitted by any other program or shell integration.
+    Foreign,
+}
+
+/// Whether freminal's own shell integration has emitted a marker in a pane.
 ///
-/// Markers `A`, `B`, `C`, and `D` carry a `fid` (freminal correlation ID) that
-/// allows the parser to match `A` and `D` pairs explicitly even when other
-/// shell integrations (`WezTerm`, Starship, `iTerm2`) are simultaneously emitting
-/// OSC 133 markers.  Markers without `freminal=1` are rejected by
-/// [`parse_ftcs_params`] and produce no buffer side-effects.
+/// Until it has, markers from other emitters drive command blocks; from then
+/// on, only freminal's own markers do, so two integrations running at once do
+/// not produce duplicate blocks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ShellIntegrationPresence {
+    /// No marker of freminal's own shell integration has been seen.
+    #[default]
+    NotSeen,
+    /// freminal's own shell integration has emitted a marker.
+    Active,
+}
+
+/// Who emitted a marker and the application identifier it carried.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MarkerKey {
+    /// Whether freminal's own shell integration emitted the marker.
+    pub origin: MarkerOrigin,
+    /// The application identifier (`aid=`, or the legacy `fid=`), if any.
+    /// Always `Some` for [`MarkerOrigin::Freminal`]. At most
+    /// [`MAX_FTCS_AID_LEN`] bytes.
+    pub aid: Option<String>,
+}
+
+impl MarkerKey {
+    /// A key for a marker freminal's own shell integration emitted.
+    #[must_use]
+    pub fn freminal(aid: impl Into<String>) -> Self {
+        Self {
+            origin: MarkerOrigin::Freminal,
+            aid: Some(aid.into()),
+        }
+    }
+
+    /// A key for a marker some other emitter sent.
+    #[must_use]
+    pub const fn foreign(aid: Option<String>) -> Self {
+        Self {
+            origin: MarkerOrigin::Foreign,
+            aid,
+        }
+    }
+}
+
+/// How a finished command ended, from the `D` marker.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FinishStatus {
+    /// The command reported an exit code (`0` = success).
+    Code(i32),
+    /// The marker carried no usable exit code (the positional code is absent
+    /// or not a number) and no `err=` option.
+    NoCode,
+    /// The marker's `err=` option said the command failed, with a numeric
+    /// value (which may be `0`: any non-empty `err=` is a failure).
+    Failed(i32),
+    /// The marker's `err=` option said the command failed, with a value that
+    /// is not a number (`err=CANCEL`).
+    FailedNoCode,
+}
+
+impl From<Option<i32>> for FinishStatus {
+    /// A plain exit code, or none: what a `D` without `err=` reports.
+    fn from(code: Option<i32>) -> Self {
+        code.map_or(Self::NoCode, Self::Code)
+    }
+}
+
+impl FinishStatus {
+    /// The number to show as the command's exit code, if the marker had one.
+    #[must_use]
+    pub const fn exit_code(self) -> Option<i32> {
+        match self {
+            Self::Code(code) | Self::Failed(code) => Some(code),
+            Self::NoCode | Self::FailedNoCode => None,
+        }
+    }
+}
+
+/// A single FTCS marker.
 ///
-/// The `P` (`PromptProperty`) variant does not carry a `fid` because it is
-/// purely informational and carries no semantic effect on the buffer.
+/// The `P`, `L` and `k` markers carry no key: they are informational and have
+/// no effect on command blocks.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FtcsMarker {
-    /// `A` — Prompt start.  Carries the freminal correlation ID for A/D pairing.
+    /// `A` — Prompt start.
     PromptStart {
-        /// Freminal correlation ID, matching the `fid=` param in the A marker.
-        fid: String,
+        /// Who emitted the marker and its identifier.
+        key: MarkerKey,
+        /// The kind of prompt that follows (`k=`, default initial).
+        kind: PromptKind,
     },
 
-    /// `B` — Prompt end / command input start.
+    /// `N` — Like `A`, but first implicitly closes the innermost open command
+    /// with the matching identifier.
+    NewCommand {
+        /// Who emitted the marker and its identifier.
+        key: MarkerKey,
+        /// The kind of prompt that follows (`k=`, default initial).
+        kind: PromptKind,
+    },
+
+    /// `B` or `I` — Prompt end / command input start.
     CommandStart {
-        /// Freminal correlation ID, must match the `fid` of the corresponding `A`.
-        fid: String,
+        /// Who emitted the marker and its identifier.
+        key: MarkerKey,
     },
 
     /// `C` — Command end / output start.  The shell is about to execute the
     /// command; everything after this until `D` is command output.
     OutputStart {
-        /// Freminal correlation ID, must match the `fid` of the corresponding `A`.
-        fid: String,
+        /// Who emitted the marker and its identifier.
+        key: MarkerKey,
     },
 
-    /// `D` — Command finished.  Carries optional exit code and the `fid`
-    /// of the matching `A` marker.
+    /// `D` — Command finished.
     CommandFinished {
-        /// Optional exit code from the shell (`0` = success).
-        exit_code: Option<i32>,
-        /// Freminal correlation ID matching the `fid` of the corresponding `A`.
-        fid: String,
+        /// Who emitted the marker and its identifier.
+        key: MarkerKey,
+        /// How the command ended.
+        status: FinishStatus,
     },
 
     /// `P` — Prompt property.  Annotates the kind of prompt that follows.
-    /// Does not require `freminal=1`; no `fid` is carried.
     PromptProperty(PromptKind),
+
+    /// `L` — Fresh line.
+    FreshLine,
+
+    /// `k` — A prompt-rewriting sentinel some shell integrations emit.  It has
+    /// no terminal semantics.
+    KittyPromptMark,
+}
+
+/// Write `;aid=<aid>` when `key` carries an identifier.
+fn write_aid(f: &mut fmt::Formatter<'_>, key: &MarkerKey) -> fmt::Result {
+    key.aid
+        .as_ref()
+        .map_or(Ok(()), |aid| write!(f, ";aid={aid}"))
+}
+
+/// Write `;k=<kind>` unless `kind` is the default.
+fn write_kind(f: &mut fmt::Formatter<'_>, kind: PromptKind) -> fmt::Result {
+    if kind == PromptKind::Initial {
+        Ok(())
+    } else {
+        write!(f, ";k={kind}")
+    }
 }
 
 impl fmt::Display for FtcsMarker {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::PromptStart { fid } => write!(f, "A;freminal=1;fid={fid}"),
-            Self::CommandStart { fid } => write!(f, "B;freminal=1;fid={fid}"),
-            Self::OutputStart { fid } => write!(f, "C;freminal=1;fid={fid}"),
-            Self::CommandFinished {
-                exit_code: Some(code),
-                fid,
-            } => write!(f, "D;{code};freminal=1;fid={fid}"),
-            Self::CommandFinished {
-                exit_code: None,
-                fid,
-            } => write!(f, "D;freminal=1;fid={fid}"),
+            Self::PromptStart { key, kind } => {
+                write!(f, "A")?;
+                write_aid(f, key)?;
+                write_kind(f, *kind)
+            }
+            Self::NewCommand { key, kind } => {
+                write!(f, "N")?;
+                write_aid(f, key)?;
+                write_kind(f, *kind)
+            }
+            Self::CommandStart { key } => {
+                write!(f, "B")?;
+                write_aid(f, key)
+            }
+            Self::OutputStart { key } => {
+                write!(f, "C")?;
+                write_aid(f, key)
+            }
+            Self::CommandFinished { key, status } => {
+                write!(f, "D")?;
+                match status {
+                    FinishStatus::Code(code) => write!(f, ";{code}")?,
+                    FinishStatus::Failed(code) => write!(f, ";err={code}")?,
+                    FinishStatus::FailedNoCode => write!(f, ";err=failed")?,
+                    FinishStatus::NoCode => {}
+                }
+                write_aid(f, key)
+            }
             Self::PromptProperty(kind) => write!(f, "P;k={kind}"),
+            Self::FreshLine => write!(f, "L"),
+            Self::KittyPromptMark => write!(f, "k"),
         }
     }
 }
@@ -145,8 +308,8 @@ impl fmt::Display for FtcsState {
 /// The most `;`-separated items an FTCS body is allowed to carry.
 ///
 /// Items past this cap are ignored. Real FTCS markers carry a handful of items
-/// (marker, optional exit code, `freminal=1`, `fid=`, plus foreign extras such
-/// as `aid=` / `cl=`), so the cap only bounds a hostile or runaway body.
+/// (marker, optional exit code, `aid=`, plus kitty's extras such as `cl=` or
+/// `click_events=`), so the cap only bounds a hostile or runaway body.
 pub const MAX_FTCS_ITEMS: usize = 64;
 
 /// What [`scan_ftcs_body`] harvests from the items of an FTCS body.
@@ -158,6 +321,10 @@ struct FtcsFields<'a> {
     freminal_tag: Option<&'a str>,
     /// Value of the last `fid=` pair with a UTF-8 value.
     fid: Option<&'a str>,
+    /// Raw value of the last `aid=` pair, UTF-8 or not.
+    aid: Option<&'a [u8]>,
+    /// Value of the last `err=` pair with a UTF-8 value.
+    err: Option<&'a str>,
     /// Kind from the last `k=` pair with a UTF-8 value.
     prompt_kind: Option<PromptKind>,
     /// Item 1, when it is a bare, UTF-8 segment (the `D` exit code).
@@ -168,9 +335,10 @@ struct FtcsFields<'a> {
 ///
 /// Positions count every non-empty item, so item 0 is the marker and item 1 is
 /// the candidate exit code. Key-value items may appear in any order; unknown
-/// pairs (e.g. `cl=m`, `aid=12345` from `WezTerm`/`iTerm2`) and bare items past
-/// position 1 are ignored. A value that is not valid UTF-8 behaves like a
-/// missing value: the item is skipped. Items past [`MAX_FTCS_ITEMS`] are
+/// pairs and bare items past position 1 are ignored. A `fid`, `freminal`, `k`
+/// or `err` value that is not valid UTF-8 behaves like a missing value: the
+/// item is skipped. The `aid` value is kept raw so the caller can reject a
+/// marker whose identifier is not UTF-8. Items past [`MAX_FTCS_ITEMS`] are
 /// ignored.
 fn scan_ftcs_body(body: &[u8]) -> FtcsFields<'_> {
     let mut fields = FtcsFields::default();
@@ -184,19 +352,18 @@ fn scan_ftcs_body(body: &[u8]) -> FtcsFields<'_> {
             (0, KeyValueItem::Bare(text)) => fields.marker = std::str::from_utf8(text).ok(),
             (1, KeyValueItem::Bare(text)) => fields.exit_code_text = std::str::from_utf8(text).ok(),
             (_, KeyValueItem::Pair { key, value }) if position > 0 => {
+                if key == b"aid" {
+                    fields.aid = Some(value);
+                    continue;
+                }
                 let Ok(value) = std::str::from_utf8(value) else {
                     continue;
                 };
                 match key {
                     b"freminal" => fields.freminal_tag = Some(value),
                     b"fid" => fields.fid = Some(value),
-                    b"k" => {
-                        fields.prompt_kind = Some(match value {
-                            "c" => PromptKind::Continuation,
-                            "r" => PromptKind::Right,
-                            _ => PromptKind::Initial, // "i" and any unknown value → Initial
-                        });
-                    }
+                    b"err" => fields.err = Some(value),
+                    b"k" => fields.prompt_kind = Some(PromptKind::from_value(value)),
                     _ => {}
                 }
             }
@@ -208,65 +375,113 @@ fn scan_ftcs_body(body: &[u8]) -> FtcsFields<'_> {
     fields
 }
 
+/// Derive the [`MarkerKey`] of an `A`/`N`/`B`/`I`/`C`/`D` marker.
+///
+/// Returns `None` when the marker must be dropped: an `aid=` or legacy `fid=`
+/// value that is not UTF-8 (`aid` only) or longer than [`MAX_FTCS_AID_LEN`].
+fn marker_key(fields: &FtcsFields<'_>) -> Option<MarkerKey> {
+    let aid = match fields.aid {
+        Some(raw) => {
+            let text = std::str::from_utf8(raw).ok()?;
+            if text.len() > MAX_FTCS_AID_LEN {
+                return None;
+            }
+            Some(text)
+        }
+        None => None,
+    };
+
+    if let Some(aid) = aid
+        && aid.starts_with(FREMINAL_AID_PREFIX)
+    {
+        return Some(MarkerKey::freminal(aid));
+    }
+
+    // The older form, accepted for one version: `freminal=1` plus a `fid=`.
+    if fields.freminal_tag == Some("1")
+        && let Some(fid) = fields.fid
+    {
+        if fid.len() > MAX_FTCS_AID_LEN {
+            return None;
+        }
+        return Some(MarkerKey::freminal(fid));
+    }
+
+    Some(MarkerKey::foreign(
+        aid.filter(|aid| !aid.is_empty()).map(str::to_owned),
+    ))
+}
+
+/// The status a `D` marker reports, following the semantic-prompts proposal.
+///
+/// An `err=` option takes precedence over the positional code: an empty value
+/// means success, and any non-empty value (including `0`) means the command
+/// failed, with the value as its code when it is a number. Without `err=`,
+/// item 1 is the code when it parses as an `i32`, and a missing or
+/// non-numeric one gives no code.
+fn finish_status(fields: &FtcsFields<'_>) -> FinishStatus {
+    match fields.err {
+        Some("") => FinishStatus::Code(0),
+        Some(err) => err
+            .parse::<i32>()
+            .map_or(FinishStatus::FailedNoCode, FinishStatus::Failed),
+        None => fields
+            .exit_code_text
+            .and_then(|s| s.parse::<i32>().ok())
+            .map_or(FinishStatus::NoCode, FinishStatus::Code),
+    }
+}
+
 /// Parse an FTCS marker from the body that follows `OSC 133 ;`.
 ///
 /// `body` is the raw, `;`-separated item list after the `133;` prefix. For
 /// example:
-/// - `OSC 133 ; A ; freminal=1 ; fid=x ST` → `body = b"A;freminal=1;fid=x"`
-/// - `OSC 133 ; D ; 0 ; freminal=1 ; fid=x ST` → `body = b"D;0;freminal=1;fid=x"`
-/// - `OSC 133 ; P ; k=i ST`                    → `body = b"P;k=i"`
+/// - `OSC 133 ; A ; aid=freminal-42 ST` → `body = b"A;aid=freminal-42"`
+/// - `OSC 133 ; D ; 0 ; aid=freminal-42 ST` → `body = b"D;0;aid=freminal-42"`
+/// - `OSC 133 ; P ; k=i ST`                  → `body = b"P;k=i"`
 ///
 /// The body is split with the shared `key=value` tokenizer
 /// ([`crate::key_value`]), at most [`MAX_FTCS_ITEMS`] items; empty items
-/// (`A;;fid=x`) are skipped and do not shift positions. The marker letter is
-/// item 0 and must be a bare item; the `D` exit code is item 1 when that is a
-/// bare item (parsed as an `i32`, so `007` is `7`).
+/// (`A;;aid=x`) are skipped and do not shift positions. The marker letter is
+/// item 0 and must be a bare item.
 ///
-/// **Freminal tag requirement:** markers `A`, `B`, `C`, and `D` are only
-/// accepted when `freminal=1` is present in the parameter list.  This prevents
-/// duplicate command blocks when other shell integrations (`WezTerm`, Starship,
-/// `iTerm2`, Kitty) emit OSC 133 markers simultaneously.
+/// For `A`, `N`, `B`, `I`, `C` and `D` the marker's [`MarkerKey`] is derived
+/// from the options: an `aid=` starting with `freminal-` is freminal's own; so
+/// is the older `freminal=1` plus `fid=<id>` form, which is accepted for one
+/// version (the `aid=` wins when both are present); anything else is foreign,
+/// keeping its `aid` if it had one. A `D` takes its status from `err=` when
+/// present (any non-empty value is a failure), otherwise from item 1.
 ///
-/// **`P` exception:** the `P` marker is informational only and does not require
-/// `freminal=1`.  It is accepted from any emitter.
-///
-/// Returns `None` for unrecognised markers, empty bodies, or markers that fail
-/// the `freminal=1` / `fid=` requirement. A `fid` (or `freminal`, `k`) value
-/// that is not valid UTF-8 counts as missing.
-///
-/// # Foreign-marker rejection
-///
-/// Markers from foreign shell integrations (`WezTerm`, Starship, `iTerm2`) that
-/// lack `freminal=1` are silently dropped.  This prevents duplicate command
-/// blocks when multiple shell integrations are simultaneously active.
+/// Returns `None` for unrecognised markers, empty bodies, and markers whose
+/// `aid=` is not UTF-8 or whose identifier is longer than [`MAX_FTCS_AID_LEN`].
+/// Unknown options are ignored.
 #[must_use]
 pub fn parse_ftcs_params(body: &[u8]) -> Option<FtcsMarker> {
     let fields = scan_ftcs_body(body);
-
-    // A/B/C/D require the freminal tag and a fid.
-    let tagged_fid = || {
-        if fields.freminal_tag == Some("1") {
-            fields.fid.map(str::to_owned)
-        } else {
-            None
-        }
-    };
+    let kind = || fields.prompt_kind.unwrap_or(PromptKind::Initial);
 
     match fields.marker? {
-        "A" => Some(FtcsMarker::PromptStart { fid: tagged_fid()? }),
-        "B" => Some(FtcsMarker::CommandStart { fid: tagged_fid()? }),
-        "C" => Some(FtcsMarker::OutputStart { fid: tagged_fid()? }),
-        "D" => {
-            let fid = tagged_fid()?;
-            let exit_code = fields.exit_code_text.and_then(|s| s.parse::<i32>().ok());
-            Some(FtcsMarker::CommandFinished { exit_code, fid })
-        }
-        // P is informational; no freminal=1 / fid required.
-        // This preserves historical behaviour and means freminal still
-        // recognises P markers from any emitter.
-        "P" => Some(FtcsMarker::PromptProperty(
-            fields.prompt_kind.unwrap_or(PromptKind::Initial),
-        )),
+        "A" => Some(FtcsMarker::PromptStart {
+            key: marker_key(&fields)?,
+            kind: kind(),
+        }),
+        "N" => Some(FtcsMarker::NewCommand {
+            key: marker_key(&fields)?,
+            kind: kind(),
+        }),
+        "B" | "I" => Some(FtcsMarker::CommandStart {
+            key: marker_key(&fields)?,
+        }),
+        "C" => Some(FtcsMarker::OutputStart {
+            key: marker_key(&fields)?,
+        }),
+        "D" => Some(FtcsMarker::CommandFinished {
+            key: marker_key(&fields)?,
+            status: finish_status(&fields),
+        }),
+        "P" => Some(FtcsMarker::PromptProperty(kind())),
+        "L" => Some(FtcsMarker::FreshLine),
+        "k" => Some(FtcsMarker::KittyPromptMark),
         _ => None,
     }
 }
@@ -276,190 +491,227 @@ pub fn parse_ftcs_params(body: &[u8]) -> Option<FtcsMarker> {
 ///
 /// Distinguishes the two reasons [`parse_ftcs_params`] returns `None`:
 ///
-/// - A **known** marker (`A`/`B`/`C`/`D`/`P`) returning `None` means a foreign
-///   emitter sent it without the `freminal=1` tag (or without a required
-///   field). Freminal understands the sequence and deliberately ignores it to
-///   avoid duplicate command blocks — this is expected and should NOT be logged
-///   as unhandled.
-/// - An **unknown** marker (any other letter, e.g. `Z`, or a future FTCS
-///   addition like `E`) or an empty body means freminal does not recognise the
-///   sequence at all. That is a genuine gap — a new/malformed OSC 133 variant —
-///   and the caller should log it so the unhandled surface can be audited.
+/// - A **known** marker (`A`/`B`/`C`/`D`/`P`/`N`/`I`/`L`/`k`) returning `None`
+///   was dropped because its identifier was not UTF-8 or was over
+///   [`MAX_FTCS_AID_LEN`]. That is expected and not an unhandled sequence.
+/// - An **unknown** marker (any other letter, e.g. `Z`) or an empty body means
+///   freminal does not recognise the sequence at all, and the caller should log
+///   it so the unhandled surface can be audited.
 ///
 /// This is intentionally a separate, allocation-free classifier rather than a
 /// richer return type on [`parse_ftcs_params`], so the "should I act on this?"
 /// decision (the `Option`) and the "should I log this as unhandled?" decision
-/// stay independent and the existing callers/tests are unaffected.
+/// stay independent.
 #[must_use]
 pub fn is_known_ftcs_marker(body: &[u8]) -> bool {
     matches!(
         tokenize(body, KeyValueSeparator::Semicolon, MAX_FTCS_ITEMS).next(),
-        Some(Ok(KeyValueItem::Bare(b"A" | b"B" | b"C" | b"D" | b"P")))
+        Some(Ok(KeyValueItem::Bare(
+            b"A" | b"B" | b"C" | b"D" | b"P" | b"N" | b"I" | b"L" | b"k"
+        )))
     )
+}
+
+/// Whether `body` starts a new primary shell prompt: its first item is the
+/// bare marker `A` or `N` and its last `k=` option is `i` or absent.
+///
+/// A secondary, continuation or right-hand prompt (`k=s`, `k=c`, `k=r`) is not
+/// a new prompt. Items are counted like [`parse_ftcs_params`] counts them, and
+/// the identifier is not examined: an `A` whose `aid=` is unusable still
+/// starts a prompt.
+#[must_use]
+pub fn is_primary_prompt_start(body: &[u8]) -> bool {
+    let fields = scan_ftcs_body(body);
+    matches!(fields.marker, Some("A" | "N"))
+        && fields
+            .prompt_kind
+            .is_none_or(|kind| kind == PromptKind::Initial)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    // ── FtcsMarker Display ──────────────────────────────────────────────
-
-    #[test]
-    fn display_prompt_start() {
-        assert_eq!(
-            FtcsMarker::PromptStart {
-                fid: "foo".to_owned()
-            }
-            .to_string(),
-            "A;freminal=1;fid=foo"
-        );
+    fn fk(aid: &str) -> MarkerKey {
+        MarkerKey::freminal(aid)
     }
 
-    #[test]
-    fn display_command_start() {
-        assert_eq!(
-            FtcsMarker::CommandStart {
-                fid: "foo".to_owned()
-            }
-            .to_string(),
-            "B;freminal=1;fid=foo"
-        );
+    fn foreign(aid: Option<&str>) -> MarkerKey {
+        MarkerKey::foreign(aid.map(str::to_owned))
     }
 
-    #[test]
-    fn display_output_start() {
-        assert_eq!(
-            FtcsMarker::OutputStart {
-                fid: "foo".to_owned()
-            }
-            .to_string(),
-            "C;freminal=1;fid=foo"
-        );
+    fn finished(key: MarkerKey, status: FinishStatus) -> FtcsMarker {
+        FtcsMarker::CommandFinished { key, status }
     }
 
-    #[test]
-    fn display_command_finished_with_code() {
-        assert_eq!(
-            FtcsMarker::CommandFinished {
-                exit_code: Some(0),
-                fid: "foo".to_owned()
-            }
-            .to_string(),
-            "D;0;freminal=1;fid=foo"
-        );
-        assert_eq!(
-            FtcsMarker::CommandFinished {
-                exit_code: Some(127),
-                fid: "foo".to_owned()
-            }
-            .to_string(),
-            "D;127;freminal=1;fid=foo"
-        );
-        assert_eq!(
-            FtcsMarker::CommandFinished {
-                exit_code: Some(-1),
-                fid: "foo".to_owned()
-            }
-            .to_string(),
-            "D;-1;freminal=1;fid=foo"
-        );
+    fn start(key: MarkerKey) -> FtcsMarker {
+        FtcsMarker::PromptStart {
+            key,
+            kind: PromptKind::Initial,
+        }
     }
 
-    #[test]
-    fn display_command_finished_without_code() {
-        assert_eq!(
-            FtcsMarker::CommandFinished {
-                exit_code: None,
-                fid: "foo".to_owned()
-            }
-            .to_string(),
-            "D;freminal=1;fid=foo"
-        );
-    }
+    // ── Constructors and kinds ──────────────────────────────────────────
 
     #[test]
-    fn display_prompt_property_initial() {
-        assert_eq!(
-            FtcsMarker::PromptProperty(PromptKind::Initial).to_string(),
-            "P;k=i"
-        );
-    }
+    fn marker_key_constructors() {
+        let key = MarkerKey::freminal("abc");
+        assert_eq!(key.origin, MarkerOrigin::Freminal);
+        assert_eq!(key.aid.as_deref(), Some("abc"));
 
-    #[test]
-    fn display_prompt_property_continuation() {
-        assert_eq!(
-            FtcsMarker::PromptProperty(PromptKind::Continuation).to_string(),
-            "P;k=c"
-        );
-    }
-
-    #[test]
-    fn display_prompt_property_right() {
-        assert_eq!(
-            FtcsMarker::PromptProperty(PromptKind::Right).to_string(),
-            "P;k=r"
-        );
+        let key = MarkerKey::foreign(None);
+        assert_eq!(key.origin, MarkerOrigin::Foreign);
+        assert_eq!(key.aid, None);
     }
 
     #[test]
     fn display_prompt_kind() {
         assert_eq!(PromptKind::Initial.to_string(), "i");
         assert_eq!(PromptKind::Continuation.to_string(), "c");
+        assert_eq!(PromptKind::Secondary.to_string(), "s");
         assert_eq!(PromptKind::Right.to_string(), "r");
     }
 
-    // ── Display round-trips through parse_ftcs_params ───────────────────
+    // ── Display ─────────────────────────────────────────────────────────
 
     #[test]
-    fn display_round_trip_prompt_start() {
-        let marker = FtcsMarker::PromptStart {
-            fid: "rt1".to_owned(),
-        };
-        let s = marker.to_string();
-        let parsed = parse_ftcs_params(s.as_bytes());
-        assert_eq!(parsed, Some(marker));
+    fn display_every_variant() {
+        assert_eq!(
+            FtcsMarker::PromptStart {
+                key: fk("foo"),
+                kind: PromptKind::Initial
+            }
+            .to_string(),
+            "A;aid=foo"
+        );
+        assert_eq!(
+            FtcsMarker::PromptStart {
+                key: fk("foo"),
+                kind: PromptKind::Secondary
+            }
+            .to_string(),
+            "A;aid=foo;k=s"
+        );
+        assert_eq!(
+            FtcsMarker::PromptStart {
+                key: foreign(None),
+                kind: PromptKind::Initial
+            }
+            .to_string(),
+            "A"
+        );
+        assert_eq!(
+            FtcsMarker::NewCommand {
+                key: fk("foo"),
+                kind: PromptKind::Initial
+            }
+            .to_string(),
+            "N;aid=foo"
+        );
+        assert_eq!(
+            FtcsMarker::CommandStart { key: fk("foo") }.to_string(),
+            "B;aid=foo"
+        );
+        assert_eq!(
+            FtcsMarker::OutputStart { key: fk("foo") }.to_string(),
+            "C;aid=foo"
+        );
+        assert_eq!(
+            FtcsMarker::CommandFinished {
+                key: fk("foo"),
+                status: FinishStatus::Code(-1)
+            }
+            .to_string(),
+            "D;-1;aid=foo"
+        );
+        assert_eq!(
+            FtcsMarker::CommandFinished {
+                key: fk("foo"),
+                status: FinishStatus::NoCode
+            }
+            .to_string(),
+            "D;aid=foo"
+        );
+        assert_eq!(
+            FtcsMarker::CommandFinished {
+                key: fk("foo"),
+                status: FinishStatus::Failed(0)
+            }
+            .to_string(),
+            "D;err=0;aid=foo"
+        );
+        assert_eq!(
+            FtcsMarker::CommandFinished {
+                key: fk("foo"),
+                status: FinishStatus::FailedNoCode
+            }
+            .to_string(),
+            "D;err=failed;aid=foo"
+        );
+        assert_eq!(
+            FtcsMarker::PromptProperty(PromptKind::Right).to_string(),
+            "P;k=r"
+        );
+        assert_eq!(FtcsMarker::FreshLine.to_string(), "L");
+        assert_eq!(FtcsMarker::KittyPromptMark.to_string(), "k");
     }
 
     #[test]
-    fn display_round_trip_command_start() {
-        let marker = FtcsMarker::CommandStart {
-            fid: "rt2".to_owned(),
-        };
-        let s = marker.to_string();
-        let parsed = parse_ftcs_params(s.as_bytes());
-        assert_eq!(parsed, Some(marker));
+    fn display_never_prints_the_legacy_tag() {
+        let text = FtcsMarker::OutputStart { key: fk("x") }.to_string();
+        assert!(!text.contains("freminal=1"));
+        assert!(!text.contains("fid="));
     }
 
     #[test]
-    fn display_round_trip_output_start() {
-        let marker = FtcsMarker::OutputStart {
-            fid: "rt3".to_owned(),
-        };
-        let s = marker.to_string();
-        let parsed = parse_ftcs_params(s.as_bytes());
-        assert_eq!(parsed, Some(marker));
-    }
-
-    #[test]
-    fn display_round_trip_command_finished_with_code() {
-        let marker = FtcsMarker::CommandFinished {
-            exit_code: Some(42),
-            fid: "rt4".to_owned(),
-        };
-        let s = marker.to_string();
-        let parsed = parse_ftcs_params(s.as_bytes());
-        assert_eq!(parsed, Some(marker));
-    }
-
-    #[test]
-    fn display_round_trip_command_finished_no_code() {
-        let marker = FtcsMarker::CommandFinished {
-            exit_code: None,
-            fid: "rt5".to_owned(),
-        };
-        let s = marker.to_string();
-        let parsed = parse_ftcs_params(s.as_bytes());
-        assert_eq!(parsed, Some(marker));
+    fn display_round_trips_for_freminal_keys() {
+        let markers = [
+            FtcsMarker::PromptStart {
+                key: fk("freminal-1"),
+                kind: PromptKind::Initial,
+            },
+            FtcsMarker::PromptStart {
+                key: fk("freminal-1"),
+                kind: PromptKind::Continuation,
+            },
+            FtcsMarker::NewCommand {
+                key: fk("freminal-2"),
+                kind: PromptKind::Secondary,
+            },
+            FtcsMarker::CommandStart {
+                key: fk("freminal-3"),
+            },
+            FtcsMarker::OutputStart {
+                key: fk("freminal-4"),
+            },
+            FtcsMarker::CommandFinished {
+                key: fk("freminal-5"),
+                status: FinishStatus::Code(42),
+            },
+            FtcsMarker::CommandFinished {
+                key: fk("freminal-6"),
+                status: FinishStatus::NoCode,
+            },
+            FtcsMarker::CommandFinished {
+                key: fk("freminal-7"),
+                status: FinishStatus::Failed(0),
+            },
+            FtcsMarker::CommandFinished {
+                key: fk("freminal-8"),
+                status: FinishStatus::FailedNoCode,
+            },
+            FtcsMarker::PromptProperty(PromptKind::Secondary),
+            FtcsMarker::FreshLine,
+            FtcsMarker::KittyPromptMark,
+        ];
+        for marker in markers {
+            let text = marker.to_string();
+            assert_eq!(
+                parse_ftcs_params(text.as_bytes()),
+                Some(marker),
+                "round trip of {text}"
+            );
+        }
     }
 
     // ── FtcsState Display ───────────────────────────────────────────────
@@ -477,368 +729,382 @@ mod tests {
         assert_eq!(FtcsState::default(), FtcsState::None);
     }
 
-    // ── parse_ftcs_params — A marker ────────────────────────────────────
+    // ── Key derivation ──────────────────────────────────────────────────
 
     #[test]
-    fn parse_a_with_freminal_tag_returns_prompt_start() {
+    fn parse_new_form_is_freminal() {
         assert_eq!(
-            parse_ftcs_params(b"A;freminal=1;fid=foo"),
-            Some(FtcsMarker::PromptStart {
-                fid: "foo".to_owned()
-            })
+            parse_ftcs_params(b"A;aid=freminal-123"),
+            Some(start(fk("freminal-123")))
         );
     }
 
     #[test]
-    fn parse_a_without_freminal_tag_returns_none() {
-        // WezTerm-style marker: no freminal=1
-        assert_eq!(parse_ftcs_params(b"A;aid=12345"), None);
-    }
-
-    #[test]
-    fn parse_a_with_wrong_freminal_value_returns_none() {
-        assert_eq!(parse_ftcs_params(b"A;freminal=2;fid=foo"), None);
-    }
-
-    #[test]
-    fn parse_a_without_fid_returns_none() {
-        assert_eq!(parse_ftcs_params(b"A;freminal=1"), None);
-    }
-
-    #[test]
-    fn parse_a_plain_returns_none() {
-        // Old-style plain `A` marker (no params) — must return None.
-        assert_eq!(parse_ftcs_params(b"A"), None);
-    }
-
-    // ── parse_ftcs_params — B marker ────────────────────────────────────
-
-    #[test]
-    fn parse_b_with_freminal_tag() {
+    fn parse_old_form_is_freminal_with_the_fid() {
         assert_eq!(
-            parse_ftcs_params(b"B;freminal=1;fid=bar"),
+            parse_ftcs_params(b"A;freminal=1;fid=9-1"),
+            Some(start(fk("9-1")))
+        );
+    }
+
+    #[test]
+    fn parse_both_forms_prefers_the_aid() {
+        assert_eq!(
+            parse_ftcs_params(b"B;freminal=1;fid=old;aid=freminal-new"),
             Some(FtcsMarker::CommandStart {
-                fid: "bar".to_owned()
+                key: fk("freminal-new")
             })
         );
     }
 
     #[test]
-    fn parse_b_without_freminal_tag_returns_none() {
-        assert_eq!(parse_ftcs_params(b"B"), None);
-        assert_eq!(parse_ftcs_params(b"B;aid=12345"), None);
-    }
-
-    #[test]
-    fn parse_b_without_fid_returns_none() {
-        assert_eq!(parse_ftcs_params(b"B;freminal=1"), None);
-    }
-
-    // ── parse_ftcs_params — C marker ────────────────────────────────────
-
-    #[test]
-    fn parse_c_with_freminal_tag() {
+    fn parse_a_without_freminal_tag_is_foreign() {
+        assert_eq!(parse_ftcs_params(b"A"), Some(start(foreign(None))));
         assert_eq!(
-            parse_ftcs_params(b"C;freminal=1;fid=baz"),
-            Some(FtcsMarker::OutputStart {
-                fid: "baz".to_owned()
-            })
+            parse_ftcs_params(b"A;aid=12345"),
+            Some(start(foreign(Some("12345"))))
         );
     }
 
     #[test]
-    fn parse_c_without_freminal_tag_returns_none() {
-        assert_eq!(parse_ftcs_params(b"C"), None);
-    }
-
-    #[test]
-    fn parse_c_without_fid_returns_none() {
-        assert_eq!(parse_ftcs_params(b"C;freminal=1"), None);
-    }
-
-    // ── parse_ftcs_params — D marker ────────────────────────────────────
-
-    #[test]
-    fn parse_d_with_freminal_tag_and_exit_code() {
+    fn parse_a_with_wrong_freminal_value_is_foreign() {
         assert_eq!(
-            parse_ftcs_params(b"D;0;freminal=1;fid=foo"),
-            Some(FtcsMarker::CommandFinished {
-                exit_code: Some(0),
-                fid: "foo".to_owned()
-            })
+            parse_ftcs_params(b"A;freminal=2;fid=foo"),
+            Some(start(foreign(None)))
         );
     }
 
     #[test]
-    fn parse_d_with_freminal_tag_and_failure_code() {
+    fn parse_without_fid_is_foreign() {
         assert_eq!(
-            parse_ftcs_params(b"D;127;freminal=1;fid=foo"),
-            Some(FtcsMarker::CommandFinished {
-                exit_code: Some(127),
-                fid: "foo".to_owned()
+            parse_ftcs_params(b"A;freminal=1"),
+            Some(start(foreign(None)))
+        );
+        assert_eq!(
+            parse_ftcs_params(b"B;freminal=1"),
+            Some(FtcsMarker::CommandStart { key: foreign(None) })
+        );
+        assert_eq!(
+            parse_ftcs_params(b"C;freminal=1"),
+            Some(FtcsMarker::OutputStart { key: foreign(None) })
+        );
+        assert_eq!(
+            parse_ftcs_params(b"D;0;freminal=1"),
+            Some(finished(foreign(None), FinishStatus::Code(0)))
+        );
+    }
+
+    #[test]
+    fn parse_b_and_c_without_freminal_tag_are_foreign() {
+        assert_eq!(
+            parse_ftcs_params(b"B"),
+            Some(FtcsMarker::CommandStart { key: foreign(None) })
+        );
+        assert_eq!(
+            parse_ftcs_params(b"B;aid=12345"),
+            Some(FtcsMarker::CommandStart {
+                key: foreign(Some("12345"))
+            })
+        );
+        assert_eq!(
+            parse_ftcs_params(b"C"),
+            Some(FtcsMarker::OutputStart { key: foreign(None) })
+        );
+    }
+
+    #[test]
+    fn parse_d_without_freminal_tag_is_foreign() {
+        assert_eq!(
+            parse_ftcs_params(b"D;0"),
+            Some(finished(foreign(None), FinishStatus::Code(0)))
+        );
+        assert_eq!(
+            parse_ftcs_params(b"D"),
+            Some(finished(foreign(None), FinishStatus::NoCode))
+        );
+        assert_eq!(
+            parse_ftcs_params(b"D;0;aid=12345"),
+            Some(finished(foreign(Some("12345")), FinishStatus::Code(0)))
+        );
+    }
+
+    // ── Kitty and fish shapes ───────────────────────────────────────────
+
+    #[test]
+    fn parse_kitty_secondary_prompt() {
+        assert_eq!(
+            parse_ftcs_params(b"A;k=s"),
+            Some(FtcsMarker::PromptStart {
+                key: foreign(None),
+                kind: PromptKind::Secondary
             })
         );
     }
 
     #[test]
-    fn parse_d_with_freminal_tag_and_no_exit_code() {
+    fn parse_kitty_prompt_options_are_ignored() {
+        assert_eq!(
+            parse_ftcs_params(b"A;redraw=0;click_events=1"),
+            Some(start(foreign(None)))
+        );
+    }
+
+    #[test]
+    fn parse_kitty_output_start_with_cmdline_url() {
+        assert_eq!(
+            parse_ftcs_params(b"C;cmdline_url=ls%20-la"),
+            Some(FtcsMarker::OutputStart { key: foreign(None) })
+        );
+    }
+
+    #[test]
+    fn parse_d_with_positional_code() {
+        assert_eq!(
+            parse_ftcs_params(b"D;1"),
+            Some(finished(foreign(None), FinishStatus::Code(1)))
+        );
+    }
+
+    #[test]
+    fn parse_fish_sequence() {
+        assert_eq!(
+            parse_ftcs_params(b"A;click_events=1"),
+            Some(start(foreign(None)))
+        );
+        assert_eq!(
+            parse_ftcs_params(b"B"),
+            Some(FtcsMarker::CommandStart { key: foreign(None) })
+        );
+        assert_eq!(
+            parse_ftcs_params(b"D;0"),
+            Some(finished(foreign(None), FinishStatus::Code(0)))
+        );
+    }
+
+    // ── D status ────────────────────────────────────────────────────────
+
+    #[test]
+    fn parse_d_empty_err_is_success() {
+        assert_eq!(
+            parse_ftcs_params(b"D;0;err="),
+            Some(finished(foreign(None), FinishStatus::Code(0)))
+        );
+        assert_eq!(
+            parse_ftcs_params(b"D;0;err=;aid=freminal-1"),
+            Some(finished(fk("freminal-1"), FinishStatus::Code(0)))
+        );
+    }
+
+    #[test]
+    fn parse_d_empty_err_overrides_a_failing_positional_code() {
+        assert_eq!(
+            parse_ftcs_params(b"D;1;err="),
+            Some(finished(foreign(None), FinishStatus::Code(0)))
+        );
+    }
+
+    #[test]
+    fn parse_d_non_numeric_err_is_a_failure_with_no_code() {
+        assert_eq!(
+            parse_ftcs_params(b"D;0;err=CANCEL"),
+            Some(finished(foreign(None), FinishStatus::FailedNoCode))
+        );
+        assert_eq!(
+            parse_ftcs_params(b"D;1;err=CANCEL"),
+            Some(finished(foreign(None), FinishStatus::FailedNoCode))
+        );
+        assert_eq!(
+            parse_ftcs_params(b"D;;err=CANCEL"),
+            Some(finished(foreign(None), FinishStatus::FailedNoCode))
+        );
+    }
+
+    #[test]
+    fn parse_d_err_zero_is_a_failure_with_code_zero() {
+        assert_eq!(
+            parse_ftcs_params(b"D;0;err=0"),
+            Some(finished(foreign(None), FinishStatus::Failed(0)))
+        );
+    }
+
+    #[test]
+    fn parse_d_numeric_err_takes_precedence_over_positional() {
+        assert_eq!(
+            parse_ftcs_params(b"D;;err=2"),
+            Some(finished(foreign(None), FinishStatus::Failed(2)))
+        );
+        assert_eq!(
+            parse_ftcs_params(b"D;0;err=2"),
+            Some(finished(foreign(None), FinishStatus::Failed(2)))
+        );
+    }
+
+    #[test]
+    fn parse_d_without_err_uses_the_positional_code() {
+        assert_eq!(
+            parse_ftcs_params(b"D;3"),
+            Some(finished(foreign(None), FinishStatus::Code(3)))
+        );
+        assert_eq!(
+            parse_ftcs_params(b"D"),
+            Some(finished(foreign(None), FinishStatus::NoCode))
+        );
+        // A non-numeric positional code is not an `err=`.
+        assert_eq!(
+            parse_ftcs_params(b"D;CANCEL"),
+            Some(finished(foreign(None), FinishStatus::NoCode))
+        );
+    }
+
+    #[test]
+    fn finish_status_exit_code_is_the_number_to_show() {
+        assert_eq!(FinishStatus::Code(3).exit_code(), Some(3));
+        assert_eq!(FinishStatus::Failed(0).exit_code(), Some(0));
+        assert_eq!(FinishStatus::NoCode.exit_code(), None);
+        assert_eq!(FinishStatus::FailedNoCode.exit_code(), None);
+    }
+
+    #[test]
+    fn parse_d_with_failure_and_missing_codes() {
+        assert_eq!(
+            parse_ftcs_params(b"D;127;aid=freminal-1"),
+            Some(finished(fk("freminal-1"), FinishStatus::Code(127)))
+        );
         assert_eq!(
             parse_ftcs_params(b"D;freminal=1;fid=foo"),
-            Some(FtcsMarker::CommandFinished {
-                exit_code: None,
-                fid: "foo".to_owned()
-            })
+            Some(finished(fk("foo"), FinishStatus::NoCode))
         );
     }
 
     #[test]
-    fn parse_d_without_freminal_returns_none() {
-        // Plain `D;0` — foreign emitter
-        assert_eq!(parse_ftcs_params(b"D;0"), None);
-        assert_eq!(parse_ftcs_params(b"D"), None);
-        assert_eq!(parse_ftcs_params(b"D;0;aid=12345"), None);
-    }
-
-    #[test]
-    fn parse_d_without_fid_returns_none() {
-        assert_eq!(parse_ftcs_params(b"D;freminal=1"), None);
-        assert_eq!(parse_ftcs_params(b"D;0;freminal=1"), None);
-    }
-
-    // ── parse_ftcs_params — P marker ────────────────────────────────────
-
-    #[test]
-    fn parse_p_does_not_require_freminal_tag() {
-        // P is informational; accepted from any emitter
-        assert_eq!(
-            parse_ftcs_params(b"P;k=i"),
-            Some(FtcsMarker::PromptProperty(PromptKind::Initial))
-        );
-    }
-
-    #[test]
-    fn parse_prompt_property_initial() {
-        assert_eq!(
-            parse_ftcs_params(b"P;k=i"),
-            Some(FtcsMarker::PromptProperty(PromptKind::Initial))
-        );
-    }
-
-    #[test]
-    fn parse_prompt_property_continuation() {
-        assert_eq!(
-            parse_ftcs_params(b"P;k=c"),
-            Some(FtcsMarker::PromptProperty(PromptKind::Continuation))
-        );
-    }
-
-    #[test]
-    fn parse_prompt_property_right() {
-        assert_eq!(
-            parse_ftcs_params(b"P;k=r"),
-            Some(FtcsMarker::PromptProperty(PromptKind::Right))
-        );
-    }
-
-    #[test]
-    fn parse_prompt_property_without_kind_defaults_to_initial() {
-        // `P` without `k=` still parses, defaulting to Initial
-        assert_eq!(
-            parse_ftcs_params(b"P"),
-            Some(FtcsMarker::PromptProperty(PromptKind::Initial))
-        );
-    }
-
-    #[test]
-    fn parse_prompt_property_unknown_kind_defaults_to_initial() {
-        // `P` with an unknown `k=` value defaults to Initial
-        assert_eq!(
-            parse_ftcs_params(b"P;k=z"),
-            Some(FtcsMarker::PromptProperty(PromptKind::Initial))
-        );
-    }
-
-    #[test]
-    fn parse_prompt_property_non_kind_param_defaults_to_initial() {
-        // `P` with a non-k parameter defaults to Initial
-        assert_eq!(
-            parse_ftcs_params(b"P;x=1"),
-            Some(FtcsMarker::PromptProperty(PromptKind::Initial))
-        );
-    }
-
-    // ── parse_ftcs_params — edge cases ──────────────────────────────────
-
-    #[test]
-    fn parse_empty_params() {
-        assert_eq!(parse_ftcs_params(b""), None);
-        assert_eq!(parse_ftcs_params(b";;"), None);
-    }
-
-    #[test]
-    fn parse_unknown_marker() {
-        assert_eq!(parse_ftcs_params(b"X"), None);
-        assert_eq!(parse_ftcs_params(b"E"), None);
-        assert_eq!(parse_ftcs_params(b"a"), None); // lowercase
-    }
-
-    #[test]
-    fn parse_a_with_extra_unknown_params_still_works() {
-        // Unknown params from other integrations are silently ignored
-        assert_eq!(
-            parse_ftcs_params(b"A;cl=m;freminal=1;fid=x;aid=99"),
-            Some(FtcsMarker::PromptStart {
-                fid: "x".to_owned()
-            })
-        );
-    }
-
-    // ── is_known_ftcs_marker ────────────────────────────────────────────
-
-    #[test]
-    fn known_ftcs_markers_are_recognised() {
-        // All five FTCS marker letters are "known", regardless of whether they
-        // carry freminal=1 (i.e. even foreign duplicates are known markers).
-        for m in ["A", "B", "C", "D", "P"] {
-            assert!(is_known_ftcs_marker(m.as_bytes()), "{m} should be known");
-            assert!(
-                is_known_ftcs_marker(format!("{m};aid=12345").as_bytes()),
-                "{m} with foreign params should still be known"
-            );
-        }
-    }
-
-    #[test]
-    fn unknown_or_empty_ftcs_markers_are_not_known() {
-        // Unknown letters, future additions, lowercase, and empty lists are all
-        // "not known" — these are the cases that must be logged as unhandled.
-        assert!(!is_known_ftcs_marker(b"Z"));
-        assert!(!is_known_ftcs_marker(b"E")); // plausible future FTCS marker
-        assert!(!is_known_ftcs_marker(b"a")); // lowercase is not a marker
-        assert!(!is_known_ftcs_marker(b""));
-        assert!(!is_known_ftcs_marker(b"A=1")); // a pair is not a marker letter
-    }
-
-    // ── Tokenizer-specific behaviour ───────────────────────
-
-    #[test]
-    fn parse_d_exit_code_with_leading_zeros() {
+    fn parse_d_exit_code_forms() {
         assert_eq!(
             parse_ftcs_params(b"D;007;freminal=1;fid=foo"),
-            Some(FtcsMarker::CommandFinished {
-                exit_code: Some(7),
-                fid: "foo".to_owned()
-            })
+            Some(finished(fk("foo"), FinishStatus::Code(7)))
         );
-    }
-
-    #[test]
-    fn parse_d_exit_code_with_plus_sign_and_negative() {
         assert_eq!(
             parse_ftcs_params(b"D;+5;freminal=1;fid=foo"),
-            Some(FtcsMarker::CommandFinished {
-                exit_code: Some(5),
-                fid: "foo".to_owned()
-            })
+            Some(finished(fk("foo"), FinishStatus::Code(5)))
         );
         assert_eq!(
             parse_ftcs_params(b"D;-1;freminal=1;fid=foo"),
-            Some(FtcsMarker::CommandFinished {
-                exit_code: Some(-1),
-                fid: "foo".to_owned()
-            })
+            Some(finished(fk("foo"), FinishStatus::Code(-1)))
         );
-    }
-
-    #[test]
-    fn parse_d_non_numeric_exit_code_is_none_exit_code() {
         assert_eq!(
             parse_ftcs_params(b"D;abc;freminal=1;fid=foo"),
-            Some(FtcsMarker::CommandFinished {
-                exit_code: None,
-                fid: "foo".to_owned()
-            })
+            Some(finished(fk("foo"), FinishStatus::NoCode))
         );
     }
 
     #[test]
-    fn parse_a_with_empty_fields_between_items() {
-        // Empty items are skipped and do not shift positions.
+    fn parse_exit_code_only_taken_from_item_one() {
         assert_eq!(
-            parse_ftcs_params(b"A;;freminal=1;;fid=x"),
-            Some(FtcsMarker::PromptStart {
-                fid: "x".to_owned()
-            })
-        );
-        assert_eq!(
-            parse_ftcs_params(b";A;freminal=1;fid=x;"),
-            Some(FtcsMarker::PromptStart {
-                fid: "x".to_owned()
-            })
+            parse_ftcs_params(b"D;freminal=1;0;fid=x"),
+            Some(finished(fk("x"), FinishStatus::NoCode))
         );
     }
 
     #[test]
     fn parse_d_empty_field_before_exit_code_keeps_position() {
-        // The empty item is dropped, so `7` is still item 1.
         assert_eq!(
             parse_ftcs_params(b"D;;7;freminal=1;fid=x"),
-            Some(FtcsMarker::CommandFinished {
-                exit_code: Some(7),
-                fid: "x".to_owned()
+            Some(finished(fk("x"), FinishStatus::Code(7)))
+        );
+    }
+
+    // ── N, I, L, k ──────────────────────────────────────────────────────
+
+    #[test]
+    fn parse_new_command_marker() {
+        assert_eq!(
+            parse_ftcs_params(b"N;aid=x"),
+            Some(FtcsMarker::NewCommand {
+                key: foreign(Some("x")),
+                kind: PromptKind::Initial
+            })
+        );
+        assert_eq!(
+            parse_ftcs_params(b"N;aid=freminal-1;k=c"),
+            Some(FtcsMarker::NewCommand {
+                key: fk("freminal-1"),
+                kind: PromptKind::Continuation
             })
         );
     }
 
     #[test]
-    fn parse_a_with_non_utf8_fid_is_rejected() {
-        assert_eq!(parse_ftcs_params(b"A;freminal=1;fid=\xe9"), None);
-        // Still a known marker: freminal understands it and ignores it.
-        assert!(is_known_ftcs_marker(b"A;freminal=1;fid=\xe9"));
+    fn parse_i_is_command_start() {
+        assert_eq!(
+            parse_ftcs_params(b"I;aid=x"),
+            Some(FtcsMarker::CommandStart {
+                key: foreign(Some("x"))
+            })
+        );
     }
 
     #[test]
-    fn parse_all_tagged_markers_reject_non_utf8_fid() {
-        for marker in ["A", "B", "C", "D"] {
-            let mut body = format!("{marker};freminal=1;fid=").into_bytes();
+    fn parse_fresh_line_and_kitty_mark() {
+        assert_eq!(parse_ftcs_params(b"L"), Some(FtcsMarker::FreshLine));
+        assert_eq!(
+            parse_ftcs_params(b"k;start_kitty"),
+            Some(FtcsMarker::KittyPromptMark)
+        );
+        assert_eq!(parse_ftcs_params(b"k"), Some(FtcsMarker::KittyPromptMark));
+    }
+
+    // ── aid cap and encoding ────────────────────────────────────────────
+
+    #[test]
+    fn parse_aid_at_the_cap_is_accepted_and_over_it_is_dropped() {
+        let at_cap = "a".repeat(MAX_FTCS_AID_LEN);
+        assert_eq!(
+            parse_ftcs_params(format!("A;aid={at_cap}").as_bytes()),
+            Some(start(foreign(Some(&at_cap))))
+        );
+        let over = "a".repeat(MAX_FTCS_AID_LEN + 1);
+        assert_eq!(parse_ftcs_params(format!("A;aid={over}").as_bytes()), None);
+        // Still a known marker, so the caller drops it without a warning.
+        assert!(is_known_ftcs_marker(format!("A;aid={over}").as_bytes()));
+    }
+
+    #[test]
+    fn parse_fid_over_the_cap_is_dropped() {
+        let over = "f".repeat(MAX_FTCS_AID_LEN + 1);
+        assert_eq!(
+            parse_ftcs_params(format!("A;freminal=1;fid={over}").as_bytes()),
+            None
+        );
+        let at_cap = "f".repeat(MAX_FTCS_AID_LEN);
+        assert_eq!(
+            parse_ftcs_params(format!("A;freminal=1;fid={at_cap}").as_bytes()),
+            Some(start(fk(&at_cap)))
+        );
+    }
+
+    #[test]
+    fn parse_non_utf8_aid_drops_the_marker() {
+        assert_eq!(parse_ftcs_params(b"A;aid=\xe9"), None);
+        assert_eq!(parse_ftcs_params(b"A;aid=\xe9;freminal=1;fid=x"), None);
+        for marker in ["A", "B", "C", "D", "N", "I"] {
+            let mut body = format!("{marker};aid=").into_bytes();
             body.push(0xe9);
             assert_eq!(parse_ftcs_params(&body), None, "marker {marker}");
         }
     }
 
     #[test]
-    fn parse_a_with_non_utf8_foreign_item_still_works() {
-        let mut body = b"A;aid=".to_vec();
-        body.push(0xe9);
-        body.extend_from_slice(b";freminal=1;fid=x");
+    fn parse_non_utf8_fid_counts_as_missing() {
         assert_eq!(
-            parse_ftcs_params(&body),
-            Some(FtcsMarker::PromptStart {
-                fid: "x".to_owned()
-            })
+            parse_ftcs_params(b"A;freminal=1;fid=\xe9"),
+            Some(start(foreign(None)))
         );
     }
 
     #[test]
-    fn parse_non_utf8_marker_is_none() {
-        assert_eq!(parse_ftcs_params(b"\xe9;freminal=1;fid=x"), None);
-        assert!(!is_known_ftcs_marker(b"\xe9"));
-    }
-
-    #[test]
-    fn parse_pair_as_marker_is_none() {
-        assert_eq!(parse_ftcs_params(b"A=1;freminal=1;fid=x"), None);
-    }
-
-    #[test]
     fn parse_non_utf8_duplicate_value_keeps_the_earlier_valid_one() {
-        // A value that is not UTF-8 skips its item; it does not clear an
-        // earlier valid value for the same key.
         assert_eq!(
             parse_ftcs_params(b"A;freminal=1;fid=ok;fid=\xff"),
-            Some(FtcsMarker::PromptStart {
-                fid: "ok".to_owned()
-            })
+            Some(start(fk("ok")))
         );
     }
 
@@ -846,9 +1112,7 @@ mod tests {
     fn parse_duplicate_keys_last_wins() {
         assert_eq!(
             parse_ftcs_params(b"A;freminal=1;fid=one;fid=two"),
-            Some(FtcsMarker::PromptStart {
-                fid: "two".to_owned()
-            })
+            Some(start(fk("two")))
         );
         assert_eq!(
             parse_ftcs_params(b"P;k=c;k=r"),
@@ -856,49 +1120,154 @@ mod tests {
         );
     }
 
+    // ── Option order and unknown options ────────────────────────────────
+
     #[test]
-    fn parse_exit_code_only_taken_from_item_one() {
-        // `0` at item 2 is not the exit code.
+    fn parse_options_in_any_order() {
         assert_eq!(
-            parse_ftcs_params(b"D;freminal=1;0;fid=x"),
-            Some(FtcsMarker::CommandFinished {
-                exit_code: None,
-                fid: "x".to_owned()
-            })
+            parse_ftcs_params(b"A;cl=m;aid=freminal-1"),
+            Some(start(fk("freminal-1")))
+        );
+        assert_eq!(
+            parse_ftcs_params(b"A;aid=freminal-1;cl=m"),
+            Some(start(fk("freminal-1")))
         );
     }
 
     #[test]
+    fn parse_unknown_options_are_ignored() {
+        assert_eq!(
+            parse_ftcs_params(b"A;cl=m;freminal=1;fid=x;zzz=99"),
+            Some(start(fk("x")))
+        );
+    }
+
+    #[test]
+    fn parse_a_with_empty_fields_between_items() {
+        assert_eq!(
+            parse_ftcs_params(b"A;;freminal=1;;fid=x"),
+            Some(start(fk("x")))
+        );
+        assert_eq!(
+            parse_ftcs_params(b";A;freminal=1;fid=x;"),
+            Some(start(fk("x")))
+        );
+    }
+
+    // ── P marker ────────────────────────────────────────────────────────
+
+    #[test]
+    fn parse_prompt_property_kinds() {
+        for (body, kind) in [
+            (&b"P;k=i"[..], PromptKind::Initial),
+            (b"P;k=c", PromptKind::Continuation),
+            (b"P;k=s", PromptKind::Secondary),
+            (b"P;k=r", PromptKind::Right),
+            (b"P", PromptKind::Initial),
+            (b"P;k=z", PromptKind::Initial),
+            (b"P;x=1", PromptKind::Initial),
+        ] {
+            assert_eq!(
+                parse_ftcs_params(body),
+                Some(FtcsMarker::PromptProperty(kind)),
+                "body {body:?}"
+            );
+        }
+    }
+
+    // ── Edge cases ──────────────────────────────────────────────────────
+
+    #[test]
+    fn parse_empty_and_unknown_bodies_are_none() {
+        assert_eq!(parse_ftcs_params(b""), None);
+        assert_eq!(parse_ftcs_params(b";;"), None);
+        assert_eq!(parse_ftcs_params(b"X"), None);
+        assert_eq!(parse_ftcs_params(b"E"), None);
+        assert_eq!(parse_ftcs_params(b"a"), None);
+        assert_eq!(parse_ftcs_params(b"K"), None);
+        assert_eq!(parse_ftcs_params(b"\xe9;freminal=1;fid=x"), None);
+        assert_eq!(parse_ftcs_params(b"A=1;freminal=1;fid=x"), None);
+    }
+
+    // ── is_primary_prompt_start ─────────────────────────────────────────
+
+    #[test]
+    fn primary_prompt_starts_are_recognised() {
+        let over = "x".repeat(200);
+        for body in [
+            "A".to_owned(),
+            "A;k=i".to_owned(),
+            "N".to_owned(),
+            "N;aid=x".to_owned(),
+            ";A".to_owned(),
+            "A;k=s;k=i".to_owned(),
+            format!("A;aid={over}"),
+        ] {
+            assert!(is_primary_prompt_start(body.as_bytes()), "{body}");
+        }
+    }
+
+    #[test]
+    fn secondary_and_other_markers_are_not_primary_prompt_starts() {
+        for body in [
+            "A;k=s",
+            "A;k=c",
+            "A;k=r",
+            "N;k=s",
+            "A;k=i;k=s",
+            "B",
+            "D;0",
+            "P;k=i",
+            "AB",
+            "",
+        ] {
+            assert!(!is_primary_prompt_start(body.as_bytes()), "{body:?}");
+        }
+    }
+
+    // ── is_known_ftcs_marker ────────────────────────────────────────────
+
+    #[test]
+    fn known_ftcs_markers_are_recognised() {
+        for m in ["A", "B", "C", "D", "P", "N", "I", "L", "k"] {
+            assert!(is_known_ftcs_marker(m.as_bytes()), "{m} should be known");
+            assert!(
+                is_known_ftcs_marker(format!("{m};aid=12345").as_bytes()),
+                "{m} with params should still be known"
+            );
+        }
+    }
+
+    #[test]
+    fn unknown_or_empty_ftcs_markers_are_not_known() {
+        assert!(!is_known_ftcs_marker(b"Z"));
+        assert!(!is_known_ftcs_marker(b"E"));
+        assert!(!is_known_ftcs_marker(b"a"));
+        assert!(!is_known_ftcs_marker(b"K"));
+        assert!(!is_known_ftcs_marker(b""));
+        assert!(!is_known_ftcs_marker(b"A=1"));
+        assert!(!is_known_ftcs_marker(b"\xe9"));
+    }
+
+    // ── Item cap ────────────────────────────────────────────────────────
+
+    #[test]
     fn parse_items_past_the_cap_are_ignored() {
-        // Marker plus 63 junk pairs fills the 64-item cap; the freminal tag
-        // and fid that follow are item 65 onward and never seen.
+        // Items past the cap never reach the scan, so the identifier that
+        // follows is not seen and the marker is foreign.
         let mut body = b"A".to_vec();
         for _ in 0..(MAX_FTCS_ITEMS - 1) {
             body.extend_from_slice(b";x=1");
         }
         body.extend_from_slice(b";freminal=1;fid=x");
-        assert_eq!(parse_ftcs_params(&body), None);
+        assert_eq!(parse_ftcs_params(&body), Some(start(foreign(None))));
 
-        // One fewer junk item lets `freminal=1` be item 64 (seen) but `fid`
-        // is item 65 (ignored).
-        let mut body = b"A".to_vec();
-        for _ in 0..(MAX_FTCS_ITEMS - 2) {
-            body.extend_from_slice(b";x=1");
-        }
-        body.extend_from_slice(b";freminal=1;fid=x");
-        assert_eq!(parse_ftcs_params(&body), None);
-
-        // Two fewer: both are within the cap.
+        // Two fewer junk items: both pairs are within the cap.
         let mut body = b"A".to_vec();
         for _ in 0..(MAX_FTCS_ITEMS - 3) {
             body.extend_from_slice(b";x=1");
         }
         body.extend_from_slice(b";freminal=1;fid=x");
-        assert_eq!(
-            parse_ftcs_params(&body),
-            Some(FtcsMarker::PromptStart {
-                fid: "x".to_owned()
-            })
-        );
+        assert_eq!(parse_ftcs_params(&body), Some(start(fk("x"))));
     }
 }

@@ -264,7 +264,7 @@ into v0.14.0–v0.16.0 and v0.20.0) and remaining Category C housekeeping (Task 
 | 142 | Unscroll (CSI + T)                          | `PLAN_VERSION_130_4.md` (Task 142)            | Planned     | Task 128                      |
 | 143 | DECCARA / DECSACE                           | `PLAN_VERSION_130_4.md` (Task 143)            | Planned     | Tasks 128, 140                |
 | 144 | Color Control (OSC 21) & Colour Stack       | `PLAN_VERSION_130_4.md` (Task 144)            | Planned     | Tasks 128–130, 132            |
-| 145 | Kitty Shell-Integration Compatibility       | `PLAN_VERSION_130_4.md` (Task 145)            | Planned     | Task 129                      |
+| 145 | Kitty Shell-Integration Compatibility       | `PLAN_VERSION_130_4.md` (Task 145)            | In progress | Task 129                      |
 | 160 | Freminal-Owned Clipboard                    | `PLAN_VERSION_130_2.md` (Task 160)            | Complete    | Task 156 (hybrid clipboard)   |
 | 161 | PRIMARY Selection                           | `PLAN_VERSION_130_2.md` (Task 161)            | Complete    | Task 160                      |
 | 162 | Full-Redraw Shaping Cost                    | `PLAN_VERSION_130_2.md` (Task 162)            | Complete    | Task 156                      |
@@ -1002,6 +1002,7 @@ Update this section as tasks complete:
 | 204  | 2026-12-20 | 2026-12-21 | 204.1-204.10, C1-C4 (R204.2: C4 ruled no change); merged via PR #679 (`6bc87058`)                         |
 | 205  | 2026-12-20 | 2026-12-21 | 205.1-205.9, C1-C2 (C2 ruled: --workspace coverage in the dependency PR); merged via PR #680 (`75a8f9a8`) |
 | 206  | 2026-12-20 | 2026-12-21 | 206.1-206.4, from 198.C3; merged via PR #681 (`da2bfb8f`)                                                 |
+| 145  | 2026-12-21 |            | 145.1-145.10, C1, C3, C5-C7, C9 (C2 next minor, C4 B.39, C8 R145.12); PR pending                          |
 | 207  | 2026-12-21 |            | Activated 2026-12-21; R207.1-R207.4 ruled; 207.1-207.11 done; C1 to 194, C3 to 213                        |
 
 ---

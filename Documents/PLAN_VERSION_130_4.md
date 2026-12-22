@@ -100,7 +100,7 @@ Why each lane is ordered as it is:
 | 142 | Unscroll (`CSI Ps + T`)                   | v0.13.4   | M     | Planned     | 128                                |
 | 143 | DECCARA / DECSACE                         | v0.13.4   | M     | Planned     | 128, 140                           |
 | 144 | Color Control (OSC 21) & Colour Stack     | v0.13.4   | L     | Planned     | 128, 129, 130, 132                 |
-| 145 | Kitty Shell-Integration Compatibility     | v0.13.4   | M     | Planned     | 129; R145.1, R145.2 ruled          |
+| 145 | Kitty Shell-Integration Compatibility     | v0.13.4   | M     | In progress | 129; R145.1, R145.2 ruled          |
 | 180 | Tab Groups and Tab Bar Revamp             | v0.13.4   | L     | Stub        | 97                                 |
 | 181 | Shell Prompt After Reset Terminal         | v0.13.4   | S     | Stub        | 170                                |
 | 105 | Kitty Drag & Drop (OSC 72)                | v0.13.4   | XL    | Planned     | 102, 133; windowing DnD capability |
@@ -266,7 +266,7 @@ Re-check the R18 note above against Task 136's per-cell fill before deciding on 
 - kitty master reworked OSC 10–19, 21 and 110–119 for correctness; re-read the spec at
   activation.
 
-## Task 145 — Kitty Shell-Integration Compatibility (stub, v0.13.4; ruled 2026-12-21)
+## Task 145 — Kitty Shell-Integration Compatibility (activated 2026-12-21, v0.13.4)
 
 **Goal.** Accept the shell-integration escape codes that kitty's own scripts, fish 3.8+ and
 nushell emit.
@@ -286,7 +286,8 @@ reverses a recorded design decision, so it waited on the maintainer.
 
 - **R145.1: foreign and untagged OSC 133 markers drive command blocks** in panes where
   freminal's own shell integration is not active. This reverses the `DESIGN_DECISIONS.md`
-  section "The `freminal=1; fid=<id>` marker convention".
+  section "The `freminal=1; fid=<id>` marker convention" (retitled "The OSC 133 marker
+  convention (`aid=freminal-<pid>`)" in 145.9).
   - freminal's scripts move to canonical OSC 133 carrying the semantic-prompts spec's `aid=`
     parameter. `aid`'s semantics are recalled, not yet re-read: verify them against the
     semantic-prompts spec at activation before relying on them.
@@ -307,8 +308,8 @@ reverses a recorded design decision, so it waited on the maintainer.
 
 **Activation checklist (what changes when this lands).**
 
-- Rewrite the `DESIGN_DECISIONS.md` section "The `freminal=1; fid=<id>` marker convention" to
-  the R145.1 rule. It is deliberately left unchanged until then.
+- Rewrite the `DESIGN_DECISIONS.md` section "The `freminal=1; fid=<id>` marker convention" (now
+  "The OSC 133 marker convention (`aid=freminal-<pid>`)") to the R145.1 rule. It is deliberately left unchanged until then.
 - The `freminal-shell-integration` skill: the `freminal=1;fid=` gate, the marker format, and
   the one-version acceptance of the old form.
 - The `docs/vt` OSC 133 entries (`docs/vt/sequences/osc/osc-133-*.toml`) and the
@@ -335,6 +336,669 @@ reverses a recorded design decision, so it waited on the maintainer.
 
 **Re-audit additions (2026-12-18).** OSC 9;9 is a second working-directory path (Task 188
 routes it through the OSC 7 sink); reuse that sink here rather than adding another.
+
+### 145 — Activation (2026-12-21)
+
+Branch `task-145/shell-integration-compat` from `main` at `60bc2fd2`, worktree
+`/home/fred/GitHub/freminal-145`. Lane E, first of 145 → 181 → 211.
+
+#### 145 — What the sources say (read 2026-12-21)
+
+**The semantic-prompts proposal** (Per Bothner, `proposals/semantic-prompts.md` on
+gitlab.freedesktop.org, read in full through the GitLab files API; last changed 2019-10-17, so
+not a moving target). Behaviour it states:
+
+- **`aid` is an application identifier**, an arbitrary string chosen by the application,
+  "suggested" to be or contain its process id. Its purpose is tracking **nesting**: a command
+  sequence may run inside the output of another command (a REPL started from the shell).
+- **`A`** (options `aid`, `cl`): first a *fresh-line* (if the cursor is not in the first column,
+  do `\r\n`), then start a new command and enter prompt mode, as if followed by `P;k=i`.
+- **`N`** (options `aid`, `cl`): like `A`, but first, when an open command with a matching `aid`
+  exists, finish the innermost such command and every command nested inside it. No `aid` means
+  the empty `aid`.
+- **`P`** (option `k`): explicit prompt start, optional after `A`/`N`. `k=i` (default) primary,
+  `k=r` right prompt, `k=c` continuation (earlier lines editable), `k=s` secondary (not).
+- **`B`**: end of prompt, start of input. **`I`**: the same, input ends at end of line.
+- **`C`**: end of input, start of output.
+- **`D [; exit-code] options`** (options `aid`, `err`): end of the current command. The exit code
+  may be absent when there are no options or the command was cancelled (no `C`); `err=` takes
+  precedence over it (empty = success, any non-empty value = error). The proposal does **not**
+  spell out how a `D`'s `aid` selects the command it ends.
+- **`L`**: fresh-line only.
+- **Options**: `name=value` (or any string without control characters or `;`); a terminal
+  **must ignore** an option it does not recognise. `cl=` (`line`, `m`, `v`, `w`) asks the
+  terminal to turn clicks into cursor keys (Task 211's subject); `move-keys=` overrides the keys.
+- The proposal's fish example also emits `133;Z;aid=…` on shell exit; `Z` is mentioned (under
+  `err=`) but never defined.
+- `redraw=`, `special_key=`, `click_events=`, `cmdline=`, `cmdline_url=` and `k=s` **on `A`** are
+  **not** in the proposal: they are kitty extensions (below).
+
+**DomTerm** (the proposal author's reference implementation, BSD licence, `hlib/domterm-parser.js`
+read as the tie-breaker for `D`): a `D` closes the innermost open command whose `aid` equals the
+`D`'s `aid`, closing everything nested inside it; a `D` without `aid` matches only a command that
+also has none. `A` opens a nested command and closes nothing; only `N` closes implicitly. A
+repeated `A` while still in prompt or input mode reuses the current command.
+
+**kitty** ("Notes for shell developers" on sw.kovidgoyal.net, documentation only, clean room).
+Kitty's minimal protocol is `A` before PS1, **`A;k=s` before PS2** (so an `A` carrying `k=s` is
+a secondary prompt, **not** a new command), `C` before running a command, and an **optional**
+`D;<status>`. So a kitty-style emitter may never send `D`. Extra `A` options: `redraw=0`,
+`special_key=1`, `click_events=1|2`; extra `C` options: `cmdline=` (`%q`-quoted) and
+`cmdline_url=` (URL-encoded). No `aid`.
+
+- Kitty's bash integration also emits `133;k;<name>_kitty` sentinels (start, end,
+  start_secondary, end_secondary, start_suffix, end_suffix) as prompt-rewriting markers; they
+  carry no semantics for the terminal.
+- Its scripts report the directory as `OSC 7;kitty-shell-cwd://<host><path>` with the path
+  **not** percent-encoded. Kitty's receiving side (read for behaviour only) takes the text after
+  the host verbatim for `kitty-shell-cwd://` and percent-decodes only `file://`.
+- **Clean-room warning for implementers:** the kitty shell-integration documentation page embeds
+  kitty's GPL script source. Implementers must not open it; everything needed is written here.
+
+**fish** (fishshell.com "Terminal compatibility", MIT): fish emits `133;A;click_events=1`,
+`133;B`, `133;C;cmdline_url=…` and `133;D;<status>` itself, with no `aid`. So in a fish pane
+with freminal's integration, fish's own untagged markers arrive alongside freminal's.
+
+**WezTerm** docs say it supports OSC 133 and link the same proposal, with no extra semantics.
+Ghostty's docs document no OSC 133 options. Neither changes anything above.
+
+#### 145 — Premises checked against `main` (`60bc2fd2`)
+
+- **Held.** `parse_ftcs_params` (`freminal-common/src/buffer_states/ftcs.rs`) returns `None` for
+  untagged `A`/`B`/`C`/`D`; `P` is accepted from anyone; `k=s` maps to `Initial` today.
+- **Held.** `handle_osc_ftcs` (`ansi_components/osc.rs`) pushes `PromptStartSeen` for **any**
+  bare `A` (including `A;k=s`), drops known untagged markers silently, and warns on anything else,
+  so `133;k;…` warns on every prompt.
+- **Held.** OSC 7 rejects every scheme but `file://` with a warn (`Osc7Rejection::NotFileScheme`,
+  `terminal_handler/shell_integration.rs`, reached through `apply_reported_cwd` in
+  `terminal_handler/osc.rs`, the sink OSC 9;9 shares).
+- **Held.** Blocks are keyed by `fid` only (`Buffer::start_command_block`,
+  `mark_command_start_row`, `mark_output_start_row`, `finish_command_block` in
+  `freminal-buffer/src/buffer/lifecycle.rs`); `A` never closes an earlier block;
+  `running_command_fid` and `CommandBlockClosure` drive the Task 170 reset
+  (`TerminalState::reset_input_reporting_on_command_end`); RIS clears `ftcs_state`,
+  `last_exit_code` and `running_command_fid` (`terminal_handler/reset.rs`).
+- **Held.** Every test the stub lists exists under the names given (the `D` parser test is
+  `parse_d_without_freminal_returns_none`). Also pinning the drop:
+  `osc133_ftcs_plain_marker_silently_consumed` (`ansi_components/osc.rs`) and the
+  `parse_*_without_fid_returns_none` tests (`ftcs.rs`).
+- **Held.** The GUI reads `CommandBlock` but never `fid` outside tests, so the correlation key
+  is internal to the emulator and buffer.
+- **Found.** zsh emits `A` and `B` from `PROMPT`, so every prompt redraw (`zle reset-prompt`,
+  a resize) re-emits `A` with the same `fid` and opens a duplicate block (145.C1).
+- **Found.** `fid=` also appears in `assets/profiling/parity/workloads.sh`,
+  `Documents/PROFILING.md`, `freminal-buffer/benches/buffer_row_bench.rs` (through the buffer
+  API), `config_example.toml` (the `reset_input_modes_on_command_end` comment),
+  `docs/shell-integration.md` (lines 22 and 149), `Documents/KITTY_PROTOCOL_REFERENCE.md`
+  (program-status notes) and the `freminal-kitty-protocol-work` skill.
+- **Consequence of R145.1, noted, not a premise failure.** Foreign blocks feed everything a
+  block feeds: gutters, fold, the command-finished notification and bell, the close guard
+  (`close_guard.rs` asks before closing a pane whose block is `Running`), and the program-status
+  prompt signal. A foreign emitter that never sends `D` would leave blocks `Running` forever and
+  make the close guard ask every time; Q145.3 addresses that.
+
+#### 145 — "freminal's integration is active in this pane"
+
+Defined as a per-pane latch on `TerminalHandler`, a named enum
+`ShellIntegrationPresence { NotSeen, Active }` (not a bool: it crosses into the snapshot only if
+a later task needs it, and `freminal-state-representation` asks for the enum regardless).
+
+- **Turns on** when the handler applies the first OSC 133 marker that is freminal's own (new form
+  per Q145.1, or the old `freminal=1;fid=` form). Nothing else turns it on: not
+  `TERM_PROGRAM`, not spawn-time injection, not OSC 1338, not OSC 7.
+- **While `NotSeen`**, every marker drives command blocks.
+- **While `Active`**, markers that are not freminal's are consumed with no effect on blocks,
+  state or the Task 170 reset. ("Untagged" in R145.1 is read as "not freminal's": a foreign
+  marker carrying its own `aid`, such as a REPL nested inside freminal's shell, is ignored too.)
+  The program-status prompt signal is unaffected by the latch (Q145.6 covers `k=s`).
+- **Turning off.** It cannot be detected that the shell `exec`'d another shell, or that an
+  `ssh` session started a remote shell, so none of those turn it off. While `Active`, a remote
+  fish's native markers inside `ssh` are ignored and the `ssh` command stays one local block,
+  which is the same outcome as today. Whether RIS turns it off is Q145.4.
+- **Nested shells.** A nested shell that inherits freminal's injection (fish always does, via
+  `XDG_DATA_DIRS`) emits freminal markers with its own `aid` (its own pid), so nesting follows
+  the `aid` rules: the inner shell's blocks open inside the outer command's output and close on
+  their own `D`. A nested shell without freminal's injection emits foreign markers, ignored
+  while `Active`.
+- **tmux.** tmux does not forward OSC 133 from its panes unless the program wraps it in DCS
+  passthrough, and the handler already processes passthrough payloads like top-level output. So
+  freminal markers arriving through passthrough latch the outer pane like any other; tmux's own
+  redraws make any such blocks' rows approximate. This is today's behaviour for tagged markers
+  and is not changed.
+- **Open untagged blocks at the moment of latching** (fish's own `A` can arrive before freminal's
+  first `A`): handled per Q145.4.
+
+#### 145 — Questions for the maintainer
+
+- **Q145.1 — How freminal's own markers are recognised in the canonical form.**
+  (a) The `aid` value carries a fixed prefix: `aid=freminal-<shell pid>` (the proposal suggests
+  an `aid` contain the pid). Canonical, one option. (b) Canonical `aid=<pid>` plus a
+  `freminal=1` option, which other terminals must ignore. (c) A per-spawn random token in the
+  environment, used as the `aid` prefix, so output that is merely `cat`-ed cannot claim to be
+  freminal's. Every form is forgeable by a program that tries (today's `freminal=1` is too), and
+  (c) adds a secret that nested shells and `sudo` must carry. **Recommendation: (a).** It retires
+  `freminal=1` as R145.1 intends, and a per-prompt counter is no longer needed because each
+  shell sends `D` before its next `A`.
+- **Q145.2 — Which block a `D` closes.** (a) DomTerm's rule: the innermost open block whose `aid`
+  equals the `D`'s `aid` (no `aid` matches only no `aid`), and every open block opened after it.
+  (b) As (a), but a foreign `D` **without** `aid` closes the innermost open foreign block
+  whatever its `aid`. Emitters that put `aid` on `A` but not on `D` would otherwise leave blocks
+  stuck `Running`. (c) Most recent open block regardless of `aid`. **Recommendation: (b).**
+  freminal's own `D` always carries its `aid`, so (b) changes nothing for freminal's blocks.
+  Blocks closed because they are nested inside the closed one finish with no exit code
+  (`CommandStatus::Unknown`).
+- **Q145.3 — An `A` that arrives while a block with the same `aid` (or both without one) has
+  reached `C` but has no `D`.** R145.1 already makes an `A` before `C` a no-op (a prompt redraw,
+  or Ctrl-C at the prompt). After `C`, the command ran and its emitter did not send `D`, which
+  kitty's protocol allows. (a) Close that block (and blocks nested in it) with no exit code, as
+  the proposal's `N` does, then open the new one. (b) Leave it `Running` and open the new one
+  (the proposal's `A`, which nests). **Recommendation: (a)**; under (b) the close guard asks for
+  every kitty-style pane forever. An `A` with a different `aid` nests under either option.
+  - **Q145.3b:** under (a), does that implicit close run the Task 170 input-reporting reset?
+    R145.2 says "any `D` that closes a block". **Recommendation: yes**, because the command is
+    over either way. Without it, kitty-style panes never get the reset.
+- **Q145.4 — Latch lifetime and the blocks it supersedes.** (a) The latch is cleared by RIS
+  (hard reset) and kept by DECSTR, like `running_command_fid` today; when it turns on, open
+  foreign blocks are **removed**. Fish's own `A` would otherwise leave a duplicate `Running`
+  block beside freminal's. (b) The latch is never cleared for the life of the pane. (c) As (a),
+  but open foreign blocks are finished as `Unknown` rather than removed. **Recommendation: (a).**
+  After Reset Terminal, freminal's next prompt re-latches. Task 181 may make that immediate.
+- **Q145.5 — The rest of the proposal: `L`, `N`, `I` and the fresh-line on `A`/`N`.**
+  (a) Implement all of it in 145: `L` and `A`/`N` do a fresh-line, `N` closes per its `aid`
+  rule, `I` acts as `B`. (b) Recognise `N` (as `A` plus the implicit close) and `I` (as `B`),
+  consume `L` silently, and do **not** add the fresh-line in 145. The entries then document
+  `osc-133-a` as `partial` and `osc-133-l` as `stub` with a gap, scheduled as a follow-up task.
+  (c) As (b), but `N` and `I` are consumed silently too. **Recommendation: (b).** The fresh-line
+  moves the cursor on every prompt from every emitter, freminal's included (for example after
+  zsh's `PROMPT_SP` mark), which is a visible change outside this task's goal and wants its own
+  test pass. `N` and `I` cost nothing extra once the `aid` rules exist.
+- **Q145.6 — Program status and secondary prompts.** The Program Status Protocol (rev. 0.4,
+  "Lifetime") drops `working` and `blocked` records when "a new shell prompt begins (OSC 133 A)".
+  kitty's `A;k=s` is a PS2 continuation, not a new prompt, but `PromptStartSeen` fires for it
+  today. (a) `PromptStartSeen` fires only for an `A` (or `N`) whose `k` is absent or `i`.
+  (b) Leave Task 186's behaviour as it is. **Recommendation: (a)**, with the
+  `program_status.rs` tests extended and the `osc-7501` entry's description updated.
+- **Q145.7 — The `D` exit status from `err=`.** The proposal gives `err=` precedence over the
+  numeric code: empty means success, and any other value is an error, non-numeric included
+  (`err=CANCEL`). (a) Parse `err=`: a numeric value is the exit code, empty is `0`, and a
+  non-numeric value finishes the block as `CommandStatus::Unknown` with no code.
+  (b) Ignore `err=` and use only the positional code. **Recommendation: (a).** No new status
+  variant is added: the GUI has nothing to show for a non-numeric error today.
+
+**Rulings (maintainer, 2026-12-21): every question as recommended.**
+
+- **R145.3 (Q145.1):** freminal's markers are recognised by an `aid` starting `freminal-`
+  (`aid=freminal-<shell pid>`).
+- **R145.4 (Q145.2):** a `D` closes the innermost open block whose `aid` equals its own, and every
+  open block opened after it; a foreign `D` without `aid` closes the innermost open foreign block.
+- **R145.5 (Q145.3):** an `A` after `C` with no `D` closes that block (and blocks nested in it)
+  with no exit code.
+- **R145.6 (Q145.3b):** that implicit close runs the input-reporting reset too.
+- **R145.7 (Q145.4):** RIS clears the latch and DECSTR keeps it; open foreign blocks are removed
+  when the latch turns on.
+- **R145.8 (Q145.5):** `N` and `I` are recognised; the fresh-line is deferred (145.C4, recorded
+  as `FUTURE_PLANS.md` B.39).
+- **R145.9 (Q145.6):** program status counts only an `A` or `N` with no `k` or `k=i` as a prompt
+  start.
+- **R145.10 (Q145.7), superseded by R145.11:** `err=` is parsed: a number is the exit code, empty is success, anything
+  else finishes with no code.
+- **R145.11 (145.C7; maintainer, 2026-12-21; supersedes R145.10): `err=` follows the proposal.**
+  When `D` carries `err=`, it decides and overrides the positional code: an empty value is
+  success; any non-empty value, `0` and non-numeric text included, is a failure. A numeric value
+  is shown as the exit code; a non-numeric one finishes the block as failed with no number, a new
+  named status (`freminal-state-representation`). Without `err=`, the positional code decides:
+  `0` is success, another number a failure, none (or non-numeric) unknown. This is the proposal's
+  `D` command read in full (orchestrator confirmation, 2026-12-21).
+- **R145.12 (145.C8; orchestrator, under the maintainer's delegation, 2026-12-21; extends
+  R145.4): a foreign `B`, `I` or `C` with no `aid` acts on the innermost open foreign block**,
+  whatever its `aid`, as an aid-less foreign `D` does. The orchestrator's message cited R145.2;
+  the aid-less `D` rule it extends is R145.4.
+
+Decided here (no question): an `aid` longer than `MAX_FTCS_AID_LEN = 128` bytes, or not valid
+UTF-8, drops the whole marker with a payload-free debug line. The `aid` is program-supplied text
+stored in every block, up to the scrollback cap, so it gets a named cap with boundary tests
+(`freminal-trust-boundary`). Unknown options are ignored, as the proposal requires. The
+`kitty-shell-cwd://` path is taken verbatim (not percent-decoded), behind the same host check,
+absolute-path rule, control-character rule and Windows path style as `file://`.
+
+#### 145 — Subtasks
+
+Written against the recommendations. A ruling that differs changes the named subtasks before
+they start. Every subtask's verification includes `cargo xtask test` and
+`cargo clippy --workspace --all-targets --all-features -- -D warnings`, run from the worktree
+through `nix develop . --command …`. Tests are written first and shown failing.
+
+##### 145.1 — OSC 7 accepts `kitty-shell-cwd://`
+
+- **Scope:** `freminal-terminal-emulator/src/terminal_handler/shell_integration.rs`; the OSC 7
+  tests in `freminal-terminal-emulator/tests/integration_osc.rs` if a stream-level test fits
+  there.
+- **What:** in `parse_osc7_uri_styled`, accept `kitty-shell-cwd://` as a second scheme through
+  a private `Osc7Scheme { File, KittyShellCwd }`. The host is split and checked exactly as for
+  `file://`. For `KittyShellCwd` the path is **not** percent-decoded, and must still be UTF-8,
+  absolute, free of control characters, and pass the Windows local-drive rule.
+  `NotFileScheme` keeps its name and gets a message naming both schemes. Nothing else changes;
+  OSC 9;9 is untouched.
+- **Tests:** table rows for kitty URIs: local, `localhost`, empty and foreign host; a path with a
+  literal `%41` kept verbatim; a control character; a relative path; the Windows style. One
+  handler-level test that `OSC 7;kitty-shell-cwd://…` sets the cwd and logs no warn
+  (`log_capture`).
+- **Stop if** the host rules seem to need to differ for the kitty scheme.
+- **Done (2026-12-21, `496d59d6`).** `Osc7Scheme`; verbatim kitty paths; table, Windows-style and
+  no-warn handler tests.
+
+##### 145.2 — FTCS marker types and parser (`freminal-common`)
+
+- **Scope:** `freminal-common/src/buffer_states/ftcs.rs`; the `Ftcs` `Display` test in
+  `freminal-common/src/buffer_states/osc.rs`; the mechanical call-site follow-through (below)
+  in `freminal-terminal-emulator/src/ansi_components/osc.rs` and
+  `freminal-terminal-emulator/src/terminal_handler/osc.rs`, with their existing tests.
+- **What:** replace the `fid`-carrying variants with an origin-aware shape:
+  - `MarkerOrigin { Freminal, Foreign }`;
+  - `MarkerKey { origin: MarkerOrigin, aid: Option<String> }`, where `aid` holds the
+    `freminal-…` value for the new form and the `fid` value for the old `freminal=1;fid=` form;
+  - `FtcsMarker::PromptStart { key, kind: PromptKind }` and `NewCommand { key, kind }` (`N`);
+  - `CommandStart { key }` for both `B` and `I`;
+  - `OutputStart { key }` for `C`;
+  - `CommandFinished { key, exit: Option<i32>, status: FinishStatus }` for `D`;
+  - `PromptProperty(PromptKind)` for `P`;
+  - `FreshLine` (`L`) and `KittyPromptMark` (`k`), both consumed.
+
+  `PromptKind` gains `Secondary` (`k=s`). `FinishStatus` encodes the Q145.7 outcome
+  (`Code(i32)`, `NoCode`).
+  - **Freminal form** (Q145.1 (a)): an `aid` starting `freminal-` → `MarkerOrigin::Freminal`.
+  - **Old form:** `freminal=1` with `fid=<v>` → `Freminal`, key `fid` value, accepted for one
+    version (145.C2).
+  - Anything else → `Foreign`. A `freminal-…` `aid` together with `freminal=1;fid=` is the new
+    form.
+
+  `MAX_FTCS_AID_LEN = 128`. `is_known_ftcs_marker` learns `N`, `I`, `L`, `k`. `Display`
+  round-trips each variant.
+- **Tests:** the `parse_*_without_freminal_tag_returns_none` and `*_without_fid_*` tests are
+  reversed to assert `Foreign` markers. New tests: both freminal forms; kitty's `A;k=s`,
+  `A;redraw=0;click_events=1`, `C;cmdline_url=…`, `D;1`; fish's markers; `D;0;err=`,
+  `D;1;err=CANCEL`, `D;;err=2`; `aid` at 128 and 129 bytes, and non-UTF-8; options in any order;
+  unknown options ignored.
+- **Not here:** buffer and handler wiring (145.3, 145.4). The crate must still build, so 145.2
+  lands with the mechanical follow-through in `ansi_components/osc.rs` and
+  `terminal_handler/osc.rs`: the same behaviour, with the handler dropping `Foreign` markers
+  and passing a `Freminal` key's `aid` string to today's `fid`-keyed buffer API, so the suite
+  stays green.
+- **Done (2026-12-21, `45300b66`).** As specified, plus `PromptKind::from_value`. The empty
+  `aid=` is treated as no `aid`.
+
+##### 145.3 — Parse layer: consume `k`, `L`; program-status prompt signal
+
+- **Scope:** `freminal-terminal-emulator/src/ansi_components/osc.rs`;
+  `freminal-terminal-emulator/tests/program_status.rs`.
+- **What:** `handle_osc_ftcs` emits every parsed marker (the handler decides). `133;k;…` and
+  `L` produce no output and no log. `PromptStartSeen` fires for `A`/`N` whose kind is `Initial`
+  only (Q145.6 (a)). The unrecognised-marker warn stays for genuinely unknown letters (`Z`
+  included, at debug instead of warn per the proposal's own use of it; see 145.C3).
+- **Tests:** reverse `osc133_ftcs_foreign_marker_silently_consumed`,
+  `osc133_known_foreign_marker_consumed_without_output` and
+  `osc133_ftcs_plain_marker_silently_consumed`. Add: `k` sentinels make no output or warn;
+  `A;k=s` does not fire `PromptStartSeen`; `program_status.rs` cases for `A;k=s` and `N`;
+  re-read `an_untagged_prompt_start_*` against R145.1.
+- **Done (2026-12-21, `1fbdca75`).** `is_primary_prompt_start`; `k`, `L` and `Z` consumed with
+  no output (145.C3's code half); program-status tests for `k=s`, `k=c`, `N` and `k=i`.
+
+##### 145.4 — Buffer: blocks keyed by origin and `aid`
+
+- **Scope:** `freminal-common/src/buffer_states/command_block.rs`;
+  `freminal-buffer/src/buffer/lifecycle.rs` (the OSC 133 command-block API and its tests);
+  `freminal-buffer/benches/buffer_row_bench.rs` (call-site update only);
+  `freminal/src/gui/pty.rs` and `freminal/src/gui/terminal/input.rs` (test constructors only).
+- **What:** `CommandBlock.fid: String` becomes `key: MarkerKey`. The API:
+  - `start_command_block(cwd, key)`;
+  - `mark_command_start_row(&key)` and `mark_output_start_row(&key)`, which act on the
+    innermost open block with that key;
+  - `finish_command_block(exit, &key) -> Vec<CommandBlock>`, which finishes the innermost open
+    block with that key and every open block after it (`Unknown`), per Q145.2;
+  - `finish_innermost_foreign_open_block(exit)` for the Q145.2 (b) aid-less foreign `D`;
+  - `remove_open_blocks(origin)` for Q145.4 (a).
+
+  No new row references, so no `ReflowRemap` change (`freminal-row-addressing`).
+- **Tests:** nesting (inner `D` closes inner only; outer `D` closes both), same key reused
+  after close, the aid-less foreign rule, removal, the eviction cap unchanged.
+- **Bench:** `buffer_row_bench` eviction benches must still compile and run.
+- **Done (2026-12-21, `9d461d82`).** As specified; `mark_*` now act on open blocks only. Beyond
+  the listed GUI files, the test constructors in eleven more `freminal/src/gui/` files and one doc
+  comment in `folding.rs` changed, all mechanically (no non-test GUI code read `fid`). The
+  handler test `finish_by_correct_fid_only` became `finish_by_correct_key_only`, because
+  finishing an outer block now closes the blocks nested in it (R145.4).
+
+##### 145.5 — Handler: latch, repeated markers, implicit close, the reset
+
+- **Scope:** `freminal-terminal-emulator/src/terminal_handler/osc.rs` (`handle_osc_ftcs`,
+  `CommandBlockClosure`); `terminal_handler/mod.rs` (the new field);
+  `terminal_handler/reset.rs`; `terminal_handler/shell_integration.rs` tests;
+  `freminal-terminal-emulator/src/interface.rs` tests;
+  `freminal-terminal-emulator/tests/command_end_mode_reset.rs`.
+- **What:**
+  - `ShellIntegrationPresence` latch as defined above.
+  - Repeated markers are no-ops: an `A` while the innermost open block with its key has no `C`;
+    a `C` while it already has one; a `D` that matches no open block.
+  - An `A` after `C` with no `D` closes implicitly (Q145.3 (a)), and `N` likewise.
+  - `running_command_fid` becomes `running_command: Option<MarkerKey>`.
+  - `CommandBlockClosure::Closed` for any explicit or implicit close (R145.2, Q145.3b).
+  - RIS clears the latch (Q145.4 (a)); DECSTR keeps it.
+- **Tests:** reverse `foreign_osc_133_markers_produce_no_command_blocks`,
+  `plain_osc_133_markers_without_freminal_tag_produce_no_blocks`,
+  `foreign_marker_rejection_is_handled_at_parse_layer`, `an_untagged_d_resets_nothing` and
+  `a_d_through_tmux_passthrough_that_is_untagged_resets_nothing`. Add stream-level tests:
+  - kitty minimal (`A`, `A;k=s`, `C`, no `D`, `A`);
+  - fish with and without freminal's integration (fish's own untagged `A` first, then freminal's);
+  - Apple-style `aid` on `A` only;
+  - a nested REPL with another `aid`;
+  - zsh prompt redraw (145.C1);
+  - the latch ignoring a foreign `D` mid-command;
+  - RIS and DECSTR;
+  - each R145.2 reset case, including through tmux passthrough.
+- **Stop if** any GUI consumer (close guard, notifications, fold) needs a change to keep its
+  tests green: that is outside this scope and goes back to the lead.
+- **Done (2026-12-21, `e923f239`).** As specified; the reset also runs after `A` and `N`.
+  `foreign_marker_rejection_is_handled_at_parse_layer` had already gone in 145.2. An `A` or `N`
+  with the running command's key ends it even when eviction pruned its block, so no stale claim
+  survives; a different-key `A` no longer clears it. New `tests/osc133_foreign_blocks.rs`
+  (19 stream tests); no GUI change was needed.
+
+##### 145.6 — Shell scripts move to the canonical form (all three shells)
+
+- **Scope:** `shell-integration/bash/freminal-init.bash`, `shell-integration/zsh/freminal-integration`,
+  `shell-integration/fish/vendor_conf.d/freminal.fish`, `shell-integration/README.md`,
+  `freminal/src/shell_integration.rs` (version constant), the script behaviour tests under
+  `freminal/src/shell_integration/`.
+- **What:** emit `OSC 133;A;aid=freminal-<pid>`, `B;aid=…`, `C;aid=…` and `D;<status>;aid=…`, with
+  no per-command counter. The pid is `$$` in bash and zsh and `$fish_pid` in fish; a bash
+  subshell's `$$` is its parent's, which is correct here.
+  - Delete the fid counter machinery and its comments.
+  - Keep each marker's emission in one named function per shell (`__freminal_mark_prompt_start`,
+    and so on). Task 181 can then re-emit a prompt start from a redraw hook without
+    duplicating code.
+  - Bump `# freminal-shell-integration v5` → `v6` in all three files and
+    `FREMINAL_SHELL_INTEGRATION_VERSION` to `6`.
+  - Clean room: written from this plan and the proposal, never from kitty's or Ghostty's GPL
+    scripts.
+- **Also (from v0.13.2, entry 19.C9; maintainer, 2026-12-21):** fix two stale comments in the
+  same change, comment-only:
+  - the zsh header says the file is sourced after the user's zsh startup files have run; it
+    is sourced during zsh's first startup file, after only the user's own `.zshenv` and before
+    `.zprofile`, `.zshrc` and `.zlogin`;
+  - the guard comments in the bash and zsh scripts name "the persisted copy in
+    ~/.local/share/freminal". The scripts are synced to `shell_integration_dir()`
+    (`freminal-common/src/config.rs`); the comments describe its real locations, checked
+    against the code.
+- **Tests:** each shell's emitted bytes under a fake terminal (the existing
+  `sudo_wrapper_tests.rs` pattern): the `aid` is present and constant across prompts, `D` is
+  sent before the next `A`, and nothing contains `fid=`. Missing `zsh` or `fish` skips visibly.
+- **Done (2026-12-21, `ed69f1cf`).** As specified, with the 19.C9 comments fixed. `__FREMINAL_MARK_A`
+  and `__FREMINAL_MARK_B` hold the prompt wrap and `__freminal_mark_prompt_start` prints `A`. The
+  bash and zsh strip functions remove both the old and the new wrap. `zsh/.zshenv` got only its
+  version marker, which the version test requires. `marker_tests.rs` runs all three shells.
+
+##### 145.7 — Fuzz coverage
+
+- **Scope:** `fuzz/dict/ansi.dict` and its mapping in `xtask/src/fuzz/dictionary.rs` if needed;
+  `fuzz/seeds/terminal_state/`; the `terminal_state` oracle module under `fuzz/src/` (new file if
+  none fits); `fuzz/nightly-plan.txt` only if minutes must move.
+- **What:** OSC 133 is untrusted program output. Add dictionary tokens (`133;A;aid=`,
+  `aid=freminal-`, `133;N`, `133;I`, `133;L`, `133;k;`, `k=s`, `err=`, `kitty-shell-cwd://`) and
+  byte-exact seeds (kitty minimal, fish mixed, nested `aid`, latch then foreign `D`, RIS
+  mid-command, an over-cap `aid`).
+  - Add a command-block oracle checked after every step: for every block, `prompt_start_row` ≤
+    its later rows; the number of blocks never exceeds the scrollback cap; after the first
+    freminal marker, no foreign-origin block is ever opened; no `aid` longer than the cap is
+    stored. The oracle reads the snapshot's command blocks, and has unit tests that fail on a
+    hand-made violation.
+  - Run `terminal_state` for 10 minutes and record exec/s, `cov`, `ft` and findings in the Done
+    note.
+- **Stop if** the oracle needs an API the snapshot does not expose.
+- **Done (2026-12-21, `1cfd5d0c`).** Nine dictionary tokens; eleven `osc133_*` / `osc7_*` seeds.
+  The oracle in `fuzz/src/command_blocks.rs` checks the cap, increasing ids, the `aid` cap and
+  "no open foreign block beside a freminal one" on every snapshot, legacy path included. The
+  planned row-order rule was dropped: markers record the cursor's row and a program may move the
+  cursor between them (fold ranges and command history already skip reversed ranges); the
+  reproducer is the seed `osc133_cursor_up_between_markers`. 10-minute `terminal_state` run:
+  83,236 execs, 138 exec/s at the end, `cov` 29,098, `ft` 133,415, no findings (local corpus,
+  not a cold start).
+
+##### 145.8 — Reference data, user docs, config comment, changelog
+
+- **Scope:** `docs/vt/sequences/osc/osc-133-{a,b,c,d,p}.toml`; new `osc-133-n.toml`,
+  `osc-133-i.toml`, `osc-133-l.toml`, `osc-133-k.toml`; `docs/vt/sequences/osc/osc-7.toml`;
+  `osc-7501.toml` (Q145.6); `docs/vt/concepts/osc-133-freminal.md` (same slug, rewritten); the
+  generated `Documents/ESCAPE_SEQUENCE_*.md` via `cargo xtask vt render`;
+  `docs/shell-integration.md`; `config_example.toml` (the `reset_input_modes_on_command_end`
+  comment, and the `config.rs` doc comment if `site-data` exports it); one `changelog.d/`
+  fragment.
+- **What:** statuses as implemented (`osc-133-a` `partial` and `osc-133-l` `stub` under
+  Q145.5 (b), each with a gap pointing at the follow-up release). The `semantic-prompts` source
+  is cited with its section names, and kitty's shell-integration page added as a `de-facto`
+  source if it is not already one. The concept page describes the latch, the `aid` rules and the
+  one-version acceptance of the old form, in users' words.
+- **Verification:** `cargo xtask vt check`, `cargo xtask site-data` (it must still generate),
+  `cargo xtask changelog check`, `cargo xtask lint-markdown`.
+- **Done (2026-12-21, `36b2ab4e`).** `osc-133-a` and `osc-133-n` `partial` (fresh line), `osc-133-l`
+  and `osc-133-k` `stub`, the rest `done`; every gap `low`, none planned. No `Z` entry: the
+  proposal names no behaviour to cite. The kitty source already existed. Fragment
+  `changelog.d/osc-133-other-shells.toml`.
+
+##### 145.9 — Durable documents and skills
+
+- **Scope:** `Documents/DESIGN_DECISIONS.md` (rewrite "The `freminal=1; fid=<id>` marker
+  convention", the Task 170 reset paragraph, "Why we do NOT attempt to detect and disable other
+  FTCS emitters", and the line about parity workloads); the `freminal-shell-integration` and
+  `freminal-kitty-protocol-work` skills; `Documents/KITTY_PROTOCOL_REFERENCE.md` (the
+  program-status prompt note); `Documents/PROFILING.md` and
+  `assets/profiling/parity/workloads.sh` (marked workload moves to the new form).
+- **What:** record R145.1, R145.2 and the Q145 rulings as the current design, with the reasons
+  (spec citations), and the old form's removal schedule (145.C2).
+- **Done (2026-12-21, `30581705`).** The `DESIGN_DECISIONS.md` section is retitled "The OSC 133
+  marker convention (`aid=freminal-<pid>`)". The parity workload, its test and `PROFILING.md`
+  use the new form; the kitty-protocol skill loses its Task 145 stop gate.
+
+##### 145.10 — Performance gate
+
+- **Scope:** read-only measurement plus a results note here.
+- **What:** callgrind Ir against `main` for the `buffer_row_bench` eviction benches (command
+  blocks every N lines) and an ANSI-parser bench over an OSC 133-dense stream (add one to the
+  existing parser bench file if none covers OSC 133; `freminal-bench-table` names it). Gate:
+  above +2% is explained here; above +5% stops. `CommandBlock` grows by an enum tag plus
+  `Option<String>`. Its size is reported, but it is not `Cell` or `Row`.
+- **Done (2026-12-21).** Callgrind Ir, base `60bc2fd2` against `a9f77709`, one run each, driven
+  through `TerminalState::handle_incoming_data` (so parser, handler and buffer together) by a
+  scratch driver outside the repo. No new bench was needed: `bench_parse_osc_heavy` (`prompts`)
+  and `buffer_row_bench`'s eviction benches already cover OSC 133, and both compile.
+
+  | Workload                                         | Base                  | Branch                | Change     |
+  | ------------------------------------------------ | --------------------- | --------------------- | ---------- |
+  | `osc133_tagged`: 400 old-form A/B/C/D cycles     | 24,483,150            | 24,642,171            | +0.65%     |
+  | `osc`: OSC 8 links plus 100 untagged prompts     | 11,849,390            | 11,943,522            | +0.79%     |
+  | `evict_blocks`: 14,000 lines, a prompt every 20  | 177,498,043           | 176,139,439           | -0.77%     |
+  | `evict_dense`: 14,000 lines, a prompt every line | 1,158,222,343         | 1,163,823,467         | +0.48%     |
+  | `text_lines` / `parse` / `ascii` (no OSC 133)    | 1.72M / 1.11M / 1.61M | 1.70M / 1.09M / 1.59M | -1% to -2% |
+  | `osc133_aid`: 400 `aid=freminal-` cycles         | 19,780,415            | 21,918,590            | +10.8%     |
+  | `osc133_foreign`: 400 fish-style untagged cycles | 16,829,801            | 17,952,918            | +6.7%      |
+
+  The gate passes on every workload whose work is the same on both sides. The last two rows are
+  not like for like: base dropped both marker forms at the parser, and the branch builds, marks
+  and closes a command block for each cycle, about 5.3k and 2.8k Ir per prompt. That is the
+  feature (R145.1, R145.3). 145.C5 and 145.C6 were fixed before this measurement (before them:
+  `osc133_tagged` +10.9%, `evict_dense` +35%). `CommandBlock` grows from 168 to 176 bytes; it is
+  neither `Cell` nor `Row`, and there is at most one per retained prompt.
+
+#### 145 — Execution order
+
+145.1 is independent and may run first or alongside 145.2. Then 145.2 → 145.3 → 145.4 → 145.5
+in order: shared types first, each leaving the suite green. 145.6 starts after 145.5, since the
+scripts' new form must be accepted end to end before the scripts emit it. Then 145.7, 145.8,
+145.9 and 145.10. One editor for the shell scripts throughout (Lane E).
+
+#### 145 — Cleanup entries
+
+- **145.C1 — zsh prompt redraw duplicates the block.** *Surface:* zsh emits `A`/`B` from
+  `PROMPT`, so a redraw re-emits `A` with the same `fid` and `start_command_block` opens a second
+  block. *Impact:* duplicate gutters and fold entries after a redraw. *Fix:* R145.1's
+  repeated-`A` no-op (145.5). *Verification:* a stream test with two `A`s and one key, then one
+  block. *Scheduled:* 145.5. **Done** in `e923f239` (`a_repeated_prompt_start_*` stream tests).
+- **145.C2 — Remove the old `freminal=1;fid=` form.** *Surface:* `parse_ftcs_params`'s legacy
+  branch. *Impact:* none while accepted; R145.1 limits it to one version. *Fix:* delete the
+  branch, its tests and its docs mention. *Verification:* the reversed tests. *Scheduled:* the
+  first release after v0.13.4; the maintainer gives it a task number when that version is
+  activated.
+- **145.C3 — `133;Z` warns.** *Surface:* the proposal's own fish example sends `Z` on shell exit,
+  and freminal warns on it as unrecognised. *Impact:* log noise. *Fix:* consume `Z` at debug
+  level with a `stub` entry. *Scheduled:* 145.3 and 145.8. **Done:** code in `1fbdca75`; the
+  `osc-133-z` `stub` entry cites the proposal's "Standard options" and "Omitted-newline sequence",
+  where `Z` is named beside `D` but never defined, so freminal still does nothing with it.
+- **145.C4 — Fresh-line (`L`, and on `A`/`N`).** *Surface:* R145.8 defers it. *Impact:* a
+  prompt after output without a final newline starts mid-line (today's behaviour). *Fix:*
+  implement the proposal's fresh-line with its own tests and a visible-behaviour review.
+  *Scheduled:* `FUTURE_PLANS.md` B.39; it is not in v0.13.4 because it changes the cursor at
+  every prompt from every emitter and needs its own visible-behaviour pass.
+- **145.C5 — OSC 133 cost on the tagged workload.** *Surface:* the early callgrind read after
+  145.5 (driver `/tmp/opencode/irdrv145`, base `60bc2fd2`): `osc133_tagged` (old-form markers,
+  the same work on both sides) 24.48M → 27.16M Ir, +10.9%. *Cause:* `is_primary_prompt_start`
+  re-scans every OSC 133 body (B, C and D too, about 1.2M), and `finish_open_blocks_from` walks
+  the block deque from index 0 on every close (about 0.96M). *Fix:* derive the prompt-start
+  signal from the parsed marker (scan only when parsing failed), and start the close walk at the
+  matched index. *Verification:* the 145.10 gate. *Scheduled:* 145.10, before its measurement.
+  **Done** in `05d1fd47`: 27.16M → 25.20M Ir (+2.9% over base; the rest is key matching).
+- **145.C6 — Open-block lookup walks every retained block.** *Surface:* the 145.10 probe
+  `evict_dense` (a prompt cycle on every line, 14,000 lines): 1,158M → 1,567M Ir, +35%, about
+  29k Ir per prompt at the 10,000-block cap. *Cause:* `innermost_open_index` scans backwards
+  over every block on each `A`, normally with nothing open. *Fix:* `CommandBlockLog` keeps an
+  exact open-block count, maintained by every mutator (closure-based mutable access so `end_row`
+  cannot change behind it), and the lookup returns at once when nothing is open. *Verification:*
+  count tests, debug recount, the probe. *Scheduled:* 145.10, before its results note.
+  **Done** in `a9f77709`: `evict_dense` +35% → +0.48%.
+- **145.C7 — `err=` disagrees with the proposal.** *Surface:* `exit_status` in
+  `freminal-common/src/buffer_states/ftcs.rs`, implementing R145.10. Re-reading the proposal's
+  `D` command and "Standard options" during 145.10: an empty `err=` is success, and **any
+  non-empty value is an error, "even 0"**, need not be an integer, and takes precedence over the
+  positional code. R145.10 (recommended by the lead from an incomplete reading) maps `err=0` to
+  exit code 0, so a success, and `err=CANCEL` to no code, so status unknown. *Impact:* a program
+  using `err=` the proposal's way gets success or unknown where it meant failure: wrong gutter
+  colour, notification and status. Nothing freminal itself emits uses `err=`. *Fix options:* (a)
+  keep R145.10; (b) follow the proposal: any non-empty `err=` is a failure, a numeric one keeps
+  its number and a non-numeric one needs a "failed, no numeric code" status. `CommandBlock`
+  stores `exit_code: Option<i32>` and derives status from it, so (b) is a type change reaching the
+  GUI's status consumers. *Verification:* parser tests for `err=0`, `err=CANCEL`, `err=` and
+  precedence; a GUI status test for the new case. *Scheduled:* Task 145, after the maintainer
+  rules on (a) or (b); raised in the 145 lead's report.
+  **Ruled (b), R145.11, 2026-12-21. Done** in `7465fb10`: `FinishStatus::{Failed,
+  FailedWithoutCode}`, `CommandBlock.verdict: FinishVerdict`, `CommandStatus::FailedWithoutCode`
+  (failure gutter, error notification with no number, history badge `ER`).
+- **145.C8 — `B` and `C` without an `aid` miss a block opened with one.** *Surface:* the final
+  review (R2): an emitter that puts `aid` on `A` only (`A;aid=123`, `B`, `C`, `D;0`) gets its
+  block closed by R145.4's aid-less foreign `D` rule, but its `B` and `C` match nothing, so the
+  block has no command or output row, no `executed_at`, and `running_command` is never set (no
+  close guard, duration includes typing). *Fix options:* (a) keep it, documented; (b) extend
+  R145.4's fallback to `B` and `C`: a foreign `B`/`C` with no `aid` acts on the innermost open
+  foreign block. (b) extends a ruling, so it waits for the maintainer. *Verification:* the
+  pinning test `osc133_foreign_blocks` (aid on `A` only) flips under (b). *Scheduled:* Task 145,
+  after the maintainer rules; raised in the 145 lead's report. **Ruled (b), R145.12, 2026-12-21.**
+  **Done** in `4cf4a744` (`marker_target_index`; seed `osc133_aid_on_a_only`). Ir after it:
+  `osc133_foreign` 17,928,731 (was 17,952,918), `osc133_aid` 21,977,560 (was 21,918,590).
+- **145.C9 — "Open" meant `end_row` unset.** *Surface:* the final review (R6):
+  `drop_alternate_marks` clears `end_row` on a block finished on the alternate screen, so the
+  lookups (`innermost_open_index`, `remove_open_blocks`, `open_count`) saw a finished block as
+  open; a later `A`/`N`/`D` with its key re-finished it (duplicate event, overwritten exit code,
+  spurious reset). *Fix:* `CommandBlock::is_open()` (`finished_at` unset, as `status()`) used by
+  the log, the lookups and the fuzz oracle. *Verification:* an alternate-screen test. *Scheduled:*
+  the review-fix round of Task 145. **Done** in `7465fb10`.
+- **145.C10 — Empty Enter marks the empty prompt as failed (bash, zsh).** *Surface:* the bash
+  3.2 pty run for PR #692's macOS failure: after `false`, an empty Enter makes `PROMPT_COMMAND`
+  (zsh: `precmd`) send `D;1;aid=…` with the previous `$?`, so the empty prompt's block is shown
+  as failed. Pre-existing (v5 did the same with its `fid`). *Fix:* as fish already does, send a
+  code-less `D;aid=…` when no `C` was sent since the last prompt; the proposal omits the code for
+  a command that never ran. *Verification:* `marker_tests` cases for both shells, run under bash
+  5 and bash 3.2. *Scheduled:* the PR #692 fix round. **Done** in `2ee15e21`; the first prompt
+  no longer sends `D;0` (it never matched a block), as in fish.
+- **145.C11 — bash's DEBUG filter hid `_`-named commands and fired before the first prompt.**
+  *Surface:* CodeRabbit on PR #692 (comment 5012635033), confirmed through the real DEBUG trap in
+  an interactive bash 3.2.57 and 5.3 under a pty. The trap skipped every command matching `_*`,
+  so a user's `_build` that exits 3 sent no `C` and, after 145.C10, a code-less `D` that lost the
+  failure. The same run showed that a command after the script in `.bashrc` got a `C`, and the
+  first prompt then sent `D;0`. zsh's `preexec` and fish's `fish_preexec` have no such filter.
+  *Fix:* the trap emits `C` only after the prompt hook has armed it, and it tells prompt
+  machinery apart by an exact match against a whole `PROMPT_COMMAND` entry instead of the `_`
+  prefix. A sentinel at the front of `PROMPT_COMMAND` was rejected because it would clobber
+  `$?` and `PIPESTATUS` for the entries after it. *Verification:* `marker_tests` through the real
+  trap: `_build` gives `D;3`, an empty line with an underscore-named prompt hook gives no `C`,
+  and an rc command after the source gives nothing before the first `A`; run under bash 3.2.57
+  and 5. *Scheduled:* the PR #692 fix round. **Done** in the commit after `6dd27e59`
+  (tests drive an interactive bash through the real trap; array `PROMPT_COMMAND` on bash 5.1+).
+  Second round (CodeRabbit 5013225261): on bash 4.4+ a PS0 fragment (no fork, prints nothing,
+  ignored when PS0 is rendered inside a function) marks a submitted line, so a typed command equal
+  to a `PROMPT_COMMAND` entry keeps its `C`; the whole-entry text match remains only for bash
+  < 4.4, where that case is a documented limit. A top-level `${PS0@P}` render from a prompt hook
+  still counts as a submission (documented limit). Checked by hand with bash-preexec 0.7.0 and
+  Starship 1.28.0 in both load orders: one `C` per command, status kept, their hooks unchanged.
+- **145.C12 — Starship loaded after the bash script removes the A/B wrap.** *Surface:* the
+  bash-preexec/Starship check for 145.C11, confirmed on `main`'s script too (pre-existing).
+  Starship wraps a string `PROMPT_COMMAND` as `starship_precmd_pre`, the old entries,
+  `starship_precmd_post`; our hook is re-armed to the end only for an array `PROMPT_COMMAND`, so
+  `_post` rewrites PS1 after our wrap and no `A`/`B` reach the terminal (`C`/`D` stay correct).
+  *Impact:* no prompt marks or command blocks start for bash + Starship when Starship is
+  initialised after freminal's script (the usual order with automatic injection). *Approach:*
+  not a plain move-to-end: after `starship_precmd_post` the `$?` our hook reads is no longer the
+  command's status, so the wrap must be re-applied after `_post` while the status is still taken
+  before it (for example a status capture early and a wrap-only step last). *Verification:* a
+  marker test with a stand-in framework that wraps `PROMPT_COMMAND` the same way, plus a manual
+  Starship run. *Scheduled:* fixed in PR #692 (orchestrator ruling, 2026-12-22). **Done** in the
+  commit after `1bc2639e`: the wrap is a separate `__freminal_wrap_prompt` entry kept last in
+  `PROMPT_COMMAND` (string or array), moved only when PS1 reached the main hook unwrapped; the
+  main hook stays put and returns the status it read. No front entry and no Starship names.
+  Limits: the first prompt after a framework rewrites `PROMPT_COMMAND` has no A/B (bash already
+  runs the old string); bash 3.2 clears `PIPESTATUS` under any DEBUG trap. Real Starship 1.28.0
+  and bash-preexec 0.7.0 checked by hand in every order on bash 5.3.
+- **145.C13 — bash 5.3 with `promptvars` off shows the wrap's `\[`/`\]`.** *Surface:* checking
+  CodeRabbit 5014043608 (PS0 under `shopt -u promptvars`) on PR #692. In a real pty on bash
+  5.3.20 with `promptvars` off, bash still decodes `\033` but prints `\[` and `\]` literally, so
+  every prompt shows them around the A/B markers; 3.2.57 and 4.4.18 do not. *Impact:* visible
+  noise in the prompt for bash 5.3 users with `promptvars` off; markers still arrive. *Fix:* with
+  `promptvars` off, wrap with readline's raw ignore bytes (`\001` … `\002`) instead of `\[`/`\]`;
+  the strip removes either form. *Verification:* marker tests switching `promptvars` off and on,
+  and a pty check of prompt width on 3.2, 4.4 and 5.3. *Attempted* in the PR #692 fix round and
+  backed out: bash 3.2.57's readline does not treat raw `\001`/`\002` in PS1 as zero-width (a
+  pty run with a 40-character line scrolls early), so the raw form needs a version gate whose
+  cut-off (where `\[` starts printing literally with `promptvars` off) is between 4.4.18 and
+  5.3.20 and has not been tested. *Scheduled:* Task 181 (Lane E, shell scripts), as a subtask
+  added at its activation: find the cut-off and gate the raw wrap on it.
+- **145.C14 — Parent-aid strip tests failed when the shell's pid began with `111`.** *Surface:*
+  one unexplained `zsh_strip_removes_old_and_new_wrap_only` failure in the PR #692 fix round.
+  `assert_one_current_wrap` asserted that the prompt does not contain `freminal-111` (the
+  fixture's parent aid), which the current aid `freminal-<pid>` contains whenever the pid starts
+  with `111` (about 0.24% of runs with `pid_max` 4194304). Affected the bash and zsh tests.
+  *Fix:* the parent aid is `freminal-0111`; no pid starts with `0`. *Verification:* the strip
+  tests on bash 3.2.57, 4.4.18, 5.3.20 and zsh. **Done** in the PR #692 fix round.
+
+- **Final review (2026-12-21).** Whole-branch review: R1 fish empty prompts (fixed), R2 → 145.C8,
+  R3–R5, R7, R9–R13, R15, R16 fixed, R6 → 145.C9 (fixed), R8 commented as defensive, R14 scope note
+  corrected; all in `7465fb10`. Re-review of that round: ten findings (wording, docs, `Display`
+  and nesting tests), all fixed in `69699078`.
+- **PR #692 review (2026-12-22).** CI: the bash marker test used `${PS1@P}` (bash 4.4+), so macOS's
+  bash 3.2 lost the A/B output; the script itself works on bash 3.2 (checked with a local 3.2.57
+  build, interactively and in the marker tests), and the test now renders `PS1` portably. A
+  rustdoc link to a private item broke `check-docs`. CodeRabbit: ten findings, nine fixed (an
+  aid-less `D` closing a nested prompt dropped the outer running claim; bool parameters; inherited
+  wrappers with another pid; `BASH_ENV`; `k`/`Z` `not-planned`; docs on the persistent marker
+  choice); the OSC 7 kitty citation was unverified and is removed rather than replaced by kitty's
+  GPL script. All in `2ee15e21`, with 145.C10.
+
+#### 145 — Cross-lane notes
+
+- **Task 181 (next in Lane E):** 145.6 keeps each marker's emission in one named function per
+  shell, so a redraw-on-reset hook can call the prompt-start function. Under Q145.4 (a), RIS
+  clears the latch, and the redrawn prompt's `A` re-latches at once.
+- **Task 211 (Lane E):** `cl=` (proposal) and `click_events=` / `special_key=` (kitty) are parsed
+  as ignored options in 145. 211 extends `PromptStart` with them and needs `MarkerKey` to find
+  the prompt's input region.
+- **Task 186 (merged):** Q145.6 changes which `A` counts as a prompt start for program status.
+- **Lane D (Tasks 201, 202) and Lane C:** no shared files found. Task 203 and 211 share
+  `input.rs`, as recorded above; 145.4 touches only test constructors there.
 
 ## Task 180 — Tab groups and tab bar visual revamp (stub, v0.13.4)
 

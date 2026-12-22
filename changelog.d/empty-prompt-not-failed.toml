@@ -1,0 +1,3 @@
+kind = "fixed"
+area = "shell-integration"
+summary = "Pressing Enter on an empty line after a failed command no longer marks the empty prompt as failed in bash and zsh."
