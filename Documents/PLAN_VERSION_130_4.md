@@ -3422,6 +3422,12 @@ verification, no commit (the task lead commits).
   disposition re-verified by removing each reset in turn. Nits R1 (POSIX mode in the rcfile
   comment), R2 (218.C1 verification clause) and R3 (Lane F order wording) fixed in the
   following commit.
+- **PR #694 review (CodeRabbit 5019473402).** `HostStartup::install` substituted the host-etc
+  directory unquoted, so a space in the temporary path turned the `PATH` reset into a
+  one-command assignment (bash, zsh) or two list items (fish). Fixed in the PR #694 fix round:
+  the directory and the `source` line are quoted per shell (fish's single quotes also escape
+  `\\` and `\'`), with a test using a directory holding a space, a quote and two backslashes;
+  it fails unquoted on all three shells and with bash-style quoting on fish.
 
 **Verification (task).** As above, plus `cargo xtask check-macos` and `nix build .#freminal`
 (the sandboxed test suite); the NixOS guard reproduction passes; a spec review (bash, zsh and

@@ -19,7 +19,9 @@ use std::path::Path;
 use std::process::Command;
 
 use super::sync_to_disk;
-use super::test_shells::{HostStartup, TestShell, export_path, isolate_shell_env, quote};
+use super::test_shells::{
+    HostStartup, TestShell, export_path, isolate_shell_env, path_reset_snippet, quote,
+};
 
 const PRESERVED: &str = "[--preserve-env=TERMINFO]";
 
@@ -58,15 +60,6 @@ fn run_sudo_after(
     args: &[&str],
 ) -> String {
     run_sudo_with_host(shell, HostStartup::Absent, env, prelude, postlude, args)
-}
-
-/// What a nix-darwin `/etc/bashrc` (through `set-environment`) does to a
-/// shell: replaces `PATH` with one that holds none of the test's fixtures.
-const fn path_reset_snippet(shell: TestShell) -> &'static str {
-    match shell {
-        TestShell::Bash | TestShell::Zsh => "PATH=@HOST_ETC@/empty-bin\nexport PATH\n",
-        TestShell::Fish => "set -gx PATH @HOST_ETC@/empty-bin\n",
-    }
 }
 
 /// As [`run_sudo_after`], with `host` run first in the shell's command, where

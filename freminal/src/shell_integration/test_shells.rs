@@ -66,18 +66,27 @@ pub(super) fn isolate_shell_env(cmd: &mut Command) -> &mut Command {
         .env_remove("SHELLOPTS")
 }
 
+/// `text` as one single-quoted word for `shell`.  bash and zsh take everything
+/// between single quotes literally, so a `'` closes, is escaped and reopens
+/// ([`quote`]); fish's single quotes also give `\\` and `\'` their escaped
+/// meaning, so both are escaped instead.  Either form concatenates with
+/// adjacent text (`'dir'/empty-bin`) into one word.
+pub(super) fn quote_for(shell: TestShell, text: &str) -> String {
+    match shell {
+        TestShell::Bash | TestShell::Zsh => quote(text),
+        TestShell::Fish => format!("'{}'", text.replace('\\', "\\\\").replace('\'', "\\'")),
+    }
+}
+
 /// The `shell` command that sets and exports `PATH` to `path`.
 pub(super) fn export_path(shell: TestShell, path: &str) -> String {
     match shell {
         TestShell::Bash | TestShell::Zsh => format!("export PATH={}", quote(path)),
-        // fish's `PATH` is a list, and its single quotes escape `\` and `'`.  An
-        // empty component stays an empty quoted item; fish 4 stores it as `.` and
-        // bash reads it as `.` too: the current directory, in both.
+        // fish's `PATH` is a list.  An empty component stays an empty quoted
+        // item; fish 4 stores it as `.` and bash reads it as `.` too: the current
+        // directory, in both.
         TestShell::Fish => {
-            let items: Vec<String> = path
-                .split(':')
-                .map(|dir| format!("'{}'", dir.replace('\\', "\\\\").replace('\'', "\\'")))
-                .collect();
+            let items: Vec<String> = path.split(':').map(|dir| quote_for(shell, dir)).collect();
             format!("set -gx PATH {}", items.join(" "))
         }
     }
@@ -104,7 +113,9 @@ pub(super) enum HostStartup<'a> {
     /// The shell reads no host file.
     Absent,
     /// Shell code the shell runs first, as if from the host file.  The text
-    /// `@HOST_ETC@` stands for the directory holding the fake host files.
+    /// `@HOST_ETC@` stands for the directory holding the fake host files, as
+    /// one quoted word for the shell, so `@HOST_ETC@/empty-bin` stays one word
+    /// whatever the temporary directory's path holds.
     File(&'a str),
 }
 
@@ -130,13 +141,75 @@ impl HostStartup<'_> {
         std::fs::create_dir_all(dir.join("empty-bin")).expect("mkdir host-etc");
         std::fs::write(
             &path,
-            snippet.replace("@HOST_ETC@", &dir.display().to_string()),
+            snippet.replace("@HOST_ETC@", &quote_for(shell, &dir.display().to_string())),
         )
         .expect("write host startup file");
-        let path = quote(&path.display().to_string());
+        let path = quote_for(shell, &path.display().to_string());
         match shell {
             TestShell::Bash | TestShell::Zsh => format!(". {path}"),
             TestShell::Fish => format!("source {path}"),
         }
+    }
+}
+
+/// What a nix-darwin `/etc/bashrc` (through `set-environment`) does to a
+/// shell: replaces `PATH` with one that holds none of the test's fixtures.
+pub(super) const fn path_reset_snippet(shell: TestShell) -> &'static str {
+    match shell {
+        TestShell::Bash | TestShell::Zsh => "PATH=@HOST_ETC@/empty-bin\nexport PATH\n",
+        TestShell::Fish => "set -gx PATH @HOST_ETC@/empty-bin\n",
+    }
+}
+
+/// The fake host file still replaces `PATH` when the temporary directory's
+/// path holds a space, a single quote and two backslashes: the substituted
+/// directory must stay one word, and fish's single quotes treat `\\` and `\'`
+/// differently from bash's and zsh's.
+#[test]
+fn host_file_resets_path_when_the_directory_needs_quoting() {
+    let tmp = freminal_common::test_temp::tempdir().expect("tempdir");
+    let awkward = tmp.path().join("a b'c\\\\d");
+    std::fs::create_dir_all(&awkward).expect("mkdir awkward dir");
+    let expected = awkward.join("host-etc").join("empty-bin");
+    let mut ran = 0;
+    for shell in TestShell::ALL {
+        if !shell.is_installed() {
+            eprintln!("SKIP: {} is not installed", shell.program());
+            continue;
+        }
+        ran += 1;
+        let line = HostStartup::File(path_reset_snippet(shell)).install(shell, &awkward);
+        let mut cmd = Command::new(shell.program());
+        let print = match shell {
+            TestShell::Bash | TestShell::Zsh => "printf 'PATH:%s\\n' \"$PATH\"",
+            TestShell::Fish => "printf 'PATH:%s\\n' $PATH",
+        };
+        let command = format!("{line}\n{print}\n");
+        match shell {
+            TestShell::Bash => cmd.args(["--norc", "--noprofile", "-c", &command]),
+            TestShell::Zsh => cmd.args(["-f", "-c", &command]),
+            TestShell::Fish => cmd.args(["--no-config", "-c", &command]),
+        };
+        let home = tmp.path().join("home");
+        std::fs::create_dir_all(&home).expect("mkdir home");
+        cmd.env("HOME", &home)
+            .env("XDG_CONFIG_HOME", home.join(".config"))
+            .env("XDG_DATA_HOME", home.join(".local/share"));
+        isolate_shell_env(&mut cmd);
+        let out = cmd.output().expect("run shell");
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let paths: Vec<&str> = stdout
+            .lines()
+            .filter_map(|l| l.strip_prefix("PATH:"))
+            .collect();
+        assert_eq!(
+            paths,
+            vec![expected.display().to_string()],
+            "{shell:?}: stdout {stdout:?} stderr {:?}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+    if ran == 0 {
+        eprintln!("SKIP: none of bash, zsh or fish is installed");
     }
 }
