@@ -3123,6 +3123,16 @@ oracle runs two parsers, so about half is expected. `fuzz-replay`: every target 
 
 ### Cleanup entries (Task 196)
 
+- **196.C1 — APC and DCS bodies still go through the per-byte machine.**
+  - **Surface:** activation (Q196.4); control bench `bench_parse_kitty_apc_chunks`.
+  - **Impact:** kitty graphics (APC) and sixel/DCS bodies cost about 105 instructions per byte
+    (callgrind 6.6 M for 65,904 bytes of APC chunks; about 318 µs per run, about 200 MiB/s),
+    against about 40 for an OSC body after 196.4.
+  - **Scope of fix:** `apc.rs`, `dcs.rs`, `ansi.rs`, and the `StringScan` reference.
+  - **Approach:** 196.4's technique per string parser; DCS keeps `DCS tmux;`'s `ESC ESC` rule.
+  - **Verification:** differential tests, the `ansi_parser` oracle extended to APC/DCS, the APC
+    and sixel benches.
+  - **Scheduling:** `FUTURE_PLANS.md` B.41 (R196.4: out of scope here).
 - **196.C2 — `ansi_parser` nightly minutes now that it has an oracle.**
   - **Surface:** 196.5. `fuzz/nightly-plan.txt` gives `ansi_parser` one minute under the comment
     "Plateaued: no new coverage over seven nightly runs".
@@ -3136,8 +3146,23 @@ oracle runs two parsers, so about half is expected. `fuzz-replay`: every target 
     run shows the new minutes.
   - **Scheduling:** Task 217 (Nightly Fuzz Keeps Crash Details, Lane F), which already edits the
     nightly fuzz job; it needs nightly data this branch does not have.
+- **196.C3 — Base64 decoding is now the main cost of a file transfer.**
+  - **Surface:** 196.6.
+  - **Impact:** `base64::decode` is 65–66% of `handle_incoming_data` in `send_plain/4MiB` and
+    `chunk_parse/4096`.
+  - **Scope of fix:** `freminal-common/src/base64.rs`.
+  - **Approach:** profile `decode_symbols`, then decode four symbols at a time into a pre-sized
+    buffer with the same errors and padding rules.
+  - **Verification:** the base64 tests and fuzz target; `bench_file_transfer`.
+  - **Scheduling:** `FUTURE_PLANS.md` B.42 (R196.5: measured only in this task).
 
 #### 196.6 — Base64 share after the change (measure only)
+
+**Done (2026-12-22).** Callgrind of the file-transfer bench binary on HEAD (`--profile-time 2`):
+`send_plain/4MiB`: `TerminalState::handle_incoming_data` 1,332 M, of which `base64::decode`
+862 M (65%) and the parser outside OSC dispatch about 344 M (26%); `chunk_parse/4096`:
+`handle_incoming_data` 792 M, `base64::decode` 523 M (66%). Base64 is now the main cost of a
+transfer; per R196.5 that is 196.C3, not part of this task.
 
 - **Scope:** none in the repository; the Done note here.
 - **What:** callgrind of `chunk_parse/4096` and `send_plain/4MiB` on HEAD: the share in the OSC
