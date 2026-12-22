@@ -1039,6 +1039,25 @@ checking N1 is 194.C5, fixed in 194.12 and Task 220). Gates on `f2571127`: `carg
 `wrap_long_line_to_width_10` +3.25%, `insert_chunks_1000_mixed` +1.20%,
 `insert_chunks_1000_cjk` +0.70%, `lf_4100_times` −2.91%, `parse_cursor_back` −0.92% and −0.71%,
 combining and emoji within −0.4%.
+Attribution of the three above +2% (callgrind, exact copies of each bench as driver modes,
+`base-a7f8` against `f2571127`, self cost per function, plus `--branch-sim --cache-sim`):
+
+- `cup_then_data` (+4.26%): Ir +0.75%: `has_no_room_at_cursor` (new in 194.10, about 46 Ir per
+  `insert_text`) and `insert_clusters` (+38 Ir per call: `first_insert_column`, the wrap-state
+  branch); simulated conditional mispredicts +6.5% and indirect +12.4% (about 43 more per
+  iteration, roughly 1% of its time). Together about 2%; the rest is not attributable from
+  instruction, branch or cache counts.
+- `wrap_long_line_to_width_10` (+3.25%): Ir +0.43%: `set_size` (+4.5k Ir per call:
+  `move_cursor_past_pending_wrap` and the wrap-column clear in the clip), `reflow_rows` (the
+  per-row wrap-column record, 194.6), `take_wrap`; I1 misses +941 over 20 iterations,
+  negligible. Most of the timed change is not attributable from those counts.
+- `insert_chunks_1000` (+2.60%): Ir +0.91%: `take_wrap` and `advance_row_for_wrap` (the
+  `WrappedOff` row and the wrap-column record at each wrap, 194.6 and 194.10; 213.8 also touched
+  this path), `insert_clusters` (`first_insert_column`); branch and cache counts flat. About a
+  third attributed; the rest is not attributable from those counts.
+
+The pre-merge run measured the same three (+4.79%, n/a, +2.76%), so the residue is stable,
+not noise; code layout is a plausible cause but was not verified.
 
 #### 194.10 — Review fixes
 
@@ -1187,6 +1206,27 @@ Carried in: 175.C10–C14 (194.4, 194.5), 104.C26 (cases 1 and 2: 194.4, 194.6),
     not change, or the change is explained.
   - **Status:** ruled (R194.9, 2026-12-22): the cursor move is fixed in this task (194.12); the
     DECLRMM half is Task 220, Lane A after 193.
+- **194.C6 — The v0.13.4 roadmap row in `MASTER_PLAN.md` does not list Task 220.**
+  - **Surface:** final review (P1). The Task Summary, the References line and both version plans
+    list 220; the Version Roadmap row's task cell still ends at `207–215`.
+  - **Impact:** bookkeeping only; the roadmap row under-counts v0.13.4's tasks.
+  - **Scope of fix:** that one cell.
+  - **Approach:** adding `, 220` overruns the column, so the whole roadmap table would be
+    re-padded. Task 218 rewrites the same cell (adding 216–219), so the change is made there.
+  - **Verification:** `cargo xtask lint-markdown`; the cell lists 216–220.
+  - **Status:** scheduled to the merge of Task 218's branch (orchestrator), which edits the
+    same cell.
+- **194.C7 — `esc-decswl` says nothing about the cursor or DECLRMM.**
+  - **Surface:** final review (P4). The DECDWL and DECDHL entries now say single width leaves
+    the cursor alone and that the line-size controls differ from xterm under DECLRMM;
+    `docs/vt/sequences/esc/esc-decswl.toml` does not.
+  - **Impact:** reference data only; DECSWL's behaviour is unchanged and correct apart from the
+    DECLRMM difference.
+  - **Scope of fix:** that entry.
+  - **Approach:** state that the cursor does not move, and the DECLRMM behaviour once Task 220
+    has made it match xterm.
+  - **Verification:** `cargo xtask vt check`.
+  - **Status:** scheduled to Task 220, whose scope already names `esc-decswl`.
 
 ### Cross-lane notes (Task 194)
 

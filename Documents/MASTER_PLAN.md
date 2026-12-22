@@ -1005,8 +1005,7 @@ Update this section as tasks complete:
 | 206  | 2026-12-20 | 2026-12-21 | 206.1-206.4, from 198.C3; merged via PR #681 (`da2bfb8f`)                                                 |
 | 207  | 2026-12-21 | 2026-12-22 | 207.1-207.11, C2 (C1 to 194, C3 to 213); merged via PR #691 (`a7f8e091`)                                  |
 | 213  | 2026-12-22 |            | Activated 2026-12-22; 207.C3 and 213.C1 in scope                                                          |
-| 194  | 2026-12-22 |            | Activated 2026-12-22 from 213 tip; Q194.1-Q194.7 open                                                     |
-| 220  |            |            | Stub; from 194.C5 (R194.9), Lane A after 193                                                              |
+| 194  | 2026-12-22 |            | R194.1-R194.9 ruled; 194.1-194.12, C1-C5 (C5 to 220); 213 merged in; PR pending                           |
 
 ---
 
@@ -1020,7 +1019,7 @@ Update this section as tasks complete:
 - `Documents/DECOUPLING_FRAMEWORK.md` — decision record for the egui main-window rewrite question (reopened, leaning against); not a plan document and not tracked in this file
 - `Documents/PLAN_VERSION_130.md` — v0.13.x "Kitty: Full Protocol Compliance" overview (audit, milestones, cross-milestone decisions)
 - `Documents/PLAN_VERSION_130_2.md` — v0.13.2 "Clipboard, Changelog & Website" (97, 160–179, 182–184; Task 19 phases A and C)
-- `Documents/PLAN_VERSION_130_4.md` — v0.13.4 stubs (105, 142–145, 180, 181, 189, 193, 194, 196, 199–203, 207–215; kitty 1.0 watch 190–192); scope, lanes and 145 rulings 2026-12-21
+- `Documents/PLAN_VERSION_130_4.md` — v0.13.4 stubs (105, 142–145, 180, 181, 189, 193, 194, 196, 199–203, 207–215, 220; kitty 1.0 watch 190–192); scope, lanes and 145 rulings 2026-12-21
 - `Documents/PLAN_VERSION_140.md` — v0.14.0 "Power-User Toolkit" (stubs, Tasks 78–83, 96)
 - `Documents/PLAN_VERSION_150.md` — v0.15.0 "Remote" (stub, Task 86)
 - `Documents/PLAN_VERSION_160.md` — v0.16.0 "Reach & Credibility" (stubs, Tasks 18, 88, 89, 91, 93)
