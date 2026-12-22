@@ -711,7 +711,8 @@ blanking and the placement handling exactly as they are. **Trigger:** a program 
 DECLRMM with narrower margins showing scroll cost in a profile, or the next pass over the
 scroll primitives. **Scope:** Small (`copy_margin_columns` and its callers; no behaviour change,
 verified by the existing confinement tests, the `bench_region_scroll_declrmm` group and the
-callgrind modes `su_m`, `sd_m`, `il_m`, `dl_m` and `lf_full_m`).
+callgrind modes `su_m`, `sd_m`, `il_m`, `dl_m` and `lf_full_mi`, the line feed with the cursor
+inside the margins; `lf_full_m` starts outside them, does not scroll, and is only a control).
 
 ---
 

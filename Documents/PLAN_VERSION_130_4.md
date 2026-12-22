@@ -1168,6 +1168,10 @@ long session never runs out of room for grapheme clusters or text sizing block t
 - (c) A per-pane cap with an eviction policy for `w≠0` texts. This needs a decision on what an
   evicted block shows.
 
+**Also in scope: 213.C10 (R213.6).** A `multicell_ops` oracle rule that a block operation which
+draws no block cell leaves the screen, the cursor and the wrap state as they were; details,
+the skip-past-a-block caveat and verification in the 213.C10 entry (Task 213).
+
 **Open questions (decide at activation).**
 
 - Whether the sweep frees ids eagerly or only when the table is near full.
@@ -3134,6 +3138,8 @@ All as recommended below; logged for the maintainer's review.
 - **R213.4:** IL and DL on the bottom row clear it with the fill of the path they take
   (Q213.4).
 - **R213.5:** 213.C1 is fixed in this task, as 213.4 (Q213.5).
+- **R213.6 (orchestrator, 2026-12-22):** 213.C10, the fuzz oracle rule for a refused block, is
+  scheduled to Task 193.
 
 ### Questions for the maintainer (Task 213)
 
@@ -3489,8 +3495,9 @@ the landing prediction and the advance, so the widen lands at the left margin as
   - **Scope of fix:** `copy_margin_columns` and its callers in `scroll.rs`; no behaviour change.
   - **Approach:** move the cells of each row in place (a slice rotate or a copy within the
     row) instead of collecting them, keeping the straddler and placement handling.
-  - **Verification:** `su_m`, `sd_m`, `il_m`, `dl_m`, `lf_full_m` Ir and
-    `bench_region_scroll_declrmm`; the existing confinement tests unchanged.
+  - **Verification:** `su_m`, `sd_m`, `il_m`, `dl_m`, `lf_full_mi` Ir (the line feed inside the
+    margins; since 213.8 `lf_full_m` starts outside them and does not scroll, so it is only a
+    control) and `bench_region_scroll_declrmm`; the existing confinement tests unchanged.
   - **Scheduling:** a performance item outside this correctness task: `FUTURE_PLANS.md`
     B.40 (added on this branch, 2026-12-22, at the orchestrator's direction), with the
     measured numbers, trigger and scope.
@@ -3581,6 +3588,48 @@ the landing prediction and the advance, so the widen lands at the left margin as
     panics without the fix; `fuzz-replay`.
   - **Status:** fixed on this branch (2026-12-22). Off the benchmarked paths (a `#[cold]`
     function reached only on a resize of a buffer holding a block), so no Ir re-check.
+- **213.C9 — a text-sizing block refused after its wrap has already changed the screen.**
+  - **Surface:** PR #695 review. `fit_block_top` ran `advance_row_for_wrap` (which scrolls the
+    margin columns, moves the cursor, re-joins or pushes a row) and only then
+    `make_room_below` checked the block's rows for a DECDWL/DECDHL row; a refusal there left
+    the wrap's changes in place. The pre-wrap check looked at the landing row only.
+  - **Impact:** a block that freminal ignores (`osc-66`: "a scaled block on a double-width line
+    is ignored"; kitty's text-sizing spec discards a block that cannot be drawn) still scrolled
+    the margin columns or moved the cursor and cleared its pending wrap. Two forms: the wrap
+    at the bottom of a region confined by narrower margins, with a double-size row above the
+    landing row (introduced by this task's 213.3/213.4: on `main` the same streams place the
+    block); and a wrap from above the bottom margin onto a row with a double-size row below it,
+    with or without margins (on `main` since Task 104).
+  - **Scope of fix:** `freminal-buffer/src/buffer/multicell/mod.rs`.
+  - **Approach:** the refusal decision (`rows` above the region's height, or any row the block
+    ends on being double size) moves out of `make_room_below` into the read-only
+    `block_verdict_at`, which `make_room_below` and `fit_block_top` call; `fit_block_top` asks
+    it for the landing row before the wrap. No wrap branch changes a row width, so the verdict
+    is the same before and after the wrap; a wrap onto a fresh row cannot be refused. Refusal
+    semantics are unchanged. `push_missing_insert_row` was checked for the same order problem
+    and cannot precede a refusal: without a wrap the cursor row always exists, and a wrap's
+    landing row is now checked first.
+  - **Verification:** three tests in `multicell/scroll_room_tests.rs` (the reported 20×6 case,
+    the partial-region case, the no-margins case), each comparing every row's cells, width,
+    origin and join, the cursor and the pending wrap before and after, each failing first; two
+    guards (no double-size row: the block wraps and is placed); seed
+    `fuzz/seeds/multicell_ops/block_refused_after_confined_wrap`; `fuzz-replay`.
+  - **Status:** fixed on this branch (2026-12-22). The block path is not on a benchmarked text
+    or wrap path, so no Ir re-check.
+- **213.C10 — no fuzz oracle notices a refused block that changed the screen.**
+  - **Surface:** checking 213.C9's fuzz reach. `multicell_ops` generates every ingredient
+    (DECLRMM, margins, DECSTBM, DECDWL, DECAWM, text, tall blocks) but its oracle checks
+    structure only, so 213.C9 passed it; `terminal_state` has the same gap.
+  - **Impact:** a regression of 213.C9's kind is found only by the unit tests.
+  - **Scope of fix:** the `multicell_ops` oracle (`fuzz/src/multicell_ops/`): after a block
+    operation that draws no block cell, the screen, cursor and wrap state equal those before
+    it.
+  - **Approach:** snapshot before each block op; compare when the op placed nothing. Needs care
+    where a block legitimately skips past another block before it is discarded (the skip moves
+    the cursor), so the rule may apply only to a block discarded by its first fit.
+  - **Verification:** the rule fails on the 213.C9 seed with the fix reverted; `fuzz-replay`;
+    a 300 s run.
+  - **Status:** scheduled to Task 193 (R213.6, 2026-12-22); listed in its stub's scope.
 
 ### Cross-lane notes (Task 213)
 

@@ -14,8 +14,9 @@ shifts whole rows records the wrap on the exposed bottom row, so the two rows ar
 line for reverse-wrap and reflow; a scroll confined to margins narrower than the screen does not,
 and neither does a one-row region on the alternate screen or a one-row screen with margins
 narrower than the screen (Task 177.4; see `?45`). With the cursor outside narrower margins the
-wrap is a cursor down that stops at the bottom margin, so nothing scrolls and the text continues
-on the same row at the left margin.
+wrap is a cursor down that stops at the bottom margin, so nothing scrolls: on the bottom margin
+the text continues on the same row at the left margin, and above it the cursor moves down one
+row and the text continues on that row at the left margin.
 """
 
 [[reference]]
