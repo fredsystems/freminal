@@ -3865,6 +3865,28 @@ build. Running before the upload puts the replay logs in the same artifact, and 
 step lets the issue quote them. The cost is a bounded slice of the job's 300 minutes (the 300 s
 cap, the step timeout, and the larger overhead allowance).
 
+**Rulings.**
+
+- **R217.1 (orchestrator, 2026-12-22).** The replay runs as a step inside the nightly job, as
+  recommended: `cargo xtask fuzz-triage`, capped at 50 findings and 300 s per run, a 15-minute
+  step timeout, and the overhead allowance raised by 10 minutes.
+- **R217.2 (maintainer, 2026-12-22).** The `argv[0]` worker mode is approved with the proposed
+  limits (the last 256 KiB per failed job, at most 64 logs per target, each kept log renamed
+  after its finding). Conditions:
+  - **Breakage detector.** libFuzzer re-running `argv[0]` for fork jobs is not documented, so
+    a libFuzzer that stops doing it must be reported, not silently keep no logs. Every worker
+    invocation (clean or not) appends one byte to `<artifacts>/<target>/worker-logs/.jobs`
+    (`O_APPEND`). After a keep-going run `xtask` writes the count to
+    `<artifacts>/<target>/fork-worker-jobs` and, when it is 0, warns. The workflow collects
+    the targets whose count is 0 and shows a warning (`::warning::`, the run summary, and the
+    findings issue: in the body when findings are posted, otherwise as its own comment unless
+    the open issue already carries the same warning line). Covered by tests.
+  - **Safe fallback.** If the substitution cannot be set up (no executable path, for example),
+    `xtask` runs the binary as before and the count is 0. If the worker mode fails before it
+    has started the real binary, it replaces itself with it (`exec`), so the job runs exactly
+    as it would without the worker. Fuzzing and replay behave as today whenever the trick does
+    not take.
+
 ### Subtasks (Task 217)
 
 Each implementation subtask: action class IMPLEMENTATION, in `/home/fred/GitHub/freminal-217`;
@@ -3876,12 +3898,14 @@ stop after verification, no commit (the task lead commits), no next subtask.
   only), new `xtask/src/fuzz/worker.rs`, `xtask/src/fuzz/exit.rs`, `xtask/src/fuzz/sandbox.rs`,
   `xtask/src/fuzz/mod.rs`, `xtask/src/fuzz/artifacts.rs`. *Change:* the worker mode, the
   `argv[0]` substitution for keep-going runs (both sandboxes), the post-run naming of kept logs,
-  the caps, `RUST_BACKTRACE` and the token scrubbing, as in "Design". Stop-mode runs, replay and
-  merge are unchanged apart from the environment. *Tests:* worker mode against stub binaries
-  (clean exit leaves nothing; a failing exit keeps the tail and mirrors the code; the count and
-  size caps; a signal exit); the `--argv0` placement in the bubblewrap command line; the naming
-  of kept logs from `Test unit written to` (several kinds, no line, a duplicate name); the
-  environment the fuzz process sees. *Deliverable:* the diff and verification output.
+  the caps, `RUST_BACKTRACE`, the token scrubbing, and R217.2's job counter, count file and
+  fallbacks. Stop-mode runs, replay and merge are unchanged apart from the environment.
+  *Tests:* worker mode against stub binaries (clean exit leaves no log but counts the job; a
+  failing exit keeps the tail and mirrors the code; the count and size caps; a signal exit; a
+  failure before the spawn falls back to running the binary); the `--argv0` placement in the
+  bubblewrap command line; the naming of kept logs from `Test unit written to` (several kinds,
+  no line, a duplicate name); the count file and the warning when it is 0; the environment the
+  fuzz process sees. *Deliverable:* the diff and verification output.
 - **217.2 — `cargo xtask fuzz-triage`.** *Scope:* new `xtask/src/fuzz/triage.rs` (and a
   `triage/` submodule directory if it needs one), `xtask/src/fuzz/mod.rs`,
   `xtask/src/fuzz/exit.rs` (a capturing variant of the run), `xtask/src/main.rs` (the
@@ -3893,8 +3917,9 @@ stop after verification, no commit (the task lead commits), no next subtask.
   crashing, a clean and a signal-killed replay all produce fragments. *Deliverable:* the diff
   and verification output.
 - **217.3 — Workflow.** *Scope:* `.github/workflows/fuzz-nightly.yml`. *Change:* the replay
-  step, the issue-body details section with its size cap, the run-summary details, the overhead
-  numbers and the header comments, as in "Design"; every run step through the fuzz dev shell;
+  step, the issue-body details section with its size cap, the run-summary details, R217.2's
+  worker-detector warning (summary, annotation, issue), the overhead numbers and the header
+  comments, as in "Design"; every run step through the fuzz dev shell;
   no new `uses:`. *Verification:* `actionlint`; the sync step's bash run locally against a
   fixture artifacts directory, with the body checked under the cap. *Deliverable:* the diff
   and the local run.
@@ -3905,7 +3930,9 @@ stop after verification, no commit (the task lead commits), no next subtask.
   with the nightly's exact flags (`--on-crash keep-going --jobs 8 --sandbox none`, `TMPDIR` set
   as the workflow does), then `fuzz-triage` and the sync step's rendering: the body carries the
   panic message and a Rust backtrace, the worker log is under `worker-logs/`, and a finding
-  whose input no longer crashes is reported as not reproducing. Recorded in a Done note.
+  whose input no longer crashes is reported as not reproducing. The detector reports a non-zero
+  job count on that run, and a run with the substitution disabled reports 0 and still fuzzes.
+  Recorded in a Done note.
 
 ---
 
