@@ -4875,6 +4875,30 @@ time.
   feature only xtask enables, descriptions from doc comments, defaults from `Config::default()`. A
   test requires every option and enum value to carry a doc comment, because that comment is the
   published description. `config_example.toml` stays as the hand-written example.
+- **Each option also says where else it is set, and since when (Task 209).** For every option,
+  `config.json` carries three more fields:
+  - `settings`: the tab and heading of its control in the Settings window.
+  - `home_manager`: its Home Manager option path.
+  - `since`: the release that introduced it.
+
+  Where each comes from:
+  - The Settings location and the release are declared in one table,
+    `freminal-common/src/config_reference.rs`, next to the `SettingsTab` and `SettingsGroup`
+    enums the Settings window takes its labels from. So a tab or heading cannot be renamed in
+    the window without the reference following it.
+  - The Settings location cannot be derived from the imperative egui code.
+  - The release cannot be derived from git at export time: release jobs use shallow clones,
+    and a nightly's tag does not exist when the pull request adding the option is written. So
+    an option not yet released declares the upcoming release, and the site shows it as
+    unreleased.
+  - The Home Manager path is read from the hand-written module's `inherit` lists. The parser
+    rejects any shape it does not know, and a test fails when a non-deprecated option is
+    missing from the module.
+  - There is no NixOS field: the NixOS module installs the terminfo entry and has no settings.
+
+  The website validates the bundle with strict schemas that reject unknown keys, so even these
+  added fields raised `schema_version` to 2. The website accepted version 2 before freminal
+  produced it.
 - **Themes and keybindings** are exported from the code, and the site renders each theme as a
   terminal mock-up, so there are no screenshots to go stale.
 - **Escape-sequence data** is exported after the same validation as `cargo xtask vt check`; the

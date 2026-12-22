@@ -3105,12 +3105,22 @@ to R209.4 are ruled.
     - The output is deterministic.
     - No internal field reaches `config.json` (no source paths, no Rust identifiers).
   - Stop condition: tests, clippy and `site-data --out target/sd` are green.
+  - **Done (2026-12-22).**
+    - The module is read with `include_str!`, so bundle tests that build from temporary roots
+      need no `nix/` directory.
+    - The export fails on an option with no row, on a row with no option, and on a module key
+      the configuration does not have.
+    - The `since` check runs as a test against the real changelog, not at export time, because
+      temporary roots have no changelog.
+    - The scope grew by test-only struct literals in `published.rs`.
 - **209.4 — Durable documents (IMPLEMENTATION, docs only).**
   - Scope: the Task 19 section of `DESIGN_DECISIONS.md`.
   - Contract: record where the reference data lives, and why the schema version moved to 2.
   - Skills are maintainer-owned (R209.1), so the skill updates this task's goal names are
     209.C2, written as proposed text rather than edited here.
   - Stop condition: `cargo xtask lint-markdown` is green.
+  - **Done (2026-12-22).** The Task 19 section of `DESIGN_DECISIONS.md` gains the reference-data
+    paragraph.
 
 **Changelog.** No freminal behaviour changes, so the PR takes `no-changelog` (ruled).
 
