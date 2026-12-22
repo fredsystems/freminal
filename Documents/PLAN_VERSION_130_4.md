@@ -31,7 +31,8 @@ Also on 2026-12-21, while the v0.13.x plans were being retired, the maintainer a
 region scroll, from v0.13.2 entry 177.C1), 214 (OS dark-mode preference as an enum, from v0.13.2
 entry 183.C13) and 215 (keep a scrolled-back view through output, from v0.13.2 entry 177.C3).
 On 2026-12-22 the maintainer added Task 216 (hide a nightly older than the release on the
-website), after the v0.13.3 release showed v0.13.3's entries as unreleased.
+website), after the v0.13.3 release showed v0.13.3's entries as unreleased, and Task 217
+(nightly fuzz keeps crash details), after issue #690's two crashes on `main` left no backtrace.
 Every task is an enriched stub, decomposed at activation.
 
 ## Scope (maintainer, 2026-12-21)
@@ -87,8 +88,9 @@ Why each lane is ordered as it is:
   keeps the shell scripts with one editor. Task 211 builds on the command-block model Task 145
   changes.
 - **Lane F.** The tasks share no code and may run in any order, except that Task 209
-  lands before Lane D reaches Task 202. Task 216 is not prioritised; it runs after the
-  other three. Task 208 runs in a dedicated session with the
+  lands before Lane D reaches Task 202. Task 217 runs first: it is small, and each nightly
+  without it can lose another crash. Task 216 is not prioritised; it runs after the
+  others. Task 208 runs in a dedicated session with the
   maintainer, who owns the cache and its secret.
 - **Across lanes.** Tasks 203 (Lane D) and 211 (Lane E) both edit
   `freminal/src/gui/terminal/input.rs`: expect a merge conflict in the file, not in the logic.
@@ -129,6 +131,7 @@ Why each lane is ordered as it is:
 | 214 | OS Dark-Mode Preference as an Enum        | v0.13.4   | S     | Stub      | 52, 183                            |
 | 215 | Keep a Scrolled-Back View Through Output  | v0.13.4   | M     | Stub      | 159, 177; R215.1 ruled             |
 | 216 | Website: Hide a Stale Nightly             | v0.13.4   | S     | Stub      | 19; Lane F, after 208–210          |
+| 217 | Nightly Fuzz Keeps Crash Details          | v0.13.4   | S     | Stub      | 165, 195; Lane F, first            |
 
 ---
 
@@ -1268,6 +1271,60 @@ no `site-data` schema change.
 **Verification.** Tests in the website for a nightly older than, equal to and newer than stable,
 and for no stable data. A build with stable v0.13.3 and `nightly-20261221` shows no "Unreleased"
 section and no nightly link; with `nightly-20261222` both are present.
+
+Decomposed at activation.
+
+---
+
+## Task 217 — Nightly Fuzz Keeps Crash Details (stub, v0.13.4)
+
+**Goal.** Every crash the nightly fuzz run finds arrives with its panic message and backtrace,
+and its input reproduces on its own. Added on 2026-12-22 (maintainer). Lane F, first.
+
+**Evidence (issue #690).** The nightly of 2026-12-22 fuzzed `main` at `60bc2fd2`. The
+`terminal_state` target reported two crashes: the run's crash counter went 0, 1, 2, and the
+log shows two `ERROR: libFuzzer: deadly signal` lines. The cause is lost:
+
+- **No backtrace.** `xtask fuzz` in keep-going mode passes `-fork=N -ignore_crashes=1`
+  (`xtask/src/fuzz/args.rs`). In fork mode each worker's output, panic and backtrace included,
+  goes to the worker's own temporary directory, which the workflow
+  (`.github/workflows/fuzz-nightly.yml`) never collects. The parent log has only the bare
+  signal line. Reproduced locally: a known crash run with the nightly's flags writes the input
+  but no backtrace to the parent's output.
+- **No reproduction.** More than 320 replays of the two inputs with the nightly's exact limits
+  (`-rss_limit_mb=2048 -malloc_limit_mb=2048 -timeout=25`, ASan and debug assertions), and at
+  stack sizes from 256 KB to 8 MB, on `main`, `60bc2fd2` and `v0.13.3`, did not crash.
+- **Likely cause of non-reproduction (unconfirmed).** `terminal_state` keeps process-global
+  counters between inputs: `image_store::NEXT_IMAGE_ID` and `NEXT_PLACEMENT_INSTANCE_ID`,
+  `placement_store::NEXT_GENERATION`, `command_block_log::NEXT_GENERATION` and
+  `command_block::NEXT_BLOCK_ID`. A long-lived worker reaches states that a single replay
+  does not.
+
+The same inputs crash Task 213's branch on a `debug_assert!` in `freminal-buffer/src/row.rs`.
+That is a separate bug in unmerged code, fixed in Task 213 before it merges; it does not
+explain the crashes on `main`.
+
+**Proposed approach.**
+
+1. **Collect worker output.** Give each fork worker's output a collected location, or run the
+   workers so their output reaches the job log. Upload it with the findings artifact.
+2. **Replay new findings immediately.** After the run, replay each new finding in stop mode
+   (no fork) and put the panic and backtrace in the findings issue. When a replay does not
+   crash, say so in the issue: that finding needs earlier inputs.
+3. **Make inputs independent.** Either reset the process-global state the target touches
+   between inputs, or record the state with the finding. The counters exist so two stores can
+   never collide, so any reset is test-only and must not weaken that guarantee in production.
+   Decide at activation; `freminal-fuzz-coverage` applies.
+
+**Open questions (decide at activation).**
+
+- Whether the replay step runs in the nightly job, or as a job triggered by its findings.
+- Whether the target resets global state or the reproducer records it.
+
+**Verification.** A deliberately crashing test target, run with the nightly's flags in CI or
+locally, produces an issue body containing the panic message and a backtrace. A finding that
+depends on earlier inputs is reported as not reproducing on its own. Then re-triage #690 from
+the next nightly that crashes; #690 stays open until then.
 
 Decomposed at activation.
 
