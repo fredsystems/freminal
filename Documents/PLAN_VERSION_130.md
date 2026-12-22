@@ -95,7 +95,7 @@ re-decomposed at activation.
 | 191 | Kitty 1.0 Text and Rendering                | v0.13.4   | XL    | Tentative   | kitty 1.0; 104                     |
 | 192 | Kitty 1.0 Small Additions                   | v0.13.4   | M     | Tentative   | kitty 1.0; 105, 135                |
 | 193 | Cluster and Block-Text Table Reclamation    | v0.13.4   | L     | Stub        | 104                                |
-| 194 | Pending-Wrap Cursor State                   | v0.13.4   | M     | In progress | 104                                |
+| 194 | Pending-Wrap Cursor State                   | v0.13.4   | M     | Complete    | 104                                |
 | 195 | v0.13.3 Fuzz Coverage                       | v0.13.3   | L     | Complete    | 102, 104, 146                      |
 | 197 | Pane Close Submits Typed Input              | v0.13.3   | S     | Complete    | None                               |
 | 198 | Abandoned Deps & Vendored-Crate Hygiene     | v0.13.3   | M     | Complete    | None                               |
@@ -105,7 +105,7 @@ re-decomposed at activation.
 | 200 | SGR Decoration Completion                   | v0.13.4   | L     | Stub        | 104, 140                           |
 | 201 | Program-Status Attention                    | v0.13.4   | M     | Stub        | 76, 186                            |
 | 202 | Kitty File Transmission Consent             | v0.13.4   | M     | Stub        | 133, 146, 148, 187                 |
-| 203 | Triple-Click Line Selection on Wide Words   | v0.13.4   | S     | Stub        | 104                                |
+| 203 | Triple-Click Line Selection on Wide Words   | v0.13.4   | S     | In progress | 104                                |
 | 207 | Wide-Glyph Integrity Across Buffer Ops      | v0.13.4   | L     | Complete    | 104, 195                           |
 | 208 | Nix Binary Cache (Cachix)                   | v0.13.4   | S     | Stub        | None                               |
 | 209 | Website Config Reference (freminal side)    | v0.13.4   | M     | Stub        | 19                                 |
@@ -120,6 +120,7 @@ re-decomposed at activation.
 | 218 | Shell Tests Isolated From the Host's /etc   | v0.13.4   | S     | Complete    | 145; Lane F, after 217             |
 | 219 | Bash Reads the System Startup Files         | v0.13.4   | M     | Stub        | 218; Lane E, after 181             |
 | 220 | Line-Size Controls With L/R Margins         | v0.13.4   | M     | Stub        | 194; Lane A after 193              |
+| 221 | Triple-Click Selects the Logical Line       | v0.13.4   | M     | Stub        | 203; Lane D, after 203             |
 
 **Numbering.** Task numbers here are **allocation order, not execution order**, following the
 freminal convention recorded in `MASTER_PLAN.md`. Milestones carry execution order. Tasks
