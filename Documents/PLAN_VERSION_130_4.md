@@ -1966,6 +1966,18 @@ the IL/DL placement test asserted only "moved"; it now asserts the exact row. Ca
 
 #### 213.4 — A full-screen region honours partial margins (213.C1)
 
+**Done (2026-12-22).** New `Buffer::bottom_scroll_feeds_scrollback` (primary, whole-screen
+region, margins not partial) replaces the five full-screen tests (`handle_lf`,
+`wrap_landing_row`, `advance_row_for_wrap`, `can_line_feed_from_cursor_row`);
+`scroll_keeps_row_widths` is `declrmm_margins_are_partial()`. Four tests fail before (LF and
+autowrap at the bottom with margins 3–5 on 10×3 against an explicit screen and
+`max_scroll_offset() == 0`; two multicell block-scroll cases) and two guards (DECLRMM off,
+margins unset, margins full) still push to scrollback. No existing test changed. Callgrind
+against `base-a7f8`: `ascii`, `cjk`, `emoji`, `lf_full`, `wrap_full` within ±0.04%;
+`lf_full_m` 40.7 M → 8,099.7 M and `wrap_full_m` 61.9 M → 2,737.1 M, by design: those modes now
+take the column-confined scroll (`copy_margin_columns`, about 180 Ir per cell, the same per-cell
+cost as `su_m` on base) instead of pushing a row. See 213.C3.
+
 - **Scope:** `freminal-buffer/src/buffer/scroll.rs` (one new predicate),
   `freminal-buffer/src/buffer/lines.rs` (`handle_lf`), `freminal-buffer/src/buffer/mod.rs`
   (`wrap_landing_row`, `advance_row_for_wrap`), `freminal-buffer/src/buffer/attach.rs`
@@ -2049,6 +2061,24 @@ the IL/DL placement test asserted only "moved"; it now asserts the exact row. Ca
   - **Scope of fix, approach, verification:** 213.5 checks xterm first and fixes it there if
     it differs.
   - **Scheduling:** this task, 213.5.
+
+- **213.C3 — the column-confined scroll costs about 180 Ir per cell.**
+  - **Surface:** `Buffer::copy_margin_columns` (`scroll.rs`), found measuring 213.4. Profile
+    of `lf_full_m`: 98% of the run is `copy_margin_columns`, a third of it building a
+    `Vec<Cell>` per row.
+  - **Impact:** every scroll with DECLRMM margins narrower than the screen pays it (SU/SD,
+    IL/DL, LF/RI and wraps at the region edge); since 213.4 that includes a full-screen region
+    with partial margins, which used to push a row (wrongly) for about 2.7 k Ir. On 100×30 one
+    confined LF is about 540 k Ir. Pre-existing; only programs that set `?69` with narrower
+    margins see it.
+  - **Scope of fix:** `copy_margin_columns` and its callers in `scroll.rs`; no behaviour change.
+  - **Approach:** move the cells of each row in place (a slice rotate or a copy within the
+    row) instead of collecting them, keeping the straddler and placement handling.
+  - **Verification:** `su_m`, `sd_m`, `il_m`, `dl_m`, `lf_full_m` Ir and
+    `bench_region_scroll_declrmm`; the existing confinement tests unchanged.
+  - **Scheduling:** a performance item outside this correctness task; proposed for
+    `FUTURE_PLANS.md` (Category B) as a later-version entry, to be added by the orchestrator,
+    since that file is outside this lane's files.
 
 ### Cross-lane notes (Task 213)
 

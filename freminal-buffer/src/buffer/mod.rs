@@ -1472,10 +1472,8 @@ impl Buffer {
     /// described on [`Self::landing_row_span_for_wrap`].
     fn wrap_landing_row(&self, row_idx: usize) -> WrapLanding {
         let at_region_bottom = self.is_cursor_at_scroll_region_bottom();
-        let is_full_screen_region = self.scroll_region_top == 0
-            && self.scroll_region_bottom == self.height.saturating_sub(1);
 
-        if at_region_bottom && self.kind == BufferType::Primary && is_full_screen_region {
+        if at_region_bottom && self.bottom_scroll_feeds_scrollback() {
             WrapLanding::Fresh
         } else if at_region_bottom {
             // The wrap-scroll (`scroll_region_up_for_wrap`) either shifts
@@ -1597,9 +1595,10 @@ impl Buffer {
     /// Handle soft-wrap advancement: move the cursor to the next row when a
     /// line wraps.  Returns the new `row_idx`.
     ///
-    /// On a full-screen primary buffer the top visible row is preserved as
-    /// scrollback by pushing a new row at the bottom (the `handle_lf` fast-path
-    /// strategy).  For partial DECSTBM regions or alternate buffers the old
+    /// On a full-screen primary buffer whose margins do not confine the scroll
+    /// the top visible row is preserved as scrollback by pushing a new row at
+    /// the bottom (the `handle_lf` fast-path strategy).  For partial DECSTBM
+    /// regions, narrower left/right margins or alternate buffers the old
     /// `scroll_region_up_for_wrap` rotation is used.
     ///
     /// When the cursor is NOT at the scroll region bottom, a new soft-wrap
@@ -1607,54 +1606,51 @@ impl Buffer {
     /// vector.
     fn advance_row_for_wrap(&mut self, row_idx: usize, wrap_start_col: usize) -> usize {
         let at_region_bottom = self.is_cursor_at_scroll_region_bottom();
-        let is_full_screen_region = self.scroll_region_top == 0
-            && self.scroll_region_bottom == self.height.saturating_sub(1);
 
-        let new_row_idx =
-            if at_region_bottom && self.kind == BufferType::Primary && is_full_screen_region {
-                // Full-screen primary: push a new row, advance cursor.
-                // Content naturally scrolls into scrollback via visible_window_start().
-                let next = row_idx + 1;
+        let new_row_idx = if at_region_bottom && self.bottom_scroll_feeds_scrollback() {
+            // Full-screen primary: push a new row, advance cursor.
+            // Content naturally scrolls into scrollback via visible_window_start().
+            let next = row_idx + 1;
+            self.push_row(RowOrigin::SoftWrap, RowJoin::ContinueLogicalLine);
+            next
+        } else if at_region_bottom {
+            let scrolls_whole_rows = self.region_wrap_scrolls_whole_rows();
+            self.scroll_region_up_for_wrap();
+            // row_idx stays the same — it now points to the freshly blanked
+            // bottom row of the scroll region.
+            if scrolls_whole_rows {
+                // The line being wrapped continues on that row. xterm's
+                // `WrapLine` flags the line it leaves and the whole-line
+                // scroll moves the flag up with it; freminal records the
+                // wrap on the continuation row. A scroll confined to
+                // columns, or a one-row region, has no row to carry the
+                // join and leaves the row a new logical line.
+                self.reuse_row_as_softwrap(row_idx);
+            }
+            row_idx
+        } else if self.is_cursor_on_last_screen_row() {
+            // Below the bottom margin on the last screen row: there is no
+            // row to wrap onto and nothing to scroll (the cursor is
+            // outside the region). The cursor stays on the row, so the
+            // wrapped text overwrites it from the wrap column. Appending a
+            // row here broke the alternate screen's fixed `height`-row
+            // grid and, on the primary screen, scrolled the whole
+            // screen (region included) into scrollback.
+            //
+            // xterm: `WrapLine` (charproc.c) calls `xtermIndex`, which for
+            // a cursor below `bot_marg` is `CursorDown` (cursor.c), and
+            // `CursorDown` clamps to `max_row` rather than growing or
+            // scrolling the screen.
+            row_idx
+        } else {
+            let next = row_idx + 1;
+            if next >= self.rows.len() {
                 self.push_row(RowOrigin::SoftWrap, RowJoin::ContinueLogicalLine);
-                next
-            } else if at_region_bottom {
-                let scrolls_whole_rows = self.region_wrap_scrolls_whole_rows();
-                self.scroll_region_up_for_wrap();
-                // row_idx stays the same — it now points to the freshly blanked
-                // bottom row of the scroll region.
-                if scrolls_whole_rows {
-                    // The line being wrapped continues on that row. xterm's
-                    // `WrapLine` flags the line it leaves and the whole-line
-                    // scroll moves the flag up with it; freminal records the
-                    // wrap on the continuation row. A scroll confined to
-                    // columns, or a one-row region, has no row to carry the
-                    // join and leaves the row a new logical line.
-                    self.reuse_row_as_softwrap(row_idx);
-                }
-                row_idx
-            } else if self.is_cursor_on_last_screen_row() {
-                // Below the bottom margin on the last screen row: there is no
-                // row to wrap onto and nothing to scroll (the cursor is
-                // outside the region). The cursor stays on the row, so the
-                // wrapped text overwrites it from the wrap column. Appending a
-                // row here broke the alternate screen's fixed `height`-row
-                // grid and, on the primary screen, scrolled the whole
-                // screen (region included) into scrollback.
-                //
-                // xterm: `WrapLine` (charproc.c) calls `xtermIndex`, which for
-                // a cursor below `bot_marg` is `CursorDown` (cursor.c), and
-                // `CursorDown` clamps to `max_row` rather than growing or
-                // scrolling the screen.
-                row_idx
             } else {
-                let next = row_idx + 1;
-                if next >= self.rows.len() {
-                    self.push_row(RowOrigin::SoftWrap, RowJoin::ContinueLogicalLine);
-                } else {
-                    self.reuse_row_as_softwrap(next);
-                }
-                next
-            };
+                self.reuse_row_as_softwrap(next);
+            }
+            next
+        };
 
         // Initialise cursor column to the wrap start column — the caller
         // still needs to set `col = wrap_start_col` in its own local variable,

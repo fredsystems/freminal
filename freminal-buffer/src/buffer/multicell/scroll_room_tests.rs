@@ -66,3 +66,43 @@ fn the_same_block_is_placed_on_the_rows_the_scroll_brings_it_to_when_they_are_no
     buf.insert_multicells(scaled(2), &[block(b'b', 1)], Irm::Replace);
     assert_eq!(block_cell_rows(&buf), vec![3, 4]);
 }
+
+/// A 20 by 6 primary screen whose scroll region is the whole screen, with the
+/// left and right margins on columns 3 to 16 and row 5 (index 4) `above_bottom`
+/// wide. The cursor is at column 3 of the bottom row.
+fn full_screen_region_with_margins(above_bottom: LineWidth) -> Buffer {
+    let mut buf = Buffer::new(20, 6);
+    for row in 0..6 {
+        buf.set_cursor_pos(Some(8), Some(row));
+        buf.insert_text(&[TChar::Ascii(b'm')]);
+    }
+    buf.declrmm_enabled = Declrmm::Enabled;
+    buf.scroll_region_left = 2;
+    buf.scroll_region_right = 15;
+    buf.set_cursor_pos(Some(0), Some(4));
+    buf.set_cursor_line_width(above_bottom);
+    buf.set_cursor_pos(Some(2), Some(5));
+    buf
+}
+
+#[test]
+fn a_full_screen_region_confined_to_margins_refuses_a_block_that_would_land_on_a_double_width_row()
+{
+    let mut buf = full_screen_region_with_margins(LineWidth::DoubleWidth);
+    let before: Vec<Vec<Cell>> = buf.rows.iter().map(|row| row.cells().to_vec()).collect();
+
+    buf.insert_multicells(scaled(2), &[block(b'b', 1)], Irm::Replace);
+
+    assert_eq!(block_cell_rows(&buf), Vec::<usize>::new());
+    let after: Vec<Vec<Cell>> = buf.rows.iter().map(|row| row.cells().to_vec()).collect();
+    assert_eq!(after, before, "nothing was scrolled");
+}
+
+#[test]
+fn a_full_screen_region_confined_to_margins_places_the_block_without_pushing_a_row() {
+    let mut buf = full_screen_region_with_margins(LineWidth::Normal);
+    buf.insert_multicells(scaled(2), &[block(b'b', 1)], Irm::Replace);
+    assert_eq!(block_cell_rows(&buf), vec![4, 5]);
+    assert_eq!(buf.rows.len(), 6, "the scroll did not push a row");
+    assert_eq!(buf.max_scroll_offset(), 0);
+}

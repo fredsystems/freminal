@@ -24,7 +24,6 @@
 //! row.
 
 use freminal_common::buffer_states::{
-    buffer_type::BufferType,
     cell_width::{CellWidth, WidthSource},
     format_tag::FormatTag,
     modes::{decawm::Decawm, declrmm::Declrmm},
@@ -669,10 +668,7 @@ impl Buffer {
         if !self.is_cursor_at_scroll_region_bottom() {
             return !self.is_cursor_on_last_screen_row();
         }
-        let is_full_screen_region = self.scroll_region_top == 0
-            && self.scroll_region_bottom == self.height.saturating_sub(1);
-        (self.kind == BufferType::Primary && is_full_screen_region)
-            || self.scroll_region_top < self.scroll_region_bottom
+        self.bottom_scroll_feeds_scrollback() || self.scroll_region_top < self.scroll_region_bottom
     }
 }
 

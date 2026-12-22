@@ -322,6 +322,21 @@ impl Buffer {
             && !(self.scroll_region_left == 0 && self.scroll_region_right + 1 >= self.width)
     }
 
+    /// Whether a scroll at the bottom of the scroll region pushes the top row
+    /// into the scrollback: the primary screen, a region that is the whole
+    /// screen, and left/right margins that do not confine the scroll.
+    ///
+    /// xterm `xtermScroll` (util.c) saves the line that scrolls off only on the
+    /// `scroll_full_line` path (`left == 0 && right == max_col`); with narrower
+    /// margins it calls `scrollInMargins`, which moves only the margin columns
+    /// and saves nothing, whatever the top and bottom margins are.
+    pub(in crate::buffer) fn bottom_scroll_feeds_scrollback(&self) -> bool {
+        self.kind == BufferType::Primary
+            && self.scroll_region_top == 0
+            && self.scroll_region_bottom + 1 >= self.height
+            && !self.declrmm_margins_are_partial()
+    }
+
     /// Whether an autowrap at the bottom margin shifts whole rows up (the
     /// region has more than one row and the scroll is not confined to
     /// DECSLRM columns), as opposed to moving cells within columns or not
