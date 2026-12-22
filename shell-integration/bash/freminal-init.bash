@@ -393,22 +393,68 @@ __freminal_emit_c() {
 
 # The DEBUG trap fires before every simple command, so it needs guards:
 #   1. During tab-completion ($COMP_LINE is set).
-#   2. When $BASH_COMMAND is empty.
-#   3. When the command is one of our own internal helpers.
-#   4. When the command is part of the prompt machinery (PROMPT_COMMAND,
-#      bash-preexec, WezTerm, Starship); those are not user commands.
-#   5. Only once per command lifecycle (a compound command / pipeline fires
-#      DEBUG per simple command; we want a single C per submitted command).
+#   2. Inside a `bind -x` handler ($READLINE_LINE is set), such as a fuzzy
+#      finder's key binding: it runs under DEBUG but is not a submitted command.
+#   3. When $BASH_COMMAND is empty.
+#   4. When the command is one of our own internal helpers, or belongs to
+#      bash-preexec, WezTerm or Starship by name.
+#   5. Before the first prompt, and between a command's C and the next prompt:
+#      only the prompt hook arms C (it sets the flag to exactly 0), so a line of
+#      an rc file run after this script is sourced gets none, and a command
+#      fires one C however many simple commands it runs.
+#   6. When the command is a whole entry of PROMPT_COMMAND.  Other tools'
+#      prompt hooks (direnv's, for example) run before ours after an empty line
+#      and must not look like a command.  Checked only when C would otherwise
+#      be emitted, so the cost is bounded.
+#
+# Nothing in the trap forks: it uses parameter expansion only.
 __freminal_debug_trap() {
 	[ -n "${COMP_LINE+x}" ] && return 0
+	[ -n "${READLINE_LINE+x}" ] && return 0
 	[ -z "${BASH_COMMAND:-}" ] && return 0
 	case "${BASH_COMMAND}" in
-	__freminal_* | __bp_* | __wezterm_* | starship_* | _*) return 0 ;;
+	__freminal_* | __bp_* | __wezterm_* | starship_*) return 0 ;;
 	esac
-	# Emit C only once between prompts.  Reset to 0 in PROMPT_COMMAND.
-	[ "${__FREMINAL_C_EMITTED:-0}" = "1" ] && return 0
+	[ "${__FREMINAL_C_EMITTED:-}" = "0" ] || return 0
+	__freminal_is_prompt_command_entry && return 0
 	__FREMINAL_C_EMITTED=1
 	__freminal_emit_c
+}
+
+# Sets `__freminal_trimmed` to $1 without leading and trailing whitespace.
+__freminal_trim() {
+	__freminal_trimmed="${1#"${1%%[![:space:]]*}"}"
+	__freminal_trimmed="${__freminal_trimmed%"${__freminal_trimmed##*[![:space:]]}"}"
+}
+
+# Succeeds when $BASH_COMMAND, trimmed, equals one whole entry of
+# PROMPT_COMMAND: every element (a string, or an array on bash 5.1+) split on
+# `;` and newlines, each piece trimmed.  The match is textual, so it covers
+# the simple commands such hooks are made of (`_direnv_hook`,
+# `starship_precmd`, `hook arg`).  A compound entry such as
+# `if ...; then ...; fi` is not matched, and a user command typed exactly like
+# an entry gets no C.
+__freminal_is_prompt_command_entry() {
+	local element rest entry
+	local newline=$'\n'
+	__freminal_trim "${BASH_COMMAND}"
+	local command="${__freminal_trimmed}"
+	for element in "${PROMPT_COMMAND[@]}"; do
+		rest="${element//"${newline}"/;}"
+		while [ -n "${rest}" ]; do
+			entry="${rest%%;*}"
+			if [ "${entry}" = "${rest}" ]; then
+				rest=""
+			else
+				rest="${rest#*;}"
+			fi
+			__freminal_trim "${entry}"
+			if [ -n "${__freminal_trimmed}" ] && [ "${__freminal_trimmed}" = "${command}" ]; then
+				return 0
+			fi
+		done
+	done
+	return 1
 }
 
 # Install (or re-install) our DEBUG trap, composing IN FRONT of any existing

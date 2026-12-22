@@ -916,6 +916,20 @@ scripts' new form must be accepted end to end before the scripts emit it. Then 1
   a command that never ran. *Verification:* `marker_tests` cases for both shells, run under bash
   5 and bash 3.2. *Scheduled:* the PR #692 fix round. **Done** in `2ee15e21`; the first prompt
   no longer sends `D;0` (it never matched a block), as in fish.
+- **145.C11 — bash's DEBUG filter hid `_`-named commands and fired before the first prompt.**
+  *Surface:* CodeRabbit on PR #692 (comment 5012635033), confirmed through the real DEBUG trap in
+  an interactive bash 3.2.57 and 5.3 under a pty. The trap skipped every command matching `_*`,
+  so a user's `_build` that exits 3 sent no `C` and, after 145.C10, a code-less `D` that lost the
+  failure. The same run showed that a command after the script in `.bashrc` got a `C`, and the
+  first prompt then sent `D;0`. zsh's `preexec` and fish's `fish_preexec` have no such filter.
+  *Fix:* the trap emits `C` only after the prompt hook has armed it, and it tells prompt
+  machinery apart by an exact match against a whole `PROMPT_COMMAND` entry instead of the `_`
+  prefix. A sentinel at the front of `PROMPT_COMMAND` was rejected because it would clobber
+  `$?` and `PIPESTATUS` for the entries after it. *Verification:* `marker_tests` through the real
+  trap: `_build` gives `D;3`, an empty line with an underscore-named prompt hook gives no `C`,
+  and an rc command after the source gives nothing before the first `A`; run under bash 3.2.57
+  and 5. *Scheduled:* the PR #692 fix round. **Done** in the commit after `6dd27e59`
+  (tests drive an interactive bash through the real trap; array `PROMPT_COMMAND` on bash 5.1+).
 
 - **Final review (2026-12-21).** Whole-branch review: R1 fish empty prompts (fixed), R2 → 145.C8,
   R3–R5, R7, R9–R13, R15, R16 fixed, R6 → 145.C9 (fixed), R8 commented as defensive, R14 scope note

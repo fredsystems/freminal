@@ -128,6 +128,182 @@ __render_ps1() {
 }
 "#;
 
+/// Drops a repeated `A`, `B` pair.  Bash 3.2 redraws the prompt once when it
+/// reads typed lines, repeating the pair; a repeated `A` is the redraw freminal
+/// already treats as a no-op.
+fn collapse_redraws(payloads: Vec<String>) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for payload in payloads {
+        out.push(payload);
+        if let [.., a1, b1, a2, b2] = out.as_slice()
+            && a1.starts_with("A;")
+            && b1.starts_with("B;")
+            && a1 == a2
+            && b1 == b2
+        {
+            out.truncate(out.len() - 2);
+        }
+    }
+    out
+}
+
+/// Runs the integration's real DEBUG trap: an interactive bash reads typed
+/// lines from a pipe (no terminal needed), so the trap fires natively for each
+/// typed command and for the entries of `PROMPT_COMMAND`, exactly as at a live
+/// prompt.  `before` runs before the script is sourced and `after` runs after
+/// it, both from the rcfile; `input` is the typed lines.  A `_build` executable
+/// that exits 3 is on `PATH`.  Output is stdout and stderr merged in order, so
+/// the prompt (stderr) and the markers around it keep their order.
+fn run_interactive_bash(before: &str, after: &str, input: &str) -> String {
+    use std::io::Write;
+    use std::process::Stdio;
+
+    let tmp = freminal_common::test_temp::tempdir().expect("tempdir");
+    let resources = tmp.path().join("resources");
+    assert!(!sync_to_disk(&resources).has_errors());
+    let home = tmp.path().join("home");
+    std::fs::create_dir_all(&home).expect("mkdir home");
+
+    let bin = tmp.path().join("bin");
+    std::fs::create_dir_all(&bin).expect("mkdir bin");
+    let build = bin.join("_build");
+    // A generated fixture naming the `sh` on PATH absolutely: build sandboxes
+    // have no `/usr/bin/env`.
+    let sh = std::env::var_os("PATH")
+        .and_then(|paths| {
+            std::env::split_paths(&paths)
+                .map(|dir| dir.join("sh"))
+                .find(|candidate| candidate.is_file())
+        })
+        .expect("an `sh` on PATH");
+    std::fs::write(&build, format!("#!{}\nexit 3\n", sh.display())).expect("write _build");
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&build, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    }
+
+    let script = quote(
+        &resources
+            .join(TestShell::Bash.script())
+            .display()
+            .to_string(),
+    );
+    let rcfile = tmp.path().join("rcfile");
+    std::fs::write(
+        &rcfile,
+        format!("exec 2>&1\n{before}\n. {script}\n{after}\nprintf '\\nPID:%s\\n' \"$$\"\n"),
+    )
+    .expect("write rcfile");
+
+    let mut path = std::ffi::OsString::from(&bin);
+    if let Some(existing) = std::env::var_os("PATH") {
+        path.push(":");
+        path.push(existing);
+    }
+    let mut child = Command::new(TestShell::Bash.program())
+        .arg("--rcfile")
+        .arg(&rcfile)
+        .arg("-i")
+        .env("HOME", &home)
+        .env("PATH", path)
+        .env("TERM_PROGRAM", "freminal")
+        .env_remove("BASH_ENV")
+        .env_remove("PROMPT_COMMAND")
+        .env_remove("TERMINFO")
+        .env_remove("FREMINAL_SHELL_FEATURES")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn bash");
+    let mut stdin = child.stdin.take().expect("stdin");
+    stdin.write_all(input.as_bytes()).expect("write input");
+    drop(stdin);
+    let out = child.wait_with_output().expect("wait for bash");
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
+/// A command whose name starts with `_` is still a user command: it gets a `C`
+/// and its exit status reaches the `D`.
+#[test]
+fn bash_underscore_command_gets_c_and_its_exit_status() {
+    let shell = TestShell::Bash;
+    if !shell.is_installed() {
+        eprintln!("SKIP: bash is not installed");
+        return;
+    }
+    let output = run_interactive_bash("PS1='P> '", "", "_build\n");
+    let aid = format!("aid=freminal-{}", reported_pid(&output));
+    assert_eq!(
+        collapse_redraws(osc133_payloads(&output)),
+        vec![
+            format!("A;{aid}"),
+            format!("B;{aid}"),
+            format!("C;{aid}"),
+            format!("D;3;{aid}"),
+            format!("A;{aid}"),
+            format!("B;{aid}"),
+        ],
+        "unexpected markers in {output:?}"
+    );
+}
+
+/// `PROMPT_COMMAND` entries that run before the integration's hook after an
+/// empty line are prompt machinery, not a command: no `C`, and the `D` carries
+/// no exit code.
+#[test]
+fn bash_prompt_command_entries_get_no_c_after_an_empty_line() {
+    let shell = TestShell::Bash;
+    if !shell.is_installed() {
+        eprintln!("SKIP: bash is not installed");
+        return;
+    }
+    let hooks = "PS1='P> '\n_hook_x() { :; }\nhook_y() { :; }\n";
+    // The second run uses an array where bash honours one.  The snippet only
+    // parses array syntax it does not run on older bash, so it is valid on 3.2.
+    let array_when_supported = "\
+# PROMPT_COMMAND arrays are only honoured from bash 5.1.
+if [ \"${BASH_VERSINFO[0]}\" -gt 5 ] || { [ \"${BASH_VERSINFO[0]}\" -eq 5 ] && [ \"${BASH_VERSINFO[1]}\" -ge 1 ]; }; then
+	PROMPT_COMMAND=(_hook_x \"hook_y arg\")
+else
+	PROMPT_COMMAND='_hook_x; hook_y arg'
+fi";
+    for setup in ["PROMPT_COMMAND='_hook_x; hook_y arg'", array_when_supported] {
+        let before = format!("{hooks}{setup}");
+        let output = run_interactive_bash(&before, "", "\n");
+        let aid = format!("aid=freminal-{}", reported_pid(&output));
+        assert_eq!(
+            collapse_redraws(osc133_payloads(&output)),
+            vec![
+                format!("A;{aid}"),
+                format!("B;{aid}"),
+                format!("D;{aid}"),
+                format!("A;{aid}"),
+                format!("B;{aid}"),
+            ],
+            "unexpected markers with {setup:?} in {output:?}"
+        );
+    }
+}
+
+/// Commands the rcfile runs after sourcing the integration happen before the
+/// first prompt: no `C` for them, and so no `D` before the first `A`.
+#[test]
+fn bash_commands_after_the_source_get_no_c_and_the_first_prompt_no_d() {
+    let shell = TestShell::Bash;
+    if !shell.is_installed() {
+        eprintln!("SKIP: bash is not installed");
+        return;
+    }
+    let output = run_interactive_bash("", "alias ll=ls\nPS1='P> '", "");
+    let aid = format!("aid=freminal-{}", reported_pid(&output));
+    assert_eq!(
+        collapse_redraws(osc133_payloads(&output)),
+        vec![format!("A;{aid}"), format!("B;{aid}")],
+        "unexpected markers in {output:?}"
+    );
+}
+
 /// The markers of one prompt, one command that failed with status 3, and a
 /// second prompt.  The first prompt closes no block.
 fn check_cycle(shell: TestShell, output: &str) {
