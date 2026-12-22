@@ -338,6 +338,88 @@ fn two_sequences_back_to_back_with_text_between() {
     assert_matches_per_byte(&input, CHUNKINGS);
 }
 
+/// Feed `input` through `push_through_tmux_passthrough` to a bulk and a
+/// per-byte parser, continuing on the unconsumed rest as the terminal state
+/// does, and require equal `(outputs, consumed)` for every call and equal state
+/// at the end. Returns the first call's `consumed`.
+fn assert_tmux_consumed_matches_per_byte(input: &[u8]) -> usize {
+    let mut bulk = FreminalAnsiParser::with_string_scan(StringScan::Bulk);
+    let mut per_byte = FreminalAnsiParser::with_string_scan(StringScan::PerByte);
+    let mut rest = input;
+    let mut first = None;
+    while !rest.is_empty() {
+        let from_bulk = bulk.push_through_tmux_passthrough(rest);
+        let from_per_byte = per_byte.push_through_tmux_passthrough(rest);
+        assert_eq!(
+            from_bulk,
+            from_per_byte,
+            "calls differ on {} bytes",
+            rest.len()
+        );
+        let consumed = from_bulk.1;
+        assert!(consumed > 0, "no progress on {} bytes", rest.len());
+        first.get_or_insert(consumed);
+        rest = rest.get(consumed..).unwrap_or_default();
+    }
+    assert!(bulk.same_state_as(&per_byte), "end state differs");
+    first.unwrap_or(0)
+}
+
+const TMUX_WRAPPER_BODY: &[u8] = b"\x1bPtmux;\x1b\x1b]52;c;SECRET\x07";
+
+#[test]
+fn tmux_wrapper_after_a_bulk_scanned_title_stops_at_the_string_terminator() {
+    let mut input = osc("2", 300, b't');
+    input.push(BEL);
+    input.extend_from_slice(TMUX_WRAPPER_BODY);
+    input.extend_from_slice(b"\x1b\\");
+    let expected = input.len();
+    input.extend_from_slice(b"rest of the stream");
+    assert_eq!(assert_tmux_consumed_matches_per_byte(&input), expected);
+}
+
+#[test]
+fn tmux_wrapper_ended_by_a_bare_esc_leaves_that_esc_pending() {
+    let mut input = osc("2", 300, b't');
+    input.push(BEL);
+    input.extend_from_slice(TMUX_WRAPPER_BODY);
+    // The ESC ends the wrapper; the byte after it is left for the next call.
+    input.push(ESC);
+    let expected = input.len();
+    input.extend_from_slice(b"[Arest");
+    assert_eq!(assert_tmux_consumed_matches_per_byte(&input), expected);
+}
+
+#[test]
+fn tmux_wrapper_after_a_long_clipboard_body_in_one_push() {
+    let mut input = b"\x1b]52;c;".to_vec();
+    input.extend(base64ish(10_000));
+    input.push(BEL);
+    input.extend_from_slice(TMUX_WRAPPER_BODY);
+    input.extend_from_slice(b"\x1b\\");
+    let expected = input.len();
+    input.extend_from_slice(b"after");
+    assert_eq!(assert_tmux_consumed_matches_per_byte(&input), expected);
+}
+
+fn utf8_titles_under_eight_bit_controls(titles: usize) -> Vec<u8> {
+    let mut input = s8c1t_on();
+    for _ in 0..titles {
+        input.extend_from_slice(&[OSC8, b'2', b';']);
+        input.extend_from_slice("日本語のタイトル café déjà vu naïve ascii title ".as_bytes());
+        input.extend_from_slice("本本本 ✓ 🎉 ".as_bytes());
+        input.push(ST8);
+    }
+    input
+}
+
+#[test]
+fn utf8_titles_under_eight_bit_controls_match_per_byte() {
+    // 本 is E6 9C AC: its middle byte is 0x9C, which must stay text.
+    assert_matches_per_byte(&utf8_titles_under_eight_bit_controls(3), CHUNKINGS);
+    assert_matches_per_byte(&utf8_titles_under_eight_bit_controls(200), FEW_CHUNKINGS);
+}
+
 fn parser_after(bytes: &[u8]) -> AnsiOscParser {
     let mut parser = AnsiOscParser::new();
     for &b in bytes {

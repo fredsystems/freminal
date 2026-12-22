@@ -459,17 +459,47 @@ impl FreminalAnsiParser {
     /// Whether this parser and `other` are in the same state, ignoring how
     /// each scans strings. It compares two parsers that differ only in that
     /// choice, fed the same bytes. Test and fuzz builds only.
+    ///
+    /// Both sides are destructured exhaustively, so a field added to the
+    /// parser fails to compile here until it is compared or deliberately
+    /// ignored.
     #[cfg(any(test, feature = "test-utils"))]
     #[must_use]
     pub fn same_state_as(&self, other: &Self) -> bool {
-        self.inner == other.inner
-            && self.pending_data == other.pending_data
-            && self.csi_buffers == other.csi_buffers
-            && self.seq_trace == other.seq_trace
-            && self.vt52_mode == other.vt52_mode
-            && self.s8c1t_mode == other.s8c1t_mode
-            && self.string_utf8 == other.string_utf8
-            && self.ground_utf8 == other.ground_utf8
+        let Self {
+            inner,
+            pending_data,
+            csi_buffers,
+            seq_trace,
+            vt52_mode,
+            s8c1t_mode,
+            string_utf8,
+            ground_utf8,
+            #[cfg(test)]
+                dcs_cap: _,
+            string_scan: _,
+        } = self;
+        let Self {
+            inner: other_inner,
+            pending_data: other_pending_data,
+            csi_buffers: other_csi_buffers,
+            seq_trace: other_seq_trace,
+            vt52_mode: other_vt52_mode,
+            s8c1t_mode: other_s8c1t_mode,
+            string_utf8: other_string_utf8,
+            ground_utf8: other_ground_utf8,
+            #[cfg(test)]
+                dcs_cap: _,
+            string_scan: _,
+        } = other;
+        inner == other_inner
+            && pending_data == other_pending_data
+            && csi_buffers == other_csi_buffers
+            && seq_trace == other_seq_trace
+            && vt52_mode == other_vt52_mode
+            && s8c1t_mode == other_s8c1t_mode
+            && string_utf8 == other_string_utf8
+            && ground_utf8 == other_ground_utf8
     }
 
     /// A parser whose DCS sequences are capped at `max_bytes` instead of
@@ -1134,6 +1164,12 @@ impl FreminalAnsiParser {
                                 // is correct: nothing was emitted, no mode
                                 // changed, and the parser is still in a string
                                 // state, so the UTF-8 reset does not apply.
+                                debug_assert_eq!(
+                                    output.len(),
+                                    emitted_from,
+                                    "an open OSC byte emits nothing; jumping to the next \
+                                     segment skips this byte's end-of-iteration checks"
+                                );
                                 let after = start.saturating_add(offset).saturating_add(1);
                                 let run =
                                     self.take_osc_run(incoming.get(after..).unwrap_or_default());

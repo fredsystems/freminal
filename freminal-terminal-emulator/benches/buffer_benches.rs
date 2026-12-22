@@ -634,6 +634,34 @@ fn osc2_utf8_titles_payload() -> Vec<u8> {
     payload
 }
 
+/// The same titles under S8C1T: `ESC SP G` first, then each title introduced by
+/// the 8-bit OSC (0x9D) and ended by the 8-bit ST (0x9C). The CJK text has
+/// UTF-8 continuation bytes in `0x80..=0xBF`, 0x9C among them, which must stay
+/// text and not end the title early.
+fn osc2_utf8_titles_s8c1t_payload() -> Vec<u8> {
+    let title = utf8_title_body();
+    let mut payload = Vec::with_capacity(OSC_BULK_TITLES * (OSC_BULK_TITLE_LEN + 8));
+    payload.extend_from_slice(b"\x1b G");
+    for _ in 0..OSC_BULK_TITLES {
+        payload.extend_from_slice(b"\x9d2;");
+        payload.extend_from_slice(title.as_bytes());
+        payload.push(0x9C);
+    }
+    payload
+}
+
+/// Check, once and outside the timed region, that the 8-bit stream parses as
+/// `OSC_BULK_TITLES` whole titles.
+fn assert_s8c1t_titles_parse(payload: &[u8]) {
+    use freminal_common::buffer_states::{osc::AnsiOscType, terminal_output::TerminalOutput};
+    let titles = FreminalAnsiParser::new()
+        .push(payload)
+        .iter()
+        .filter(|o| matches!(o, TerminalOutput::OscResponse(AnsiOscType::SetTitleBar(_))))
+        .count();
+    assert_eq!(titles, OSC_BULK_TITLES, "the 8-bit title stream must parse");
+}
+
 /// The 1 MiB OSC 52 write under S8C1T: `ESC SP G` first, then the 8-bit OSC
 /// (0x9D) introducer and the 8-bit ST (0x9C) terminator.
 fn osc52_s8c1t_payload() -> Vec<u8> {
@@ -657,10 +685,13 @@ fn osc_oversize_payload() -> Vec<u8> {
 
 fn bench_parse_osc_bulk(c: &mut Criterion) {
     let osc52 = osc52_1mib_payload();
+    let titles_s8c1t = osc2_utf8_titles_s8c1t_payload();
+    assert_s8c1t_titles_parse(&titles_s8c1t);
     let whole_stream = [
         ("osc52_1mib", osc52.clone()),
         ("osc5113_packets", osc5113_packets_payload()),
         ("osc2_utf8_titles", osc2_utf8_titles_payload()),
+        ("osc2_utf8_titles_s8c1t", titles_s8c1t),
         ("osc52_s8c1t", osc52_s8c1t_payload()),
         ("osc_oversize_4mib", osc_oversize_payload()),
     ];

@@ -748,7 +748,8 @@ After Task 196 the OSC parser is no longer the main cost of receiving a kitty fi
 for `send_plain/4MiB`, `base64::decode` is 862 M of the 1,332 M instructions in
 `TerminalState::handle_incoming_data` (65%), against about 344 M (26%) for the parser outside
 dispatch; for `chunk_parse/4096`, 523 M of 792 M (66%). Before Task 196 it was about 7% of the
-send benchmark, behind about 60% in the OSC per-byte path.
+send benchmark, behind about 60% in the OSC per-byte path (Task 102's measurement, recorded with
+cleanup entry 102.C35 in Task 196's stub).
 
 **Approach:** measure first which part of `decode_symbols` costs (the per-symbol table lookup
 and quantum bookkeeping, or the output pushes), then decode whole quanta four symbols at a time

@@ -2990,7 +2990,7 @@ and `0x9C`, CAN/SUB and every terminator split across reads. `fuzz-replay` and a
 
 **Done (2026-12-22).** `bench_parse_osc_bulk` with the six IDs, catalog row added. Base Ir
 (callgrind driver, `e9b13402`, measured region only): `osc52_1mib` 233.7 M (about 222 Ir per
-byte), `osc5113_packets` 79.1 M, `osc52_reads_4096` 233.7 M, `osc2_utf8_titles` 88.9 M,
+byte), `osc5113_packets` 79.1 M, `osc52_reads_4096` (the bench's `osc52_1mib_reads_4096`) 233.7 M, `osc2_utf8_titles` 88.9 M,
 `osc52_s8c1t` 272.5 M, `osc_oversize_4mib` 759.2 M; controls `osc_hyperlinks` 33.0 M,
 `osc_prompts` 22.2 M, `kitty_apc` 6.9 M, `ascii` 25.3 M, `sgr` 116.5 M; end to end
 (`TerminalState::handle_incoming_data`) `e2e_ascii` 47.5 M, `e2e_osc5113` 79.5 M, `e2e_osc52`
@@ -3019,7 +3019,8 @@ file is copied into the base archive so interleaved timed runs compare the same 
 #### 196.3 — Selectable per-byte reference and the differential test helper
 
 **Done (2026-12-22).** `StringScan` / `with_string_scan` / `same_state_as` under
-`cfg(any(test, feature = "test-utils"))`; 27 differential tests in `osc_bulk_tests.rs` (each
+`cfg(any(test, feature = "test-utils"))`; 27 differential tests (40 in the module after 196.4,
+more after the review fixes) in `osc_bulk_tests.rs` (each
 run whole, byte by byte and at 1, 2, 3, 7, 64, 4093 and 4096 bytes per read). Deviation:
 `with_string_scan` is a plain `fn`, not `const fn` (struct update over `Self::new()` drops a
 value with a destructor, E0493). Release build and no-feature clippy compile without the
@@ -3069,6 +3070,10 @@ of three rounds): `bench_parse_osc_bulk` `osc52_1mib` −92.7%, `osc5113_packets
 `flood_pipeline` `seq_batch64` −1.4%, `seq_batch1` +0.2% (five rounds). The base rounds of the
 OSC rows were noisy (first-round outliers); every HEAD round is below every base round.
 
+Every timed number above measures the bench build, which has `test-utils` on (the crate's self
+dev-dependency), so its parser carries the `string_scan` field and the `Bulk`/`PerByte` check
+that release builds do not; the callgrind driver builds without it.
+
 **`bench_parse_sgr_heavy` and `bench_parse_sgr_indexed` read +17.7% and +19.3% under
 `setarch -R`, and that is address layout, not the change.** Five alternated rounds were stable
 (base 45 µs, HEAD 53.5 µs), but: callgrind on the bench's exact payload (fresh parser, 4 KiB of
@@ -3080,6 +3085,20 @@ fixed-address comparison measures which cluster each binary's layout falls in. T
 also builds with `test-utils` on (the crate's self dev-dependency), so its parser carries the
 `string_scan` field that release builds do not.
 
+**Gate status: breached, explanation for the maintainer to accept.** The task's 5% timed gate on
+non-target rows is breached under `setarch -R` for these two rows; it is not waived here. Review
+asked for counters on the bench binary itself, so a second check was run on the regressing
+binaries (base and HEAD bench builds, `--bench '^bench_parse_sgr_heavy'`, `taskset -c 10`, a 6 s
+minus a 2 s `--profile-time` run so only the routine counts, three rounds each, pinned and with
+ASLR on): pinned IPC base 3.82–3.89, HEAD 3.76–3.84; front-end stalls per cycle base
+0.145–0.163, HEAD 0.140–0.144; branch misses per 1,000 instructions base 0.68–0.72, HEAD
+0.73–0.76. With ASLR on the spread swamps the difference (IPC base 3.72–4.08, HEAD 3.49–4.51).
+Callgrind on the same bench binaries, collecting inside `push_to_limit` only: 192,563 Ir per
+call on base and 170,037 on HEAD (−11.7%, 11,812 calls each). HEAD runs fewer instructions at
+an IPC within about 2% of base and no more front-end stalls, so no counter shows a cost from the
+new loop shape; the slower fixed-address time is not reproduced by any count. Accepting this
+explanation is the maintainer's call at review; the PR body says so.
+
 - **Scope:** `freminal-terminal-emulator/src/ansi.rs` (`push_to_limit`'s loop and the `Osc`
   arm), `freminal-terminal-emulator/src/ansi_components/osc.rs`, the 196.3 test module.
 - **What:**
@@ -3089,11 +3108,14 @@ also builds with `test-utils` on (the crate's self dev-dependency), so its parse
     in `Params` to `limit.max_bytes() - (params.len() + dropped)` (saturating).
   - `AnsiOscParser::push_body_run(&mut self, run: &[u8])`: `params.extend_from_slice` in
     `Params`; `total += run.len()` in `Overflow` (`prev` stays `Other`).
-  - In `push_to_limit`, the loop iterates with an explicit iterator; at the top of an
-    iteration in `ParserInner::Osc` with `StringScan::Bulk` (always in production), it asks
-    for a run over `incoming[index..]`; a run of two or more bytes is pushed to the trace with
-    `push_slice`, appended with `push_body_run`, `string_utf8` is set to `NONE` under S8C1T,
-    and the iterator advances past it. Anything else takes the existing per-byte path.
+  - *(Superseded in review; see the Done note.)* ~~In `push_to_limit`, the loop iterates with an
+    explicit iterator; at the top of an iteration in `ParserInner::Osc` it asks for a run over
+    `incoming[index..]` of two or more bytes.~~ **As built:** in the OSC arm's
+    `ParserOutcome::Continue` branch, after the byte that keeps the sequence open,
+    `FreminalAnsiParser::take_osc_run` asks for a run over the bytes after it; a run of one or
+    more bytes is pushed to the trace with `push_slice`, appended with `push_body_run`,
+    `string_utf8` is set to `NONE` under S8C1T, and the per-byte `for` loop resumes after it
+    through an outer `'segments` loop. Anything else takes the existing per-byte path.
   - Unit tests: the cut at the cap (a body exactly at each cap dispatched, one byte over
     dropped, through runs); a run never crosses a terminator; the trace redaction counts the
     true length; and the 196.3 helper over the same corpus.
@@ -3170,6 +3192,8 @@ transfer; per R196.5 that is 196.C3, not part of this task.
 
 #### 196.7 — Changelog fragment and closing gates
 
+**Done (2026-12-22).** Fragment `changelog.d/osc-long-body-parsing.toml` (`performance`, `terminal`). Every gate in the contract passed on `09b8a069` plus the fragment: test, clippy, fmt, machete, deny, check-windows/-macos/-docs, lint-markdown, changelog check, vt check, site-data, `nix build .#freminal`, release build, fuzz-replay.
+
 - **Scope:** `changelog.d/` (one fragment, `freminal-changelog`).
 - **What:** the fragment; then the full gate list (tests, clippy, fmt, machete, deny,
   `check-windows`, `check-macos`, `check-docs`, `lint-markdown`, `changelog check`,
@@ -3177,6 +3201,8 @@ transfer; per R196.5 that is 196.C3, not part of this task.
   terminates an OSC does not change.
 
 #### 196.8 — Reviews
+
+**Review round 1 (2026-12-22).** Spec-conformance review: no deviation; nits R1 (debug assertion) and R2 (tmux path not compared) fixed. Adversarial review: nothing blocking; fixed: changelog wording (fourth-chunked OSC 52 figure, iTerm2 images), tmux `consumed` differential tests, the 196.4 contract text, the SGR gate recorded as breached with bench-binary counters, exhaustive `same_state_as`, the debug assertion, Cargo.toml comments, the test-utils note, test counts, the catalog row, a UTF-8-under-S8C1T bench ID and test, the callgrind mode name and B.42's source.
 
 A spec-conformance review (ECMA-48 and xterm OSC termination: BEL, ST, `ESC \`, CAN/SUB, 8-bit
 ST) and an adversarial review of the whole branch, both by reviewer sub-agents. Each finding is
