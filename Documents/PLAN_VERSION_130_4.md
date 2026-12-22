@@ -1159,6 +1159,33 @@ integration, or a program running) the reset is exactly today's.
   orchestrator's base `a7fccad7` is not needed); 181.6 confirms the diff stays off those
   paths.
 
+#### 181 — Rulings (2026-12-22)
+
+- **R181.1 — Q181.1: (a), freminal restores the open prompt's rows itself after Reset Terminal.**
+  Maintainer ruling.
+- **R181.2 — Q181.2: no termios reset.** Orchestrator ruling under the maintainer's delegation,
+  as recommended.
+- **R181.3 — Q181.3: no guessing without an open prompt block.** Orchestrator, as recommended.
+- **R181.4 — Q181.4: from the prompt start through the cursor's wrapped line, only if the
+  prompt start is on screen; cells only, no images.** Orchestrator, as recommended.
+- **R181.5 — Q181.5: re-open the block with the same key and phase, no event.** Orchestrator, as
+  recommended.
+- **R181.6 — Q181.6: modes stay reset; documented.** Orchestrator, as recommended.
+- **R181.7 — Q181.7: gate 145.C13 on `BASH_VERSINFO` 5.3 or later with `promptvars` off, after
+  confirming unpatched 5.3.0 behaves as 5.3.20.** Orchestrator, as recommended.
+
+#### 181 — Premise check for R181.1 (2026-12-22)
+
+Before implementation: bash 5.3.20, zsh 5.9 and fish 4.9.3 under a real pty, with `pyte`
+modelling the screen. In each run the shell printed some output, a command was partly typed,
+the screen was reset, the prompt rows were written back at the top with the cursor at the same
+offset, editing continued, and the screen was compared with a run that had no reset. Cases:
+editing in the middle of the line (left arrows, insert, Ctrl-A, right arrows), a 100-character
+line wrapped over two rows then deleted back across the wrap, Tab completion, and a two-line
+prompt (bash and zsh). All 11 matched the run without a reset. Negative controls: the cursor
+one column off differed in 5 of 8 cases, and not restoring the rows differed in all 11. The
+harness is `/tmp/opencode/t181/restore_premise.py` (scratch, not in the repo).
+
 #### 181 — Questions
 
 - **Q181.1 — Mechanism. MAINTAINER.** The stub says "the shell redraws its prompt"; the
