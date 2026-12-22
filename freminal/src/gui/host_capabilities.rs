@@ -11,7 +11,8 @@
 //! they change. Later facets are added here.
 
 use freminal_common::config::{
-    Config, FileTransferPassword, KittyFileTransferPolicy, NotificationRouting, NotificationsConfig,
+    Config, FileTransferPassword, KittyFileTransferPolicy, KittyFileTransmissionPolicy,
+    NotificationRouting, NotificationsConfig,
 };
 use freminal_common::host_capabilities::{
     ClipboardMimeSupport, ClipboardRead, CommandEndModeReset, FileTransferPolicy, HostCapabilities,
@@ -155,13 +156,15 @@ fn osc99_support(config: &Config, daemon: LinuxDaemon) -> Osc99Support {
 }
 
 /// The kitty file-transmission facet of [`host_capabilities`]:
-/// [`KittyFileTransmission::Allowed`] only when `[security]
-/// allow_kitty_file_transfer` is on.
+/// [`KittyFileTransmission::Allowed`] when `[security]
+/// allow_kitty_file_transfer` is `"allow"`; both `"ask"` and `"deny"` map to
+/// [`KittyFileTransmission::Refused`].
 const fn kitty_file_transmission(config: &Config) -> KittyFileTransmission {
-    if config.security.allow_kitty_file_transfer {
-        KittyFileTransmission::Allowed
-    } else {
-        KittyFileTransmission::Refused
+    match config.security.allow_kitty_file_transfer {
+        KittyFileTransmissionPolicy::Allow => KittyFileTransmission::Allowed,
+        KittyFileTransmissionPolicy::Ask | KittyFileTransmissionPolicy::Deny => {
+            KittyFileTransmission::Refused
+        }
     }
 }
 
@@ -1040,18 +1043,27 @@ mod tests {
     fn kitty_file_transmission_follows_the_security_toggle_both_ways() {
         for daemon in all_daemons() {
             let mut config = Config::default();
-            config.security.allow_kitty_file_transfer = true;
-            assert_eq!(
-                host_capabilities(&config, daemon).kitty_file_transmission,
-                KittyFileTransmission::Allowed,
-                "{daemon:?}"
-            );
-            config.security.allow_kitty_file_transfer = false;
-            assert_eq!(
-                host_capabilities(&config, daemon).kitty_file_transmission,
-                KittyFileTransmission::Refused,
-                "{daemon:?}"
-            );
+            for (policy, expected) in [
+                (
+                    KittyFileTransmissionPolicy::Allow,
+                    KittyFileTransmission::Allowed,
+                ),
+                (
+                    KittyFileTransmissionPolicy::Ask,
+                    KittyFileTransmission::Refused,
+                ),
+                (
+                    KittyFileTransmissionPolicy::Deny,
+                    KittyFileTransmission::Refused,
+                ),
+            ] {
+                config.security.allow_kitty_file_transfer = policy;
+                assert_eq!(
+                    host_capabilities(&config, daemon).kitty_file_transmission,
+                    expected,
+                    "{daemon:?} {policy:?}"
+                );
+            }
         }
     }
 
@@ -1059,7 +1071,7 @@ mod tests {
     fn kitty_file_transmission_is_independent_of_the_notification_switches() {
         for routing in ALL_ROUTINGS {
             let mut config = config_with(routing);
-            config.security.allow_kitty_file_transfer = true;
+            config.security.allow_kitty_file_transfer = KittyFileTransmissionPolicy::Allow;
             assert_eq!(
                 host_capabilities(&config, LinuxDaemon::assumed()).kitty_file_transmission,
                 KittyFileTransmission::Allowed
@@ -1076,7 +1088,7 @@ mod tests {
         // `apply_new_config` rebroadcasts exactly when the resolved value
         // differs, so the toggle must change it.
         let mut on = Config::default();
-        on.security.allow_kitty_file_transfer = true;
+        on.security.allow_kitty_file_transfer = KittyFileTransmissionPolicy::Allow;
         let daemon = LinuxDaemon::assumed();
         assert_ne!(
             host_capabilities(&on, daemon),
@@ -1173,7 +1185,7 @@ mod tests {
         for routing in ALL_ROUTINGS {
             let mut config = config_with(routing);
             config.security.allow_clipboard_read = true;
-            config.security.allow_kitty_file_transfer = true;
+            config.security.allow_kitty_file_transfer = KittyFileTransmissionPolicy::Allow;
             config.shell_integration.reset_input_modes_on_command_end = false;
             let caps = host_capabilities(&config, LinuxDaemon::assumed());
             assert_eq!(caps.command_end_mode_reset, CommandEndModeReset::Disabled);
@@ -2392,7 +2404,7 @@ mod tests {
         let mut osc_99_off = on.clone();
         osc_99_off.notifications.osc_99 = false;
         let mut file_transfer = on.clone();
-        file_transfer.security.allow_kitty_file_transfer = true;
+        file_transfer.security.allow_kitty_file_transfer = KittyFileTransmissionPolicy::Allow;
         for changed in [master_off, osc_99_off, file_transfer] {
             assert_eq!(
                 config_change(&on, &changed, daemon),
@@ -2496,7 +2508,7 @@ mod tests {
         assert_eq!(caps.kitty_file_transmission, KittyFileTransmission::Refused);
 
         let mut media_only = Config::default();
-        media_only.security.allow_kitty_file_transfer = true;
+        media_only.security.allow_kitty_file_transfer = KittyFileTransmissionPolicy::Allow;
         let caps = host_capabilities(&media_only, daemon);
         assert_eq!(caps.file_transfer, FileTransferPolicy::Refused);
         assert_eq!(caps.kitty_file_transmission, KittyFileTransmission::Allowed);

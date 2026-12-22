@@ -2328,6 +2328,11 @@ impl SettingsModal {
             "Config reloaded",
             &mut self.draft.notifications.routing_config_reload,
         );
+        Self::freminal_toast_routing_row(
+            ui,
+            "Blocked image files",
+            &mut self.draft.notifications.routing_kitty_file_images,
+        );
         ui.add_space(4.0);
         ui.checkbox(
             &mut self.draft.notifications.show_resize_overlay,
@@ -2417,6 +2422,46 @@ impl SettingsModal {
                 .response
                 .clickable();
         });
+    }
+
+    /// The `[security] allow_kitty_file_transfer` combo box and its warning.
+    fn show_kitty_file_transmission_setting(&mut self, ui: &mut Ui) {
+        ui.label("Kitty Image Files (t=f, t=t, t=s):");
+        ui.add_space(2.0);
+        ComboBox::from_id_salt("security_kitty_file_transmission")
+            .selected_text(kitty_file_transmission_label(
+                self.draft.security.allow_kitty_file_transfer,
+            ))
+            .show_ui(ui, |ui| {
+                for policy in [
+                    config::KittyFileTransmissionPolicy::Allow,
+                    config::KittyFileTransmissionPolicy::Ask,
+                    config::KittyFileTransmissionPolicy::Deny,
+                ] {
+                    ui.selectable_value(
+                        &mut self.draft.security.allow_kitty_file_transfer,
+                        policy,
+                        kitty_file_transmission_label(policy),
+                    )
+                    .clickable();
+                }
+            })
+            .response
+            .on_hover_text(
+                "Whether programs may make the terminal read image files and \
+                 shared memory objects through the kitty graphics protocol. \
+                 \"Allow\" reads them without asking; \"Ask\" asks before \
+                 reading one; \"Deny\" refuses every one. Images sent directly are never affected.",
+            )
+            .clickable();
+        ui.add_space(4.0);
+        ui.colored_label(
+            ui.visuals().weak_text_color(),
+            "With \"Allow\", anything writing to the terminal, including a \
+             remote host over ssh, can make the terminal read (and, for \
+             temporary files and shared memory, remove) a path of its \
+             choosing and probe the reply to learn whether it succeeded.",
+        );
     }
 
     /// The `[security] kitty_clipboard_read` combo box and its warning.
@@ -2519,27 +2564,7 @@ impl SettingsModal {
 
         ui.add_space(12.0);
 
-        ui.checkbox(
-            &mut self.draft.security.allow_kitty_file_transfer,
-            "Allow Kitty File Transfer (t=f, t=t, t=s)",
-        )
-        .on_hover_text(
-            "Lets programs make the terminal read local files and shared \
-             memory objects through the kitty graphics protocol. Anything \
-             writing to the terminal, including a remote host over ssh, can \
-             then read (and, for temporary files and shared memory, remove) \
-             a path of its choosing and probe the reply to learn whether it \
-             succeeded. Leave off unless you use a tool that needs it.",
-        )
-        .clickable();
-        ui.add_space(4.0);
-        ui.colored_label(
-            ui.visuals().weak_text_color(),
-            "When enabled, programs can make the terminal read local \
-             files and shared memory via the kitty graphics protocol.\n\
-             This is a potential security risk if untrusted programs run \
-             inside the terminal.",
-        );
+        self.show_kitty_file_transmission_setting(ui);
 
         ui.add_space(12.0);
 
@@ -3506,6 +3531,16 @@ const fn kitty_clipboard_read_label(policy: config::KittyClipboardReadPolicy) ->
     }
 }
 
+const fn kitty_file_transmission_label(
+    policy: config::KittyFileTransmissionPolicy,
+) -> &'static str {
+    match policy {
+        config::KittyFileTransmissionPolicy::Allow => "Allow",
+        config::KittyFileTransmissionPolicy::Ask => "Ask",
+        config::KittyFileTransmissionPolicy::Deny => "Deny",
+    }
+}
+
 const fn freminal_toast_routing_label(routing: config::FreminalToastRouting) -> &'static str {
     match routing {
         config::FreminalToastRouting::Toast => "Toast",
@@ -3894,6 +3929,22 @@ mod tests {
         assert_eq!(
             kitty_clipboard_read_label(config::KittyClipboardReadPolicy::Off),
             "Never"
+        );
+    }
+
+    #[test]
+    fn kitty_file_transmission_label_covers_every_variant() {
+        assert_eq!(
+            kitty_file_transmission_label(config::KittyFileTransmissionPolicy::Allow),
+            "Allow"
+        );
+        assert_eq!(
+            kitty_file_transmission_label(config::KittyFileTransmissionPolicy::Ask),
+            "Ask"
+        );
+        assert_eq!(
+            kitty_file_transmission_label(config::KittyFileTransmissionPolicy::Deny),
+            "Deny"
         );
     }
 
