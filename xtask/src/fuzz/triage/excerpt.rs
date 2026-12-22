@@ -519,6 +519,35 @@ mod tests {
     }
 
     #[test]
+    fn the_artifact_directory_in_a_worker_log_error_block_is_replaced() {
+        let paths = PathRedaction::new(
+            Path::new("/home/runner/work/freminal"),
+            Some(Path::new("/home/runner")),
+        )
+        .with(
+            Some(Path::new("/home/runner/work/_temp/fuzz-artifacts")),
+            crate::fuzz::triage::paths::ARTIFACTS_PLACEHOLDER,
+        )
+        .with(
+            Some(Path::new("/home/runner/work/_temp")),
+            crate::fuzz::triage::paths::TMP_PLACEHOLDER,
+        );
+        let log = "INFO: x\n\
+                   ==1== ERROR: libFuzzer: timeout\n\
+                   artifact_prefix='/home/runner/work/_temp/fuzz-artifacts/t/'; \
+                   Test unit written to /home/runner/work/_temp/fuzz-artifacts/t/slow-1\n\
+                   scratch /home/runner/work/_temp/other\n";
+        let excerpt = extract(log, FULL, &paths).unwrap();
+        assert_eq!(excerpt.kind, ExcerptKind::ErrorBlock);
+        assert_eq!(
+            excerpt.text,
+            "==1== ERROR: libFuzzer: timeout\n\
+             artifact_prefix='<artifacts>/t/'; Test unit written to <artifacts>/t/slow-1\n\
+             scratch <tmp>/other"
+        );
+    }
+
+    #[test]
     fn escapes_do_not_hide_a_panic_marker_from_the_search() {
         let log = "x\nthread 't' \u{1b}[1mpanicked at\u{1b}[0m a.rs:1:1:\nboom\n";
         assert_eq!(

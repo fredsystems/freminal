@@ -467,16 +467,24 @@ jobs:
               --jq '.body, (.comments[].body)' > "${known}"
           fi
 
+          # A name is known only when it is a whole line of the issue text: the
+          # names are listed one per line in a block (the xtask body, the minimal
+          # body and the reports of earlier runs all do), while the text also
+          # quotes fuzzed output, which can contain a name inside a longer line.
+          # Only names of the shape xtask accepts count; the rest are neither
+          # new nor reported.
+          valid_re='^[a-z0-9_]{1,64}/(crash|oom|timeout|leak|slow-unit)-[A-Za-z0-9_-]{1,128}$'
+
           # Written whole, so a failure above never leaves a partial list.
           partial="${new}.partial"
           : > "${partial}"
           while IFS= read -r line; do
-            if ! grep -qF -e "${line}" "${known}"; then
+            if ! grep -qxF -e "${line}" "${known}"; then
               echo "${line}" >> "${partial}"
             fi
           done < "${names}"
           mv "${partial}" "${new}"
-          echo "$(wc -l < "${new}" | tr -d ' ') new finding(s) to replay first"
+          echo "$({ grep -cE "${valid_re}" "${new}" || true; }) new finding(s) to replay first"
 
       # Replays findings of this run once, without fork, so the findings
       # carry a panic message and backtrace (or the note that the input did not
@@ -680,18 +688,25 @@ jobs:
               --jq '.body, (.comments[].body)' > "${known}"
           fi
 
+          # A name is known only when it is a whole line of the issue text; see
+          # `Find new findings`. Only names of the shape xtask accepts are
+          # counted as new: an invalid line is never listed, so counting it
+          # would post a comment every night. xtask still gets every unknown
+          # line and counts the invalid ones in its left-out line.
+          valid_re='^[a-z0-9_]{1,64}/(crash|oom|timeout|leak|slow-unit)-[A-Za-z0-9_-]{1,128}$'
+
           new="${RUNNER_TEMP}/findings-new-sync.txt"
           : > "${new}"
           total=0
           if [ -s "${names}" ]; then
             while IFS= read -r line; do
-              if ! grep -qF -e "${line}" "${known}"; then
+              if ! grep -qxF -e "${line}" "${known}"; then
                 echo "${line}" >> "${new}"
               fi
             done < "${names}"
             total="$(wc -l < "${names}" | tr -d ' ')"
           fi
-          new_total="$(wc -l < "${new}" | tr -d ' ')"
+          new_total="$({ grep -cE "${valid_re}" "${new}" || true; })"
           if [ "${new_total}" -eq 0 ]; then
             echo "no new findings since last report (${total} finding(s) already reported)"
             # The whole warning line, as a line of its own, is what marks the
@@ -724,7 +739,6 @@ jobs:
             echo "::warning::could not render the issue body with xtask; posting a minimal body"
             # Only names of the shape xtask accepts are listed, and no more
             # than the cap, so this body stays small whatever the directory held.
-            valid_re='^[a-z0-9_]{1,64}/(crash|oom|timeout|leak|slow-unit)-[A-Za-z0-9_-]{1,128}$'
             listed="${RUNNER_TEMP}/findings-new-listed.txt"
             { grep -E "${valid_re}" "${new}" || true; } | head -n "${max_listed}" > "${listed}"
             {

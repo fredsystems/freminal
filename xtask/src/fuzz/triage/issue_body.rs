@@ -275,7 +275,8 @@ fn fill_details(
         if remaining < 3 {
             break;
         }
-        let Some(mut body) = fragment(finding, remaining) else {
+        // The blank line before the fragment takes one byte of what is left.
+        let Some(mut body) = fragment(finding, remaining - 1) else {
             continue;
         };
         if body.is_empty() {
@@ -447,10 +448,7 @@ fn render_details(
         return fits(warning);
     }
     let head = "\n### Finding details\n";
-    let mut fixed = warning.len() + head.len();
-    if reserved_left_out > 0 {
-        fixed += 2 + left_out_line(reserved_left_out).len();
-    }
+    let fixed = warning.len() + head.len() + 2 + left_out_line(reserved_left_out).len();
     if fixed > max_bytes {
         return fits(warning);
     }
@@ -695,6 +693,15 @@ mod tests {
     }
 
     #[test]
+    fn a_fragment_of_exactly_the_offered_size_is_included() {
+        let new = findings("ansi_parser/crash-aa\n", &targets());
+        let fragment = |_: &Finding, offered: usize| Some(format!("{}\n", "x".repeat(offered - 1)));
+        let (text, included) = fill_details(&new, 50, &fragment);
+        assert_eq!(included, 1);
+        assert_eq!(text.len(), 50, "the blank line and the fragment fill it");
+    }
+
+    #[test]
     fn invalid_new_lines_are_counted_as_left_out() {
         let new = findings("ansi_parser/crash-aa\n", &targets());
         let mut data = input(&new, &[], &[]);
@@ -824,9 +831,9 @@ mod tests {
 
     #[test]
     fn fragments_that_use_every_byte_offered_still_leave_room_for_the_closing_text() {
-        // A fragment that takes every byte it is offered, less its blank line.
+        // A fragment that takes every byte it is offered.
         let greedy = |_: &Finding, max_len: usize| {
-            let mut text = "g".repeat(max_len.saturating_sub(2));
+            let mut text = "g".repeat(max_len.saturating_sub(1));
             text.push('\n');
             Some(text)
         };

@@ -54,7 +54,7 @@ pub use self::issue_body::{fuzz_issue_body, FuzzIssueBodyArgs};
 use self::{
     list::{parse_findings, Finding},
     outcome::{classify_replay, Outcome},
-    paths::PathRedaction,
+    paths::{PathRedaction, ARTIFACTS_PLACEHOLDER, CARGO_PLACEHOLDER, TMP_PLACEHOLDER},
     render::{render_fragment, FragmentInput, REPLAY_DIR_NAME},
     select::select_for_replay,
 };
@@ -460,7 +460,12 @@ pub fn fuzz_triage(args: &FuzzTriageArgs) -> Result<()> {
     }
 
     let home = std::env::var_os("HOME");
-    let paths = PathRedaction::new(&ctx.root, home.as_deref().map(Path::new));
+    let tmp = std::env::var_os("TMPDIR");
+    let cargo_home = std::env::var_os("CARGO_HOME");
+    let paths = PathRedaction::new(&ctx.root, home.as_deref().map(Path::new))
+        .with(Some(&artifacts_root), ARTIFACTS_PLACEHOLDER)
+        .with(tmp.as_deref().map(Path::new), TMP_PLACEHOLDER)
+        .with(cargo_home.as_deref().map(Path::new), CARGO_PLACEHOLDER);
     let context = ReplayContext {
         artifacts_root: &artifacts_root,
         sandbox: args.sandbox,

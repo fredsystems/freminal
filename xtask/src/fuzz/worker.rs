@@ -1090,6 +1090,56 @@ mod tests {
             note_to(&mut FailingWriter, "could not keep the job log: ENOSPC");
         }
 
+        /// The worker's own job, run in a child whose standard error is full.
+        ///
+        /// It does nothing unless the parent test started it with the
+        /// directory to work in, so an ordinary run passes through it.
+        #[test]
+        fn child_runs_a_job_with_a_full_standard_error() {
+            let Some(dir) = std::env::var_os(NOTE_CHILD_DIR_ENV) else {
+                return;
+            };
+            let dir = PathBuf::from(dir);
+            let out = File::create(dir.join("out")).unwrap();
+            // The log directory is missing, so the worker has notes to write.
+            let code = worker_job(
+                Path::new("/bin/sh"),
+                &[OsString::from("-c"), OsString::from("exit 4")],
+                Some(&dir.join("no-such-dir")),
+                Some(&out),
+                |_, _| panic!("the fallback must not run"),
+            );
+            std::process::exit(code);
+        }
+
+        /// The environment variable that tells the child where to work.
+        const NOTE_CHILD_DIR_ENV: &str = "FREMINAL_TEST_WORKER_NOTE_DIR";
+
+        #[cfg(target_os = "linux")]
+        #[test]
+        fn a_full_standard_error_does_not_change_the_exit_code_of_a_job() {
+            let dir = freminal_common::test_temp::tempdir().unwrap();
+            let full = OpenOptions::new().write(true).open("/dev/full").unwrap();
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    // Without this the harness captures the child's standard
+                    // error and the job would never touch the full descriptor.
+                    "--nocapture",
+                    "--test-threads=1",
+                    "child_runs_a_job_with_a_full_standard_error",
+                ])
+                .env(NOTE_CHILD_DIR_ENV, dir.path())
+                .stdout(std::process::Stdio::null())
+                .stderr(full)
+                .status()
+                .unwrap();
+            assert_eq!(
+                status.code(),
+                Some(4),
+                "the job's exit code is returned, not a panic's 101"
+            );
+        }
+
         #[test]
         fn a_note_is_written_with_its_prefix() {
             let mut out = Vec::new();
