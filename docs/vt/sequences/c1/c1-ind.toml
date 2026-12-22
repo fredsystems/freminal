@@ -5,16 +5,37 @@ syntax = "ESC D (0x84)"
 status = "done"
 summary = "Moves the cursor down one line, scrolling at the bottom margin."
 description = """Below the bottom margin the cursor stops at the last row
-without scrolling, as xterm's `CursorIndex` does. When the cursor is on the
-bottom margin and left and right margins are set, the scroll clears a wide
-character crossing a margin, both halves, on every line it touches. The 8-bit
-form (`0x84`) acts only when S8C1T is active, in ANSI mode, and at a UTF-8
-character boundary; VT52 mode has no 8-bit C1 forms."""
+without scrolling, as xterm's `CursorIndex` does. On the bottom margin the
+region scrolls up. With DECLRMM on and the left and right margins narrower than
+the screen, only the cells between the margins move, nothing enters the
+scrollback (even when the region is the whole screen), and a wide character
+crossing a margin is cleared, both halves, on every line the scroll touches.
+Otherwise whole lines scroll, each keeping its double-width setting and wrap
+continuation. On a one-row screen the scroll clears the only row. With the
+margins narrower than the screen, a cursor outside them only moves down and
+nothing scrolls, as in xterm. The 8-bit form (`0x84`) acts only when S8C1T is
+active, in ANSI mode, and at a UTF-8 character boundary; VT52 mode has no 8-bit
+C1 forms."""
 internal_notes = """`TerminalOutput::Index`; 7-bit dispatch
 `standard.rs:301`, 8-bit dispatch `ansi.rs:567`. Below-margin rule:
 Task 148.C3. ECMA-48's 5th edition removed INDEX (IND) from the C1 set
 (Annex F.8.2, "already declared deprecated in the fourth Edition ... now been
 removed"), so it is cited to xterm's control sequences instead.
+
+xterm's `xtermIndex` (cursor.c) is `CursorDown` instead of a scroll while DECLRMM is on and the
+cursor column is outside the margins. xterm with a scrollbar (`scroll_all_lines`: `scrollWidget &&
+!whichBuf && top_marg == 0`, util.c) saves lines scrolled out of any top-anchored region;
+freminal saves only on LF, IND, NEL and autowrap with a full-screen region whose margins do not
+confine the scroll.
+
+A scroll at the margin is confined only while `declrmm_margins_are_partial()`
+holds (DECLRMM on and the margins narrower than the screen), on both screens:
+then it moves the margin columns, fills with the erase tag, and a full-screen
+primary region saves nothing to scrollback (xterm `xtermScroll` takes
+`scrollInMargins` when `scroll_full_line` is false). With full-width margins
+it is the ordinary whole-line scroll. On a one-row screen the scroll clears
+the only row; a primary screen whose margins do not confine the scroll still
+pushes the line into scrollback.
 
 A margin-confined scroll goes through `blank_margin_straddlers`, which blanks
 a glyph crossing a margin on every row of the region and on no row outside it.

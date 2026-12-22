@@ -439,20 +439,42 @@ fn stay_on_last_row_below_margin_double_width_row_is_not_wrapped() {
     );
 }
 
+/// A 3-wide primary buffer with DECLRMM on, the region on rows 1 and 2
+/// (1-based), the left and right margins `margins` when given, the cursor on
+/// the region bottom, which is DECDWL.
+fn primary_declrmm_dwl_region_bottom(margins: Option<(usize, usize)>) -> Buffer {
+    let mut buf = Buffer::new(3, 3);
+    buf.set_declrmm(Declrmm::Enabled);
+    if let Some((left, right)) = margins {
+        buf.set_left_right_margins(left, right);
+    }
+    buf.set_scroll_region(1, 2);
+    buf.set_cursor_pos(Some(0), Some(1));
+    buf.set_cursor_line_width(LineWidth::DoubleWidth);
+    buf
+}
+
 #[test]
 fn primary_declrmm_column_scroll_keeps_the_double_width_row() {
-    // On the primary screen DECLRMM confines the wrap-scroll to columns, so
-    // the landing row keeps its DECDWL `line_width` (margin span 3, halved to
-    // 1).
-    let make = || {
-        let mut buf = Buffer::new(3, 3);
-        buf.set_declrmm(Declrmm::Enabled);
-        buf.set_scroll_region(1, 2);
-        buf.set_cursor_pos(Some(0), Some(1));
-        buf.set_cursor_line_width(LineWidth::DoubleWidth);
-        buf
-    };
+    // With the margins narrower than the screen DECLRMM confines the
+    // wrap-scroll to columns, so the landing row keeps its DECDWL `line_width`
+    // (margin span 2, halved to 1) and the glyph cannot be placed there.
+    let make = || primary_declrmm_dwl_region_bottom(Some((1, 2)));
     assert_wide_after_prefix_changes_nothing(make(), make(), &[narrow('a')]);
+}
+
+#[test]
+fn primary_declrmm_full_margin_scroll_lands_on_a_blank_single_width_row() {
+    // With the margins at the full width the wrap-scroll moves whole rows, so
+    // the landing row is freshly blanked and single-width, and the glyph that
+    // does not fit the DECDWL row is placed there.
+    for margins in [None, Some((1, 3))] {
+        let mut buf = primary_declrmm_dwl_region_bottom(margins);
+        buf.insert_text(&[narrow('a'), wide()]);
+
+        assert_eq!(glyph_at(&buf, 1, 0), wide(), "margins: {margins:?}");
+        assert_eq!(buf.cursor().pos.y, 1);
+    }
 }
 
 #[test]

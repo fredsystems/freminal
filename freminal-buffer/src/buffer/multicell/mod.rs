@@ -134,6 +134,16 @@ struct BlockFit {
     wrap_start_col: usize,
 }
 
+/// Whether a block's top row can be put on a given row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BlockVerdict {
+    /// The block is drawn there.
+    Placeable,
+    /// The block is discarded there: taller than its region, or across a DECDWL
+    /// or DECDHL row.
+    Refused,
+}
+
 /// Whether a block that reaches below its region can make room by scrolling.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ScrollRoom {
@@ -338,18 +348,26 @@ impl Buffer {
                 // Wrap only if the block fits the row the wrap lands on, so a
                 // block no row can hold adds no blank line.
                 let (margin_col, margin_start_col) = self.base_wrap_bounds();
-                let landing_span =
-                    self.landing_row_span_for_wrap(row_idx, margin_col, margin_start_col);
+                let landing_span = self.landing_row_span_for_wrap(
+                    row_idx,
+                    margin_col,
+                    margin_start_col,
+                    base_wrap_col,
+                );
                 if columns > landing_span {
                     return None;
                 }
-                if rows > 1
-                    && let WrapLanding::Existing(landing) = self.wrap_landing_row(row_idx)
-                    && self.row_is_double_width(landing)
+                // The wrap moves the cursor, scrolls or pushes a row, so the
+                // block must be known to fit where it lands before it runs. A
+                // wrap onto a fresh row lands on a single-width row in the
+                // same region, and nothing above it is reached.
+                if let WrapLanding::Existing(landing) =
+                    self.wrap_landing_row(row_idx, base_wrap_col)
+                    && self.block_verdict_at(landing, rows) == BlockVerdict::Refused
                 {
                     return None;
                 }
-                row_idx = self.advance_row_for_wrap(row_idx, wrap_start_col);
+                row_idx = self.advance_row_for_wrap(row_idx, wrap_start_col, base_wrap_col);
                 col = wrap_start_col;
                 *line = self.base_wrap_bounds();
             }
@@ -390,9 +408,35 @@ impl Buffer {
     /// Outside the scroll region nothing scrolls: a block that reaches past the
     /// bottom of the screen is moved up instead.
     fn make_room_below(&mut self, row_idx: usize, rows: usize) -> Option<(usize, ScreenMotion)> {
+        if self.block_verdict_at(row_idx, rows) == BlockVerdict::Refused {
+            return None;
+        }
+        let room = self.block_room(row_idx);
+
+        let missing = (row_idx + rows - 1).saturating_sub(room.bottom_idx);
+        let top = if missing == 0 {
+            row_idx
+        } else {
+            self.scroll_for_block(row_idx, room, missing)?
+        };
+        let motion = if missing > 0 && room.scroll == ScrollRoom::Region {
+            ScreenMotion::Scrolled
+        } else {
+            ScreenMotion::Still
+        };
+        while self.rows.len() < top + rows {
+            self.push_row(RowOrigin::HardBreak, RowJoin::NewLogicalLine);
+        }
+        Some((top, motion))
+    }
+
+    /// Whether a block `rows` tall with its top row on `row_idx` is discarded:
+    /// taller than the region it is in, or across a DECDWL or DECDHL row.
+    /// Reads only, so a caller can decide before it moves anything.
+    fn block_verdict_at(&self, row_idx: usize, rows: usize) -> BlockVerdict {
         let room = self.block_room(row_idx);
         if rows > room.region_rows {
-            return None;
+            return BlockVerdict::Refused;
         }
         if rows > 1 {
             // Every row the block ends up on, checked before anything moves:
@@ -413,37 +457,20 @@ impl Buffer {
                 }
             };
             if (first..=last).any(|idx| self.row_is_double_width(idx)) {
-                return None;
+                return BlockVerdict::Refused;
             }
         }
-
-        let missing = (row_idx + rows - 1).saturating_sub(room.bottom_idx);
-        let top = if missing == 0 {
-            row_idx
-        } else {
-            self.scroll_for_block(row_idx, room, missing)?
-        };
-        let motion = if missing > 0 && room.scroll == ScrollRoom::Region {
-            ScreenMotion::Scrolled
-        } else {
-            ScreenMotion::Still
-        };
-        while self.rows.len() < top + rows {
-            self.push_row(RowOrigin::HardBreak, RowJoin::NewLogicalLine);
-        }
-        Some((top, motion))
+        BlockVerdict::Placeable
     }
 
     /// Whether the scroll that line feeds at the bottom margin make moves only
     /// the cells between the left and right margins, so every row keeps its own
     /// width (DECDWL, DECDHL) instead of moving with its cells. DECLRMM
-    /// confines the scroll; the one exception is a primary screen whose region
-    /// is the whole screen, where a line feed pushes a whole new row.
+    /// margins narrower than the screen confine the scroll, whatever the region
+    /// is; a scroll that pushes a whole row into the scrollback never has such
+    /// margins.
     fn scroll_keeps_row_widths(&self) -> bool {
-        let whole_screen_push = self.kind == BufferType::Primary
-            && self.scroll_region_top == 0
-            && self.scroll_region_bottom + 1 >= self.height;
-        self.declrmm_enabled == Declrmm::Enabled && !whole_screen_push
+        self.declrmm_margins_are_partial()
     }
 
     /// Scroll the region the block is in up by `missing` rows, as that many line
@@ -529,17 +556,18 @@ impl Buffer {
             return Some(ScreenMotion::Still);
         }
         let (margin_col, margin_start_col) = self.base_wrap_bounds();
-        let landing_span = self.landing_row_span_for_wrap(row_idx, margin_col, margin_start_col);
+        let landing_span =
+            self.landing_row_span_for_wrap(row_idx, margin_col, margin_start_col, base_wrap_col);
         if columns > landing_span {
             return None;
         }
         // A wrap onto a fresh row pushes or scrolls; one onto an existing row
         // only moves the cursor.
-        let motion = match self.wrap_landing_row(row_idx) {
+        let motion = match self.wrap_landing_row(row_idx, base_wrap_col) {
             WrapLanding::Fresh => ScreenMotion::Scrolled,
             WrapLanding::Existing(_) => ScreenMotion::Still,
         };
-        self.advance_row_for_wrap(row_idx, wrap_start_col);
+        self.advance_row_for_wrap(row_idx, wrap_start_col, base_wrap_col);
         *line = self.base_wrap_bounds();
         Some(motion)
     }

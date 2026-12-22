@@ -852,3 +852,153 @@ fn an_attach_naming_a_wide_continuation_is_ignored() {
 
     assert_eq!(snapshot(&buf), before);
 }
+
+// ── apply_attach: widening on a one-row screen ───────────────────────────
+
+#[test]
+fn widening_in_the_last_column_of_a_one_row_alternate_screen_clears_the_row_and_wraps() {
+    let mut buf = Buffer::new(6, 1);
+    buf.switch_to_alternate();
+    write(&mut buf, "abcdef");
+    assert_eq!(buf.cursor().pos.x, 6, "pending wrap");
+
+    assert_eq!(
+        widen_last_cell(&mut buf),
+        AttachOutcome::Applied(CellWidth::Double)
+    );
+
+    assert_eq!(buf.rows().len(), 1);
+    assert_eq!(text_at(&buf, 0, 0), "e\u{FE0F}");
+    assert_eq!(
+        &roles(&buf.rows()[0])[..2],
+        &[CellRole::WideHead, CellRole::WideContinuation]
+    );
+    for col in 2..6 {
+        assert_eq!(
+            buf.rows()[0].resolve_cell(col).tchar(),
+            &TChar::Space,
+            "column {col} was cleared by the scroll"
+        );
+    }
+    assert_eq!((buf.cursor().pos.x, buf.cursor().pos.y), (2, 0));
+}
+
+#[test]
+fn widening_at_the_right_margin_of_a_one_row_primary_screen_clears_only_the_margins() {
+    let mut buf = Buffer::new(8, 1);
+    write(&mut buf, "abcdefgh");
+    buf.set_declrmm(Declrmm::Enabled);
+    buf.set_left_right_margins(3, 6);
+    buf.set_cursor_pos(Some(6), Some(0));
+
+    assert_eq!(
+        widen_last_cell(&mut buf),
+        AttachOutcome::Applied(CellWidth::Double)
+    );
+
+    assert_eq!(buf.rows().len(), 1, "nothing was pushed");
+    assert_eq!(buf.max_scroll_offset(), 0);
+    assert_eq!(text_at(&buf, 0, 0), "a");
+    assert_eq!(text_at(&buf, 0, 1), "b");
+    assert_eq!(text_at(&buf, 0, 2), "e\u{FE0F}");
+    assert_eq!(text_at(&buf, 0, 6), "g");
+    assert_eq!(text_at(&buf, 0, 7), "h");
+    for col in 4..6 {
+        assert_eq!(
+            buf.rows()[0].resolve_cell(col).tchar(),
+            &TChar::Space,
+            "margin column {col} was cleared by the scroll"
+        );
+    }
+    assert_eq!((buf.cursor().pos.x, buf.cursor().pos.y), (4, 0));
+}
+
+// ── apply_attach: widening from outside the margins ──────────────────────
+
+/// A ten by three grid holding `abcdefghij`, `klmnopqrst` and `uvwxyz0123`,
+/// with DECLRMM margins on columns 3 to 5 and the cursor at `(x, 2)`.
+fn grid_with_margins_cursor_at(x: usize) -> Buffer {
+    let mut buf = Buffer::new(10, 3);
+    for (row, text) in ["abcdefghij", "klmnopqrst", "uvwxyz012"].iter().enumerate() {
+        buf.set_cursor_pos(Some(0), Some(row));
+        write(&mut buf, text);
+    }
+    buf.set_declrmm(Declrmm::Enabled);
+    buf.set_left_right_margins(3, 5);
+    buf.set_cursor_pos(Some(x), Some(2));
+    buf
+}
+
+fn screen_texts(buf: &Buffer) -> Vec<String> {
+    (0..3)
+        .map(|row| {
+            (0..10)
+                .map(|col| {
+                    let text = buf.rows()[row].resolve_cell(col).into_utf8(buf.clusters());
+                    if text.is_empty() {
+                        " ".to_owned()
+                    } else {
+                        text
+                    }
+                })
+                .collect()
+        })
+        .collect()
+}
+
+#[test]
+fn widening_the_last_cell_from_outside_the_margins_wraps_like_text() {
+    // Text written right of the right margin runs to the screen edge, and a
+    // wide character that does not fit wraps onto the same bottom row at the
+    // left margin without scrolling (xterm `WrapLine`: `xtermIndex` is a
+    // cursor down that stops at the bottom margin, then the left margin).
+    let mut by_text = grid_with_margins_cursor_at(9);
+    by_text.insert_clusters(&[double('\u{4e2d}')]);
+
+    let mut by_widening = grid_with_margins_cursor_at(9);
+    write(&mut by_widening, "e");
+    assert_eq!(by_widening.cursor().pos.x, 10, "pending wrap");
+    assert_eq!(
+        widen_last_cell(&mut by_widening),
+        AttachOutcome::Applied(CellWidth::Double)
+    );
+
+    for buf in [&by_text, &by_widening] {
+        assert_eq!(buf.rows().len(), 3, "nothing scrolled or was pushed");
+        assert_eq!(buf.max_scroll_offset(), 0);
+        assert_eq!(screen_texts(buf)[0], "abcdefghij");
+        assert_eq!(screen_texts(buf)[1], "klmnopqrst");
+        assert_eq!(
+            &roles(&buf.rows()[2])[2..4],
+            &[CellRole::WideHead, CellRole::WideContinuation]
+        );
+        assert_eq!((buf.cursor().pos.x, buf.cursor().pos.y), (4, 2));
+    }
+    assert_eq!(text_at(&by_text, 2, 2), "\u{4e2d}");
+    assert_eq!(text_at(&by_widening, 2, 2), "e\u{FE0F}");
+    assert_eq!(screen_texts(&by_widening)[2].chars().next(), Some('u'));
+}
+
+#[test]
+fn widening_the_last_cell_of_the_row_above_from_outside_the_margins_matches_text() {
+    let mut by_text = grid_with_margins_cursor_at(9);
+    by_text.set_cursor_pos(Some(9), Some(1));
+    by_text.insert_clusters(&[double('\u{4e2d}')]);
+
+    let mut by_widening = grid_with_margins_cursor_at(9);
+    by_widening.set_cursor_pos(Some(9), Some(1));
+    write(&mut by_widening, "e");
+    assert_eq!(
+        widen_last_cell(&mut by_widening),
+        AttachOutcome::Applied(CellWidth::Double)
+    );
+
+    for buf in [&by_text, &by_widening] {
+        assert_eq!(buf.rows().len(), 3);
+        assert_eq!(
+            &roles(&buf.rows()[2])[2..4],
+            &[CellRole::WideHead, CellRole::WideContinuation]
+        );
+        assert_eq!((buf.cursor().pos.x, buf.cursor().pos.y), (4, 2));
+    }
+}

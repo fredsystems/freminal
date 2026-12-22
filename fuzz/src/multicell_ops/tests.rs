@@ -24,6 +24,7 @@ const SEED_FAMILIES: &[(&str, &str)] = &[
     ("block_explicit_width", "Block"),
     ("block_general", "Block"),
     ("block_on_alternate", "LeaveAlternate"),
+    ("block_refused_after_confined_wrap", "Block"),
     ("block_scrolled_into_history", "ScrollUp"),
     ("block_tall", "Block"),
     ("block_then_reflow", "Resize"),
@@ -103,6 +104,31 @@ fn every_seed_is_listed_decodes_to_its_family_and_passes_every_oracle() {
         );
         assert_eq!(run_bytes(&bytes), Ok(()), "seed {name}");
     }
+}
+
+#[test]
+fn the_refused_block_seed_wraps_a_tall_block_inside_margins_above_a_double_width_row() {
+    let bytes =
+        crate::corpus_files::read(&corpus_dir("seeds").join("block_refused_after_confined_wrap"));
+    let input = decode_input(&bytes);
+    let families: Vec<String> = input.ops.iter().map(family).collect();
+    assert_eq!(
+        families,
+        [
+            "LeftRightMarginMode",
+            "LeftRightMargins",
+            "CursorPosition",
+            "LineWidth",
+            "CursorPosition",
+            "Text",
+            "Block"
+        ]
+    );
+    assert_eq!(
+        (input.header.columns, input.header.rows),
+        (20, 5),
+        "the double-width row is the one above the bottom row"
+    );
 }
 
 #[test]

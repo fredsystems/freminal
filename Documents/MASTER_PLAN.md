@@ -316,12 +316,12 @@ into v0.14.0–v0.16.0 and v0.20.0) and remaining Category C housekeeping (Task 
 | 210 | FREC Compression                            | `PLAN_VERSION_130_4.md` (Task 210)            | Stub        | Task 59                       |
 | 211 | Click to Move the Cursor at a Prompt        | `PLAN_VERSION_130_4.md` (Task 211)            | Stub        | Task 145                      |
 | 212 | macOS Option-as-Alt Check (137.C17)         | `PLAN_VERSION_130_4.md` (Task 212)            | Stub        | Tasks 137, 152; macOS run     |
-| 213 | DECLRMM Full-Width Region Scroll            | `PLAN_VERSION_130_4.md` (Task 213)            | Stub        | Tasks 117, 177                |
+| 213 | DECLRMM Full-Width Region Scroll            | `PLAN_VERSION_130_4.md` (Task 213)            | In progress | Tasks 117, 177                |
 | 214 | OS Dark-Mode Preference as an Enum          | `PLAN_VERSION_130_4.md` (Task 214)            | Stub        | Tasks 52, 183                 |
 | 215 | Keep a Scrolled-Back View Through Output    | `PLAN_VERSION_130_4.md` (Task 215)            | Stub        | Tasks 159, 177                |
 | 216 | Website: Hide a Stale Nightly               | `PLAN_VERSION_130_4.md` (Task 216)            | Complete    | Task 19                       |
 | 217 | Nightly Fuzz Keeps Crash Details            | `PLAN_VERSION_130_4.md` (Task 217)            | Stub        | Tasks 165, 195                |
-| 218 | Shell Tests Isolated From the Host's /etc   | `PLAN_VERSION_130_4.md` (Task 218)            | In progress | Task 145                      |
+| 218 | Shell Tests Isolated From the Host's /etc   | `PLAN_VERSION_130_4.md` (Task 218)            | Complete    | Task 145                      |
 | 219 | Bash Reads the System Startup Files         | `PLAN_VERSION_130_4.md` (Task 219)            | Stub        | Tasks 181, 218                |
 | 206 | Spawn Error Details                         | See `DESIGN_DECISIONS.md`                     | Complete    | Task 198                      |
 | 146 | Kitty Clipboard (OSC 5522)                  | See `DESIGN_DECISIONS.md`                     | Complete    | Tasks 102.1-102.4, 133        |
@@ -1008,10 +1008,11 @@ Update this section as tasks complete:
 | 205  | 2026-12-20 | 2026-12-21 | 205.1-205.9, C1-C2 (C2 ruled: --workspace coverage in the dependency PR); merged via PR #680 (`75a8f9a8`) |
 | 206  | 2026-12-20 | 2026-12-21 | 206.1-206.4, from 198.C3; merged via PR #681 (`da2bfb8f`)                                                 |
 | 145  | 2026-12-21 | 2026-12-22 | 145.1-145.10, C1-C14 (C2 next minor, C4 B.39, C8 R145.12, C13 to 181); PR #692 (`a7fccad7`)               |
-| 207  | 2026-12-21 | 2026-12-22 | 207.1-207.11 (C1 to 194, C3 to 213); merged via PR #691 (`a7f8e091`)                                      |
+| 207  | 2026-12-21 | 2026-12-22 | 207.1-207.11, C2 (C1 to 194, C3 to 213); merged via PR #691 (`a7f8e091`)                                  |
 | 199  | 2026-12-21 | 2026-12-22 | 199.1-199.8, C1-C11 (C1 closes 102.C42; 197.C3 done in 199.6); merged via PR #693 (`28ced2c2`)            |
 | 216  | 2026-12-22 | 2026-12-22 | website PR #10 (`a824a598`)                                                                               |
-| 218  | 2026-12-22 |            | 218.1-218.4; R218.1 ruled (b), Task 219; C1 to 219; PR pending                                            |
+| 218  | 2026-12-22 | 2026-12-22 | 218.1-218.4, C1 to 219; R218.1 ruled (b), Task 219; merged via PR #694 (`04ab3c47`)                       |
+| 213  | 2026-12-22 |            | Activated 2026-12-22; 207.C3 and 213.C1 in scope                                                          |
 
 ---
 

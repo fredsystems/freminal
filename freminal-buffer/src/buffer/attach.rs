@@ -24,7 +24,6 @@
 //! row.
 
 use freminal_common::buffer_states::{
-    buffer_type::BufferType,
     cell_width::{CellWidth, WidthSource},
     format_tag::FormatTag,
     modes::{decawm::Decawm, declrmm::Declrmm},
@@ -559,7 +558,12 @@ impl Buffer {
 
         let cursor_row = self.cursor.pos.y;
         let landing_span = if row_idx == cursor_row {
-            self.landing_row_span_for_wrap(row_idx, base_wrap_col, base_wrap_start_col)
+            self.landing_row_span_for_wrap(
+                row_idx,
+                base_wrap_col,
+                base_wrap_start_col,
+                own_wrap_col,
+            )
         } else {
             self.row_fresh_span(cursor_row, base_wrap_col, base_wrap_start_col)
         };
@@ -572,7 +576,7 @@ impl Buffer {
             // blanked, a row is pushed or scrolled, or a placement is deleted:
             // a pair that cannot be written must leave everything as it was.
             let landing_fits = if row_idx == cursor_row {
-                match self.wrap_landing_row(row_idx) {
+                match self.wrap_landing_row(row_idx, own_wrap_col) {
                     WrapLanding::Fresh => true,
                     WrapLanding::Existing(landing) => {
                         self.row_fits_wide_pair(landing, base_wrap_start_col)
@@ -590,7 +594,7 @@ impl Buffer {
             // scrolls if required.
             self.rows[row_idx].blank_cell(col);
             let target_row = if row_idx == cursor_row {
-                self.advance_row_for_wrap(row_idx, base_wrap_start_col)
+                self.advance_row_for_wrap(row_idx, base_wrap_start_col, own_wrap_col)
             } else {
                 cursor_row
             };
@@ -663,16 +667,11 @@ impl Buffer {
     }
 
     /// Whether a line feed from the cursor's row would move the cursor or
-    /// scroll: false below the bottom margin on the last screen row, and at the
-    /// bottom margin of a region that cannot scroll.
+    /// scroll: false below the bottom margin on the last screen row. At the
+    /// bottom margin the region always scrolls, whatever its height, and with
+    /// the cursor outside the margins the wrap lands on the same row.
     fn can_line_feed_from_cursor_row(&self) -> bool {
-        if !self.is_cursor_at_scroll_region_bottom() {
-            return !self.is_cursor_on_last_screen_row();
-        }
-        let is_full_screen_region = self.scroll_region_top == 0
-            && self.scroll_region_bottom == self.height.saturating_sub(1);
-        (self.kind == BufferType::Primary && is_full_screen_region)
-            || self.scroll_region_top < self.scroll_region_bottom
+        self.is_cursor_at_scroll_region_bottom() || !self.is_cursor_on_last_screen_row()
     }
 }
 
