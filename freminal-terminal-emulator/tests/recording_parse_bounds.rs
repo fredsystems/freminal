@@ -436,8 +436,22 @@ fn block(records: &[u8]) -> Vec<u8> {
     )
 }
 
-/// A v3 file: `region` is the bytes between the metadata and the seek index.
+/// A v3 file: `region` is the bytes between the metadata and the seek index. The seek
+/// index is written empty and the footer declares no events, which is only consistent
+/// for a region with no blocks; see [`build_v3_full`] and [`consistent_v3`].
 fn build_v3(flags: u32, region: &[u8], dropped_events: u64) -> Vec<u8> {
+    build_v3_full(flags, region, &[], 0, dropped_events)
+}
+
+/// A v3 file with every part chosen by the caller: the seek index `entries` as
+/// `(timestamp_us, file_offset)` and the footer's `total_events`.
+fn build_v3_full(
+    flags: u32,
+    region: &[u8],
+    entries: &[(u64, u64)],
+    total_events: u64,
+    dropped_events: u64,
+) -> Vec<u8> {
     let metadata = pack(&metadata());
     let mut out = Vec::new();
     out.extend_from_slice(FREC_MAGIC);
@@ -448,13 +462,57 @@ fn build_v3(flags: u32, region: &[u8], dropped_events: u64) -> Vec<u8> {
     out.extend_from_slice(region);
 
     let seek_offset = u64::try_from(out.len()).expect("small file");
-    out.extend_from_slice(&0_u64.to_le_bytes()); // entry_count
+    out.extend_from_slice(&u64::try_from(entries.len()).expect("small").to_le_bytes());
+    for (timestamp_us, file_offset) in entries {
+        out.extend_from_slice(&timestamp_us.to_le_bytes());
+        out.extend_from_slice(&file_offset.to_le_bytes());
+    }
     out.extend_from_slice(&seek_offset.to_le_bytes());
     out.extend_from_slice(&0_u64.to_le_bytes());
-    out.extend_from_slice(&0_u64.to_le_bytes());
+    out.extend_from_slice(&total_events.to_le_bytes());
     out.extend_from_slice(&dropped_events.to_le_bytes());
     out.extend_from_slice(FREC_MAGIC);
     out
+}
+
+/// The event region, seek entries and event total of a file whose blocks hold `groups`
+/// of events, one block per group, as the writer would produce them.
+struct V3Parts {
+    region: Vec<u8>,
+    entries: Vec<(u64, u64)>,
+    total_events: u64,
+}
+
+fn v3_parts(groups: &[Vec<RecordingEvent>]) -> V3Parts {
+    let start = HEADER_FIXED_SIZE + pack(&metadata()).len();
+    let mut parts = V3Parts {
+        region: Vec::new(),
+        entries: Vec::new(),
+        total_events: 0,
+    };
+    for group in groups {
+        let first = group.first().expect("a block holds at least one event");
+        parts.entries.push((
+            first.timestamp_us,
+            u64::try_from(start + parts.region.len()).expect("small"),
+        ));
+        parts.region.extend_from_slice(&block(&records(group)));
+        parts.total_events += u64::try_from(group.len()).expect("small");
+    }
+    parts
+}
+
+/// A v3 file the way the writer produces it: one block per group, a matching seek
+/// index, and the true event total.
+fn consistent_v3(groups: &[Vec<RecordingEvent>]) -> Vec<u8> {
+    let parts = v3_parts(groups);
+    build_v3_full(
+        FLAG_DEFLATE_BLOCKS,
+        &parts.region,
+        &parts.entries,
+        parts.total_events,
+        0,
+    )
 }
 
 const fn ev(timestamp_us: u64, payload: EventPayload) -> RecordingEvent {
@@ -638,9 +696,11 @@ fn v3_with_zero_blocks_parses() {
 #[test]
 fn v3_with_one_block_round_trips() {
     let events = vec![pane_close(1, 1), pane_close(2, 2), pane_close(3, 3)];
-    let file = build_v3(FLAG_DEFLATE_BLOCKS, &block(&records(&events)), 0);
+    let file = consistent_v3(std::slice::from_ref(&events));
     let parsed = parse_recording_from_bytes(&file).expect("parses");
     assert_eq!(parsed.events, events);
+    assert_eq!(parsed.total_events, 3);
+    assert_eq!(parsed.seek_index.len(), 1);
 }
 
 #[test]
@@ -648,23 +708,20 @@ fn v3_with_several_blocks_keeps_event_order() {
     let first = vec![pane_close(1, 1), pane_close(2, 2)];
     let second = vec![pane_close(3, 3)];
     let third = vec![pane_close(4, 4), pane_close(5, 5), pane_close(6, 6)];
-    let region = [
-        block(&records(&first)),
-        block(&records(&second)),
-        block(&records(&third)),
-    ]
-    .concat();
-    let parsed =
-        parse_recording_from_bytes(&build_v3(FLAG_DEFLATE_BLOCKS, &region, 0)).expect("parses");
+    let file = consistent_v3(&[first.clone(), second.clone(), third.clone()]);
+    let parsed = parse_recording_from_bytes(&file).expect("parses");
     let expected: Vec<_> = [first, second, third].concat();
     assert_eq!(parsed.events, expected);
+    assert_eq!(parsed.seek_index.len(), 3);
+    assert_eq!(parsed.seek_index[1].timestamp_us, 3);
+    assert_eq!(parsed.seek_index[2].timestamp_us, 4);
 }
 
 #[test]
 fn v3_round_trips_every_event_type() {
     let events = every_event_type();
     assert_eq!(events.len(), 23);
-    let file = build_v3(FLAG_DEFLATE_BLOCKS, &block(&records(&events)), 0);
+    let file = consistent_v3(std::slice::from_ref(&events));
     let parsed = parse_recording_from_bytes(&file).expect("parses");
     assert_eq!(parsed.events, events);
 }
@@ -879,8 +936,10 @@ fn v3_record_straddling_two_blocks_is_rejected() {
 fn v3_total_decompressed_size_budget_is_enforced() {
     let first = records(&[pane_close(1, 1)]);
     let second = records(&[pane_close(2, 2), pane_close(3, 3)]);
-    let region = [block(&first), block(&second)].concat();
-    let file = build_v3(FLAG_DEFLATE_BLOCKS, &region, 0);
+    let file = consistent_v3(&[
+        vec![pane_close(1, 1)],
+        vec![pane_close(2, 2), pane_close(3, 3)],
+    ]);
     let total = first.len() + second.len();
 
     let at_limit = ParseLimits {
@@ -930,8 +989,15 @@ fn framing_fixture() -> (Vec<u8>, Vec<u8>) {
 fn v3_block_with_a_valid_stream_parses_from_the_helper() {
     let (raw, stored) = framing_fixture();
     let region = block_with_stored(&raw, &stored);
-    let parsed =
-        parse_recording_from_bytes(&build_v3(FLAG_DEFLATE_BLOCKS, &region, 0)).expect("parses");
+    let start = HEADER_FIXED_SIZE + pack(&metadata()).len();
+    let file = build_v3_full(
+        FLAG_DEFLATE_BLOCKS,
+        &region,
+        &[(1, u64::try_from(start).expect("small"))],
+        2,
+        0,
+    );
+    let parsed = parse_recording_from_bytes(&file).expect("parses");
     assert_eq!(parsed.events.len(), 2);
 }
 
@@ -987,4 +1053,185 @@ fn v3_zero_length_block_is_rejected() {
         |e| matches!(e, ParseError::Decompress(_)),
         "Decompress (an empty input is not a zlib stream)",
     );
+}
+
+// ---------------------------------------------------------------------------
+// v3 footer and seek index must agree with the blocks
+// ---------------------------------------------------------------------------
+
+fn three_blocks() -> Vec<Vec<RecordingEvent>> {
+    vec![
+        vec![pane_close(10, 1), pane_close(11, 2)],
+        vec![pane_close(20, 3)],
+        vec![pane_close(30, 4), pane_close(31, 5), pane_close(32, 6)],
+    ]
+}
+
+#[test]
+fn v3_footer_total_events_must_match_the_blocks() {
+    let parts = v3_parts(&three_blocks());
+    for declared in [0, 5, 7, u64::MAX] {
+        let file = build_v3_full(
+            FLAG_DEFLATE_BLOCKS,
+            &parts.region,
+            &parts.entries,
+            declared,
+            0,
+        );
+        assert_parse_error(
+            parse_recording_from_bytes(&file),
+            |e| {
+                matches!(e, ParseError::TotalEventsMismatch { footer, parsed }
+                if *footer == declared && *parsed == 6)
+            },
+            &format!("TotalEventsMismatch (declared {declared})"),
+        );
+    }
+}
+
+#[test]
+fn v3_seek_index_must_have_one_entry_per_block() {
+    let parts = v3_parts(&three_blocks());
+
+    let mut fewer = parts.entries.clone();
+    fewer.pop();
+    let mut more = parts.entries.clone();
+    more.push((99, 99));
+    for (entries, expected) in [(fewer, 2), (more, 4), (Vec::new(), 0)] {
+        let file = build_v3_full(
+            FLAG_DEFLATE_BLOCKS,
+            &parts.region,
+            &entries,
+            parts.total_events,
+            0,
+        );
+        assert_parse_error(
+            parse_recording_from_bytes(&file),
+            |e| {
+                matches!(e, ParseError::SeekIndexCountMismatch { entries, blocks }
+                if *entries == expected && *blocks == 3)
+            },
+            &format!("SeekIndexCountMismatch ({expected} entries)"),
+        );
+    }
+}
+
+#[test]
+fn v3_seek_entries_must_point_at_their_block_headers() {
+    let parts = v3_parts(&three_blocks());
+    for index in 0..3 {
+        for delta in [-1_i64, 1] {
+            let mut entries = parts.entries.clone();
+            let right = entries[index].1;
+            entries[index].1 = right.checked_add_signed(delta).expect("small");
+            let file = build_v3_full(
+                FLAG_DEFLATE_BLOCKS,
+                &parts.region,
+                &entries,
+                parts.total_events,
+                0,
+            );
+            assert_parse_error(
+                parse_recording_from_bytes(&file),
+                |e| {
+                    matches!(e, ParseError::SeekIndexOffsetMismatch { index: i, expected, actual }
+                    if *i == u64::try_from(index).expect("small")
+                        && *expected == right
+                        && *actual == right.checked_add_signed(delta).expect("small"))
+                },
+                &format!("SeekIndexOffsetMismatch (entry {index}, delta {delta})"),
+            );
+        }
+    }
+}
+
+#[test]
+fn v3_seek_entries_must_carry_the_first_event_timestamp_of_their_block() {
+    let parts = v3_parts(&three_blocks());
+    for index in 0..3 {
+        let mut entries = parts.entries.clone();
+        let right = entries[index].0;
+        entries[index].0 = right + 1;
+        let file = build_v3_full(
+            FLAG_DEFLATE_BLOCKS,
+            &parts.region,
+            &entries,
+            parts.total_events,
+            0,
+        );
+        assert_parse_error(
+            parse_recording_from_bytes(&file),
+            |e| {
+                matches!(e, ParseError::SeekIndexTimestampMismatch { index: i, expected, actual }
+                if *i == u64::try_from(index).expect("small")
+                    && *expected == right
+                    && *actual == right + 1)
+            },
+            &format!("SeekIndexTimestampMismatch (entry {index})"),
+        );
+    }
+}
+
+#[test]
+fn v3_seek_entries_naming_the_second_event_of_a_block_are_rejected() {
+    // The timestamp must be that of the block's *first* event.
+    let groups = three_blocks();
+    let mut parts = v3_parts(&groups);
+    parts.entries[0].0 = groups[0][1].timestamp_us;
+    let file = build_v3_full(
+        FLAG_DEFLATE_BLOCKS,
+        &parts.region,
+        &parts.entries,
+        parts.total_events,
+        0,
+    );
+    assert_parse_error(
+        parse_recording_from_bytes(&file),
+        |e| matches!(e, ParseError::SeekIndexTimestampMismatch { index: 0, .. }),
+        "SeekIndexTimestampMismatch",
+    );
+}
+
+#[test]
+fn v3_block_without_events_is_rejected() {
+    let first = vec![pane_close(5, 1)];
+    let mut parts = v3_parts(&[first]);
+    let empty_at = HEADER_FIXED_SIZE + pack(&metadata()).len() + parts.region.len();
+    parts.region.extend_from_slice(&block(&[]));
+    parts
+        .entries
+        .push((5, u64::try_from(empty_at).expect("small")));
+    let file = build_v3_full(
+        FLAG_DEFLATE_BLOCKS,
+        &parts.region,
+        &parts.entries,
+        parts.total_events,
+        0,
+    );
+    assert_parse_error(
+        parse_recording_from_bytes(&file),
+        |e| {
+            matches!(e, ParseError::EmptyBlock { offset }
+            if *offset == u64::try_from(empty_at).expect("small"))
+        },
+        "EmptyBlock",
+    );
+}
+
+#[test]
+fn v2_footer_and_seek_index_are_not_cross_checked() {
+    // This file declares no events in its footer and two seek entries for one event,
+    // which the v2 reader has never checked, and still does not.
+    let mut frame = Frame::valid();
+    let payload = pack(&EventPayload::PaneClose { pane_id: 7 });
+    frame.events = event_record(u32::try_from(payload.len()).expect("small"), &payload);
+    frame.declared_entry_count = 2;
+    frame.table = [1_u64, 2, 3, 4]
+        .iter()
+        .flat_map(|n| n.to_le_bytes())
+        .collect();
+    let parsed = parse_recording_from_bytes(&frame.build()).expect("v2 parses");
+    assert_eq!(parsed.events.len(), 1);
+    assert_eq!(parsed.total_events, 0);
+    assert_eq!(parsed.seek_index.len(), 2);
 }

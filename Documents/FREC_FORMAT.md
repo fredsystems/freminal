@@ -79,8 +79,14 @@ The block header is 8 bytes. Rules:
 - The zlib stream must **consume exactly `stored_len` bytes**. A stream that
   ends before `stored_len` (trailing data) is an error, as is a corrupt or
   truncated stream.
-- `raw_len` must not exceed **80 MiB** (83,886,080 bytes). One event can carry
-  a paste of up to 64 MiB, plus framing.
+- `raw_len` must not exceed **144 MiB** (150,994,944 bytes). One event can
+  carry a paste of up to 64 MiB, and the payload's byte fields are MessagePack
+  arrays of integers (see "Payload encoding"), where every byte of 0x80 or
+  above takes 2 bytes, so a 64 MiB paste can encode to about 128 MiB before
+  framing.
+- A block holds at least one event. The writer never writes an empty block, and
+  the Rust parser rejects one (a block with no events has no first event for its
+  seek entry to name).
 - Blocks follow each other with no padding; the event region ends where the
   seek index begins (footer field `seek index offset`).
 
@@ -97,14 +103,20 @@ flush) when any of these happens:
   timestamp of the block's first event. That event starts the next block.
 - The open block would exceed 1 MiB of raw records with the next event, or
   reaches 1 MiB. An event whose record is itself larger than 1 MiB gets a block
-  of its own (up to the 80 MiB limit).
+  of its own (up to the 144 MiB limit).
 - No event has arrived for 1 second of wall time (an idle tick).
 - A flush is requested (see "Crashes, panics and normal exit").
 - The recording is finalized.
 
 Every closed block is flushed to the file, so a crash loses at most the open
-block. An event whose record is larger than 80 MiB, or that cannot be encoded,
+block. An event whose record is larger than 144 MiB, or that cannot be encoded,
 is not written and is counted as dropped.
+
+If writing to the file fails (a full disk, for example), the writer stops
+writing. It counts the events of the block that was open, and every event that
+arrives afterwards, as dropped, and it writes no seek index or footer. The file
+is then a footer-less recording that ends at the last block written before the
+failure.
 
 ### Seek Index (v3)
 
@@ -118,9 +130,9 @@ Freminal itself does not replay recordings.
 ### Footer (v3)
 
 36 bytes at the end of the file, laid out above. `total duration` is the
-timestamp of the last event; `total events` counts the events stored in the
-file; `dropped events` counts events that were never stored: an event the PTY
-or GUI thread could not queue because the writer's bounded channel was full,
+timestamp of the last event; `total events` counts the events in the blocks
+that were written to the file; `dropped events` counts events that were never
+stored: an event the PTY or GUI thread could not queue because the writer's bounded channel was full,
 and an event the writer refused because it was too large or could not be
 encoded. The footer magic permits reverse scanning to locate the index.
 
@@ -148,21 +160,32 @@ metadata and the event records are identical in v2 and v3.
 
 The seek index and footer are written only when a recording is finalized.
 
-- **Normal exit.** The application drops its recording handles and waits up to
-  2 seconds for each writer to finalize, so a normally quit recording is
-  complete: it has the seek index and footer.
+- **Normal exit.** The application drops its recording handles and waits for
+  the writers to finalize, up to 2 seconds in total (one shared deadline, not
+  2 seconds each). A normally quit recording is complete: it has the seek index
+  and footer.
 - **Crash or kill.** Every closed block is already on disk, so the file keeps
-  everything up to the last closed block, which is at most about a second of
-  events behind (the time-span, size and idle rules above). The file has no
-  footer.
-- **Panic.** A panic hook asks each writer to close and flush its open block
-  (waiting up to 500 ms in total) before the process dies. The file keeps all
-  events recorded so far and has no footer.
+  everything up to the last closed block. That can be up to about 2 seconds of
+  events behind: a block spans at most 1 second, and the idle rule can add up to
+  another second before the open block is closed. The file has no footer.
+- **Panic.** A panic matters only if it ends the process. A panic on a pane
+  thread unwinds that thread, the recording continues, and it gets its footer at
+  quit. When the process is going down, a panic hook asks each writer to close
+  and flush its open block: it writes the open block, drains only the events
+  that were already queued, and waits up to 500 ms in total. It does nothing
+  when the panic is on the writer thread itself or when the writer registry is
+  busy. The file has no footer.
+- **Fatal-error exit.** The application ends with `std::process::exit` in a few
+  fatal paths (for example the Exit button shown when the shell fails to
+  start). That path does not finalize recordings, so it behaves like a kill:
+  no footer, and the open block is lost.
 
 A footer-less v3 file is not accepted by the Rust parser, which requires the
 footer and index. `sequence_decoder.py` decodes it block by block, up to the
-last complete block, and warns about the truncation. Readers must never trust
-any length in the file before checking it against the bytes actually present.
+last complete block, and warns about the truncation; with `--raw-pty` it
+treats a footer-less v3 file as truncated even when it ends exactly on a block
+boundary. Readers must never trust any length in the file before checking it
+against the bytes actually present.
 
 ---
 
@@ -171,14 +194,40 @@ any length in the file before checking it against the bytes actually present.
 Every length, count and offset in a file is untrusted. The Rust parser
 bounds each against the bytes that are present before allocating, and for v3:
 
-- A block declaring `raw_len` above 80 MiB is rejected before it is inflated.
+- A block declaring `raw_len` above 144 MiB is rejected before it is inflated.
 - The sum of all blocks' `raw_len` is limited (default 1 GiB,
   `DEFAULT_MAX_TOTAL_RAW_LEN`, configurable through `ParseLimits`); a file
   above it is rejected before the offending block is inflated.
 - Inflation stops one byte past `raw_len`, so a compression bomb cannot expand
   beyond these caps.
+- `total events` in the footer must equal the number of events parsed, and the
+  seek index must have exactly one entry per block, in order, with each
+  `file_offset` the offset of that block's header and each `timestamp_us` the
+  timestamp of the block's first event. A file that disagrees is rejected.
 
-`sequence_decoder.py` applies the same per-block and total limits.
+The total budget limits **decompressed bytes, not memory**: a small record
+expands into a larger in-memory event once parsed, so memory use can exceed the
+budget. The default is also below what the writer can produce in a very long
+session, so a legitimate recording can exceed it; raise it through
+`ParseLimits` for such files.
+
+`sequence_decoder.py` applies the same per-block limit and has no total limit:
+it inflates one block at a time, which already bounds its memory.
+
+### Decoder leniency
+
+`sequence_decoder.py` is a diagnostic tool and is deliberately more lenient than
+the Rust reader. The intended differences:
+
+- It streams the events before a bad block and only then reports the error and
+  exits with status 1; the Rust parser returns the error and no events.
+- It decodes a footer-less file (a crash) up to the first incomplete or invalid
+  block and reports that as truncation. With a valid footer, an incomplete or
+  invalid block is an error.
+- It does not validate the seek index or the footer's `total events`, and it
+  accepts an empty block (`raw_len` 0 with an empty zlib stream).
+- It tolerates event payloads that do not decode (they are shown as raw hex) and
+  trusts the type byte of each record.
 
 ---
 
@@ -267,33 +316,43 @@ common fixed-size header followed by a variable-length payload:
 [13..]   payload  (MessagePack, event_type-specific)
 ```
 
+### Payload encoding
+
+The payload is `rmp_serde::to_vec_named` of the event enum, which is externally
+tagged: a one-entry map from the variant name to a map of field names to
+values, for example `{"PaneClose": {"pane_id": 0}}`. The `event_type` byte
+repeats the variant. Byte fields (`data`, `encoded`) are `Vec<u8>`, which
+`rmp_serde` writes as a MessagePack **array of integers**, not as a `bin`
+value; a unit enum value such as a split direction is its variant name as a
+string.
+
 ### Event Types
 
-| Type ID | Name           | Payload                                                                                          | Written                        |
-| ------- | -------------- | ------------------------------------------------------------------------------------------------ | ------------------------------ |
-| 0x01    | PtyOutput      | pane_id: u32, data: [u8]                                                                         | yes                            |
-| 0x02    | PtyInput       | pane_id: u32, data: [u8]                                                                         | yes                            |
-| 0x03    | PaneResize     | pane_id: u32, cols: u32, rows: u32                                                               | yes                            |
-| 0x04    | WindowResize   | window_id: u32, width_px: u32, height_px: u32                                                    | defined, not currently written |
-| 0x05    | TabCreate      | window_id: u32, tab_id: u32, pane_id: u32, cols: u32, rows: u32                                  | defined, not currently written |
-| 0x06    | TabClose       | window_id: u32, tab_id: u32                                                                      | defined, not currently written |
-| 0x07    | PaneSplit      | window_id: u32, parent_pane: u32, new_pane: u32, direction: u8, ratio: f32, cols: u32, rows: u32 | defined, not currently written |
-| 0x08    | PaneClose      | pane_id: u32                                                                                     | yes                            |
-| 0x09    | FocusChange    | window_id: u32, tab_id: u32, pane_id: u32                                                        | defined, not currently written |
-| 0x0A    | ZoomToggle     | window_id: u32, tab_id: u32, pane_id: u32, zoomed: u8                                            | defined, not currently written |
-| 0x0B    | TabSwitch      | window_id: u32, tab_id: u32                                                                      | defined, not currently written |
-| 0x0C    | ThemeChange    | theme_name: String (length-prefixed)                                                             | defined, not currently written |
-| 0x0D    | KeyboardInput  | window_id: u32, pane_id: u32, key_name_len: u16, key_name: [u8], modifiers: u8, encoded: [u8]    | yes                            |
-| 0x0E    | MouseMove      | window_id: u32, pane_id: u32, x: u32, y: u32, coalesced_count: u32                               | yes                            |
-| 0x0F    | MouseButton    | window_id: u32, pane_id: u32, button: u8, pressed: u8, x: u32, y: u32                            | yes                            |
-| 0x10    | MouseScroll    | window_id: u32, pane_id: u32, delta_x: f32, delta_y: f32                                         | yes                            |
-| 0x11    | WindowCreate   | window_id: u32, width_px: u32, height_px: u32, x: i32, y: i32                                    | yes                            |
-| 0x12    | WindowClose    | window_id: u32                                                                                   | yes                            |
-| 0x13    | WindowFocus    | window_id: u32, focused: u8                                                                      | defined, not currently written |
-| 0x14    | ClipboardPaste | pane_id: u32, data_len: u32, data: [u8]                                                          | defined, not currently written |
-| 0x15    | BellEvent      | pane_id: u32, bell_type: u8                                                                      | defined, not currently written |
-| 0x16    | SelectionEvent | pane_id: u32, start_row: u32, start_col: u32, end_row: u32, end_col: u32, is_block: u8           | yes                            |
-| 0x17    | WindowMove     | window_id: u32, x: i32, y: i32                                                                   | defined, not currently written |
+| Type ID | Name           | Payload                                                                                                                  | Written                        |
+| ------- | -------------- | ------------------------------------------------------------------------------------------------------------------------ | ------------------------------ |
+| 0x01    | PtyOutput      | pane_id: u32, data: [u8]                                                                                                 | yes                            |
+| 0x02    | PtyInput       | pane_id: u32, data: [u8]                                                                                                 | yes                            |
+| 0x03    | PaneResize     | pane_id: u32, cols: u32, rows: u32                                                                                       | yes                            |
+| 0x04    | WindowResize   | window_id: u32, width_px: u32, height_px: u32                                                                            | defined, not currently written |
+| 0x05    | TabCreate      | window_id: u32, tab_id: u32, pane_id: u32, cols: u32, rows: u32                                                          | defined, not currently written |
+| 0x06    | TabClose       | window_id: u32, tab_id: u32                                                                                              | defined, not currently written |
+| 0x07    | PaneSplit      | window_id: u32, parent_pane: u32, new_pane: u32, direction: "Horizontal" or "Vertical", ratio: f32, cols: u32, rows: u32 | defined, not currently written |
+| 0x08    | PaneClose      | pane_id: u32                                                                                                             | yes                            |
+| 0x09    | FocusChange    | window_id: u32, tab_id: u32, pane_id: u32                                                                                | defined, not currently written |
+| 0x0A    | ZoomToggle     | window_id: u32, tab_id: u32, pane_id: u32, zoomed: bool                                                                  | defined, not currently written |
+| 0x0B    | TabSwitch      | window_id: u32, tab_id: u32                                                                                              | defined, not currently written |
+| 0x0C    | ThemeChange    | theme_name: String                                                                                                       | defined, not currently written |
+| 0x0D    | KeyboardInput  | window_id: u32, pane_id: u32, key_name: String, modifiers: u8, encoded: [u8]                                             | yes                            |
+| 0x0E    | MouseMove      | window_id: u32, pane_id: u32, x: u32, y: u32, coalesced_count: u32                                                       | yes                            |
+| 0x0F    | MouseButton    | window_id: u32, pane_id: u32, button: u8, pressed: bool, x: u32, y: u32                                                  | yes                            |
+| 0x10    | MouseScroll    | window_id: u32, pane_id: u32, delta_x: f32, delta_y: f32                                                                 | yes                            |
+| 0x11    | WindowCreate   | window_id: u32, width_px: u32, height_px: u32, x: i32, y: i32                                                            | yes                            |
+| 0x12    | WindowClose    | window_id: u32                                                                                                           | yes                            |
+| 0x13    | WindowFocus    | window_id: u32, focused: bool                                                                                            | defined, not currently written |
+| 0x14    | ClipboardPaste | pane_id: u32, data: [u8]                                                                                                 | defined, not currently written |
+| 0x15    | BellEvent      | pane_id: u32, bell_type: u8                                                                                              | defined, not currently written |
+| 0x16    | SelectionEvent | pane_id: u32, start_row: u32, start_col: u32, end_row: u32, end_col: u32, is_block: bool                                 | yes                            |
+| 0x17    | WindowMove     | window_id: u32, x: i32, y: i32                                                                                           | defined, not currently written |
 
 ### Event Design Notes
 

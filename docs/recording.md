@@ -112,7 +112,7 @@ end an index with the total duration, the event count and the number of dropped 
 are compressed, so a recording is typically several times smaller than the text it holds.
 
 If freminal stops before it can write the closing index, for example when it crashes or is killed,
-the file keeps everything recorded up to about the last second, and the decoder reads it and
+the file keeps everything recorded up to about the last two seconds, and the decoder reads it and
 reports that the file is truncated. You do not need to know the byte layout to use the decoder
 below.
 

@@ -15,12 +15,14 @@
 //! # Input layout
 //!
 //! ```text
-//! b0   low nibble: seek index mode (0 none, 1 one entry per block, else b4
-//!      entries); high nibble 0xF: the header's flags field is not 1
+//! b0   low nibble: seek index mode (0 none; 1 one entry per block, as the
+//!      writer writes them; 3 the same with the first entry's timestamp one
+//!      off; else b4 arbitrary entries); high nibble 0xF: the header's flags
+//!      field is not 1
 //! b1   total duration in seconds       (footer)
-//! b2   total events                    (footer)
+//! b2   total events (footer); 0 writes the number of events the blocks hold
 //! b3   dropped events                  (footer)
-//! b4   seek index entry count          (modes 2 and 3)
+//! b4   seek index entry count          (arbitrary-entry modes)
 //! then blocks, at most [`MAX_BLOCKS`], each:
 //!   ctl     low nibble: framing perturbation (see [`Perturbation`]);
 //!           bit 7: the segment is the block's raw bytes, otherwise it is a
@@ -37,6 +39,13 @@
 //!   (and then a successful parse yields exactly those records' timestamps,
 //!   in order) or not (and then the parse must fail). Whatever the parse
 //!   returns, the footer totals and the seek index must be the ones written.
+//! - **Inconsistent footer or seek index**: a total that is not the number of
+//!   events, a seek index that is not one entry per block (each at the block's
+//!   header offset, with its first event's timestamp), or a block with no
+//!   events: the parse must fail.
+//! - **Everything valid**: no perturbation, every block a script (so every
+//!   record is valid), and a consistent footer and seek index: the parse must
+//!   succeed.
 //! - **Any perturbation** (a declared raw length off by one, a byte after the
 //!   zlib stream, a truncated stream, a flags field that is not 1): the parse
 //!   must fail.
@@ -102,6 +111,13 @@ pub struct BuiltFile {
     pub bytes: Vec<u8>,
     /// Whether any framing, or the header flags, was broken on purpose.
     pub perturbed: bool,
+    /// Whether the footer total, the seek index and the blocks agree: the total is
+    /// the number of events, the seek index has one entry per block (at its header,
+    /// with its first event's timestamp), and no block is empty.
+    pub consistent: bool,
+    /// Whether the parse is required to succeed: nothing is perturbed or
+    /// inconsistent, and every block is a script, so every record is valid.
+    pub must_parse: bool,
     /// Timestamps of every record in every block, or `None` when some block's
     /// raw bytes are not whole records (the parse must fail).
     pub expected_timestamps: Option<Vec<u64>>,
@@ -120,6 +136,11 @@ pub struct BuiltFile {
 pub enum Violation {
     /// A broken file parsed.
     PerturbedAccepted,
+    /// A file whose footer total, seek index or blocks disagree with each other
+    /// parsed.
+    InconsistentAccepted,
+    /// A file with every part valid was rejected.
+    ValidFileRejected,
     /// A block that is not whole records parsed.
     TornRecordsAccepted,
     /// Parsed events differ in number from the records written.
@@ -226,6 +247,49 @@ fn push_block(out: &mut Vec<u8>, raw: &[u8], level: u8, perturbation: Perturbati
     out.extend_from_slice(&stream);
 }
 
+/// The seek index the input asks for, and the one a writer would have written:
+/// one entry per block, at its header, with the timestamp of its first record
+/// (not defined when some block has no first record).
+fn seek_index(
+    seek_mode: u8,
+    seek_count: u8,
+    block_offsets: &[usize],
+    block_firsts: &[Option<u64>],
+) -> (Vec<SeekIndexEntry>, Option<Vec<SeekIndexEntry>>) {
+    let entry = |offset: &usize, timestamp_us: u64| SeekIndexEntry {
+        timestamp_us,
+        file_offset: u64::try_from(*offset).unwrap_or(0),
+    };
+    let valid: Option<Vec<SeekIndexEntry>> = block_offsets
+        .iter()
+        .zip(block_firsts)
+        .map(|(offset, first)| Some(entry(offset, (*first)?)))
+        .collect();
+    let per_block = |shift: u64| -> Vec<SeekIndexEntry> {
+        block_offsets
+            .iter()
+            .zip(block_firsts)
+            .enumerate()
+            .map(|(index, (offset, first))| {
+                let moved = if index == 0 { shift } else { 0 };
+                entry(offset, first.unwrap_or(0).wrapping_add(moved))
+            })
+            .collect()
+    };
+    let written = match seek_mode {
+        0 => Vec::new(),
+        1 => per_block(0),
+        3 => per_block(1),
+        _ => (0..u64::from(seek_count))
+            .map(|index| SeekIndexEntry {
+                timestamp_us: index * 7,
+                file_offset: index * 13,
+            })
+            .collect(),
+    };
+    (written, valid)
+}
+
 /// Build the file an input describes.
 #[must_use]
 pub fn build(data: &[u8]) -> BuiltFile {
@@ -233,7 +297,7 @@ pub fn build(data: &[u8]) -> BuiltFile {
     let seek_mode = byte(0) & 0x0f;
     let bad_flags = byte(0) >> 4 == 0x0f;
     let total_duration_us = u64::from(byte(1)) * 1_000_000;
-    let total_events = u64::from(byte(2));
+    let declared_total_events = u64::from(byte(2));
     let dropped_events = u64::from(byte(3));
     let seek_count = byte(4);
 
@@ -247,6 +311,10 @@ pub fn build(data: &[u8]) -> BuiltFile {
     let mut perturbed = bad_flags;
     let mut timestamps = Some(Vec::new());
     let mut block_offsets = Vec::new();
+    // The first record's timestamp of each block; `None` for a block with no whole
+    // records (empty, or not records at all).
+    let mut block_firsts: Vec<Option<u64>> = Vec::new();
+    let mut every_block_scripted = true;
     let mut rest = data.get(5..).unwrap_or(&[]);
     for _ in 0..MAX_BLOCKS {
         let [ctl, level, len_lo, len_hi, tail @ ..] = rest else {
@@ -269,31 +337,30 @@ pub fn build(data: &[u8]) -> BuiltFile {
         };
         let perturbation = Perturbation::from_control(*ctl);
         perturbed |= perturbation != Perturbation::None;
+        every_block_scripted &= ctl & 0x80 == 0;
+        let walked = walk_records(&raw);
+        block_firsts.push(walked.as_ref().and_then(|ts| ts.first().copied()));
         timestamps = timestamps.and_then(|mut all| {
-            all.extend(walk_records(&raw)?);
+            all.extend(walked?);
             Some(all)
         });
         block_offsets.push(file.len());
         push_block(&mut file, &raw, *level, perturbation);
     }
 
-    let expected_seek: Vec<SeekIndexEntry> = match seek_mode {
-        0 => Vec::new(),
-        1 => block_offsets
-            .iter()
-            .enumerate()
-            .map(|(index, offset)| SeekIndexEntry {
-                timestamp_us: u64::try_from(index).unwrap_or(0) * 1000,
-                file_offset: u64::try_from(*offset).unwrap_or(0),
-            })
-            .collect(),
-        _ => (0..u64::from(seek_count))
-            .map(|index| SeekIndexEntry {
-                timestamp_us: index * 7,
-                file_offset: index * 13,
-            })
-            .collect(),
+    let (expected_seek, valid_seek) =
+        seek_index(seek_mode, seek_count, &block_offsets, &block_firsts);
+    let true_events = timestamps
+        .as_ref()
+        .map_or(0, |all| u64::try_from(all.len()).unwrap_or(0));
+    let total_events = if declared_total_events == 0 {
+        true_events
+    } else {
+        declared_total_events
     };
+    let consistent = timestamps.is_some()
+        && total_events == true_events
+        && valid_seek.as_deref() == Some(expected_seek.as_slice());
     let seek_offset = u64::try_from(file.len()).unwrap_or(0);
     file.extend_from_slice(
         &u64::try_from(expected_seek.len())
@@ -312,6 +379,8 @@ pub fn build(data: &[u8]) -> BuiltFile {
     BuiltFile {
         bytes: file,
         perturbed,
+        consistent,
+        must_parse: !perturbed && consistent && every_block_scripted,
         expected_timestamps: timestamps,
         expected_seek,
         total_duration_us,
@@ -329,7 +398,11 @@ pub fn check(
     result: &Result<ParsedRecording, ParseError>,
 ) -> Result<(), Violation> {
     let Ok(parsed) = result else {
-        return Ok(());
+        return if built.must_parse {
+            Err(Violation::ValidFileRejected)
+        } else {
+            Ok(())
+        };
     };
     if built.perturbed {
         return Err(Violation::PerturbedAccepted);
@@ -337,6 +410,9 @@ pub fn check(
     let Some(expected) = &built.expected_timestamps else {
         return Err(Violation::TornRecordsAccepted);
     };
+    if !built.consistent {
+        return Err(Violation::InconsistentAccepted);
+    }
     if parsed.version != FrecVersion::V3 {
         return Err(Violation::Version);
     }
@@ -446,10 +522,11 @@ mod tests {
         parse(built).unwrap_or_else(|error| panic!("expected a parse: {error}"))
     }
 
-    /// Two blocks of scripted records: three and one.
+    /// Two blocks of scripted records: three and one. The footer total is the true
+    /// count (byte 2 is 0), and seek mode 1 is the consistent one.
     fn clean_input(seek_mode: u8) -> Vec<u8> {
         input(
-            [seek_mode, 2, 3, 1, 4],
+            [seek_mode, 2, 0, 1, 4],
             &[(0, 1, &[0, 1, 1, 2, 2, 3]), (0, 9, &[5, 6])],
         )
     }
@@ -469,34 +546,80 @@ mod tests {
         assert_eq!(parsed.events.len(), 4);
         assert_eq!(parsed.seek_index.len(), 2);
         assert_eq!(parsed.total_duration_us, 2_000_000);
-        assert_eq!(parsed.total_events, 3);
+        assert_eq!(parsed.total_events, 4);
         assert_eq!(parsed.dropped_events, 1);
+        assert!(built.consistent && built.must_parse);
         assert_eq!(check(&built, &Ok(parsed)), Ok(()));
         assert_eq!(run(&clean_input(1)), Ok(()));
     }
 
     #[test]
-    fn every_seek_mode_round_trips() {
-        for mode in 0..=3 {
+    fn only_the_writers_seek_index_parses_and_every_other_mode_is_rejected() {
+        let built = build(&clean_input(1));
+        assert_eq!(parsed(&built).seek_index, built.expected_seek);
+        assert_eq!(built.expected_seek.len(), 2);
+
+        for mode in [0, 2, 3, 4] {
             let built = build(&clean_input(mode));
-            let parsed = parsed(&built);
-            assert_eq!(parsed.seek_index, built.expected_seek, "mode {mode}");
+            assert!(!built.consistent, "mode {mode}");
+            assert!(!built.must_parse, "mode {mode}");
+            assert!(parse(&built).is_err(), "mode {mode}");
+            assert_eq!(run(&clean_input(mode)), Ok(()), "mode {mode}");
         }
         assert_eq!(build(&clean_input(0)).expected_seek.len(), 0);
         assert_eq!(build(&clean_input(2)).expected_seek.len(), 4);
+        // Mode 3 is the writer's entries with the first timestamp moved.
+        let shifted = build(&clean_input(3)).expected_seek;
+        let right = build(&clean_input(1)).expected_seek;
+        assert_eq!(shifted[0].timestamp_us, right[0].timestamp_us + 1);
+        assert_eq!(shifted[1], right[1]);
     }
 
     #[test]
-    fn an_empty_input_and_an_empty_block_build_valid_files() {
-        assert_eq!(parsed(&build(&[])).events.len(), 0);
+    fn a_footer_total_that_is_not_the_event_count_is_rejected() {
+        // Byte 2 is the declared total; the blocks hold four events.
+        for declared in [1u8, 3, 5, 255] {
+            let data = input(
+                [1, 2, declared, 1, 4],
+                &[(0, 1, &[0, 1, 1, 2, 2, 3]), (0, 9, &[5, 6])],
+            );
+            let built = build(&data);
+            assert!(!built.consistent, "declared {declared}");
+            assert!(parse(&built).is_err(), "declared {declared}");
+            assert_eq!(run(&data), Ok(()));
+        }
+        let exact = input(
+            [1, 2, 4, 1, 4],
+            &[(0, 1, &[0, 1, 1, 2, 2, 3]), (0, 9, &[5, 6])],
+        );
+        assert!(build(&exact).must_parse);
+        assert_eq!(parsed(&build(&exact)).total_events, 4);
+    }
+
+    #[test]
+    fn a_block_with_no_events_is_inconsistent() {
+        let data = input([1, 0, 0, 0, 0], &[(0, 1, &[1, 2]), (0, 1, &[])]);
+        let built = build(&data);
+        assert!(!built.consistent);
+        assert!(!built.must_parse);
+        assert!(parse(&built).is_err());
+        assert_eq!(run(&data), Ok(()));
+    }
+
+    #[test]
+    fn an_empty_input_builds_a_valid_file_and_an_empty_block_does_not() {
+        let empty = build(&[]);
+        assert!(empty.must_parse);
+        assert_eq!(parsed(&empty).events.len(), 0);
+        assert_eq!(run(&[]), Ok(()));
         let one_empty = input([0; 5], &[(0, 0, &[])]);
-        assert_eq!(parsed(&build(&one_empty)).events.len(), 0);
+        assert!(parse(&build(&one_empty)).is_err());
     }
 
     #[test]
     fn every_compression_level_parses() {
         for level in 0..=9 {
-            let data = input([0; 5], &[(0, level, &[1, 2, 3, 4])]);
+            let data = input([1, 0, 0, 0, 0], &[(0, level, &[1, 2, 3, 4])]);
             assert_eq!(parsed(&build(&data)).events.len(), 2);
         }
     }
@@ -504,9 +627,11 @@ mod tests {
     #[test]
     fn a_raw_block_of_whole_records_parses_and_a_torn_one_is_rejected() {
         let record = scripted_record([0, 9], 0);
-        let whole = input([0; 5], &[(0x80, 1, &record)]);
-        assert_eq!(parsed(&build(&whole)).events.len(), 1);
-        let torn = input([0; 5], &[(0x80, 1, &record[..record.len() - 1])]);
+        let whole = input([1, 0, 0, 0, 0], &[(0x80, 1, &record)]);
+        let whole_built = build(&whole);
+        assert!(whole_built.consistent && !whole_built.must_parse);
+        assert_eq!(parsed(&whole_built).events.len(), 1);
+        let torn = input([1, 0, 0, 0, 0], &[(0x80, 1, &record[..record.len() - 1])]);
         let built = build(&torn);
         assert!(built.expected_timestamps.is_none());
         assert!(parse(&built).is_err());
@@ -542,7 +667,7 @@ mod tests {
     fn the_oracle_fires_when_a_broken_file_is_reported_parsed() {
         let broken = input([0; 5], &[(1, 1, &[1, 2])]);
         let built = build(&broken);
-        let honest = build(&clean_input(0));
+        let honest = build(&clean_input(1));
         let parsed = parsed(&honest);
         assert_eq!(
             check(&built, &Ok(parsed)),
@@ -554,7 +679,7 @@ mod tests {
     fn the_oracle_fires_on_a_torn_block_reported_parsed() {
         let record = scripted_record([0, 9], 0);
         let torn = build(&input([0; 5], &[(0x80, 1, &record[..5])]));
-        let parsed = parsed(&build(&clean_input(0)));
+        let parsed = parsed(&build(&clean_input(1)));
         assert_eq!(
             check(&torn, &Ok(parsed)),
             Err(Violation::TornRecordsAccepted)
@@ -594,7 +719,37 @@ mod tests {
     }
 
     #[test]
-    fn a_parse_error_never_violates_the_oracle() {
+    fn the_oracle_fires_when_an_inconsistent_file_is_reported_parsed() {
+        // Mode 0 writes no seek index for two blocks.
+        let inconsistent = build(&clean_input(0));
+        assert!(!inconsistent.consistent);
+        let parsed = parsed(&build(&clean_input(1)));
+        assert_eq!(
+            check(&inconsistent, &Ok(parsed)),
+            Err(Violation::InconsistentAccepted)
+        );
+    }
+
+    #[test]
+    fn the_oracle_requires_a_valid_file_to_parse() {
+        let valid = build(&clean_input(1));
+        assert!(valid.must_parse);
+        let error = Err(ParseError::InvalidFormat("x".to_string()));
+        assert_eq!(check(&valid, &error), Err(Violation::ValidFileRejected));
+        // The same error is fine for a file the model does not promise to parse.
+        for data in [
+            clean_input(0),
+            input([1, 0, 0, 0, 0], &[(0x80, 1, &[])]),
+            input([1, 0, 0, 0, 0], &[(1, 1, &[1, 2])]),
+        ] {
+            let built = build(&data);
+            assert!(!built.must_parse);
+            assert_eq!(check(&built, &error), Ok(()));
+        }
+    }
+
+    #[test]
+    fn a_parse_error_never_violates_the_oracle_for_an_unpromised_file() {
         let built = build(&clean_input(0));
         let error = Err(ParseError::InvalidFormat("x".to_string()));
         assert_eq!(check(&built, &error), Ok(()));
@@ -664,6 +819,7 @@ mod tests {
     fn the_frec_blocks_seeds_cover_clean_and_every_perturbation() {
         let mut perturbed = 0;
         let mut clean = 0;
+        let mut must_parse = 0;
         for entry in crate::corpus_files::entries(&corpus_dir("seeds", "frec_blocks")) {
             let built = build(&crate::corpus_files::read(&entry.path()));
             if built.perturbed {
@@ -671,9 +827,14 @@ mod tests {
             } else if parse(&built).is_ok() {
                 clean += 1;
             }
+            if built.must_parse {
+                must_parse += 1;
+                assert!(parse(&built).is_ok(), "{}", entry.path().display());
+            }
         }
         assert!(perturbed >= 5, "{perturbed} perturbed seeds");
         assert!(clean >= 1, "{clean} clean seeds");
+        assert!(must_parse >= 2, "{must_parse} seeds the reader must accept");
     }
 
     #[test]

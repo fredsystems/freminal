@@ -3350,6 +3350,53 @@ stops after verification and reports. Rust code follows `rust-best-practices`,
   - The full gate list: test, clippy, fmt, machete, deny, `check-windows`, `check-macos`,
     `check-docs`, `lint-markdown`, `changelog check`, `site-data`, `nix build .#freminal` and
     `fuzz-replay`.
+  - **Review findings and dispositions (2026-12-22).** "F" is the format/compatibility review,
+    "A" the adversarial one.
+    - **Tests interfered under plain `cargo test` (A1, blocking):** fixed. A test-only serial
+      guard covers every test that touches the writer registry or the panic hook, and the hook
+      test counts only its own thread's panic. 30 runs at 32 threads: 0 failures.
+    - **Block-count tests depended on scheduling (A7):** fixed. `run_writer` takes the idle
+      limit, and the tests pass one hour.
+    - **The block cap did not hold a 64 MiB high-byte paste (F1, A3):** fixed.
+      `MAX_BLOCK_RAW_LEN` is 144 MiB in both readers, with the reason stated: `Vec<u8>` is
+      a `MessagePack` array of integers. The encoding is unchanged.
+    - **A write error left a torn file with a wrong footer (A4, F8):** fixed. `SinkState::Failed`
+      stops writing, counts the open block's and every later event as dropped, and writes no
+      footer. `total_events` counts only written blocks.
+    - **The `frec_blocks` oracle never required success (A5):** fixed. A clean, fully scripted
+      file must parse.
+    - **Fatal `process::exit` paths skip the finish (A6, F7):** 210.C3, scheduled to Task 234.
+      Documented in `FREC_FORMAT.md`.
+    - **Python's 1 GiB total cap went against Q210.2 (A2):** fixed. The cap is removed; the
+      per-block cap bounds memory.
+    - **A crash file cut on a block boundary exported with status 0 (F3):** fixed.
+      `--raw-pty` fails on any footer-less v3 file.
+    - **Malformed tail misreported (A14, part of F4):** fixed. In a footer-less file a bad
+      tail is truncation. With a valid footer a cut block is an error.
+    - **Doc fixes (F2, F4–F6, F9, A8, A12):** done.
+      - Payload encoding and corrected event field types.
+      - A "Decoder leniency" section.
+      - Panic, exit and crash wording: a 2 s shared deadline, and up to about 2 s lost.
+      - The budget limits bytes, not memory.
+      - Empty blocks: the Rust reader rejects them; Python accepts them.
+    - **Per-block 32 KiB buffer (A9):** fixed. Blocks use `bufread::ZlibDecoder`, and the
+      flate2 version requirement is stated.
+    - **Writer reallocation (A10):** fixed. The buffer is reused and records are serialized in
+      place. Callgrind, whole process, before → after the fix:
+
+      | Row                 | Before | After  | Change |
+      | ------------------- | ------ | ------ | ------ |
+      | `write_pty_output`  | 475.9M | 429.6M | −9.7%  |
+      | `write_tui_redraw`  | 520.9M | 469.7M | −9.8%  |
+      | `write_mixed_small` | 230.1M | 212.1M | −7.8%  |
+      | `emit_only`         | 186.4M | 186.2M | −0.1%  |
+
+    - **A panicking writer left its registry entry (A11):** fixed with a drop guard.
+    - **The reader trusted `total_events` and the seek index (A13):** fixed for v3. The
+      count, one entry per block, offsets and first timestamps are checked, and empty blocks
+      are rejected. v2 is unchanged.
+    - **Stale v2 wording in the decoder (F10):** fixed. The v1 message is kept byte-identical
+      for v1 parity.
 
 Sequencing: strictly 210.2 → 210.3 → 210.4 → 210.5 → 210.6 → 210.7 → 210.8 → 210.9, in one
 worktree.
@@ -3399,6 +3446,17 @@ worktree.
     - Note: the `write_*` rows are the writer thread's drain time, where compression runs. In
       `emit_only` the writer is slower than the emitter, so most emits take the full-channel
       (drop) path. Gate a writer change with alternated before/after runs.
+- **210.C3 — Fatal exits skip the recording finish (pre-existing).**
+  - *Found:* 210.9 adversarial review (R6).
+  - *Impact:* the fatal-error Exit button and the font-manager fatal paths call
+    `std::process::exit(1)` (`app_impl.rs`, `terminal/widget.rs`). This skips both the exit
+    finish and the panic flush, so the file has no footer and loses its open block.
+  - *Fix:* GUI files outside Task 210's scope, so it gets its own task: route each path through
+    the event-loop exit, or call a shared finish or flush helper before `exit`.
+  - *Verification:* a test on that helper, plus a manual run of the fatal-error window with
+    recording on.
+  - *Status:* scheduled to Task 234 (v0.13.4). `FREC_FORMAT.md` documents the current behaviour
+    until then.
 
 ---
 
@@ -4430,6 +4488,35 @@ bash markers) is added as a subtask: it lives in the same script's startup.
 integration's system-file step at the fake file, so they stay hermetic. Shell-script edits
 follow `freminal-shell-integration` (all three shells considered, version marker bumped); a
 user-visible change, so a changelog fragment.
+
+Decomposed at activation.
+
+---
+
+## Task 234 — Finish Recordings on Fatal Exits (stub, v0.13.4)
+
+**Goal.** A recording running when freminal leaves through `std::process::exit` gets the same
+ending as a normal quit: its open block is written and, where the handles can be released, its
+footer too.
+
+**Evidence (cleanup entry 210.C3).** Task 210 finishes recordings after `gui::run` returns and
+flushes them from the panic hook. Several fatal paths call `std::process::exit(1)` directly and
+skip both:
+
+- the fatal-error window's Exit button (`freminal/src/gui/app_impl.rs`), shown when the shell
+  fails to start, which is exactly when a user records a session for a bug report;
+- another `app_impl.rs` exit, and the font-manager fatal paths in
+  `freminal/src/gui/terminal/widget.rs`.
+
+On those paths the file has no footer and loses up to about two seconds of events.
+
+**Approach (decide at activation).** Either route each path through the normal event-loop exit,
+so `normal_run`'s finish runs, or call one shared helper before `exit` that clears the
+recording swap and calls `finish_active_recordings`, or at least `flush_active_recordings`,
+with a short bound. List every `process::exit` in the GUI first.
+
+**Depends on.** Task 210 (`finish_active_recordings`, `flush_active_recordings`). Small, and a
+user-visible fix, so it needs a changelog fragment.
 
 Decomposed at activation.
 

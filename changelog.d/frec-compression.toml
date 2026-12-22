@@ -3,6 +3,6 @@ area = "recording"
 summary = "Recordings are compressed, so they take a few times less space on disk."
 details = """
 Older recordings still decode with `sequence_decoder.py`. After a crash the file keeps everything
-up to about the last second and still decodes. If freminal could not keep up with a pane's output,
-the decoder's `--summary` reports how many events were dropped.
+up to about the last two seconds and still decodes. If freminal could not keep up with a pane's
+output, the decoder's `--summary` reports how many events were dropped.
 """
