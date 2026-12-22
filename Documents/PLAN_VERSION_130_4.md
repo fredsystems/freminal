@@ -959,6 +959,19 @@ the cell the line ended on).
 
 #### 194.7 — Displaced glyph halves keep their attributes (207.C1)
 
+**Done (2026-12-22).** `Row::cleanup_wide_overwrite_in` blanks a displaced half with
+`Cell::blank_with_tag` of that cell's own tag (xterm `ScrnWriteText`; kitty's overwrite keeps the
+attributes), so narrow writes, wide writes over either half, block writes and the paired wide
+write all keep it. Audit of other blanking sites: the shrink trim, `narrow_wide_head` and
+`blank_block_around` already keep the cell's tag; ECH and the ICH/DCH straddler blanks use the
+erase tag under R207.1 (xterm's `ClearInLine` / `ScrnInsertChar` / `ScrnDeleteChar` path),
+unchanged; the cell a widening mark vacates when its cell wraps (`attach.rs`) takes the default
+tag, which kitty does too (run headless: red background, `❤` on the last column, then VS16: the
+vacated cell has the default background), unchanged. Four tests, each failing before; one
+existing test converted (`append_then_gap_then_wide_then_overwrite_writes_the_exact_cells`).
+Callgrind against the 213 tip: `cjk_over` +0.73% (the tag clone), `ascii`, `cjk`, `emoji`,
+`combining` within ±0.05%.
+
 - **Scope:** `Row::cleanup_wide_overwrite_in` (`row.rs`); tests.
 - **What:** the displaced half becomes a narrow space and keeps its own tag (xterm
   `ScrnWriteText`, kitty `nuke_in_line`).
@@ -1849,6 +1862,7 @@ Three cleanup entries came out of them: 207.C1 goes to Task 194, 207.C2 is fixed
     path.
   - **Scheduling:** Task 194, next in Lane A. It works on the same text-write path at the last
     column, and this needs a semantics check this task's rulings do not cover.
+  - **Status:** fixed in 194.7 (kitty agrees with xterm).
 - **207.C2 — Timed benchmark gates on a quiet machine.**
   - **Surface:** the Criterion gates listed for 207.3, 207.4, 207.5, 207.6 and 207.8, and
     `render_terminal_text_bursty`.

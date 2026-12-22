@@ -903,8 +903,12 @@ impl Row {
 
     /// Clean up when overwriting the cell at `col`, whose replacement is drawn
     /// with `tag`:
-    /// - If overwriting a continuation, clear the head + all its continuations.
-    /// - If overwriting a head, clear its continuations.
+    /// - If overwriting a continuation, blank the head + all its continuations.
+    /// - If overwriting a head, blank its continuations.
+    ///
+    /// A blanked half becomes a narrow space that keeps its own cell's format
+    /// (colours, attributes, hyperlink), as xterm's `ScrnWriteText` leaves the
+    /// attributes of the cells a write displaces; only its text and role change.
     /// - If overwriting a cell of a text sizing block, blank the whole block
     ///   (see [`Row::blank_block_around`]); `tag` supplies the background of the
     ///   erase when the block's top-left cell is the one written.
@@ -943,7 +947,7 @@ impl Row {
                 // clear head + all following continuations
                 let mut idx = head;
                 while idx < cells.len() && cells[idx].is_continuation() || idx == head {
-                    cells[idx] = Cell::blank_with_tag(FormatTag::default());
+                    cells[idx] = Cell::blank_with_tag(cells[idx].tag().clone());
                     idx += 1;
                     if idx >= cells.len() {
                         break;
@@ -954,7 +958,7 @@ impl Row {
             CellRole::WideHead => {
                 let mut idx = col + 1;
                 while idx < cells.len() && cells[idx].is_continuation() {
-                    cells[idx] = Cell::blank_with_tag(FormatTag::default());
+                    cells[idx] = Cell::blank_with_tag(cells[idx].tag().clone());
                     idx += 1;
                 }
             }
@@ -4119,10 +4123,73 @@ mod tests {
                 tagged_cell(b'c', &tag),
                 tagged_cell(b'd', &tag),
                 tagged_cell(b'e', &tag),
-                default_blank(),
+                // The head the overwritten continuation belonged to keeps the
+                // head's own format.
+                Cell::blank_with_tag(tag.clone()),
                 tagged_cell(b'Z', &plain),
             ]
         );
+    }
+
+    /// A row of 8 columns holding a wide glyph on columns 2 and 3, the head
+    /// drawn with `styled_tag` and the continuation carrying a different tag
+    /// (a background and bold), so each half's own tag can be told apart.
+    fn row_with_a_styled_wide_glyph() -> (Row, FormatTag, FormatTag) {
+        let head_tag = styled_tag();
+        let mut continuation_tag = FormatTag::default();
+        continuation_tag
+            .colors
+            .set_background_color(freminal_common::colors::TerminalColor::Blue);
+        continuation_tag.font_weight = freminal_common::buffer_states::fonts::FontWeight::Bold;
+        let mut row = Row::new(8);
+        let resp =
+            row.insert_clusters_with_limit(2, &[natural_cluster(wide_tchar())], &head_tag, 8);
+        assert!(matches!(resp, InsertResponse::Consumed(4)));
+        row.cells_vec_mut()[3] = Cell::from_parts(
+            TChar::Space,
+            continuation_tag.clone(),
+            CellRole::WideContinuation,
+            WidthSource::Natural,
+        );
+        (row, head_tag, continuation_tag)
+    }
+
+    #[test]
+    fn a_narrow_write_over_a_head_leaves_the_continuation_a_space_with_its_own_tag() {
+        let (mut row, _, continuation_tag) = row_with_a_styled_wide_glyph();
+        let plain = FormatTag::default();
+        row.insert_clusters_with_limit(2, &narrow_clusters(b"X"), &plain, 8);
+        assert_eq!(row.cells()[2], tagged_cell(b'X', &plain));
+        assert_eq!(row.cells()[3], Cell::blank_with_tag(continuation_tag));
+    }
+
+    #[test]
+    fn a_narrow_write_over_a_continuation_leaves_the_head_a_space_with_its_own_tag() {
+        let (mut row, head_tag, _) = row_with_a_styled_wide_glyph();
+        let plain = FormatTag::default();
+        row.insert_clusters_with_limit(3, &narrow_clusters(b"X"), &plain, 8);
+        assert_eq!(row.cells()[2], Cell::blank_with_tag(head_tag));
+        assert_eq!(row.cells()[3], tagged_cell(b'X', &plain));
+    }
+
+    #[test]
+    fn a_wide_write_whose_first_column_is_a_continuation_leaves_the_head_with_its_own_tag() {
+        let (mut row, head_tag, _) = row_with_a_styled_wide_glyph();
+        let plain = FormatTag::default();
+        row.insert_clusters_with_limit(3, &[natural_cluster(wide_tchar())], &plain, 8);
+        assert_eq!(row.cells()[2], Cell::blank_with_tag(head_tag));
+        assert!(row.cells()[3].is_head());
+    }
+
+    #[test]
+    fn a_wide_write_whose_second_column_is_a_head_leaves_that_glyphs_continuation_with_its_own_tag()
+    {
+        let (mut row, _, continuation_tag) = row_with_a_styled_wide_glyph();
+        let plain = FormatTag::default();
+        row.insert_clusters_with_limit(1, &[natural_cluster(wide_tchar())], &plain, 8);
+        assert!(row.cells()[1].is_head());
+        assert!(row.cells()[2].is_continuation());
+        assert_eq!(row.cells()[3], Cell::blank_with_tag(continuation_tag));
     }
 
     #[test]
