@@ -3018,6 +3018,13 @@ file is copied into the base archive so interleaved timed runs compare the same 
 
 #### 196.3 — Selectable per-byte reference and the differential test helper
 
+**Done (2026-12-22).** `StringScan` / `with_string_scan` / `same_state_as` under
+`cfg(any(test, feature = "test-utils"))`; 27 differential tests in `osc_bulk_tests.rs` (each
+run whole, byte by byte and at 1, 2, 3, 7, 64, 4093 and 4096 bytes per read). Deviation:
+`with_string_scan` is a plain `fn`, not `const fn` (struct update over `Self::new()` drops a
+value with a destructor, E0493). Release build and no-feature clippy compile without the
+switch.
+
 - **Scope:** `freminal-terminal-emulator/src/ansi.rs`, a new test module
   `freminal-terminal-emulator/src/ansi_components/osc_bulk_tests.rs` (declared from
   `ansi_components/mod.rs` under `#[cfg(test)]`).

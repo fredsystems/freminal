@@ -357,6 +357,22 @@ pub(crate) const fn apply_parser_mode_change(
     }
 }
 
+/// How the parser scans the body of a string (OSC, DCS, APC).
+///
+/// This exists only for tests and fuzzing and is not in shipped builds: it
+/// lets a test run the same input through both scans and compare them.
+#[cfg(any(test, feature = "test-utils"))]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum StringScan {
+    /// The production behaviour: runs of plain body bytes in a string are
+    /// taken in one step.
+    #[default]
+    Bulk,
+    /// Every byte goes through the byte-at-a-time state machine. This is the
+    /// reference the bulk scan is checked against.
+    PerByte,
+}
+
 #[derive(Debug, Eq, PartialEq)]
 pub struct FreminalAnsiParser {
     pub inner: ParserInner,
@@ -388,6 +404,9 @@ pub struct FreminalAnsiParser {
     /// the default cap, so the field does not exist outside tests.
     #[cfg(test)]
     dcs_cap: Option<usize>,
+    /// How string bodies are scanned. Test and fuzz builds only.
+    #[cfg(any(test, feature = "test-utils"))]
+    string_scan: StringScan,
 }
 
 impl SequenceTraceable for FreminalAnsiParser {
@@ -421,7 +440,36 @@ impl FreminalAnsiParser {
             ground_utf8: Utf8Tracker::NONE,
             #[cfg(test)]
             dcs_cap: None,
+            #[cfg(any(test, feature = "test-utils"))]
+            string_scan: StringScan::Bulk,
         }
+    }
+
+    /// A parser that scans string bodies the given way. Test and fuzz builds
+    /// only.
+    #[cfg(any(test, feature = "test-utils"))]
+    #[must_use]
+    pub fn with_string_scan(scan: StringScan) -> Self {
+        Self {
+            string_scan: scan,
+            ..Self::new()
+        }
+    }
+
+    /// Whether this parser and `other` are in the same state, ignoring how
+    /// each scans strings. It compares two parsers that differ only in that
+    /// choice, fed the same bytes. Test and fuzz builds only.
+    #[cfg(any(test, feature = "test-utils"))]
+    #[must_use]
+    pub fn same_state_as(&self, other: &Self) -> bool {
+        self.inner == other.inner
+            && self.pending_data == other.pending_data
+            && self.csi_buffers == other.csi_buffers
+            && self.seq_trace == other.seq_trace
+            && self.vt52_mode == other.vt52_mode
+            && self.s8c1t_mode == other.s8c1t_mode
+            && self.string_utf8 == other.string_utf8
+            && self.ground_utf8 == other.ground_utf8
     }
 
     /// A parser whose DCS sequences are capped at `max_bytes` instead of
