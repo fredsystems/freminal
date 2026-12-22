@@ -28,7 +28,7 @@ and plan document maintenance rules.
 | v0.13.1 | Kitty: Shipped-Protocol Conformance      | (retired — see DESIGN_DECISIONS.md)                                   | 134–137, 152–159                                        | Complete    |
 | v0.13.2 | Clipboard, Changelog & Website           | (retired — see DESIGN_DECISIONS.md)                                   | 19, 97, 160–179, 182–184                                | Complete    |
 | v0.13.3 | Kitty: Text Sizing, Transfer & Clipboard | (retired — see DESIGN_DECISIONS.md)                                   | 102–104, 133, 141, 146, 185–188, 195, 197, 198, 204–206 | Complete    |
-| v0.13.4 | Kitty: Drag & Drop                       | `PLAN_VERSION_130_4.md`                                               | 105, 142–145, 180, 181, 189–194, 196, 199–203, 207–218  | Planned     |
+| v0.13.4 | Kitty: Drag & Drop                       | `PLAN_VERSION_130_4.md`                                               | 105, 142–145, 180, 181, 189–194, 196, 199–203, 207–219  | Planned     |
 | v0.14.0 | Power-User Toolkit                       | `PLAN_VERSION_140.md`                                                 | 78–83, 96                                               | Stub        |
 | v0.15.0 | Remote                                   | `PLAN_VERSION_150.md`                                                 | 86                                                      | Stub        |
 | v0.16.0 | Reach & Credibility                      | `PLAN_VERSION_160.md`                                                 | 18, 88, 89, 91, 93                                      | Stub        |
@@ -322,6 +322,7 @@ into v0.14.0–v0.16.0 and v0.20.0) and remaining Category C housekeeping (Task 
 | 216 | Website: Hide a Stale Nightly               | `PLAN_VERSION_130_4.md` (Task 216)            | Stub        | Task 19                       |
 | 217 | Nightly Fuzz Keeps Crash Details            | `PLAN_VERSION_130_4.md` (Task 217)            | Stub        | Tasks 165, 195                |
 | 218 | Shell Tests Isolated From the Host's /etc   | `PLAN_VERSION_130_4.md` (Task 218)            | In progress | Task 145                      |
+| 219 | Bash Reads the System Startup Files         | `PLAN_VERSION_130_4.md` (Task 219)            | Stub        | Tasks 181, 218                |
 | 206 | Spawn Error Details                         | See `DESIGN_DECISIONS.md`                     | Complete    | Task 198                      |
 | 146 | Kitty Clipboard (OSC 5522)                  | See `DESIGN_DECISIONS.md`                     | Complete    | Tasks 102.1-102.4, 133        |
 | 204 | Chunked Graphics Frame Hold                 | See `DESIGN_DECISIONS.md`                     | Complete    | Tasks 136, 187                |
@@ -1008,7 +1009,7 @@ Update this section as tasks complete:
 | 206  | 2026-12-20 | 2026-12-21 | 206.1-206.4, from 198.C3; merged via PR #681 (`da2bfb8f`)                                                 |
 | 145  | 2026-12-21 | 2026-12-22 | 145.1-145.10, C1-C14 (C2 next minor, C4 B.39, C8 R145.12, C13 to 181); PR #692 (`a7fccad7`)               |
 | 207  | 2026-12-21 | 2026-12-22 | 207.1-207.11 (C1 to 194, C3 to 213); merged via PR #691 (`a7f8e091`)                                      |
-| 218  | 2026-12-22 |            | Activated 2026-12-22; R218.1 (system startup files under injected bash) open                              |
+| 218  | 2026-12-22 |            | Activated 2026-12-22; R218.1 ruled (b): Task 219                                                          |
 
 ---
 
@@ -1021,7 +1022,7 @@ Update this section as tasks complete:
 - `Documents/LAYOUT_FORMAT.md` — Saved layout TOML format reference
 - `Documents/DECOUPLING_FRAMEWORK.md` — decision record for the egui main-window rewrite question (reopened, leaning against); not a plan document and not tracked in this file
 - `Documents/PLAN_VERSION_130.md` — v0.13.x "Kitty: Full Protocol Compliance" overview (audit, milestones, cross-milestone decisions)
-- `Documents/PLAN_VERSION_130_4.md` — v0.13.4 stubs (105, 142–145, 180, 181, 189, 193, 194, 196, 199–203, 207–218; kitty 1.0 watch 190–192); scope, lanes and 145 rulings 2026-12-21
+- `Documents/PLAN_VERSION_130_4.md` — v0.13.4 stubs (105, 142–145, 180, 181, 189, 193, 194, 196, 199–203, 207–219; kitty 1.0 watch 190–192); scope, lanes and 145 rulings 2026-12-21
 - `Documents/PLAN_VERSION_140.md` — v0.14.0 "Power-User Toolkit" (stubs, Tasks 78–83, 96)
 - `Documents/PLAN_VERSION_150.md` — v0.15.0 "Remote" (stub, Task 86)
 - `Documents/PLAN_VERSION_160.md` — v0.16.0 "Reach & Credibility" (stubs, Tasks 18, 88, 89, 91, 93)

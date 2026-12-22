@@ -33,7 +33,9 @@ entry 183.C13) and 215 (keep a scrolled-back view through output, from v0.13.2 e
 On 2026-12-22 the maintainer added Task 216 (hide a nightly older than the release on the
 website), after the v0.13.3 release showed v0.13.3's entries as unreleased, and Task 217
 (nightly fuzz keeps crash details), after issue #690's two crashes on `main` left no backtrace. Task 218 (shell tests isolated from the host's `/etc`) was added and
-activated on 2026-12-22, after the nix-darwin package build failed a bash marker test.
+activated on 2026-12-22, after the nix-darwin package build failed a bash marker test; its
+activation found that the injected bash reads no system startup file, and Task 219 was added
+the same day (R218.1).
 Every task is an enriched stub, decomposed at activation.
 
 ## Scope (maintainer, 2026-12-21)
@@ -57,7 +59,7 @@ code as it then exists.
 | B    | PTY                | 199                               | Also closes 197.C3 and 102.C42                     |
 | C    | Parser and render  | 196 → 144 → 200                   | 200 waits for Lane A's 194                         |
 | D    | GUI and policy     | 203 → 202 → 201 → 214 → 215 → 180 | 180 last: it rewrites the strip                    |
-| E    | Shell integration  | 145 → 181 → 211                   | One editor for the shell scripts                   |
+| E    | Shell integration  | 145 → 181 → 219 → 211             | One editor for the shell scripts                   |
 | F    | Infrastructure     | 217, 218, 208, 209, 210, 216      | 209 before Lane D reaches 202; 208 with maintainer |
 | —    | Maintainer         | 212                               | macOS run by the maintainer; no lane               |
 | —    | Blocked            | 105, 189                          | Windowing stack; see the stubs                     |
@@ -86,8 +88,9 @@ Why each lane is ordered as it is:
   Tasks 214 and 215 are independent of the strip and of each other; they run before 180 so
   the strip rewrite comes last.
 - **Lane E.** Task 181's mechanism may be a shell-integration hook. Running it after Task 145
-  keeps the shell scripts with one editor. Task 211 builds on the command-block model Task 145
-  changes.
+  keeps the shell scripts with one editor. Task 219 changes the bash script's startup and
+  follows 181 for the same reason; it needs Task 218's host-startup hook. Task 211 builds on
+  the command-block model Task 145 changes.
 - **Lane F.** The tasks share no code and may run in any order, except that Task 209
   lands before Lane D reaches Task 202. Task 217 runs first: it is small, and each nightly
   without it can lose another crash. Task 218 follows: it unblocks the downstream nix-darwin
@@ -135,6 +138,7 @@ Why each lane is ordered as it is:
 | 216 | Website: Hide a Stale Nightly             | v0.13.4   | S     | Stub        | 19; Lane F, after 208–210          |
 | 217 | Nightly Fuzz Keeps Crash Details          | v0.13.4   | S     | Stub        | 165, 195; Lane F, first            |
 | 218 | Shell Tests Isolated From the Host's /etc | v0.13.4   | S     | In progress | 145; Lane F, after 217             |
+| 219 | Bash Reads the System Startup Files       | v0.13.4   | M     | Stub        | 218; Lane E, after 181             |
 
 ---
 
@@ -2677,7 +2681,7 @@ overridden"; `NO_RCS` and `NO_GLOBAL_RCS` act only on the files after it).
 | `pane_teardown` bash `--norc --noprofile -i`      | none                                         | —                        | none          |
 | `pty.rs` `run_terminal` tests with `shell: None`  | not yet audited (default shell?)             | to audit                 | 218.2         |
 
-**Open question for the maintainer (blocks 218.1 onward).**
+**Maintainer ruling.**
 
 - **R218.1 — freminal's injected bash reads no system startup file (product).** freminal
   starts bash as `bash --posix` with `ENV=freminal-init.bash` (`pty.rs`, around line 857). In
@@ -2697,7 +2701,9 @@ overridden"; `NO_RCS` and `NO_GLOBAL_RCS` act only on the files after it).
   (a) keep the behaviour, record it as a decision, and Task 218 proceeds as decomposed below;
   (b) a product task (Lane E, after 181) makes the script mimic bash's system-file order, and
   Task 218's helpers gain a way to point that step at a fake system file; (c) (b) first, then
-  218.
+  218. **Ruled (maintainer, 2026-12-22): (b).** Task 218 proceeds as decomposed, and 218.3's
+  hook is designed so a later task can point the integration's own system-file step at the
+  same fake file. The product change is Task 219 (Lane E, after 181).
 
 ### Subtasks (Task 218)
 
@@ -2720,8 +2726,10 @@ verification, no commit (the task lead commits).
   nothing. Any other variable a startup file sets that a test depends on is reset the same
   way. No assertion changes. *Deliverable:* the completed table in this section and the diff.
 - **218.3 — Regression check that runs in `cargo xtask test`.** *Scope:* the two test modules
-  above. *Mechanism (proposed):* the helpers take a host-startup prologue that runs where the
-  host's file runs: the first lines of the bash rcfile (where `/etc/bashrc` has just finished)
+  above. *Mechanism (R218.1):* the helpers take a host-startup snippet, written to a file under
+  the test's temporary directory (one fake system file per shell) and sourced where the host's
+  file runs; the path is exposed so Task 219 can hand the same file to the integration's
+  system-file step. It runs: the first lines of the bash rcfile (where `/etc/bashrc` has just finished)
   and the start of the zsh and fish `-c` command (after `/etc/zshenv`). A test per helper runs
   a prologue that does what nix-darwin's set-environment does (`PATH` reset to a directory
   without the fixtures) and asserts the normal result. It fails on `39a4d1f0` (`_build` and the
@@ -2738,6 +2746,41 @@ verification, no commit (the task lead commits).
 (the sandboxed test suite); the NixOS guard reproduction passes; a spec review (bash, zsh and
 fish startup-file semantics) and an adversarial review, findings fixed or scheduled as
 `218.C<n>`.
+
+---
+
+## Task 219 — Bash Integration Reads the System Startup Files (stub, v0.13.4)
+
+**Goal.** With shell integration on, bash reads the system interactive and login startup files
+that the same bash would read without freminal.
+
+**Evidence (Task 218 activation, R218.1).** freminal starts bash as `bash --posix` with
+`ENV=freminal-init.bash`. In POSIX mode an interactive bash reads only `$ENV` (bash manual,
+"Bash Startup Files"), and the script sources only the user's dot files. strace of nixpkgs bash
+5.3: `bash --posix -i` and `bash --posix -l -i` with `ENV` set open only the `ENV` file;
+`bash --rcfile f -i` opens `/etc/bashrc`, `/etc/profile` (from NixOS's `/etc/bashrc`), then `f`.
+zsh and fish injection keep the system files.
+
+**Rule.** Determine the files from the bash manual and the distributions' bash builds, under
+the clean-room rule (`freminal-shell-integration`): kitty's and Ghostty's GPL bash scripts are
+not read.
+
+**Open questions (decide at activation).**
+
+- Which files the user's bash itself reads. `SYS_BASHRC` is a compile-time setting and
+  distributions differ: `/etc/bash.bashrc` on Debian, `/etc/bashrc` on Fedora and NixOS, and
+  Fedora's skeleton `~/.bashrc` sources `/etc/bashrc` itself, so it could run twice.
+- Login versus non-login: `/etc/profile` for a login shell, the system bashrc for an
+  interactive non-login one.
+- Avoiding double sourcing, both with dot files that source the system file and with system
+  files that guard themselves.
+
+**Depends on.** Task 218's host-startup hook (218.3): the marker tests point the
+integration's system-file step at the fake file, so they stay hermetic. Shell-script edits
+follow `freminal-shell-integration` (all three shells considered, version marker bumped); a
+user-visible change, so a changelog fragment.
+
+Decomposed at activation.
 
 ---
 

@@ -28,7 +28,7 @@ span milestones. Each milestone's tasks live in their own document:
 | v0.13.1   | Shipped-Protocol Conformance (heavy)       | 134–137, 152–159                                        | (retired — see DESIGN_DECISIONS.md)                   | Complete    |
 | v0.13.2   | Clipboard, Changelog & Website             | 19, 97, 160–179, 182–184                                | (retired — see DESIGN_DECISIONS.md)                   | Complete    |
 | v0.13.3   | New Protocols: Text Sizing, Transfer, Clip | 102–104, 133, 141, 146, 185–188, 195, 197, 198, 204–206 | (retired — see DESIGN_DECISIONS.md)                   | Complete    |
-| v0.13.4   | Drag & Drop                                | 105, 142–145, 180, 181, 189–194, 196, 199–203, 207–218  | `PLAN_VERSION_130_4.md`                               | Planned     |
+| v0.13.4   | Drag & Drop                                | 105, 142–145, 180, 181, 189–194, 196, 199–203, 207–219  | `PLAN_VERSION_130_4.md`                               | Planned     |
 
 **Tiered decomposition.** Per `plan-decomposition`, a task carries a full subtask breakdown
 only once its milestone is activated. Every v0.13.0 task was decomposed and is complete.
@@ -118,6 +118,7 @@ re-decomposed at activation.
 | 216 | Website: Hide a Stale Nightly               | v0.13.4   | S     | Stub        | 19; Lane F, after 208–210          |
 | 217 | Nightly Fuzz Keeps Crash Details            | v0.13.4   | S     | Stub        | 165, 195; Lane F, first            |
 | 218 | Shell Tests Isolated From the Host's /etc   | v0.13.4   | S     | In progress | 145; Lane F, after 217             |
+| 219 | Bash Reads the System Startup Files         | v0.13.4   | M     | Stub        | 218; Lane E, after 181             |
 
 **Numbering.** Task numbers here are **allocation order, not execution order**, following the
 freminal convention recorded in `MASTER_PLAN.md`. Milestones carry execution order. Tasks
