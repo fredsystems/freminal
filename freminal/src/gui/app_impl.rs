@@ -9301,6 +9301,7 @@ mod frameless_pass_tests {
     use crossbeam_channel::Receiver;
     use egui::ViewportCommand;
     use freminal_common::buffer_states::command_block::{CommandBlock, CommandBlockId};
+    use freminal_common::buffer_states::ftcs::MarkerKey;
     use freminal_common::buffer_states::row_number::RowNumber;
     use freminal_common::buffer_states::window_manipulation::WindowManipulation;
     use freminal_common::config::{Config, NotificationsConfig};
@@ -9734,7 +9735,7 @@ mod frameless_pass_tests {
         let executed = SystemTime::now();
         CommandBlock {
             id: CommandBlockId::next(),
-            fid: "t".to_owned(),
+            key: MarkerKey::freminal("t"),
             prompt_start_row: RowNumber::ZERO,
             command_start_row: Some(RowNumber::new(0)),
             output_start_row: Some(RowNumber::new(0)),

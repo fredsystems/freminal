@@ -692,6 +692,7 @@ mod tests {
         PendingViewportEffects, ViewportEffect, ViewportFacts, settle_frameless_effects,
     };
     use freminal_common::buffer_states::command_block::{CommandBlock, CommandBlockId};
+    use freminal_common::buffer_states::ftcs::MarkerKey;
     use freminal_common::buffer_states::osc99_notification::{
         Notification99Data, NotificationOccasion, NotificationUrgency, Osc99ActivationFocus,
         Osc99ActivationReporting, Osc99CloseReporting, Osc99Expiry, Osc99Sound,
@@ -806,7 +807,7 @@ mod tests {
         let executed = SystemTime::now();
         CommandBlock {
             id: CommandBlockId::next(),
-            fid: "t".to_owned(),
+            key: MarkerKey::freminal("t"),
             prompt_start_row: RowNumber::ZERO,
             command_start_row: Some(RowNumber::new(0)),
             output_start_row: Some(RowNumber::new(0)),

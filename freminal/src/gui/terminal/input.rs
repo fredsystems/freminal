@@ -2321,6 +2321,7 @@ mod fold_target_tests {
     use super::*;
     use freminal_common::buffer_states::command_block::{CommandBlock, CommandBlockId};
     use freminal_common::buffer_states::cursor::CursorPos;
+    use freminal_common::buffer_states::ftcs::MarkerKey;
     use std::sync::Arc;
     use std::time::SystemTime;
 
@@ -2334,7 +2335,7 @@ mod fold_target_tests {
     fn completed(id: u64, prompt: usize, end: usize) -> CommandBlock {
         CommandBlock {
             id: CommandBlockId(id),
-            fid: format!("test-{id}"),
+            key: MarkerKey::freminal(format!("test-{id}")),
             prompt_start_row: rn(prompt),
             command_start_row: Some(rn(prompt)),
             output_start_row: Some(rn(prompt + 1)),
@@ -2351,7 +2352,7 @@ mod fold_target_tests {
     fn running(id: u64, prompt: usize) -> CommandBlock {
         CommandBlock {
             id: CommandBlockId(id),
-            fid: format!("test-{id}"),
+            key: MarkerKey::freminal(format!("test-{id}")),
             prompt_start_row: rn(prompt),
             command_start_row: Some(rn(prompt)),
             output_start_row: Some(rn(prompt + 1)),
@@ -2648,6 +2649,7 @@ mod scroll_window_tests {
 
     use super::*;
     use freminal_common::buffer_states::command_block::{CommandBlock, CommandBlockId};
+    use freminal_common::buffer_states::ftcs::MarkerKey;
     use std::collections::HashSet;
     use std::sync::Arc;
     use std::time::SystemTime;
@@ -2661,7 +2663,7 @@ mod scroll_window_tests {
     fn completed(id: u64, prompt: usize, end: usize) -> CommandBlock {
         CommandBlock {
             id: CommandBlockId(id),
-            fid: format!("test-{id}"),
+            key: MarkerKey::freminal(format!("test-{id}")),
             prompt_start_row: rn(prompt),
             command_start_row: Some(rn(prompt)),
             output_start_row: Some(rn(prompt + 1)),
@@ -5656,6 +5658,7 @@ mod mouse_report_raw_path_tests {
 mod logical_row_seam_tests {
     use super::*;
     use freminal_common::buffer_states::command_block::CommandBlock;
+    use freminal_common::buffer_states::ftcs::MarkerKey;
     use freminal_common::buffer_states::modes::mouse::{MouseEncoding, MouseTrack};
     use std::time::SystemTime;
 
@@ -5889,7 +5892,7 @@ mod logical_row_seam_tests {
         let mut snap = snapshot_at_base(100);
         snap.command_blocks = std::sync::Arc::from(vec![CommandBlock {
             id: CommandBlockId::next(),
-            fid: "t".to_owned(),
+            key: MarkerKey::freminal("t"),
             prompt_start_row: RowNumber::new(102),
             command_start_row: Some(RowNumber::new(102)),
             output_start_row: Some(RowNumber::new(103)),

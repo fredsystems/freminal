@@ -739,6 +739,7 @@ mod tests {
         Osc99ControlRequest, Osc99EffectSink, Osc99Filter, Osc99IconPrime, Osc99Origin,
         apply_osc99_effects, osc99_toast_spec,
     };
+    use freminal_common::buffer_states::ftcs::MarkerKey;
     use freminal_common::buffer_states::osc99_notification::{
         NotificationUrgency, Osc99ActivationFocus, Osc99ActivationReporting, Osc99CloseReporting,
         Osc99Expiry, Osc99Sound,
@@ -1386,7 +1387,7 @@ mod tests {
         let executed = SystemTime::now();
         CommandBlock {
             id: CommandBlockId::next(),
-            fid: "t".to_owned(),
+            key: MarkerKey::freminal("t"),
             prompt_start_row: RowNumber::ZERO,
             command_start_row: Some(RowNumber::new(0)),
             output_start_row: Some(RowNumber::new(0)),
@@ -1436,7 +1437,7 @@ mod tests {
         use freminal_common::buffer_states::command_block::CommandBlockId;
         let running = CommandBlock {
             id: CommandBlockId::next(),
-            fid: "t".to_owned(),
+            key: MarkerKey::freminal("t"),
             prompt_start_row: RowNumber::ZERO,
             command_start_row: Some(RowNumber::new(0)),
             output_start_row: Some(RowNumber::new(0)),
@@ -1463,7 +1464,7 @@ mod tests {
         let started = SystemTime::now();
         let ctrl_c = CommandBlock {
             id: CommandBlockId::next(),
-            fid: "t".to_owned(),
+            key: MarkerKey::freminal("t"),
             prompt_start_row: RowNumber::ZERO,
             command_start_row: Some(RowNumber::new(0)),
             // No C marker: the user aborted before any command ran.
@@ -1548,7 +1549,7 @@ mod tests {
         let executed = SystemTime::now();
         CommandBlock {
             id: CommandBlockId::next(),
-            fid: "t".to_owned(),
+            key: MarkerKey::freminal("t"),
             prompt_start_row: RowNumber::ZERO,
             command_start_row: Some(RowNumber::new(0)),
             output_start_row: Some(RowNumber::new(0)),

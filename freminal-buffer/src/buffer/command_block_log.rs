@@ -7,7 +7,7 @@
 //!
 //! Every terminal snapshot carries the command blocks as an
 //! `Arc<[CommandBlock]>`. Building that slice clones every block, and each
-//! block owns heap `String`s (`fid`, `cwd`), so it costs O(blocks)
+//! block owns heap `String`s (the marker key's `aid`, `cwd`), so it costs O(blocks)
 //! allocations -- about 330 us at the 10 000-block cap -- whether or not a
 //! block changed, and blocks change only on OSC 133 events and when pruned.
 //! [`CommandBlockLog`] therefore stamps a [`CommandBlocksGeneration`] on every
@@ -160,10 +160,11 @@ impl Deref for CommandBlockLog {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use freminal_common::buffer_states::ftcs::MarkerKey;
     use freminal_common::buffer_states::row_number::RowNumber;
 
-    fn block(fid: &str) -> CommandBlock {
-        CommandBlock::new_running(RowNumber::ZERO, None, fid.to_owned())
+    fn block(aid: &str) -> CommandBlock {
+        CommandBlock::new_running(RowNumber::ZERO, None, MarkerKey::freminal(aid))
     }
 
     #[test]
@@ -210,11 +211,11 @@ mod tests {
         // Keeps everything but edits it: the contents differ, so must the
         // generation.
         log.retain_mut(|b| {
-            b.fid.push('!');
+            b.cwd = Some("edited".to_owned());
             true
         });
         assert_ne!(log.generation(), before);
-        assert_eq!(log.front().unwrap().fid, "a!");
+        assert_eq!(log.front().unwrap().cwd.as_deref(), Some("edited"));
     }
 
     #[test]

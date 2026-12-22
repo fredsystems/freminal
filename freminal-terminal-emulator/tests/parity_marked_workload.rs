@@ -119,7 +119,10 @@ fn marked_workload_records_prompt_rows_and_finished_command_blocks() {
         "every burst must open and close its own command block"
     );
     for (index, block) in snap.command_blocks.iter().enumerate() {
-        assert_eq!(block.fid, (index + 1).to_string());
+        assert_eq!(
+            block.key.aid.as_deref(),
+            Some((index + 1).to_string().as_str())
+        );
         assert!(block.command_start_row.is_some(), "B must be recorded");
         assert!(block.output_start_row.is_some(), "C must be recorded");
         assert!(block.end_row.is_some(), "D must finish the block");

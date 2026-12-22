@@ -417,11 +417,12 @@ impl super::FreminalGui {
 mod tests {
     use super::*;
     use freminal_common::buffer_states::command_block::CommandBlock;
+    use freminal_common::buffer_states::ftcs::MarkerKey;
     use freminal_common::buffer_states::row_number::RowNumber;
 
     /// A block in the `Running` state that has executed (saw `C`).
     fn running_executed() -> CommandBlock {
-        let mut b = CommandBlock::new_running(RowNumber::ZERO, None, "fid".to_owned());
+        let mut b = CommandBlock::new_running(RowNumber::ZERO, None, MarkerKey::freminal("fid"));
         b.output_start_row = Some(RowNumber::new(1));
         b.executed_at = Some(SystemTime::now());
         b
@@ -429,12 +430,12 @@ mod tests {
 
     /// A block that saw only `A` (prompt drawn, nothing executed).
     fn running_not_executed() -> CommandBlock {
-        CommandBlock::new_running(RowNumber::ZERO, None, "fid".to_owned())
+        CommandBlock::new_running(RowNumber::ZERO, None, MarkerKey::freminal("fid"))
     }
 
     /// A finished, successful block.
     fn finished_success() -> CommandBlock {
-        let mut b = CommandBlock::new_running(RowNumber::ZERO, None, "fid".to_owned());
+        let mut b = CommandBlock::new_running(RowNumber::ZERO, None, MarkerKey::freminal("fid"));
         b.output_start_row = Some(RowNumber::new(1));
         b.executed_at = Some(SystemTime::now());
         b.end_row = Some(RowNumber::new(2));

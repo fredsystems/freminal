@@ -1375,9 +1375,10 @@ mod tests {
         assert!(handler.buffer().command_blocks().is_empty());
     }
 
-    /// Completing a block by fid only closes the correct block.
+    /// A `D` closes the block with its key.  The second block is nested in the
+    /// first, so finishing it leaves the first running.
     #[test]
-    fn finish_by_correct_fid_only() {
+    fn finish_by_correct_key_only() {
         let mut handler = TerminalHandler::new(80, 24);
 
         handler.handle_osc(&AnsiOscType::Ftcs(FtcsMarker::PromptStart {
@@ -1389,19 +1390,19 @@ mod tests {
             kind: PromptKind::Initial,
         }));
 
-        // Finish "first" only.
+        // Finish "second" only.
         handler.handle_osc(&AnsiOscType::Ftcs(FtcsMarker::CommandFinished {
             status: FinishStatus::Code(0),
-            key: MarkerKey::freminal("first"),
+            key: MarkerKey::freminal("second"),
         }));
 
         let events = handler.drain_command_events();
         assert_eq!(events.len(), 1);
-        assert_eq!(events[0].fid, "first");
+        assert_eq!(events[0].key, MarkerKey::freminal("second"));
 
-        // "second" is still running.
+        // "first" is still running.
         assert_eq!(
-            handler.buffer().command_blocks()[1].status(),
+            handler.buffer().command_blocks()[0].status(),
             freminal_common::buffer_states::command_block::CommandStatus::Running
         );
     }

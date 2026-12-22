@@ -612,6 +612,7 @@ pub fn log_submit_failure(pane_id: PaneId, len: usize) {
 
 #[cfg(test)]
 mod tests {
+    use freminal_common::buffer_states::ftcs::MarkerKey;
     use std::sync::Arc;
     use std::time::{Duration, SystemTime};
 
@@ -667,7 +668,7 @@ mod tests {
     ) -> CommandBlock {
         CommandBlock {
             id: CommandBlockId::next(),
-            fid: "test".to_owned(),
+            key: MarkerKey::freminal("test"),
             prompt_start_row: rn(prompt_row),
             command_start_row: cmd_start.map(rn),
             output_start_row: output_start.map(rn),

@@ -26,9 +26,9 @@ use crate::io::GuiReply;
 
 /// Whether an OSC 133 `D` ended a command.
 ///
-/// A `D` ends a command when a block with its `fid` is open, or when it names
+/// A `D` ends a command when a block with its key is open, or when it names
 /// the command the shell started running (its `C`), even if scrollback
-/// eviction pruned that command's block meanwhile.  A `D` for an unknown `fid`
+/// eviction pruned that command's block meanwhile.  A `D` for an unknown key
 /// and the first prompt's `D` (no block, no command) are [`Self::NotClosed`].
 /// `TerminalState` reads it to decide on the input-reporting reset.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -391,7 +391,7 @@ impl TerminalHandler {
         let Some(key) = freminal_key(marker) else {
             return;
         };
-        let fid = key.aid.as_deref().unwrap_or_default();
+        let aid = key.aid.as_deref().unwrap_or_default();
         match marker {
             FtcsMarker::PromptStart { .. } | FtcsMarker::NewCommand { .. } => {
                 self.ftcs_state = FtcsState::InPrompt;
@@ -402,18 +402,18 @@ impl TerminalHandler {
                 // opens the new CommandBlock storage.
                 self.buffer.mark_prompt_row();
                 let cwd = self.current_working_directory().map(str::to_owned);
-                let _id = self.buffer.start_command_block(cwd, fid.to_owned());
+                let _id = self.buffer.start_command_block(cwd, key.clone());
             }
             FtcsMarker::CommandStart { .. } => {
                 self.ftcs_state = FtcsState::InCommand;
-                self.buffer.mark_command_start_row(fid);
+                self.buffer.mark_command_start_row(key);
             }
             FtcsMarker::OutputStart { .. } => {
                 self.ftcs_state = FtcsState::InOutput;
-                self.buffer.mark_output_start_row(fid);
+                self.buffer.mark_output_start_row(key);
                 // `C` means the command was executed; remember which one,
                 // since its block may be pruned before its `D` arrives.
-                self.running_command_fid = Some(fid.to_owned());
+                self.running_command_fid = Some(aid.to_owned());
             }
             FtcsMarker::CommandFinished { status, .. } => {
                 let exit_code = match status {
@@ -425,20 +425,18 @@ impl TerminalHandler {
                 // A `D` closes the command it names even when scrollback
                 // eviction pruned that command's block, so a command whose
                 // output outgrew the scrollback still counts as ended.  A `D`
-                // for another `fid` leaves the running command alone.
-                let ends_running_command = self.running_command_fid.as_deref() == Some(fid);
+                // for another identifier leaves the running command alone.
+                let ends_running_command = self.running_command_fid.as_deref() == Some(aid);
                 if ends_running_command {
                     self.running_command_fid = None;
                 }
-                let finished = self.buffer.finish_command_block(exit_code, fid);
-                self.last_command_block_closure = if finished.is_some() || ends_running_command {
+                let finished = self.buffer.finish_command_block(exit_code, key);
+                self.last_command_block_closure = if !finished.is_empty() || ends_running_command {
                     CommandBlockClosure::Closed
                 } else {
                     CommandBlockClosure::NotClosed
                 };
-                if let Some(block) = finished {
-                    self.pending_command_events.push(block);
-                }
+                self.pending_command_events.extend(finished);
             }
             // Never reached: these carry no key, so `freminal_key` is `None`.
             FtcsMarker::PromptProperty(_) | FtcsMarker::FreshLine | FtcsMarker::KittyPromptMark => {

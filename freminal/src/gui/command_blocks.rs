@@ -236,6 +236,7 @@ pub fn format_command_duration(d: Duration) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use freminal_common::buffer_states::ftcs::MarkerKey;
 
     #[test]
     fn sub_second_rounds_up_to_one() {
@@ -386,7 +387,7 @@ mod tests {
         let started = SystemTime::UNIX_EPOCH;
         CommandBlock {
             id: CommandBlockId::next(),
-            fid: "t".to_owned(),
+            key: MarkerKey::freminal("t"),
             prompt_start_row: rn(prompt_start),
             command_start_row: Some(rn(prompt_start)),
             output_start_row: Some(rn(prompt_start + 1)),
@@ -403,7 +404,7 @@ mod tests {
     fn running_block(prompt_start: usize) -> CommandBlock {
         CommandBlock {
             id: CommandBlockId::next(),
-            fid: "t".to_owned(),
+            key: MarkerKey::freminal("t"),
             prompt_start_row: rn(prompt_start),
             command_start_row: Some(rn(prompt_start)),
             output_start_row: Some(rn(prompt_start + 1)),

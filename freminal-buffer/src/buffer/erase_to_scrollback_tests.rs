@@ -12,7 +12,8 @@
 use std::sync::Arc;
 
 use freminal_common::buffer_states::{
-    cursor::StateColors, format_tag::FormatTag, modes::declrmm::Declrmm, tchar::TChar,
+    cursor::StateColors, format_tag::FormatTag, ftcs::MarkerKey, modes::declrmm::Declrmm,
+    tchar::TChar,
 };
 use freminal_common::{buffer_states::kitty_graphics::ImageUsageHint, colors::TerminalColor};
 
@@ -285,12 +286,12 @@ fn placement_that_scrolled_off_before_is_kept_too() {
 fn command_blocks_on_the_old_screen_are_kept() {
     let mut buf = Buffer::new(30, HEIGHT).with_scrollback_limit(50);
     buf.mark_prompt_row();
-    let _ = buf.start_command_block(None, "keep".to_owned());
+    let _ = buf.start_command_block(None, MarkerKey::freminal("keep"));
     line(&mut buf, "keep$ cmd");
-    buf.mark_command_start_row("keep");
-    buf.mark_output_start_row("keep");
+    buf.mark_command_start_row(&MarkerKey::freminal("keep"));
+    buf.mark_output_start_row(&MarkerKey::freminal("keep"));
     line(&mut buf, "keep out");
-    let _ = buf.finish_command_block(Some(0), "keep");
+    let _ = buf.finish_command_block(Some(0), &MarkerKey::freminal("keep"));
     let prompt = buf.command_blocks()[0].prompt_start_row;
 
     buf.erase_display_to_scrollback();

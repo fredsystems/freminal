@@ -1753,6 +1753,7 @@ pub fn pane_at_pos(layout: &[(PaneId, Rect)], pos: Point) -> Option<PaneId> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use freminal_common::buffer_states::ftcs::MarkerKey;
     use freminal_common::buffer_states::row_number::RowNumber;
 
     // ── should_focus_pane tests ───────────────────────────
@@ -2207,7 +2208,7 @@ mod tests {
             pane.push_recent_command(CommandBlock::new_running(
                 RowNumber::ZERO,
                 None,
-                String::new(),
+                MarkerKey::freminal(""),
             ));
         }
         assert_eq!(pane.recent_commands.len(), 5);
@@ -2220,7 +2221,7 @@ mod tests {
         let total = RECENT_COMMANDS_CAP + 10;
         let mut ids = Vec::with_capacity(total);
         for _ in 0..total {
-            let block = CommandBlock::new_running(RowNumber::ZERO, None, String::new());
+            let block = CommandBlock::new_running(RowNumber::ZERO, None, MarkerKey::freminal(""));
             ids.push(block.id);
             pane.push_recent_command(block);
         }
@@ -2250,7 +2251,7 @@ mod tests {
             pane.push_recent_command(CommandBlock::new_running(
                 RowNumber::ZERO,
                 None,
-                String::new(),
+                MarkerKey::freminal(""),
             ));
         }
         assert_eq!(pane.recent_commands.len(), RECENT_COMMANDS_CAP);
@@ -2258,7 +2259,7 @@ mod tests {
         pane.push_recent_command(CommandBlock::new_running(
             RowNumber::ZERO,
             None,
-            String::new(),
+            MarkerKey::freminal(""),
         ));
         assert_eq!(pane.recent_commands.len(), RECENT_COMMANDS_CAP);
     }
