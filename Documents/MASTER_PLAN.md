@@ -1014,7 +1014,7 @@ Update this section as tasks complete:
 | 216  | 2026-12-22 | 2026-12-22 | website PR #10 (`a824a598`)                                                                               |
 | 218  | 2026-12-22 | 2026-12-22 | 218.1-218.4, C1 to 219; R218.1 ruled (b), Task 219; merged via PR #694 (`04ab3c47`)                       |
 | 213  | 2026-12-22 |            | Activated 2026-12-22; 207.C3 and 213.C1 in scope                                                          |
-| 210  | 2026-12-22 |            | Activated 2026-12-22; Q210.1-Q210.6 open; 210.C1 (exit finalisation) in scope                             |
+| 210  | 2026-12-22 |            | 210.1-210.9, C1-C3 (C2 to maintainer, C3 to 234); R210.1-R210.6 ruled; PR pending                         |
 
 ---
 
