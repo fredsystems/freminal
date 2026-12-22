@@ -2577,8 +2577,8 @@ section and no nightly link; with `nightly-20261222` both are present.
 
 ## Task 217 — Nightly Fuzz Keeps Crash Details (stub, v0.13.4)
 
-**Goal.** Every crash the nightly fuzz run finds arrives with its panic message and backtrace,
-and its input reproduces on its own. Added on 2026-12-22 (maintainer). Lane F, first.
+**Goal.** Every crash the nightly fuzz run finds arrives with its panic message and backtrace.
+Added on 2026-12-22 (maintainer). Lane F, first.
 
 **Evidence (issue #690).** The nightly of 2026-12-22 fuzzed `main` at `60bc2fd2`. The
 `terminal_state` target reported two crashes: the run's crash counter went 0, 1, 2, and the
@@ -2590,18 +2590,13 @@ log shows two `ERROR: libFuzzer: deadly signal` lines. The cause is lost:
   (`.github/workflows/fuzz-nightly.yml`) never collects. The parent log has only the bare
   signal line. Reproduced locally: a known crash run with the nightly's flags writes the input
   but no backtrace to the parent's output.
-- **No reproduction.** More than 320 replays of the two inputs with the nightly's exact limits
-  (`-rss_limit_mb=2048 -malloc_limit_mb=2048 -timeout=25`, ASan and debug assertions), and at
-  stack sizes from 256 KB to 8 MB, on `main`, `60bc2fd2` and `v0.13.3`, did not crash.
-- **Likely cause of non-reproduction (unconfirmed).** `terminal_state` keeps process-global
-  counters between inputs: `image_store::NEXT_IMAGE_ID` and `NEXT_PLACEMENT_INSTANCE_ID`,
-  `placement_store::NEXT_GENERATION`, `command_block_log::NEXT_GENERATION` and
-  `command_block::NEXT_BLOCK_ID`. A long-lived worker reaches states that a single replay
-  does not.
+- **The crashes were real and deterministic.** Both inputs crash `main` at `a7fccad7` and
+  `v0.13.3` on a `debug_assert!` in `cells_vec_mut`, fixed as 213.C8.
 
-The same inputs crash Task 213's branch on a `debug_assert!` in `freminal-buffer/src/row.rs`.
-That is a separate bug in unmerged code, fixed in Task 213 before it merges; it does not
-explain the crashes on `main`.
+**Ruling (maintainer, 2026-12-22).** The earlier triage's clean replays were wrong, and a saved
+backtrace would have identified the crash at once. The process-global-counters theory is
+withdrawn, and with it the "make inputs independent" step; the task keeps the per-worker crash
+logs and the replay of new findings.
 
 **Proposed approach.**
 
@@ -2609,21 +2604,15 @@ explain the crashes on `main`.
    workers so their output reaches the job log. Upload it with the findings artifact.
 2. **Replay new findings immediately.** After the run, replay each new finding in stop mode
    (no fork) and put the panic and backtrace in the findings issue. When a replay does not
-   crash, say so in the issue: that finding needs earlier inputs.
-3. **Make inputs independent.** Either reset the process-global state the target touches
-   between inputs, or record the state with the finding. The counters exist so two stores can
-   never collide, so any reset is test-only and must not weaken that guarantee in production.
-   Decide at activation; `freminal-fuzz-coverage` applies.
+   crash, say so in the issue.
 
 **Open questions (decide at activation).**
 
 - Whether the replay step runs in the nightly job, or as a job triggered by its findings.
-- Whether the target resets global state or the reproducer records it.
 
 **Verification.** A deliberately crashing test target, run with the nightly's flags in CI or
-locally, produces an issue body containing the panic message and a backtrace. A finding that
-depends on earlier inputs is reported as not reproducing on its own. Then re-triage #690 from
-the next nightly that crashes; #690 stays open until then.
+locally, produces an issue body containing the panic message and a backtrace. A finding whose
+replay does not crash is reported as not reproducing.
 
 Decomposed at activation.
 
