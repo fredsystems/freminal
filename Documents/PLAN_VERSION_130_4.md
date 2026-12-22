@@ -717,6 +717,42 @@ ramp. Bell damage is unchanged.
 
 #### 144.11 — Benchmarks
 
+**Done (2026-12-22).** Compared against `97e2b0dd`.
+
+Emulator, callgrind (Ir in `run_workload`):
+
+| Mode | Base | New | Change |
+| ---------------- | ----------- | ----------- | ------ |
+| `ascii` | 284,666,901 | 285,466,906 | +0.28% |
+| `sgr` | 243,085,050 | 245,585,055 | +1.03% |
+| `osc_hyperlinks` | 52,621,851 | 52,911,856 | +0.55% |
+| `osc_prompts` | 107,815,766 | 108,625,771 | +0.75% |
+| `osc_colors` | 53,429,602 | 54,599,607 | +2.19% |
+| `snapshot` | 9,888,808 | 9,901,208 | +0.13% |
+| `osc21_mixed` | 18,232,910 | 31,397,363 | target |
+| `csi_hash` | 35,008,844 | 42,221,885 | target |
+
+- **`osc_colors` (+2.19%):** about 78 Ir per OSC sequence. `set_setting` and `reset_dynamic`
+  resolve the four content colours before and after a change, so a write that changes nothing
+  keeps the cached `Arc`. The shared `Skipped::log` adds an out-of-line call, and the rest is
+  inlining shuffle. It is under the 5% stop.
+- **Target modes:** `osc21_mixed` and `csi_hash` were dropped or unrouted in the base, so their
+  rise is the new work.
+
+Renderer, callgrind over one criterion `--test` pass of the same bench binary (Ir in the named
+function):
+
+| Function | Base | New | Change |
+| ---------------------------- | ----------- | ----------- | ------ |
+| `build_background_instances` | 12,985,084 | 12,975,509 | -0.07% |
+| `build_foreground_instances` | 189,564,567 | 189,747,647 | +0.10% |
+| `evaluate_frame_dirty_state` | 2,369 | 2,380 | +0.46% |
+| `decide_frame_damage` | 866 | 870 | +0.46% |
+
+Timed criterion runs over `instanced_*` (interleaved base/new, CPU PSI avg10 below 2 for the
+first pass) varied by -40% to +200% between passes on the same benchmark. They are too noisy to
+gate on, so the instruction counts above are the evidence.
+
 - **What:** Callgrind and timed before/after against the `97e2b0dd` base, per the execution
   model above. Record the numbers in the Done note.
 
