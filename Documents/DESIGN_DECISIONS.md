@@ -2360,9 +2360,11 @@ always a `u32`.
 
 ### Host files
 
-- **A marked `t=t` file is deleted whenever the open succeeded**, whatever the read's outcome
-  (kitty's behaviour); not when policy refuses before the open or the open fails. The one
-  exception is Windows when `DELETE` access is refused (below).
+- **Deleting a marked `t=t` file is attempted whenever the open succeeded**, whatever the read's
+  outcome (kitty's behaviour); not when policy refuses before the open or the open fails. The
+  attempt can fail and the file then stays: on Unix when `unlinkat` fails (for example the parent
+  directory is not writable) or the entry changed after the read, on Windows when `DELETE` access
+  is refused (below). A failed deletion is logged and does not affect the data already read.
 - **Windows** opens without delete-on-close (it cannot be withdrawn once the open succeeds),
   rejects a non-regular or reparse-point handle, requires `GetFinalPathNameByHandleW` to equal the
   canonical path exactly (case-sensitive on purpose: a false mismatch costs a refused read, a false
