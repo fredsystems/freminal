@@ -5,6 +5,7 @@
 
 use crate::{
     buffer_states::{
+        attribute_change_extent::AttributeChangeExtent,
         charset::{CharacterSet, CharsetSlot},
         mode::Mode,
         multi_cursor::MultiCursorCommand,
@@ -107,6 +108,23 @@ pub enum DecStatusQuery {
     DataIntegrity,
     /// `Ps = 85`: multiple-session status.
     MultiSession,
+}
+
+/// The four raw rectangle parameters of a DEC rectangle control, as sent.
+///
+/// Values are 1-based. A field is `None` when its parameter was absent or 0,
+/// which both mean the default; the buffer resolves the defaults against the
+/// screen, the origin mode and the margins.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct RectangleParams {
+    /// Top row (`Pt`).
+    pub top: Option<usize>,
+    /// Left column (`Pl`).
+    pub left: Option<usize>,
+    /// Bottom row (`Pb`).
+    pub bottom: Option<usize>,
+    /// Right column (`Pr`).
+    pub right: Option<usize>,
 }
 
 /// High-level actions produced by the ANSI/OSC parser.
@@ -320,6 +338,15 @@ pub enum TerminalOutput {
     /// `CSI > ... SP q` — a kitty multiple-cursors request: set or clear extra
     /// cursors, set the shared colour pair, or a query.
     MultiCursor(MultiCursorCommand),
+    /// DECCARA (`CSI Pt ; Pl ; Pb ; Pr ; Ps... $ r`): change the attributes of
+    /// the cells in `area` by applying `attributes` (SGR values, in order)
+    /// to each. An empty list means SGR 0.
+    ChangeAttributesInRectangle {
+        area: RectangleParams,
+        attributes: Vec<SelectGraphicRendition>,
+    },
+    /// DECSACE (`CSI Ps * x`): select which cells DECCARA changes.
+    SelectAttributeChangeExtent(AttributeChangeExtent),
 }
 
 // Inherently large: exhaustive `Display` impl for all `TerminalOutput` variants used in
@@ -458,6 +485,15 @@ impl std::fmt::Display for TerminalOutput {
             }
             Self::Enq => write!(f, "Enq"),
             Self::MultiCursor(command) => write!(f, "MultiCursor({command:?})"),
+            Self::ChangeAttributesInRectangle { area, attributes } => {
+                write!(
+                    f,
+                    "ChangeAttributesInRectangle(area={area:?}, attributes={attributes:?})"
+                )
+            }
+            Self::SelectAttributeChangeExtent(extent) => {
+                write!(f, "SelectAttributeChangeExtent({extent:?})")
+            }
         }
     }
 }
@@ -563,6 +599,45 @@ mod tests {
             crate::buffer_states::multi_cursor::MultiCursorQuery::Support,
         ));
         assert_eq!(output.to_string(), "MultiCursor(Query(Support))");
+    }
+
+    #[test]
+    fn display_change_attributes_in_rectangle() {
+        let output = TerminalOutput::ChangeAttributesInRectangle {
+            area: RectangleParams {
+                top: Some(2),
+                left: None,
+                bottom: Some(5),
+                right: Some(9),
+            },
+            attributes: vec![SelectGraphicRendition::Reset],
+        };
+        assert_eq!(
+            output.to_string(),
+            "ChangeAttributesInRectangle(area=RectangleParams { top: Some(2), left: None, bottom: Some(5), right: Some(9) }, attributes=[Reset])"
+        );
+    }
+
+    #[test]
+    fn display_select_attribute_change_extent() {
+        assert_eq!(
+            TerminalOutput::SelectAttributeChangeExtent(AttributeChangeExtent::Rectangle)
+                .to_string(),
+            "SelectAttributeChangeExtent(Rectangle)"
+        );
+        assert_eq!(
+            TerminalOutput::SelectAttributeChangeExtent(AttributeChangeExtent::Stream).to_string(),
+            "SelectAttributeChangeExtent(Stream)"
+        );
+    }
+
+    #[test]
+    fn rectangle_params_default_is_all_absent() {
+        let area = RectangleParams::default();
+        assert_eq!(area.top, None);
+        assert_eq!(area.left, None);
+        assert_eq!(area.bottom, None);
+        assert_eq!(area.right, None);
     }
 
     #[test]
