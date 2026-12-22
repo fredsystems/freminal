@@ -9,7 +9,9 @@ New whole-row blanks use default attributes (not BCE, matching kitty).
 With DECLRMM on, the column-confined fill takes only the current
 background. With DECLRMM on, nothing happens while the cursor is outside the
 left and right margins. Otherwise the cursor moves to the left margin (the
-first column when no margins are set).
+first column when no margins are set). When left and right margins are set, a
+wide character crossing a margin is cleared, both halves, on every line the
+insert touches.
 '''
 example = 'printf "\e[2L"'
 internal_notes = '''
@@ -23,6 +25,14 @@ outside the page margins"; xterm `InsertLine` returns unless the row is in the
 region and the column in the margins). When it acts the cursor goes to the left
 margin: ECMA-48 8.3.67 puts the active position on the line home position and
 xterm calls `set_cur_col(ScrnLeftMargin)`.
+
+Wide glyphs: with DECLRMM on, `blank_margin_straddlers` blanks (erase tag) a
+glyph crossing either margin on every row of the moved band.
+xterm's `scrollInMargins` repair loop (util.c)
+walks the rows `amount` lines away from every row of the region, the source
+rows plus up to `amount` rows outside it, so a row that only receives cells can
+keep a split character; freminal clears straddlers on every row of the region
+and on no row outside it.
 '''
 
 [[reference]]

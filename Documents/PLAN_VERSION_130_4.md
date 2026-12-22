@@ -95,36 +95,36 @@ Why each lane is ordered as it is:
 
 ## Tasks
 
-| #   | Task                                      | Milestone | Scope | Status    | Depends on                         |
-| --- | ----------------------------------------- | --------- | ----- | --------- | ---------------------------------- |
-| 142 | Unscroll (`CSI Ps + T`)                   | v0.13.4   | M     | Planned   | 128                                |
-| 143 | DECCARA / DECSACE                         | v0.13.4   | M     | Planned   | 128, 140                           |
-| 144 | Color Control (OSC 21) & Colour Stack     | v0.13.4   | L     | Planned   | 128, 129, 130, 132                 |
-| 145 | Kitty Shell-Integration Compatibility     | v0.13.4   | M     | Planned   | 129; R145.1, R145.2 ruled          |
-| 180 | Tab Groups and Tab Bar Revamp             | v0.13.4   | L     | Stub      | 97                                 |
-| 181 | Shell Prompt After Reset Terminal         | v0.13.4   | S     | Stub      | 170                                |
-| 105 | Kitty Drag & Drop (OSC 72)                | v0.13.4   | XL    | Planned   | 102, 133; windowing DnD capability |
-| 189 | Kitty Keyboard: Lock-State Bits           | v0.13.4   | S     | Stub      | 137; winit lock state              |
-| 199 | Wakeable PTY Reader                       | v0.13.4   | M     | Stub      | 197                                |
-| 200 | SGR Decoration Completion                 | v0.13.4   | L     | Stub      | 104, 140                           |
-| 201 | Program-Status Attention                  | v0.13.4   | M     | Stub      | 76, 186                            |
-| 202 | Kitty File Transmission Consent           | v0.13.4   | M     | Stub      | 133, 146, 148, 187                 |
-| 203 | Triple-Click Line Selection on Wide Words | v0.13.4   | S     | Stub      | 104                                |
-| 207 | Wide-Glyph Integrity Across Buffer Ops    | v0.13.4   | L     | Stub      | 104, 195                           |
-| 190 | Kitty 1.0 Input Protocols                 | v0.13.4   | L     | Tentative | kitty 1.0; 128–130, 141            |
-| 191 | Kitty 1.0 Text and Rendering              | v0.13.4   | XL    | Tentative | kitty 1.0; 104                     |
-| 192 | Kitty 1.0 Small Additions                 | v0.13.4   | M     | Tentative | kitty 1.0; 105, 135                |
-| 193 | Cluster and Block-Text Reclamation        | v0.13.4   | L     | Stub      | 104                                |
-| 194 | Pending-Wrap Cursor State                 | v0.13.4   | M     | Stub      | 104                                |
-| 196 | OSC Parser Bulk Terminator Scan           | v0.13.4   | M     | Stub      | 102                                |
-| 208 | Nix Binary Cache (Cachix)                 | v0.13.4   | S     | Stub      | None                               |
-| 209 | Website Config Reference (freminal side)  | v0.13.4   | M     | Stub      | 19                                 |
-| 210 | FREC Compression                          | v0.13.4   | M     | Stub      | 59                                 |
-| 211 | Click to Move the Cursor at a Prompt      | v0.13.4   | M     | Stub      | 145                                |
-| 212 | macOS Option-as-Alt Check (137.C17)       | v0.13.4   | S     | Stub      | 137, 152; maintainer macOS run     |
-| 213 | DECLRMM Full-Width Region Scroll          | v0.13.4   | M     | Stub      | 117, 177; Lane A after 207         |
-| 214 | OS Dark-Mode Preference as an Enum        | v0.13.4   | S     | Stub      | 52, 183                            |
-| 215 | Keep a Scrolled-Back View Through Output  | v0.13.4   | M     | Stub      | 159, 177; R215.1 ruled             |
+| #   | Task                                      | Milestone | Scope | Status      | Depends on                         |
+| --- | ----------------------------------------- | --------- | ----- | ----------- | ---------------------------------- |
+| 142 | Unscroll (`CSI Ps + T`)                   | v0.13.4   | M     | Planned     | 128                                |
+| 143 | DECCARA / DECSACE                         | v0.13.4   | M     | Planned     | 128, 140                           |
+| 144 | Color Control (OSC 21) & Colour Stack     | v0.13.4   | L     | Planned     | 128, 129, 130, 132                 |
+| 145 | Kitty Shell-Integration Compatibility     | v0.13.4   | M     | Planned     | 129; R145.1, R145.2 ruled          |
+| 180 | Tab Groups and Tab Bar Revamp             | v0.13.4   | L     | Stub        | 97                                 |
+| 181 | Shell Prompt After Reset Terminal         | v0.13.4   | S     | Stub        | 170                                |
+| 105 | Kitty Drag & Drop (OSC 72)                | v0.13.4   | XL    | Planned     | 102, 133; windowing DnD capability |
+| 189 | Kitty Keyboard: Lock-State Bits           | v0.13.4   | S     | Stub        | 137; winit lock state              |
+| 199 | Wakeable PTY Reader                       | v0.13.4   | M     | Stub        | 197                                |
+| 200 | SGR Decoration Completion                 | v0.13.4   | L     | Stub        | 104, 140                           |
+| 201 | Program-Status Attention                  | v0.13.4   | M     | Stub        | 76, 186                            |
+| 202 | Kitty File Transmission Consent           | v0.13.4   | M     | Stub        | 133, 146, 148, 187                 |
+| 203 | Triple-Click Line Selection on Wide Words | v0.13.4   | S     | Stub        | 104                                |
+| 207 | Wide-Glyph Integrity Across Buffer Ops    | v0.13.4   | L     | In progress | 104, 195                           |
+| 190 | Kitty 1.0 Input Protocols                 | v0.13.4   | L     | Tentative   | kitty 1.0; 128–130, 141            |
+| 191 | Kitty 1.0 Text and Rendering              | v0.13.4   | XL    | Tentative   | kitty 1.0; 104                     |
+| 192 | Kitty 1.0 Small Additions                 | v0.13.4   | M     | Tentative   | kitty 1.0; 105, 135                |
+| 193 | Cluster and Block-Text Reclamation        | v0.13.4   | L     | Stub        | 104                                |
+| 194 | Pending-Wrap Cursor State                 | v0.13.4   | M     | Stub        | 104                                |
+| 196 | OSC Parser Bulk Terminator Scan           | v0.13.4   | M     | Stub        | 102                                |
+| 208 | Nix Binary Cache (Cachix)                 | v0.13.4   | S     | Stub        | None                               |
+| 209 | Website Config Reference (freminal side)  | v0.13.4   | M     | Stub        | 19                                 |
+| 210 | FREC Compression                          | v0.13.4   | M     | Stub        | 59                                 |
+| 211 | Click to Move the Cursor at a Prompt      | v0.13.4   | M     | Stub        | 145                                |
+| 212 | macOS Option-as-Alt Check (137.C17)       | v0.13.4   | S     | Stub        | 137, 152; maintainer macOS run     |
+| 213 | DECLRMM Full-Width Region Scroll          | v0.13.4   | M     | Stub        | 117, 177; Lane A after 207         |
+| 214 | OS Dark-Mode Preference as an Enum        | v0.13.4   | S     | Stub        | 52, 183                            |
+| 215 | Keep a Scrolled-Back View Through Output  | v0.13.4   | M     | Stub        | 159, 177; R215.1 ruled             |
 
 ---
 
@@ -848,7 +848,7 @@ The conflict is in the file, not in the logic; whichever lands second resolves i
 
 ---
 
-## Task 207 — Wide-Glyph Integrity Across Buffer Operations (stub, v0.13.4)
+## Task 207 — Wide-Glyph Integrity Across Buffer Operations (v0.13.4; activated 2026-12-21)
 
 **Goal.** No buffer operation leaves half of a wide glyph behind: every continuation cell
 directly follows its head and every head keeps its continuation, so what is drawn matches the
@@ -874,7 +874,7 @@ Task 195 fixed the DECLRMM-limited ICH and DCH (195.C4, with the right-margin st
 R195.4: blank the whole glyph, both halves) and ECH under margins (195.C8); those set the
 conventions the rest should follow.
 
-**Order (decide details at activation).**
+**Order (from the stub).**
 
 1. Settle which shapes are legitimate in a stored row (trimmed trailing continuations,
    pending-wrap at the last column, a wide glyph at the last column with autowrap off) against
@@ -883,6 +883,633 @@ conventions the rest should follow.
    `freminal-bench-table` (text writes are the hottest path).
 3. Switch `multicell_ops`'s wide-glyph check from `WideGlyphRule::Skipped` to `Checked`; the
    400-input noise set and a 300 s run must be clean.
+
+### Task 207 — activation findings (2026-12-21, against `60bc2fd2`)
+
+**Method.** The 400 inputs are `noise(seed * 7919 + 1, 600)` for seeds 0–399, the generator
+`deterministic_noise_passes_every_oracle` uses for seeds 0–63. Each runs through
+`Session::with_wide_glyph_rule(header, WideGlyphRule::Checked)`. An input counts only when it
+also passes with the rule skipped. A run stops at its first failure, so the counts are first
+failures: a later class can hide behind an earlier one (the direct probes below cover that).
+The scratch harness was not committed.
+
+**Count today: 169 of 400** (Task 195 counted 166; the three extra follow from 195.17's review
+fixes, which changed what earlier operations leave). By the operation the check failed after:
+
+| Failure             | After                              | Count |
+| ------------------- | ---------------------------------- | ----- |
+| `HeadWithoutFiller` | Text (head then a narrow cell)     | 120   |
+| `HeadWithoutFiller` | Text (head then another head)      | 2     |
+| `HeadWithoutFiller` | Block (head then a narrow cell)    | 28    |
+| `HeadWithoutFiller` | Block (head then another head)     | 1     |
+| `HeadWithoutFiller` | ScrollUp, ScrollDown, ReverseIndex | 8     |
+| `HeadWithoutFiller` | InsertLines, DeleteLines           | 2     |
+| `OrphanFiller`      | EraseLine (6), EraseDisplay (1)    | 7     |
+| `OrphanFiller`      | InsertLines                        | 1     |
+
+**Root cause 1, 152 of the 169: trimming drops a trailing continuation.**
+`trim_trailing_blanks` (`freminal-buffer/src/row.rs`) pops every trailing cell whose text is a
+space with a default tag, and a `WideContinuation` is one. Six callers run it: ICH (both
+paths), DCH (both), ECH and EL 0. A row ending in `中` is stored as a bare head. The check
+allowed that shape ("a head may be the last stored cell"), but nothing else in the buffer
+does. The next write to the right finds no cell to clean up and pads the gap with a narrow
+blank. In insert mode, `中文` on a fresh row is ICH 2, `中`, ICH 2 (which trims the first
+continuation), `文`, and the row stores `W.W~`. The head draws two columns, the blank a third,
+and `文` lands one column right of where it is stored. With DECAWM off, the overflow is drawn at
+`limit - 2` over the trimmed column, so it misses the old head and stores `xWW~`. The margin
+scrolls and IL/DL pad the destination rows to the margin with narrow blanks, which gives the
+same shape. Making the trim stop at a continuation (an experiment, reverted) takes the count
+from 169 to 17, adds no failure under the other oracles, and breaks one existing test:
+`ich_that_leaves_the_glyph_room_keeps_it`, which asserts the trimmed shape.
+
+**The other 17 (with that experiment applied), three classes:**
+
+| Class                                                          | Inputs                               | Count |
+| -------------------------------------------------------------- | ------------------------------------ | ----- |
+| EL 1 / ED 1 ending on a head leaves its continuation           | 1, 112, 133, 147, 230, 291, 323, 379 | 8     |
+| Unlimited ICH on a continuation, or pushing a head to the edge | 49, 127, 186, 264, 300               | 5     |
+| DECLRMM line moves split a glyph straddling a margin           | 5, 232, 271, 273                     | 4     |
+
+Seeds 49 (an insert-mode block opening its columns with ICH), 127 (insert-mode text with the
+cursor on a continuation) and 264 (insert-mode text on a DECDHL row) are the ICH class
+reached through IRM.
+
+**Direct probes** (10×4 buffer, the rule checked, trim experiment applied), for classes a
+first failure can hide:
+
+- **ECH** starting on a continuation (`a中b`, ECH 1 at column 2) leaves an orphan head. ECH
+  ending inside a glyph is already handled.
+- **EL 0 / ED 0** starting on a continuation leaves the head as the last stored cell. That
+  passed only through the "may be trimmed" exemption, and it is a real bug: the head still
+  draws over the erased column.
+- **EL 1 / ED 1** ending on a head leave its continuation.
+- **ICH (unlimited)** on a continuation splits the glyph.
+- **Text:** a wide cluster whose second column lands on another glyph's head (`ab中`, CUP to
+  column 1, `文`) orphans that glyph's continuation (`xW~~`). The write's continuation loop
+  cleans up a block under its second column but not a wide head. **This is the text-write hot
+  path.**
+- **SU, SD, IL, DL** with DECLRMM orphan the inside half of a glyph straddling either margin.
+- **Already correct:** DCH (both paths; see Q207.1 for the semantics), attach (VS16 widening
+  before a head and at the last column, VS15 narrowing), a narrow write over either half, a
+  resize that cuts a glyph on the alternate screen, a width-changing reflow, a DECDWL row, and
+  DECAWM-off overflow.
+
+**Stored-row shapes settled.** None of the stub's candidate shapes is legitimate:
+
+- **Trimmed trailing continuation:** not legitimate (Q207.2). It is the source of root cause 1.
+- **Pending wrap at the last column:** the cursor is at `x == width` (or `right + 1`), and the
+  row holds its last glyph whole. No special shape is stored.
+- **Wide glyph at the last column with DECAWM off:** it is drawn at `limit - 2`, whole
+  (`insert_text_no_auto_wrap_wide_with_one_column_left_covers_last_two`).
+- **Head in the last column:** never legitimate. A cluster that does not fit is left over or
+  drawn at `limit - 2`, a non-reflowing resize blanks a glyph it cuts, and a glyph that ICH
+  pushes there is blanked (R195.4).
+
+So the check's rule becomes: every continuation directly follows a head and every head is
+directly followed by its continuation, with no exception. The "last stored cell" exemption was
+the artefact the stub suspected: it hid the EL 0 / ED 0 bug and the trimmed shape that
+root cause 1 turns into `W.W~`.
+
+**Not reproduced:** orphan continuations after attaching marks or selectors (the stub's second
+class). None remains once the trim keeps continuations, and the attach probes pass. 207.3 keeps
+two attach cases as guards.
+
+**Semantics sources read (2026-12-21).** xterm (`ThomasDickey/xterm-snapshots`, master):
+`util.c` `DamagedCells`, `ClearRight` (ECH, EL 0, and ED 0 through `ClearBelow`), `ClearLeft`
+(EL 1, and ED 1 through `ClearAbove`), `InsertChar` (`RepairInsertChar`), `DeleteChar` and
+`scrollInMargins`; `screen.c`, the rectangle-fill straddle repair. kitty (`kovidgoyal/kitty`,
+master), `kitty/screen.c` `screen_insert_characters`, `remove_characters`,
+`screen_erase_characters` and `screen_erase_in_line`, read only as a tie-breaker (clean room,
+`freminal-kitty-protocol-work`). What they say:
+
+- **ECH, EL 0, ED 0:** `ClearRight` widens the erase to whole glyphs at both ends. A cursor on a
+  continuation blanks its head too.
+- **EL 1, ED 1:** `ClearLeft` blanks the continuation of a head under the cursor.
+- **ICH:** with the cursor on a continuation, xterm blanks the glyph from its head through the
+  cursor column, then inserts at the cursor column. A glyph the shift cuts at the edge is
+  blanked. kitty's `nuke_split_multicell_char_at_left_boundary` does the same.
+- **DCH:** xterm blanks the glyph the cursor is inside and any glyph the deleted range ends
+  inside, then deletes exactly `n` columns from the cursor column. kitty blanks the incomplete
+  characters the shift leaves, with the same result.
+- **Margin scrolls:** `scrollInMargins` blanks a glyph straddling the left or right margin
+  (both halves) before the cells move, on the rows it reads from.
+
+### Rulings (maintainer, 2026-12-21)
+
+All four questions below were ruled as recommended:
+
+- **R207.1 (Q207.1 = (a)):** ICH and DCH follow xterm and kitty: the cut glyph is blanked and
+  exactly `n` columns shift from the cursor column; the eight listed tests are reversed.
+- **R207.2 (Q207.2 = (a)):** glyph pairs are always stored whole; the trim never drops a
+  continuation and the check has no exemption.
+- **R207.3 (Q207.3 = (a)):** a margin-confined line move blanks straddlers on every row it
+  touches, with the erase tag.
+- **R207.4 (Q207.4 = (a)):** `WideGlyphRule` and its constructors are deleted; the rule is always
+  checked.
+
+### Questions for the maintainer (Task 207)
+
+- **Q207.1 — ICH and DCH at a glyph they cut.** Today freminal "backs up" when the cursor is on
+  a continuation. ICH inserts before the head and the glyph moves whole. DCH deletes the whole
+  glyph, and DCH on a head takes its continuation with it, so DCH `n` can remove `n + 1`
+  columns. This is in both the margin-limited path (195.C4) and the unlimited DCH. xterm and
+  kitty agree on something else: blank the glyph that is cut, then shift exactly `n` columns at
+  the cursor column. On `a中b` (columns 0–3):
+
+  - DCH 1 at column 2: xterm and kitty give `a b`; freminal gives `ab`.
+  - DCH 1 at column 1: xterm and kitty give `a b`; freminal gives `ab`.
+  - ICH 1 at column 2: xterm and kitty blank `中`, then insert at column 2; freminal inserts
+    before `中` and moves it whole.
+
+  The options:
+
+  - *(a)* Follow xterm and kitty in both paths, and in the unlimited ICH, which today splits
+    the glyph. This reverses the 195.C4 behaviour and these tests:
+    - `row.rs`: `ich_on_a_continuation_inserts_before_the_glyph`,
+      `dch_on_a_continuation_deletes_the_whole_glyph`,
+      `dch_on_a_head_takes_the_continuation_with_it`,
+      `delete_cells_at_on_continuation_backs_up_to_head`,
+      `delete_cells_at_on_head_deletes_full_wide_char`;
+    - `buffer/lines.rs`: `ich_on_a_continuation_with_margins_keeps_the_glyph_whole`,
+      `dch_on_a_wide_head_with_margins_removes_the_whole_glyph`;
+    - `buffer/mod.rs`: `dch_wide_head`.
+
+    The `csi-ich` and `csi-dch` notes change too.
+  - *(b)* Keep freminal's back-up, and give the unlimited ICH the limited path's back-up so
+    the two agree. 207.7 is then withdrawn.
+
+  **Recommendation: (a).** Both reference implementations agree, and an application tracks
+  columns: DCH `n` removing `n + 1` columns leaves the rest of its line one column away from
+  where it thinks it is. R195.4 (blank a straddler whole) is already this rule at the margins,
+  and the left-margin case (`dch_on_a_filler_at_the_left_margin_blanks_the_head_outside_it`)
+  already behaves like xterm.
+- **Q207.2 — The stored-row invariant.**
+  - *(a)* Strict pairs: `trim_trailing_blanks` never pops a `WideContinuation`, and the check
+    drops the "head may be the last stored cell" exemption.
+  - *(b)* Keep a trimmed continuation legal, and make every path that extends a row past a
+    bare head store the continuation again. That is the text write's pad, the blank
+    `resize`s in ICH, ECH and `place_multicell_block`, the margin-scroll destination pad, and
+    more.
+
+  **Recommendation: (a).** It is one condition in one helper that the text path never calls.
+  It removes 152 of the 169 failures, and it makes the invariant checkable without exceptions.
+  The cost is one more stored cell on a row that ends in a wide glyph. `Cell` and `Row` do not
+  change size.
+- **Q207.3 — Margin-confined line moves and a glyph straddling a margin.** xterm's
+  `scrollInMargins` blanks the straddler whole, but only on the rows it copies from. A
+  destination row that is never a source (the top `n` rows of a scroll up) keeps the outside
+  half while its inside half is overwritten, so xterm itself can show a split glyph there.
+  - *(a)* Blank every straddler on every row of the region the move writes or reads, before the
+    cells move, with the erase tag (as R195.4 does for ICH and DCH).
+  - *(b)* Copy xterm exactly: source rows only.
+
+  **Recommendation: (a).** It is the only option that meets the task's goal. It differs from
+  xterm only where xterm leaves a broken glyph.
+- **Q207.4 — `WideGlyphRule` once the rule is on.**
+  - *(a)* Delete the enum, `Oracles::with_wide_glyph_rule` and `Session::with_wide_glyph_rule`,
+    and check the rule always, like every other oracle.
+  - *(b)* Keep it, defaulting to `Checked`.
+
+  **Recommendation: (a).** A `Skipped` variant nothing uses is dead configuration in a test
+  harness.
+
+### Execution model (Task 207)
+
+Strictly sequential, one implementer at a time, in `/home/fred/GitHub/freminal-207` on
+`task-207/wide-glyph-integrity`. Each subtask is committed with the suite green before the
+next starts, and each gets its own benchmark gate (`freminal-bench-table`, "Gate rules"). 207.3
+goes first because it removes most of the noise, so every later count measures one class.
+
+Every fix subtask's Done note records the 400-input first-failure count after it. That count
+comes from a scratch harness that is not committed; 207.9 commits the 400 set as a test.
+
+**Benchmark base.** An archive of `60bc2fd2` (the branch point).
+
+- **Callgrind:** the driver at `/tmp/opencode/irdrv195b` (binary `irdrv104`) has its `base`
+  crate repointed to that archive when Phase 2 starts. Its edit modes run on an all-`x` screen
+  and never reach a wide-glyph branch, so before 207.3 the driver gains `*_w` modes. These are
+  driver-only and never committed. They fill the screen with `中` (a glyph at every even
+  column) before the same operations: `ich_w`, `dch_w`, `ech_w`, `el0_w`, `el1_w`, `ed0_w`,
+  `ed1_w`, `cjk_over` (CJK text written one column off over a CJK screen), and `su_mw`,
+  `sd_mw`, `il_mw`, `dl_mw`. The four margin modes use `?69h` with `CSI 2;99 s` on 100
+  columns, so a glyph straddles both margins.
+- **Ir gate against base:** above +2% is explained in the Done note; above +5% is a stop.
+- **Timed runs:** pinned with `taskset -c 10` and `setarch -R`, with PSI `some avg10` below 2.
+
+**Fuzzing decision.** `multicell_ops` reaches every operation here directly through
+`Buffer`. Text writes and insert mode go through the driver as the handler does. No capability
+gate applies. The oracle is the wide-glyph rule, checked after every operation from 207.9 on.
+
+### Subtasks (Task 207)
+
+#### 207.1 — Audit: legitimate row shapes and failure classes (READ-ONLY)
+
+**Done (2026-12-21, at activation).** See "activation findings" above: the counts, the root
+cause, the three remaining classes, the probes, the settled shapes and the sources read. The
+rule for the check is R207.2: strict pairs, no exemption.
+
+#### 207.2 — Benchmark for line edits over wide glyphs
+
+**Done (2026-12-21).** Group `bench_wide_line_edits` (8 IDs) and its catalog row. Base
+`before_207` captured on an archive of `60bc2fd2` with the file copied in (machine under load,
+CPU PSI `avg60` about 15: timed gates use interleaved base/HEAD runs, callgrind is primary).
+
+- **Scope:** `freminal-buffer/benches/buffer_row_bench.rs`;
+  `.opencode/skills/freminal-bench-table/SKILL.md` (one row in the `buffer_row_bench.rs`
+  table).
+- **What:** a new group, `bench_wide_line_edits`, defined by `bench_wide_line_edits`.
+  - **Fixture:** a 120×40 `Buffer`, every row filled with 60 `中` (each row with one
+    `insert_text` and a CR LF), built in untimed setup (`iter_batched`, `LargeInput`).
+  - **Timed unit:** the operation applied once at a fixed odd column (on a continuation) of
+    each of the 40 rows.
+  - **IDs:** `ich_on_continuation` (ICH 3), `dch_on_continuation` (DCH 3),
+    `ech_from_continuation` (ECH 5), `el0_from_continuation`, `el1_to_head` (cursor on a
+    head), `text_over_offset` (`文文文文` written at an odd column), `su_margins_straddle` and
+    `sd_margins_straddle` (DECLRMM on, margins 2–119 one-based, SU or SD by 1 over the whole
+    screen).
+  - **API:** public `Buffer` API that exists on `60bc2fd2` only (`set_cursor_pos`,
+    `insert_spaces`, `delete_chars`, `erase_chars`, `erase_line_to_end`,
+    `erase_line_to_beginning`, `insert_text`, `set_declrmm`, `set_left_right_margins`,
+    `scroll_region_up_n`, `scroll_region_down_n`), so the same file runs on base and on HEAD.
+- **Deliverable:** the group and its catalog row. A base capture is saved as `before_207` from
+  the archive with the file copied in.
+- **Verification:** `cargo bench -p freminal-buffer --bench buffer_row_bench -- bench_wide_line_edits`
+  on base and HEAD; `cargo xtask test`;
+  `cargo clippy --workspace --all-targets --all-features -- -D warnings`.
+- **Prohibitions:** no production code; do not touch other benchmark groups; do not start
+  207.3.
+- **Stop:** report the files changed and the base numbers.
+
+#### 207.3 — Rows keep a trailing continuation
+
+**Done (2026-12-21).** The trim stops at a continuation; nine tests that fail first, two
+guards, the reproducer `insert_mode_wide_pair_continuation` and the changelog fragment.
+400-input count: **17** (as predicted). Callgrind against base: every gated mode within
+±0.4% except `el0` +3.07% and `el0_w` +3.50% (explained: the one role test per trailing blank
+EL 0 pops, about 2.7 Ir per popped cell inside `Row::clear_from`, which now inlines the trim)
+and `dch_w` −2.90%, `il_mw` −5.38% (fewer cells re-padded). Criterion runs were taken at CPU
+PSI `avg10` 20–35 (other lanes building) and are not usable as a gate; Ir is the gate of record.
+
+- **Scope:** `freminal-buffer/src/row.rs` (`trim_trailing_blanks` and tests),
+  `freminal-buffer/src/buffer/mod.rs` (tests only), `fuzz/regressions/multicell_ops/` (one new
+  input), `fuzz/src/multicell_ops/tests.rs` (one test),
+  `changelog.d/wide-characters-kept-whole.toml` (new).
+- **What (Q207.2 (a)):** `trim_trailing_blanks` stops at a cell whose role is
+  `CellRole::WideContinuation`, whatever its text and tag. The doc comment says why: a
+  continuation is half of the glyph before it, not a blank. Nothing else changes.
+- **Tests (each fails before the change):**
+  - A trailing `中` keeps its continuation after each of the six trimming callers:
+    `insert_spaces_at`, `insert_spaces_at_with_right_limit`, `erase_cells_at`, `clear_from`,
+    `delete_cells_at` and `delete_cells_at_with_right_limit`, each acting right of the glyph.
+  - `ich_that_leaves_the_glyph_room_keeps_it` reversed: the shape is `__AW~` and the
+    continuation is stored.
+  - `Buffer`: insert mode (ICH by the cluster's width, then the cluster, as the handler does)
+    writing `中文` on an empty row stores `中`, continuation, `文`, continuation.
+  - The same with DECAWM off on a 4-column row and `a👩🇺👩` stores only whole pairs.
+  - Two guards that pass before and after: VS16 widening a cell before a head, and at the last
+    column.
+- **Fuzz:** a minimised input that decodes to insert mode then `Text("中文")` goes in
+  `fuzz/regressions/multicell_ops/`, with a `tests.rs` test that runs it with the rule checked
+  (the pattern of `the_wide_glyph_rule_holds_after_dch_with_margins_on_a_wide_glyph`).
+- **Changelog:** a new `fixed` fragment in area `terminal`. Wide characters written after an
+  insert, or in insert mode, are no longer drawn a column away from where they are stored.
+  207.4–207.8 extend its `details`.
+- **Gates:**
+  - Callgrind: `ich`, `dch`, `ech`, `el0`, `ed0`, `ich_m`, `dch_m`, `ech_m` and every `*_w`
+    mode.
+  - Criterion: `bench_wide_line_edits`, `bench_erase_display`, `bench_erase_display_full`,
+    `bench_cursor_ops`.
+  - Memory per row grows by at most one cell, for a row ending in a wide glyph.
+    `size_of::<Cell>()` and `size_of::<Row>()` do not change.
+- **Verification:** `cargo xtask test`; clippy as above; `cargo fmt --all -- --check`;
+  `nix develop .#fuzz --command cargo xtask fuzz-replay`.
+- **Prohibitions:** do not touch the oracle's rule or `WideGlyphRule` (207.9); fix no other
+  class; do not start 207.4.
+- **Stop:** report the files changed, the gate numbers and the 400-input count (17 expected).
+
+#### 207.4 — A wide glyph written over another glyph's head
+
+**Done (2026-12-21).** The continuation loop sends a `WideHead` (and, as before, a block) at
+the new glyph's second column through `cleanup_wide_overwrite_in`; four tests (three fail
+first, one guard) and the reproducer `wide_write_over_second_column_head`. 400-input count:
+**17** (this class is never a first failure in the set; the direct probe found it). Callgrind:
+`ascii` +0.00%, `cjk` +0.30%, `emoji` +0.07%, `combining` +0.00%, `decdwl` −0.27%, `cjk_over`
++0.11%. Criterion and `render_terminal_text_bursty` not usable as gates (CPU PSI `avg10` 15–30);
+Ir is the gate of record.
+
+- **Scope:** `freminal-buffer/src/row.rs` (`insert_clusters_with_limit`, its continuation
+  loop, tests), `freminal-buffer/src/buffer/mod.rs` (tests), `fuzz/regressions/multicell_ops/`
+  and `fuzz/src/multicell_ops/tests.rs` (one input and its test), the 207.3 changelog
+  fragment.
+- **What:** in the loop that writes a wide cluster's continuation, a `WideHead` at `idx` has its
+  trailing continuations blanked to default blanks before the continuation is written, as the
+  `WideHead` arm of `cleanup_wide_overwrite_in` does. The `Multicell` handling there is
+  unchanged. Only a cluster wider than one column reaches the loop, so the narrow fast path
+  pays nothing.
+- **Tests (each fails first):**
+  - Row: `ab中`, then `文` at column 1, stores `a`, `文`, its continuation and a blank, with no
+    continuation at column 3.
+  - `Buffer`: the same through `insert_clusters` after `set_cursor_pos`.
+  - DECAWM off: a wide overflow drawn at `limit - 2` whose second column is the head of a
+    glyph that straddles `limit` is checked whole (a guard if R195.4 already blanks it).
+- **Gates (text writes are the hottest path):**
+  - Callgrind: `ascii`, `cjk`, `emoji`, `combining`, `decdwl`, `cjk_over`.
+  - Criterion, `buffer_row_bench`: `buffer_insert_large_line`, `buffer_insert_chunks`,
+    `bench_insert_with_color_changes`, `softwrap_heavy`, `bench_cursor_ops`,
+    `bench_wide_line_edits/text_over_offset`.
+  - Criterion, `buffer_benches`: `bench_parse_plain_text`, `bench_parse_cup_writes`,
+    `bench_insert_text_over_images`, and `bench_flood_pipeline` on both IDs.
+  - `render_terminal_text_bursty`, read from alternated direct runs of the bench binary.
+- **Verification:** as 207.3.
+- **Prohibitions:** no change to the narrow fast path; do not start 207.5.
+- **Stop:** report the files changed, the gate numbers and the 400-input count.
+
+#### 207.5 — ECH, EL and ED blank whole glyphs at their edges
+
+**Done (2026-12-21).** ECH, EL 0 and ED 0 starting on a continuation blank its head; EL 1 and
+ED 1 ending on a head blank its continuation; the placement spans go through
+`Buffer::glyph_aligned_span` (now shared with `erase.rs`). Row and `Buffer` tests (13 fail
+first, one guard) and reproducers `el_1_through_wide_head` and `ech_from_wide_continuation`;
+EL 0 from a continuation passes the oracle before the fix (the exemption 207.9 removes), so it
+is covered by the unit tests. 400-input count: **9**. Callgrind against base: `el0` +3.62%
+cumulative (+0.55% over 207.3: the O(1) head check and the span), `el0_w` +2.56%, every other
+erase mode within +0.8%.
+
+- **Scope:** `freminal-buffer/src/row.rs` (`erase_cells_at`, `clear_from`, `clear_to`, tests),
+  `freminal-buffer/src/buffer/erase.rs` (placement spans, tests), fuzz regression and test,
+  the changelog fragment.
+- **What (xterm `ClearRight` and `ClearLeft`; no open semantics):**
+  - ECH, EL 0, and ED 0's cursor row: a cursor on a continuation blanks that glyph's head too,
+    with the same erase tag. ECH's existing extension at its far end is kept.
+  - EL 1, and ED 1's cursor row: a cursor on a head blanks its continuation too, with the erase
+    tag.
+  - The span each passes to `clear_images_overwritten_by_text` or
+    `delete_overwritten_placements` widens to the cells it blanks (`Buffer::glyph_aligned_span`,
+    as ICH and DCH use). EL 1 and ED 1 already pass whole rows.
+  - R195.2 stands: ECH ignores the margins.
+  - A pending-wrap cursor (`x == width` or `right + 1`) is not touched: that is Task 194
+    (195.C9).
+- **Tests (each fails first):** each of the five cases on `a中b`, at the row and `Buffer`
+  levels. A widened blank carries the erase tag's background (BCE). A sixel or iTerm2
+  placement over the blanked head is deleted.
+- **Gates:** callgrind `ech`, `ech_m`, `el0`, `el1`, `ed0`, `ed1` and their `*_w`; criterion
+  `bench_erase_display`, `bench_erase_display_full`, `bench_erase_display_bce`, and
+  `bench_wide_line_edits` (`ech_from_continuation`, `el0_from_continuation`, `el1_to_head`).
+- **Verification:** as 207.3.
+- **Prohibitions:** no pending-wrap handling; do not start 207.6.
+- **Stop:** report the files changed, the gate numbers and the 400-input count.
+
+#### 207.6 — ICH at a glyph it cuts
+
+**Done (2026-12-21).** Both ICH paths share `blank_glyphs_cut_before_insert` (the glyph the
+cursor is inside and the limit straddler) and `blank_head_cut_off_at_limit` (a head the shift
+leaves in the last column); the blanks go in at the cursor column. The limited path no longer
+reads a left limit, so its parameter is removed. Three tests reversed, eleven new (two guards),
+reproducers `ich_on_wide_continuation` and `ich_pushes_wide_head_to_last_column`. 400-input
+count: **4** (only the margin-scroll class). Callgrind: `ich` +0.59%, `ich_m` +0.08%, `ich_w`
++1.16%.
+
+- **Scope:** `freminal-buffer/src/row.rs` (`insert_spaces_at`,
+  `insert_spaces_at_with_right_limit`, the shared helpers `glyph_start_within_margin`,
+  `blank_glyph_split_at` and `head_of_continuation`, tests),
+  `freminal-buffer/src/buffer/lines.rs` (`insert_spaces` placement span, tests),
+  `freminal-buffer/src/buffer/mod.rs` (ICH placement tests), fuzz regression and test, the
+  changelog fragment.
+- **What, under Q207.1 (a):**
+  - A cursor on a continuation blanks that glyph (head and continuation, erase tag); the blanks
+    then go in at the cursor column.
+  - A glyph the shift cuts at the right edge or limit (head left in the last column,
+    continuation discarded) is blanked, and so is one straddling the limit before the shift
+    (R195.4, unchanged).
+  - The left-margin straddler keeps its current rule, which is already this one.
+  - The unlimited and limited paths share one helper for the cut-glyph step.
+  - **Under (b) instead:** the unlimited path backs up to the head as the limited path does.
+- **Tests:**
+  - Reverse the ICH tests Q207.1 lists.
+  - New: unlimited ICH on a continuation; unlimited ICH pushing a head into the last column; an
+    insert-mode wide write after a cut (seed 127's shape); and an insert-mode block whose
+    opening pushes a head into the last column (seed 49's shape).
+  - The placement over a blanked head is deleted.
+- **Gates:** callgrind `ich`, `ich_m`, `ich_w`; criterion
+  `bench_wide_line_edits/ich_on_continuation`.
+- **Verification:** as 207.3.
+- **Prohibitions:** no pending-wrap handling (Task 194); do not start 207.7.
+- **Stop:** report the files changed, the gate numbers and the 400-input count.
+
+#### 207.7 — DCH at a glyph it cuts
+
+**Done (2026-12-21).** Both DCH paths blank the glyph the cursor is inside
+(`blank_glyph_containing`) and one the range ends inside, then delete exactly `n` columns;
+`glyph_start_within_margin` and the limited path's left limit are removed. Six tests reversed
+(plus one each in `tests/erase_bce_tests.rs` and `tests/stored_widths.rs` that asserted the old
+column count), new row, `Buffer` and placement tests; reproducer `dch_on_wide_head` (passes the
+structural oracle either way; the column count is pinned by the unit tests). 400-input count:
+**4**. Callgrind: `dch` −0.61%, `dch_m` −0.80%, `dch_w` −1.27%.
+
+- **Scope:** `freminal-buffer/src/row.rs` (`delete_cells_at`,
+  `delete_cells_at_with_right_limit`, tests), `freminal-buffer/src/buffer/lines.rs` (tests),
+  `freminal-buffer/src/buffer/mod.rs` (tests), the changelog fragment.
+- **What, under Q207.1 (a):** the glyph the cursor is inside (on its head or its continuation)
+  and a glyph the deleted range ends inside are blanked with the erase tag, then exactly `n`
+  columns are deleted from the cursor column. The right-limit straddler (R195.4) and the
+  left-margin straddler keep their rules. The placement span stays glyph-aligned. **Under (b)
+  instead:** withdrawn (the number is kept).
+- **Tests:** reverse the DCH tests Q207.1 lists. `a中b`: DCH 1 at column 1 gives `a b`, DCH 1
+  at column 2 gives `a b`, DCH 2 at column 0 gives a blank then `b`; the same with margins.
+- **Gates:** callgrind `dch`, `dch_m`, `dch_w`; criterion
+  `bench_wide_line_edits/dch_on_continuation`.
+- **Verification:** as 207.3.
+- **Prohibitions:** no pending-wrap handling (Task 194); do not start 207.8.
+- **Stop:** report the files changed, the gate numbers and the 400-input count.
+
+#### 207.8 — Margin-confined line moves blank straddling glyphs
+
+**Done (2026-12-21).** `Buffer::blank_margin_straddlers` runs before any cell moves in both
+column-confined scrolls (the only DECLRMM line-move paths: SU, SD, IL, DL, LF/IND/RI/NEL at a
+margin, the autowrap scroll) and in the equivalence tests' reference shifts. It blanks a glyph
+across either margin with the erase tag and deletes placements over exactly the outside cell it
+blanked (a first version widened the band for every row and deleted untouched placements;
+fixed in review with a test). Ten tests in `buffer/margin_scroll_wide_tests.rs` (seven fail
+first, three guards), reproducers `margin_su_through_left_straddler` and
+`margin_ri_through_right_straddler`. 400-input count: **0**. Callgrind: `su_m`, `sd_m`, `il_m`,
+`dl_m` +0.25%; `*_mw` +0.57% to +0.85%; `lf_region`, `ri_region` +0.01%.
+
+- **Scope:** `freminal-buffer/src/buffer/scroll.rs` (`scroll_slice_up_columns`,
+  `scroll_slice_down_columns`), a new test module
+  `freminal-buffer/src/buffer/margin_scroll_wide_tests.rs` (registered in `buffer/mod.rs`),
+  fuzz regression and test, the changelog fragment.
+- **What, under Q207.3 (a):**
+  - Before the cells move, on every row from `first` to `last`, a glyph straddling the left
+    margin (continuation at `left`) or the right margin (continuation at `right + 1`) is
+    blanked whole with the erase tag.
+  - Placements over a blanked straddler are deleted, as DCH deletes the one over its right
+    straddler.
+  - Every DECLRMM line move goes through these two functions: SU, SD, IL, DL, and
+    LF/IND/RI/NEL at a margin, including the autowrap scroll.
+- **Tests (each fails first):** SU, SD, IL, DL and RI, each with a left and a right straddler,
+  on a source row and on a destination-only row; the erase tag's background; block marks
+  unchanged.
+- **Gates:**
+  - Callgrind: `su_m`, `sd_m`, `il_m`, `dl_m` and their `*_mw`.
+  - Criterion: `bench_region_scroll_declrmm`, `bench_region_scroll`, and
+    `bench_wide_line_edits` (`su_margins_straddle`, `sd_margins_straddle`).
+- **Verification:** as 207.3.
+- **Prohibitions:** no change to the scroll without DECLRMM; do not start 207.9.
+- **Stop:** report the files changed, the gate numbers and the 400-input count (0 expected).
+
+#### 207.9 — The wide-glyph rule on in `multicell_ops`
+
+**Done (2026-12-21).** `WideGlyphRule` and both constructors are deleted; `check_wide_glyphs`
+has no exemption and runs after every operation; the noise test runs all 400 seeds (about 4 s);
+the ten per-reproducer tests fold into one that checks each input's decoded operations (the
+replay of every regression input under every oracle already covers the rule); the README's
+oracle column names the rule. `fuzz-replay`: every target ok (`multicell_ops` 57 inputs).
+300 s run pinned to one core: 252,440 runs, `cov` 10240, `ft` 43624, exec/s 2,427 at its peak
+and 838 at the end (the corpus grew to 4,072 inputs), **no findings**.
+
+- **Scope:** `fuzz/src/multicell_ops/oracles.rs`, `driver.rs`, `mod.rs`, `tests.rs`; and
+  `fuzz/README.md` if it names the rule.
+- **What:**
+  - `check_wide_glyphs` drops the `may_be_trimmed` exemption.
+  - Under Q207.4 (a): delete `WideGlyphRule`, `Oracles::with_wide_glyph_rule` and
+    `Session::with_wide_glyph_rule`, and check the rule after every operation. Under (b): make
+    `Checked` the default.
+  - The module and oracle doc comments state the strict rule.
+  - `deterministic_noise_passes_every_oracle` runs seeds 0–399.
+  - The per-reproducer `Checked` tests from 207.3–207.8 fold into
+    `every_regression_input_passes_every_oracle`.
+- **Tests:** "a head as the last stored cell fails" (reversing the second half of
+  `a_filler_after_its_head_passes_and_a_trimmed_filler_does_too`); the existing oracle unit
+  tests.
+- **Verification:**
+  - `nix develop .#fuzz --command cargo xtask fuzz-replay`.
+  - A 300 s pinned run (`nix develop .#fuzz --command cargo xtask fuzz multicell_ops --time 300`)
+    is clean. The Done note records exec/s, `cov`, `ft` and findings.
+  - A finding is a new `207.CN` entry, fixed with its reproducer before this subtask is
+    committed.
+- **Prohibitions:** no production change beyond a finding's own cleanup entry.
+- **Stop:** report the run figures.
+
+#### 207.10 — Escape-sequence reference data
+
+**Done (2026-12-21).** The nine CSI entries, IND, RI and NEL, and `concepts/text-and-width.md`
+state what happens to a cut wide character, with the xterm (and agreeing kitty) functions in
+`internal_notes` and the deliberate difference from `scrollInMargins` recorded. `vt check`,
+`lint-markdown` and `site-data` pass; the generated coverage and gaps files are unchanged.
+
+- **Scope:**
+  - `docs/vt/sequences/csi/`: `csi-ich.toml`, `csi-dch.toml`, `csi-ech.toml`, `csi-el.toml`,
+    `csi-ed.toml`, `csi-su.toml`, `csi-sd.toml`, `csi-il.toml`, `csi-dl.toml`.
+  - `docs/vt/sequences/c1/`: `c1-ind.toml`, `c1-ri.toml`, `c1-nel.toml`.
+  - `docs/vt/concepts/text-and-width.md`, and the generated files `cargo xtask vt` writes.
+- **What (`freminal-escape-sequence-docs`):** each entry's `description` states what happens
+  to a wide character the operation cuts. Its `internal_notes` cite the xterm function, and
+  kitty where it agrees. Notes this task makes untrue are corrected: the ICH note's "the glyph
+  moves whole" and "xterm leaves an orphan half" under Q207.1 (a).
+- **Verification:** `cargo xtask vt check`; `cargo xtask lint-markdown`.
+- **Stop:** report the files changed.
+
+#### 207.11 — Final gates and reviews
+
+**Done (2026-12-21).** Every gate above passes on `dea4662d` and again after the review fixes.
+Two reviews: spec conformance (R1–R4) and adversarial (R1–R8). The fixes are in `d7eb711b`.
+Three cleanup entries came out of them: 207.C1 goes to Task 194, 207.C2 is fixed here, and
+207.C3 goes to Task 213.
+
+- **Gates:** every Phase 2 gate in the activation brief: `cargo xtask test`, clippy, fmt,
+  machete, `cargo deny check`, `check-windows`, `check-macos`, `check-docs`, `lint-markdown`,
+  `changelog check`, `vt check`, `nix build .#freminal -L --no-link`, `fuzz-replay`.
+- **Reviews:** a spec-conformance `reviewer` (the sources above against each changed
+  operation) and an adversarial `reviewer` over the whole branch diff. Every finding is fixed
+  or becomes a numbered `207.CN` entry. Then the PR body, which records the fuzzing decision.
+
+### Cleanup entries (Task 207)
+
+- **207.C1 — The attributes of a displaced glyph half.**
+  - **Surface:** `Row::cleanup_wide_overwrite_in` (`freminal-buffer/src/row.rs`), the `WideHead`
+    and `WideContinuation` arms. A write over one half of a wide glyph blanks the other half with
+    `FormatTag::default()`. That covers narrow writes over either half and, since 207.4, a wide
+    write whose second column lands on a head.
+  - **Impact:** xterm's `ScrnWriteText` (`screen.c`) turns the displaced half into a space and
+    keeps that cell's attributes. In freminal the cell loses its background, so a coloured row
+    shows a default-background gap where xterm shows the row's colour. Which cells are blanked
+    already matches xterm; only the attributes differ. Found in the 207.11 spec review (R4).
+    The behaviour predates the task: 207.4 only reuses the existing rule.
+  - **Scope of fix:** the two arms, plus tests on a coloured row for narrow and wide writes over
+    either half.
+  - **Approach:** first read kitty's overwrite path (`screen.c`, `nuke_multicell_char_at` and
+    the code around it) as a tie-breaker. If kitty agrees with xterm, keep the displaced cell's
+    tag and replace only its text and role. If kitty disagrees, raise it as a question.
+  - **Verification:** the new tests fail first. The text-write callgrind modes `ascii`, `cjk`,
+    `emoji`, `combining` and `cjk_over` stay within the gate, because this arm is on the narrow
+    path.
+  - **Scheduling:** Task 194, next in Lane A. It works on the same text-write path at the last
+    column, and this needs a semantics check this task's rulings do not cover.
+- **207.C2 — Timed benchmark gates on a quiet machine.**
+  - **Surface:** the Criterion gates listed for 207.3, 207.4, 207.5, 207.6 and 207.8, and
+    `render_terminal_text_bursty`.
+  - **Impact:** every timed run in this task was at CPU PSI `avg10` 15–40, with other lanes
+    building, so none is usable. Callgrind Ir is the gate of record: the text path is within
+    ±0.30% and line edits within +3.62% (`el0`, explained in 207.3).
+  - **Approach:** interleaved base/HEAD runs of the two bench binaries (base: an archive of
+    `60bc2fd2` with this branch's `buffer_row_bench.rs` copied in), pinned with
+    `taskset -c 10 setarch -R`, at PSI `some avg10` below 2. Cover `bench_wide_line_edits`,
+    the 207.4 list and the erase and region-scroll groups.
+  - **Verification:** no group regresses by more than 15% (`performance-benchmarks`).
+  - **Status: fixed in this task (2026-12-21).**
+    - **First pass:** three alternating rounds of the gated groups. Half the base rounds ran at
+      PSI 40–46. Using the fastest run per ID, five IDs showed +17% to +37%.
+    - **Re-run of those IDs:** five alternating rounds, each started only at PSI `avg10` below 2
+      (0.4–1.9 measured). Median changes against base:
+      - `erase_display_to_scrollback`: +0.7%, −8.7% and +6.6%;
+      - `insert_chunks_1000_mixed`: +0.9%;
+      - `insert_chunks_1000_emoji_zwj_flags`: +8.0% (fastest run +2.6%; callgrind `emoji`
+        +0.07%);
+      - `ech_from_continuation`: +12.3%, and `el0_from_continuation`: +8.8%. These two are the
+        fixed operations on the case they fix: they blank one more cell and keep a continuation
+        they used to drop.
+    - Callgrind for `edsb` and `edsb80` is −0.00% and +0.01%.
+    - In the first pass, every other gated ID was between −11% and +5%.
+    - No ID regresses past 15%.
+- **207.C3 — IL and DL on the bottom row of the scroll region do nothing.**
+  - **Surface:** the `first >= last` early return in `scroll_slice_up`, `scroll_slice_down`,
+    `scroll_slice_up_columns` and `scroll_slice_down_columns`
+    (`freminal-buffer/src/buffer/scroll.rs`). `column_scroll_up_invalid_range_is_noop`
+    (`buffer/mod.rs`) pins that no-op.
+  - **Impact:** with the cursor on the region's bottom row, IL 1 and DL 1 leave that row
+    unchanged, with or without DECLRMM. xterm's `InsertLine` and `DeleteLine` (`util.c`) clamp
+    `amount` to `bot_marg - cur_row + 1` (1 there), and `ScrnInsertLine` / `ScrnDeleteLine`
+    then clear that line, within the margins when they are set. Found in the 207.11
+    adversarial review (R4), and confirmed against xterm's source. It predates the task.
+  - **Scope of fix:** the four functions, or their IL/DL callers when `first == last`. Other
+    callers (SU, SD, the region-confined LF) must keep their behaviour on a one-row region.
+    Check that too against xterm's `xtermScroll` and `scrollInMargins` before changing it.
+  - **Verification:** IL and DL at the bottom row, with and without margins, clear the row with
+    the erase tag (tests fail first). The `il`, `dl`, `il_m` and `dl_m` callgrind modes stay
+    within the gate. `multicell_ops` still passes.
+  - **Scheduling:** Task 213 (DECLRMM full-width region scroll), next in Lane A, which reworks
+    the same IL/DL and region-scroll paths (`scroll.rs`, `lines.rs`). It is outside 207's
+    subject, which is wide glyphs.
+
+### Cross-lane notes (Task 207)
+
+- **Task 194 (next in Lane A).** 207 owns what happens to a glyph that ICH, DCH or ECH cut:
+  the `Row` functions and the placement spans the `Buffer` callers pass. 207 touches no case
+  where the cursor holds a pending wrap (`x == width` or `x == right + 1`), adds no test there,
+  and leaves `wrap_bounds_at` and `last_wrap_column` alone. 194 maps a pending-wrap cursor to
+  the last column and calls the same `Row` functions, so it inherits 207's glyph rule without
+  touching it. In particular, under Q207.1 (a), DCH at the last column on a continuation
+  blanks the head and deletes one column. 195.C9's ECH case (erase from the last column
+  written) is 194's.
+- **Task 143 (DECCARA).** xterm's rectangle fill repairs a glyph the rectangle's edge cuts
+  (`screen.c`). DECCARA changes only attributes, but a rectangle edge through a glyph still
+  needs a rule: both halves or neither. 143 decides it at activation.
+- **Task 142 (unscroll).** It moves rows through the scroll paths 207.8 fixes, and is checked
+  by the rule from 207.9 on.
+- **Task 200 (Lane C)** waits for Lane A's `Cell` changes. 207 changes neither `Cell` nor `Row`
+  in size or layout.
+- **Task 203 (Lane D)** reads the rows 207 fixes (selection on wide words). There is no file
+  overlap.
 
 ---
 

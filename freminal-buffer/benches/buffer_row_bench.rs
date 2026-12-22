@@ -2263,6 +2263,131 @@ fn bench_region_scroll_declrmm(c: &mut Criterion) {
 }
 
 // ---------------------------------------------------------------
+// Benchmark: line edits over wide glyphs
+// ---------------------------------------------------------------
+
+/// Columns of the wide-glyph screen.
+const WIDE_COLS: usize = 120;
+/// Rows of the wide-glyph screen.
+const WIDE_ROWS: usize = 40;
+/// Odd column: the continuation cell of the wide glyph whose head is column 20.
+const WIDE_ODD_COLUMN: usize = 21;
+
+/// A 120x40 screen whose every row holds 60 wide glyphs (`中`), so every even
+/// column is a head and every odd column a continuation. Built untimed.
+fn wide_glyph_buffer() -> Buffer {
+    let row: Vec<TChar> = TChar::from_str_lossy(&"中".repeat(60), &mut ClusterTable::new());
+    let mut buf = Buffer::new(WIDE_COLS, WIDE_ROWS);
+    for y in 0..WIDE_ROWS {
+        buf.insert_text(&row);
+        if y + 1 < WIDE_ROWS {
+            buf.handle_cr();
+            buf.handle_lf();
+        }
+    }
+    buf
+}
+
+/// A line edit applied to the row under the cursor.
+type WideRowOp = Box<dyn Fn(&mut Buffer)>;
+
+/// Run `op` once on each screen row with the cursor at `column`.
+fn apply_on_every_row(buf: &mut Buffer, column: usize, op: impl Fn(&mut Buffer)) {
+    for y in 0..WIDE_ROWS {
+        buf.set_cursor_pos(Some(column), Some(y));
+        op(buf);
+    }
+}
+
+// IDs: one per operation. Each times the operation once on each of the 40
+// rows of a full 120x40 CJK screen, at an odd (continuation) column unless the
+// ID says otherwise; the `su_`/`sd_` IDs time one whole-screen scroll between
+// DECLRMM margins that split a wide glyph.
+fn bench_wide_line_edits(c: &mut Criterion) {
+    let over: Vec<TChar> = TChar::from_str_lossy("文文文文", &mut ClusterTable::new());
+
+    let mut group = c.benchmark_group("bench_wide_line_edits");
+
+    let per_row_ops: [(&str, usize, WideRowOp); 6] = [
+        (
+            "ich_on_continuation",
+            WIDE_ODD_COLUMN,
+            Box::new(|buf| buf.insert_spaces(3)),
+        ),
+        (
+            "dch_on_continuation",
+            WIDE_ODD_COLUMN,
+            Box::new(|buf| buf.delete_chars(3)),
+        ),
+        (
+            "ech_from_continuation",
+            WIDE_ODD_COLUMN,
+            Box::new(|buf| buf.erase_chars(5)),
+        ),
+        (
+            "el0_from_continuation",
+            WIDE_ODD_COLUMN,
+            Box::new(Buffer::erase_line_to_end),
+        ),
+        (
+            "el1_to_head",
+            WIDE_ODD_COLUMN - 1,
+            Box::new(Buffer::erase_line_to_beginning),
+        ),
+        (
+            "text_over_offset",
+            WIDE_ODD_COLUMN,
+            Box::new(move |buf| buf.insert_text(&over)),
+        ),
+    ];
+
+    for (id, column, op) in &per_row_ops {
+        group.bench_function(*id, |b| {
+            b.iter_batched(
+                wide_glyph_buffer,
+                |mut buf| {
+                    apply_on_every_row(&mut buf, *column, op);
+                    std::hint::black_box(buf)
+                },
+                BatchSize::LargeInput,
+            );
+        });
+    }
+
+    // Margins from column 2 to 119 (1-based) cut the glyphs at both edges.
+    let margined = || {
+        let mut buf = wide_glyph_buffer();
+        buf.set_declrmm(Declrmm::Enabled);
+        buf.set_left_right_margins(2, WIDE_COLS - 1);
+        buf
+    };
+
+    group.bench_function("su_margins_straddle", |b| {
+        b.iter_batched(
+            margined,
+            |mut buf| {
+                buf.scroll_region_up_n(1);
+                std::hint::black_box(buf)
+            },
+            BatchSize::LargeInput,
+        );
+    });
+
+    group.bench_function("sd_margins_straddle", |b| {
+        b.iter_batched(
+            margined,
+            |mut buf| {
+                buf.scroll_region_down_n(1);
+                std::hint::black_box(buf)
+            },
+            BatchSize::LargeInput,
+        );
+    });
+
+    group.finish();
+}
+
+// ---------------------------------------------------------------
 // Criterion bootstrap
 // ---------------------------------------------------------------
 criterion_group!(
@@ -2283,6 +2408,7 @@ criterion_group!(
         bench_lf_heavy,
         bench_region_scroll,
         bench_region_scroll_declrmm,
+        bench_wide_line_edits,
         bench_lf_flatten_at_capacity,
         bench_lf_batch_then_flatten_at_capacity,
         bench_erase_display,
