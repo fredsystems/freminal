@@ -104,7 +104,7 @@ re-decomposed at activation.
 | 199 | Wakeable PTY Reader                         | v0.13.4   | M     | Complete    | 197                                |
 | 200 | SGR Decoration Completion                   | v0.13.4   | L     | Stub        | 104, 140                           |
 | 201 | Program-Status Attention                    | v0.13.4   | M     | Stub        | 76, 186                            |
-| 202 | Kitty File Transmission Consent             | v0.13.4   | M     | Stub        | 133, 146, 148, 187                 |
+| 202 | Kitty File Transmission Consent             | v0.13.4   | M     | In progress | 133, 146, 148, 187                 |
 | 203 | Triple-Click Line Selection on Wide Words   | v0.13.4   | S     | Stub        | 104                                |
 | 207 | Wide-Glyph Integrity Across Buffer Ops      | v0.13.4   | L     | Complete    | 104, 195                           |
 | 208 | Nix Binary Cache (Cachix)                   | v0.13.4   | S     | Stub        | None                               |
