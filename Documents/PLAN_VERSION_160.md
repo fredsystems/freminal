@@ -9,23 +9,48 @@
 
 Close the credibility gaps that block adoption by specific user populations: CJK / IME
 users, accessibility users, users evaluating freminal against their existing terminal, and
-users who hit crashes. None glamorous; all high-leverage for growing the user base.
+users who hit crashes, and users who never hear about a new release. None glamorous; all
+high-leverage for growing the user base.
 
-Depends on v0.8.0 (and Task 19 for crash reporting's server side).
+Depends on v0.8.0, and on Task 19 (complete) for the update feed Task 18 reads.
 
 ---
 
 ## Task Summary
 
-| #   | Feature                            | Scope  | Status | Depends On |
-| --- | ---------------------------------- | ------ | ------ | ---------- |
-| 88  | IME / CJK Input Support            | Large  | Stub   | v0.8.0     |
-| 89  | Accessibility Hooks (AT-SPI, NSA)  | Large  | Stub   | v0.8.0     |
-| 91  | Crash Reporting (opt-in)           | Medium | Stub   | Task 19    |
-| 93  | Config Import from Other Terminals | Medium | Stub   | None       |
+| #   | Feature                            | Scope  | Status | Depends On     |
+| --- | ---------------------------------- | ------ | ------ | -------------- |
+| 18  | Client-Side Update Mechanism       | Medium | Stub   | Tasks 2, 3, 19 |
+| 88  | IME / CJK Input Support            | Large  | Stub   | v0.8.0         |
+| 89  | Accessibility Hooks (AT-SPI, NSA)  | Large  | Stub   | v0.8.0         |
+| 91  | Crash Reporting (opt-in)           | Medium | Stub   | Task 19        |
+| 93  | Config Import from Other Terminals | Medium | Stub   | None           |
 
-Task 88 absorbs `FUTURE_PLANS.md` item B.8. **Task 90 (Windows Platform Quality Pass) and
-Task 92 (Terminfo Self-Install) were dropped** — see `MASTER_PLAN.md` "Dropped Tasks".
+Task 88 absorbs `FUTURE_PLANS.md` item B.8. Task 18 moved here from the unversioned backlog on
+2026-12-21, once Task 19 had published the feed it reads. **Task 90 (Windows Platform Quality
+Pass) and Task 92 (Terminfo Self-Install) were dropped** — see `MASTER_PLAN.md` "Dropped
+Tasks".
+
+---
+
+## Task 18 — Client-Side Update Mechanism
+
+A background check of the static feed `https://freminal.com/v1/latest.json`, a menu-bar
+indicator when a newer stable release exists, and a dialog that downloads the right asset and
+shows install instructions for how freminal was installed. Nix and home-manager installs never
+check. Reach: users on the AppImage, `.deb`, macOS `.app`, Windows and raw-binary installs, who
+otherwise learn of a release only by looking.
+
+The design, the feed contract the website publishes, and what the release workflow already
+provides are in `PLAN_18_UPDATE_MECHANISM.md`, which stays as this task's detail document: it
+predates this stub and carries the feed contract and the update-specific design that would
+otherwise crowd this version plan. Its subtask list is historical and is re-decomposed at
+activation against the code as it then exists.
+
+Open questions (decide at activation): an HTTP client that fits the dependency rules
+(`rust-best-practices`, `cargo deny`); the exact `latest.json` fields, reconciled with the
+website's generator; whether raw binaries are compressed in the release (the one release-side
+change still open); and where the update indicator lives in the chrome.
 
 ---
 
@@ -47,6 +72,20 @@ pure-text path (`CSI 0;;<cps>u` under kitty flags 8 and 16, raw UTF-8 under flag
 legacy); this task routes IME commits to it and adds the vectors U11–U15 on the real IME path
 (`Event::Ime`; Task 137 cleanup entry 137.C7).
 
+Also absorbs v0.13.1 entry 137.C16 (Windows Ctrl+Alt+Shift+symbol is taken for AltGr), because
+it needs the same Windows text-input verification. On Windows only, a real Ctrl+Alt+Shift chord
+on a key whose shifted character is not a case change (Ctrl+Alt+Shift+`1`, text `!`) is read as
+the AltGr aggregate, so Ctrl and Alt are dropped and `!` is sent instead of the chord. Linux, the
+BSDs and macOS are unaffected, as are Ctrl+Alt+letter, Ctrl+Alt+Space and Ctrl+Alt+digit
+without Shift on Windows. The text alone cannot tell this chord from AltGr+Shift+`1`; the fix
+(`freminal/src/gui/terminal/key_event_builder.rs`, `modifiers` and `text_is_the_key`) needs what
+winit's Windows layout cache reports for a key with no AltGr level under Ctrl+Alt (no text, or
+the Shift-level character), which only a Windows machine can confirm. Approach: on Windows,
+compare the record's `logical_key` / `text` for an unmapped Ctrl+Alt key with
+`key_without_modifiers` and the layout's Shift level, and decide AltGr only when the text is
+neither the key nor its Shift level. Verification: a Windows run of the keyboard manual
+checklist, and a builder test with a Windows-shaped record of the confirmed shape.
+
 ---
 
 ## Task 89 — Accessibility Hooks
@@ -65,12 +104,13 @@ with NVDA, JAWS, VoiceOver, Orca.
 ## Task 91 — Crash Reporting (opt-in)
 
 Local crash log dumps by default (always on, never sent anywhere). Optional, user-gated
-"send to updates.freminal.dev" that uploads a redacted dump. Piggybacks on the Task 19
-update-service infrastructure. Strictly opt-in, fully redacted (no env, no CWD, no command
-history), local-first.
+upload of a redacted dump. Strictly opt-in, fully redacted (no env, no CWD, no command
+history), local-first. Task 19 built `freminal.com` as a static site with no server-side
+component (the update feed is a static file), so there is no update service to piggyback on:
+the upload needs its own receiving end.
 
 Open questions (decide at activation): dump format (minidump, backtrace-rs text, both);
-redaction policy; server-side aggregation and deduplication.
+redaction policy; where uploads are received, and server-side aggregation and deduplication.
 
 ---
 

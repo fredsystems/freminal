@@ -26,7 +26,7 @@ All of these must hold:
 3. **Nothing not yet done lives only in it.** Enriched stubs for later point releases, open
    questions, deferred subtasks and routed findings are moved out first (step 2 below).
 
-A multi-file plan retires piece by piece: a point-release file (`PLAN_VERSION_130_0.md`) can go
+A multi-file plan retires piece by piece: a point-release file (`PLAN_VERSION_130_N.md`) can go
 once its release is tagged, while the overview stays until the last point release ships. When
 the overview of a version retires, the cross-milestone design decisions in it move too.
 

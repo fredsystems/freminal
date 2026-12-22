@@ -442,6 +442,73 @@ dependency).
 
 ---
 
+### B.25 — Font Fallback Lookup Miss About 8–12% Slower (cause unknown)
+
+**Severity: Low** | **Reference: Task 178.C2**
+
+After the last Task 178 commits (the uniform-ASCII Settings font picker), the
+`fallback_index/lookup/miss` row of `freminal/benches/font_fallback_bench.rs` measured +12.1% and
++8.2% in two interleaved passes (about 185 → 205 ns), against −4.9% / +0.4% at the earlier gate;
+`lookup/hit` was flat (+0.5% / +0.3%) and `build/200_faces` +9.2% / +8.5% (an accepted build-time
+cost). The lookup code and `IndexedFace` did not change; the later commits added only build-time
+state (the family set and the direct ASCII bitmap). The likely cause is the allocation layout of
+each face's ranges after a busier build, since a miss binary-searches every face's ranges, but it
+is not confirmed. **Impact:** about 20 ns per lookup of a code point no font covers, paid once,
+because the result is cached (`system_fallback_cache`). **Investigate:** compare instruction
+counts before and after (equal counts mean layout, not code) before changing anything.
+**Trigger:** a fallback-heavy profile that shows the miss path, or a later change to
+`fallback_index`. **Scope:** Small.
+
+---
+
+### B.26 — A Resize After a Maximise in the Same Drain Keeps the Old Size
+
+**Severity: Low** | **Reference: Task 183.C12**
+
+When one frame's window-manipulation drain holds a maximise or fullscreen request (XTWINOPS)
+followed by a resize that omits an axis, the omitted axis resolves from the last queued resize,
+not from the maximised size, which xterm would use. freminal learns the maximised size only after
+the window manager applies it, a frame later, so matching xterm means holding a resize with an
+omitted axis that follows a maximise or fullscreen in the same drain until the next frame's
+measured size, then resolving it. Both operations are behind `[security] allow_window_ops`, off
+by default, and the sequence is unlikely. **Trigger:** a report from a program that relies on
+it. **Scope:** Small to Medium (a deferred-resize state in the window-command drain).
+
+---
+
+### B.27 — `config.json` Embeds a Website URL Path
+
+**Severity: Low** | **Reference: Task 19.C16**
+
+The `site-data` `config.json` keybindings section description embeds the site path
+`/docs/keybindings/` (`KEYBINDINGS_POINTER` in `xtask/src/site_data/config.rs`), tying
+freminal's published data to the website's URL layout. **Fix when taken up:** export a
+structured cross-reference (for example `reference: "keybindings"`) instead of a URL in the text,
+with a `manifest.json` `schema_version` bump and the website's schema changed in step
+(`freminal-site-data`). **Trigger:** the website's URL layout changes, or a second cross-reference
+is needed. **Scope:** Small, in both repositories.
+
+---
+
+### B.28 — Windows Manual Verification Backlog
+
+**Severity: Low** | **Reference: Tasks 148, 149**
+
+Behaviour that compiles and passes `cargo xtask check-windows` but has never been run on
+Windows, because no Windows machine was available to those tasks and no CI job exercises it:
+
+- the kitty graphics `t=s` read on Windows (`MapViewOfFile`; `S=` required; capped at 400 MiB):
+  an oversize or missing `S=` is refused;
+- the refusal of Windows UNC and device paths before any filesystem call
+  (`freminal_common::windows_path`: kitty file transmission, `HISTFILE`);
+- the Windows notification toast (OSC 9 and the Settings "Test Notification" button): title,
+  body, silent, short, the PowerShell app id, and an `Error` toast that is no longer a reminder.
+
+**Trigger:** the first Windows manual run, which Task 88 (v0.16.0) needs for 137.C16 anyway; run
+this list in the same session and file any failure as a fix. **Scope:** Small (a manual run).
+
+---
+
 ### A.2 — Split Panes
 
 **Status: Subsumed by Task 58 (Built-in Multiplexer) in v0.5.0.**
@@ -493,24 +560,15 @@ Audit). May need a final verification pass.
 
 ### C.2 — Task 18: Client-Side Update Mechanism
 
-**Plan:** `Documents/PLAN_18_UPDATE_MECHANISM.md`
-
-Background HTTP check against `https://freminal.com/v1/latest.json`, version comparison, menu bar indicator,
-and modal dialog for downloading updates.
-
-**Status:** Pending. Depends on Tasks 2, 3, 16 (all complete).
+**Status:** Moved to v0.16.0 on 2026-12-21, as an enriched stub (`PLAN_VERSION_160.md`,
+Task 18; detail in `PLAN_18_UPDATE_MECHANISM.md`). Task 19 has published the feed it reads.
 
 ---
 
 ### C.3 — Task 19: Website & Update Feed
 
-**Plan:** `Documents/PLAN_19_UPDATE_SERVICE_AND_WEBSITE.md`
-
-The project website at `freminal.com` (separate repository, self-hosted container), rendering
-data freminal publishes with each release and nightly, plus the static update feed
-`https://freminal.com/v1/latest.json`. Re-planned and activated on 2026-12-14.
-
-**Status:** Complete (2026-12-17); its freminal-side phases shipped in v0.13.2.
+**Status:** Complete (2026-12-17); no longer a backlog item. freminal.com is live and its
+freminal-side phases shipped in v0.13.2.
 
 ---
 
@@ -521,4 +579,5 @@ data freminal publishes with each release and nightly, plus the static update fe
 - B.9 (Logging Hygiene) was added 2026-05-17 from a `bugs.txt` audit item.
 - A.2 (Split Panes) is subsumed by Task 58 (Built-in Multiplexer) in v0.5.0.
 - Task 56 (Session Restore) is subsumed by Task 61 (Saved Layouts) in v0.7.0.
-- Category C items remain tracked in `MASTER_PLAN.md` with their existing plan documents.
+- Category C items remain tracked in `MASTER_PLAN.md`. C.2 and C.3 are kept only as pointers:
+  Task 18 is now in v0.16.0 and Task 19 is complete.
