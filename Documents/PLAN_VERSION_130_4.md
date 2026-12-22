@@ -1084,6 +1084,14 @@ CPU PSI `avg60` about 15: timed gates use interleaved base/HEAD runs, callgrind 
 
 #### 207.3 — Rows keep a trailing continuation
 
+**Done (2026-12-21).** The trim stops at a continuation; nine tests that fail first, two
+guards, the reproducer `insert_mode_wide_pair_continuation` and the changelog fragment.
+400-input count: **17** (as predicted). Callgrind against base: every gated mode within
+±0.4% except `el0` +3.07% and `el0_w` +3.50% (explained: the one role test per trailing blank
+EL 0 pops, about 2.7 Ir per popped cell inside `Row::clear_from`, which now inlines the trim)
+and `dch_w` −2.90%, `il_mw` −5.38% (fewer cells re-padded). Criterion runs were taken at CPU
+PSI `avg10` 20–35 (other lanes building) and are not usable as a gate; Ir is the gate of record.
+
 - **Scope:** `freminal-buffer/src/row.rs` (`trim_trailing_blanks` and tests),
   `freminal-buffer/src/buffer/mod.rs` (tests only), `fuzz/regressions/multicell_ops/` (one new
   input), `fuzz/src/multicell_ops/tests.rs` (one test),

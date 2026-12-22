@@ -168,3 +168,16 @@ fn the_wide_glyph_rule_holds_after_dch_with_margins_on_a_wide_glyph() {
         Session::with_wide_glyph_rule(input.header, WideGlyphRule::Checked).run(&input.ops, 1);
     assert_eq!(result, Ok(()));
 }
+
+#[test]
+fn the_wide_glyph_rule_holds_after_insert_mode_writes_two_wide_glyphs() {
+    let bytes = crate::corpus_files::read(
+        &corpus_dir("regressions").join("insert_mode_wide_pair_continuation"),
+    );
+    let input = decode_input(&bytes);
+    let families: Vec<String> = input.ops.iter().map(family).collect();
+    assert_eq!(families, ["InsertMode", "Text"]);
+    let result =
+        Session::with_wide_glyph_rule(input.header, WideGlyphRule::Checked).run(&input.ops, 1);
+    assert_eq!(result, Ok(()));
+}

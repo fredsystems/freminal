@@ -9094,6 +9094,92 @@ mod resize_and_insert_tests {
         assert_eq!(buf.cursor.pos.x, 4);
     }
 
+    // ── wide glyphs are stored whole ──
+
+    /// Write `cluster` as insert mode does: blanks as wide as the cluster
+    /// first, then the cluster itself.
+    fn insert_mode_write(buf: &mut Buffer, cluster: Cluster) {
+        buf.insert_spaces(cluster.width.columns());
+        buf.insert_clusters(std::slice::from_ref(&cluster));
+    }
+
+    #[test]
+    fn insert_mode_writes_each_wide_glyph_beside_its_continuation() {
+        let mut buf = Buffer::new(8, 3);
+        insert_mode_write(&mut buf, wide(TChar::from('中')));
+        insert_mode_write(&mut buf, wide(TChar::from('文')));
+
+        assert_eq!(row_picture(&buf, 0, 6), "#+#+..");
+        assert!(buf.rows[0].resolve_cell(0).is_head());
+        assert!(buf.rows[0].resolve_cell(1).is_continuation());
+        assert!(buf.rows[0].resolve_cell(2).is_head());
+        assert!(buf.rows[0].resolve_cell(3).is_continuation());
+        assert_eq!(buf.cursor.pos.x, 4);
+    }
+
+    #[test]
+    fn a_wide_overflow_without_autowrap_stores_only_whole_pairs() {
+        // `x` and `中` fill columns 0-2 of a four-column row, and a blank is
+        // inserted at the cursor in column 3. A second wide glyph does not
+        // fit in the one column left, so it is drawn over columns 2-3, which
+        // must take the first glyph's continuation and head with them.
+        let mut buf = no_wrap_buffer(4);
+        buf.insert_clusters(&[narrow(b'x'), wide(TChar::from('中'))]);
+        assert_eq!(row_picture(&buf, 0, 4), "x#+.");
+        buf.insert_spaces(1);
+        assert_eq!(row_picture(&buf, 0, 4), "x#+.");
+
+        buf.insert_clusters(&[wide(TChar::from('文'))]);
+
+        assert_eq!(row_picture(&buf, 0, 4), "x.#+");
+        assert!(buf.rows[0].resolve_cell(2).is_head());
+        assert!(buf.rows[0].resolve_cell(3).is_continuation());
+    }
+
+    /// Widen the cell before the cursor with a VS16, as the text path does.
+    fn widen_previous_cell(buf: &mut Buffer) -> AttachOutcome {
+        let prev = buf
+            .previous_cell_for_attach()
+            .unwrap_or_else(|| panic!("expected a previous cell"));
+        let attach = freminal_common::buffer_states::unicode_cells::Attach {
+            text: TChar::from_cluster("e\u{FE0F}", buf.clusters_mut()),
+            width: CellWidth::Double,
+        };
+        buf.apply_attach(prev, attach)
+    }
+
+    #[test]
+    fn a_selector_widening_a_cell_before_a_wide_head_leaves_only_whole_pairs() {
+        let mut buf = Buffer::new(8, 3);
+        buf.insert_clusters(&[narrow(b'e'), wide(TChar::from('中')), narrow(b'z')]);
+        assert_eq!(row_picture(&buf, 0, 5), "e#+z.");
+        buf.set_cursor_pos(Some(1), Some(0));
+
+        widen_previous_cell(&mut buf);
+
+        // The widened cell takes the head's column; the glyph it overwrote
+        // does not leave a continuation behind.
+        assert_eq!(row_picture(&buf, 0, 5), "#+.z.");
+    }
+
+    #[test]
+    fn a_selector_widening_a_cell_in_the_last_column_leaves_only_whole_pairs() {
+        let mut buf = no_wrap_buffer(5);
+        buf.insert_clusters(&[
+            narrow(b'a'),
+            narrow(b'b'),
+            narrow(b'c'),
+            narrow(b'd'),
+            narrow(b'e'),
+        ]);
+
+        widen_previous_cell(&mut buf);
+
+        assert_eq!(row_picture(&buf, 0, 5), "abc#+");
+        assert!(buf.rows[0].resolve_cell(3).is_head());
+        assert!(buf.rows[0].resolve_cell(4).is_continuation());
+    }
+
     // ── `insert_text` creating new rows with SoftWrap/HardBreak ──
 
     #[test]

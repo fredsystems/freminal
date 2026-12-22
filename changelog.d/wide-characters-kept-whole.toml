@@ -1,0 +1,8 @@
+kind = "fixed"
+area = "terminal"
+summary = "Wide characters written in insert mode or after an insert are no longer drawn a column away from where they are stored."
+details = """
+A wide character such as `中` that follows an insert (ICH or insert mode) was drawn one column to the
+right of the cell it was stored in, so selecting and copying it picked up the wrong text. Wide
+characters now keep both of their columns, and what is on screen matches what is stored.
+"""

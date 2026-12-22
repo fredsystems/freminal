@@ -285,6 +285,11 @@ fn glyph_start_within_margin(
 /// A cell is a trimmable blank when it is a space that belongs to no text sizing
 /// block and `is_blank_tag` accepts its tag. A block's cells (all but the first
 /// hold a space) are never blank: dropping one would tear the block.
+///
+/// A wide glyph's continuation is never trimmed, whatever its text and tag: it
+/// is the second half of the glyph before it, not a blank. Dropping it would
+/// leave a bare head, and the next write to the right would pad the gap with a
+/// narrow blank, drawing that write a column away from where it is stored.
 fn trim_trailing_blanks(
     cells: &mut Vec<Cell>,
     blocks: RowBlocks,
@@ -294,6 +299,7 @@ fn trim_trailing_blanks(
     let may_hold_block = blocks != RowBlocks::Absent;
     while let Some(last) = cells.last() {
         if last.tchar() == &TChar::Space
+            && !last.is_continuation()
             && !(may_hold_block && last.multicell().is_some())
             && is_blank_tag(last.tag())
         {
@@ -4267,10 +4273,68 @@ mod right_limit_wide_glyph_tests {
     fn ich_that_leaves_the_glyph_room_keeps_it() {
         let mut row = row_of("A中");
         insert(&mut row, 0, 2, 6);
-        // The continuation is a trailing blank, which storage trims, so the
-        // head is the last stored cell.
-        assert_eq!(shape(&row, 5), "__AW_");
+        // The continuation is stored: it is half of the glyph, not a blank.
+        assert_eq!(shape(&row, 5), "__AW~");
         assert!(row.cells()[3].is_head());
+        assert!(row.cells()[4].is_continuation());
+        assert_eq!(row.cells().len(), 5);
+    }
+
+    /// A row of one wide glyph, stored as head then continuation.
+    fn glyph_row() -> Row {
+        let row = row_of("中");
+        assert_eq!(row.cells().len(), 2);
+        row
+    }
+
+    /// The glyph is stored whole: head, then its continuation, and nothing else.
+    fn assert_glyph_kept_whole(row: &Row) {
+        assert_eq!(shape(row, 4), "W~__");
+        assert!(row.cells()[0].is_head());
+        assert!(row.cells()[1].is_continuation());
+        assert_eq!(row.cells().len(), 2);
+    }
+
+    #[test]
+    fn insert_spaces_at_right_of_a_glyph_keeps_its_continuation() {
+        let mut row = glyph_row();
+        row.insert_spaces_at(2, 1, &FormatTag::default());
+        assert_glyph_kept_whole(&row);
+    }
+
+    #[test]
+    fn insert_spaces_at_with_right_limit_right_of_a_glyph_keeps_its_continuation() {
+        let mut row = glyph_row();
+        insert(&mut row, 2, 1, 8);
+        assert_glyph_kept_whole(&row);
+    }
+
+    #[test]
+    fn erase_cells_at_right_of_a_glyph_keeps_its_continuation() {
+        let mut row = row_of("中a");
+        row.erase_cells_at(2, 1, &FormatTag::default());
+        assert_glyph_kept_whole(&row);
+    }
+
+    #[test]
+    fn clear_from_right_of_a_glyph_keeps_its_continuation() {
+        let mut row = row_of("中a");
+        row.clear_from(2, &FormatTag::default());
+        assert_glyph_kept_whole(&row);
+    }
+
+    #[test]
+    fn delete_cells_at_right_of_a_glyph_keeps_its_continuation() {
+        let mut row = row_of("中a");
+        row.delete_cells_at(2, 1, &FormatTag::default());
+        assert_glyph_kept_whole(&row);
+    }
+
+    #[test]
+    fn delete_cells_at_with_right_limit_right_of_a_glyph_keeps_its_continuation() {
+        let mut row = row_of("中a");
+        delete(&mut row, 2, 1, 8);
+        assert_glyph_kept_whole(&row);
     }
 
     #[test]
