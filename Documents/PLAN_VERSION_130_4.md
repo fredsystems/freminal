@@ -744,7 +744,17 @@ ramp. Bell damage is unchanged.
   - **Fix:** re-index the ten seeds (`0x0b` and `0x0c`) and re-check each lands on its intended
     side of the cap.
   - **Verification:** a parser-count check per seed, and `fuzz-replay`.
-  - **Home:** this task, before the reviews (144.12).
+  - **Status:** fixed (`test: 144.C3`). The kind bytes are `0x0b` and `0x0c`, and the length
+    bytes are corrected: they were 2 short, so `at_cap` and `just_over_cap` never crossed the
+    cap. Each seed is measured on its intended side.
+- **144.C4 — `string_caps` spread lengths are degenerate below a 32 KiB cap.**
+  - **Found:** in 144.C3. `body_len` computes `cap / 0x8000 * field`, which is 0 for any cap
+    under 0x8000 (CSI, the OSC title, 66, 5113, 21). A spread input therefore feeds only the
+    opener.
+  - **Fix:** multiply first (`cap * field / 0x8000`). This leaves every cap that is a multiple
+    of 0x8000 unchanged.
+  - **Verification:** the affected seeds are re-measured, and `fuzz-replay` passes.
+  - **Home:** this task, before 144.12.
 
 ## Task 225 — Transparent Background Colours at Their Own Opacity (stub, v0.13.4)
 
