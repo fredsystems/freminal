@@ -1633,7 +1633,8 @@ impl Row {
         trim_trailing_blanks(cells, blocks, |t| *t == FormatTag::default());
     }
 
-    /// Clear cells from `col` to the end of the row
+    /// Clear cells from `col` to the end of the row. A `col` on a wide glyph's
+    /// continuation blanks the glyph's head as well.
     pub fn clear_from(&mut self, col: usize, tag: &FormatTag) {
         self.ensure_live();
         let blocks = self.blocks;
@@ -1655,7 +1656,9 @@ impl Row {
 
         self.dirty = true;
         let cells = self.cells_vec_mut();
-        for cell in cells.iter_mut().skip(col) {
+        // A cursor on a glyph's continuation blanks the glyph's head too.
+        let start = head_of_continuation(cells, col).unwrap_or(col);
+        for cell in cells.iter_mut().skip(start) {
             *cell = Cell::blank_with_tag(tag.clone());
         }
 
@@ -1666,7 +1669,8 @@ impl Row {
     /// Clear cells from the beginning up to (exclusive) `col`.
     ///
     /// Callers that want an inclusive clear (e.g. EL 1 — "erase through cursor")
-    /// pass `cursor_x + 1`.
+    /// pass `cursor_x + 1`. A wide glyph whose head is the last cleared cell
+    /// loses its continuation too.
     pub fn clear_to(&mut self, col: usize, tag: &FormatTag) {
         self.ensure_live();
         // BCE: when the tag is non-default, extend the cell vector so we can
@@ -1676,11 +1680,15 @@ impl Row {
             self.cells_vec_mut()
                 .resize(limit, Cell::blank_with_tag(FormatTag::default()));
         }
-        let end = limit.min(self.cells_vec_mut().len());
+        let mut end = limit.min(self.cells_vec_mut().len());
         if end > 0 {
             self.dirty = true;
         }
         let cells = self.cells_vec_mut();
+        // A glyph whose head is the last erased cell loses its continuation too.
+        while end > 0 && cells.get(end).is_some_and(Cell::is_continuation) {
+            end += 1;
+        }
         for cell in cells.iter_mut().take(end) {
             *cell = Cell::blank_with_tag(tag.clone());
         }
@@ -1751,8 +1759,11 @@ impl Row {
             end
         };
 
-        // Replace every cell in [col .. erase_end] with a blank using `tag`.
-        for i in col..erase_end.min(cells.len()) {
+        // A cursor on a continuation blanks the glyph's head too.
+        let start = head_of_continuation(cells, col).unwrap_or(col);
+
+        // Replace every cell in [start .. erase_end] with a blank using `tag`.
+        for i in start..erase_end.min(cells.len()) {
             cells[i] = Cell::blank_with_tag(tag.clone());
         }
 
@@ -4161,7 +4172,10 @@ mod right_limit_wide_glyph_tests {
     //! ICH and DCH confined to a right margin keep wide glyphs whole, as the
     //! unconfined versions do.
 
-    use freminal_common::buffer_states::{format_tag::FormatTag, tchar::TChar};
+    use freminal_common::{
+        buffer_states::{cursor::StateColors, format_tag::FormatTag, tchar::TChar},
+        colors::TerminalColor,
+    };
 
     use super::Row;
 
@@ -4282,6 +4296,70 @@ mod right_limit_wide_glyph_tests {
         assert!(row.cells()[3].is_head());
         assert!(row.cells()[4].is_continuation());
         assert_eq!(row.cells().len(), 5);
+    }
+
+    /// No cell of the first `columns` is a head or a continuation.
+    fn assert_only_narrow_cells(row: &Row, columns: usize) {
+        for col in 0..columns {
+            if let Some(cell) = row.cells().get(col) {
+                assert!(
+                    !cell.is_head() && !cell.is_continuation(),
+                    "column {col} is not a plain cell"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn ech_on_a_continuation_blanks_the_head_too() {
+        let mut row = row_of("a中b");
+        assert_eq!(shape(&row, 4), "aW~b");
+        row.erase_cells_at(2, 1, &FormatTag::default());
+        assert_eq!(shape(&row, 4), "a__b");
+        assert_only_narrow_cells(&row, 4);
+    }
+
+    #[test]
+    fn clear_from_on_a_continuation_blanks_the_head_too() {
+        let mut row = row_of("a中b");
+        row.clear_from(2, &FormatTag::default());
+        assert_eq!(shape(&row, 4), "a___");
+        assert_only_narrow_cells(&row, 4);
+    }
+
+    #[test]
+    fn clear_to_ending_on_a_head_blanks_the_continuation_too() {
+        // EL 1 with the cursor on the head at column 1 clears through column 1.
+        let mut row = row_of("a中b");
+        row.clear_to(2, &FormatTag::default());
+        assert_eq!(shape(&row, 4), "___b");
+        assert_only_narrow_cells(&row, 4);
+    }
+
+    #[test]
+    fn widened_blanks_carry_the_erase_tag_background() {
+        let red = FormatTag {
+            colors: StateColors::default().with_background_color(TerminalColor::Red),
+            ..FormatTag::default()
+        };
+        let widened_blank = |row: &Row, col: usize| {
+            let cell = &row.cells()[col];
+            assert!(!cell.is_head() && !cell.is_continuation(), "column {col}");
+            assert_eq!(*cell.tag(), red, "column {col}");
+        };
+
+        let mut row = row_of("a中b");
+        row.erase_cells_at(2, 1, &red);
+        widened_blank(&row, 1);
+        widened_blank(&row, 2);
+
+        let mut row = row_of("a中b");
+        row.clear_from(2, &red);
+        widened_blank(&row, 1);
+
+        let mut row = row_of("a中b");
+        row.clear_to(2, &red);
+        widened_blank(&row, 2);
     }
 
     /// A row of one wide glyph, stored as head then continuation.

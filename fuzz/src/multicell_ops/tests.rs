@@ -194,3 +194,33 @@ fn the_wide_glyph_rule_holds_after_a_wide_write_lands_on_another_glyphs_head() {
         Session::with_wide_glyph_rule(input.header, WideGlyphRule::Checked).run(&input.ops, 1);
     assert_eq!(result, Ok(()));
 }
+
+/// Run the regression input `name` with the wide-glyph rule checked and
+/// confirm it decodes to the operations in `expected`.
+fn run_checked_regression(name: &str, expected: &[&str]) -> Result<(), String> {
+    let bytes = crate::corpus_files::read(&corpus_dir("regressions").join(name));
+    let input = decode_input(&bytes);
+    let families: Vec<String> = input.ops.iter().map(family).collect();
+    assert_eq!(families, expected);
+    Session::with_wide_glyph_rule(input.header, WideGlyphRule::Checked)
+        .run(&input.ops, 1)
+        .map_err(|failure| format!("{failure:?}"))
+}
+
+#[test]
+fn the_wide_glyph_rule_holds_after_el_1_ends_on_a_head() {
+    let result = run_checked_regression(
+        "el_1_through_wide_head",
+        &["Text", "CursorPosition", "EraseLine"],
+    );
+    assert_eq!(result, Ok(()));
+}
+
+#[test]
+fn the_wide_glyph_rule_holds_after_ech_starts_on_a_continuation() {
+    let result = run_checked_regression(
+        "ech_from_wide_continuation",
+        &["Text", "CursorPosition", "EraseChars"],
+    );
+    assert_eq!(result, Ok(()));
+}

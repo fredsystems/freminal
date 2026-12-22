@@ -8,4 +8,8 @@ characters now keep both of their columns, and what is on screen matches what is
 
 Writing a wide character so that its second column lands on the first column of another wide
 character no longer leaves half of the old character behind: the old character is cleared whole.
+
+Erasing characters (ECH), erasing in a line (EL) and erasing in the display (ED) now clear a wide
+character whole when the erase starts on its second column or ends on its first, as xterm does.
+Before, one half could stay behind.
 """

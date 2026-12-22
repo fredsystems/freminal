@@ -1168,6 +1168,15 @@ Ir is the gate of record.
 
 #### 207.5 — ECH, EL and ED blank whole glyphs at their edges
 
+**Done (2026-12-21).** ECH, EL 0 and ED 0 starting on a continuation blank its head; EL 1 and
+ED 1 ending on a head blank its continuation; the placement spans go through
+`Buffer::glyph_aligned_span` (now shared with `erase.rs`). Row and `Buffer` tests (13 fail
+first, one guard) and reproducers `el_1_through_wide_head` and `ech_from_wide_continuation`;
+EL 0 from a continuation passes the oracle before the fix (the exemption 207.9 removes), so it
+is covered by the unit tests. 400-input count: **9**. Callgrind against base: `el0` +3.62%
+cumulative (+0.55% over 207.3: the O(1) head check and the span), `el0_w` +2.56%, every other
+erase mode within +0.8%.
+
 - **Scope:** `freminal-buffer/src/row.rs` (`erase_cells_at`, `clear_from`, `clear_to`, tests),
   `freminal-buffer/src/buffer/erase.rs` (placement spans, tests), fuzz regression and test,
   the changelog fragment.

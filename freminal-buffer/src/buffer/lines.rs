@@ -76,10 +76,10 @@ impl Buffer {
     }
 
     /// `cols` of `row`, widened to whole wide glyphs: a start on a filler
-    /// moves back to its head, and an end on a filler moves on past it. ICH and
-    /// DCH blank or move a glyph they cut whole, so what they touch is the
-    /// widened range.
-    fn glyph_aligned_span(
+    /// moves back to its head, and an end on a filler moves on past it. ICH,
+    /// DCH, ECH, EL and ED blank or move a glyph they cut whole, so what they
+    /// touch is the widened range.
+    pub(super) fn glyph_aligned_span(
         &self,
         row: usize,
         cols: std::ops::Range<usize>,
