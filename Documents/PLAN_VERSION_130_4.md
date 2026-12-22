@@ -1303,6 +1303,10 @@ re-planned, keeping their numbers.
 - **Verification:** `cargo xtask test`; clippy; `cargo xtask check-windows`.
 - **Prohibitions:** the reset bytes and their order do not change.
 - **Stop:** the capture or restore needs the GUI thread (it must stay on the PTY thread).
+- **Done** (commit below). `reset_terminal` gains the capture before and the restore after the
+  reset bytes, through two thin `TerminalEmulator` pass-throughs; no other snapshot or damage
+  signal needed setting (the restored rows are marked dirty), and a test builds a snapshot to
+  prove it.
 
 ##### 181.4 — bash 5.3: the prompt wrap with `promptvars` off (145.C13) — withdrawn (R181.8)
 
