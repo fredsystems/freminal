@@ -457,6 +457,9 @@ Timed runs only with CPU PSI `some avg10` below 2.
 
 #### 144.1 — Colour-setting types (freminal-common)
 
+**Done (2026-12-22, `36e58477`).** As specified, plus `DynamicContent` (the four non-palette
+fields, shared by `ResolvedColors::resolve` and `ColorState`'s invalidation so a set stays O(1)).
+
 - **Scope:** `freminal-common/src/colors/dynamic.rs`, `colors/resolved.rs`, `colors/mod.rs`,
   a new `colors/cell_relative.rs`; mechanical compile fixes at existing call sites in
   `freminal-terminal-emulator` and `freminal` (no behaviour change).
