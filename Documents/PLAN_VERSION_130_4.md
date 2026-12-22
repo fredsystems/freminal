@@ -2234,9 +2234,9 @@ migration of the old bool through the real load path (`ConfigPartial` / `apply_p
 
 | #     | Subtask                                                                                     | Status  |
 | ----- | ------------------------------------------------------------------------------------------- | ------- |
-| 202.1 | Config: tri-state policy, bool compatibility, wiring, Settings, home-manager, toast key     | Pending |
-| 202.2 | Host capability `Ask`; feature-query advertising per R202.6                                 | Pending |
-| 202.3 | `ConsentProtocol` image-file kind; GUI prompt text and buttons                              | Pending |
+| 202.1 | Config: tri-state policy, bool compatibility, wiring, Settings, home-manager, toast key     | Done    |
+| 202.2 | Host capability `Ask`; feature-query advertising per R202.6                                 | Done    |
+| 202.3 | `ConsentProtocol` image-file kind; GUI prompt text and buttons                              | Done    |
 | 202.4 | Emulator: pending image consent, output hold, grant/deny state, timeout, reset, pane exit   | Pending |
 | 202.5 | Refusal toast: once-per-pane window command, GUI routing                                    | Pending |
 | 202.6 | Fuzz: host-media harness under `ask` with a fake GUI; recorded decision                     | Pending |
@@ -2288,6 +2288,15 @@ migration of the old bool through the real load path (`ConfigPartial` / `apply_p
   `docs/kitty-protocols.md`, `docs/vt/sequences/apc/apc-kitty-graphics.toml`,
   `changelog.d/`, `config_example.toml`, `test-scripts/kitty_graphics.py`. Deliverable:
   `lint-markdown`, `vt check` and `changelog check` pass.
+
+**Done notes.**
+
+- 202.1 (`a5c4b892`): `KittyFileTransmissionPolicy`, read from the old bool through the layered
+  load; `routing_kitty_file_images`; Settings combo box and toast row; home-manager accepts
+  bool or string. `ask` refused like `deny` until 202.4.
+- 202.2 (`01eafb3b`): `KittyFileTransmission::Ask`; the feature reply takes `HostMediaOffer`.
+- 202.3 (`478fcd35`): `ConsentProtocol::ImageFile { medium, shown }` (a `ShownPath`, capped and
+  escaped as receive paths are); per-protocol session label and hover texts.
 
 Cleanup entries: none yet.
 
