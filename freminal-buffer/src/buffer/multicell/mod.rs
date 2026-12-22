@@ -46,8 +46,8 @@ use crate::{
 };
 
 use super::{
-    Buffer, WrapLanding, drawn_over_last_columns, images::IndexDirection, row_wrap_bounds,
-    text_col_span,
+    Buffer, WrapLanding, WrapState, drawn_over_last_columns, images::IndexDirection,
+    row_wrap_bounds, text_col_span,
 };
 
 /// One block of a text sizing sequence, before it has a position: its text and
@@ -318,7 +318,6 @@ impl Buffer {
     ) -> Option<BlockFit> {
         let (base_wrap_col, base_wrap_start_col) = *line;
         let mut row_idx = self.cursor.pos.y;
-        let mut col = self.cursor.pos.x;
         let on_double_width = self.row_is_double_width(row_idx);
         if rows > 1 && on_double_width {
             return None;
@@ -326,6 +325,12 @@ impl Buffer {
         let (wrap_col, wrap_start_col) =
             row_wrap_bounds(on_double_width, base_wrap_col, base_wrap_start_col);
         let limit = wrap_col.min(self.width);
+        // A cursor holding a pending wrap starts the block at the line's end,
+        // where it wraps.
+        let mut col = match self.wrap_state {
+            WrapState::Pending => limit.max(self.cursor.pos.x + 1),
+            WrapState::Settled => self.cursor.pos.x,
+        };
         if columns > self.fresh_span_of(wrap_col, wrap_start_col) {
             return None;
         }
@@ -481,7 +486,6 @@ impl Buffer {
                 }
                 self.cursor.pos.x = column;
                 self.wrap_state = wrap;
-                self.keep_wrap_while_pending();
                 Some(self.visible_window_start(0) + new_screen_row)
             }
         }
@@ -522,15 +526,13 @@ impl Buffer {
         columns: usize,
         line: &mut (usize, usize),
     ) -> Option<ScreenMotion> {
-        self.cursor.pos.x = resume;
-        self.cursor.pos.y = row_idx;
-        self.pend_wrap_after_write();
         let (base_wrap_col, base_wrap_start_col) = *line;
         let (wrap_col, wrap_start_col) = row_wrap_bounds(
             self.row_is_double_width(row_idx),
             base_wrap_col,
             base_wrap_start_col,
         );
+        self.leave_cursor_after_write(row_idx, resume, wrap_col);
         if resume + columns <= wrap_col.min(self.width) {
             return Some(ScreenMotion::Still);
         }
@@ -604,8 +606,8 @@ impl Buffer {
                 return;
             }
         }
-        self.cursor.pos.x = col + columns;
-        self.pend_wrap_after_write();
+        let line_end = self.line_end_at(top, col);
+        self.leave_cursor_after_write(top, col + columns, line_end);
     }
 
     /// Open `columns` blank cells at the cursor column on each of the `rows`
@@ -1181,9 +1183,7 @@ impl Buffer {
         next: Option<&Cluster>,
         wrap_col: usize,
     ) -> (usize, WrapRule) {
-        self.cursor.pos.x = skip.resume_col;
-        self.cursor.pos.y = row_idx;
-        self.pend_wrap_after_write();
+        self.leave_cursor_after_write(row_idx, skip.resume_col, wrap_col);
         let next_width = next.map_or(1, |cluster| cluster.width.columns());
         if skip.resume_col + next_width > wrap_col {
             (wrap_col, WrapRule::Forced)
@@ -1286,7 +1286,10 @@ mod tests {
     fn a_block_that_ends_at_the_right_edge_leaves_the_cursor_pending_wrap() {
         let mut buf = Buffer::new(6, 3);
         buf.insert_multicells(sizing(), &[block(b'a', 6)], Irm::Replace);
-        assert_eq!(buf.cursor.pos.x, 6);
+        assert_eq!(
+            (buf.cursor.pos.x, buf.wrap_state()),
+            (5, WrapState::Pending)
+        );
         assert_eq!(buf.cursor.pos.y, 0);
     }
 
@@ -1308,7 +1311,8 @@ mod tests {
         buf.wrap_enabled = Decawm::NoAutoWrap;
         buf.cursor.pos.x = 4;
         buf.insert_multicells(sizing(), &[block(b'a', 3)], Irm::Replace);
-        assert_eq!((buf.cursor.pos.x, buf.cursor.pos.y), (6, 0));
+        assert_eq!((buf.cursor.pos.x, buf.cursor.pos.y), (5, 0));
+        assert_eq!(buf.wrap_state(), WrapState::Pending);
         assert_eq!(block_geometry(&buf, 0, 3).unwrap().dx(), 0);
         assert_eq!(block_geometry(&buf, 0, 5).unwrap().dx(), 2);
         assert!(block_geometry(&buf, 0, 2).is_none());
@@ -1324,7 +1328,8 @@ mod tests {
         // 5 columns do not fit from column 6 to the margin at 9: wrap to the
         // left margin of the next row, where exactly 5 do.
         buf.insert_multicells(sizing(), &[block(b'a', 5)], Irm::Replace);
-        assert_eq!((buf.cursor.pos.x, buf.cursor.pos.y), (10, 1));
+        assert_eq!((buf.cursor.pos.x, buf.cursor.pos.y), (9, 1));
+        assert_eq!(buf.wrap_state(), WrapState::Pending);
         assert_eq!(block_geometry(&buf, 1, 5).unwrap().dx(), 0);
         // 6 columns are wider than the margin span (5): discarded.
         let mut buf = Buffer::new(20, 3);
@@ -1445,6 +1450,7 @@ mod tests {
             let mut buf = buffer_of_text_rows();
             buf.cursor.pos.x = 5;
             buf.cursor.pos.y = 0;
+            buf.settle_wrap();
             mark_rows_clean(&mut buf);
             match control {
                 0 => buf.insert_spaces(2),
@@ -1465,6 +1471,7 @@ mod tests {
             let mut buf = buffer_of_text_rows();
             buf.cursor.pos.x = 8;
             buf.cursor.pos.y = 0;
+            buf.settle_wrap();
             let scaled = TextSizing {
                 scale: TextScale::new(3).unwrap(),
                 ..TextSizing::default()

@@ -846,6 +846,32 @@ xterm clearing the state on every relative move); `tabs` +1.17% (+1.10%); `bs_re
 
 #### 194.4 — Switch the representation (Q194.1 (a); 175.C10, C12–C14, 195.C9, case 1)
 
+**Done (2026-12-22).** The cursor column never passes the line's last column: a print that
+fills the line leaves `x` on the last column written with `WrapState::Pending`
+(`leave_cursor_after_write`), and `pending_wrap_column` is gone. A pending print wraps first
+(DECAWM on) or overwrites the last column (DECAWM off). `wrap_bounds_at` treats `x > right` as
+right of the margin (175.C10, case 1). `previous_cell_for_attach` takes the cell at `x` when
+pending. Every relative and absolute move, CR, LF/IND/NEL/RI, BS, IL/DL, DECALN and the image
+paths settle (175.C12, C13); a cursor addressed to `right + 1` is an ordinary column (175.C14).
+ICH, DCH and ECH act on the last column and settle (195.C9). DECSC saves the state; DECRC
+restores it unconditionally (R194.4). A live resize settles, with the cursor on the reflowed
+column after the last cell, clamped (R194.6; the four kitty cases are tests). CPR reports column
+`width` at a pending wrap. Interim until 194.5: HT, CHT and CBT start from the column after a
+pending cursor and settle, as before; EL/ED/SU/SD leave the state alone. EL and ED at a pending
+wrap now act on the last column (the cursor is on it, as in xterm). The three pinning tests are
+reversed and renamed; every `x == width` assertion became (last column, pending); no vttest
+golden changed. Debug check: `x < width`, and pending ⇒ `x < width` (DECRC can restore a pending
+wrap on an inner column, as xterm does); the unit-test carve-out is gone. Sizes unchanged
+(`Buffer` 2848, `Row` 128, `Cell` 64). Callgrind against `base-a7f8` (213 tip in brackets):
+`moves` +0.92% (+0.92%, one store per move), `cup_print` −0.12%, `pend_moves` −0.82%, `bs_rev`
+−1.40%, text modes −0.12% to +0.08%, line and erase modes within ±0.2% of the 213 tip;
+`cup_rm1` −4.93% (−53.8%: text addressed right of the margin now prints there instead of
+wrapping into a confined scroll). Timed (five alternating rounds, PSI below 2, base `base-a7f8`
+with this branch's benchmark file): `bench_move_cursor_relative/alternating_dx_dy_80x24` +1.8%
+(29.89 → 30.42 µs; the gate the 2026-12-13 attempt failed at +25%), `bench_cursor_ops` +1.5%,
+`bench_lf_heavy` +1.6%, `softwrap_heavy` +1.3%, `bench_parse_cursor_back` −0.8% / −0.4%,
+`buffer_insert_chunks` −8.8% to +1.6%.
+
 - **Scope:** the 194.3 files; `freminal-terminal-emulator/src/terminal_handler/{cursor_ops,reset}.rs`;
   `freminal/src/gui/renderer/vertex/cursor_block.rs` (doc and test only); tests in all three
   crates, including the pinning tests the stub names.

@@ -308,8 +308,8 @@ fn decawm_off_overwrites_last_column_at_right_margin() {
     h.feed_str(&"A".repeat(80));
     h.feed_str("ZZZZZ");
     h.assert_row(0, &format!("{}Z", "A".repeat(79)));
-    // Cursor is pending-wrap at col 80.
-    h.assert_cursor_pos(80, 0);
+    // The cursor stays on the last column with a pending wrap.
+    h.assert_cursor_pos(79, 0);
     // Row 1 must remain empty.
     h.assert_row(1, "");
 }

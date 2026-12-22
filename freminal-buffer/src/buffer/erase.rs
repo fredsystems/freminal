@@ -63,6 +63,9 @@ impl Buffer {
             // Row doesn't exist yet, or no cell is erased.
             return;
         }
+        // A cursor holding a pending wrap is on the last column, which is
+        // erased like any other (xterm `ClearRight` clears the wrap flag).
+        self.settle_wrap();
 
         // Delete the sixel and iTerm2 placements over the cells about to be
         // erased.
@@ -98,7 +101,6 @@ impl Buffer {
         self.declrmm_enabled = mode;
         if self.declrmm_enabled == Declrmm::Disabled {
             self.reset_scroll_region_left_right();
-            self.keep_wrap_while_pending();
         }
     }
 
@@ -147,7 +149,7 @@ impl Buffer {
     ///
     /// Does nothing unless DECLRMM (`?69`) is enabled: with it off the margins
     /// are full width by construction ([`Self::set_declrmm`]).
-    pub fn restore_left_right_margins(&mut self, left: usize, right: usize) {
+    pub const fn restore_left_right_margins(&mut self, left: usize, right: usize) {
         if !matches!(self.declrmm_enabled, Declrmm::Enabled) {
             return;
         }
@@ -157,7 +159,6 @@ impl Buffer {
             self.scroll_region_left = left;
             self.scroll_region_right = right;
         }
-        self.keep_wrap_while_pending();
     }
 
     /// Return the current left/right margins as 0-based inclusive `(left, right)`.

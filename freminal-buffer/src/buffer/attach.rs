@@ -34,7 +34,7 @@ use freminal_common::buffer_states::{
 
 use crate::row::RowJoin;
 
-use super::{Buffer, WrapLanding, row_wrap_bounds};
+use super::{Buffer, WrapLanding, WrapState, row_wrap_bounds};
 
 /// The cell a code point arriving next would attach to, as found by
 /// [`Buffer::previous_cell_for_attach`].
@@ -124,23 +124,35 @@ impl Buffer {
     /// The `(wrap_col, wrap_start_col)` of the line a print or block at column
     /// `x` lands on, before any per-row DECDWL/DECDHL halving.
     ///
-    /// With DECLRMM active the line ends at the right margin (the column after
-    /// it counts: it is the pending-wrap position), and a wrap returns to the
-    /// left margin. This follows xterm's `dotext` and `WrapLine`: the right
-    /// margin applies wherever the cursor is, left of the left margin included,
-    /// except that a cursor moved right of it has no right margin until the
-    /// text wraps, so the line runs to the screen edge. Without DECLRMM the
-    /// line is the whole width. Text and blocks both take their line from here
-    /// so they cannot disagree.
+    /// With DECLRMM active the line ends at the right margin, and a wrap
+    /// returns to the left margin. This follows xterm's `dotext` and
+    /// `WrapLine`: the right margin applies wherever the cursor is, left of the
+    /// left margin included, except that a cursor right of it (a cursor on the
+    /// right margin itself holding a pending wrap is not) has no right margin
+    /// until the text wraps, so the line runs to the screen edge. Without
+    /// DECLRMM the line is the whole width. Text and blocks both take their
+    /// line from here so they cannot disagree.
     pub(in crate::buffer) const fn wrap_bounds_at(&self, x: usize) -> (usize, usize) {
         if matches!(self.declrmm_enabled, Declrmm::Enabled) {
             let (left, right) = (self.scroll_region_left, self.scroll_region_right);
-            if x > right + 1 {
+            if x > right {
                 return (self.width, left);
             }
             return (right + 1, left);
         }
         (self.width, 0)
+    }
+
+    /// Where the line a write at column `col` of row `row_idx` lands on ends: its
+    /// wrap column, halved on a DECDWL/DECDHL row, and never past the width.
+    pub(in crate::buffer) fn line_end_at(&self, row_idx: usize, col: usize) -> usize {
+        let (base_wrap_col, base_wrap_start_col) = self.wrap_bounds_at(col);
+        let (wrap_col, _) = row_wrap_bounds(
+            self.row_is_double_width(row_idx),
+            base_wrap_col,
+            base_wrap_start_col,
+        );
+        wrap_col.min(self.width)
     }
 
     /// The cell a code point arriving now would attach to, or `None` when it
@@ -149,8 +161,9 @@ impl Buffer {
     /// The answer is positional; no memory of what was last written is kept, so
     /// cursor motion needs no special handling:
     ///
-    /// - the cell at `x - 1` on the cursor's row (in the pending-wrap state `x`
-    ///   is the wrap column, so this is the last column);
+    /// - the cell at `x - 1` on the cursor's row, or the cell at `x` itself in
+    ///   the pending-wrap state, where the cursor sits on the last column
+    ///   written;
     /// - at the row's soft-wrap start column (column 0, or the left margin
     ///   under DECLRMM; the column text wraps to), the last column of the
     ///   previous row that holds text before it wraps (its right margin under
@@ -176,7 +189,9 @@ impl Buffer {
             base_wrap_col,
             base_wrap_start_col,
         );
-        let (row_idx, col) = if x == wrap_start_col {
+        let (row_idx, col) = if self.wrap_state == WrapState::Pending {
+            (y, x)
+        } else if x == wrap_start_col {
             if y > 0
                 && self
                     .rows
@@ -188,7 +203,7 @@ impl Buffer {
                 return None;
             }
         } else if x > 0 {
-            (y, x.min(self.width).checked_sub(1)?)
+            (y, x - 1)
         } else {
             return None;
         };
@@ -319,8 +334,12 @@ impl Buffer {
         if !self.rows[prev.row].narrow_wide_head(prev.col, text) {
             return AttachOutcome::Ignored;
         }
-        if self.cursor.pos.y == prev.row && self.cursor.pos.x >= prev.col + 2 {
-            self.cursor.pos.x -= 1;
+        // The cursor was after the old end of the character: it follows the
+        // new end back in. One holding a pending wrap is after the character
+        // too, and is now on the blank column the narrowing left.
+        let after_cell = self.next_write_column();
+        if self.cursor.pos.y == prev.row && after_cell >= prev.col + 2 {
+            self.cursor.pos.x = after_cell - 1;
             self.settle_wrap();
         }
         AttachOutcome::Applied(CellWidth::Single)
@@ -394,11 +413,9 @@ impl Buffer {
         }
 
         // A cursor that was past the block's right edge follows the edge in.
-        if narrows
-            && self.cursor.pos.y == prev.row
-            && self.cursor.pos.x >= start + geometry.columns()
-        {
-            self.cursor.pos.x -= geometry.columns() / 2;
+        let after_cell = self.next_write_column();
+        if narrows && self.cursor.pos.y == prev.row && after_cell >= start + geometry.columns() {
+            self.cursor.pos.x = after_cell - geometry.columns() / 2;
             self.settle_wrap();
         }
         AttachOutcome::JoinedBlock
@@ -545,9 +562,11 @@ impl Buffer {
             if !self.place_widened(row_idx, col, &pair, shape) {
                 return AttachOutcome::Ignored;
             }
-            if self.cursor.pos.y == row_idx && self.cursor.pos.x == col + 1 {
-                self.cursor.pos.x += 1;
-                self.pend_wrap_after_write();
+            if self.cursor.pos.y == row_idx
+                && self.wrap_state == WrapState::Settled
+                && self.cursor.pos.x == col + 1
+            {
+                self.leave_cursor_after_write(row_idx, col + 2, limit);
             }
             return AttachOutcome::Applied(CellWidth::Double);
         }
@@ -604,9 +623,8 @@ impl Buffer {
             self.clear_images_overwritten_by_text(target_row, base_wrap_start_col, 2);
             let placed = self.place_widened(target_row, base_wrap_start_col, &pair, shape);
             if placed {
-                self.cursor.pos.y = target_row;
-                self.cursor.pos.x = base_wrap_start_col + 2;
-                self.pend_wrap_after_write();
+                let landing_end = self.wrap_column_for_row(target_row);
+                self.leave_cursor_after_write(target_row, base_wrap_start_col + 2, landing_end);
             }
             let _ = self.enforce_scrollback_limit(0);
             // The old cell is blank by now, so the cell changed even if the
@@ -632,8 +650,7 @@ impl Buffer {
             return AttachOutcome::Ignored;
         }
         if self.cursor.pos.y == row_idx {
-            self.cursor.pos.x = limit;
-            self.pend_wrap_after_write();
+            self.leave_cursor_after_write(row_idx, limit, limit);
         }
         AttachOutcome::Applied(CellWidth::Double)
     }
@@ -695,7 +712,7 @@ mod tests {
         unicode_cells::Cluster,
     };
 
-    use super::{Attach, AttachOutcome, Buffer};
+    use super::{Attach, AttachOutcome, Buffer, WrapState};
     use crate::buffer::MulticellBlock;
     use crate::buffer::images::native_size;
     use crate::cell::Cell;
@@ -1002,7 +1019,11 @@ mod tests {
             }],
             Irm::Replace,
         );
-        assert_eq!(buf.cursor().pos.x, 4, "pending wrap");
+        assert_eq!(
+            (buf.cursor().pos.x, buf.wrap_state()),
+            (3, WrapState::Pending),
+            "pending wrap"
+        );
 
         assert_eq!(widen(&mut buf), AttachOutcome::JoinedBlock);
 
@@ -1031,7 +1052,8 @@ mod tests {
 
         let left = buf.rows[0].cells()[2].multicell().unwrap();
         assert_eq!((left.dx(), left.columns()), (0, 2));
-        assert_eq!((buf.cursor().pos.x, buf.cursor().pos.y), (4, 0));
+        assert_eq!((buf.cursor().pos.x, buf.cursor().pos.y), (3, 0));
+        assert_eq!(buf.wrap_state(), WrapState::Pending);
     }
 
     #[test]

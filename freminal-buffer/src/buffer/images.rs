@@ -1981,7 +1981,8 @@ impl Buffer {
 
         let display_cols = usize::value_from(size.cols).unwrap_or(usize::MAX);
         let display_rows = usize::value_from(size.rows).unwrap_or(usize::MAX);
-        let start_col = self.cursor.pos.x;
+        // A cursor holding a pending wrap has no column left on its line.
+        let start_col = self.next_write_column();
 
         // Clamp display_cols to not exceed terminal width.
         let effective_cols = display_cols.min(self.width.saturating_sub(start_col));

@@ -69,6 +69,25 @@ fn both_forms_are_screen_relative_without_decom() {
 }
 
 #[test]
+fn both_forms_report_the_last_column_at_a_pending_wrap() {
+    let (mut state, rx) = make_state();
+    state.handle_incoming_data(b"abcdefghij");
+    assert_eq!(reply_to(&mut state, &rx, b"\x1b[6n"), b"\x1b[1;10R");
+    assert_eq!(reply_to(&mut state, &rx, b"\x1b[?6n"), b"\x1b[?1;10;1R");
+}
+
+#[test]
+fn both_forms_report_the_margin_column_at_a_pending_wrap_under_decom() {
+    let (mut state, rx) = make_state();
+    // Region rows 3..=6, margins columns 3..=6, origin mode: four characters
+    // fill the margin span, leaving a pending wrap on its last column, which
+    // is column 4 of the span.
+    state.handle_incoming_data(b"\x1b[3;6r\x1b[?69h\x1b[3;6s\x1b[?6h\x1b[1;1Habcd");
+    assert_eq!(reply_to(&mut state, &rx, b"\x1b[6n"), b"\x1b[1;4R");
+    assert_eq!(reply_to(&mut state, &rx, b"\x1b[?6n"), b"\x1b[?1;4;1R");
+}
+
+#[test]
 fn replies_use_the_8bit_introducer_under_s8c1t() {
     let (mut state, rx) = make_state();
     state.handle_incoming_data(b"\x1b G\x1b[3;5H");

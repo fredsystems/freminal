@@ -20,7 +20,7 @@
 //! exhausts memory) on the code before the fix, so none of them can be
 //! satisfied by a retry or a longer timeout.
 
-use freminal_buffer::buffer::Buffer;
+use freminal_buffer::buffer::{Buffer, WrapState};
 use freminal_buffer::row::LineWidth;
 use freminal_common::buffer_states::modes::{decawm::Decawm, declrmm::Declrmm};
 use freminal_common::buffer_states::tchar::TChar;
@@ -184,7 +184,10 @@ fn double_width_row_of_four_columns_still_writes_a_wide_glyph() {
     buf.insert_text(&[wide()]);
 
     assert_eq!(glyph_at(&buf, 0, 0), wide());
-    assert_eq!(buf.cursor().pos.x, 2);
+    assert_eq!(
+        (buf.cursor().pos.x, buf.wrap_state()),
+        (1, WrapState::Pending)
+    );
 }
 
 // ── Shape 3: DECSLRM margins ────────────────────────────────────────────
@@ -517,7 +520,11 @@ fn pre_wrap_onto_an_existing_double_width_row_is_not_taken() {
     let mut buf = dwl_next_row();
     buf.insert_text(&[narrow('a'), narrow('b'), narrow('c')]);
     let cursor = buf.cursor().pos;
-    assert_eq!(cursor.x, 3, "sanity: the cursor is in pending-wrap");
+    assert_eq!(
+        (cursor.x, buf.wrap_state()),
+        (2, WrapState::Pending),
+        "sanity: the cursor is in pending-wrap"
+    );
     assert_eq!(cursor.y, 0);
     let rows = buf.rows().len();
     let origin = buf.rows()[1].origin;
@@ -527,6 +534,11 @@ fn pre_wrap_onto_an_existing_double_width_row_is_not_taken() {
 
     assert_eq!(buf.rows().len(), rows, "no row may be pushed or scrolled");
     assert_eq!(buf.cursor().pos, cursor, "the cursor must not move");
+    assert_eq!(
+        buf.wrap_state(),
+        WrapState::Pending,
+        "the wrap is still pending"
+    );
     assert_eq!(
         buf.rows()[1].origin,
         origin,

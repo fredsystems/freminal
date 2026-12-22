@@ -265,10 +265,10 @@ fn decrc_after_a_narrowing_resize_keeps_pending_wrap_on_the_reflowed_cell() {
     feed(&mut h, "\x1b8");
 
     // The saved 'j' reflowed to the last column of the second row, so the
-    // cursor is still just past it (Ghostty `Screen.resize`).
+    // cursor is still on it, with the wrap pending.
     let row = pos(&h).1;
     assert_eq!(text_at(&h, 4, row), "j");
-    assert_eq!(pos(&h).0, 5, "pending wrap at the new right edge");
+    assert_eq!(pos(&h).0, 4, "pending wrap at the new right edge");
 
     feed(&mut h, "K");
     assert_eq!(pos(&h).1, row + 1, "the print wrapped");

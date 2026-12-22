@@ -799,7 +799,7 @@ fn without_autowrap_a_block_backs_up_so_it_ends_at_the_right_margin() {
     assert_eq!(block_at(&state, 0, 2), None);
     assert_eq!(block_at(&state, 0, 3), Some((0, 3)));
     assert_eq!(block_at(&state, 0, 5), Some((2, 3)));
-    assert_eq!(cursor(&state), (6, 0));
+    assert_eq!(cursor(&state), (5, 0));
     assert_eq!(block_cell_count(&state, 1), 0, "nothing wrapped");
 }
 
@@ -817,7 +817,7 @@ fn a_block_wider_than_the_line_is_discarded() {
 fn a_block_that_ends_at_the_right_edge_leaves_the_cursor_pending_wrap() {
     let (mut state, _rx) = make_state(6, 4);
     feed(&mut state, &osc66("w=6", "Z"));
-    assert_eq!(cursor(&state), (6, 0));
+    assert_eq!(cursor(&state), (5, 0));
     feed(&mut state, "q");
     assert_eq!(text_at(&state, 1, 0), "q", "the next character wraps");
     assert_eq!(cursor(&state), (1, 1));
@@ -837,7 +837,7 @@ fn pending_wrap_on_a_lower_row(autowrap: &str) -> (TerminalState, Receiver<PtyWr
     feed(&mut state, "\x1b[2;4Hx\x1b7\x1b[1;3H");
     feed(&mut state, &osc66("s=2", "a"));
     feed(&mut state, "\x1b8");
-    assert_eq!(cursor(&state), (4, 1), "pending wrap on the lower row");
+    assert_eq!(cursor(&state), (3, 1), "pending wrap on the lower row");
     feed(&mut state, autowrap);
     (state, rx)
 }
@@ -975,31 +975,27 @@ fn a_block_moved_past_one_that_ends_right_of_the_margin_keeps_the_margin_line() 
     assert_eq!(block_at(&state, 2, 3), Some((0, 2)));
 }
 
-// A pending wrap at the right margin is stored as the cursor being in the
-// column after the margin, so a cursor moved there by CUP cannot be told apart
-// from it. Both wrap, where xterm (`cur_col > rmargin`) would print in that
-// column. These two tests pin freminal's behaviour, not xterm's.
+// A cursor addressed to the column after the right margin is an ordinary
+// column right of the margin, not a pending wrap: xterm (`cur_col > rmargin`)
+// prints in it, and its line runs to the screen edge.
 
 #[test]
-fn text_written_in_the_column_after_the_right_margin_wraps_as_a_pending_wrap_does() {
+fn text_written_in_the_column_after_the_right_margin_is_drawn_there() {
     let (mut state, _rx) = make_state(20, 4);
     feed(&mut state, "\x1b[?69h\x1b[4;5s\x1b[1;6Ha");
-    assert_eq!(text_at(&state, 0, 5), " ", "nothing printed in that column");
-    assert_eq!(text_at(&state, 1, 3), "a", "wrapped to the left margin");
-    assert_eq!(cursor(&state), (4, 1));
+    assert_eq!(text_at(&state, 0, 5), "a", "printed in that column");
+    assert_eq!(text_at(&state, 1, 3), " ", "nothing wrapped");
+    assert_eq!(cursor(&state), (6, 0));
 }
 
 #[test]
-fn a_block_written_in_the_column_after_the_right_margin_wraps_as_a_pending_wrap_does() {
+fn a_block_written_in_the_column_after_the_right_margin_is_drawn_there() {
     let (mut state, _rx) = make_state(20, 4);
     feed(&mut state, "\x1b[?69h\x1b[4;5s\x1b[1;6H");
     feed(&mut state, &osc66("w=1", "a"));
-    assert_eq!(block_at(&state, 0, 5), None, "nothing drawn in that column");
-    assert_eq!(
-        block_at(&state, 1, 3),
-        Some((0, 1)),
-        "wrapped to the left margin"
-    );
+    assert_eq!(block_at(&state, 0, 5), Some((0, 1)), "drawn in that column");
+    assert_eq!(block_at(&state, 1, 3), None, "nothing wrapped");
+    assert_eq!(cursor(&state), (6, 0));
 }
 
 #[test]
@@ -1142,7 +1138,7 @@ fn text_in_the_pending_wrap_state_beside_a_block_is_still_drawn_over_the_last_co
     feed(&mut state, "\x1b[2;5Hxy");
     assert_eq!(text_at(&state, 1, 4), "y");
     assert_eq!(offset_at(&state, 1, 2), Some((0, 1)), "the block is intact");
-    assert_eq!(cursor(&state), (5, 1));
+    assert_eq!(cursor(&state), (4, 1));
 }
 
 #[test]
@@ -1156,7 +1152,7 @@ fn left_and_right_margins_are_the_line_for_the_fit() {
         Some((0, 5)),
         "wrapped to the left margin"
     );
-    assert_eq!(cursor(&state), (10, 1));
+    assert_eq!(cursor(&state), (9, 1));
     // A block wider than the margin span is discarded.
     feed(&mut state, "\x1b[1;6H");
     feed(&mut state, &osc66("w=6", "Y"));

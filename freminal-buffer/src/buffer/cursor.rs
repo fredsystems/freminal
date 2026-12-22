@@ -24,19 +24,14 @@ use crate::buffer::Buffer;
 /// Whether the cursor is holding a pending wrap, the state xterm keeps in its
 /// `do_wrap` flag.
 ///
-/// A print that reaches the last column of its line leaves the cursor
-/// `Pending`: the next printable character wraps to the next line before it
-/// is written. Anything that places the cursor leaves it `Settled`.
+/// A print that reaches the last column of its line leaves the cursor on that
+/// column, `Pending`: the next printable character wraps to the next line
+/// before it is written. The cursor column never passes the last column of the
+/// line it is on, so a column is always a cell that exists.
 ///
-/// The live cursor still encodes a pending wrap in its column as well: `pos.x`
-/// at the effective wrap column (`width`, or `scroll_region_right + 1` under
-/// DECLRMM), one past the last column that can be written. A save keeps the
-/// column clamped to the last writable column and records the state, so the
-/// saved column is always a real column.
-///
-/// The state tells apart what the column cannot: a cursor addressed to the
-/// column after a DECLRMM right margin is `Settled`, though its column reads
-/// as a pending wrap.
+/// Anything that places the cursor leaves it `Settled`, a cursor addressed to
+/// the column after a DECLRMM right margin included: that column is an
+/// ordinary one, to the right of the margin.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WrapState {
     /// The cursor sat on a real column; the next print stays on the row.
@@ -72,7 +67,7 @@ pub enum WrapState {
 /// DECSC also saves the pending-wrap flag and DECRC restores it (xterm
 /// `CursorSave`/`CursorRestore` keep `do_wrap` in `DECSC_FLAGS`; Ghostty and
 /// `WezTerm` do the same). A resize that leaves the saved cell short of the
-/// right edge converts pending wrap into the column after the cell.
+/// line's last column converts pending wrap into the column after the cell.
 #[derive(Debug, Clone)]
 pub(in crate::buffer) struct SavedCursor {
     /// The cursor state at the time of the save, with `pos` in screen
@@ -81,9 +76,8 @@ pub(in crate::buffer) struct SavedCursor {
     /// The origin-mode (DECOM) state at the time of the save. xterm's
     /// `DECSC_FLAGS` include `ORIGIN`, so DECRC restores it.
     pub(in crate::buffer) decom: Decom,
-    /// Whether the cursor was in the pending-wrap position at the time of the
-    /// save. When `Pending`, `cursor.pos.x` is the right-edge column
-    /// (`wrap_column_for_row(..) - 1` at save time).
+    /// Whether the cursor held a pending wrap at the time of the save. The
+    /// column is the cursor's own, the last column written when `Pending`.
     pub(in crate::buffer) wrap: WrapState,
 }
 
@@ -130,29 +124,6 @@ impl Buffer {
         .0
     }
 
-    /// The column a cursor at column `x` on buffer row `row_idx` is held on
-    /// while a wrap is pending, or `None` when no wrap is pending.
-    ///
-    /// A wrap is pending when `x` is exactly the row's wrap column (see
-    /// [`Self::wrap_column_for_row`]), and the cursor is then on the column
-    /// before it. A cursor at or past the screen width is also pending, on the
-    /// last screen column: that is where a write to the last column outside
-    /// the margins leaves it. Any other column past the wrap column is simply
-    /// outside the margins, or past the halved span of a double-width row, and
-    /// is not pending.
-    pub(in crate::buffer) fn pending_wrap_column(&self, row_idx: usize, x: usize) -> Option<usize> {
-        let edge = self.wrap_column_for_row(row_idx);
-        if edge == 0 || self.width == 0 {
-            None
-        } else if x >= self.width {
-            Some(self.width - 1)
-        } else if x == edge {
-            Some(edge - 1)
-        } else {
-            None
-        }
-    }
-
     /// Whether the cursor holds a pending wrap: a print reached the last
     /// column of its line and the next printable character wraps first.
     #[must_use]
@@ -165,50 +136,40 @@ impl Buffer {
         self.wrap_state = WrapState::Settled;
     }
 
-    /// Leave the cursor at column `col` of row `row_idx`, where a print ended,
-    /// holding a pending wrap if that column is the line's wrap column.
-    pub(in crate::buffer) fn leave_cursor_after_write(&mut self, row_idx: usize, col: usize) {
-        self.cursor.pos.x = col;
-        self.cursor.pos.y = row_idx;
-        self.pend_wrap_after_write();
-    }
-
-    /// Record the wrap state after a print left the cursor at its current
-    /// position: pending exactly when the cursor is on the line's wrap column.
-    pub(in crate::buffer) fn pend_wrap_after_write(&mut self) {
-        self.wrap_state = if self
-            .pending_wrap_column(self.cursor.pos.y, self.cursor.pos.x)
-            .is_some()
-        {
-            WrapState::Pending
-        } else {
-            WrapState::Settled
-        };
-    }
-
-    /// Record the wrap state after a move that kept the cursor's column (and
-    /// may have changed its row): a pending wrap survives only while the
-    /// cursor still reads as one on the row it is now on. A settled cursor
-    /// stays settled whatever its column reads as.
-    pub(in crate::buffer) fn keep_wrap_while_pending(&mut self) {
-        if self.wrap_state == WrapState::Pending
-            && self
-                .pending_wrap_column(self.cursor.pos.y, self.cursor.pos.x)
-                .is_none()
-        {
-            self.wrap_state = WrapState::Settled;
+    /// The column the next print starts at: the cursor's column, or the one
+    /// after it while a wrap is pending (the line's end, where the print
+    /// wraps).
+    pub(in crate::buffer) const fn next_write_column(&self) -> usize {
+        match self.wrap_state {
+            WrapState::Pending => self.cursor.pos.x + 1,
+            WrapState::Settled => self.cursor.pos.x,
         }
     }
 
-    /// Record the wrap state after a move along the row that started at
-    /// column `before`: a cursor that changed column was placed and is
-    /// settled, and one that stayed keeps a pending wrap only while its column
-    /// still reads as one.
-    pub(in crate::buffer) fn settle_or_keep_wrap_after_column_move(&mut self, before: usize) {
-        if self.cursor.pos.x == before {
-            self.keep_wrap_while_pending();
+    /// Leave the cursor on row `row_idx` after a write that ended before
+    /// column `col`, on a line that ends at `line_end` (a wrap column, so one
+    /// past its last column).
+    ///
+    /// A write that reached the end leaves the cursor on the line's last
+    /// column with a pending wrap; any other leaves it on `col`, settled.
+    pub(in crate::buffer) const fn leave_cursor_after_write(
+        &mut self,
+        row_idx: usize,
+        col: usize,
+        line_end: usize,
+    ) {
+        let end = if line_end < self.width {
+            line_end
         } else {
-            self.settle_wrap();
+            self.width
+        };
+        self.cursor.pos.y = row_idx;
+        if end > 0 && col >= end {
+            self.cursor.pos.x = end - 1;
+            self.wrap_state = WrapState::Pending;
+        } else {
+            self.cursor.pos.x = col;
+            self.wrap_state = WrapState::Settled;
         }
     }
 
@@ -405,8 +366,6 @@ impl Buffer {
             if lw != crate::row::LineWidth::Normal {
                 self.erase_scaled_blocks_on_row(row_idx);
             }
-            // The row's wrap column changed with its width.
-            self.keep_wrap_while_pending();
         }
     }
 
@@ -506,11 +465,9 @@ impl Buffer {
 
         self.cursor.pos.x = new_x;
         self.cursor.pos.y = new_buffer_y;
-        if x.is_some() {
-            self.settle_wrap();
-        } else {
-            self.keep_wrap_while_pending();
-        }
+        // Addressing a cursor places it, whichever axis it names (xterm's
+        // `CursorSet` clears the wrap flag).
+        self.settle_wrap();
         self.debug_assert_invariants();
     }
 
@@ -546,14 +503,11 @@ impl Buffer {
             self.push_row(RowOrigin::ScrollFill, RowJoin::NewLogicalLine);
         }
 
-        let moved_column = new_x != self.cursor.pos.x;
         self.cursor.pos.x = new_x;
         self.cursor.pos.y = new_buffer_y;
-        if moved_column {
-            self.settle_wrap();
-        } else {
-            self.keep_wrap_while_pending();
-        }
+        // CUU, CUD, CUF and CUB all clear the wrap flag, even when they stop
+        // against an edge.
+        self.settle_wrap();
         self.debug_assert_invariants();
     }
 
@@ -561,21 +515,16 @@ impl Buffer {
     ///
     /// Saves the cursor's **screen** position (see `SavedCursor`) together
     /// with its associated `CursorState`, the DECOM (origin mode) state and
-    /// whether the cursor is in the pending-wrap position (`x` at the
-    /// effective wrap column of its row, see `wrap_column_for_row`).
+    /// whether the cursor holds a pending wrap. The column is the cursor's
+    /// own, so a cursor addressed to the column after a right margin is saved
+    /// there, settled.
     pub fn save_cursor(&mut self) {
         let mut cursor = self.cursor.clone();
         cursor.pos = self.cursor_screen_pos();
-        let wrap = if let Some(column) = self.pending_wrap_column(self.cursor.pos.y, cursor.pos.x) {
-            cursor.pos.x = column;
-            WrapState::Pending
-        } else {
-            WrapState::Settled
-        };
         self.saved_cursor = Some(SavedCursor {
             cursor,
             decom: self.decom_enabled,
-            wrap,
+            wrap: self.wrap_state,
         });
     }
 
@@ -608,20 +557,14 @@ impl Buffer {
     /// not moved onto the margin. With DECOM off the position is clamped to
     /// the screen only.
     ///
-    /// A save made in the pending-wrap position restores pending wrap, so the
-    /// next printed character wraps (xterm, Ghostty, `WezTerm`). xterm sets
-    /// the wrap flag after `CursorSet`, so the flag survives a clamp; here a
-    /// pending wrap exists only at a row's wrap column, so it is restored
-    /// whenever the final column is the last one before the row's wrap column
-    /// (see `pending_wrap_column`) or the last screen column, and the
-    /// cursor is otherwise settled on its column. A resize that leaves the
-    /// saved column away from the right edge has already turned the pending
-    /// wrap into the next column.
-    ///
-    /// This deliberately differs from xterm, which restores the pending-wrap
-    /// flag at whatever column `CursorSet` produced. A pending wrap saved at a
-    /// right margin that was widened afterwards therefore comes back settled
-    /// here, where xterm would keep it pending.
+    /// The saved wrap state is restored unconditionally, after the cursor is
+    /// placed (xterm `CursorRestoreFlags` sets the wrap flag after
+    /// `CursorSet`). A save made on a last column with a pending wrap therefore
+    /// restores a pending wrap whatever the margins or the width have become
+    /// since: the next printed character wraps from that column. A resize in
+    /// between has already moved the slot with its cell, and turns a pending
+    /// wrap whose cell is no longer on the last column into the column after
+    /// it (see [`Self::settle_saved_cursor`]).
     ///
     /// The slot is per screen: each screen has its own DECSC slot, parked and
     /// restored with the screen (xterm `sc[]`, Ghostty `saved_cursor` per
@@ -646,21 +589,9 @@ impl Buffer {
 
         self.cursor = saved.cursor;
         self.decom_enabled = saved.decom;
-        self.settle_wrap();
-        // Clamp to current dimensions after restore. A pending wrap survives
-        // only on a column a pending cursor is held on: the one before the
-        // wrap column, or the last screen column (right of the margins).
-        if self.width > 0 {
-            let column = column.min(self.width - 1);
-            let next = column + 1;
-            let wrap_pending = saved.wrap == WrapState::Pending
-                && (next == self.wrap_column_for_row(buffer_y) || next == self.width);
-            self.cursor.pos.x = if wrap_pending { next } else { column };
-            if wrap_pending {
-                self.wrap_state = WrapState::Pending;
-            }
-        }
+        self.cursor.pos.x = column.min(self.width.saturating_sub(1));
         self.cursor.pos.y = buffer_y;
+        self.wrap_state = saved.wrap;
         self.debug_assert_invariants();
     }
 

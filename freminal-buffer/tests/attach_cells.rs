@@ -9,7 +9,7 @@
 //! `Buffer::apply_attach` directly, with attaches built by hand, so every
 //! edge rule is checked without the segmenter in the way.
 
-use freminal_buffer::buffer::{AttachOutcome, Buffer, PrevCellRef};
+use freminal_buffer::buffer::{AttachOutcome, Buffer, PrevCellRef, WrapState};
 use freminal_buffer::cell::CellRole;
 use freminal_buffer::image_store::{
     AnimationControl, ImagePixelFormat, ImageProtocol, ImageSizeMode, InlineImage, next_image_id,
@@ -24,6 +24,15 @@ use freminal_common::buffer_states::modes::{decawm::Decawm, declrmm::Declrmm};
 use freminal_common::buffer_states::tchar::TChar;
 use freminal_common::buffer_states::unicode_cells::{Attach, Cluster};
 use freminal_common::colors::TerminalColor;
+
+/// The cursor holds a pending wrap on column `x` of row `y`.
+fn assert_pending_at(buf: &Buffer, x: usize, y: usize) {
+    assert_eq!(
+        (buf.cursor().pos.x, buf.cursor().pos.y, buf.wrap_state()),
+        (x, y, WrapState::Pending),
+        "pending wrap"
+    );
+}
 
 fn single(c: char) -> Cluster {
     Cluster {
@@ -122,7 +131,7 @@ fn a_stored_blank_is_a_previous_cell() {
 fn the_pending_wrap_state_looks_at_the_last_column() {
     let mut buf = Buffer::new(5, 3);
     write(&mut buf, "abcde");
-    assert_eq!(buf.cursor().pos.x, 5, "pending wrap");
+    assert_pending_at(&buf, 4, 0);
     let prev = target(&buf);
     assert_eq!((prev.row, prev.col), (0, 4));
     assert_eq!(prev.text, TChar::from('e'));
@@ -433,7 +442,7 @@ fn widening_in_the_last_column_moves_the_cell_to_the_next_row() {
     buf.set_format(red());
     write(&mut buf, "abcde");
     buf.set_format(FormatTag::default());
-    assert_eq!(buf.cursor().pos.x, 5);
+    assert_pending_at(&buf, 4, 0);
 
     let prev = target(&buf);
     let attach = attach(&mut buf, "e\u{FE0F}", CellWidth::Double);
@@ -463,7 +472,7 @@ fn widening_in_the_last_column_with_autowrap_off_overwrites_the_last_two_columns
     let mut buf = Buffer::new(5, 3);
     buf.set_wrap(Decawm::NoAutoWrap);
     write(&mut buf, "abcde");
-    assert_eq!(buf.cursor().pos.x, 5, "pending wrap");
+    assert_pending_at(&buf, 4, 0);
 
     let prev = target(&buf);
     let attach = attach(&mut buf, "e\u{FE0F}", CellWidth::Double);
@@ -485,11 +494,7 @@ fn widening_in_the_last_column_with_autowrap_off_overwrites_the_last_two_columns
         ]
     );
     assert_eq!(buf.rows().len(), 1, "no row was added");
-    assert_eq!(
-        (buf.cursor().pos.x, buf.cursor().pos.y),
-        (5, 0),
-        "the cursor is left pending wrap"
-    );
+    assert_pending_at(&buf, 4, 0);
 }
 
 #[test]
@@ -508,8 +513,7 @@ fn widening_in_the_last_column_below_the_bottom_margin_does_not_wrap() {
     buf.apply_attach(prev, attach);
 
     assert_eq!(buf.rows().len(), rows_before);
-    assert_eq!(buf.cursor().pos.y, y_before);
-    assert_eq!(buf.cursor().pos.x, 5, "pending wrap");
+    assert_pending_at(&buf, 4, y_before);
     let row = &buf.rows()[y_before];
     assert_eq!(
         &roles(row)[3..5],
@@ -580,13 +584,17 @@ fn narrowing_leaves_the_cursor_alone_when_it_is_not_after_the_character() {
 fn narrowing_a_character_at_the_right_edge_ends_the_pending_wrap() {
     let mut buf = Buffer::new(5, 3);
     buf.insert_clusters(&[single('a'), single('b'), single('c'), double('\u{1F600}')]);
-    assert_eq!(buf.cursor().pos.x, 5, "pending wrap");
+    assert_pending_at(&buf, 4, 0);
 
     let prev = target(&buf);
     let attach = attach(&mut buf, "\u{1F600}\u{FE0E}", CellWidth::Single);
     buf.apply_attach(prev, attach);
 
-    assert_eq!(buf.cursor().pos.x, 4);
+    assert_eq!(
+        (buf.cursor().pos.x, buf.wrap_state()),
+        (4, WrapState::Settled),
+        "the cursor is on the blank half the narrowing left"
+    );
 }
 
 // ── apply_attach: every widening branch ──────────────────────────────────
@@ -604,7 +612,7 @@ fn widening_in_the_last_column_of_the_last_row_of_a_full_primary_screen_pushes_a
     buf.set_cursor_pos(Some(0), Some(2));
     write(&mut buf, "abcde");
     assert_eq!(buf.rows().len(), 3);
-    assert_eq!((buf.cursor().pos.x, buf.cursor().pos.y), (5, 2));
+    assert_pending_at(&buf, 4, 2);
 
     assert_eq!(
         widen_last_cell(&mut buf),
@@ -637,7 +645,7 @@ fn widening_at_the_bottom_of_a_partial_scroll_region_scrolls_the_region_up() {
     buf.set_scroll_region(2, 3);
     buf.set_cursor_pos(Some(0), Some(2));
     write(&mut buf, "abcde");
-    assert_eq!((buf.cursor().pos.x, buf.cursor().pos.y), (5, 2));
+    assert_pending_at(&buf, 4, 2);
     let rows_before = buf.rows().len();
 
     assert_eq!(
@@ -668,7 +676,7 @@ fn widening_at_the_right_margin_wraps_to_the_left_margin() {
     let mut buf = declrmm_buffer();
     buf.set_cursor_pos(Some(2), Some(0));
     write(&mut buf, "abcdee");
-    assert_eq!((buf.cursor().pos.x, buf.cursor().pos.y), (8, 0), "pending");
+    assert_pending_at(&buf, 7, 0);
     assert_eq!(buf.rows()[0].cells().len(), 8, "columns 8 and 9 are unused");
 
     assert_eq!(
@@ -695,7 +703,7 @@ fn widening_on_a_double_width_row_uses_the_halved_limit() {
     buf.set_cursor_line_width(LineWidth::DoubleWidth);
     write(&mut buf, "abcde");
     assert_eq!(buf.rows()[0].line_width, LineWidth::DoubleWidth);
-    assert_eq!(buf.cursor().pos.x, 5, "pending wrap at the halved width");
+    assert_pending_at(&buf, 4, 0);
 
     assert_eq!(
         widen_last_cell(&mut buf),
@@ -719,14 +727,39 @@ fn widening_on_a_double_width_row_uses_the_halved_limit() {
 }
 
 #[test]
-fn a_cell_outside_the_margins_takes_the_text_and_keeps_its_width() {
+fn a_cell_right_of_the_margins_widens_to_the_screen_edge_like_any_other() {
+    // A cell right of the right margin is an ordinary one: its line runs to
+    // the screen edge (xterm `dotext`), so a variation selector widens it
+    // when there is room before the edge.
     let mut buf = Buffer::new(10, 3);
-    buf.set_cursor_pos(Some(8), Some(0));
+    buf.set_cursor_pos(Some(7), Some(0));
     write(&mut buf, "e");
     // Margins set afterwards leave the cell right of them.
     buf.set_declrmm(Declrmm::Enabled);
-    buf.set_left_right_margins(3, 8);
-    buf.set_cursor_pos(Some(9), Some(0));
+    buf.set_left_right_margins(3, 6);
+    buf.set_cursor_pos(Some(8), Some(0));
+    let rows_before = buf.rows().len();
+
+    assert_eq!(
+        widen_last_cell(&mut buf),
+        AttachOutcome::Applied(CellWidth::Double)
+    );
+
+    assert_eq!(text_at(&buf, 0, 7), "e\u{FE0F}");
+    assert_eq!(role_at(&buf, 0, 7), CellRole::WideHead);
+    assert_eq!(role_at(&buf, 0, 8), CellRole::WideContinuation);
+    assert_eq!(buf.rows().len(), rows_before, "nothing wrapped");
+    assert_eq!((buf.cursor().pos.x, buf.cursor().pos.y), (9, 0));
+    assert_eq!(buf.wrap_state(), WrapState::Settled);
+}
+
+#[test]
+fn a_cell_past_the_end_of_a_double_width_row_takes_the_text_and_keeps_its_width() {
+    let mut buf = Buffer::new(10, 3);
+    buf.set_cursor_pos(Some(8), Some(0));
+    write(&mut buf, "e");
+    // The row halves its span afterwards, leaving the cell past its end.
+    buf.set_cursor_line_width(LineWidth::DoubleWidth);
     let before_len = buf.rows()[0].cells().len();
     let rows_before = buf.rows().len();
 
@@ -746,7 +779,7 @@ fn a_cell_outside_the_margins_takes_the_text_and_keeps_its_width() {
 fn a_line_too_narrow_for_a_wide_cell_takes_the_text_and_keeps_its_width() {
     let mut buf = Buffer::new(1, 3);
     write(&mut buf, "e");
-    assert_eq!(buf.cursor().pos.x, 1, "pending wrap");
+    assert_pending_at(&buf, 0, 0);
     let rows_before = buf.rows().len();
 
     assert_eq!(
@@ -757,7 +790,7 @@ fn a_line_too_narrow_for_a_wide_cell_takes_the_text_and_keeps_its_width() {
     assert_eq!(text_at(&buf, 0, 0), "e\u{FE0F}");
     assert_eq!(role_at(&buf, 0, 0), CellRole::Narrow);
     assert_eq!(buf.rows().len(), rows_before, "nothing wrapped");
-    assert_eq!((buf.cursor().pos.x, buf.cursor().pos.y), (1, 0));
+    assert_pending_at(&buf, 0, 0);
 }
 
 #[test]
@@ -860,7 +893,7 @@ fn widening_in_the_last_column_of_a_one_row_alternate_screen_clears_the_row_and_
     let mut buf = Buffer::new(6, 1);
     buf.switch_to_alternate();
     write(&mut buf, "abcdef");
-    assert_eq!(buf.cursor().pos.x, 6, "pending wrap");
+    assert_pending_at(&buf, 5, 0);
 
     assert_eq!(
         widen_last_cell(&mut buf),
@@ -957,7 +990,7 @@ fn widening_the_last_cell_from_outside_the_margins_wraps_like_text() {
 
     let mut by_widening = grid_with_margins_cursor_at(9);
     write(&mut by_widening, "e");
-    assert_eq!(by_widening.cursor().pos.x, 10, "pending wrap");
+    assert_pending_at(&by_widening, 9, by_widening.cursor().pos.y);
     assert_eq!(
         widen_last_cell(&mut by_widening),
         AttachOutcome::Applied(CellWidth::Double)

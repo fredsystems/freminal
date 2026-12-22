@@ -558,30 +558,22 @@ impl Buffer {
         self.command_blocks.generation()
     }
 
-    /// The wrap state agrees with the column the cursor is on.
+    /// A cursor holding a pending wrap is on a column of the screen: the
+    /// column of the last cell written, never one past it.
     ///
-    /// A pending wrap needs the column to read as one. The column can read as
-    /// one without a pending wrap only when it was placed there, which needs a
-    /// column short of the screen width: a cursor at the screen width is only
-    /// ever left there by a print.
+    /// The column is not compared with the line's last column: DECRC restores
+    /// the saved state unconditionally, so a pending wrap can sit on a column
+    /// that margins or the width have since made an inner one.
     #[cfg(debug_assertions)]
     pub(in crate::buffer) fn debug_assert_wrap_state(&self) {
-        let reads_pending = self
-            .pending_wrap_column(self.cursor.pos.y, self.cursor.pos.x)
-            .is_some();
-        match self.wrap_state {
-            WrapState::Pending => debug_assert!(
-                reads_pending,
-                "pending wrap at column {} of row {}, which is not a wrap column",
-                self.cursor.pos.x, self.cursor.pos.y
-            ),
-            WrapState::Settled => debug_assert!(
-                !reads_pending || self.cursor.pos.x < self.width,
-                "settled cursor at column {} of row {} with width {}",
+        if self.wrap_state == WrapState::Pending {
+            debug_assert!(
+                self.cursor.pos.x < self.width,
+                "pending wrap at column {} of row {} with width {}",
                 self.cursor.pos.x,
                 self.cursor.pos.y,
                 self.width
-            ),
+            );
         }
     }
 
@@ -619,17 +611,11 @@ impl Buffer {
             );
         } else {
             debug_assert!(
-                self.cursor.pos.x <= self.width,
+                self.cursor.pos.x < self.width,
                 "cursor.pos.x {} out of bounds for width {}",
                 self.cursor.pos.x,
                 self.width
             );
-            // This crate's own unit tests place the cursor by writing its
-            // fields, which no mover does, so the state can be stale in them.
-            // Everything that reaches the buffer through its methods (the
-            // emulator's tests, the fuzz targets) is checked; the unit tests
-            // of the state call the check themselves.
-            #[cfg(not(test))]
             self.debug_assert_wrap_state();
         }
 
@@ -777,8 +763,8 @@ impl Buffer {
                 );
             }
             debug_assert!(
-                parked.reflow_anchor.pos.x <= self.width,
-                "parked {name} reflow_anchor.x {} > width {}",
+                parked.reflow_anchor.pos.x < self.width,
+                "parked {name} reflow_anchor.x {} >= width {}",
                 parked.reflow_anchor.pos.x,
                 self.width
             );

@@ -18,9 +18,11 @@ impl Buffer {
     /// If the cursor is already at or past the last tab stop, it moves to
     /// the rightmost column.  HT never wraps to the next line.  A stale
     /// column beyond the table is handled the same way (the search finds no
-    /// stop, so the cursor lands on the rightmost column).
+    /// stop, so the cursor lands on the rightmost column).  A cursor holding a
+    /// pending wrap searches from the column after the one it is on, and a
+    /// tab leaves it settled.
     pub fn advance_to_next_tab_stop(&mut self) {
-        let col = self.cursor.pos.x;
+        let col = self.next_write_column();
         let max_col = self.width.saturating_sub(1);
 
         // Search for the next tab stop after the current column
@@ -33,7 +35,7 @@ impl Buffer {
             .map(|(i, _)| i);
 
         self.cursor.pos.x = next.map_or(max_col, |stop| stop.min(max_col));
-        self.settle_or_keep_wrap_after_column_move(col);
+        self.settle_wrap();
     }
 
     /// Set a tab stop at the current cursor column (HTS — ESC H).
@@ -71,13 +73,13 @@ impl Buffer {
     /// CBT never wraps to the previous line.
     ///
     /// The starting column is clamped to the tab-stop table's length before
-    /// the table is sliced. `cursor.pos.x` is at most `width` (the
-    /// pending-wrap position) and `tab_stops.len() == width`, so for a
-    /// consistent buffer this changes nothing; it only stops a stale column
-    /// (e.g. one stranded by a resize) from indexing past the table, which
-    /// used to panic. A clamped start behaves as
-    /// "from the right margin": the previous stop is found at or before the
-    /// last column.
+    /// the table is sliced. A cursor holding a pending wrap starts from the
+    /// column after the one it is on, which is at most `width`, and
+    /// `tab_stops.len() == width`, so for a consistent buffer this changes
+    /// nothing; it only stops a stale column (e.g. one stranded by a
+    /// resize) from indexing past the table, which used to panic. A clamped
+    /// start behaves as "from the right margin": the previous stop is found
+    /// at or before the last column.
     ///
     /// `count` is attacker-controlled, but the loop always makes progress or
     /// ends: every iteration either breaks at column 0 or moves `col` to a
@@ -86,8 +88,7 @@ impl Buffer {
     /// iteration breaks. It therefore runs at most `width + 1` times
     /// whatever `count` is.
     pub fn tab_backward(&mut self, count: usize) {
-        let before = self.cursor.pos.x;
-        let mut col = before.min(self.tab_stops.len());
+        let mut col = self.next_write_column().min(self.tab_stops.len());
         for _ in 0..count {
             // Search backward from current column
             if col == 0 {
@@ -100,7 +101,7 @@ impl Buffer {
             col = prev.unwrap_or(0);
         }
         self.cursor.pos.x = col;
-        self.settle_or_keep_wrap_after_column_move(before);
+        self.settle_wrap();
     }
 
     /// Move cursor forward by `count` tab stops (CHT — CSI I).

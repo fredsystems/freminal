@@ -367,9 +367,8 @@ pub struct Buffer {
     ///
     /// The cursor, and so this state, belongs to the buffer rather than to a
     /// screen: a switch between the primary and alternate screens keeps the
-    /// cursor's column and leaves this state with it, and the switch only
-    /// drops a pending wrap that the new row's width no longer supports.
-    /// [`Buffer::full_reset`] settles it.
+    /// cursor's column and leaves this state with it. [`Buffer::full_reset`]
+    /// settles it.
     pub(in crate::buffer) wrap_state: WrapState,
 
     /// Maximum number of scrollback lines allowed.
@@ -453,7 +452,7 @@ pub struct Buffer {
     /// DECAWM — whether soft-wrapping is enabled.
     /// `AutoWrap` (default): text wraps at the terminal width.
     /// `NoAutoWrap`: text that does not fit overwrites the last column(s) and
-    /// the cursor stays pending-wrap.
+    /// the cursor stays on the last column with a pending wrap.
     pub(in crate::buffer) wrap_enabled: Decawm,
 
     /// Preserve the scrollback anchor when resizing
@@ -1054,7 +1053,8 @@ impl Buffer {
 
     /// Insert `text` at the current cursor position, soft-wrapping as needed.
     ///
-    /// Advances the cursor to the column after the last character written.
+    /// Advances the cursor to the column after the last character written, or
+    /// leaves it on the last column with a pending wrap when the line is full.
     /// When `DECAWM` (auto-wrap) is disabled, each cluster that does not fit
     /// before the right margin is drawn over the last column(s) of the row
     /// instead of wrapping, and the cursor is left in the pending-wrap state.
@@ -1065,6 +1065,22 @@ impl Buffer {
     pub fn insert_text(&mut self, text: &[TChar]) {
         let clusters: Vec<Cluster> = text.iter().map(|&t| natural_cluster(t)).collect();
         self.insert_clusters(&clusters);
+    }
+
+    /// The column text starts at on `row_idx`: the cursor's column, or, when
+    /// the cursor holds a pending wrap on the last column written, the line's
+    /// end, which wraps the text first. `bounds` is the line's
+    /// `(wrap_col, wrap_start_col)` before any double-width halving.
+    fn first_insert_column(&self, row_idx: usize, bounds: (usize, usize)) -> usize {
+        let x = self.cursor.pos.x;
+        match self.wrap_state {
+            WrapState::Pending => {
+                let (wrap_col, _) =
+                    row_wrap_bounds(self.row_is_double_width(row_idx), bounds.0, bounds.1);
+                wrap_col.max(x + 1)
+            }
+            WrapState::Settled => x,
+        }
     }
 
     /// Insert `text` at the current cursor position, soft-wrapping as needed,
@@ -1079,7 +1095,7 @@ impl Buffer {
         // advance `start` and pass `&text[start..]` on the next iteration.
         let mut start: usize = 0;
         let mut row_idx = self.cursor.pos.y;
-        let mut col = self.cursor.pos.x;
+        let x = self.cursor.pos.x;
 
         // The value of `start` when the most recent soft-wrap happened. Two
         // wraps with the same `start` between them means the wrap placed
@@ -1101,7 +1117,8 @@ impl Buffer {
         // between wraps; the per-row double-width halving below is applied on
         // top of it each iteration.
         let margin_base = self.base_wrap_bounds();
-        let (mut base_wrap_col, mut base_wrap_start_col) = self.wrap_bounds_at(col);
+        let (mut base_wrap_col, mut base_wrap_start_col) = self.wrap_bounds_at(x);
+        let mut col = self.first_insert_column(row_idx, (base_wrap_col, base_wrap_start_col));
 
         self.open_first_row();
 
@@ -1221,7 +1238,7 @@ impl Buffer {
                     }
 
                     // All text fit on this row.
-                    self.leave_cursor_after_write(row_idx, final_col);
+                    self.leave_cursor_after_write(row_idx, final_col, wrap_col);
 
                     // PTY always at scroll_offset=0; return value is always 0 here.
                     let _ = self.enforce_scrollback_limit(0);
@@ -1233,7 +1250,7 @@ impl Buffer {
                     final_col,
                 } => {
                     // This row filled; some data remains.
-                    self.leave_cursor_after_write(row_idx, final_col);
+                    self.leave_cursor_after_write(row_idx, final_col, wrap_col);
 
                     // Advance the cursor into the original text slice.
                     // `leftover_start` is relative to `&text[start..]`.
@@ -1333,7 +1350,7 @@ impl Buffer {
                 limit,
             );
         }
-        self.leave_cursor_after_write(row_idx, limit);
+        self.leave_cursor_after_write(row_idx, limit, limit);
         // PTY always at scroll_offset=0; return value is always 0 here.
         let _ = self.enforce_scrollback_limit(0);
     }
@@ -2978,16 +2995,17 @@ mod backspace_tests {
     #[test]
     fn backspace_from_pending_wrap_state_lands_at_width_minus_2() {
         // A real VT100 keeps the cursor at the last column with a separate
-        // pending-wrap bit; BS clears the bit and moves left from the reported
-        // column (width-1), landing at width-2.  Freminal encodes pending-wrap as
-        // cursor.pos.x == width, so BS must clamp before subtracting.
+        // pending-wrap bit; BS clears the bit and moves left from the last
+        // column (width-1), landing at width-2.
         let mut buf = Buffer::new(10, 5);
 
         // Write exactly 10 characters to fill row 0 and enter pending-wrap.
-        // After the 10th character insert_text sets cursor.pos.x = 10 (== width).
+        // After the 10th character the cursor is on the last column with a
+        // pending wrap.
         buf.insert_text(&"abcdefghij".chars().map(TChar::from).collect::<Vec<_>>());
         assert_eq!(
-            buf.cursor.pos.x, 10,
+            (buf.cursor.pos.x, buf.wrap_state()),
+            (9, WrapState::Pending),
             "cursor should be in pending-wrap state"
         );
         assert_eq!(buf.cursor.pos.y, 0);
@@ -3023,7 +3041,8 @@ mod backspace_tests {
             for _ in 0..2 {
                 buf.insert_text(&[TChar::from('J')]);
                 assert_eq!(
-                    buf.cursor.pos.x, 1,
+                    (buf.cursor.pos.x, buf.wrap_state()),
+                    (0, WrapState::Pending),
                     "writing into the only column enters pending-wrap"
                 );
                 let y_before = buf.cursor.pos.y;
@@ -5346,6 +5365,7 @@ mod image_tests {
         // Move cursor to (0,0) and write text over just the first cell.
         buf.cursor.pos.y = 0;
         buf.cursor.pos.x = 0;
+        buf.settle_wrap();
         buf.insert_text(&[TChar::Ascii(b'X')]);
 
         assert!(
@@ -5371,6 +5391,7 @@ mod image_tests {
         // Write text over image A's first cell.
         buf.cursor.pos.y = 0;
         buf.cursor.pos.x = 0;
+        buf.settle_wrap();
         buf.insert_text(&[TChar::Ascii(b'Z')]);
 
         assert!(!is_placed(&buf, id_a), "image A is deleted");
@@ -5556,6 +5577,7 @@ mod image_tests {
         buf.insert_text(&[TChar::Ascii(b' '); 10]);
         buf.cursor.pos.y = 0;
         buf.cursor.pos.x = placement_col;
+        buf.settle_wrap();
         let id = place_sixel(&mut buf, 1, 1);
         assert!(is_placed(&buf, id));
         let cells: Vec<TChar> = text.chars().map(TChar::from).collect();
@@ -5568,6 +5590,7 @@ mod image_tests {
         let (mut buf, id) = text_under_a_placement("ab中c", 3);
         buf.cursor.pos.y = 0;
         buf.cursor.pos.x = 1;
+        buf.settle_wrap();
         buf.insert_text(&[TChar::from('文')]);
         assert!(!is_placed(&buf, id), "the blanked continuation loses it");
     }
@@ -5586,6 +5609,7 @@ mod image_tests {
         let (mut buf, id) = text_under_a_placement("a中b", 1);
         buf.cursor.pos.y = 0;
         buf.cursor.pos.x = 0;
+        buf.settle_wrap();
         buf.insert_text(&[TChar::Ascii(b'x')]);
         assert!(is_placed(&buf, id));
     }
@@ -7346,6 +7370,7 @@ mod reflow_to_width_tests {
         buf.insert_text(&t("AAAA"));
         buf.handle_lf(); // hard break (LF only; reset X manually to simulate CR+LF)
         buf.cursor.pos.x = 0;
+        buf.settle_wrap();
         buf.insert_text(&t("BBBB"));
 
         buf.reflow_to_width(20);
@@ -7394,6 +7419,7 @@ mod reflow_to_width_tests {
         // Row 0: "ABCDEFGHIJ" — cursor at col 7
         buf.insert_text(&t("ABCDEFGHIJ"));
         buf.cursor.pos.x = 7;
+        buf.settle_wrap();
         buf.cursor.pos.y = 0;
 
         // Reflow to width 5:
@@ -7771,6 +7797,7 @@ mod lf_ri_il_dl_tests {
         // Write recognizable content on row 2 so it has a real HardBreak row.
         buf.cursor.pos.y = 2;
         buf.cursor.pos.x = 0;
+        buf.settle_wrap();
         buf.insert_text(&text("HELLO"));
 
         // Position cursor one row above row 2, so a LF moves to row 2.
@@ -7848,6 +7875,7 @@ mod lf_ri_il_dl_tests {
         for row in 0..height {
             buf.cursor.pos.y = row;
             buf.cursor.pos.x = 0;
+            buf.settle_wrap();
             buf.insert_text(&text(&format!("R{row:03}")));
         }
 
@@ -7975,6 +8003,7 @@ mod lf_ri_il_dl_tests {
         for row in 0..height {
             buf.cursor.pos.y = row;
             buf.cursor.pos.x = 0;
+            buf.settle_wrap();
             buf.insert_text(&text(&format!("R{row:03}")));
         }
 
@@ -8037,25 +8066,26 @@ mod lf_ri_il_dl_tests {
         assert_eq!(buf.rows.len(), height, "row count must not change");
     }
 
-    /// In the alternate buffer, RI with a pending-wrap cursor (pos.x == width)
-    /// must first clamp x to width-1 (line 1635-1636) before moving up.
+    /// In the alternate buffer, RI with a pending-wrap cursor on the last
+    /// column clears the pending wrap before moving up.
     #[test]
     fn alt_ri_pending_wrap_clears_pending_wrap_state() {
         let width = 5;
         let height = 5;
         let mut buf = make_alt_buffer(width, height);
 
-        // Simulate pending-wrap: pos.x set to width (one past the last column).
+        // Simulate pending-wrap: the cursor on the last column, wrap pending.
         buf.cursor.pos.y = 2;
-        buf.cursor.pos.x = width; // pending-wrap state
+        buf.cursor.pos.x = width - 1;
+        buf.wrap_state = WrapState::Pending;
 
         buf.handle_ri();
 
-        // x must be clamped to width-1.
+        // The column stays and the wrap is cleared.
         assert_eq!(
-            buf.cursor.pos.x,
-            width - 1,
-            "pending wrap must be cleared: x clamped to width-1"
+            (buf.cursor.pos.x, buf.wrap_state()),
+            (width - 1, WrapState::Settled),
+            "pending wrap must be cleared"
         );
         // Cursor should have moved up.
         assert_eq!(buf.cursor.pos.y, 1, "cursor must move up one row");
@@ -8074,6 +8104,7 @@ mod lf_ri_il_dl_tests {
         for row in 0..height {
             buf.cursor.pos.y = row;
             buf.cursor.pos.x = 0;
+            buf.settle_wrap();
             buf.insert_text(&text(&format!("R{row:03}")));
         }
 
@@ -8109,6 +8140,7 @@ mod lf_ri_il_dl_tests {
         for row in 0..height {
             buf.cursor.pos.y = row;
             buf.cursor.pos.x = 0;
+            buf.settle_wrap();
             buf.insert_text(&text(&format!("R{row:03}")));
         }
 
@@ -8134,6 +8166,7 @@ mod lf_ri_il_dl_tests {
         for row in 0..height {
             buf.cursor.pos.y = row;
             buf.cursor.pos.x = 0;
+            buf.settle_wrap();
             buf.insert_text(&text(&format!("R{row:03}")));
         }
 
@@ -8186,6 +8219,7 @@ mod lf_ri_il_dl_tests {
         for row in 0..height {
             buf.cursor.pos.y = row;
             buf.cursor.pos.x = 0;
+            buf.settle_wrap();
             buf.insert_text(&text("ABCDEFGHIJ"));
         }
 
@@ -8257,6 +8291,7 @@ mod lf_ri_il_dl_tests {
         for row in 0..height {
             buf.cursor.pos.y = row;
             buf.cursor.pos.x = 0;
+            buf.settle_wrap();
             buf.insert_text(&text("ABCDEFGHIJ"));
         }
 
@@ -8329,6 +8364,7 @@ mod lf_ri_il_dl_tests {
         for row in 0..height {
             buf.cursor.pos.y = row;
             buf.cursor.pos.x = 0;
+            buf.settle_wrap();
             buf.insert_text(&text(&format!("R{row:03}")));
         }
 
@@ -8353,6 +8389,7 @@ mod lf_ri_il_dl_tests {
         for row in 0..height {
             buf.cursor.pos.y = row;
             buf.cursor.pos.x = 0;
+            buf.settle_wrap();
             buf.insert_text(&text(&format!("R{row:03}")));
         }
 
@@ -8392,6 +8429,7 @@ mod lf_ri_il_dl_tests {
         for row in 0..height {
             buf.cursor.pos.y = row;
             buf.cursor.pos.x = 0;
+            buf.settle_wrap();
             buf.insert_text(&text("ABCDEFGHIJ"));
         }
 
@@ -8469,6 +8507,7 @@ mod lf_ri_il_dl_tests {
         for row in 0..height {
             buf.cursor.pos.y = row;
             buf.cursor.pos.x = 0;
+            buf.settle_wrap();
             buf.insert_text(&text("ABCDEFGHIJ"));
         }
 
@@ -8560,6 +8599,7 @@ mod column_scroll_and_misc_tests {
         for r in 0..height {
             buf.cursor.pos.y = r;
             buf.cursor.pos.x = 0;
+            buf.settle_wrap();
             #[allow(clippy::cast_possible_truncation)]
             let ch = (b'A' + r as u8) as char;
             let text: Vec<TChar> = (0..buf.width).map(|_| TChar::Ascii(ch as u8)).collect();
@@ -8985,7 +9025,10 @@ mod resize_and_insert_tests {
 
         // The last character wins the last column; the cursor is pending-wrap.
         assert_eq!(row_picture(&buf, 0, 5), "ABCDJ");
-        assert_eq!(buf.cursor.pos.x, 5);
+        assert_eq!(
+            (buf.cursor.pos.x, buf.wrap_state()),
+            (4, WrapState::Pending)
+        );
         assert_eq!(buf.cursor.pos.y, 0);
         // No wrapping: still one row.
         assert_eq!(buf.rows.len(), 1);
@@ -8996,7 +9039,10 @@ mod resize_and_insert_tests {
         let mut buf = no_wrap_buffer(5);
         buf.insert_text(&t("ABCDE"));
         assert_eq!(row_picture(&buf, 0, 5), "ABCDE");
-        assert_eq!(buf.cursor.pos.x, 5);
+        assert_eq!(
+            (buf.cursor.pos.x, buf.wrap_state()),
+            (4, WrapState::Pending)
+        );
     }
 
     #[test]
@@ -9007,7 +9053,10 @@ mod resize_and_insert_tests {
 
         // The wide character is drawn at `limit - 2`, covering the old `D`.
         assert_eq!(row_picture(&buf, 0, 5), "ABC#+");
-        assert_eq!(buf.cursor.pos.x, 5);
+        assert_eq!(
+            (buf.cursor.pos.x, buf.wrap_state()),
+            (4, WrapState::Pending)
+        );
         assert_eq!(buf.rows.len(), 1);
     }
 
@@ -9018,7 +9067,10 @@ mod resize_and_insert_tests {
         text.push(TChar::from(WIDE_A));
         buf.insert_text(&text);
         assert_eq!(row_picture(&buf, 0, 5), "ABC#+");
-        assert_eq!(buf.cursor.pos.x, 5);
+        assert_eq!(
+            (buf.cursor.pos.x, buf.wrap_state()),
+            (4, WrapState::Pending)
+        );
     }
 
     #[test]
@@ -9032,7 +9084,10 @@ mod resize_and_insert_tests {
         // The wide character is drawn over columns 3-4, then `Z` overwrites
         // column 4 and the wide character is erased whole: column 3 is blank.
         assert_eq!(row_picture(&buf, 0, 5), "ABC.Z");
-        assert_eq!(buf.cursor.pos.x, 5);
+        assert_eq!(
+            (buf.cursor.pos.x, buf.wrap_state()),
+            (4, WrapState::Pending)
+        );
     }
 
     #[test]
@@ -9065,7 +9120,10 @@ mod resize_and_insert_tests {
         // erases the wide character whole.
         buf.insert_text(&t("Z"));
         assert_eq!(row_picture(&buf, 0, 5), "ABC.Z");
-        assert_eq!(buf.cursor.pos.x, 5);
+        assert_eq!(
+            (buf.cursor.pos.x, buf.wrap_state()),
+            (4, WrapState::Pending)
+        );
     }
 
     #[test]
@@ -9130,13 +9188,20 @@ mod resize_and_insert_tests {
     fn insert_text_decawm_off_while_pending_wrap_overwrites_last_column() {
         let mut buf = Buffer::new(5, 3);
         buf.insert_text(&t("ABCDE"));
-        assert_eq!(buf.cursor.pos.x, 5, "pending wrap after filling the row");
+        assert_eq!(
+            (buf.cursor.pos.x, buf.wrap_state()),
+            (4, WrapState::Pending),
+            "pending wrap after filling the row"
+        );
 
         buf.wrap_enabled = Decawm::NoAutoWrap;
         buf.insert_text(&t("X"));
 
         assert_eq!(row_picture(&buf, 0, 5), "ABCDX");
-        assert_eq!(buf.cursor.pos.x, 5);
+        assert_eq!(
+            (buf.cursor.pos.x, buf.wrap_state()),
+            (4, WrapState::Pending)
+        );
         assert_eq!(buf.cursor.pos.y, 0);
         assert_eq!(buf.rows.len(), 1);
     }
@@ -9167,7 +9232,10 @@ mod resize_and_insert_tests {
         // Six columns hold `ABCDE` and then the last character, `H`; nothing
         // is written outside the margins.
         assert_eq!(row_picture(&buf, 0, 10), "..ABCDEH..");
-        assert_eq!(buf.cursor.pos.x, 8);
+        assert_eq!(
+            (buf.cursor.pos.x, buf.wrap_state()),
+            (7, WrapState::Pending)
+        );
         assert_eq!(buf.cursor.pos.y, 0);
     }
 
@@ -9183,7 +9251,10 @@ mod resize_and_insert_tests {
         buf.insert_text(&text);
 
         assert_eq!(row_picture(&buf, 0, 10), "..ABCD#+..");
-        assert_eq!(buf.cursor.pos.x, 8);
+        assert_eq!(
+            (buf.cursor.pos.x, buf.wrap_state()),
+            (7, WrapState::Pending)
+        );
     }
 
     #[test]
@@ -9195,9 +9266,12 @@ mod resize_and_insert_tests {
         buf.insert_text(&t("ABCDEFG"));
 
         // The span is five columns: the last character lands in column 4 and
-        // the cursor is pending-wrap at column 5.
+        // the cursor holds a pending wrap on it.
         assert_eq!(row_picture(&buf, 0, 6), "ABCDG.");
-        assert_eq!(buf.cursor.pos.x, 5);
+        assert_eq!(
+            (buf.cursor.pos.x, buf.wrap_state()),
+            (4, WrapState::Pending)
+        );
         assert_eq!(buf.rows.len(), 1);
     }
 
@@ -9215,7 +9289,10 @@ mod resize_and_insert_tests {
         text.extend(t("b"));
         buf.insert_text(&text);
         assert_eq!(row_picture(&buf, 0, 1), "b");
-        assert_eq!(buf.cursor.pos.x, 1);
+        assert_eq!(
+            (buf.cursor.pos.x, buf.wrap_state()),
+            (0, WrapState::Pending)
+        );
     }
 
     #[test]
@@ -9232,7 +9309,10 @@ mod resize_and_insert_tests {
         buf.insert_text(&text);
 
         assert_eq!(row_picture(&buf, 0, 10), "...a......");
-        assert_eq!(buf.cursor.pos.x, 4);
+        assert_eq!(
+            (buf.cursor.pos.x, buf.wrap_state()),
+            (3, WrapState::Pending)
+        );
     }
 
     // ── wide glyphs are stored whole ──
@@ -9448,9 +9528,11 @@ mod resize_and_insert_tests {
 
         buf.cursor.pos.y = 0;
         buf.cursor.pos.x = 0;
+        buf.settle_wrap();
         buf.insert_text(&t("ABC"));
         buf.cursor.pos.y = 1;
         buf.cursor.pos.x = 0;
+        buf.settle_wrap();
         buf.insert_text(&t("DE"));
 
         let (chars, tags, row_offsets, _url_indices) = buf.visible_as_tchars_and_tags(0);
@@ -9527,6 +9609,7 @@ mod resize_and_insert_tests {
         let mut buf = Buffer::new(5, 2);
         buf.cursor.pos.y = 0;
         buf.cursor.pos.x = 0;
+        buf.settle_wrap();
         buf.insert_text(&t("ABC"));
 
         // Extract block from col 10 to 15 — beyond width.
@@ -9906,6 +9989,7 @@ mod coverage_gap_tests {
         for i in 0..5_u8 {
             buf.cursor.pos.y = i as usize;
             buf.cursor.pos.x = 0;
+            buf.settle_wrap();
             buf.insert_text(&[TChar::Ascii(b'A' + i)]);
         }
 
@@ -9988,6 +10072,7 @@ mod coverage_gap_tests {
         // Write text on row 8 to verify it exists
         buf.cursor.pos.y = 8;
         buf.cursor.pos.x = 0;
+        buf.settle_wrap();
         buf.insert_text(&[TChar::Ascii(b'Z')]);
 
         // Shrink height from 10 to 5
@@ -10037,9 +10122,11 @@ mod coverage_gap_tests {
         buf.insert_text(&[TChar::Ascii(b'A')]);
         buf.handle_lf();
         buf.cursor.pos.x = 0;
+        buf.settle_wrap();
         buf.insert_text(&[TChar::Ascii(b'B')]);
         buf.handle_lf();
         buf.cursor.pos.x = 0;
+        buf.settle_wrap();
         buf.insert_text(&[TChar::Ascii(b'C')]);
 
         let (chars, tags, _, _) = buf.visible_as_tchars_and_tags(0);
@@ -10077,6 +10164,7 @@ mod coverage_gap_tests {
         }
         // Now cursor is at screen bottom, writing more
         buf.cursor.pos.x = 0;
+        buf.settle_wrap();
         buf.insert_text(&[TChar::Ascii(b'Z')]);
         buf.handle_lf();
 

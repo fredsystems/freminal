@@ -442,7 +442,7 @@ fn vs16_in_the_last_column_overwrites_the_last_two_columns_with_autowrap_off() {
             ("\u{2764}\u{FE0F}", WideHead),
             (" ", WideContinuation),
         ]],
-        (5, 0),
+        (4, 0),
     );
 }
 
@@ -461,7 +461,7 @@ fn vs16_in_the_last_column_of_the_last_row_at_full_scrollback_keeps_the_scrollba
         "the scrollback is full"
     );
     let last = max_rows - 1;
-    assert_eq!(cursor(&state), (5, last), "pending wrap on the last row");
+    assert_eq!(cursor(&state), (4, last), "pending wrap on the last row");
 
     state.handle_incoming_data("\u{FE0F}".as_bytes());
 
@@ -629,30 +629,29 @@ fn rep_after_a_late_mark_on_a_placeholder_repeats_the_placeholder_with_its_marks
 }
 
 #[test]
-fn rep_after_a_text_only_widen_repeats_a_narrow_cell() {
-    // The heart sits in the column after the right margin, which belongs to the
-    // margin line (it is the pending-wrap column), so VS16 cannot widen it past
-    // the margin and can only store its text; the cell stays one column and REP
-    // must repeat it as one column.
+fn rep_after_a_widen_right_of_the_right_margin_repeats_a_wide_cell() {
+    // The heart sits in the column after the right margin, an ordinary column
+    // whose line runs to the screen edge (xterm `dotext`), so VS16 widens it
+    // into the last column. That fills the line, leaving a pending wrap, so
+    // REP wraps (to the left margin) and repeats the cell as two columns.
     let (mut state, _rx) = make_state(10);
     state.handle_incoming_data(b"\x1b[1;9H\xe2\x9d\xa4\x1b[?69h\x1b[3;8s\x1b[1;10H");
     state.handle_incoming_data("\u{FE0F}".as_bytes());
     assert_eq!(
-        row_cells(&state, 0)[8],
-        ("\u{2764}\u{FE0F}".to_string(), Narrow),
-        "the text is stored, the width is not"
+        (row_cells(&state, 0)[8].clone(), row_cells(&state, 0)[9].1),
+        (("\u{2764}\u{FE0F}".to_string(), WideHead), WideContinuation),
+        "the heart widened into the last column"
     );
+    assert_eq!(cursor(&state), (9, 0));
     state.handle_incoming_data(b"\x1b[1b");
 
-    // The cursor is right of the right margin, which has no effect until the
-    // text wraps (xterm `dotext`), so REP writes the narrow cell in the last
-    // column of the same row.
+    let row = row_cells(&state, 1);
     assert_eq!(
-        row_cells(&state, 0)[9],
-        ("\u{2764}\u{FE0F}".to_string(), Narrow),
-        "REP wrote one narrow cell"
+        (row[2].clone(), row[3].1),
+        (("\u{2764}\u{FE0F}".to_string(), WideHead), WideContinuation),
+        "REP wrote the wide cell at the left margin of the next row"
     );
-    assert_eq!(cursor(&state), (10, 0));
+    assert_eq!(cursor(&state), (4, 1));
 }
 
 #[test]

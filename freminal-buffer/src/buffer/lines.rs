@@ -23,7 +23,7 @@ use crate::cell::Cell;
 use crate::row::{Row, RowJoin, RowOrigin};
 
 use crate::buffer::{
-    Buffer,
+    Buffer, WrapState,
     images::{IndexDirection, TouchedCells},
     multicell::CellShift,
 };
@@ -59,16 +59,14 @@ enum RowsAbove {
 
 impl Buffer {
     /// Whether the cursor's column is between the left and right margins,
-    /// always so while DECLRMM is off. A cursor holding a pending wrap sits on
-    /// the last column written, so it counts as that column and not as the
-    /// column past the right margin that [`Buffer::cursor`] records it at.
+    /// always so while DECLRMM is off. A cursor holding a pending wrap at the
+    /// right margin is on that margin column, so inside; one addressed to the
+    /// column after it is outside.
     fn cursor_margin_column(&self) -> MarginColumn {
         if self.declrmm_enabled != Declrmm::Enabled {
             return MarginColumn::Inside;
         }
-        let (row, x) = (self.cursor.pos.y, self.cursor.pos.x);
-        let column = self.pending_wrap_column(row, x).unwrap_or(x);
-        if (self.scroll_region_left..=self.scroll_region_right).contains(&column) {
+        if (self.scroll_region_left..=self.scroll_region_right).contains(&self.cursor.pos.x) {
             MarginColumn::Inside
         } else {
             MarginColumn::Outside
@@ -158,10 +156,9 @@ impl Buffer {
     ///   on. It moves exactly one column, even onto the continuation cell of a
     ///   wide glyph. An application that backs over a wide glyph sends two
     ///   backspaces; the next write cleans up the overwritten glyph.
-    /// - From the pending-wrap state without a reverse-wrap mode, BS treats the
-    ///   cursor as on the last column and moves left from there, landing at
-    ///   `width - 2`. With a reverse-wrap mode set (and DECAWM on) BS only
-    ///   clears the pending wrap.
+    /// - From the pending-wrap state without a reverse-wrap mode, BS moves left
+    ///   from the last column, landing at `width - 2`. With a reverse-wrap mode
+    ///   set (and DECAWM on) BS only clears the pending wrap.
     /// - With `reverse_wrap` (`?45`) or `xt_rev_wrap2` (`?1045`) set and DECAWM
     ///   on, BS at the left margin wraps to the row above; see
     ///   [`Self::cursor_back`] for which rows and which column.
@@ -222,10 +219,8 @@ impl Buffer {
         let rev1045 = autowrap && xt_rev_wrap2 == XtRevWrap2::Enabled;
         let reversing = rev45 || rev1045;
 
-        let x = self.cursor.pos.x;
-        let pending_column = self.pending_wrap_column(self.cursor.pos.y, x);
-        let pending = pending_column.is_some();
-        let col = pending_column.unwrap_or(x);
+        let col = self.cursor.pos.x;
+        let pending = self.wrap_state == WrapState::Pending;
 
         let (margin_left, right) = if self.declrmm_enabled == Declrmm::Enabled {
             (self.scroll_region_left, self.scroll_region_right)
@@ -374,16 +369,10 @@ impl Buffer {
         // Outside the left and right margins the index is a cursor down that
         // stops at the bottom margin and never scrolls (xterm `xtermIndex`).
         let outside_margins = self.cursor_margin_column() == MarginColumn::Outside;
-        // Clear the implicit pending-wrap state.  When the cursor is at
-        // `x == width` (one past the last column) it means a character was
-        // just written at the rightmost column and the next printable
-        // character should wrap.  LF must cancel that deferred wrap —
-        // the cursor stays at the last column of the current/new row
-        // rather than wrapping on the next character write.
-        if self.cursor.pos.x >= self.width {
-            self.cursor.pos.x = self.width.saturating_sub(1);
-            self.settle_wrap();
-        }
+        // A line feed cancels a pending wrap: the cursor stays on its column
+        // of the current or new row instead of wrapping on the next print
+        // (xterm `xtermIndex`, through `CursorDown`, clears the flag).
+        self.settle_wrap();
 
         match self.kind {
             BufferType::Primary => {
@@ -455,7 +444,6 @@ impl Buffer {
 
                     // PTY always at scroll_offset=0; return value is always 0 here.
                     let _ = self.enforce_scrollback_limit(0);
-                    self.keep_wrap_while_pending();
                     self.debug_assert_invariants();
                     return;
                 }
@@ -503,7 +491,6 @@ impl Buffer {
 
                 // PTY always at scroll_offset=0; return value is always 0 here.
                 let _ = self.enforce_scrollback_limit(0);
-                self.keep_wrap_while_pending();
                 self.debug_assert_invariants();
             }
 
@@ -539,7 +526,6 @@ impl Buffer {
                     self.cursor.pos.y += 1;
                 }
 
-                self.keep_wrap_while_pending();
                 self.debug_assert_invariants();
             }
         }
@@ -577,11 +563,8 @@ impl Buffer {
         // Outside the left and right margins the reverse index is a cursor up
         // that stops at the top margin and never scrolls (xterm `RevIndex`).
         let outside_margins = self.cursor_margin_column() == MarginColumn::Outside;
-        // Clear implicit pending-wrap state (same as handle_lf).
-        if self.cursor.pos.x >= self.width {
-            self.cursor.pos.x = self.width.saturating_sub(1);
-            self.settle_wrap();
-        }
+        // A reverse index cancels a pending wrap, as a line feed does.
+        self.settle_wrap();
 
         match self.kind {
             BufferType::Primary => {
@@ -606,7 +589,6 @@ impl Buffer {
                     }
                 }
 
-                self.keep_wrap_while_pending();
                 self.debug_assert_invariants();
             }
 
@@ -634,7 +616,6 @@ impl Buffer {
                 } else if self.cursor.pos.y > 0 {
                     self.cursor.pos.y -= 1;
                 }
-                self.keep_wrap_while_pending();
                 self.debug_assert_invariants();
             }
         }
@@ -790,16 +771,15 @@ impl Buffer {
 
         // Delete the sixel and iTerm2 placements over the cells that shift
         // (and the ones that fall off the right edge): from the cursor to the
-        // right margin.
+        // right margin. A cursor holding a pending wrap is on the last
+        // column, which is inserted at like any other (xterm `InsertChar`
+        // clears the wrap flag).
         let right = if self.declrmm_enabled == Declrmm::Enabled {
             self.scroll_region_right + 1
         } else {
             self.width
         };
-        // At or past the right margin (a pending wrap) nothing shifts.
-        if col >= right {
-            return;
-        }
+        self.settle_wrap();
         let touched = self.glyph_aligned_span(row, col..right);
         self.delete_overwritten_placements(&TouchedCells::in_rows(row..row + 1, touched));
 
@@ -851,10 +831,9 @@ impl Buffer {
         } else {
             self.width
         };
-        // At or past the right margin (a pending wrap) nothing shifts.
-        if col >= right {
-            return;
-        }
+        // A cursor holding a pending wrap is on the last column, which is
+        // deleted like any other (xterm `DeleteChar` clears the wrap flag).
+        self.settle_wrap();
 
         // Delete the sixel and iTerm2 placements over the cells being
         // deleted.
@@ -1139,6 +1118,7 @@ mod margin_column_tests {
         for row in 0..4 {
             buf.cursor.pos.y = row;
             buf.cursor.pos.x = 0;
+            buf.settle_wrap();
             let text: Vec<TChar> = "abcdefghij".bytes().map(TChar::Ascii).collect();
             buf.insert_text(&text);
         }
@@ -1262,9 +1242,10 @@ mod margin_column_tests {
     #[test]
     fn il_with_a_wrap_pending_at_the_right_margin_acts() {
         let mut buf = margined_buffer();
-        // A cursor that has written the last margin column rests one past it
-        // but is still on that column, which is inside the margins.
-        buf.cursor.pos.x = buf.scroll_region_right + 1;
+        // A cursor that has written the last margin column rests on it with a
+        // pending wrap, which is inside the margins.
+        buf.cursor.pos.x = buf.scroll_region_right;
+        buf.wrap_state = crate::buffer::WrapState::Pending;
         buf.insert_lines(1);
         assert_eq!(buf.cursor.pos.x, 2);
         let blank_row = &buf.rows()[1];
@@ -1395,34 +1376,38 @@ mod dch_wide_glyph_placement_tests {
 
     /// Row 0 holds `abcdefg中` under a placement over the glyph's head at
     /// column 7, with the right margin at column 7 so the glyph straddles it
-    /// (its continuation is column 8). The cursor is the pending-wrap position
-    /// one past the margin, column 8.
+    /// (its continuation is column 8). The cursor holds a pending wrap on the
+    /// right margin, column 7.
     fn glyph_across_the_right_margin_with_a_pending_wrap() -> (Buffer, u64) {
         let (mut buf, id) = text_under_placement("abcdefg中", 7);
         buf.set_declrmm(Declrmm::Enabled);
         buf.set_left_right_margins(1, 8);
         buf.cursor.pos.y = 0;
-        buf.cursor.pos.x = 8;
-        assert_eq!(buf.pending_wrap_column(0, 8), Some(7));
+        buf.cursor.pos.x = 7;
+        buf.wrap_state = crate::buffer::WrapState::Pending;
         (buf, id)
     }
 
     #[test]
-    fn ich_at_a_pending_wrap_leaves_a_placement_over_a_glyph_across_the_margin() {
+    fn ich_at_a_pending_wrap_acts_on_the_last_margin_column_and_deletes_a_placement_over_the_glyph()
+    {
         let (mut buf, id) = glyph_across_the_right_margin_with_a_pending_wrap();
         buf.insert_spaces(1);
-        assert!(is_placed(&buf, id), "no cell changed");
-        assert_eq!(buf.rows[0].resolve_cell(7).tchar(), &TChar::from('中'));
-        assert!(buf.rows[0].resolve_cell(8).is_continuation());
+        assert!(!is_placed(&buf, id), "the glyph under it was blanked whole");
+        assert_ne!(buf.rows[0].resolve_cell(7).tchar(), &TChar::from('中'));
+        assert!(!buf.rows[0].resolve_cell(8).is_continuation());
+        assert_eq!(buf.wrap_state(), crate::buffer::WrapState::Settled);
     }
 
     #[test]
-    fn dch_at_a_pending_wrap_leaves_a_placement_over_a_glyph_across_the_margin() {
+    fn dch_at_a_pending_wrap_acts_on_the_last_margin_column_and_deletes_a_placement_over_the_glyph()
+    {
         let (mut buf, id) = glyph_across_the_right_margin_with_a_pending_wrap();
         buf.delete_chars(1);
-        assert!(is_placed(&buf, id), "no cell changed");
-        assert_eq!(buf.rows[0].resolve_cell(7).tchar(), &TChar::from('中'));
-        assert!(buf.rows[0].resolve_cell(8).is_continuation());
+        assert!(!is_placed(&buf, id), "the glyph under it was blanked whole");
+        assert_ne!(buf.rows[0].resolve_cell(7).tchar(), &TChar::from('中'));
+        assert!(!buf.rows[0].resolve_cell(8).is_continuation());
+        assert_eq!(buf.wrap_state(), crate::buffer::WrapState::Settled);
     }
 
     fn is_placed(buf: &Buffer, id: u64) -> bool {
