@@ -2154,7 +2154,9 @@ version policy is in the `freminal-unicode-tables` skill.
 
 - Each code point is handled against the _previous cell_: the cell at `x - 1` on the cursor's row,
   the last column when pending-wrap, or the last cell of the row above at the start column of a row
-  that soft-wrapped into this one.
+  that soft-wrapped into this one. Under DECLRMM the start column is the left margin, and a cursor
+  there on a row that did not soft-wrap (a hard line break) has no previous cell; see
+  `KITTY_PROTOCOL_REFERENCE.md`, "Splitting text into cells", difference 3.
 - Nothing remembers "the last cell written". Clusters therefore continue across reads and across an
   SGR, and cursor motion needs no reset. Segmenting inside one `Data` chunk was the original defect:
   a mark, VS16, ZWJ tail or SARA AM arriving in a later read became its own cell.
@@ -2359,8 +2361,8 @@ always a `u32`.
 ### Host files
 
 - **A marked `t=t` file is deleted whenever the open succeeded**, whatever the read's outcome
-  (kitty's behaviour), on every platform; not when policy refuses before the open or the open
-  fails.
+  (kitty's behaviour); not when policy refuses before the open or the open fails. The one
+  exception is Windows when `DELETE` access is refused (below).
 - **Windows** opens without delete-on-close (it cannot be withdrawn once the open succeeds),
   rejects a non-regular or reparse-point handle, requires `GetFinalPathNameByHandleW` to equal the
   canonical path exactly (case-sensitive on purpose: a false mismatch costs a refused read, a false
