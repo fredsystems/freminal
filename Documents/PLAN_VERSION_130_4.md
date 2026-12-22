@@ -1931,6 +1931,25 @@ forwards output unchanged.
   foreground group to be continued and hung up; check-macos. *Scheduled:* this task.
   *Done:* `send_foreground_hangup` and `send_child_hangup`. The new test failed at `DEADLINE`
   on `d4a29303`.
+- **199.C11 — The foreground-group test lost its report under load (PR #693, Nix package
+  ubuntu-latest).**
+  - *Surface:* `a_foreground_job_is_hung_up_when_the_session_leader_exits_on_the_kernels_hangup`.
+  - *Reproduction:* busybox 1.37 bound as `/bin/sh` with bubblewrap, stress-ng on every core,
+    and the `pane_close_tests` module in process. 4–12 failures per 100 runs.
+  - *Cause:* the test, not the product. In every failure the job's `SIGHUP` trap ran: the
+    signal arrived. The trap's `printf hup > report` then failed with `can't create …:
+    Interrupted system call`. The same group `SIGHUP` ends the job's `sleep`, and its `SIGCHLD`
+    interrupted the trap's blocking FIFO `open()` before the test's reader had opened. busybox
+    ash installs its handlers with `sa_flags = 0` (`shell/ash.c:3800`), always handles
+    `SIGCHLD` (14512), and raises on any failed redirect `open()` with no retry (5577). The
+    logs also showed the trap running twice when the second signal was already pending.
+  - *Fix:* the test opens the FIFO's read end first (`O_NONBLOCK`, then blocking). The job
+    opens the write end once, before `armed`. The trap only writes to that descriptor, a flag
+    makes it report once, and `sleep` runs without the descriptor. The assertion stays exact
+    (`"hup"`). The other FIFO tests have no child to send `SIGCHLD` while they open, so they
+    are unaffected.
+  - *Verification:* after the fix, 500 of 500 runs passed under the same load with busybox,
+    and 100 of 100 with bash. *Scheduled:* this task. *Done.*
 
 ---
 

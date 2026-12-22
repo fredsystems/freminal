@@ -841,44 +841,72 @@ mod pane_close_tests {
     // The session leader does not trap `SIGHUP`, so the kernel's hangup on the
     // line close ends it, and it can be reaped before freminal's own signals
     // go out. The foreground job, in a process group of its own, then has to
-    // get its `SIGHUP` either from freminal (leader not yet reaped) or from the
-    // kernel, which signals the terminal's old foreground group when the
-    // session leader exits. Either way the job's trap runs and reports. The
-    // trap's first command ignores `SIGHUP`, so a second signal cannot run it
-    // again (a shell without a re-entry guard would reopen the report FIFO
-    // after the reader has gone and block there).
+    // get its `SIGHUP` either from freminal or from the kernel, which signals
+    // the terminal's old foreground group when the session leader exits.
+    // Either way the job's trap runs and reports.
+    //
+    // The report must not depend on signal timing. The `SIGHUP` that reaches
+    // the job's group also ends its `sleep`, and the `SIGCHLD` that follows
+    // can interrupt a blocking `open()` of a FIFO: busybox ash installs its
+    // handlers without `SA_RESTART` and does not retry an interrupted
+    // redirect. So the test opens the FIFO's read end first, the job opens the
+    // write end once, before it reports `armed`, and the trap only writes to
+    // that descriptor. Both signals can run the trap (the second may already
+    // be pending when it starts), so a flag makes it report once. `sleep`
+    // runs without the descriptor, so the report ends when the job does.
     #[test]
     fn a_foreground_job_is_hung_up_when_the_session_leader_exits_on_the_kernels_hangup() {
+        use std::io::Read;
+        use std::os::unix::fs::OpenOptionsExt;
+
         let dir = tempfile::tempdir().expect("tempdir");
         let report = dir.path().join("report");
         nix::unistd::mkfifo(&report, nix::sys::stat::Mode::from_bits_truncate(0o600))
             .expect("mkfifo");
+        // Open the read end without waiting for a writer, then make reads
+        // block, so the job's open of the write end never waits.
+        let mut reader = std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(nix::libc::O_NONBLOCK)
+            .open(&report)
+            .expect("open the report FIFO");
+        nix::fcntl::fcntl(
+            &reader,
+            nix::fcntl::FcntlArg::F_SETFL(nix::fcntl::OFlag::empty()),
+        )
+        .expect("make the report FIFO blocking");
         // `set -m` gives the foreground job its own process group and makes it
         // the terminal's foreground group. The job reports its pid as
         // `job=<pid>` (a group leader's pid is its group id) once its trap is
-        // installed.
+        // installed and its report descriptor is open.
         let script = format!(
-            "set -m; /bin/sh -c \"onhup() {{ trap '' HUP; printf hup > \\\"{report}\\\"; \
-             kill \\$!; exit 0; }}; trap onhup HUP; \
-             printf 'arm''ed job=%s\\\\n' \\$\\$; sleep 600 & wait \\$!\"; exit 0",
+            "set -m; /bin/sh -c \"exec 3>\\\"{report}\\\"; \
+             onhup() {{ trap '' HUP; [ -n \\\"\\$hupped\\\" ] && return; hupped=1; \
+             printf hup >&3; kill \\$!; exit 0; }}; trap onhup HUP; \
+             printf 'arm''ed job=%s\\\\n' \\$\\$; sleep 600 3>&- & wait \\$!\"; exit 0",
             report = report.display(),
         );
         let mut pane = Pane::spawn("/bin/sh", &["-c", &script], None);
         let mut job = JobGuard::new(pane.wait_for_armed_job());
 
+        // The job holds the only write end, so the read ends when it exits.
         let (report_tx, report_rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
-            let _ = report_tx.send(std::fs::read_to_string(&report));
+            let mut text = String::new();
+            let _ = report_tx.send(reader.read_to_string(&mut text).map(|_| text));
         });
         let status = pane.close();
         assert!(status.is_some(), "the child must end when its pane closes");
 
         let Ok(Ok(text)) = report_rx.recv_timeout(DEADLINE) else {
-            panic!("the foreground job was never hung up after the pane closed");
+            panic!("the foreground job never ended after the pane closed");
         };
         job.disarm();
 
-        assert_eq!(text, "hup");
+        assert_eq!(
+            text, "hup",
+            "the foreground job ended without its hangup trap"
+        );
     }
 
     // A background job that keeps writing after its child exited must neither
