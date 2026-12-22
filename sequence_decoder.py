@@ -14,6 +14,18 @@
 #   Seek index: [u64 LE entry_count] + entries (16 bytes each)
 #   Footer: [u64 LE seek_index_offset] [u64 LE total_duration_us] [u64 LE total_events] [4B magic]
 #
+# FREC v3 format (current writer output):
+#   Header: as v2, but Flags must be exactly 1 (deflate blocks); anything else is rejected.
+#   Event region: a sequence of blocks, each
+#     [u32 LE stored_len] [u32 LE raw_len] [stored_len bytes: zlib stream (RFC 1950)]
+#   Each block inflates to exactly raw_len bytes (at most 80 MiB) of whole v2 event
+#   records. A record never straddles a block boundary.
+#   Seek index: as v2.
+#   Footer: [u64 LE seek_index_offset] [u64 LE total_duration_us] [u64 LE total_events]
+#           [u64 LE dropped_events] [4B magic]   (36 bytes; v2's footer is 28 bytes)
+#   A file with no valid footer (a crash) is decoded block by block up to the first
+#   incomplete block.
+#
 # Usage:
 #   python3 sequence_decoder.py --recording-path=path/to/file
 #   python3 sequence_decoder.py --recording-path path/to/file
@@ -29,6 +41,7 @@
 import struct
 import sys
 import json
+import zlib
 
 # ---------------------------------------------------------------------------
 # CLI argument parsing
@@ -235,12 +248,131 @@ if version == 1:
     sys.exit(0)
 
 # ---------------------------------------------------------------------------
-# V2 decoder
+# V2 / V3 decoder
 # ---------------------------------------------------------------------------
 
-if version != 2:
+if version not in (2, 3):
     print(f"Unsupported version: {version}")
     sys.exit(1)
+
+# Limits mirroring the Rust reader (freminal-terminal-emulator/src/recording.rs).
+FLAG_DEFLATE_BLOCKS = 1
+MAX_BLOCK_RAW_LEN = 80 * 1024 * 1024
+MAX_TOTAL_RAW_LEN = 1024 * 1024 * 1024
+BLOCK_HEADER_SIZE = 8
+EVENT_HEADER_SIZE = 13
+
+
+class EventScan:
+    """Outcome of iterating the event region, filled in by `iter_events`.
+
+    truncated_at / truncated_what: set when the region ends in an incomplete
+        record (v2) or incomplete block (v3); the offset is that record's or
+        block's file offset.
+    error: set when a complete v3 block is invalid; iteration stops there.
+    blocks / stored_bytes / raw_bytes: v3 totals over the blocks decoded.
+    """
+
+    def __init__(self):
+        self.truncated_at = None
+        self.truncated_what = None
+        self.error = None
+        self.blocks = 0
+        self.stored_bytes = 0
+        self.raw_bytes = 0
+
+
+def iter_events(data, start, end, scan):
+    """Yield (offset, timestamp_us, event_type_byte, payload_bytes) for the event region.
+
+    For v2, `offset` is the record's file offset. For v3 it is the file offset
+    of the record's block plus the record's offset inside that block's inflated
+    data, so it orders events and identifies a block but is not a seekable file
+    position. Truncation and block errors are reported through `scan`, not raised.
+    """
+    if version == 2:
+        pos = start
+        while pos + EVENT_HEADER_SIZE <= end:
+            ts = struct.unpack_from("<Q", data, pos)[0]
+            etype = data[pos + 8]
+            plen = struct.unpack_from("<I", data, pos + 9)[0]
+            if pos + EVENT_HEADER_SIZE + plen > end:
+                scan.truncated_at = pos
+                scan.truncated_what = "event payload"
+                return
+            yield (pos, ts, etype, data[pos + EVENT_HEADER_SIZE:pos + EVENT_HEADER_SIZE + plen])
+            pos += EVENT_HEADER_SIZE + plen
+        return
+
+    cursor = start
+    total_raw = 0
+    while cursor < end:
+        if cursor + BLOCK_HEADER_SIZE > end:
+            scan.truncated_at = cursor
+            scan.truncated_what = "block"
+            return
+        stored_len, raw_len = struct.unpack_from("<II", data, cursor)
+        if raw_len > MAX_BLOCK_RAW_LEN:
+            scan.error = (
+                f"block at offset {cursor}: raw length {raw_len} exceeds the "
+                f"{MAX_BLOCK_RAW_LEN} byte block limit"
+            )
+            return
+        total_raw += raw_len
+        if total_raw > MAX_TOTAL_RAW_LEN:
+            scan.error = (
+                f"block at offset {cursor}: decompressed total exceeds the "
+                f"{MAX_TOTAL_RAW_LEN} byte budget"
+            )
+            return
+        body = cursor + BLOCK_HEADER_SIZE
+        if body + stored_len > end:
+            scan.truncated_at = cursor
+            scan.truncated_what = "block"
+            return
+        stored = data[body:body + stored_len]
+
+        inflater = zlib.decompressobj()
+        try:
+            raw = inflater.decompress(stored, raw_len + 1)
+        except zlib.error as e:
+            scan.error = f"block at offset {cursor}: bad zlib stream: {e}"
+            return
+        if len(raw) != raw_len:
+            scan.error = (
+                f"block at offset {cursor}: inflated to {len(raw)} bytes "
+                f"(or more), declared {raw_len}"
+            )
+            return
+        if not inflater.eof:
+            scan.error = f"block at offset {cursor}: zlib stream is incomplete"
+            return
+        if inflater.unused_data or inflater.unconsumed_tail:
+            scan.error = f"block at offset {cursor}: trailing data after the zlib stream"
+            return
+        scan.blocks += 1
+        scan.stored_bytes += stored_len
+        scan.raw_bytes += raw_len
+
+        rpos = 0
+        while rpos < raw_len:
+            if rpos + EVENT_HEADER_SIZE > raw_len:
+                scan.error = f"block at offset {cursor}: truncated event header inside block"
+                return
+            ts = struct.unpack_from("<Q", raw, rpos)[0]
+            etype = raw[rpos + 8]
+            plen = struct.unpack_from("<I", raw, rpos + 9)[0]
+            if rpos + EVENT_HEADER_SIZE + plen > raw_len:
+                scan.error = f"block at offset {cursor}: event payload straddles the block end"
+                return
+            yield (
+                cursor + rpos,
+                ts,
+                etype,
+                raw[rpos + EVENT_HEADER_SIZE:rpos + EVENT_HEADER_SIZE + plen],
+            )
+            rpos += EVENT_HEADER_SIZE + plen
+        cursor = body + stored_len
 
 try:
     import msgpack
@@ -252,10 +384,13 @@ except ImportError:
 # Header: magic(4) + version(1) + flags(4) + metadata_len(4) = 13
 HEADER_FIXED = 13
 if len(data) < HEADER_FIXED:
-    print(f"File too short for v2 header (got {len(data)} bytes)")
+    print(f"File too short for v{version} header (got {len(data)} bytes)")
     sys.exit(1)
 
 flags = struct.unpack_from("<I", data, 5)[0]
+if version == 3 and flags != FLAG_DEFLATE_BLOCKS:
+    print(f"Error: unsupported flags 0x{flags:08X}")
+    sys.exit(1)
 metadata_len = struct.unpack_from("<I", data, 9)[0]
 
 if len(data) < HEADER_FIXED + metadata_len:
@@ -265,8 +400,8 @@ if len(data) < HEADER_FIXED + metadata_len:
 metadata_blob = data[HEADER_FIXED:HEADER_FIXED + metadata_len]
 metadata = msgpack.unpackb(metadata_blob, raw=False)
 
-# Footer: last 28 bytes
-FOOTER_SIZE = 28
+# Footer: last 28 bytes (v2) or 36 bytes (v3)
+FOOTER_SIZE = 28 if version == 2 else 36
 footer_start = len(data) - FOOTER_SIZE
 has_footer = True
 if footer_start < HEADER_FIXED + metadata_len:
@@ -284,22 +419,51 @@ if has_footer:
     seek_index_offset = struct.unpack_from("<Q", data, footer_start)[0]
     total_duration_us = struct.unpack_from("<Q", data, footer_start + 8)[0]
     total_events = struct.unpack_from("<Q", data, footer_start + 16)[0]
+    dropped_events = struct.unpack_from("<Q", data, footer_start + 24)[0] if version == 3 else 0
 else:
     seek_index_offset = 0
     total_duration_us = 0
     total_events = 0
+    dropped_events = 0
+
+if version == 3 and has_footer:
+    # Mirror the Rust reader: the seek index must lie between the metadata and the footer.
+    if seek_index_offset > footer_start:
+        print("Error: seek index overlaps footer")
+        sys.exit(1)
+    if seek_index_offset < HEADER_FIXED + metadata_len:
+        print("Error: seek index precedes the event region")
+        sys.exit(1)
+
+# Event region bounds, shared by every mode.
+region_start = HEADER_FIXED + metadata_len
+region_end = footer_start
+if seek_index_offset > 0 and seek_index_offset < len(data):
+    region_end = min(region_end, seek_index_offset)
 
 # ---------------------------------------------------------------------------
 # Summary mode
 # ---------------------------------------------------------------------------
 
 if summary_only:
-    print("=== FREC v2 Recording Summary ===")
+    # Count first: a v3 summary reports block totals that are only known after decoding.
+    type_counts = {}
+    scan = EventScan()
+    for _off, _ts, etype, _payload in iter_events(data, region_start, region_end, scan):
+        name = EVENT_TYPES.get(etype, f"Unknown(0x{etype:02X})")
+        type_counts[name] = type_counts.get(name, 0) + 1
+
+    print(f"=== FREC v{version} Recording Summary ===")
     print(f"File:            {filename}")
     print(f"Version:         {version}")
     print(f"Flags:           0x{flags:08X}")
     print(f"Duration:        {total_duration_us / 1_000_000:.3f}s")
     print(f"Total events:    {total_events}")
+    if version == 3:
+        print(f"Dropped events:  {dropped_events}")
+        print(f"Blocks:          {scan.blocks}")
+        print(f"Stored bytes:    {scan.stored_bytes}")
+        print(f"Raw bytes:       {scan.raw_bytes}")
     print()
     print("--- Metadata ---")
     print(f"  Freminal:      {metadata.get('freminal_version', '?')}")
@@ -321,38 +485,25 @@ if summary_only:
             print(f"      Tab {tid}: pane tree = {json.dumps(panes, default=str)[:100]}")
     print()
 
-    # Count event types
-    pos = HEADER_FIXED + metadata_len
-    end = footer_start
-    if seek_index_offset > 0 and seek_index_offset < len(data):
-        end = min(end, seek_index_offset)
-
-    type_counts = {}
-    while pos + 13 <= end:
-        _ts = struct.unpack_from("<Q", data, pos)[0]
-        etype = data[pos + 8]
-        plen = struct.unpack_from("<I", data, pos + 9)[0]
-        if pos + 13 + plen > end:
-            print(f"  Warning: truncated event at offset {pos}, stopping count.")
-            break
-        pos += 13 + plen
-        name = EVENT_TYPES.get(etype, f"Unknown(0x{etype:02X})")
-        type_counts[name] = type_counts.get(name, 0) + 1
+    if scan.truncated_at is not None:
+        kind = scan.truncated_what.split()[0]
+        print(f"  Warning: truncated {kind} at offset {scan.truncated_at}, stopping count.")
 
     print("--- Event Counts ---")
     for name in sorted(type_counts.keys()):
         print(f"  {name:20s}: {type_counts[name]}")
 
+    if scan.error is not None:
+        print(f"Error: {scan.error}", file=sys.stderr)
+        sys.exit(1)
     sys.exit(0)
 
 # ---------------------------------------------------------------------------
 # Event stream decoding
 # ---------------------------------------------------------------------------
 
-pos = HEADER_FIXED + metadata_len
-end = footer_start
-if seek_index_offset > 0 and seek_index_offset < len(data):
-    end = min(end, seek_index_offset)
+scan = EventScan()
+events = iter_events(data, region_start, region_end, scan)
 
 event_num = 0
 
@@ -364,21 +515,8 @@ event_num = 0
 if raw_pty_out is not None:
     collected = bytearray()
     event_count = 0
-    truncated = False
     decode_failures = []  # byte offsets of events whose payload failed to decode
-    while pos + 13 <= end:
-        _ts = struct.unpack_from("<Q", data, pos)[0]
-        etype = data[pos + 8]
-        plen = struct.unpack_from("<I", data, pos + 9)[0]
-        event_offset = pos
-        pos += 13
-        if pos + plen > end:
-            # The final record's payload runs past the event region: the
-            # recording is truncated and we cannot trust the tail.
-            truncated = True
-            break
-        payload_raw = data[pos:pos + plen]
-        pos += plen
+    for event_offset, _ts, etype, payload_raw in events:
         if EVENT_TYPES.get(etype) != "PtyOutput":
             continue
         try:
@@ -419,36 +557,29 @@ if raw_pty_out is not None:
 
     # A partial export (truncated stream or undecodable payloads) must fail
     # loudly so callers never silently replay incomplete data.
+    # The final record's payload (or block) runs past the event region: the
+    # recording is truncated and we cannot trust the tail.
+    truncated = scan.truncated_at is not None
     if truncated:
         print("Error: recording is truncated; export is incomplete.", file=sys.stderr)
+    if scan.error is not None:
+        print(f"Error: {scan.error}; export is incomplete.", file=sys.stderr)
     if decode_failures:
         print(
             f"Error: {len(decode_failures)} event payload(s) failed to decode "
             f"(byte offsets: {decode_failures}); export is incomplete.",
             file=sys.stderr,
         )
-    sys.exit(1 if (truncated or decode_failures) else 0)
+    sys.exit(1 if (truncated or decode_failures or scan.error is not None) else 0)
 
 # Print header info
 if not events_only:
-    print(f"=== FREC v2 | {metadata.get('freminal_version', '?')} | "
+    print(f"=== FREC v{version} | {metadata.get('freminal_version', '?')} | "
           f"duration {total_duration_us / 1_000_000:.3f}s | "
           f"{total_events} events ===")
     print()
 
-while pos + 13 <= end:
-    timestamp_us = struct.unpack_from("<Q", data, pos)[0]
-    event_type_byte = data[pos + 8]
-    payload_len = struct.unpack_from("<I", data, pos + 9)[0]
-    pos += 13
-
-    if pos + payload_len > end:
-        print(f"Truncated event payload at offset {pos - 13}")
-        break
-
-    payload_raw = data[pos:pos + payload_len]
-    pos += payload_len
-
+for _offset, timestamp_us, event_type_byte, payload_raw in events:
     event_type_name = EVENT_TYPES.get(event_type_byte, f"Unknown(0x{event_type_byte:02X})")
 
     # Decode msgpack payload
@@ -498,4 +629,11 @@ while pos + 13 <= end:
 
     event_num += 1
 
+if scan.truncated_at is not None:
+    print(f"Truncated {scan.truncated_what} at offset {scan.truncated_at}")
+
 print(f"\nTotal events decoded: {event_num}")
+
+if scan.error is not None:
+    print(f"Error: {scan.error}", file=sys.stderr)
+    sys.exit(1)
