@@ -155,18 +155,19 @@ impl ChildTeardown {
     /// whether freminal had hung the child up.
     ///
     /// Where the platform can wait for an exit without reaping (`waitid` with
-    /// `WNOWAIT`: Linux, Android, FreeBSD), the child stays a zombie until
-    /// `reap` runs under the teardown lock. A zombie's pid cannot be given to
-    /// another process, and [`Self::hang_up`] signals only under that lock and
-    /// only before the reap is recorded, so it never signals a freed pid.
-    /// `exit_seen` runs between the two steps (a test hook; production passes
-    /// a no-op).
+    /// `WNOWAIT` on Linux, Android and FreeBSD; a kqueue `NOTE_EXIT` watch on
+    /// macOS), the child stays a zombie until `reap` runs under the teardown
+    /// lock. A zombie's pid cannot be given to another process, and
+    /// [`Self::hang_up`] signals only under that lock and only before the
+    /// reap is recorded, so it never signals a freed pid. `exit_seen` runs
+    /// between the two steps (a test hook; production passes a no-op).
     ///
-    /// Elsewhere (macOS, Windows) `reap` blocks until the exit and runs before
-    /// the lock is taken, so a pane closing in that instant can signal a pid
-    /// that was just freed. `reap` must not run under the lock there: on
-    /// Windows the child ends only once the writer thread, which needs the
-    /// lock, has dropped the master.
+    /// On the remaining platforms (Windows, and the BSDs other than FreeBSD)
+    /// `reap` blocks until the exit and runs before the lock is taken, so a
+    /// pane closing in that instant can signal a pid that was just freed.
+    /// `reap` must not run under the lock there: on Windows the child ends
+    /// only once the writer thread, which needs the lock, has dropped the
+    /// master.
     pub fn wait_and_reap<T>(
         &self,
         child_pid: Option<u32>,
@@ -244,9 +245,10 @@ impl ChildTeardown {
     /// Signals go out under the lock the child-watcher thread holds while it
     /// reaps and records the reap (see [`Self::wait_and_reap`]), so the child
     /// signalled is running or a zombie, never a freed pid, wherever the
-    /// platform can wait without reaping. On macOS the watcher reaps before
-    /// it takes the lock, which leaves an instant in which a just-freed pid
-    /// can be signalled.
+    /// platform can wait without reaping (Linux, Android, FreeBSD and macOS).
+    /// On the BSDs other than FreeBSD the watcher reaps before it takes the
+    /// lock, which leaves an instant in which a just-freed pid can be
+    /// signalled.
     #[cfg(unix)]
     pub fn hang_up(
         &self,
@@ -310,10 +312,90 @@ fn wait_for_exit_without_reaping(child_pid: Option<u32>) -> bool {
     }
 }
 
+/// Block until the child exits without reaping it, using a kqueue
+/// `EVFILT_PROC` / `NOTE_EXIT` watch on the child's pid. Returns `false` when
+/// the watch cannot be set up or fails, and the caller must reap without the
+/// guarantee.
+///
+/// Only this watcher reaps the child, so a process that has already exited is
+/// still a zombie and its pid still names it. Apple's `kevent(2)` documents
+/// `ESRCH` only as "the specified process to attach to does not exist", so an
+/// `ESRCH` on registration, reported either as the call's error or as an
+/// `EV_ERROR` event, and an immediate `NOTE_EXIT` are both read as "already
+/// exited".
+#[cfg(target_os = "macos")]
+fn wait_for_exit_without_reaping(child_pid: Option<u32>) -> bool {
+    use conv2::ValueFrom;
+    use nix::errno::Errno;
+    use nix::sys::event::{EvFlags, EventFilter, FilterFlag, KEvent, Kqueue};
+
+    let Some(ident) = child_pid.and_then(|pid| usize::value_from(pid).ok()) else {
+        return false;
+    };
+    let kq = match Kqueue::new() {
+        Ok(kq) => kq,
+        Err(e) => {
+            debug!("creating a kqueue to wait for the child failed: {e}");
+            return false;
+        }
+    };
+    // The error number an `EV_ERROR` event carries in `data`.
+    let data_of = |errno: nix::libc::c_int| isize::value_from(errno).ok();
+    let esrch = data_of(nix::libc::ESRCH);
+    let eintr = data_of(nix::libc::EINTR);
+    let mut events = [KEvent::new(
+        0,
+        EventFilter::EVFILT_PROC,
+        EvFlags::empty(),
+        FilterFlag::empty(),
+        0,
+        0,
+    )];
+    loop {
+        let change = KEvent::new(
+            ident,
+            EventFilter::EVFILT_PROC,
+            EvFlags::EV_ADD | EvFlags::EV_ONESHOT,
+            FilterFlag::NOTE_EXIT,
+            0,
+            0,
+        );
+        match kq.kevent(&[change], &mut events, None) {
+            Ok(0) | Err(Errno::EINTR) => {}
+            Err(Errno::ESRCH) => return true,
+            Err(e) => {
+                debug!("waiting for the child with a kqueue failed: {e}");
+                return false;
+            }
+            Ok(_) => {
+                let event = &events[0];
+                if event.flags().contains(EvFlags::EV_ERROR) {
+                    let data = Some(event.data());
+                    if data == esrch {
+                        return true;
+                    }
+                    if data == eintr {
+                        continue;
+                    }
+                    debug!(
+                        "registering the child with a kqueue failed: errno {}",
+                        event.data()
+                    );
+                    return false;
+                }
+                if event.fflags().contains(FilterFlag::NOTE_EXIT) {
+                    return true;
+                }
+            }
+        }
+    }
+}
+
 /// This platform cannot wait for an exit without reaping.
 #[cfg(not(any(
     target_os = "android",
     target_os = "freebsd",
+    target_os = "macos",
     all(target_os = "linux", not(target_env = "uclibc"))
 )))]
 const fn wait_for_exit_without_reaping(_child_pid: Option<u32>) -> bool {
@@ -1108,6 +1190,7 @@ mod hang_up_tests {
     #[cfg(any(
         target_os = "android",
         target_os = "freebsd",
+        target_os = "macos",
         all(target_os = "linux", not(target_env = "uclibc"))
     ))]
     #[test]
@@ -1160,6 +1243,45 @@ mod hang_up_tests {
             kill(pid, None),
             Err(nix::errno::Errno::ESRCH),
             "the pid is released once the reap is recorded"
+        );
+    }
+
+    // The kqueue wait must also see a child that exited before it started
+    // watching (kevent reports `ESRCH` or an immediate `NOTE_EXIT`), and must
+    // leave it a zombie. macOS only: the other platforms wait with `waitid`.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_child_that_exited_before_the_wait_is_still_seen_and_left_a_zombie() {
+        let mut leftovers = Leftovers::default();
+        let Ok(mut child) = Command::new("/bin/sh")
+            .args(["-c", "exit 0"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .spawn()
+        else {
+            panic!("failed to spawn /bin/sh");
+        };
+        let raw = child.id();
+        let pid = pid_of(raw);
+        leftovers.pids.push(pid);
+
+        let (tx, rx) = crossbeam_channel::bounded(2);
+        std::thread::spawn(move || {
+            for _ in 0..2 {
+                let _ = tx.send(super::wait_for_exit_without_reaping(Some(raw)));
+            }
+        });
+        for _ in 0..2 {
+            assert_eq!(rx.recv_timeout(DEADLINE), Ok(true), "the exit is seen");
+        }
+        assert_eq!(kill(pid, None), Ok(()), "the child must still be a zombie");
+
+        assert!(child.wait().is_ok_and(|status| status.success()));
+        leftovers.pids.clear();
+        assert_eq!(
+            kill(pid, None),
+            Err(nix::errno::Errno::ESRCH),
+            "the pid is released once the child is reaped"
         );
     }
 

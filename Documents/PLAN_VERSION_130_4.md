@@ -1002,6 +1002,14 @@ Prohibitions: no change to the Linux, Android or FreeBSD path, no `unsafe`, no o
 
 Stop: report and await review.
 
+Done (2026-12-21, pending macOS CI). The kqueue wait and the new test
+`a_child_that_exited_before_the_wait_is_still_seen_and_left_a_zombie` compile under
+`cargo xtask check-macos` (clippy for `aarch64-apple-darwin` with `--all-targets`).
+`an_exited_child_stays_a_zombie_until_its_reap_is_recorded` now includes macOS. Error numbers
+are compared through `conv2` (`isize::value_from(libc::ESRCH)`). The runtime behaviour, and
+Apple's answer for a zombie, are proved only on the `Test macos-latest` and
+`Nix package macos-latest` jobs once the branch is pushed. The stop condition above stands.
+
 #### 199.7 — Performance record
 
 Scope: this plan section (the Done notes) only, unless Q199.5 (A).
