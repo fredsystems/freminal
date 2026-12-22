@@ -663,6 +663,26 @@ ramp. Bell damage is unchanged.
 
 #### 144.9 — Fuzz coverage
 
+**Done (2026-12-22).**
+
+- **Seeds:** four in `ansi_parser`, eight in `terminal_state`, and four `string_caps` cap-edge
+  seeds through a new OSC 21 kind, appended at index 13 so the other kinds keep their index.
+- **Dictionary:** 16 `ansi.dict` tokens.
+- **Oracles (`terminal_state`, both paths):**
+  - every OSC 21 reply matches the reply grammar (`fuzz/src/color_control.rs`, with unit
+    tests);
+  - the stack depth stays at or below 10, read through the `test-utils` accessor
+    `color_stack_depth`.
+- **Reach:** a unit test runs the `terminal_state` seeds headless and requires OSC 21 replies
+  and stack pushes.
+- **Runs:**
+  - `terminal_state`, 300 s: 39,085 execs, clean. An earlier run hit a false positive in the new
+    oracle (a CPR starting `21;`); the oracle was fixed and has a unit test.
+  - `ansi_parser`, 300 s: 112,441 execs, cov 7300, clean.
+  - `string_caps`, 120 s: clean.
+- **Nightly minutes:** unchanged. The existing targets reach the new surface, and the per-target
+  minutes do not depend on it.
+
 - **Scope:** `fuzz/seeds/{ansi_parser,terminal_state,string_caps}/`,
   `fuzz/fuzz_targets/terminal_state.rs`, `fuzz/dictionaries/` if present.
 - **What:**
@@ -715,6 +735,16 @@ ramp. Bell damage is unchanged.
     only sources.
   - **Verification:** its 32-combination unit test.
   - **Status:** fixed in 144.7.
+- **144.C3 — `string_caps` seeds drive the wrong kinds.**
+  - **Found:** in 144.9. The OSC 66 kind was inserted at index 10 (Task 104), so the
+    `osc5113_*` seeds (kind byte `0x0a`) drive OSC 66, and the `osc5522_*` seeds (`0x0b`) drive
+    OSC 5113.
+  - **Impact:** since then the committed seeds have not exercised the 5113 and 5522 cap edges
+    their names describe; the fuzzer reaches them only by chance.
+  - **Fix:** re-index the ten seeds (`0x0b` and `0x0c`) and re-check each lands on its intended
+    side of the cap.
+  - **Verification:** a parser-count check per seed, and `fuzz-replay`.
+  - **Home:** this task, before the reviews (144.12).
 
 ## Task 225 — Transparent Background Colours at Their Own Opacity (stub, v0.13.4)
 

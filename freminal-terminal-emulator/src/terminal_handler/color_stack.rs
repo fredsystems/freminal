@@ -309,6 +309,18 @@ mod tests {
         }
     }
 
+    #[test]
+    fn the_public_depth_accessor_tracks_pushes_and_stops_at_the_cap() {
+        let mut rig = Rig::new();
+        assert_eq!(rig.state.handler.color_stack_depth(), 0);
+        for _ in 0..COLOR_STACK_DEPTH + 3 {
+            rig.feed(PUSH);
+        }
+        assert_eq!(rig.state.handler.color_stack_depth(), COLOR_STACK_DEPTH);
+        rig.feed(b"\x1b[#Q");
+        assert_eq!(rig.state.handler.color_stack_depth(), COLOR_STACK_DEPTH - 1);
+    }
+
     fn osc4(index: u8, r: u8, g: u8, b: u8) -> Vec<u8> {
         format!("\x1b]4;{index};rgb:{r:02x}/{g:02x}/{b:02x}\x1b\\").into_bytes()
     }

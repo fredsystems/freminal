@@ -992,6 +992,16 @@ impl TerminalHandler {
             .and_then(|updated_at| updated_at.checked_sub(by));
     }
 
+    /// Test support: how many colour entries are pushed and not yet popped.
+    ///
+    /// Lets the fuzz harness check the stack never grows past its depth cap.
+    /// Compiled only for this crate's tests and the `test-utils` feature.
+    #[cfg(any(test, feature = "test-utils"))]
+    #[must_use]
+    pub const fn color_stack_depth(&self) -> usize {
+        self.color_stack.depth()
+    }
+
     /// The serial of the chunked graphics transfer that is replacing a stored
     /// image, if one is in progress.
     ///

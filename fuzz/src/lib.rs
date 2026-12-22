@@ -5,6 +5,7 @@
 //! that needs unit tests (the fuzz binaries are `test = false`).
 
 pub mod ansi_parser;
+pub mod color_control;
 pub mod command_blocks;
 pub mod file_transfer_session;
 pub mod host_media;
