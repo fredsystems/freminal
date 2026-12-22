@@ -3059,6 +3059,27 @@ absolute position is computed only where a run or a tmux stop needs it. Callgrin
 −81.8%, `e2e_osc52` −81.4%, `e2e_prompts` −18.5%; non-target `kitty_apc` −4.75%, `ascii`
 −2.18%, `sgr` −1.01%, `e2e_ascii` −1.16% (none over the +2% line).
 
+Timed (interleaved base/HEAD, `taskset -c 10`, `setarch -R`, PSI `some avg10` below 2, median
+of three rounds): `bench_parse_osc_bulk` `osc52_1mib` −92.7%, `osc5113_packets` −84.7%,
+`osc2_utf8_titles` −91.7%, `osc52_s8c1t` −58.8%, `osc_oversize_4mib` −94.8%,
+`osc52_1mib_reads_4096` −66.4%; `bench_parse_osc_heavy` `hyperlinks` −36.8%, `prompts` −28.4%;
+`bench_file_transfer` `send_plain/4MiB` 55.3 -> 18.4 ms (−66.8%), `send_zlib/4MiB` −54.5%,
+`chunk_parse/4096` 45.2 -> 10.9 µs (−75.9%); `bench_parse_kitty_apc_chunks` −4.8%;
+`bench_parse_plain_text` −6.9% to +1.0%; `bench_handle_incoming_data` −4.1% to +2.7%;
+`flood_pipeline` `seq_batch64` −1.4%, `seq_batch1` +0.2% (five rounds). The base rounds of the
+OSC rows were noisy (first-round outliers); every HEAD round is below every base round.
+
+**`bench_parse_sgr_heavy` and `bench_parse_sgr_indexed` read +17.7% and +19.3% under
+`setarch -R`, and that is address layout, not the change.** Five alternated rounds were stable
+(base 45 µs, HEAD 53.5 µs), but: callgrind on the bench's exact payload (fresh parser, 4 KiB of
+truecolor SGR, 200 times) is −1.08% Ir; `perf stat` on the release driver gives HEAD about 13%
+fewer cycles than base on that workload; and with ASLR on, both binaries land in both clusters
+(ten quiet alternated rounds: base 46.2–56.7 µs, median about 53.1; HEAD 44.5–55.4 µs, median
+about 51.3; one outlier each over 100 µs). `setarch -R` pins each binary to one layout, so a
+fixed-address comparison measures which cluster each binary's layout falls in. The bench binary
+also builds with `test-utils` on (the crate's self dev-dependency), so its parser carries the
+`string_scan` field that release builds do not.
+
 - **Scope:** `freminal-terminal-emulator/src/ansi.rs` (`push_to_limit`'s loop and the `Osc`
   arm), `freminal-terminal-emulator/src/ansi_components/osc.rs`, the 196.3 test module.
 - **What:**
