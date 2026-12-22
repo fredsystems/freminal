@@ -1938,7 +1938,9 @@ impl ViewState {
     /// Rules:
     /// - If there is a previous click within `DOUBLE_CLICK_TIMEOUT` **and**
     ///   within `DOUBLE_CLICK_MAX_CELL_DISTANCE` cells on each axis, the
-    ///   count is incremented (capped at 3).
+    ///   count is incremented, and a click after a triple click cycles back
+    ///   to 1 (xterm wraps its click-unit map the same way; kitty empties its
+    ///   click queue after a third press).
     /// - Otherwise the count resets to 1.
     ///
     /// Returns the new `click_count` so the caller can branch on single /
@@ -1959,7 +1961,11 @@ impl ViewState {
         };
 
         if is_multi {
-            self.click_count = (self.click_count + 1).min(3);
+            self.click_count = if self.click_count >= 3 {
+                1
+            } else {
+                self.click_count + 1
+            };
         } else {
             self.click_count = 1;
         }
@@ -2683,9 +2689,33 @@ mod tests {
         let count = vs.register_click(coord(2, 1), t1);
         assert_eq!(count, 3, "quick third click should be triple (count=3)");
 
-        // Fourth click is capped at 3.
+        // A fourth click starts the cycle again (xterm's click-unit map
+        // wraps; kitty empties its click queue after a triple press).
         let count = vs.register_click(coord(2, 1), t1);
-        assert_eq!(count, 3, "click_count must be capped at 3");
+        assert_eq!(count, 1, "the fourth rapid click cycles back to single");
+    }
+
+    #[test]
+    fn the_click_cycle_keeps_going_past_the_fourth_click() {
+        let mut vs = ViewState::new();
+        let t = Instant::now();
+        let counts: Vec<u8> = (0..7).map(|_| vs.register_click(coord(2, 1), t)).collect();
+        assert_eq!(counts, [1, 2, 3, 1, 2, 3, 1]);
+        assert_eq!(vs.click_count, 1);
+    }
+
+    #[test]
+    fn a_click_after_the_timeout_restarts_the_cycle_at_single() {
+        let mut vs = ViewState::new();
+        let t0 = Instant::now();
+        for _ in 0..3 {
+            vs.register_click(coord(2, 1), t0);
+        }
+        assert_eq!(vs.click_count, 3, "fixture: a triple click");
+
+        let late = t0 + DOUBLE_CLICK_TIMEOUT + Duration::from_millis(1);
+        assert_eq!(vs.register_click(coord(2, 1), late), 1);
+        assert_eq!(vs.register_click(coord(2, 1), late), 2);
     }
 
     #[test]
