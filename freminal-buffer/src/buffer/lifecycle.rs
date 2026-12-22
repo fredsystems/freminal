@@ -480,7 +480,16 @@ impl Buffer {
     /// Index of the innermost open block whose key satisfies `matches`.
     /// Blocks are stored oldest first, so the innermost is the newest.
     /// Read-only: does not advance the generation.
+    ///
+    /// Returns at once when no block is open, which is the usual state when a
+    /// new prompt starts. When some block is open the scan still walks
+    /// backwards, because an older outer block can stay open behind closed
+    /// newer ones; it is bounded by the scrollback limit and normally ends at
+    /// the newest block.
     fn innermost_open_index(&self, matches: impl Fn(&MarkerKey) -> bool) -> Option<usize> {
+        if self.command_blocks.open_count() == 0 {
+            return None;
+        }
         self.command_blocks
             .iter()
             .rposition(|block| block.end_row.is_none() && matches(&block.key))
@@ -504,11 +513,11 @@ impl Buffer {
             return;
         };
         let row = self.cursor_row_number();
-        if let Some(block) = self.command_blocks.get_mut(index)
-            && block.command_start_row.is_none()
-        {
-            block.command_start_row = Some(row);
-        }
+        self.command_blocks.update(index, |block| {
+            if block.command_start_row.is_none() {
+                block.command_start_row = Some(row);
+            }
+        });
     }
 
     /// Set `output_start_row` to the current cursor row on the innermost open
@@ -524,12 +533,12 @@ impl Buffer {
             return;
         };
         let row = self.cursor_row_number();
-        if let Some(block) = self.command_blocks.get_mut(index)
-            && block.output_start_row.is_none()
-        {
-            block.output_start_row = Some(row);
-            block.executed_at = Some(SystemTime::now());
-        }
+        self.command_blocks.update(index, |block| {
+            if block.output_start_row.is_none() {
+                block.output_start_row = Some(row);
+                block.executed_at = Some(SystemTime::now());
+            }
+        });
     }
 
     /// Finish the open block at `index` and every open block opened after it
@@ -545,16 +554,15 @@ impl Buffer {
         let row = self.cursor_row_number();
         let now = SystemTime::now();
         let mut finished = Vec::new();
-        for (offset, block) in self.command_blocks.tail_mut(index).enumerate() {
+        self.command_blocks.update_from(index, |position, block| {
             if block.end_row.is_some() {
-                continue;
+                return;
             }
-            let position = index + offset;
             block.end_row = Some(row);
             block.exit_code = if position == index { exit_code } else { None };
             block.finished_at = Some(now);
             finished.push(block.clone());
-        }
+        });
         finished
     }
 
@@ -1684,6 +1692,40 @@ mod command_block_tests {
             buf.open_command_block(&fk("k")).is_none(),
             "every block with the key is closed"
         );
+    }
+
+    #[test]
+    fn open_command_block_finds_an_open_outer_block_behind_closed_newer_ones() {
+        let mut buf = make_buf();
+        let outer = buf.start_command_block(None, fk("outer"));
+        for aid in ["a", "b", "c"] {
+            buf.start_command_block(None, fk(aid));
+            let _ = buf.finish_command_block(Some(0), &fk(aid));
+        }
+
+        assert_eq!(buf.command_blocks.open_count(), 1);
+        assert_eq!(
+            buf.open_command_block(&fk("outer")).map(|b| b.id),
+            Some(outer)
+        );
+        assert!(buf.open_command_block(&fk("a")).is_none());
+    }
+
+    #[test]
+    fn open_count_tracks_start_and_finish_and_ends_at_zero() {
+        let mut buf = make_buf();
+        assert_eq!(buf.command_blocks.open_count(), 0);
+        buf.start_command_block(None, fk("k"));
+        buf.start_command_block(None, fk("k"));
+        buf.start_command_block(None, fk("other"));
+        assert_eq!(buf.command_blocks.open_count(), 3);
+
+        // Finishing the outer "k" also finishes everything nested after it.
+        let _ = buf.finish_command_block(Some(0), &fk("k"));
+        assert_eq!(buf.command_blocks.open_count(), 1);
+        let _ = buf.finish_command_block(Some(0), &fk("k"));
+        assert_eq!(buf.command_blocks.open_count(), 0);
+        assert!(buf.open_command_block(&fk("other")).is_none());
     }
 
     #[test]

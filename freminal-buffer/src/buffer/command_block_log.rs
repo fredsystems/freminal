@@ -61,6 +61,8 @@ pub(in crate::buffer) struct CommandBlockLog {
     /// The generation at which the owner last vouched for some property of
     /// the contents (see [`Self::checkpoint`]). `None` until it has.
     checkpoint: Option<CommandBlocksGeneration>,
+    /// How many of `blocks` have no `end_row`. Maintained by every mutator.
+    open_count: usize,
 }
 
 impl CommandBlockLog {
@@ -70,6 +72,7 @@ impl CommandBlockLog {
             blocks: VecDeque::new(),
             generation: CommandBlocksGeneration::next(),
             checkpoint: None,
+            open_count: 0,
         }
     }
 
@@ -101,19 +104,57 @@ impl CommandBlockLog {
         self.generation = CommandBlocksGeneration::next();
     }
 
+    /// How many blocks are open (have no `end_row`). Exact, and O(1): it lets
+    /// a caller that is looking for an open block skip the scan when there
+    /// are none, which is the usual state at a shell prompt.
+    pub(in crate::buffer) const fn open_count(&self) -> usize {
+        self.open_count
+    }
+
+    const fn is_open(block: &CommandBlock) -> bool {
+        block.end_row.is_none()
+    }
+
+    fn recount_open(&self) -> usize {
+        self.blocks.iter().filter(|b| Self::is_open(b)).count()
+    }
+
+    /// Debug-build check that the maintained count matches the contents.
+    fn assert_open_count(&self) {
+        debug_assert_eq!(
+            self.open_count,
+            self.recount_open(),
+            "open block count drifted"
+        );
+    }
+
+    /// Adjust the count for one block whose openness went from `was_open` to
+    /// the block's current state.
+    const fn account(&mut self, was_open: bool, now_open: bool) {
+        match (was_open, now_open) {
+            (true, false) => self.open_count = self.open_count.saturating_sub(1),
+            (false, true) => self.open_count = self.open_count.saturating_add(1),
+            _ => {}
+        }
+    }
+
     /// Append a block as the newest.
     pub(in crate::buffer) fn push_back(&mut self, block: CommandBlock) {
+        self.account(false, Self::is_open(&block));
         self.blocks.push_back(block);
         self.touch();
+        self.assert_open_count();
     }
 
     /// Remove and return the oldest block. The generation only advances when
     /// a block was actually removed.
     pub(in crate::buffer) fn pop_front(&mut self) -> Option<CommandBlock> {
         let popped = self.blocks.pop_front();
-        if popped.is_some() {
+        if let Some(block) = &popped {
+            self.account(Self::is_open(block), false);
             self.touch();
         }
+        self.assert_open_count();
         popped
     }
 
@@ -124,6 +165,8 @@ impl CommandBlockLog {
             self.blocks.clear();
             self.touch();
         }
+        self.open_count = 0;
+        self.assert_open_count();
     }
 
     /// Keep only the blocks for which `keep` returns `true`, letting it edit
@@ -136,28 +179,55 @@ impl CommandBlockLog {
     pub(in crate::buffer) fn retain_mut(&mut self, keep: impl FnMut(&mut CommandBlock) -> bool) {
         self.blocks.retain_mut(keep);
         self.touch();
+        self.open_count = self.recount_open();
     }
 
-    /// Mutable access to the block at `index`, without visiting the ones
-    /// before it. The generation advances up front, because the caller may
-    /// edit the block, and even when `index` is out of range. Callers are the
+    /// Run `f` on the block at `index`, without visiting the ones before it,
+    /// and return its result (`None` if `index` is out of range). The
+    /// generation advances up front, because `f` may edit the block, and even
+    /// when `index` is out of range. The open count follows whatever `f` does
+    /// to the block's `end_row`: the log hands out no bare `&mut CommandBlock`
+    /// so that the count cannot be changed behind its back. Callers are the
     /// OSC 133 marker handlers, which run once per shell prompt cycle.
-    pub(in crate::buffer) fn get_mut(&mut self, index: usize) -> Option<&mut CommandBlock> {
+    pub(in crate::buffer) fn update<R>(
+        &mut self,
+        index: usize,
+        f: impl FnOnce(&mut CommandBlock) -> R,
+    ) -> Option<R> {
         self.touch();
-        self.blocks.get_mut(index)
+        let block = self.blocks.get_mut(index)?;
+        let was_open = Self::is_open(block);
+        let result = f(block);
+        let now_open = Self::is_open(block);
+        self.account(was_open, now_open);
+        self.assert_open_count();
+        Some(result)
     }
 
-    /// Mutable iteration over the blocks from `start` to the newest, without
-    /// walking the ones before it. The generation advances up front, because
-    /// the caller may edit any block it visits. A `start` past the end yields
-    /// nothing.
-    pub(in crate::buffer) fn tail_mut(
+    /// Run `f` on every block from `start` to the newest, with its index,
+    /// without walking the ones before it. The generation advances up front,
+    /// because `f` may edit any block it visits. A `start` past the end
+    /// visits nothing. The open count follows each block's change in
+    /// openness, as in [`Self::update`].
+    pub(in crate::buffer) fn update_from(
         &mut self,
         start: usize,
-    ) -> std::collections::vec_deque::IterMut<'_, CommandBlock> {
+        mut f: impl FnMut(usize, &mut CommandBlock),
+    ) {
         self.touch();
         let start = start.min(self.blocks.len());
-        self.blocks.range_mut(start..)
+        let mut open = self.open_count;
+        for (offset, block) in self.blocks.range_mut(start..).enumerate() {
+            let was_open = Self::is_open(block);
+            f(start + offset, block);
+            match (was_open, Self::is_open(block)) {
+                (true, false) => open = open.saturating_sub(1),
+                (false, true) => open = open.saturating_add(1),
+                _ => {}
+            }
+        }
+        self.open_count = open;
+        self.assert_open_count();
     }
 }
 
@@ -231,42 +301,144 @@ mod tests {
     }
 
     #[test]
-    fn tail_mut_from_the_start_advances_the_generation() {
+    fn update_from_the_start_advances_the_generation() {
         let mut log = CommandBlockLog::new();
         log.push_back(block("a"));
         let before = log.generation();
-        for b in log.tail_mut(0) {
-            b.exit_code = Some(3);
-        }
+        log.update_from(0, |_, b| b.exit_code = Some(3));
         assert_ne!(log.generation(), before);
         assert_eq!(log.front().unwrap().exit_code, Some(3));
     }
 
     #[test]
-    fn get_mut_and_tail_mut_advance_the_generation_and_reach_only_their_blocks() {
+    fn update_and_update_from_advance_the_generation_and_reach_only_their_blocks() {
         let mut log = CommandBlockLog::new();
         for aid in ["a", "b", "c"] {
             log.push_back(block(aid));
         }
 
         let before = log.generation();
-        log.get_mut(1).unwrap().exit_code = Some(1);
+        assert_eq!(log.update(1, |b| b.exit_code = Some(1)), Some(()));
         assert_ne!(log.generation(), before);
         assert_eq!(log[1].exit_code, Some(1));
 
         let before = log.generation();
-        assert!(log.get_mut(9).is_none());
+        assert!(log.update(9, |_| ()).is_none());
         assert_ne!(log.generation(), before);
 
         let before = log.generation();
-        for b in log.tail_mut(1) {
+        let mut visited = Vec::new();
+        log.update_from(1, |i, b| {
+            visited.push(i);
             b.exit_code = Some(7);
-        }
+        });
         assert_ne!(log.generation(), before);
+        assert_eq!(visited, [1, 2]);
         assert_eq!(log[0].exit_code, None);
         assert_eq!(log[1].exit_code, Some(7));
         assert_eq!(log[2].exit_code, Some(7));
-        assert_eq!(log.tail_mut(99).count(), 0);
+
+        let before = log.generation();
+        log.update_from(99, |_, _| panic!("nothing to visit"));
+        assert_ne!(log.generation(), before);
+    }
+
+    fn closed(aid: &str) -> CommandBlock {
+        let mut b = block(aid);
+        b.end_row = Some(RowNumber::ZERO);
+        b
+    }
+
+    #[test]
+    fn open_count_follows_push_and_pop() {
+        let mut log = CommandBlockLog::new();
+        assert_eq!(log.open_count(), 0);
+        log.push_back(block("open1"));
+        log.push_back(closed("closed"));
+        log.push_back(block("open2"));
+        assert_eq!(log.open_count(), 2);
+
+        // Oldest is open: popping it drops the count.
+        assert!(log.pop_front().is_some());
+        assert_eq!(log.open_count(), 1);
+        // Oldest is now closed: the count is unchanged.
+        assert!(log.pop_front().is_some());
+        assert_eq!(log.open_count(), 1);
+        assert!(log.pop_front().is_some());
+        assert_eq!(log.open_count(), 0);
+        assert!(log.pop_front().is_none());
+        assert_eq!(log.open_count(), 0);
+    }
+
+    #[test]
+    fn open_count_is_zero_after_clear() {
+        let mut log = CommandBlockLog::new();
+        log.push_back(block("a"));
+        log.push_back(block("b"));
+        assert_eq!(log.open_count(), 2);
+        log.clear();
+        assert_eq!(log.open_count(), 0);
+    }
+
+    #[test]
+    fn open_count_is_recounted_by_retain_mut() {
+        let mut log = CommandBlockLog::new();
+        for aid in ["a", "b", "c"] {
+            log.push_back(block(aid));
+        }
+        log.push_back(closed("d"));
+        // Drop two open blocks.
+        log.retain_mut(|b| b.key != MarkerKey::freminal("a") && b.key != MarkerKey::freminal("c"));
+        assert_eq!(log.len(), 2);
+        assert_eq!(log.open_count(), 1);
+        // Closing a block from inside the closure is counted too.
+        log.retain_mut(|b| {
+            b.end_row = Some(RowNumber::ZERO);
+            true
+        });
+        assert_eq!(log.open_count(), 0);
+    }
+
+    #[test]
+    fn open_count_follows_update_closing_and_reopening() {
+        let mut log = CommandBlockLog::new();
+        log.push_back(block("a"));
+        log.push_back(block("b"));
+        assert_eq!(log.open_count(), 2);
+
+        log.update(0, |b| b.end_row = Some(RowNumber::ZERO));
+        assert_eq!(log.open_count(), 1);
+        // Editing without changing openness leaves the count alone.
+        log.update(0, |b| b.exit_code = Some(1));
+        assert_eq!(log.open_count(), 1);
+        log.update(0, |b| b.end_row = None);
+        assert_eq!(log.open_count(), 2);
+        // Out of range changes nothing.
+        assert!(
+            log.update(5, |b| b.end_row = Some(RowNumber::ZERO))
+                .is_none()
+        );
+        assert_eq!(log.open_count(), 2);
+    }
+
+    #[test]
+    fn open_count_follows_update_from_closing_and_reopening() {
+        let mut log = CommandBlockLog::new();
+        for aid in ["a", "b", "c"] {
+            log.push_back(block(aid));
+        }
+        log.update_from(1, |_, b| b.end_row = Some(RowNumber::ZERO));
+        assert_eq!(log.open_count(), 1);
+        log.update_from(0, |_, b| b.end_row = Some(RowNumber::ZERO));
+        assert_eq!(log.open_count(), 0);
+        log.update_from(0, |i, b| {
+            if i != 1 {
+                b.end_row = None;
+            }
+        });
+        assert_eq!(log.open_count(), 2);
+        log.update_from(9, |_, _| panic!("nothing to visit"));
+        assert_eq!(log.open_count(), 2);
     }
 
     #[test]
@@ -295,11 +467,11 @@ mod tests {
         assert!(log.changed_since_checkpoint(), "retain_mut");
 
         log.checkpoint();
-        let _ = log.tail_mut(0).count();
-        assert!(log.changed_since_checkpoint(), "tail_mut");
+        log.update_from(0, |_, _| {});
+        assert!(log.changed_since_checkpoint(), "update_from");
         log.checkpoint();
-        let _ = log.get_mut(0);
-        assert!(log.changed_since_checkpoint(), "get_mut");
+        let _ = log.update(0, |_| ());
+        assert!(log.changed_since_checkpoint(), "update");
 
         log.checkpoint();
         log.clear();
