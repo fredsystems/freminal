@@ -1021,6 +1021,29 @@ What: run the whole-branch callgrind gate against `main` (`bench_flood_pipeline`
 
 Stop: a regression over 5% is a stop for the maintainer.
 
+Done in part (2026-12-21). The callgrind instruction counts compare the branch with `main` at
+`60bc2fd2`. The driver is `/tmp/opencode/irdrv199`, with its base at `/tmp/opencode/base0134`.
+Each mode is three passes through `handle_incoming_data`, the parser or the pump:
+
+| Mode            | `main`     | Branch     | Change  |
+| --------------- | ---------- | ---------- | ------- |
+| `ascii`         | 3,637,298  | 3,642,543  | +0.144% |
+| `pty_read`      | 3,674,733  | 3,680,042  | +0.144% |
+| `reply`         | 5,245,609  | 5,247,416  | +0.034% |
+| `sgr`           | 6,744,631  | 6,749,866  | +0.078% |
+| `osc`           | 34,469,354 | 34,473,089 | +0.011% |
+| `text_lines`    | 3,937,431  | 3,942,694  | +0.134% |
+| `cjk`           | 9,900,515  | 9,905,750  | +0.053% |
+| `emoji`         | 10,544,578 | 10,549,823 | +0.050% |
+| `default_modes` | 68,128,360 | 68,133,605 | +0.008% |
+| `parse`         | 2,134,142  | 2,139,447  | +0.249% |
+| `pump_idle_emu` | 4,021,446  | 4,026,655  | +0.130% |
+
+Every mode moves by the same 1.8k–5.3k instructions, a fixed cost outside the measured paths
+(no code on those paths changed). All are well under the 2% threshold. The reader thread's added
+cost is the `poll` system call, which callgrind does not count; 199.1 timed it at 0.46–0.52 µs
+per read. The desktop `flood` run (R199.5) waits for the maintainer.
+
 #### 199.8 — Documents, changelog, fuzz decision
 
 Scope: `Documents/DESIGN_DECISIONS.md` ("Pane Close and Child Hang-Up (Task 197)"), a new
