@@ -3041,6 +3041,38 @@ to R209.4 are ruled.
   - Prohibitions: no edits other than this section; no commits by the auditor.
   - Stop condition: the table covers every exported option, and ambiguous rows (renames) are
     flagged.
+  - **Done (2026-12-22).** Every config type lived in `freminal-common/src/config.rs` at every
+    tag. No current key was renamed or moved. `notifications.routing_info` became
+    `routing_osc_text` in 0.12.0; only the current spelling is exported.
+  - There are no v0.11.0 or v0.11.1 tags, so `notifications.osc_99` is 0.11.2 (v0.10.2 lacks
+    it).
+  - `ConfigPartial` carries each section from that section's first release on (checked at
+    v0.7.0 to v0.13.2).
+  - First releases, as `section.key`:
+
+    - **0.1.0:** `font.family`, `font.size`, `font.ligatures`, `cursor.shape`, `cursor.blink`, `theme.name`, `shell.path`, `logging.write_to_file`, `logging.level`, `scrollback.limit`.
+    - **0.1.1:** `ui.hide_menu_bar`.
+    - **0.2.0:** `ui.background_opacity`.
+    - **0.3.0:** `cursor.trail`, `cursor.trail_duration_ms`, `tabs.show_single_tab`, `tabs.position`, `bell.mode`, `security.allow_clipboard_read`.
+    - **0.4.0:** `theme.dark_name`, `theme.light_name`, `theme.mode`, `security.password_indicator`.
+    - **0.5.0:** `ui.background_image`, `ui.background_image_mode`, `ui.background_image_opacity`, `shader.path`, `shader.hot_reload`.
+    - **0.7.0:** `startup.layout`, `startup.restore_last_session`.
+    - **0.8.0:** `ui.auto_detect_urls`, `onboarding.first_run_complete`.
+    - **0.9.0:** `tabs.confirm_broadcast`, `tabs.focus_follows_mouse`, all of `tab_title`, `paste_guard`, `close_guard` and `command_blocks`, `bell.on_command_finished`, `shell_integration.set_term_program`, and the `notifications`
+      options listed below.
+    - **0.10.0:** `chrome.profile`.
+    - **0.11.2:** `notifications.osc_99`.
+    - **0.12.0:** `font.line_height`, `progress.enabled`, `notifications.show_resize_overlay`, and `notifications.routing_*` for `osc_text`, `osc99`,
+      `clipboard_copy`, `clipboard_remote`, `layout`, `recording`, `paste_blocked` and
+      `config_reload`.
+    - **0.13.0:** `cursor.unfocused_style`, `shell.term`, `security.allow_clipboard_write`, `security.allow_kitty_file_transfer`, `security.allow_window_ops`, `shell_integration.sudo_preserve_terminfo`, `notifications.osc99_filters`.
+    - **0.13.1:** `keyboard.macos_option_as_alt`.
+    - **0.13.2:** `shell_integration.reset_input_modes_on_command_end`, `selection.primary_on_select`, `selection.middle_click_paste`.
+    - **0.13.3:** `security.kitty_clipboard_read`, `security.kitty_file_transfer`, `security.kitty_file_transfer_password`.
+
+    The 0.9.0 `notifications` options are `enabled`, `osc_9`, `osc_777`, `on_command_finished`,
+    `command_finished_threshold_secs`, `routing_error`, `routing_command_finished` and
+    `command_finished_template`.
 - **209.2 — `freminal-common` reference data and the GUI's use of it (IMPLEMENTATION).**
   - Scope: a new `freminal-common/src/config_reference.rs` and its `lib.rs` export,
     `freminal/src/gui/settings.rs` (tab and heading labels only).
