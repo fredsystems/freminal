@@ -127,7 +127,7 @@ Why each lane is ordered as it is:
 | 194 | Pending-Wrap Cursor State                 | v0.13.4   | M     | Stub        | 104                                |
 | 196 | OSC Parser Bulk Terminator Scan           | v0.13.4   | M     | Stub        | 102                                |
 | 208 | Nix Binary Cache (Cachix)                 | v0.13.4   | S     | Stub        | None                               |
-| 209 | Website Config Reference (freminal side)  | v0.13.4   | M     | Stub        | 19                                 |
+| 209 | Website Config Reference (freminal side)  | v0.13.4   | M     | In progress | 19                                 |
 | 210 | FREC Compression                          | v0.13.4   | M     | Stub        | 59                                 |
 | 211 | Click to Move the Cursor at a Prompt      | v0.13.4   | M     | Stub        | 145                                |
 | 212 | macOS Option-as-Alt Check (137.C17)       | v0.13.4   | S     | Stub        | 137, 152; maintainer macOS run     |
@@ -2902,7 +2902,7 @@ Decomposed at activation, in the session with the maintainer.
 
 ---
 
-## Task 209 — Website Configuration Reference, freminal Side (stub, v0.13.4)
+## Task 209 — Website Configuration Reference, freminal Side (v0.13.4)
 
 **Goal.** The website's configuration reference tells a user, for every option, where to set
 it in the Settings window, what the Home Manager and NixOS modules call it, and in which version
@@ -2940,7 +2940,128 @@ values (`freminal-site-data`).
   the Settings UI code.
 - How the "since" version is derived (changelog fragments, git history, or a declared field).
 
-Decomposed at activation.
+### Activation (2026-12-22)
+
+Branch `task-209/website-config-reference`, cut from `main` at `e9b13402`.
+
+**Reconciliation against the code.**
+
+- `config.json` exports 84 options in 24 sections (`keybindings` has none of its own). Every
+  option comes from `Config`'s JSON schema; `version` and `managed_by` are left out
+  (`NOT_SECTIONS` in `xtask/src/site_data/config.rs`).
+- **Settings window.** `freminal/src/gui/settings.rs` has 14 tabs (`SettingsTab`). Grouping
+  inside a tab is ad hoc. Font, Cursor, Theme, Shell, Scrollback, Logging, Bell and Keybindings
+  have no headings. UI and Tabs use separators and plain labels. Shell Integration,
+  Notifications, Security and Startup use `ui.heading` or titled `ui.group`s. Several tabs show
+  more than one section: UI shows `ui`, `chrome`, `selection` and `shader`; Security shows
+  `security`, `paste_guard` and `close_guard`. One option, `bell.on_command_finished`, appears
+  on two tabs. Three options have no control: `theme.name`, `logging.write_to_file` and
+  `onboarding.first_run_complete`, all deprecated.
+- **Home Manager.** `nix/home-manager-module.nix` is hand-written. Every option is
+  `programs.freminal.settings.<section>.<key>`, declared as an `mkOption` and passed through an
+  `inherit (s.<section>) …;` list. The exception is keybindings, a single `attrsOf str` at
+  `programs.freminal.settings.keybindings`. Every option is mirrored except
+  `logging.write_to_file`, which is deprecated.
+- **NixOS module.** `nix/nixos-module.nix` installs the terminfo entry and carries no settings,
+  so no option has a NixOS equivalent.
+- **"Since".** Release jobs check out a shallow clone, so the export cannot read git history.
+  Nightlies are tagged `nightly-YYYYMMDD` only after the commit merges, so a pull request cannot
+  name the first nightly that carries its option.
+- **Contradiction.** The durable decision above says new fields bump the schema version. The
+  `freminal-site-data` skill says adding a field is not breaking. R209.1 settles which applies.
+
+**Rulings needed (orchestrator or maintainer).** Each lists options and the recommendation.
+
+- **R209.1 — Schema shape and version.** Recommended: per option, add three fields:
+  - `settings`: a list of `{tab, group}`, empty when the option has no control. It is a list
+    because one option appears on two tabs. `group` is `null` when the control sits under no
+    heading.
+  - `home_manager`: the option path as a string, or `null`.
+  - `since`: a release version such as `0.9.0`.
+
+  Per section, add `home_manager` (for `keybindings`, the only way to state its path). Add no
+  NixOS field, because no option has one. Recommended: **no schema-version bump**, because the
+  change only adds fields (the skill's rule). Correct the durable decision's wording. If the
+  website's Zod schemas reject unknown keys (`.strict()`), bump to 2 and land the website first.
+- **R209.2 — Where the Settings location is declared.** Options:
+  - (a) Next to each field in `config.rs`, as a schemars extension. Tab names are free strings
+    there, so they can drift from the UI.
+  - (b) A data table in a new `freminal-common` module, together with the `SettingsTab` and
+    group-heading types the GUI then uses for its labels. Tab and heading names cannot drift.
+    A key moved between tabs still has to be updated by hand.
+  - (c) Derived by parsing `settings.rs`. Rejected: the UI is imperative egui code.
+
+  Recommended: (b), exporting tab and group only, not the widget label.
+- **R209.3 — How "since" is derived.** Options:
+  - (a) A declared release version per option, backfilled once from the release tags. A new
+    option declares the workspace version without its pre-release suffix. The site shows an
+    option whose version is not yet in `changelog.json`'s released list as unreleased, in
+    nightlies.
+  - (b) Git history at export time. Rejected: release jobs use shallow clones, and renames
+    defeat it.
+  - (c) Changelog fragments. Rejected: they do not reliably name keys, and history before
+    v0.13.2 has no fragments.
+
+  Recommended: (a). A first-nightly identifier cannot be declared before the merge. If the site
+  wants one, it can derive it from its own synced history.
+- **R209.4 — Home Manager.** Options:
+  - (a) Keep the module hand-written. The export derives each option's path by strictly parsing
+    the module's `inherit (s.<section>)` lists, and fails on any shape it does not know. A test
+    fails when a non-deprecated option is missing from the module.
+  - (b) Declare the path in the R209.2 table. Redundant and able to drift.
+  - (c) Generate the module from the schema. That is `FUTURE_PLANS.md` B.34 and too large here.
+
+  Recommended: (a).
+
+**Subtasks.** These are written against the recommended rulings, and none starts until R209.1
+to R209.4 are ruled.
+
+- **209.1 — Audit: the first release of each option (READ-ONLY).**
+  - Scope: release tags `v0.1.0` to `v0.13.3` (`git show <tag>:<path>` of the config source,
+    which lived in other files before), plus `changelog/*.toml`.
+  - Deliverable: a `section.key` → first-release table for all 84 options, written to this
+    section. Each row notes the evidence: the tag and the file.
+  - Prohibitions: no edits other than this section; no commits by the auditor.
+  - Stop condition: the table covers every exported option, and ambiguous rows (renames) are
+    flagged.
+- **209.2 — `freminal-common` reference data and the GUI's use of it (IMPLEMENTATION).**
+  - Scope: a new `freminal-common/src/config_reference.rs` and its `lib.rs` export,
+    `freminal/src/gui/settings.rs` (tab and heading labels only).
+  - Contract:
+    - Move `SettingsTab` (variants, `ALL`, `label`) into the new module, with a `SettingsGroup`
+      enum for every heading the window uses today.
+    - Add one `OptionReference { key, settings: &[SettingsLocation], since }` per exported
+      option, keyed by dotted `section.key`, with the 209.1 versions.
+    - The GUI renders tab labels and headings from these types, with no behaviour change.
+    - Tests: keys are unique, every `since` parses as a version, and every group belongs to
+      its tab.
+  - Prohibitions: no other GUI change; no new `bool`s (`freminal-state-representation`).
+  - Stop condition: `cargo xtask test` and clippy are green.
+- **209.3 — Export the new fields (IMPLEMENTATION).**
+  - Scope: `xtask/src/site_data/{config.rs,output.rs,mod.rs}` and, if needed, a new
+    `xtask/src/site_data/home_manager.rs`.
+  - Contract:
+    - New `Serialize`-only output types for `settings`, `home_manager` and `since` per option,
+      and `home_manager` per section, filled field by field from the reference data.
+    - A strict Home Manager parser.
+    - `SCHEMA_VERSION` per R209.1.
+  - Tests, against the real data:
+    - Every exported option has exactly one reference row, and no row names a missing option.
+    - Every non-deprecated option has a Home Manager path.
+    - Every `since` is a released changelog version or the workspace version's release core.
+    - An unknown module shape fails.
+    - The output is deterministic.
+    - No internal field reaches `config.json` (no source paths, no Rust identifiers).
+  - Stop condition: tests, clippy and `site-data --out target/sd` are green.
+- **209.4 — Skills and durable documents (IMPLEMENTATION, docs only).**
+  - Scope: `.opencode/skills/freminal-config-options/SKILL.md`,
+    `.opencode/skills/freminal-site-data/SKILL.md` (the `config.json` row and a new-option
+    step) and the Task 19 section of `DESIGN_DECISIONS.md`.
+  - Contract: a new option carries its reference row from the start.
+  - Stop condition: `cargo xtask lint-markdown` is green.
+
+**Changelog.** No freminal behaviour changes, so the PR takes `no-changelog`, unless a ruling
+adds user-visible behaviour.
 
 ---
 

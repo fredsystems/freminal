@@ -312,7 +312,7 @@ into v0.14.0–v0.16.0 and v0.20.0) and remaining Category C housekeeping (Task 
 | 203 | Triple-Click Line Selection on Wide Words   | `PLAN_VERSION_130_4.md` (Task 203)            | Stub        | Task 104                      |
 | 207 | Wide-Glyph Integrity Across Buffer Ops      | `PLAN_VERSION_130_4.md` (Task 207)            | Complete    | Tasks 104, 195                |
 | 208 | Nix Binary Cache (Cachix)                   | `PLAN_VERSION_130_4.md` (Task 208)            | Stub        | None                          |
-| 209 | Website Config Reference (freminal side)    | `PLAN_VERSION_130_4.md` (Task 209)            | Stub        | Task 19                       |
+| 209 | Website Config Reference (freminal side)    | `PLAN_VERSION_130_4.md` (Task 209)            | In progress | Task 19                       |
 | 210 | FREC Compression                            | `PLAN_VERSION_130_4.md` (Task 210)            | Stub        | Task 59                       |
 | 211 | Click to Move the Cursor at a Prompt        | `PLAN_VERSION_130_4.md` (Task 211)            | Stub        | Task 145                      |
 | 212 | macOS Option-as-Alt Check (137.C17)         | `PLAN_VERSION_130_4.md` (Task 212)            | Stub        | Tasks 137, 152; macOS run     |
@@ -1013,6 +1013,7 @@ Update this section as tasks complete:
 | 216  | 2026-12-22 | 2026-12-22 | website PR #10 (`a824a598`)                                                                               |
 | 218  | 2026-12-22 | 2026-12-22 | 218.1-218.4, C1 to 219; R218.1 ruled (b), Task 219; merged via PR #694 (`04ab3c47`)                       |
 | 213  | 2026-12-22 |            | Activated 2026-12-22; 207.C3 and 213.C1 in scope                                                          |
+| 209  | 2026-12-22 |            | Activated 2026-12-22                                                                                      |
 
 ---
 
