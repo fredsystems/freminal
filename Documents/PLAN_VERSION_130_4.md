@@ -57,7 +57,7 @@ code as it then exists.
 | ---- | ------------------ | --------------------------------- | -------------------------------------------------- |
 | A    | Buffer correctness | 207 → 213 → 194 → 142 → 143 → 193 | Strictly sequential                                |
 | B    | PTY                | 199                               | Also closes 197.C3 and 102.C42                     |
-| C    | Parser and render  | 196 → 144 → 200                   | 200 waits for Lane A's 194                         |
+| C    | Parser and render  | 196 → 144 → 225 → 200             | 200 waits for Lane A's 194                         |
 | D    | GUI and policy     | 203 → 202 → 201 → 214 → 215 → 180 | 180 last: it rewrites the strip                    |
 | E    | Shell integration  | 145 → 181 → 219 → 211             | One editor for the shell scripts                   |
 | F    | Infrastructure     | 217, 218, 208, 209, 210, 216      | 209 before Lane D reaches 202; 208 with maintainer |
@@ -77,6 +77,8 @@ Why each lane is ordered as it is:
 - **Lane B.** Task 199 is self-contained in the PTY reader and teardown. It also closes
   197.C3 (macOS reap without `WNOWAIT`) and 102.C42 (the child-exit Close branch).
 - **Lane C.** Task 196 changes the OSC string path before Task 144 adds OSC 21 traffic to it.
+  Task 225 draws the transparent background colours Task 144 leaves out (R144.1), on 144's
+  colour model.
   Task 200 may widen `FontDecorationFlags`, and any `Cell` or `Row` growth is a maintainer
   stop, so its size check runs only once `Cell` is settled. Tasks 207 and 194 are the Lane A
   tasks that change `Cell`; 142, 143 and 193 do not. So 200 waits for Lane A's 194, not for
@@ -138,6 +140,7 @@ Why each lane is ordered as it is:
 | 217 | Nightly Fuzz Keeps Crash Details          | v0.13.4   | S     | Stub        | 165, 195; Lane F, first            |
 | 218 | Shell Tests Isolated From the Host's /etc | v0.13.4   | S     | Complete    | 145; Lane F, after 217             |
 | 219 | Bash Reads the System Startup Files       | v0.13.4   | M     | Stub        | 218; Lane E, after 181             |
+| 225 | Transparent Background Colours            | v0.13.4   | M     | Stub        | 144; Lane C, after 144             |
 
 ---
 
@@ -348,8 +351,8 @@ master and xterm were read for observable behaviour only (clean room).
   every dynamic setting, including `cursor_text`, `visual_bell` and the transparent colours. An
   entry restored as "default" follows the theme current at pop time.
 - **Reset.** RIS clears the stack and every new setting. DECSTR keeps them, consistent with
-  Task 131's classification of the dynamic overrides (kitty's soft reset clears them; differs
-  from kitty).
+  Task 131's classification of the dynamic overrides and with xterm. kitty's soft reset clears
+  them (differs from kitty). See R144.4 for the RIS caveat.
 - **Caps.** OSC 21 gets its own `OscLimit` of 16 KiB (a full 256-entry palette set in long
   `oklch()` form is about 7 KiB), and at most `MAX_COLOR_CONTROL_FIELDS` = 512 fields per
   sequence; the rest is dropped with a `debug!` count. The stack depth is
@@ -412,12 +415,37 @@ master and xterm were read for observable behaviour only (clean room).
     kitty's OSC 30001, and a full-screen program that pushes on start must keep its latest
     state. Each-parameter is a superset of first-only.
 
+### Rulings (Task 144, orchestrator, 2026-12-22)
+
+Order of authority: the kitty spec governs OSC 21 and kitty's keys; xterm (ctlseqs, then
+xterm's code) governs XTPUSHCOLORS, XTPOPCOLORS and XTREPORTCOLORS. Where the owning spec is
+silent, kitty breaks ties for kitty's sequences and xterm's code for xterm's.
+
+- **R144.1: Q144.1 (b).** The opacity rendering moves to Task 225 (below), which runs in Lane C
+  straight after 144. Until it lands, `transparent_background_color1..7` answer `unknown=` and
+  the stack does not save them.
+- **R144.2: Q144.2 (a).** Today's look stays the default.
+- **R144.3: Q144.3 (a).** Every dynamic case in the spec's table is supported.
+  - OSC 12 on a dynamic cursor answers the colour shown on the cursor cell.
+  - OSC 17/19 on a dynamic selection colour answers the theme colour.
+  - Both answers are truthful, and xterm's reply format has no empty form. kitty answers black
+    in both cases (differs from kitty).
+- **R144.4: Q144.4 — each parameter applies in order,** because ctlseqs writes `Pm`.
+- **A push onto a full stack is ignored.** xterm's `xtermPushColors` (`misc.c`) stores only
+  while `actual < MAX_SAVED_SGR` (10), so the push does nothing. kitty drops the oldest entry
+  (differs from kitty).
+- **DECSTR keeps the stack.** xterm's `ReallyReset` (`charproc.c`) never touches
+  `saved_colors`, with `full` either false or true.
+- **RIS clears the stack.** Strictly, xterm keeps it on RIS too. freminal clears it, because RIS
+  already resets every colour override here, and a stack that survives would restore
+  pre-reset state. kitty clears it as well. This differs from xterm; it is reported to the
+  orchestrator in Task 144's final report.
+
 ### Execution model (Task 144)
 
 Strictly sequential, one implementer at a time, in `/home/fred/GitHub/freminal-144` on
 `task-144/osc21-colour-control`. Each subtask is committed with the suite green before the next
-starts. The breakdown below assumes the recommendations; any ruling that differs is applied to
-it before 144.1 starts.
+starts. The breakdown below follows the rulings above.
 
 **Benchmark base.** An archive of `97e2b0dd` under the worktree's `target/` (never committed),
 with a callgrind driver over `ascii`, `sgr`, `osc_hyperlinks`, `osc_prompts`, a new
@@ -425,7 +453,7 @@ with a callgrind driver over `ascii`, `sgr`, `osc_hyperlinks`, `osc_prompts`, a 
 builders. Over +2% Ir on a non-target mode is explained in the Done note; over +5% is a stop.
 Timed runs only with CPU PSI `some avg10` below 2.
 
-### Subtasks (Task 144, provisional until the rulings)
+### Subtasks (Task 144)
 
 #### 144.1 — Colour-setting types (freminal-common)
 
@@ -517,7 +545,7 @@ Timed runs only with CPU PSI `some avg10` below 2.
 - **What:**
   - `ColorStack` with `COLOR_STACK_DEPTH` = 10, holding entries of
     `ColorStackEntry { palette: ColorPalette, dynamic: DynamicColorOverrides }`.
-  - Push and pop follow the decisions above; a push onto a full stack drops the oldest entry.
+  - Push and pop follow the decisions above. A push onto a full stack is ignored (R144.4).
   - A pop restores through `ColorState` with effective-change invalidation, so the resolved
     `Arc` changes only when a colour does.
   - `CSI # R` replies through `write_csi_response`.
@@ -525,7 +553,7 @@ Timed runs only with CPU PSI `some avg10` below 2.
 - **Tests:**
   - push, change, pop restores;
   - pop on an empty stack does nothing;
-  - 11 pushes keep the newest 10;
+  - an 11th push is ignored and the first 10 are kept;
   - an indexed store and restore leaves the pointer alone;
   - an unfilled slot does nothing;
   - the report in 7-bit and 8-bit;
@@ -600,6 +628,44 @@ Timed runs only with CPU PSI `some avg10` below 2.
 
 - **What:** A spec-conformance review and an adversarial review by reviewer sub-agents. Each
   finding is fixed or recorded as a `144.C<n>` entry with a home.
+
+## Task 225 — Transparent Background Colours at Their Own Opacity (stub, v0.13.4)
+
+**Goal.** Draw kitty's `transparent_background_color1..7` (OSC 21): a cell whose background
+is one of the listed colours is drawn at that colour's own opacity. A negative opacity means
+the window's `background_opacity`. That includes opacities below the window's own, the common
+"make this colour see-through" use. Split out of Task 144 by R144.1 (2026-12-22); runs in Lane C
+straight after 144.
+
+**Seams.**
+
+- **What 144 leaves.** The keys answer `unknown=` and the colour stack does not save them. This
+  task adds them to `ColorControlKey`, to the stack entry and to the snapshot (a sparse list of
+  at most 7 `(rgb, opacity)` pairs), flips the `unknown=` answer, and accepts `@alpha` on these
+  keys: the `rgbi` float grammar, a missing or non-numeric opacity meaning −1, and the query
+  reply `rgb:rr/gg/bb@a`. Whether a negative opacity is reported as −1 or as the window value is
+  decided at activation; kitty clamps it to 0 in replies.
+- **The draw.** `build_background_instances` (`vertex.rs`) emits a listed colour's instance with
+  its own alpha. To be shown below the window opacity, it must replace what lies under it, not
+  blend over it: the theme panel fill and the OSC 11 base fill lie under the whole pane.
+  - That needs a blend-function call, which the frozen GL facade (`gl_facade/surface.rs`,
+    `GL_CALL_SURFACE`) lacks. Adding one is a deliberate surface change, with the allowlist
+    test.
+  - It also needs egui's blend state restored after the pass.
+  - Alternatives to weigh at activation: stencil, or a separate pass.
+- **R18 (from Task 132's review).** At `background_opacity` below 1, the OSC 11 base fill
+  blends over the theme panel fill, so a `(1 − opacity)` share of the theme background shows
+  through. The same replace blend fixes it. Re-check it against Task 136's per-cell base fill
+  first.
+- **Task 136's D4 follow-up** (user ruling, 2026-12-06) lands here.
+- **Tests.** Vertex-level tests for the instance alpha. Pixel-harness tests (`gl-pixel` shell)
+  for the composited result at window opacity 1 and below, for a colour more and less
+  transparent than the window, and for R18's base fill.
+- **Gates.** `freminal-bench-table` (background instance build, full redraw), and
+  `freminal-damage-model` for a change to the list (pane-bounded content damage).
+- **Docs.** The `KITTY_PROTOCOL_REFERENCE.md` opacity bullets, `DESIGN_DECISIONS.md`
+  ("Why instanced rendering", "OSC 11 draws a pane base fill"), and the OSC 21 `docs/vt`
+  entry.
 
 ## Task 145 — Kitty Shell-Integration Compatibility (activated 2026-12-21, v0.13.4)
 
