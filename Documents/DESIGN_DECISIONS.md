@@ -5765,20 +5765,78 @@ newline and `VEOF` when dropped, which submitted whatever was typed; that is gon
 master does not hang up the terminal, because the reader thread holds a cloned master in
 `read()`. So on close the writer thread sends `SIGHUP` then `SIGCONT` to the terminal's
 foreground process group (when it is not the child's own) and to the child, at once, because
-a leader such as `su` blocks `SIGHUP` and never exits. After a 5 s grace period a child still
-running gets `SIGKILL`. A child already reaped, or whose output reached EOF, is never
-signalled. Rejected: keeping the write, and removing it without signalling, which would leave
-the shell and its reader alive forever. Among peers, Alacritty and xterm do not escalate to
-`SIGKILL`; WezTerm does after about 200 ms.
+a leader such as `su` blocks `SIGHUP` and never exits. (Task 199 changed the order: the line is
+now hung up first and the signals follow; see "Wakeable PTY Reader and a Real Hangup".) After a 5 s
+grace period a child still running gets `SIGKILL`. A child already reaped, or whose output reached
+EOF, is never signalled. Rejected: keeping the write, and removing it without signalling, which
+would leave the shell and its reader alive forever. Among peers, Alacritty and xterm do not escalate
+to `SIGKILL`; WezTerm does after about 200 ms.
 
-The child watcher waits with `waitid(WEXITED | WNOWAIT)` where available and reaps and
-records under the same lock the hang-up signals under, so a signalled pid is running or a
-zombie and cannot have been reused. After close the reader keeps reading and discarding until
-the child is reaped: a child writing on its way out would otherwise block, and on macOS an
-exiting shell waits for its output queue to drain, which cost every close the full grace
-period and a kill. A child freminal hung up is logged at `debug` and other exits at `info`,
-using the exit status's own description, because portable-pty's raw status reports signal
-deaths as exit code 1.
+The child watcher waits for the exit without reaping: with `waitid(WEXITED | WNOWAIT)` on Linux,
+Android and FreeBSD, and with a kqueue `EVFILT_PROC` / `NOTE_EXIT` watch on macOS (nix's `event`
+feature). It then reaps and records under the same lock the hang-up signals under, so a
+signalled pid is running or a zombie and cannot have been reused. XNU refuses to attach
+`EVFILT_PROC` to a process that has exited (a zombie) and answers `ESRCH`, which the code reads
+as "already exited": only the watcher reaps, so the child is still a zombie. The wait's
+correctness rests on that answer. Were the registration to succeed and never fire for a zombie,
+the watcher would never report the exit: the pane would neither close nor hold, and the child
+would stay a zombie. A macOS test covers a child that exited before the wait. A real `NOTE_EXIT`
+is accepted as well. The other BSDs, which have neither, keep reaping first. Kqueue is not used
+there because freminal has no CI on them (ruling R199.3). A child freminal hung up is logged at
+`debug` and other exits at `info`, using the exit status's own description, because
+portable-pty's raw status reports signal deaths as exit code 1.
+
+## Wakeable PTY Reader and a Real Hangup (Task 199)
+
+Task 197's signals did not reach a process that ignores `SIGHUP` and is not the foreground
+group (a job that ignores `SIGHUP` with `trap '' HUP` or `disown -h` and still has the terminal
+open). It kept a working terminal, and the pane's reader thread stayed blocked in `read()` on
+its copy of the master. On Unix the reader now waits with
+`filedescriptor::poll`, with no timeout, on its master copy and on a self-pipe. On close the
+writer thread drops the pipe's write end, which wakes the reader without writing a byte, and
+waits until the reader has dropped its master copy. Then it drops the master. That is normally
+the last close. POSIX requires only that the last close of a pseudo-terminal master sends
+`SIGHUP` to the controlling process; Linux and macOS also apply the modem-disconnect rules, so
+reads return end of file and writes fail with `EIO`. A child being forked at that moment
+(another pane spawning) holds a copy of every descriptor until it execs, so the hangup can come
+that much later. That is harmless: the signals below do not depend on it. The reader and its
+wake half share one owner, which drops the reader first, so on every way the thread can end the
+descriptor copy is gone before the writer's wait returns.
+
+Only then do Task 197's signals go out, and all of them are kept (R199.1). The kernel signals
+the session leader on the close, and the terminal's old foreground group once the leader exits;
+freminal repeats the signals. A leader that blocks `SIGHUP` (`su`) still needs freminal's
+foreground-group signal. The kernels differ at the leader's exit: Linux sends the old foreground
+group `SIGHUP` and `SIGCONT` (`disassociate_ctty`), but macOS sends it only `SIGHUP`
+(`proc_exit` in XNU), and `SIGCONT` reaches only an orphaned group with a stopped member
+(`orphanpg`). A stopped foreground group that is not orphaned would therefore stay stopped if
+freminal skipped its signals once the leader was reaped. So the foreground group gets `SIGHUP`
+then `SIGCONT` whether or not the child is reaped, and only the signals aimed at the child's pid
+(including `SIGKILL`) are skipped after a reap, because a reap frees that pid. A group id cannot
+be handed out as a new pid while the group has members (XNU's `forkproc` checks
+`pghash_exists_locked`; Linux keeps the group's `struct pid`), and the child's pid does not pin
+the group's id, so signalling the group after a reap carries the exposure the group signal
+always had. `SIGKILL` reaches only freminal's own child.
+Before the hang-up the teardown marks the child as hung up, so an exit during the close is
+logged as one freminal caused. Signalling after the hangup means a child that writes in its
+`SIGHUP` handler gets `EIO` instead of blocking. That is why the reader no longer drains output
+after a close until the child is reaped: once the consumer stops receiving, it discards output
+until it is woken.
+
+The wake is a pipe from the vendored `filedescriptor` crate (R199.2). It works on Linux, macOS
+and the BSDs with no new `unsafe`. `eventfd` is Linux and FreeBSD only, and a signal sent to
+interrupt `read()` needs a handler and is racy. `filedescriptor::poll` uses `select(2)` on
+macOS, where `poll(2)` does not support devices. If the wait fails (on macOS, `filedescriptor`
+rejects a descriptor at or above `FD_SETSIZE` before it calls `select`), that pane's reader goes
+back to blocking reads and the drain until the child is reaped. It reports this, so the writer
+does not wait for it. A failed wait is not a failed spawn. Windows is unchanged, because closing
+the pseudoconsole ends its processes.
+
+The consumer thread sets `reader_shutdown` before every expected end of the read channel. That
+covers the close, a child that exits under either exit policy, and a held pane (R199.4). So a
+background job still writing after its child exits is discarded without an error log and does
+not block, until the pane closes and the line is hung up. The wait costs about 0.5 µs per read
+of up to 4 KiB (`pipe_io/poll_read_4x4k`).
 
 ---
 

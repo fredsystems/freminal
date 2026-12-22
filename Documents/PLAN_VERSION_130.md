@@ -101,7 +101,7 @@ re-decomposed at activation.
 | 198 | Abandoned Deps & Vendored-Crate Hygiene     | v0.13.3   | M     | Complete    | None                               |
 | 205 | Text Sizing Review Follow-Ups               | v0.13.3   | S     | Complete    | 104                                |
 | 206 | Spawn Error Details                         | v0.13.3   | S     | Complete    | 198                                |
-| 199 | Wakeable PTY Reader                         | v0.13.4   | M     | Stub        | 197                                |
+| 199 | Wakeable PTY Reader                         | v0.13.4   | M     | Complete    | 197                                |
 | 200 | SGR Decoration Completion                   | v0.13.4   | L     | Stub        | 104, 140                           |
 | 201 | Program-Status Attention                    | v0.13.4   | M     | Stub        | 76, 186                            |
 | 202 | Kitty File Transmission Consent             | v0.13.4   | M     | Stub        | 133, 146, 148, 187                 |

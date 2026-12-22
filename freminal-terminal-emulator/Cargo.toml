@@ -44,7 +44,8 @@ tracing.workspace = true
 twox-hash.workspace = true
 
 [target.'cfg(unix)'.dependencies]
-nix = { workspace = true, features = ["fs", "hostname", "mman", "process", "signal", "term", "user"] }
+filedescriptor.workspace = true
+nix = { workspace = true, features = ["event", "fs", "hostname", "mman", "process", "signal", "term", "user"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { workspace = true, features = [

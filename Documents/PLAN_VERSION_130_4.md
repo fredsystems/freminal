@@ -114,7 +114,7 @@ Why each lane is ordered as it is:
 | 181 | Shell Prompt After Reset Terminal         | v0.13.4   | S     | Stub        | 170                                |
 | 105 | Kitty Drag & Drop (OSC 72)                | v0.13.4   | XL    | Planned     | 102, 133; windowing DnD capability |
 | 189 | Kitty Keyboard: Lock-State Bits           | v0.13.4   | S     | Stub        | 137; winit lock state              |
-| 199 | Wakeable PTY Reader                       | v0.13.4   | M     | Stub        | 197                                |
+| 199 | Wakeable PTY Reader                       | v0.13.4   | M     | Complete    | 197                                |
 | 200 | SGR Decoration Completion                 | v0.13.4   | L     | Stub        | 104, 140                           |
 | 201 | Program-Status Attention                  | v0.13.4   | M     | Stub        | 76, 186                            |
 | 202 | Kitty File Transmission Consent           | v0.13.4   | M     | Stub        | 133, 146, 148, 187                 |
@@ -1288,7 +1288,7 @@ explicit-state change itself.
 
 ---
 
-## Task 199 — Wakeable PTY Reader (stub, v0.13.4)
+## Task 199 — Wakeable PTY Reader (v0.13.4; activated 2026-12-21)
 
 **Goal.** Closing a pane really hangs its terminal up, so nothing that holds the slave open
 outlives the pane with a working terminal, and the pane's reader thread always exits. Added on
@@ -1336,6 +1336,637 @@ the same thread and process behind.
   `freminal-terminal-emulator/Cargo.toml`. *Verification:*
   `an_exited_child_stays_a_zombie_until_its_reap_is_recorded` enabled on macOS, run by the
   macOS CI job.
+
+### Activation (2026-12-21)
+
+Lane B, worktree `freminal-199`, branch `task-199/wakeable-pty-reader` from `main` at
+`60bc2fd2`. Decomposed against that code. Implementation waits for the rulings on Q199.1–Q199.5.
+
+**Premises checked against the code.** All hold.
+
+- The reader thread (`freminal-pty-read-<id>`, `io/pty.rs` `run_terminal`) reads a dup of the
+  master taken with `try_clone_reader_termios` and blocks in `read()`. The writer thread owns
+  `pair.master` and a second dup from `take_writer`. No other code holds a master descriptor.
+  The master and slave are close-on-exec (`portable-pty` `openpty`), and a spawned child marks
+  every inherited descriptor above stderr close-on-exec, so other panes' children do not keep a
+  master open.
+- Task 197's signals are as the stub says: `send_hangup` sends `SIGHUP` and `SIGCONT` to the
+  foreground group (when it is not the child's) and to the child, and `kill_unless_reaped`
+  sends `SIGKILL` after `HANGUP_GRACE` (5 s). They are sent while the master is still open.
+- After the pane closes, the reader discards output until the child is reaped
+  (`ReaderDelivery::Draining`, `ChildTeardown::child_reaped`). That is its only exit apart
+  from end of file, a read error or an anomalous send failure.
+- Windows: `end_child_on_close` only records the close (`ChildTeardown::pane_closed`), and
+  dropping the master closes the pseudoconsole. Nothing here changes it.
+- nix 0.32 (the workspace pin) has `waitid` only on Linux, Android and FreeBSD. Its `event`
+  feature provides a safe `Kqueue::kevent`, `EventFilter::EVFILT_PROC` and
+  `FilterFlag::NOTE_EXIT` on Apple targets (`nix-0.32.0/src/sys/event.rs`). `event` also turns
+  on nix's `poll` feature. The emulator currently enables `fs`, `hostname`, `mman`, `process`,
+  `signal`, `term` and `user`.
+- 102.C42: both `PaneExitPolicy::Close` returns in `spawn_pty_consumer_thread`
+  (`freminal/src/gui/pty.rs`, the read-closed branch and the child-exit branch) return without
+  storing `reader_shutdown`. Only `InputOutcome::Closed` stores it. Recon also found that the two
+  `PaneExitPolicy::Hold` branches drop the receiver (`pty_read_rx = never()`) without storing
+  it. See 199.C1.
+- No unsafe code is needed. The vendored `filedescriptor` crate already has a safe `poll` and a
+  close-on-exec `Pipe`. Its `poll` uses `select(2)` on macOS, because macOS `poll(2)` does not
+  support devices (macOS `poll(2)` man page, BUGS). nix's kqueue API is safe.
+- Sandbox: `nix build .#freminal` runs the test suite in the build sandbox on Linux and macOS
+  (`.github/workflows/ci.yml`, "Nix package"). The real-PTY tests in `pane_teardown.rs`
+  already run there with `/bin/sh` and `bash`. Every new test follows the same rules: no
+  `HOME`, no setuid, no `/proc` outside `cfg(target_os = "linux")`, temporary files under
+  `tempfile`, and no `nohup` binary (it writes `nohup.out` to the working directory or `HOME`).
+  `trap '' HUP` ignores `SIGHUP` the same way.
+
+**Specification.** POSIX `close()`: the last close of a pseudo-terminal master sends `SIGHUP`
+to the controlling process of the slave. POSIX General Terminal Interface, "Modem Disconnect":
+after a hangup, reads from the terminal return 0 (end of file) and writes fail with `EIO`.
+Linux (`pty_close` → `tty_vhangup`) and macOS (`ptcclose` → the line discipline's modem-close
+path) behave this way. On Linux the kernel signals only the session leader. The leader's
+foreground group is signalled when the leader exits (`disassociate_ctty`), so a leader that
+blocks `SIGHUP` (`su`) still needs freminal's foreground-group signal. The tests check these
+facts; nothing is assumed.
+
+**Design (decided here, subject to the questions).**
+
+- *Wake.* A close-on-exec pipe from `filedescriptor::Pipe`, made in `run_terminal`. The reader
+  owns the read end and waits with `filedescriptor::poll` (no timeout) on two descriptors: its
+  master dup and the pipe. The writer thread wakes it by dropping the write end, so no byte is
+  written and a writer thread that unwinds still wakes the reader. If both descriptors are
+  ready, the wake wins: the pane is closed and its output is discarded anyway. `EINTR` retries.
+  An idle pane blocks in `poll` with no timeout, so it uses no CPU.
+- *Fallback.* If the readiness check fails for any other reason, the reader reports that once,
+  logs it at `warn` with no payload, and goes back to today's blocking read for the rest of the
+  pane. Today's drain-until-reaped and Task 197's signals then still end the child. On macOS
+  this happens only for a descriptor at or above `FD_SETSIZE` (1024), which the default
+  256-descriptor limit makes rare.
+- *Order on close (Unix).* The writer loop ends. The writer is dropped and the foreground group
+  is read from the master. `ChildTeardown` moves a running child to `HungUp` (so its exit is
+  logged as freminal's). Then, outside the lock, the line is closed: wake the reader, wait
+  until it has released its master dup (or reported the fallback), and drop the master. That
+  is the last close, and the kernel hangs the line up. Only then, under the lock and only if
+  the child has not been reaped, do Task 197's signals go out, followed by the grace wait.
+  Closing the line before signalling means a child that writes in its `SIGHUP` handler gets
+  `EIO` instead of blocking, so the reader no longer has to drain after the close.
+- *Reader after close.* With the consumer gone (`reader_shutdown` set), the reader discards
+  output until it is woken, not until the child is reaped. That covers a background job still
+  writing after the child exits (102.C42).
+- *macOS reap (197.C3).* `wait_for_exit_without_reaping` gets a kqueue branch: register
+  `EVFILT_PROC` with `NOTE_EXIT` for the pid (`EV_ADD`) and block in `kevent` for the event.
+  An `EV_ERROR` event or `Err` with `ESRCH` means the child has already exited. Only the
+  watcher reaps, so the child is still a zombie and the function returns `true`. `EINTR`
+  retries. Any other error returns `false`, which keeps today's reap-first path.
+
+**Questions for the maintainer.**
+
+- **Q199.1 — Do Task 197's explicit signals stay?** With a real hangup, the kernel sends the
+  session leader `SIGHUP`, and a job that ignores it gets end of file or `EIO` when it next
+  uses the terminal.
+  - (A) Keep all of them: the foreground-group and child `SIGHUP` and `SIGCONT`, and `SIGKILL`
+    of the child after 5 s. Send them after the hangup instead of before it.
+  - (B) Keep the `SIGHUP` and `SIGCONT`, and drop `SIGKILL`. That matches Alacritty and xterm,
+    which do not escalate (`DESIGN_DECISIONS.md`, Task 197). A child that ignores `SIGHUP` and
+    never touches the terminal then outlives its pane, and so does its child-watcher thread.
+  - (C) Drop all of them. This breaks the `su` case: the leader blocks `SIGHUP`, and the
+    foreground group is signalled only when the leader exits.
+  - **Recommendation: (A).** The foreground-group signal is still required (C fails it), and
+    `SIGKILL` reaches only freminal's own child, which the user has closed. Task 197's
+    behaviour and tests stay as they are, and only the order changes.
+- **Q199.2 — The wake mechanism.**
+  - (A) A self-pipe from the vendored `filedescriptor` crate, woken by dropping its write end,
+    waited on with `filedescriptor::poll`. It works on Linux, macOS and the BSDs, needs no new
+    `unsafe` and no new third-party dependency (the emulator gains a dependency on the
+    vendored `filedescriptor`), and uses `select(2)` on macOS, where `poll(2)` does not work on
+    a pty. It needs the fallback above for a descriptor at or above `FD_SETSIZE` on macOS.
+  - (B) `eventfd` (nix `eventfd`). It exists only on Linux, Android and FreeBSD, so (A) is
+    needed anyway on macOS. It also needs nix's `poll` feature, and nix's `poll(2)` wrapper
+    cannot be used on macOS.
+  - (C) Interrupting the blocked `read()` with a signal sent to the reader thread. That needs
+    a signal handler (`unsafe`), is racy (the signal can arrive just before `read()`), and
+    changes process-wide signal state.
+  - (D) A kqueue `EVFILT_READ` on macOS. libuv falls back to `select` for terminal devices on
+    macOS because kqueue does not support them, so this is not reliable.
+  - **Recommendation: (A), with the fallback.** The alternative to the fallback is to fail the
+    pane's spawn when the descriptor is out of range, and a pane that cannot be woken is
+    better than no pane.
+- **Q199.3 — nix's `event` feature, and on which platforms.**
+  - (A) Turn on `event` for the emulator's Unix nix dependency and use kqueue on macOS only.
+    The module exists only on BSD-family targets, so Linux and Windows build nothing new.
+  - (B) As (A), and also use kqueue on OpenBSD, NetBSD and DragonFly, which have the same gap
+    (nix has no `waitid` there). freminal has no CI on them, so that code would be compiled and
+    tested nowhere.
+  - (C) Raw `libc::kqueue` / `kevent`. This needs `unsafe`, which is not approved.
+  - (D) A separate kqueue crate: a new third-party dependency for a few lines nix already has.
+  - **Recommendation: (A).** The other BSDs keep today's reap-first behaviour, with the gap
+    stated in the code comment, as it is today. Code that nothing compiles is not added.
+- **Q199.4 — A held pane and a job that outlives its child (199.C1).** With `[shell]`
+  hold-on-exit, a held pane drops its read receiver when the child exits, without storing
+  `reader_shutdown`. The reader's next send then fails as `Anomalous` (an `error!` log) and the
+  reader returns. Its master dup closes, but the writer still holds the master, so a
+  background job still writing blocks once the terminal's buffer is full, until the pane
+  closes.
+  - (A) Store `reader_shutdown` before both `Hold` branches drop the receiver. The reader then
+    discards the job's output until the pane closes and is woken. No error log, and the job
+    keeps running.
+  - (B) Keep showing the job's output under the `[process exited]` line. That changes what a
+    held pane shows, which hold-on-exit does not specify.
+  - (C) Leave the behaviour as it is (the job blocks) and only lower the log level.
+  - **Recommendation: (A).** It matches the close path, keeps a background job from blocking
+    without warning, and removes the false error.
+- **Q199.5 — A desktop parity run for the reader's extra system call.** The reader now makes
+  one `poll` (on macOS, `select`) before each read of up to 4 KiB. No existing benchmark
+  covers the reader thread. 199.1 adds a pipe-level micro-benchmark, and the callgrind gate
+  covers the rest. A matched `flood` run with the parity harness (`Documents/PROFILING.md`)
+  would measure it end to end, and that needs the maintainer at the desktop.
+  - (A) Run one matched `flood` capture on `main` and on the branch before the PR.
+  - (B) The micro-benchmark and callgrind only.
+  - **Recommendation: (A).** The reader handles every byte of output, and only the desktop
+    harness measures the whole path.
+
+**Rulings (maintainer, 2026-12-21).** Every question was ruled as recommended.
+
+- **R199.1 = (A).** All of Task 197's signals stay, sent after the hangup.
+- **R199.2 = (A).** A `filedescriptor` self-pipe and `filedescriptor::poll` (`select` on
+  macOS). A descriptor at or above `FD_SETSIZE` falls back to the blocking read.
+- **R199.3 = (A).** nix's `event` feature, with kqueue on macOS only.
+- **R199.4 = (A).** A held pane stores `reader_shutdown`, and the reader discards the job's
+  output until the pane closes.
+- **R199.5 = (A).** A desktop parity `flood` run on `main` and on the branch, arranged by the
+  orchestrator with the maintainer. The lane prepares the commands and does not start it.
+  *Amended 2026-12-21 (maintainer):* the `flood` run is off the merge path. Task 199 merges
+  on the callgrind gate plus timed runs on a quiet machine, arranged by the orchestrator. The
+  `flood` run moves to the maintainer's checklist, comparing the commit before 199's merge with
+  the one after.
+
+**Execution.** The subtasks run strictly in order on one branch. 199.6 is independent of
+199.2–199.5, but it edits `pane_teardown.rs` and so follows them. Each subtask leaves
+`cargo xtask test` green and gets its own benchmark gate before the next one starts.
+
+Common verification for every implementation subtask, run from the worktree through
+`nix develop . --command`: `cargo xtask test`,
+`cargo clippy --workspace --all-targets --all-features -- -D warnings`,
+`cargo fmt --all -- --check`, `cargo machete`, `cargo xtask check-windows`,
+`cargo xtask check-macos`, and `cargo xtask check-docs`. "Gate" means callgrind instruction
+counts for the named benchmarks against `main` at `60bc2fd2` (over +2% must be explained, over
+5% is a stop), plus timed runs under `taskset -c 10` and `setarch -R` with PSI `some avg10`
+below 2.00.
+
+#### 199.1 — Benchmark the reader's wait before changing it
+
+Scope: `filedescriptor/benches/pipe_io.rs`, `filedescriptor/vendored.md`,
+`.opencode/skills/freminal-bench-table/SKILL.md` (the `pipe_io` table).
+
+What: add the ID `pipe_io/poll_read_4x4k` beside `write_read_4x4k`. It does the same four
+4 KiB write and read rounds, but each read is preceded by `filedescriptor::poll` with no
+timeout on two `pollfd`s: the data pipe's read end (`POLLIN`) and a second, idle pipe's read
+end standing in for the wake pipe. The bench asserts that the data descriptor's `revents` has
+`POLLIN` before reading. Add the row to the skill's `pipe_io` table and a numbered
+`vendored.md` entry (a bench-only change, no version bump).
+
+Deliverable: the bench, compiled and run. Record both IDs' timings (three alternated direct
+runs) and the per-round difference in the subtask's Done note. That difference is the
+reader's added cost per read.
+
+Verification: the common list, plus `cargo bench -p filedescriptor pipe_io` and
+`cargo bench --no-run --all`.
+
+Prohibitions: no change to `filedescriptor/src/`, no other bench.
+
+Stop: report the numbers and await review.
+
+Done (2026-12-21). `pipe_io/poll_read_4x4k` was added, Unix only. Three alternated pinned runs
+(`taskset -c 10 setarch -R`): `write_read_4x4k` took 1.82, 1.55 and 1.54 µs, and
+`poll_read_4x4k` took 3.65, 3.37 and 3.61 µs. The wait therefore adds 0.46–0.52 µs per read of
+up to 4 KiB.
+
+#### 199.2 — `portable-pty`: the reader exposes its descriptor
+
+Scope: `portable-pty/src/lib.rs`, `portable-pty/src/unix.rs`, `portable-pty/Cargo.toml`,
+`portable-pty/vendored.md`, `Cargo.lock`.
+
+What: add a Unix-only provided method to `PtyReader`,
+`fn as_fd(&self) -> Option<std::os::fd::BorrowedFd<'_>>`, which returns `None` by default.
+`PtyFd` overrides it with `Some(self.0.as_fd())`. `serial.rs` and Windows keep the default
+(Windows has no such method). Bump `portable-pty` to 0.11.0 (a public API addition) and add
+the numbered `vendored.md` entry.
+
+Deliverable: a unit test in `unix.rs` that opens a pty, takes `try_clone_reader_termios`,
+writes to the slave, and checks that `filedescriptor::poll` on `as_fd()` reports `POLLIN`.
+`filedescriptor` is already a dependency of `portable-pty`.
+
+Verification: the common list. No gate (no hot-path change).
+
+Prohibitions: no other `portable-pty` change, no `#[allow]`, no `unsafe`.
+
+Stop: report and await review.
+
+Done (2026-12-21). `portable-pty` is now 0.11.0, with `vendored.md` item 30. The test
+`the_reader_descriptor_polls_readable_when_the_slave_writes` fails when `as_fd` returns `None`.
+`nix build .#freminal` passes. The sandbox runs the tests of the package's own crates, and
+`portable-pty`'s tests run under `cargo xtask test`.
+
+#### 199.3 — `ChildTeardown::hang_up` closes the line before it signals
+
+Scope: `freminal-terminal-emulator/src/io/pane_teardown.rs`,
+`freminal-terminal-emulator/src/io/pty.rs` (`end_child_on_close` and its two call sites only).
+
+What: `hang_up(&self, child, foreground, grace, close_line: impl FnOnce()) -> HangupOutcome`
+(Unix). Under the lock it calls `close` (Running → `HungUp`) and records whether the child was
+running, then releases the lock. It then always runs `close_line` outside the lock. If the
+child was not running it returns `NotNeeded`. Otherwise it locks again. If the child was reaped
+meanwhile it returns `Exited` without signalling. If not, it calls `send_hangup` and
+`kill_unless_reaped` as today. `close_line` runs outside the lock because the reader's
+`output_ended` takes that lock. Unix `end_child_on_close` takes the master by value
+(`Box<dyn MasterPty + Send>`), reads the foreground group, and passes a `close_line` that drops
+the master. The take-writer-failed path does the same. Behaviour is unchanged in this subtask:
+the reader still holds its dup, so dropping the master is not yet the last close. Update the
+`hang_up` doc comment and the existing `hang_up_tests` calls (passing `|| {}`).
+
+Deliverable, with tests that fail without the change:
+
+- `close_line` runs before any signal and outside the lock. The child traps `HUP` and records
+  it in a file. Inside `close_line`, the test calls `teardown.output_ended()` (which would
+  deadlock under the lock) and checks that the child is alive and has no `HUP` record.
+- A child reaped while `close_line` runs is not signalled, the outcome is `Exited`, and its
+  reap is recorded as `Hangup::SentOnClose`. `close_line` ends the child with `SIGTERM` and
+  waits for the watcher thread's reap.
+
+Verification: the common list. Gate: none (no hot path).
+
+Prohibitions: no reader change, no wake, no change to the signal set (Q199.1).
+
+Stop: report and await review.
+
+Done (2026-12-21). `hang_up` takes `close_line`, and the second half is `signal_and_wait`
+(clippy's `significant_drop_tightening` ruled out holding the guard across the closure).
+`end_child_on_close` takes the master by value on both platforms. Both new tests failed with
+the old order, ran 10 times clean, and pass in `nix build .#freminal`.
+
+#### 199.4 — The reader is woken on close, and the line hangs up
+
+Scope: new `freminal-terminal-emulator/src/io/reader_wake.rs` (`cfg(unix)`), `io/mod.rs`
+(module declaration), `io/pty.rs` (`run_terminal`'s reader and writer threads,
+`end_child_on_close`), `io/pane_teardown.rs` (module docs, `pane_close_tests`),
+`freminal-terminal-emulator/Cargo.toml` (Unix dependency `filedescriptor.workspace = true`).
+
+What:
+
+- `reader_wake.rs` provides `reader_wake() -> Result<(ReaderWake, ReaderStop), PtyInitError>`
+  (the pipe, plus a `crossbeam_channel::bounded(1)` release channel). `ReaderWake::wait(&self,
+  output: BorrowedFd<'_>) -> Readiness` (`Output`, `Woken` or `Unwakeable`) polls both
+  descriptors with no timeout and retries `EINTR`. The decision is a pure function,
+  `classify_poll`, of the poll result and both `revents`. Any non-zero `revents` on the wake
+  descriptor is `Woken` and takes precedence. `ReaderWake::report_unwakeable(&self)` sends
+  once on the release channel. `ReaderStop::stop(self)` drops the pipe's write end, then blocks
+  on the release channel until it is disconnected (the reader thread released its dup and
+  ended) or receives the unwakeable report.
+- The reader: when `as_fd()` is `Some` and the wake exists, it calls `wait` before each read.
+  `Woken` drops the reader (its master dup) and then the release sender, and returns without
+  calling `output_ended`. `Unwakeable` logs once at `warn` (no payload), reports, and switches
+  to blocking reads for the rest of the pane. After `ReaderSendFailure::ExpectedShutdown`, the
+  wakeable reader discards output until it is woken. A reader in the fallback keeps today's
+  drain-until-reaped, so `child_reaped` stays for that path only.
+- The writer's `close_line` (199.3) becomes: `ReaderStop::stop()`, then drop the master.
+- Module docs in `pane_teardown.rs` and the reader's comments describe the hangup. Remove the
+  paragraph that says the line stays usable.
+
+Deliverable, with tests (the real-PTY ones fail on `main`):
+
+- `reader_wake` unit tests over pipes: output ready → `Output`; write end dropped → `Woken`;
+  both ready → `Woken`; a reader blocked in `wait` on another thread returns `Woken` when the
+  write end is dropped (bounded by a deadline, never a pause); `classify_poll` with `EINTR` →
+  retry, any other error → `Unwakeable`; `stop` returns once the reader side is dropped, and
+  returns on an unwakeable report while the reader side is still alive.
+- `closing_a_pane_hangs_up_a_job_that_ignores_sighup`. The child is `/bin/sh` running
+  `(trap '' HUP; <wait on FIFO A>; <try one write to the terminal and one read from it>;
+  <report on FIFO B>) &`, then prints `ready` and `exec sleep 600`. The FIFOs are made with
+  `nix::unistd::mkfifo` in a `tempfile` directory. After `Pane::close()` the test releases the
+  job through FIFO A and reads its report from FIFO B on a helper thread (bounded by
+  `DEADLINE`). The write failed and the read returned no line (end of file or error).
+- `the_reader_thread_ends_after_the_close_while_a_job_holds_the_terminal`. A job ignoring
+  `SIGHUP` keeps the slave open and writes nothing. The test keeps a clone of the read
+  receiver and closes the pane otherwise as `Pane::close` does. The receiver then reaches
+  `Disconnected` before `DEADLINE` (on `main` it times out).
+- The three existing `pane_close_tests` still pass. Rename
+  `output_written_while_the_child_exits_is_drained_after_the_close` to
+  `a_child_writing_while_it_exits_still_exits_after_the_close`, and keep
+  `Exited(3)`: its writes now fail with `EIO` instead of being drained.
+
+Verification: the common list, plus every `pane_teardown` and `pty` test 10 times in a row
+(`cargo nextest run -p freminal-terminal-emulator pane_teardown pty` in a loop) with no
+failure, and once under `nix build .#freminal -L --no-link`. Gate: `pipe_io` (both IDs) and
+`bench_flood_pipeline` (both IDs) by callgrind and timed runs.
+
+Prohibitions: no Windows change. No timeout in the reader's wait. No `unsafe`. No change to
+the signal set (Q199.1). No change to `gui/pty.rs`.
+
+Stop: report, including the 10-run results, and await review.
+
+Done (2026-12-21). The items in `reader_wake.rs` are `pub` inside the private module (clippy's
+`redundant_pub_crate`). `Readiness::Unwakeable` carries no text, and the log line is fixed.
+Leaking the wake's write end made both real-PTY tests fail. Ten runs of the PTY and teardown
+filter were clean (99/99 each), and 60 stress runs of the two new tests were clean. They pass in
+`nix build .#freminal`. During that work one flake surfaced: the kernel's hangup reached the job
+before it had ignored `SIGHUP`. It was fixed before the clean runs: the job now prints `armed`
+after its trap, and the test waits for that. The read loop's error arm moved inside the loop
+(clippy's `while_let_loop` on Windows), with no change in behaviour. Gate: only the reader
+thread changed, which no Criterion bench covers. The wait's cost per read is the 199.1 figure,
+and the callgrind gate for the branch is 199.7.
+
+#### 199.5 — The consumer flags every expected end of the read channel (102.C42, 199.C1)
+
+Scope: `freminal/src/gui/pty.rs` (`spawn_pty_consumer_thread`'s exit branches, the
+`ExitHarness` test helper), `freminal-terminal-emulator/src/io/pane_teardown.rs`
+(`pane_close_tests`).
+
+What: store `reader_shutdown` (`Release`) before each `PaneExitPolicy::Close` return. That is
+two places: the read-closed branch and the child-exit branch. Per Q199.4 (A), also store it
+before each `PaneExitPolicy::Hold` branch replaces `pty_read_rx` with `never()`. Each store
+gets a one-line comment giving the reason.
+
+Deliverable, with tests that fail without the change:
+
+- `ExitHarness` keeps its `reader_shutdown` `Arc`. For `Close` and for `Hold`, a child-exit
+  status sent on `child_exit_tx` leaves the flag set once `PaneDeath` arrives. The read-closed
+  `Close` case is tested the same way.
+- A real-PTY test in `pane_close_tests`. The child starts a job,
+  `(trap '' HUP; while printf bg; do :; done 2>/dev/null; <report on a FIFO>) &`, prints
+  `ready` and exits 0. The test waits for the exit status, stores `reader_shutdown` and drops
+  the read receiver, as the fixed consumer does, then drops the write senders. The job's
+  report arrives before `DEADLINE` (read on a helper thread): its write failed, because the
+  hangup gave it `EIO`. The test does not look for the job in the process table, because an
+  orphan's reaping depends on the sandbox's init.
+
+Verification: the common list. Gate: none (no hot path).
+
+Prohibitions: no change to the consumer's other branches or to the reader.
+
+Stop: report and await review.
+
+Done (2026-12-21). All four exit arms store the flag. The four harness tests failed before the
+change and pass after it. The real-PTY test needed a third FIFO, so that the child exits only
+after the job has written `armed`: the child could otherwise exit before the job's first line
+reached the reader. With it, 60 runs and then 10 were clean, and it passes in
+`nix build .#freminal`. 199.C1 is fixed here.
+
+#### 199.6 — macOS waits for the child's exit without reaping it (197.C3)
+
+Scope: `freminal-terminal-emulator/src/io/pane_teardown.rs`
+(`wait_for_exit_without_reaping`, the `wait_and_reap` and `hang_up` docs, the cfg of
+`an_exited_child_stays_a_zombie_until_its_reap_is_recorded`),
+`freminal-terminal-emulator/Cargo.toml` (add nix's `event` feature, per Q199.3), `Cargo.lock`
+if it changes.
+
+What: a `#[cfg(target_os = "macos")]` `wait_for_exit_without_reaping`. It converts the pid to
+`uintptr_t` through `conv2` (no `as`), creates `Kqueue::new()`, and builds
+`KEvent::new(pid, EventFilter::EVFILT_PROC, EvFlags::EV_ADD, FilterFlag::NOTE_EXIT, 0, 0)`.
+It calls `kevent(&[change], &mut [event], None)` in a loop: `EINTR` retries; `ESRCH`, as an
+`Err` or as an `EV_ERROR` event whose `data` is `ESRCH`, returns `true` (already a zombie); a
+`NOTE_EXIT` event returns `true`; anything else logs at `debug` and returns `false`. Widen
+the reap-first fallback's cfg so it excludes macOS, enable the zombie test on macOS, and
+rewrite the comments that describe the macOS gap.
+
+Deliverable: the zombie test enabled on macOS, plus a macOS-only test for a child that has
+already exited when the wait starts. The test spawns `/bin/sh -c 'exit 0'` and calls
+`wait_for_exit_without_reaping` once (it returns `true` at the exit). The second call takes the
+`ESRCH` path: it returns `true`, and the child is still a zombie (`kill(pid, None)` is `Ok`).
+The test then reaps it. Both calls run on a helper thread bounded by `DEADLINE`, so a wait that
+never returns fails the test instead of hanging it. Apple's `kevent(2)` documents `ESRCH` only
+as "the specified process to attach to does not exist". It does not say whether a zombie
+counts, or whether a registration on a zombie fires `NOTE_EXIT` at once. If CI shows neither,
+stop and report: that is a platform fact, and it is not to be guessed.
+
+Verification: the common list (`check-macos` compiles the new code). Both tests run on the
+`Test macos-latest` and `Nix package macos-latest` CI jobs when the orchestrator pushes. No
+local macOS run is possible; say so in the report.
+
+Prohibitions: no change to the Linux, Android or FreeBSD path, no `unsafe`, no other BSD
+(Q199.3).
+
+Stop: report and await review.
+
+Done (2026-12-21, pending macOS CI). The kqueue wait and the new test
+`a_child_that_exited_before_the_wait_is_still_seen_and_left_a_zombie` compile under
+`cargo xtask check-macos` (clippy for `aarch64-apple-darwin` with `--all-targets`).
+`an_exited_child_stays_a_zombie_until_its_reap_is_recorded` now includes macOS. Error numbers
+are compared through `conv2` (`isize::value_from(libc::ESRCH)`). The runtime behaviour, and
+Apple's answer for a zombie, are proved only on the `Test macos-latest` and
+`Nix package macos-latest` jobs once the branch is pushed. The stop condition above stands.
+
+#### 199.7 — Performance record
+
+Scope: this plan section (the Done notes) only, unless Q199.5 (A).
+
+What: run the whole-branch callgrind gate against `main` (`bench_flood_pipeline`,
+`pipe_io`, `bench_handle_incoming_data`) and record it. Per Q199.5 (A), run the matched
+`flood` parity capture on `main` and on the branch with the maintainer, following
+`Documents/PROFILING.md`'s quiet-machine rules, and record CPU per line for both.
+
+Stop: a regression over 5% is a stop for the maintainer.
+
+Done in part (2026-12-21). The callgrind instruction counts compare the branch with `main` at
+`60bc2fd2`. The driver is `/tmp/opencode/irdrv199`, with its base at `/tmp/opencode/base0134`.
+Each mode is three passes through `handle_incoming_data`, the parser or the pump:
+
+| Mode            | `main`     | Branch     | Change  |
+| --------------- | ---------- | ---------- | ------- |
+| `ascii`         | 3,637,298  | 3,642,543  | +0.144% |
+| `pty_read`      | 3,674,733  | 3,680,042  | +0.144% |
+| `reply`         | 5,245,609  | 5,247,416  | +0.034% |
+| `sgr`           | 6,744,631  | 6,749,866  | +0.078% |
+| `osc`           | 34,469,354 | 34,473,089 | +0.011% |
+| `text_lines`    | 3,937,431  | 3,942,694  | +0.134% |
+| `cjk`           | 9,900,515  | 9,905,750  | +0.053% |
+| `emoji`         | 10,544,578 | 10,549,823 | +0.050% |
+| `default_modes` | 68,128,360 | 68,133,605 | +0.008% |
+| `parse`         | 2,134,142  | 2,139,447  | +0.249% |
+| `pump_idle_emu` | 4,021,446  | 4,026,655  | +0.130% |
+
+Every mode moves by the same 1.8k–5.3k instructions, a fixed cost outside the measured paths
+(no code on those paths changed). All are well under the 2% threshold. The reader thread's added
+cost is the `poll` system call, which callgrind does not count; 199.1 timed it at 0.46–0.52 µs
+per read. The desktop `flood` run is on the maintainer's checklist (R199.5, as amended).
+
+#### 199.8 — Documents, changelog, fuzz decision
+
+Scope: `Documents/DESIGN_DECISIONS.md` ("Pane Close and Child Hang-Up (Task 197)"), a new
+`changelog.d/` fragment, this plan section.
+
+What:
+
+- Correct the Task 197 section, whose second paragraph no longer holds. Add: the reader is
+  woken and the line is hung up before the signals; the self-pipe and `select` on macOS; the
+  fallback; the macOS kqueue wait. Add the rulings on Q199.1–Q199.4.
+- Add a changelog fragment (`freminal-changelog`): closing a pane now hangs up its terminal, so
+  a background job that ignores `SIGHUP` gets end of file or an I/O error instead of keeping a
+  working terminal, and no thread is left waiting on it. Also: no error is logged when a pane
+  closes or holds after its program exits while a background job is still writing.
+- Fuzz decision, for the Done note and the PR: no fuzzing is needed. No byte from the
+  terminal decides when the reader is woken or how the line is closed, and the reader forwards
+  output unchanged.
+
+Verification: `cargo xtask lint-markdown`, `cargo xtask changelog check`.
+
+Stop: report and await review.
+
+Done (2026-12-21). `DESIGN_DECISIONS.md`: the Task 197 section's paragraph on the watcher and
+the drain is corrected, and there is a new section, "Wakeable PTY Reader and a Real Hangup
+(Task 199)". The changelog fragment is `changelog.d/pane-close-hangs-up-terminal.toml`
+(`fixed`, `tabs-and-panes`, Linux and macOS). Fuzz decision: no fuzzing is needed. No byte from
+the terminal decides when the reader is woken or how the line is closed, and the reader
+forwards output unchanged.
+
+**Cleanup entries.**
+
+- **199.C1 — A held pane drops its read receiver without flagging it.** *Surface:* the two
+  `PaneExitPolicy::Hold` branches in `spawn_pty_consumer_thread` (`freminal/src/gui/pty.rs`).
+  *Impact:* an `error!` "Failed to send data to terminal" when a background job writes after
+  the child exits. The reader then stops reading, and the job blocks once the buffer fills,
+  until the pane closes. *Fix:* 199.5, per Q199.4. *Verification:* the `Hold` harness test in
+  199.5. *Scheduled:* this task, 199.5. *Done:* fixed in 199.5.
+- **199.C2 — A concurrent fork delays the hangup, and one test assumed it could not.**
+  *Surface:* `closing_a_pane_hangs_up_a_job_that_ignores_sighup` (`io/pane_teardown.rs`), plus
+  the "last close" wording in `reader_wake.rs` and `DESIGN_DECISIONS.md`. *Impact:* the test
+  failed once in `nix build .#freminal`, with `wrote eof`. `cargo test` runs tests as threads of
+  one process, and a child forked by another test holds a copy of every descriptor, this pane's
+  master included, until it execs. So the master's drop was not the last close, freminal's
+  signals ended `sleep` first, and the job's write landed before the hangup. Production has the
+  same window when another pane spawns at that moment. The hangup is then late by one
+  fork-to-exec, which is harmless. *Fix:* the job reads first, which blocks until the hangup and
+  then returns end of file, and writes after. State the window where the docs say "last close".
+  *Verification:* the test, 60 runs, and `nix build .#freminal`. *Scheduled:* this task.
+  *Done:* the job reads `<&1` (the slave; a background job's stdin is `/dev/null`), then
+  writes. 40 in-process runs of the emulator lib were clean.
+- **199.C3 — The drain after a child's exit has no total bound (pre-existing).** *Surface:* the
+  `recv(child_exit)` branch of `spawn_pty_consumer_thread` (`freminal/src/gui/pty.rs`).
+  *Impact:* the drain ends only after 200 ms without output. A background job that writes more
+  often than that keeps the consumer draining forever. It never reaches the exit policy or the
+  new `reader_shutdown` store, so the pane neither closes nor holds. *Fix:* end the drain after
+  200 ms without output or 1 s in total, whichever comes first. *Verification:* a harness test
+  that keeps sending output after the child's exit and expects `PaneDeath` before the
+  deadline. *Scheduled:* this task. *Done:* `drain_after_child_exit`; both tests timed out
+  before the fix.
+- **199.C4 — Review: documentation accuracy.** *Surface:* the changelog fragment,
+  `pane_teardown.rs` and `reader_wake.rs` docs, `DESIGN_DECISIONS.md`, `ATTRIBUTIONS.md`,
+  `gui/pty.rs`. *Fix:*
+  - `nohup` redirects a terminal's standard streams, so it is not an example: say "a job that
+    ignores `SIGHUP` and still has the terminal open" (R1).
+  - POSIX requires only the `SIGHUP`. End of file and `EIO` are the modem-disconnect rules,
+    which Linux and XNU apply to a master close (R4).
+  - XNU refuses to attach `EVFILT_PROC` to an exited process, so the answer is `ESRCH`, never an
+    immediate `NOTE_EXIT`. State that the wait's correctness rests on this, and what a hang
+    would cost (R6).
+  - `filedescriptor` rejects a descriptor at or above `FD_SETSIZE` before `select` (R8).
+  - The module doc should say the kernel now signals on the close and freminal repeats the
+    signals (R8).
+  - The read-closed branches' comment: the store has no effect there (R10).
+  - `ATTRIBUTIONS.md` portable-pty 0.11.0 (R3).
+  - A pid-reuse note on `JobGuard` (R13).
+
+  *Verification:* lint-markdown, check-docs, changelog check. *Scheduled:* this task. *Done.*
+- **199.C5 — The reader's descriptor drop order on every exit (R7).** *Surface:* the reader
+  thread in `io/pty.rs`. *Impact:* only the `Woken` path drops the reader before the wake. On
+  the other returns, closure capture order decides. *Fix:* one owner whose `Drop` releases the
+  reader before the wake. *Verification:* a unit test of the drop order. *Scheduled:* this task.
+  *Done:* `ReaderOwner`, field order, with tests for a normal end and a panic.
+- **199.C6 — Review: test robustness (R9, R12).** *Surface:* `reader_wake.rs` and
+  `pane_teardown.rs` tests, and `PtyReader::as_fd`. *Fix:*
+  - `stop_returns_only_after_the_reader_half_is_dropped` becomes deterministic.
+  - The lock test runs on a helper thread under `DEADLINE`.
+  - The orphaned `sleep 60` is reaped.
+  - `touch` paths are quoted.
+  - `PtyReader::as_fd` is renamed `wait_fd`, so it no longer shadows `AsFd::as_fd`.
+
+  *Verification:* the tests, check-windows, check-macos. *Scheduled:* this task. *Done.*
+- **199.C7 — The foreground group after the kernel's own hangup (R5).** *Surface:*
+  `ChildTeardown::hang_up` (`pane_teardown.rs`). *Impact:* the line close sends the kernel's
+  `SIGHUP` to the leader. A leader that exits and is reaped before `signal_and_wait` skips
+  freminal's foreground-group signal. The job then relies on the kernel signalling the old
+  foreground group at the leader's exit (Linux `disassociate_ctty`). Signalling a group after
+  the leader is reaped is rejected: its id can be reused, which is what Task 197 prevents.
+  *Fix:* document that reliance in `hang_up`. Add a real-PTY test where the leader exits on
+  the hangup and a foreground job in its own group, with a `HUP` trap, records the signal.
+  *Verification:* that test on Linux and in `nix build`; macOS CI. *Scheduled:* this task.
+  *Done:* the test uses `set -m`. Because the kernel and freminal can both signal the job, it
+  accepts one or more reports. It cannot force the "reaped first" order without changing
+  `hang_up`, so it proves the job is hung up either way.
+- **199.C8 — Second review round.** *Surface:* the fixes in `b36f77fd`. *Fix:*
+  - S1: the C7 test's trap can run twice. A second run then blocks forever opening the report
+    FIFO. Make `trap '' HUP` the trap's first command, assert exactly `"hup"`, and have the
+    guard kill the job's process group.
+  - S2: the 1 s cap can drop queued output from a held pane, so the last lines go missing above
+    `[process exited]`. Apply the reads already queued when the drain starts with no time
+    limit; the idle and total bounds apply only to later reads. Add a harness test with a
+    large backlog whose last read must reach the emulator.
+  - S3: the reason given for skipping the signals is wrong. freminal sends nothing once the
+    child is reaped. The foreground group is signalled only together with an unreaped child.
+    The reliance on the kernel is checked on Linux, and on macOS only by the C7 test on CI.
+  - S4: a changelog sentence for the bounded drain.
+  - N1: `ReaderOwner`'s fields become private, behind an accessor.
+  - N2: the stop test's wording ("very likely within it").
+  - N3: a note on the own-group spawn.
+  - N4: `SIGCONT` is Linux, not POSIX.
+  - N5: the macOS CI coverage is pending, not done.
+
+  *Verification:* the tests, 40 in-process runs of the emulator lib, and the full gates.
+  *Scheduled:* this task. *Done:* the trap is an `onhup` function whose first command is
+  `trap '' HUP`. The drain applies the `rx.len()` reads queued at its start, then the bounds.
+  The unit test failed on the old drain (34 of 50 applied). The harness backlog test passes
+  either way and stays as an end-to-end check.
+- **199.C9 — Two real-PTY tests fail on macOS CI (PR #693).** *Surface:*
+  `closing_a_pane_hangs_up_a_job_that_ignores_sighup` gave `xeof failed`, and
+  `a_job_still_writing_after_its_child_exits_is_hung_up_when_the_pane_closes` gave `bgended`.
+  *Cause:* the test scripts, not the product. A shell's `printf` builtin writes through stdio
+  (bash 3.2 and 5.3 `builtins/printf.def`: on a failed `fflush` only `clearerr`). Apple's libc
+  `__sflush` (`stdio/FreeBSD/fflush.c`) keeps the bytes it failed to write in the buffer.
+  glibc's `new_do_write` resets the buffer whatever was written. So on macOS the job's failed
+  terminal write (`x`, `bg`) was flushed into the report by its next `printf`. The failures
+  themselves prove the hang-up works: `w=failed`, and the write loop ended. *Fix:* each
+  terminal write runs in a subshell, which owns its own buffer. The assertions are unchanged.
+  *Verification:* the tests on Linux (bash 5.3, and busybox in `nix build`), check-macos, and
+  macOS CI after the push. *Scheduled:* this task. *Done.*
+- **199.C10 — CodeRabbit on PR #693.** *Fix:*
+  - (a) `DESIGN_DECISIONS.md` records the premise without the schedule ("pending the first
+    macOS CI run" goes).
+  - (b) The Task 197 section's "at once" points to the Task 199 order.
+  - (c) The `pipe_io` doc and `freminal-bench-table`: the difference between the IDs is four
+    waits, so divide it by `CHUNKS`.
+  - (d) Leader-exit kernels compared:
+    - On a pty hangup, Linux records `tty_old_pgrp` (`tty_signal_session_leader`), and the
+      leader's exit sends it `SIGHUP` and `SIGCONT` (`disassociate_ctty`).
+    - XNU's `proc_exit` sends the foreground group only `SIGHUP`, because `ttymodem` keeps
+      `t_session`. `SIGCONT` comes only from `orphanpg`, for an orphaned group with a stopped
+      member.
+    - So on macOS a stopped foreground group that is not orphaned stayed stopped when the
+      leader was reaped before the signals. 199's order made that likely.
+    - The `Reaped` guard protects the child's pid, not the group. XNU never allocates a pid in
+      use as a pgid, and Linux keeps a group's `struct pid` while it has members.
+    - The fix: the foreground group (when it is not the child's own) gets `SIGHUP` and
+      `SIGCONT` even after a reap; only the signals aimed at the child's pid are skipped.
+
+  *Verification:* a test that reaps the child inside `close_line` and expects a stopped
+  foreground group to be continued and hung up; check-macos. *Scheduled:* this task.
+  *Done:* `send_foreground_hangup` and `send_child_hangup`. The new test failed at `DEADLINE`
+  on `d4a29303`.
+- **199.C11 — The foreground-group test lost its report under load (PR #693, Nix package
+  ubuntu-latest).**
+  - *Surface:* `a_foreground_job_is_hung_up_when_the_session_leader_exits_on_the_kernels_hangup`.
+  - *Reproduction:* busybox 1.37 bound as `/bin/sh` with bubblewrap, stress-ng on every core,
+    and the `pane_close_tests` module in process. 4–12 failures per 100 runs.
+  - *Cause:* the test, not the product. In every failure the job's `SIGHUP` trap ran: the
+    signal arrived. The trap's `printf hup > report` then failed with `can't create …:
+    Interrupted system call`. The same group `SIGHUP` ends the job's `sleep`, and its `SIGCHLD`
+    interrupted the trap's blocking FIFO `open()` before the test's reader had opened. busybox
+    ash installs its handlers with `sa_flags = 0` (`shell/ash.c:3800`), always handles
+    `SIGCHLD` (14512), and raises on any failed redirect `open()` with no retry (5577). The
+    logs also showed the trap running twice when the second signal was already pending.
+  - *Fix:* the test opens the FIFO's read end first (`O_NONBLOCK`, then blocking). The job
+    opens the write end once, before `armed`. The trap only writes to that descriptor, a flag
+    makes it report once, and `sleep` runs without the descriptor. The assertion stays exact
+    (`"hup"`). The other FIFO tests have no child to send `SIGCHLD` while they open, so they
+    are unaffected.
+  - *Verification:* after the fix, 500 of 500 runs passed under the same load with busybox,
+    and 100 of 100 with bash. *Scheduled:* this task. *Done.*
 
 ---
 

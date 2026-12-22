@@ -135,6 +135,10 @@ impl Read for PtyFd {
 }
 
 impl crate::PtyReader for PtyFd {
+    fn wait_fd(&self) -> Option<std::os::fd::BorrowedFd<'_>> {
+        Some(self.0.as_fd())
+    }
+
     fn get_termios(&self) -> Option<nix::sys::termios::Termios> {
         // The reader fd is a clone of the master fd (see
         // `try_clone_reader`/`try_clone_reader_termios`), so it refers to the
@@ -543,6 +547,66 @@ mod termios_reader_tests {
             updated.local_flags.contains(LocalFlags::ICANON),
             "reader clone should observe ICANON still set"
         );
+    }
+
+    // The reader exposes the descriptor it reads, a dup of the master's, so a
+    // reader thread can poll it together with a wake descriptor.
+    #[test]
+    fn the_reader_descriptor_polls_readable_when_the_slave_writes() {
+        use filedescriptor::{POLLIN, pollfd};
+        use std::io::Write;
+        use std::os::fd::AsRawFd;
+        use std::sync::mpsc;
+        use std::time::Duration;
+
+        let pair = open_pair();
+        let reader = pair
+            .master
+            .try_clone_reader_termios()
+            .expect("try_clone_reader_termios");
+        let raw = reader
+            .wait_fd()
+            .expect("a pty reader has a descriptor")
+            .as_raw_fd();
+        assert_ne!(
+            Some(raw),
+            pair.master.as_raw_fd(),
+            "the reader descriptor is a dup, not the master's own"
+        );
+
+        let mut idle = [pollfd {
+            fd: raw,
+            events: POLLIN,
+            revents: 0,
+        }];
+        assert_eq!(
+            filedescriptor::poll(&mut idle, Some(Duration::ZERO)).expect("poll idle"),
+            0,
+            "nothing is readable before the slave writes"
+        );
+
+        let path = pair.master.tty_name().expect("tty_name");
+        let mut slave = std::fs::OpenOptions::new()
+            .write(true)
+            .open(path)
+            .expect("open slave");
+        slave.write_all(b"hello\n").expect("write slave");
+
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let mut fds = [pollfd {
+                fd: raw,
+                events: POLLIN,
+                revents: 0,
+            }];
+            let result = filedescriptor::poll(&mut fds, None).map(|_| fds[0].revents);
+            let _ = tx.send(result);
+        });
+        let revents = rx
+            .recv_timeout(Duration::from_secs(10))
+            .expect("poll returned in time")
+            .expect("poll succeeded");
+        assert_ne!(revents & POLLIN, 0, "the reader descriptor is readable");
     }
 }
 

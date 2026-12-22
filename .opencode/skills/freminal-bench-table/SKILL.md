@@ -347,9 +347,10 @@ every platform's default pipe buffer (about 4 KiB on Windows). No other
 benchmark reaches this crate. Run it with
 `cargo bench -p filedescriptor pipe_io`.
 
-| Group ID  | ID                | What it isolates                                                               |
-| --------- | ----------------- | ------------------------------------------------------------------------------ |
-| `pipe_io` | `write_read_4x4k` | One 4 KiB `write_all` then the `read_exact` that drains it, four times per run |
+| Group ID  | ID                | What it isolates                                                                                                                                                                                                                                                                   |
+| --------- | ----------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `pipe_io` | `write_read_4x4k` | One 4 KiB `write_all` then the `read_exact` that drains it, four times per run                                                                                                                                                                                                     |
+| `pipe_io` | `poll_read_4x4k`  | A 4 KiB write, then a two-descriptor `poll` with no timeout (data pipe plus an idle pipe, as the PTY reader waits on the master and its wake pipe), then the read; four times per run. Unix only. The difference from `write_read_4x4k` is four waits (divide by 4 per read).      |
 
 ## Gate rules in this repo
 

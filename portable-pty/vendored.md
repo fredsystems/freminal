@@ -2,7 +2,7 @@
 
 - **Source:** <https://github.com/wezterm/wezterm> (crate `pty/`)
 - **Version:** upstream was 0.9.1 when vendored (as declared in its `Cargo.toml`); freminal's
-  copy is versioned independently (now 0.10.0)
+  copy is versioned independently (now 0.11.0)
 - **Vendored on:** 2026-04-05
 - **Why:** Upstream `portable-pty` had outdated transitive dependencies and we wanted to
   bring them up to newer versions.
@@ -197,3 +197,7 @@
     private `EnvEntry::is_from_base_env: bool` became `source: EnvSource` (`BaseEnv`,
     `Explicit`); its serialized form changes with it, which only matters to a caller that
     persists a serialized `CommandBuilder`. Behaviour is unchanged.
+30. `lib.rs`, `unix.rs` — version 0.11.0; `PtyReader::wait_fd` (Unix) returns the reader's
+    descriptor (`PtyFd` returns its own; the default is `None`), so the reader thread can wait on
+    it together with a wake descriptor and be woken when its pane closes. Freminal's own
+    addition. A caller can observe: the new method; nothing else changes.
