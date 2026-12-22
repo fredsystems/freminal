@@ -14,7 +14,7 @@
 use freminal_common::buffer_states::{modes::declrmm::Declrmm, tchar::TChar};
 
 use crate::{
-    buffer::{Buffer, cursor::SavedWrapState},
+    buffer::{Buffer, WrapState},
     row::LineWidth,
 };
 
@@ -294,7 +294,7 @@ fn pending_wrap_on_a_dropped_row_across_a_widening_resize_becomes_the_next_colum
     assert_eq!(slot.cursor.pos.y, 4, "clamped into the new height");
     assert_eq!(
         (slot.cursor.pos.x, slot.wrap),
-        (10, SavedWrapState::Settled),
+        (10, WrapState::Settled),
         "no longer at the edge, so it is the next column rather than a wrap"
     );
     buf.restore_cursor();
@@ -317,7 +317,7 @@ fn pending_wrap_on_a_dropped_row_survives_when_the_width_is_unchanged() {
     );
 
     let slot = buf.saved_cursor.as_ref().expect("a saved cursor");
-    assert_eq!(slot.wrap, SavedWrapState::Pending, "still at the edge");
+    assert_eq!(slot.wrap, WrapState::Pending, "still at the edge");
     buf.restore_cursor();
     assert_eq!(buf.cursor().pos.x, 10, "still pending wrap");
 }

@@ -28,7 +28,7 @@ use crate::{
 use super::command_block_log::CommandBlockLog;
 #[cfg(debug_assertions)]
 use crate::buffer::ParkedScreen;
-use crate::buffer::{Buffer, CommandBlocksGeneration, RowStore};
+use crate::buffer::{Buffer, CommandBlocksGeneration, RowStore, WrapState};
 #[cfg(debug_assertions)]
 use conv2::ValueFrom;
 
@@ -59,6 +59,7 @@ impl Buffer {
             width,
             height,
             cursor: CursorState::default(),
+            wrap_state: WrapState::Settled,
             current_tag: FormatTag::default(),
             // Compiled-in fallback used when no config value is supplied; kept
             // in sync with `ScrollbackConfig::default` (both were raised
@@ -160,6 +161,7 @@ impl Buffer {
         self.blocks.clear();
         self.next_block_id = 0;
         self.cursor = CursorState::default();
+        self.settle_wrap();
         self.current_tag = FormatTag::default();
         self.kind = BufferType::Primary;
         self.parked_primary = None;
@@ -556,6 +558,33 @@ impl Buffer {
         self.command_blocks.generation()
     }
 
+    /// The wrap state agrees with the column the cursor is on.
+    ///
+    /// A pending wrap needs the column to read as one. The column can read as
+    /// one without a pending wrap only when it was placed there, which needs a
+    /// column short of the screen width: a cursor at the screen width is only
+    /// ever left there by a print.
+    #[cfg(debug_assertions)]
+    pub(in crate::buffer) fn debug_assert_wrap_state(&self) {
+        let reads_pending = self
+            .pending_wrap_column(self.cursor.pos.y, self.cursor.pos.x)
+            .is_some();
+        match self.wrap_state {
+            WrapState::Pending => debug_assert!(
+                reads_pending,
+                "pending wrap at column {} of row {}, which is not a wrap column",
+                self.cursor.pos.x, self.cursor.pos.y
+            ),
+            WrapState::Settled => debug_assert!(
+                !reads_pending || self.cursor.pos.x < self.width,
+                "settled cursor at column {} of row {} with width {}",
+                self.cursor.pos.x,
+                self.cursor.pos.y,
+                self.width
+            ),
+        }
+    }
+
     /// Internal consistency checks for debug builds.
     ///
     /// This is called from most mutating entry points, including every line
@@ -595,6 +624,13 @@ impl Buffer {
                 self.cursor.pos.x,
                 self.width
             );
+            // This crate's own unit tests place the cursor by writing its
+            // fields, which no mover does, so the state can be stale in them.
+            // Everything that reaches the buffer through its methods (the
+            // emulator's tests, the fuzz targets) is checked; the unit tests
+            // of the state call the check themselves.
+            #[cfg(not(test))]
+            self.debug_assert_wrap_state();
         }
 
         self.debug_assert_parked_screens();

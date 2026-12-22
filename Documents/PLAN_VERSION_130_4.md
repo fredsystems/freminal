@@ -810,6 +810,26 @@ line modes equal 213's final numbers.
 
 #### 194.3 — The state, set and cleared, with no behaviour change
 
+**Done (2026-12-22).** `SavedWrapState` became `WrapState { Settled, Pending }` (`cursor.rs`,
+public, one enum for the live and saved cursor) and `Buffer` gained a `wrap_state` field with a
+`wrap_state()` accessor. Writers set it through `leave_cursor_after_write` /
+`pend_wrap_after_write` (Pending exactly when the column is the line's wrap column); placing
+movers settle it; movers that keep the column (VPA, CUU/CUD, the exits of LF/IND/RI/NEL, SU, SD,
+the alternate-screen switch, the resize clamp, DECLRMM off, margin restore, a row's width
+change) keep a pending wrap only while the column still reads as one. A cursor addressed to
+`right + 1` is `Settled`. No existing test changed (one import renamed). A debug check
+(`debug_assert_wrap_state`) runs from `debug_assert_invariants` outside this crate's unit tests,
+which place the cursor by writing its fields; the emulator tests and fuzz targets run it, and it
+found one missed mover (SU/SD change the row under the cursor), fixed with a test. 20 new tests
+(`wrap_state_tests.rs`). Review: accepted; the unit-test carve-out of the check is temporary and
+goes with the inference in 194.4. Sizes: `Buffer` 2848, `Row` 128, `Cell` 64, unchanged.
+Callgrind against `base-a7f8` (against the 213 tip in brackets): `moves` +4.59% (+4.59%; about
+five instructions per move for the keep-or-settle branch, which 194.4 replaces with one store,
+xterm clearing the state on every relative move); `tabs` +1.17% (+1.10%); `bs_rev` +0.61%
+(+1.13%); `cup_print` +0.76% (+0.61%); `ascii` +0.64% (+0.14%); `lf_full` +0.92% (+0.57%);
+`decdwl` +0.69% (+0.61%); `wrap_full` +0.75% (+0.56%); `il` +2.07% (+0.50%, the rest is
+213's); every other mode within +0.4% of the 213 tip.
+
 - **Scope:** `freminal-buffer/src/buffer/{cursor,lines,tabs,erase,scroll,attach,mod,resize_and_alt,lifecycle,images}.rs`,
   `multicell/mod.rs`; tests there.
 - **What:** add `WrapState::{Settled, Pending}` (rename and reuse `SavedWrapState`; one enum)

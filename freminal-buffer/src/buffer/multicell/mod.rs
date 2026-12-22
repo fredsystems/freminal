@@ -474,12 +474,14 @@ impl Buffer {
                 let start = self.visible_window_start(0);
                 let new_screen_row = row_idx.checked_sub(start)?.checked_sub(missing)?;
 
-                let column = self.cursor.pos.x;
+                let (column, wrap) = (self.cursor.pos.x, self.wrap_state);
                 self.cursor.pos.y = start + self.scroll_region_bottom;
                 for _ in 0..missing {
                     self.handle_ind();
                 }
                 self.cursor.pos.x = column;
+                self.wrap_state = wrap;
+                self.keep_wrap_while_pending();
                 Some(self.visible_window_start(0) + new_screen_row)
             }
         }
@@ -522,6 +524,7 @@ impl Buffer {
     ) -> Option<ScreenMotion> {
         self.cursor.pos.x = resume;
         self.cursor.pos.y = row_idx;
+        self.pend_wrap_after_write();
         let (base_wrap_col, base_wrap_start_col) = *line;
         let (wrap_col, wrap_start_col) = row_wrap_bounds(
             self.row_is_double_width(row_idx),
@@ -572,6 +575,7 @@ impl Buffer {
         }
         self.cursor.pos.x = col;
         self.cursor.pos.y = top;
+        self.settle_wrap();
 
         if irm.is_insert() {
             self.open_columns_for_block(top, rows, columns);
@@ -601,6 +605,7 @@ impl Buffer {
             }
         }
         self.cursor.pos.x = col + columns;
+        self.pend_wrap_after_write();
     }
 
     /// Open `columns` blank cells at the cursor column on each of the `rows`
@@ -1169,7 +1174,7 @@ impl Buffer {
     /// return the column the text carries on from and how it wraps. With too
     /// little room left for the `next` cluster the text
     /// goes to the next line, whatever DECAWM says.
-    pub(super) const fn resume_past_block(
+    pub(super) fn resume_past_block(
         &mut self,
         skip: LowerRowSkip,
         row_idx: usize,
@@ -1178,10 +1183,8 @@ impl Buffer {
     ) -> (usize, WrapRule) {
         self.cursor.pos.x = skip.resume_col;
         self.cursor.pos.y = row_idx;
-        let next_width = match next {
-            Some(cluster) => cluster.width.columns(),
-            None => 1,
-        };
+        self.pend_wrap_after_write();
+        let next_width = next.map_or(1, |cluster| cluster.width.columns());
         if skip.resume_col + next_width > wrap_col {
             (wrap_col, WrapRule::Forced)
         } else {

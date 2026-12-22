@@ -321,6 +321,7 @@ impl Buffer {
         }
         if self.cursor.pos.y == prev.row && self.cursor.pos.x >= prev.col + 2 {
             self.cursor.pos.x -= 1;
+            self.settle_wrap();
         }
         AttachOutcome::Applied(CellWidth::Single)
     }
@@ -398,6 +399,7 @@ impl Buffer {
             && self.cursor.pos.x >= start + geometry.columns()
         {
             self.cursor.pos.x -= geometry.columns() / 2;
+            self.settle_wrap();
         }
         AttachOutcome::JoinedBlock
     }
@@ -545,6 +547,7 @@ impl Buffer {
             }
             if self.cursor.pos.y == row_idx && self.cursor.pos.x == col + 1 {
                 self.cursor.pos.x += 1;
+                self.pend_wrap_after_write();
             }
             return AttachOutcome::Applied(CellWidth::Double);
         }
@@ -603,6 +606,7 @@ impl Buffer {
             if placed {
                 self.cursor.pos.y = target_row;
                 self.cursor.pos.x = base_wrap_start_col + 2;
+                self.pend_wrap_after_write();
             }
             let _ = self.enforce_scrollback_limit(0);
             // The old cell is blank by now, so the cell changed even if the
@@ -629,6 +633,7 @@ impl Buffer {
         }
         if self.cursor.pos.y == row_idx {
             self.cursor.pos.x = limit;
+            self.pend_wrap_after_write();
         }
         AttachOutcome::Applied(CellWidth::Double)
     }

@@ -33,6 +33,7 @@ impl Buffer {
             .map(|(i, _)| i);
 
         self.cursor.pos.x = next.map_or(max_col, |stop| stop.min(max_col));
+        self.settle_or_keep_wrap_after_column_move(col);
     }
 
     /// Set a tab stop at the current cursor column (HTS — ESC H).
@@ -85,7 +86,8 @@ impl Buffer {
     /// iteration breaks. It therefore runs at most `width + 1` times
     /// whatever `count` is.
     pub fn tab_backward(&mut self, count: usize) {
-        let mut col = self.cursor.pos.x.min(self.tab_stops.len());
+        let before = self.cursor.pos.x;
+        let mut col = before.min(self.tab_stops.len());
         for _ in 0..count {
             // Search backward from current column
             if col == 0 {
@@ -98,6 +100,7 @@ impl Buffer {
             col = prev.unwrap_or(0);
         }
         self.cursor.pos.x = col;
+        self.settle_or_keep_wrap_after_column_move(before);
     }
 
     /// Move cursor forward by `count` tab stops (CHT — CSI I).

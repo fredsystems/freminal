@@ -98,6 +98,7 @@ impl Buffer {
         self.declrmm_enabled = mode;
         if self.declrmm_enabled == Declrmm::Disabled {
             self.reset_scroll_region_left_right();
+            self.keep_wrap_while_pending();
         }
     }
 
@@ -146,16 +147,17 @@ impl Buffer {
     ///
     /// Does nothing unless DECLRMM (`?69`) is enabled: with it off the margins
     /// are full width by construction ([`Self::set_declrmm`]).
-    pub const fn restore_left_right_margins(&mut self, left: usize, right: usize) {
+    pub fn restore_left_right_margins(&mut self, left: usize, right: usize) {
         if !matches!(self.declrmm_enabled, Declrmm::Enabled) {
             return;
         }
         if left >= right || right >= self.width {
             self.reset_scroll_region_left_right();
-            return;
+        } else {
+            self.scroll_region_left = left;
+            self.scroll_region_right = right;
         }
-        self.scroll_region_left = left;
-        self.scroll_region_right = right;
+        self.keep_wrap_while_pending();
     }
 
     /// Return the current left/right margins as 0-based inclusive `(left, right)`.

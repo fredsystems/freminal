@@ -2067,6 +2067,7 @@ impl Buffer {
             PlacementCursor::AfterRectangle => {
                 let x_end = start_col.saturating_add(display_cols);
                 self.cursor.pos.x = if x_end >= self.width { 0 } else { x_end };
+                self.settle_wrap();
             }
             PlacementCursor::BelowImage | PlacementCursor::Unmoved => {}
             PlacementCursor::RestoreAfterPlacing => {
@@ -2283,6 +2284,7 @@ impl Buffer {
             self.cursor.pos.y = self.rows.len().saturating_sub(1);
         }
         self.cursor.pos.x = 0;
+        self.settle_wrap();
         current_offset
     }
 

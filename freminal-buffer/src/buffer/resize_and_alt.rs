@@ -25,7 +25,7 @@ use super::command_block_log::CommandBlockLog;
 use super::cursor::SavedCursorPin;
 use super::multicell::{PlacedBlockCell, ScreenLimit, erase_unsound_blocks, placed_block_cells};
 use super::reflow_remap::{OldRowMeta, ReflowRemap};
-use super::{Buffer, ParkedScreen, RowStore};
+use super::{Buffer, ParkedScreen, RowStore, WrapState};
 use crate::image_store::ImageStore;
 use crate::placement_store::PlacementStore;
 
@@ -414,6 +414,9 @@ impl Buffer {
             width: old_width,
             height: old_height,
             cursor: parked.reflow_anchor,
+            // The anchor only places the reflow; it carries no wrap of its
+            // own. The state is read from its column just below.
+            wrap_state: WrapState::Settled,
             current_tag: FormatTag::default(),
             // The caller's configured limit, not the compiled-in default: this
             // buffer's `enforce_scrollback_limit` evicts whatever exceeds it,
@@ -456,6 +459,8 @@ impl Buffer {
             // it.
             clusters: std::mem::take(clusters),
         };
+
+        tmp.pend_wrap_after_write();
 
         // A parked screen has no scroll offset: the view is not tied to it.
         tmp.set_size(new_width, new_height, 0);
@@ -1251,6 +1256,7 @@ impl Buffer {
         let window_top = self.visible_window_start(0);
         if self.cursor.pos.y < window_top {
             self.cursor.pos.y = window_top;
+            self.keep_wrap_while_pending();
         }
     }
 
@@ -1294,21 +1300,28 @@ impl Buffer {
         }
     }
 
-    pub(in crate::buffer) const fn clamp_cursor_after_resize(&mut self) {
+    pub(in crate::buffer) fn clamp_cursor_after_resize(&mut self) {
         // Clamp Y
         if self.cursor.pos.y >= self.rows.len() {
             self.cursor.pos.y = self.rows.len().saturating_sub(1);
         }
 
-        // Clamp X
+        // Clamp X. A cursor the clamp moves is placed, so a wrap it held is
+        // gone.
         if self.cursor.pos.x >= self.width {
             self.cursor.pos.x = self.width.saturating_sub(1);
+            self.settle_wrap();
         }
 
         if self.rows.is_empty() {
             self.cursor.pos.x = 0;
             self.cursor.pos.y = 0;
+            self.settle_wrap();
         }
+
+        // A cursor the clamp left alone keeps a pending wrap only while its
+        // column still reads as one on the (possibly different) row and width.
+        self.keep_wrap_while_pending();
     }
 
     /// Enforce the scrollback row limit, adjusting the caller's `scroll_offset` if
@@ -1587,6 +1600,7 @@ impl Buffer {
         self.merge_cache = None;
 
         self.cursor.pos.y = self.buffer_row_for_screen_row(screen_y);
+        self.keep_wrap_while_pending();
 
         if needs_clear {
             self.clear_alternate_screen();
@@ -1635,6 +1649,7 @@ impl Buffer {
         self.merge_cache = None;
 
         self.cursor.pos.y = self.buffer_row_for_screen_row(screen_y);
+        self.keep_wrap_while_pending();
 
         self.debug_assert_invariants();
         self.debug_assert_screen_parking();

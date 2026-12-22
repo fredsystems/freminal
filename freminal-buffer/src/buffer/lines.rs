@@ -129,6 +129,7 @@ impl Buffer {
         } else {
             0
         };
+        self.settle_wrap();
     }
 }
 
@@ -244,6 +245,7 @@ impl Buffer {
         let available = col.saturating_sub(left);
         if !reversing || moves <= available {
             self.cursor.pos.x = col.saturating_sub(moves).max(left);
+            self.settle_wrap();
             self.debug_assert_invariants();
             return;
         }
@@ -273,6 +275,7 @@ impl Buffer {
         }
         self.cursor.pos.x = target_col;
         self.cursor.pos.y = target_idx;
+        self.settle_wrap();
         self.debug_assert_invariants();
     }
 
@@ -359,6 +362,7 @@ impl Buffer {
         // Move cursor to home position
         self.cursor.pos.x = 0;
         self.cursor.pos.y = visible_start;
+        self.settle_wrap();
     }
 
     /// Handle ANSI LF (line feed), IND-style advance, and LNM mode.
@@ -378,6 +382,7 @@ impl Buffer {
         // rather than wrapping on the next character write.
         if self.cursor.pos.x >= self.width {
             self.cursor.pos.x = self.width.saturating_sub(1);
+            self.settle_wrap();
         }
 
         match self.kind {
@@ -385,6 +390,7 @@ impl Buffer {
                 // LNM: CR implied
                 if self.lnm_enabled == Lnm::NewLine {
                     self.cursor.pos.x = 0;
+                    self.settle_wrap();
                 }
 
                 let sy = self.cursor_screen_y();
@@ -449,6 +455,7 @@ impl Buffer {
 
                     // PTY always at scroll_offset=0; return value is always 0 here.
                     let _ = self.enforce_scrollback_limit(0);
+                    self.keep_wrap_while_pending();
                     self.debug_assert_invariants();
                     return;
                 }
@@ -496,12 +503,14 @@ impl Buffer {
 
                 // PTY always at scroll_offset=0; return value is always 0 here.
                 let _ = self.enforce_scrollback_limit(0);
+                self.keep_wrap_while_pending();
                 self.debug_assert_invariants();
             }
 
             BufferType::Alternate => {
                 if self.lnm_enabled == Lnm::NewLine {
                     self.cursor.pos.x = 0;
+                    self.settle_wrap();
                 }
 
                 let y = self.cursor.pos.y;
@@ -530,6 +539,7 @@ impl Buffer {
                     self.cursor.pos.y += 1;
                 }
 
+                self.keep_wrap_while_pending();
                 self.debug_assert_invariants();
             }
         }
@@ -538,6 +548,7 @@ impl Buffer {
     /// Handle ANSI CR (carriage return) — move cursor to column 0.
     pub const fn handle_cr(&mut self) {
         self.cursor.pos.x = 0;
+        self.settle_wrap();
     }
 
     /// IND – Index (move down, scroll within DECSTBM region).
@@ -569,6 +580,7 @@ impl Buffer {
         // Clear implicit pending-wrap state (same as handle_lf).
         if self.cursor.pos.x >= self.width {
             self.cursor.pos.x = self.width.saturating_sub(1);
+            self.settle_wrap();
         }
 
         match self.kind {
@@ -594,6 +606,7 @@ impl Buffer {
                     }
                 }
 
+                self.keep_wrap_while_pending();
                 self.debug_assert_invariants();
             }
 
@@ -621,6 +634,7 @@ impl Buffer {
                 } else if self.cursor.pos.y > 0 {
                     self.cursor.pos.y -= 1;
                 }
+                self.keep_wrap_while_pending();
                 self.debug_assert_invariants();
             }
         }

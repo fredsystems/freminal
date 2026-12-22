@@ -386,6 +386,8 @@ impl Buffer {
         }
         self.scroll_slice_up_confined_n(t, b, clamped);
         self.scroll_placements_up(clamped);
+        // The row under the cursor is another row now.
+        self.keep_wrap_while_pending();
     }
 
     /// SD — Scroll the scroll region DOWN by `n` lines.
@@ -402,6 +404,8 @@ impl Buffer {
         }
         self.scroll_slice_down_confined_n(t, b, clamped);
         self.scroll_placements_down(clamped);
+        // The row under the cursor is another row now.
+        self.keep_wrap_while_pending();
     }
 
     /// Give the row in `slot` the `join` a whole-row scroll leaves it with:

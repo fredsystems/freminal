@@ -32,6 +32,7 @@ pub use attach::{AttachOutcome, PrevCellRef};
 use command_block_log::CommandBlockLog;
 pub use command_block_log::CommandBlocksGeneration;
 use compression::BlockSlot;
+pub use cursor::WrapState;
 pub(in crate::buffer) use flatten::MergeCache;
 pub use flatten::{ArcFlattenResult, AutoUrlRange, RowCacheEntry};
 pub use images::{ImagePlacementMode, PlaceImageRequest, PlaceImageResult, PlacementCursor};
@@ -134,6 +135,8 @@ mod sixel_overwrite_tests;
 mod tabs;
 #[cfg(test)]
 mod wrap_progress_tests;
+#[cfg(test)]
+mod wrap_state_tests;
 
 /// Apply a signed `delta` (in cells or rows) to an unsigned `base` coordinate and clamp the
 /// result into `[lo, hi]`.
@@ -359,6 +362,15 @@ pub struct Buffer {
 
     /// Current cursor position (row, col).
     pub(in crate::buffer) cursor: CursorState,
+
+    /// Whether the cursor holds a pending wrap (see [`WrapState`]).
+    ///
+    /// The cursor, and so this state, belongs to the buffer rather than to a
+    /// screen: a switch between the primary and alternate screens keeps the
+    /// cursor's column and leaves this state with it, and the switch only
+    /// drops a pending wrap that the new row's width no longer supports.
+    /// [`Buffer::full_reset`] settles it.
+    pub(in crate::buffer) wrap_state: WrapState,
 
     /// Maximum number of scrollback lines allowed.
     ///
@@ -1209,8 +1221,7 @@ impl Buffer {
                     }
 
                     // All text fit on this row.
-                    self.cursor.pos.x = final_col;
-                    self.cursor.pos.y = row_idx;
+                    self.leave_cursor_after_write(row_idx, final_col);
 
                     // PTY always at scroll_offset=0; return value is always 0 here.
                     let _ = self.enforce_scrollback_limit(0);
@@ -1222,8 +1233,7 @@ impl Buffer {
                     final_col,
                 } => {
                     // This row filled; some data remains.
-                    self.cursor.pos.x = final_col;
-                    self.cursor.pos.y = row_idx;
+                    self.leave_cursor_after_write(row_idx, final_col);
 
                     // Advance the cursor into the original text slice.
                     // `leftover_start` is relative to `&text[start..]`.
@@ -1323,8 +1333,7 @@ impl Buffer {
                 limit,
             );
         }
-        self.cursor.pos.x = limit;
-        self.cursor.pos.y = row_idx;
+        self.leave_cursor_after_write(row_idx, limit);
         // PTY always at scroll_offset=0; return value is always 0 here.
         let _ = self.enforce_scrollback_limit(0);
     }
@@ -1689,6 +1698,7 @@ impl Buffer {
         // but we ensure the cursor struct is consistent.
         self.cursor.pos.x = wrap_start_col;
         self.cursor.pos.y = new_row_idx;
+        self.settle_wrap();
         new_row_idx
     }
 }
