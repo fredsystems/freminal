@@ -1908,6 +1908,29 @@ forwards output unchanged.
   terminal write runs in a subshell, which owns its own buffer. The assertions are unchanged.
   *Verification:* the tests on Linux (bash 5.3, and busybox in `nix build`), check-macos, and
   macOS CI after the push. *Scheduled:* this task. *Done.*
+- **199.C10 — CodeRabbit on PR #693.** *Fix:*
+  - (a) `DESIGN_DECISIONS.md` records the premise without the schedule ("pending the first
+    macOS CI run" goes).
+  - (b) The Task 197 section's "at once" points to the Task 199 order.
+  - (c) The `pipe_io` doc and `freminal-bench-table`: the difference between the IDs is four
+    waits, so divide it by `CHUNKS`.
+  - (d) Leader-exit kernels compared:
+    - On a pty hangup, Linux records `tty_old_pgrp` (`tty_signal_session_leader`), and the
+      leader's exit sends it `SIGHUP` and `SIGCONT` (`disassociate_ctty`).
+    - XNU's `proc_exit` sends the foreground group only `SIGHUP`, because `ttymodem` keeps
+      `t_session`. `SIGCONT` comes only from `orphanpg`, for an orphaned group with a stopped
+      member.
+    - So on macOS a stopped foreground group that is not orphaned stayed stopped when the
+      leader was reaped before the signals. 199's order made that likely.
+    - The `Reaped` guard protects the child's pid, not the group. XNU never allocates a pid in
+      use as a pgid, and Linux keeps a group's `struct pid` while it has members.
+    - The fix: the foreground group (when it is not the child's own) gets `SIGHUP` and
+      `SIGCONT` even after a reap; only the signals aimed at the child's pid are skipped.
+
+  *Verification:* a test that reaps the child inside `close_line` and expects a stopped
+  foreground group to be continued and hung up; check-macos. *Scheduled:* this task.
+  *Done:* `send_foreground_hangup` and `send_child_hangup`. The new test failed at `DEADLINE`
+  on `d4a29303`.
 
 ---
 

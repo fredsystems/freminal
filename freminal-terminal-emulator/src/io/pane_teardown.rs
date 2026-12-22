@@ -20,17 +20,18 @@
 //! "General Terminal Interface", modem disconnect). Linux also sends `SIGCONT`
 //! (`tty_signal_session_leader`); XNU's `ttymodem` sends only `SIGHUP`. On
 //! Linux the same pair goes to the terminal's foreground process group once
-//! the leader exits (`disassociate_ctty`). Freminal then repeats the signals itself, once the
-//! line is closed and only if the child is still not reaped: the foreground
-//! group first, when it is not the child's own, then the child. A leader such
-//! as `su` that blocks `SIGHUP` waits for that group and would never exit. A
-//! child that ignores `SIGHUP` is killed after [`HANGUP_GRACE`]. Nothing is
-//! ever written into the terminal: a newline written on close completes the
-//! line the user was still typing, and the shell would run it.
+//! the leader exits (`disassociate_ctty`); XNU sends that group only `SIGHUP`.
+//! Freminal then repeats the signals itself, once the line is closed: the
+//! foreground group first, when it is not the child's own, then the child,
+//! which is skipped if it has already been reaped. A leader such as `su` that
+//! blocks `SIGHUP` waits for that group and would never exit. A child that
+//! ignores `SIGHUP` is killed after [`HANGUP_GRACE`]. Nothing is ever written
+//! into the terminal: a newline written on close completes the line the user
+//! was still typing, and the shell would run it.
 //!
 //! [`ChildTeardown`] is the state the reader, writer and child-watcher threads
-//! share so a child that already ended is never signalled, and so the watcher
-//! can tell an exit freminal caused from one it did not.
+//! share so a child's pid is never signalled once it has been reaped, and so
+//! the watcher can tell an exit freminal caused from one it did not.
 
 use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 #[cfg(unix)]
@@ -254,15 +255,19 @@ impl ChildTeardown {
     /// lock, which leaves an instant in which a just-freed pid can be
     /// signalled.
     ///
-    /// The line close sends the kernel's own `SIGHUP` to the leader. Freminal
-    /// sends nothing once the child is reaped, because it never signals a freed
-    /// pid. The foreground group, read before the close, is signalled only
-    /// together with a child that is still unreaped. A leader that exits on the
-    /// kernel's `SIGHUP` and is reaped first therefore skips that signal, and
-    /// its foreground job relies on the kernel signalling the terminal's old
-    /// foreground group at the leader's exit. That reliance is checked for
-    /// Linux (`disassociate_ctty`), and for macOS only by the test of this
-    /// case once it runs on macOS CI.
+    /// The line close sends the kernel's own `SIGHUP` to the leader, which can
+    /// exit and be reaped before freminal's signals go out. The signals aimed
+    /// at the child's pid (and the later `SIGKILL`) are then skipped, because a
+    /// reap frees that pid. The foreground group still gets its `SIGHUP` and
+    /// `SIGCONT`: on macOS a leader's exit sends its foreground group only
+    /// `SIGHUP` (`proc_exit` in XNU), and `SIGCONT` reaches only an orphaned
+    /// group with a stopped member (`orphanpg`), whereas Linux sends both
+    /// (`disassociate_ctty`). A stopped foreground group that is not orphaned
+    /// would otherwise stay stopped. A process group id is not handed out as a
+    /// new pid while the group has members (XNU `forkproc` checks
+    /// `pghash_exists_locked`; Linux keeps the group's `struct pid`), and the
+    /// child's pid does not pin that id, so signalling the group after a reap
+    /// carries the exposure the group signal always had.
     #[cfg(unix)]
     pub fn hang_up(
         &self,
@@ -281,8 +286,9 @@ impl ChildTeardown {
 
     /// The second half of [`Self::hang_up`], with the lock already taken: the
     /// guard is held while the signals go out and released only while
-    /// waiting. A child reaped while the line closed is not signalled; the
-    /// wait then returns at once and reports it as exited.
+    /// waiting. A child reaped while the line closed is not signalled, though
+    /// the foreground group still is; the wait then returns at once and
+    /// reports the child as exited.
     #[cfg(unix)]
     fn signal_and_wait(
         &self,
@@ -291,8 +297,11 @@ impl ChildTeardown {
         foreground: Option<nix::unistd::Pid>,
         grace: Duration,
     ) -> HangupOutcome {
+        // The group is signalled either way; the child's pid only while it is
+        // not reaped.
+        send_foreground_hangup(child, foreground);
         if *stage != ChildStage::Reaped {
-            send_hangup(child, foreground);
+            send_child_hangup(child);
         }
         kill_unless_reaped(self.wait_for_reap(stage, grace), child, grace)
     }
@@ -340,7 +349,7 @@ fn wait_for_exit_without_reaping(child_pid: Option<u32>) -> bool {
 /// succeed and never fire for a zombie, the wait would hang: the watcher would
 /// never report the exit, so the pane would neither close nor hold and the
 /// child would stay a zombie. The macOS CI test for a child that exited before
-/// the wait will cover this; its coverage is pending the first macOS CI run.
+/// the wait covers this.
 #[cfg(target_os = "macos")]
 fn wait_for_exit_without_reaping(child_pid: Option<u32>) -> bool {
     use conv2::ValueFrom;
@@ -421,11 +430,11 @@ const fn wait_for_exit_without_reaping(_child_pid: Option<u32>) -> bool {
 }
 
 /// Send `SIGHUP` and `SIGCONT` to the foreground process group when it is not
-/// the child's own, then to the child (see the module docs for how this
-/// differs from a real hangup). The caller holds the teardown lock.
+/// the child's own (see the module docs for how this differs from a real
+/// hangup). The caller holds the teardown lock.
 #[cfg(unix)]
-fn send_hangup(child: Option<nix::unistd::Pid>, foreground: Option<nix::unistd::Pid>) {
-    use nix::sys::signal::{Signal, kill, killpg};
+fn send_foreground_hangup(child: Option<nix::unistd::Pid>, foreground: Option<nix::unistd::Pid>) {
+    use nix::sys::signal::{Signal, killpg};
 
     if let Some(group) = foreground
         && group.as_raw() > 1
@@ -436,6 +445,14 @@ fn send_hangup(child: Option<nix::unistd::Pid>, foreground: Option<nix::unistd::
         }
         let _ = killpg(group, Signal::SIGCONT);
     }
+}
+
+/// Send `SIGHUP` and `SIGCONT` to the child. The caller holds the teardown
+/// lock and has seen that the child is not reaped, so its pid is still its own.
+#[cfg(unix)]
+fn send_child_hangup(child: Option<nix::unistd::Pid>) {
+    use nix::sys::signal::{Signal, kill};
+
     if let Some(pid) = child {
         if let Err(e) = kill(pid, Signal::SIGHUP) {
             debug!("SIGHUP to the child failed: {e}");
@@ -1280,6 +1297,71 @@ mod hang_up_tests {
         assert_eq!(hangup, Hangup::SentOnClose);
     }
 
+    // A foreground group still gets `SIGHUP` and `SIGCONT` when the child was
+    // reaped while the line closed: a stopped group that is not orphaned would
+    // otherwise stay stopped (macOS sends the old foreground group only
+    // `SIGHUP` when the leader exits). The group's `HUP` trap can run only if
+    // the group received both signals, so its marker proves it.
+    #[test]
+    fn a_stopped_foreground_group_is_continued_and_hung_up_even_if_the_child_is_reaped_first() {
+        use nix::sys::wait::{WaitPidFlag, WaitStatus, waitpid};
+
+        let mut leftovers = Leftovers::default();
+        let teardown = Arc::new(ChildTeardown::default());
+        let dir = tempfile::tempdir().expect("tempdir");
+        let marker = dir.path().join("hup");
+        let child_script =
+            "echo ready; while :; do sleep 60 >/dev/null 2>&1 & wait $!; done".to_owned();
+        let (child, child_reaped) = spawn_ready(&child_script, true, &teardown, &mut leftovers);
+
+        // The group is a separate process; its own teardown only records its
+        // reap, which is the event the test waits for.
+        let group_teardown = Arc::new(ChildTeardown::default());
+        let group_script = format!(
+            "trap 'touch \"{}\"; exit 0' HUP; echo ready; \
+             while :; do sleep 60 >/dev/null 2>&1 & wait $!; done",
+            marker.display()
+        );
+        let (group, group_reaped) =
+            spawn_ready(&group_script, true, &group_teardown, &mut leftovers);
+
+        killpg(group, Signal::SIGSTOP).expect("stop the group");
+        // The stop is reported to a `WUNTRACED` wait, which the watcher's plain
+        // wait neither takes nor hides.
+        let (stopped_tx, stopped_rx) = crossbeam_channel::bounded(1);
+        std::thread::spawn(move || {
+            let _ = stopped_tx.send(waitpid(group, Some(WaitPidFlag::WUNTRACED)));
+        });
+        assert!(
+            matches!(
+                stopped_rx.recv_timeout(DEADLINE),
+                Ok(Ok(WaitStatus::Stopped(..)))
+            ),
+            "the group must be stopped before the pane closes"
+        );
+
+        let mut child_seen = None;
+        let outcome = teardown.hang_up(Some(child), Some(group), DEADLINE, || {
+            let _ = kill(child, Signal::SIGTERM);
+            child_seen = Some(child_reaped.recv_timeout(DEADLINE));
+        });
+
+        assert_eq!(outcome, HangupOutcome::Exited);
+        assert!(
+            matches!(child_seen, Some(Ok(_))),
+            "the child was not reaped while the line closed: {child_seen:?}"
+        );
+        let Ok((_, _)) = group_reaped.recv_timeout(DEADLINE) else {
+            panic!("the stopped group never ran its hangup trap");
+        };
+        assert!(marker.exists(), "the group's hangup trap must have run");
+        leftovers.disarm();
+        // Orphaned `sleep` processes keep both group ids alive, so the ids
+        // cannot have been reused.
+        let _ = killpg(group, Signal::SIGKILL);
+        let _ = killpg(child, Signal::SIGKILL);
+    }
+
     // The watcher reaps under the teardown lock, so while a pane closing
     // holds that lock, a child that has exited stays a zombie: its pid still
     // names it and cannot be given to another process. Reaping first and
@@ -1347,7 +1429,7 @@ mod hang_up_tests {
     // watching (kevent refuses to attach to the zombie and answers `ESRCH`),
     // and must leave it a zombie. A wait that hung here would leave the
     // watcher never reporting the exit. macOS only: the other platforms wait
-    // with `waitid`. Its coverage is pending the first macOS CI run.
+    // with `waitid`.
     #[cfg(target_os = "macos")]
     #[test]
     fn a_child_that_exited_before_the_wait_is_still_seen_and_left_a_zombie() {

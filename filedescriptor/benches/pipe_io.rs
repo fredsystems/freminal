@@ -14,7 +14,9 @@
 //! - `poll_read_4x4k` (Unix only) does the same loop but calls `poll` with no
 //!   timeout before each read, on the data pipe's read end and on the read end
 //!   of a second, idle pipe, as the PTY reader waits on the master and its wake
-//!   pipe. The difference between the two IDs is the per-read cost of the wait.
+//!   pipe. Each iteration does `CHUNKS` (4) polls and reads, so the difference
+//!   between the two IDs is the cost of four waits; the per-read cost is that
+//!   difference divided by `CHUNKS`.
 
 use std::hint::black_box;
 use std::io::{Read, Write};

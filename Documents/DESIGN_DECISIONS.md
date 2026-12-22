@@ -5186,11 +5186,12 @@ newline and `VEOF` when dropped, which submitted whatever was typed; that is gon
 master does not hang up the terminal, because the reader thread holds a cloned master in
 `read()`. So on close the writer thread sends `SIGHUP` then `SIGCONT` to the terminal's
 foreground process group (when it is not the child's own) and to the child, at once, because
-a leader such as `su` blocks `SIGHUP` and never exits. After a 5 s grace period a child still
-running gets `SIGKILL`. A child already reaped, or whose output reached EOF, is never
-signalled. Rejected: keeping the write, and removing it without signalling, which would leave
-the shell and its reader alive forever. Among peers, Alacritty and xterm do not escalate to
-`SIGKILL`; WezTerm does after about 200 ms.
+a leader such as `su` blocks `SIGHUP` and never exits. (Task 199 changed the order: the line is
+now hung up first and the signals follow; see "Wakeable PTY Reader and a Real Hangup".) After a 5 s
+grace period a child still running gets `SIGKILL`. A child already reaped, or whose output reached
+EOF, is never signalled. Rejected: keeping the write, and removing it without signalling, which
+would leave the shell and its reader alive forever. Among peers, Alacritty and xterm do not escalate
+to `SIGKILL`; WezTerm does after about 200 ms.
 
 The child watcher waits for the exit without reaping: with `waitid(WEXITED | WNOWAIT)` on Linux,
 Android and FreeBSD, and with a kqueue `EVFILT_PROC` / `NOTE_EXIT` watch on macOS (nix's `event`
@@ -5200,12 +5201,11 @@ signalled pid is running or a zombie and cannot have been reused. XNU refuses to
 as "already exited": only the watcher reaps, so the child is still a zombie. The wait's
 correctness rests on that answer. Were the registration to succeed and never fire for a zombie,
 the watcher would never report the exit: the pane would neither close nor hold, and the child
-would stay a zombie. The macOS CI test for a child that exited before the wait will cover it;
-its coverage is pending the first macOS CI run. A real `NOTE_EXIT` is accepted as well. The other
-BSDs, which have neither, keep reaping first. Kqueue is not used there because freminal has no CI
-on them (ruling R199.3). A child freminal hung up is logged at `debug` and other exits at `info`,
-using the exit status's own description, because portable-pty's raw status reports signal
-deaths as exit code 1.
+would stay a zombie. A macOS test covers a child that exited before the wait. A real `NOTE_EXIT`
+is accepted as well. The other BSDs, which have neither, keep reaping first. Kqueue is not used
+there because freminal has no CI on them (ruling R199.3). A child freminal hung up is logged at
+`debug` and other exits at `info`, using the exit status's own description, because
+portable-pty's raw status reports signal deaths as exit code 1.
 
 ## Wakeable PTY Reader and a Real Hangup (Task 199)
 
@@ -5227,13 +5227,17 @@ descriptor copy is gone before the writer's wait returns.
 Only then do Task 197's signals go out, and all of them are kept (R199.1). The kernel signals
 the session leader on the close, and the terminal's old foreground group once the leader exits;
 freminal repeats the signals. A leader that blocks `SIGHUP` (`su`) still needs freminal's
-foreground-group signal. Freminal sends nothing once the child is reaped, because it never
-signals a freed pid, and the foreground group (read before the close) is signalled only together
-with a child that is still unreaped. A leader that exits on the kernel's `SIGHUP` and is reaped
-first therefore skips that signal, and its foreground job relies on the kernel signalling the
-old foreground group at the leader's exit. That reliance is checked for Linux
-(`disassociate_ctty`), and for macOS only by the test of this case once it runs on macOS CI.
-`SIGKILL` reaches only freminal's own child.
+foreground-group signal. The kernels differ at the leader's exit: Linux sends the old foreground
+group `SIGHUP` and `SIGCONT` (`disassociate_ctty`), but macOS sends it only `SIGHUP`
+(`proc_exit` in XNU), and `SIGCONT` reaches only an orphaned group with a stopped member
+(`orphanpg`). A stopped foreground group that is not orphaned would therefore stay stopped if
+freminal skipped its signals once the leader was reaped. So the foreground group gets `SIGHUP`
+then `SIGCONT` whether or not the child is reaped, and only the signals aimed at the child's pid
+(including `SIGKILL`) are skipped after a reap, because a reap frees that pid. A group id cannot
+be handed out as a new pid while the group has members (XNU's `forkproc` checks
+`pghash_exists_locked`; Linux keeps the group's `struct pid`), and the child's pid does not pin
+the group's id, so signalling the group after a reap carries the exposure the group signal
+always had. `SIGKILL` reaches only freminal's own child.
 Before the hang-up the teardown marks the child as hung up, so an exit during the close is
 logged as one freminal caused. Signalling after the hangup means a child that writes in its
 `SIGHUP` handler gets `EIO` instead of blocking. That is why the reader no longer drains output
