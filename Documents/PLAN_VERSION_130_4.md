@@ -1167,7 +1167,8 @@ Carried in: 175.C10–C14 (194.4, 194.5), 104.C26 (cases 1 and 2: 194.4, 194.6),
   - **Approach:** use the left margin under DECOM, as `CarriageReturn` does.
   - **Verification:** `\e[?69h\e[3;6s\e[?6h\e[1;1Habcd\rX` puts `X` on column 3 (1-based), a
     test that fails first; NEL and LNM checked.
-  - **Status:** scheduled in this task, the review-fix round after 194.9's reviews.
+  - **Status:** fixed in 194.10 (`7883eae5`): CR, NEL and LNM's CR go to the left margin
+    under DECOM with DECLRMM.
 - **194.C4 — an image placed at a pending wrap gets no columns.**
   - **Surface:** 194.9 spec review (R13). `images.rs` starts a placement at
     `next_write_column()`, so at a pending wrap the image starts one column past the line and
