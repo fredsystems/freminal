@@ -791,6 +791,11 @@ Prohibitions: no change to `filedescriptor/src/`, no other bench.
 
 Stop: report the numbers and await review.
 
+Done (2026-12-21). `pipe_io/poll_read_4x4k` was added, Unix only. Three alternated pinned runs
+(`taskset -c 10 setarch -R`): `write_read_4x4k` took 1.82, 1.55 and 1.54 µs, and
+`poll_read_4x4k` took 3.65, 3.37 and 3.61 µs. The wait therefore adds 0.46–0.52 µs per read of
+up to 4 KiB.
+
 #### 199.2 — `portable-pty`: the reader exposes its descriptor
 
 Scope: `portable-pty/src/lib.rs`, `portable-pty/src/unix.rs`, `portable-pty/Cargo.toml`,
