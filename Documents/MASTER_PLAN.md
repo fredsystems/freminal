@@ -1010,7 +1010,7 @@ Update this section as tasks complete:
 | 145  | 2026-12-21 | 2026-12-22 | 145.1-145.10, C1-C14 (C2 next minor, C4 B.39, C8 R145.12, C13 to 181); PR #692 (`a7fccad7`)               |
 | 207  | 2026-12-21 | 2026-12-22 | 207.1-207.11 (C1 to 194, C3 to 213); merged via PR #691 (`a7f8e091`)                                      |
 | 216  | 2026-12-22 | 2026-12-22 | website PR #10 (`a824a598`)                                                                               |
-| 218  | 2026-12-22 |            | Activated 2026-12-22; R218.1 ruled (b): Task 219                                                          |
+| 218  | 2026-12-22 |            | 218.1-218.4; R218.1 ruled (b), Task 219; C1 to 219; PR pending                                            |
 
 ---
 

@@ -1004,6 +1004,10 @@ scripts' new form must be accepted end to end before the scripts emit it. Then 1
 
 #### 145 — Cross-lane notes
 
+- **Task 218 (Lane F):** the test-hermeticity follow-up to this task's marker tests; the
+  nix-darwin package build failed `bash_underscore_command_gets_c_and_its_exit_status` because
+  the host's `/etc/bashrc` reset `PATH`.
+
 - **Task 181 (next in Lane E):** 145.6 keeps each marker's emission in one named function per
   shell, so a redraw-on-reset hook can call the prompt-start function. Under Q145.4 (a), RIS
   clears the latch, and the redrawn prompt's `A` re-latches at once.
@@ -2635,7 +2639,9 @@ CI, `Nix package macos-latest` included.
 
 1. nixpkgs builds bash with `SYS_BASHRC="/etc/bashrc"`. An interactive bash started with
    `--rcfile` reads `/etc/bashrc` first (strace of nixpkgs bash 5.3: `/etc/bashrc`, then the
-   rcfile). bash's manual, INVOCATION: `--norc` is the only way to skip it short of POSIX mode.
+   rcfile). The file is the compile-time `SYS_BASHRC` build option, which the upstream manual
+   does not document (`/etc/bash.bashrc` on Debian); bash skips it under `--norc`, in POSIX
+   mode, and when invoked as `sh`.
 2. Nix builds on macOS have no filesystem sandbox by default, so the host's `/etc` is visible.
 3. nix-darwin's `/etc/bashrc` sources its set-environment, which assigns `PATH`, dropping the
    `<tmp>/bin` that `run_interactive_bash` prepended through the environment.
@@ -2657,19 +2663,25 @@ builders only because the package build has no zsh (skipped); a nix-darwin devel
 "Startup/Shutdown Files": "Commands are first read from /etc/zshenv; this cannot be
 overridden"; `NO_RCS` and `NO_GLOBAL_RCS` act only on the files after it).
 
-### Activation audit (2026-12-22, against `39a4d1f0`)
+### Audit (2026-12-22; final against `68871e8e`)
 
-| Test (helper)                                     | Startup files it reads                       | Depends on               | Fix           |
-| ------------------------------------------------- | -------------------------------------------- | ------------------------ | ------------- |
-| `marker_tests` bash, `run_interactive_bash`       | `/etc/bashrc` (`--rcfile -i`)                | `PATH` (`_build`), hooks | 218.1         |
-| `marker_tests` bash, `run_shell` / `bash_has_ps0` | none (`--norc --noprofile -c`, `-c`)         | —                        | none          |
-| `marker_tests` zsh, `run_shell`                   | `/etc/zshenv` (`-f -c`)                      | builtins only today      | 218.2         |
-| `marker_tests` fish, `run_shell`                  | none found (`--no-config`; strace: no reads) | —                        | confirm 218.2 |
-| `sudo_wrapper_tests` bash, `run_sudo_after`       | none (`--norc --noprofile -c`)               | `PATH` (fake `sudo`)     | none          |
-| `sudo_wrapper_tests` zsh, `run_sudo_after`        | `/etc/zshenv` (`-f -c`)                      | `PATH` (fake `sudo`)     | 218.2         |
-| `sudo_wrapper_tests` fish, `run_sudo_after`       | none found (`--no-config`)                   | `PATH` (fake `sudo`)     | confirm 218.2 |
-| `pane_teardown` bash `--norc --noprofile -i`      | none                                         | —                        | none          |
-| `pty.rs` `run_terminal` tests with `shell: None`  | not yet audited (default shell?)             | to audit                 | 218.2         |
+| Test (helper)                                    | Startup files it reads                        | Depends on                      | Fix                              |
+| ------------------------------------------------ | --------------------------------------------- | ------------------------------- | -------------------------------- |
+| `marker_tests` bash, `run_interactive_bash`      | system bashrc (`SYS_BASHRC`), then `--rcfile` | `PATH` (`_build`), prompt state | rcfile sets `PATH`, resets state |
+| `marker_tests` bash, `run_shell`, `bash_has_ps0` | `$BASH_ENV` only (`--norc -c`), removed       | builtins only                   | none                             |
+| `marker_tests` zsh, `run_shell`                  | global zshenv (`-f -c`)                       | builtins and functions only     | none; comment says why           |
+| `marker_tests` fish, `run_shell`                 | none (`--no-config`)                          | builtins only                   | none                             |
+| `sudo_wrapper_tests` bash, `run_sudo_with_host`  | `$BASH_ENV` only, now removed                 | `PATH` (fake `sudo`)            | env isolation, `PATH` in `-c`    |
+| `sudo_wrapper_tests` zsh, `run_sudo_with_host`   | global zshenv (`-f -c`)                       | `PATH` (fake `sudo`)            | `PATH` set first in `-c`         |
+| `sudo_wrapper_tests` fish, `run_sudo_with_host`  | none (`--no-config`)                          | `PATH` (fake `sudo`)            | `PATH` set first (uniformity)    |
+| `pty.rs` `run_terminal` tests (`shell: None`)    | none: they run `/bin/sh -c`, non-interactive  | inherited `PATH` for coreutils  | none                             |
+| `pane_teardown.rs` `/bin/sh -c` panes            | none                                          | —                               | none                             |
+| `pane_teardown.rs` `bash --norc --noprofile -i`  | none                                          | the test's own typed prompt     | none                             |
+
+zsh options a global zshenv sets (for example `KSH_ARRAYS`, `NO_UNSET`) persist under `-f`. The
+integration's functions run under `emulate -L zsh`, and no zsh test today depends on an option
+its top-level `setopt PROMPT_SUBST` line could meet; a test that does must reset it in its `-c`
+command, as the sudo helper does for `PATH`.
 
 **Maintainer ruling.**
 
@@ -2732,6 +2744,50 @@ verification, no commit (the task lead commits).
 - **218.4 — Record.** *Scope:* this section and Task 145's. A Done note here; in Task 145's
   section, a line that its test-hermeticity follow-up is Task 218.
 
+### Done (Task 218)
+
+- **218.1–218.3** in `87e94b7a`, review fixes in `68871e8e`. The interactive bash rcfile merges
+  stderr, runs the fake host file, sets `PATH`, then clears `PROMPT_COMMAND`, `PS0`, the DEBUG,
+  ERR and RETURN traps, `nounset`, `errexit`, `functrace`, `errtrace`, `posix`, `extdebug` and
+  aliases. The sudo helper sets `PATH` first in every shell's `-c` command and, like the marker
+  helpers, strips `BASH_ENV`, `ENV`, `POSIXLY_CORRECT`, `SHELLOPTS` and exported `BASH_FUNC_*`
+  functions. The shared helpers live in `freminal/src/shell_integration/test_shells.rs`;
+  `HostStartup::path` gives Task 219 the fake system file's path. `run_shell` has no host hook:
+  its tests run only builtins (see the table).
+- **Regression checks** (`bash_underscore_command_is_found_after_the_host_file_resets_path`,
+  `bash_host_prompt_state_does_not_leak_into_the_session`,
+  `wrapper_finds_sudo_after_the_host_file_resets_path`). Each fix reverted on its own makes one
+  fail: `PATH` gives `_build: command not found` / `D;127`; the sudo `PATH` line gives "command
+  not found: sudo" on bash, zsh and fish; each of `PROMPT_COMMAND`, `PS0`, the DEBUG and ERR
+  traps, `nounset`, `errexit` and the aliases shows its leak; `functrace` shows stray `C`
+  markers when both its reset and `shopt -u extdebug` (which also clears it) are removed.
+- **Verification.** The NixOS real-`/etc` reproduction passes (40/40), also with a hostile
+  `BASH_ENV` and an exported `BASH_FUNC_printf%%`; `cargo xtask test` 17884/17884; clippy,
+  `cargo machete`, fmt, `cargo xtask check-macos` and `nix build .#freminal` pass.
+
+### Cleanup entries (Task 218)
+
+- **218.C1 — A user `set -o functrace` (or `extdebug`) before the hooks breaks bash markers
+  (product).** *Surface:* the adversarial review of 218.3. With `functrace` on when the
+  integration installs its DEBUG trap, the trap fires inside functions and `PROMPT_COMMAND`
+  entries and emits stray `C` markers (observed: `C`, `A`, `B`, `D;3`, `C`, …). A user's
+  `~/.bashrc` (sourced by the script before the hooks) is enough. *Impact:* broken command
+  blocks for bash users with `set -T` or `extdebug`. *Approach:* the trap handler ignores
+  calls from inside functions (`FUNCNAME` depth), or the script records and clears `functrace`
+  around its own hooks; decide at activation, with marker tests for both settings.
+  *Scheduled:* Task 219 (Lane E, the same script's startup), as a subtask added at activation.
+
+### Review findings (Task 218)
+
+- **Spec review (`87e94b7a`).** R1 (system bashrc is a build option, not in the manual), R2
+  (`bash -c` reads `BASH_ENV`), R3 (fish variant hypothetical), R4 (broader reset, visible reset
+  errors), R5 (distro claim), R6 ("global zshenv") fixed in `68871e8e` and this section; R7 (zsh
+  option leakage) recorded under the table above.
+- **Adversarial review (`87e94b7a`).** R1 (sudo helper env isolation) and R5 (`BASH_FUNC_*`)
+  fixed in `68871e8e`; R2 (shell options) fixed there, its `functrace` part recorded as 218.C1;
+  R3 (`run_shell` host hook could not fail) resolved by removing it; R4 (records) this section;
+  R6 (`var_os`) and R7 (empty `PATH` component comment) fixed in `68871e8e`.
+
 **Verification (task).** As above, plus `cargo xtask check-macos` and `nix build .#freminal`
 (the sandboxed test suite); the NixOS guard reproduction passes; a spec review (bash, zsh and
 fish startup-file semantics) and an adversarial review, findings fixed or scheduled as
@@ -2764,6 +2820,9 @@ not read.
   interactive non-login one.
 - Avoiding double sourcing, both with dot files that source the system file and with system
   files that guard themselves.
+
+**Also at activation.** Cleanup entry 218.C1 (a user's `functrace` or `extdebug` breaks the
+bash markers) is added as a subtask: it lives in the same script's startup.
 
 **Depends on.** Task 218's host-startup hook (218.3): the marker tests point the
 integration's system-file step at the fake file, so they stay hermetic. Shell-script edits
