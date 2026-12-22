@@ -715,20 +715,31 @@ fn finish_before_pane_ends(emulator: &mut TerminalEmulator) {
     emulator.finish_deferred_output();
 }
 
-/// How long the drain after a child's exit waits for more output before it
-/// decides the output has ended.
+/// How long the drain after a child's exit waits for more output, once the
+/// output queued at its start is applied, before it decides the output has
+/// ended.
 const EXIT_DRAIN_IDLE: std::time::Duration = std::time::Duration::from_millis(200);
 
-/// The longest the drain after a child's exit runs in total. A background job
-/// that keeps the terminal open and writes more often than [`EXIT_DRAIN_IDLE`]
-/// would otherwise keep the drain going forever, and the pane would neither
-/// close nor hold.
+/// The longest the drain after a child's exit keeps taking output that arrives
+/// after the drain started. A background job that keeps the terminal open and
+/// writes more often than [`EXIT_DRAIN_IDLE`] would otherwise keep the drain
+/// going forever, and the pane would neither close nor hold. It does not limit
+/// the output already queued when the drain starts: that is applied in full,
+/// or the last lines of a held pane would go missing.
 const EXIT_DRAIN_TOTAL: std::time::Duration = std::time::Duration::from_secs(1);
 
-/// Apply the output still queued after the child exited, until none arrives
-/// for [`EXIT_DRAIN_IDLE`], the channel closes, or [`EXIT_DRAIN_TOTAL`] has
-/// passed since the drain started, whichever comes first.
+/// Apply the output after the child exited. Every read already queued when
+/// the drain starts is applied, with no time limit. Reads that arrive after
+/// that are applied until none arrives for [`EXIT_DRAIN_IDLE`], the channel
+/// closes, or [`EXIT_DRAIN_TOTAL`] has passed since the queued reads were
+/// done, whichever comes first.
 fn drain_after_child_exit(rx: &Receiver<PtyRead>, mut apply: impl FnMut(PtyRead)) {
+    for _ in 0..rx.len() {
+        match rx.try_recv() {
+            Ok(read) => apply(read),
+            Err(_) => break,
+        }
+    }
     let total_deadline = std::time::Instant::now() + EXIT_DRAIN_TOTAL;
     loop {
         let remaining = total_deadline.saturating_duration_since(std::time::Instant::now());
@@ -4180,6 +4191,45 @@ mod tests {
     #[test]
     fn a_job_that_keeps_writing_cannot_hold_the_drain_open_with_hold() {
         assert_a_steady_writer_cannot_hold_the_drain(PaneExitPolicy::Hold, PaneDeath::Held);
+    }
+
+    /// Everything queued when the drain starts is applied, even when applying
+    /// it takes longer than the total bound: the bound is for output that
+    /// arrives later.
+    #[test]
+    fn the_drain_applies_every_read_queued_when_it_starts() {
+        let (tx, rx) = unbounded::<PtyRead>();
+        let queued = 50;
+        for _ in 0..queued {
+            tx.send(pty_read("x")).unwrap();
+        }
+        let mut applied = 0;
+        drain_after_child_exit(&rx, |_| {
+            applied += 1;
+            // Simulated work: 50 reads at 30 ms outlast the 1 s total bound.
+            std::thread::sleep(std::time::Duration::from_millis(30));
+        });
+        assert_eq!(applied, queued);
+    }
+
+    /// A held pane keeps the last lines of a large backlog of output that was
+    /// queued when its child exited.
+    #[test]
+    fn a_held_pane_keeps_the_end_of_a_large_backlog() {
+        let h = exit_harness(PaneExitPolicy::Hold);
+        let filler = format!("{}\r\n", "x".repeat(78)).repeat(12);
+        for _ in 0..10_000 {
+            h.pty_read_tx.send(pty_read(&filler)).unwrap();
+        }
+        h.pty_read_tx.send(pty_read("ZZMARKER\r\n")).unwrap();
+        h.child_exit_tx.send(ChildExitStatus::Exited(0)).unwrap();
+
+        assert_eq!(h.pty_dead_rx.recv_timeout(EXIT_WAIT), Ok(PaneDeath::Held));
+        let text = visible_text(&h.arc_swap.load());
+        assert!(
+            text.contains("ZZMARKER"),
+            "the last output was lost: {text}"
+        );
     }
 
     fn pty_read(text: &str) -> PtyRead {

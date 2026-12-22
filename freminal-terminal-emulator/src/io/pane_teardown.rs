@@ -16,11 +16,11 @@
 //! or `disown -h`) then reads end of file and its writes fail with `EIO`, and
 //! the reader thread ends (see `reader_wake`).
 //!
-//! The kernel signals on that close: `SIGHUP` and `SIGCONT` to the session
-//! leader (POSIX, "General Terminal Interface", modem disconnect; Linux
-//! `tty_signal_session_leader`), and the same pair to the terminal's
-//! foreground process group once the leader exits (Linux
-//! `disassociate_ctty`). Freminal then repeats the signals itself, once the
+//! The kernel signals on that close: `SIGHUP` to the session leader (POSIX,
+//! "General Terminal Interface", modem disconnect). Linux also sends `SIGCONT`
+//! (`tty_signal_session_leader`); XNU's `ttymodem` sends only `SIGHUP`. On
+//! Linux the same pair goes to the terminal's foreground process group once
+//! the leader exits (`disassociate_ctty`). Freminal then repeats the signals itself, once the
 //! line is closed and only if the child is still not reaped: the foreground
 //! group first, when it is not the child's own, then the child. A leader such
 //! as `su` that blocks `SIGHUP` waits for that group and would never exit. A
@@ -254,13 +254,15 @@ impl ChildTeardown {
     /// lock, which leaves an instant in which a just-freed pid can be
     /// signalled.
     ///
-    /// The line close sends the kernel's own `SIGHUP` to the leader. A leader
-    /// that exits on it and is reaped before the signals go out skips
-    /// freminal's foreground-group signal. Such a job then relies on the
-    /// kernel signalling the terminal's old foreground group when the session
-    /// leader exits (Linux `disassociate_ctty`). Freminal does not signal a
-    /// group once its leader is reaped: the group id may by then belong to an
-    /// unrelated process.
+    /// The line close sends the kernel's own `SIGHUP` to the leader. Freminal
+    /// sends nothing once the child is reaped, because it never signals a freed
+    /// pid. The foreground group, read before the close, is signalled only
+    /// together with a child that is still unreaped. A leader that exits on the
+    /// kernel's `SIGHUP` and is reaped first therefore skips that signal, and
+    /// its foreground job relies on the kernel signalling the terminal's old
+    /// foreground group at the leader's exit. That reliance is checked for
+    /// Linux (`disassociate_ctty`), and for macOS only by the test of this
+    /// case once it runs on macOS CI.
     #[cfg(unix)]
     pub fn hang_up(
         &self,
@@ -338,7 +340,7 @@ fn wait_for_exit_without_reaping(child_pid: Option<u32>) -> bool {
 /// succeed and never fire for a zombie, the wait would hang: the watcher would
 /// never report the exit, so the pane would neither close nor hold and the
 /// child would stay a zombie. The macOS CI test for a child that exited before
-/// the wait covers this.
+/// the wait will cover this; its coverage is pending the first macOS CI run.
 #[cfg(target_os = "macos")]
 fn wait_for_exit_without_reaping(child_pid: Option<u32>) -> bool {
     use conv2::ValueFrom;
@@ -657,7 +659,10 @@ mod pane_close_tests {
     /// Kills a background job a test started, when dropped armed, so a failing
     /// test leaves nothing behind. If a test fails after the job exited by
     /// itself and its pid was reused, the kill reaches an unrelated process;
-    /// that small risk is accepted for tests.
+    /// that small risk is accepted for tests. The job's process group is
+    /// signalled as well: a job that leads a group of its own (under `set -m`)
+    /// has children that would otherwise outlive the test. For a job that is
+    /// not a group leader the group signal finds nothing.
     struct JobGuard(Option<nix::unistd::Pid>);
 
     impl JobGuard {
@@ -674,6 +679,7 @@ mod pane_close_tests {
     impl Drop for JobGuard {
         fn drop(&mut self) {
             if let Some(pid) = self.0 {
+                let _ = nix::sys::signal::killpg(pid, nix::sys::signal::Signal::SIGKILL);
                 let _ = nix::sys::signal::kill(pid, nix::sys::signal::Signal::SIGKILL);
             }
         }
@@ -817,7 +823,10 @@ mod pane_close_tests {
     // go out. The foreground job, in a process group of its own, then has to
     // get its `SIGHUP` either from freminal (leader not yet reaped) or from the
     // kernel, which signals the terminal's old foreground group when the
-    // session leader exits. Either way the job's trap runs and reports.
+    // session leader exits. Either way the job's trap runs and reports. The
+    // trap's first command ignores `SIGHUP`, so a second signal cannot run it
+    // again (a shell without a re-entry guard would reopen the report FIFO
+    // after the reader has gone and block there).
     #[test]
     fn a_foreground_job_is_hung_up_when_the_session_leader_exits_on_the_kernels_hangup() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -829,7 +838,8 @@ mod pane_close_tests {
         // `job=<pid>` (a group leader's pid is its group id) once its trap is
         // installed.
         let script = format!(
-            "set -m; /bin/sh -c \"trap 'printf hup > \\\"{report}\\\"; kill \\$!; exit 0' HUP; \
+            "set -m; /bin/sh -c \"onhup() {{ trap '' HUP; printf hup > \\\"{report}\\\"; \
+             kill \\$!; exit 0; }}; trap onhup HUP; \
              printf 'arm''ed job=%s\\\\n' \\$\\$; sleep 600 & wait \\$!\"; exit 0",
             report = report.display(),
         );
@@ -848,12 +858,7 @@ mod pane_close_tests {
         };
         job.disarm();
 
-        // The kernel and freminal can both signal the job when its leader is
-        // not reaped first, so the trap may report more than once.
-        assert!(
-            !text.is_empty() && text.replace("hup", "").is_empty(),
-            "the job reported something other than its hangup: {text:?}"
-        );
+        assert_eq!(text, "hup");
     }
 
     // A background job that keeps writing after its child exited must neither
@@ -1245,7 +1250,9 @@ mod hang_up_tests {
             marker.display()
         );
         // Its own group: the `sleep` outlives the shell the test ends, and the
-        // group is how the test reaches it.
+        // group is how the test reaches it. The own group is only for cleanup:
+        // the foreground argument is still `None`, so this checks the same
+        // thing as without it.
         let (pid, reaped) = spawn_ready(&script, true, &teardown, &mut leftovers);
 
         let mut reap_seen = None;
@@ -1334,7 +1341,7 @@ mod hang_up_tests {
     // watching (kevent refuses to attach to the zombie and answers `ESRCH`),
     // and must leave it a zombie. A wait that hung here would leave the
     // watcher never reporting the exit. macOS only: the other platforms wait
-    // with `waitid`.
+    // with `waitid`. Its coverage is pending the first macOS CI run.
     #[cfg(target_os = "macos")]
     #[test]
     fn a_child_that_exited_before_the_wait_is_still_seen_and_left_a_zombie() {

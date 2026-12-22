@@ -7,6 +7,8 @@ keep a usable terminal after its pane, tab or window closed, and a thread stayed
 on it. The terminal is now hung up as a real one is when its window closes: the job's reads
 return end of file and its writes fail. On macOS, closing a pane also can no longer signal a
 process that took over a just-ended child's process id. No error is logged any more when a
-program exits while a background job is still writing to its pane.
+program exits while a background job is still writing to its pane. A pane whose program exits
+while a background job keeps writing now closes or holds as configured, where before it could
+stay open indefinitely.
 """
 platforms = ["linux", "macos"]

@@ -1151,6 +1151,29 @@ forwards output unchanged.
   *Done:* the test uses `set -m`. Because the kernel and freminal can both signal the job, it
   accepts one or more reports. It cannot force the "reaped first" order without changing
   `hang_up`, so it proves the job is hung up either way.
+- **199.C8 — Second review round.** *Surface:* the fixes in `b36f77fd`. *Fix:*
+  - S1: the C7 test's trap can run twice. A second run then blocks forever opening the report
+    FIFO. Make `trap '' HUP` the trap's first command, assert exactly `"hup"`, and have the
+    guard kill the job's process group.
+  - S2: the 1 s cap can drop queued output from a held pane, so the last lines go missing above
+    `[process exited]`. Apply the reads already queued when the drain starts with no time
+    limit; the idle and total bounds apply only to later reads. Add a harness test with a
+    large backlog whose last read must reach the emulator.
+  - S3: the reason given for skipping the signals is wrong. freminal sends nothing once the
+    child is reaped. The foreground group is signalled only together with an unreaped child.
+    The reliance on the kernel is checked on Linux, and on macOS only by the C7 test on CI.
+  - S4: a changelog sentence for the bounded drain.
+  - N1: `ReaderOwner`'s fields become private, behind an accessor.
+  - N2: the stop test's wording ("very likely within it").
+  - N3: a note on the own-group spawn.
+  - N4: `SIGCONT` is Linux, not POSIX.
+  - N5: the macOS CI coverage is pending, not done.
+
+  *Verification:* the tests, 40 in-process runs of the emulator lib, and the full gates.
+  *Scheduled:* this task. *Done:* the trap is an `onhup` function whose first command is
+  `trap '' HUP`. The drain applies the `rx.len()` reads queued at its start, then the bounds.
+  The unit test failed on the old drain (34 of 50 applied). The harness backlog test passes
+  either way and stays as an end-to-end check.
 
 ---
 

@@ -88,15 +88,21 @@ pub struct ReaderWake {
 #[derive(Debug)]
 pub struct ReaderOwner<R> {
     /// The thread's copy of the master descriptor; dropped first.
-    pub(super) reader: R,
+    reader: R,
     /// The wake half; dropped after `reader`.
-    pub(super) wake: ReaderWake,
+    wake: ReaderWake,
 }
 
 impl<R> ReaderOwner<R> {
     /// Put the reader and its wake half under one owner.
     pub const fn new(reader: R, wake: ReaderWake) -> Self {
         Self { reader, wake }
+    }
+
+    /// Borrow the reader and the wake half. The owner keeps both, so neither
+    /// can be moved out and dropped in the wrong order.
+    pub const fn parts(&mut self) -> (&mut R, &ReaderWake) {
+        (&mut self.reader, &self.wake)
     }
 }
 
@@ -297,7 +303,7 @@ mod tests {
 
         // The reader half is still held, so `stop` must not return. There is
         // no event to wait for in a `stop` that is correct, so the test watches
-        // for a window: a `stop` that returns early does so within it, and a
+        // for a window: a `stop` that returns early very likely does so within it, and a
         // correct one never fails the test whatever the machine's load.
         assert_eq!(
             stopped_rx.recv_timeout(RETURN_WINDOW),

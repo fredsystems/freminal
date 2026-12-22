@@ -1302,7 +1302,7 @@ pub fn run_terminal(
             #[cfg(unix)]
             let mut owner = ReaderOwner::new(reader, wake);
             #[cfg(unix)]
-            let (reader, wake) = (&mut owner.reader, &owner.wake);
+            let (reader, wake) = owner.parts();
             #[cfg(unix)]
             let mut wait = initial_reader_wait(wake, &**reader);
             #[cfg(not(unix))]
