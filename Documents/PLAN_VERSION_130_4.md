@@ -556,6 +556,8 @@ through `nix develop . --command …`. Tests are written first and shown failing
   handler-level test that `OSC 7;kitty-shell-cwd://…` sets the cwd and logs no warn
   (`log_capture`).
 - **Stop if** the host rules seem to need to differ for the kitty scheme.
+- **Done (2026-12-21, `496d59d6`).** `Osc7Scheme`; verbatim kitty paths; table, Windows-style and
+  no-warn handler tests.
 
 ##### 145.2 — FTCS marker types and parser (`freminal-common`)
 
@@ -594,6 +596,8 @@ through `nix develop . --command …`. Tests are written first and shown failing
   `terminal_handler/osc.rs`: the same behaviour, with the handler dropping `Foreign` markers
   and passing a `Freminal` key's `aid` string to today's `fid`-keyed buffer API, so the suite
   stays green.
+- **Done (2026-12-21, `45300b66`).** As specified, plus `PromptKind::from_value`. The empty
+  `aid=` is treated as no `aid`.
 
 ##### 145.3 — Parse layer: consume `k`, `L`; program-status prompt signal
 
@@ -608,6 +612,8 @@ through `nix develop . --command …`. Tests are written first and shown failing
   `osc133_ftcs_plain_marker_silently_consumed`. Add: `k` sentinels make no output or warn;
   `A;k=s` does not fire `PromptStartSeen`; `program_status.rs` cases for `A;k=s` and `N`;
   re-read `an_untagged_prompt_start_*` against R145.1.
+- **Done (2026-12-21, `1fbdca75`).** `is_primary_prompt_start`; `k`, `L` and `Z` consumed with
+  no output (145.C3's code half); program-status tests for `k=s`, `k=c`, `N` and `k=i`.
 
 ##### 145.4 — Buffer: blocks keyed by origin and `aid`
 
@@ -628,6 +634,9 @@ through `nix develop . --command …`. Tests are written first and shown failing
 - **Tests:** nesting (inner `D` closes inner only; outer `D` closes both), same key reused
   after close, the aid-less foreign rule, removal, the eviction cap unchanged.
 - **Bench:** `buffer_row_bench` eviction benches must still compile and run.
+- **Done (2026-12-21, `9d461d82`).** As specified; `mark_*` now act on open blocks only. The
+  handler test `finish_by_correct_fid_only` became `finish_by_correct_key_only`, because
+  finishing an outer block now closes the blocks nested in it (R145.4).
 
 ##### 145.5 — Handler: latch, repeated markers, implicit close, the reset
 
@@ -676,6 +685,15 @@ through `nix develop . --command …`. Tests are written first and shown failing
     `FREMINAL_SHELL_INTEGRATION_VERSION` to `6`.
   - Clean room: written from this plan and the proposal, never from kitty's or Ghostty's GPL
     scripts.
+- **Also (from v0.13.2, entry 19.C9; maintainer, 2026-12-21):** fix two stale comments in the
+  same change, comment-only:
+  - the zsh header says the file is sourced after the user's zsh startup files have run; it
+    is sourced during zsh's first startup file, after only the user's own `.zshenv` and before
+    `.zprofile`, `.zshrc` and `.zlogin`;
+  - the guard comments in the bash and zsh scripts name "the persisted copy in
+    ~/.local/share/freminal". The scripts are synced to `shell_integration_dir()`
+    (`freminal-common/src/config.rs`); the comments describe its real locations, checked
+    against the code.
 - **Tests:** each shell's emitted bytes under a fake terminal (the existing
   `sudo_wrapper_tests.rs` pattern): the `aid` is present and constant across prompts, `D` is
   sent before the next `A`, and nothing contains `fid=`. Missing `zsh` or `fish` skips visibly.
