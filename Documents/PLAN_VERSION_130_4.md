@@ -57,7 +57,7 @@ code as it then exists.
 | C    | Parser and render  | 196 → 144 → 200                   | 200 waits for Lane A's 194                         |
 | D    | GUI and policy     | 203 → 202 → 201 → 214 → 215 → 180 | 180 last: it rewrites the strip                    |
 | E    | Shell integration  | 145 → 181 → 211                   | One editor for the shell scripts                   |
-| F    | Infrastructure     | 208, 209, 210, 216                | 209 before Lane D reaches 202; 208 with maintainer |
+| F    | Infrastructure     | 217, 208, 209, 210, 216           | 209 before Lane D reaches 202; 208 with maintainer |
 | —    | Maintainer         | 212                               | macOS run by the maintainer; no lane               |
 | —    | Blocked            | 105, 189                          | Windowing stack; see the stubs                     |
 
