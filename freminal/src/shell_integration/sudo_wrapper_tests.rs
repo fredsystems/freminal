@@ -19,42 +19,9 @@ use std::path::Path;
 use std::process::Command;
 
 use super::sync_to_disk;
+use super::test_shells::{HostStartup, TestShell, export_path, quote};
 
 const PRESERVED: &str = "[--preserve-env=TERMINFO]";
-
-#[derive(Clone, Copy, Debug)]
-enum TestShell {
-    Bash,
-    Zsh,
-    Fish,
-}
-
-impl TestShell {
-    const ALL: [Self; 3] = [Self::Bash, Self::Zsh, Self::Fish];
-
-    const fn program(self) -> &'static str {
-        match self {
-            Self::Bash => "bash",
-            Self::Zsh => "zsh",
-            Self::Fish => "fish",
-        }
-    }
-
-    const fn script(self) -> &'static str {
-        match self {
-            Self::Bash => "bash/freminal-init.bash",
-            Self::Zsh => "zsh/freminal-integration",
-            Self::Fish => "fish/vendor_conf.d/freminal.fish",
-        }
-    }
-
-    fn is_installed(self) -> bool {
-        Command::new(self.program())
-            .arg("--version")
-            .output()
-            .is_ok_and(|o| o.status.success())
-    }
-}
 
 /// The first executable file called `name` on `PATH`.
 fn find_on_path(name: &str) -> Option<std::path::PathBuf> {
@@ -76,10 +43,6 @@ const SUDO_ON: Env<'static> = Env {
     terminfo: Some("/pane/terminfo"),
 };
 
-fn quote(arg: &str) -> String {
-    format!("'{}'", arg.replace('\'', "'\\''"))
-}
-
 /// Source the integration under `shell`, run `sudo <args>` (optionally after
 /// `prelude`), and return the argv the fake `sudo` printed, as `[a] [b] ...`.
 fn run_sudo(shell: TestShell, env: &Env<'_>, prelude: &str, args: &[&str]) -> String {
@@ -89,6 +52,28 @@ fn run_sudo(shell: TestShell, env: &Env<'_>, prelude: &str, args: &[&str]) -> St
 /// As [`run_sudo`], with `postlude` run after sourcing and before `sudo`.
 fn run_sudo_after(
     shell: TestShell,
+    env: &Env<'_>,
+    prelude: &str,
+    postlude: &str,
+    args: &[&str],
+) -> String {
+    run_sudo_with_host(shell, HostStartup::Absent, env, prelude, postlude, args)
+}
+
+/// What a nix-darwin `/etc/bashrc` (through `set-environment`) does to a
+/// shell: replaces `PATH` with one that holds none of the test's fixtures.
+const fn path_reset_snippet(shell: TestShell) -> &'static str {
+    match shell {
+        TestShell::Bash | TestShell::Zsh => "PATH=@HOST_ETC@/empty-bin\nexport PATH\n",
+        TestShell::Fish => "set -gx PATH @HOST_ETC@/empty-bin\n",
+    }
+}
+
+/// As [`run_sudo_after`], with `host` run first in the shell's command, where
+/// the host's system startup file would have just finished.
+fn run_sudo_with_host(
+    shell: TestShell,
+    host: HostStartup<'_>,
     env: &Env<'_>,
     prelude: &str,
     postlude: &str,
@@ -125,8 +110,21 @@ fn run_sudo_after(
     } else {
         format!("source {}", quote(&script.display().to_string()))
     };
+    let host_line = host.install(shell, tmp.path());
+    let path = format!(
+        "{}:{}",
+        bin.display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    // zsh reads `/etc/zshenv` even under `-f` (zsh manual, "STARTUP/SHUTDOWN
+    // FILES": it "cannot be overridden"), and fish's `--no-config` ("Do not read
+    // configuration files") is the only thing keeping its files out; a host
+    // file may replace `PATH` and hide the fake `sudo`, so the command sets it
+    // again first.  Bash under `--norc` reads nothing, and does the same for
+    // uniformity.
+    let set_path = export_path(shell, &path);
     let command = format!(
-        "{prelude}\n{source}\n{postlude}\nsudo {}",
+        "{host_line}\n{set_path}\n{prelude}\n{source}\n{postlude}\nsudo {}",
         quoted_args.join(" ")
     );
 
@@ -136,12 +134,7 @@ fn run_sudo_after(
         TestShell::Zsh => cmd.args(["-f", "-c", &command]),
         TestShell::Fish => cmd.args(["--no-config", "-c", &command]),
     };
-    let path = format!(
-        "{}:{}",
-        bin.display(),
-        std::env::var("PATH").unwrap_or_default()
-    );
-    cmd.env("PATH", path)
+    cmd.env("PATH", &path)
         .env("HOME", &home)
         .env("XDG_CONFIG_HOME", home.join(".config"))
         .env("XDG_DATA_HOME", home.join(".local/share"))
@@ -233,6 +226,18 @@ fn expect_argv(shell: TestShell, args: &[&str], flag_added: bool) {
         expected,
         "{shell:?}: sudo {args:?}"
     );
+}
+
+#[test]
+fn wrapper_finds_sudo_after_the_host_file_resets_path() {
+    for_each_shell(|shell| {
+        let host = HostStartup::File(path_reset_snippet(shell));
+        assert_eq!(
+            run_sudo_with_host(shell, host, &SUDO_ON, "", "", &["ls"]),
+            preserved("[ls]"),
+            "{shell:?}"
+        );
+    });
 }
 
 #[test]

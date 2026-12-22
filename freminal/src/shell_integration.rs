@@ -151,6 +151,10 @@ mod marker_tests;
 mod sudo_wrapper_tests;
 
 #[cfg(test)]
+#[cfg(unix)]
+mod test_shells;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 

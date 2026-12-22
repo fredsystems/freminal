@@ -18,38 +18,7 @@
 use std::process::Command;
 
 use super::sync_to_disk;
-
-#[derive(Clone, Copy, Debug)]
-enum TestShell {
-    Bash,
-    Zsh,
-    Fish,
-}
-
-impl TestShell {
-    const fn program(self) -> &'static str {
-        match self {
-            Self::Bash => "bash",
-            Self::Zsh => "zsh",
-            Self::Fish => "fish",
-        }
-    }
-
-    const fn script(self) -> &'static str {
-        match self {
-            Self::Bash => "bash/freminal-init.bash",
-            Self::Zsh => "zsh/freminal-integration",
-            Self::Fish => "fish/vendor_conf.d/freminal.fish",
-        }
-    }
-
-    fn is_installed(self) -> bool {
-        Command::new(self.program())
-            .arg("--version")
-            .output()
-            .is_ok_and(|o| o.status.success())
-    }
-}
+use super::test_shells::{HostStartup, TestShell, export_path, quote};
 
 /// Removes what would change how a test shell starts or behaves: `bash -c`
 /// reads `$BASH_ENV` even with `--norc`, and bash in POSIX mode
@@ -61,12 +30,34 @@ fn isolate_shell_env(cmd: &mut Command) -> &mut Command {
         .env_remove("SHELLOPTS")
 }
 
-fn quote(arg: &str) -> String {
-    format!("'{}'", arg.replace('\'', "'\\''"))
-}
+/// A hostile host file for an interactive bash: a nix-darwin `/etc/bashrc`
+/// (through `set-environment`) replaces `PATH` with one that holds none of the
+/// test's fixtures, and a distro one also installs a prompt hook, `PS0` and a
+/// DEBUG trap.
+const HOSTILE_BASH_RC: &str = "\
+PATH=@HOST_ETC@/empty-bin
+export PATH
+host_hook() { printf 'HOSTHOOK\\n'; }
+PROMPT_COMMAND=host_hook
+PS0='<host-ps0>'
+# Silent until the test arms it, so only a trap that outlives the rcfile's own
+# reset prints.
+trap '[ -z \"$HOSTTRAP_ARMED\" ] || printf \"HOSTTRAP\\n\"' DEBUG
+";
 
 /// Source the integration under `shell`, run `body`, and return stdout.
 fn run_shell(shell: TestShell, before_source: &str, body: &str) -> String {
+    run_shell_with_host(shell, HostStartup::Absent, before_source, body)
+}
+
+/// As [`run_shell`], with `host` run first in the shell's command, where the
+/// host's system startup file would have just finished.
+fn run_shell_with_host(
+    shell: TestShell,
+    host: HostStartup<'_>,
+    before_source: &str,
+    body: &str,
+) -> String {
     let tmp = freminal_common::test_temp::tempdir().expect("tempdir");
     let resources = tmp.path().join("resources");
     assert!(!sync_to_disk(&resources).has_errors());
@@ -79,7 +70,15 @@ fn run_shell(shell: TestShell, before_source: &str, body: &str) -> String {
         TestShell::Bash | TestShell::Zsh => format!(". {script}"),
         TestShell::Fish => format!("source {script}"),
     };
-    let command = format!("{before_source}\n{source}\n{body}\n");
+    let host_line = host.install(shell, tmp.path());
+    let path = std::env::var("PATH").unwrap_or_default();
+    // zsh reads `/etc/zshenv` even under `-f` (zsh manual, "STARTUP/SHUTDOWN
+    // FILES": it "cannot be overridden"), and fish's `--no-config` ("Do not read
+    // configuration files") is the only thing keeping its files out; a host
+    // file may replace `PATH`, so the command sets it again first.  Bash under
+    // `--norc` reads nothing, and does the same for uniformity.
+    let set_path = export_path(shell, &path);
+    let command = format!("{host_line}\n{set_path}\n{before_source}\n{source}\n{body}\n");
 
     let mut cmd = Command::new(shell.program());
     match shell {
@@ -87,7 +86,8 @@ fn run_shell(shell: TestShell, before_source: &str, body: &str) -> String {
         TestShell::Zsh => cmd.args(["-f", "-c", &command]),
         TestShell::Fish => cmd.args(["--no-config", "-c", &command]),
     };
-    cmd.env("HOME", &home)
+    cmd.env("PATH", &path)
+        .env("HOME", &home)
         .env("XDG_CONFIG_HOME", home.join(".config"))
         .env("XDG_DATA_HOME", home.join(".local/share"))
         .env("TERM_PROGRAM", "freminal")
@@ -164,6 +164,17 @@ fn collapse_redraws(payloads: Vec<String>) -> Vec<String> {
 /// that exits 3 is on `PATH`.  Output is stdout and stderr merged in order, so
 /// the prompt (stderr) and the markers around it keep their order.
 fn run_interactive_bash(before: &str, after: &str, input: &str) -> String {
+    run_interactive_bash_with_host(HostStartup::Absent, before, after, input)
+}
+
+/// As [`run_interactive_bash`], with `host` run first in the rcfile, where an
+/// interactive bash has just finished the system `/etc/bashrc`.
+fn run_interactive_bash_with_host(
+    host: HostStartup<'_>,
+    before: &str,
+    after: &str,
+    input: &str,
+) -> String {
     use std::io::Write;
     use std::process::Stdio;
 
@@ -198,17 +209,25 @@ fn run_interactive_bash(before: &str, after: &str, input: &str) -> String {
             .to_string(),
     );
     let rcfile = tmp.path().join("rcfile");
-    std::fs::write(
-        &rcfile,
-        format!("exec 2>&1\n{before}\n. {script}\n{after}\nprintf '\\nPID:%s\\n' \"$$\"\n"),
-    )
-    .expect("write rcfile");
-
+    let host_line = host.install(TestShell::Bash, tmp.path());
     let mut path = std::ffi::OsString::from(&bin);
     if let Some(existing) = std::env::var_os("PATH") {
         path.push(":");
         path.push(existing);
     }
+    let path_text = quote(&path.to_string_lossy());
+    // An interactive bash reads the system `/etc/bashrc` before `--rcfile` (the
+    // bash manual, "Bash Startup Files"), and a host's file may replace `PATH`
+    // (nix-darwin's does) or leave prompt hooks and a DEBUG trap behind.  So
+    // the rcfile sets `PATH` and clears the prompt state itself, before the
+    // integration is sourced.
+    std::fs::write(
+        &rcfile,
+        format!(
+            "{host_line}\nexport PATH={path_text}\nunset PROMPT_COMMAND PS0\ntrap - DEBUG\nexec 2>&1\n{before}\n. {script}\n{after}\nprintf '\\nPID:%s\\n' \"$$\"\n"
+        ),
+    )
+    .expect("write rcfile");
     let mut command = Command::new(TestShell::Bash.program());
     command
         .arg("--rcfile")
@@ -255,6 +274,74 @@ fn bash_underscore_command_gets_c_and_its_exit_status() {
         ],
         "unexpected markers in {output:?}"
     );
+}
+
+/// A system `/etc/bashrc` that replaces `PATH` must not hide the test's
+/// fixtures: `_build` is still found and still gets its `C` and exit status.
+#[test]
+fn bash_underscore_command_is_found_after_the_host_file_resets_path() {
+    let shell = TestShell::Bash;
+    if !shell.is_installed() {
+        eprintln!("SKIP: bash is not installed");
+        return;
+    }
+    let output = run_interactive_bash_with_host(
+        HostStartup::File(HOSTILE_BASH_RC),
+        "PS1='P> '",
+        "",
+        "_build\n",
+    );
+    let aid = format!("aid=freminal-{}", reported_pid(&output));
+    assert_eq!(
+        collapse_redraws(osc133_payloads(&output)),
+        vec![
+            format!("A;{aid}"),
+            format!("B;{aid}"),
+            format!("C;{aid}"),
+            format!("D;3;{aid}"),
+            format!("A;{aid}"),
+            format!("B;{aid}"),
+        ],
+        "unexpected markers in {output:?}"
+    );
+}
+
+/// The prompt hook, `PS0` and DEBUG trap a system `/etc/bashrc` leaves behind
+/// must not reach the session: the markers match those of a bare bash.
+#[test]
+fn bash_host_prompt_state_does_not_leak_into_the_session() {
+    let shell = TestShell::Bash;
+    if !shell.is_installed() {
+        eprintln!("SKIP: bash is not installed");
+        return;
+    }
+    let output = run_interactive_bash_with_host(
+        HostStartup::File(HOSTILE_BASH_RC),
+        "HOSTTRAP_ARMED=1",
+        "PS1='P> '",
+        "true\n",
+    );
+    let aid = format!("aid=freminal-{}", reported_pid(&output));
+    assert_eq!(
+        collapse_redraws(osc133_payloads(&output)),
+        vec![
+            format!("A;{aid}"),
+            format!("B;{aid}"),
+            format!("C;{aid}"),
+            format!("D;0;{aid}"),
+            format!("A;{aid}"),
+            format!("B;{aid}"),
+        ],
+        "unexpected markers in {output:?}"
+    );
+    // A submitted line is what expands `PS0` and fires the DEBUG trap, and a
+    // second prompt is what runs `PROMPT_COMMAND`.
+    for leaked in ["HOSTHOOK", "<host-ps0>", "HOSTTRAP"] {
+        assert!(
+            !output.contains(leaked),
+            "{leaked} leaked from the host file into {output:?}"
+        );
+    }
 }
 
 /// `PROMPT_COMMAND` entries that run before the integration's hook after an
