@@ -185,8 +185,11 @@ impl DirtyFrame {
         cache.previous_cursor_pos = snap.cursor_pos;
         cache.previous_cursor_appearance = appearance;
         cache.previous_cursor_colors = snap.cursor_colors;
-        cache.last_rebuild_cursor_colors =
-            Some(CursorImageColors::of(snap.theme, snap.cursor_colors));
+        cache.last_rebuild_cursor_colors = Some(CursorImageColors::of(
+            snap.theme,
+            &snap.resolved_colors,
+            snap.cursor_colors,
+        ));
         cache.previous_text_blink_slow_visible = true;
         cache.previous_text_blink_fast_visible = true;
 
@@ -239,6 +242,7 @@ impl DirtyFrame {
                 appearance: solid_cursor(),
                 extra_follow_appearance: solid_cursor(),
                 extra_text: super::extra_cursors::TextOverrideChange::Unchanged,
+                cursor_text: super::extra_cursors::TextOverrideChange::Unchanged,
                 focus: CursorFocus::Focused,
                 trail_enabled: false,
                 trail_duration: Duration::from_secs(10),
@@ -307,6 +311,7 @@ mod tests {
                 appearance: solid_cursor(),
                 extra_follow_appearance: solid_cursor(),
                 extra_text: super::super::extra_cursors::TextOverrideChange::Unchanged,
+                cursor_text: super::super::extra_cursors::TextOverrideChange::Unchanged,
                 focus: CursorFocus::Focused,
                 trail_enabled: false,
                 trail_duration: Duration::from_secs(10),

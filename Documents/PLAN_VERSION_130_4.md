@@ -618,6 +618,27 @@ fields, shared by `ResolvedColors::resolve` and `ColorState`'s invalidation so a
 
 #### 144.7 — Rendering the cursor, cursor-text and selection colours
 
+**Done (2026-12-22).**
+
+- **Damage classification (`freminal-damage-model`), BOUNDABLE-NOW.** The trigger is a change
+  in the main cursor's text recolour as drawn: `None`, or (cell, resolved colour), compared
+  with the last drawn frame. It is set only while a solid block cursor is visible.
+  - It is bounded to the rows of the old and new recoloured cells, and is never `Full`.
+  - When neither row is on screen (scrolled back or folded), `empty_bounded_fallback` gives
+    `Unchanged`, because no pixel changed (144.C2).
+  - Per pane, an unfocused (hollow), hidden or blink-off cursor recolours nothing and keeps the
+    cursor-only path, so an inactive pane never fans out. A test covers it.
+  - Its rows go through `build_bounded_damage` into `PaneFrameDamage::Region` and the shared
+    `PresentRegion`, so one region serves clip, clear and present.
+  - No mouse-cursor (`cursor_icon`) writer was added.
+- **Dynamic cursor colour:** computed from the snapshot on every frame, the cursor-only path
+  included, using the same cell rule as the OSC 12 reply.
+- **Selection:** a fixed colour keeps one quad per row; a cell-relative colour splits per run.
+- **Byte-identical default:** a test shows that a `Default` cursor-text setting leaves every
+  instance buffer identical to a build without it.
+- **Files outside the listed scope:** `vertex/block_glyphs.rs` (selection text colour) and the
+  visibility of `frame_dirty/extra_cursors.rs` `RowCellColors`.
+
 - **Scope:** `freminal/src/gui/renderer/vertex.rs`, `gui/colors.rs`,
   `gui/renderer/image_palette.rs`, `gui/terminal/widget.rs` (cursor params), `gui/frame_dirty.rs`.
 - **What:**
@@ -683,6 +704,14 @@ fields, shared by `ResolvedColors::resolve` and `ColorState`'s invalidation so a
   - **Verification:** the pending-wrap tests in `color_control.rs`, re-pinned against Task 194.
   - **Home:** this task's merge of `main` (by the orchestrator), before the PR. Flagged in the
     final report.
+- **144.C2 — empty text-override damage forced the whole window `Full`.**
+  - **Found:** in the damage review of 144.6. This predates the task for the extra cursors.
+  - **Impact:** a bounded rebuild whose only sources were text-override rows that are not on
+    screen fell back to pane `Full`. That forced every sibling pane to fully repaint.
+  - **Fix:** `empty_bounded_fallback` returns `Unchanged` when search or text overrides are the
+    only sources.
+  - **Verification:** its 32-combination unit test.
+  - **Status:** fixed in 144.7.
 
 ## Task 225 — Transparent Background Colours at Their Own Opacity (stub, v0.13.4)
 

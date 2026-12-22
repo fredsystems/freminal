@@ -5,7 +5,7 @@
 
 use conv2::ConvUtil;
 use egui::Color32;
-use freminal_common::colors::{ColorSetting, ResolvedColors, TerminalColor};
+use freminal_common::colors::{CellRelativeColor, ColorSetting, ResolvedColors, TerminalColor};
 use freminal_common::themes::ThemePalette;
 
 /// Convert an `(r, g, b)` tuple to a `Color32`.
@@ -16,7 +16,7 @@ pub const fn rgb_to_color32(rgb: (u8, u8, u8)) -> Color32 {
 
 /// Convert an `(r, g, b)` tuple to `[f32; 4]` RGBA with alpha 1.0.
 #[must_use]
-const fn rgb_to_f32(rgb: (u8, u8, u8)) -> [f32; 4] {
+pub(crate) const fn rgb_to_f32(rgb: (u8, u8, u8)) -> [f32; 4] {
     [
         rgb.0 as f32 / 255.0,
         rgb.1 as f32 / 255.0,
@@ -53,12 +53,51 @@ pub const fn selection_fg_f(colors: &ResolvedColors) -> [f32; 4] {
 
 /// Cursor color as `[f32; 4]`: the explicit colour when the cursor is
 /// [`ColorSetting::Fixed`], else the active theme's cursor colour.
+///
+/// A [`ColorSetting::Dynamic`] cursor takes its colour from the cell it is on,
+/// which this function has no access to; it shows the theme colour here. The
+/// main cursor does not go through this for `Dynamic`: it reads its cell
+/// (`frame_dirty::main_cursor_color`).
 #[must_use]
 pub const fn cursor_f(theme: &ThemePalette, cursor: ColorSetting) -> [f32; 4] {
     match cursor {
         ColorSetting::Fixed(rgb) => rgb_to_f32(rgb),
-        // TODO(144): a dynamic cursor takes the cell's foreground
         ColorSetting::Default | ColorSetting::Dynamic => rgb_to_f32(theme.cursor),
+    }
+}
+
+/// Selection background for one cell.
+///
+/// `cell_foreground` and `cell_background` are the cell's effective colours,
+/// SGR 7 and DECSCNM composed. An explicit selection colour wins; a
+/// cell-relative one takes the cell's own foreground or background, which is
+/// reverse video.
+#[must_use]
+pub const fn selection_bg_cell_f(
+    colors: &ResolvedColors,
+    cell_foreground: (u8, u8, u8),
+    cell_background: (u8, u8, u8),
+) -> [f32; 4] {
+    rgb_to_f32(
+        colors
+            .selection_background
+            .resolve(cell_foreground, cell_background),
+    )
+}
+
+/// Text colour of a selected glyph: the explicit selection foreground, or the
+/// glyph's own `cell_foreground` / the cell's background (`cell_background`,
+/// evaluated only then) when the setting is cell-relative.
+#[must_use]
+pub fn selection_text_f(
+    colors: &ResolvedColors,
+    cell_foreground: [f32; 4],
+    cell_background: impl FnOnce() -> [f32; 4],
+) -> [f32; 4] {
+    match colors.selection_foreground {
+        CellRelativeColor::Fixed(rgb) => rgb_to_f32(rgb),
+        CellRelativeColor::CellForeground => cell_foreground,
+        CellRelativeColor::CellBackground => cell_background(),
     }
 }
 
@@ -84,6 +123,10 @@ pub const fn search_current_bg_f() -> [f32; 4] {
 
 /// Background tint for the OSC 133 command block currently under the
 /// mouse cursor, as `[f32; 4]`.
+///
+/// A tint over whole rows has no single cell to take a cell-relative
+/// selection colour from, so it resolves one against the pane's default
+/// foreground and background.
 ///
 /// Derived from the resolved selection color at reduced alpha (≈25%) so
 /// the hover indicator is visually distinct from a real selection while

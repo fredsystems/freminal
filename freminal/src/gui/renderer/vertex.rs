@@ -22,7 +22,7 @@ use super::super::{
     atlas::{AtlasEntry, GlyphAtlas, GlyphKey},
     colors::{
         command_block_hover_bg_f, internal_color_to_gl, internal_color_to_gl_core,
-        search_current_bg_f, search_match_bg_f, selection_bg_f, selection_fg_f,
+        search_current_bg_f, search_match_bg_f, selection_bg_cell_f, selection_text_f,
     },
     font_manager::FontManager,
     shaping::{ShapedGlyph, ShapedLine},
@@ -342,6 +342,24 @@ impl ExtraCursorTextOverrides {
     #[must_use]
     pub fn runs(&self) -> &[ExtraCursorTextRun] {
         &self.runs
+    }
+
+    /// These overrides plus `run`, unless a run already on its row covers any
+    /// of its columns, in which case the existing run wins: the main cursor's
+    /// text colour yields to an extra cursor drawn over the same cell, which
+    /// is painted after it.
+    #[must_use]
+    pub fn with_run_unless_covered(&self, run: ExtraCursorTextRun) -> Self {
+        let covered = self
+            .row_runs(run.row)
+            .iter()
+            .any(|other| other.left <= run.right && run.left <= other.right);
+        if covered {
+            return self.clone();
+        }
+        let mut runs = self.runs.clone();
+        runs.push(run);
+        Self::new(runs)
     }
 
     /// The runs on screen row `row`.
@@ -935,9 +953,6 @@ pub fn build_background_instances(
 
     // --- Selection highlight quads (rendered after search so selection is topmost) ---
     if let Some((sel_start_col, sel_start_row, sel_end_col, sel_end_row)) = selection {
-        let cw = gl_f32_u32(cell_width);
-        let ch = gl_f32_u32(cell_height);
-
         // For block selections the same column span applies to every row.
         let block_col_begin = sel_start_col.min(sel_end_col);
         let block_col_end = sel_start_col.max(sel_end_col);
@@ -974,13 +989,7 @@ pub fn build_background_instances(
                 continue;
             }
 
-            let row_scale = x_scale(line.line_width);
-            let x0 = gl_f32(col_begin) * cw * row_scale;
-            let x1 = gl_f32(col_end + 1) * cw * row_scale;
-            let y0 = gl_f32(row) * ch;
-            let y1 = y0 + ch;
-
-            push_quad(deco, x0, y0, x1, y1, selection_bg_f(colors));
+            push_selection_span(deco, frame, (line, row), (col_begin, col_end));
         }
     }
 
@@ -1033,17 +1042,83 @@ pub fn build_cursor_verts_only(
 /// the loop over the rows must not grow around it.
 #[inline(never)]
 fn push_selected_block_quads(deco: &mut Vec<f32>, frame: &BackgroundFrame<'_>) {
-    let cw = gl_f32_u32(frame.cell_width);
-    let ch = gl_f32_u32(frame.cell_height);
     for slice in frame.selected_blocks {
         let Some(line) = frame.shaped_lines.get(slice.row) else {
             continue;
         };
-        let row_scale = x_scale(line.line_width);
-        let x0 = gl_f32(slice.col_begin) * cw * row_scale;
-        let x1 = gl_f32(slice.col_end + 1) * cw * row_scale;
-        let y0 = gl_f32(slice.row) * ch;
-        push_quad(deco, x0, y0, x1, y0 + ch, selection_bg_f(frame.colors));
+        push_selection_span(
+            deco,
+            frame,
+            (line, slice.row),
+            (slice.col_begin, slice.col_end),
+        );
+    }
+}
+
+/// Append the selection highlight of columns `col_begin..=col_end` of `line`
+/// on screen row `row`.
+///
+/// With an explicit selection background (the default) this is one quad over
+/// the whole span, exactly as ever. With a cell-relative one (kitty's
+/// "dynamic" selection colour) each run of cells takes its own effective
+/// foreground or background, SGR 7 and DECSCNM composed, so the highlight is
+/// reverse video; columns no run covers are default cells and take the default
+/// cell's colours. The cell-relative walk runs only for a selected row of a
+/// pane that asked for it, never for an ordinary frame.
+fn push_selection_span(
+    deco: &mut Vec<f32>,
+    frame: &BackgroundFrame<'_>,
+    (line, row): (&ShapedLine, usize),
+    (col_begin, col_end): (usize, usize),
+) {
+    let colors = frame.colors;
+    let cw = gl_f32_u32(frame.cell_width) * x_scale(line.line_width);
+    let ch = gl_f32_u32(frame.cell_height);
+    let y0 = gl_f32(row) * ch;
+    let mut span = |from: usize, to: usize, color: [f32; 4]| {
+        push_quad(
+            deco,
+            gl_f32(from) * cw,
+            y0,
+            gl_f32(to + 1) * cw,
+            y0 + ch,
+            color,
+        );
+    };
+
+    if let freminal_common::colors::CellRelativeColor::Fixed(rgb) = colors.selection_background {
+        span(col_begin, col_end, crate::gui::colors::rgb_to_f32(rgb));
+        return;
+    }
+
+    let inversion = frame.screen_inversion;
+    let cell_rgb = |cell: &freminal_common::buffer_states::cursor::StateColors| {
+        selection_bg_cell_f(
+            colors,
+            colors.rgb(effective_fg(cell, inversion)),
+            colors.rgb(effective_bg(cell, inversion)),
+        )
+    };
+    let default_cell = freminal_common::buffer_states::cursor::StateColors::default();
+    let mut next = col_begin;
+    for run in &line.runs {
+        let run_end = run.col_start + run_col_count(run);
+        if run_end <= next {
+            continue;
+        }
+        if run.col_start > col_end {
+            break;
+        }
+        let from = run.col_start.max(next);
+        let to = (run_end - 1).min(col_end);
+        if from > next {
+            span(next, from - 1, cell_rgb(&default_cell));
+        }
+        span(from, to, cell_rgb(&run.colors));
+        next = to + 1;
+    }
+    if next <= col_end {
+        span(next, col_end, cell_rgb(&default_cell));
     }
 }
 
@@ -1217,7 +1292,9 @@ fn build_foreground_pass(
                             opts.selected_blocks,
                         ) =>
                     {
-                        selection_fg_f(colors)
+                        selection_text_f(colors, normal_fg, || {
+                            cell_effective_bg_undimmed(&run.colors, opts.screen_inversion, colors)
+                        })
                     }
                     None => normal_fg,
                 };
@@ -1992,14 +2069,15 @@ mod tests {
     use freminal_common::config::Config;
     use freminal_common::themes::{self, ThemePalette};
 
-    use crate::gui::colors::cursor_f;
+    use crate::gui::colors::{cursor_f, selection_bg_f, selection_fg_f};
     use crate::gui::font_manager::FontManager;
     use crate::gui::ligature_shaping::LigatureShaping;
     use crate::gui::shaping::{ShapedGlyph, ShapedLine, ShapedRun, VisibleContent, VisibleRowKeys};
     use freminal_common::buffer_states::cursor::{ReverseVideo, StateColors};
     use freminal_common::buffer_states::fonts::FontWeight;
     use freminal_common::colors::{
-        ColorPalette, ColorSetting, DynamicColorOverrides, DynamicColorSlot, TerminalColor,
+        CellRelativeColor, ColorPalette, ColorSetting, DynamicColorOverrides, DynamicColorSlot,
+        TerminalColor,
     };
 
     /// Resolved colours for the Catppuccin Mocha theme with no OSC 4 /
@@ -3770,6 +3848,53 @@ mod tests {
         assert_eq!(none, with_empty);
     }
 
+    /// The main cursor's text colour is a one-cell override (the cursor's
+    /// column, either half of a wide glyph): only that glyph changes colour,
+    /// and the overrides built with and without it differ in nothing else.
+    #[test]
+    fn a_main_cursor_text_run_recolours_only_its_cell() {
+        use freminal_common::colors::TerminalColor;
+        let tag = colored_tag(TerminalColor::Red, TerminalColor::Blue, false);
+        let plain = abc_instances(tag.clone(), &FgRenderOptions::all_visible(None));
+        let fixed = [0.4, 0.5, 0.6, 1.0];
+        let base = ExtraCursorTextOverrides::default();
+        let overrides =
+            base.with_run_unless_covered(text_run(0, 1, 1, ExtraCursorTextColor::Color(fixed)));
+        let got = abc_instances(
+            tag,
+            &FgRenderOptions {
+                extra_text: Some(&overrides),
+                ..FgRenderOptions::all_visible(None)
+            },
+        );
+        assert_eq!(got.len(), plain.len());
+        assert_eq!(glyph_color(&got, 0), glyph_color(&plain, 0));
+        assert_eq!(glyph_color(&got, 1), fixed);
+        assert_eq!(glyph_color(&got, 2), glyph_color(&plain, 2));
+    }
+
+    /// The main cursor's text run yields to an extra cursor's on the same
+    /// cell, and an uncovered run is added in order.
+    #[test]
+    fn a_main_cursor_text_run_yields_to_an_extra_on_the_same_cell() {
+        let extra = ExtraCursorTextOverrides::new(vec![text_run(
+            2,
+            3,
+            4,
+            ExtraCursorTextColor::CellBackground,
+        )]);
+        let main = text_run(2, 4, 4, ExtraCursorTextColor::Color([0.1, 0.1, 0.1, 1.0]));
+        assert_eq!(
+            extra.with_run_unless_covered(main),
+            extra,
+            "covered: unchanged"
+        );
+        let elsewhere = text_run(2, 6, 6, ExtraCursorTextColor::Color([0.1, 0.1, 0.1, 1.0]));
+        let merged = extra.with_run_unless_covered(elsewhere);
+        assert_eq!(merged.runs().len(), 2);
+        assert_eq!(merged.runs()[1], elsewhere, "kept sorted by column");
+    }
+
     #[test]
     fn override_lookup_finds_runs_by_row_and_column() {
         let overrides = ExtraCursorTextOverrides::new(vec![
@@ -4282,6 +4407,138 @@ mod tests {
     fn selection_background_override_changes_selection_quad() {
         let line = make_line(3, 8.0, default_colors(), FontDecorationFlags::empty());
         let colors = overridden_colors(&[], &[(DynamicColorSlot::SelectionBackground, (5, 6, 7))]);
+        let (_, deco) = bg_with_colors(
+            &[line],
+            &colors,
+            Some((0, 0, 2, 0)),
+            ScreenInversion::Normal,
+        );
+        assert_eq!(deco.len(), VERTS_PER_QUAD * DECO_VERTEX_FLOATS);
+        assert_eq!(&deco[2..6], rgba((5, 6, 7)).as_slice());
+    }
+
+    /// `colors` with its selection colours set cell-relative.
+    fn cell_relative_selection(
+        mut colors: ResolvedColors,
+        background: CellRelativeColor,
+        foreground: CellRelativeColor,
+    ) -> ResolvedColors {
+        colors.selection_background = background;
+        colors.selection_foreground = foreground;
+        colors
+    }
+
+    /// A cell-relative selection is reverse video: the highlight takes the
+    /// cell's own effective foreground and the glyph its effective background,
+    /// with SGR 7 and DECSCNM composed by XOR.
+    #[test]
+    fn dynamic_selection_is_reverse_video_of_the_cells_effective_colours() {
+        let colors = cell_relative_selection(
+            overridden_colors(
+                &[],
+                &[
+                    (DynamicColorSlot::Foreground, (10, 20, 30)),
+                    (DynamicColorSlot::Background, (200, 210, 220)),
+                ],
+            ),
+            CellRelativeColor::CellForeground,
+            CellRelativeColor::CellBackground,
+        );
+        let reversed = default_colors().with_reverse_video(ReverseVideo::On);
+        let cases = [
+            (
+                default_colors(),
+                ScreenInversion::Normal,
+                (10, 20, 30),
+                (200, 210, 220),
+                "plain",
+            ),
+            (
+                reversed,
+                ScreenInversion::Normal,
+                (200, 210, 220),
+                (10, 20, 30),
+                "SGR 7",
+            ),
+            (
+                default_colors(),
+                ScreenInversion::Reversed,
+                (200, 210, 220),
+                (10, 20, 30),
+                "DECSCNM",
+            ),
+            (
+                reversed,
+                ScreenInversion::Reversed,
+                (10, 20, 30),
+                (200, 210, 220),
+                "SGR 7 + DECSCNM",
+            ),
+        ];
+        for (cell, inversion, highlight, glyph, label) in cases {
+            let line = make_line(1, 8.0, cell, FontDecorationFlags::empty());
+            let (_, deco) = bg_with_colors(&[line], &colors, Some((0, 0, 0, 0)), inversion);
+            assert_eq!(deco.len(), VERTS_PER_QUAD * DECO_VERTEX_FLOATS, "{label}");
+            assert_eq!(&deco[2..6], rgba(highlight).as_slice(), "{label}: bg");
+            let got = first_fg_instance_color(cell, &colors, Some((0, 0, 0, 0)), inversion);
+            assert_same_rgba(got, rgba(glyph), label);
+        }
+    }
+
+    /// A cell-relative selection foreground of "the cell's foreground" leaves
+    /// a selected glyph in its own colour.
+    #[test]
+    fn dynamic_selection_foreground_of_the_cell_keeps_the_glyph_colour() {
+        let colors = cell_relative_selection(
+            overridden_colors(&[], &[]),
+            CellRelativeColor::Fixed((1, 2, 3)),
+            CellRelativeColor::CellForeground,
+        );
+        let cell = default_colors().with_color(TerminalColor::Red);
+        let selected =
+            first_fg_instance_color(cell, &colors, Some((0, 0, 0, 0)), ScreenInversion::Normal);
+        let plain = first_fg_instance_color(cell, &colors, None, ScreenInversion::Normal);
+        assert_same_rgba(selected, plain, "selected glyph keeps its own colour");
+    }
+
+    /// A cell-relative highlight follows each run, and columns no run covers
+    /// take the default cell's colours.
+    #[test]
+    fn dynamic_selection_highlight_splits_per_run_and_fills_gaps_with_default_cells() {
+        let colors = cell_relative_selection(
+            overridden_colors(&[], &[]),
+            CellRelativeColor::CellForeground,
+            CellRelativeColor::CellBackground,
+        );
+        let red = default_colors().with_color(TerminalColor::Red);
+        let line = make_line(1, 8.0, red, FontDecorationFlags::empty());
+        let (_, deco) = bg_with_colors(
+            &[line],
+            &colors,
+            Some((0, 0, 2, 0)),
+            ScreenInversion::Normal,
+        );
+        let quad = VERTS_PER_QUAD * DECO_VERTEX_FLOATS;
+        assert_eq!(deco.len(), 2 * quad, "the run, then the uncovered columns");
+        assert_eq!(
+            &deco[2..6],
+            rgba(colors.palette[1]).as_slice(),
+            "the run's own red"
+        );
+        assert_eq!(
+            &deco[quad + 2..quad + 6],
+            rgba(colors.foreground).as_slice(),
+            "default cells"
+        );
+    }
+
+    /// An explicit selection colour is exactly as it was: one quad over the
+    /// whole span.
+    #[test]
+    fn fixed_selection_is_one_quad_whatever_the_cells_are() {
+        let colors = overridden_colors(&[], &[(DynamicColorSlot::SelectionBackground, (5, 6, 7))]);
+        let red = default_colors().with_color(TerminalColor::Red);
+        let line = make_line(1, 8.0, red, FontDecorationFlags::empty());
         let (_, deco) = bg_with_colors(
             &[line],
             &colors,

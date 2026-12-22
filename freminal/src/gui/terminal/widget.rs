@@ -70,13 +70,15 @@ use super::{
     cursor_blink::{ActivationBlinkReset, CursorStateInputs, frame_cursor_state},
     frame_dirty::{
         BackgroundImagePresence, BackgroundImageStyle, CommandBlockOverlayStyle, CursorFrame,
-        CursorFrameInputs, CursorQuadRect, DrawnCursor, FrameDirtyContext, FrameDirtyGeometry,
-        FrameDirtyObservations, VertexRebuild, cursor_text_damage_rows,
-        effective_cursor_blink_phase, evaluate_frame_dirty_state,
+        CursorFrameInputs, CursorQuadRect, CursorTextInputs, CursorTextRecolour, DrawnCursor,
+        FrameDirtyContext, FrameDirtyGeometry, FrameDirtyObservations, VertexRebuild,
+        cursor_text_change, cursor_text_damage_rows, effective_cursor_blink_phase,
+        evaluate_frame_dirty_state,
         extra_cursors::{
             DrawnExtras, ExtraCursorBaseline, ExtraCursorFrame, ExtraCursorFrameInputs, ExtraQuads,
             build_extra_cursor_frame, extra_cursor_quads, with_extra_cursor_damage,
         },
+        main_cursor_color, main_cursor_text_recolour,
     },
     input::{
         InputCarryState, PaneFocus, WriteInputParams, scroll_overlay_passthrough,
@@ -1760,6 +1762,12 @@ pub struct PaneRenderCache {
     pub(super) previous_cursor_appearance: CursorAppearance,
     /// Cursor color override from the most recently rendered frame.
     pub(super) previous_cursor_colors: CursorColors,
+    /// The main cursor's text recolouring after the most recently drawn frame:
+    /// exactly what the foreground instances on screen were built with for the
+    /// cell under the cursor, `None` when no text was recoloured. Advances with
+    /// the extra cursors' baseline, so a frame that did not redraw the cursor
+    /// tail leaves it describing what is still on screen.
+    pub(super) previous_cursor_text: Option<CursorTextRecolour>,
     /// The extra cursors on screen after the most recently drawn frame: the
     /// snapshot allocation, how they were drawn, and one rect per drawn run.
     /// Advances with the other cursor baselines, only on a frame that drew.
@@ -2164,6 +2172,7 @@ impl PaneRenderCache {
             previous_cursor_origin: None,
             previous_cursor_appearance: CursorAppearance::Hidden,
             previous_cursor_colors: CursorColors::default(),
+            previous_cursor_text: None,
             previous_extra_cursors: ExtraCursorBaseline::none(),
             last_rendered_visible: None,
             last_rendered_reflow: ReflowGeneration::ZERO,
@@ -3008,14 +3017,22 @@ enum EmptyBoundedDamage {
     /// Fall back to `PaneFrameDamage::Full`.
     Full,
     /// Fall back to `PaneFrameDamage::Unchanged` -- correct only when
-    /// search is the sole bounded source and its own row union is empty.
+    /// search and/or the cursors' recoloured text are the only bounded
+    /// sources and their own row union is empty.
     Unchanged,
 }
 
 /// The [`EmptyBoundedDamage`] fallback for a [`FullRebuildDamage::Bounded`]
-/// frame: `Unchanged` only when search is the sole bounded source this frame
-/// (no selection, hover or row change), otherwise `Full` (see
-/// [`EmptyBoundedDamage`] for why).
+/// frame: `Unchanged` only when search and/or the cursors' recoloured text
+/// are the only bounded sources this frame (no selection, hover or row
+/// change), otherwise `Full` (see [`EmptyBoundedDamage`] for why).
+///
+/// The recoloured text qualifies for the same reason an empty search does: its
+/// rows are screen rows of cells that are on screen (a recoloured cell off
+/// screen or inside a fold is dropped when the recolouring is built), so when
+/// the union is empty no recoloured cell is visible and no pixel changed.
+/// Damage classification (`freminal-damage-model`): BOUNDABLE-NOW, never
+/// `Full`.
 ///
 /// A named decision rather than an inline condition so every combination is
 /// unit-tested.
@@ -3023,7 +3040,7 @@ const fn empty_bounded_fallback(
     observations: FrameDirtyObservations,
     changed_rows: &super::frame_dirty::ChangedRows,
 ) -> EmptyBoundedDamage {
-    if observations.search_changed
+    if (observations.search_changed || observations.text_overrides_changed)
         && !observations.selection_changed
         && !observations.hover_changed
         && !changed_rows.any()
@@ -4266,13 +4283,24 @@ impl FreminalTerminalWidget {
             // before the dirty decision because a change in the recoloured
             // text is one of its inputs. The cursor colour and the effective
             // blink phase are the ones the main cursor is drawn with.
-            let cursor_color = cursor_f(snap.theme, snap.cursor_colors.cursor);
+            let cursor_color = main_cursor_color(snap);
+            let effective_blink = effective_cursor_blink_phase(raw_cursor_blink, cursor_focus_now);
             let extra_frame = build_extra_cursor_frame(&ExtraCursorFrameInputs {
                 snap,
                 layout: &layout,
                 appearances: &extra_appearances,
                 main_color: cursor_color,
-                blink_on: effective_cursor_blink_phase(raw_cursor_blink, cursor_focus_now),
+                blink_on: effective_blink,
+            });
+            // The text under the main cursor, recoloured by `cursor_text`
+            // while the cursor is a solid block: the same seam as the
+            // extras' text, with a baseline of its own.
+            let cursor_text_now = main_cursor_text_recolour(&CursorTextInputs {
+                snap,
+                layout: &layout,
+                appearance: &cursor_appearance,
+                blink: effective_blink,
+                block: snapshot_cursor_block(snap),
             });
             let dirty = evaluate_frame_dirty_state(
                 &FrameDirtyContext {
@@ -4297,6 +4325,7 @@ impl FreminalTerminalWidget {
                     appearance: cursor_appearance.clone(),
                     extra_follow_appearance: extra_appearances.follow_main().clone(),
                     extra_text: cache.previous_extra_cursors.text_change(&extra_frame.text),
+                    cursor_text: cursor_text_change(cache.previous_cursor_text, cursor_text_now),
                     focus: cursor_focus_now,
                     trail_enabled: self.toggles.cursor_trail,
                     trail_duration: self.cursor_trail_duration,
@@ -4327,11 +4356,17 @@ impl FreminalTerminalWidget {
             // The rows whose recoloured text differs from what is on screen
             // (empty when it does not).
             let mut extra_text_rows = cache.previous_extra_cursors.text_damage_rows(&extra_text);
-            // The text under the main cursor is recoloured the same way, so
-            // its rows join the same row source when that setting changed.
-            extra_text_rows.extend(cursor_text_damage_rows(snap, cache, &layout));
+            // The main cursor's recoloured cell, old and new, joins them.
+            extra_text_rows.extend(cursor_text_damage_rows(
+                cache.previous_cursor_text,
+                cursor_text_now,
+            ));
             extra_text_rows.sort_unstable();
             extra_text_rows.dedup();
+            // What the foreground pass recolours: the extras' text plus the
+            // main cursor's, which yields to an extra on the same cell.
+            let fg_text =
+                cursor_text_now.map(|text| extra_text.with_run_unless_covered(text.run()));
             let cursor_draw = CursorDrawParams {
                 appearance: cursor_appearance.clone(),
                 col: view_state.cursor_visual_col,
@@ -4494,6 +4529,7 @@ impl FreminalTerminalWidget {
                     quads: extra_quads,
                     text: extra_text,
                 });
+                cache.previous_cursor_text = cursor_text_now;
 
                 let mut rs = render_state
                     .lock()
@@ -4791,7 +4827,9 @@ impl FreminalTerminalWidget {
                         // construction above for the XOR-compose rationale.
                         screen_inversion: snap.screen_inversion,
                         // With nothing recoloured the pass is unchanged.
-                        extra_text: (!extra_text.is_empty()).then_some(&extra_text),
+                        extra_text: fg_text
+                            .as_ref()
+                            .or_else(|| (!extra_text.is_empty()).then_some(&extra_text)),
                         term_width_cols: snap.term_width,
                     };
                     let rows_left_out = build_foreground_instances(
@@ -4837,7 +4875,11 @@ impl FreminalTerminalWidget {
                     // direct-colour pane pays one small copy and compare per
                     // rebuild and nothing per frame. Replaced (and the
                     // generation bumped) only when they differ exactly.
-                    let cursor_colors = CursorImageColors::of(snap.theme, snap.cursor_colors);
+                    let cursor_colors = CursorImageColors::of(
+                        snap.theme,
+                        &snap.resolved_colors,
+                        snap.cursor_colors,
+                    );
                     rs_ref
                         .image_palette
                         .replace_if_changed(ImagePaletteColors::new(
@@ -5077,6 +5119,7 @@ impl FreminalTerminalWidget {
                         quads: extra_quads,
                         text: extra_text,
                     });
+                    cache.previous_cursor_text = cursor_text_now;
                 }
             }
             // else: neither path applies (content unchanged, cursor
@@ -9461,23 +9504,27 @@ mod full_rebuild_decision_tests {
             image_pixels_changed: false,
             indexed_image_colors_changed: false,
             text_blink_changed: false,
+            text_overrides_changed: false,
         }
     }
 
-    /// Every combination of the four inputs of [`empty_bounded_fallback`]:
-    /// `Unchanged` exactly when search alone changed.
+    /// Every combination of the five inputs of [`empty_bounded_fallback`]:
+    /// `Unchanged` exactly when search and/or recoloured text changed and
+    /// nothing else did.
     #[test]
-    fn empty_bounded_fallback_is_unchanged_only_for_search_alone() {
+    fn empty_bounded_fallback_is_unchanged_only_for_search_and_text_alone() {
         use super::super::frame_dirty::ChangedRows;
-        for bits in 0u8..16 {
+        for bits in 0u8..32 {
             let search = bits & 1 != 0;
             let selection = bits & 2 != 0;
             let hover = bits & 4 != 0;
             let rows = bits & 8 != 0;
+            let text = bits & 16 != 0;
             let observations = FrameDirtyObservations {
                 search_changed: search,
                 selection_changed: selection,
                 hover_changed: hover,
+                text_overrides_changed: text,
                 ..quiet()
             };
             let changed_rows = if rows {
@@ -9485,7 +9532,7 @@ mod full_rebuild_decision_tests {
             } else {
                 ChangedRows::None
             };
-            let expected = if search && !selection && !hover && !rows {
+            let expected = if (search || text) && !selection && !hover && !rows {
                 EmptyBoundedDamage::Unchanged
             } else {
                 EmptyBoundedDamage::Full
@@ -9493,7 +9540,7 @@ mod full_rebuild_decision_tests {
             assert_eq!(
                 empty_bounded_fallback(observations, &changed_rows),
                 expected,
-                "search={search} selection={selection} hover={hover} rows={rows}"
+                "search={search} selection={selection} hover={hover} rows={rows} text={text}"
             );
         }
     }
@@ -9525,6 +9572,7 @@ mod full_rebuild_decision_tests {
             image_pixels_changed: true,
             indexed_image_colors_changed: true,
             text_blink_changed: true,
+            text_overrides_changed: true,
         };
         assert_eq!(
             decide_full_rebuild(VertexRebuild::CursorOnly, all, PriorVertexState::NeverBuilt),
