@@ -43,6 +43,14 @@ pub fn compare_outputs(
     }
 }
 
+/// How many times larger a read may be when the seed's bit 0 is set.
+const LARGE_CHUNK_SCALE: usize = 1024;
+
+/// The chunk scale that `seed` selects.
+const fn chunk_scale(seed: u8) -> usize {
+    if seed & 1 == 1 { LARGE_CHUNK_SCALE } else { 1 }
+}
+
 /// Run `payload`, split into chunks by `seed`, through both scans.
 ///
 /// Every output of the bulk parser is also formatted with `Display`, which
@@ -53,7 +61,10 @@ pub fn compare_outputs(
 pub fn run(seed: u8, payload: &[u8]) -> Result<(), Mismatch> {
     let mut bulk = FreminalAnsiParser::with_string_scan(StringScan::Bulk);
     let mut per_byte = FreminalAnsiParser::with_string_scan(StringScan::PerByte);
-    for (push, chunk) in split_chunks(seed, 1, payload).into_iter().enumerate() {
+    for (push, chunk) in split_chunks(seed, chunk_scale(seed), payload)
+        .into_iter()
+        .enumerate()
+    {
         let bulk_out = bulk.push(chunk);
         let per_byte_out = per_byte.push(chunk);
         for output in &bulk_out {
@@ -70,7 +81,7 @@ pub fn run(seed: u8, payload: &[u8]) -> Result<(), Mismatch> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Mismatch, compare_outputs, run};
+    use super::{Mismatch, chunk_scale, compare_outputs, run};
     use freminal_common::buffer_states::terminal_output::TerminalOutput;
 
     #[test]
@@ -124,6 +135,40 @@ mod tests {
         for seed in [0x00, 0x0f, 0xff] {
             assert_eq!(run(seed, &input), Ok(()), "seed {seed:#04x}");
         }
+    }
+
+    #[test]
+    fn bit_zero_of_the_seed_selects_large_reads() {
+        assert_eq!(chunk_scale(0x00), 1);
+        assert_eq!(chunk_scale(0xfe), 1);
+        assert_eq!(chunk_scale(0x01), 1024);
+        let data = vec![0u8; 20_000];
+        // Seed 0xff allows reads up to 64 KiB, so 20 000 bytes fit in a few
+        // pushes where seed 0xfe needs hundreds.
+        let large = crate::split_chunks(0xff, chunk_scale(0xff), &data).len();
+        let small = crate::split_chunks(0xfe, chunk_scale(0xfe), &data).len();
+        assert!(large < 20, "{large}");
+        assert!(small > 200, "{small}");
+    }
+
+    #[test]
+    fn an_osc_body_over_its_cap_in_one_push_agrees() {
+        // A 7501 body of 4093 bytes is one over its cap, and a single 64 KiB
+        // read carries all of it.
+        let mut input = b"\x1b]7501;".to_vec();
+        input.extend(std::iter::repeat_n(b'a', 4093 - 5));
+        input.extend_from_slice(b"\x1b\\after");
+        assert_eq!(run(0xff, &input), Ok(()));
+        assert_eq!(
+            crate::split_chunks(0xff, chunk_scale(0xff), &input).len(),
+            1,
+            "the whole input is one push"
+        );
+        // And an input cut by the cap in the middle of a long run.
+        let mut long = b"\x1b]7501;".to_vec();
+        long.extend(std::iter::repeat_n(b'a', 10_000));
+        long.push(0x07);
+        assert_eq!(run(0xff, &long), Ok(()));
     }
 
     #[test]

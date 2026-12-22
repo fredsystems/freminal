@@ -2988,7 +2988,7 @@ and `0x9C`, CAN/SUB and every terminator split across reads. `fuzz-replay` and a
 
 #### 196.2 — Bulk-OSC parser benchmark and base numbers
 
-**Done (2026-12-22).** `bench_parse_osc_bulk` with the six IDs, catalog row added. Base Ir
+**Done (2026-12-22).** `bench_parse_osc_bulk` with the six IDs, catalog row added (a seventh, `osc2_utf8_titles_s8c1t`, came with the 196.8 review fixes; it has no base number because it measures the per-byte path both before and after, about 2.7 ms on HEAD). Base Ir
 (callgrind driver, `e9b13402`, measured region only): `osc52_1mib` 233.7 M (about 222 Ir per
 byte), `osc5113_packets` 79.1 M, `osc52_reads_4096` (the bench's `osc52_1mib_reads_4096`) 233.7 M, `osc2_utf8_titles` 88.9 M,
 `osc52_s8c1t` 272.5 M, `osc_oversize_4mib` 759.2 M; controls `osc_hyperlinks` 33.0 M,
@@ -3019,8 +3019,8 @@ file is copied into the base archive so interleaved timed runs compare the same 
 #### 196.3 — Selectable per-byte reference and the differential test helper
 
 **Done (2026-12-22).** `StringScan` / `with_string_scan` / `same_state_as` under
-`cfg(any(test, feature = "test-utils"))`; 27 differential tests (40 in the module after 196.4,
-more after the review fixes) in `osc_bulk_tests.rs` (each
+`cfg(any(test, feature = "test-utils"))`; 27 differential tests (44 in the module after the 196.8
+review fixes) in `osc_bulk_tests.rs` (each
 run whole, byte by byte and at 1, 2, 3, 7, 64, 4093 and 4096 bytes per read). Deviation:
 `with_string_scan` is a plain `fn`, not `const fn` (struct update over `Self::new()` drops a
 value with a destructor, E0493). Release build and no-feature clippy compile without the
@@ -3081,9 +3081,7 @@ truecolor SGR, 200 times) is −1.08% Ir; `perf stat` on the release driver give
 fewer cycles than base on that workload; and with ASLR on, both binaries land in both clusters
 (ten quiet alternated rounds: base 46.2–56.7 µs, median about 53.1; HEAD 44.5–55.4 µs, median
 about 51.3; one outlier each over 100 µs). `setarch -R` pins each binary to one layout, so a
-fixed-address comparison measures which cluster each binary's layout falls in. The bench binary
-also builds with `test-utils` on (the crate's self dev-dependency), so its parser carries the
-`string_scan` field that release builds do not.
+fixed-address comparison measures which cluster each binary's layout falls in.
 
 **Gate status: breached, explanation for the maintainer to accept.** The task's 5% timed gate on
 non-target rows is breached under `setarch -R` for these two rows; it is not waived here. Review
@@ -3143,6 +3141,44 @@ oracle runs two parsers, so about half is expected. `fuzz-replay`: every target 
 - **Deliverable:** the target, seeds, `fuzz-replay` and a 300 s `ansi_parser` run (exec/s,
   `cov`, `ft`, findings) recorded in the Done note.
 
+#### 196.6 — Base64 share after the change (measure only)
+
+**Done (2026-12-22).** Callgrind of the file-transfer bench binary on HEAD (`--profile-time 2`):
+`send_plain/4MiB`: `TerminalState::handle_incoming_data` 1,332 M, of which `base64::decode`
+862 M (65%) and the parser outside OSC dispatch about 344 M (26%); `chunk_parse/4096`:
+`handle_incoming_data` 792 M, `base64::decode` 523 M (66%). Base64 is now the main cost of a
+transfer; per R196.5 that is 196.C3, not part of this task.
+
+- **Scope:** none in the repository; the Done note here.
+- **What:** callgrind of `chunk_parse/4096` and `send_plain/4MiB` on HEAD: the share in the OSC
+  path and in `freminal_common::base64::decode`. Record; Q196.5 decides what follows.
+
+#### 196.7 — Changelog fragment and closing gates
+
+**Done (2026-12-22).** Fragment `changelog.d/osc-long-body-parsing.toml` (`performance`, `terminal`). Every gate in the contract passed on `09b8a069` plus the fragment: test, clippy, fmt, machete, deny, check-windows/-macos/-docs, lint-markdown, changelog check, vt check, site-data, `nix build .#freminal`, release build, fuzz-replay.
+
+- **Scope:** `changelog.d/` (one fragment, `freminal-changelog`).
+- **What:** the fragment; then the full gate list (tests, clippy, fmt, machete, deny,
+  `check-windows`, `check-macos`, `check-docs`, `lint-markdown`, `changelog check`,
+  `vt check`, `site-data`, `nix build .#freminal`, `fuzz-replay`). No `docs/vt/` change: what
+  terminates an OSC does not change.
+
+#### 196.8 — Reviews
+
+**Review round 1 (2026-12-22).** Spec-conformance review: no deviation; nits R1 (debug assertion) and R2 (tmux path not compared) fixed. Adversarial review: nothing blocking; fixed: changelog wording (the OSC 52 figure for 4096-byte reads, iTerm2 images), tmux `consumed` differential tests, the 196.4 contract text, the SGR gate recorded as breached with bench-binary counters, exhaustive `same_state_as`, the debug assertion, Cargo.toml comments, the test-utils note, test counts, the catalog row, a UTF-8-under-S8C1T bench ID and test, the callgrind mode name and B.42's source.
+
+**Final review (2026-12-22).** Nothing blocking. Fixed: a test that the bulk path is taken and
+the per-byte reference takes no run (it fails under either mutation); the fuzz oracle's chunk
+scale now comes from bit 0 of the seed, so some inputs push up to 64 KiB and reach long runs and
+the cap cut (30 s: cov 7157, ft 33,146, 471 exec/s, no finding); 196.C2 carried into Task 217's
+section; the cleanup block moved after 196.8; the catalog row spells every ID; the 196.2, 196.3
+and 196.4 notes corrected. The full gate list was re-run on the final commit (below). Status
+`Pending merge` is left to the orchestrator.
+
+A spec-conformance review (ECMA-48 and xterm OSC termination: BEL, ST, `ESC \`, CAN/SUB, 8-bit
+ST) and an adversarial review of the whole branch, both by reviewer sub-agents. Each finding is
+fixed or recorded as `196.C<n>` with a home.
+
 ### Cleanup entries (Task 196)
 
 - **196.C1 — APC and DCS bodies still go through the per-byte machine.**
@@ -3177,36 +3213,6 @@ oracle runs two parsers, so about half is expected. `fuzz-replay`: every target 
     buffer with the same errors and padding rules.
   - **Verification:** the base64 tests and fuzz target; `bench_file_transfer`.
   - **Scheduling:** `FUTURE_PLANS.md` B.42 (R196.5: measured only in this task).
-
-#### 196.6 — Base64 share after the change (measure only)
-
-**Done (2026-12-22).** Callgrind of the file-transfer bench binary on HEAD (`--profile-time 2`):
-`send_plain/4MiB`: `TerminalState::handle_incoming_data` 1,332 M, of which `base64::decode`
-862 M (65%) and the parser outside OSC dispatch about 344 M (26%); `chunk_parse/4096`:
-`handle_incoming_data` 792 M, `base64::decode` 523 M (66%). Base64 is now the main cost of a
-transfer; per R196.5 that is 196.C3, not part of this task.
-
-- **Scope:** none in the repository; the Done note here.
-- **What:** callgrind of `chunk_parse/4096` and `send_plain/4MiB` on HEAD: the share in the OSC
-  path and in `freminal_common::base64::decode`. Record; Q196.5 decides what follows.
-
-#### 196.7 — Changelog fragment and closing gates
-
-**Done (2026-12-22).** Fragment `changelog.d/osc-long-body-parsing.toml` (`performance`, `terminal`). Every gate in the contract passed on `09b8a069` plus the fragment: test, clippy, fmt, machete, deny, check-windows/-macos/-docs, lint-markdown, changelog check, vt check, site-data, `nix build .#freminal`, release build, fuzz-replay.
-
-- **Scope:** `changelog.d/` (one fragment, `freminal-changelog`).
-- **What:** the fragment; then the full gate list (tests, clippy, fmt, machete, deny,
-  `check-windows`, `check-macos`, `check-docs`, `lint-markdown`, `changelog check`,
-  `vt check`, `site-data`, `nix build .#freminal`, `fuzz-replay`). No `docs/vt/` change: what
-  terminates an OSC does not change.
-
-#### 196.8 — Reviews
-
-**Review round 1 (2026-12-22).** Spec-conformance review: no deviation; nits R1 (debug assertion) and R2 (tmux path not compared) fixed. Adversarial review: nothing blocking; fixed: changelog wording (fourth-chunked OSC 52 figure, iTerm2 images), tmux `consumed` differential tests, the 196.4 contract text, the SGR gate recorded as breached with bench-binary counters, exhaustive `same_state_as`, the debug assertion, Cargo.toml comments, the test-utils note, test counts, the catalog row, a UTF-8-under-S8C1T bench ID and test, the callgrind mode name and B.42's source.
-
-A spec-conformance review (ECMA-48 and xterm OSC termination: BEL, ST, `ESC \`, CAN/SUB, 8-bit
-ST) and an adversarial review of the whole branch, both by reviewer sub-agents. Each finding is
-fixed or recorded as `196.C<n>` with a home.
 
 ---
 
@@ -4138,6 +4144,10 @@ logs and the replay of new findings.
 **Verification.** A deliberately crashing test target, run with the nightly's flags in CI or
 locally, produces an issue body containing the panic message and a backtrace. A finding whose
 replay does not crash is reported as not reproducing.
+
+**Carried in:** 196.C2 (`ansi_parser` nightly minutes and the stale "Plateaued" comment in
+`fuzz/nightly-plan.txt`, now that the target asserts a differential oracle; set from the
+nightly runs after Task 196 merges).
 
 Decomposed at activation.
 

@@ -1532,6 +1532,23 @@ mod tests {
     use freminal_common::buffer_states::osc::AnsiOscType;
     use freminal_common::buffer_states::terminal_output::{CursorReportForm, DecStatusQuery};
 
+    #[test]
+    fn osc_run_is_taken_in_bulk_and_left_to_the_byte_path_otherwise() {
+        let open_osc = |scan| {
+            let mut parser = FreminalAnsiParser::with_string_scan(scan);
+            let _ = parser.push(b"\x1b]2;");
+            parser
+        };
+        // The bell ends the body, so the three bytes before it are the run.
+        assert_eq!(open_osc(StringScan::Bulk).take_osc_run(b"abc\x07"), 3);
+        assert_eq!(open_osc(StringScan::PerByte).take_osc_run(b"abc\x07"), 0);
+        // Outside a string there is no run to take.
+        assert_eq!(
+            FreminalAnsiParser::with_string_scan(StringScan::Bulk).take_osc_run(b"abc\x07"),
+            0
+        );
+    }
+
     // -------------------------------------------------------------------------
     // Existing tests
     // -------------------------------------------------------------------------
