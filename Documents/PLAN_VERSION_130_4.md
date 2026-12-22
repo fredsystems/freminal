@@ -1367,8 +1367,12 @@ re-planned, keeping their numbers.
 
 - Full gates per the lane brief; a spec-conformance review (RIS stays RIS in stream order;
   nothing written to the child) and an adversarial review of the branch; every finding fixed
-  or a numbered `181.CN` entry. Fuzz decision: the capture and restore run only on a user
-  action and are not reachable from output bytes, so no fuzz target changes; recorded here.
+  or a numbered `181.CN` entry. Fuzz decision (revised in review): the trigger is a user action,
+  but everything the restore copies is shaped by output bytes, so `terminal_state` runs the
+  Reset Terminal sequence (capture, reset bytes, restore) on seeds whose seed byte selects it,
+  with its existing snapshot and command-block checks as the oracle; the new seed
+  `osc133_open_prompt_then_reset_terminal` is shown to reach the restore. 300 s run: 64,869
+  executions, no finding.
 
 #### 181 — Cross-lane notes
 

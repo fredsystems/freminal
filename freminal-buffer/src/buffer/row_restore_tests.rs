@@ -482,3 +482,18 @@ fn a_text_sizing_block_the_full_table_refuses_keeps_its_shape_as_spaces() {
     );
     assert_eq!(target.clusters().len(), full, "the table did not grow");
 }
+
+#[test]
+fn the_last_non_blank_row_skips_default_blanks() {
+    let mut buf = Buffer::new(10, 6);
+    write(&mut buf, "a");
+    next_line(&mut buf);
+    next_line(&mut buf);
+    write(&mut buf, "b");
+    next_line(&mut buf);
+    write(&mut buf, "   ");
+
+    assert_eq!(buf.last_non_blank_screen_row(0), Some(2));
+    assert_eq!(buf.last_non_blank_screen_row(2), Some(2));
+    assert_eq!(buf.last_non_blank_screen_row(3), None);
+}

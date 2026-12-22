@@ -114,9 +114,12 @@ impl TerminalHandler {
     /// - the block's first row is on the visible screen and the cursor is at
     ///   or below it.
     ///
-    /// The rows run from the block's first row through the last row of the
-    /// logical line holding the cursor, wrapped continuation rows below the
-    /// cursor included. Images and placements are not part of the copy.
+    /// The rows run from the block's first row through the furthest of: the
+    /// last row of the logical line holding the cursor (wrapped continuation
+    /// rows below the cursor included), the row `B` was seen on, and the last
+    /// row below the cursor that holds anything but default blanks. The
+    /// restored block's command-start row therefore lies inside the rows.
+    /// Images and placements are not part of the copy.
     #[must_use]
     pub fn capture_prompt_for_reset(&self) -> Option<PromptRestore> {
         if self.buffer.kind() != BufferType::Primary {
@@ -158,7 +161,18 @@ impl TerminalHandler {
         // The prompt is on the visible screen when the rows between it and
         // the cursor fit above the cursor's screen row.
         let first = cursor.y.checked_sub(cursor_row)?;
-        let last = self.last_row_of_logical_line(cursor.y);
+        // The furthest of: the end of the cursor's logical line, the row `B`
+        // was seen on, and the last row below the cursor that shows anything.
+        // The shell redraws only the lines it thinks changed, so what it drew
+        // below the cursor (the rest of a multi-line command, a completion
+        // list) has to come back with the prompt.
+        let mut last = self.last_row_of_logical_line(cursor.y);
+        if let Some(offset) = command_start_row {
+            last = last.max(first + offset);
+        }
+        if let Some(row) = self.buffer.last_non_blank_screen_row(cursor.y + 1) {
+            last = last.max(row);
+        }
         let rows = self.buffer.capture_visible_rows(first, last)?;
 
         Some(PromptRestore {
@@ -655,5 +669,111 @@ mod tests {
 
         assert_eq!(widths(&handler), before);
         assert_eq!(row_text(&handler, 0), "$ ab");
+    }
+
+    /// A prompt `P> ` on row 0 with `B` after it, then `lines` on the rows
+    /// below; the cursor is left wherever the last line ended.
+    fn multi_line_command(lines: &[&str]) -> TerminalHandler {
+        let mut handler = TerminalHandler::new(40, 10);
+        marker(&mut handler, format!("A;aid={KEY}").as_bytes());
+        handler.handle_data(b"P> ");
+        marker(&mut handler, format!("B;aid={KEY}").as_bytes());
+        for (i, line) in lines.iter().enumerate() {
+            if i > 0 {
+                newline(&mut handler);
+            }
+            handler.handle_data(line.as_bytes());
+        }
+        handler
+    }
+
+    #[test]
+    fn a_multi_line_command_with_the_cursor_back_on_its_first_line_comes_back_whole() {
+        let mut handler = multi_line_command(&["for x in 1 2", "do echo $x", "done"]);
+        // CUP is one-based: row 1, column 5.
+        handler.handle_cursor_pos(Some(5), Some(1));
+
+        let (handler, restore) = round_trip(handler);
+
+        assert_eq!(restore.row_count(), 3);
+        assert_eq!(row_text(&handler, 0), "P> for x in 1 2");
+        assert_eq!(row_text(&handler, 1), "do echo $x");
+        assert_eq!(row_text(&handler, 2), "done");
+        let cursor = handler.buffer().cursor_screen_pos();
+        assert_eq!((cursor.x, cursor.y), (4, 0));
+        let start = restore.command_start_row.expect("B was seen");
+        assert!(start < restore.row_count(), "B is inside the restored rows");
+        assert_eq!(
+            handler.buffer().command_blocks()[0]
+                .command_start_row
+                .and_then(
+                    |row| row.rows_after(handler.buffer().command_blocks()[0].prompt_start_row)
+                ),
+            Some(start)
+        );
+    }
+
+    #[test]
+    fn the_command_start_row_below_the_cursor_is_restored() {
+        let mut handler = TerminalHandler::new(40, 10);
+        marker(&mut handler, format!("A;aid={KEY}").as_bytes());
+        handler.handle_data(b"P>");
+        newline(&mut handler);
+        marker(&mut handler, format!("B;aid={KEY}").as_bytes());
+        handler.handle_data(b"$ ");
+        handler.handle_cursor_pos(Some(1), Some(1));
+
+        let (handler, restore) = round_trip(handler);
+
+        assert_eq!(restore.row_count(), 2);
+        assert_eq!(restore.command_start_row, Some(1));
+        assert_eq!(row_text(&handler, 1), "$");
+        let block = &handler.buffer().command_blocks()[0];
+        assert_eq!(
+            block
+                .command_start_row
+                .and_then(|row| row.rows_after(block.prompt_start_row)),
+            Some(1)
+        );
+        let cursor = handler.buffer().cursor_screen_pos();
+        assert_eq!((cursor.x, cursor.y), (0, 0));
+    }
+
+    #[test]
+    fn rows_the_shell_drew_below_the_cursor_come_back_up_to_the_last_one() {
+        let mut handler = multi_line_command(&["ls"]);
+        // A blank row, then two rows of a completion list.
+        newline(&mut handler);
+        newline(&mut handler);
+        handler.handle_data(b"item one");
+        newline(&mut handler);
+        handler.handle_data(b"item two");
+        handler.handle_cursor_pos(Some(6), Some(1));
+
+        let (handler, restore) = round_trip(handler);
+
+        assert_eq!(restore.row_count(), 4);
+        assert_eq!(row_text(&handler, 1), "");
+        assert_eq!(row_text(&handler, 2), "item one");
+        assert_eq!(row_text(&handler, 3), "item two");
+        let cursor = handler.buffer().cursor_screen_pos();
+        assert_eq!((cursor.x, cursor.y), (5, 0));
+    }
+
+    #[test]
+    fn blank_rows_below_the_last_one_with_content_are_not_captured() {
+        let mut handler = multi_line_command(&["ls"]);
+        newline(&mut handler);
+        handler.handle_data(b"list");
+        // Rows the shell cleared or never used: written, but only blanks.
+        for _ in 0..3 {
+            newline(&mut handler);
+            handler.handle_data(b"   ");
+        }
+        handler.handle_cursor_pos(Some(6), Some(1));
+
+        let restore = handler.capture_prompt_for_reset().expect("an open prompt");
+
+        assert_eq!(restore.row_count(), 2);
     }
 }

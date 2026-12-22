@@ -19,7 +19,9 @@
 //! refers to a table: a hyperlink is an `Arc<Url>` and travels with the
 //! cell's format tag.
 
-use freminal_common::buffer_states::{cluster_table::ClusterTable, tchar::TChar};
+use freminal_common::buffer_states::{
+    cluster_table::ClusterTable, format_tag::FormatTag, tchar::TChar,
+};
 
 use crate::{
     cell::Cell,
@@ -123,6 +125,22 @@ fn rebuilt_cell(captured: &CapturedCell, table: &mut ClusterTable) -> Cell {
 }
 
 impl Buffer {
+    /// The lowest screen row at or below `first` that holds a cell other than
+    /// a default blank (a space with the default format), or `None` when every
+    /// row from `first` down is blank or not yet created.
+    ///
+    /// A blank that carries a colour or attribute counts as content, since it
+    /// shows on screen.
+    #[must_use]
+    pub fn last_non_blank_screen_row(&self, first: usize) -> Option<usize> {
+        let blank = Cell::blank_with_tag(FormatTag::default());
+        (first..self.height).rev().find(|&screen_row| {
+            self.screen_row_index(screen_row)
+                .and_then(|index| self.rows.get(index))
+                .is_some_and(|row| row.cells().iter().any(|cell| *cell != blank))
+        })
+    }
+
     /// Copy screen rows `first..=last` of the active screen.
     ///
     /// Rows are numbered from the top of the screen, as by

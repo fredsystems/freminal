@@ -138,7 +138,7 @@ Do not source the bash script from `~/.bashrc`. It loads your startup files itse
 
 The Reset Terminal action (`Ctrl+Shift+Delete` by default, or the Edit menu) clears the screen and the scrollback and puts the pane back to its power-on state.
 
-With shell integration, either freminal's own or another prompt that sends OSC 133 markers, a reset at an open prompt keeps the prompt. Once everything is cleared, freminal puts the prompt, and whatever you had typed after it, back at the top of the screen with the cursor where it was, so you can carry on editing the line. Nothing is sent to the shell, and a reset from a program (`ESC c`) is not affected.
+With shell integration, either freminal's own or another prompt that sends OSC 133 markers, a reset at an open prompt keeps the prompt. Once everything is cleared, freminal puts the prompt, whatever you had typed after it, and everything the shell had drawn below it (the rest of a multi-line command, a list of completions) back at the top of the screen with the cursor where it was, so you can carry on editing the line. Nothing is sent to the shell, and a reset from a program (`ESC c`) is not affected.
 
 Without shell integration, the screen is left blank and the prompt comes back when you press Enter. While a command is running, the screen is left blank too, and the prompt comes back when the command finishes.
 

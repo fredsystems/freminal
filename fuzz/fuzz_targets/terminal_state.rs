@@ -57,6 +57,14 @@
 //! cell size even when the swapped grid equals the first one. It goes through
 //! `handle_resize_event`, the call the PTY thread makes for a GUI resize.
 //!
+//! The Reset Terminal action runs on some inputs, the way the PTY thread runs it:
+//! the open shell prompt is captured, the reset bytes are fed, and the prompt is
+//! put back when there was one. The low two bits of the seed byte choose
+//! whether it runs (not at 0), and where: after the chunk at index
+//! `chunks.len() / 2` (at 1) or after the last chunk (at 2 and 3). The snapshot
+//! checks that follow are the oracle. A stream with an open prompt block (an
+//! OSC 133 `A`, the prompt text, `B`, typed text) is what reaches the restore.
+//!
 //! Every `IDLE_TICK_EVERY` chunks the idle tick the PTY thread runs is
 //! repeated: compact scrollback rows, and compress them into blocks once
 //! compaction has nothing left to do, with the GUI's budgets. Every second
@@ -114,6 +122,11 @@ use freminal_fuzz::{
 };
 use freminal_terminal_emulator::interface::TerminalEmulator;
 use libfuzzer_sys::fuzz_target;
+
+/// What the GUI feeds the emulator for the Reset Terminal action: CAN, CAN, then
+/// `ESC <` and RIS. Copied from `RESET_TERMINAL_BYTES` in the `freminal` binary
+/// crate, which this crate cannot depend on.
+const RESET_TERMINAL_BYTES: &[u8] = b"\x18\x18\x1b<\x1bc";
 
 /// Cell size before the resize, in pixels.
 const CELL_WIDTH_PX: usize = 8;
@@ -256,6 +269,11 @@ fuzz_target!(|data: &[u8]| {
     let chunks = split_chunks(*seed, 4, stream);
     let last = chunks.len().saturating_sub(1);
     let resize_at = chunks.len() / 2;
+    let reset_at = match seed & 3 {
+        0 => None,
+        1 => Some(chunks.len() / 2),
+        _ => Some(last),
+    };
     let spacing = snapshot_spacing(chunks.len(), MAX_SNAPSHOTS);
     let mut snapshots_built = 0usize;
     for (index, chunk) in chunks.into_iter().enumerate() {
@@ -268,6 +286,14 @@ fuzz_target!(|data: &[u8]| {
             );
         }
         emulator.handle_incoming_data(chunk);
+
+        if reset_at == Some(index) {
+            let prompt = emulator.capture_prompt_for_reset();
+            emulator.handle_incoming_data(RESET_TERMINAL_BYTES);
+            if let Some(prompt) = prompt {
+                emulator.restore_prompt_after_reset(prompt);
+            }
+        }
 
         emulator.internal.window_commands.clear();
         check_replies(write_rx.try_iter());

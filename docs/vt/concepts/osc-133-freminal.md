@@ -73,8 +73,9 @@ prefix.
 
 When the Reset Terminal action runs while a prompt block is open (an `A` or `N`
 was seen, a `B` perhaps, and no `C`), freminal copies the rows from the start of
-the prompt through the end of the line holding the cursor, runs the reset, and
-writes those rows back at the top of the cleared screen. The cursor returns to
+the prompt through everything the shell drew below it (the rest of a multi-line
+command, a completion list), up to the last row that shows anything, runs the
+reset, and writes those rows back at the top of the cleared screen. The cursor returns to
 its place in them and the block is opened again with the same identifier and
 phase, so a later `C` and `D` with that identifier close it as usual, with the
 block starting on the first row. No prompt event or notification is produced and
