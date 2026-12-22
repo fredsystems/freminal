@@ -30,7 +30,7 @@
 //! is set from the block that was re-opened, so they agree again.
 
 use freminal_buffer::{
-    buffer::{CapturedRows, RestoreOutcome},
+    buffer::{CapturedRows, RestoreOutcome, WrapState},
     row::RowJoin,
 };
 use freminal_common::buffer_states::{
@@ -66,6 +66,9 @@ pub struct PromptRestore {
     cursor_row: usize,
     /// The cursor's column.
     cursor_column: usize,
+    /// Whether the cursor held a pending wrap: a print had reached the last
+    /// column and the next character wraps first.
+    wrap_state: WrapState,
     /// The key of the block that was open.
     key: MarkerKey,
     /// How far the prompt had got.
@@ -180,6 +183,7 @@ impl TerminalHandler {
             rows,
             cursor_row,
             cursor_column: cursor.x,
+            wrap_state: self.buffer.wrap_state(),
             key: block.key.clone(),
             phase,
             command_start_row,
@@ -221,8 +225,12 @@ impl TerminalHandler {
     /// original prompt. Nothing reads it before `C` (a running command is
     /// timed from `C`), so it is not carried over.
     ///
-    /// A cursor that was in the pending-wrap position (one past the last
-    /// column) comes back on the last column.
+    /// A cursor that held a pending wrap (a print had reached the last column)
+    /// comes back on the last column with the wrap still pending, so the next
+    /// character the shell prints wraps as it would have. The wrap state comes
+    /// back as it was, but the auto-wrap mode is the reset's (on): a prompt
+    /// captured with auto-wrap off wraps where it would have overwritten the
+    /// last column.
     pub fn restore_prompt_after_reset(&mut self, restore: PromptRestore) {
         if self.buffer.kind() != BufferType::Primary {
             return;
@@ -251,6 +259,8 @@ impl TerminalHandler {
         }
         self.buffer
             .set_cursor_pos(Some(restore.cursor_column), Some(restore.cursor_row));
+        // Placing the cursor settled any pending wrap; put back the one it had.
+        self.buffer.set_wrap_state(restore.wrap_state);
     }
 }
 
@@ -270,7 +280,10 @@ mod tests {
 
     use super::{PromptPhase, PromptRestore};
     use crate::terminal_handler::TerminalHandler;
-    use freminal_buffer::row::LineWidth;
+    use freminal_buffer::{
+        buffer::WrapState,
+        row::{LineWidth, RowJoin},
+    };
 
     const KEY: &str = "freminal-100";
 
@@ -777,5 +790,73 @@ mod tests {
         let restore = handler.capture_prompt_for_reset().expect("an open prompt");
 
         assert_eq!(restore.row_count(), 2);
+    }
+
+    #[test]
+    fn a_pending_wrap_comes_back_pending_on_the_last_column() {
+        let mut handler = TerminalHandler::new(10, 5);
+        // `$ ` and eight more characters fill the row exactly.
+        prompt_with_input(&mut handler, "abcdefgh");
+        assert_eq!(handler.buffer().wrap_state(), WrapState::Pending);
+        let cursor = handler.buffer().cursor_screen_pos();
+        assert_eq!((cursor.x, cursor.y), (9, 0), "setup: on the last column");
+
+        let (mut handler, _) = round_trip(handler);
+
+        assert_eq!(row_text(&handler, 0), "$ abcdefgh");
+        assert_eq!(handler.buffer().wrap_state(), WrapState::Pending);
+        let cursor = handler.buffer().cursor_screen_pos();
+        assert_eq!((cursor.x, cursor.y), (9, 0));
+
+        // The next character wraps first, as it would have without the reset.
+        handler.handle_data(b"i");
+        assert_eq!(row_text(&handler, 0), "$ abcdefgh");
+        assert_eq!(row_text(&handler, 1), "i");
+        let cursor = handler.buffer().cursor_screen_pos();
+        assert_eq!(cursor.y, 1);
+        let row = |screen_row| handler.buffer().screen_row_index(screen_row).unwrap();
+        assert_eq!(
+            handler.buffer().rows()[row(1)].join,
+            RowJoin::ContinueLogicalLine,
+            "the wrap is a soft wrap of the same logical line"
+        );
+    }
+
+    #[test]
+    fn a_pending_wrap_on_a_double_width_row_comes_back_pending() {
+        let mut handler = TerminalHandler::new(10, 5);
+        marker(&mut handler, format!("A;aid={KEY}").as_bytes());
+        handler.process_outputs(&[TerminalOutput::DoubleWidthLine]);
+        handler.handle_data(b"$ ");
+        marker(&mut handler, format!("B;aid={KEY}").as_bytes());
+        // A double-width line is five columns wide: `$ ` and three more fill it.
+        handler.handle_data(b"abc");
+        assert_eq!(handler.buffer().wrap_state(), WrapState::Pending);
+        let cursor = handler.buffer().cursor_screen_pos();
+        assert_eq!(
+            (cursor.x, cursor.y),
+            (4, 0),
+            "setup: on the line's last column"
+        );
+
+        let (mut handler, _) = round_trip(handler);
+
+        assert_eq!(row_text(&handler, 0), "$ abc");
+        assert_eq!(handler.buffer().wrap_state(), WrapState::Pending);
+        let cursor = handler.buffer().cursor_screen_pos();
+        assert_eq!((cursor.x, cursor.y), (4, 0));
+
+        handler.handle_data(b"d");
+        assert_eq!(row_text(&handler, 0), "$ abc");
+        assert_eq!(row_text(&handler, 1), "d");
+        let cursor = handler.buffer().cursor_screen_pos();
+        assert_eq!(cursor.y, 1);
+    }
+
+    #[test]
+    fn a_line_that_is_not_full_comes_back_settled() {
+        let (handler, _) = round_trip(handler_at_a_prompt("abc"));
+
+        assert_eq!(handler.buffer().wrap_state(), WrapState::Settled);
     }
 }

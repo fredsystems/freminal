@@ -1325,7 +1325,7 @@ re-planned, keeping their numbers.
 - **Done** (commit below). The phase comes from the innermost open block, not `FtcsState`
   (one terminal-wide value with no row); the re-open reuses `mark_prompt_row`,
   `start_command_block` and `mark_command_start_row`. A pending-wrap cursor comes back on the
-  last column: 181.C1 (this task, after Task 194 merges).
+  last column: 181.C1, fixed after Task 194 merged.
 
 ##### 181.3 — Reset Terminal uses it
 
@@ -1414,6 +1414,13 @@ re-planned, keeping their numbers.
   `main` (with Task 194's pending-wrap state) is merged into this branch; until then documented
   on `restore_prompt_after_reset`. (Orchestrator ruling 2026-12-22: 194 merges before 181, so it
   cannot fix code only this branch has.)
+  **Fixed** (2026-12-22, after `main` with Task 194 was merged in at `366952a0`). In 194's model
+  the cursor stays on the last column with `WrapState::Pending`; the capture now records the
+  wrap state and the restore puts it back after placing the cursor, so the next character wraps
+  as it would have. Tests: a full row (normal and double-width) comes back `Pending` and the next
+  character starts a continuation row; a short line comes back `Settled`. Review note kept, not
+  changed: the auto-wrap mode after the restore is the reset's (on), documented on
+  `restore_prompt_after_reset`.
 
 ---
 
