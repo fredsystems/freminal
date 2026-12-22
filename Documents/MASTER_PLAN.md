@@ -264,7 +264,7 @@ into v0.14.0–v0.16.0 and v0.20.0) and remaining Category C housekeeping (Task 
 | 141 | Misc Protocol Extensions                    | See `DESIGN_DECISIONS.md`                     | Complete    | Tasks 128, 131                |
 | 142 | Unscroll (CSI + T)                          | `PLAN_VERSION_130_4.md` (Task 142)            | Planned     | Task 128                      |
 | 143 | DECCARA / DECSACE                           | `PLAN_VERSION_130_4.md` (Task 143)            | Planned     | Tasks 128, 140                |
-| 144 | Color Control (OSC 21) & Colour Stack       | `PLAN_VERSION_130_4.md` (Task 144)            | Planned     | Tasks 128–130, 132            |
+| 144 | Color Control (OSC 21) & Colour Stack       | `PLAN_VERSION_130_4.md` (Task 144)            | In progress | Tasks 128–130, 132            |
 | 145 | Kitty Shell-Integration Compatibility       | `PLAN_VERSION_130_4.md` (Task 145)            | Complete    | Task 129                      |
 | 160 | Freminal-Owned Clipboard                    | See `DESIGN_DECISIONS.md`                     | Complete    | Task 156 (hybrid clipboard)   |
 | 161 | PRIMARY Selection                           | See `DESIGN_DECISIONS.md`                     | Complete    | Task 160                      |
@@ -1014,6 +1014,7 @@ Update this section as tasks complete:
 | 218  | 2026-12-22 | 2026-12-22 | 218.1-218.4, C1 to 219; R218.1 ruled (b), Task 219; merged via PR #694 (`04ab3c47`)                       |
 | 213  | 2026-12-22 |            | Activated 2026-12-22; 207.C3 and 213.C1 in scope                                                          |
 | 196  | 2026-12-22 |            | Activated 2026-12-22; Lane C, first                                                                       |
+| 144  | 2026-12-22 |            | Activated 2026-12-22; Lane C, after 196                                                                   |
 
 ---
 

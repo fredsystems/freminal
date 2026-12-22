@@ -75,7 +75,7 @@ re-decomposed at activation.
 | 141 | Misc Protocol Extensions                    | v0.13.3   | M     | Complete    | 128, 131                           |
 | 142 | Unscroll (`CSI Ps + T`)                     | v0.13.4   | M     | Planned     | 128                                |
 | 143 | DECCARA / DECSACE                           | v0.13.4   | M     | Planned     | 128, 140                           |
-| 144 | Color Control (OSC 21) & Colour Stack       | v0.13.4   | L     | Planned     | 128, 129, 130, 132                 |
+| 144 | Color Control (OSC 21) & Colour Stack       | v0.13.4   | L     | In progress | 128, 129, 130, 132                 |
 | 145 | Kitty Shell-Integration Compatibility       | v0.13.4   | M     | Complete    | 129; R145.1, R145.2 ruled          |
 | 160 | Freminal-Owned Clipboard                    | v0.13.2   | L     | Complete    | 156                                |
 | 161 | PRIMARY Selection                           | v0.13.2   | M     | Complete    | 160                                |

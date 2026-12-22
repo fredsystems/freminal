@@ -108,7 +108,7 @@ Why each lane is ordered as it is:
 | --- | ----------------------------------------- | --------- | ----- | ----------- | ---------------------------------- |
 | 142 | Unscroll (`CSI Ps + T`)                   | v0.13.4   | M     | Planned     | 128                                |
 | 143 | DECCARA / DECSACE                         | v0.13.4   | M     | Planned     | 128, 140                           |
-| 144 | Color Control (OSC 21) & Colour Stack     | v0.13.4   | L     | Planned     | 128, 129, 130, 132                 |
+| 144 | Color Control (OSC 21) & Colour Stack     | v0.13.4   | L     | In progress | 128, 129, 130, 132                 |
 | 145 | Kitty Shell-Integration Compatibility     | v0.13.4   | M     | Complete    | 129; R145.1, R145.2 ruled          |
 | 180 | Tab Groups and Tab Bar Revamp             | v0.13.4   | L     | Stub        | 97                                 |
 | 181 | Shell Prompt After Reset Terminal         | v0.13.4   | S     | Stub        | 170                                |
@@ -223,7 +223,7 @@ behaviour looks like a quirk. This is a maintainer decision; do not guess termin
 
 DECRARA is out of scope; kitty does not implement it.
 
-## Task 144 — Color Control (OSC 21) & Colour Stack (stub, v0.13.4)
+## Task 144 — Color Control (OSC 21) & Colour Stack (v0.13.4; activated 2026-12-22)
 
 **Goal.** Full OSC 21 and the colour stack.
 
@@ -278,6 +278,328 @@ Re-check the R18 note above against Task 136's per-cell fill before deciding on 
   choice as a decision at activation (accepting 8 keeps parity with kitty).
 - kitty master reworked OSC 10–19, 21 and 110–119 for correctness; re-read the spec at
   activation.
+
+### Task 144 — activation findings (2026-12-22, against `97e2b0dd`)
+
+Branch `task-144/osc21-colour-control`, cut from Task 196's branch (not yet merged). Spec re-read:
+kitty's color-stack page (OSC 21, OSC 30001/30101) and xterm's ctlseqs (`CSI # P/Q/R`). kitty
+master and xterm were read for observable behaviour only (clean room).
+
+**What exists.**
+
+- **OSC.** OSC 4/104 and 10–19/110–119 parse in `ansi_components/osc_colors.rs` (byte split on
+  `;`, not `key_value::tokenize`) into `AnsiOscType::{PaletteColors, ResetPaletteColors,
+  DynamicColors, ResetDynamicColor}`, applied in `terminal_handler/osc_colors.rs`. Replies are
+  16-bit `rgb:RRRR/GGGG/BBBB` through `write_osc_response`, always ST-terminated. OSC 21, 30001
+  and 30101 fall to `OscTarget::Unknown` (`warn_unknown_osc`) under the default 1 MiB cap.
+- **CSI `#`.** `CsiIntermediate::Hash` is classified (`csi_key.rs:54`) but `dispatch_csi` has no
+  `(None, Hash)` arm, so `CSI # P/Q/R` are logged and dropped. (The 2026-10 audit's "`CSI # P`
+  deletes characters" is fixed.)
+- **Colour state.** `ColorState` (`terminal_handler/color_state.rs`) is per terminal, not
+  `ScreenScoped`; `DynamicColorOverrides` has five `Option<rgb>` slots (fg, bg, cursor,
+  selection bg/fg). `ResolvedColors` carries palette, fg, bg and the two selection colours; the
+  cursor travels separately (`cursor_color_override`) on the cursor-only damage path. RIS and
+  DECSTR reset the palette; only RIS resets the dynamic overrides (`reset.rs`).
+- **cursor_text.** `ThemePalette::cursor_text` is read only by the indexed-image palette (index
+  253, `image_palette.rs`). The primary block cursor draws its cell's text in the cell's own
+  foreground. Only the kitty extra cursors recolour text (`ExtraCursorTextOverrides`, which
+  already has a `CellBackground` mode).
+- **Selection** is always a fixed background quad plus a fixed foreground; there is no
+  reverse-video selection.
+- **Visual bell** (`paint_bell_flash`, `gui/terminal/widget.rs:993`) is a white overlay at a
+  fixed alpha ramp; no colour input, and no bell state in the snapshot (it travels as
+  `WindowManipulation::Bell`).
+- **Opacity.** Below full window opacity, `build_background_instances` skips cells whose
+  effective background is the pane base colour (`vertex.rs:838`); every other background is an
+  opaque instance `(col, row, r, g, b, a)`. The theme panel fill lies under the whole pane, and
+  the terminal draws inside egui's paint callback with egui's blend state; the GL facade's call
+  surface (`gl_facade/surface.rs`) has no blend-function call.
+- **Capabilities.** No terminfo or XTGETTCAP capability describes OSC 21 or the colour stack;
+  DA1 does not change.
+- **Docs.** Gap entries exist: `docs/vt/sequences/osc/osc-21.toml`, `osc-30001.toml`,
+  `osc-30101.toml`, `csi/csi-xtpushcolors.toml`, `csi-xtpopcolors.toml`,
+  `csi-xtreportcolors.toml` (their `internal_notes` line numbers are stale).
+- **Fuzzing.** `ansi_parser`, `string_caps` and `terminal_state` (full pipeline with a reply
+  check) reach the new surface once it is parsed.
+
+**Spec versus kitty, settled at activation (no ruling needed).**
+
+- **`transparent_background_color1..7`.** The spec table says 1..7, and kitty master now
+  accepts exactly 1..7 (the 2026-12-18 note saw 1..8 in kitty 0.51.1). Both agree: 1..7.
+- **Reply colour format.** OSC 21 replies are 8-bit `rgb:rr/gg/bb`, as in the spec's example
+  and kitty. (OSC 4/10–19 replies stay 16-bit.)
+- **Palette key set to "dynamic" (`N=`).** The spec says it is not allowed; freminal ignores it.
+  kitty resets 0–15 and stores a null colour for 16–255 (differs from kitty).
+- **`@alpha` on a key other than `transparent_background_colorN`** is parsed and discarded, as
+  kitty does; the shared `parse_color_spec` keeps rejecting `@` for OSC 4/10–19.
+- **kitty-only queryable keys** (`url_color`, `scrollbar_*`, the tab-bar colours) are not in the
+  spec; freminal answers `unknown=` for them (differs from kitty).
+- **Replies.** One OSC 21 reply per sequence, only when it carries at least one query or unknown
+  field, fields in request order, ST-terminated, S8C1T-aware. Empty fields are skipped. Unknown
+  keys are reported as unpadded base64 of the raw key bytes.
+- **Stack.** Per pane, shared by the primary and alternate screens. OSC 30001/30101 are push/pop
+  with index 0 on the same stack as `CSI # P/Q`. Indexed push/pop store or restore slot `n`
+  (1–10) without moving the stack pointer (ctlseqs' text and kitty; xterm's code also sets the
+  pointer, which ctlseqs does not describe). Pop on an empty stack, an index over 10 or an
+  unfilled slot does nothing. `CSI # R` replies `CSI idx ; count # Q` (this stub; kitty), where
+  `count` is the depth and `idx` is `count − 1`, or 0 when empty. (xterm's code sends
+  `CSI ? used ; last # Q`, which its own ctlseqs text does not describe; differs from xterm.)
+- **What the stack saves.** The overrides, not the effective colours: the palette overrides and
+  every dynamic setting, including `cursor_text`, `visual_bell` and the transparent colours. An
+  entry restored as "default" follows the theme current at pop time.
+- **Reset.** RIS clears the stack and every new setting. DECSTR keeps them, consistent with
+  Task 131's classification of the dynamic overrides (kitty's soft reset clears them; differs
+  from kitty).
+- **Caps.** OSC 21 gets its own `OscLimit` of 16 KiB (a full 256-entry palette set in long
+  `oklch()` form is about 7 KiB), and at most `MAX_COLOR_CONTROL_FIELDS` = 512 fields per
+  sequence; the rest is dropped with a `debug!` count. The stack depth is
+  `COLOR_STACK_DEPTH` = 10 (ctlseqs and kitty).
+- **Logging.** OSC 30001/30101 have no body and join the trace allowlist
+  (`is_structural_osc_number`); OSC 21 stays redacted, since an unknown key is arbitrary text.
+
+### Questions for the orchestrator (Task 144)
+
+- **Q144.1 — rendering `transparent_background_color1..7`.** Drawing a colour at its own
+  opacity, including below the window opacity (its common use is a fully see-through colour),
+  needs that cell's instance to replace, not blend over, the theme panel fill under it. That
+  needs a blend-function call the frozen GL facade lacks (the R18 note), plus pixel-harness tests.
+  - *(a)* All in 144: extend the facade's surface with a blend-function call, draw listed colours
+    with a replace blend, and fix R18's base fill the same way.
+  - *(b)* Split the rendering into a new Task 225 (v0.13.4, Lane C, right after 144; it absorbs
+    R18 and Task 136's D4 follow-up). Until 225 lands, `transparent_background_colorN` answers
+    `unknown=`, which is truthful because nothing draws it, and the stack does not save them.
+  - *(c)* Draw them with the normal blend: a colour can never be more transparent than the
+    window, so it differs from kitty.
+  - **Recommendation: (b).** It keeps 144 to protocol and colour semantics, and gives the GL
+    surface change and its pixel tests their own reviewed task. Neither half has to claim
+    something it cannot draw.
+- **Q144.2 — the default text colour under the primary cursor.** Today the block cursor's cell
+  keeps its own foreground; `ThemePalette::cursor_text` drives only indexed images.
+  - *(a)* The default stays today's look. With no override set, `cursor_text=?` answers empty
+    (the text keeps its own colour, which is not one fixed colour). A set colour, or `cursor_text=`
+    (dynamic: the cell's background), recolours the cursor cell's text. Index 253 follows the
+    override, else the theme.
+  - *(b)* Make the theme's `cursor_text` the default for every user, which changes the look of
+    every block cursor.
+  - **Recommendation: (a).** No default rendering change, and the query is truthful. Cost: while
+    a `cursor_text` override is active, a cursor move or blink takes the full rebuild path
+    instead of the cursor-only path, because the glyph colour changes. That costs nothing by
+    default.
+- **Q144.3 — the "dynamic" (empty) value.** The spec's table is advisory: "terminal emulators
+  may not support dynamic colors for these".
+  - *(a)* Support it everywhere the table defines it:
+    - `selection_background=` / `selection_foreground=`: the selected cell's own foreground or
+      background (reverse video);
+    - `cursor=`: the cursor cell's foreground;
+    - `cursor_text=`: the cursor cell's background;
+    - `visual_bell=`: today's automatic flash, which is also `visual_bell`'s default.
+
+    A dynamic slot answers empty to OSC 21 `?`. To OSC 12/17/19 `?` it answers with the colour
+    it shows on the cursor cell (for 12), or with the theme colour (for 17/19): xterm's format
+    has no empty form. kitty answers black here.
+  - *(b)* Support `cursor=`, `cursor_text=` and `visual_bell=` only (they map onto existing
+    render paths). `selection_*=` is ignored, and its query keeps reporting the fixed colour.
+  - *(c)* Ignore every dynamic value.
+  - **Recommendation: (a).** Each dynamic form is a per-cell colour choice at one site in the
+    vertex builder, and the extra cursors already implement `CellBackground`. The OSC 17/19
+    reply is the one open wrinkle: the alternative is no reply, which breaks a query/DA1 probe.
+- **Q144.4 — two stack edge cases xterm and kitty disagree on.** ctlseqs is silent on both.
+  - **Pushing onto a full stack (10).** *(a)* drop the oldest entry and push (kitty); *(b)* ignore
+    the push (xterm).
+  - **Several parameters (`CSI 1;3 # P`).** *(a)* apply each in order (xterm; ctlseqs writes
+    `Pm`); *(b)* use only the first (kitty).
+  - **Recommendation: drop the oldest, and apply each parameter.** The stack is shared with
+    kitty's OSC 30001, and a full-screen program that pushes on start must keep its latest
+    state. Each-parameter is a superset of first-only.
+
+### Execution model (Task 144)
+
+Strictly sequential, one implementer at a time, in `/home/fred/GitHub/freminal-144` on
+`task-144/osc21-colour-control`. Each subtask is committed with the suite green before the next
+starts. The breakdown below assumes the recommendations; any ruling that differs is applied to
+it before 144.1 starts.
+
+**Benchmark base.** An archive of `97e2b0dd` under the worktree's `target/` (never committed),
+with a callgrind driver over `ascii`, `sgr`, `osc_hyperlinks`, `osc_prompts`, a new
+`osc21_mixed` and `csi_hash` mode, `build_snapshot`, and the foreground and background vertex
+builders. Over +2% Ir on a non-target mode is explained in the Done note; over +5% is a stop.
+Timed runs only with CPU PSI `some avg10` below 2.
+
+### Subtasks (Task 144, provisional until the rulings)
+
+#### 144.1 — Colour-setting types (freminal-common)
+
+- **Scope:** `freminal-common/src/colors/dynamic.rs`, `colors/resolved.rs`, `colors/mod.rs`,
+  a new `colors/cell_relative.rs`; mechanical compile fixes at existing call sites in
+  `freminal-terminal-emulator` and `freminal` (no behaviour change).
+- **What:**
+  - `pub enum ColorSetting { Default, Fixed((u8, u8, u8)), Dynamic }`.
+  - `DynamicColorSlot` gains `CursorText` and `VisualBell`, and `osc_code()` becomes
+    `Option<u16>` (`None` for the two new slots).
+  - `DynamicColorOverrides` stores `[ColorSetting; 7]`: `get`, `set`, `reset`, `reset_all`, and
+    `fixed(slot) -> Option<rgb>`.
+  - `pub enum CellRelativeColor { Fixed((u8, u8, u8)), CellForeground, CellBackground }`.
+  - `ResolvedColors::selection_background` and `selection_foreground` become
+    `CellRelativeColor`. A `Dynamic` selection background resolves to `CellForeground`, and a
+    `Dynamic` selection foreground to `CellBackground`.
+  - The renderer keeps drawing only `Fixed` until 144.7, so nothing changes visibly.
+- **Tests:** every slot's three states round-trip; `resolve` for each selection setting.
+
+#### 144.2 — OSC 21 and OSC 30001/30101 parsing
+
+- **Scope:** `freminal-common/src/buffer_states/osc.rs`, a new
+  `freminal-common/src/buffer_states/osc_color_control.rs`,
+  `freminal-terminal-emulator/src/ansi_components/osc.rs`, a new
+  `ansi_components/osc_color_control.rs`, `ansi_components/tracer.rs` (allowlist 30001/30101),
+  and `freminal-common/src/colors/spec.rs` (an alpha-suffix helper).
+- **What:**
+  - Targets and the cap: `OscTarget::ColorControl` (21), `OscTarget::PushColors` (30001),
+    `OscTarget::PopColors` (30101), and `OscLimit::ColorControl` at 16 KiB.
+  - The parsed form: `AnsiOscType::ColorControl(Vec<ColorControlItem>)`, `PushColors` and
+    `PopColors`.
+  - The item types:
+    - `ColorControlItem { key: ColorControlKey, op: ColorControlOp }`;
+    - `ColorControlKey { Slot(DynamicColorSlot), Palette(u8), Unknown(Box<[u8]>) }`;
+    - `ColorControlOp { Query, Set((u8, u8, u8)), Dynamic, Reset }`.
+  - Field rules:
+    - `MAX_COLOR_CONTROL_FIELDS` = 512;
+    - an empty key is skipped;
+    - a palette key's index is a decimal of at most 3 digits, 0–255;
+    - `transparent_background_colorN` is `Unknown` (per Q144.1(b));
+    - an unparsable colour drops only that field.
+  - `parse_color_spec_with_alpha(&str) -> Result<((u8, u8, u8), Option<f32>), ColorSpecError>`
+    splits at the last `@` and parses the alpha with the `rgbi` float grammar.
+- **Tests:**
+  - each key and op;
+  - the field cap at 512 and at 513;
+  - the 16 KiB cap and one byte over;
+  - `?` / empty / bare forms;
+  - alpha stripped;
+  - palette `N=` ignored;
+  - a mixed sequence in order.
+
+#### 144.3 — `CSI # P` / `# Q` / `# R` routing
+
+- **Scope:** `ansi_components/csi_dispatch.rs`, a new `ansi_components/csi_commands/xtcolors.rs`,
+  the `TerminalOutput` enum's file.
+- **What:**
+  - A `(None, Hash)` arm and a `hash` group function.
+  - `P` emits `TerminalOutput::PushColors(ColorStackIndex)` once per parameter, in order; a
+    missing parameter or 0 is `Top`, and 1–10 is `Slot(n)`.
+  - `Q` works the same way with `PopColors`. `R` emits `ReportColorStack`.
+  - A parameter above 10 is dropped. Any other final byte with `#` stays unhandled.
+- **Tests:** each final byte; several parameters; 0, 10 and 11; the `?` and `>` prefixes stay
+  unhandled; plain `CSI P` is still DCH.
+
+#### 144.4 — OSC 21 in the handler
+
+- **Scope:** `terminal_handler/color_state.rs`, `terminal_handler/osc_colors.rs`, a new
+  `terminal_handler/color_control.rs`, `terminal_handler/osc.rs`.
+- **What:**
+  - `ColorState::set_setting(slot, ColorSetting)` with effective-change invalidation.
+    `ResolvedColors` is invalidated only for fg, bg and selection; cursor, cursor_text and
+    visual_bell travel on their own path.
+  - OSC 21 applies items in order and builds one reply (`21;k=v;…`, 8-bit `rgb:rr/gg/bb`, empty
+    for `Default` or `Dynamic` where the slot has no single colour, and `unknown=` with
+    `base64::encode_unpadded`) through `write_osc_response`.
+  - OSC 10–19 `?` on a `Dynamic` slot answers per Q144.3.
+- **Tests:**
+  - exact 7-bit and 8-bit bytes;
+  - ordering before a following DA1 in one `handle_incoming_data`;
+  - `foreground=white;foreground=?` answers white;
+  - an unknown key containing ESC, BEL, C1 and DEL is reported as base64 only;
+  - OSC 10 and OSC 21 share state.
+
+#### 144.5 — The colour stack
+
+- **Scope:** a new `terminal_handler/color_stack.rs`, `terminal_handler/color_state.rs`,
+  `terminal_handler/mod.rs`, `terminal_handler/reset.rs`.
+- **What:**
+  - `ColorStack` with `COLOR_STACK_DEPTH` = 10, holding entries of
+    `ColorStackEntry { palette: ColorPalette, dynamic: DynamicColorOverrides }`.
+  - Push and pop follow the decisions above; a push onto a full stack drops the oldest entry.
+  - A pop restores through `ColorState` with effective-change invalidation, so the resolved
+    `Arc` changes only when a colour does.
+  - `CSI # R` replies through `write_csi_response`.
+  - The exhaustive reset table gets a `color_stack` field: cleared on `Hard`, kept on `Soft`.
+- **Tests:**
+  - push, change, pop restores;
+  - pop on an empty stack does nothing;
+  - 11 pushes keep the newest 10;
+  - an indexed store and restore leaves the pointer alone;
+  - an unfilled slot does nothing;
+  - the report in 7-bit and 8-bit;
+  - OSC 30001/30101 interoperate with `CSI # P/Q`;
+  - RIS clears and DECSTR keeps;
+  - a pop that changes nothing keeps the same `Arc`.
+
+#### 144.6 — Snapshot transport for the cursor colours and the bell colour
+
+- **Scope:** `freminal-terminal-emulator/src/snapshot.rs`, `interface.rs`,
+  `terminal_handler/mod.rs`, and the GUI's change tracking (`gui/terminal/widget.rs`,
+  `gui/frame_dirty.rs`).
+- **What:**
+  - `cursor_color_override: Option<rgb>` is replaced by `cursor_colors: CursorColors { cursor:
+    ColorSetting, text: ColorSetting }`, and the snapshot gains `visual_bell: ColorSetting`.
+  - All three stay off `ResolvedColors`. A change to one is classified per
+    `freminal-damage-model`: the cursor colour stays cursor-only damage, and the text colour is
+    cursor-cell content damage.
+- **Tests:** snapshot fields follow OSC 12/21 and pop; the cursor-only path is kept when only
+  the cursor colour changes.
+
+#### 144.7 — Rendering the cursor, cursor-text and selection colours
+
+- **Scope:** `freminal/src/gui/renderer/vertex.rs`, `gui/colors.rs`,
+  `gui/renderer/image_palette.rs`, `gui/terminal/widget.rs` (cursor params), `gui/frame_dirty.rs`.
+- **What:**
+  - `cursor` set to `Dynamic` draws the cursor in its cell's effective foreground.
+  - A `Fixed` or `Dynamic` cursor text recolours the primary cursor cell's glyphs in the
+    foreground pass, through the existing text-override seam, while the cursor is drawn. The
+    cursor-only path is bypassed only while a text override is active.
+  - Selection `CellRelativeColor` is applied per cell.
+  - Index 252 and 253 follow the overrides.
+- **Tests:** vertex-level tests for each form, including SGR 7 and DECSCNM cells, and the
+  cursor-only path untouched by default.
+
+#### 144.8 — Visual bell colour
+
+- **Scope:** `gui/terminal/widget.rs` (`paint_bell_flash`), and its tests.
+- **What:** A `Fixed` bell colour tints the flash overlay at the existing alpha ramp. `Default`
+  and `Dynamic` keep today's flash.
+- **Tests:** overlay colour for each setting.
+
+#### 144.9 — Fuzz coverage
+
+- **Scope:** `fuzz/seeds/{ansi_parser,terminal_state,string_caps}/`,
+  `fuzz/fuzz_targets/terminal_state.rs`, `fuzz/dictionaries/` if present.
+- **What:**
+  - Seeds for OSC 21, 30001/30101 and `CSI # P/Q/R`.
+  - Two oracles in `terminal_state`: every OSC 21 reply is printable ASCII between its
+    introducer and ST, and the stack never holds more than 10 entries. The second goes through
+    a `test-utils` accessor.
+  - Dictionary tokens for the keys.
+- **Verification:** `fuzz-replay`, plus 300 s each of `terminal_state` and `ansi_parser`.
+
+#### 144.10 — Docs
+
+- **Scope:** `docs/vt/sequences/osc/osc-21.toml`, `osc-30001.toml`, `osc-30101.toml`,
+  `docs/vt/sequences/csi/csi-xtpushcolors.toml`, `csi-xtpopcolors.toml`,
+  `csi-xtreportcolors.toml`, the regenerated `Documents/ESCAPE_SEQUENCE_*.md`,
+  `Documents/KITTY_PROTOCOL_REFERENCE.md` (a colour-control section with the differences above),
+  and `changelog.d/`.
+- **What:** Flip the six entries to done, cite the spec anchors, and record every
+  "differs from kitty/xterm" decision above. No terminfo or XTGETTCAP change: no capability
+  describes these.
+
+#### 144.11 — Benchmarks
+
+- **What:** Callgrind and timed before/after against the `97e2b0dd` base, per the execution
+  model above. Record the numbers in the Done note.
+
+#### 144.12 — Reviews
+
+- **What:** A spec-conformance review and an adversarial review by reviewer sub-agents. Each
+  finding is fixed or recorded as a `144.C<n>` entry with a home.
 
 ## Task 145 — Kitty Shell-Integration Compatibility (activated 2026-12-21, v0.13.4)
 
