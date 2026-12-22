@@ -33,7 +33,7 @@
 //! cursor colours, so the spec's take-the-colour-from-the-cell fallback never
 //! applies.
 
-use freminal_common::colors::ResolvedColors;
+use freminal_common::colors::{CellRelativeColor, ResolvedColors};
 use freminal_common::themes::ThemePalette;
 use freminal_terminal_emulator::ImagePixelFormat;
 
@@ -127,8 +127,14 @@ impl ImagePaletteColors {
             0..DIRECT_PALETTE_LEN => self.resolved.palette[usize::from(index)],
             INDEX_BACKGROUND => self.resolved.background,
             INDEX_FOREGROUND | INDEX_RESERVED => self.resolved.foreground,
-            INDEX_SELECTION_BACKGROUND => self.resolved.selection_background,
-            INDEX_SELECTION_FOREGROUND => self.resolved.selection_foreground,
+            INDEX_SELECTION_BACKGROUND => self
+                .resolved
+                .selection_background
+                .resolve(self.resolved.foreground, self.resolved.background),
+            INDEX_SELECTION_FOREGROUND => self
+                .resolved
+                .selection_foreground
+                .resolve(self.resolved.foreground, self.resolved.background),
             INDEX_CURSOR => self.cursor.cursor,
             INDEX_CURSOR_TEXT => self.cursor.cursor_text,
             INDEX_LINK => self.resolved.palette[LINK_PALETTE_ENTRY],
@@ -206,8 +212,8 @@ impl Default for ImagePaletteColors {
                 palette: [black; 256],
                 foreground: black,
                 background: black,
-                selection_background: black,
-                selection_foreground: black,
+                selection_background: CellRelativeColor::Fixed(black),
+                selection_foreground: CellRelativeColor::Fixed(black),
             },
             CursorImageColors::default(),
         )
@@ -272,8 +278,8 @@ mod tests {
             palette,
             foreground: (201, 1, 1),
             background: (202, 2, 2),
-            selection_background: (203, 3, 3),
-            selection_foreground: (204, 4, 4),
+            selection_background: CellRelativeColor::Fixed((203, 3, 3)),
+            selection_foreground: CellRelativeColor::Fixed((204, 4, 4)),
         }
     }
 
@@ -450,10 +456,10 @@ mod tests {
         variant("foreground", &|r| r.foreground = (0, 0, 0));
         variant("background", &|r| r.background = (0, 0, 0));
         variant("selection_background", &|r| {
-            r.selection_background = (0, 0, 0);
+            r.selection_background = CellRelativeColor::Fixed((0, 0, 0));
         });
         variant("selection_foreground", &|r| {
-            r.selection_foreground = (0, 0, 0);
+            r.selection_foreground = CellRelativeColor::Fixed((0, 0, 0));
         });
         for (name, changed) in differing {
             assert_ne!(changed, colors(), "{name} must break equality");

@@ -10,7 +10,7 @@
 use std::sync::Arc;
 
 use freminal_common::{
-    colors::TerminalColor,
+    colors::{CellRelativeColor, TerminalColor},
     pty_write::PtyWrite,
     themes::{CATPPUCCIN_MOCHA, DRACULA},
 };
@@ -152,26 +152,32 @@ fn ris_clears_the_selection_overrides() {
     emu.handle_incoming_data(b"\x1b]17;rgb:11/22/33\x1b\\");
     emu.handle_incoming_data(b"\x1b]19;rgb:44/55/66\x1b\\");
     let set = emu.build_snapshot();
-    assert_eq!(set.resolved_colors.selection_background, (0x11, 0x22, 0x33));
-    assert_eq!(set.resolved_colors.selection_foreground, (0x44, 0x55, 0x66));
+    assert_eq!(
+        set.resolved_colors.selection_background,
+        CellRelativeColor::Fixed((0x11, 0x22, 0x33))
+    );
+    assert_eq!(
+        set.resolved_colors.selection_foreground,
+        CellRelativeColor::Fixed((0x44, 0x55, 0x66))
+    );
     assert_ne!(
         set.resolved_colors.selection_background,
-        CATPPUCCIN_MOCHA.selection_bg
+        CellRelativeColor::Fixed(CATPPUCCIN_MOCHA.selection_bg)
     );
     assert_ne!(
         set.resolved_colors.selection_foreground,
-        CATPPUCCIN_MOCHA.selection_fg
+        CellRelativeColor::Fixed(CATPPUCCIN_MOCHA.selection_fg)
     );
 
     emu.handle_incoming_data(RIS);
     let reset = emu.build_snapshot();
     assert_eq!(
         reset.resolved_colors.selection_background,
-        CATPPUCCIN_MOCHA.selection_bg
+        CellRelativeColor::Fixed(CATPPUCCIN_MOCHA.selection_bg)
     );
     assert_eq!(
         reset.resolved_colors.selection_foreground,
-        CATPPUCCIN_MOCHA.selection_fg
+        CellRelativeColor::Fixed(CATPPUCCIN_MOCHA.selection_fg)
     );
 }
 
@@ -185,11 +191,11 @@ fn decstr_keeps_the_selection_overrides() {
     let after = emu.build_snapshot();
     assert_eq!(
         after.resolved_colors.selection_background,
-        (0x11, 0x22, 0x33)
+        CellRelativeColor::Fixed((0x11, 0x22, 0x33))
     );
     assert_eq!(
         after.resolved_colors.selection_foreground,
-        (0x44, 0x55, 0x66)
+        CellRelativeColor::Fixed((0x44, 0x55, 0x66))
     );
 }
 
@@ -214,11 +220,11 @@ fn four_value_osc10_chain_ignores_the_value_that_lands_on_code_13() {
     assert_eq!(snap.cursor_color_override, Some((7, 8, 9)));
     assert_eq!(
         snap.resolved_colors.selection_background,
-        CATPPUCCIN_MOCHA.selection_bg
+        CellRelativeColor::Fixed(CATPPUCCIN_MOCHA.selection_bg)
     );
     assert_eq!(
         snap.resolved_colors.selection_foreground,
-        CATPPUCCIN_MOCHA.selection_fg
+        CellRelativeColor::Fixed(CATPPUCCIN_MOCHA.selection_fg)
     );
 }
 

@@ -1999,7 +1999,7 @@ mod tests {
     use freminal_common::buffer_states::cursor::{ReverseVideo, StateColors};
     use freminal_common::buffer_states::fonts::FontWeight;
     use freminal_common::colors::{
-        ColorPalette, DynamicColorOverrides, DynamicColorSlot, TerminalColor,
+        ColorPalette, ColorSetting, DynamicColorOverrides, DynamicColorSlot, TerminalColor,
     };
 
     /// Resolved colours for the Catppuccin Mocha theme with no OSC 4 /
@@ -3897,7 +3897,7 @@ mod tests {
         }
         let mut dyn_overrides = DynamicColorOverrides::default();
         for &(slot, rgb) in dynamic {
-            dyn_overrides.set(slot, rgb);
+            dyn_overrides.set(slot, ColorSetting::Fixed(rgb));
         }
         ResolvedColors::resolve(&themes::CATPPUCCIN_MOCHA, &pal, &dyn_overrides)
     }

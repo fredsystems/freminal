@@ -33,14 +33,22 @@ const fn rgb_to_f32(rgb: (u8, u8, u8)) -> [f32; 4] {
 /// [`ResolvedColors`] (theme value or OSC 17 override).
 #[must_use]
 pub const fn selection_bg_f(colors: &ResolvedColors) -> [f32; 4] {
-    rgb_to_f32(colors.selection_background)
+    rgb_to_f32(
+        colors
+            .selection_background
+            .resolve(colors.foreground, colors.background),
+    )
 }
 
 /// Selection foreground color as `[f32; 4]`, resolved from the pane's
 /// [`ResolvedColors`] (theme value or OSC 19 override).
 #[must_use]
 pub const fn selection_fg_f(colors: &ResolvedColors) -> [f32; 4] {
-    rgb_to_f32(colors.selection_foreground)
+    rgb_to_f32(
+        colors
+            .selection_foreground
+            .resolve(colors.foreground, colors.background),
+    )
 }
 
 /// Cursor color as `[f32; 4]` from the active theme, with optional override.
@@ -84,7 +92,11 @@ pub const fn search_current_bg_f() -> [f32; 4] {
 /// alpha also keeps the underlying text readable.
 #[must_use]
 pub const fn command_block_hover_bg_f(colors: &ResolvedColors) -> [f32; 4] {
-    let [r, g, b, _] = rgb_to_f32(colors.selection_background);
+    let [r, g, b, _] = rgb_to_f32(
+        colors
+            .selection_background
+            .resolve(colors.foreground, colors.background),
+    );
     [r, g, b, 0.25]
 }
 
@@ -216,7 +228,9 @@ pub(super) fn internal_color_to_gl_core(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use freminal_common::colors::{ColorPalette, DynamicColorOverrides, DynamicColorSlot};
+    use freminal_common::colors::{
+        ColorPalette, ColorSetting, DynamicColorOverrides, DynamicColorSlot,
+    };
     use freminal_common::themes;
 
     const THEME: &ThemePalette = &themes::CATPPUCCIN_MOCHA;
@@ -486,8 +500,8 @@ mod tests {
     #[test]
     fn gl_follows_dynamic_fg_bg_override() {
         let mut dynamic = DynamicColorOverrides::default();
-        dynamic.set(DynamicColorSlot::Foreground, (1, 2, 3));
-        dynamic.set(DynamicColorSlot::Background, (4, 5, 6));
+        dynamic.set(DynamicColorSlot::Foreground, ColorSetting::Fixed((1, 2, 3)));
+        dynamic.set(DynamicColorSlot::Background, ColorSetting::Fixed((4, 5, 6)));
         let colors = ResolvedColors::resolve(THEME, &ColorPalette::default(), &dynamic);
         assert_gl_eq(
             internal_color_to_gl(TerminalColor::Default, false, &colors),
@@ -510,8 +524,14 @@ mod tests {
     #[test]
     fn selection_accessors_follow_dynamic_overrides() {
         let mut dynamic = DynamicColorOverrides::default();
-        dynamic.set(DynamicColorSlot::SelectionBackground, (7, 8, 9));
-        dynamic.set(DynamicColorSlot::SelectionForeground, (10, 11, 12));
+        dynamic.set(
+            DynamicColorSlot::SelectionBackground,
+            ColorSetting::Fixed((7, 8, 9)),
+        );
+        dynamic.set(
+            DynamicColorSlot::SelectionForeground,
+            ColorSetting::Fixed((10, 11, 12)),
+        );
         let colors = ResolvedColors::resolve(THEME, &ColorPalette::default(), &dynamic);
         assert_gl_eq(selection_bg_f(&colors), f4((7, 8, 9)), "selection_bg_f");
         assert_gl_eq(selection_fg_f(&colors), f4((10, 11, 12)), "selection_fg_f");

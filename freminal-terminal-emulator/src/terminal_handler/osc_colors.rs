@@ -81,12 +81,12 @@ impl TerminalHandler {
                     match op.request {
                         ColorRequest::Set(rgb) => self.color_state.set_dynamic(op.slot, rgb),
                         ColorRequest::Query => {
-                            let rgb = self.color_state.effective_dynamic(op.slot);
-                            self.write_osc_response(&format!(
-                                "{};{}",
+                            if let (Some(code), Some(rgb)) = (
                                 op.slot.osc_code(),
-                                rgb_spec_16bit(rgb)
-                            ));
+                                self.color_state.effective_dynamic(op.slot),
+                            ) {
+                                self.write_osc_response(&format!("{code};{}", rgb_spec_16bit(rgb)));
+                            }
                         }
                     }
                 }
@@ -146,12 +146,14 @@ mod tests {
         handler
             .color_state
             .effective_dynamic(DynamicColorSlot::Foreground)
+            .expect("content slot always has a colour")
     }
 
     fn bg(handler: &TerminalHandler) -> (u8, u8, u8) {
         handler
             .color_state
             .effective_dynamic(DynamicColorSlot::Background)
+            .expect("content slot always has a colour")
     }
 
     // ------------------------------------------------------------------
@@ -316,7 +318,7 @@ mod tests {
             handler
                 .color_state
                 .effective_dynamic(DynamicColorSlot::SelectionBackground),
-            (255, 0, 0)
+            Some((255, 0, 0))
         );
         assert_eq!((fg(&handler), bg(&handler)), (fg0, bg0));
 

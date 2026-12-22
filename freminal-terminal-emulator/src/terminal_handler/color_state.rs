@@ -4,14 +4,15 @@
 // https://opensource.org/licenses/MIT.
 
 //! [`ColorState`]: every runtime colour input of a [`TerminalHandler`](super::TerminalHandler)
-//! (the theme, the OSC 4 palette overrides and the OSC 10/11/12/17/19
-//! dynamic overrides) plus a cached [`ResolvedColors`] derived from them.
+//! (the theme, the OSC 4 palette overrides and the dynamic-colour settings
+//! of OSC 10/11/12/17/19 and kitty's OSC 21) plus a cached [`ResolvedColors`] derived from them.
 
 use std::sync::Arc;
 
 use freminal_common::{
     colors::{
-        ColorPalette, DynamicColorOverrides, DynamicColorSlot, ResolvedColors, default_palette_rgb,
+        ColorPalette, ColorSetting, DynamicColorOverrides, DynamicColorSlot, DynamicContent,
+        ResolvedColors, default_palette_rgb,
     },
     themes::ThemePalette,
 };
@@ -25,17 +26,19 @@ use freminal_common::{
 /// successive Arcs with `Arc::ptr_eq` to detect a change, so a spurious
 /// rebuild would force a needless repaint. Therefore:
 ///
-/// - A mutator invalidates the cache **only if the effective colour changes**.
-///   Overrides are always stored or cleared, but setting a palette or dynamic
-///   entry to the colour it already shows (including the theme's own value),
-///   resetting an override that equals the theme default, resetting an entry
-///   that is already unset, and `set_theme` with an identical theme (same
-///   pointer or equal value) all leave the cached Arc in place.
-/// - Mutations of [`DynamicColorSlot::Cursor`] **never** invalidate: the
-///   cursor colour is not part of [`ResolvedColors`] and travels separately.
+/// - A mutator invalidates the cache **only if the resolved content colours
+///   change**. Settings are always stored or cleared, but setting a palette
+///   or dynamic entry to what it already contributes (including the theme's
+///   own value), resetting a setting that equals the theme default,
+///   resetting an entry that is already unset, and `set_theme` with an
+///   identical theme (same pointer or equal value) all leave the cached Arc
+///   in place.
+/// - Mutations of [`DynamicColorSlot::Cursor`], [`DynamicColorSlot::CursorText`]
+///   and [`DynamicColorSlot::VisualBell`] **never** invalidate: they are not
+///   part of [`ResolvedColors`] and travel separately.
 /// - `reset_palette_all` invalidates only if some palette entry's effective
-///   colour changes; `reset_dynamic_all` only if some non-cursor slot's
-///   effective colour changes. The cursor slot is still cleared by
+///   colour changes; `reset_dynamic_all` only if a content slot's
+///   contribution changes. The other slots are still cleared by
 ///   `reset_dynamic_all`.
 #[derive(Debug)]
 pub(super) struct ColorState {
@@ -43,7 +46,7 @@ pub(super) struct ColorState {
     theme: &'static ThemePalette,
     /// Mutable 256-colour palette with optional per-index overrides (OSC 4).
     palette: ColorPalette,
-    /// Dynamic colour overrides (OSC 10/11/12/17/19).
+    /// Dynamic colour settings (OSC 10/11/12/17/19, OSC 21).
     dynamic: DynamicColorOverrides,
     /// Cached resolution of the above; `None` means stale.
     resolved: Option<Arc<ResolvedColors>>,
@@ -121,65 +124,71 @@ impl ColorState {
         }
     }
 
-    /// The override of `slot`, or `None` if it follows the theme.
+    /// The explicit colour of `slot`, or `None` if it is unset or dynamic.
     pub(super) const fn dynamic(&self, slot: DynamicColorSlot) -> Option<(u8, u8, u8)> {
-        self.dynamic.get(slot)
+        self.dynamic.fixed(slot)
     }
 
-    /// The colour `slot` currently shows: its override, else the theme's value.
-    pub(super) const fn effective_dynamic(&self, slot: DynamicColorSlot) -> (u8, u8, u8) {
+    /// The colour `slot` currently shows: its explicit colour, else the
+    /// theme's value for an unset slot. `None` when the slot is dynamic, or
+    /// unset with no single default colour.
+    pub(super) const fn effective_dynamic(&self, slot: DynamicColorSlot) -> Option<(u8, u8, u8)> {
         match self.dynamic.get(slot) {
-            Some(rgb) => rgb,
-            None => self.theme_dynamic(slot),
+            ColorSetting::Fixed(rgb) => Some(rgb),
+            ColorSetting::Default => self.theme_dynamic(slot),
+            ColorSetting::Dynamic => None,
         }
     }
 
-    /// The theme's own value for `slot`, ignoring any override.
-    const fn theme_dynamic(&self, slot: DynamicColorSlot) -> (u8, u8, u8) {
+    /// The theme's own value for `slot`, ignoring any setting.
+    ///
+    /// `None` for the slots whose default is not one fixed colour: the text
+    /// under the cursor keeps its own colour, and the visual bell uses the
+    /// automatic flash.
+    const fn theme_dynamic(&self, slot: DynamicColorSlot) -> Option<(u8, u8, u8)> {
         match slot {
-            DynamicColorSlot::Foreground => self.theme.foreground,
-            DynamicColorSlot::Background => self.theme.background,
-            DynamicColorSlot::Cursor => self.theme.cursor,
-            DynamicColorSlot::SelectionBackground => self.theme.selection_bg,
-            DynamicColorSlot::SelectionForeground => self.theme.selection_fg,
+            DynamicColorSlot::Foreground => Some(self.theme.foreground),
+            DynamicColorSlot::Background => Some(self.theme.background),
+            DynamicColorSlot::Cursor => Some(self.theme.cursor),
+            DynamicColorSlot::SelectionBackground => Some(self.theme.selection_bg),
+            DynamicColorSlot::SelectionForeground => Some(self.theme.selection_fg),
+            DynamicColorSlot::CursorText | DynamicColorSlot::VisualBell => None,
         }
     }
 
-    /// Override `slot` (OSC 10/11/12/17/19).
+    /// Whether `slot` contributes to [`ResolvedColors`].
+    const fn is_content_slot(slot: DynamicColorSlot) -> bool {
+        matches!(
+            slot,
+            DynamicColorSlot::Foreground
+                | DynamicColorSlot::Background
+                | DynamicColorSlot::SelectionBackground
+                | DynamicColorSlot::SelectionForeground
+        )
+    }
+
+    /// Store `rgb` as the explicit colour of `slot` (OSC 10/11/12/17/19).
     ///
-    /// The override is always stored; the cache is invalidated only if the
-    /// *effective* colour of a non-cursor slot changes.
+    /// The setting is always stored; the cache is invalidated only if the
+    /// resolved content colours change.
     pub(super) fn set_dynamic(&mut self, slot: DynamicColorSlot, rgb: (u8, u8, u8)) {
-        let effective_before = self.effective_dynamic(slot);
-        self.dynamic.set(slot, rgb);
-        if effective_before != rgb {
-            self.invalidate_for(slot);
-        }
-    }
-
-    /// Clear the override of `slot` (OSC 110/111/112/117/119).
-    ///
-    /// Invalidates only if the effective colour changes.
-    pub(super) fn reset_dynamic(&mut self, slot: DynamicColorSlot) {
-        let effective_before = self.effective_dynamic(slot);
-        self.dynamic.reset(slot);
-        if self.effective_dynamic(slot) != effective_before {
-            self.invalidate_for(slot);
-        }
-    }
-
-    /// Clear every dynamic override, the cursor colour included.
-    ///
-    /// Invalidates only if a non-cursor slot's effective colour changes.
-    pub(super) fn reset_dynamic_all(&mut self) {
-        let content_changes = DynamicColorSlot::ALL.into_iter().any(|slot| {
-            slot != DynamicColorSlot::Cursor
-                && self.effective_dynamic(slot) != self.theme_dynamic(slot)
+        self.apply_dynamic(slot, |dynamic| {
+            dynamic.set(slot, ColorSetting::Fixed(rgb));
         });
-        self.dynamic.reset_all();
-        if content_changes {
-            self.resolved = None;
-        }
+    }
+
+    /// Return `slot` to its default (OSC 110/111/112/117/119).
+    ///
+    /// Invalidates only if the resolved content colours change.
+    pub(super) fn reset_dynamic(&mut self, slot: DynamicColorSlot) {
+        self.apply_dynamic(slot, |dynamic| dynamic.reset(slot));
+    }
+
+    /// Return every slot to its default, the cursor colour included.
+    ///
+    /// Invalidates only if the resolved content colours change.
+    pub(super) fn reset_dynamic_all(&mut self) {
+        self.apply_dynamic_to_all(DynamicColorOverrides::reset_all);
     }
 
     /// The fully resolved content colours, rebuilt only if stale.
@@ -196,10 +205,32 @@ impl ColorState {
         fresh
     }
 
-    /// Mark the cache stale after a change to `slot`, unless the slot is the
-    /// cursor colour (which is not part of [`ResolvedColors`]).
-    fn invalidate_for(&mut self, slot: DynamicColorSlot) {
-        if slot != DynamicColorSlot::Cursor {
+    /// Apply `mutate` to the settings, dropping the cache only when `slot`
+    /// is a content slot and the resolved colours really change.
+    fn apply_dynamic(
+        &mut self,
+        slot: DynamicColorSlot,
+        mutate: impl FnOnce(&mut DynamicColorOverrides),
+    ) {
+        if Self::is_content_slot(slot) {
+            self.apply_dynamic_to_all(mutate);
+        } else {
+            mutate(&mut self.dynamic);
+        }
+    }
+
+    /// The four colours the dynamic settings contribute to
+    /// [`ResolvedColors`], computed without touching the palette.
+    const fn content_contribution(&self) -> DynamicContent {
+        DynamicContent::resolve(self.theme, &self.dynamic)
+    }
+
+    /// Apply `mutate` to the settings, dropping the cache only if the
+    /// content contribution really changes.
+    fn apply_dynamic_to_all(&mut self, mutate: impl FnOnce(&mut DynamicColorOverrides)) {
+        let before = self.content_contribution();
+        mutate(&mut self.dynamic);
+        if self.content_contribution() != before {
             self.resolved = None;
         }
     }
@@ -208,6 +239,7 @@ impl ColorState {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use freminal_common::colors::CellRelativeColor;
     use freminal_common::themes::{CATPPUCCIN_MOCHA, DRACULA};
 
     fn state() -> ColorState {
@@ -295,13 +327,17 @@ mod tests {
             let after = s.resolved();
             assert!(!Arc::ptr_eq(&before, &after), "{slot:?}");
             let got = match slot {
-                DynamicColorSlot::Foreground => after.foreground,
-                DynamicColorSlot::Background => after.background,
+                DynamicColorSlot::Foreground => CellRelativeColor::Fixed(after.foreground),
+                DynamicColorSlot::Background => CellRelativeColor::Fixed(after.background),
                 DynamicColorSlot::SelectionBackground => after.selection_background,
                 DynamicColorSlot::SelectionForeground => after.selection_foreground,
-                DynamicColorSlot::Cursor => unreachable!("cursor is not in the list"),
+                DynamicColorSlot::Cursor
+                | DynamicColorSlot::CursorText
+                | DynamicColorSlot::VisualBell => {
+                    unreachable!("not a content slot")
+                }
             };
-            assert_eq!(got, (7, 8, 9), "{slot:?}");
+            assert_eq!(got, CellRelativeColor::Fixed((7, 8, 9)), "{slot:?}");
         }
     }
 
@@ -444,14 +480,50 @@ mod tests {
         let mut s = state();
         assert_eq!(
             s.effective_dynamic(DynamicColorSlot::Cursor),
-            CATPPUCCIN_MOCHA.cursor
+            Some(CATPPUCCIN_MOCHA.cursor)
         );
         assert_eq!(
             s.effective_dynamic(DynamicColorSlot::SelectionBackground),
-            CATPPUCCIN_MOCHA.selection_bg
+            Some(CATPPUCCIN_MOCHA.selection_bg)
         );
         s.set_dynamic(DynamicColorSlot::Cursor, (1, 2, 3));
-        assert_eq!(s.effective_dynamic(DynamicColorSlot::Cursor), (1, 2, 3));
+        assert_eq!(
+            s.effective_dynamic(DynamicColorSlot::Cursor),
+            Some((1, 2, 3))
+        );
+    }
+
+    #[test]
+    fn effective_dynamic_of_unset_cursor_text_and_visual_bell_is_none() {
+        let s = state();
+        assert_eq!(s.effective_dynamic(DynamicColorSlot::CursorText), None);
+        assert_eq!(s.effective_dynamic(DynamicColorSlot::VisualBell), None);
+    }
+
+    #[test]
+    fn cursor_text_and_visual_bell_mutations_never_invalidate() {
+        for slot in [DynamicColorSlot::CursorText, DynamicColorSlot::VisualBell] {
+            let mut s = state();
+            assert!(
+                !changed_by(&mut s, |s| s.set_dynamic(slot, (1, 2, 3))),
+                "{slot:?}"
+            );
+            assert_eq!(s.dynamic(slot), Some((1, 2, 3)));
+            assert_eq!(s.effective_dynamic(slot), Some((1, 2, 3)));
+            assert!(!changed_by(&mut s, |s| s.reset_dynamic(slot)), "{slot:?}");
+            assert_eq!(s.dynamic(slot), None);
+            assert_eq!(s.effective_dynamic(slot), None);
+        }
+    }
+
+    #[test]
+    fn reset_dynamic_all_clears_cursor_text_and_visual_bell_without_invalidating() {
+        let mut s = state();
+        s.set_dynamic(DynamicColorSlot::CursorText, (1, 2, 3));
+        s.set_dynamic(DynamicColorSlot::VisualBell, (4, 5, 6));
+        assert!(!changed_by(&mut s, ColorState::reset_dynamic_all));
+        assert_eq!(s.dynamic(DynamicColorSlot::CursorText), None);
+        assert_eq!(s.dynamic(DynamicColorSlot::VisualBell), None);
     }
 
     #[test]
