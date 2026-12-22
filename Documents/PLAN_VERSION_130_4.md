@@ -718,6 +718,8 @@ HT passes the right margin (175.C11). DECRC restores only while the column is th
   of 80, past the half, so it still pays. With the shortcut: timed 29.88 → 31.85 µs (+6.58%),
   callgrind `moves` +6.88% (one more compare on its path). Stop again if the timed figure passes
   +9.4% or anything else passes +5%.
+  Final, after 194.10–194.12 and the 213 merge (`f2571127`, five interleaved rounds each
+  closing at CPU PSI `avg10` below 2): 29.59 → 31.36 µs (+5.97%); within the ruling.
 
 **How kitty was established.** kitty 0.51.1 was run headless: `kitty +runpy` building
 `kitty.fast_data_types.Screen` (4 lines, 10 columns) and feeding bytes through its own parser
@@ -1023,6 +1025,20 @@ reverse-wrap operations this task changed: 194.C2. `vt check`, `changelog check`
 
 Spec-conformance review against xterm's sources and the list; adversarial review; every
 finding fixed or a numbered cleanup entry; the activation brief's full gates.
+
+**Done (2026-12-22).** Spec-conformance and adversarial reviews (findings fixed in 194.10;
+spec R6 ruled in 175.C8; 194.C4 ruled no change), a re-review of 194.10 and the 213 merge
+(N1, N2 and the `check-docs` failure fixed in 194.11; the DECDWL cursor difference found while
+checking N1 is 194.C5, fixed in 194.12 and Task 220). Gates on `f2571127`: `cargo xtask test`
+(17944 passed), clippy, fmt, machete, `cargo deny check`, `check-windows`, `check-macos`,
+`check-docs`, `lint-markdown`, `changelog check`, `vt check`, `site-data`,
+`nix build .#freminal`, `fuzz-replay`; 300 s fuzz runs clean (`multicell_ops` 144,461 runs,
+`terminal_state` 53,882). Timed against `base-a7f8`, five interleaved rounds under
+`taskset -c 10` and `setarch -R`, each closing at CPU PSI `avg10` below 2:
+`move_cursor_relative` +5.97% (R194.8), `cup_then_data` +4.26%, `insert_chunks_1000` +2.60%,
+`wrap_long_line_to_width_10` +3.25%, `insert_chunks_1000_mixed` +1.20%,
+`insert_chunks_1000_cjk` +0.70%, `lf_4100_times` −2.91%, `parse_cursor_back` −0.92% and −0.71%,
+combining and emoji within −0.4%.
 
 #### 194.10 — Review fixes
 
