@@ -411,6 +411,20 @@ pub struct ImageAnimationTick {
     pub next_due: Option<Duration>,
 }
 
+/// The word or line a double or triple click selected, in reading order
+/// (`start` is not after `end`).
+///
+/// A drag that follows the click keeps this unit whole and extends the
+/// selection from whichever edge is on the far side of the pointer, so
+/// dragging back across it restores it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SelectionUnit {
+    /// The unit's first cell.
+    pub start: LogicalCell,
+    /// The unit's last cell.
+    pub end: LogicalCell,
+}
+
 /// Tracks an in-progress or completed text selection.
 ///
 /// Selection is defined by an *anchor* (where the mouse was pressed) and an
@@ -443,6 +457,10 @@ pub struct SelectionState {
     /// wrapping across rows).  [`SelectionShape::Block`] (Alt+drag) highlights
     /// every row in the range between the same two column boundaries.
     pub shape: SelectionShape,
+    /// The word or line a double or triple click selected, kept whole while
+    /// the selection is dragged. `None` for a single-click selection, Select
+    /// All, and anything not made by a multi-click.
+    pub unit: Option<SelectionUnit>,
 }
 
 impl SelectionState {
@@ -544,6 +562,7 @@ impl SelectionState {
             },
         ));
         self.is_selecting = false;
+        self.unit = None;
     }
 
     /// Apply the eviction rules against `snap`'s buffer.
@@ -626,6 +645,7 @@ impl SelectionState {
         self.end = None;
         self.is_selecting = false;
         self.shape = SelectionShape::Linear;
+        self.unit = None;
     }
 
     /// Returns `true` if there is a visible selection (anchor and end differ).
@@ -3350,6 +3370,25 @@ mod tests {
     }
 
     #[test]
+    fn selection_state_clear_resets_the_unit() {
+        let cell = LogicalCell {
+            col: 2,
+            row: RowNumber::new(1),
+        };
+        let mut sel = SelectionState {
+            anchor: Some(cell),
+            end: Some(cell),
+            unit: Some(SelectionUnit {
+                start: cell,
+                end: cell,
+            }),
+            ..SelectionState::default()
+        };
+        sel.clear();
+        assert_eq!(sel.unit, None);
+    }
+
+    #[test]
     fn selection_state_clear_resets_shape() {
         let mut sel = SelectionState {
             anchor: Some(LogicalCell {
@@ -3362,6 +3401,7 @@ mod tests {
             }),
             is_selecting: false,
             shape: SelectionShape::Block,
+            unit: None,
         };
         sel.clear();
         assert_eq!(
@@ -3388,6 +3428,7 @@ mod tests {
             }),
             is_selecting: false,
             shape: SelectionShape::Block,
+            unit: None,
         };
         assert!(
             sel.has_selection(),
@@ -3409,6 +3450,7 @@ mod tests {
             }),
             is_selecting: false,
             shape: SelectionShape::Block,
+            unit: None,
         };
         let (s, e) = sel.normalised().unwrap();
         assert_eq!(
@@ -3521,6 +3563,7 @@ mod tests {
             end: Some(lc(2, 105)),
             is_selecting: false,
             shape: SelectionShape::Linear,
+            unit: None,
         };
         sel.reconcile(&snap_at_base(103, 10));
         assert_eq!(
@@ -3538,6 +3581,7 @@ mod tests {
             end: Some(lc(2, 105)),
             is_selecting: false,
             shape: SelectionShape::Block,
+            unit: None,
         };
         sel.reconcile(&snap_at_base(103, 10));
         assert_eq!(
@@ -3567,6 +3611,7 @@ mod tests {
             end: Some(lc(4, 102)),
             is_selecting: true,
             shape: SelectionShape::Block,
+            unit: None,
         };
         sel.reconcile(&snap_at_base(110, 10));
         assert_eq!(sel.anchor, None);
@@ -3584,6 +3629,7 @@ mod tests {
             end: None,
             is_selecting: true,
             shape: SelectionShape::Linear,
+            unit: None,
         };
         sel.reconcile(&snap_at_base(101, 10));
         assert_eq!(sel.anchor, Some(lc(0, 101)));
@@ -3612,6 +3658,7 @@ mod tests {
             end: Some(lc(4, 105)),
             is_selecting: true,
             shape: SelectionShape::Block,
+            unit: None,
         };
         sel.reconcile(&snap_at_base(100, 10));
         assert_eq!(sel.anchor, Some(lc(1, 102)));
@@ -4243,6 +4290,7 @@ mod tests {
             }),
             is_selecting: true,
             shape: SelectionShape::Linear,
+            unit: None,
         };
         sel.finalize_interrupted_drag();
         assert_eq!(
@@ -4281,6 +4329,7 @@ mod tests {
             }),
             is_selecting: true,
             shape: SelectionShape::Linear,
+            unit: None,
         };
         sel.finalize_interrupted_drag();
         assert!(sel.anchor.is_none(), "point selection anchor must clear");
@@ -4300,6 +4349,7 @@ mod tests {
             end: None,
             is_selecting: true,
             shape: SelectionShape::Linear,
+            unit: None,
         };
         sel.finalize_interrupted_drag();
         assert!(sel.anchor.is_none());
@@ -4324,6 +4374,7 @@ mod tests {
             }),
             is_selecting: true,
             shape: SelectionShape::Linear,
+            unit: None,
         };
         sel.finalize_interrupted_drag();
         assert!(
