@@ -22,6 +22,7 @@
 //! | none   | none         | ``A B C D E F G H I J K L M P S T X Z @ ` b d f g m h l n c r s u t x`` |
 //! | none   | `$`          | `p` (DECRQM, ANSI)                                                  |
 //! | none   | `!`          | `p` (DECSTR)                                                        |
+//! | none   | `#`          | `P Q R` (XTPUSHCOLORS, XTPOPCOLORS, XTREPORTCOLORS)                 |
 //! | none   | SP           | `q` (DECSCUSR)                                                      |
 //! | `?`    | none         | `h l n u S s r`, and `W` only as `CSI ? 5 W` (DECST8C)              |
 //! | `?`    | `$`          | `p` (DECRQM, private)                                               |
@@ -70,6 +71,10 @@ use super::csi_commands::{
     su::ansi_parser_inner_csi_finished_su,
     tbc::ansi_parser_inner_csi_finished_tbc,
     vpa::ansi_parser_inner_csi_finished_vpa,
+    xtcolors::{
+        ansi_parser_inner_csi_finished_xtpopcolors, ansi_parser_inner_csi_finished_xtpushcolors,
+        ansi_parser_inner_csi_finished_xtreportcolors,
+    },
     xtsave::{ansi_parser_inner_csi_finished_xtrestore, ansi_parser_inner_csi_finished_xtsave},
     xtsmgraphics::ansi_parser_inner_csi_finished_xtsmgraphics,
     xtversion::ansi_parser_inner_csi_finished_xtversion,
@@ -115,6 +120,7 @@ pub fn dispatch_csi(
             greater_space(key.final_byte, params, output)
         }
         (CsiPrefix::None, CsiIntermediate::Bang) => bang(key.final_byte, params, output),
+        (CsiPrefix::None, CsiIntermediate::Hash) => hash(key.final_byte, params, output),
         (CsiPrefix::None, CsiIntermediate::Dollar) => dollar(key.final_byte, params, output),
         (CsiPrefix::Question, CsiIntermediate::Dollar) => {
             question_dollar(key.final_byte, params, output)
@@ -355,6 +361,21 @@ fn bang(final_byte: u8, params: &[u8], output: &mut Vec<TerminalOutput>) -> Opti
     match final_byte {
         // DECSTR: exactly one `!` intermediate and no parameters.
         b'p' => Some(ansi_parser_inner_csi_finished_decstr(params, output)),
+        _ => None,
+    }
+}
+
+/// `CSI Pm # <final>`.
+fn hash(final_byte: u8, params: &[u8], output: &mut Vec<TerminalOutput>) -> Option<ParserOutcome> {
+    match final_byte {
+        // XTPUSHCOLORS.
+        b'P' => Some(ansi_parser_inner_csi_finished_xtpushcolors(params, output)),
+        // XTPOPCOLORS.
+        b'Q' => Some(ansi_parser_inner_csi_finished_xtpopcolors(params, output)),
+        // XTREPORTCOLORS.
+        b'R' => Some(ansi_parser_inner_csi_finished_xtreportcolors(
+            params, output,
+        )),
         _ => None,
     }
 }

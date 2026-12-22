@@ -26,6 +26,7 @@
 //! The named regression tests below pin each misroute the old final-byte-only
 //! dispatch produced.
 
+use freminal_common::buffer_states::color_stack::{ColorStackIndex, ColorStackSlot};
 use freminal_common::buffer_states::mode::Mode;
 use freminal_common::buffer_states::modes::dectcem::Dectcem;
 use freminal_common::buffer_states::modes::irm::Irm;
@@ -69,6 +70,13 @@ struct Route {
     final_byte: u8,
     params: &'static [u8],
     expected: Vec<TerminalOutput>,
+}
+
+fn color_slot(n: u16) -> ColorStackIndex {
+    let Some(slot) = ColorStackSlot::new(n) else {
+        panic!("colour stack slot {n} is out of range");
+    };
+    ColorStackIndex::Slot(slot)
 }
 
 const fn route(
@@ -267,6 +275,27 @@ fn intermediate_routes() -> Vec<Route> {
             vec![TerminalOutput::Mode(Mode::Irm(Irm::Query))],
         ),
         route(None, b"!", b'p', b"", vec![TerminalOutput::SoftReset]),
+        route(
+            None,
+            b"#",
+            b'P',
+            b"3",
+            vec![TerminalOutput::PushColors(color_slot(3))],
+        ),
+        route(
+            None,
+            b"#",
+            b'Q',
+            b"3",
+            vec![TerminalOutput::PopColors(color_slot(3))],
+        ),
+        route(
+            None,
+            b"#",
+            b'R',
+            b"",
+            vec![TerminalOutput::ReportColorStack],
+        ),
         route(
             None,
             b" ",
@@ -521,10 +550,10 @@ fn matrix_prefix_x_intermediate_x_final() {
         }
     }
 
-    // 34 plain + 3 intermediate + 9 `?` + 6 `>` + 1 `<` + 2 `=` + 1 `> SP` = 56 keys.
-    assert_eq!(routes.len(), 56, "routed table size drifted");
+    // 34 plain + 6 intermediate + 9 `?` + 6 `>` + 1 `<` + 2 `=` + 1 `> SP` = 59 keys.
+    assert_eq!(routes.len(), 59, "routed table size drifted");
     assert_eq!(
-        routed_seen, 56,
+        routed_seen, 59,
         "a routed key was not reached by the matrix"
     );
     assert!(unrouted_count > 10_000, "matrix did not cover enough keys");
@@ -627,7 +656,7 @@ fn csi_2_hash_p_xtpushcolors_is_not_dch() {
             .any(|o| matches!(o, TerminalOutput::Delete(_))),
         "CSI 2 # P must not delete characters: {output:?}"
     );
-    assert_eq!(output, []);
+    assert_eq!(output, [TerminalOutput::PushColors(color_slot(2))]);
     assert_eq!(outcome, ParserOutcome::Finished);
 }
 

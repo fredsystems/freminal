@@ -518,6 +518,11 @@ fields, shared by `ResolvedColors::resolve` and `ColorState`'s invalidation so a
 
 #### 144.3 — `CSI # P` / `# Q` / `# R` routing
 
+**Done (2026-12-22).**
+
+- Parameters are capped at 16 per sequence.
+- `tests/csi_dispatch_matrix.rs` is updated: `# P/Q/R` are now routed.
+
 - **Scope:** `ansi_components/csi_dispatch.rs`, a new `ansi_components/csi_commands/xtcolors.rs`,
   the `TerminalOutput` enum's file.
 - **What:**

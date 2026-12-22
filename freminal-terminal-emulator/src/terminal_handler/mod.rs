@@ -2523,6 +2523,9 @@ impl TerminalHandler {
             //   the colour scheme is `TerminalState`-owned, which answers it in
             //   stream order.
             //
+            // `PushColors`, `PopColors`, `ReportColorStack` — TODO(144): applied
+            //   by the colour stack; ignored by this catch-all until then.
+            //
             // `_` (catch-all) — forward compatibility: new `TerminalOutput`
             //   variants added in future will not cause a compile error or
             //   panic here.  Any variant that needs buffer-level handling must

@@ -16,6 +16,8 @@ pub mod cell_width;
 pub mod charset;
 /// `ClusterTable` — the per-pane store of grapheme clusters too long to hold inline.
 pub mod cluster_table;
+/// Colour-stack slot selectors (`XTPUSHCOLORS` / `XTPOPCOLORS`).
+pub mod color_stack;
 /// `CommandBlock` — a single shell command's full lifecycle from OSC 133 markers.
 pub mod command_block;
 /// Protocol consent request types (what a program asks, caps, the user's answer).

@@ -6,6 +6,7 @@
 use crate::{
     buffer_states::{
         charset::{CharacterSet, CharsetSlot},
+        color_stack::ColorStackIndex,
         mode::Mode,
         multi_cursor::MultiCursorCommand,
         osc::AnsiOscType,
@@ -317,6 +318,15 @@ pub enum TerminalOutput {
     /// `CSI > ... SP q` — a kitty multiple-cursors request: set or clear extra
     /// cursors, set the shared colour pair, or a query.
     MultiCursor(MultiCursorCommand),
+    /// `CSI Pm # P` (XTPUSHCOLORS) — push the dynamic and ANSI-palette colours
+    /// onto the colour stack, or store them into a slot without pushing.
+    PushColors(ColorStackIndex),
+    /// `CSI Pm # Q` (XTPOPCOLORS) — pop the colour stack, or restore from a
+    /// slot without popping.
+    PopColors(ColorStackIndex),
+    /// `CSI # R` (XTREPORTCOLORS) — report the colour stack's depth and
+    /// pointer.
+    ReportColorStack,
 }
 
 // Inherently large: exhaustive `Display` impl for all `TerminalOutput` variants used in
@@ -454,6 +464,9 @@ impl std::fmt::Display for TerminalOutput {
             }
             Self::Enq => write!(f, "Enq"),
             Self::MultiCursor(command) => write!(f, "MultiCursor({command:?})"),
+            Self::PushColors(index) => write!(f, "PushColors({index:?})"),
+            Self::PopColors(index) => write!(f, "PopColors({index:?})"),
+            Self::ReportColorStack => write!(f, "ReportColorStack"),
         }
     }
 }
