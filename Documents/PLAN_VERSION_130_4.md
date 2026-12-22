@@ -125,7 +125,7 @@ Why each lane is ordered as it is:
 | 192 | Kitty 1.0 Small Additions                 | v0.13.4   | M     | Tentative   | kitty 1.0; 105, 135                |
 | 193 | Cluster and Block-Text Reclamation        | v0.13.4   | L     | Stub        | 104                                |
 | 194 | Pending-Wrap Cursor State                 | v0.13.4   | M     | Stub        | 104                                |
-| 196 | OSC Parser Bulk Terminator Scan           | v0.13.4   | M     | Stub        | 102                                |
+| 196 | OSC Parser Bulk Terminator Scan           | v0.13.4   | M     | In progress | 102                                |
 | 208 | Nix Binary Cache (Cachix)                 | v0.13.4   | S     | Stub        | None                               |
 | 209 | Website Config Reference (freminal side)  | v0.13.4   | M     | Stub        | 19                                 |
 | 210 | FREC Compression                          | v0.13.4   | M     | Stub        | 59                                 |
@@ -2829,7 +2829,7 @@ Three cleanup entries came out of them: 207.C1 goes to Task 194, 207.C2 is fixed
 
 ---
 
-## Task 196 — OSC Parser Bulk Terminator Scan (stub, v0.13.4)
+## Task 196 — OSC Parser Bulk Terminator Scan (v0.13.4; activated 2026-12-22)
 
 **Goal.** Make long OSC payloads cheap to parse. Added on 2026-12-20 from cleanup entry
 102.C35 (from v0.13.3, Task 102, "Transfer benchmark"): the parser does per-byte
@@ -2858,6 +2858,207 @@ needs work is measured after the parser change, not assumed.
   and `bench_parse_kitty_apc_chunks` as a control (kitty graphics is APC, so check at
   activation whether it shares the path). Plain-text and flood benches must not regress past
   the gate.
+
+### Task 196 — activation findings (2026-12-22, against `e9b13402`)
+
+The stub's premise holds. Every OSC body byte goes through the whole per-byte machine:
+
+- **Top-level loop** (`FreminalAnsiParser::push_to_limit`, `freminal-terminal-emulator/src/ansi.rs`):
+  per byte, `seq_trace.push(b)`, the `ParserInner::Osc` arm, `Utf8Tracker::is_c1_st` (which
+  calls `continues` only under S8C1T: `&&` short-circuits under S7C1T), then the
+  `string_utf8` reset check and the mode-change scan over `output[emitted_from..]`.
+- **Sub-parser** (`AnsiOscParser::ansiparser_inner_osc` -> `push`, `ansi_components/osc.rs`):
+  per byte, the finished-state guard, `osc_byte_class`, the stored-ESC check, `params.push`,
+  `is_osc_terminator` over the buffer's tail, and the cap comparison. `push` and
+  `ansiparser_inner_osc` both carry `#[tracing::instrument(level = "trace")]`, so every byte
+  also passes two span call-site checks.
+- **What a run must preserve.** For a byte that is `Body`, not BEL, not ESC, not CAN/SUB, not
+  ignored C0 or DEL, and (under S8C1T) not an 8-bit C1 ST, with no stored ESC before it, the
+  only effects are: the byte appended to `params`; the trace ring advanced by one; under S8C1T
+  the UTF-8 tracker fed. Nothing is emitted. The cap check fires only once
+  `params.len() + dropped` exceeds `limit.max_bytes()`. So a maximal run of such bytes, cut
+  so the length stays within the cap, can be appended in one `extend_from_slice` with the
+  trace advanced by `SequenceTracer::push_slice` (which already exists and is tested
+  byte-equivalent to per-byte pushes).
+- **Caps are crossed one byte at a time already.** `OscLimit::Unclassified` caps at
+  `MAX_OSC_PROGRAM_STATUS_BYTES` (4092); the byte that crosses it runs
+  `overflow_if_over_cap`, which classifies the number and raises the cap. `OscLimit::Pending`
+  has a zero cap, so every byte of an unfinished long number goes through
+  `advance_selector`. A run therefore stops at the current cap and the crossing byte takes
+  the per-byte path; `Pending` never takes a run.
+- **Overflowed sequences** (`AnsiOscParserState::Overflow { total, prev }`) keep only a count
+  and whether the last byte was ESC; a run there is `total += n` and `prev = Other`, when the
+  previous byte was not ESC.
+- **S8C1T.** `0x9C` ends the string unless it continues a well-formed UTF-8 character, which
+  needs the tracker fed with every byte. An ASCII byte is never a continuation and always
+  leaves the tracker empty, so an ASCII-only run under S8C1T is equivalent to feeding it, and
+  leaves the tracker at `NONE`. Under S7C1T the tracker is never fed, and bytes `0x80`–`0xFF`
+  are plain body.
+- **APC and DCS** (`ApcParser`, `DcsParser`) have their own per-byte loops and do not share
+  the OSC path, so `bench_parse_kitty_apc_chunks` is a pure control here. The same technique
+  would apply to them; see Q196.4.
+- **No bulk-OSC parser benchmark exists.** `bench_parse_osc_heavy` is short sequences (OSC 8,
+  133, 2, 7); `bench_file_transfer` reaches the path only through the whole emulator. 196.2
+  adds one first.
+- **Fuzzing today.** `ansi_parser` drives `FreminalAnsiParser::push` over seed-chosen chunks
+  and asserts only no panic; `string_caps` drives the caps (including the OSC overflow path)
+  through a short spec; `terminal_state` reaches it end to end. None can tell a run that
+  differs from the per-byte machine, so the change needs a differential oracle (Q196.3).
+
+### Questions for the maintainer (Task 196)
+
+- **Q196.1 — runs in an overflowed sequence.** The stub names the OSC string state.
+  - *(a)* Take runs in `Params` and in `Overflow`.
+  - *(b)* `Params` only.
+  - **Recommendation: (a).** A hostile multi-megabyte OSC is the case that costs most today,
+    and `Overflow` is the simpler of the two (a count, no buffer).
+- **Q196.2 — what a run may contain.**
+  - *(a)* Under S7C1T: every byte `0x20`–`0x7E` and `0x80`–`0xFF`. Under S8C1T: `0x20`–`0x7E`
+    only; non-ASCII bytes keep the per-byte path so the UTF-8 tracker sees them. C0 (including
+    the ignored ones), DEL, BEL, ESC, CAN and SUB always end a run.
+  - *(b)* Also fold ignored C0 bytes and DEL into the run, dropping them from the copy.
+  - **Recommendation: (a).** Base64, URLs and UTF-8 titles are all inside it; (b) turns one
+    copy into a filter for bytes no real payload carries.
+- **Q196.3 — the differential oracle.** A run must be indistinguishable from the per-byte
+  machine; the only reliable check is to run both.
+  - *(a)* Keep the per-byte path selectable behind the existing `test-utils` feature
+    (`FreminalAnsiParser::with_string_scan(StringScan::PerByte)`; the field and enum exist
+    only under `cfg(any(test, feature = "test-utils"))`, as `dcs_cap` does for tests), and
+    make `ansi_parser` assert that both parsers give identical outputs and end in the same
+    state for every chunking.
+  - *(b)* No switch; compare whole-input against one-byte-per-push feeding.
+  - **Recommendation: (a).** (b) still runs one-byte runs through the new code, so it cannot
+    see a run that is wrong in a way a one-byte run shares, and the parser emits `Data`
+    differently per chunking. The switch adds no production code (the feature is off in every
+    shipped build) and the fuzz crate already enables `test-utils`.
+- **Q196.4 — APC and DCS.** Kitty graphics (APC) and sixel (DCS) pay the same per-byte cost.
+  - *(a)* Out of scope: record 196.C1 for a later task, with numbers from the control bench.
+  - *(b)* Widen this task.
+  - **Recommendation: (a).** The stub is OSC only and the APC/DCS parsers have their own
+    terminator rules (`DCS tmux;` treats `ESC ESC` as data). Schedule it once 196's numbers
+    show the gain.
+- **Q196.5 — base64.** The stub says base64 is measured after the parser change, not assumed.
+  - **Recommendation:** measure it in 196.6 (callgrind share on `chunk_parse/4096` and
+    `send_plain/4MiB`) and record the result. Any decode work becomes a numbered cleanup entry
+    for a later task, not part of 196.
+
+### Execution model (Task 196)
+
+Strictly sequential, one implementer at a time, in `/home/fred/GitHub/freminal-196` on
+`task-196/osc-bulk-terminator-scan`. Each subtask is committed with the suite green before the
+next starts.
+
+**Benchmark base.** `/tmp/opencode/base-e9b1`, an archive of `e9b13402`.
+
+- **Callgrind:** a driver at `/tmp/opencode/irdrv196` with a `base` crate on `base-e9b1` and a
+  `new` crate on this worktree, one mode per workload (the 196.2 corpora, plus `ascii`,
+  `sgr`, `osc_heavy_hyperlinks`, `osc_prompts`, `kitty_apc`). Driver-only, never committed.
+- **Gate:** over +2% Ir on any non-target mode is explained in the Done note; over +5% is a
+  stop for the maintainer. Target modes are reported.
+- **Timed runs:** `bench_parse_osc_bulk` (new), `bench_parse_osc_heavy`,
+  `bench_parse_kitty_apc_chunks` (control), `bench_parse_plain_text`, `bench_parse_sgr_heavy`,
+  `bench_handle_incoming_data`, `bench_flood_pipeline` and `bench_file_transfer`
+  (`send_plain/4MiB`, `send_zlib/4MiB`, `chunk_parse/4096`), interleaved base/HEAD, pinned
+  with `taskset` and `setarch -R`, CPU PSI `some avg10` below 2. Gate 5% on non-target rows.
+
+**Fuzzing decision (provisional, final in 196.5).** `ansi_parser` gets the differential oracle
+(Q196.3) and seeds for long bodies, a run cut by the cap, `Pending` numbers, S8C1T with UTF-8
+and `0x9C`, CAN/SUB and every terminator split across reads. `fuzz-replay` and a 300 s
+`ansi_parser` run; `string_caps` replay covers the caps.
+
+### Subtasks (Task 196)
+
+#### 196.1 — Audit (READ-ONLY)
+
+**Done (2026-12-22, at activation).** See "activation findings" above.
+
+#### 196.2 — Bulk-OSC parser benchmark and base numbers
+
+- **Scope:** `freminal-terminal-emulator/benches/buffer_benches.rs`,
+  `.opencode/skills/freminal-bench-table/SKILL.md` (one catalog row); the callgrind driver
+  under `/tmp/opencode/irdrv196` (not committed).
+- **What:** a group `bench_parse_osc_bulk` driving `FreminalAnsiParser::push`, throughput in
+  bytes, IDs:
+  - `osc52_1mib`: one OSC 52 write of 1 MiB of base64, `ESC \`-terminated;
+  - `osc5113_packets`: 64 OSC 5113 data packets of 5464 bytes of base64 each;
+  - `osc52_1mib_reads_4096`: the `osc52_1mib` stream fed in 4096-byte pushes;
+  - `osc2_utf8_titles`: 2000 OSC 2 titles of 200 bytes of UTF-8, BEL-terminated;
+  - `osc52_s8c1t`: `osc52_1mib` under S8C1T (`ESC SP G` first), 8-bit OSC and ST;
+  - `osc_oversize_4mib`: a 4 MiB OSC 2 body (over `MAX_OSC_BYTES`, dropped).
+- **Deliverable:** the group, the catalog row, base Ir and timed numbers recorded in this
+  subtask's Done note.
+- **Verification:** `cargo bench -p freminal-terminal-emulator --bench buffer_benches --no-run`,
+  clippy, `cargo xtask lint-markdown`.
+- **Prohibitions:** no production code.
+
+#### 196.3 — Selectable per-byte reference and the differential test helper
+
+- **Scope:** `freminal-terminal-emulator/src/ansi.rs`, a new test module
+  `freminal-terminal-emulator/src/ansi_components/osc_bulk_tests.rs` (declared from
+  `ansi_components/mod.rs` under `#[cfg(test)]`).
+- **What:** `pub enum StringScan { Bulk, PerByte }` and
+  `FreminalAnsiParser::with_string_scan(StringScan) -> Self`, both
+  `#[cfg(any(test, feature = "test-utils"))]`, with a matching field (default `Bulk`). No
+  behaviour yet reads it. A helper `assert_matches_per_byte(input, chunkings)` that feeds the
+  same chunks to a `Bulk` and a `PerByte` parser and asserts equal outputs and equal end
+  state (`inner`, `vt52_mode`, `s8c1t_mode`, the trace bytes). Edge-case tests through the
+  helper: every terminator (BEL, `ESC \`, 8-bit ST, bare ESC), CAN and SUB, ignored C0 and
+  DEL mid-body, a split `ESC` / `\`, bodies at the cap, one over, and crossing the 4092 byte
+  classification point, a long unfinished number (`Pending`), S8C1T with `C5 9C` and a bare
+  `9C`, and an overflowed body ended by each terminator.
+- **Deliverable:** the switch and the tests (they pass trivially before 196.4 and guard it).
+- **Prohibitions:** do not change parsing; do not touch `osc.rs`.
+
+#### 196.4 — Bulk runs in the OSC string state
+
+- **Scope:** `freminal-terminal-emulator/src/ansi.rs` (`push_to_limit`'s loop and the `Osc`
+  arm), `freminal-terminal-emulator/src/ansi_components/osc.rs`, the 196.3 test module.
+- **What:**
+  - `AnsiOscParser::body_run_len(&self, bytes: &[u8], s8c1t: S8c1t) -> usize`: zero unless the
+    state is `Params` with `limit != Pending` and no stored trailing ESC, or `Overflow` with
+    `prev == Other`; otherwise the length of the leading run of run bytes (Q196.2 (a)), cut
+    in `Params` to `limit.max_bytes() - (params.len() + dropped)` (saturating).
+  - `AnsiOscParser::push_body_run(&mut self, run: &[u8])`: `params.extend_from_slice` in
+    `Params`; `total += run.len()` in `Overflow` (`prev` stays `Other`).
+  - In `push_to_limit`, the loop iterates with an explicit iterator; at the top of an
+    iteration in `ParserInner::Osc` with `StringScan::Bulk` (always in production), it asks
+    for a run over `incoming[index..]`; a run of two or more bytes is pushed to the trace with
+    `push_slice`, appended with `push_body_run`, `string_utf8` is set to `NONE` under S8C1T,
+    and the iterator advances past it. Anything else takes the existing per-byte path.
+  - Unit tests: the cut at the cap (a body exactly at each cap dispatched, one byte over
+    dropped, through runs); a run never crosses a terminator; the trace redaction counts the
+    true length; and the 196.3 helper over the same corpus.
+- **Deliverable:** the change, the tests, callgrind and timed numbers against base.
+- **Prohibitions:** no change to what ends, cancels or caps a sequence; no change to APC/DCS.
+
+#### 196.5 — Fuzzing: differential oracle and seeds
+
+- **Scope:** `fuzz/fuzz_targets/ansi_parser.rs`, `fuzz/seeds/ansi_parser/` (new seeds),
+  `fuzz/README.md` only if it describes the target's oracle.
+- **What:** the target runs a `Bulk` and a `PerByte` parser over the same chunks and asserts
+  equal outputs per push and equal end state; seeds as in the execution model.
+- **Deliverable:** the target, seeds, `fuzz-replay` and a 300 s `ansi_parser` run (exec/s,
+  `cov`, `ft`, findings) recorded in the Done note.
+
+#### 196.6 — Base64 share after the change (measure only)
+
+- **Scope:** none in the repository; the Done note here.
+- **What:** callgrind of `chunk_parse/4096` and `send_plain/4MiB` on HEAD: the share in the OSC
+  path and in `freminal_common::base64::decode`. Record; Q196.5 decides what follows.
+
+#### 196.7 — Changelog fragment and closing gates
+
+- **Scope:** `changelog.d/` (one fragment, `freminal-changelog`).
+- **What:** the fragment; then the full gate list (tests, clippy, fmt, machete, deny,
+  `check-windows`, `check-macos`, `check-docs`, `lint-markdown`, `changelog check`,
+  `vt check`, `site-data`, `nix build .#freminal`, `fuzz-replay`). No `docs/vt/` change: what
+  terminates an OSC does not change.
+
+#### 196.8 — Reviews
+
+A spec-conformance review (ECMA-48 and xterm OSC termination: BEL, ST, `ESC \`, CAN/SUB, 8-bit
+ST) and an adversarial review of the whole branch, both by reviewer sub-agents. Each finding is
+fixed or recorded as `196.C<n>` with a home.
 
 ---
 
