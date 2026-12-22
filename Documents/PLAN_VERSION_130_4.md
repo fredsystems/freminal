@@ -681,6 +681,34 @@ HT, CHT, CBT, DECSTR clear it (by clamping); ICH, DCH, ECH do nothing; erases an
 it. At a DECLRMM `right + 1`: VPA, VPR, CUU, CUD, LF, IND, RI keep it; CUF leaves the margins;
 HT passes the right margin (175.C11). DECRC restores only while the column is the line end.
 
+### Rulings (orchestrator, 2026-12-22, under the maintainer's delegation; Task 194)
+
+- **R194.1 (Q194.1):** (a), xterm's model. The cursor stays on the last column with a named
+  `WrapState`; the visible cursor on the last column at a pending wrap is accepted (xterm and
+  kitty both draw it there).
+- **R194.2 (Q194.2):** xterm's set of operations that keep and that clear the state, as listed.
+- **R194.3 (Q194.3):** as xterm's `dotext` and `CursorForward`.
+- **R194.4 (Q194.4):** DECRC restores the saved state unconditionally, as xterm. kitty differs
+  (its DECRC of a pending wrap leaves the cursor on the last column, settled; probe below); xterm
+  is explicit here, so xterm stands.
+- **R194.5 (Q194.5):** keep the live pending wrap; the saved slot is the home position,
+  `Settled`. kitty, checked first as the tie-breaker, does exactly this: a pending wrap, DECSTR,
+  then a print wraps; DECSTR then DECRC then a print writes at (0, 0).
+- **R194.6 (Q194.6):** follow kitty, whose behaviour is clear: a resize always clears a live
+  pending wrap. The cursor goes to the reflowed position of the column after the last cell
+  written, clamped to the new last column, so if the line now fills the width the next print
+  overwrites its last character. Probed results (10 columns, then a print of `Z`):
+  `abcdefghij` widened to 15 gives `abcdefghijZ`; narrowed to 6 gives `abcdef` / `ghijZ`; a
+  20-character wrapped line widened to 20 gives `abcdefghijKLMNOPQRSZ`; narrowed to 5 gives
+  `… PQRSZ`. The saved cursor keeps its existing resize rule (`settle_saved_cursor`).
+- **R194.7 (Q194.7):** (a), the wrap column in `Row`'s padding; stop if `size_of::<Row>()` or
+  `size_of::<Cell>()` would grow.
+
+**How kitty was established.** kitty 0.51.1 was run headless: `kitty +runpy` building
+`kitty.fast_data_types.Screen` (4 lines, 10 columns) and feeding bytes through its own parser
+(`test_create_write_buffer`, `test_commit_write_buffer`, `test_parse_written_data`), then
+`Screen.resize`. Only behaviour was observed; no kitty source was read.
+
 ### Questions for the maintainer (Task 194)
 
 - **Q194.1 — Representation.** (a) xterm's model: the cursor column never passes the line's
