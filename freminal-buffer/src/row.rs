@@ -4595,11 +4595,11 @@ mod right_limit_wide_glyph_tests {
     }
 
     #[test]
-    fn a_wide_write_ending_at_the_last_column_stores_only_whole_pairs() {
-        // A wide glyph that does not fit before the limit is not drawn by the
-        // row at all (the caller decides what to do with it), so the head at
-        // the limit's last column, which a stored row cannot hold, is never
-        // reached. The pairs already stored stay whole.
+    fn a_wide_write_on_a_continuation_at_the_end_of_the_row_stores_only_whole_pairs() {
+        // In a 5-column row holding "ab" then a wide glyph (columns 2-3) and
+        // "x", a wide write at column 3 lands on that glyph's continuation.
+        // The glyph it cuts is blanked whole and the new pair fits in columns
+        // 3-4, so the row ends with only whole pairs and no orphan half.
         let mut row = Row::new(5);
         row.insert_text(
             0,

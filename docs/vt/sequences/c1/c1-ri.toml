@@ -12,9 +12,11 @@ internal_notes = """`TerminalOutput::ReverseIndex`; 7-bit dispatch
 `standard.rs:300`, 8-bit dispatch `ansi.rs:573`. ECMA-48 titles this function
 REVERSE LINE FEED.
 
-A margin-confined scroll goes through `blank_margin_straddlers`, which blanks a
-glyph crossing a margin on every row it touches; xterm's `scrollInMargins`
-does so only on the rows it copies from, which can leave a split character."""
+A margin-confined scroll goes through `blank_margin_straddlers`, which blanks
+a glyph crossing a margin on every row of the region and on no row outside it.
+xterm's `scrollInMargins` repair loop (util.c) walks the rows `amount` lines
+away from every row of the region, the source rows plus up to `amount` rows
+outside it, so a row that only receives cells can keep a split character."""
 
 [[reference]]
 source = "ecma-48"

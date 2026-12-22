@@ -10,8 +10,11 @@ DECLRMM on, the shift is confined to the right margin, and nothing happens
 while the cursor is outside the left and right margins. A cursor inside a wide
 character clears that character first, then exactly Ps columns open at the
 cursor. A wide character the shift pushes past the right edge (or the right
-margin) with only its first half left is cleared, and so is one the left
-margin cuts, including its half left of the margin.
+margin) with only its first half left is cleared. With DECLRMM on, a wide
+character the right margin cuts in two (head on the right margin, continuation
+just outside) is cleared whole before the shift, including its half outside the
+margin, and so is one the left margin cuts, including its half left of the
+margin.
 '''
 example = 'printf "\e[2@"'
 internal_notes = '''
@@ -28,10 +31,16 @@ from the cursor column; the glyph does not move. A glyph the shift pushes so
 that only its head would remain at the right edge or margin is blanked. This
 matches xterm: `InsertChar` repairs a cut multi-column character with
 `RepairInsertChar`, which blanks the glyph from its head through the cursor
-column, and clears one left split at the edge. kitty agrees
+column, and blanks a glyph the shift would leave with only its head in the
+last column (`InsertChar` repairs it at `max_col - amount + 1`). kitty agrees
 (`screen_insert_characters` clears a multicell character split at the left
 boundary). A glyph the left margin cuts (cursor on its continuation, head left
-of the margin) is blanked whole too, the head outside the margin included.
+of the margin) is blanked whole too, the head outside the margin included. A
+glyph the right margin cuts (head on the margin, continuation just outside) is
+blanked whole before the shift, its half outside the margin included. xterm
+differs here: `ScrnInsertChar` (screen.c) repairs only the glyph the shift cuts
+at `last - n + 1`, so a glyph straddling the right margin is overwritten at
+`last` and its continuation outside is left orphaned.
 '''
 
 [[reference]]

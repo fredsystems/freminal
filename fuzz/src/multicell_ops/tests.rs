@@ -174,6 +174,10 @@ const WIDE_GLYPH_REGRESSIONS: &[(&str, &[&str])] = &[
         &["Text", "CursorPosition", "EraseLine"],
     ),
     (
+        "el_0_from_wide_continuation",
+        &["Text", "CursorPosition", "EraseLine"],
+    ),
+    (
         "ech_from_wide_continuation",
         &["Text", "CursorPosition", "EraseChars"],
     ),
@@ -185,6 +189,8 @@ const WIDE_GLYPH_REGRESSIONS: &[(&str, &[&str])] = &[
         "ich_pushes_wide_head_to_last_column",
         &["Text", "Text", "Text", "CursorPosition", "InsertChars"],
     ),
+    // Pins the DCH-on-a-head path under the structural oracle (coverage only;
+    // the column count is pinned by the unit tests).
     (
         "dch_on_wide_head",
         &["Text", "CursorPosition", "DeleteChars"],

@@ -24,9 +24,11 @@ inverse).
 
 Wide glyphs: with DECLRMM on, `blank_margin_straddlers` blanks (erase tag) a
 glyph crossing either margin on every row from the region's first to last
-line before the cells move. xterm's `scrollInMargins` repairs a straddler only
-on the rows it copies from, which can leave a split character; freminal
-deliberately differs and clears them on every row the move touches.
+line before the cells move. xterm's `scrollInMargins` repair loop (util.c)
+walks the rows `amount` lines away from every row of the region, the source
+rows plus up to `amount` rows outside it, so a row that only receives cells can
+keep a split character; freminal clears straddlers on every row of the region
+and on no row outside it.
 '''
 
 [[reference]]

@@ -1048,7 +1048,7 @@ gate applies. The oracle is the wide-glyph rule, checked after every operation f
 
 **Done (2026-12-21, at activation).** See "activation findings" above: the counts, the root
 cause, the three remaining classes, the probes, the settled shapes and the sources read. The
-rule for the check is pending Q207.2.
+rule for the check is R207.2: strict pairs, no exemption.
 
 #### 207.2 — Benchmark for line edits over wide glyphs
 
@@ -1359,6 +1359,59 @@ state what happens to a cut wide character, with the xterm (and agreeing kitty) 
 - **Reviews:** a spec-conformance `reviewer` (the sources above against each changed
   operation) and an adversarial `reviewer` over the whole branch diff. Every finding is fixed
   or becomes a numbered `207.CN` entry. Then the PR body, which records the fuzzing decision.
+
+### Cleanup entries (Task 207)
+
+- **207.C1 — The attributes of a displaced glyph half.**
+  - **Surface:** `Row::cleanup_wide_overwrite_in` (`freminal-buffer/src/row.rs`), the `WideHead`
+    and `WideContinuation` arms. A write over one half of a wide glyph blanks the other half with
+    `FormatTag::default()`. That covers narrow writes over either half and, since 207.4, a wide
+    write whose second column lands on a head.
+  - **Impact:** xterm's `ScrnWriteText` (`screen.c`) turns the displaced half into a space and
+    keeps that cell's attributes. In freminal the cell loses its background, so a coloured row
+    shows a default-background gap where xterm shows the row's colour. Which cells are blanked
+    already matches xterm; only the attributes differ. Found in the 207.11 spec review (R4).
+    The behaviour predates the task: 207.4 only reuses the existing rule.
+  - **Scope of fix:** the two arms, plus tests on a coloured row for narrow and wide writes over
+    either half.
+  - **Approach:** first read kitty's overwrite path (`screen.c`, `nuke_multicell_char_at` and
+    the code around it) as a tie-breaker. If kitty agrees with xterm, keep the displaced cell's
+    tag and replace only its text and role. If kitty disagrees, raise it as a question.
+  - **Verification:** the new tests fail first. The text-write callgrind modes `ascii`, `cjk`,
+    `emoji`, `combining` and `cjk_over` stay within the gate, because this arm is on the narrow
+    path.
+  - **Scheduling:** Task 194, next in Lane A. It works on the same text-write path at the last
+    column, and this needs a semantics check this task's rulings do not cover.
+- **207.C2 — Timed benchmark gates on a quiet machine.**
+  - **Surface:** the Criterion gates listed for 207.3, 207.4, 207.5, 207.6 and 207.8, and
+    `render_terminal_text_bursty`.
+  - **Impact:** every timed run in this task was at CPU PSI `avg10` 15–40, with other lanes
+    building, so none is usable. Callgrind Ir is the gate of record: the text path is within
+    ±0.30% and line edits within +3.62% (`el0`, explained in 207.3).
+  - **Approach:** interleaved base/HEAD runs of the two bench binaries (base: an archive of
+    `60bc2fd2` with this branch's `buffer_row_bench.rs` copied in), pinned with
+    `taskset -c 10 setarch -R`, at PSI `some avg10` below 2. Cover `bench_wide_line_edits`,
+    the 207.4 list and the erase and region-scroll groups.
+  - **Verification:** no group regresses by more than 15% (`performance-benchmarks`).
+  - **Scheduling:** see the 207.C2 Done note.
+- **207.C3 — IL and DL on the bottom row of the scroll region do nothing.**
+  - **Surface:** the `first >= last` early return in `scroll_slice_up`, `scroll_slice_down`,
+    `scroll_slice_up_columns` and `scroll_slice_down_columns`
+    (`freminal-buffer/src/buffer/scroll.rs`). `column_scroll_up_invalid_range_is_noop`
+    (`buffer/mod.rs`) pins that no-op.
+  - **Impact:** with the cursor on the region's bottom row, IL 1 and DL 1 leave that row
+    unchanged, with or without DECLRMM. xterm's `InsertLine` and `DeleteLine` (`util.c`) clamp
+    `amount` to `bot_marg - cur_row + 1` (1 there), and `ScrnInsertLine` / `ScrnDeleteLine`
+    then clear that line, within the margins when they are set. Found in the 207.11
+    adversarial review (R4), and confirmed against xterm's source. It predates the task.
+  - **Scope of fix:** the four functions, or their IL/DL callers when `first == last`. Other
+    callers (SU, SD, the region-confined LF) must keep their behaviour on a one-row region.
+    Check that too against xterm's `xtermScroll` and `scrollInMargins` before changing it.
+  - **Verification:** IL and DL at the bottom row, with and without margins, clear the row with
+    the erase tag (tests fail first). The `il`, `dl`, `il_m` and `dl_m` callgrind modes stay
+    within the gate. `multicell_ops` still passes.
+  - **Scheduling:** Task 142 (unscroll), which works in the same scroll paths in this lane.
+    It is outside 207's subject, which is wide glyphs.
 
 ### Cross-lane notes (Task 207)
 
