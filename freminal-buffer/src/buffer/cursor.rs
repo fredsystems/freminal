@@ -590,7 +590,7 @@ impl Buffer {
     /// since: the next printed character wraps from that column. A resize in
     /// between has already moved the slot with its cell, and turns a pending
     /// wrap whose cell is no longer on the last column into the column after
-    /// it (see [`Self::settle_saved_cursor`]).
+    /// it (see `settle_saved_cursor`).
     ///
     /// The slot is per screen: each screen has its own DECSC slot, parked and
     /// restored with the screen (xterm `sc[]`, Ghostty `saved_cursor` per

@@ -266,8 +266,6 @@ impl Buffer {
             .rows
             .get(row_idx)
             .and_then(crate::row::Row::wrap_column)
-            // A column the screen no longer has is no wrap column.
-            .filter(|&recorded| recorded < self.width)
         {
             return Some(recorded);
         }

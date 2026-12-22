@@ -324,6 +324,7 @@ impl Buffer {
         // where it wraps; with DECAWM off it starts at the cursor.
         let mut col = self.first_insert_column(row_idx);
         if self.has_no_room_at_cursor(row_idx) {
+            self.settle_wrap();
             return None;
         }
         if columns > self.fresh_span_of(wrap_col, wrap_start_col) {

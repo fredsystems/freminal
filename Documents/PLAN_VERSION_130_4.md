@@ -47,16 +47,16 @@ Lanes run in parallel worktrees (`parallel-work-isolation`). Tasks within a lane
 order given, one after another. Each task is decomposed when its lane reaches it, against the
 code as it then exists.
 
-| Lane | Area               | Order                             | Note                                               |
-| ---- | ------------------ | --------------------------------- | -------------------------------------------------- |
-| A    | Buffer correctness | 207 → 213 → 194 → 142 → 143 → 193 | Strictly sequential                                |
-| B    | PTY                | 199                               | Also closes 197.C3 and 102.C42                     |
-| C    | Parser and render  | 196 → 144 → 200                   | 200 waits for Lane A's 194                         |
-| D    | GUI and policy     | 203 → 202 → 201 → 214 → 215 → 180 | 180 last: it rewrites the strip                    |
-| E    | Shell integration  | 145 → 181 → 211                   | One editor for the shell scripts                   |
-| F    | Infrastructure     | 208, 209, 210                     | 209 before Lane D reaches 202; 208 with maintainer |
-| —    | Maintainer         | 212                               | macOS run by the maintainer; no lane               |
-| —    | Blocked            | 105, 189                          | Windowing stack; see the stubs                     |
+| Lane | Area               | Order                                   | Note                                               |
+| ---- | ------------------ | --------------------------------------- | -------------------------------------------------- |
+| A    | Buffer correctness | 207 → 213 → 194 → 142 → 143 → 193 → 220 | Strictly sequential                                |
+| B    | PTY                | 199                                     | Also closes 197.C3 and 102.C42                     |
+| C    | Parser and render  | 196 → 144 → 200                         | 200 waits for Lane A's 194                         |
+| D    | GUI and policy     | 203 → 202 → 201 → 214 → 215 → 180       | 180 last: it rewrites the strip                    |
+| E    | Shell integration  | 145 → 181 → 211                         | One editor for the shell scripts                   |
+| F    | Infrastructure     | 208, 209, 210                           | 209 before Lane D reaches 202; 208 with maintainer |
+| —    | Maintainer         | 212                                     | macOS run by the maintainer; no lane               |
+| —    | Blocked            | 105, 189                                | Windowing stack; see the stubs                     |
 
 Why each lane is ordered as it is:
 
@@ -125,6 +125,7 @@ Why each lane is ordered as it is:
 | 213 | DECLRMM Full-Width Region Scroll          | v0.13.4   | M     | In progress | 117, 177; Lane A after 207         |
 | 214 | OS Dark-Mode Preference as an Enum        | v0.13.4   | S     | Stub        | 52, 183                            |
 | 215 | Keep a Scrolled-Back View Through Output  | v0.13.4   | M     | Stub        | 159, 177; R215.1 ruled             |
+| 220 | Line-Size Controls With L/R Margins       | v0.13.4   | M     | Stub        | 194; Lane A after 193              |
 
 ---
 
@@ -703,6 +704,9 @@ HT passes the right margin (175.C11). DECRC restores only while the column is th
   `… PQRSZ`. The saved cursor keeps its existing resize rule (`settle_saved_cursor`).
 - **R194.7 (Q194.7):** (a), the wrap column in `Row`'s padding; stop if `size_of::<Row>()` or
   `size_of::<Cell>()` would grow.
+- **R194.9 (maintainer, 2026-12-22), on 194.C5.** The cursor move of xterm's `repaint_line`
+  goes into this task: a line made double moves a cursor past its halved end back onto it.
+  The DECLRMM half (the controls do nothing under left/right margins) is Task 220.
 - **R194.8 (maintainer, 2026-12-22): accepted exception to the +5% gate on
   `bench_move_cursor_relative`.** The CUF clamp of xterm's `CursorForward` (`LineMaxCol`, halved
   on a double-width row; 194.10 item D) needs the cursor row's line width, a row-store lookup of
@@ -1043,6 +1047,24 @@ shortcut, each behaviour test failing first; no vttest golden changed. Spec R6 (
 ruled in 175.C8; spec R13 is 194.C4. Callgrind against the 213 tip: `moves` +6.88% (R194.8),
 `tabs` +1.79%, `pend_moves` +1.45%, text and erase modes within +1.3%.
 
+#### 194.11 — Re-review fixes
+
+**Done (2026-12-22).** From the re-review of 194.10 (N1, N2) and the gates (D1).
+N1: a write that starts at the cursor's own column (a settled cursor, or a pending wrap with
+DECAWM off) at or past the end of its line is dropped, and the pending wrap is cleared; text and
+blocks. Source: xterm `dotext` (`charproc.c`): with `do_wrap` set and `WRAPAROUND` off it clears
+`do_wrap` without calling `WrapLine`; `right` is `last_col` (`LineMaxCol`, halved on a
+double-size line) when `cur_col > real_rmargin`, so `width_available = right + 1 - cur_col` is
+at most 0 and the `if (width_available <= 0) break;` leaves the loop (`chars_chomped == 0`,
+`do_wrap` false): nothing is written and the cursor does not move. Test stream (independent of
+DECDWL's own cursor handling, 194.C5): 10 columns, `ESC[?7l`, `abcdefghij`, `ESC7`, `ESC#6`,
+`ESC8` (`CursorRestore` restores column 9, 0-based, and the wrap flag), `Z`: row unchanged,
+cursor at column 9, settled. Two tests fail first (text, block); guards for DECAWM on (wraps)
+and for the last column of a normal line (overwrites). N2: the read-side filter in
+`last_wrap_column` was unreachable (every width change without reflow clips and clears the
+record) and is removed. D1: `restore_cursor`'s doc no longer links to a private item
+(`check-docs`).
+
 ### Cleanup entries (Task 194)
 
 Carried in: 175.C10–C14 (194.4, 194.5), 104.C26 (cases 1 and 2: 194.4, 194.6), 195.C9 (194.4),
@@ -1108,6 +1130,27 @@ Carried in: 175.C10–C14 (194.4, 194.5), 104.C26 (cases 1 and 2: 194.4, 194.6),
     (1-based), one past the line, as freminal does; from column 10 (1-based) it starts there.
     freminal implements no sixel, the case xterm governs, and iTerm2's own behaviour cannot be
     run here, so freminal keeps kitty's origin for both protocols.
+- **194.C5 — DECDWL/DECDHL leave the cursor past the halved line and apply under DECLRMM.**
+  - **Surface:** checking 194.11 (N1) against xterm. xterm's `xterm_DECDWL`, `xterm_DECDHL` and
+    `xterm_DECSWL` all call `repaint_line` (`doublechr.c`). Switching to a double-size line
+    clamps the cursor to `MaxCols / 2` when it is past it, leaving `do_wrap` alone, and the whole
+    operation is skipped when DECLRMM is set (`if (!IsLeftRightMode(xw) && ...)`).
+    `Buffer::set_cursor_line_width` does neither. Predates this task.
+  - **Impact:** after `ESC#6` the cursor can sit on a column past the halved line, where xterm's
+    is on column `MaxCols / 2` (0-based); text printed there differs (with DECAWM on xterm wraps
+    from that column, freminal from the old one). Under DECLRMM freminal changes the line's
+    width where xterm ignores the control; the double-width-with-margins behaviour this task
+    ported from `dotext` (213.C6, 194.5) is then reached only by a line made double before
+    DECLRMM was set.
+  - **Scope of fix:** `set_cursor_line_width` (`freminal-buffer/src/buffer/cursor.rs`) and the
+    handler arm for `ESC#3`–`ESC#6`; the `esc-decdwl`/`esc-decdhl-*`/`esc-decswl` entries; tests
+    and fuzz seeds that make a line double under DECLRMM.
+  - **Approach:** clamp the cursor as `repaint_line` does; make the controls a no-op under
+    DECLRMM. The second half changes behaviour existing tests and seeds rely on.
+  - **Verification:** a test per half, each failing first; vttest goldens (DECDWL screens) must
+    not change, or the change is explained.
+  - **Status:** ruled (R194.9, 2026-12-22): the cursor move is fixed in this task (194.12); the
+    DECLRMM half is Task 220, Lane A after 193.
 
 ### Cross-lane notes (Task 194)
 
@@ -2854,6 +2897,34 @@ resize.
 **Verification.** Tests that a scrolled-back view stays on the same logical row through output,
 through eviction, and through a width-changing resize followed by output; a manual check in a
 real bash and zsh at a prompt (needs the desktop).
+
+Decomposed at activation.
+
+---
+
+## Task 220 — Line-Size Controls With Left/Right Margins (stub, v0.13.4)
+
+**Goal.** `ESC#3`, `ESC#4`, `ESC#5` and `ESC#6` do nothing while left/right margin mode
+(DECLRMM, `?69`) is set, as in xterm. Added on 2026-12-22 by maintainer ruling R194.9, from
+Task 194's cleanup entry 194.C5. Lane A, after 193.
+
+**Problem.** xterm's `xterm_DECDHL`, `xterm_DECSWL` and `xterm_DECDWL` (`doublechr.c`) all go
+through `repaint_line`, which changes nothing when `IsLeftRightMode(xw)` is true. freminal's
+`Buffer::set_cursor_line_width` changes the line's size under DECLRMM too. The double-size
+line with margins behaviour Task 194 ported from xterm's `dotext` (213.C6, 194.5) stays
+reachable either way, through a line made double before DECLRMM was set.
+
+**Scope.** `set_cursor_line_width` (`freminal-buffer/src/buffer/cursor.rs`) or the handler arm
+for the four controls; the `esc-decdwl`, `esc-decdhl-top`, `esc-decdhl-bottom` and
+`esc-decswl` entries under `docs/vt/sequences/`; a changelog fragment; tests, vttest goldens
+and fuzz seeds (`fuzz/seeds/terminal_state/decdwl_bottom_row_with_margins`, the `multicell_ops`
+line-width op under `?69`) that make a line double under DECLRMM.
+
+**Open at activation.** Whether any golden or seed changes meaning, and whether the
+`multicell_ops` oracle needs a rule for it.
+
+**Verification.** A test per control under DECLRMM, each failing first; the existing
+double-size tests that set the size before DECLRMM unchanged.
 
 Decomposed at activation.
 

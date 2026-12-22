@@ -115,6 +115,7 @@ re-decomposed at activation.
 | 213 | DECLRMM Full-Width Region Scroll            | v0.13.4   | M     | Stub        | 117, 177; Lane A after 207         |
 | 214 | OS Dark-Mode Preference as an Enum          | v0.13.4   | S     | Stub        | 52, 183                            |
 | 215 | Keep a Scrolled-Back View Through Output    | v0.13.4   | M     | Stub        | 159, 177; R215.1 ruled             |
+| 220 | Line-Size Controls With L/R Margins         | v0.13.4   | M     | Stub        | 194; Lane A after 193              |
 
 **Numbering.** Task numbers here are **allocation order, not execution order**, following the
 freminal convention recorded in `MASTER_PLAN.md`. Milestones carry execution order. Tasks

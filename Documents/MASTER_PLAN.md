@@ -318,6 +318,7 @@ into v0.14.0–v0.16.0 and v0.20.0) and remaining Category C housekeeping (Task 
 | 213 | DECLRMM Full-Width Region Scroll            | `PLAN_VERSION_130_4.md` (Task 213)            | In progress | Tasks 117, 177                |
 | 214 | OS Dark-Mode Preference as an Enum          | `PLAN_VERSION_130_4.md` (Task 214)            | Stub        | Tasks 52, 183                 |
 | 215 | Keep a Scrolled-Back View Through Output    | `PLAN_VERSION_130_4.md` (Task 215)            | Stub        | Tasks 159, 177                |
+| 220 | Line-Size Controls With L/R Margins         | `PLAN_VERSION_130_4.md` (Task 220)            | Stub        | Task 194                      |
 | 206 | Spawn Error Details                         | See `DESIGN_DECISIONS.md`                     | Complete    | Task 198                      |
 | 146 | Kitty Clipboard (OSC 5522)                  | See `DESIGN_DECISIONS.md`                     | Complete    | Tasks 102.1-102.4, 133        |
 | 204 | Chunked Graphics Frame Hold                 | See `DESIGN_DECISIONS.md`                     | Complete    | Tasks 136, 187                |
@@ -1005,6 +1006,7 @@ Update this section as tasks complete:
 | 207  | 2026-12-21 | 2026-12-22 | 207.1-207.11, C2 (C1 to 194, C3 to 213); merged via PR #691 (`a7f8e091`)                                  |
 | 213  | 2026-12-22 |            | Activated 2026-12-22; 207.C3 and 213.C1 in scope                                                          |
 | 194  | 2026-12-22 |            | Activated 2026-12-22 from 213 tip; Q194.1-Q194.7 open                                                     |
+| 220  |            |            | Stub; from 194.C5 (R194.9), Lane A after 193                                                              |
 
 ---
 

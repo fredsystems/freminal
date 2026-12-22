@@ -1085,13 +1085,15 @@ impl Buffer {
         }
     }
 
-    /// Whether a settled cursor is at or past the end of its line, so nothing
-    /// fits and only a pending wrap would wrap: text is dropped, as xterm's
+    /// Whether a write that starts at the cursor's own column (a settled
+    /// cursor, or a pending wrap with `DECAWM` off, which wraps nothing) is at
+    /// or past the end of its line, so nothing fits: text is dropped, as xterm's
     /// `dotext` does when no width is available. This happens on a DECDWL or
-    /// DECDHL row, where the line ends at half the width.
+    /// DECDHL row, where the line ends at half the width. A write that starts
+    /// at the line's end, by taking a pending wrap, is not affected.
     pub(in crate::buffer) fn has_no_room_at_cursor(&self, row_idx: usize) -> bool {
         let x = self.cursor.pos.x;
-        self.wrap_state == WrapState::Settled && x >= self.line_end_at(row_idx, x)
+        self.first_insert_column(row_idx) == x && x >= self.line_end_at(row_idx, x)
     }
 
     /// Insert `text` at the current cursor position, soft-wrapping as needed,
@@ -1129,6 +1131,8 @@ impl Buffer {
         let mut col = self.first_insert_column(row_idx);
 
         if self.has_no_room_at_cursor(row_idx) {
+            // xterm clears the wrap flag before it finds there is no room.
+            self.settle_wrap();
             let _ = self.enforce_scrollback_limit(0);
             return;
         }

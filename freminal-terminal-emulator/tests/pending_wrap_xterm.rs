@@ -149,6 +149,52 @@ fn text_right_of_the_margins_on_a_double_width_line_keeps_running_to_the_edge() 
     assert_eq!(cursor(&state), (9, 0, WrapState::Settled));
 }
 
+/// A pending wrap on column 9, saved, then the row made double width, then
+/// restored: the cursor is on column 9 of a line that now ends at column 4.
+/// Restoring is how the cursor gets there without `DECDWL` moving it.
+fn pending_wrap_past_a_halved_line_end(autowrap: &str) -> Vec<u8> {
+    format!("\x1b[?{autowrap}abcdefghij\x1b7\x1b#6\x1b8").into_bytes()
+}
+
+#[test]
+fn a_pending_wrap_with_autowrap_off_on_a_double_width_line_drops_the_text() {
+    // Nothing wraps with autowrap off and there is no room: the write is
+    // dropped and the flag is cleared (xterm `dotext`: `width_available < 0`).
+    let mut stream = pending_wrap_past_a_halved_line_end("7l");
+    stream.push(b'Z');
+    let state = run(&stream);
+    assert_eq!(row_text(&state, 0), "abcdefghij");
+    assert_eq!(cursor(&state), (9, 0, WrapState::Settled));
+}
+
+#[test]
+fn a_pending_wrap_with_autowrap_off_on_a_double_width_line_drops_a_block() {
+    let mut stream = pending_wrap_past_a_halved_line_end("7l");
+    stream.extend_from_slice(b"\x1b]66;w=1;Z\x07");
+    let state = run(&stream);
+    assert_eq!(row_text(&state, 0), "abcdefghij");
+    assert_eq!(cursor(&state), (9, 0, WrapState::Settled));
+}
+
+#[test]
+fn a_pending_wrap_with_autowrap_on_on_a_double_width_line_still_wraps() {
+    // xterm `WrapLine`: the pending wrap is taken first and `Z` lands at the
+    // start of the next row.
+    let mut stream = pending_wrap_past_a_halved_line_end("7h");
+    stream.push(b'Z');
+    let state = run(&stream);
+    assert_eq!(row_text(&state, 0), "abcdefghij");
+    assert_eq!(row_text(&state, 1).trim(), "Z");
+    assert_eq!(cursor(&state), (1, 1, WrapState::Settled));
+}
+
+#[test]
+fn a_pending_wrap_with_autowrap_off_on_the_last_normal_column_overwrites_it() {
+    let state = run(b"\x1b[?7labcdefghijZ");
+    assert_eq!(row_text(&state, 0), "abcdefghiZ");
+    assert_eq!(cursor(&state), (9, 0, WrapState::Pending));
+}
+
 // ── CUF ──────────────────────────────────────────────────────────────────
 
 #[test]
