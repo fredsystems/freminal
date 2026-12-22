@@ -1259,6 +1259,9 @@ re-planned, keeping their numbers.
 - **Prohibitions:** no change to existing buffer operations; no `bool` parameters
   (`freminal-state-representation`); `conv2` for conversions.
 - **Stop:** the buffer has no way to write a row's wrap flag without a new invariant (report).
+- **Done** in `67d44f6f`. `full_reset` keeps the cluster table, so re-interning matters only for a
+  restore into another buffer; it is tested that way. A text sizing block cut by the range or the
+  screen height is blanked whole.
 
 ##### 181.2 — Handler: capture and re-open the prompt
 
@@ -1282,6 +1285,10 @@ re-planned, keeping their numbers.
   fuzz-replay`.
 - **Prohibitions:** no change to `full_reset` or to the OSC 133 marker handling; no new channel.
 - **Stop:** re-opening a block needs a change to `CommandBlockLog`'s invariants (report).
+- **Done** (commit below). The phase comes from the innermost open block, not `FtcsState`
+  (one terminal-wide value with no row); the re-open reuses `mark_prompt_row`,
+  `start_command_block` and `mark_command_start_row`. A pending-wrap cursor comes back on the
+  last column: 181.C1.
 
 ##### 181.3 — Reset Terminal uses it
 
@@ -1347,7 +1354,15 @@ re-planned, keeping their numbers.
 
 #### 181 — Cleanup entries
 
-None yet.
+- **181.C1 — Pending-wrap cursor after the restore.** *Found:* 181.2 review. A prompt line that
+  exactly fills the row leaves the cursor in the pending-wrap position (one past the last
+  column); the restore puts it on the last column, because the buffer's cursor setters clamp to
+  `width - 1` and nothing outside the buffer can set the pending-wrap state. *Impact:* rare
+  (readline avoids that state at the right edge); the next printed character lands one column
+  early. *Fix:* restore the pending-wrap state with the cursor. *Approach:* capture and restore
+  it through the explicit pending-wrap cursor state Task 194 introduces. *Verification:* a
+  `prompt_restore` test with a line that exactly fills the row. *Scheduled:* Task 194. The
+  behaviour is documented on `restore_prompt_after_reset` until then.
 
 ---
 
