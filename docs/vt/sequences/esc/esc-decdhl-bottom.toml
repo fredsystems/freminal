@@ -8,6 +8,8 @@ description = '''
 Pairs with `ESC # 3` for the top half. The auto-wrap column is halved on a
 double-height row, and underline and strikethrough are laid out in the
 doubled glyph box and clipped to this half.
+
+The same wrap column rules as double-width lines apply (see `ESC # 6`).
 '''
 internal_notes = '''
 `standard.rs:209` dispatches to `TerminalOutput::DoubleLineHeightBottom`;

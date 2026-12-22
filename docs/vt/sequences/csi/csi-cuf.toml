@@ -4,10 +4,17 @@ name = "Cursor Forward"
 syntax = "CSI Ps C"
 status = "done"
 summary = "Moves the cursor right Ps columns without changing the row."
+description = '''
+Clears a pending wrap: the next printed character is written where the cursor is, with no wrap
+first. From a pending wrap at a right margin the move starts on the margin column and stops there.
+'''
 example = 'printf "\e[5C"'
 internal_notes = '''
 COVERAGE: "Relative cursor motion". SUPPORTED_CONTROL_CODES: "Cursor Forward
 [Ps] (default = 1)". Ps defaults to 1 when omitted or 0 (`csi_commands/cuf.rs`).
+
+xterm `CursorForward` (`cursor.c`) calls `ResetWrap` and clamps to the right margin, or to the
+last column of the line.
 '''
 
 [[reference]]

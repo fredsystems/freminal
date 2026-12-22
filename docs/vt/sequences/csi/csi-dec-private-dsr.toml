@@ -12,6 +12,8 @@ is `auto`). The DEC status queries (printer, user-defined keys, keyboard,
 locator, macro space, memory checksum, data integrity, multiple sessions) get
 fixed answers describing a terminal with none of those features. Every other
 value, and a bare `CSI ? n`, get no reply.
+
+A cursor with a pending wrap is reported on the last column of its line, not one past it.
 """
 internal_notes = """
 Ps=15 printer -> CSI ? 13 n (no printer); Ps=25 user-defined key status ->

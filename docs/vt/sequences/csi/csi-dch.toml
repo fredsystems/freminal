@@ -15,6 +15,9 @@ would cut in two is cleared too, including its half outside the margin, and so
 is one the left margin cuts when the cursor is on its continuation, including
 its half left of the margin (a cursor further right leaves that character
 alone).
+
+Clears a pending wrap: the next printed character is written where the cursor is, with no wrap
+first.
 '''
 example = 'printf "\e[2P"'
 internal_notes = '''
@@ -37,6 +40,8 @@ clears the incomplete characters the shift leaves). A glyph cut by the right
 margin is blanked whole, as in ICH; one the left margin cuts (the cursor on its
 continuation, head left of the margin) is blanked whole too, the head outside
 the margin included.
+
+xterm `DeleteChar` (`util.c`) calls `ResetWrap`.
 '''
 
 [[reference]]

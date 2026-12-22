@@ -7,6 +7,10 @@ summary = "Moves the cursor to row Pl, column Pc."
 description = '''
 With DECOM set, row Pl is relative to the top margin; with DECLRMM also on,
 column Pc is relative to the left margin and clamped to the right margin.
+
+Clears a pending wrap: the next printed character is written where the cursor is, with no wrap
+first. A column just right of a right margin is right of it, so text printed there runs to the
+screen edge before it wraps.
 '''
 example = 'printf "\e[5;10H"'
 internal_notes = '''
@@ -14,6 +18,11 @@ COVERAGE: "Move cursor to row;col; with DECOM set, row is relative to the
 top margin and, with DECLRMM on, col to the left margin (clamped to the
 right margin)". Shares a handler with HVP (`CSI Pl ; Pc f`); see that entry.
 `csi_commands/cup.rs`.
+
+xterm `CursorSet` (`cursor.c`) calls `ResetWrap`. The cursor is never stored past the last column
+of its line; a pending wrap is the separate `WrapState` on `Buffer`. Printing from the column
+after the right margin follows `dotext` (`charproc.c`): `right = cur_col > rmargin ? last_col :
+rmargin`.
 '''
 
 [[reference]]

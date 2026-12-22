@@ -5,6 +5,16 @@ name = "Autowrap Mode"
 syntax = "CSI ? 7 h"
 status = "done"
 summary = "Wraps text to the next line automatically when the cursor reaches the right margin."
+description = '''
+The cursor stays on the last column when a print fills a line, and a wrap is pending: the next
+printed character wraps first. This holds with the mode off too; there the next print clears the
+pending wrap and overwrites the last column instead. The cursor is drawn on the last column and a
+cursor position report names that column. A glyph wider than the whole line that arrives on a
+pending wrap is dropped without wrapping, as kitty does (xterm takes the wrap first). A resize
+always clears a pending wrap: the cursor goes to the position after the last cell written, clamped
+to the new last column, so a line that now fills the width has its last character overwritten by
+the next print, as in kitty.
+'''
 internal_notes = """
 Implemented (`Decawm` enum). With auto-wrap off, text that does not fit overwrites the last
 column: each cluster is drawn at the last column, the cursor stays pending-wrap, and a cluster
@@ -16,6 +26,10 @@ and neither does a one-row region on the alternate screen or a one-row screen wi
 narrower than the screen (Task 177.4; see `?45`). With the cursor outside narrower margins the
 wrap is a cursor down that stops at the bottom margin, so nothing scrolls and the text continues
 on the same row at the left margin.
+
+xterm `dotext` and `WrapLine` (`charproc.c`) set and consume the flag (`do_wrap`); a print that
+reaches the line's last column sets it, with DECAWM on or off. The wrap column halves on a double-
+width line and follows `LineMaxCol` and the right margin (see DECSLRM).
 """
 
 [[reference]]

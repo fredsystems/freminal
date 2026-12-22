@@ -1,0 +1,24 @@
+kind = "fixed"
+area = "terminal"
+summary = "The cursor now waits on the last column at the end of a line, and cursor moves, tabs, erases and soft reset treat the pending wrap as xterm does."
+details = """
+The cursor is drawn on the last column once text fills a line, and a cursor position report names that
+column instead of one past it. The next printed character still wraps first, unless something clears
+the pending wrap the way xterm does.
+
+- Cursor movement, carriage return, line feed, insert and delete, `ECH`, `EL 0`, `ED 0`, `ED 2` and
+  `DECALN` clear a pending wrap; tabs, `EL 1`, `EL 2`, `ED 1`, `SU` and `SD` leave it in place.
+- Tabs stop at the right margin when left and right margins are set, and a tab from right of the
+  margin moves back to it.
+- Soft reset (`DECSTR`) keeps a pending wrap on the live cursor and saves the home position with no
+  pending wrap.
+- A resize clears a pending wrap and leaves the cursor after the last cell written, as kitty does.
+- Text addressed just right of the right margin prints there and runs to the screen edge before it
+  wraps.
+- Double-width lines wrap at the halved line end, as xterm does, including with margins set.
+- A combining mark, `VS16` or Thai SARA AM that arrives at the start of a wrapped line attaches to
+  the last cell of the line above, also when that line began right of the margin and ran to the screen
+  edge.
+- When a write covers half of a wide character, the other half becomes a space that keeps its own
+  colours and attributes.
+"""

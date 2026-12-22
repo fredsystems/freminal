@@ -4,9 +4,16 @@ name = "Cursor Backward Tab"
 syntax = "CSI Ps Z"
 status = "done"
 summary = "Moves the cursor back by Ps tab stops."
+description = '''
+Leaves a pending wrap in place: the next printed character still wraps first. With DECOM and
+DECLRMM on, the cursor stops at the left margin.
+'''
 example = 'printf "\e[2Z"'
 internal_notes = '''
 COVERAGE: "Moves cursor back by Ps tab stops".
+
+xterm `TabToPrevStop` (`tabs.c`): the search starts at the cursor column and `ResetWrap` is not
+called.
 '''
 
 [[reference]]

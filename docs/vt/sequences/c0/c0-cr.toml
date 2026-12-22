@@ -4,7 +4,15 @@ name = "Carriage Return"
 syntax = "CR (0x0D)"
 status = "done"
 summary = "Moves the cursor to column 0."
+description = '''
+Clears a pending wrap: the next printed character is written where the cursor is, with no wrap
+first.
+'''
 concepts = ["c0-in-sequences"]
+
+internal_notes = '''
+xterm `CarriageReturn` (`cursor.c`) calls `ResetWrap`.
+'''
 
 [[reference]]
 source = "ecma-48"

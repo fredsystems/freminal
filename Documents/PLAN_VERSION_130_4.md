@@ -980,6 +980,20 @@ Callgrind against the 213 tip: `cjk_over` +0.73% (the tag clone), `ascii`, `cjk`
 
 #### 194.8 — Reference entries, changelog, fuzzing
 
+**Done (2026-12-22).** 50 entries under `docs/vt/sequences/` state whether the operation clears
+or keeps a pending wrap, with the xterm function in `internal_notes` and the deliberate kitty
+choices (DECSTR's saved slot, resize, the wider-than-line glyph; DECRC follows xterm, kitty
+differs); `csi-decslrm` lost its old-encoding sentence ("the column just after the right margin
+is where a pending wrap waits"); CPR entries say the last column. Fragment
+`changelog.d/pending-wrap-xterm.toml` (fixed, terminal). Fuzz decision: `terminal_state` reaches
+every changed path through the parser, and the buffer's `x < width` check is compiled into the
+fuzz build; nine seeds in `fuzz/seeds/terminal_state/` (a pending wrap then every mover, tabs,
+erases and edits, scrolls, save and reset, at the screen edge and at a DECLRMM margin; tabs from
+each side of the margins; CUP after the right margin; a DECDWL row with margins; marks after a
+line run to the edge; a resize landing on a pending wrap). `multicell_ops` lacked the tab and
+reverse-wrap operations this task changed: 194.C2. `vt check`, `changelog check`,
+`lint-markdown`, `site-data` and `fuzz-replay` pass.
+
 - **Scope:** `docs/vt/sequences/` entries for CUP, CHA, HPA, VPA, CUU, CUD, CUF, CUB, BS, HT,
   CHT, CBT, LF, IND, NEL, RI, ICH, DCH, ECH, EL, ED, SU, SD, DECSC, DECRC, DECSTR, CPR, DECAWM,
   `?45`, `?1045`; a `changelog.d/` fragment; the fuzz decision.
@@ -1014,6 +1028,17 @@ Carried in: 175.C10–C14 (194.4, 194.5), 104.C26 (cases 1 and 2: 194.4, 194.6),
     pending-wrap difference.
   - **Verification:** the existing tests in that file.
   - **Status:** fixed in 194.5 (comment corrected); no behaviour change.
+
+- **194.C2 — `multicell_ops` does not drive tabs or reverse-wrap backspace.**
+  - **Surface:** 194.8's fuzz decision. The `Buffer`-level target with the invariant oracle
+    (wide glyphs whole, blocks whole, epochs, compaction) has no HT, CHT, CBT, tab-stop set or
+    clear, or BS/CUB with `?45`/`?1045` operations; this task changed all of them.
+  - **Impact:** those paths are fuzzed only through `terminal_state`, which checks framing and
+    cursor bounds but not the buffer invariants.
+  - **Scope of fix:** `fuzz/src/multicell_ops/` (the op enum, its decoder and driver); seeds.
+  - **Approach:** add the operations with bounded counts, as the existing ops are.
+  - **Verification:** `cargo test --lib` in `fuzz/`, `fuzz-replay`, a 300 s run.
+  - **Scheduling:** this task, before 194.9's fuzz runs.
 
 ### Cross-lane notes (Task 194)
 

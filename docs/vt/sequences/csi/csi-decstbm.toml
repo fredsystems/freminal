@@ -4,11 +4,16 @@ name = "Set Scrolling Margins"
 syntax = "CSI Pt ; Pb r"
 status = "done"
 summary = "Sets the top and bottom scrolling margins to rows Pt and Pb."
+description = '''
+Setting the margins homes the cursor, which clears a pending wrap.
+'''
 example = 'printf "\e[5;20r"'
 internal_notes = '''
 COVERAGE: "Double-decrement bug fixed; correct 0-based region from 1-based
 params". The "DECSTBM double-decrement" entry in the Known Bugs table
 records the fix: removed an extra `-1` from `Buffer::set_scroll_region`.
+
+xterm `CASE_DECSTBM` homes with `CursorSet`, which calls `ResetWrap`.
 '''
 
 [[reference]]

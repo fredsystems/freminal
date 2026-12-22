@@ -16,6 +16,9 @@ just outside) is cleared whole before the shift, including its half outside the
 margin, and so is one the left margin cuts when the cursor is on its
 continuation, including its half left of the margin (a cursor further right
 leaves that character alone).
+
+Clears a pending wrap: the next printed character is written where the cursor is, with no wrap
+first.
 '''
 example = 'printf "\e[2@"'
 internal_notes = '''
@@ -42,6 +45,8 @@ blanked whole before the shift, its half outside the margin included. xterm
 differs here: `ScrnInsertChar` (screen.c) repairs only the glyph the shift cuts
 at `last - n + 1`, so a glyph straddling the right margin is overwritten at
 `last` and its continuation outside is left orphaned.
+
+xterm `InsertChar` (`util.c`) calls `ResetWrap`.
 '''
 
 [[reference]]

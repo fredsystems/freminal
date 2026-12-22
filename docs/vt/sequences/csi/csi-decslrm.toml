@@ -13,13 +13,14 @@ margins a scroll moves only the margin columns and saves nothing to the scrollba
 scroll region is the whole screen. ICH, DCH, IL and DL do nothing while the cursor is outside the
 left and right margins, and IL and DL move the cursor to the left margin. An index, line feed,
 next line or autowrap with the cursor outside the margins only moves the cursor down, and a
-reverse index only moves it up; nothing scrolls. Text printed with the cursor two or more columns
-right of the right margin runs to the screen edge, then wraps to the left margin, as in xterm.
-The column just after the right margin is also where a pending wrap waits, so text printed there
-still wraps at the margin. A resize revalidates the margins: full-width margins follow the new
-width, margins that no longer fit reset to full width, and a still-valid pair is kept. The plain
+reverse index only moves it up; nothing scrolls. Text printed with the cursor right of the
+right margin runs to the screen edge, then wraps to the left margin, as in xterm. A pending wrap
+waits on the right margin column itself, so the column just after the margin is right of it. A
+resize revalidates the margins: full-width margins follow the new width, margins that no longer fit reset to full width, and a still-valid pair is kept. The plain
 `CSI s` form is ambiguous with SCOSC (Save Cursor Position) and is disambiguated by parameter
 count and by whether DECLRMM is enabled; see `csi-scosc.toml`.
+
+Setting the margins homes the cursor, which clears a pending wrap.
 '''
 example = 'printf "\e[?69h\e[5;75s"'
 internal_notes = '''
@@ -35,6 +36,8 @@ margins `xtermIndex`/`RevIndex` (cursor.c) are `CursorDown`/`CursorUp`; `handle_
 `handle_ri` and the wrap (`wrap_starts_outside_margins`) follow that. Printing right of the right
 margin follows xterm's `dotext`/`WrapLine` (the margin is ineffective until the text wraps
 back within it), for ordinary text and text sizing blocks alike (Task 104.C25).
+
+xterm `CASE_DECSLRM` homes with `CursorSet`, which calls `ResetWrap`.
 '''
 
 [[reference]]
