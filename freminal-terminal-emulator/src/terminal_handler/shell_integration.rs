@@ -9,7 +9,8 @@
 //! supporting utilities:
 //!
 //! - [`parse_osc7_uri`] — validate and parse `file://hostname/path` URIs
-//!   emitted by OSC 7
+//!   (and kitty's verbatim-path `kitty-shell-cwd://hostname/path`) emitted
+//!   by OSC 7
 //! - [`parse_conemu_cwd`] — validate the plain path of a `ConEmu` `OSC 9;9`
 //!   working-directory report with the same trust as OSC 7
 //! - [`Osc7Rejection`] — why an OSC 7 URI (or `OSC 9;9` path) was refused
@@ -31,8 +32,8 @@ use freminal_common::windows_path::{WindowsPathKind, classify_windows_path};
 /// rejected.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum Osc7Rejection {
-    /// The URI does not start with `file://`.
-    #[error("not a file:// URI")]
+    /// The URI starts with neither `file://` nor `kitty-shell-cwd://`.
+    #[error("not a file:// or kitty-shell-cwd:// URI")]
     NotFileScheme,
     /// The URI has no path component after the host.
     #[error("URI has no path")]
@@ -135,8 +136,19 @@ impl Osc7PathStyle {
     }
 }
 
-/// Parse an OSC 7 URI of the form `file://hostname/path` and return the path
-/// component, using the running platform's path syntax.
+/// The URI scheme of an OSC 7 report, which decides how its path is read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Osc7Scheme {
+    /// `file://`: the path is percent-encoded.
+    File,
+    /// `kitty-shell-cwd://`: kitty's shell integration sends the raw path,
+    /// not percent-encoded.
+    KittyShellCwd,
+}
+
+/// Parse an OSC 7 URI of the form `file://hostname/path` (or kitty's
+/// `kitty-shell-cwd://hostname/path`) and return the path component, using
+/// the running platform's path syntax.
 ///
 /// See [`parse_osc7_uri_styled`] for the rules.
 ///
@@ -158,10 +170,15 @@ pub(super) fn parse_osc7_uri(
 /// `local_hostname` is `None` only the empty host and `localhost` are
 /// accepted. Any other host yields [`Osc7Rejection::ForeignHost`].
 ///
-/// Percent-encoded bytes (e.g. `%20` for space) are decoded so the returned
-/// path is a normal filesystem path string. The decoded path must be valid
-/// UTF-8 (no lossy replacement), absolute, and free of control characters
-/// (NUL, C0 and C1); otherwise [`Osc7Rejection::InvalidPath`] is returned.
+/// Two schemes are accepted. For `file://`, percent-encoded bytes (e.g.
+/// `%20` for space) are decoded so the returned path is a normal filesystem
+/// path string. For `kitty-shell-cwd://` the path is taken verbatim, with no
+/// decoding: kitty's shell integration sends the raw `$PWD` without URL
+/// encoding, so a literal `%41` in a directory name must stay `%41`.
+///
+/// Either way the path must be valid UTF-8 (no lossy replacement), absolute,
+/// and free of control characters (NUL, C0 and C1); otherwise
+/// [`Osc7Rejection::InvalidPath`] is returned.
 ///
 /// With [`Osc7PathStyle::Windows`] the decoded path must additionally be `/`
 /// followed by a local drive path (`/C:/Users/x`); the `/` is stripped, and
@@ -172,9 +189,13 @@ fn parse_osc7_uri_styled(
     local_hostname: Option<&str>,
     style: Osc7PathStyle,
 ) -> Result<String, Osc7Rejection> {
-    let rest = uri
-        .strip_prefix("file://")
-        .ok_or(Osc7Rejection::NotFileScheme)?;
+    let (scheme, rest) = if let Some(rest) = uri.strip_prefix("file://") {
+        (Osc7Scheme::File, rest)
+    } else if let Some(rest) = uri.strip_prefix("kitty-shell-cwd://") {
+        (Osc7Scheme::KittyShellCwd, rest)
+    } else {
+        return Err(Osc7Rejection::NotFileScheme);
+    };
 
     // The path starts at the first '/' after the hostname.
     // `file:///path` (empty hostname) → host = "",         path = "/path"
@@ -186,7 +207,10 @@ fn parse_osc7_uri_styled(
         return Err(Osc7Rejection::ForeignHost);
     }
 
-    let decoded = percent_decode(path).ok_or(Osc7Rejection::InvalidPath)?;
+    let decoded = match scheme {
+        Osc7Scheme::File => percent_decode(path).ok_or(Osc7Rejection::InvalidPath)?,
+        Osc7Scheme::KittyShellCwd => path.to_owned(),
+    };
     if !decoded.starts_with('/') || decoded.chars().any(char::is_control) {
         return Err(Osc7Rejection::InvalidPath);
     }
@@ -414,6 +438,75 @@ mod tests {
     }
 
     #[test]
+    fn parse_kitty_shell_cwd_table() {
+        let cases: &[(&str, Option<&str>, Result<&str, Osc7Rejection>)] = &[
+            ("kitty-shell-cwd:///home/user", HOST, Ok("/home/user")),
+            ("kitty-shell-cwd://localhost/tmp", HOST, Ok("/tmp")),
+            ("kitty-shell-cwd://myhost/home/user", HOST, Ok("/home/user")),
+            (
+                "kitty-shell-cwd://other/tmp",
+                HOST,
+                Err(Osc7Rejection::ForeignHost),
+            ),
+            // The path is verbatim: no percent-decoding.
+            ("kitty-shell-cwd://localhost/tmp/%41", HOST, Ok("/tmp/%41")),
+            (
+                "kitty-shell-cwd:///home/user/my project",
+                HOST,
+                Ok("/home/user/my project"),
+            ),
+            (
+                "kitty-shell-cwd:///a\u{7}b",
+                HOST,
+                Err(Osc7Rejection::InvalidPath),
+            ),
+            ("kitty-shell-cwd://", HOST, Err(Osc7Rejection::NoPath)),
+            ("kitty-shell-cwd://myhost", HOST, Err(Osc7Rejection::NoPath)),
+        ];
+        for (uri, host, expected) in cases {
+            assert_eq!(
+                parse_osc7_uri_styled(uri, *host, Osc7PathStyle::Posix),
+                expected.map(str::to_owned),
+                "uri={uri:?} host={host:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn parse_kitty_shell_cwd_windows_style_table() {
+        let cases: &[(&str, Result<&str, Osc7Rejection>)] = &[
+            ("kitty-shell-cwd://localhost/C:/Users/x", Ok("C:/Users/x")),
+            (
+                "kitty-shell-cwd://localhost//host/share",
+                Err(Osc7Rejection::InvalidPath),
+            ),
+        ];
+        for (uri, expected) in cases {
+            assert_eq!(
+                parse_osc7_uri_styled(uri, None, Osc7PathStyle::Windows),
+                expected.map(str::to_owned),
+                "uri={uri:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn handle_osc_kitty_shell_cwd_sets_cwd_without_warning() {
+        let mut handler = TerminalHandler::new(80, 24);
+        let (_, expected) = sample_osc7("/kitty");
+        let separator = if cfg!(windows) { "/" } else { "" };
+        let uri = format!("kitty-shell-cwd://localhost{separator}{expected}");
+        let events = crate::log_capture::capture(|| {
+            handler.handle_osc(&AnsiOscType::RemoteHost(uri));
+        });
+        assert_eq!(handler.current_working_directory(), Some(expected.as_str()));
+        assert!(
+            crate::log_capture::warnings(&events).is_empty(),
+            "a kitty-shell-cwd report is valid: {events:?}"
+        );
+    }
+
+    #[test]
     fn parse_osc7_uri_uses_the_native_path_style() {
         let (uri, expected) = sample_osc7("/project");
         assert_eq!(parse_osc7_uri(&uri, None), Ok(expected));
@@ -619,7 +712,7 @@ mod tests {
     fn osc7_rejection_display_is_static_and_payload_free() {
         assert_eq!(
             Osc7Rejection::NotFileScheme.to_string(),
-            "not a file:// URI"
+            "not a file:// or kitty-shell-cwd:// URI"
         );
         assert_eq!(Osc7Rejection::NoPath.to_string(), "URI has no path");
         assert_eq!(
