@@ -2042,6 +2042,14 @@ change: these used to do nothing; reported, not gated); `il`, `il_m`, `dl_m`, `s
 
 #### 213.6 — Reference entries, changelog and fuzzing
 
+**Done (2026-12-22).** Thirteen entries (`csi-su`, `csi-sd`, `csi-il`, `csi-dl`, `c0-lf`,
+`c1-ind`, `c1-ri`, `c1-nel`, `csi-decslrm`, `dec-mode-69`, `dec-mode-7`, `dec-mode-45`,
+`apc-kitty-graphics`) state the narrower-than-the-screen rule, the default fill of a whole-row
+scroll, the bottom-row clear of IL/DL and the one-row screen; `internal_notes` cite xterm
+`xtermScroll`, `scrollInMargins`, `RevScroll`, `ScrnInsertLine` and `ScrnDeleteLine`. There is
+no BCE concept page. Fragment `changelog.d/declrmm-full-width-scroll.toml` (fixed, terminal).
+`vt check`, `changelog check` and `lint-markdown` clean. Fuzzing: see 213.7.
+
 - **Scope:** `docs/vt/sequences/` entries that state the confinement rule: `csi-su`, `csi-sd`,
   `csi-il`, `csi-dl`, `c1-ind`, `c1-ri`, `c1-nel`, `csi-decslrm`, `dec-mode-69`, `dec-mode-7`,
   `dec-mode-45` (and the BCE concept page if it names the rule);

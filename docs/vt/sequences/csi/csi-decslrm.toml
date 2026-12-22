@@ -7,7 +7,10 @@ summary = "Sets the left and right scroll margins to columns Pl and Pr."
 description = '''
 Gated by DECLRMM (`?69`); parameters are 1-based. Confines ICH, DCH, IL, DL,
 SU, SD, margin-triggered IND/RI/LF/NEL, wrap, and cursor motion to the
-margins. ECH ignores them and erases towards the screen edge. ICH, DCH, IL and
+margins. Scrolls are confined only while the margins are narrower than the
+screen: margins that cover the whole width scroll whole lines, as with DECLRMM
+off. With narrower margins a scroll moves only the margin columns and saves
+nothing to the scrollback, even when the scroll region is the whole screen. ECH ignores them and erases towards the screen edge. ICH, DCH, IL and
 DL do nothing while the cursor is outside the left and right margins, and IL
 and DL move the cursor to the left margin. Text printed with the cursor two or
 more columns right of the right margin runs to the screen edge, then wraps to
@@ -23,7 +26,8 @@ example = 'printf "\e[?69h\e[5;75s"'
 internal_notes = '''
 COVERAGE: "Gated by DECLRMM (?69); 1-based params (Task 20). Confines
 ICH/DCH/IL/DL, SU/SD, margin-triggered IND/RI/LF/NEL, wrap, and cursor
-motion (Task 117, v0.11.1). A resize revalidates the margins: full-width
+motion (Task 117, v0.11.1); a scroll is confined only while
+`declrmm_margins_are_partial()` holds, on both screens (Task 213). A resize revalidates the margins: full-width
 margins follow the new width, margins that no longer fit reset to full
 width, a still-valid pair is kept (Task 148.3). An auto-wrap scroll at the
 region bottom stays inside the margins on both screens (xterm

@@ -4,13 +4,24 @@ name = "Reverse Index"
 syntax = "ESC M (0x8D)"
 status = "done"
 summary = "Moves the cursor up one line, scrolling at the top margin."
-description = """When the cursor is on the top margin and left and right margins
-are set, the scroll clears a wide character crossing a margin, both halves, on
-every line it touches. The 8-bit form (`0x8D`) acts only when S8C1T is active, in
-ANSI mode, and at a UTF-8 character boundary."""
+description = """On the top margin the region scrolls down. With DECLRMM on and the left and
+right margins narrower than the screen, only the cells between the margins move
+and a wide character crossing a margin is cleared, both halves, on every line
+the scroll touches. Otherwise whole lines scroll, each keeping its double-width
+setting and wrap continuation. On a one-row screen the scroll clears the only
+row. The 8-bit form (`0x8D`) acts only when S8C1T is active, in ANSI mode, and
+at a UTF-8 character boundary."""
 internal_notes = """`TerminalOutput::ReverseIndex`; 7-bit dispatch
 `standard.rs:300`, 8-bit dispatch `ansi.rs:573`. ECMA-48 titles this function
 REVERSE LINE FEED.
+
+A scroll at the margin is confined only while `declrmm_margins_are_partial()`
+holds (DECLRMM on and the margins narrower than the screen), on both screens:
+then it moves the margin columns, fills with the erase tag, and a full-screen
+primary region saves nothing to scrollback (xterm `xtermScroll`/`RevScroll` takes
+`scrollInMargins` when `scroll_full_line` is false). With full-width margins
+it is the ordinary whole-line scroll. On a one-row screen the scroll clears
+the only row.
 
 A margin-confined scroll goes through `blank_margin_straddlers`, which blanks
 a glyph crossing a margin on every row of the region and on no row outside it.

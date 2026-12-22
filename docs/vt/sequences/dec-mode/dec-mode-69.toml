@@ -5,8 +5,16 @@ name = "Left/Right Margin Mode"
 syntax = "CSI ? 69 h"
 status = "done"
 summary = "Allows DECSLRM to set independent left and right scroll margins."
+description = """
+With this mode on and the margins narrower than the screen, scrolling, inserting
+and deleting lines move only the cells between the margins. With the margins at
+the full width (the default, or `CSI 1 ; <width> s`) the mode changes nothing:
+whole lines scroll, as with the mode off.
+"""
 internal_notes = """
-Gates `DECSLRM` (`CSI Pl;Pr s`) (Task 20).
+Gates `DECSLRM` (`CSI Pl;Pr s`) (Task 20). Every scroll asks
+`declrmm_margins_are_partial()`, which is this mode on with margins narrower than the screen
+(xterm `xtermScroll`: `scroll_full_line` is `left == 0 && right == max_col`).
 """
 
 [[reference]]

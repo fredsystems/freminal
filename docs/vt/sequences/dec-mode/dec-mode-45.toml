@@ -14,7 +14,7 @@ BS, CUB and VT52 `ESC D`, which share one routine (Task 175). Wraps only into a 
 autowrap continued (a soft-wrapped row); never enters scrollback; stays put on the top screen
 row. A double-width DECDWL/DECDHL target row lands on the full right margin, as xterm does.
 Differs from xterm when a wrap fails below a DECSTBM scroll region (xterm moves the cursor one
-row up; freminal keeps it on the last row reached) and for a scroll confined to DECSLRM columns
+row up; freminal keeps it on the last row reached) and for a scroll confined to DECSLRM margins narrower than the screen
 or a one-row screen (freminal has no row to mark soft-wrapped there; Task 177.4). Entering VT52
 mode saves and clears this mode; `ESC <` restores it (Task 175.C2).
 """
