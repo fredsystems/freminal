@@ -1642,6 +1642,7 @@ dependencies = [
  "conv2",
  "criterion",
  "crossbeam-channel",
+ "filedescriptor",
  "flate2",
  "freminal-buffer",
  "freminal-common",
@@ -3190,7 +3191,7 @@ dependencies = [
 
 [[package]]
 name = "portable-pty"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "anyhow",
  "bitflags 2.13.2",

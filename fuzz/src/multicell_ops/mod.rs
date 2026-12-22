@@ -36,7 +36,8 @@
 //!   a head that is the last stored cell. What is drawn must match what is
 //!   stored, and a head without its filler draws one column wide while the
 //!   buffer holds it as two.
-//! - **The cursor is on a row** and at most one column past the right edge.
+//! - **The cursor is on a row** and on a column: a pending wrap waits on the
+//!   last column, never past it.
 //! - **Compaction is lossless**: after an idle compaction every retained row
 //!   holds exactly what it held before.
 //!

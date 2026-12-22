@@ -24,6 +24,7 @@ const SEED_FAMILIES: &[(&str, &str)] = &[
     ("block_explicit_width", "Block"),
     ("block_general", "Block"),
     ("block_on_alternate", "LeaveAlternate"),
+    ("block_refused_after_confined_wrap", "Block"),
     ("block_scrolled_into_history", "ScrollUp"),
     ("block_tall", "Block"),
     ("block_then_reflow", "Resize"),
@@ -32,6 +33,7 @@ const SEED_FAMILIES: &[(&str, &str)] = &[
     ("block_vs16_widens", "Text"),
     ("carriage_return", "CarriageReturn"),
     ("compact_idle", "CompactIdle"),
+    ("cursor_back_with_reverse_wrap", "CursorBack"),
     ("cursor_move", "CursorMove"),
     ("cursor_position", "CursorPosition"),
     ("decdwl_over_block", "LineWidth"),
@@ -56,6 +58,7 @@ const SEED_FAMILIES: &[(&str, &str)] = &[
     ("scroll_down", "ScrollDown"),
     ("scroll_region", "ScrollRegion"),
     ("scroll_up", "ScrollUp"),
+    ("tabs_and_tab_stops", "TabForward"),
     ("text", "Text"),
 ];
 
@@ -106,14 +109,73 @@ fn every_seed_is_listed_decodes_to_its_family_and_passes_every_oracle() {
 }
 
 #[test]
+fn the_refused_block_seed_wraps_a_tall_block_inside_margins_above_a_double_width_row() {
+    let bytes =
+        crate::corpus_files::read(&corpus_dir("seeds").join("block_refused_after_confined_wrap"));
+    let input = decode_input(&bytes);
+    let families: Vec<String> = input.ops.iter().map(family).collect();
+    assert_eq!(
+        families,
+        [
+            "LeftRightMarginMode",
+            "LeftRightMargins",
+            "CursorPosition",
+            "LineWidth",
+            "CursorPosition",
+            "Text",
+            "Block"
+        ]
+    );
+    assert_eq!(
+        (input.header.columns, input.header.rows),
+        (20, 5),
+        "the double-width row is the one above the bottom row"
+    );
+}
+
+#[test]
 fn the_seeds_reach_every_operation_family() {
     let mut seen = std::collections::BTreeSet::new();
     for (name, _) in SEED_FAMILIES {
         let bytes = crate::corpus_files::read(&corpus_dir("seeds").join(name));
         seen.extend(decode_input(&bytes).ops.iter().map(family));
     }
-    // 29 families: `Block` is one of them whichever of its three tags makes it.
-    assert_eq!(seen.len(), 29, "{seen:?}");
+    // 39 families: `Block` is one of them whichever of its three tags makes it.
+    assert_eq!(seen.len(), 39, "{seen:?}");
+}
+
+/// What every committed input decodes to, one line each. A change to how
+/// bytes become operations that alters one of these moves the meaning of a
+/// saved input, and the corpus kept outside the repository with it: add
+/// operations by giving them bytes no existing tag uses, never by changing
+/// what a byte decodes to.
+#[test]
+fn every_committed_input_decodes_to_what_it_always_did() {
+    use std::fmt::Write as _;
+
+    let mut actual = String::new();
+    for (kind, dir) in [("seeds", "seeds"), ("regressions", "regressions")] {
+        let mut names: Vec<_> = std::fs::read_dir(corpus_dir(kind))
+            .expect("the corpus directory exists")
+            .map(|entry| entry.expect("an entry").file_name())
+            .collect();
+        names.sort();
+        for name in names {
+            let bytes = std::fs::read(corpus_dir(kind).join(&name)).expect("a readable input");
+            writeln!(
+                actual,
+                "{dir}/multicell_ops/{} {:?}",
+                name.to_string_lossy(),
+                decode_input(&bytes)
+            )
+            .expect("writing to a string");
+        }
+    }
+    let golden = include_str!("decoded_corpus.golden");
+    for (got, want) in actual.lines().zip(golden.lines()) {
+        assert_eq!(got, want);
+    }
+    assert_eq!(actual.lines().count(), golden.lines().count());
 }
 
 #[test]

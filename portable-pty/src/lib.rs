@@ -89,8 +89,17 @@ impl Default for PtySize {
 /// inspect the slave's line-discipline flags (e.g. `ECHO`/`ICANON` for
 /// password-prompt detection) right after a read burst, without needing shared
 /// access to the [`MasterPty`] itself. On non-unix platforms `get_termios`
-/// returns `None`.
+/// returns `None`. On unix it also offers [`PtyReader::wait_fd`], the descriptor
+/// being read, so the owner can wait on it together with other descriptors.
 pub trait PtyReader: std::io::Read + Send {
+    /// The descriptor this reader reads, so its owner can wait for it to become
+    /// readable alongside other descriptors (for example to be woken without
+    /// data). `None` when the reader has no such descriptor.
+    #[cfg(unix)]
+    fn wait_fd(&self) -> Option<std::os::fd::BorrowedFd<'_>> {
+        None
+    }
+
     /// Return the termios associated with the underlying stream, if the
     /// platform supports it. Mirrors [`MasterPty::get_termios`], but callable
     /// from the owner of this reader handle.

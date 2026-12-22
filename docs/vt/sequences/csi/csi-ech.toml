@@ -10,6 +10,9 @@ margins do not matter: with DECLRMM on, the erase still runs from the cursor
 towards the screen edge, wherever the cursor is. The count is clamped at the
 screen edge. An erase that starts or ends inside a wide character clears the
 whole character, with the erase background colour.
+
+Clears a pending wrap: the next printed character is written where the cursor is, with no wrap
+first.
 '''
 example = 'printf "\e[2X"'
 internal_notes = '''
@@ -23,6 +26,8 @@ the erase cuts at either end is blanked whole, with the erase tag: the cursor
 on a continuation blanks its head too. This is xterm's `ClearRight`, which
 widens the erase to whole glyphs at both ends (`DamagedCells`); kitty's
 `screen_erase_characters` agrees.
+
+xterm `do_erase_char` calls `ClearRight` (`util.c`), which calls `ResetWrap`.
 '''
 
 [[reference]]

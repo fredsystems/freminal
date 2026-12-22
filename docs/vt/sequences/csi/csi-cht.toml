@@ -4,9 +4,19 @@ name = "Cursor Horizontal Forward Tab"
 syntax = "CSI Ps I"
 status = "done"
 summary = "Advances the cursor by Ps tab stops."
+description = '''
+Leaves a pending wrap in place: with autowrap (DECAWM) on, the next printed character still wraps
+first; with it off, the character is written at the cursor. Tabs search from the
+cursor column, so a cursor on the last column has no stop after it. With DECLRMM on they stop at
+the right margin, and a cursor right of the margin moves back to it; otherwise they stop at the
+last column (the last column of the line on a double-width line). The count repeats only while the
+cursor moves.
+'''
 example = 'printf "\e[2I"'
 internal_notes = '''
 COVERAGE: "Advances cursor by Ps tab stops".
+
+xterm `CASE_CHT` repeats `TabToNextStop` (`tabs.c`) while the column advances.
 '''
 
 [[reference]]

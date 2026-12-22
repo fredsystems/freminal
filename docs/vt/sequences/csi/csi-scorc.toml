@@ -10,6 +10,8 @@ parameter, `0` included, is recognised and ignored: xterm, kitty and
 WezTerm do the same; Ghostty alone restores. This final byte is shared
 with the kitty keyboard protocol's `CSI > u` (push), `CSI < u` (pop),
 `CSI = u` (set) and `CSI ? u` (query) forms, which are separate entries.
+
+A pending wrap saved with the cursor is restored with it, as DECRC does.
 '''
 example = 'printf "\e[u"'
 internal_notes = '''

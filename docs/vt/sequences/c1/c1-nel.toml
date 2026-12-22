@@ -6,18 +6,36 @@ status = "done"
 summary = "Combines Carriage Return and Line Feed."
 description = """Below the bottom margin the cursor stops at the last row
 without scrolling (the same rule as Index), and a scroll at the bottom margin
-with left and right margins set clears a wide character crossing a margin, both
-halves, on every line it touches. The 8-bit form (`0x85`) acts only when S8C1T
-is active, in ANSI mode, and at a UTF-8 character boundary."""
+follows the Index rule: with left and right margins narrower than the screen
+only the cells between them move, nothing enters the scrollback, and a wide
+character crossing a margin is cleared, both halves, on every line it touches;
+otherwise whole lines scroll. A cursor outside the margins only moves
+down and nothing scrolls, as in xterm. The 8-bit form (`0x85`) acts only when S8C1T
+is active, in ANSI mode, and at a UTF-8 character boundary.
+
+Clears a pending wrap: the next printed character is written where the cursor is, with no wrap
+first."""
 internal_notes = """`TerminalOutput::NextLine`; 7-bit dispatch
 `standard.rs:302`, 8-bit dispatch `ansi.rs:569`. Below-margin rule:
 Task 148.C3.
+
+A scroll at the margin is confined only while `declrmm_margins_are_partial()`
+holds (DECLRMM on and the margins narrower than the screen), on both screens:
+then it moves the margin columns, fills with the erase tag, and a full-screen
+primary region saves nothing to scrollback (xterm `xtermScroll` takes
+`scrollInMargins` when `scroll_full_line` is false). With full-width margins
+it is the ordinary whole-line scroll. On a one-row screen the scroll clears
+the only row; a primary screen whose margins do not confine the scroll still
+pushes the line into scrollback.
 
 A margin-confined scroll goes through `blank_margin_straddlers`, which blanks
 a glyph crossing a margin on every row of the region and on no row outside it.
 xterm's `scrollInMargins` repair loop (util.c) walks the rows `amount` lines
 away from every row of the region, the source rows plus up to `amount` rows
-outside it, so a row that only receives cells can keep a split character."""
+outside it, so a row that only receives cells can keep a split character.
+
+xterm runs `xtermIndex` (through `CursorDown`) and `CarriageReturn` (`cursor.c`), both of which
+call `ResetWrap`."""
 
 [[reference]]
 source = "ecma-48"

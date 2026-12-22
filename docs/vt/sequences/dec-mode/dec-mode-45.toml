@@ -7,6 +7,8 @@ summary = "Lets Backspace and cursor-left wrap to the end of the previous line."
 description = """
 Only takes effect while DECAWM (`?7`) is also set. Default off, matching xterm's `reverseWrap`
 resource.
+
+From a pending wrap the cursor is on the last column and the first move only clears the wrap.
 """
 internal_notes = """
 Mode stored in the handler (`reverse_wrap`). Reset to the default by RIS and DECSTR. Applies to
@@ -14,9 +16,12 @@ BS, CUB and VT52 `ESC D`, which share one routine (Task 175). Wraps only into a 
 autowrap continued (a soft-wrapped row); never enters scrollback; stays put on the top screen
 row. A double-width DECDWL/DECDHL target row lands on the full right margin, as xterm does.
 Differs from xterm when a wrap fails below a DECSTBM scroll region (xterm moves the cursor one
-row up; freminal keeps it on the last row reached) and for a scroll confined to DECSLRM columns
-or a one-row screen (freminal has no row to mark soft-wrapped there; Task 177.4). Entering VT52
-mode saves and clears this mode; `ESC <` restores it (Task 175.C2).
+row up; freminal keeps it on the last row reached) and for a scroll confined to DECSLRM margins
+narrower than the screen, the alternate screen's one-row region and a one-row screen with
+narrower margins (freminal has no row to mark soft-wrapped there; Task 177.4). Entering VT52 mode
+saves and clears this mode; `ESC <` restores it (Task 175.C2).
+
+xterm `CursorBack` (`cursor.c`); the pending wrap consumes one of the moves, as `CUB` describes.
 """
 
 [[reference]]

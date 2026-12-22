@@ -30,6 +30,12 @@ Also on 2026-12-21, while the v0.13.x plans were being retired, the maintainer a
 (macOS Option-as-Alt check, from v0.13.1 entries 152.C2 and 137.C17), 213 (DECLRMM full-width
 region scroll, from v0.13.2 entry 177.C1), 214 (OS dark-mode preference as an enum, from v0.13.2
 entry 183.C13) and 215 (keep a scrolled-back view through output, from v0.13.2 entry 177.C3).
+On 2026-12-22 the maintainer added Task 216 (hide a nightly older than the release on the
+website), after the v0.13.3 release showed v0.13.3's entries as unreleased, and Task 217
+(nightly fuzz keeps crash details), after issue #690's two crashes on `main` left no backtrace. Task 218 (shell tests isolated from the host's `/etc`) was added and
+activated on 2026-12-22, after the nix-darwin package build failed a bash marker test; its
+activation found that the injected bash reads no system startup file, and Task 219 was added
+the same day (R218.1).
 Every task is an enriched stub, decomposed at activation.
 
 ## Scope (maintainer, 2026-12-21)
@@ -47,16 +53,16 @@ Lanes run in parallel worktrees (`parallel-work-isolation`). Tasks within a lane
 order given, one after another. Each task is decomposed when its lane reaches it, against the
 code as it then exists.
 
-| Lane | Area               | Order                             | Note                                               |
-| ---- | ------------------ | --------------------------------- | -------------------------------------------------- |
-| A    | Buffer correctness | 207 → 213 → 194 → 142 → 143 → 193 | Strictly sequential                                |
-| B    | PTY                | 199                               | Also closes 197.C3 and 102.C42                     |
-| C    | Parser and render  | 196 → 144 → 200                   | 200 waits for Lane A's 194                         |
-| D    | GUI and policy     | 203 → 202 → 201 → 214 → 215 → 180 | 180 last: it rewrites the strip                    |
-| E    | Shell integration  | 145 → 181 → 211                   | One editor for the shell scripts                   |
-| F    | Infrastructure     | 208, 209, 210                     | 209 before Lane D reaches 202; 208 with maintainer |
-| —    | Maintainer         | 212                               | macOS run by the maintainer; no lane               |
-| —    | Blocked            | 105, 189                          | Windowing stack; see the stubs                     |
+| Lane | Area               | Order                                   | Note                                               |
+| ---- | ------------------ | --------------------------------------- | -------------------------------------------------- |
+| A    | Buffer correctness | 207 → 213 → 194 → 142 → 143 → 193 → 220 | Strictly sequential                                |
+| B    | PTY                | 199                                     | Also closes 197.C3 and 102.C42                     |
+| C    | Parser and render  | 196 → 144 → 200                         | 200 waits for Lane A's 194                         |
+| D    | GUI and policy     | 203 → 202 → 201 → 214 → 215 → 180       | 180 last: it rewrites the strip                    |
+| E    | Shell integration  | 145 → 181 → 219 → 211                   | One editor for the shell scripts                   |
+| F    | Infrastructure     | 217, 218, 208, 209, 210, 216            | 209 before Lane D reaches 202; 208 with maintainer |
+| —    | Maintainer         | 212                                     | macOS run by the maintainer; no lane               |
+| —    | Blocked            | 105, 189                                | Windowing stack; see the stubs                     |
 
 Why each lane is ordered as it is:
 
@@ -82,11 +88,14 @@ Why each lane is ordered as it is:
   Tasks 214 and 215 are independent of the strip and of each other; they run before 180 so
   the strip rewrite comes last.
 - **Lane E.** Task 181's mechanism may be a shell-integration hook. Running it after Task 145
-  keeps the shell scripts with one editor. Task 211 builds on the command-block model Task 145
-  changes.
-- **Lane F.** The three tasks share no code and may run in any order, except that Task 209
-  lands before Lane D reaches Task 202. Task 208 runs in a dedicated session with the
-  maintainer, who owns the cache and its secret.
+  keeps the shell scripts with one editor. Task 219 changes the bash script's startup and
+  follows 181 for the same reason; it needs Task 218's host-startup hook. Task 211 builds on
+  the command-block model Task 145 changes.
+- **Lane F.** The tasks share no code and may run in any order, except that Task 209
+  lands before Lane D reaches Task 202. Task 218 went first, because it unblocks the downstream
+  nix-darwin build. Task 217 is next: it is small, and each nightly without it can lose
+  another crash. Task 216 (done in the website repository) was not prioritised. Task 208
+  runs in a dedicated session with the maintainer, who owns the cache and its secret.
 - **Across lanes.** Tasks 203 (Lane D) and 211 (Lane E) both edit
   `freminal/src/gui/terminal/input.rs`: expect a merge conflict in the file, not in the logic.
 - **Blocked.** Tasks 105 and 189 wait on winit; neither has an approved FFI route.
@@ -105,26 +114,31 @@ Why each lane is ordered as it is:
 | 181 | Shell Prompt After Reset Terminal         | v0.13.4   | S     | In progress | 170                                |
 | 105 | Kitty Drag & Drop (OSC 72)                | v0.13.4   | XL    | Planned     | 102, 133; windowing DnD capability |
 | 189 | Kitty Keyboard: Lock-State Bits           | v0.13.4   | S     | Stub        | 137; winit lock state              |
-| 199 | Wakeable PTY Reader                       | v0.13.4   | M     | Stub        | 197                                |
+| 199 | Wakeable PTY Reader                       | v0.13.4   | M     | Complete    | 197                                |
 | 200 | SGR Decoration Completion                 | v0.13.4   | L     | Stub        | 104, 140                           |
 | 201 | Program-Status Attention                  | v0.13.4   | M     | Stub        | 76, 186                            |
 | 202 | Kitty File Transmission Consent           | v0.13.4   | M     | Stub        | 133, 146, 148, 187                 |
 | 203 | Triple-Click Line Selection on Wide Words | v0.13.4   | S     | Stub        | 104                                |
-| 207 | Wide-Glyph Integrity Across Buffer Ops    | v0.13.4   | L     | In progress | 104, 195                           |
+| 207 | Wide-Glyph Integrity Across Buffer Ops    | v0.13.4   | L     | Complete    | 104, 195                           |
 | 190 | Kitty 1.0 Input Protocols                 | v0.13.4   | L     | Tentative   | kitty 1.0; 128–130, 141            |
 | 191 | Kitty 1.0 Text and Rendering              | v0.13.4   | XL    | Tentative   | kitty 1.0; 104                     |
 | 192 | Kitty 1.0 Small Additions                 | v0.13.4   | M     | Tentative   | kitty 1.0; 105, 135                |
 | 193 | Cluster and Block-Text Reclamation        | v0.13.4   | L     | Stub        | 104                                |
-| 194 | Pending-Wrap Cursor State                 | v0.13.4   | M     | Stub        | 104                                |
+| 194 | Pending-Wrap Cursor State                 | v0.13.4   | M     | Complete    | 104                                |
 | 196 | OSC Parser Bulk Terminator Scan           | v0.13.4   | M     | Stub        | 102                                |
 | 208 | Nix Binary Cache (Cachix)                 | v0.13.4   | S     | Stub        | None                               |
 | 209 | Website Config Reference (freminal side)  | v0.13.4   | M     | Stub        | 19                                 |
 | 210 | FREC Compression                          | v0.13.4   | M     | Stub        | 59                                 |
 | 211 | Click to Move the Cursor at a Prompt      | v0.13.4   | M     | Stub        | 145                                |
 | 212 | macOS Option-as-Alt Check (137.C17)       | v0.13.4   | S     | Stub        | 137, 152; maintainer macOS run     |
-| 213 | DECLRMM Full-Width Region Scroll          | v0.13.4   | M     | Stub        | 117, 177; Lane A after 207         |
+| 213 | DECLRMM Full-Width Region Scroll          | v0.13.4   | M     | Complete    | 117, 177; Lane A after 207         |
 | 214 | OS Dark-Mode Preference as an Enum        | v0.13.4   | S     | Stub        | 52, 183                            |
 | 215 | Keep a Scrolled-Back View Through Output  | v0.13.4   | M     | Stub        | 159, 177; R215.1 ruled             |
+| 216 | Website: Hide a Stale Nightly             | v0.13.4   | S     | Complete    | 19; Lane F, after 208–210          |
+| 217 | Nightly Fuzz Keeps Crash Details          | v0.13.4   | S     | Stub        | 165, 195; Lane F, first            |
+| 218 | Shell Tests Isolated From the Host's /etc | v0.13.4   | S     | Complete    | 145; Lane F, after 217             |
+| 219 | Bash Reads the System Startup Files       | v0.13.4   | M     | Stub        | 218; Lane E, after 181             |
+| 220 | Line-Size Controls With L/R Margins       | v0.13.4   | M     | Stub        | 194; Lane A after 193              |
 
 ---
 
@@ -992,6 +1006,10 @@ scripts' new form must be accepted end to end before the scripts emit it. Then 1
 
 #### 145 — Cross-lane notes
 
+- **Task 218 (Lane F):** the test-hermeticity follow-up to this task's marker tests; the
+  nix-darwin package build failed `bash_underscore_command_gets_c_and_its_exit_status` because
+  the host's `/etc/bashrc` reset `PATH`.
+
 - **Task 181 (next in Lane E):** 145.6 keeps each marker's emission in one named function per
   shell, so a redraw-on-reset hook can call the prompt-start function. Under Q145.4 (a), RIS
   clears the latch, and the redrawn prompt's `A` re-latches at once.
@@ -1037,7 +1055,7 @@ branch: it is activated in its own session, against the code as it then exists.
   collapsed state must be sampled too, or changes will not repaint
   (`freminal-damage-model`).
 - Saved layouts round-trip through the layout module and its fuzz target (`layout_toml`,
-  with the deterministic key order from 165.6); the new fields need both.
+  with its deterministic `BTreeMap` key order); the new fields need both.
 - A theme or style option that changes appearance needs a `VisualPreview` field
   (`freminal-pending-visual-preview`) and the config wiring checklist
   (`freminal-config-options`).
@@ -1473,6 +1491,10 @@ long session never runs out of room for grapheme clusters or text sizing block t
 - (c) A per-pane cap with an eviction policy for `w≠0` texts. This needs a decision on what an
   evicted block shows.
 
+**Also in scope: 213.C10 (R213.6).** A `multicell_ops` oracle rule that a block operation which
+draws no block cell leaves the screen, the cursor and the wrap state as they were; details,
+the skip-past-a-block caveat and verification in the 213.C10 entry (Task 213).
+
 **Open questions (decide at activation).**
 
 - Whether the sweep frees ids eagerly or only when the table is near full.
@@ -1482,7 +1504,7 @@ long session never runs out of room for grapheme clusters or text sizing block t
 
 ---
 
-## Task 194 — Pending-Wrap Cursor State (stub, v0.13.4)
+## Task 194 — Pending-Wrap Cursor State (v0.13.4; activated 2026-12-22)
 
 **Goal.** Keep "a wrap is pending" as cursor state of its own, separate from the cursor column,
 as xterm does, so freminal can tell a pending wrap at the right margin from a cursor moved to
@@ -1591,9 +1613,671 @@ explicit-state change itself.
 - Whether the reverse-wrap modes (`?45`, `?1045`) need changes once the state is explicit.
 - Benchmarks: the text insert path and the cursor ops rows (`freminal-bench-table`).
 
+### Task 194 — activation findings (2026-12-22, against `b796084d`)
+
+The stub's premises hold against the code. What the recon adds:
+
+- **Three encodings, not two.** `Buffer::pending_wrap_column` (`buffer/cursor.rs`) infers a
+  pending wrap from `x >= width`, or from `x` equal to the row's wrap column (`right + 1`
+  under DECLRMM, halved on a DECDWL/DECDHL row). A cursor at `x > right + 1` under DECLRMM is
+  a third state, "no right margin until the text wraps" (`wrap_bounds_at`,
+  `wrap_starts_outside_margins`). The column `right + 1` is shared by a pending wrap and by a
+  cursor addressed there; that is cases 1, 175.C10 and 175.C14.
+- **The only explicit form today is the saved cursor.** `SavedCursor { cursor, decom, wrap:
+  SavedWrapState }` stores the last real column plus `Settled | Pending`. DECRC re-creates the
+  pending wrap only while that column is still the line's last one (documented deviation in
+  the `restore_cursor` doc; xterm restores the flag unconditionally).
+- **Clearing is inconsistent.** LF, IND, RI and CUU/CUD clamp `x >= width` back to
+  `width − 1`, which clears a pending wrap at the screen edge but keeps one at a DECLRMM
+  `right + 1` (175.C13). Turning DECLRMM off, or `restore_left_right_margins`, leaves
+  `x == right + 1` as a plain column. DECSTR clears it through `set_cursor_pos`'s clamp. CUF
+  and CUB from `right + 1` compute from `right + 1` (175.C12).
+- **CPR and DECXCPR report column `width + 1`** at a pending wrap
+  (`terminal_handler/cursor_ops.rs`, `handle_cursor_report`). xterm's cursor never leaves the
+  last column, so it reports `width`. No test pins this.
+- **The GUI draws the cursor one cell past the grid** at a pending wrap
+  (`gui/terminal/frame_dirty.rs`, `vertex.rs`), where the viewport clips it, so it is
+  invisible. xterm draws it on the last column. `cursor_block_extent`
+  (`gui/renderer/vertex/cursor_block.rs`) documents and relies on `x == width`.
+- **Resize loses a live pending wrap** (`resize_and_alt.rs`, `clamp_cursor_after_resize` and
+  the reflow clamp). The reflow's `cursor_flat_offset = row_start + x` treats `x == width` as
+  the cell after the last one, which on a soft-wrapped row may be the next row's first cell
+  (inferred, not run).
+- **Case 2** needs `last_wrap_column` to know where a wrapped row's write ended. It assumes the
+  right margin; a line that started right of the margin ran to the screen edge. `Row` is under
+  its 128-byte test bound (`compact_row.rs`); whether a column fits in its padding is measured
+  in 194.6.
+- **No snapshot change is needed.** The snapshot carries `CursorPos` only. With the cursor kept
+  on the last column (Q194.1), a pending wrap changes nothing drawn, so neither the snapshot nor
+  frame damage needs the state.
+- **Entries carried in, checked:**
+  - **207.C1:** kitty's overwrite path (`nuke_in_line`, `screen.c`) replaces the displaced
+    cell's character and clears its multicell flag; the attributes are untouched, as in
+    xterm's `ScrnWriteText`. kitty agrees with xterm, so the entry's approach stands with no
+    question.
+  - **195.C9:** follows from Q194.1. xterm's `InsertChar`, `DeleteChar` and `ClearRight` (ECH,
+    EL 0) act at `cur_col`, the last column, and call `ResetWrap` (`util.c`).
+  - **213.C6:** xterm's `dotext` (`charproc.c`) halves the right margin on a double-width line
+    (`real_rmargin = rmargin / 2`) and runs text to `last_col = LineMaxCol(...)` when the
+    cursor is right of it.
+  - **213.C7:** a benchmark defect; root-caused in 194.1 before any timed gate uses the ID.
+- **Bench and callgrind coverage.** `bench_move_cursor_relative/alternating_dx_dy_80x24` is the
+  gate the 2026-12-13 attempt failed (+25%). `bench_cursor_ops`, `softwrap_heavy`,
+  `buffer_insert_chunks` and `bench_parse_cursor_back` cover the other movers and the print
+  path. The 213 callgrind driver has no mode for cursor movement; 194.2 adds them.
+
+### xterm's wrap flag, per operation (`cursor.c`, `tabs.c`, `util.c`, `charproc.c`)
+
+xterm keeps the cursor on the last column written and a separate `do_wrap` flag. `ResetWrap`
+clears it. What the task implements (Q194.2):
+
+- **Clear it:** CUP, HVP, CHA, HPA, HPR, VPA, VPR (`CursorSet`); CUU, CUD (`CursorUp`,
+  `CursorDown`); CUF (`CursorForward`); CUB and BS (`CursorBack`); CR (`CarriageReturn`); LF,
+  IND, NEL, RI (`xtermIndex`, `RevIndex`); ICH, DCH, IL, DL; ECH and EL 0 (`ClearRight`), ED 0
+  (`ClearBelow`), ED 2 (`ClearScreen`); DECALN; RIS.
+- **Keep it:** HT and CHT (`TabToNextStop`, which under DECLRMM stops at the right margin, and
+  moves a cursor right of it back to it), CBT (`TabToPrevStop`); EL 1 (`ClearLeft`), EL 2
+  (`ClearLine`), ED 1 (`ClearAbove`); SU (`xtermScroll`), SD (`RevScroll`); DECSTR (the soft
+  `ReallyReset`), which then saves the home position with the live flag.
+- **Save and restore it:** DECSC saves it; DECRC restores it unconditionally, after
+  positioning.
+- **Set it:** a print that reaches the line's last column, with DECAWM on or off. With DECAWM
+  off the next print clears it and overwrites the last column.
+
+freminal today, at the screen edge: CUP and friends, CUU/CUD, CUF, CUB, CR, LF/IND/RI, IL/DL,
+HT, CHT, CBT, DECSTR clear it (by clamping); ICH, DCH, ECH do nothing; erases and scrolls keep
+it. At a DECLRMM `right + 1`: VPA, VPR, CUU, CUD, LF, IND, RI keep it; CUF leaves the margins;
+HT passes the right margin (175.C11). DECRC restores only while the column is the line end.
+
+### Rulings (orchestrator, 2026-12-22, under the maintainer's delegation; Task 194)
+
+- **R194.1 (Q194.1):** (a), xterm's model. The cursor stays on the last column with a named
+  `WrapState`; the visible cursor on the last column at a pending wrap is accepted (xterm and
+  kitty both draw it there).
+- **R194.2 (Q194.2):** xterm's set of operations that keep and that clear the state, as listed.
+- **R194.3 (Q194.3):** as xterm's `dotext` and `CursorForward`.
+- **R194.4 (Q194.4):** DECRC restores the saved state unconditionally, as xterm. kitty differs
+  (its DECRC of a pending wrap leaves the cursor on the last column, settled; probe below); xterm
+  is explicit here, so xterm stands.
+- **R194.5 (Q194.5):** keep the live pending wrap; the saved slot is the home position,
+  `Settled`. kitty, checked first as the tie-breaker, does exactly this: a pending wrap, DECSTR,
+  then a print wraps; DECSTR then DECRC then a print writes at (0, 0).
+- **R194.6 (Q194.6):** follow kitty, whose behaviour is clear: a resize always clears a live
+  pending wrap. The cursor goes to the reflowed position of the column after the last cell
+  written, clamped to the new last column, so if the line now fills the width the next print
+  overwrites its last character. Probed results (10 columns, then a print of `Z`):
+  `abcdefghij` widened to 15 gives `abcdefghijZ`; narrowed to 6 gives `abcdef` / `ghijZ`; a
+  20-character wrapped line widened to 20 gives `abcdefghijKLMNOPQRSZ`; narrowed to 5 gives
+  `… PQRSZ`. The saved cursor keeps its existing resize rule (`settle_saved_cursor`).
+- **R194.7 (Q194.7):** (a), the wrap column in `Row`'s padding; stop if `size_of::<Row>()` or
+  `size_of::<Cell>()` would grow.
+- **R194.9 (maintainer, 2026-12-22), on 194.C5.** The cursor move of xterm's `repaint_line`
+  goes into this task: a line made double moves a cursor past its halved end back onto it.
+  The DECLRMM half (the controls do nothing under left/right margins) is Task 220.
+- **R194.8 (maintainer, 2026-12-22): accepted exception to the +5% gate on
+  `bench_move_cursor_relative`.** The CUF clamp of xterm's `CursorForward` (`LineMaxCol`, halved
+  on a double-width row; 194.10 item D) needs the cursor row's line width, a row-store lookup of
+  about 13 instructions per forward move. Measured without a shortcut: timed 29.87 → 32.68 µs
+  (+9.41%, five interleaved rounds), callgrind `moves` +5.50% against `base-a7f8`; without the
+  halving `moves` was 0.5% below the 213 tip, so the lookup is the whole cost. Ruling: accept it,
+  and skip the lookup when the target column is at or below the halved last column (exact: the
+  clamp cannot change such a target). The benchmark is not changed; its moves land on column 41
+  of 80, past the half, so it still pays. With the shortcut: timed 29.88 → 31.85 µs (+6.58%),
+  callgrind `moves` +6.88% (one more compare on its path). Stop again if the timed figure passes
+  +9.4% or anything else passes +5%.
+  Final, after 194.10–194.12 and the 213 merge (`f2571127`, five interleaved rounds each
+  closing at CPU PSI `avg10` below 2): 29.59 → 31.36 µs (+5.97%); within the ruling.
+
+**How kitty was established.** kitty 0.51.1 was run headless: `kitty +runpy` building
+`kitty.fast_data_types.Screen` (4 lines, 10 columns) and feeding bytes through its own parser
+(`test_create_write_buffer`, `test_commit_write_buffer`, `test_parse_written_data`), then
+`Screen.resize`. Only behaviour was observed; no kitty source was read.
+
+### Questions for the maintainer (Task 194)
+
+- **Q194.1 — Representation.** (a) xterm's model: the cursor column never passes the line's
+  last column; a separate named state (`WrapState::{Settled, Pending}`, one enum shared with
+  the saved cursor) says a wrap is pending. (b) Keep `x` one past the end and add the state only
+  to tell `right + 1` apart. **Recommend (a).** It removes the inference and the third
+  encoding, fixes CPR (`width + 1`) and the invisible cursor for free (xterm draws it on the
+  last column), and makes every mover one store. (b) keeps two sources of truth that can
+  disagree and leaves CPR and the cursor to fix separately. Settled by xterm; not a maintainer
+  choice unless the visible cursor position is one.
+- **Q194.2 — Which operations clear the state.** Follow xterm's list above exactly, including
+  that HT, CHT, CBT, EL 1, EL 2, ED 1, SU and SD keep it, and that HT and CHT stop at the right
+  margin under DECLRMM (175.C11). **Recommend: the list as written.** Settled by xterm's source;
+  kitty has no margins and no separate flag.
+- **Q194.3 — 175.C10 and 175.C12.** With (a), a cursor addressed to `right + 1` is right of the
+  margin, so text runs to the screen edge (`dotext`: `right = cur_col > rmargin ? last_col :
+  rmargin`), and CUF from a pending wrap at the margin starts on the margin column and clamps
+  there (`CursorForward`). **Recommend: as xterm**; the three pinning tests are reversed.
+- **Q194.4 — DECRC.** xterm restores the saved flag unconditionally (`CursorRestoreFlags`: "after
+  CursorSet/ResetWrap"), even when the margins changed so the column is no longer the last.
+  **Recommend: as xterm**, dropping freminal's documented deviation.
+- **Q194.5 — DECSTR.** xterm keeps the live flag, and the saved slot gets the home position with
+  the live flag (`CursorSave` then `sc.row = sc.col = 0`), so DECRC after DECSTR from a pending
+  wrap would make the next print wrap from home. **Recommend:** keep the live flag (xterm), and
+  save the home slot as `Settled`, recording the difference in the DECSTR entry: a pending wrap
+  at column 0 is an artefact of xterm's ordering, and DEC STD 070 resets the saved cursor to
+  home with no mention of the flag. Orchestrator's call.
+- **Q194.6 — Resize and reflow. MAINTAINER.** xterm does not reflow; it clamps the cursor and
+  keeps the flag. freminal reflows and clears a live pending wrap today. Options: (a) keep the
+  state only while the cursor's cell is still the last column of its line after the resize,
+  otherwise clear it (the rule `settle_saved_cursor` already applies to the saved cursor);
+  (b) always clear (today's behaviour); (c) always keep, as xterm. **Recommend (a):** it keeps
+  the live and saved cursors under one rule, and after a widening reflow the next print
+  continues on the same line instead of wrapping early. (c) would wrap from mid-line after a
+  widen.
+- **Q194.7 — Case 2, the end of a wrapped row.** The kitty text-sizing spec has no margins, so
+  this is freminal's rule (Task 104). (a) Record on a row the column its write wrapped at, kept
+  in `Row`'s padding; (b) derive it from content (unreliable: cells right of the margin may hold
+  older text); (c) document the limitation. **Recommend (a)** if `size_of::<Row>()` does not
+  grow; if it would, (c), and 194.6 stops for a ruling. The stub already commits to a fix.
+
+### Execution model (Task 194)
+
+One implementer session per subtask in plan order; each commit leaves the suite green.
+194.3 adds the state with no behaviour change so the inventory of writers and movers is
+reviewed on its own; 194.4 switches the representation in one commit, because tests in three
+crates assert `x == width`. Callgrind against the orchestrator's base (`base-a7f8` until 213
+merges, then a fresh `main`): above +2% explain, above +5% stop. Timed runs with
+`taskset -c 10`, `setarch -R`, CPU PSI `avg10` below 2, interleaved base/HEAD rounds.
+
+### Subtasks (Task 194)
+
+#### 194.1 — `bench_lf_heavy` is bimodal (213.C7)
+
+**Done (2026-12-22).** Cause: glibc gives the freed heap top back to the OS. Each iteration
+grows about 25 MB of rows and drops them inside the timed routine; whether glibc trims them
+depends on its dynamic trim threshold (raised to twice the largest freed mmapped block, capped
+at 32 MiB), so on what ran earlier in the process. When it trims, the next iteration faults
+every page back (about 6.3 k faults per iteration): the 3.4 ms mode. Proof: with
+`GLIBC_TUNABLES=glibc.malloc.trim_threshold=1073741824` every run was 0.84 ms (0.84 M faults
+per run), without it 3.4 ms (7.6 M). Not a code cost: the benchmark's allocator state. Fix
+(benchmark only): `settle_heap_trim_threshold()` frees one 31 MiB block once per process
+before `bench_lf_heavy` and `bench_lf_heavy_bce`, the state a long-running process reaches.
+After: six solo runs 769–798 µs, three runs with the BCE twin 776–797 µs and 818–862 µs, all at
+125–145 k faults per run, PSI below 2. 213.C7 fixed.
+
+- **Scope:** `freminal-buffer/benches/buffer_row_bench.rs` (`bench_lf_heavy`), and the code it
+  exercises only if the cause is there.
+- **What:** find why a run lands at about 0.82 ms or about 3.4 ms on unchanged code while
+  `bench_lf_heavy_bce` is stable. Measure first (`perf stat` page faults, THP state, allocator
+  growth of the row store across `iter_batched` setups; compare with the BCE twin). Fix the
+  cause: a benchmark setup defect is fixed in the benchmark; a real cost difference in the code
+  (for example a growth path the default-colour rows take) is a code fix or a cleanup entry.
+- **Tests:** none new unless the cause is in code (then a test of the fixed behaviour).
+- **Verification:** ten alternating runs land in one mode, on base and HEAD; the finding and
+  numbers go in the Done note.
+- **Stop:** the cause is in code outside `freminal-buffer`, or needs a design change.
+
+#### 194.2 — Callgrind modes for cursor movement and pending wraps (driver only)
+
+**Done (2026-12-22).** Driver `/tmp/opencode/irdrv194` (copied from 213's), three sides:
+`base-a7f8` (the gate of record), the 213 tip (the worktree's binary at `6c6fb9f6`, whose
+library code equals `b796084d`; used to attribute each subtask) and the worktree. New modes:
+`moves` (100,000 alternating relative moves on `Buffer`), `cup_print`, `pend_moves` (a row filled
+to the edge, then one of 24 movers, then a print), `tabs`, `bs_rev`, `cup_rm1` (DECLRMM 4–50, CUP
+to column 51, print), `attach_wrap` (VS16 after CR on a margin-wrapped row). Base Ir: `moves`
+10.90 M (equal on all three sides), `cup_print` 110.66 M, `pend_moves` 34.63 M, `tabs` 153.79 M,
+`bs_rev` 181.27 M, `cup_rm1` 167.48 M (344.93 M at the 213 tip: its bottom-row wraps take the
+column-confined scroll, B.40), `attach_wrap` 126.36 M (132.21 M at the 213 tip). The text and
+line modes equal 213's final numbers.
+
+- **Scope:** the out-of-tree driver (`/tmp/opencode/irdrv213`, copied to a 194 driver).
+- **What:** modes `moves` (the `alternating_dx_dy` pattern), `cup_print` (CUP then text, 80×24),
+  `pend_moves` (fill a row, then each mover of the list, then print), `tabs`, `bs_rev`
+  (BS from pending with `?45`), `cup_rm1` (DECLRMM, CUP to `right + 1`, print), `attach_wrap`
+  (VS16 at the start of a wrapped row). Record base Ir for them and for the text and line modes
+  already there.
+- **Verification:** base and the unchanged worktree agree exactly.
+
+#### 194.3 — The state, set and cleared, with no behaviour change
+
+**Done (2026-12-22).** `SavedWrapState` became `WrapState { Settled, Pending }` (`cursor.rs`,
+public, one enum for the live and saved cursor) and `Buffer` gained a `wrap_state` field with a
+`wrap_state()` accessor. Writers set it through `leave_cursor_after_write` /
+`pend_wrap_after_write` (Pending exactly when the column is the line's wrap column); placing
+movers settle it; movers that keep the column (VPA, CUU/CUD, the exits of LF/IND/RI/NEL, SU, SD,
+the alternate-screen switch, the resize clamp, DECLRMM off, margin restore, a row's width
+change) keep a pending wrap only while the column still reads as one. A cursor addressed to
+`right + 1` is `Settled`. No existing test changed (one import renamed). A debug check
+(`debug_assert_wrap_state`) runs from `debug_assert_invariants` outside this crate's unit tests,
+which place the cursor by writing its fields; the emulator tests and fuzz targets run it, and it
+found one missed mover (SU/SD change the row under the cursor), fixed with a test. 20 new tests
+(`wrap_state_tests.rs`). Review: accepted; the unit-test carve-out of the check is temporary and
+goes with the inference in 194.4. Sizes: `Buffer` 2848, `Row` 128, `Cell` 64, unchanged.
+Callgrind against `base-a7f8` (against the 213 tip in brackets): `moves` +4.59% (+4.59%; about
+five instructions per move for the keep-or-settle branch, which 194.4 replaces with one store,
+xterm clearing the state on every relative move); `tabs` +1.17% (+1.10%); `bs_rev` +0.61%
+(+1.13%); `cup_print` +0.76% (+0.61%); `ascii` +0.64% (+0.14%); `lf_full` +0.92% (+0.57%);
+`decdwl` +0.69% (+0.61%); `wrap_full` +0.75% (+0.56%); `il` +2.07% (+0.50%, the rest is
+213's); every other mode within +0.4% of the 213 tip.
+
+- **Scope:** `freminal-buffer/src/buffer/{cursor,lines,tabs,erase,scroll,attach,mod,resize_and_alt,lifecycle,images}.rs`,
+  `multicell/mod.rs`; tests there.
+- **What:** add `WrapState::{Settled, Pending}` (rename and reuse `SavedWrapState`; one enum)
+  as a `Buffer` field next to `cursor`, per screen like the cursor. Every writer that leaves the
+  cursor on the wrap column sets `Pending`; every mover sets the value the list gives. Nothing
+  reads it yet except a debug consistency check: `Pending` iff `pending_wrap_column()` says so,
+  for the cases where the old inference is right (it is wrong at `right + 1` after a CUP, which
+  the check excludes).
+- **Tests:** for each operation in the list, the state after the operation from a pending wrap at the
+  screen edge and at a right margin (list-driven, both screens).
+- **Verification:** suite green with no test changed; callgrind `moves`, `cup_print`, `ascii`
+  within the gate (this is the per-move store the 2026-12-13 attempt paid for twice).
+- **Stop:** a mover the list does not cover (add it to the list first, with xterm's source).
+
+#### 194.4 — Switch the representation (Q194.1 (a); 175.C10, C12–C14, 195.C9, case 1)
+
+**Done (2026-12-22).** The cursor column never passes the line's last column: a print that
+fills the line leaves `x` on the last column written with `WrapState::Pending`
+(`leave_cursor_after_write`), and `pending_wrap_column` is gone. A pending print wraps first
+(DECAWM on) or overwrites the last column (DECAWM off). `wrap_bounds_at` treats `x > right` as
+right of the margin (175.C10, case 1). `previous_cell_for_attach` takes the cell at `x` when
+pending. Every relative and absolute move, CR, LF/IND/NEL/RI, BS, IL/DL, DECALN and the image
+paths settle (175.C12, C13); a cursor addressed to `right + 1` is an ordinary column (175.C14).
+ICH, DCH and ECH act on the last column and settle (195.C9). DECSC saves the state; DECRC
+restores it unconditionally (R194.4). A live resize settles, with the cursor on the reflowed
+column after the last cell, clamped (R194.6; the four kitty cases are tests). CPR reports column
+`width` at a pending wrap. Interim until 194.5: HT, CHT and CBT start from the column after a
+pending cursor and settle, as before; EL/ED/SU/SD leave the state alone. EL and ED at a pending
+wrap now act on the last column (the cursor is on it, as in xterm). The three pinning tests are
+reversed and renamed; every `x == width` assertion became (last column, pending); no vttest
+golden changed. Debug check: `x < width`, and pending ⇒ `x < width` (DECRC can restore a pending
+wrap on an inner column, as xterm does); the unit-test carve-out is gone. Sizes unchanged
+(`Buffer` 2848, `Row` 128, `Cell` 64). Callgrind against `base-a7f8` (213 tip in brackets):
+`moves` +0.92% (+0.92%, one store per move), `cup_print` −0.12%, `pend_moves` −0.82%, `bs_rev`
+−1.40%, text modes −0.12% to +0.08%, line and erase modes within ±0.2% of the 213 tip;
+`cup_rm1` −4.93% (−53.8%: text addressed right of the margin now prints there instead of
+wrapping into a confined scroll). Timed (five alternating rounds, PSI below 2, base `base-a7f8`
+with this branch's benchmark file): `bench_move_cursor_relative/alternating_dx_dy_80x24` +1.8%
+(29.89 → 30.42 µs; the gate the 2026-12-13 attempt failed at +25%), `bench_cursor_ops` +1.5%,
+`bench_lf_heavy` +1.6%, `softwrap_heavy` +1.3%, `bench_parse_cursor_back` −0.8% / −0.4%,
+`buffer_insert_chunks` −8.8% to +1.6%.
+
+- **Scope:** the 194.3 files; `freminal-terminal-emulator/src/terminal_handler/{cursor_ops,reset}.rs`;
+  `freminal/src/gui/renderer/vertex/cursor_block.rs` (doc and test only); tests in all three
+  crates, including the pinning tests the stub names.
+- **What:** the cursor column stays on the last column; consumers read `WrapState`: the
+  pre-wrap test in `insert_clusters`, `overwrite_last_columns`, `widen_attached`,
+  `narrow_attached_cell`, `attach_to_block`, `previous_cell_for_attach` (the cell at `x` when
+  pending), `draw_block`/`fit_block_top`/`resume_past_block`, `cursor_back` (reverse wrap
+  consumes the pending state as xterm's `CursorBack` does), ICH/DCH/ECH (act on the last
+  column, then clear), `cursor_margin_column`, `wrap_bounds_at` (`x > right` is right of the
+  margin), DECSC/DECRC (Q194.4), resize (Q194.6). `pending_wrap_column` is deleted. CPR follows.
+  The `lifecycle.rs` invariant tightens to `x < width`.
+- **Tests:** reverse `text_written_in_the_column_after_the_right_margin_…`,
+  `a_block_written_in_the_column_after_the_right_margin_…`,
+  `rep_after_a_text_only_widen_repeats_a_narrow_cell` to xterm's result; CPR at a pending wrap
+  reports `width` (and the margin-relative column under DECOM); ICH, DCH, ECH at a pending wrap
+  on the screen edge and at a right margin act on the last column and clear it (195.C9); CUB 1
+  from a CUP to `right + 1` lands on `right` (175.C14); CUF from a pending wrap at the margin
+  stays on it (175.C12); a vertical move from a pending wrap then a print overwrites the last
+  column (175.C13). Every `x == width` assertion becomes column plus state, not deleted.
+- **Verification:** suite; vttest goldens unchanged (or each change explained against xterm);
+  callgrind all text, line and 194.2 modes; timed `bench_move_cursor_relative`,
+  `bench_cursor_ops`, `softwrap_heavy`, `buffer_insert_chunks`, `bench_lf_heavy`,
+  `bench_parse_cursor_back`.
+- **Stop:** a golden changes in a way xterm's source does not explain; the gate trips.
+
+#### 194.5 — The xterm differences in the list (Q194.2, Q194.5; 175.C11, 213.C6)
+
+**Done (2026-12-22).** HT and CHT (`TabToNextStop`, `TabNext`, `CASE_CHT`): the next stop is
+searched after the cursor's own column, the limit is the DECLRMM right margin always (a cursor
+right of it moves back) or the line's last column (halved on a DECDWL/DECDHL row), and the wrap
+state is untouched; CHT repeats only while the cursor moves (175.C11). CBT (`TabToPrevStop`):
+searched before the cursor's column, clamped to the left margin under DECOM with DECLRMM
+(`ScrnLeftMargin`), state untouched. Erases: ECH, EL 0, ED 0, ED 2 settle; EL 1, EL 2, ED 1 and
+ED 3 keep the state, except that ED 1 at the bottom-right corner settles because
+`do_erase_display` turns it into `ClearScreen`. ED 22 (kitty's, no xterm counterpart) settles
+like ED 2. DECSED/DECSEL have no handler in freminal. DECSTR keeps the live position and wrap
+state; the saved slot is home, settled (R194.5). 213.C6: `line_bounds` replaces `wrap_bounds_at`
+and `row_wrap_bounds` with `dotext`'s formula (`real_rmargin = rmargin / 2`, `last_col =
+max_col / 2` on a double-width row, the line ending at `last_col` when the cursor is right of
+`real_rmargin`), and the scroll test at the wrap compares the halved column with the unhalved
+margins (`xtermIndex`); a 3-column DECDWL row now holds 2 cells, as `LineMaxCol` gives. Review
+found that a wrap onto a line with no room (`width_available <= 0`, a DECDWL row whose halved
+edge is left of the left margin) left the cursor pending; xterm takes the wrap, drops the text
+and leaves the cursor on the landing row's left margin, settled; fixed for text and blocks,
+three tests that fail first. Each new behaviour test fails on the old code; guards noted in the
+tests. No vttest golden changed. Callgrind against `base-a7f8` (213 tip in brackets): `tabs`
++1.25% (+1.18%, the limit and margin tests `TabToNextStop` adds), `wrap_full` +0.69% (+0.50%),
+`lf_full` +0.47% (+0.12%), `moves` +0.92%, text modes within +0.30%, erase modes within +0.15%,
+`decdwl` +0.01%.
+
+- **Scope:** `tabs.rs`, `erase.rs`, `scroll.rs`, `reset.rs`, the DECDWL wrap column in
+  `attach.rs`/`mod.rs`; tests.
+- **What:** HT and CHT stop at the right margin under DECLRMM and keep the state; CBT keeps it;
+  EL 1, EL 2, ED 1, SU, SD keep it, ECH, EL 0, ED 0, ED 2 clear it; DECSTR per Q194.5; on a
+  double-width row the margin test uses the halved right margin and a cursor right of it runs to
+  the halved line end (213.C6).
+- **Tests:** each operation, from a pending wrap, then a print: wraps or overwrites as xterm; the
+  213.C6 DECDWL bottom-row case.
+- **Verification:** suite; callgrind `tabs`, `decdwl`, `pend_moves`.
+
+#### 194.6 — The end of a wrapped row (case 2, Q194.7)
+
+**Done (2026-12-22).** `Row` records where its write wrapped: `wrap_column:
+Option<NonZeroU16>` (the column plus one; a column that does not fit in `u16` is unknown and
+falls back), in two bytes of existing padding (`Row` 128, `Cell` 64, `CompactRow` 88, unchanged;
+an `Option<u16>` made `Row` 136 and was dropped). A column, not a `Margin`/`LineEnd` flag,
+because the margins can change after the write (pinned by a test). `advance_row_for_wrap` sets
+it on the row the line wrapped off; reflow sets the new width's last column on each row it
+wraps; `Row::clear`, `clear_with_tag` and `set_slot_join` (on the row above a slot whose join
+changes) drop it; compaction keeps it (it is outside `RowStorage`). `last_wrap_column` reads it
+first and falls back to the margins. Tests: the one-write against two-write form for a
+combining mark, SARA AM and VS16 at the left margin of a row whose line started right of the
+margin (12 columns, margins 3–8, cursor on column 10), each failing without the record; record
+tests for a margin wrap, a margin change, ED 2, IL, DL and a reflow. Callgrind against the 213
+tip: `wrap_full` +0.75% (one store per wrap), `wrap_region` +0.59%, `reflow` +0.04%, `compress`
+0.00%, text modes within ±0.05%; `attach_wrap` −9.5% (behaviour change: the mark now lands on
+the cell the line ended on).
+
+- **Scope:** `row.rs`, `buffer/attach.rs`, the writers that wrap (`advance_row_for_wrap`),
+  reflow if the record must survive it; tests.
+- **What:** per Q194.7. A one-write against two-write test for VS16 and SARA AM arriving at the
+  start of a row whose line started right of the margin.
+- **Verification:** `size_of::<Row>()` unchanged (stop otherwise); callgrind `attach_wrap`,
+  `wrap_full`, `ascii`.
+
+#### 194.7 — Displaced glyph halves keep their attributes (207.C1)
+
+**Done (2026-12-22).** `Row::cleanup_wide_overwrite_in` blanks a displaced half with
+`Cell::blank_with_tag` of that cell's own tag (xterm `ScrnWriteText`; kitty's overwrite keeps the
+attributes), so narrow writes, wide writes over either half, block writes and the paired wide
+write all keep it. Audit of other blanking sites: the shrink trim, `narrow_wide_head` and
+`blank_block_around` already keep the cell's tag; ECH and the ICH/DCH straddler blanks use the
+erase tag under R207.1 (xterm's `ClearInLine` / `ScrnInsertChar` / `ScrnDeleteChar` path),
+unchanged; the cell a widening mark vacates when its cell wraps (`attach.rs`) takes the default
+tag, which kitty does too (run headless: red background, `❤` on the last column, then VS16: the
+vacated cell has the default background), unchanged. Four tests, each failing before; one
+existing test converted (`append_then_gap_then_wide_then_overwrite_writes_the_exact_cells`).
+Callgrind against the 213 tip: `cjk_over` +0.73% (the tag clone), `ascii`, `cjk`, `emoji`,
+`combining` within ±0.05%.
+
+- **Scope:** `Row::cleanup_wide_overwrite_in` (`row.rs`); tests.
+- **What:** the displaced half becomes a narrow space and keeps its own tag (xterm
+  `ScrnWriteText`, kitty `nuke_in_line`).
+- **Tests:** on a coloured row, narrow and wide writes over either half; each fails first.
+- **Verification:** callgrind `ascii`, `cjk`, `cjk_over`, `emoji`, `combining`.
+
+#### 194.8 — Reference entries, changelog, fuzzing
+
+**Done (2026-12-22).** 50 entries under `docs/vt/sequences/` state whether the operation clears
+or keeps a pending wrap, with the xterm function in `internal_notes` and the deliberate kitty
+choices (DECSTR's saved slot, resize, the wider-than-line glyph; DECRC follows xterm, kitty
+differs); `csi-decslrm` lost its old-encoding sentence ("the column just after the right margin
+is where a pending wrap waits"); CPR entries say the last column. Fragment
+`changelog.d/pending-wrap-xterm.toml` (fixed, terminal). Fuzz decision: `terminal_state` reaches
+every changed path through the parser, and the buffer's `x < width` check is compiled into the
+fuzz build; nine seeds in `fuzz/seeds/terminal_state/` (a pending wrap then every mover, tabs,
+erases and edits, scrolls, save and reset, at the screen edge and at a DECLRMM margin; tabs from
+each side of the margins; CUP after the right margin; a DECDWL row with margins; marks after a
+line run to the edge; a resize landing on a pending wrap). `multicell_ops` lacked the tab and
+reverse-wrap operations this task changed: 194.C2. `vt check`, `changelog check`,
+`lint-markdown`, `site-data` and `fuzz-replay` pass.
+
+- **Scope:** `docs/vt/sequences/` entries for CUP, CHA, HPA, VPA, CUU, CUD, CUF, CUB, BS, HT,
+  CHT, CBT, LF, IND, NEL, RI, ICH, DCH, ECH, EL, ED, SU, SD, DECSC, DECRC, DECSTR, CPR, DECAWM,
+  `?45`, `?1045`; a `changelog.d/` fragment; the fuzz decision.
+- **What:** each entry states whether the operation clears a pending wrap. The fuzz decision:
+  the parser and `multicell_ops` targets reach every changed path; add the `x < width` and
+  state consistency check to the oracle if the targets' checks do not already call it; seeds
+  for a pending wrap followed by each mover.
+- **Verification:** `vt check`, `changelog check`, `lint-markdown`; 300 s `multicell_ops`;
+  `fuzz-replay`.
+
+#### 194.9 — Reviews and full gates
+
+Spec-conformance review against xterm's sources and the list; adversarial review; every
+finding fixed or a numbered cleanup entry; the activation brief's full gates.
+
+**Done (2026-12-22).** Spec-conformance and adversarial reviews (findings fixed in 194.10;
+spec R6 ruled in 175.C8; 194.C4 ruled no change), a re-review of 194.10 and the 213 merge
+(N1, N2 and the `check-docs` failure fixed in 194.11; the DECDWL cursor difference found while
+checking N1 is 194.C5, fixed in 194.12 and Task 220). Gates on `f2571127`: `cargo xtask test`
+(17944 passed), clippy, fmt, machete, `cargo deny check`, `check-windows`, `check-macos`,
+`check-docs`, `lint-markdown`, `changelog check`, `vt check`, `site-data`,
+`nix build .#freminal`, `fuzz-replay`; 300 s fuzz runs clean (`multicell_ops` 144,461 runs,
+`terminal_state` 53,882). Timed against `base-a7f8`, five interleaved rounds under
+`taskset -c 10` and `setarch -R`, each closing at CPU PSI `avg10` below 2:
+`move_cursor_relative` +5.97% (R194.8), `cup_then_data` +4.26%, `insert_chunks_1000` +2.60%,
+`wrap_long_line_to_width_10` +3.25%, `insert_chunks_1000_mixed` +1.20%,
+`insert_chunks_1000_cjk` +0.70%, `lf_4100_times` −2.91%, `parse_cursor_back` −0.92% and −0.71%,
+combining and emoji within −0.4%.
+Attribution of the three above +2% (callgrind, exact copies of each bench as driver modes,
+`base-a7f8` against `f2571127`, self cost per function, plus `--branch-sim --cache-sim`):
+
+- `cup_then_data` (+4.26%): Ir +0.75%: `has_no_room_at_cursor` (new in 194.10, about 46 Ir per
+  `insert_text`) and `insert_clusters` (+38 Ir per call: `first_insert_column`, the wrap-state
+  branch); simulated conditional mispredicts +6.5% and indirect +12.4% (about 43 more per
+  iteration, roughly 1% of its time). Together about 2%; the rest is not attributable from
+  instruction, branch or cache counts.
+- `wrap_long_line_to_width_10` (+3.25%): Ir +0.43%: `set_size` (+4.5k Ir per call:
+  `move_cursor_past_pending_wrap` and the wrap-column clear in the clip), `reflow_rows` (the
+  per-row wrap-column record, 194.6), `take_wrap`; I1 misses +941 over 20 iterations,
+  negligible. Most of the timed change is not attributable from those counts.
+- `insert_chunks_1000` (+2.60%): Ir +0.91%: `take_wrap` and `advance_row_for_wrap` (the
+  `WrappedOff` row and the wrap-column record at each wrap, 194.6 and 194.10; 213.8 also touched
+  this path), `insert_clusters` (`first_insert_column`); branch and cache counts flat. About a
+  third attributed; the rest is not attributable from those counts.
+
+The pre-merge run measured the same three (+4.79%, n/a, +2.76%), so the residue is stable,
+not noise; code layout is a plausible cause but was not verified.
+
+#### 194.10 — Review fixes
+
+**Done (2026-12-22).** From the two 194.9 reviews (spec R1–R13, adversarial R1–R11):
+`?1049h` and `?1047l` clear a pending wrap (`ClearScreen` calls `ResetWrap`; `?1049h` saves
+first, so `?1049l` restores it), `?47`/`?1047h`/`?47l` keep it; with DECAWM off a pending wrap on
+an inner column writes at the cursor (`dotext` without `WrapLine`), for text and blocks; a
+settled cursor at or past its line's end has no room and drops the text without wrapping
+(`width_available <= 0`); CUF follows `CursorForward` (right margin under DECLRMM unless right
+of it, else `LineMaxCol`, halved on a double-width row; R194.8); CR, NEL and LNM's CR go to the
+left margin under DECOM with DECLRMM (194.C3); the wrap's source column is the cursor's while a
+wrap is pending, for the scroll test and the row record; `advance_row_for_wrap` returns the row
+the line wrapped off (`WrappedOff`), so the stay-on-row branches record nothing; a record at or
+past the width is ignored and cleared by the clip; an alternate-screen resize settles a pending
+wrap after the last cell, as the primary does (kitty, run headless, does the same for a
+height-only resize on both screens); iTerm2 `doNotMoveCursor` restores the column and wrap state
+exactly. Entries for `?47`/`?1047`/`?1049`, CUF, CUP, CR, DECOM, DECAWM and DECDWL (with the
+deliberate per-row difference from `dotext`) and the changelog updated; converted asserts carry
+the wrap state again; the dead wrap-state debug assert and stale comments removed. 26 tests in
+`pending_wrap_xterm.rs` and `wrap_state_xterm_tests.rs` plus three CUF boundary guards for the
+shortcut, each behaviour test failing first; no vttest golden changed. Spec R6 (CUB `n − 2`) was
+ruled in 175.C8; spec R13 is 194.C4. Callgrind against the 213 tip: `moves` +6.88% (R194.8),
+`tabs` +1.79%, `pend_moves` +1.45%, text and erase modes within +1.3%.
+
+#### 194.11 — Re-review fixes
+
+**Done (2026-12-22).** From the re-review of 194.10 (N1, N2) and the gates (D1).
+N1: a write that starts at the cursor's own column (a settled cursor, or a pending wrap with
+DECAWM off) at or past the end of its line is dropped, and the pending wrap is cleared; text and
+blocks. Source: xterm `dotext` (`charproc.c`): with `do_wrap` set and `WRAPAROUND` off it clears
+`do_wrap` without calling `WrapLine`; `right` is `last_col` (`LineMaxCol`, halved on a
+double-size line) when `cur_col > real_rmargin`, so `width_available = right + 1 - cur_col` is
+at most 0 and the `if (width_available <= 0) break;` leaves the loop (`chars_chomped == 0`,
+`do_wrap` false): nothing is written and the cursor does not move. Test stream (independent of
+DECDWL's own cursor handling, 194.C5): 10 columns, `ESC[?7l`, `abcdefghij`, `ESC7`, `ESC#6`,
+`ESC8` (`CursorRestore` restores column 9, 0-based, and the wrap flag), `Z`: row unchanged,
+cursor at column 9, settled. Two tests fail first (text, block); guards for DECAWM on (wraps)
+and for the last column of a normal line (overwrites). N2: the read-side filter in
+`last_wrap_column` was unreachable (every width change without reflow clips and clears the
+record) and is removed. D1: `restore_cursor`'s doc no longer links to a private item
+(`check-docs`).
+
+#### 194.12 — Line-size controls move the cursor onto the halved line (R194.9, 194.C5)
+
+**Done (2026-12-22).** `Buffer::set_cursor_line_width`: when a row's size actually changes to
+double width or double height and DECLRMM is off, the cursor column becomes
+`min(x, width / 2)`. Source: xterm `repaint_line` (`doublechr.c`), called by `xterm_DECDHL`,
+`xterm_DECSWL` and `xterm_DECDWL`: only `if (oldChrSet != newChrSet)` and only
+`if (!IsLeftRightMode(xw))`; for a double size `width = MaxCols(screen) / 2; if (curcol > width)
+curcol = width;`, then `set_cur_col`. The wrap flag is kept: `set_cur_col` is a plain assignment
+(`xterm.h`) and `repaint_line`'s callees (`HideCursor`, `ClearCurBackground`, `ScrnUpdate`) do
+not touch `do_wrap`. On an even width the column is one past the halved last column, so a
+settled write there is dropped (194.11) and a pending wrap wraps. Single width, a repeated size,
+the saved cursor and DECLRMM (Task 220) are left alone. Four tests fail first (a settled cursor
+past the half, a pending wrap kept at the moved column, both double-height halves, an odd width
+landing on the halved last column); four guards (at or left of the half, a repeated size, single
+width, DECLRMM). `attach_cells.rs`'s
+`a_cell_past_the_end_of_a_double_width_row_takes_the_text_and_keeps_its_width` now places the
+cursor on column 9 after the size change, which it relied on before. Entries `esc-decdwl`,
+`esc-decdhl-top`, `esc-decdhl-bottom`; one changelog bullet. No vttest golden or seed changed.
+Callgrind against the 213 tip: `decdwl` +0.96%, `moves` and text modes unchanged.
+
+#### 194.13 — PR #696 review fixes
+
+**Done (2026-12-22).** Twelve CodeRabbit findings, each checked against the code and xterm's
+source; all fixed, none declined. Every one was introduced on this branch (none is a
+pre-existing bug), so none is a cleanup entry.
+
+- A zero-width buffer panicked in debug builds once a screen was parked: 194.4 made the parked
+  anchor check `x < width`; it now allows column 0 at width 0, as the live-cursor check does.
+  Unreachable by the fuzzers (every grid width is at least 1); a unit test fails first.
+- A region scroll cleared the wrap record of the row above the region when it gave the top slot
+  back its own join (194.10): `restore_slot_join` keeps it, as xterm's `ScrnDeleteLine` and
+  `ScrnInsertLine` (`screen.c`) touch only the region's lines. Tests for SU and SD fail first;
+  a guard pins a record inside the region.
+- A tall block refused on the row its wrap lands on consumed the wrap first when that row had
+  no room (194.5's `wrap_onto_a_line_with_no_room` ran before 213.C9's check): the refusal is
+  now decided before any wrap. A test compares every row, the cursor and the wrap state; a guard
+  keeps a one-row block consuming the wrap.
+- `multicell_ops` op tags: growing the tag modulus from 31 to 41 (194.C2) changed what every tag
+  byte at or above 31 decodes to. Bytes 0–245 keep `byte % 31`; bytes 246–255 select the ten
+  new operations. Two regressions used byte 255 as a tag and were rewritten to 7, what `main`
+  decoded it to. `decoded_corpus.golden`, generated with `main`'s decoder (`e9b13402`), pins
+  the decode of every committed seed and regression; all 60 inputs that exist on `main` decode
+  as they did there.
+- The outside-margin wrap test never wrapped; it now types past the edge, and fails with the
+  wrap recorded on the row above.
+- `line_bounds` takes `LineWidth` instead of a bool.
+- Wording: ED 1 at the bottom-right cell clears a pending wrap (xterm `do_erase_display`,
+  `util.c`); CUF stops at the right margin only from at or left of it and halves only without
+  margins (`CursorForward`, `cursor.c`); CBT and CHT keep a pending wrap that wraps only with
+  DECAWM on; DCH and ICH leave it while the cursor is outside the margins (`InsertChar`,
+  `DeleteChar` return before `ResetWrap`); DSR and CPR report the cursor's own column.
+
+### Cleanup entries (Task 194)
+
+Carried in: 175.C10–C14 (194.4, 194.5), 104.C26 (cases 1 and 2: 194.4, 194.6), 195.C9 (194.4),
+207.C1 (194.7), 213.C6 (194.5), 213.C7 (194.1). New entries are numbered from 194.C1.
+
+- **194.C1 — a glyph wider than the line, arriving on a pending wrap.**
+  - **Surface:** 194.5 review. `Buffer::insert_clusters` discards a double-width glyph that no
+    line can hold without moving the cursor or wrapping, the rule
+    `freminal-buffer/tests/wide_glyph_wider_than_line.rs` records.
+  - **Impact:** from a pending wrap, xterm's `dotext` takes the wrap (`WrapLine`) before it gives
+    up on the glyph ("give up - it is too big"), so the cursor ends on the next line; kitty keeps
+    the cursor where it is (run headless: one column, `a`, then `中`: the cursor stays at
+    (1, 0) and the next `b` wraps). freminal does what kitty does.
+  - **Scope of fix:** none: the recorded rule follows kitty, which breaks ties where the two
+    disagree and the case concerns kitty's own width model; xterm agrees from a settled cursor.
+  - **Approach:** the comment in that test file claimed xterm agreed outright; it now states the
+    pending-wrap difference.
+  - **Verification:** the existing tests in that file.
+  - **Status:** fixed in 194.5 (comment corrected); no behaviour change.
+
+- **194.C2 — `multicell_ops` does not drive tabs or reverse-wrap backspace.**
+  - **Surface:** 194.8's fuzz decision. The `Buffer`-level target with the invariant oracle
+    (wide glyphs whole, blocks whole, epochs, compaction) has no HT, CHT, CBT, tab-stop set or
+    clear, or BS/CUB with `?45`/`?1045` operations; this task changed all of them.
+  - **Impact:** those paths are fuzzed only through `terminal_state`, which checks framing and
+    cursor bounds but not the buffer invariants.
+  - **Scope of fix:** `fuzz/src/multicell_ops/` (the op enum, its decoder and driver); seeds.
+  - **Approach:** add the operations with bounded counts, as the existing ops are.
+  - **Verification:** `cargo test --lib` in `fuzz/`, `fuzz-replay`, a 300 s run.
+  - **Scheduling:** this task, before 194.9's fuzz runs.
+  - **Status:** fixed (2026-12-22). Ten operations (HT, CHT, CBT, tab set, clear at cursor,
+    clear all, CUB with `?45` and `?1045` shadowed in the session, DECOM) appended as op tags
+    31–40, so tags 0–30 and the committed seeds keep their meaning (a corpus input relying on
+    `byte % 31` above 30 now decodes differently: coverage only). Two seeds. The cursor oracle
+    is now `x < width` (it allowed one column past the edge, the old encoding). 60 s smoke:
+    108,697 runs, cov 10374, no finding.
+
+- **194.C3 — CR under origin mode goes to column 0.**
+  - **Surface:** 194.9 spec review (R7). xterm's `CarriageReturn` (`cursor.c`) sends the
+    cursor to the left margin when DECOM is set (`if (xw->flags & ORIGIN) col = left`);
+    freminal always goes to column 0. Predates this task.
+  - **Impact:** with DECLRMM margins and DECOM, text after CR (and NEL, LNM's implied CR)
+    starts left of the margin, and CPR reports a column outside the origin region.
+  - **Scope of fix:** the buffer's carriage return and every caller of it.
+  - **Approach:** use the left margin under DECOM, as `CarriageReturn` does.
+  - **Verification:** `\e[?69h\e[3;6s\e[?6h\e[1;1Habcd\rX` puts `X` on column 3 (1-based), a
+    test that fails first; NEL and LNM checked.
+  - **Status:** fixed in 194.10 (`7883eae5`): CR, NEL and LNM's CR go to the left margin
+    under DECOM with DECLRMM.
+- **194.C4 — an image placed at a pending wrap gets no columns.**
+  - **Surface:** 194.9 spec review (R13). `images.rs` starts a placement at
+    `next_write_column()`, so at a pending wrap the image starts one column past the line and
+    is cut to nothing. xterm's sixel starts at `cur_col`, the last column. Unchanged by this
+    task (the old encoding put the cursor at `width`, with the same result).
+  - **Impact:** an inline image (iTerm2, kitty graphics) sent right after a full line is not
+    shown where xterm would show its first column.
+  - **Scope of fix:** the placement start column in `freminal-buffer/src/buffer/images.rs`;
+    kitty's behaviour decides for kitty graphics (headless probe), xterm's for sixel and iTerm2.
+  - **Approach:** probe kitty headless (`a=T` after a full line), then start at the cursor's
+    column or keep today's start, per the probe.
+  - **Verification:** the probe; the existing placement tests.
+  - **Status:** ruled no change (2026-12-22). kitty, run headless (10 columns, `abcdefghij`,
+    then `a=T` with a two-cell image), places the image with its left edge on column 11
+    (1-based), one past the line, as freminal does; from column 10 (1-based) it starts there.
+    freminal implements no sixel, the case xterm governs, and iTerm2's own behaviour cannot be
+    run here, so freminal keeps kitty's origin for both protocols.
+- **194.C5 — DECDWL/DECDHL leave the cursor past the halved line and apply under DECLRMM.**
+  - **Surface:** checking 194.11 (N1) against xterm. xterm's `xterm_DECDWL`, `xterm_DECDHL` and
+    `xterm_DECSWL` all call `repaint_line` (`doublechr.c`). Switching to a double-size line
+    clamps the cursor to `MaxCols / 2` when it is past it, leaving `do_wrap` alone, and the whole
+    operation is skipped when DECLRMM is set (`if (!IsLeftRightMode(xw) && ...)`).
+    `Buffer::set_cursor_line_width` does neither. Predates this task.
+  - **Impact:** after `ESC#6` the cursor can sit on a column past the halved line, where xterm's
+    is on column `MaxCols / 2` (0-based); text printed there differs (with DECAWM on xterm wraps
+    from that column, freminal from the old one). Under DECLRMM freminal changes the line's
+    width where xterm ignores the control; the double-width-with-margins behaviour this task
+    ported from `dotext` (213.C6, 194.5) is then reached only by a line made double before
+    DECLRMM was set.
+  - **Scope of fix:** `set_cursor_line_width` (`freminal-buffer/src/buffer/cursor.rs`) and the
+    handler arm for `ESC#3`–`ESC#6`; the `esc-decdwl`/`esc-decdhl-*`/`esc-decswl` entries; tests
+    and fuzz seeds that make a line double under DECLRMM.
+  - **Approach:** clamp the cursor as `repaint_line` does; make the controls a no-op under
+    DECLRMM. The second half changes behaviour existing tests and seeds rely on.
+  - **Verification:** a test per half, each failing first; vttest goldens (DECDWL screens) must
+    not change, or the change is explained.
+  - **Status:** ruled (R194.9, 2026-12-22): the cursor move is fixed in this task (194.12); the
+    DECLRMM half is Task 220, Lane A after 193.
+- **194.C6 — The v0.13.4 roadmap row in `MASTER_PLAN.md` does not list Task 220.**
+  - **Surface:** final review (P1). The Task Summary, the References line and both version plans
+    list 220; the Version Roadmap row's task cell still ends at `207–215`.
+  - **Impact:** bookkeeping only; the roadmap row under-counts v0.13.4's tasks.
+  - **Scope of fix:** that one cell.
+  - **Approach:** adding `, 220` overruns the column, so the whole roadmap table would be
+    re-padded. Task 218 rewrites the same cell (adding 216–219), so the change is made there.
+  - **Verification:** `cargo xtask lint-markdown`; the cell lists 216–220.
+  - **Status:** scheduled to the merge of Task 218's branch (orchestrator), which edits the
+    same cell.
+- **194.C7 — `esc-decswl` says nothing about the cursor or DECLRMM.**
+  - **Surface:** final review (P4). The DECDWL and DECDHL entries now say single width leaves
+    the cursor alone and that the line-size controls differ from xterm under DECLRMM;
+    `docs/vt/sequences/esc/esc-decswl.toml` does not.
+  - **Impact:** reference data only; DECSWL's behaviour is unchanged and correct apart from the
+    DECLRMM difference.
+  - **Scope of fix:** that entry.
+  - **Approach:** state that the cursor does not move, and the DECLRMM behaviour once Task 220
+    has made it match xterm.
+  - **Verification:** `cargo xtask vt check`.
+  - **Status:** scheduled to Task 220, whose scope already names `esc-decswl`.
+
+### Cross-lane notes (Task 194)
+
+- **Task 142 (Lane A, next):** unscroll moves no cursor in kitty; it starts from this task's
+  cursor model and keeps the state as SU does.
+- **Other lanes:** the GUI change is a doc comment and a test in `cursor_block.rs`. `row.rs`
+  (194.6, 194.7) is shared with any lane touching row storage; none is active there now.
+
 ---
 
-## Task 199 — Wakeable PTY Reader (stub, v0.13.4)
+## Task 199 — Wakeable PTY Reader (v0.13.4; activated 2026-12-21)
 
 **Goal.** Closing a pane really hangs its terminal up, so nothing that holds the slave open
 outlives the pane with a working terminal, and the pane's reader thread always exits. Added on
@@ -1641,6 +2325,637 @@ the same thread and process behind.
   `freminal-terminal-emulator/Cargo.toml`. *Verification:*
   `an_exited_child_stays_a_zombie_until_its_reap_is_recorded` enabled on macOS, run by the
   macOS CI job.
+
+### Activation (2026-12-21)
+
+Lane B, worktree `freminal-199`, branch `task-199/wakeable-pty-reader` from `main` at
+`60bc2fd2`. Decomposed against that code. Implementation waits for the rulings on Q199.1–Q199.5.
+
+**Premises checked against the code.** All hold.
+
+- The reader thread (`freminal-pty-read-<id>`, `io/pty.rs` `run_terminal`) reads a dup of the
+  master taken with `try_clone_reader_termios` and blocks in `read()`. The writer thread owns
+  `pair.master` and a second dup from `take_writer`. No other code holds a master descriptor.
+  The master and slave are close-on-exec (`portable-pty` `openpty`), and a spawned child marks
+  every inherited descriptor above stderr close-on-exec, so other panes' children do not keep a
+  master open.
+- Task 197's signals are as the stub says: `send_hangup` sends `SIGHUP` and `SIGCONT` to the
+  foreground group (when it is not the child's) and to the child, and `kill_unless_reaped`
+  sends `SIGKILL` after `HANGUP_GRACE` (5 s). They are sent while the master is still open.
+- After the pane closes, the reader discards output until the child is reaped
+  (`ReaderDelivery::Draining`, `ChildTeardown::child_reaped`). That is its only exit apart
+  from end of file, a read error or an anomalous send failure.
+- Windows: `end_child_on_close` only records the close (`ChildTeardown::pane_closed`), and
+  dropping the master closes the pseudoconsole. Nothing here changes it.
+- nix 0.32 (the workspace pin) has `waitid` only on Linux, Android and FreeBSD. Its `event`
+  feature provides a safe `Kqueue::kevent`, `EventFilter::EVFILT_PROC` and
+  `FilterFlag::NOTE_EXIT` on Apple targets (`nix-0.32.0/src/sys/event.rs`). `event` also turns
+  on nix's `poll` feature. The emulator currently enables `fs`, `hostname`, `mman`, `process`,
+  `signal`, `term` and `user`.
+- 102.C42: both `PaneExitPolicy::Close` returns in `spawn_pty_consumer_thread`
+  (`freminal/src/gui/pty.rs`, the read-closed branch and the child-exit branch) return without
+  storing `reader_shutdown`. Only `InputOutcome::Closed` stores it. Recon also found that the two
+  `PaneExitPolicy::Hold` branches drop the receiver (`pty_read_rx = never()`) without storing
+  it. See 199.C1.
+- No unsafe code is needed. The vendored `filedescriptor` crate already has a safe `poll` and a
+  close-on-exec `Pipe`. Its `poll` uses `select(2)` on macOS, because macOS `poll(2)` does not
+  support devices (macOS `poll(2)` man page, BUGS). nix's kqueue API is safe.
+- Sandbox: `nix build .#freminal` runs the test suite in the build sandbox on Linux and macOS
+  (`.github/workflows/ci.yml`, "Nix package"). The real-PTY tests in `pane_teardown.rs`
+  already run there with `/bin/sh` and `bash`. Every new test follows the same rules: no
+  `HOME`, no setuid, no `/proc` outside `cfg(target_os = "linux")`, temporary files under
+  `tempfile`, and no `nohup` binary (it writes `nohup.out` to the working directory or `HOME`).
+  `trap '' HUP` ignores `SIGHUP` the same way.
+
+**Specification.** POSIX `close()`: the last close of a pseudo-terminal master sends `SIGHUP`
+to the controlling process of the slave. POSIX General Terminal Interface, "Modem Disconnect":
+after a hangup, reads from the terminal return 0 (end of file) and writes fail with `EIO`.
+Linux (`pty_close` → `tty_vhangup`) and macOS (`ptcclose` → the line discipline's modem-close
+path) behave this way. On Linux the kernel signals only the session leader. The leader's
+foreground group is signalled when the leader exits (`disassociate_ctty`), so a leader that
+blocks `SIGHUP` (`su`) still needs freminal's foreground-group signal. The tests check these
+facts; nothing is assumed.
+
+**Design (decided here, subject to the questions).**
+
+- *Wake.* A close-on-exec pipe from `filedescriptor::Pipe`, made in `run_terminal`. The reader
+  owns the read end and waits with `filedescriptor::poll` (no timeout) on two descriptors: its
+  master dup and the pipe. The writer thread wakes it by dropping the write end, so no byte is
+  written and a writer thread that unwinds still wakes the reader. If both descriptors are
+  ready, the wake wins: the pane is closed and its output is discarded anyway. `EINTR` retries.
+  An idle pane blocks in `poll` with no timeout, so it uses no CPU.
+- *Fallback.* If the readiness check fails for any other reason, the reader reports that once,
+  logs it at `warn` with no payload, and goes back to today's blocking read for the rest of the
+  pane. Today's drain-until-reaped and Task 197's signals then still end the child. On macOS
+  this happens only for a descriptor at or above `FD_SETSIZE` (1024), which the default
+  256-descriptor limit makes rare.
+- *Order on close (Unix).* The writer loop ends. The writer is dropped and the foreground group
+  is read from the master. `ChildTeardown` moves a running child to `HungUp` (so its exit is
+  logged as freminal's). Then, outside the lock, the line is closed: wake the reader, wait
+  until it has released its master dup (or reported the fallback), and drop the master. That
+  is the last close, and the kernel hangs the line up. Only then, under the lock and only if
+  the child has not been reaped, do Task 197's signals go out, followed by the grace wait.
+  Closing the line before signalling means a child that writes in its `SIGHUP` handler gets
+  `EIO` instead of blocking, so the reader no longer has to drain after the close.
+- *Reader after close.* With the consumer gone (`reader_shutdown` set), the reader discards
+  output until it is woken, not until the child is reaped. That covers a background job still
+  writing after the child exits (102.C42).
+- *macOS reap (197.C3).* `wait_for_exit_without_reaping` gets a kqueue branch: register
+  `EVFILT_PROC` with `NOTE_EXIT` for the pid (`EV_ADD`) and block in `kevent` for the event.
+  An `EV_ERROR` event or `Err` with `ESRCH` means the child has already exited. Only the
+  watcher reaps, so the child is still a zombie and the function returns `true`. `EINTR`
+  retries. Any other error returns `false`, which keeps today's reap-first path.
+
+**Questions for the maintainer.**
+
+- **Q199.1 — Do Task 197's explicit signals stay?** With a real hangup, the kernel sends the
+  session leader `SIGHUP`, and a job that ignores it gets end of file or `EIO` when it next
+  uses the terminal.
+  - (A) Keep all of them: the foreground-group and child `SIGHUP` and `SIGCONT`, and `SIGKILL`
+    of the child after 5 s. Send them after the hangup instead of before it.
+  - (B) Keep the `SIGHUP` and `SIGCONT`, and drop `SIGKILL`. That matches Alacritty and xterm,
+    which do not escalate (`DESIGN_DECISIONS.md`, Task 197). A child that ignores `SIGHUP` and
+    never touches the terminal then outlives its pane, and so does its child-watcher thread.
+  - (C) Drop all of them. This breaks the `su` case: the leader blocks `SIGHUP`, and the
+    foreground group is signalled only when the leader exits.
+  - **Recommendation: (A).** The foreground-group signal is still required (C fails it), and
+    `SIGKILL` reaches only freminal's own child, which the user has closed. Task 197's
+    behaviour and tests stay as they are, and only the order changes.
+- **Q199.2 — The wake mechanism.**
+  - (A) A self-pipe from the vendored `filedescriptor` crate, woken by dropping its write end,
+    waited on with `filedescriptor::poll`. It works on Linux, macOS and the BSDs, needs no new
+    `unsafe` and no new third-party dependency (the emulator gains a dependency on the
+    vendored `filedescriptor`), and uses `select(2)` on macOS, where `poll(2)` does not work on
+    a pty. It needs the fallback above for a descriptor at or above `FD_SETSIZE` on macOS.
+  - (B) `eventfd` (nix `eventfd`). It exists only on Linux, Android and FreeBSD, so (A) is
+    needed anyway on macOS. It also needs nix's `poll` feature, and nix's `poll(2)` wrapper
+    cannot be used on macOS.
+  - (C) Interrupting the blocked `read()` with a signal sent to the reader thread. That needs
+    a signal handler (`unsafe`), is racy (the signal can arrive just before `read()`), and
+    changes process-wide signal state.
+  - (D) A kqueue `EVFILT_READ` on macOS. libuv falls back to `select` for terminal devices on
+    macOS because kqueue does not support them, so this is not reliable.
+  - **Recommendation: (A), with the fallback.** The alternative to the fallback is to fail the
+    pane's spawn when the descriptor is out of range, and a pane that cannot be woken is
+    better than no pane.
+- **Q199.3 — nix's `event` feature, and on which platforms.**
+  - (A) Turn on `event` for the emulator's Unix nix dependency and use kqueue on macOS only.
+    The module exists only on BSD-family targets, so Linux and Windows build nothing new.
+  - (B) As (A), and also use kqueue on OpenBSD, NetBSD and DragonFly, which have the same gap
+    (nix has no `waitid` there). freminal has no CI on them, so that code would be compiled and
+    tested nowhere.
+  - (C) Raw `libc::kqueue` / `kevent`. This needs `unsafe`, which is not approved.
+  - (D) A separate kqueue crate: a new third-party dependency for a few lines nix already has.
+  - **Recommendation: (A).** The other BSDs keep today's reap-first behaviour, with the gap
+    stated in the code comment, as it is today. Code that nothing compiles is not added.
+- **Q199.4 — A held pane and a job that outlives its child (199.C1).** With `[shell]`
+  hold-on-exit, a held pane drops its read receiver when the child exits, without storing
+  `reader_shutdown`. The reader's next send then fails as `Anomalous` (an `error!` log) and the
+  reader returns. Its master dup closes, but the writer still holds the master, so a
+  background job still writing blocks once the terminal's buffer is full, until the pane
+  closes.
+  - (A) Store `reader_shutdown` before both `Hold` branches drop the receiver. The reader then
+    discards the job's output until the pane closes and is woken. No error log, and the job
+    keeps running.
+  - (B) Keep showing the job's output under the `[process exited]` line. That changes what a
+    held pane shows, which hold-on-exit does not specify.
+  - (C) Leave the behaviour as it is (the job blocks) and only lower the log level.
+  - **Recommendation: (A).** It matches the close path, keeps a background job from blocking
+    without warning, and removes the false error.
+- **Q199.5 — A desktop parity run for the reader's extra system call.** The reader now makes
+  one `poll` (on macOS, `select`) before each read of up to 4 KiB. No existing benchmark
+  covers the reader thread. 199.1 adds a pipe-level micro-benchmark, and the callgrind gate
+  covers the rest. A matched `flood` run with the parity harness (`Documents/PROFILING.md`)
+  would measure it end to end, and that needs the maintainer at the desktop.
+  - (A) Run one matched `flood` capture on `main` and on the branch before the PR.
+  - (B) The micro-benchmark and callgrind only.
+  - **Recommendation: (A).** The reader handles every byte of output, and only the desktop
+    harness measures the whole path.
+
+**Rulings (maintainer, 2026-12-21).** Every question was ruled as recommended.
+
+- **R199.1 = (A).** All of Task 197's signals stay, sent after the hangup.
+- **R199.2 = (A).** A `filedescriptor` self-pipe and `filedescriptor::poll` (`select` on
+  macOS). A descriptor at or above `FD_SETSIZE` falls back to the blocking read.
+- **R199.3 = (A).** nix's `event` feature, with kqueue on macOS only.
+- **R199.4 = (A).** A held pane stores `reader_shutdown`, and the reader discards the job's
+  output until the pane closes.
+- **R199.5 = (A).** A desktop parity `flood` run on `main` and on the branch, arranged by the
+  orchestrator with the maintainer. The lane prepares the commands and does not start it.
+  *Amended 2026-12-21 (maintainer):* the `flood` run is off the merge path. Task 199 merges
+  on the callgrind gate plus timed runs on a quiet machine, arranged by the orchestrator. The
+  `flood` run moves to the maintainer's checklist, comparing the commit before 199's merge with
+  the one after.
+
+**Execution.** The subtasks run strictly in order on one branch. 199.6 is independent of
+199.2–199.5, but it edits `pane_teardown.rs` and so follows them. Each subtask leaves
+`cargo xtask test` green and gets its own benchmark gate before the next one starts.
+
+Common verification for every implementation subtask, run from the worktree through
+`nix develop . --command`: `cargo xtask test`,
+`cargo clippy --workspace --all-targets --all-features -- -D warnings`,
+`cargo fmt --all -- --check`, `cargo machete`, `cargo xtask check-windows`,
+`cargo xtask check-macos`, and `cargo xtask check-docs`. "Gate" means callgrind instruction
+counts for the named benchmarks against `main` at `60bc2fd2` (over +2% must be explained, over
+5% is a stop), plus timed runs under `taskset -c 10` and `setarch -R` with PSI `some avg10`
+below 2.00.
+
+#### 199.1 — Benchmark the reader's wait before changing it
+
+Scope: `filedescriptor/benches/pipe_io.rs`, `filedescriptor/vendored.md`,
+`.opencode/skills/freminal-bench-table/SKILL.md` (the `pipe_io` table).
+
+What: add the ID `pipe_io/poll_read_4x4k` beside `write_read_4x4k`. It does the same four
+4 KiB write and read rounds, but each read is preceded by `filedescriptor::poll` with no
+timeout on two `pollfd`s: the data pipe's read end (`POLLIN`) and a second, idle pipe's read
+end standing in for the wake pipe. The bench asserts that the data descriptor's `revents` has
+`POLLIN` before reading. Add the row to the skill's `pipe_io` table and a numbered
+`vendored.md` entry (a bench-only change, no version bump).
+
+Deliverable: the bench, compiled and run. Record both IDs' timings (three alternated direct
+runs) and the per-round difference in the subtask's Done note. That difference is the
+reader's added cost per read.
+
+Verification: the common list, plus `cargo bench -p filedescriptor pipe_io` and
+`cargo bench --no-run --all`.
+
+Prohibitions: no change to `filedescriptor/src/`, no other bench.
+
+Stop: report the numbers and await review.
+
+Done (2026-12-21). `pipe_io/poll_read_4x4k` was added, Unix only. Three alternated pinned runs
+(`taskset -c 10 setarch -R`): `write_read_4x4k` took 1.82, 1.55 and 1.54 µs, and
+`poll_read_4x4k` took 3.65, 3.37 and 3.61 µs. The wait therefore adds 0.46–0.52 µs per read of
+up to 4 KiB.
+
+#### 199.2 — `portable-pty`: the reader exposes its descriptor
+
+Scope: `portable-pty/src/lib.rs`, `portable-pty/src/unix.rs`, `portable-pty/Cargo.toml`,
+`portable-pty/vendored.md`, `Cargo.lock`.
+
+What: add a Unix-only provided method to `PtyReader`,
+`fn as_fd(&self) -> Option<std::os::fd::BorrowedFd<'_>>`, which returns `None` by default.
+`PtyFd` overrides it with `Some(self.0.as_fd())`. `serial.rs` and Windows keep the default
+(Windows has no such method). Bump `portable-pty` to 0.11.0 (a public API addition) and add
+the numbered `vendored.md` entry.
+
+Deliverable: a unit test in `unix.rs` that opens a pty, takes `try_clone_reader_termios`,
+writes to the slave, and checks that `filedescriptor::poll` on `as_fd()` reports `POLLIN`.
+`filedescriptor` is already a dependency of `portable-pty`.
+
+Verification: the common list. No gate (no hot-path change).
+
+Prohibitions: no other `portable-pty` change, no `#[allow]`, no `unsafe`.
+
+Stop: report and await review.
+
+Done (2026-12-21). `portable-pty` is now 0.11.0, with `vendored.md` item 30. The test
+`the_reader_descriptor_polls_readable_when_the_slave_writes` fails when `as_fd` returns `None`.
+`nix build .#freminal` passes. The sandbox runs the tests of the package's own crates, and
+`portable-pty`'s tests run under `cargo xtask test`.
+
+#### 199.3 — `ChildTeardown::hang_up` closes the line before it signals
+
+Scope: `freminal-terminal-emulator/src/io/pane_teardown.rs`,
+`freminal-terminal-emulator/src/io/pty.rs` (`end_child_on_close` and its two call sites only).
+
+What: `hang_up(&self, child, foreground, grace, close_line: impl FnOnce()) -> HangupOutcome`
+(Unix). Under the lock it calls `close` (Running → `HungUp`) and records whether the child was
+running, then releases the lock. It then always runs `close_line` outside the lock. If the
+child was not running it returns `NotNeeded`. Otherwise it locks again. If the child was reaped
+meanwhile it returns `Exited` without signalling. If not, it calls `send_hangup` and
+`kill_unless_reaped` as today. `close_line` runs outside the lock because the reader's
+`output_ended` takes that lock. Unix `end_child_on_close` takes the master by value
+(`Box<dyn MasterPty + Send>`), reads the foreground group, and passes a `close_line` that drops
+the master. The take-writer-failed path does the same. Behaviour is unchanged in this subtask:
+the reader still holds its dup, so dropping the master is not yet the last close. Update the
+`hang_up` doc comment and the existing `hang_up_tests` calls (passing `|| {}`).
+
+Deliverable, with tests that fail without the change:
+
+- `close_line` runs before any signal and outside the lock. The child traps `HUP` and records
+  it in a file. Inside `close_line`, the test calls `teardown.output_ended()` (which would
+  deadlock under the lock) and checks that the child is alive and has no `HUP` record.
+- A child reaped while `close_line` runs is not signalled, the outcome is `Exited`, and its
+  reap is recorded as `Hangup::SentOnClose`. `close_line` ends the child with `SIGTERM` and
+  waits for the watcher thread's reap.
+
+Verification: the common list. Gate: none (no hot path).
+
+Prohibitions: no reader change, no wake, no change to the signal set (Q199.1).
+
+Stop: report and await review.
+
+Done (2026-12-21). `hang_up` takes `close_line`, and the second half is `signal_and_wait`
+(clippy's `significant_drop_tightening` ruled out holding the guard across the closure).
+`end_child_on_close` takes the master by value on both platforms. Both new tests failed with
+the old order, ran 10 times clean, and pass in `nix build .#freminal`.
+
+#### 199.4 — The reader is woken on close, and the line hangs up
+
+Scope: new `freminal-terminal-emulator/src/io/reader_wake.rs` (`cfg(unix)`), `io/mod.rs`
+(module declaration), `io/pty.rs` (`run_terminal`'s reader and writer threads,
+`end_child_on_close`), `io/pane_teardown.rs` (module docs, `pane_close_tests`),
+`freminal-terminal-emulator/Cargo.toml` (Unix dependency `filedescriptor.workspace = true`).
+
+What:
+
+- `reader_wake.rs` provides `reader_wake() -> Result<(ReaderWake, ReaderStop), PtyInitError>`
+  (the pipe, plus a `crossbeam_channel::bounded(1)` release channel). `ReaderWake::wait(&self,
+  output: BorrowedFd<'_>) -> Readiness` (`Output`, `Woken` or `Unwakeable`) polls both
+  descriptors with no timeout and retries `EINTR`. The decision is a pure function,
+  `classify_poll`, of the poll result and both `revents`. Any non-zero `revents` on the wake
+  descriptor is `Woken` and takes precedence. `ReaderWake::report_unwakeable(&self)` sends
+  once on the release channel. `ReaderStop::stop(self)` drops the pipe's write end, then blocks
+  on the release channel until it is disconnected (the reader thread released its dup and
+  ended) or receives the unwakeable report.
+- The reader: when `as_fd()` is `Some` and the wake exists, it calls `wait` before each read.
+  `Woken` drops the reader (its master dup) and then the release sender, and returns without
+  calling `output_ended`. `Unwakeable` logs once at `warn` (no payload), reports, and switches
+  to blocking reads for the rest of the pane. After `ReaderSendFailure::ExpectedShutdown`, the
+  wakeable reader discards output until it is woken. A reader in the fallback keeps today's
+  drain-until-reaped, so `child_reaped` stays for that path only.
+- The writer's `close_line` (199.3) becomes: `ReaderStop::stop()`, then drop the master.
+- Module docs in `pane_teardown.rs` and the reader's comments describe the hangup. Remove the
+  paragraph that says the line stays usable.
+
+Deliverable, with tests (the real-PTY ones fail on `main`):
+
+- `reader_wake` unit tests over pipes: output ready → `Output`; write end dropped → `Woken`;
+  both ready → `Woken`; a reader blocked in `wait` on another thread returns `Woken` when the
+  write end is dropped (bounded by a deadline, never a pause); `classify_poll` with `EINTR` →
+  retry, any other error → `Unwakeable`; `stop` returns once the reader side is dropped, and
+  returns on an unwakeable report while the reader side is still alive.
+- `closing_a_pane_hangs_up_a_job_that_ignores_sighup`. The child is `/bin/sh` running
+  `(trap '' HUP; <wait on FIFO A>; <try one write to the terminal and one read from it>;
+  <report on FIFO B>) &`, then prints `ready` and `exec sleep 600`. The FIFOs are made with
+  `nix::unistd::mkfifo` in a `tempfile` directory. After `Pane::close()` the test releases the
+  job through FIFO A and reads its report from FIFO B on a helper thread (bounded by
+  `DEADLINE`). The write failed and the read returned no line (end of file or error).
+- `the_reader_thread_ends_after_the_close_while_a_job_holds_the_terminal`. A job ignoring
+  `SIGHUP` keeps the slave open and writes nothing. The test keeps a clone of the read
+  receiver and closes the pane otherwise as `Pane::close` does. The receiver then reaches
+  `Disconnected` before `DEADLINE` (on `main` it times out).
+- The three existing `pane_close_tests` still pass. Rename
+  `output_written_while_the_child_exits_is_drained_after_the_close` to
+  `a_child_writing_while_it_exits_still_exits_after_the_close`, and keep
+  `Exited(3)`: its writes now fail with `EIO` instead of being drained.
+
+Verification: the common list, plus every `pane_teardown` and `pty` test 10 times in a row
+(`cargo nextest run -p freminal-terminal-emulator pane_teardown pty` in a loop) with no
+failure, and once under `nix build .#freminal -L --no-link`. Gate: `pipe_io` (both IDs) and
+`bench_flood_pipeline` (both IDs) by callgrind and timed runs.
+
+Prohibitions: no Windows change. No timeout in the reader's wait. No `unsafe`. No change to
+the signal set (Q199.1). No change to `gui/pty.rs`.
+
+Stop: report, including the 10-run results, and await review.
+
+Done (2026-12-21). The items in `reader_wake.rs` are `pub` inside the private module (clippy's
+`redundant_pub_crate`). `Readiness::Unwakeable` carries no text, and the log line is fixed.
+Leaking the wake's write end made both real-PTY tests fail. Ten runs of the PTY and teardown
+filter were clean (99/99 each), and 60 stress runs of the two new tests were clean. They pass in
+`nix build .#freminal`. During that work one flake surfaced: the kernel's hangup reached the job
+before it had ignored `SIGHUP`. It was fixed before the clean runs: the job now prints `armed`
+after its trap, and the test waits for that. The read loop's error arm moved inside the loop
+(clippy's `while_let_loop` on Windows), with no change in behaviour. Gate: only the reader
+thread changed, which no Criterion bench covers. The wait's cost per read is the 199.1 figure,
+and the callgrind gate for the branch is 199.7.
+
+#### 199.5 — The consumer flags every expected end of the read channel (102.C42, 199.C1)
+
+Scope: `freminal/src/gui/pty.rs` (`spawn_pty_consumer_thread`'s exit branches, the
+`ExitHarness` test helper), `freminal-terminal-emulator/src/io/pane_teardown.rs`
+(`pane_close_tests`).
+
+What: store `reader_shutdown` (`Release`) before each `PaneExitPolicy::Close` return. That is
+two places: the read-closed branch and the child-exit branch. Per Q199.4 (A), also store it
+before each `PaneExitPolicy::Hold` branch replaces `pty_read_rx` with `never()`. Each store
+gets a one-line comment giving the reason.
+
+Deliverable, with tests that fail without the change:
+
+- `ExitHarness` keeps its `reader_shutdown` `Arc`. For `Close` and for `Hold`, a child-exit
+  status sent on `child_exit_tx` leaves the flag set once `PaneDeath` arrives. The read-closed
+  `Close` case is tested the same way.
+- A real-PTY test in `pane_close_tests`. The child starts a job,
+  `(trap '' HUP; while printf bg; do :; done 2>/dev/null; <report on a FIFO>) &`, prints
+  `ready` and exits 0. The test waits for the exit status, stores `reader_shutdown` and drops
+  the read receiver, as the fixed consumer does, then drops the write senders. The job's
+  report arrives before `DEADLINE` (read on a helper thread): its write failed, because the
+  hangup gave it `EIO`. The test does not look for the job in the process table, because an
+  orphan's reaping depends on the sandbox's init.
+
+Verification: the common list. Gate: none (no hot path).
+
+Prohibitions: no change to the consumer's other branches or to the reader.
+
+Stop: report and await review.
+
+Done (2026-12-21). All four exit arms store the flag. The four harness tests failed before the
+change and pass after it. The real-PTY test needed a third FIFO, so that the child exits only
+after the job has written `armed`: the child could otherwise exit before the job's first line
+reached the reader. With it, 60 runs and then 10 were clean, and it passes in
+`nix build .#freminal`. 199.C1 is fixed here.
+
+#### 199.6 — macOS waits for the child's exit without reaping it (197.C3)
+
+Scope: `freminal-terminal-emulator/src/io/pane_teardown.rs`
+(`wait_for_exit_without_reaping`, the `wait_and_reap` and `hang_up` docs, the cfg of
+`an_exited_child_stays_a_zombie_until_its_reap_is_recorded`),
+`freminal-terminal-emulator/Cargo.toml` (add nix's `event` feature, per Q199.3), `Cargo.lock`
+if it changes.
+
+What: a `#[cfg(target_os = "macos")]` `wait_for_exit_without_reaping`. It converts the pid to
+`uintptr_t` through `conv2` (no `as`), creates `Kqueue::new()`, and builds
+`KEvent::new(pid, EventFilter::EVFILT_PROC, EvFlags::EV_ADD, FilterFlag::NOTE_EXIT, 0, 0)`.
+It calls `kevent(&[change], &mut [event], None)` in a loop: `EINTR` retries; `ESRCH`, as an
+`Err` or as an `EV_ERROR` event whose `data` is `ESRCH`, returns `true` (already a zombie); a
+`NOTE_EXIT` event returns `true`; anything else logs at `debug` and returns `false`. Widen
+the reap-first fallback's cfg so it excludes macOS, enable the zombie test on macOS, and
+rewrite the comments that describe the macOS gap.
+
+Deliverable: the zombie test enabled on macOS, plus a macOS-only test for a child that has
+already exited when the wait starts. The test spawns `/bin/sh -c 'exit 0'` and calls
+`wait_for_exit_without_reaping` once (it returns `true` at the exit). The second call takes the
+`ESRCH` path: it returns `true`, and the child is still a zombie (`kill(pid, None)` is `Ok`).
+The test then reaps it. Both calls run on a helper thread bounded by `DEADLINE`, so a wait that
+never returns fails the test instead of hanging it. Apple's `kevent(2)` documents `ESRCH` only
+as "the specified process to attach to does not exist". It does not say whether a zombie
+counts, or whether a registration on a zombie fires `NOTE_EXIT` at once. If CI shows neither,
+stop and report: that is a platform fact, and it is not to be guessed.
+
+Verification: the common list (`check-macos` compiles the new code). Both tests run on the
+`Test macos-latest` and `Nix package macos-latest` CI jobs when the orchestrator pushes. No
+local macOS run is possible; say so in the report.
+
+Prohibitions: no change to the Linux, Android or FreeBSD path, no `unsafe`, no other BSD
+(Q199.3).
+
+Stop: report and await review.
+
+Done (2026-12-21, pending macOS CI). The kqueue wait and the new test
+`a_child_that_exited_before_the_wait_is_still_seen_and_left_a_zombie` compile under
+`cargo xtask check-macos` (clippy for `aarch64-apple-darwin` with `--all-targets`).
+`an_exited_child_stays_a_zombie_until_its_reap_is_recorded` now includes macOS. Error numbers
+are compared through `conv2` (`isize::value_from(libc::ESRCH)`). The runtime behaviour, and
+Apple's answer for a zombie, are proved only on the `Test macos-latest` and
+`Nix package macos-latest` jobs once the branch is pushed. The stop condition above stands.
+
+#### 199.7 — Performance record
+
+Scope: this plan section (the Done notes) only, unless Q199.5 (A).
+
+What: run the whole-branch callgrind gate against `main` (`bench_flood_pipeline`,
+`pipe_io`, `bench_handle_incoming_data`) and record it. Per Q199.5 (A), run the matched
+`flood` parity capture on `main` and on the branch with the maintainer, following
+`Documents/PROFILING.md`'s quiet-machine rules, and record CPU per line for both.
+
+Stop: a regression over 5% is a stop for the maintainer.
+
+Done in part (2026-12-21). The callgrind instruction counts compare the branch with `main` at
+`60bc2fd2`. The driver is `/tmp/opencode/irdrv199`, with its base at `/tmp/opencode/base0134`.
+Each mode is three passes through `handle_incoming_data`, the parser or the pump:
+
+| Mode            | `main`     | Branch     | Change  |
+| --------------- | ---------- | ---------- | ------- |
+| `ascii`         | 3,637,298  | 3,642,543  | +0.144% |
+| `pty_read`      | 3,674,733  | 3,680,042  | +0.144% |
+| `reply`         | 5,245,609  | 5,247,416  | +0.034% |
+| `sgr`           | 6,744,631  | 6,749,866  | +0.078% |
+| `osc`           | 34,469,354 | 34,473,089 | +0.011% |
+| `text_lines`    | 3,937,431  | 3,942,694  | +0.134% |
+| `cjk`           | 9,900,515  | 9,905,750  | +0.053% |
+| `emoji`         | 10,544,578 | 10,549,823 | +0.050% |
+| `default_modes` | 68,128,360 | 68,133,605 | +0.008% |
+| `parse`         | 2,134,142  | 2,139,447  | +0.249% |
+| `pump_idle_emu` | 4,021,446  | 4,026,655  | +0.130% |
+
+Every mode moves by the same 1.8k–5.3k instructions, a fixed cost outside the measured paths
+(no code on those paths changed). All are well under the 2% threshold. The reader thread's added
+cost is the `poll` system call, which callgrind does not count; 199.1 timed it at 0.46–0.52 µs
+per read. The desktop `flood` run is on the maintainer's checklist (R199.5, as amended).
+
+#### 199.8 — Documents, changelog, fuzz decision
+
+Scope: `Documents/DESIGN_DECISIONS.md` ("Pane Close and Child Hang-Up (Task 197)"), a new
+`changelog.d/` fragment, this plan section.
+
+What:
+
+- Correct the Task 197 section, whose second paragraph no longer holds. Add: the reader is
+  woken and the line is hung up before the signals; the self-pipe and `select` on macOS; the
+  fallback; the macOS kqueue wait. Add the rulings on Q199.1–Q199.4.
+- Add a changelog fragment (`freminal-changelog`): closing a pane now hangs up its terminal, so
+  a background job that ignores `SIGHUP` gets end of file or an I/O error instead of keeping a
+  working terminal, and no thread is left waiting on it. Also: no error is logged when a pane
+  closes or holds after its program exits while a background job is still writing.
+- Fuzz decision, for the Done note and the PR: no fuzzing is needed. No byte from the
+  terminal decides when the reader is woken or how the line is closed, and the reader forwards
+  output unchanged.
+
+Verification: `cargo xtask lint-markdown`, `cargo xtask changelog check`.
+
+Stop: report and await review.
+
+Done (2026-12-21). `DESIGN_DECISIONS.md`: the Task 197 section's paragraph on the watcher and
+the drain is corrected, and there is a new section, "Wakeable PTY Reader and a Real Hangup
+(Task 199)". The changelog fragment is `changelog.d/pane-close-hangs-up-terminal.toml`
+(`fixed`, `tabs-and-panes`, Linux and macOS). Fuzz decision: no fuzzing is needed. No byte from
+the terminal decides when the reader is woken or how the line is closed, and the reader
+forwards output unchanged.
+
+**Cleanup entries.**
+
+- **199.C1 — A held pane drops its read receiver without flagging it.** *Surface:* the two
+  `PaneExitPolicy::Hold` branches in `spawn_pty_consumer_thread` (`freminal/src/gui/pty.rs`).
+  *Impact:* an `error!` "Failed to send data to terminal" when a background job writes after
+  the child exits. The reader then stops reading, and the job blocks once the buffer fills,
+  until the pane closes. *Fix:* 199.5, per Q199.4. *Verification:* the `Hold` harness test in
+  199.5. *Scheduled:* this task, 199.5. *Done:* fixed in 199.5.
+- **199.C2 — A concurrent fork delays the hangup, and one test assumed it could not.**
+  *Surface:* `closing_a_pane_hangs_up_a_job_that_ignores_sighup` (`io/pane_teardown.rs`), plus
+  the "last close" wording in `reader_wake.rs` and `DESIGN_DECISIONS.md`. *Impact:* the test
+  failed once in `nix build .#freminal`, with `wrote eof`. `cargo test` runs tests as threads of
+  one process, and a child forked by another test holds a copy of every descriptor, this pane's
+  master included, until it execs. So the master's drop was not the last close, freminal's
+  signals ended `sleep` first, and the job's write landed before the hangup. Production has the
+  same window when another pane spawns at that moment. The hangup is then late by one
+  fork-to-exec, which is harmless. *Fix:* the job reads first, which blocks until the hangup and
+  then returns end of file, and writes after. State the window where the docs say "last close".
+  *Verification:* the test, 60 runs, and `nix build .#freminal`. *Scheduled:* this task.
+  *Done:* the job reads `<&1` (the slave; a background job's stdin is `/dev/null`), then
+  writes. 40 in-process runs of the emulator lib were clean.
+- **199.C3 — The drain after a child's exit has no total bound (pre-existing).** *Surface:* the
+  `recv(child_exit)` branch of `spawn_pty_consumer_thread` (`freminal/src/gui/pty.rs`).
+  *Impact:* the drain ends only after 200 ms without output. A background job that writes more
+  often than that keeps the consumer draining forever. It never reaches the exit policy or the
+  new `reader_shutdown` store, so the pane neither closes nor holds. *Fix:* end the drain after
+  200 ms without output or 1 s in total, whichever comes first. *Verification:* a harness test
+  that keeps sending output after the child's exit and expects `PaneDeath` before the
+  deadline. *Scheduled:* this task. *Done:* `drain_after_child_exit`; both tests timed out
+  before the fix.
+- **199.C4 — Review: documentation accuracy.** *Surface:* the changelog fragment,
+  `pane_teardown.rs` and `reader_wake.rs` docs, `DESIGN_DECISIONS.md`, `ATTRIBUTIONS.md`,
+  `gui/pty.rs`. *Fix:*
+  - `nohup` redirects a terminal's standard streams, so it is not an example: say "a job that
+    ignores `SIGHUP` and still has the terminal open" (R1).
+  - POSIX requires only the `SIGHUP`. End of file and `EIO` are the modem-disconnect rules,
+    which Linux and XNU apply to a master close (R4).
+  - XNU refuses to attach `EVFILT_PROC` to an exited process, so the answer is `ESRCH`, never an
+    immediate `NOTE_EXIT`. State that the wait's correctness rests on this, and what a hang
+    would cost (R6).
+  - `filedescriptor` rejects a descriptor at or above `FD_SETSIZE` before `select` (R8).
+  - The module doc should say the kernel now signals on the close and freminal repeats the
+    signals (R8).
+  - The read-closed branches' comment: the store has no effect there (R10).
+  - `ATTRIBUTIONS.md` portable-pty 0.11.0 (R3).
+  - A pid-reuse note on `JobGuard` (R13).
+
+  *Verification:* lint-markdown, check-docs, changelog check. *Scheduled:* this task. *Done.*
+- **199.C5 — The reader's descriptor drop order on every exit (R7).** *Surface:* the reader
+  thread in `io/pty.rs`. *Impact:* only the `Woken` path drops the reader before the wake. On
+  the other returns, closure capture order decides. *Fix:* one owner whose `Drop` releases the
+  reader before the wake. *Verification:* a unit test of the drop order. *Scheduled:* this task.
+  *Done:* `ReaderOwner`, field order, with tests for a normal end and a panic.
+- **199.C6 — Review: test robustness (R9, R12).** *Surface:* `reader_wake.rs` and
+  `pane_teardown.rs` tests, and `PtyReader::as_fd`. *Fix:*
+  - `stop_returns_only_after_the_reader_half_is_dropped` becomes deterministic.
+  - The lock test runs on a helper thread under `DEADLINE`.
+  - The orphaned `sleep 60` is reaped.
+  - `touch` paths are quoted.
+  - `PtyReader::as_fd` is renamed `wait_fd`, so it no longer shadows `AsFd::as_fd`.
+
+  *Verification:* the tests, check-windows, check-macos. *Scheduled:* this task. *Done.*
+- **199.C7 — The foreground group after the kernel's own hangup (R5).** *Surface:*
+  `ChildTeardown::hang_up` (`pane_teardown.rs`). *Impact:* the line close sends the kernel's
+  `SIGHUP` to the leader. A leader that exits and is reaped before `signal_and_wait` skips
+  freminal's foreground-group signal. The job then relies on the kernel signalling the old
+  foreground group at the leader's exit (Linux `disassociate_ctty`). Signalling a group after
+  the leader is reaped is rejected: its id can be reused, which is what Task 197 prevents.
+  *Fix:* document that reliance in `hang_up`. Add a real-PTY test where the leader exits on
+  the hangup and a foreground job in its own group, with a `HUP` trap, records the signal.
+  *Verification:* that test on Linux and in `nix build`; macOS CI. *Scheduled:* this task.
+  *Done:* the test uses `set -m`. Because the kernel and freminal can both signal the job, it
+  accepts one or more reports. It cannot force the "reaped first" order without changing
+  `hang_up`, so it proves the job is hung up either way.
+- **199.C8 — Second review round.** *Surface:* the fixes in `b36f77fd`. *Fix:*
+  - S1: the C7 test's trap can run twice. A second run then blocks forever opening the report
+    FIFO. Make `trap '' HUP` the trap's first command, assert exactly `"hup"`, and have the
+    guard kill the job's process group.
+  - S2: the 1 s cap can drop queued output from a held pane, so the last lines go missing above
+    `[process exited]`. Apply the reads already queued when the drain starts with no time
+    limit; the idle and total bounds apply only to later reads. Add a harness test with a
+    large backlog whose last read must reach the emulator.
+  - S3: the reason given for skipping the signals is wrong. freminal sends nothing once the
+    child is reaped. The foreground group is signalled only together with an unreaped child.
+    The reliance on the kernel is checked on Linux, and on macOS only by the C7 test on CI.
+  - S4: a changelog sentence for the bounded drain.
+  - N1: `ReaderOwner`'s fields become private, behind an accessor.
+  - N2: the stop test's wording ("very likely within it").
+  - N3: a note on the own-group spawn.
+  - N4: `SIGCONT` is Linux, not POSIX.
+  - N5: the macOS CI coverage is pending, not done.
+
+  *Verification:* the tests, 40 in-process runs of the emulator lib, and the full gates.
+  *Scheduled:* this task. *Done:* the trap is an `onhup` function whose first command is
+  `trap '' HUP`. The drain applies the `rx.len()` reads queued at its start, then the bounds.
+  The unit test failed on the old drain (34 of 50 applied). The harness backlog test passes
+  either way and stays as an end-to-end check.
+- **199.C9 — Two real-PTY tests fail on macOS CI (PR #693).** *Surface:*
+  `closing_a_pane_hangs_up_a_job_that_ignores_sighup` gave `xeof failed`, and
+  `a_job_still_writing_after_its_child_exits_is_hung_up_when_the_pane_closes` gave `bgended`.
+  *Cause:* the test scripts, not the product. A shell's `printf` builtin writes through stdio
+  (bash 3.2 and 5.3 `builtins/printf.def`: on a failed `fflush` only `clearerr`). Apple's libc
+  `__sflush` (`stdio/FreeBSD/fflush.c`) keeps the bytes it failed to write in the buffer.
+  glibc's `new_do_write` resets the buffer whatever was written. So on macOS the job's failed
+  terminal write (`x`, `bg`) was flushed into the report by its next `printf`. The failures
+  themselves prove the hang-up works: `w=failed`, and the write loop ended. *Fix:* each
+  terminal write runs in a subshell, which owns its own buffer. The assertions are unchanged.
+  *Verification:* the tests on Linux (bash 5.3, and busybox in `nix build`), check-macos, and
+  macOS CI after the push. *Scheduled:* this task. *Done.*
+- **199.C10 — CodeRabbit on PR #693.** *Fix:*
+  - (a) `DESIGN_DECISIONS.md` records the premise without the schedule ("pending the first
+    macOS CI run" goes).
+  - (b) The Task 197 section's "at once" points to the Task 199 order.
+  - (c) The `pipe_io` doc and `freminal-bench-table`: the difference between the IDs is four
+    waits, so divide it by `CHUNKS`.
+  - (d) Leader-exit kernels compared:
+    - On a pty hangup, Linux records `tty_old_pgrp` (`tty_signal_session_leader`), and the
+      leader's exit sends it `SIGHUP` and `SIGCONT` (`disassociate_ctty`).
+    - XNU's `proc_exit` sends the foreground group only `SIGHUP`, because `ttymodem` keeps
+      `t_session`. `SIGCONT` comes only from `orphanpg`, for an orphaned group with a stopped
+      member.
+    - So on macOS a stopped foreground group that is not orphaned stayed stopped when the
+      leader was reaped before the signals. 199's order made that likely.
+    - The `Reaped` guard protects the child's pid, not the group. XNU never allocates a pid in
+      use as a pgid, and Linux keeps a group's `struct pid` while it has members.
+    - The fix: the foreground group (when it is not the child's own) gets `SIGHUP` and
+      `SIGCONT` even after a reap; only the signals aimed at the child's pid are skipped.
+
+  *Verification:* a test that reaps the child inside `close_line` and expects a stopped
+  foreground group to be continued and hung up; check-macos. *Scheduled:* this task.
+  *Done:* `send_foreground_hangup` and `send_child_hangup`. The new test failed at `DEADLINE`
+  on `d4a29303`.
+- **199.C11 — The foreground-group test lost its report under load (PR #693, Nix package
+  ubuntu-latest).**
+  - *Surface:* `a_foreground_job_is_hung_up_when_the_session_leader_exits_on_the_kernels_hangup`.
+  - *Reproduction:* busybox 1.37 bound as `/bin/sh` with bubblewrap, stress-ng on every core,
+    and the `pane_close_tests` module in process. 4–12 failures per 100 runs.
+  - *Cause:* the test, not the product. In every failure the job's `SIGHUP` trap ran: the
+    signal arrived. The trap's `printf hup > report` then failed with `can't create …:
+    Interrupted system call`. The same group `SIGHUP` ends the job's `sleep`, and its `SIGCHLD`
+    interrupted the trap's blocking FIFO `open()` before the test's reader had opened. busybox
+    ash installs its handlers with `sa_flags = 0` (`shell/ash.c:3800`), always handles
+    `SIGCHLD` (14512), and raises on any failed redirect `open()` with no retry (5577). The
+    logs also showed the trap running twice when the second signal was already pending.
+  - *Fix:* the test opens the FIFO's read end first (`O_NONBLOCK`, then blocking). The job
+    opens the write end once, before `armed`. The trap only writes to that descriptor, a flag
+    makes it report once, and `sleep` runs without the descriptor. The assertion stays exact
+    (`"hup"`). The other FIFO tests have no child to send `SIGCHLD` while they open, so they
+    are unaffected.
+  - *Verification:* after the fix, 500 of 500 runs passed under the same load with busybox,
+    and 100 of 100 with bash. *Scheduled:* this task. *Done.*
 
 ---
 
@@ -2431,6 +3746,7 @@ Three cleanup entries came out of them: 207.C1 goes to Task 194, 207.C2 is fixed
     path.
   - **Scheduling:** Task 194, next in Lane A. It works on the same text-write path at the last
     column, and this needs a semantics check this task's rulings do not cover.
+  - **Status:** fixed in 194.7 (kitty agrees with xterm).
 - **207.C2 — Timed benchmark gates on a quiet machine.**
   - **Surface:** the Criterion gates listed for 207.3, 207.4, 207.5, 207.6 and 207.8, and
     `render_terminal_text_bursty`.
@@ -2729,11 +4045,13 @@ Decomposed after the run, from its result.
 
 ---
 
-## Task 213 — DECLRMM Full-Width Region Scroll on the Primary Screen (stub, v0.13.4)
+## Task 213 — DECLRMM Full-Width Region Scroll on the Primary Screen (v0.13.4; activated 2026-12-22)
 
 **Goal.** With DECLRMM on and the left/right margins at full width, scroll whole lines on the
 primary screen as xterm does, rather than confining the scroll to columns. Added on 2026-12-21
-(maintainer) from v0.13.2 entry 177.C1. Lane A, after Task 207.
+(maintainer) from v0.13.2 entry 177.C1. Lane A, after Task 207. At activation it also took
+207.C3 (IL and DL do nothing on the region's bottom row) and 213.C1 (partial margins ignored
+by a full-screen region's scroll), which live in the same functions.
 
 **Evidence.** `Buffer::region_wrap_scrolls_whole_rows` (`freminal-buffer/src/buffer/scroll.rs`)
 treats the primary screen's region scroll as column-confined whenever DECLRMM is enabled; the
@@ -2750,28 +4068,564 @@ region scroll it predicts: `scroll_slice_up_confined`, `scroll_slice_down_confin
 IL/DL and the wrap scroll. The attempt had 16 new tests, 9 of which failed before the change;
 vttest goldens were unchanged. Check DECDWL rows move with their line as in xterm.
 
-**Decisions to rule at activation (carried from 177.C1).**
+### Task 213 — activation findings (2026-12-22, against `a7f8e091`)
 
-1. `primary_declrmm_column_scroll_keeps_the_double_width_row`
-   (`freminal-buffer/tests/wide_glyph_wider_than_line.rs`) asserts the old rule with full-width
-   margins. Proposed: switch it to partial margins (`set_left_right_margins(1, 2)`) so it guards
-   the confined case.
-2. `shift_placements_for_lines` (`freminal-buffer/src/buffer/lines.rs`) returns early whenever
-   DECLRMM is on. Proposed: use `declrmm_margins_are_partial()`, or IL/DL with full-width
-   margins neither move nor delete sixel and iTerm2 placements.
-3. **The exposed blank row's background.** The confined fill uses the current background (BCE,
-   as xterm always does); the whole-row path uses default attributes (freminal's documented
-   kitty-parity rule, see `DESIGN_DECISIONS.md`, "Background Color Erase (BCE)"). With DECLRMM
-   on, full margins and a non-default background, this fix changes the blank row from BCE to
-   default. Maintainer to rule: BCE or default.
+Every premise in the stub holds. Probes were run as a throwaway integration test (deleted) on a
+10×3 primary buffer with rows `A…`, `B…`, `C…`:
 
-**Verification.** Failing tests first (DECLRMM on, full margins: a region-bottom wrap marks the
-continuation; a DECDWL row moves with its line; IL/DL move placements); vttest goldens
-unchanged; the cursor-ops and scroll rows of `freminal-bench-table`. Once done, the
-escape-sequence entries that state the confinement rule (SU, SD, IL, DL, DECSLRM, `?69`, BCE if
-it changes, `?7`, `?45`) say "margins narrower than the screen".
+- **177.C1 confirmed.** DECLRMM on, margins 1–10 (full), region rows 1–2, `xyz` written to the
+  last columns of row 2 and then `w`: the region scrolls by moving cells, and the row `w` lands
+  on stays `NewLogicalLine`. xterm moves whole lines there, and freminal's own whole-row wrap
+  marks the row `ContinueLogicalLine`.
+- **207.C3 confirmed.** IL 1 and DL 1 with the cursor on the region's bottom row leave the row
+  unchanged, with DECLRMM off and with it on. xterm clears it (below).
+- **The confinement rule is wider than the stub says.** On the alternate screen only the wrap
+  uses the partial-margins test (`scroll_region_up_for_wrap`); its LF/IND, RI, SU, SD, IL and
+  DL go through `scroll_slice_{up,down}_confined{,_n}`, which confine whenever DECLRMM is on.
+  Moving those two functions to `declrmm_margins_are_partial()` therefore changes both screens,
+  as the approach already says. Every caller is listed in 213.3.
+- **New: 213.C1.** With partial margins (columns 3–5) and a full-screen region, LF at the
+  bottom and an autowrap at the bottom push a whole row into scrollback: every column scrolls
+  and `max_scroll_offset` becomes 1. xterm's `xtermScroll` calls `scrollInMargins` whenever
+  `scroll_full_line` is false, whatever the region, so nothing enters scrollback and only the
+  margin columns move. The full-screen fast path is chosen in five places with no margin test:
+  `handle_lf` (`lines.rs`), `wrap_landing_row` and `advance_row_for_wrap` (`buffer/mod.rs`),
+  `can_line_feed_from_cursor_row` (`attach.rs`) and `scroll_keeps_row_widths`
+  (`multicell/mod.rs`, which encodes the "whole-screen push" exception on purpose).
+- **Already on the partial-margins test:** `scroll_placements` (`images.rs`),
+  `scroll_covers_whole_screen` (`multicell/mod.rs`) and the alternate wrap. The placement scroll
+  and the cell scroll disagree today with full margins; after 213.3 they agree.
+- **A one-row region cannot be set.** `set_scroll_region` resets to full screen when
+  `top >= bottom`, as xterm does, so `first == last` reaches the scroll primitives only from IL
+  and DL on the bottom row, or on a one-row screen (213.C2).
+- **Emulator side.** `freminal-terminal-emulator` only forwards; the decisions are all in
+  `freminal-buffer`.
 
-Decomposed at activation.
+**Sources read.** xterm `util.c`: `xtermScroll` (`scroll_full_line = left == 0 && right ==
+max_col`; `scrollInMargins` when false, else `ScrnDeleteLine`, into the save buffer when
+`scroll_all_lines`), `scrollInMargins` (the margin fill is `ClearCells`, which takes the
+current background), `InsertLine` and `DeleteLine` (amount clamped to `bot_marg - cur_row + 1`,
+so 1 on the bottom row; `scroll_full_line` picks `ScrnInsertLine` / `ScrnDeleteLine` or
+`scrollInMargins`). xterm `screen.c`: `ScrnInsertLine` and `ScrnDeleteLine` clear `n` lines
+with `ScrnClearLines` before moving `last - where` lines, so with `n == 1` on the bottom row the
+row is cleared and nothing moves; `ScrnClearLines` fills with the current colours
+(`TERM_COLOR_FLAGS`). `DESIGN_DECISIONS.md`, "Background Color Erase (BCE)" (Task 140): whole-row
+IL, DL, SU, SD and line-feed scrolls fill with default attributes (kitty parity); only the
+DECLRMM column-confined fill takes the background.
+
+### Rulings (orchestrator, 2026-12-22, under the maintainer's delegation)
+
+All as recommended below; logged for the maintainer's review.
+
+- **R213.1:** the pinned test gets partial margins, plus a full-margin twin (Q213.1 (a)).
+- **R213.2:** `shift_placements_for_lines` uses `declrmm_margins_are_partial()` (Q213.2 (a)).
+- **R213.3:** a full-margin scroll's exposed rows take default attributes, per Task 140's BCE
+  ruling (Q213.3 (a)).
+- **R213.4:** IL and DL on the bottom row clear it with the fill of the path they take
+  (Q213.4).
+- **R213.5:** 213.C1 is fixed in this task, as 213.4 (Q213.5).
+- **R213.6 (orchestrator, 2026-12-22):** 213.C10, the fuzz oracle rule for a refused block, is
+  scheduled to Task 193.
+
+### Questions for the maintainer (Task 213)
+
+None needs a new maintainer decision: xterm or an earlier ruling settles each. They are
+recorded so the orchestrator can confirm them.
+
+- **Q213.1 — the test that pins the old rule.**
+  `primary_declrmm_column_scroll_keeps_the_double_width_row`
+  (`freminal-buffer/tests/wide_glyph_wider_than_line.rs`) asserts the confined wrap with full
+  margins (a width-3 buffer, no margins set).
+  - *(a)* Give it partial margins (`set_left_right_margins(1, 2)`) so it keeps guarding the
+    confined case, and add a full-margin twin that asserts the row moves with its line.
+  - *(b)* Delete it.
+  - **Recommendation: (a).** The confined case still exists and still needs a guard.
+- **Q213.2 — placements on IL and DL.** `shift_placements_for_lines` (`lines.rs`) returns
+  whenever DECLRMM is on.
+  - *(a)* Use `declrmm_margins_are_partial()`, as `scroll_placements` already does.
+  - *(b)* Leave it.
+  - **Recommendation: (a).** Under (b), IL and DL with full margins would move whole rows and
+    leave sixel and iTerm2 placements behind over other text.
+- **Q213.3 — the exposed blank row's background with full margins.** Today the confined fill
+  takes the current background; the whole-row path takes default attributes. xterm uses the
+  current background on both paths (`ClearCells`, `ScrnClearLines`).
+  - *(a)* Default attributes, as every other whole-row scroll in freminal.
+  - *(b)* The current background on this path only.
+  - **Recommendation: (a).** The Task 140 ruling in `DESIGN_DECISIONS.md` ("Background Color
+    Erase (BCE)") already decides that whole-row scrolls fill with default attributes and that
+    only the column-confined fill takes the background. With full margins the scroll is a
+    whole-row scroll, so (a) is that ruling applied, and DECLRMM on with full margins looks the
+    same as DECLRMM off. The visible change: an application that sets `?69` and a background
+    colour and then scrolls with full margins gets default-coloured blank rows, as it already
+    does without `?69`.
+- **Q213.4 — the fill for 207.C3.** IL or DL on the bottom row clears that row.
+  - **Recommendation:** the fill of the path the operation takes: default attributes for a
+    whole-row IL/DL, the erase tag within the margins (with straddlers blanked) for a confined
+    one. That is xterm's choice of path (`scroll_full_line`) with Q213.3's fill.
+- **Q213.5 — 213.C1 in this task.**
+  - **Recommendation: fix it here (213.4).** It is the same predicate in the same functions,
+    xterm settles the behaviour, and leaving it would keep the partial-margins case wrong on
+    the commonest region, the full screen.
+
+### Execution model (Task 213)
+
+Strictly sequential, one implementer at a time, in `/home/fred/GitHub/freminal-213` on
+`task-213/declrmm-fullwidth-scroll`. Each subtask is committed with the suite green before the
+next starts, and each has its own benchmark gate.
+
+**Benchmark base.** `/tmp/opencode/base-a7f8`, an archive of `a7f8e091` (`main` with Task 207).
+
+- **Callgrind:** the driver at `/tmp/opencode/irdrv213` (binary `irdrv104`, copied from the 207
+  driver with its `base` crate pointed at `base-a7f8` and `new` at this worktree). A sanity run
+  at activation gave 0.00% on `il`, `dl`, `su_m`, `lf_region`, `lf_full` and `ascii`. 213.2
+  adds the modes this task needs; they are driver-only and never committed.
+- **Ir gate against base:** above +2% is explained in the Done note; above +5% is a stop. The
+  modes whose behaviour the task changes on purpose (full margins, partial margins on a
+  full-screen region) are reported, not gated: they now do different work.
+- **Timed runs:** `bench_region_scroll`, `bench_region_scroll_declrmm`, `bench_lf_heavy`,
+  `bench_lf_heavy_bce` and `bench_cursor_ops` (`freminal-bench-table`), pinned with
+  `taskset -c 10` and `setarch -R`, CPU PSI `some avg10` below 2, interleaved base/HEAD rounds.
+  15% regression threshold. `bench_region_scroll_declrmm` uses partial margins (11–290 on 300
+  columns), so its behaviour does not change.
+
+**Fuzzing decision.** `multicell_ops` drives `Buffer` directly, including DECLRMM, DECSLRM,
+DECSTBM, the scrolls and IL/DL; no capability gate applies. Its oracles (the buffer invariants
+and the wide-glyph rule) catch a scroll that breaks a pair or the row store. They do not
+compare against xterm, so the behaviour itself is pinned by unit tests. 213.6 replays the
+seeds and runs the target for 300 s; a seed is added only if a fixed path is not already in
+the corpus.
+
+### Subtasks (Task 213)
+
+#### 213.1 — Audit (READ-ONLY)
+
+**Done (2026-12-22, at activation).** See "activation findings" above.
+
+#### 213.2 — Callgrind modes for the changed paths (driver only)
+
+**Done (2026-12-22).** 15 modes added to both driver crates (`su_mf`, `sd_mf`, `il_mf`,
+`dl_mf`, `lf_region_mf`, `ri_region_mf`, `wrap_region_mf`, `wrap_region`, `lf_full_m`,
+`wrap_full_m`, `wrap_full`, `il_bot`, `dl_bot`, `il_bot_m`, `dl_bot_m`). Before any change HEAD
+equals base on all of them and on the existing modes (0.00%). Base Ir: `su_mf` 1,976.8 M,
+`sd_mf` 1,977.1 M, `il_mf` 749.7 M, `dl_mf` 736.0 M, `lf_region_mf` 5,892.1 M, `ri_region_mf`
+3,944.4 M, `wrap_region_mf` 2,003.6 M (the confined path, about 30× the whole-row `su` 53.8 M,
+`lf_region` 68.8 M, `wrap_region` 74.4 M); `lf_full_m` 40.7 M against `lf_full` 40.8 M (213.C1:
+partial margins still take the whole-screen push); `il_bot` 39.0 M, `dl_bot` 39.1 M.
+
+- **Scope:** `/tmp/opencode/irdrv213/{base,new}/src` only. Nothing in the repository.
+- **What:** modes that reach the changed branches, the same source in both crates:
+  - full margins (`?69h`, `CSI 1;<width> s`) with a partial region (`CSI 5;25 r`): `su_mf`,
+    `sd_mf`, `il_mf`, `dl_mf`, `lf_region_mf`, `ri_region_mf`, `wrap_region_mf` (autowrap at
+    the region bottom);
+  - partial margins (`CSI 2;99 s`) with a full-screen region: `lf_full_m`, `wrap_full_m`;
+  - the bottom row: `il_bot`, `dl_bot` (`CSI 25;1H`, IL 1 / DL 1, region 5–25, with and
+    without margins).
+- **Deliverable:** base numbers for every new mode and the existing `il`, `dl`, `su`, `sd`,
+  `*_m`, `lf_region`, `ri_region`, `lf_full`, `ascii` modes; recorded in 213.3's Done note.
+- **Stop:** report the base numbers.
+
+#### 213.3 — One confinement rule: margins narrower than the screen (177.C1)
+
+**Done (2026-12-22).** The two slice scrolls, `region_wrap_scrolls_whole_rows`,
+`shift_placements_for_lines` and `scroll_keeps_row_widths` ask `declrmm_margins_are_partial()`;
+the alternate wrap uses the shared slice scroll. New module `declrmm_confinement_tests`
+(`lines.rs`): seven tests over both screens and both full-margin forms (unset, `1;width`), all
+failing before, and three guards with partial margins. R213.1: the pinned test uses margins
+`(1, 2)` with a full-margin twin; `primary_declrmm_column_scroll_keeps_the_cursor_row_width`
+(`buffer/mod.rs`) pinned the same old rule and got margins `(1, 4)` and a twin too. Review:
+the IL/DL placement test asserted only "moved"; it now asserts the exact row. Callgrind against
+`base-a7f8`: the full-margin modes take the whole-row path (`su_mf` −97.5%, `lf_region_mf`
+−98.9%, `wrap_region_mf` −96.4%); partial-margin modes within +0.15%; DECLRMM-off modes 0% to
+−9.0% (`lf_region`, `su`, `dl`; same behaviour, deterministic Ir, from the simpler predicate);
+`ascii`, `lf_full` 0.00%. Timed runs are taken once for the branch in 213.7.
+
+- **Scope:** `freminal-buffer/src/buffer/scroll.rs` (`scroll_slice_up_confined_n`,
+  `scroll_slice_down_confined_n`, `region_wrap_scrolls_whole_rows`, the alternate branch of
+  `scroll_region_up_for_wrap` and the doc comments of all four), `freminal-buffer/src/buffer/lines.rs`
+  (`shift_placements_for_lines`, Q213.2 (a); the comments in `handle_lf` and `handle_ri`'s
+  alternate branches that say "when DECLRMM is active"), `freminal-buffer/src/buffer/multicell/mod.rs`
+  (`scroll_keeps_row_widths`: confined iff `declrmm_margins_are_partial()`, keeping the
+  whole-screen-push exception until 213.4), tests in those files and in
+  `freminal-buffer/tests/wide_glyph_wider_than_line.rs` (Q213.1 (a)).
+- **What:** every scroll that asks "confined to columns?" asks
+  `declrmm_margins_are_partial()`, on both screens. With full margins the scroll is the
+  whole-row scroll, with its default-attribute fill (Q213.3 (a)), its join rule and its
+  `line_width` moving with the row. The alternate wrap's own `if` collapses into the shared
+  function.
+- **Tests (each fails before the change, DECLRMM on with full margins unless stated):**
+  - primary, region 2–3 of 4 rows: an autowrap at the region bottom marks the landing row
+    `ContinueLogicalLine`;
+  - primary: LF at the region bottom moves a DECDWL row up with its line, and SU moves it;
+  - alternate: LF at the region bottom moves a DECDWL row (the alternate wrap already did);
+  - primary and alternate: IL and DL move a sixel placement with the rows;
+  - primary, red background set: SU's exposed row has default attributes;
+  - guard (passes before and after): the same cases with margins 2–(width−1) stay confined and
+    take the erase tag;
+  - Q213.1: the existing test with `set_left_right_margins(1, 2)`, plus its full-margin twin.
+- **Verification:** `cargo xtask test`; clippy `-D warnings`; vttest goldens unchanged (they run
+  in `cargo xtask test`); callgrind against base for every 213.2 mode; the timed set.
+- **Prohibitions:** no change to the full-screen fast path (213.4) or to IL/DL on the bottom
+  row (213.5); no docs/vt edits (213.6).
+- **Stop:** report the hunks, each test and whether it failed before, and the numbers.
+
+#### 213.4 — A full-screen region honours partial margins (213.C1)
+
+**Done (2026-12-22).** New `Buffer::bottom_scroll_feeds_scrollback` (primary, whole-screen
+region, margins not partial) replaces the five full-screen tests (`handle_lf`,
+`wrap_landing_row`, `advance_row_for_wrap`, `can_line_feed_from_cursor_row`);
+`scroll_keeps_row_widths` is `declrmm_margins_are_partial()`. Four tests fail before (LF and
+autowrap at the bottom with margins 3–5 on 10×3 against an explicit screen and
+`max_scroll_offset() == 0`; two multicell block-scroll cases) and two guards (DECLRMM off,
+margins unset, margins full) still push to scrollback. No existing test changed. Callgrind
+against `base-a7f8`: `ascii`, `cjk`, `emoji`, `lf_full`, `wrap_full` within ±0.04%;
+`lf_full_m` 40.7 M → 8,099.7 M and `wrap_full_m` 61.9 M → 2,737.1 M, by design: those modes now
+take the column-confined scroll (`copy_margin_columns`, about 180 Ir per cell, the same per-cell
+cost as `su_m` on base) instead of pushing a row. See 213.C3.
+
+- **Scope:** `freminal-buffer/src/buffer/scroll.rs` (one new predicate),
+  `freminal-buffer/src/buffer/lines.rs` (`handle_lf`), `freminal-buffer/src/buffer/mod.rs`
+  (`wrap_landing_row`, `advance_row_for_wrap`), `freminal-buffer/src/buffer/attach.rs`
+  (`can_line_feed_from_cursor_row`), `freminal-buffer/src/buffer/multicell/mod.rs`
+  (`scroll_keeps_row_widths`), and their tests.
+- **What:** one predicate on `Buffer`, "a scroll at the bottom of this region pushes the top
+  row into scrollback": primary screen, full-screen region, and margins not partial. All five
+  sites use it instead of their own full-screen test. With partial margins the full-screen
+  region takes the region path (`scroll_region_up_primary`, confined), as xterm's
+  `scrollInMargins` does: nothing enters scrollback, only the margin columns move, and the
+  straddlers are blanked (Task 207's `blank_margin_straddlers`). `scroll_keeps_row_widths`
+  becomes `declrmm_margins_are_partial()`.
+- **Tests (each fails before):** partial margins 3–5 on a 10×3 primary screen with the full
+  region: LF at the bottom row moves only columns 3–5 and leaves `max_scroll_offset` at 0; an
+  autowrap at the bottom row does the same and lands at the left margin; a multicell block
+  scroll keeps row widths. Guards: full margins, and DECLRMM off, still push to scrollback.
+- **Verification:** as 213.3; `lf_full`, `ascii` and `bench_lf_heavy*` are the hot-path gates
+  (one more comparison per bottom-row LF).
+- **Stop:** as 213.3.
+
+#### 213.5 — IL and DL on the region's bottom row (207.C3)
+
+**Done (2026-12-22).** The four slice primitives clear a one-row slice (`first == last`)
+instead of skipping it, so IL and DL on the bottom row clear it with the path's fill (R213.4)
+with no change in `insert_lines` / `delete_lines`. 213.C2 checked against xterm `charproc.c`
+(`CASE_SU` → `xtermScroll`, `CASE_SD` → `RevScroll`, IND/RI/`WrapLine` → `xtermIndex`): with
+`limit == 1` the one row is cleared; freminal skipped it. Fixed here: SU/SD (`t > b`),
+`scroll_region_{up,down}_primary` (`t <= b`), the alternate wrap, `wrap_landing_row` and
+`can_line_feed_from_cursor_row`; `region_wrap_scrolls_whole_rows` keeps `top < bottom` (it
+decides only whether the landing row continues a line, and a cleared one-row region has no row
+to continue). The primary one-row LF and wrap with margins unset or full still push to
+scrollback. The cleared row keeps its slot's join (`restore_top_slot_join`): xterm keeps the
+wrap flag on the line above, which IL/DL on the bottom row do not touch. Eleven new tests (seven
+fail before, four guards) plus, in review, `column_scroll_of_a_one_row_slice_clears_its_margin_columns`
+(a comment cited it before it existed). Modified: `column_scroll_up_invalid_range_is_noop`
+(now `first > last`), `single_row_region_keeps_the_cursor_row_width` (renamed; the row is now
+cleared), and the reference helpers of the two n-line equivalence tests. Callgrind against
+`base-a7f8`: `il_bot` +3.64%, `dl_bot` +3.35%, `il_bot_m` +53.98%, `dl_bot_m` +53.93% (behaviour
+change: these used to do nothing; reported, not gated); `il`, `il_m`, `dl_m`, `sd`, `su_m`,
+`sd_m`, `ri_region`, `lf_full`, `wrap_full`, `ascii`, `cjk` within +0.29%; `dl`, `su`,
+`lf_region`, `wrap_region` lower. 213.C2 is fixed.
+
+- **Scope:** `freminal-buffer/src/buffer/lines.rs` (`insert_lines`, `delete_lines`) and, if the
+  clear is cleaner there, the `first >= last` handling of `scroll_slice_up`, `scroll_slice_down`,
+  `scroll_slice_up_columns` and `scroll_slice_down_columns` (`scroll.rs`); tests; the
+  `column_scroll_up_invalid_range_is_noop` test (`buffer/mod.rs`) is updated only if the
+  primitive changes.
+- **What:** IL n and DL n with the cursor on the bottom row clear that row with the path's fill
+  (Q213.4): whole row with default attributes, or the margin columns with the erase tag and
+  the straddlers blanked. Placements over the cleared cells are deleted, blocks torn by it are
+  erased, and the cursor moves to the left margin, as for any IL/DL.
+- **213.C2 check first:** on a one-row screen (`Buffer::new(w, 1)`), what xterm's `xtermScroll`
+  (SU, LF at the bottom) and `RevScroll` (SD, RI) do with `limit == 1`, against freminal's
+  `t >= b` returns. If they differ, the fix is in this subtask (same primitives); if they
+  agree, the Done note says so and 213.C2 closes.
+- **Tests (each fails before):** IL 1 and DL 1 on the bottom row, DECLRMM off, full margins and
+  partial margins; with a red background (default fill on the whole-row path, erase tag on the
+  confined one); a placement over the row is deleted. Guards: IL/DL one row above the bottom
+  unchanged; SU/SD unchanged.
+- **Verification:** as 213.3; `il`, `dl`, `il_m`, `dl_m`, `il_bot`, `dl_bot`.
+- **Stop:** as 213.3.
+
+#### 213.6 — Reference entries, changelog and fuzzing
+
+**Done (2026-12-22).** Thirteen entries (`csi-su`, `csi-sd`, `csi-il`, `csi-dl`, `c0-lf`,
+`c1-ind`, `c1-ri`, `c1-nel`, `csi-decslrm`, `dec-mode-69`, `dec-mode-7`, `dec-mode-45`,
+`apc-kitty-graphics`) state the narrower-than-the-screen rule, the default fill of a whole-row
+scroll, the bottom-row clear of IL/DL and the one-row screen; `internal_notes` cite xterm
+`xtermScroll`, `scrollInMargins`, `RevScroll`, `ScrnInsertLine` and `ScrnDeleteLine`. There is
+no BCE concept page. Fragment `changelog.d/declrmm-full-width-scroll.toml` (fixed, terminal).
+`vt check`, `changelog check` and `lint-markdown` clean. Fuzzing: see 213.7.
+
+- **Scope:** `docs/vt/sequences/` entries that state the confinement rule: `csi-su`, `csi-sd`,
+  `csi-il`, `csi-dl`, `c1-ind`, `c1-ri`, `c1-nel`, `csi-decslrm`, `dec-mode-69`, `dec-mode-7`,
+  `dec-mode-45` (and the BCE concept page if it names the rule);
+  `changelog.d/` (one fragment); `fuzz/regressions/` only if a fixed path is not in the corpus.
+- **What:** each entry says "with DECLRMM on and margins narrower than the screen" where it
+  says "with DECLRMM on" today; IL and DL say the bottom row is cleared. The changelog
+  fragment covers: full-width margins scroll whole lines (wrapping, double-width rows and
+  images move with them); IL and DL on the bottom row of the region clear it; partial
+  margins on a full-screen region no longer push lines into scrollback.
+- **Verification:** `cargo xtask vt check`, `cargo xtask changelog check`,
+  `cargo xtask lint-markdown`; `fuzz-replay`; a 300 s pinned `multicell_ops` run.
+- **Stop:** report the entries changed and the fuzz result.
+
+#### 213.7 — Reviews and full gates
+
+**Done (2026-12-22).** Reviews:
+
+- **Spec conformance** (xterm `xtermScroll`, `scrollInMargins`, `RevScroll`, `InsertLine`,
+  `DeleteLine`, `ScrnInsertLine`, `ScrnDeleteLine`): no blocking finding; every path picks
+  xterm's scroll. R1–R4, R6–R8 (entry and changelog wording, test gaps) fixed in 213.8; R5 is
+  213.C4 (Task 142).
+- **Adversarial:** R1 (reflow deleted a blank cleared by IL/DL/SU), R2 (213.C5), R3 (an
+  untested `can_line_feed_from_cursor_row`) and nits R4–R9 fixed in 213.8.
+- **Re-review of 213.8:** R1 (NEL tested the margins after its carriage return) and R2 (a widen
+  from outside the margins stopped wrapping) fixed; R4 is 213.C6 (Task 194). Confirmation pass:
+  no blocking or should-fix finding; nits N1 (`MarginColumn` and `cursor_margin_column` back to
+  private) and N2 (a NEL case with the left margin at column 1) fixed in `48fa8f25`.
+
+Fuzzing: a 300 s `multicell_ops` run pinned to one core after 213.6 (354,872 runs, cov 10274,
+ft 45797, no finding) and another on the final commit (see the task's final report);
+`fuzz-replay` all 19 targets ok. No seed added: every fixed path is reached by the existing
+corpus through `Buffer` (DECLRMM, DECSLRM, DECSTBM, scrolls, IL/DL, NEL, autowrap).
+
+Timed runs (`buffer_row_bench`, `taskset -c 10`, `setarch -R`, alternating base/HEAD rounds,
+CPU PSI `avg10` below 2; medians of rounds 1–4, round 5 dropped at PSI 6.9):
+`bench_cursor_ops/cup_then_data_24x80` +1.3%, `bench_lf_heavy_bce` +1.3%,
+`bench_region_scroll/{alt_lf,lf,wrap}_at_region_bottom` −3.8%, −4.8%, −2.1%,
+`bench_region_scroll_declrmm/*` −1.5% to +0.8%. `bench_lf_heavy/lf_4100_times` is bimodal on
+both trees (about 0.82 ms or 3.4 ms per run, independent of the code; 213.C7); eight more
+alternating rounds of that ID alone, round 7 dropped at PSI 9.0: base median 3.521 ms, HEAD
+3.476 ms (−1.3%). No ID regresses past 15%.
+
+- A spec-conformance review (xterm `xtermScroll`, `scrollInMargins`, `InsertLine`,
+  `DeleteLine`, `ScrnInsertLine`, `ScrnDeleteLine`) and an adversarial review of the branch
+  diff. Every finding is fixed or becomes a numbered cleanup entry with a home.
+- Full gates per the v0.13.4 brief, and the timed set on a quiet machine.
+
+#### 213.8 — Review fixes
+
+**Done (2026-12-22).** A: after a whole-row blank the row below it starts a new logical line
+(`scroll_slice_up`: row `last + 1`; `scroll_slice_down`: row `first + 1`, one-row slice
+included), and a multi-row scroll down gives row `last + 1` the discarded bottom row's join
+(xterm keeps the wrap flag on the line that wraps; `ScrnClearLines` clears it); the join helper
+is renamed `set_slot_join`. Four tests fail first, including the reflow repro (the blank line
+now survives `set_size(20, 4, 0)`). Declined: by xterm's model the blank exposed at the bottom
+of a scroll up would continue the line above; freminal keeps the existing rule that an exposed
+blank row starts a new logical line (xterm does not reflow, so the flag has no visible effect
+there, and the rule keeps the blank line through a resize). B (213.C5): `handle_lf` and
+`handle_ri` skip the scroll when `cursor_margin_column()` is outside, and an autowrap whose
+text ran past the right margin to the screen edge (`wrap_starts_outside_margins`) stays on the
+cursor's row at the left margin (`xtermIndex` → `CursorDown`, then `set_cur_col(left)`); the
+wrap column is threaded through `take_wrap`, `wrap_if_placeable` and the landing prediction.
+Tests on both screens fail first; guards pass. One test moved its cursor inside the margins.
+C: two attach tests (one-row alternate, one-row primary with partial margins) fail with the
+old `can_line_feed_from_cursor_row`. Nits, the spec review's test gaps (all pass already;
+they pin behaviour) and the reference-entry and changelog wording done. Callgrind against
+`base-a7f8`: text `ascii` +0.50%, `cjk` +0.08%, `emoji` +0.02%, `combining` +0.11%, `decdwl`
++0.07%, `wrap_full` +0.19%, `lf_full` +0.34%; whole-row `il` +1.56%, `sd` +1.28%,
+`ri_region` +1.24% (the join fix-up below the blank); `il_bot` +4.33%, `dl_bot` +3.96%,
+`il_bot_m` +54.0%, `dl_bot_m` +54.0% (behaviour change: these used to do nothing; reported).
+`lf_full_m` −7.1% because its cursor is at column 1, outside margins 2–99, and no longer
+scrolls (correct); the new mode `lf_full_mi` (cursor inside) is 42.0 M → 8,101.0 M, about
+2.8 k → 540 k per line feed, the B.40 cost.
+
+**Re-review of 213.8 (2026-12-22).** R1: NEL tested the margins after its carriage return
+(column 0); it now indexes from the current column and then returns the carriage, as xterm's
+`CASE_NEL` (`xtermIndex`, then `CarriageReturn`); a test from inside margins 3–5 and from
+outside margins 1–5 fails first. R2: widening the last cell of the bottom row from outside the
+margins stopped wrapping; `can_line_feed_from_cursor_row` is true at the region bottom again (a
+wrap from outside lands on the same row) and the attach passes the cell's own wrap column to
+the landing prediction and the advance, so the widen lands at the left margin as text does
+(test fails first). R4 became 213.C6 (Task 194). Callgrind unchanged on the text path.
+
+- **Scope:** `freminal-buffer/src/**` and tests, `docs/vt/sequences/**`,
+  `changelog.d/declrmm-full-width-scroll.toml`.
+- **What:** every finding of the two 213.7 reviews (listed with dispositions in 213.7's Done
+  note): the join of the row below a whole-row blank (adversarial R1, xterm `ScrnClearLines`
+  clears the cleared line's wrap flag); index and reverse index with the cursor outside
+  narrower margins (213.C5); a test for `can_line_feed_from_cursor_row`; stale comments,
+  unreachable guards and weak assertions; the spec review's test gaps; the reference-entry and
+  changelog wording (spec R1–R4, R6, R7; adversarial R8).
+- **Tests:** each behaviour fix fails first; the gap tests pin existing behaviour.
+- **Verification:** the full gates of 213.7; callgrind against `base-a7f8`.
+
+### Cleanup entries (Task 213)
+
+- **213.C1 — a full-screen region ignores partial margins.**
+  - **Surface:** found at activation (probe). `handle_lf`'s full-screen fast path,
+    `wrap_landing_row`, `advance_row_for_wrap`, `can_line_feed_from_cursor_row` and
+    `scroll_keeps_row_widths` test only the region, never the margins.
+  - **Impact:** with DECLRMM on, partial margins and no DECSTBM region, LF and autowrap at
+    the bottom row scroll every column and push a row into scrollback. xterm moves only the
+    margin columns and saves nothing. Pre-existing.
+  - **Scope of fix, approach, verification:** 213.4.
+  - **Scheduling:** this task, 213.4.
+- **213.C2 — a one-row screen's scrolls.**
+  - **Surface:** the `t >= b` returns in `scroll_region_up_n`, `scroll_region_down_n` and the
+    `first >= last` returns in the scroll primitives.
+  - **Impact:** unknown until checked: on a one-row screen SU, SD, LF and RI may differ from
+    xterm, which clears (or saves) the one line.
+  - **Scope of fix, approach, verification:** 213.5 checks xterm first and fixes it there if
+    it differs.
+  - **Scheduling:** this task, 213.5. **Fixed in 213.5:** xterm clears the row; freminal now
+    does too.
+
+- **213.C3 — the column-confined scroll costs about 180 Ir per cell.**
+  - **Surface:** `Buffer::copy_margin_columns` (`scroll.rs`), found measuring 213.4. Profile
+    of `lf_full_m`: 98% of the run is `copy_margin_columns`, a third of it building a
+    `Vec<Cell>` per row.
+  - **Impact:** every scroll with DECLRMM margins narrower than the screen pays it (SU/SD,
+    IL/DL, LF/RI and wraps at the region edge); since 213.4 that includes a full-screen region
+    with partial margins, which used to push a row (wrongly) for about 2.7 k Ir. On 100×30 one
+    confined LF is about 540 k Ir. Pre-existing; only programs that set `?69` with narrower
+    margins see it.
+  - **Scope of fix:** `copy_margin_columns` and its callers in `scroll.rs`; no behaviour change.
+  - **Approach:** move the cells of each row in place (a slice rotate or a copy within the
+    row) instead of collecting them, keeping the straddler and placement handling.
+  - **Verification:** `su_m`, `sd_m`, `il_m`, `dl_m`, `lf_full_mi` Ir (the line feed inside the
+    margins; since 213.8 `lf_full_m` starts outside them and does not scroll, so it is only a
+    control) and `bench_region_scroll_declrmm`; the existing confinement tests unchanged.
+  - **Scheduling:** a performance item outside this correctness task: `FUTURE_PLANS.md`
+    B.40 (added on this branch, 2026-12-22, at the orchestrator's direction), with the
+    measured numbers, trigger and scope.
+
+- **213.C4 — SU and a top-anchored region do not save to scrollback; xterm can.**
+  - **Surface:** spec review R5. `scroll_region_up_n` and the region scroll rotate rows and
+    never push; only LF/IND/wrap on a full-screen region whose margins do not confine the
+    scroll push (`bottom_scroll_feeds_scrollback`).
+  - **Impact:** xterm with a scrollbar (`scroll_all_lines` = `scrollWidget && !whichBuf &&
+    top_marg == 0`, `util.c`) saves lines scrolled off by SU, and lines scrolled from a region
+    anchored at the top, into the scrollback; freminal discards them. Pre-existing, and what
+    kitty's unscroll (`CSI Ps + T`) can bring back depends on it.
+  - **Scope of fix:** a decision first (save or not, and for which operations), then
+    `scroll_region_up_n` / `scroll_region_up_primary`.
+  - **Approach:** decide against kitty's behaviour for SU and its unscroll spec, which defines
+    what returns from the scrollback; 213.8 documents the current difference in the SU and IND
+    entries meanwhile.
+  - **Verification:** per the decision; unscroll's tests.
+  - **Scheduling:** Task 142 (unscroll), next-but-one in Lane A, which must settle what SU puts
+    in the scrollback.
+- **213.C5 — index and reverse index scroll with the cursor outside narrower margins.**
+  - **Surface:** adversarial review R2. `handle_lf` (both screens), `handle_ri` and the
+    autowrap scroll do not test the cursor column.
+  - **Impact:** xterm's `xtermIndex` and `RevIndex` (`cursor.c`) only move the cursor when
+    DECLRMM is on and the cursor column is outside the margins. freminal scrolls the margin
+    columns. Pre-existing for partial regions; 213.4 sends the full-screen region down the same
+    path.
+  - **Scope of fix, approach, verification:** 213.8 (item B): gate the scroll on
+    `cursor_margin_column()`, tests from the review's repros.
+  - **Scheduling:** this task, 213.8.
+
+- **213.C6 — on a DECDWL row the wrap column is the halved margin, not xterm's last column.**
+  - **Surface:** 213.8 re-review R4. On a double-width row, freminal wraps text at the halved
+    wrap column derived from the right margin. xterm's `dotext` runs the text to `last_col`; when
+    that is past `rgt_marg`, the wrap starts outside the margins and `xtermIndex` does not
+    scroll.
+  - **Impact:** with DECLRMM on, partial margins and a DECDWL bottom row whose cursor sits
+    between the halved edge and the right margin, freminal scrolls the margin columns where
+    xterm does not. Pre-existing (the DECDWL wrap column); rare.
+  - **Scope of fix:** the wrap column of a double-width row (`wrap_bounds_at` and the halving
+    in `insert_text`), then `wrap_starts_outside_margins` follows.
+  - **Approach:** derive the double-width wrap column as xterm does (`last_col` from the line's
+    width, not the margin) and check the margin test against it.
+  - **Verification:** a DECDWL bottom-row test against xterm's result; the `decdwl` callgrind
+    mode.
+  - **Scheduling:** Task 194 (pending-wrap cursor state), next in Lane A, which reworks where
+    the wrap column and the pending wrap sit.
+
+- **213.C7 — `bench_lf_heavy/lf_4100_times` is bimodal.**
+  - **Surface:** found in 213.7's timed runs. On the base tree and on HEAD alike a run lands at
+    about 0.82 ms or about 3.4 ms (4×), whichever the run hits, with the code unchanged;
+    `bench_lf_heavy_bce`, the same workload with a background colour, is stable at 0.85 ms.
+  - **Impact:** a median over a few rounds can show a large swing with no code change, so the
+    ID cannot gate on its own. Pre-existing; a measurement problem, not a code regression
+    (callgrind `lf_full` is flat).
+  - **Scope of fix:** the benchmark (`freminal-buffer/benches/buffer_row_bench.rs`,
+    `bench_lf_heavy`), possibly its setup (`iter_batched` with `SmallInput` and a fresh
+    `Buffer::new(80, 24)` growing to 4,100 rows).
+  - **Approach:** find which mode is the outlier (allocator growth, page faults or transparent
+    huge pages on the row store's growth are the first suspects; compare with
+    `bench_lf_heavy_bce`), then make the setup deterministic, for example by reserving or by
+    `LargeInput`.
+  - **Verification:** ten alternating runs land in one mode.
+  - **Scheduling:** Task 194 (next in Lane A), whose line-feed and wrap changes gate on this
+    ID; fix it before relying on it there.
+- **213.C8 — a resize panics on a scrolled-off block whose lower rows are compressed.**
+  - **Surface:** two `terminal_state` crashes from the nightly fuzz run (issue #690), first
+    reported against this branch. Both panic in `Row::cells_vec_mut`'s "mutable read of a row
+    whose content is evicted to a compressed block" assertion, from the resize's
+    `erase_blocks_that_do_not_fit` → `blank_run_and_block` → `Row::blank_block_row`. The same
+    inputs panic identically on `main` at `a7f8e091`: the bug predates this task, which does not
+    touch that code.
+  - **Impact:** a block whose top row has scrolled into scrollback may have lost its lower rows
+    to a scroll (the fuzz oracle's "straddles history" case). When a resize makes that block too
+    big, the erase decompresses the rows that hold block cells, then walks the block's whole
+    original span, and a row in it that no longer holds the block may still be compressed. Debug
+    and fuzz builds panic on the assertion; a release build compiles it out.
+  - **Scope of fix:** `blank_run_and_block` in `freminal-buffer/src/buffer/multicell/resize.rs`.
+  - **Approach:** skip rows of the span with no block mark: they hold no block cell, so
+    `blank_block_row` had nothing to change on them, and every marked row is already
+    decompressed by the caller. The other caller, `erase_blocks_continuing_into_row`, runs only
+    on the alternate screen, which never compresses.
+  - **Verification:** the two inputs, minimized, committed as
+    `fuzz/regressions/terminal_state/resize-erases-scrolled-off-block-over-compressed-rows` and
+    `…/resize-erases-tall-scrolled-off-block-over-compressed-rows`; the unit test
+    `a_resize_erases_a_scrolled_off_block_whose_lower_rows_are_compressed` (a 3-row block whose
+    top row is live and whose lower rows are blank and compressed, then a height of 2), which
+    panics without the fix; `fuzz-replay`.
+  - **Status:** fixed on this branch (2026-12-22). Off the benchmarked paths (a `#[cold]`
+    function reached only on a resize of a buffer holding a block), so no Ir re-check.
+- **213.C9 — a text-sizing block refused after its wrap has already changed the screen.**
+  - **Surface:** PR #695 review. `fit_block_top` ran `advance_row_for_wrap` (which scrolls the
+    margin columns, moves the cursor, re-joins or pushes a row) and only then
+    `make_room_below` checked the block's rows for a DECDWL/DECDHL row; a refusal there left
+    the wrap's changes in place. The pre-wrap check looked at the landing row only.
+  - **Impact:** a block that freminal ignores (`osc-66`: "a scaled block on a double-width line
+    is ignored"; kitty's text-sizing spec discards a block that cannot be drawn) still scrolled
+    the margin columns or moved the cursor and cleared its pending wrap. Two forms: the wrap
+    at the bottom of a region confined by narrower margins, with a double-size row above the
+    landing row (introduced by this task's 213.3/213.4: on `main` the same streams place the
+    block); and a wrap from above the bottom margin onto a row with a double-size row below it,
+    with or without margins (on `main` since Task 104).
+  - **Scope of fix:** `freminal-buffer/src/buffer/multicell/mod.rs`.
+  - **Approach:** the refusal decision (`rows` above the region's height, or any row the block
+    ends on being double size) moves out of `make_room_below` into the read-only
+    `block_verdict_at`, which `make_room_below` and `fit_block_top` call; `fit_block_top` asks
+    it for the landing row before the wrap. No wrap branch changes a row width, so the verdict
+    is the same before and after the wrap; a wrap onto a fresh row cannot be refused. Refusal
+    semantics are unchanged. `push_missing_insert_row` was checked for the same order problem
+    and cannot precede a refusal: without a wrap the cursor row always exists, and a wrap's
+    landing row is now checked first.
+  - **Verification:** three tests in `multicell/scroll_room_tests.rs` (the reported 20×6 case,
+    the partial-region case, the no-margins case), each comparing every row's cells, width,
+    origin and join, the cursor and the pending wrap before and after, each failing first; two
+    guards (no double-size row: the block wraps and is placed); seed
+    `fuzz/seeds/multicell_ops/block_refused_after_confined_wrap`; `fuzz-replay`.
+  - **Status:** fixed on this branch (2026-12-22). The block path is not on a benchmarked text
+    or wrap path, so no Ir re-check.
+- **213.C10 — no fuzz oracle notices a refused block that changed the screen.**
+  - **Surface:** checking 213.C9's fuzz reach. `multicell_ops` generates every ingredient
+    (DECLRMM, margins, DECSTBM, DECDWL, DECAWM, text, tall blocks) but its oracle checks
+    structure only, so 213.C9 passed it; `terminal_state` has the same gap.
+  - **Impact:** a regression of 213.C9's kind is found only by the unit tests.
+  - **Scope of fix:** the `multicell_ops` oracle (`fuzz/src/multicell_ops/`): after a block
+    operation that draws no block cell, the screen, cursor and wrap state equal those before
+    it.
+  - **Approach:** snapshot before each block op; compare when the op placed nothing. Needs care
+    where a block legitimately skips past another block before it is discarded (the skip moves
+    the cursor), so the rule may apply only to a block discarded by its first fit.
+  - **Verification:** the rule fails on the 213.C9 seed with the fix reverted; `fuzz-replay`;
+    a 300 s run.
+  - **Status:** scheduled to Task 193 (R213.6, 2026-12-22); listed in its stub's scope.
+
+### Cross-lane notes (Task 213)
+
+- **Task 194 (Lane A, next):** pending wrap at the right margin interacts with the wrap paths
+  213.3, 213.4 and 213.8 change (`wrap_landing_row`, `advance_row_for_wrap`, the source wrap
+  column of `wrap_starts_outside_margins`); 194 starts from them and owns 213.C6.
+- **Task 142 (unscroll, `CSI + T`):** pulls lines back from scrollback; 213.4 changes when
+  lines enter scrollback (never with partial margins), which 142's tests should assume. 142
+  owns 213.C4 (whether SU saves to the scrollback).
+- **Task 143 (DECCARA):** unaffected; rectangles do not scroll.
 
 ---
 
@@ -2835,6 +4689,342 @@ resize.
 **Verification.** Tests that a scrolled-back view stays on the same logical row through output,
 through eviction, and through a width-changing resize followed by output; a manual check in a
 real bash and zsh at a prompt (needs the desktop).
+
+Decomposed at activation.
+
+---
+
+## Task 216 — Website: Hide a Nightly Older Than the Release (v0.13.4; complete 2026-12-22)
+
+**Goal.** The website never pairs a release with a nightly built before it. Added on 2026-12-22
+(maintainer). Lane F, after Tasks 208–210; not prioritised.
+
+**Evidence.** The v0.13.3 release notified the website at 23:08 UTC on 2026-12-21. The image
+built from that sync paired stable v0.13.3 with `nightly-20261221` (version `0.13.3-beta.1`),
+which was built before the release:
+
+- the changelog page's "Unreleased" section, rendered from the nightly's `changelog.json`
+  `unreleased` list (`src/data/changelog.ts` in the website), listed every entry v0.13.3 had
+  just shipped;
+- the nightly download section (`ChannelDownloads.astro`) linked a build older than the release.
+
+The data from both channels is correct; the website's pairing of them is wrong. It stays wrong
+until the next nightly sync, and it happens on every release.
+
+**Proposed approach.** In the website's data loader, treat the nightly channel as absent when
+its manifest `version` is not newer than the stable manifest's under semver precedence
+(`0.13.3-beta.1` < `0.13.3`; `0.13.4-beta.1` > `0.13.3`). The site already renders correctly
+with no nightly data (it ran that way before the first nightly), so the "Unreleased" section,
+the nightly download link and the `/nightly/` pages disappear together. They return with the
+first nightly after the post-release beta bump (`freminal-release`).
+
+**Scope.** The website repository (`fredsystems/freminal-website`) only: no freminal change and
+no `site-data` schema change.
+
+**Open questions (decide at activation).**
+
+- Whether `/nightly/` URLs redirect to their stable pages while the nightly is hidden, rather
+  than returning 404.
+- Whether the changelog shows a line such as "No changes since v0.13.3" instead of omitting
+  the section.
+
+**Verification.** Tests in the website for a nightly older than, equal to and newer than stable,
+and for no stable data. A build with stable v0.13.3 and `nightly-20261221` shows no "Unreleased"
+section and no nightly link; with `nightly-20261222` both are present.
+
+**Done (2026-12-22).** Implemented in the website repository, fredsystems/freminal-website PR #10
+(merge `a824a598`); no freminal change.
+
+---
+
+## Task 217 — Nightly Fuzz Keeps Crash Details (stub, v0.13.4)
+
+**Goal.** Every crash the nightly fuzz run finds arrives with its panic message and backtrace.
+Added on 2026-12-22 (maintainer). Lane F, first.
+
+**Evidence (issue #690).** The nightly of 2026-12-22 fuzzed `main` at `60bc2fd2`. The
+`terminal_state` target reported two crashes: the run's crash counter went 0, 1, 2, and the
+log shows two `ERROR: libFuzzer: deadly signal` lines. The cause is lost:
+
+- **No backtrace.** `xtask fuzz` in keep-going mode passes `-fork=N -ignore_crashes=1`
+  (`xtask/src/fuzz/args.rs`). In fork mode each worker's output, panic and backtrace included,
+  goes to the worker's own temporary directory, which the workflow
+  (`.github/workflows/fuzz-nightly.yml`) never collects. The parent log has only the bare
+  signal line. Reproduced locally: a known crash run with the nightly's flags writes the input
+  but no backtrace to the parent's output.
+- **The crashes were real and deterministic.** Both inputs crash `main` at `a7fccad7` and
+  `v0.13.3` on a `debug_assert!` in `cells_vec_mut`, fixed as 213.C8.
+
+**Ruling (maintainer, 2026-12-22).** The earlier triage's clean replays were wrong, and a saved
+backtrace would have identified the crash at once. The process-global-counters theory is
+withdrawn, and with it the "make inputs independent" step; the task keeps the per-worker crash
+logs and the replay of new findings.
+
+**Proposed approach.**
+
+1. **Collect worker output.** Give each fork worker's output a collected location, or run the
+   workers so their output reaches the job log. Upload it with the findings artifact.
+2. **Replay new findings immediately.** After the run, replay each new finding in stop mode
+   (no fork) and put the panic and backtrace in the findings issue. When a replay does not
+   crash, say so in the issue.
+
+**Open questions (decide at activation).**
+
+- Whether the replay step runs in the nightly job, or as a job triggered by its findings.
+
+**Verification.** A deliberately crashing test target, run with the nightly's flags in CI or
+locally, produces an issue body containing the panic message and a backtrace. A finding whose
+replay does not crash is reported as not reproducing.
+
+Decomposed at activation.
+
+---
+
+## Task 218 — Shell Tests Isolated From the Host's /etc (v0.13.4; activated 2026-12-22)
+
+**Goal.** Every test that starts a real bash, zsh or fish gets the same result whatever the
+build host's system startup files (`/etc/bashrc`, `/etc/profile`, `/etc/zshenv`,
+`/etc/fish/...`) do. Test infrastructure only: no product change, no changelog fragment (the
+PR carries `no-changelog`). Approved by the maintainer on 2026-12-22; Lane F, after 217.
+
+**Evidence.** fredsystems/nixos PR #3426 bumps the freminal flake input to `a7fccad7`. Its
+Darwin CI builds the freminal package with `doCheck` on two self-hosted nix-darwin Macs, and
+on both, in both attempts, `marker_tests::bash_underscore_command_gets_c_and_its_exit_status`
+fails: `bash: _build: command not found`, `D;127` instead of `D;3`. It passes in freminal's own
+CI, `Nix package macos-latest` included.
+
+**Root cause (confirmed).**
+
+1. nixpkgs builds bash with `SYS_BASHRC="/etc/bashrc"`. An interactive bash started with
+   `--rcfile` reads `/etc/bashrc` first (strace of nixpkgs bash 5.3: `/etc/bashrc`, then the
+   rcfile). The file is the compile-time `SYS_BASHRC` build option, which the upstream manual
+   does not document (`/etc/bash.bashrc` on Debian); bash skips it under `--norc`, in POSIX
+   mode, and when invoked as `sh`.
+2. Nix builds on macOS have no filesystem sandbox by default, so the host's `/etc` is visible.
+3. nix-darwin's `/etc/bashrc` sources its set-environment, which assigns `PATH`, dropping the
+   `<tmp>/bin` that `run_interactive_bash` prepended through the environment.
+4. GitHub's macOS image has Apple's `/etc/bashrc`, which leaves `PATH` alone; Linux builds are
+   sandboxed and have no host `/etc`.
+5. The other marker tests run builtins (`false`), which need no `PATH`.
+
+**Reproduced on Linux (activation, 2026-12-22).** NixOS's `/etc/bashrc` and `/etc/zshenv`
+source set-environment only when `__NIXOS_SET_ENVIRONMENT_DONE` (and `__ETC_PROFILE_DONE`) are
+unset; a desktop session sets them, a build does not. Running
+`env -u __NIXOS_SET_ENVIRONMENT_DONE -u __ETC_PROFILE_DONE -u __ETC_BASHRC_SOURCED -u
+__ETC_ZSHENV_SOURCED cargo nextest run -p freminal shell_integration` on `39a4d1f0` fails the
+same bash test with the same output, **and six zsh `sudo_wrapper_tests`** (the fake `sudo` on
+`PATH` is lost): `zsh_scan_is_independent_of_ksh_arrays`, `commands_get_preserve_env`,
+`edit_invocations_are_left_unchanged`, `feature_list_is_matched_by_whole_item`,
+`feature_absent_leaves_sudo_alone`, `no_terminfo_means_no_wrapper`. They pass on the nix-darwin
+builders only because the package build has no zsh (skipped); a nix-darwin developer running
+`cargo xtask test` would hit them. zsh reads `/etc/zshenv` even under `-f` (zsh manual,
+"Startup/Shutdown Files": "Commands are first read from /etc/zshenv; this cannot be
+overridden"; `NO_RCS` and `NO_GLOBAL_RCS` act only on the files after it).
+
+### Audit (2026-12-22; final against `68871e8e`)
+
+| Test (helper)                                    | Startup files it reads                        | Depends on                      | Fix                              |
+| ------------------------------------------------ | --------------------------------------------- | ------------------------------- | -------------------------------- |
+| `marker_tests` bash, `run_interactive_bash`      | system bashrc (`SYS_BASHRC`), then `--rcfile` | `PATH` (`_build`), prompt state | rcfile sets `PATH`, resets state |
+| `marker_tests` bash, `run_shell`, `bash_has_ps0` | `$BASH_ENV` only (`--norc -c`), removed       | builtins only                   | none                             |
+| `marker_tests` zsh, `run_shell`                  | global zshenv (`-f -c`)                       | builtins and functions only     | none; comment says why           |
+| `marker_tests` fish, `run_shell`                 | none (`--no-config`)                          | builtins only                   | none                             |
+| `sudo_wrapper_tests` bash, `run_sudo_with_host`  | `$BASH_ENV` only, now removed                 | `PATH` (fake `sudo`)            | env isolation, `PATH` in `-c`    |
+| `sudo_wrapper_tests` zsh, `run_sudo_with_host`   | global zshenv (`-f -c`)                       | `PATH` (fake `sudo`)            | `PATH` set first in `-c`         |
+| `sudo_wrapper_tests` fish, `run_sudo_with_host`  | none (`--no-config`)                          | `PATH` (fake `sudo`)            | `PATH` set first (uniformity)    |
+| `pty.rs` `run_terminal` tests (`shell: None`)    | none: they run `/bin/sh -c`, non-interactive  | inherited `PATH` for coreutils  | none                             |
+| `pane_teardown.rs` `/bin/sh -c` panes            | none                                          | —                               | none                             |
+| `pane_teardown.rs` `bash --norc --noprofile -i`  | none                                          | the test's own typed prompt     | none                             |
+
+zsh options a global zshenv sets (for example `KSH_ARRAYS`, `NO_UNSET`) persist under `-f`. The
+integration's functions run under `emulate -L zsh`, and no zsh test today depends on an option
+its top-level `setopt PROMPT_SUBST` line could meet; a test that does must reset it in its `-c`
+command, as the sudo helper does for `PATH`.
+
+**Maintainer ruling.**
+
+- **R218.1 — freminal's injected bash reads no system startup file (product).** freminal
+  starts bash as `bash --posix` with `ENV=freminal-init.bash` (`pty.rs`, around line 857). In
+  POSIX mode an interactive bash reads only `$ENV` (bash manual, "Bash Startup Files": "No other
+  startup files are read"). The script then sources `~/.bash_profile` / `~/.bash_login` /
+  `~/.profile` (login) or `~/.bashrc`, but never `/etc/profile` or `/etc/bashrc` /
+  `/etc/bash.bashrc`. strace on activation: `bash --posix -i` and `bash --posix -l -i` with
+  `ENV` set open only the `ENV` file; `bash --rcfile f -i` opens `/etc/bashrc`, `/etc/profile`,
+  `/etc/bashrc`, then `f`. So under freminal, bash users lose whatever their system's
+  interactive init does (on NixOS and nix-darwin: `programs.bash.*` init, completion, the
+  set-environment fallback; on Fedora: `/etc/profile.d` for non-login shells) unless their own
+  dot files source it. zsh (`ZDOTDIR`) and fish (`XDG_DATA_DIRS`) injection keep the system
+  files. Not recorded in `DESIGN_DECISIONS.md`. *Why it blocks this task:* if the script is
+  changed to source the system files itself, the marker tests that source the script would read
+  the host's `/etc/bashrc` inside the integration, after the rcfile's own setup, and 218.1's
+  design (set `PATH` in the rcfile before sourcing) would no longer isolate them. *Options:*
+  (a) keep the behaviour, record it as a decision, and Task 218 proceeds as decomposed below;
+  (b) a product task (Lane E, after 181) makes the script mimic bash's system-file order, and
+  Task 218's helpers gain a way to point that step at a fake system file; (c) (b) first, then
+  218. **Ruled (maintainer, 2026-12-22): (b).** Task 218 proceeds as decomposed, and 218.3's
+  hook is designed so a later task can point the integration's own system-file step at the
+  same fake file. The product change is Task 219 (Lane E, after 181).
+
+### Subtasks (Task 218)
+
+Each subtask: action class IMPLEMENTATION; scope limited to the files named; no product code
+(`shell-integration/`, non-test Rust); verification `cargo xtask test`, `cargo clippy
+--workspace --all-targets --all-features -- -D warnings`, `cargo machete`; stop after
+verification, no commit (the task lead commits).
+
+- **218.1 — `run_interactive_bash` sets `PATH` itself.** *Scope:*
+  `freminal/src/shell_integration/marker_tests.rs`. *Change:* the rcfile assigns `PATH` (the
+  fixture `bin` first, then the test process's `PATH`, quoted) before sourcing the integration,
+  so nothing `/etc/bashrc` did can remove it. `_build` is still found through `PATH`, never by
+  absolute path; no assertion changes. *Deliverable:* the diff and the 218.3 check passing.
+- **218.2 — Audit and fix the other real-shell tests.** *Scope:* `marker_tests.rs`,
+  `sudo_wrapper_tests.rs`, and test modules in `freminal-terminal-emulator/src/io/pty.rs` and
+  `pane_teardown.rs` (test code only). *Change:* finish the table above (the `pty.rs`
+  `shell: None` tests; fish `--no-config` confirmed against fish's documentation). zsh: the
+  `-c` command assigns `PATH` first, since `/etc/zshenv` cannot be skipped (cite the zsh
+  manual). fish: keep `--no-config` and cite fish's documentation. Bash `--norc` helpers need
+  nothing. Any other variable a startup file sets that a test depends on is reset the same
+  way. No assertion changes. *Deliverable:* the completed table in this section and the diff.
+- **218.3 — Regression check that runs in `cargo xtask test`.** *Scope:* the two test modules
+  above. *Mechanism (R218.1):* the helpers take a host-startup snippet, written to a file under
+  the test's temporary directory (one fake system file per shell) and sourced where the host's
+  file runs; the path is exposed so Task 219 can hand the same file to the integration's
+  system-file step. It runs: the first lines of the bash rcfile (where `/etc/bashrc` has just finished)
+  and the start of the zsh and fish `-c` command (after `/etc/zshenv`). A test per helper runs
+  a prologue that does what nix-darwin's set-environment does (`PATH` reset to a directory
+  without the fixtures) and asserts the normal result. It fails on `39a4d1f0` (`_build` and the
+  fake `sudo` not found) and passes after 218.1–218.2; it needs no namespace, root or extra
+  tool, so it runs in the Nix build and on every CI platform. A real-`/etc` check was
+  considered: `unshare` and `bwrap` are not in the dev shells (`flake-dev-shell-discipline`),
+  unprivileged user namespaces are restricted on Ubuntu 24.04 runners, and Darwin has none; the
+  NixOS guard reproduction above is host-specific. *Deliverable:* the tests and their recorded
+  failure on the pre-fix code.
+- **218.4 — Record.** *Scope:* this section and Task 145's. A Done note here; in Task 145's
+  section, a line that its test-hermeticity follow-up is Task 218.
+
+### Done (Task 218)
+
+- **218.1–218.3** in `87e94b7a`, review fixes in `68871e8e`. The interactive bash rcfile merges
+  stderr, runs the fake host file, sets `PATH`, then clears `PROMPT_COMMAND`, `PS0`, the DEBUG,
+  ERR and RETURN traps, `nounset`, `errexit`, `functrace`, `errtrace`, `posix`, `extdebug` and
+  aliases. The sudo helper sets `PATH` first in every shell's `-c` command and, like the marker
+  helpers, strips `BASH_ENV`, `ENV`, `POSIXLY_CORRECT`, `SHELLOPTS` and exported `BASH_FUNC_*`
+  functions. The shared helpers live in `freminal/src/shell_integration/test_shells.rs`;
+  `HostStartup::path` gives Task 219 the fake system file's path. `run_shell` has no host hook:
+  its tests run only builtins (see the table).
+- **Regression checks** (`bash_underscore_command_is_found_after_the_host_file_resets_path`,
+  `bash_host_prompt_state_does_not_leak_into_the_session`,
+  `wrapper_finds_sudo_after_the_host_file_resets_path`). Each fix reverted on its own makes one
+  fail: `PATH` gives `_build: command not found` / `D;127`; the sudo `PATH` line gives "command
+  not found: sudo" on bash, zsh and fish; each of `PROMPT_COMMAND`, `PS0`, the DEBUG and ERR
+  traps, `nounset`, `errexit` and the aliases shows its leak; `functrace` shows stray `C`
+  markers when both its reset and `shopt -u extdebug` (which also clears it) are removed.
+- **Verification.** The NixOS real-`/etc` reproduction passes (40/40), also with a hostile
+  `BASH_ENV` and an exported `BASH_FUNC_printf%%`; `cargo xtask test` 17884/17884; clippy,
+  `cargo machete`, fmt, `cargo xtask check-macos` and `nix build .#freminal` pass.
+
+### Cleanup entries (Task 218)
+
+- **218.C1 — A user `set -o functrace` (or `extdebug`) before the hooks breaks bash markers
+  (product).** *Surface:* the adversarial review of 218.3. With `functrace` on when the
+  integration installs its DEBUG trap, the trap fires inside functions and `PROMPT_COMMAND`
+  entries and emits stray `C` markers (observed: `C`, `A`, `B`, `D;3`, `C`, …). A user's
+  `~/.bashrc` (sourced by the script before the hooks) is enough. *Impact:* broken command
+  blocks for bash users with `set -T` or `extdebug`. *Approach:* the trap handler ignores
+  calls from inside functions (`FUNCNAME` depth), or the script records and clears `functrace`
+  around its own hooks; decide at activation. *Verification:* a marker test with `set -T` and
+  one with `shopt -s extdebug` before the hooks; the markers match a bare bash's.
+  *Scheduled:* Task 219 (Lane E, the same script's startup), as a subtask added at activation.
+
+### Review findings (Task 218)
+
+- **Spec review (`87e94b7a`).** R1 (system bashrc is a build option, not in the manual), R2
+  (`bash -c` reads `BASH_ENV`), R3 (fish variant hypothetical), R4 (broader reset, visible reset
+  errors), R5 (distro claim), R6 ("global zshenv") fixed in `68871e8e` and this section; R7 (zsh
+  option leakage) recorded under the table above.
+- **Adversarial review (`87e94b7a`).** R1 (sudo helper env isolation) and R5 (`BASH_FUNC_*`)
+  fixed in `68871e8e`; R2 (shell options) fixed there, its `functrace` part recorded as 218.C1;
+  R3 (`run_shell` host hook could not fail) resolved by removing it; R4 (records) this section;
+  R6 (`var_os`) and R7 (empty `PATH` component comment) fixed in `68871e8e`.
+- **Final branch review (`0f58d2c4`).** No blocking or should-fix findings; every earlier
+  disposition re-verified by removing each reset in turn. Nits R1 (POSIX mode in the rcfile
+  comment), R2 (218.C1 verification clause) and R3 (Lane F order wording) fixed in the
+  following commit.
+- **PR #694 review (CodeRabbit 5019473402).** `HostStartup::install` substituted the host-etc
+  directory unquoted, so a space in the temporary path turned the `PATH` reset into a
+  one-command assignment (bash, zsh) or two list items (fish). Fixed in the PR #694 fix round:
+  the directory and the `source` line are quoted per shell (fish's single quotes also escape
+  `\\` and `\'`), with a test using a directory holding a space, a quote and two backslashes;
+  it fails unquoted on all three shells and with bash-style quoting on fish.
+
+**Verification (task).** As above, plus `cargo xtask check-macos` and `nix build .#freminal`
+(the sandboxed test suite); the NixOS guard reproduction passes; a spec review (bash, zsh and
+fish startup-file semantics) and an adversarial review, findings fixed or scheduled as
+`218.C<n>`.
+
+---
+
+## Task 219 — Bash Integration Reads the System Startup Files (stub, v0.13.4)
+
+**Goal.** With shell integration on, bash reads the system interactive and login startup files
+that the same bash would read without freminal.
+
+**Evidence (Task 218 activation, R218.1).** freminal starts bash as `bash --posix` with
+`ENV=freminal-init.bash`. In POSIX mode an interactive bash reads only `$ENV` (bash manual,
+"Bash Startup Files"), and the script sources only the user's dot files. strace of nixpkgs bash
+5.3: `bash --posix -i` and `bash --posix -l -i` with `ENV` set open only the `ENV` file;
+`bash --rcfile f -i` opens `/etc/bashrc`, `/etc/profile` (from NixOS's `/etc/bashrc`), then `f`.
+zsh and fish injection keep the system files.
+
+**Rule.** Determine the files from the bash manual and the distributions' bash builds, under
+the clean-room rule (`freminal-shell-integration`): kitty's and Ghostty's GPL bash scripts are
+not read.
+
+**Open questions (decide at activation).**
+
+- Which files the user's bash itself reads. `SYS_BASHRC` is a compile-time setting and
+  distributions differ: `/etc/bash.bashrc` on Debian, `/etc/bashrc` on Fedora and NixOS, and
+  Fedora's skeleton `~/.bashrc` sources `/etc/bashrc` itself, so it could run twice.
+- Login versus non-login: `/etc/profile` for a login shell, the system bashrc for an
+  interactive non-login one.
+- Avoiding double sourcing, both with dot files that source the system file and with system
+  files that guard themselves.
+
+**Also at activation.** Cleanup entry 218.C1 (a user's `functrace` or `extdebug` breaks the
+bash markers) is added as a subtask: it lives in the same script's startup.
+
+**Depends on.** Task 218's host-startup hook (218.3): the marker tests point the
+integration's system-file step at the fake file, so they stay hermetic. Shell-script edits
+follow `freminal-shell-integration` (all three shells considered, version marker bumped); a
+user-visible change, so a changelog fragment.
+
+Decomposed at activation.
+
+---
+
+## Task 220 — Line-Size Controls With Left/Right Margins (stub, v0.13.4)
+
+**Goal.** `ESC#3`, `ESC#4`, `ESC#5` and `ESC#6` do nothing while left/right margin mode
+(DECLRMM, `?69`) is set, as in xterm. Added on 2026-12-22 by maintainer ruling R194.9, from
+Task 194's cleanup entry 194.C5. Lane A, after 193.
+
+**Problem.** xterm's `xterm_DECDHL`, `xterm_DECSWL` and `xterm_DECDWL` (`doublechr.c`) all go
+through `repaint_line`, which changes nothing when `IsLeftRightMode(xw)` is true. freminal's
+`Buffer::set_cursor_line_width` changes the line's size under DECLRMM too. The double-size
+line with margins behaviour Task 194 ported from xterm's `dotext` (213.C6, 194.5) stays
+reachable either way, through a line made double before DECLRMM was set.
+
+**Scope.** `set_cursor_line_width` (`freminal-buffer/src/buffer/cursor.rs`) or the handler arm
+for the four controls; the `esc-decdwl`, `esc-decdhl-top`, `esc-decdhl-bottom` and
+`esc-decswl` entries under `docs/vt/sequences/`; a changelog fragment; tests, vttest goldens
+and fuzz seeds (`fuzz/seeds/terminal_state/decdwl_bottom_row_with_margins`, the `multicell_ops`
+line-width op under `?69`) that make a line double under DECLRMM.
+
+**Open at activation.** Whether any golden or seed changes meaning, and whether the
+`multicell_ops` oracle needs a rule for it.
+
+**Verification.** A test per control under DECLRMM, each failing first; the existing
+double-size tests that set the size before DECLRMM unchanged.
 
 Decomposed at activation.
 

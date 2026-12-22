@@ -295,7 +295,7 @@ mod tests {
     fn non_product_changes_need_no_fragment() {
         let changes = [
             (Modified, "xtask/src/main.rs"),
-            (Added, "Documents/PLAN_VERSION_130_2.md"),
+            (Added, "Documents/PLAN_VERSION_999_9.md"),
             (Modified, ".github/workflows/ci.yml"),
             (Modified, "freminal/Cargo.toml"),
             (Modified, "README.md"),

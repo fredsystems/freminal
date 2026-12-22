@@ -4,8 +4,18 @@ name = "Horizontal Tab"
 syntax = "HT (0x09)"
 status = "done"
 summary = "Advances the cursor to the next tab stop."
+description = '''
+Leaves a pending wrap in place: the next printed character still wraps first. Tabs search from the
+cursor column, so a cursor on the last column has no stop after it. With DECLRMM on they stop at
+the right margin, and a cursor right of the margin moves back to it; otherwise they stop at the
+last column (the last column of the line on a double-width line).
+'''
 internal_notes = """Default spacing is every 8 columns; full tab-stop
-infrastructure (set/clear/list) backs it."""
+infrastructure (set/clear/list) backs it.
+
+xterm `TabToNextStop` and `TabNext` (`tabs.c`): the search starts at the cursor column, the limit
+is `LineMaxCol` (halved on a double-width line) or the right margin under DECLRMM, and `ResetWrap`
+is not called."""
 
 [[reference]]
 source = "ecma-48"

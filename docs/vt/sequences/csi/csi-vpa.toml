@@ -4,10 +4,16 @@ name = "Vertical Position Absolute"
 syntax = "CSI Ps d"
 status = "done"
 summary = "Moves the cursor to row Ps in the current column."
+description = '''
+Clears a pending wrap: the next printed character is written where the cursor is, with no wrap
+first.
+'''
 example = 'printf "\e[5d"'
 internal_notes = '''
 COVERAGE: "Move cursor to row n". `csi_commands/vpa.rs`: Ps is 1-based;
 default (omitted or 0) means row 1.
+
+xterm `CursorSet` (`cursor.c`) calls `ResetWrap`.
 '''
 
 [[reference]]

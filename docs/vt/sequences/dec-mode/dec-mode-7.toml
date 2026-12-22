@@ -5,14 +5,39 @@ name = "Autowrap Mode"
 syntax = "CSI ? 7 h"
 status = "done"
 summary = "Wraps text to the next line automatically when the cursor reaches the right margin."
+description = '''
+The cursor stays on the last column when a print fills a line, and a wrap is pending: the next
+printed character wraps first. This holds with the mode off too; there the next print clears the
+pending wrap and writes at the cursor's own column instead, which is the last column unless a
+backspace, a back tab or a restored cursor left the wrap pending on an inner one; from there the
+print overwrites that column and the cursor moves on. The cursor is drawn on the last column and a
+cursor position report names that column. A glyph wider than the whole line that arrives on a
+pending wrap is dropped without wrapping, as kitty does (xterm takes the wrap first). A resize
+always clears a pending wrap: the cursor goes to the position after the last cell written, clamped
+to the new last column, so a line that now fills the width has its last character overwritten by
+the next print, as in kitty. The same holds on the alternate screen, which clips instead of
+reflowing. A cursor that is not on a pending wrap and sits at or past the end of its line (on a
+double-width line, past the halved last column) has no room: the text is dropped without
+wrapping, because only a pending wrap wraps.
+'''
 internal_notes = """
 Implemented (`Decawm` enum). With auto-wrap off, text that does not fit overwrites the last
 column: each cluster is drawn at the last column, the cursor stays pending-wrap, and a cluster
 wider than the whole line is dropped. DECLRMM margins and DECDWL/DECDHL halving apply as with
 auto-wrap on (Task 134.11). With auto-wrap on, a wrap at the bottom of a scroll region that
 shifts whole rows records the wrap on the exposed bottom row, so the two rows are one logical
-line for reverse-wrap and reflow; a column-confined scroll or a one-row screen does not
-(Task 177.4; see `?45`).
+line for reverse-wrap and reflow; a scroll confined to margins narrower than the screen does not,
+and neither does a one-row region on the alternate screen or a one-row screen with margins
+narrower than the screen (Task 177.4; see `?45`). With the cursor outside narrower margins the
+wrap is a cursor down that stops at the bottom margin, so nothing scrolls: on the bottom margin
+the text continues on the same row at the left margin, and above it the cursor moves down one
+row and the text continues on that row at the left margin.
+
+xterm `dotext` and `WrapLine` (`charproc.c`) set and consume the flag (`do_wrap`); a print that
+reaches the line's last column sets it, with DECAWM on or off. With the mode off `dotext` clears
+the flag without calling `WrapLine` and writes at `cur_col`; when `width_available <= 0` it
+breaks out and writes nothing, without wrapping. The wrap column halves on a double-
+width line and follows `LineMaxCol` and the right margin (see DECSLRM).
 """
 
 [[reference]]

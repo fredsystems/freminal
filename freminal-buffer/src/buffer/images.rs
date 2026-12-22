@@ -1981,7 +1981,11 @@ impl Buffer {
 
         let display_cols = usize::value_from(size.cols).unwrap_or(usize::MAX);
         let display_rows = usize::value_from(size.rows).unwrap_or(usize::MAX);
-        let start_col = self.cursor.pos.x;
+        // Where the cursor was, wrap state included, for a placement that does
+        // not move it.
+        let cursor_before = (self.cursor.pos.x, self.wrap_state);
+        // A cursor holding a pending wrap has no column left on its line.
+        let start_col = self.next_write_column();
 
         // Clamp display_cols to not exceed terminal width.
         let effective_cols = display_cols.min(self.width.saturating_sub(start_col));
@@ -2067,10 +2071,16 @@ impl Buffer {
             PlacementCursor::AfterRectangle => {
                 let x_end = start_col.saturating_add(display_cols);
                 self.cursor.pos.x = if x_end >= self.width { 0 } else { x_end };
+                self.settle_wrap();
             }
             PlacementCursor::BelowImage | PlacementCursor::Unmoved => {}
             PlacementCursor::RestoreAfterPlacing => {
+                // The row follows the placement's origin (placement may have
+                // scrolled it); the column and the wrap state are exactly what
+                // they were, so a pending wrap and an inner pending column
+                // stay as they were.
                 self.restore_cursor_to_cell(origin_row, start_col);
+                (self.cursor.pos.x, self.wrap_state) = cursor_before;
             }
         }
 
@@ -2283,6 +2293,7 @@ impl Buffer {
             self.cursor.pos.y = self.rows.len().saturating_sub(1);
         }
         self.cursor.pos.x = 0;
+        self.settle_wrap();
         current_offset
     }
 

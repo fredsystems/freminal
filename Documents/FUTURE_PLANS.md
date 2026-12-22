@@ -261,8 +261,6 @@ interactive-only, and remain `Full`.
 - "Close Other Panes" button (closes only panes without a running command) on the tab/window
   close dialog.
 - Optional auto-confirm timer; show the real command text (needs `CommandBlock` to capture it).
-- `[close_guard] guard_app_quit` has no code path (Quit closes only the focused window): remove
-  the option or implement a multi-window quit.
 - Cross-tab/cross-window broadcast with explicit pane selection; notification batching; command
   history search across panes.
 
@@ -403,7 +401,7 @@ pass).
 
 ### B.22 — Escape-Sequence Examples Rendered by the Emulator
 
-Deferred from Task 19 (R19.19). Feed each escape-sequence entry's example to a headless
+Deferred from Task 19. Feed each escape-sequence entry's example to a headless
 `TerminalEmulator`, turn the resulting snapshot into HTML, and export it in the `site-data`
 bundle, so each example on freminal.com shows exactly what freminal draws. **Trigger:** the
 website is live and the text examples prove insufficient. **Scope:** Medium (a snapshot-to-HTML
@@ -444,7 +442,7 @@ dependency).
 
 ### B.25 — Font Fallback Lookup Miss About 8–12% Slower (cause unknown)
 
-**Severity: Low** | **Reference: Task 178.C2**
+**Severity: Low** | **Reference: Task 178 (`DESIGN_DECISIONS.md`, "System Font Fallback")**
 
 After the last Task 178 commits (the uniform-ASCII Settings font picker), the
 `fallback_index/lookup/miss` row of `freminal/benches/font_fallback_bench.rs` measured +12.1% and
@@ -463,7 +461,7 @@ counts before and after (equal counts mean layout, not code) before changing any
 
 ### B.26 — A Resize After a Maximise in the Same Drain Keeps the Old Size
 
-**Severity: Low** | **Reference: Task 183.C12**
+**Severity: Low** | **Reference: Task 183 (`DESIGN_DECISIONS.md`, "Escape-Sequence Reference as Data")**
 
 When one frame's window-manipulation drain holds a maximise or fullscreen request (XTWINOPS)
 followed by a resize that omits an axis, the omitted axis resolves from the last queued resize,
@@ -478,7 +476,7 @@ it. **Scope:** Small to Medium (a deferred-resize state in the window-command dr
 
 ### B.27 — `config.json` Embeds a Website URL Path
 
-**Severity: Low** | **Reference: Task 19.C16**
+**Severity: Low** | **Reference: Task 19 (`DESIGN_DECISIONS.md`, "Website and the Site-Data Bundle")**
 
 The `site-data` `config.json` keybindings section description embeds the site path
 `/docs/keybindings/` (`KEYBINDINGS_POINTER` in `xtask/src/site_data/config.rs`), tying
@@ -561,6 +559,115 @@ retried. **Scope:** Small.
 
 ---
 
+### B.32 — Flood and Full-Redraw Residuals
+
+**Severity: Low** | **Reference: Tasks 162, 163, 174 (`DESIGN_DECISIONS.md`, "Full-Redraw Shaping
+and Flood Cost")**
+
+Measured candidates that fell under the 5% bar, kept so they are not re-discovered from scratch:
+
+- colour-agnostic shaping runs (split runs on face and ligature properties only, not colour); it
+  was conditional on a full btop-like redraw staying above about 1.5 ms, and it fell to about
+  1.0 ms. Needs a read-only study first: a ligature that spans a colour change is the risk;
+- pooling flatten-cache entries at eviction, and keeping one output vector across reads (2–3.5% and
+  under 3% of the flood bench, next to the layout-sensitive parser);
+- under an unpaced flood the GUI thread uses more CPU than v0.13.1's (31–62 against 22–43 ms/s),
+  unattributed;
+- the unpaced flood ceiling is set by the reader (about 841,000 reads/s of about 30 bytes), a
+  read-size question.
+
+**Trigger:** a window profile (not a bench) showing one of these at 5% or more, or a user report of
+flood or redraw cost. **Scope:** Small to Medium per item, each gated on the parity harness.
+
+---
+
+### B.33 — Fuzz Targets Deferred by the Coverage Review
+
+**Severity: Low** | **Reference: Task 165 (`DESIGN_DECISIONS.md`, "Security Tooling", "Nightly time,
+reach and heat")**
+
+- an icon-decode target for `freminal-notify` (needs a visibility seam in that crate and pulls
+  `zbus` into the fuzz build): with the next `freminal-notify` change;
+- colour-spec and Unicode differential targets: with the next change to that code;
+- a variant with a bounded reply-queue byte budget: at the next nightly retune.
+
+**Trigger:** as listed per item. **Scope:** Small per target (`freminal-fuzz-coverage`).
+
+---
+
+### B.34 — Generate the Home Manager Module's Options From the Schema
+
+**Severity: Low** | **Reference: Task 19**
+
+`nix/home-manager-module.nix` mirrors the configuration options by hand, while the website's
+configuration reference is generated from `Config`'s JSON schema. Generating the module's option
+list from the same schema would stop the two drifting. **Trigger:** a config option missed in the
+module. **Scope:** Medium (a generator in xtask, plus a check that the committed module is current).
+
+---
+
+### B.35 — CAN and SUB Do Not Cancel a CSI
+
+**Severity: Low** | **Reference: Task 170**
+
+The parser's CSI state executes CAN and SUB as C0 controls and continues the sequence; the DEC
+VT100/VT500 behaviour, and xterm's, is that they abort a control sequence in progress (OSC, DCS,
+APC and VT52 already cancel). The escape-sequence data (`docs/vt/sequences/c0/c0-can.toml`,
+`c0-sub.toml`) states that they cancel, which is false for CSI until this is fixed; correcting
+those entries to `partial` is the first step, ahead of the parser fix. **Approach:**
+confirm the exact semantics in the VT510 / DEC STD 070 text (including whether SUB shows the error
+character), then abort to ground, with parser tests, `fuzz-replay` and the parser benchmark gate;
+correct the two data entries in the same change. **Trigger:** the next parser-conformance task.
+**Scope:** Small.
+
+---
+
+### B.36 — GUI-Originated Changes Are Missing From Recordings
+
+**Severity: Low** | **Reference: Task 170**
+
+Reset Terminal and Clear Scrollback change emulator state on the PTY thread with no FREC event, so
+a recording that spans either no longer explains the screen that follows. **Approach:** a FREC event
+for each (or one "user action" event), emitted where the consumer handles them as `PaneResize` is,
+with `FREC_FORMAT.md` and `sequence_decoder.py` updated. **Trigger:** v0.14.0 activation, or Task
+210's format change if it lands first. **Scope:** Small (a format change).
+
+---
+
+### B.37 — Mouse Reporting Edge Cases
+
+**Severity: Low** | **Reference: Tasks 97, 170**
+
+- A press on chrome that opens no overlay (a toast, an empty part of the menu bar), released inside
+  the terminal, sends the application a release with no press. Candidate fix: track per pane which
+  presses were reported and report a release only for those. Needs a maintainer ruling on whether
+  that is wanted.
+- Under all-motion tracking with SGR encoding, motion with no button held is sent as
+  `CSI < 32 ; x ; y m`; xterm is believed to send `CSI < 35 ; x ; y M` (button 3 plus the motion
+  bit). Check xterm's ctlseqs and source first, then a failing test and the fix if it differs.
+- A held pane (child exited) that ignores Reset Terminal gives only a debug log. Needs a
+  maintainer ruling on whether a toast (`freminal-toast-options`) is wanted.
+
+**Trigger:** the next mouse-protocol or input task. **Scope:** Small per item.
+
+---
+
+### B.38 — Manual Checks Never Recorded
+
+**Severity: Low** | **Reference: Tasks 160, 161, 178, 179**
+
+- The Settings font picker lists `Caskaydia Cove Nerd Font` (the non-Mono variant) on Linux.
+- The first `wayland`-flagged coverage upload: dispatch `wayland-test.yml` with `--coverage` and
+  confirm Codecov shows the Wayland guest covered.
+- On macOS and Windows, a middle click does nothing and logs no error (PRIMARY is inert there); run
+  with B.28 and Task 212's macOS session.
+- GNOME and KDE rows of the clipboard and PRIMARY checklists in `PROFILING.md`, including that a copy
+  the compositor rejects is not kept.
+
+**Trigger:** the next session on each platform. **Scope:** Small (manual runs).
+
+---
+
 ### B.39 — Semantic-Prompts Fresh-Line (OSC 133 `L`, and on `A` / `N`)
 
 **Severity: Low** | **Reference: Task 145.C4 (R145.8)**
@@ -573,6 +680,39 @@ shell integration (freminal's own included, for example after zsh's `PROMPT_SP` 
 kept out of Task 145. **Trigger:** a user report of a prompt starting mid-line, or the next
 shell-integration task. **Scope:** Small (handler arms, stream tests, the `osc-133-a`/`-l`
 entries), plus a manual check in all three shells.
+
+---
+
+### B.40 — Move Cells in Place in the Column-Confined Scroll
+
+**Severity: Low** | **Reference: Task 213 (cleanup entry 213.C3)**
+
+A scroll confined to DECLRMM left/right margins narrower than the screen (SU, SD, IL, DL, LF/IND
+and RI at the region edge, an autowrap at the region bottom) goes through
+`Buffer::copy_margin_columns` (`freminal-buffer/src/buffer/scroll.rs`), which collects each
+row's margin cells into a new `Vec<Cell>` before writing them back: about 180 instructions per
+cell moved, a third of it building the vectors. A whole-row scroll moves row pointers instead.
+Since Task 213 a full-screen region with partial margins also takes this path, as xterm's
+`scrollInMargins` does, where it used to push a row into the scrollback (wrongly).
+
+Measured with callgrind on a 100×30 screen with margins 2–99, against `main` at `a7f8e091`
+(each figure is the mode's whole count divided by its operations, so it includes the cursor
+moves and text around them):
+
+- LF at the bottom of the full-screen region: about 2.7 k instructions per line feed before
+  (the wrong row push), about 540 k after (2,940 cells moved).
+- Autowrap at the bottom of the same region (ten characters written across it): about 12 k
+  per wrap before, about 547 k after.
+- SU by 2 in a 21-row region: about 378 k per SU, unchanged by Task 213.
+
+**Approach:** move each row's margin cells in place (a copy within the destination row from the
+source row, or a rotate for a single row) without collecting them, keeping the straddler
+blanking and the placement handling exactly as they are. **Trigger:** a program that uses
+DECLRMM with narrower margins showing scroll cost in a profile, or the next pass over the
+scroll primitives. **Scope:** Small (`copy_margin_columns` and its callers; no behaviour change,
+verified by the existing confinement tests, the `bench_region_scroll_declrmm` group and the
+callgrind modes `su_m`, `sd_m`, `il_m`, `dl_m` and `lf_full_mi`, the line feed with the cursor
+inside the margins; `lf_full_m` starts outside them, does not scroll, and is only a control).
 
 ---
 

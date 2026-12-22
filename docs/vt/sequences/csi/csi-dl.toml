@@ -5,19 +5,31 @@ syntax = "CSI Ps M"
 status = "done"
 summary = "Deletes Ps lines at the cursor, shifting the rows below up."
 description = '''
-New whole-row blanks use default attributes (not BCE, matching kitty).
-With DECLRMM on, the column-confined fill takes only the current
-background. With DECLRMM on, nothing happens while the cursor is outside the
+New whole-line blanks use default attributes (not BCE, matching kitty).
+With DECLRMM on and the left and right margins narrower than the screen, only
+the cells between the margins move, the blanks take the current background,
+and a wide character crossing a margin is cleared, both halves, on every line
+the delete touches; with the margins at the full width, or DECLRMM off, whole
+lines move. With DECLRMM on, nothing happens while the cursor is outside the
 left and right margins. Otherwise the cursor moves to the left margin (the
-first column when no margins are set). When left and right margins are set, a
-wide character crossing a margin is cleared, both halves, on every line the
-delete touches.
+first column when no margins are set). On the bottom row of the scroll region
+there is nothing to shift, so the row is cleared (just the cells between the
+margins when they are narrower than the screen), as xterm does; sixel and
+iTerm2 images over the cleared cells are removed.
+
+Clears a pending wrap: the next printed character is written where the cursor is, with no wrap
+first. The cursor also moves to the left margin.
 '''
 example = 'printf "\e[2M"'
 internal_notes = '''
 COVERAGE: "Deletes n lines at cursor position. New whole-row blanks use
-default attributes (not BCE: deliberate, kitty parity). With DECLRMM on,
-the column-confined fill takes the current background only".
+default attributes (not BCE: deliberate, kitty parity). The margin-confined
+fill takes the current background only". The path is picked by
+`declrmm_margins_are_partial()` (DECLRMM on and the margins narrower than the
+screen), as xterm picks `scroll_full_line` in `DeleteLine`. On the region's
+bottom row the slice primitives clear the one-row slice (xterm
+`ScrnInsertLine`/`ScrnDeleteLine` clear the amount before moving the lines
+between).
 
 `Buffer::delete_lines` returns before touching placements, blocks or cells when
 the cursor column is outside the margins (VT510 DL.html: "DL has no effect
@@ -26,13 +38,15 @@ the region and the column in the margins). When it acts the cursor goes to the
 left margin: ECMA-48 8.3.32 puts the active position on the line home position
 and xterm calls `set_cur_col(ScrnLeftMargin)`.
 
-Wide glyphs: with DECLRMM on, `blank_margin_straddlers` blanks (erase tag) a
+Wide glyphs: with the margins narrower than the screen, `blank_margin_straddlers` blanks (erase tag) a
 glyph crossing either margin on every row of the moved band.
 xterm's `scrollInMargins` repair loop (util.c)
 walks the rows `amount` lines away from every row of the region, the source
 rows plus up to `amount` rows outside it, so a row that only receives cells can
 keep a split character; freminal clears straddlers on every row of the region
 and on no row outside it.
+
+xterm `DeleteLine` (`util.c`) calls `ResetWrap` and moves the cursor to the left margin.
 '''
 
 [[reference]]

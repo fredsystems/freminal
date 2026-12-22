@@ -5,30 +5,44 @@ syntax = "CSI Ps S"
 status = "done"
 summary = "Scrolls the content within the scroll region up Ps lines."
 description = '''
-Confined to the DECSTBM top/bottom scroll region, and to the DECSLRM
-left/right margins when DECLRMM is active (mirroring IL/DL). Vacated whole
-rows take default attributes (no BCE, matching kitty); the DECLRMM
-column-confined fill takes only the current background. When left and right
-margins are set, a wide character crossing a margin is cleared, both halves,
-on every line the scroll touches.
+Scrolls within the DECSTBM top and bottom margins; the lines scrolled out are discarded and never
+saved to the scrollback. With DECLRMM on and the left and right margins narrower than the screen,
+only the cells between those margins move, the blank cells take the current background, and a wide
+character crossing a margin is cleared, both halves, on every line the scroll touches. Otherwise,
+with DECLRMM off or the margins at the full width, whole lines scroll: each line keeps its
+double-width setting, its wrapped-line continuation and the images on it, and the vacated lines
+take default attributes (no BCE, matching kitty). On a one-row screen the scroll clears the only
+row (just the cells between the margins when they are narrower than the screen).
+
+Leaves a pending wrap in place: the next printed character still wraps first.
 '''
 example = 'printf "\e[2S"'
 internal_notes = '''
-COVERAGE: "Scrolls content up n lines within the DECSTBM top/bottom
-scroll region. Confined to DECSLRM left/right margins when DECLRMM is
-active, mirroring IL/DL (`scroll_region_up_n`, `scroll.rs:334-354`, Task
-117 v0.11.1). Vacated whole rows take default attributes (no BCE, kitty
-parity); the DECLRMM column-confined fill takes the current background
-only (Task 140.2)". See also `csi-unscroll.toml` (kitty's `CSI Ps + T`
-inverse).
+Scrolls content up n lines within the DECSTBM top/bottom scroll
+region. The scroll is confined to the DECSLRM columns only while
+`declrmm_margins_are_partial()` holds (DECLRMM on and the margins narrower
+than the screen); that one test picks the path on both screens (`scroll_region_up_n`,
+`scroll_slice_*_confined_n`). The confined path moves the margin columns
+only, fills with the erase tag and never pushes to scrollback, as xterm's
+`scrollInMargins` (util.c) does when `scroll_full_line` is false in
+`xtermScroll`. Otherwise whole rows move with their line width, join and
+placements and the vacated rows take default attributes (no BCE, kitty
+parity). On a one-row screen the slice scroll clears the row, as xterm's
+`xtermScroll` does with `limit == 1`. See also `csi-unscroll.toml` (kitty's
+`CSI Ps + T` inverse). SU never feeds scrollback in freminal. xterm with a scrollbar saves the
+lines SU scrolls out, and the lines scrolled out of a top-anchored partial region
+(`scroll_all_lines`: `scrollWidget && !whichBuf && top_marg == 0`, util.c); freminal saves only
+when LF, IND, NEL or an autowrap scrolls a full-screen region whose margins do not confine the
+scroll.
 
-Wide glyphs: with DECLRMM on, `blank_margin_straddlers` blanks (erase tag) a
-glyph crossing either margin on every row from the region's first to last
-line before the cells move. xterm's `scrollInMargins` repair loop (util.c)
-walks the rows `amount` lines away from every row of the region, the source
-rows plus up to `amount` rows outside it, so a row that only receives cells can
-keep a split character; freminal clears straddlers on every row of the region
+Wide glyphs: with the margins narrower than the screen, `blank_margin_straddlers` blanks (erase
+tag) a glyph crossing either margin on every row from the region's first to last line before the
+cells move. xterm's `scrollInMargins` repair loop (util.c) walks the rows `amount` lines away from
+every row of the region, the source rows plus up to `amount` rows outside it, so a row that only
+receives cells can keep a split character; freminal clears straddlers on every row of the region
 and on no row outside it.
+
+xterm `xtermScroll` (`util.c`) saves the flag and restores it after scrolling.
 '''
 
 [[reference]]
