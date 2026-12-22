@@ -10,8 +10,8 @@
 use crate::ansi::{FreminalAnsiParser, StringScan};
 use crate::ansi_components::osc::{
     AnsiOscParser, AnsiOscParserState, MAX_OSC_BYTES, MAX_OSC_CLIPBOARD_BYTES,
-    MAX_OSC_FILE_TRANSFER_BYTES, MAX_OSC_KITTY_CLIPBOARD_BYTES, MAX_OSC_PROGRAM_STATUS_BYTES,
-    MAX_OSC_TEXT_SIZING_BYTES,
+    MAX_OSC_COLOR_CONTROL_BYTES, MAX_OSC_FILE_TRANSFER_BYTES, MAX_OSC_KITTY_CLIPBOARD_BYTES,
+    MAX_OSC_PROGRAM_STATUS_BYTES, MAX_OSC_TEXT_SIZING_BYTES,
 };
 use freminal_common::buffer_states::modes::s8c1t::S8c1t;
 use freminal_common::buffer_states::osc::AnsiOscType;
@@ -218,6 +218,11 @@ fn kitty_clipboard_at_and_over_the_cap() {
 #[test]
 fn program_status_at_and_over_the_cap() {
     at_cap_and_one_over("7501", MAX_OSC_PROGRAM_STATUS_BYTES, CHUNKINGS);
+}
+
+#[test]
+fn color_control_at_and_over_the_cap() {
+    at_cap_and_one_over("21", MAX_OSC_COLOR_CONTROL_BYTES, CHUNKINGS);
 }
 
 #[test]

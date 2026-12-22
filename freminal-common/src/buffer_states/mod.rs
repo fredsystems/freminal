@@ -49,6 +49,7 @@ pub mod osc;
 pub mod osc99_notification;
 /// OSC 4 / 104 / 10-19 / 110-119 colour-control request types.
 pub mod osc_color;
+pub mod osc_color_control;
 pub mod osc_notify_99;
 pub mod pointer_shape;
 pub mod program_status;

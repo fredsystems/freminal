@@ -25,7 +25,7 @@ pub use cell_relative::CellRelativeColor;
 pub use dynamic::{ColorSetting, DynamicColorOverrides, DynamicColorSlot};
 pub use palette::{ColorPalette, PALETTE_SIZE, default_palette_rgb};
 pub use resolved::{DynamicContent, ResolvedColors};
-pub use spec::{ColorSpecError, parse_color_spec};
+pub use spec::{ColorSpecError, parse_color_spec, parse_color_spec_ignoring_alpha};
 
 use crate::themes::ThemePalette;
 use std::fmt;

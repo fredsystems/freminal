@@ -12,6 +12,7 @@ use crate::buffer_states::{
     ftcs::FtcsMarker,
     kitty_clipboard::KittyClipboardParse,
     osc_color::{DynamicColorOp, PaletteColorOp, PaletteReset},
+    osc_color_control::ColorControlItem,
     pointer_shape::PointerShapeOp,
     program_status::ProgramStatusCommand,
     progress::ProgressUpdate,
@@ -155,6 +156,13 @@ pub enum OscTarget {
     KittyFileTransfer,
     /// OSC 5522 — kitty clipboard.
     KittyClipboard,
+    /// OSC 21 — kitty colour control: set, query and reset named colours and
+    /// palette entries in one sequence.
+    ColorControl,
+    /// OSC 30001 — kitty colour stack: push the current colours.
+    PushColors,
+    /// OSC 30101 — kitty colour stack: pop and restore the colours.
+    PopColors,
 }
 
 // A list of command we may need to handle. I'm sure there is more.
@@ -198,6 +206,7 @@ impl From<&AnsiOscToken> for OscTarget {
             AnsiOscToken::OscValue(9) => Self::Notify9,
             AnsiOscToken::OscValue(99) => Self::Notify99,
             AnsiOscToken::OscValue(code @ 10..=19) => Self::DynamicColors(*code),
+            AnsiOscToken::OscValue(21) => Self::ColorControl,
             AnsiOscToken::OscValue(22) => Self::PointerShape,
             AnsiOscToken::OscValue(52) => Self::Clipboard,
             AnsiOscToken::OscValue(66) => Self::TextSizing,
@@ -210,6 +219,8 @@ impl From<&AnsiOscToken> for OscTarget {
             AnsiOscToken::OscValue(5113) => Self::KittyFileTransfer,
             AnsiOscToken::OscValue(5522) => Self::KittyClipboard,
             AnsiOscToken::OscValue(7501) => Self::ProgramStatus,
+            AnsiOscToken::OscValue(30001) => Self::PushColors,
+            AnsiOscToken::OscValue(30101) => Self::PopColors,
             _ => Self::Unknown,
         }
     }
@@ -398,6 +409,15 @@ pub enum AnsiOscType {
     /// An OSC 5522 packet was cut by CAN or SUB and dropped. Carries nothing,
     /// for the same reason as [`AnsiOscType::KittyClipboardOversize`].
     KittyClipboardCancelled,
+    /// OSC 21 — the items of one kitty colour-control sequence, in wire order.
+    /// See <https://sw.kovidgoyal.net/kitty/color-stack/>.
+    ColorControl(Vec<ColorControlItem>),
+    /// OSC 30001 — push the current colours onto the kitty colour stack. See
+    /// <https://sw.kovidgoyal.net/kitty/color-stack/>.
+    PushColors,
+    /// OSC 30101 — pop the kitty colour stack and restore the colours. See
+    /// <https://sw.kovidgoyal.net/kitty/color-stack/>.
+    PopColors,
 }
 
 /// Which OSC sequence produced a one-way text notification, so the GUI can
@@ -481,6 +501,10 @@ impl std::fmt::Display for AnsiOscType {
             Self::KittyClipboardOversize => write!(f, "KittyClipboardOversize"),
             Self::KittyFileTransferCancelled => write!(f, "KittyFileTransferCancelled"),
             Self::KittyClipboardCancelled => write!(f, "KittyClipboardCancelled"),
+            // Unknown keys hold raw stream bytes, so only the item count shows.
+            Self::ColorControl(items) => write!(f, "ColorControl({} items)", items.len()),
+            Self::PushColors => write!(f, "PushColors"),
+            Self::PopColors => write!(f, "PopColors"),
         }
     }
 }
@@ -1393,6 +1417,49 @@ mod tests {
             assert!(!shown.contains("SECRET"), "got: {shown}");
             assert!(shown.contains("13"), "got: {shown}");
         }
+    }
+
+    #[test]
+    fn osc_target_from_token_colour_control_and_stack() {
+        assert_eq!(
+            OscTarget::from(&AnsiOscToken::OscValue(21)),
+            OscTarget::ColorControl
+        );
+        assert_eq!(
+            OscTarget::from(&AnsiOscToken::OscValue(30001)),
+            OscTarget::PushColors
+        );
+        assert_eq!(
+            OscTarget::from(&AnsiOscToken::OscValue(30101)),
+            OscTarget::PopColors
+        );
+        for neighbour in [20, 23, 30000, 30002, 30100, 30102] {
+            assert_eq!(
+                OscTarget::from(&AnsiOscToken::OscValue(neighbour)),
+                OscTarget::Unknown
+            );
+        }
+        assert_eq!(
+            "30001".parse::<AnsiOscToken>(),
+            Ok(AnsiOscToken::OscValue(30001))
+        );
+    }
+
+    #[test]
+    fn display_ansi_osc_colour_control_shows_counts_not_keys() {
+        use crate::buffer_states::osc_color_control::{
+            ColorControlItem, ColorControlKey, ColorControlOp,
+        };
+        let osc = AnsiOscType::ColorControl(vec![
+            ColorControlItem::Known {
+                key: ColorControlKey::Palette(1),
+                op: ColorControlOp::Query,
+            },
+            ColorControlItem::Unknown(Box::from(&b"SECRETKEY"[..])),
+        ]);
+        assert_eq!(osc.to_string(), "ColorControl(2 items)");
+        assert_eq!(AnsiOscType::PushColors.to_string(), "PushColors");
+        assert_eq!(AnsiOscType::PopColors.to_string(), "PopColors");
     }
 
     #[test]

@@ -478,6 +478,13 @@ fields, shared by `ResolvedColors::resolve` and `ColorState`'s invalidation so a
 
 #### 144.2 — OSC 21 and OSC 30001/30101 parsing
 
+**Done (2026-12-22).**
+
+- Deviation: alpha uses `parse_color_spec_ignoring_alpha` rather than
+  `parse_color_spec_with_alpha`. Only Task 225's keys use the alpha, so 225 adds the parser.
+- Review fixes: the skip logging is shared (`ansi_components/osc_skipped.rs`), and OSC 21 is
+  in the per-byte differential cap tests.
+
 - **Scope:** `freminal-common/src/buffer_states/osc.rs`, a new
   `freminal-common/src/buffer_states/osc_color_control.rs`,
   `freminal-terminal-emulator/src/ansi_components/osc.rs`, a new

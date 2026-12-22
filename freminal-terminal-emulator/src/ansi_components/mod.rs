@@ -13,6 +13,7 @@ pub mod osc;
 #[cfg(test)]
 mod osc_bulk_tests;
 pub mod osc_clipboard;
+pub mod osc_color_control;
 pub mod osc_colors;
 pub mod osc_file_transfer;
 pub mod osc_iterm2;
@@ -21,6 +22,7 @@ pub mod osc_notify;
 pub mod osc_pointer_shape;
 pub mod osc_program_status;
 pub mod osc_shell_info;
+mod osc_skipped;
 pub mod osc_text_sizing;
 pub mod standard;
 pub mod tracer;

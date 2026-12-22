@@ -117,6 +117,21 @@ pub fn parse_color_spec(spec: &str) -> Result<(u8, u8, u8), ColorSpecError> {
     lookup_x11_name(spec).ok_or(ColorSpecError::UnknownName)
 }
 
+/// Parse a colour spec that may carry kitty's `@alpha` suffix (`red@0.5`).
+///
+/// The text before the first `@` is parsed with [`parse_color_spec`]; the
+/// suffix is discarded, because freminal draws these colours opaque. A spec
+/// with nothing before the `@` is an error.
+///
+/// # Errors
+///
+/// Returns a [`ColorSpecError`] when the part before the `@` is not a
+/// recognised colour spec.
+pub fn parse_color_spec_ignoring_alpha(spec: &str) -> Result<(u8, u8, u8), ColorSpecError> {
+    let colour = spec.split_once('@').map_or(spec, |(colour, _alpha)| colour);
+    parse_color_spec(colour)
+}
+
 /// Strip `prefix` from the start of `s`, comparing ASCII case-insensitively.
 fn strip_prefix_ignore_ascii_case<'a>(s: &'a str, prefix: &str) -> Option<&'a str> {
     let head = s.get(..prefix.len())?;
@@ -241,6 +256,50 @@ fn scale_hex_channel(s: &str) -> Option<u8> {
 mod tests {
     use super::*;
     use proptest::prelude::*;
+
+    #[test]
+    fn alpha_suffix_is_discarded() {
+        assert_eq!(parse_color_spec_ignoring_alpha("red@0.5"), Ok((255, 0, 0)));
+        assert_eq!(
+            parse_color_spec_ignoring_alpha("#ff0000@0.3"),
+            Ok((255, 0, 0))
+        );
+        assert_eq!(
+            parse_color_spec_ignoring_alpha("rgb:ff/80/00@1"),
+            Ok((0xff, 0x80, 0x00))
+        );
+    }
+
+    #[test]
+    fn alpha_suffix_alone_is_an_error() {
+        assert_eq!(
+            parse_color_spec_ignoring_alpha("@0.5"),
+            Err(ColorSpecError::Empty)
+        );
+        assert_eq!(
+            parse_color_spec_ignoring_alpha("@"),
+            Err(ColorSpecError::Empty)
+        );
+    }
+
+    #[test]
+    fn no_alpha_suffix_behaves_like_parse_color_spec() {
+        for spec in ["red", "#ff8000", "rgb:f/8/0", "notacolor", "", "  ", "#12"] {
+            assert_eq!(
+                parse_color_spec_ignoring_alpha(spec),
+                parse_color_spec(spec),
+                "{spec:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn only_the_first_at_splits_the_spec() {
+        assert_eq!(
+            parse_color_spec_ignoring_alpha("red@0.5@x"),
+            Ok((255, 0, 0))
+        );
+    }
 
     #[test]
     fn parse_color_spec_valid_formats_still_parse() {
