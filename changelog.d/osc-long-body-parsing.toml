@@ -1,0 +1,8 @@
+kind = "performance"
+area = "terminal"
+summary = "Long OSC sequences, such as clipboard writes, kitty file transfers and iTerm2 inline images, are parsed several times faster."
+details = """
+The body of an OSC sequence is now read in runs instead of one byte at a time. Parsing a 1 MiB
+OSC 52 clipboard write as a program sends it, or receiving a 4 MiB kitty file transfer, takes
+about a third of the time it did. What ends, cancels or limits an OSC sequence is unchanged.
+"""
