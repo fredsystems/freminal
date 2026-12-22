@@ -45,7 +45,7 @@ use std::{
     fs::{File, OpenOptions},
     io::Write,
     os::{
-        fd::AsFd,
+        fd::{AsFd, AsRawFd, BorrowedFd},
         unix::{
             fs::FileExt,
             process::{CommandExt, ExitStatusExt},
@@ -316,16 +316,36 @@ fn count_job(log_dir: &Path) {
     }
 }
 
-/// The tail of `log` and how many leading bytes it omits, or `None` when `log`
-/// is not a regular file (a pipe or terminal cannot be re-read).
+/// A new read-only open of the file behind `fd`, or `None` when `fd` is not a
+/// regular file (a pipe or terminal cannot be re-read).
 ///
-/// A positioned read leaves the offset shared with the job's output alone.
+/// The job log is opened by libFuzzer's shell redirect (`>LOG 2>&1`), which is
+/// write-only, so reading through a duplicate of the descriptor fails with
+/// `EBADF`. Opening the descriptor's path instead gives a fresh open file
+/// description with its own mode and offset; on Linux `/proc/self/fd` does this
+/// even for a write-only descriptor or a deleted file. Elsewhere `/dev/fd` is
+/// the best effort, and a failure to open it just keeps nothing.
 #[cfg(unix)]
-fn read_tail(log: &File) -> io::Result<Option<(Vec<u8>, u64)>> {
-    let meta = log.metadata()?;
-    if !meta.is_file() {
+fn reopen_for_reading(fd: BorrowedFd<'_>) -> io::Result<Option<File>> {
+    let is_regular = File::from(fd.try_clone_to_owned()?).metadata()?.is_file();
+    if !is_regular {
         return Ok(None);
     }
+    let dir = if cfg!(target_os = "linux") {
+        "/proc/self/fd"
+    } else {
+        "/dev/fd"
+    };
+    File::open(format!("{dir}/{}", fd.as_raw_fd())).map(Some)
+}
+
+/// The tail of `log`, a read-only open of the job log, and how many leading
+/// bytes it omits.
+///
+/// A positioned read keeps the offset out of it.
+#[cfg(unix)]
+fn read_tail(log: &File) -> io::Result<(Vec<u8>, u64)> {
+    let meta = log.metadata()?;
     let omitted = meta.len().saturating_sub(MAX_LOG_BYTES);
     let size = usize::try_from(meta.len() - omitted).map_err(io::Error::other)?;
     let mut tail = vec![0_u8; size];
@@ -339,19 +359,21 @@ fn read_tail(log: &File) -> io::Result<Option<(Vec<u8>, u64)>> {
         filled += read;
     }
     tail.truncate(filled);
-    Ok(Some((tail, omitted)))
+    Ok((tail, omitted))
 }
 
-/// Keep the tail of `log` as a new `worker-<pid>-<n>.log` file in `log_dir`,
-/// unless the directory already holds [`MAX_KEPT_LOGS`] logs.
+/// Keep the tail of the job log behind `log_fd` as a new
+/// `worker-<pid>-<n>.log` file in `log_dir`, unless the directory already holds
+/// [`MAX_KEPT_LOGS`] logs.
 #[cfg(unix)]
-fn keep_tail(log: &File, log_dir: &Path) -> io::Result<()> {
+fn keep_tail(log_fd: BorrowedFd<'_>, log_dir: &Path) -> io::Result<()> {
     if kept_logs(log_dir)?.len() >= MAX_KEPT_LOGS {
         return Ok(());
     }
-    let Some((tail, omitted)) = read_tail(log)? else {
+    let Some(log) = reopen_for_reading(log_fd)? else {
         return Ok(());
     };
+    let (tail, omitted) = read_tail(&log)?;
     // A pid is unique among live workers, so a collision means a log left by
     // an earlier process with the same pid; a handful of attempts is plenty.
     for attempt in 0_u32..1000 {
@@ -395,10 +417,6 @@ fn run_job(
     if let Some(dir) = log_dir {
         count_job(dir);
     }
-    let log = redirect.map_or_else(
-        || io::stdout().as_fd().try_clone_to_owned().map(File::from),
-        File::try_clone,
-    );
     let mut command = Command::new(binary);
     command.args(args);
     if let Some(file) = redirect {
@@ -419,8 +437,10 @@ fn run_job(
     if status.success() {
         return JobOutcome::Finished(0);
     }
-    if let (Some(dir), Ok(log)) = (log_dir, &log) {
-        if let Err(err) = keep_tail(log, dir) {
+    if let Some(dir) = log_dir {
+        let stdout = io::stdout();
+        let log_fd = redirect.map_or_else(|| stdout.as_fd(), AsFd::as_fd);
+        if let Err(err) = keep_tail(log_fd, dir) {
             eprintln!("xtask worker: could not keep the job log: {err}");
         }
     }
@@ -666,8 +686,8 @@ mod tests {
             let logs = dir.join("logs");
             fs::create_dir_all(&logs).unwrap();
             let before = fs::metadata(logs.join(JOBS_FILE)).map_or(0, |m| m.len());
+            // Write-only, like the redirect libFuzzer's shell opens for a job log.
             let out = File::options()
-                .read(true)
                 .write(true)
                 .create(true)
                 .truncate(true)
@@ -787,6 +807,36 @@ mod tests {
             a_worker_stops_keeping_logs_at_the_count_cap();
             a_worker_that_cannot_start_the_binary_falls_back_to_running_it();
             a_missing_log_directory_does_not_stop_the_job();
+        }
+
+        #[test]
+        fn the_tail_of_a_write_only_job_log_can_be_read() {
+            let dir = freminal_common::test_temp::tempdir().unwrap();
+            let path = dir.path().join("job.log");
+            let mut out = File::options()
+                .write(true)
+                .create(true)
+                .truncate(true)
+                .open(&path)
+                .unwrap();
+            out.write_all(b"panic message\nstack backtrace:\n").unwrap();
+            assert!(
+                out.read_at(&mut [0_u8; 1], 0).is_err(),
+                "the descriptor itself cannot be read, which is the point"
+            );
+            let log = reopen_for_reading(out.as_fd()).unwrap().unwrap();
+            let (tail, omitted) = read_tail(&log).unwrap();
+            assert_eq!(
+                (tail.as_slice(), omitted),
+                (&b"panic message\nstack backtrace:\n"[..], 0)
+            );
+        }
+
+        #[test]
+        fn a_pipe_is_not_reopened() {
+            let (reader, writer) = io::pipe().unwrap();
+            assert!(reopen_for_reading(writer.as_fd()).unwrap().is_none());
+            drop(reader);
         }
 
         #[test]
