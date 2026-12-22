@@ -258,8 +258,17 @@ impl Buffer {
 
     /// The last column a row holds text in before it wraps: its wrap column
     /// (halved on a DECDWL/DECDHL row, bounded by the right margin under
-    /// DECLRMM) minus one. `None` for a row with no columns.
+    /// DECLRMM) minus one, as recorded when the row wrapped. A row with no
+    /// record gets it from the current margins and width. `None` for a row with
+    /// no columns.
     fn last_wrap_column(&self, row_idx: usize) -> Option<usize> {
+        if let Some(recorded) = self
+            .rows
+            .get(row_idx)
+            .and_then(crate::row::Row::wrap_column)
+        {
+            return Some(recorded);
+        }
         let (_, left) = self.base_wrap_bounds();
         self.line_end_at(row_idx, left).checked_sub(1)
     }

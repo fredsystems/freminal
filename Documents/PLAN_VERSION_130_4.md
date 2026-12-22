@@ -934,6 +934,22 @@ tests. No vttest golden changed. Callgrind against `base-a7f8` (213 tip in brack
 
 #### 194.6 — The end of a wrapped row (case 2, Q194.7)
 
+**Done (2026-12-22).** `Row` records where its write wrapped: `wrap_column:
+Option<NonZeroU16>` (the column plus one; a column that does not fit in `u16` is unknown and
+falls back), in two bytes of existing padding (`Row` 128, `Cell` 64, `CompactRow` 88, unchanged;
+an `Option<u16>` made `Row` 136 and was dropped). A column, not a `Margin`/`LineEnd` flag,
+because the margins can change after the write (pinned by a test). `advance_row_for_wrap` sets
+it on the row the line wrapped off; reflow sets the new width's last column on each row it
+wraps; `Row::clear`, `clear_with_tag` and `set_slot_join` (on the row above a slot whose join
+changes) drop it; compaction keeps it (it is outside `RowStorage`). `last_wrap_column` reads it
+first and falls back to the margins. Tests: the one-write against two-write form for a
+combining mark, SARA AM and VS16 at the left margin of a row whose line started right of the
+margin (12 columns, margins 3–8, cursor on column 10), each failing without the record; record
+tests for a margin wrap, a margin change, ED 2, IL, DL and a reflow. Callgrind against the 213
+tip: `wrap_full` +0.75% (one store per wrap), `wrap_region` +0.59%, `reflow` +0.04%, `compress`
+0.00%, text modes within ±0.05%; `attach_wrap` −9.5% (behaviour change: the mark now lands on
+the cell the line ended on).
+
 - **Scope:** `row.rs`, `buffer/attach.rs`, the writers that wrap (`advance_row_for_wrap`),
   reflow if the record must survive it; tests.
 - **What:** per Q194.7. A one-write against two-write test for VS16 and SARA AM arriving at the

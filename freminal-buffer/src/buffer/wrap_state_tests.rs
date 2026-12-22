@@ -21,7 +21,7 @@ use freminal_common::buffer_states::{
 
 use crate::{
     buffer::{Buffer, WrapState},
-    row::LineWidth,
+    row::{LineWidth, Row},
 };
 
 const WIDTH: usize = 10;
@@ -920,4 +920,81 @@ fn a_line_with_room_too_narrow_for_the_block_leaves_the_cursor_alone() {
         freminal_common::buffer_states::modes::irm::Irm::Replace,
     );
     assert_pending_at(&buf, 3, 0);
+}
+
+// ── where a row wrapped ──────────────────────────────────────────────────
+
+/// A 12-column alternate screen with DECLRMM margins on columns 3 to 8 and the
+/// cursor on column `x` of row 0.
+fn margined_for_wrap_record(x: usize) -> Buffer {
+    let mut buf = Buffer::new(12, 4);
+    buf.switch_to_alternate();
+    buf.set_declrmm(Declrmm::Enabled);
+    buf.set_left_right_margins(3, 8);
+    buf.set_cursor_pos(Some(x), Some(0));
+    buf
+}
+
+#[test]
+fn a_line_that_started_right_of_the_margin_records_the_screen_edge_as_where_it_wrapped() {
+    let mut buf = margined_for_wrap_record(9);
+    buf.insert_text(&letters("abcd"));
+    assert_eq!(buf.rows()[0].wrap_column(), Some(11));
+    assert_eq!(buf.rows()[1].wrap_column(), None, "row 1 has not wrapped");
+}
+
+#[test]
+fn a_line_that_wrapped_at_the_right_margin_records_the_margin() {
+    let mut buf = margined_for_wrap_record(2);
+    buf.insert_text(&letters("abcdefg"));
+    assert_eq!(buf.rows()[0].wrap_column(), Some(7));
+}
+
+#[test]
+fn the_record_outlives_a_change_of_the_margins() {
+    let mut buf = margined_for_wrap_record(9);
+    buf.insert_text(&letters("abcd"));
+    buf.set_left_right_margins(1, 4);
+    buf.set_cursor_pos(Some(0), Some(1));
+    assert_eq!(buf.previous_cell_for_attach().map(|p| p.col), Some(11));
+}
+
+#[test]
+fn erasing_the_display_clears_the_record() {
+    let mut buf = margined_for_wrap_record(9);
+    buf.insert_text(&letters("abcd"));
+    buf.erase_display();
+    assert!(buf.rows().iter().all(|row| row.wrap_column().is_none()));
+}
+
+#[test]
+fn deleting_the_row_that_wrapped_takes_its_record_with_it() {
+    let mut buf = margined_for_wrap_record(9);
+    buf.insert_text(&letters("abcd"));
+    buf.set_left_right_margins(1, 12);
+    buf.set_cursor_pos(Some(0), Some(0));
+    buf.delete_lines(1);
+    assert!(buf.rows().iter().all(|row| row.wrap_column().is_none()));
+}
+
+#[test]
+fn inserting_a_line_above_the_row_that_wrapped_leaves_the_blank_without_one() {
+    let mut buf = margined_for_wrap_record(9);
+    buf.insert_text(&letters("abcd"));
+    buf.set_left_right_margins(1, 12);
+    buf.set_cursor_pos(Some(0), Some(0));
+    buf.insert_lines(1);
+    assert_eq!(buf.rows()[0].wrap_column(), None, "the blank row");
+    assert_eq!(buf.rows()[1].wrap_column(), Some(11), "the row moved down");
+}
+
+#[test]
+fn a_reflow_records_the_new_width_on_the_rows_it_wraps() {
+    let mut buf = Buffer::new(12, 4);
+    buf.set_cursor_pos(Some(0), Some(0));
+    buf.insert_text(&letters("abcdefghijkl"));
+    buf.set_size(5, 4, 0);
+    let wrapped: Vec<_> = buf.rows().iter().map(Row::wrap_column).collect();
+    assert_eq!(&wrapped[..2], &[Some(4), Some(4)]);
+    assert_eq!(wrapped[2], None, "the last piece did not wrap");
 }

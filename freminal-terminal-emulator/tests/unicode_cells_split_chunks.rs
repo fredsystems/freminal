@@ -760,3 +760,53 @@ fn every_split_of_a_piece_sequence_matches_the_whole_text() {
         }
     }
 }
+
+/// Text written from right of the right margin runs to the screen edge, wraps
+/// to the left margin of the next row, and a mark that arrives there in a later
+/// write lands on the cell the one-write form attaches it to.
+///
+/// 12 columns, margins on columns 3 to 8, the cursor on column 10: `ab` and
+/// `target` fill columns 10 to 12, `d` wraps to the left margin of the next row.
+fn assert_mark_after_a_line_that_ran_to_the_screen_edge(target: &str, mark: &str) {
+    let setup = "\x1b[?69h\x1b[3;8s\x1b[1;10H";
+
+    let (mut whole, _rx) = make_state(12);
+    whole.handle_incoming_data(format!("{setup}ab{target}{mark}d").as_bytes());
+
+    let (mut split, _rx) = make_state(12);
+    split.handle_incoming_data(format!("{setup}ab{target}d\x1b[2;3H").as_bytes());
+    assert_eq!(cursor(&split), (2, 1), "the cursor is at the left margin");
+    split.handle_incoming_data(mark.as_bytes());
+
+    // Only the first row is compared: a mark that widens its cell wraps the
+    // cell onto the next row, over the `d` the two-write form already put there.
+    assert_eq!(
+        row_cells(&split, 0),
+        row_cells(&whole, 0),
+        "the mark that arrives later attaches as in one write"
+    );
+}
+
+#[test]
+fn a_combining_mark_at_the_left_margin_after_a_line_run_to_the_screen_edge_attaches_to_its_last_cell()
+ {
+    assert_mark_after_a_line_that_ran_to_the_screen_edge("c", "\u{301}");
+
+    let (mut state, _rx) = make_state(12);
+    state.handle_incoming_data(b"\x1b[?69h\x1b[3;8s\x1b[1;10Habcd\x1b[2;3H");
+    state.handle_incoming_data("\u{301}".as_bytes());
+    assert_eq!(
+        row_cells(&state, 0).last(),
+        Some(&("c\u{301}".to_string(), Narrow))
+    );
+}
+
+#[test]
+fn a_sara_am_at_the_left_margin_after_a_line_run_to_the_screen_edge_attaches_to_its_last_cell() {
+    assert_mark_after_a_line_that_ran_to_the_screen_edge("\u{0E01}", "\u{0E33}");
+}
+
+#[test]
+fn a_vs16_at_the_left_margin_after_a_line_run_to_the_screen_edge_attaches_to_its_last_cell() {
+    assert_mark_after_a_line_that_ran_to_the_screen_edge("\u{2764}", "\u{FE0F}");
+}

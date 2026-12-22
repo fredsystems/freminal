@@ -3,6 +3,9 @@
 // license that can be found in the LICENSE file or at
 // https://opensource.org/licenses/MIT.
 
+use std::num::NonZeroU16;
+
+use conv2::ValueFrom;
 use std::cell::OnceCell;
 use std::ops::Range;
 
@@ -226,6 +229,14 @@ pub struct Row {
     evicted_to_block: bool,
     /// Which blocks the row holds cells of.
     blocks: RowBlocks,
+    /// The last column text was written in before the write wrapped off this
+    /// row, recorded when the wrap happened. It answers where a wrapped row
+    /// ended after the margins or the screen width have changed, and after a
+    /// line that began right of the right margin ran to the screen edge. `None`
+    /// when no wrap was recorded, or the column does not fit; a reader
+    /// then works the column out from the current margins. It holds the column
+    /// plus one, so that it fits in the two bytes of padding the row had.
+    wrap_column: Option<NonZeroU16>,
 }
 
 /// The column of the wide glyph's head when column `col` holds one of its
@@ -348,6 +359,7 @@ impl Row {
             line_width: LineWidth::Normal,
             evicted_to_block: false,
             blocks: RowBlocks::Absent,
+            wrap_column: None,
         }
     }
 
@@ -363,6 +375,7 @@ impl Row {
             line_width: LineWidth::Normal,
             evicted_to_block: false,
             blocks: RowBlocks::Absent,
+            wrap_column: None,
         }
     }
 
@@ -396,7 +409,29 @@ impl Row {
             line_width: LineWidth::Normal,
             evicted_to_block: false,
             blocks,
+            wrap_column: None,
         }
+    }
+
+    /// The last column text was written in before a write wrapped off this row,
+    /// if that was recorded (see the field).
+    #[must_use]
+    pub fn wrap_column(&self) -> Option<usize> {
+        self.wrap_column.map(|stored| usize::from(stored.get()) - 1)
+    }
+
+    /// Record that a write wrapped off this row after writing column `col`. A
+    /// column that does not fit the record is treated as unknown.
+    pub fn set_wrap_column(&mut self, col: usize) {
+        self.wrap_column = col
+            .checked_add(1)
+            .and_then(|stored| u16::value_from(stored).ok())
+            .and_then(NonZeroU16::new);
+    }
+
+    /// Forget where a write wrapped off this row.
+    pub const fn clear_wrap_column(&mut self) {
+        self.wrap_column = None;
     }
 
     /// Which blocks this row holds cells of (see [`RowBlocks`]).
@@ -696,6 +731,7 @@ impl Row {
         // about to be recycled.
         self.storage = RowStorage::Live(Vec::new());
         self.blocks = RowBlocks::Absent;
+        self.wrap_column = None;
     }
 
     /// Mark this row as clean (its flat representation is up-to-date in the cache).
@@ -1734,6 +1770,7 @@ impl Row {
         // cell data.
         self.storage = RowStorage::Live(Vec::new());
         self.blocks = RowBlocks::Absent;
+        self.wrap_column = None;
         if !tag.is_visually_default() {
             self.cells_vec_mut()
                 .resize(width, Cell::blank_with_tag(tag.clone()));
@@ -2056,6 +2093,24 @@ mod tests {
     // -----------------------------------------------------------------------
     // LineWidth::is_double_width
     // -----------------------------------------------------------------------
+
+    #[test]
+    fn the_wrap_column_round_trips_and_an_unrepresentable_one_is_unknown() {
+        let mut row = Row::new(80);
+        assert_eq!(row.wrap_column(), None);
+        row.set_wrap_column(0);
+        assert_eq!(row.wrap_column(), Some(0));
+        row.set_wrap_column(65_534);
+        assert_eq!(row.wrap_column(), Some(65_534));
+        row.set_wrap_column(65_535);
+        assert_eq!(row.wrap_column(), None, "does not fit: unknown");
+        row.set_wrap_column(3);
+        row.clear_wrap_column();
+        assert_eq!(row.wrap_column(), None);
+        row.set_wrap_column(3);
+        row.clear();
+        assert_eq!(row.wrap_column(), None, "clearing the row forgets it");
+    }
 
     #[test]
     fn line_width_normal_is_not_double() {

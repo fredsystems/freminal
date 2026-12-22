@@ -1663,6 +1663,19 @@ impl Buffer {
             next
         };
 
+        // Record where the line wrapped on the row it wrapped off, so a later
+        // reader need not work the column out from margins that may since have
+        // changed. After a whole-row scroll that row is the one above the
+        // cursor's; it only counts when the cursor's row continues it.
+        if let Some(source) = new_row_idx.checked_sub(1)
+            && self
+                .rows
+                .get(new_row_idx)
+                .is_some_and(|row| row.join == RowJoin::ContinueLogicalLine)
+        {
+            self.rows[source].set_wrap_column(source_wrap_col.saturating_sub(1));
+        }
+
         // Initialise cursor column to the wrap start column — the caller
         // still needs to set `col = wrap_start_col` in its own local variable,
         // but we ensure the cursor struct is consistent.

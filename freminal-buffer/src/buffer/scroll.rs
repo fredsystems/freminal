@@ -423,10 +423,15 @@ impl Buffer {
     /// origin follows the join (`SoftWrap` for a continuation, `HardBreak`
     /// for a line start) and is left alone when the join already agrees.
     fn set_slot_join(&mut self, slot: usize, join: RowJoin) {
-        let row = &mut self.rows[slot];
-        if row.join == join {
+        if self.rows[slot].join == join {
             return;
         }
+        // The statement about the row above changed, so what that row recorded
+        // about where it wrapped no longer holds.
+        if let Some(above) = slot.checked_sub(1) {
+            self.rows[above].clear_wrap_column();
+        }
+        let row = &mut self.rows[slot];
         row.join = join;
         row.origin = match join {
             RowJoin::ContinueLogicalLine => RowOrigin::SoftWrap,

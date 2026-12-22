@@ -717,6 +717,10 @@ impl Buffer {
                         };
 
                         new_rows.push(new_row(origin, join, cur_cells));
+                        // The line wrapped here at the new width.
+                        if let Some(wrapped) = new_rows.last_mut() {
+                            wrapped.set_wrap_column(new_width.saturating_sub(1));
+                        }
 
                         cur_cells = Vec::new();
                         col = 0;
@@ -753,6 +757,10 @@ impl Buffer {
                         };
 
                         new_rows.push(new_row(origin, join, cur_cells));
+                        // The line wrapped here at the new width.
+                        if let Some(wrapped) = new_rows.last_mut() {
+                            wrapped.set_wrap_column(new_width.saturating_sub(1));
+                        }
 
                         cur_cells = Vec::new();
                         col = 0;
