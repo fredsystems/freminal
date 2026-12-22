@@ -930,6 +930,25 @@ scripts' new form must be accepted end to end before the scripts emit it. Then 1
   and an rc command after the source gives nothing before the first `A`; run under bash 3.2.57
   and 5. *Scheduled:* the PR #692 fix round. **Done** in the commit after `6dd27e59`
   (tests drive an interactive bash through the real trap; array `PROMPT_COMMAND` on bash 5.1+).
+  Second round (CodeRabbit 5013225261): on bash 4.4+ a PS0 fragment (no fork, prints nothing,
+  ignored when PS0 is rendered inside a function) marks a submitted line, so a typed command equal
+  to a `PROMPT_COMMAND` entry keeps its `C`; the whole-entry text match remains only for bash
+  < 4.4, where that case is a documented limit. A top-level `${PS0@P}` render from a prompt hook
+  still counts as a submission (documented limit). Checked by hand with bash-preexec 0.7.0 and
+  Starship 1.28.0 in both load orders: one `C` per command, status kept, their hooks unchanged.
+- **145.C12 — Starship loaded after the bash script removes the A/B wrap.** *Surface:* the
+  bash-preexec/Starship check for 145.C11, confirmed on `main`'s script too (pre-existing).
+  Starship wraps a string `PROMPT_COMMAND` as `starship_precmd_pre`, the old entries,
+  `starship_precmd_post`; our hook is re-armed to the end only for an array `PROMPT_COMMAND`, so
+  `_post` rewrites PS1 after our wrap and no `A`/`B` reach the terminal (`C`/`D` stay correct).
+  *Impact:* no prompt marks or command blocks start for bash + Starship when Starship is
+  initialised after freminal's script (the usual order with automatic injection). *Approach:*
+  not a plain move-to-end: after `starship_precmd_post` the `$?` our hook reads is no longer the
+  command's status, so the wrap must be re-applied after `_post` while the status is still taken
+  before it (for example a status capture early and a wrap-only step last). *Verification:* a
+  marker test with a stand-in framework that wraps `PROMPT_COMMAND` the same way, plus a manual
+  Starship run. *Scheduled:* Task 145, a follow-up subtask after the PR #692 fix round, unless the
+  orchestrator moves it to Task 181.
 
 - **Final review (2026-12-21).** Whole-branch review: R1 fish empty prompts (fixed), R2 → 145.C8,
   R3–R5, R7, R9–R13, R15, R16 fixed, R6 → 145.C9 (fixed), R8 commented as defensive, R14 scope note

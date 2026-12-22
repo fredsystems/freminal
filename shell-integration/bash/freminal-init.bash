@@ -235,6 +235,49 @@ if [[ ",${FREMINAL_SHELL_FEATURES:-}," == *",sudo,"* && -n "${TERMINFO:-}" ]]; t
 	}
 fi
 
+# ── "A command line was submitted" signal (bash 4.4+: PS0) ───────────────────
+# The C marker must go out for the user's command, and for nothing else the
+# DEBUG trap sees: after an empty line bash still runs PROMPT_COMMAND, and
+# other tools' hooks in it are simple commands like any other.  Bash 4.4+
+# expands PS0 once for every line it is about to run, in the main shell, and
+# not for an empty or comment-only line, so PS0 is an exact signal.  Older bash
+# (3.2 on macOS) has no PS0 and falls back to a text match in the trap.
+#
+# The fragment below sits in PS0 and prints nothing.  `${anchor:0:N}` with a
+# non-empty anchor is a substring of length N; N is an arithmetic expansion
+# that sets __FREMINAL_SUBMITTED and evaluates to 0, so the result is empty and
+# nothing forks.  The assignment happens only when no shell function is running
+# (`${#FUNCNAME[@]}` is 0): a prompt framework that renders `${PS0@P}` from a
+# function of its own, to show or measure it, therefore cannot fake a
+# submission.  One rendered from the top level of a PROMPT_COMMAND string can;
+# that is a limit, and costs a spurious C for a later hook entry after an empty
+# line.
+#
+# The fragment is appended to the user's PS0, never replacing it, and
+# re-appended from the prompt hook when something later assigned PS0 without
+# it.  It holds nothing shell-specific (no pid), so an exported PS0 inherited
+# from a parent freminal shell already contains it and is not given a second
+# copy.
+if [ "${BASH_VERSINFO[0]}" -gt 4 ] || { [ "${BASH_VERSINFO[0]}" -eq 4 ] && [ "${BASH_VERSINFO[1]}" -ge 4 ]; }; then
+	__FREMINAL_SUBMIT_SIGNAL=ps0
+	__FREMINAL_PS0_ANCHOR=x
+	# shellcheck disable=SC2016
+	__FREMINAL_PS0_FRAGMENT='${__FREMINAL_PS0_ANCHOR:0:$((${#FUNCNAME[@]}==0?(__FREMINAL_SUBMITTED=1):0,0))}'
+else
+	__FREMINAL_SUBMIT_SIGNAL=text
+fi
+
+# Append the PS0 fragment unless PS0 already holds it.  Does nothing on bash
+# without PS0.
+__freminal_arm_ps0() {
+	[ "${__FREMINAL_SUBMIT_SIGNAL}" = "ps0" ] || return 0
+	case "${PS0:-}" in
+	*"${__FREMINAL_PS0_FRAGMENT}"*) ;;
+	*) PS0="${PS0:-}${__FREMINAL_PS0_FRAGMENT}" ;;
+	esac
+}
+__freminal_arm_ps0
+
 # ── PROMPT_COMMAND hook (D marker + OSC 7 cwd + PS1 re-wrap for A and B) ─────
 # Runs just before bash draws the next prompt.  We capture $? at the very
 # top because any subsequent command would overwrite it.
@@ -260,8 +303,11 @@ __freminal_prompt_command() {
 	fi
 	__FREMINAL_PROMPTED=1
 
-	# Allow the DEBUG trap to emit exactly one C for the upcoming command.
+	# Allow the DEBUG trap to emit exactly one C for the upcoming command, once
+	# a command line has been submitted.
 	__FREMINAL_C_EMITTED=0
+	__FREMINAL_SUBMITTED=0
+	__freminal_arm_ps0
 
 	# OSC 7 cwd notification.
 	local __freminal_hostname
@@ -402,10 +448,14 @@ __freminal_emit_c() {
 #      only the prompt hook arms C (it sets the flag to exactly 0), so a line of
 #      an rc file run after this script is sourced gets none, and a command
 #      fires one C however many simple commands it runs.
-#   6. When the command is a whole entry of PROMPT_COMMAND.  Other tools'
-#      prompt hooks (direnv's, for example) run before ours after an empty line
-#      and must not look like a command.  Checked only when C would otherwise
-#      be emitted, so the cost is bounded.
+#   6. Before a command line has been submitted.  Other tools' prompt hooks
+#      (direnv's, for example) run before ours after an empty line and must not
+#      look like a command.  On bash 4.4+ the PS0 signal decides this exactly
+#      (see "A command line was submitted" above).  Older bash has no PS0, so
+#      the command is compared with the entries of PROMPT_COMMAND instead,
+#      checked only when C would otherwise be emitted so the cost is bounded;
+#      that match has the limits described at
+#      `__freminal_is_prompt_command_entry`.
 #
 # Nothing in the trap forks: it uses parameter expansion only.
 __freminal_debug_trap() {
@@ -416,7 +466,11 @@ __freminal_debug_trap() {
 	__freminal_* | __bp_* | __wezterm_* | starship_*) return 0 ;;
 	esac
 	[ "${__FREMINAL_C_EMITTED:-}" = "0" ] || return 0
-	__freminal_is_prompt_command_entry && return 0
+	if [ "${__FREMINAL_SUBMIT_SIGNAL}" = "ps0" ]; then
+		[ "${__FREMINAL_SUBMITTED:-}" = "1" ] || return 0
+	else
+		__freminal_is_prompt_command_entry && return 0
+	fi
 	__FREMINAL_C_EMITTED=1
 	__freminal_emit_c
 }
@@ -433,7 +487,8 @@ __freminal_trim() {
 # the simple commands such hooks are made of (`_direnv_hook`,
 # `starship_precmd`, `hook arg`).  A compound entry such as
 # `if ...; then ...; fi` is not matched, and a user command typed exactly like
-# an entry gets no C.
+# an entry gets no C.  Used only on bash older than 4.4; later versions know
+# exactly when a line was submitted (PS0) and these limits do not apply.
 __freminal_is_prompt_command_entry() {
 	local element rest entry
 	local newline=$'\n'

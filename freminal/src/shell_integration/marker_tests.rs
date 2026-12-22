@@ -81,8 +81,12 @@ fn run_shell(shell: TestShell, before_source: &str, body: &str) -> String {
         .env("XDG_CONFIG_HOME", home.join(".config"))
         .env("XDG_DATA_HOME", home.join(".local/share"))
         .env("TERM_PROGRAM", "freminal")
-        // `bash -c` reads $BASH_ENV even with --norc.
+        // `bash -c` reads $BASH_ENV even with --norc, and bash in POSIX mode
+        // (POSIXLY_CORRECT, SHELLOPTS=posix) reads $ENV and ignores --rcfile.
         .env_remove("BASH_ENV")
+        .env_remove("ENV")
+        .env_remove("POSIXLY_CORRECT")
+        .env_remove("SHELLOPTS")
         .env_remove("TERMINFO")
         .env_remove("FREMINAL_SHELL_FEATURES");
 
@@ -208,6 +212,9 @@ fn run_interactive_bash(before: &str, after: &str, input: &str) -> String {
         .env("PATH", path)
         .env("TERM_PROGRAM", "freminal")
         .env_remove("BASH_ENV")
+        .env_remove("ENV")
+        .env_remove("POSIXLY_CORRECT")
+        .env_remove("SHELLOPTS")
         .env_remove("PROMPT_COMMAND")
         .env_remove("TERMINFO")
         .env_remove("FREMINAL_SHELL_FEATURES")
@@ -302,6 +309,211 @@ fn bash_commands_after_the_source_get_no_c_and_the_first_prompt_no_d() {
         vec![format!("A;{aid}"), format!("B;{aid}")],
         "unexpected markers in {output:?}"
     );
+}
+
+/// Whether the bash under test has `PS0` (4.4 and later), which is how the
+/// integration learns that a command line was submitted.  Older bash (the 3.2
+/// macOS ships) falls back to comparing the command with `PROMPT_COMMAND`.
+fn bash_has_ps0() -> bool {
+    let out = Command::new(TestShell::Bash.program())
+        .args([
+            "-c",
+            r#"printf '%s %s' "${BASH_VERSINFO[0]}" "${BASH_VERSINFO[1]}""#,
+        ])
+        .output()
+        .expect("run bash");
+    let text = String::from_utf8_lossy(&out.stdout).into_owned();
+    let mut parts = text
+        .split_whitespace()
+        .map(|n| n.parse::<u32>().unwrap_or(0));
+    let (major, minor) = (parts.next().unwrap_or(0), parts.next().unwrap_or(0));
+    (major, minor) >= (4, 4)
+}
+
+/// The `PS0` fragment the integration appends, read from the script itself.
+fn ps0_fragment() -> String {
+    run_shell(
+        TestShell::Bash,
+        "",
+        r#"printf '%s' "$__FREMINAL_PS0_FRAGMENT""#,
+    )
+}
+
+/// A typed command that is textually a `PROMPT_COMMAND` entry is still a
+/// command: on bash 4.4+ it gets its `C` and its exit status, and an empty line
+/// still gets neither.  Older bash cannot tell them apart and documents the
+/// limit: the typed `false` gets no `C` and the `D` carries no code.
+#[test]
+fn bash_typed_command_equal_to_a_prompt_command_entry_still_gets_c() {
+    let shell = TestShell::Bash;
+    if !shell.is_installed() {
+        eprintln!("SKIP: bash is not installed");
+        return;
+    }
+    let output = run_interactive_bash("PS1='P> '\nPROMPT_COMMAND=false", "", "false\n\n");
+    let aid = format!("aid=freminal-{}", reported_pid(&output));
+    let expected: Vec<String> = if bash_has_ps0() {
+        vec![
+            format!("A;{aid}"),
+            format!("B;{aid}"),
+            format!("C;{aid}"),
+            format!("D;1;{aid}"),
+            format!("A;{aid}"),
+            format!("B;{aid}"),
+            format!("D;{aid}"),
+            format!("A;{aid}"),
+            format!("B;{aid}"),
+        ]
+    } else {
+        vec![
+            format!("A;{aid}"),
+            format!("B;{aid}"),
+            format!("D;{aid}"),
+            format!("A;{aid}"),
+            format!("B;{aid}"),
+            format!("D;{aid}"),
+            format!("A;{aid}"),
+            format!("B;{aid}"),
+        ]
+    };
+    assert_eq!(
+        collapse_redraws(osc133_payloads(&output)),
+        expected,
+        "unexpected markers in {output:?}"
+    );
+}
+
+/// Rendering `${PS0@P}` from a function (a prompt framework showing or timing
+/// its prompt) is not a submission: the hook entry after an empty line gets no
+/// `C`.  Needs `${PS0@P}`, so only on bash 4.4+.
+#[test]
+fn bash_rendering_ps0_from_a_function_is_not_a_submission() {
+    let shell = TestShell::Bash;
+    if !shell.is_installed() {
+        eprintln!("SKIP: bash is not installed");
+        return;
+    }
+    if !bash_has_ps0() {
+        eprintln!("SKIP: this bash has no PS0 to render (before 4.4)");
+        return;
+    }
+    let before =
+        "PS1='P> '\nrender_ps0() { local rendered=\"${PS0@P}\"; }\nPROMPT_COMMAND=render_ps0";
+    let output = run_interactive_bash(before, "", "\n");
+    let aid = format!("aid=freminal-{}", reported_pid(&output));
+    assert_eq!(
+        collapse_redraws(osc133_payloads(&output)),
+        vec![
+            format!("A;{aid}"),
+            format!("B;{aid}"),
+            format!("D;{aid}"),
+            format!("A;{aid}"),
+            format!("B;{aid}"),
+        ],
+        "unexpected markers in {output:?}"
+    );
+}
+
+/// The last typed line of the PS0 tests: prints the final `PS0` value after
+/// the `PS0END:` label.  `<ps0>` has been printed once per submitted line
+/// before it, this line included.
+///
+/// The label is assembled by `printf` so that a shell which echoes typed lines
+/// (readline does, in the older bashes) does not put it in the output twice.
+const PS0_DUMP: &str = "printf 'PS0%s:%s\\n' END \"$PS0\"\n";
+
+/// `(<ps0> count before the dump, copies of the integration's fragment in the
+/// dumped PS0)`.
+fn ps0_counts(output: &str, fragment: &str) -> (usize, usize) {
+    let (before, dump) = output
+        .split_once("PS0END:")
+        .unwrap_or_else(|| panic!("no PS0END in {output:?}"));
+    let dumped = dump.lines().next().unwrap_or_default();
+    let copies = if fragment.is_empty() {
+        0
+    } else {
+        dumped.matches(fragment).count()
+    };
+    (before.matches("<ps0>").count(), copies)
+}
+
+/// A user `PS0` set before sourcing keeps printing, once per submitted line,
+/// and the fragment is appended to it once, however many prompts pass.  Bash
+/// without PS0 never expands it, and the script leaves it alone.
+#[test]
+fn bash_user_ps0_is_kept_and_the_fragment_appended_once() {
+    let shell = TestShell::Bash;
+    if !shell.is_installed() {
+        eprintln!("SKIP: bash is not installed");
+        return;
+    }
+    let fragment = ps0_fragment();
+    let input = format!("true\n\ntrue\n{PS0_DUMP}");
+    let output = run_interactive_bash("PS1='P> '\nPS0='<ps0>'", "", &input);
+    let (printed, copies) = ps0_counts(&output, &fragment);
+    if bash_has_ps0() {
+        assert_eq!((printed, copies), (3, 1), "in {output:?}");
+        let aid = format!("aid=freminal-{}", reported_pid(&output));
+        let payloads = collapse_redraws(osc133_payloads(&output));
+        assert_eq!(
+            payloads.iter().filter(|p| p.starts_with("C;")).count(),
+            3,
+            "one C per command in {payloads:?} ({aid})"
+        );
+    } else {
+        assert_eq!((printed, copies), (0, 0), "in {output:?}");
+        assert!(
+            output.contains("PS0END:<ps0>\n"),
+            "PS0 untouched: {output:?}"
+        );
+    }
+}
+
+/// A `PS0` assigned after the script was sourced replaces ours; the prompt
+/// hook puts the fragment back, so each command still gets one `C` and the
+/// user's output is unchanged.
+#[test]
+fn bash_ps0_set_after_sourcing_is_rearmed_by_the_prompt_hook() {
+    let shell = TestShell::Bash;
+    if !shell.is_installed() {
+        eprintln!("SKIP: bash is not installed");
+        return;
+    }
+    let fragment = ps0_fragment();
+    let input = format!("true\ntrue\n{PS0_DUMP}");
+    let output = run_interactive_bash("", "PS1='P> '\nPS0='<ps0>'", &input);
+    let (printed, copies) = ps0_counts(&output, &fragment);
+    let payloads = collapse_redraws(osc133_payloads(&output));
+    let cs = payloads.iter().filter(|p| p.starts_with("C;")).count();
+    if bash_has_ps0() {
+        assert_eq!((printed, copies, cs), (3, 1, 3), "in {output:?}");
+    } else {
+        assert_eq!((printed, copies), (0, 0), "in {output:?}");
+    }
+}
+
+/// A `PS0` inherited from a parent freminal shell already holds the fragment;
+/// it is not given a second copy.
+#[test]
+fn bash_inherited_ps0_already_holding_the_fragment_is_not_duplicated() {
+    let shell = TestShell::Bash;
+    if !shell.is_installed() {
+        eprintln!("SKIP: bash is not installed");
+        return;
+    }
+    let fragment = ps0_fragment();
+    let before = format!(
+        "PS1='P> '\nexport PS0={}",
+        quote(&format!("<ps0>{fragment}"))
+    );
+    let input = format!("true\n\ntrue\n{PS0_DUMP}");
+    let output = run_interactive_bash(&before, "", &input);
+    let (printed, copies) = ps0_counts(&output, &fragment);
+    if bash_has_ps0() {
+        assert_eq!((printed, copies), (3, 1), "in {output:?}");
+    } else {
+        assert_eq!((printed, copies), (0, 0), "in {output:?}");
+    }
 }
 
 /// The markers of one prompt, one command that failed with status 3, and a
