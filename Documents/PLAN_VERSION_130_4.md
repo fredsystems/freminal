@@ -3258,6 +3258,21 @@ stops after verification and reports. Rust code follows `rust-best-practices`,
     - A recording stopped by the exit path has a footer.
     - The panic hook chains to the previous hook. Tested through the hook function itself, not
       a real panic in the test process.
+  - **Done (2026-12-22); the design was simplified at the task lead's call.** Each writer
+    registers in a process-wide `ACTIVE_WRITERS` registry, with a control sender and a `done`
+    receiver, and removes itself when it exits.
+    - `flush_active_recordings` (used by the panic hook) closes every open block and drains only
+      the events already queued. It writes no footer, takes the registry with `try_lock`, and
+      skips flushing when called on a writer thread.
+    - `finish_active_recordings` waits on every `done` receiver until one shared deadline.
+    - `normal_run` stores `None` into the swap after `gui::run` returns, then calls
+      `finish_active_recordings` with a 2 s limit. This covers `--recording-path` and toggle
+      recordings without GUI changes, so `RecordingJoinHandle::join_timeout` and the
+      `run.rs`/`gui/recording.rs` edits were not needed.
+    - The only long-lived `RecordingHandle` holder is the swap. Every other use is a
+      per-statement `load_full`.
+    - `main` installs `chain_flush_on_panic(take_hook(), 500 ms)`.
+    - Fixes 210.C1.
 - **210.6 — `sequence_decoder.py` reads v3.**
   - *Scope:* `sequence_decoder.py`.
   - *What:*
@@ -3271,6 +3286,15 @@ stops after verification and reports. Rust code follows `rust-best-practices`,
     - v1 and v2 output is byte-identical to today's on the committed fixtures.
   - *Verification:* run against the 210.3 fixtures, a file written by 210.4, and the v2 fuzz
     seeds, and diff against the base decoder on v2.
+  - **Done (2026-12-22).**
+    - One `iter_events` generator serves every mode.
+    - v2 parity: 6 files × 7 modes gave 0 diffs against the `e9b13402` decoder.
+    - v3 bench files decode. `--raw-pty` exports exactly 4,194,304 bytes.
+    - Hand-made edge files are rejected or reported as truncated as specified: truncated
+      mid-block, no footer, flags 0 and 3, a block over the cap, trailing data, a length
+      mismatch, bad zlib, and records straddling a block end.
+    - Unlike the Rust reader, which rejects the whole file, the decoder prints the events
+      before an invalid block and then fails.
 - **210.7 — Fuzz coverage.**
   - *Scope:* `fuzz/fuzz_targets/frec_parse.rs`, `fuzz/seeds/frec_parse/`,
     `fuzz/regressions/frec_parse/` (for findings only), and the `frec_parse` dictionary mapping
@@ -3310,8 +3334,8 @@ worktree.
     lose its footer, its seek index and its last few KiB. The Rust reader then rejects the file,
     and the user docs promise otherwise.
   - *Fix:* Q210.5's exit path.
-  - *Verification:* the 210.5 exit test.
-  - *Status:* scheduled to 210.5.
+  - *Verification:* the 210.5 exit test (`finish_waits_for_the_footer_once_the_swap_is_cleared`).
+  - *Status:* fixed in 210.5.
 
 ---
 

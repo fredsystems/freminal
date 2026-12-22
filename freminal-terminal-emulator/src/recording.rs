@@ -1005,9 +1005,12 @@ impl<W: Write> BlockWriter<W> {
 /// Writer thread body: header, then events until every sender is gone, then the
 /// seek index and footer. An idle channel closes the open block every
 /// [`IDLE_CLOSE`].
+///
+/// `control` carries [`WriterControl`] requests from [`flush_active_recordings`].
 fn run_writer<W: Write>(
     mut writer: BlockWriter<W>,
     rx: &crossbeam_channel::Receiver<RecordingEvent>,
+    control: crossbeam_channel::Receiver<WriterControl>,
     metadata: &RecordingMetadata,
 ) {
     if let Err(e) = writer.write_header(metadata) {
@@ -1015,25 +1018,194 @@ fn run_writer<W: Write>(
         return;
     }
 
+    let mut control = control;
     loop {
-        match rx.recv_timeout(IDLE_CLOSE) {
-            Ok(event) => {
-                if let Err(e) = writer.push_event(&event) {
-                    error!("FREC recording: failed to write block: {e}");
+        crossbeam_channel::select! {
+            recv(rx) -> message => match message {
+                Ok(event) => {
+                    if let Err(e) = writer.push_event(&event) {
+                        error!("FREC recording: failed to write block: {e}");
+                    }
                 }
-            }
-            Err(crossbeam_channel::RecvTimeoutError::Timeout) => {
+                Err(_) => break,
+            },
+            recv(control) -> message => match message {
+                Ok(WriterControl::Flush(ack)) => {
+                    // Events queued before the request must reach the block first;
+                    // the select above picks between ready channels at random.
+                    // Only the events already queued now are drained: producers
+                    // that keep sending faster than the writer would otherwise
+                    // keep this loop, and the flush, from ever finishing.
+                    let queued = rx.len();
+                    for _ in 0..queued {
+                        let Ok(event) = rx.try_recv() else { break };
+                        if let Err(e) = writer.push_event(&event) {
+                            error!("FREC recording: failed to write block: {e}");
+                        }
+                    }
+                    if let Err(e) = writer.close_block() {
+                        error!("FREC recording: failed to write block: {e}");
+                    }
+                    let _ = ack.send(());
+                }
+                // Every control sender is gone: stop selecting on it, or the
+                // closed channel would be ready on every pass.
+                Err(_) => control = crossbeam_channel::never(),
+            },
+            default(IDLE_CLOSE) => {
                 if let Err(e) = writer.idle_tick() {
                     error!("FREC recording: failed to write block: {e}");
                 }
             }
-            Err(crossbeam_channel::RecvTimeoutError::Disconnected) => break,
         }
     }
 
     if let Err(e) = writer.finalize() {
         error!("FREC recording: failed to finalize: {e}");
     }
+}
+
+/// Name of the writer thread; a flush requested from it cannot be answered.
+const WRITER_THREAD_NAME: &str = "freminal-recording-writer";
+
+/// A request to a running writer thread.
+enum WriterControl {
+    /// Write the open block and flush it, then acknowledge on the channel. The seek
+    /// index and footer are not written: the recording continues afterwards.
+    Flush(crossbeam_channel::Sender<()>),
+}
+
+/// How [`finish_active_recordings`] ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FinishOutcome {
+    /// Every registered writer wrote its seek index and footer and exited.
+    AllFinished,
+    /// At least one writer was still running when the time limit passed, typically
+    /// because a [`RecordingHandle`] clone is still alive.
+    TimedOut,
+}
+
+/// A running writer thread, as seen by the process-wide registry.
+struct ActiveWriter {
+    id: u64,
+    control: crossbeam_channel::Sender<WriterControl>,
+    /// Signalled (or disconnected) once the writer has finalized and is exiting.
+    done: crossbeam_channel::Receiver<()>,
+}
+
+/// Every writer thread that is running, so a panic hook or the exit path can reach
+/// recordings without holding their handles.
+static ACTIVE_WRITERS: std::sync::Mutex<Vec<ActiveWriter>> = std::sync::Mutex::new(Vec::new());
+
+/// Source of unique [`ActiveWriter::id`] values.
+static NEXT_WRITER_ID: AtomicU64 = AtomicU64::new(0);
+
+/// Remove a writer from the registry (poison-tolerant).
+fn deregister_writer(id: u64) {
+    ACTIVE_WRITERS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .retain(|w| w.id != id);
+}
+
+/// How long one wait on a registered writer may last.
+#[derive(Clone, Copy)]
+enum WaitLimit {
+    /// Until a shared deadline.
+    Until(std::time::Instant),
+    /// For this long from now (the deadline was not representable).
+    Each(std::time::Duration),
+}
+
+impl WaitLimit {
+    fn new(timeout: std::time::Duration) -> Self {
+        std::time::Instant::now()
+            .checked_add(timeout)
+            .map_or(Self::Each(timeout), Self::Until)
+    }
+
+    /// Wait for a message or disconnection; `false` when the limit passed first.
+    fn wait(self, rx: &crossbeam_channel::Receiver<()>) -> bool {
+        let result = match self {
+            Self::Until(deadline) => rx.recv_deadline(deadline),
+            Self::Each(timeout) => rx.recv_timeout(timeout),
+        };
+        !matches!(result, Err(crossbeam_channel::RecvTimeoutError::Timeout))
+    }
+}
+
+/// Write out the open block of every running recording, so a crash keeps what has
+/// been recorded so far.
+///
+/// Waits at most `timeout` in total for the writers to answer. It never panics and
+/// never blocks past the limit, so it may run inside a panic hook; if the registry
+/// is locked (the panicking thread may hold it) or the caller is a writer thread, it
+/// returns without doing anything. It writes no seek index or footer: a recording
+/// that is flushed and then abandoned stays readable only up to its last block.
+pub fn flush_active_recordings(timeout: std::time::Duration) {
+    if std::thread::current().name() == Some(WRITER_THREAD_NAME) {
+        return;
+    }
+
+    let controls: Vec<crossbeam_channel::Sender<WriterControl>> = match ACTIVE_WRITERS.try_lock() {
+        Ok(writers) => writers.iter().map(|w| w.control.clone()).collect(),
+        Err(std::sync::TryLockError::Poisoned(poisoned)) => poisoned
+            .into_inner()
+            .iter()
+            .map(|w| w.control.clone())
+            .collect(),
+        Err(std::sync::TryLockError::WouldBlock) => return,
+    };
+
+    let acks: Vec<crossbeam_channel::Receiver<()>> = controls
+        .iter()
+        .filter_map(|control| {
+            let (ack_tx, ack_rx) = crossbeam_channel::bounded(1);
+            control
+                .send(WriterControl::Flush(ack_tx))
+                .ok()
+                .map(|()| ack_rx)
+        })
+        .collect();
+
+    let limit = WaitLimit::new(timeout);
+    for ack in &acks {
+        limit.wait(ack);
+    }
+}
+
+/// Wait until every running recording has written its seek index and footer.
+///
+/// This does not stop any recording: the caller first drops every
+/// [`RecordingHandle`] (for the shared swap, by storing `None`), which lets each
+/// writer finalize. Waits at most `timeout` in total.
+#[must_use]
+pub fn finish_active_recordings(timeout: std::time::Duration) -> FinishOutcome {
+    let done: Vec<crossbeam_channel::Receiver<()>> = ACTIVE_WRITERS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .iter()
+        .map(|w| w.done.clone())
+        .collect();
+
+    let limit = WaitLimit::new(timeout);
+    if done.iter().all(|rx| limit.wait(rx)) {
+        FinishOutcome::AllFinished
+    } else {
+        FinishOutcome::TimedOut
+    }
+}
+
+/// A panic hook, as accepted by [`std::panic::set_hook`].
+pub type PanicHook = Box<dyn Fn(&std::panic::PanicHookInfo<'_>) + Sync + Send + 'static>;
+
+/// Build a panic hook that runs `previous` and then [`flush_active_recordings`]
+/// with `timeout`.
+pub fn chain_flush_on_panic(previous: PanicHook, timeout: std::time::Duration) -> PanicHook {
+    Box::new(move |info| {
+        previous(info);
+        flush_active_recordings(timeout);
+    })
 }
 
 /// Create (or truncate) the recording output file with owner-only permissions
@@ -1112,10 +1284,29 @@ fn spawn_writer(
     let file = create_recording_file(path)?;
     let writer = BlockWriter::new(std::io::BufWriter::new(file), dropped);
 
-    std::thread::Builder::new()
-        .name("freminal-recording-writer".to_string())
-        .spawn(move || run_writer(writer, &rx, &metadata))
-        .map_err(|e| RecordingError::Io(std::io::Error::other(e)))
+    let id = NEXT_WRITER_ID.fetch_add(1, Ordering::Relaxed);
+    let (control_tx, control_rx) = crossbeam_channel::unbounded();
+    let (done_tx, done_rx) = crossbeam_channel::bounded(1);
+    ACTIVE_WRITERS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .push(ActiveWriter {
+            id,
+            control: control_tx,
+            done: done_rx,
+        });
+
+    let spawned = std::thread::Builder::new()
+        .name(WRITER_THREAD_NAME.to_string())
+        .spawn(move || {
+            run_writer(writer, &rx, control_rx, &metadata);
+            let _ = done_tx.send(());
+            deregister_writer(id);
+        });
+    spawned.map_err(|e| {
+        deregister_writer(id);
+        RecordingError::Io(std::io::Error::other(e))
+    })
 }
 
 /// Start a recording session.
@@ -2670,6 +2861,212 @@ mod tests {
         assert_eq!(parsed.events.len(), 2);
         assert_eq!(parsed.total_events, 2);
         assert_eq!(parsed.dropped_events, 3);
+    }
+
+    // ── Flush and finish at exit ────────────────────────────────────────────
+    //
+    // The writer registry is process-global, so every assertion below is about the
+    // file of the recording the test started, never about the registry as a whole.
+
+    /// Walk the blocks of a v3 file that has no footer yet (a recording still open).
+    /// Every block must be complete: the walk has to end exactly at the file's end.
+    fn blocks_of_open_file(data: &[u8]) -> Vec<BlockInfo> {
+        let meta_len = read_u32_le(data, 9).unwrap() as usize;
+        let mut pos = HEADER_FIXED_SIZE + meta_len;
+        let mut blocks = Vec::new();
+        while pos < data.len() {
+            let (block, next) = decode_block_at(data, pos);
+            blocks.push(block);
+            pos = next;
+        }
+        assert_eq!(
+            pos,
+            data.len(),
+            "the open file must end on a block boundary"
+        );
+        blocks
+    }
+
+    fn short_event(timestamp_us: u64) -> RecordingEvent {
+        RecordingEvent {
+            timestamp_us,
+            payload: EventPayload::WindowClose { window_id: 0 },
+        }
+    }
+
+    #[test]
+    fn flush_writes_the_open_block_without_a_footer() {
+        let dir = freminal_common::test_temp::tempdir().unwrap();
+        let path = dir.path().join("flush.frec");
+        let (handle, mut join) = start_recording(&path, test_metadata(), 64).unwrap();
+
+        handle.send(short_event(1000));
+        handle.send(short_event(2000));
+        flush_active_recordings(std::time::Duration::from_secs(5));
+
+        let data = std::fs::read(&path).unwrap();
+        assert_eq!(&data[..4], FREC_MAGIC);
+        assert_eq!(data[4], FREC_VERSION);
+        assert_eq!(
+            read_u32_le(&data, 5).unwrap(),
+            FLAG_DEFLATE_BLOCKS,
+            "header flags"
+        );
+        let blocks = blocks_of_open_file(&data);
+        assert_eq!(blocks.len(), 1);
+        assert_eq!(timestamps(&blocks[0]), [1000, 2000]);
+
+        drop(handle);
+        join.join();
+        let parsed = read_frec_file(&path);
+        assert_eq!(parsed.total_events, 2);
+        assert_eq!(timestamps_of(&parsed), [1000, 2000]);
+    }
+
+    fn timestamps_of(parsed: &ParsedRecording) -> Vec<u64> {
+        parsed.events.iter().map(|e| e.timestamp_us).collect()
+    }
+
+    #[test]
+    fn flush_with_nothing_open_writes_nothing() {
+        let dir = freminal_common::test_temp::tempdir().unwrap();
+        let path = dir.path().join("flush-empty.frec");
+        let (handle, mut join) = start_recording(&path, test_metadata(), 64).unwrap();
+        let limit = std::time::Duration::from_secs(5);
+
+        // The writer answers only after it has written the header.
+        flush_active_recordings(limit);
+        let header_only = std::fs::read(&path).unwrap();
+        assert_eq!(blocks_of_open_file(&header_only).len(), 0);
+
+        handle.send(short_event(10));
+        flush_active_recordings(limit);
+        let one_block = std::fs::read(&path).unwrap();
+        assert_eq!(blocks_of_open_file(&one_block).len(), 1);
+
+        flush_active_recordings(limit);
+        assert_eq!(std::fs::read(&path).unwrap(), one_block);
+
+        drop(handle);
+        join.join();
+        assert_eq!(read_frec_file(&path).total_events, 1);
+    }
+
+    #[test]
+    fn finish_waits_for_the_footer_once_the_swap_is_cleared() {
+        let dir = freminal_common::test_temp::tempdir().unwrap();
+        let path = dir.path().join("finish.frec");
+        let swap = empty_recording_swap();
+        let (handle, _join) = start_recording(&path, test_metadata(), 64).unwrap();
+        handle.send(short_event(5));
+        swap.store(Some(Arc::new(handle)));
+
+        swap.store(None);
+        assert_eq!(
+            finish_active_recordings(std::time::Duration::from_secs(10)),
+            FinishOutcome::AllFinished
+        );
+
+        // `parse_recording` requires the footer and seek index.
+        let parsed = read_frec_file(&path);
+        assert_eq!(parsed.total_events, 1);
+        assert_eq!(parsed.seek_index.len(), 1);
+    }
+
+    #[test]
+    fn finish_times_out_while_a_handle_is_still_alive() {
+        let dir = freminal_common::test_temp::tempdir().unwrap();
+        let path = dir.path().join("finish-held.frec");
+        let swap = empty_recording_swap();
+        let (handle, _join) = start_recording(&path, test_metadata(), 64).unwrap();
+        let keeper = handle.clone();
+        swap.store(Some(Arc::new(handle)));
+        swap.store(None);
+
+        assert_eq!(
+            finish_active_recordings(std::time::Duration::from_millis(100)),
+            FinishOutcome::TimedOut
+        );
+
+        drop(keeper);
+        assert_eq!(
+            finish_active_recordings(std::time::Duration::from_secs(10)),
+            FinishOutcome::AllFinished
+        );
+        assert_eq!(read_frec_file(&path).total_events, 0);
+    }
+
+    // The panic hook is process-global. Under nextest every test runs in its own
+    // process, so replacing it here cannot disturb another test; the original is
+    // restored regardless.
+    #[test]
+    fn panic_hook_runs_the_previous_hook_and_flushes() {
+        let dir = freminal_common::test_temp::tempdir().unwrap();
+        let path = dir.path().join("panic.frec");
+        let (handle, mut join) = start_recording(&path, test_metadata(), 64).unwrap();
+        handle.send(short_event(77));
+
+        let calls = Arc::new(AtomicU64::new(0));
+        let seen = Arc::clone(&calls);
+        let previous: PanicHook = Box::new(move |_| {
+            seen.fetch_add(1, Ordering::SeqCst);
+        });
+        let original = std::panic::take_hook();
+        std::panic::set_hook(chain_flush_on_panic(
+            previous,
+            std::time::Duration::from_secs(5),
+        ));
+
+        let panicked = std::thread::spawn(|| {
+            let boom = std::hint::black_box(0);
+            assert_eq!(boom, 1, "deliberate panic for the hook test");
+        })
+        .join();
+
+        drop(std::panic::take_hook());
+        std::panic::set_hook(original);
+
+        assert!(panicked.is_err());
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        let blocks = blocks_of_open_file(&std::fs::read(&path).unwrap());
+        assert_eq!(blocks.len(), 1);
+        assert_eq!(timestamps(&blocks[0]), [77]);
+
+        drop(handle);
+        join.join();
+    }
+
+    #[test]
+    fn flush_from_a_writer_thread_sends_nothing() {
+        // A registered stand-in that records what it is asked, so the outcome does
+        // not depend on any real writer's timing.
+        let id = NEXT_WRITER_ID.fetch_add(1, Ordering::Relaxed);
+        let (control_tx, control_rx) = crossbeam_channel::unbounded();
+        let (_done_tx, done_rx) = crossbeam_channel::bounded(1);
+        ACTIVE_WRITERS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(ActiveWriter {
+                id,
+                control: control_tx,
+                done: done_rx,
+            });
+        let short = std::time::Duration::from_millis(20);
+
+        std::thread::Builder::new()
+            .name(WRITER_THREAD_NAME.to_string())
+            .spawn(move || flush_active_recordings(short))
+            .unwrap()
+            .join()
+            .unwrap();
+        assert!(control_rx.try_recv().is_err(), "writer thread must skip");
+
+        // From any other thread the same call does send a request (and times out
+        // waiting for the stand-in's acknowledgement).
+        flush_active_recordings(short);
+        assert!(matches!(control_rx.try_recv(), Ok(WriterControl::Flush(_))));
+
+        deregister_writer(id);
     }
 
     // ── File permissions ────────────────────────────────────────────────────
