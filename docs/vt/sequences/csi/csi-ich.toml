@@ -7,10 +7,11 @@ summary = "Inserts Ps blank cells at the cursor, shifting the rest of the line r
 description = '''
 Inserted blanks take only the current background colour (BCE); with
 DECLRMM on, the shift is confined to the right margin, and nothing happens
-while the cursor is outside the left and right margins. A wide character the
-right margin would cut in two is blanked whole, including its half outside
-the margin, and so is one the left margin cuts, including its half left of
-the margin.
+while the cursor is outside the left and right margins. A cursor inside a wide
+character clears that character first, then exactly Ps columns open at the
+cursor. A wide character the shift pushes past the right edge (or the right
+margin) with only its first half left is cleared, and so is one the left
+margin cuts, including its half left of the margin.
 '''
 example = 'printf "\e[2@"'
 internal_notes = '''
@@ -21,14 +22,16 @@ With DECLRMM on and the cursor outside the margins, `Buffer::insert_spaces`
 returns before touching placements, blocks or cells (VT510 ICH.html: "ICH has
 no effect outside the scrolling margins"; xterm `InsertChar` returns unless
 `ScrnIsColInMargins`). A cursor holding a pending wrap counts as on the last
-column written. A glyph cut by the right margin is blanked whole; xterm leaves
-an orphan half there, which freminal's rows cannot hold. A glyph the left
-margin cuts (the cursor on its filler, its head left of the margin) is blanked
-whole too, the head outside the margin included, and the insert then runs from
-the cursor column as for a blank there; xterm's `InsertChar` repairs a cut
-multi-column character by blanking the rest of it (`RepairInsertChar`). When
-the head is inside the margin the insert goes in before it and the glyph moves
-whole.
+column written. A glyph the cursor is inside (the cursor on its continuation)
+is blanked whole, head included, and the insert then opens exactly n columns
+from the cursor column; the glyph does not move. A glyph the shift pushes so
+that only its head would remain at the right edge or margin is blanked. This
+matches xterm: `InsertChar` repairs a cut multi-column character with
+`RepairInsertChar`, which blanks the glyph from its head through the cursor
+column, and clears one left split at the edge. kitty agrees
+(`screen_insert_characters` clears a multicell character split at the left
+boundary). A glyph the left margin cuts (cursor on its continuation, head left
+of the margin) is blanked whole too, the head outside the margin included.
 '''
 
 [[reference]]

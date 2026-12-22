@@ -8,9 +8,11 @@ description = '''
 Vacated cells, including the right edge the shift leaves behind, take only
 the current background colour (BCE); with DECLRMM on, the shift is
 confined to the right margin, and nothing happens while the cursor is outside
-the left and right margins. A wide character the right margin would cut in two
-is blanked whole, including its half outside the margin, and so is one the
-left margin cuts, including its half left of the margin.
+the left and right margins. Exactly Ps columns are removed from the cursor. The
+wide character the cursor is inside, and one the deleted range ends inside, are
+cleared whole rather than left half drawn; a wide character the right margin
+would cut in two is cleared too, including its half outside the margin, and so
+is one the left margin cuts, including its half left of the margin.
 '''
 example = 'printf "\e[2P"'
 internal_notes = '''
@@ -23,13 +25,16 @@ to the right margin".
 With DECLRMM on and the cursor outside the margins, `Buffer::delete_chars`
 returns before touching placements, blocks or cells (VT510 DCH.html: "DCH has
 no effect outside the scrolling margins"; xterm `DeleteChar` returns unless
-`ScrnIsColInMargins`). A glyph cut by the right margin is blanked whole, as in
-ICH. A glyph the left margin cuts (the cursor on its filler, its head left of
-the margin) is blanked whole too, the head outside the margin included, and the
-delete then runs from the cursor column as for a blank there; xterm's
-`DeleteChar` repairs a cut multi-column character by blanking the rest of it
-(`DamagedCurCells`, `ClearInLine`). When the head is inside the margin the
-whole glyph is deleted.
+`ScrnIsColInMargins`). The glyph the cursor is inside (on its head or its
+continuation) and a glyph the deleted range ends inside are blanked whole, and
+exactly n columns are then removed from the cursor column: the cursor never
+backs up to the head and the whole glyph is not deleted. This matches xterm's
+`DeleteChar`, which repairs a cut multi-column character by blanking the rest
+of it (`DamagedCurCells`, `ClearInLine`), and kitty (`remove_characters`
+clears the incomplete characters the shift leaves). A glyph cut by the right
+margin is blanked whole, as in ICH; one the left margin cuts (the cursor on its
+continuation, head left of the margin) is blanked whole too, the head outside
+the margin included.
 '''
 
 [[reference]]

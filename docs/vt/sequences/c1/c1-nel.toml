@@ -5,12 +5,18 @@ syntax = "ESC E (0x85)"
 status = "done"
 summary = "Combines Carriage Return and Line Feed."
 description = """Below the bottom margin the cursor stops at the last row
-without scrolling (the same rule as Index). The 8-bit form (`0x85`) acts
+without scrolling (the same rule as Index), and a scroll at the bottom margin with left and right
+margins set clears a wide character crossing a margin, both halves, on every
+line it touches. The 8-bit form (`0x85`) acts
 only when S8C1T is active, in ANSI mode, and at a UTF-8 character
 boundary."""
 internal_notes = """`TerminalOutput::NextLine`; 7-bit dispatch
 `standard.rs:302`, 8-bit dispatch `ansi.rs:569`. Below-margin rule:
-Task 148.C3."""
+Task 148.C3.
+
+A margin-confined scroll goes through `blank_margin_straddlers`, which blanks a
+glyph crossing a margin on every row it touches; xterm's `scrollInMargins`
+does so only on the rows it copies from, which can leave a split character."""
 
 [[reference]]
 source = "ecma-48"

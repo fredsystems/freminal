@@ -1334,6 +1334,11 @@ and 838 at the end (the corpus grew to 4,072 inputs), **no findings**.
 
 #### 207.10 — Escape-sequence reference data
 
+**Done (2026-12-21).** The nine CSI entries, IND, RI and NEL, and `concepts/text-and-width.md`
+state what happens to a cut wide character, with the xterm (and agreeing kitty) functions in
+`internal_notes` and the deliberate difference from `scrollInMargins` recorded. `vt check`,
+`lint-markdown` and `site-data` pass; the generated coverage and gaps files are unchanged.
+
 - **Scope:**
   - `docs/vt/sequences/csi/`: `csi-ich.toml`, `csi-dch.toml`, `csi-ech.toml`, `csi-el.toml`,
     `csi-ed.toml`, `csi-su.toml`, `csi-sd.toml`, `csi-il.toml`, `csi-dl.toml`.
