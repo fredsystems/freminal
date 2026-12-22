@@ -777,6 +777,27 @@ through `nix develop . --command …`. Tests are written first and shown failing
   existing parser bench file if none covers OSC 133; `freminal-bench-table` names it). Gate:
   above +2% is explained here; above +5% stops. `CommandBlock` grows by an enum tag plus
   `Option<String>`. Its size is reported, but it is not `Cell` or `Row`.
+- **Done (2026-12-21).** Callgrind Ir, base `60bc2fd2` against `a9f77709`, one run each, driven
+  through `TerminalState::handle_incoming_data` (so parser, handler and buffer together) by a
+  scratch driver outside the repo. No new bench was needed: `bench_parse_osc_heavy` (`prompts`)
+  and `buffer_row_bench`'s eviction benches already cover OSC 133, and both compile.
+
+  | Workload                                         | Base                  | Branch                | Change     |
+  | ------------------------------------------------ | --------------------- | --------------------- | ---------- |
+  | `osc133_tagged`: 400 old-form A/B/C/D cycles     | 24,483,150            | 24,642,171            | +0.65%     |
+  | `osc`: OSC 8 links plus 100 untagged prompts     | 11,849,390            | 11,943,522            | +0.79%     |
+  | `evict_blocks`: 14,000 lines, a prompt every 20  | 177,498,043           | 176,139,439           | -0.77%     |
+  | `evict_dense`: 14,000 lines, a prompt every line | 1,158,222,343         | 1,163,823,467         | +0.48%     |
+  | `text_lines` / `parse` / `ascii` (no OSC 133)    | 1.72M / 1.11M / 1.61M | 1.70M / 1.09M / 1.59M | -1% to -2% |
+  | `osc133_aid`: 400 `aid=freminal-` cycles         | 19,780,415            | 21,918,590            | +10.8%     |
+  | `osc133_foreign`: 400 fish-style untagged cycles | 16,829,801            | 17,952,918            | +6.7%      |
+
+  The gate passes on every workload whose work is the same on both sides. The last two rows are
+  not like for like: base dropped both marker forms at the parser, and the branch builds, marks
+  and closes a command block for each cycle, about 5.3k and 2.8k Ir per prompt. That is the
+  feature (R145.1, R145.3). 145.C5 and 145.C6 were fixed before this measurement (before them:
+  `osc133_tagged` +10.9%, `evict_dense` +35%). `CommandBlock` grows from 168 to 176 bytes; it is
+  neither `Cell` nor `Row`, and there is at most one per retained prompt.
 
 #### 145 — Execution order
 
@@ -822,6 +843,7 @@ scripts' new form must be accepted end to end before the scripts emit it. Then 1
   exact open-block count, maintained by every mutator (closure-based mutable access so `end_row`
   cannot change behind it), and the lookup returns at once when nothing is open. *Verification:*
   count tests, debug recount, the probe. *Scheduled:* 145.10, before its results note.
+  **Done** in `a9f77709`: `evict_dense` +35% → +0.48%.
 - **145.C7 — `err=` disagrees with the proposal.** *Surface:* `exit_status` in
   `freminal-common/src/buffer_states/ftcs.rs`, implementing R145.10. Re-reading the proposal's
   `D` command and "Standard options" during 145.10: an empty `err=` is success, and **any
