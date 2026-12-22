@@ -1340,6 +1340,9 @@ re-planned, keeping their numbers.
 - **What:** Reset Terminal keeps the prompt and what you typed when shell integration is
   active; without it, press Enter. Until the next prompt a paste is not bracketed (Q181.6).
 - **Verification:** `cargo xtask lint-markdown`; `cargo xtask changelog check`.
+- **Done** (commit below). One `changed` fragment only (no 145.C13 fragment, R181.8); the
+  latch sentences in `docs/shell-integration.md` and `docs/vt/concepts/osc-133-freminal.md` now
+  say Reset Terminal with freminal's own prompt open keeps the pane latched.
 
 ##### 181.6 — Final gates and reviews
 
