@@ -2756,6 +2756,31 @@ the landing prediction and the advance, so the widen lands at the left margin as
   - **Verification:** ten alternating runs land in one mode.
   - **Scheduling:** Task 194 (next in Lane A), whose line-feed and wrap changes gate on this
     ID; fix it before relying on it there.
+- **213.C8 — a resize panics on a scrolled-off block whose lower rows are compressed.**
+  - **Surface:** two `terminal_state` crashes from the nightly fuzz run (issue #690), first
+    reported against this branch. Both panic in `Row::cells_vec_mut`'s "mutable read of a row
+    whose content is evicted to a compressed block" assertion, from the resize's
+    `erase_blocks_that_do_not_fit` → `blank_run_and_block` → `Row::blank_block_row`. The same
+    inputs panic identically on `main` at `a7f8e091`: the bug predates this task, which does not
+    touch that code.
+  - **Impact:** a block whose top row has scrolled into scrollback may have lost its lower rows
+    to a scroll (the fuzz oracle's "straddles history" case). When a resize makes that block too
+    big, the erase decompresses the rows that hold block cells, then walks the block's whole
+    original span, and a row in it that no longer holds the block may still be compressed. Debug
+    and fuzz builds panic on the assertion; a release build compiles it out.
+  - **Scope of fix:** `blank_run_and_block` in `freminal-buffer/src/buffer/multicell/resize.rs`.
+  - **Approach:** skip rows of the span with no block mark: they hold no block cell, so
+    `blank_block_row` had nothing to change on them, and every marked row is already
+    decompressed by the caller. The other caller, `erase_blocks_continuing_into_row`, runs only
+    on the alternate screen, which never compresses.
+  - **Verification:** the two inputs, minimized, committed as
+    `fuzz/regressions/terminal_state/resize-erases-scrolled-off-block-over-compressed-rows` and
+    `…/resize-erases-tall-scrolled-off-block-over-compressed-rows`; the unit test
+    `a_resize_erases_a_scrolled_off_block_whose_lower_rows_are_compressed` (a 3-row block whose
+    top row is live and whose lower rows are blank and compressed, then a height of 2), which
+    panics without the fix; `fuzz-replay`.
+  - **Status:** fixed on this branch (2026-12-22). Off the benchmarked paths (a `#[cold]`
+    function reached only on a resize of a buffer holding a block), so no Ir re-check.
 
 ### Cross-lane notes (Task 213)
 
