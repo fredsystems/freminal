@@ -53,16 +53,16 @@ Lanes run in parallel worktrees (`parallel-work-isolation`). Tasks within a lane
 order given, one after another. Each task is decomposed when its lane reaches it, against the
 code as it then exists.
 
-| Lane | Area               | Order                             | Note                                               |
-| ---- | ------------------ | --------------------------------- | -------------------------------------------------- |
-| A    | Buffer correctness | 207 → 213 → 194 → 142 → 143 → 193 | Strictly sequential                                |
-| B    | PTY                | 199                               | Also closes 197.C3 and 102.C42                     |
-| C    | Parser and render  | 196 → 144 → 200                   | 200 waits for Lane A's 194                         |
-| D    | GUI and policy     | 203 → 202 → 201 → 214 → 215 → 180 | 180 last: it rewrites the strip                    |
-| E    | Shell integration  | 145 → 181 → 219 → 211             | One editor for the shell scripts                   |
-| F    | Infrastructure     | 217, 218, 208, 209, 210, 216      | 209 before Lane D reaches 202; 208 with maintainer |
-| —    | Maintainer         | 212                               | macOS run by the maintainer; no lane               |
-| —    | Blocked            | 105, 189                          | Windowing stack; see the stubs                     |
+| Lane | Area               | Order                                   | Note                                               |
+| ---- | ------------------ | --------------------------------------- | -------------------------------------------------- |
+| A    | Buffer correctness | 207 → 213 → 194 → 142 → 143 → 193       | Strictly sequential                                |
+| B    | PTY                | 199                                     | Also closes 197.C3 and 102.C42                     |
+| C    | Parser and render  | 196 → 144 → 200                         | 200 waits for Lane A's 194                         |
+| D    | GUI and policy     | 203 → 221 → 202 → 201 → 214 → 215 → 180 | 180 last: it rewrites the strip                    |
+| E    | Shell integration  | 145 → 181 → 219 → 211                   | One editor for the shell scripts                   |
+| F    | Infrastructure     | 217, 218, 208, 209, 210, 216            | 209 before Lane D reaches 202; 208 with maintainer |
+| —    | Maintainer         | 212                                     | macOS run by the maintainer; no lane               |
+| —    | Blocked            | 105, 189                                | Windowing stack; see the stubs                     |
 
 Why each lane is ordered as it is:
 
@@ -138,6 +138,7 @@ Why each lane is ordered as it is:
 | 217 | Nightly Fuzz Keeps Crash Details          | v0.13.4   | S     | Stub        | 165, 195; Lane F, first            |
 | 218 | Shell Tests Isolated From the Host's /etc | v0.13.4   | S     | Complete    | 145; Lane F, after 217             |
 | 219 | Bash Reads the System Startup Files       | v0.13.4   | M     | Stub        | 218; Lane E, after 181             |
+| 221 | Triple-Click Selects the Logical Line     | v0.13.4   | M     | Stub        | 203; Lane D, after 203             |
 
 ---
 
@@ -2214,6 +2215,24 @@ The conflict is in the file, not in the logic; whichever lands second resolves i
 - **Fuzzing.** Mouse clicks are the user's own input, not bytes a program can send; no fuzz
   target reaches `write_input_to_terminal`, and none is needed for this change.
 
+### Rulings (orchestrator, 2026-12-22)
+
+Sources: xterm `button.c` (`EvalSelectUnit`, `ComputeSelect` / `Select_LINE`); kitty
+`kitty/options/definition.py` (`select_line left triplepress`), `kitty/mouse.c`
+(`multi_click_count`, `add_press`) and `kitty/screen.c` (`screen_selection_range_for_line_`,
+`continue_line_upwards` / `continue_line_downwards` and their scrollback variants).
+
+- **R203.1: (a).** The click is counted first. A press that continues a multi-click sequence
+  replaces the selection with the word or line; a press that starts a new sequence on an
+  existing selection only dismisses it and does not count towards a sequence.
+- **R203.2: (a).** After three the count cycles back to one, so a fourth quick click is a
+  single click and dismisses the line, as in xterm (`selectMap[numberOfClicks % maxClicks]`)
+  and kitty (the click queue is emptied after a third press).
+- **R203.3: (a).** Task 203 keeps the visual row. The soft-wrapped logical line, into
+  scrollback, is Task 221 (stub below, Lane D after 203). Task 203's wrapped-line test is
+  named so that Task 221 reverses it deliberately.
+- **R203.4:** no change in Task 203; the blank-trim rule is decided in Task 221.
+
 ### Questions for the maintainer (Task 203)
 
 - **R203.1 — What a press that continues a multi-click sequence does to the selection.**
@@ -2246,8 +2265,8 @@ The conflict is in the file, not in the logic; whichever lands second resolves i
 
 ### Execution model (Task 203)
 
-Sequential, one implementer at a time, in this worktree. 203.2 waits for R203.1 and R203.2;
-203.3 for R203.3. Lane D has no other task running. Task 211 (Lane E) edits the same file:
+Sequential, one implementer at a time, in this worktree (R203.1–R203.4 ruled). Lane D has
+no other task running. Task 211 (Lane E) edits the same file:
 expect a textual conflict only.
 
 ### Subtasks (Task 203)
@@ -2262,7 +2281,7 @@ Scope: `freminal/src/gui/terminal/input.rs` (the primary-press arm of
 `write_input_to_terminal` and its tests), `freminal/src/gui/view_state.rs` (`register_click`
 and its tests).
 
-What: per R203.1 and R203.2 as ruled. With (a)/(a): call `register_click` before the dismiss
+What: per R203.1 and R203.2. Call `register_click` before the dismiss
 check; if the count is 1 and a selection exists, clear it, reset `click_count` to 0 and
 `last_click_time` / `last_click_pos` to `None`, and `continue` (the dismissal neither starts
 a selection nor seeds a sequence); otherwise run the existing count 1 / 2 / 3 branches.
@@ -2292,13 +2311,14 @@ the selection model; no snapshot change.
 
 Stop: report files changed, the before/after test runs and the verification output.
 
-#### 203.3 — A wrapped line pins the visual-row rule (per R203.3)
+#### 203.3 — A wrapped line pins the visual-row rule (R203.3)
 
 Scope: `freminal/src/gui/terminal/input.rs` tests.
 
-What: with R203.3 (a), a handler-level test on a snapshot whose text soft-wraps across two
-rows: a triple-click on either row selects only that row, named so the later task reverses
-it. With (b), this subtask is replaced by that design.
+What: a handler-level test on a snapshot whose text runs on across two rows (as a soft wrap
+flattens): a triple-click on either row selects only that row. Named
+`a_triple_click_on_a_wrapped_row_selects_only_that_row`, with a comment that Task 221
+reverses it when the logical line lands.
 
 Verification and prohibitions as 203.2; test-only.
 
@@ -4184,6 +4204,40 @@ follow `freminal-shell-integration` (all three shells considered, version marker
 user-visible change, so a changelog fragment.
 
 Decomposed at activation.
+
+---
+
+## Task 221 — Triple-Click Selects the Logical Line (stub, v0.13.4)
+
+**Goal.** A triple-click selects the whole logical line: every row joined to the clicked one
+by a soft wrap, above and below, including rows in scrollback and below the viewport, as
+xterm and kitty do. Added on 2026-12-22 by the orchestrator (ruling R203.3). Depends on Task
+203. Lane D, after 203.
+
+**Background.** Task 203 fixed triple-click reaching line selection, and kept freminal's
+visual-row line: `line_boundaries` (`freminal/src/gui/view_state.rs`) selects column 0 to the
+last stored cell of the one row clicked, and the triple-click drag snaps per row. The GUI
+cannot do better today because `TerminalSnapshot` carries no per-row soft-wrap state. xterm
+(`button.c`, `Select_LINE`: `LineTstWrapped`, `isPrevWrapped`, `trimLastLine`) and kitty
+(`screen.c`: `continue_line_upwards` / `continue_line_downwards` and their scrollback
+variants) both extend over soft-wrapped rows.
+
+**Scope.**
+
+- Publish a per-row soft-wrap state in `TerminalSnapshot`, as a named domain enum (not a
+  `bool`), per `freminal-architecture` and `freminal-state-representation`; it crosses the
+  snapshot boundary. Rows outside the flattened window (scrollback above, rows below a
+  scrolled-back viewport) need a way to be reached; decide at activation whether the
+  snapshot carries enough rows or the selection end is resolved on the PTY side.
+- Extend the triple-click press and the triple-click drag to the logical line's first and
+  last rows.
+- Decide the blank-trim rule (R203.4): xterm starts at column 0 and trims trailing blanks;
+  kitty trims leading and trailing blanks; freminal today runs from column 0 to the last
+  stored cell.
+- Reverse Task 203's `a_triple_click_on_a_wrapped_row_selects_only_that_row`.
+
+**Decide at activation.** The enum's name and where it lives; how off-window rows are
+reached; the blank-trim rule; the `build_snapshot` benchmark impact (`freminal-bench-table`).
 
 ---
 
