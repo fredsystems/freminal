@@ -208,6 +208,9 @@ pub enum Op {
     ExtendedReverseWrap(XtRevWrap2),
     /// DECOM.
     OriginMode(Decom),
+    /// Unscroll (`CSI Ps + T`): SD that fills the new top lines from the
+    /// scrollback when the region adjoins it.
+    Unscroll(usize),
 }
 
 /// A decoded input.
@@ -237,6 +240,19 @@ const FIRST_OP_FAMILIES: u8 = 31;
 /// that is already there; `decoded_corpus.golden` pins what the committed
 /// inputs decode to.
 const NEW_OPS_START: u8 = u8::MAX - (OP_FAMILIES - FIRST_OP_FAMILIES) + 1;
+
+/// The tag byte that introduces an extended operation: the byte after it
+/// selects the operation.
+///
+/// Every byte of the main tag space is taken, so operations added after it
+/// went full live behind this prefix. Bytes below it still decode as they
+/// always did. The extended space is open-ended: operations are appended and
+/// never renumbered, which keeps the meaning of every saved input. An
+/// extended byte past the last operation wraps modulo the number of extended
+/// operations, so every byte decodes. A prefix that ends the input is followed
+/// by a missing byte, which reads as zero like any other missing operand, so
+/// it decodes to extended operation 0.
+const EXTENDED_PREFIX: u8 = NEW_OPS_START - 1;
 
 /// The operation tag a tag byte selects.
 const fn tag_of(byte: u8) -> u8 {
@@ -313,8 +329,28 @@ fn pick<T: Copy, const N: usize>(table: &[T; N], byte: u8) -> T {
     table[usize::from(byte) % N]
 }
 
-fn decode_op(reader: &mut Reader<'_>, rows: usize) -> Op {
-    let tag = tag_of(reader.byte());
+/// The extended operation the byte after [`EXTENDED_PREFIX`] selects.
+fn decode_extended_op(reader: &mut Reader<'_>) -> Op {
+    // One extended operation exists so far, so every selector byte picks it.
+    // A later one makes the selector `byte % count`. The byte is read now so
+    // that operands start in the same place then.
+    let _selector = reader.byte();
+    Op::Unscroll(reader.count())
+}
+
+/// The next operation: an extended one behind its prefix, or one of the main
+/// tag space.
+fn decode_next(reader: &mut Reader<'_>, rows: usize) -> Op {
+    let first = reader.byte();
+    if first == EXTENDED_PREFIX {
+        decode_extended_op(reader)
+    } else {
+        decode_op(first, reader, rows)
+    }
+}
+
+fn decode_op(first: u8, reader: &mut Reader<'_>, rows: usize) -> Op {
+    let tag = tag_of(first);
     match tag {
         0 => {
             let sizing = reader.sizing();
@@ -459,7 +495,7 @@ pub fn decode_input(data: &[u8]) -> Input {
     };
     let mut ops = Vec::new();
     while !reader.is_empty() && ops.len() < MAX_OPS {
-        ops.push(decode_op(&mut reader, header.rows));
+        ops.push(decode_next(&mut reader, header.rows));
     }
     Input { header, ops }
 }
@@ -520,6 +556,30 @@ mod tests {
     }
 
     #[test]
+    fn an_extended_prefix_selects_unscroll_and_wraps_past_the_last_extended_operation() {
+        // Count byte 5 is COUNTS[5] = 3.
+        for selector in [0, 1, 7, 255] {
+            let input = decode_input(&[0, 0, 0, 0, EXTENDED_PREFIX, selector, 5]);
+            assert_eq!(input.ops, [Op::Unscroll(3)], "selector {selector}");
+        }
+        // A prefix that ends the input reads missing bytes as zero.
+        assert_eq!(
+            decode_input(&[0, 0, 0, 0, EXTENDED_PREFIX]).ops,
+            [Op::Unscroll(1)]
+        );
+        // The byte below the prefix still decodes as it always did.
+        assert_eq!(
+            decode_input(&[0, 0, 0, 0, EXTENDED_PREFIX - 1]).ops,
+            [Op::CompactIdle(1)],
+            "244 % 31 is 27"
+        );
+        assert_eq!(
+            decode_input(&[0, 0, 0, 0, NEW_OPS_START]).ops,
+            [Op::TabForwardOne]
+        );
+    }
+
+    #[test]
     fn every_operation_tag_decodes_to_a_distinct_family() {
         let mut families = std::collections::BTreeSet::new();
         for tag in 0..OP_FAMILIES {
@@ -535,8 +595,16 @@ mod tests {
             let name = format!("{op:?}");
             families.insert(name.split([' ', '(', '{']).next().unwrap_or("").to_owned());
         }
+        // The extended operations: `Unscroll`.
+        let input = decode_input(&[0, 0, 0, 0, EXTENDED_PREFIX, 0]);
+        let [op] = input.ops.as_slice() else {
+            panic!("the extended operation gave {:?}", input.ops);
+        };
+        let name = format!("{op:?}");
+        families.insert(name.split([' ', '(', '{']).next().unwrap_or("").to_owned());
         // `Block` is three tags (a general sizing, a tall one and an explicit
-        // width), so the 41 tags make 39 families.
-        assert_eq!(families.len(), usize::from(OP_FAMILIES) - 2);
+        // width), so the 41 tags make 39 families, and each extended
+        // operation adds one.
+        assert_eq!(families.len(), usize::from(OP_FAMILIES) - 2 + 1);
     }
 }

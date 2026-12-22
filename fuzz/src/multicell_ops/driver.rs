@@ -182,6 +182,7 @@ impl Session {
             Op::ReverseWrap(mode) => self.reverse_wrap = *mode,
             Op::ExtendedReverseWrap(mode) => self.xt_rev_wrap2 = *mode,
             Op::OriginMode(mode) => self.buffer.set_decom(*mode),
+            Op::Unscroll(n) => self.buffer.unscroll_n(*n),
         }
     }
 

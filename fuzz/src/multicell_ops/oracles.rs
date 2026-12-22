@@ -101,6 +101,19 @@ pub enum OracleFailure {
     FlattenDiffers(FlattenVector),
     /// Compaction changed what a row holds.
     CompactionChangedRow { row: usize },
+    /// The visible window is not the last `height` retained rows (all of them
+    /// while the store holds fewer than that).
+    VisibleWindowWrongSize { visible: usize, expected: usize },
+    /// Two neighbouring retained rows do not have consecutive logical numbers.
+    RowNumbersNotConsecutive { index: usize },
+    /// A retained row's number does not map back to its index.
+    RowIndexRoundTrip { index: usize },
+    /// The next row number is not the first number plus the retained rows.
+    NextRowNumberWrong,
+    /// The scrollback extent disagrees with the retained rows: it must start
+    /// at the first row's number and end at the first visible row's number,
+    /// and the alternate screen has none.
+    ScrollbackExtentWrong,
 }
 
 /// Why a block is not held to being whole.
@@ -329,6 +342,7 @@ impl Oracles {
         if width > 0 && cursor.x >= width {
             return Err(OracleFailure::CursorPastWidth { x: cursor.x, width });
         }
+        check_row_numbering(buffer)?;
         let screen_start = rows.len().saturating_sub(buffer.terminal_height());
         self.screen = buffer.kind();
         self.check_rows(rows, screen_start, buffer.clusters())
@@ -595,6 +609,48 @@ impl Oracles {
 /// head that is the last stored cell fails too. What is drawn must match what
 /// is stored, so a head never stands without the filler that gives it its
 /// second column.
+/// The retained rows are numbered consecutively and the screen is the last
+/// `height` of them (or all of them, while there are fewer), which a splice of rows into the middle of the store (the
+/// scrollback save of a region at the top of the screen) must preserve by
+/// renumbering the rows below it.
+fn check_row_numbering(buffer: &Buffer) -> Result<(), OracleFailure> {
+    let rows = buffer.rows();
+    let height = buffer.terminal_height();
+    // A fresh buffer holds only the rows that have been written to, so the
+    // screen is the last `height` rows only once the store has that many.
+    let expected = height.min(rows.len());
+    let visible = buffer.visible_rows(0).len();
+    if visible != expected {
+        return Err(OracleFailure::VisibleWindowWrongSize { visible, expected });
+    }
+    let first = buffer.row_number_at(0);
+    for index in 0..rows.len() {
+        let number = buffer.row_number_at(index);
+        if number.rows_after(first) != Some(index) {
+            return Err(OracleFailure::RowNumbersNotConsecutive { index });
+        }
+        if buffer.row_index_of(number) != Some(index) {
+            return Err(OracleFailure::RowIndexRoundTrip { index });
+        }
+    }
+    if buffer.next_row_number() != first.saturating_add(rows.len()) {
+        return Err(OracleFailure::NextRowNumberWrong);
+    }
+    let extent_ok = match buffer.scrollback_extent() {
+        None => buffer.is_alternate_screen(),
+        Some((base, visible_start)) => {
+            !buffer.is_alternate_screen()
+                && base == first
+                && visible_start == buffer.row_number_at(rows.len() - expected)
+        }
+    };
+    if extent_ok {
+        Ok(())
+    } else {
+        Err(OracleFailure::ScrollbackExtentWrong)
+    }
+}
+
 fn check_wide_glyphs(index: usize, row: &Row) -> Result<(), OracleFailure> {
     let cells = row.cells();
     for (col, cell) in cells.iter().enumerate() {
