@@ -653,6 +653,9 @@ fields, shared by `ResolvedColors::resolve` and `ColorState`'s invalidation so a
 
 #### 144.8 — Visual bell colour
 
+**Done (2026-12-22).** `bell_overlay_color` gives a premultiplied tint at the existing alpha
+ramp. Bell damage is unchanged.
+
 - **Scope:** `gui/terminal/widget.rs` (`paint_bell_flash`), and its tests.
 - **What:** A `Fixed` bell colour tints the flash overlay at the existing alpha ramp. `Default`
   and `Dynamic` keep today's flash.

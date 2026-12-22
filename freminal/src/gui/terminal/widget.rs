@@ -24,7 +24,7 @@ use freminal_common::{
         pointer_shape::PointerShape, progress::ProgressState, row_number::RowNumber, tchar::TChar,
         url::Url,
     },
-    colors::{CursorColors, ResolvedColors},
+    colors::{ColorSetting, CursorColors, ResolvedColors},
     config::{Config, MacosOptionAsAlt, UnfocusedCursorStyle},
     selection_policy::{MiddleClickPaste, PrimaryOnSelect},
     send_or_log,
@@ -960,7 +960,29 @@ fn bell_flash_outcome(window_focused: bool, elapsed: Duration) -> BellFlashOutco
     BellFlashOutcome::Fading { alpha }
 }
 
-/// Paint a semi-transparent white overlay for the visual bell.
+/// The premultiplied overlay colour for one frame of the visual bell.
+///
+/// A [`ColorSetting::Fixed`] colour tints the flash; each channel is scaled
+/// by `alpha / 255` with integer division (truncating), which is exact at
+/// the alpha extremes. [`ColorSetting::Default`] and
+/// [`ColorSetting::Dynamic`] keep the white flash.
+fn bell_overlay_color(setting: ColorSetting, alpha: u8) -> Color32 {
+    match setting {
+        ColorSetting::Fixed((r, g, b)) => {
+            let scale = |channel: u8| -> u8 {
+                let scaled = u16::from(channel) * u16::from(alpha) / 255;
+                u8::try_from(scaled).unwrap_or(u8::MAX)
+            };
+            Color32::from_rgba_premultiplied(scale(r), scale(g), scale(b), alpha)
+        }
+        ColorSetting::Default | ColorSetting::Dynamic => {
+            Color32::from_rgba_premultiplied(alpha, alpha, alpha, alpha)
+        }
+    }
+}
+
+/// Paint a semi-transparent overlay for the visual bell (white unless the
+/// application set a colour, see [`bell_overlay_color`]).
 ///
 /// **Focused window:** a brief flash that fades from [`BELL_FLASH_MAX_ALPHA`]
 /// to 0 over [`BELL_FLASH_DURATION`] milliseconds. Once elapsed,
@@ -996,6 +1018,7 @@ fn paint_bell_flash(
     ui: &Ui,
     terminal_rect: Rect,
     view_state: &mut ViewState,
+    bell_color: ColorSetting,
 ) -> Option<std::time::Duration> {
     let since = view_state.bell_since?;
 
@@ -1005,11 +1028,11 @@ fn paint_bell_flash(
         BellFlashOutcome::Persistent { alpha } => {
             // No repaint request — the overlay is static and doesn't need
             // continuous redraws while the window is in the background.
-            let overlay_color = Color32::from_rgba_premultiplied(alpha, alpha, alpha, alpha);
+            let overlay_color = bell_overlay_color(bell_color, alpha);
             ui.painter().rect_filled(terminal_rect, 0.0, overlay_color);
         }
         BellFlashOutcome::Fading { alpha } => {
-            let overlay_color = Color32::from_rgba_premultiplied(alpha, alpha, alpha, alpha);
+            let overlay_color = bell_overlay_color(bell_color, alpha);
             ui.painter().rect_filled(terminal_rect, 0.0, overlay_color);
         }
         BellFlashOutcome::Cleared => {
@@ -5628,7 +5651,7 @@ impl FreminalTerminalWidget {
         // Fold the returned delay into `cache` — see
         // `paint_bell_flash`'s doc comment for why it does not request the
         // repaint on the `Context` directly.
-        if let Some(delay) = paint_bell_flash(ui, rect, view_state) {
+        if let Some(delay) = paint_bell_flash(ui, rect, view_state, snap.visual_bell) {
             cache.request_repaint_after(delay);
         }
 
@@ -7050,9 +7073,49 @@ mod bell_flash_tests {
 
     use super::{
         BELL_FLASH_DURATION, BELL_FLASH_MAX_ALPHA, BELL_PERSISTENT_ALPHA, BellFlashOutcome,
-        bell_flash_outcome, bell_flash_repaint_delay,
+        bell_flash_outcome, bell_flash_repaint_delay, bell_overlay_color,
     };
+    use egui::Color32;
+    use freminal_common::colors::ColorSetting;
     use std::time::Duration;
+
+    #[test]
+    fn default_and_dynamic_bell_colour_is_the_white_flash() {
+        for setting in [ColorSetting::Default, ColorSetting::Dynamic] {
+            for alpha in [0u8, 128, 255] {
+                assert_eq!(
+                    bell_overlay_color(setting, alpha),
+                    Color32::from_rgba_premultiplied(alpha, alpha, alpha, alpha)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn fixed_bell_colour_is_premultiplied_by_alpha() {
+        let red = ColorSetting::Fixed((255, 0, 0));
+        assert_eq!(
+            bell_overlay_color(red, 255),
+            Color32::from_rgba_premultiplied(255, 0, 0, 255)
+        );
+        assert_eq!(
+            bell_overlay_color(red, 128),
+            Color32::from_rgba_premultiplied(128, 0, 0, 128)
+        );
+        assert_eq!(
+            bell_overlay_color(ColorSetting::Fixed((0, 0, 0)), 77),
+            Color32::from_rgba_premultiplied(0, 0, 0, 77)
+        );
+    }
+
+    #[test]
+    fn fixed_bell_colour_rounding_truncates() {
+        // 100 * 100 / 255 = 39.2 -> 39; 200 * 100 / 255 = 78.4 -> 78.
+        assert_eq!(
+            bell_overlay_color(ColorSetting::Fixed((100, 200, 255)), 100),
+            Color32::from_rgba_premultiplied(39, 78, 100, 100)
+        );
+    }
 
     #[test]
     fn focused_fresh_bell_fades_from_max_alpha() {
