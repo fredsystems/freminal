@@ -1,0 +1,10 @@
+kind = "fixed"
+area = "selection"
+summary = "Triple-clicking on a word longer than one character now selects the line instead of only clearing the word."
+details = """
+This covers ordinary words, CJK text, emoji, combined characters and text-sizing blocks, in
+scrollback as well as on screen. A fourth quick click clears the line, as in xterm and kitty.
+
+Dragging after a double-click with a folded command block in view now extends the selection to
+the word under the pointer, not to a word on another row.
+"""

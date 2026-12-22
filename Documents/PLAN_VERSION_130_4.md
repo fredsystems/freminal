@@ -2277,6 +2277,8 @@ Done at activation: the findings above.
 
 #### 203.2 — Count the click before dismissing (104.C33)
 
+Done (`bdc7ee53`): the press counts first; the count cycles 3 → 1; 13 handler tests.
+
 Scope: `freminal/src/gui/terminal/input.rs` (the primary-press arm of
 `write_input_to_terminal` and its tests), `freminal/src/gui/view_state.rs` (`register_click`
 and its tests).
@@ -2313,6 +2315,8 @@ Stop: report files changed, the before/after test runs and the verification outp
 
 #### 203.3 — A wrapped line pins the visual-row rule (R203.3)
 
+Done (`c1676be1`).
+
 Scope: `freminal/src/gui/terminal/input.rs` tests.
 
 What: a handler-level test on a snapshot whose text runs on across two rows (as a soft wrap
@@ -2324,6 +2328,8 @@ Verification and prohibitions as 203.2; test-only.
 
 #### 203.4 — The double-click drag uses the snapshot row (203.C1)
 
+Done (`98e684a5`).
+
 Scope: `freminal/src/gui/terminal/input.rs` (the `click_count == 2` branch of the
 `PointerMoved` selection update, and a test).
 
@@ -2334,6 +2340,8 @@ on another row snaps to that row's word; fails on `e9b13402`.
 Verification and prohibitions as 203.2.
 
 #### 203.5 — Changelog fragment
+
+Done: `changelog.d/triple-click-line-selection.toml`.
 
 Scope: `changelog.d/`. A `fixed` fragment: triple-click selects the line on a word of more
 than one character. Verification: `cargo xtask changelog check`.
@@ -2351,7 +2359,8 @@ machete, `cargo deny check`, `check-windows`, `check-macos`, `check-docs`, `lint
   203 activation. Impact: with a folded command block in the window, dragging after a
   double-click snaps to a word on another row. Scope: the `click_count == 2` branch of the
   `PointerMoved` selection update in `input.rs`. Approach: use `snap_y`. Verification: a
-  handler test with `window_extra_rows > 0`. Scheduling: this task, subtask 203.4.
+  handler test with `window_extra_rows > 0`. Scheduling: this task, subtask 203.4. Fixed in
+  `98e684a5`.
 
 ---
 
