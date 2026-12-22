@@ -45,10 +45,7 @@ use crate::{
     row::{BlockContact, Row, RowBlocks, RowJoin, RowOrigin},
 };
 
-use super::{
-    Buffer, WrapLanding, drawn_over_last_columns, images::IndexDirection, row_wrap_bounds,
-    text_col_span,
-};
+use super::{Buffer, WrapLanding, drawn_over_last_columns, images::IndexDirection, text_col_span};
 
 /// One block of a text sizing sequence, before it has a position: its text and
 /// its width in cells (before scaling).
@@ -284,13 +281,13 @@ impl Buffer {
 
         // Positions of the top-left cell tried since the screen last scrolled.
         let mut tried: HashSet<(usize, usize)> = HashSet::new();
-        // The line as it was where the block started, as text takes it: fixed
-        // until a wrap, which lands inside the margins.
-        let mut line = self.wrap_bounds_at(self.cursor.pos.x);
+        // The column the line started at where the block started, as text
+        // takes it: fixed until a wrap, which lands on the left margin.
+        let mut line_col = self.cursor.pos.x;
         loop {
             #[cfg(test)]
             PLACEMENT_PASSES.with(|passes| passes.set(passes.get() + 1));
-            let Some(fit) = self.fit_block_top(columns, rows, &mut line) else {
+            let Some(fit) = self.fit_block_top(columns, rows, &mut line_col) else {
                 return;
             };
             self.push_missing_insert_row(fit.row_idx, fit.col, fit.wrap_start_col);
@@ -308,7 +305,7 @@ impl Buffer {
                 return;
             }
             *skips_left = skips_left.saturating_sub(1);
-            match self.skip_past_block(top, resume, columns, &mut line) {
+            match self.skip_past_block(top, resume, columns, &mut line_col) {
                 None => return,
                 Some(ScreenMotion::Scrolled) => tried.clear(),
                 Some(ScreenMotion::Still) => {}
@@ -324,18 +321,22 @@ impl Buffer {
         &mut self,
         columns: usize,
         rows: usize,
-        line: &mut (usize, usize),
+        line_col: &mut usize,
     ) -> Option<BlockFit> {
-        let (base_wrap_col, base_wrap_start_col) = *line;
         let mut row_idx = self.cursor.pos.y;
-        let mut col = self.cursor.pos.x;
-        let on_double_width = self.row_is_double_width(row_idx);
-        if rows > 1 && on_double_width {
+        let line_width = self.row_line_width(row_idx);
+        if rows > 1 && line_width.is_double_width() {
             return None;
         }
-        let (wrap_col, wrap_start_col) =
-            row_wrap_bounds(on_double_width, base_wrap_col, base_wrap_start_col);
+        let (wrap_col, wrap_start_col) = self.line_bounds(line_width, *line_col);
         let limit = wrap_col.min(self.width);
+        // A cursor holding a pending wrap starts the block at the line's end,
+        // where it wraps; with DECAWM off it starts at the cursor.
+        let mut col = self.first_insert_column(row_idx);
+        if self.has_no_room_at_cursor(row_idx) {
+            self.settle_wrap();
+            return None;
+        }
         if columns > self.fresh_span_of(wrap_col, wrap_start_col) {
             return None;
         }
@@ -347,29 +348,30 @@ impl Buffer {
             } else {
                 // Wrap only if the block fits the row the wrap lands on, so a
                 // block no row can hold adds no blank line.
-                let (margin_col, margin_start_col) = self.base_wrap_bounds();
-                let landing_span = self.landing_row_span_for_wrap(
-                    row_idx,
-                    margin_col,
-                    margin_start_col,
-                    base_wrap_col,
-                );
-                if columns > landing_span {
-                    return None;
-                }
+                let source_col = self.wrap_source_column(wrap_col);
                 // The wrap moves the cursor, scrolls or pushes a row, so the
-                // block must be known to fit where it lands before it runs. A
+                // block must be known to fit where it lands before anything
+                // runs, the consumed wrap of a line with no room included. A
                 // wrap onto a fresh row lands on a single-width row in the
                 // same region, and nothing above it is reached.
-                if let WrapLanding::Existing(landing) =
-                    self.wrap_landing_row(row_idx, base_wrap_col)
+                if let WrapLanding::Existing(landing) = self.wrap_landing_row(row_idx, source_col)
                     && self.block_verdict_at(landing, rows) == BlockVerdict::Refused
                 {
                     return None;
                 }
-                row_idx = self.advance_row_for_wrap(row_idx, wrap_start_col, base_wrap_col);
+                let landing_span = self.landing_row_span_for_wrap(row_idx, source_col);
+                if columns > landing_span {
+                    self.wrap_onto_a_line_with_no_room(
+                        row_idx,
+                        wrap_start_col,
+                        source_col,
+                        landing_span,
+                    );
+                    return None;
+                }
+                row_idx = self.advance_row_for_wrap(row_idx, wrap_start_col, source_col);
                 col = wrap_start_col;
-                *line = self.base_wrap_bounds();
+                *line_col = wrap_start_col;
             }
         }
         Some(BlockFit {
@@ -498,12 +500,13 @@ impl Buffer {
                 let start = self.visible_window_start(0);
                 let new_screen_row = row_idx.checked_sub(start)?.checked_sub(missing)?;
 
-                let column = self.cursor.pos.x;
+                let (column, wrap) = (self.cursor.pos.x, self.wrap_state);
                 self.cursor.pos.y = start + self.scroll_region_bottom;
                 for _ in 0..missing {
                     self.handle_ind();
                 }
                 self.cursor.pos.x = column;
+                self.wrap_state = wrap;
                 Some(self.visible_window_start(0) + new_screen_row)
             }
         }
@@ -532,6 +535,23 @@ impl Buffer {
         })
     }
 
+    /// When the line a wrap lands on has no room at all, take the wrap anyway
+    /// and drop what was to follow, as xterm's `dotext` does: the pending wrap
+    /// is consumed before the lack of room is found, so the cursor ends on the
+    /// landing row at the wrap start column. A line with some room that is too
+    /// narrow for the block leaves the cursor alone.
+    fn wrap_onto_a_line_with_no_room(
+        &mut self,
+        row_idx: usize,
+        wrap_start_col: usize,
+        wrap_col: usize,
+        landing_span: usize,
+    ) {
+        if landing_span == 0 {
+            self.advance_row_for_wrap(row_idx, wrap_start_col, wrap_col);
+        }
+    }
+
     /// Move the cursor on `row_idx` to `resume`, past a block that is in the
     /// way of one of `columns` columns. When too little room is left on the
     /// line, it goes to the start of the next line instead, whatever DECAWM
@@ -542,33 +562,26 @@ impl Buffer {
         row_idx: usize,
         resume: usize,
         columns: usize,
-        line: &mut (usize, usize),
+        line_col: &mut usize,
     ) -> Option<ScreenMotion> {
-        self.cursor.pos.x = resume;
-        self.cursor.pos.y = row_idx;
-        let (base_wrap_col, base_wrap_start_col) = *line;
-        let (wrap_col, wrap_start_col) = row_wrap_bounds(
-            self.row_is_double_width(row_idx),
-            base_wrap_col,
-            base_wrap_start_col,
-        );
+        let (wrap_col, wrap_start_col) = self.line_bounds(self.row_line_width(row_idx), *line_col);
+        self.leave_cursor_after_write(row_idx, resume, wrap_col);
         if resume + columns <= wrap_col.min(self.width) {
             return Some(ScreenMotion::Still);
         }
-        let (margin_col, margin_start_col) = self.base_wrap_bounds();
-        let landing_span =
-            self.landing_row_span_for_wrap(row_idx, margin_col, margin_start_col, base_wrap_col);
+        let landing_span = self.landing_row_span_for_wrap(row_idx, wrap_col);
         if columns > landing_span {
+            self.wrap_onto_a_line_with_no_room(row_idx, wrap_start_col, wrap_col, landing_span);
             return None;
         }
         // A wrap onto a fresh row pushes or scrolls; one onto an existing row
         // only moves the cursor.
-        let motion = match self.wrap_landing_row(row_idx, base_wrap_col) {
+        let motion = match self.wrap_landing_row(row_idx, wrap_col) {
             WrapLanding::Fresh => ScreenMotion::Scrolled,
             WrapLanding::Existing(_) => ScreenMotion::Still,
         };
-        self.advance_row_for_wrap(row_idx, wrap_start_col, base_wrap_col);
-        *line = self.base_wrap_bounds();
+        self.advance_row_for_wrap(row_idx, wrap_start_col, wrap_col);
+        *line_col = wrap_start_col;
         Some(motion)
     }
 
@@ -596,6 +609,7 @@ impl Buffer {
         }
         self.cursor.pos.x = col;
         self.cursor.pos.y = top;
+        self.settle_wrap();
 
         if irm.is_insert() {
             self.open_columns_for_block(top, rows, columns);
@@ -624,7 +638,8 @@ impl Buffer {
                 return;
             }
         }
-        self.cursor.pos.x = col + columns;
+        let line_end = self.line_end_at(top, col);
+        self.leave_cursor_after_write(top, col + columns, line_end);
     }
 
     /// Open `columns` blank cells at the cursor column on each of the `rows`
@@ -1193,19 +1208,15 @@ impl Buffer {
     /// return the column the text carries on from and how it wraps. With too
     /// little room left for the `next` cluster the text
     /// goes to the next line, whatever DECAWM says.
-    pub(super) const fn resume_past_block(
+    pub(super) fn resume_past_block(
         &mut self,
         skip: LowerRowSkip,
         row_idx: usize,
         next: Option<&Cluster>,
         wrap_col: usize,
     ) -> (usize, WrapRule) {
-        self.cursor.pos.x = skip.resume_col;
-        self.cursor.pos.y = row_idx;
-        let next_width = match next {
-            Some(cluster) => cluster.width.columns(),
-            None => 1,
-        };
+        self.leave_cursor_after_write(row_idx, skip.resume_col, wrap_col);
+        let next_width = next.map_or(1, |cluster| cluster.width.columns());
         if skip.resume_col + next_width > wrap_col {
             (wrap_col, WrapRule::Forced)
         } else {
@@ -1260,6 +1271,8 @@ mod tests {
         unicode_cells::Attach,
     };
 
+    use crate::buffer::WrapState;
+
     use super::*;
     use crate::{buffer::AttachOutcome, cell::Cell, compact_row::CompactRow};
 
@@ -1307,7 +1320,10 @@ mod tests {
     fn a_block_that_ends_at_the_right_edge_leaves_the_cursor_pending_wrap() {
         let mut buf = Buffer::new(6, 3);
         buf.insert_multicells(sizing(), &[block(b'a', 6)], Irm::Replace);
-        assert_eq!(buf.cursor.pos.x, 6);
+        assert_eq!(
+            (buf.cursor.pos.x, buf.wrap_state()),
+            (5, WrapState::Pending)
+        );
         assert_eq!(buf.cursor.pos.y, 0);
     }
 
@@ -1329,7 +1345,8 @@ mod tests {
         buf.wrap_enabled = Decawm::NoAutoWrap;
         buf.cursor.pos.x = 4;
         buf.insert_multicells(sizing(), &[block(b'a', 3)], Irm::Replace);
-        assert_eq!((buf.cursor.pos.x, buf.cursor.pos.y), (6, 0));
+        assert_eq!((buf.cursor.pos.x, buf.cursor.pos.y), (5, 0));
+        assert_eq!(buf.wrap_state(), WrapState::Pending);
         assert_eq!(block_geometry(&buf, 0, 3).unwrap().dx(), 0);
         assert_eq!(block_geometry(&buf, 0, 5).unwrap().dx(), 2);
         assert!(block_geometry(&buf, 0, 2).is_none());
@@ -1345,7 +1362,8 @@ mod tests {
         // 5 columns do not fit from column 6 to the margin at 9: wrap to the
         // left margin of the next row, where exactly 5 do.
         buf.insert_multicells(sizing(), &[block(b'a', 5)], Irm::Replace);
-        assert_eq!((buf.cursor.pos.x, buf.cursor.pos.y), (10, 1));
+        assert_eq!((buf.cursor.pos.x, buf.cursor.pos.y), (9, 1));
+        assert_eq!(buf.wrap_state(), WrapState::Pending);
         assert_eq!(block_geometry(&buf, 1, 5).unwrap().dx(), 0);
         // 6 columns are wider than the margin span (5): discarded.
         let mut buf = Buffer::new(20, 3);
@@ -1466,6 +1484,7 @@ mod tests {
             let mut buf = buffer_of_text_rows();
             buf.cursor.pos.x = 5;
             buf.cursor.pos.y = 0;
+            buf.settle_wrap();
             mark_rows_clean(&mut buf);
             match control {
                 0 => buf.insert_spaces(2),
@@ -1486,6 +1505,7 @@ mod tests {
             let mut buf = buffer_of_text_rows();
             buf.cursor.pos.x = 8;
             buf.cursor.pos.y = 0;
+            buf.settle_wrap();
             let scaled = TextSizing {
                 scale: TextScale::new(3).unwrap(),
                 ..TextSizing::default()

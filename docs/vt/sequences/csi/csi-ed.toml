@@ -9,6 +9,11 @@ Erased cells take only the current background colour (BCE). An erase that
 starts or ends inside a wide character clears the whole character.
 
 `CSI 22 J` is a kitty extension that first moves the screen into the scrollback; see [move screen to scrollback](/docs/vt/csi-move-to-scrollback/).
+
+`CSI 0 J` and `CSI 2 J` clear a pending wrap: the next printed character is written at the cursor,
+with no wrap first. `CSI 1 J` and `CSI 3 J` leave it in place, so the next printed character still
+wraps first, except that `CSI 1 J` with the cursor on the last column of the last row clears it,
+as in xterm.
 '''
 example = 'printf "\e[2J"'
 internal_notes = '''
@@ -21,6 +26,11 @@ and `ScreenToScrollback` (22, kitty's extension; see that entry).
 The partial row at the cursor is erased as EL: ED 0 from a continuation blanks
 the head too (xterm `ClearBelow` through `ClearRight`), and ED 1 ending on a
 head blanks its continuation (xterm `ClearAbove` through `ClearLeft`).
+
+xterm `ClearBelow` (`util.c`, ED 0) and `ClearScreen` (ED 2) call `ResetWrap`; `ClearAbove` (ED 1)
+does not, but `do_erase_display` turns ED 1 at the last row and last column into ED 2. ED 3 only
+empties the saved lines and never calls `ResetWrap`. ED 22 is not in xterm; freminal clears the
+wrap there, as for ED 2. DECSED and DECSEL are not implemented (no protected-area model).
 '''
 
 [[reference]]

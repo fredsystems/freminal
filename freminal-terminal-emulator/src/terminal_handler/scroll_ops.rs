@@ -71,7 +71,8 @@ impl TerminalHandler {
         self.buffer.handle_lf();
     }
 
-    /// Handle CR (Carriage Return) — move cursor to column 0 of the current row.
+    /// Handle CR (Carriage Return): move the cursor to column 0 of the current
+    /// row, or to the left margin when origin mode is on.
     pub const fn handle_carriage_return(&mut self) {
         self.buffer.handle_cr();
     }
