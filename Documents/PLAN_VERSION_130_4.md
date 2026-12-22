@@ -744,6 +744,17 @@ facts; nothing is assumed.
   - **Recommendation: (A).** The reader handles every byte of output, and only the desktop
     harness measures the whole path.
 
+**Rulings (maintainer, 2026-12-21).** Every question was ruled as recommended.
+
+- **R199.1 = (A).** All of Task 197's signals stay, sent after the hangup.
+- **R199.2 = (A).** A `filedescriptor` self-pipe and `filedescriptor::poll` (`select` on
+  macOS). A descriptor at or above `FD_SETSIZE` falls back to the blocking read.
+- **R199.3 = (A).** nix's `event` feature, with kqueue on macOS only.
+- **R199.4 = (A).** A held pane stores `reader_shutdown`, and the reader discards the job's
+  output until the pane closes.
+- **R199.5 = (A).** A desktop parity `flood` run on `main` and on the branch, arranged by the
+  orchestrator with the maintainer. The lane prepares the commands and does not start it.
+
 **Execution.** The subtasks run strictly in order on one branch. 199.6 is independent of
 199.2–199.5, but it edits `pane_teardown.rs` and so follows them. Each subtask leaves
 `cargo xtask test` green and gets its own benchmark gate before the next one starts.
