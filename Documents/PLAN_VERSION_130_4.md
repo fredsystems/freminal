@@ -908,11 +908,27 @@ scripts' new form must be accepted end to end before the scripts emit it. Then 1
   spurious reset). *Fix:* `CommandBlock::is_open()` (`finished_at` unset, as `status()`) used by
   the log, the lookups and the fuzz oracle. *Verification:* an alternate-screen test. *Scheduled:*
   the review-fix round of Task 145. **Done** in `7465fb10`.
+- **145.C10 — Empty Enter marks the empty prompt as failed (bash, zsh).** *Surface:* the bash
+  3.2 pty run for PR #692's macOS failure: after `false`, an empty Enter makes `PROMPT_COMMAND`
+  (zsh: `precmd`) send `D;1;aid=…` with the previous `$?`, so the empty prompt's block is shown
+  as failed. Pre-existing (v5 did the same with its `fid`). *Fix:* as fish already does, send a
+  code-less `D;aid=…` when no `C` was sent since the last prompt; the proposal omits the code for
+  a command that never ran. *Verification:* `marker_tests` cases for both shells, run under bash
+  5 and bash 3.2. *Scheduled:* the PR #692 fix round. **Done** in `2ee15e21`; the first prompt
+  no longer sends `D;0` (it never matched a block), as in fish.
 
 - **Final review (2026-12-21).** Whole-branch review: R1 fish empty prompts (fixed), R2 → 145.C8,
   R3–R5, R7, R9–R13, R15, R16 fixed, R6 → 145.C9 (fixed), R8 commented as defensive, R14 scope note
   corrected; all in `7465fb10`. Re-review of that round: ten findings (wording, docs, `Display`
   and nesting tests), all fixed in `69699078`.
+- **PR #692 review (2026-12-22).** CI: the bash marker test used `${PS1@P}` (bash 4.4+), so macOS's
+  bash 3.2 lost the A/B output; the script itself works on bash 3.2 (checked with a local 3.2.57
+  build, interactively and in the marker tests), and the test now renders `PS1` portably. A
+  rustdoc link to a private item broke `check-docs`. CodeRabbit: ten findings, nine fixed (an
+  aid-less `D` closing a nested prompt dropped the outer running claim; bool parameters; inherited
+  wrappers with another pid; `BASH_ENV`; `k`/`Z` `not-planned`; docs on the persistent marker
+  choice); the OSC 7 kitty citation was unverified and is removed rather than replaced by kitty's
+  GPL script. All in `2ee15e21`, with 145.C10.
 
 #### 145 — Cross-lane notes
 
