@@ -3118,6 +3118,22 @@ recommendations and are rewritten if a ruling differs.
   - **Recommendation: (a).** The version bump is happening anyway, and the change is small.
     It is outside the stub, though, so it needs a ruling.
 
+### Rulings (orchestrator, 2026-12-22)
+
+- **R210.1 (Q210.1):** deflate through `flate2`, zlib-wrapped per block. The maintainer's
+  2026-12-21 ruling stands. `cargo deny` and `cargo machete` stay clean, and the dependency
+  version is fully pinned.
+- **R210.2 (Q210.2):** the framing and caps are accepted as proposed.
+- **R210.5 (Q210.5):** accepted.
+  - The second, unbounded control channel inside the recording module is fine: it is not a PTY
+    or GUI transport.
+  - The panic hook chains to any previous hook and must never panic itself.
+  - 210.C1 is fixed in this task.
+- **R210.6 (Q210.6): option (a).** The v3 footer gains `dropped_events: u64`. A test fills
+  the channel, drops events, and finds the count in the footer.
+- **Q210.3 and Q210.4 go to the maintainer.** Work continues on the recommendations. Nothing
+  that depends on them is committed until they are confirmed.
+
 ### Subtasks (Task 210)
 
 Every implementation subtask has action class IMPLEMENTATION, no commit (the task lead
