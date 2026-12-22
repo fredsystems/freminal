@@ -22,7 +22,7 @@ the in-app About dialog both point here rather than duplicating license text.
 ### portable-pty
 
 - **Upstream:** WezTerm — <https://github.com/wezterm/wezterm> (crate `pty/`)
-- **Version:** upstream 0.9.1; freminal's copy is 0.10.0
+- **Version:** upstream 0.9.1; freminal's copy is 0.11.0
 - **License:** MIT — Copyright (c) 2018 Wez Furlong
 - **Location:** vendored in-tree at [`portable-pty/`](portable-pty/); the full
   license text is in [`portable-pty/LICENSE`](portable-pty/LICENSE) and the

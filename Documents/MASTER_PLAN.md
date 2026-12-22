@@ -304,7 +304,7 @@ into v0.14.0–v0.16.0 and v0.20.0) and remaining Category C housekeeping (Task 
 | 196 | OSC Parser Bulk Terminator Scan             | `PLAN_VERSION_130_4.md` (Task 196)            | Stub        | Task 102                      |
 | 197 | Pane Close Submits Typed Input              | See `DESIGN_DECISIONS.md`                     | Complete    | None                          |
 | 198 | Abandoned Deps & Vendored-Crate Hygiene     | See `DESIGN_DECISIONS.md`                     | Complete    | None                          |
-| 199 | Wakeable PTY Reader                         | `PLAN_VERSION_130_4.md` (Task 199)            | Stub        | Task 197                      |
+| 199 | Wakeable PTY Reader                         | `PLAN_VERSION_130_4.md` (Task 199)            | In progress | Task 197                      |
 | 200 | SGR Decoration Completion                   | `PLAN_VERSION_130_4.md` (Task 200)            | Stub        | Tasks 104, 140                |
 | 201 | Program-Status Attention                    | `PLAN_VERSION_130_4.md` (Task 201)            | Stub        | Tasks 76, 186                 |
 | 202 | Kitty File Transmission Consent             | `PLAN_VERSION_130_4.md` (Task 202)            | Stub        | Tasks 133, 146, 148, 187      |
@@ -1004,6 +1004,7 @@ Update this section as tasks complete:
 | 206  | 2026-12-20 | 2026-12-21 | 206.1-206.4, from 198.C3; merged via PR #681 (`da2bfb8f`)                                                 |
 | 145  | 2026-12-21 |            | 145.1-145.10, C1, C3, C5-C7, C9 (C2 next minor, C4 B.39, C8 R145.12); PR pending                          |
 | 207  | 2026-12-21 |            | Activated 2026-12-21; R207.1-R207.4 ruled; 207.1-207.11 done; C1 to 194, C3 to 213                        |
+| 199  | 2026-12-21 |            | 199.1-199.8, C1-C8 (C1 closes 102.C42; 197.C3 done in 199.6); PR pending                                  |
 
 ---
 
