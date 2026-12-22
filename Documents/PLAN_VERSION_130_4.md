@@ -3102,12 +3102,40 @@ also builds with `test-utils` on (the crate's self dev-dependency), so its parse
 
 #### 196.5 — Fuzzing: differential oracle and seeds
 
+**Done (2026-12-22).** The oracle is `freminal_fuzz::ansi_parser::run` (`fuzz/src/ansi_parser.rs`,
+six unit tests, one of them a hand-made mismatch that must fire); `Mismatch` names a push index
+or the end state only, never bytes. Seven seeds: a long OSC 52 with `ESC \`, a long body under
+each terminator at 1-byte chunks, CAN/SUB and ignored bytes mid-body, OSC 7501 at its cap and one
+over, a 4200-digit unfinished number, S8C1T with `C5 9C`, `E0 9C` and 8-bit ST, and an OSC 5113
+over its cap. **Fuzzing decision:** `ansi_parser` reaches every changed line (no capability gate
+applies to the parser); `string_caps` and `terminal_state` replay the caps and the whole
+emulator. 300 s run on HEAD: 126,884 runs, 421 exec/s, `cov` 7150, `ft` 32,802, no finding.
+The old target ran about 1,150 exec/s on the same seeds-only start (30 s on `e9b13402`); the
+oracle runs two parsers, so about half is expected. `fuzz-replay`: every target `ok`, fuzz crate
+188 tests. Nightly minutes unchanged; see 196.C2.
+
 - **Scope:** `fuzz/fuzz_targets/ansi_parser.rs`, `fuzz/seeds/ansi_parser/` (new seeds),
   `fuzz/README.md` only if it describes the target's oracle.
 - **What:** the target runs a `Bulk` and a `PerByte` parser over the same chunks and asserts
   equal outputs per push and equal end state; seeds as in the execution model.
 - **Deliverable:** the target, seeds, `fuzz-replay` and a 300 s `ansi_parser` run (exec/s,
   `cov`, `ft`, findings) recorded in the Done note.
+
+### Cleanup entries (Task 196)
+
+- **196.C2 — `ansi_parser` nightly minutes now that it has an oracle.**
+  - **Surface:** 196.5. `fuzz/nightly-plan.txt` gives `ansi_parser` one minute under the comment
+    "Plateaued: no new coverage over seven nightly runs".
+  - **Impact:** the comment is no longer true of the target (it now asserts the differential
+    oracle and runs at about 420 exec/s against about 1,150), and one minute is about 25,000
+    executions.
+  - **Scope of fix:** the `ansi_parser` line and its comment in `fuzz/nightly-plan.txt`.
+  - **Approach:** after a few nightly runs with the oracle, read its coverage growth and give it
+    the minutes that plateau needs, taken from a plateaued target; rewrite the comment.
+  - **Verification:** `cargo xtask fuzz-list` / the nightly plan check passes; the next nightly
+    run shows the new minutes.
+  - **Scheduling:** Task 217 (Nightly Fuzz Keeps Crash Details, Lane F), which already edits the
+    nightly fuzz job; it needs nightly data this branch does not have.
 
 #### 196.6 — Base64 share after the change (measure only)
 
