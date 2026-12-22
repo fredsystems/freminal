@@ -24,7 +24,7 @@ Each section links to the generated reference for the sequence, which lists the 
 | Clipboard (OSC 5522)               | Works with limits |
 | Colour control (OSC 21)            | Not supported     |
 | Multiple cursors                   | Works             |
-| Unscroll                           | Not supported     |
+| Unscroll                           | Works             |
 | DECCARA                            | Not supported     |
 | Drag and drop (OSC 72)             | Not supported     |
 | Kitty shell integration            | Not supported     |
@@ -239,6 +239,18 @@ Freminal does not support the others:
 
 - Kitty's private DCS wrapper for remote control (`kitten @`) and related kitten plumbing such as `kitten ssh`. The wrapper is consumed silently. See [kitten transport](/docs/vt/dcs-kitty-kitten/).
 
+## Unscroll
+
+`CSI Ps + T` scrolls the screen down and brings the newest lines of the scrollback back into the lines that open up at the top, so a program can undo a scroll:
+
+```sh
+printf '\e[2+T'
+```
+
+It works on the main screen when the scroll region starts at the first row, whatever its bottom row is. In every other case, including the alternate screen and an empty scrollback, it scrolls down like [SD](/docs/vt/csi-sd/) and the new lines are blank. A count of 0 or none means 1. Freminal never brings back more lines than the scroll region holds, where kitty accepts a larger count and loses the lines that do not fit. The cursor stays on its row. See [unscroll](/docs/vt/csi-unscroll/).
+
+Scrolling at the bottom of a region that starts at the first row, whether by a line feed, wrapping text or [SU](/docs/vt/csi-su/), saves the lines that leave the top to the scrollback, even when the region stops above the last row, as under a status line.
+
 ## Clipboard
 
 Programs can read and write the clipboard in any data type, not only text, with kitty's clipboard protocol (`OSC 5522`), for example `kitten clipboard`. A program can copy text, an image and an HTML version of the same selection in one go, and another program can ask what the clipboard holds and read the type it wants. Where the system has a PRIMARY selection (Linux), a program can use it instead of the clipboard. A program detects the protocol by asking whether private mode 5522 exists; see [OSC 5522](/docs/vt/osc-5522/) and [mode 5522](/docs/vt/dec-mode-5522/).
@@ -292,9 +304,9 @@ For each protocol below, freminal does not act on the sequence: it is consumed, 
 
 Setting or querying named colours with OSC 21 has no effect, and neither does kitty's colour stack ([OSC 30001](/docs/vt/osc-30001/), [OSC 30101](/docs/vt/osc-30101/) and [XTPUSHCOLORS](/docs/vt/csi-xtpushcolors/)). The ordinary xterm colour sequences, such as [OSC 4](/docs/vt/osc-4/) and [OSC 10](/docs/vt/osc-10/), work. See [OSC 21](/docs/vt/osc-21/).
 
-### Unscroll and DECCARA
+### DECCARA
 
-Neither is recognised, so scrolling down does not bring back lines from scrollback, and rectangular attribute changes do nothing. See [unscroll](/docs/vt/csi-unscroll/) and [DECCARA](/docs/vt/csi-deccara/).
+The sequence is not recognised, so rectangular attribute changes do nothing. See [DECCARA](/docs/vt/csi-deccara/).
 
 ### Drag and drop (OSC 72)
 

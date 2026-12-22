@@ -1,0 +1,10 @@
+kind = "added"
+area = "terminal"
+summary = "Kitty's unscroll sequence, `CSI Ps + T`, scrolls the screen down and restores lines from the scrollback."
+details = """
+On the main screen, when the scroll region starts at the first row, the newest scrollback lines
+fill the lines that open up at the top. If the scrollback holds fewer lines than requested, the
+rest are blank. Everywhere else, including the alternate screen, it scrolls down like `CSI Ps T`.
+The count is capped at the height of the scroll region, where kitty loses the lines that do not
+fit. The cursor does not move.
+"""

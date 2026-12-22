@@ -214,7 +214,7 @@ achievable and verifiable.
 | Program status (OSC 7501)               | v0.13.3   | 186                                                   | Filled in; conformant                                 |
 | Multiple cursors (CSI)                  | v0.13.3   | 103                                                   | Filled in; conformant                                 |
 | Misc protocol extensions                | v0.13.3   | 141                                                   | Filled in; conformant (three sections, see below)     |
-| Unscroll (`CSI Ps + T`)                 | v0.13.2   | 142                                                   | Not covered                                           |
+| Unscroll (`CSI Ps + T`)                 | v0.13.4   | 142                                                   | Filled in; conformant (differences listed below)      |
 | DECCARA / DECSACE                       | v0.13.2   | 143                                                   | Not covered                                           |
 | Color control (OSC 21) and colour stack | v0.13.2   | 144                                                   | Not covered                                           |
 | Shell integration compatibility         | v0.13.2   | 145                                                   | Not covered                                           |
@@ -1375,6 +1375,56 @@ tracking modes), "Bidirectional text" and "Glyphs registered by programs"; the p
   `freminal-buffer/benches/buffer_row_bench.rs`.
 
 ---
+
+## Unscroll (`CSI Ps + T`)
+
+Spec: <https://sw.kovidgoyal.net/kitty/unscroll/>
+
+```text
+ESC [ Ps + T
+```
+
+SD (`CSI Ps T`) with a trailing `+` intermediate. It scrolls the screen down `Ps`
+lines and fills the exposed top lines from the newest lines of the scrollback
+instead of leaving them blank. `Ps` missing or 0 means 1.
+
+### How freminal handles unscroll
+
+- On the primary screen, when the scroll region's top margin is the first row (any
+  bottom margin) and no partial DECLRMM margins confine the scroll, the region scrolls
+  down `Ps` lines and the new top lines are the newest scrollback lines, oldest first.
+  Restored lines keep their wrap continuation and line width. If the scrollback holds
+  fewer lines than requested, the remaining new lines are blank and sit above the
+  restored ones.
+- Everywhere else it is exactly SD: the alternate screen, an empty scrollback, a region
+  whose top margin is lower, and partial DECLRMM margins.
+- The cursor does not move on screen and a pending wrap is kept, as for SU and SD.
+- Lines pushed off the bottom of the region are discarded.
+- Selections, prompt marks, command blocks and images on the lines that stay on screen
+  follow their text down.
+- The routing is `(CsiPrefix::None, CsiIntermediate::Plus)` in `csi_dispatch.rs`; the
+  buffer operation is `Buffer::unscroll_n`.
+
+### Shared scrollback-saving rule
+
+Unscroll can only restore what was saved, so freminal follows xterm's and kitty's rule
+for saving. On the primary screen, a line feed, IND, NEL, autowrap or SU at the bottom
+of a region whose top margin is the first row saves the line(s) scrolled off the top
+into the scrollback, whatever the bottom margin is (an application with a status line on
+the last row, region `1;N-1`, feeds the scrollback). Regions whose top margin is lower,
+the alternate screen and partial DECLRMM margins discard the lines. Text-sizing (OSC 66)
+blocks reaching a saved line go to the scrollback whole.
+
+### Documented differences from kitty (unscroll)
+
+- **Count cap.** The count is capped at the height of the region. kitty caps it at
+  the larger of the screen height and the history length and loses the lines that do not
+  fit the region; freminal never pulls more lines from the scrollback than the region
+  holds, so none of them are lost.
+
+### freminal current-state: unscroll — conformant (v0.13.4)
+
+Implemented with the difference above. Reference data: `docs/vt/sequences/csi/csi-unscroll.toml`.
 
 ## Graphics protocol completion
 
