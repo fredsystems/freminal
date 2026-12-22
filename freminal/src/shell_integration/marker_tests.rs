@@ -198,8 +198,8 @@ fn run_interactive_bash_with_host(
     let path_text = quote(&path.to_string_lossy());
     // An interactive non-login bash reads the system bashrc (the compile-time
     // `SYS_BASHRC`: `/etc/bashrc` in nixpkgs, `/etc/bash.bashrc` on Debian)
-    // before `--rcfile`, unless `--norc` is given; the manual does not document
-    // it.  A host's file may replace `PATH` (nix-darwin's does) or leave prompt
+    // before `--rcfile`, unless `--norc` is given (or in POSIX mode); the manual
+    // does not document it.  A host's file may replace `PATH` (nix-darwin's does) or leave prompt
     // hooks, DEBUG and ERR traps, shell options and aliases behind.  So the rcfile
     // merges stderr first, so that a failing reset shows, then sets `PATH` and
     // clears the state these tests depend on, before the integration is

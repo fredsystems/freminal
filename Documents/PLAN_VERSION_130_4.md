@@ -92,11 +92,10 @@ Why each lane is ordered as it is:
   follows 181 for the same reason; it needs Task 218's host-startup hook. Task 211 builds on
   the command-block model Task 145 changes.
 - **Lane F.** The tasks share no code and may run in any order, except that Task 209
-  lands before Lane D reaches Task 202. Task 217 runs first: it is small, and each nightly
-  without it can lose another crash. Task 218 follows: it unblocks the downstream nix-darwin
-  build. Task 216 is not prioritised; it runs after the
-  others. Task 208 runs in a dedicated session with the
-  maintainer, who owns the cache and its secret.
+  lands before Lane D reaches Task 202. Task 218 went first, because it unblocks the downstream
+  nix-darwin build. Task 217 is next: it is small, and each nightly without it can lose
+  another crash. Task 216 (done in the website repository) was not prioritised. Task 208
+  runs in a dedicated session with the maintainer, who owns the cache and its secret.
 - **Across lanes.** Tasks 203 (Lane D) and 211 (Lane E) both edit
   `freminal/src/gui/terminal/input.rs`: expect a merge conflict in the file, not in the logic.
 - **Blocked.** Tasks 105 and 189 wait on winit; neither has an approved FFI route.
@@ -2774,7 +2773,8 @@ verification, no commit (the task lead commits).
   `~/.bashrc` (sourced by the script before the hooks) is enough. *Impact:* broken command
   blocks for bash users with `set -T` or `extdebug`. *Approach:* the trap handler ignores
   calls from inside functions (`FUNCNAME` depth), or the script records and clears `functrace`
-  around its own hooks; decide at activation, with marker tests for both settings.
+  around its own hooks; decide at activation. *Verification:* a marker test with `set -T` and
+  one with `shopt -s extdebug` before the hooks; the markers match a bare bash's.
   *Scheduled:* Task 219 (Lane E, the same script's startup), as a subtask added at activation.
 
 ### Review findings (Task 218)
@@ -2787,6 +2787,10 @@ verification, no commit (the task lead commits).
   fixed in `68871e8e`; R2 (shell options) fixed there, its `functrace` part recorded as 218.C1;
   R3 (`run_shell` host hook could not fail) resolved by removing it; R4 (records) this section;
   R6 (`var_os`) and R7 (empty `PATH` component comment) fixed in `68871e8e`.
+- **Final branch review (`0f58d2c4`).** No blocking or should-fix findings; every earlier
+  disposition re-verified by removing each reset in turn. Nits R1 (POSIX mode in the rcfile
+  comment), R2 (218.C1 verification clause) and R3 (Lane F order wording) fixed in the
+  following commit.
 
 **Verification (task).** As above, plus `cargo xtask check-macos` and `nix build .#freminal`
 (the sandboxed test suite); the NixOS guard reproduction passes; a spec review (bash, zsh and
