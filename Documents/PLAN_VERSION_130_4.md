@@ -135,7 +135,7 @@ Why each lane is ordered as it is:
 | 214 | OS Dark-Mode Preference as an Enum        | v0.13.4   | S     | Stub        | 52, 183                            |
 | 215 | Keep a Scrolled-Back View Through Output  | v0.13.4   | M     | Stub        | 159, 177; R215.1 ruled             |
 | 216 | Website: Hide a Stale Nightly             | v0.13.4   | S     | Complete    | 19; Lane F, after 208–210          |
-| 217 | Nightly Fuzz Keeps Crash Details          | v0.13.4   | S     | Stub        | 165, 195; Lane F, first            |
+| 217 | Nightly Fuzz Keeps Crash Details          | v0.13.4   | S     | In progress | 165, 195; Lane F, first            |
 | 218 | Shell Tests Isolated From the Host's /etc | v0.13.4   | S     | Complete    | 145; Lane F, after 217             |
 | 219 | Bash Reads the System Startup Files       | v0.13.4   | M     | Stub        | 218; Lane E, after 181             |
 
@@ -3751,7 +3751,7 @@ section and no nightly link; with `nightly-20261222` both are present.
 
 ---
 
-## Task 217 — Nightly Fuzz Keeps Crash Details (stub, v0.13.4)
+## Task 217 — Nightly Fuzz Keeps Crash Details (v0.13.4; activated 2026-12-22)
 
 **Goal.** Every crash the nightly fuzz run finds arrives with its panic message and backtrace.
 Added on 2026-12-22 (maintainer). Lane F, first.
@@ -3790,7 +3790,122 @@ logs and the replay of new findings.
 locally, produces an issue body containing the panic message and a backtrace. A finding whose
 replay does not crash is reported as not reproducing.
 
-Decomposed at activation.
+### Activation (2026-12-22, against `e9b13402`)
+
+**What fork mode does with a worker's output.** libFuzzer (`libfuzzer-sys` 0.4.13,
+`FuzzerFork.cpp`) starts each job as `<argv[0]> <flags> <job corpus> ><TMPDIR>/…/<job>.log 2>&1`
+through `popen`. With `-ignore_crashes=1` the parent copies only the job log's lines that
+contain `ERROR:` or `runtime error:` into its own output, then deletes the log (the job's
+destructor), and removes its whole temporary directory at exit. A Rust panic's message and
+backtrace contain neither string, so they are lost; that is the bare `deadly signal` line of
+issue #690. The parent also deletes logs of jobs that ended cleanly, and nothing in libFuzzer
+can be told to keep them.
+
+**Other facts the design rests on.**
+
+- No `RUST_BACKTRACE` is set anywhere (`xtask`, the workflow), so even a kept log or a replay
+  would print the panic message and `note: run with RUST_BACKTRACE=1`, not a backtrace.
+  libfuzzer-sys's panic hook calls the default hook, then aborts, so the variable is enough.
+  The ASan stack libFuzzer prints is unsymbolised on the runner (no `llvm-symbolizer`).
+- Fuzz binaries are built with debug info (`optimized + debuginfo`), so a Rust backtrace is
+  symbolised with file and line.
+- The findings list (`findings-names.txt`), the dedupe and the issue body are built in bash in
+  `.github/workflows/fuzz-nightly.yml`; the body names findings only. The artifact upload
+  takes the whole `fuzz-artifacts` directory.
+- The fuzz process already runs without the corpus token (`run_streaming` removes it); the fuzz
+  step has no other secret in its environment, and only the sync step holds `GH_TOKEN`.
+- `bwrap` 0.13.1 in the fuzz shell has `--argv0`; `actionlint` 1.7.12 is in both shells.
+- Prototype (activation, not committed): running `base64` in fork mode with `argv[0]` set to
+  a wrapper script made every fork job and fork-mode merge run through the wrapper, and the
+  wrapper kept the failing jobs' output, `ERROR:` lines and stack included. A pathological run
+  (every job failing at start) kept 374 logs in 20 s, so kept logs need a count cap.
+
+**Design.**
+
+- **Worker logs: `xtask` is the fork-mode `argv[0]`.** Under `--on-crash keep-going`, `xtask`
+  starts the fuzz binary with `argv[0]` set to its own executable (`CommandExt::arg0`, or
+  bubblewrap's `--argv0`) and two environment variables naming the real binary and a log
+  directory. libFuzzer then runs every job through `xtask`, whose worker mode (checked first in
+  `main`, before argument parsing) runs the real binary with the job's arguments and inherited
+  output, and waits. On a clean exit it exits 0. On any other end it copies the tail of its own
+  standard output (the job log libFuzzer opened, read with a positioned read, so no second copy
+  of the output is written while the job runs) into the log directory, then exits with the same
+  code (`128 + signal` for a signal, as `sh` would report). After the run, `xtask` names each
+  kept log after the artifact it records (the `Test unit written to <prefix><name>` line):
+  `<artifacts>/<target>/worker-logs/<name>.log`. Logs without such a line keep their
+  `worker-…` name. Caps: at most 64 kept logs per run and target, at most 256 KiB each (the
+  tail, where the panic is).
+- **Backtraces.** Every fuzz process `xtask` starts gets `RUST_BACKTRACE=1` unless the caller
+  set it, and none gets `GH_TOKEN`, `GITHUB_TOKEN` or the corpus token.
+- **Replay: `cargo xtask fuzz-triage`.** For each `<target>/<name>` line of a findings list it
+  replays the artifact once, unforked (`replay_args`, the same limits as `fuzz-replay`), and
+  writes the full output (capped) to `<artifacts>/<target>/replay/<name>.log` and a markdown
+  fragment to `<artifacts>/<target>/replay/<name>.md`. The fragment states the outcome:
+  reproduced (crash, timeout, out-of-memory, with the exit code); **did not reproduce** (the
+  input ran cleanly unforked); replay failed (killed by a signal, unexpected exit, missing
+  file); or not replayed (`slow-unit-*`, which cannot fail a replay; or the time budget ran
+  out). It then quotes an excerpt: the panic message and Rust backtrace, else the libFuzzer
+  `ERROR:` block, else the last lines; from the worker log when the replay did not reproduce
+  and one exists. Excerpts are capped in lines and bytes, stripped of control characters and
+  fenced with a backtick run longer than any in the text. One finding's failure never stops the
+  others; the command fails only on infrastructure errors (unreadable list, failed build).
+  Caps: 50 findings and 300 s per invocation.
+- **Workflow.** A `Replay findings` step after `Fuzz all targets` (`if: always()` and not
+  skipped; `timeout-minutes: 15`; no secrets; `TMPDIR` on the runner's tmpfs) runs
+  `fuzz-triage --sandbox none` over the run's `findings-names.txt`. The sync step appends, for
+  each newly reported finding, its fragment while the body stays under 60,000 characters
+  (GitHub's limit is 65,536), and says how many were left out and that the artifact has them.
+  The run summary gets the same fragments under the same cap. The overhead allowances grow by
+  10 minutes (window step 35 → 45, budget check 25 → 35).
+
+**Open question: settled (recommendation, for the orchestrator).** The replay runs **in the
+nightly job**, as a step. The built binaries and the artifacts are already on the runner, so a
+second job would need an artifact round trip and might land on another runner with a cold
+build. Running before the upload puts the replay logs in the same artifact, and before the sync
+step lets the issue quote them. The cost is a bounded slice of the job's 300 minutes (the 300 s
+cap, the step timeout, and the larger overhead allowance).
+
+### Subtasks (Task 217)
+
+Each implementation subtask: action class IMPLEMENTATION, in `/home/fred/GitHub/freminal-217`;
+scope limited to the files named; verification `cargo xtask test`, `cargo clippy --workspace
+--all-targets --all-features -- -D warnings`, `cargo fmt --all -- --check`, `cargo machete`;
+stop after verification, no commit (the task lead commits), no next subtask.
+
+- **217.1 — Worker logs and backtraces.** *Scope:* `xtask/src/main.rs` (the worker-mode check
+  only), new `xtask/src/fuzz/worker.rs`, `xtask/src/fuzz/exit.rs`, `xtask/src/fuzz/sandbox.rs`,
+  `xtask/src/fuzz/mod.rs`, `xtask/src/fuzz/artifacts.rs`. *Change:* the worker mode, the
+  `argv[0]` substitution for keep-going runs (both sandboxes), the post-run naming of kept logs,
+  the caps, `RUST_BACKTRACE` and the token scrubbing, as in "Design". Stop-mode runs, replay and
+  merge are unchanged apart from the environment. *Tests:* worker mode against stub binaries
+  (clean exit leaves nothing; a failing exit keeps the tail and mirrors the code; the count and
+  size caps; a signal exit); the `--argv0` placement in the bubblewrap command line; the naming
+  of kept logs from `Test unit written to` (several kinds, no line, a duplicate name); the
+  environment the fuzz process sees. *Deliverable:* the diff and verification output.
+- **217.2 — `cargo xtask fuzz-triage`.** *Scope:* new `xtask/src/fuzz/triage.rs` (and a
+  `triage/` submodule directory if it needs one), `xtask/src/fuzz/mod.rs`,
+  `xtask/src/fuzz/exit.rs` (a capturing variant of the run), `xtask/src/main.rs` (the
+  subcommand). *Change:* the subcommand as in "Design". *Tests:* findings-list parsing and
+  validation (bad lines, path traversal, unknown targets, the 50 cap); outcome classification
+  for each exit; excerpt extraction (panic plus backtrace, libFuzzer `ERROR:` block, fallback),
+  truncation, control-character stripping and fence choice; fragment rendering for every
+  outcome, including the worker-log fallback; one end-to-end run over stub binaries in which a
+  crashing, a clean and a signal-killed replay all produce fragments. *Deliverable:* the diff
+  and verification output.
+- **217.3 — Workflow.** *Scope:* `.github/workflows/fuzz-nightly.yml`. *Change:* the replay
+  step, the issue-body details section with its size cap, the run-summary details, the overhead
+  numbers and the header comments, as in "Design"; every run step through the fuzz dev shell;
+  no new `uses:`. *Verification:* `actionlint`; the sync step's bash run locally against a
+  fixture artifacts directory, with the body checked under the cap. *Deliverable:* the diff
+  and the local run.
+- **217.4 — Documentation.** *Scope:* `fuzz/README.md`. *Change:* the nightly section says where
+  worker logs and replay results land, what "did not reproduce" means, and how to read them
+  from the artifact. *Verification:* `cargo xtask lint-markdown`.
+- **217.5 — End-to-end check (task lead).** A temporary crashing target (not committed), fuzzed
+  with the nightly's exact flags (`--on-crash keep-going --jobs 8 --sandbox none`, `TMPDIR` set
+  as the workflow does), then `fuzz-triage` and the sync step's rendering: the body carries the
+  panic message and a Rust backtrace, the worker log is under `worker-logs/`, and a finding
+  whose input no longer crashes is reported as not reproducing. Recorded in a Done note.
 
 ---
 
