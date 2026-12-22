@@ -2237,10 +2237,10 @@ migration of the old bool through the real load path (`ConfigPartial` / `apply_p
 | 202.1 | Config: tri-state policy, bool compatibility, wiring, Settings, home-manager, toast key     | Done    |
 | 202.2 | Host capability `Ask`; feature-query advertising per R202.6                                 | Done    |
 | 202.3 | `ConsentProtocol` image-file kind; GUI prompt text and buttons                              | Done    |
-| 202.4 | Emulator: pending image consent, output hold, grant/deny state, timeout, reset, pane exit   | Pending |
-| 202.5 | Refusal toast: once-per-pane window command, GUI routing                                    | Pending |
-| 202.6 | Fuzz: host-media harness under `ask` with a fake GUI; recorded decision                     | Pending |
-| 202.7 | Docs: kitty reference, `docs/`, `docs/vt`, changelog, `config_example.toml`, test script    | Pending |
+| 202.4 | Emulator: pending image consent, output hold, grant/deny state, timeout, reset, pane exit   | Done    |
+| 202.5 | Refusal toast: once-per-pane window command, GUI routing                                    | Done    |
+| 202.6 | Fuzz: host-media harness under `ask` with a fake GUI; recorded decision                     | Done    |
+| 202.7 | Docs: kitty reference, `docs/`, `docs/vt`, changelog, `config_example.toml`, test script    | Done    |
 
 - **202.1** — Scope: `freminal-common/src/config.rs`, `freminal/src/gui/settings.rs`,
   `freminal/src/gui/settings_dispatch.rs`, `nix/home-manager-module.nix`,
@@ -2297,6 +2297,32 @@ migration of the old bool through the real load path (`ConfigPartial` / `apply_p
 - 202.2 (`01eafb3b`): `KittyFileTransmission::Ask`; the feature reply takes `HostMediaOffer`.
 - 202.3 (`478fcd35`): `ConsentProtocol::ImageFile { medium, shown }` (a `ShownPath`, capped and
   escaped as receive paths are); per-protocol session label and hover texts.
+- 202.4 (`942dfbe4`): `terminal_handler/graphics_consent.rs`. The gate sits at the entry of
+  `handle_kitty_single` and `handle_kitty_animation_frame`, before decode. The kept command
+  re-runs through the same entry. `input_hold()` combines the file-transfer hold with a waiting
+  request; the paced retry still reads only the file-transfer hold, so it cannot spin. The
+  timeout is a fourth idle-wake deadline in the PTY consumer. Every refusal goes through
+  `refuse_image_file`. Two choices beyond the contract: a path or name over 4096 bytes is refused
+  without a prompt (nothing that long is kept or shown), and once the program has ended an
+  unasked pane refuses later images without a prompt. Callgrind against `e9b13402`: plain modes
+  within 0.01 %, `kitty` +0.08 %, `kitty_file` +0.50 % (the new gate).
+- 202.5 (`2b4acb6e`): `WindowManipulation::KittyFileImagesRefused(ImageRefusalNotice)`, latched
+  once per pane; probes and over-long paths raise none. It is routed as a pane-centred warning
+  toast through `route_freminal_toast` from the consent wire events.
+- 202.6 (`9b6e2a9e`): **Fuzz decision.** `terminal_state_host_media` gains a session layout (first
+  byte 0x80 and up): any policy, a fake GUI giving every answer (late and stale too), lapses on
+  an injected clock, policy changes, RIS/DECSTR and program exit. Oracles are checked after every
+  operation: nothing read before a grant, one settlement per request, the hold matches the
+  waiting state, refusals byte-identical `EBADF`, one notice per pane, and no path in any window
+  command's `Debug` string. There are 12 seeds. A 300 s run gave about 640 exec/s, `cov` 6226,
+  `ft` 21012, no findings; region coverage of `graphics_consent.rs` was 78.9 %. Nightly
+  minutes: `terminal_state` 34 -> 32, `terminal_state_host_media` 6 -> 8. Before this, no target
+  reached the `ask` path: `terminal_state` and `string_caps` keep host media `Refused`. After the
+  merge, run `cargo xtask fuzz-corpus push`.
+- 202.7 (`80e5009d`): user docs (`docs/kitty-protocols.md`, "Images from files"), the vt
+  entry, `KITTY_PROTOCOL_REFERENCE.md` (media, feature query, differences from kitty),
+  `DESIGN_DECISIONS.md` (security default, three consent protocols), changelog fragment
+  `kitty-image-files-ask.toml`, `test-scripts/kitty_graphics.py`, the trust-boundary skill.
 
 Cleanup entries: none yet.
 
