@@ -258,23 +258,39 @@ fi
 # it.  It holds nothing shell-specific (no pid), so an exported PS0 inherited
 # from a parent freminal shell already contains it and is not given a second
 # copy.
+#
+# PS0 is expanded only while the `promptvars` option is on; with it off bash
+# prints PS0 as text.  So the prompt hook decides, every cycle, which signal the
+# trap uses (`__FREMINAL_SUBMIT_SIGNAL`: `ps0` or `text`) and keeps our fragment
+# out of PS0 while it is off, leaving the user's own text as it was.  The option
+# is never changed here.
 if [ "${BASH_VERSINFO[0]}" -gt 4 ] || { [ "${BASH_VERSINFO[0]}" -eq 4 ] && [ "${BASH_VERSINFO[1]}" -ge 4 ]; }; then
-	__FREMINAL_SUBMIT_SIGNAL=ps0
+	__FREMINAL_PS0_SUPPORT=supported
 	__FREMINAL_PS0_ANCHOR=x
 	# shellcheck disable=SC2016
 	__FREMINAL_PS0_FRAGMENT='${__FREMINAL_PS0_ANCHOR:0:$((${#FUNCNAME[@]}==0?(__FREMINAL_SUBMITTED=1):0,0))}'
 else
-	__FREMINAL_SUBMIT_SIGNAL=text
+	__FREMINAL_PS0_SUPPORT=unsupported
 fi
 
-# Append the PS0 fragment unless PS0 already holds it.  Does nothing on bash
-# without PS0.
+# Choose this cycle's submit signal and bring PS0 in line with it: with PS0
+# expanded (bash 4.4+, `promptvars` on) the fragment is appended unless PS0
+# already holds it; otherwise the signal is `text` and any copy of the fragment
+# is removed from PS0.
 __freminal_arm_ps0() {
-	[ "${__FREMINAL_SUBMIT_SIGNAL}" = "ps0" ] || return 0
-	case "${PS0:-}" in
-	*"${__FREMINAL_PS0_FRAGMENT}"*) ;;
-	*) PS0="${PS0:-}${__FREMINAL_PS0_FRAGMENT}" ;;
-	esac
+	__FREMINAL_SUBMIT_SIGNAL=text
+	[ "${__FREMINAL_PS0_SUPPORT}" = "supported" ] || return 0
+	if shopt -q promptvars; then
+		__FREMINAL_SUBMIT_SIGNAL=ps0
+		case "${PS0:-}" in
+		*"${__FREMINAL_PS0_FRAGMENT}"*) ;;
+		*) PS0="${PS0:-}${__FREMINAL_PS0_FRAGMENT}" ;;
+		esac
+	else
+		case "${PS0:-}" in
+		*"${__FREMINAL_PS0_FRAGMENT}"*) PS0="${PS0//"${__FREMINAL_PS0_FRAGMENT}"/}" ;;
+		esac
+	fi
 }
 __freminal_arm_ps0
 

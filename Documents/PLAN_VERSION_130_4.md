@@ -954,6 +954,26 @@ scripts' new form must be accepted end to end before the scripts emit it. Then 1
   Limits: the first prompt after a framework rewrites `PROMPT_COMMAND` has no A/B (bash already
   runs the old string); bash 3.2 clears `PIPESTATUS` under any DEBUG trap. Real Starship 1.28.0
   and bash-preexec 0.7.0 checked by hand in every order on bash 5.3.
+- **145.C13 — bash 5.3 with `promptvars` off shows the wrap's `\[`/`\]`.** *Surface:* checking
+  CodeRabbit 5014043608 (PS0 under `shopt -u promptvars`) on PR #692. In a real pty on bash
+  5.3.20 with `promptvars` off, bash still decodes `\033` but prints `\[` and `\]` literally, so
+  every prompt shows them around the A/B markers; 3.2.57 and 4.4.18 do not. *Impact:* visible
+  noise in the prompt for bash 5.3 users with `promptvars` off; markers still arrive. *Fix:* with
+  `promptvars` off, wrap with readline's raw ignore bytes (`\001` … `\002`) instead of `\[`/`\]`;
+  the strip removes either form. *Verification:* marker tests switching `promptvars` off and on,
+  and a pty check of prompt width on 3.2, 4.4 and 5.3. *Attempted* in the PR #692 fix round and
+  backed out: bash 3.2.57's readline does not treat raw `\001`/`\002` in PS1 as zero-width (a
+  pty run with a 40-character line scrolls early), so the raw form needs a version gate whose
+  cut-off (where `\[` starts printing literally with `promptvars` off) is between 4.4.18 and
+  5.3.20 and has not been tested. *Scheduled:* Task 181 (Lane E, shell scripts), as a subtask
+  added at its activation: find the cut-off and gate the raw wrap on it.
+- **145.C14 — Parent-aid strip tests failed when the shell's pid began with `111`.** *Surface:*
+  one unexplained `zsh_strip_removes_old_and_new_wrap_only` failure in the PR #692 fix round.
+  `assert_one_current_wrap` asserted that the prompt does not contain `freminal-111` (the
+  fixture's parent aid), which the current aid `freminal-<pid>` contains whenever the pid starts
+  with `111` (about 0.24% of runs with `pid_max` 4194304). Affected the bash and zsh tests.
+  *Fix:* the parent aid is `freminal-0111`; no pid starts with `0`. *Verification:* the strip
+  tests on bash 3.2.57, 4.4.18, 5.3.20 and zsh. **Done** in the PR #692 fix round.
 
 - **Final review (2026-12-21).** Whole-branch review: R1 fish empty prompts (fixed), R2 → 145.C8,
   R3–R5, R7, R9–R13, R15, R16 fixed, R6 → 145.C9 (fixed), R8 commented as defensive, R14 scope note

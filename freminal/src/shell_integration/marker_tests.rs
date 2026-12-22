@@ -51,6 +51,16 @@ impl TestShell {
     }
 }
 
+/// Removes what would change how a test shell starts or behaves: `bash -c`
+/// reads `$BASH_ENV` even with `--norc`, and bash in POSIX mode
+/// (`POSIXLY_CORRECT`, `SHELLOPTS=posix`) reads `$ENV` and ignores `--rcfile`.
+fn isolate_shell_env(cmd: &mut Command) -> &mut Command {
+    cmd.env_remove("BASH_ENV")
+        .env_remove("ENV")
+        .env_remove("POSIXLY_CORRECT")
+        .env_remove("SHELLOPTS")
+}
+
 fn quote(arg: &str) -> String {
     format!("'{}'", arg.replace('\'', "'\\''"))
 }
@@ -81,14 +91,9 @@ fn run_shell(shell: TestShell, before_source: &str, body: &str) -> String {
         .env("XDG_CONFIG_HOME", home.join(".config"))
         .env("XDG_DATA_HOME", home.join(".local/share"))
         .env("TERM_PROGRAM", "freminal")
-        // `bash -c` reads $BASH_ENV even with --norc, and bash in POSIX mode
-        // (POSIXLY_CORRECT, SHELLOPTS=posix) reads $ENV and ignores --rcfile.
-        .env_remove("BASH_ENV")
-        .env_remove("ENV")
-        .env_remove("POSIXLY_CORRECT")
-        .env_remove("SHELLOPTS")
         .env_remove("TERMINFO")
         .env_remove("FREMINAL_SHELL_FEATURES");
+    isolate_shell_env(&mut cmd);
 
     let out = cmd.output().expect("run shell");
     let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
@@ -204,25 +209,22 @@ fn run_interactive_bash(before: &str, after: &str, input: &str) -> String {
         path.push(":");
         path.push(existing);
     }
-    let mut child = Command::new(TestShell::Bash.program())
+    let mut command = Command::new(TestShell::Bash.program());
+    command
         .arg("--rcfile")
         .arg(&rcfile)
         .arg("-i")
         .env("HOME", &home)
         .env("PATH", path)
         .env("TERM_PROGRAM", "freminal")
-        .env_remove("BASH_ENV")
-        .env_remove("ENV")
-        .env_remove("POSIXLY_CORRECT")
-        .env_remove("SHELLOPTS")
         .env_remove("PROMPT_COMMAND")
         .env_remove("TERMINFO")
         .env_remove("FREMINAL_SHELL_FEATURES")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("spawn bash");
+        .stderr(Stdio::piped());
+    isolate_shell_env(&mut command);
+    let mut child = command.spawn().expect("spawn bash");
     let mut stdin = child.stdin.take().expect("stdin");
     stdin.write_all(input.as_bytes()).expect("write input");
     drop(stdin);
@@ -468,13 +470,19 @@ check 'a;__freminal_wrap_prompt;__freminal_wrap_prompt'
 /// integration learns that a command line was submitted.  Older bash (the 3.2
 /// macOS ships) falls back to comparing the command with `PROMPT_COMMAND`.
 fn bash_has_ps0() -> bool {
-    let out = Command::new(TestShell::Bash.program())
-        .args([
-            "-c",
-            r#"printf '%s %s' "${BASH_VERSINFO[0]}" "${BASH_VERSINFO[1]}""#,
-        ])
-        .output()
-        .expect("run bash");
+    let mut probe = Command::new(TestShell::Bash.program());
+    probe.args([
+        "-c",
+        r#"printf '%s %s' "${BASH_VERSINFO[0]}" "${BASH_VERSINFO[1]}""#,
+    ]);
+    isolate_shell_env(&mut probe);
+    let out = probe.output().expect("run bash");
+    assert!(
+        out.status.success(),
+        "the bash version probe failed with {}: {}",
+        out.status,
+        String::from_utf8_lossy(&out.stderr)
+    );
     let text = String::from_utf8_lossy(&out.stdout).into_owned();
     let mut parts = text
         .split_whitespace()
@@ -490,6 +498,99 @@ fn ps0_fragment() -> String {
         "",
         r#"printf '%s' "$__FREMINAL_PS0_FRAGMENT""#,
     )
+}
+
+/// With `promptvars` off bash prints `PS0` as text instead of expanding it.
+/// The integration keeps its fragment out of `PS0` then and decides the C
+/// marker from the text match: a typed command gets its `C` and its status, an
+/// empty line neither.  The same on every bash (3.2 has no `PS0` and already
+/// uses the text match).
+#[test]
+fn bash_with_promptvars_off_prints_no_fragment_and_still_marks_commands() {
+    let shell = TestShell::Bash;
+    if !shell.is_installed() {
+        eprintln!("SKIP: bash is not installed");
+        return;
+    }
+    let output = run_interactive_bash("PS1='P> '", "shopt -u promptvars", "false\n\n");
+    assert!(
+        !output.contains("__FREMINAL_PS0_ANCHOR"),
+        "PS0 fragment printed as text in {output:?}"
+    );
+    let aid = format!("aid=freminal-{}", reported_pid(&output));
+    assert_eq!(
+        collapse_redraws(osc133_payloads(&output)),
+        vec![
+            format!("A;{aid}"),
+            format!("B;{aid}"),
+            format!("C;{aid}"),
+            format!("D;1;{aid}"),
+            format!("A;{aid}"),
+            format!("B;{aid}"),
+            format!("D;{aid}"),
+            format!("A;{aid}"),
+            format!("B;{aid}"),
+        ],
+        "unexpected markers in {output:?}"
+    );
+}
+
+/// The copies of the fragment in each `PS0` dump, in order.
+fn dumped_fragment_copies(output: &str, fragment: &str) -> Vec<usize> {
+    output
+        .split("PS0END:")
+        .skip(1)
+        .map(|chunk| {
+            let line = chunk.lines().next().unwrap_or_default();
+            if fragment.is_empty() {
+                0
+            } else {
+                line.matches(fragment).count()
+            }
+        })
+        .collect()
+}
+
+/// The option is read at every prompt: off, the fragment is not in `PS0`; after
+/// a typed `shopt -s promptvars` it is back exactly once and the `PS0` signal
+/// marks the next command (bash before 4.4 has no `PS0`: no fragment, and the
+/// text match marks it).
+#[test]
+fn bash_promptvars_turned_on_again_restores_the_fragment_once() {
+    let shell = TestShell::Bash;
+    if !shell.is_installed() {
+        eprintln!("SKIP: bash is not installed");
+        return;
+    }
+    let fragment = ps0_fragment();
+    // A short typed line: bash 3.2 scrolls a long one horizontally and
+    // redraws the prompt in pieces.
+    let after = format!("dump_ps0() {{ {PS0_DUMP}}}\nshopt -u promptvars");
+    let input = "dump_ps0\nshopt -s promptvars\nfalse\ndump_ps0\n";
+    let output = run_interactive_bash("PS1='P> '", &after, input);
+    let expected_copies = if bash_has_ps0() {
+        vec![0, 1]
+    } else {
+        vec![0, 0]
+    };
+    assert_eq!(
+        dumped_fragment_copies(&output, &fragment),
+        expected_copies,
+        "in {output:?}"
+    );
+    let aid = format!("aid=freminal-{}", reported_pid(&output));
+    let mut expected = vec![format!("A;{aid}"), format!("B;{aid}")];
+    for status in ["0", "0", "1", "0"] {
+        expected.push(format!("C;{aid}"));
+        expected.push(format!("D;{status};{aid}"));
+        expected.push(format!("A;{aid}"));
+        expected.push(format!("B;{aid}"));
+    }
+    assert_eq!(
+        collapse_redraws(osc133_payloads(&output)),
+        expected,
+        "unexpected markers in {output:?}"
+    );
 }
 
 /// A typed command that is textually a `PROMPT_COMMAND` entry is still a
@@ -901,7 +1002,8 @@ echo PID:$fish_pid
 
 /// After a prompt that arrived wrapped with a parent shell's aid was re-wrapped
 /// (`PARENT:<prompt>`), exactly one A and one B remain, both with this shell's
-/// aid.
+/// aid.  The parent aid is `freminal-0111`: no pid starts with `0`, so the
+/// current aid can never contain it.
 fn assert_one_current_wrap(output: &str) {
     let aid = format!("aid=freminal-{}", reported_pid(output));
     // The hooks' own output (OSC 7) can precede the label on its line.
@@ -920,7 +1022,7 @@ fn assert_one_current_wrap(output: &str) {
         "B wrappers: {parent:?}"
     );
     assert_eq!(parent.matches(aid.as_str()).count(), 2, "aid: {parent:?}");
-    assert!(!parent.contains("freminal-111"), "parent aid: {parent:?}");
+    assert!(!parent.contains("freminal-0111"), "parent aid: {parent:?}");
 }
 
 /// Zsh's strip removes the current wrap and the retired-form wrap, and leaves
@@ -951,7 +1053,7 @@ __freminal_strip_prompt_wrap
 print -r -- "OTHER:$PROMPT"
 
 # A prompt inherited from a parent freminal shell carries the parent's aid.
-PROMPT=$'%{\033]133;A;aid=freminal-111\007%}parent> %{\033]133;B;aid=freminal-111\007%}'
+PROMPT=$'%{\033]133;A;aid=freminal-0111\007%}parent> %{\033]133;B;aid=freminal-0111\007%}'
 __freminal_precmd
 print -r -- "PARENT:$PROMPT"
 print "PID:$$"
@@ -997,7 +1099,7 @@ __freminal_strip_ps1_wrap
 printf 'OTHER:%s\n' "$PS1"
 
 # A prompt inherited from a parent freminal shell carries the parent's aid.
-PS1='\[\033]133;A;aid=freminal-111\007\]parent> \[\033]133;B;aid=freminal-111\007\]'
+PS1='\[\033]133;A;aid=freminal-0111\007\]parent> \[\033]133;B;aid=freminal-0111\007\]'
 __freminal_prompt_command
 __freminal_wrap_prompt
 printf 'PARENT:%s\n' "$PS1"
