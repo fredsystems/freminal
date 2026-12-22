@@ -32,7 +32,8 @@ region scroll, from v0.13.2 entry 177.C1), 214 (OS dark-mode preference as an en
 entry 183.C13) and 215 (keep a scrolled-back view through output, from v0.13.2 entry 177.C3).
 On 2026-12-22 the maintainer added Task 216 (hide a nightly older than the release on the
 website), after the v0.13.3 release showed v0.13.3's entries as unreleased, and Task 217
-(nightly fuzz keeps crash details), after issue #690's two crashes on `main` left no backtrace.
+(nightly fuzz keeps crash details), after issue #690's two crashes on `main` left no backtrace. Task 218 (shell tests isolated from the host's `/etc`) was added and
+activated on 2026-12-22, after the nix-darwin package build failed a bash marker test.
 Every task is an enriched stub, decomposed at activation.
 
 ## Scope (maintainer, 2026-12-21)
@@ -57,7 +58,7 @@ code as it then exists.
 | C    | Parser and render  | 196 → 144 → 200                   | 200 waits for Lane A's 194                         |
 | D    | GUI and policy     | 203 → 202 → 201 → 214 → 215 → 180 | 180 last: it rewrites the strip                    |
 | E    | Shell integration  | 145 → 181 → 211                   | One editor for the shell scripts                   |
-| F    | Infrastructure     | 217, 208, 209, 210, 216           | 209 before Lane D reaches 202; 208 with maintainer |
+| F    | Infrastructure     | 217, 218, 208, 209, 210, 216      | 209 before Lane D reaches 202; 208 with maintainer |
 | —    | Maintainer         | 212                               | macOS run by the maintainer; no lane               |
 | —    | Blocked            | 105, 189                          | Windowing stack; see the stubs                     |
 
@@ -89,7 +90,8 @@ Why each lane is ordered as it is:
   changes.
 - **Lane F.** The tasks share no code and may run in any order, except that Task 209
   lands before Lane D reaches Task 202. Task 217 runs first: it is small, and each nightly
-  without it can lose another crash. Task 216 is not prioritised; it runs after the
+  without it can lose another crash. Task 218 follows: it unblocks the downstream nix-darwin
+  build. Task 216 is not prioritised; it runs after the
   others. Task 208 runs in a dedicated session with the
   maintainer, who owns the cache and its secret.
 - **Across lanes.** Tasks 203 (Lane D) and 211 (Lane E) both edit
@@ -105,7 +107,7 @@ Why each lane is ordered as it is:
 | 142 | Unscroll (`CSI Ps + T`)                   | v0.13.4   | M     | Planned     | 128                                |
 | 143 | DECCARA / DECSACE                         | v0.13.4   | M     | Planned     | 128, 140                           |
 | 144 | Color Control (OSC 21) & Colour Stack     | v0.13.4   | L     | Planned     | 128, 129, 130, 132                 |
-| 145 | Kitty Shell-Integration Compatibility     | v0.13.4   | M     | In progress | 129; R145.1, R145.2 ruled          |
+| 145 | Kitty Shell-Integration Compatibility     | v0.13.4   | M     | Complete    | 129; R145.1, R145.2 ruled          |
 | 180 | Tab Groups and Tab Bar Revamp             | v0.13.4   | L     | Stub        | 97                                 |
 | 181 | Shell Prompt After Reset Terminal         | v0.13.4   | S     | Stub        | 170                                |
 | 105 | Kitty Drag & Drop (OSC 72)                | v0.13.4   | XL    | Planned     | 102, 133; windowing DnD capability |
@@ -115,7 +117,7 @@ Why each lane is ordered as it is:
 | 201 | Program-Status Attention                  | v0.13.4   | M     | Stub        | 76, 186                            |
 | 202 | Kitty File Transmission Consent           | v0.13.4   | M     | Stub        | 133, 146, 148, 187                 |
 | 203 | Triple-Click Line Selection on Wide Words | v0.13.4   | S     | Stub        | 104                                |
-| 207 | Wide-Glyph Integrity Across Buffer Ops    | v0.13.4   | L     | In progress | 104, 195                           |
+| 207 | Wide-Glyph Integrity Across Buffer Ops    | v0.13.4   | L     | Complete    | 104, 195                           |
 | 190 | Kitty 1.0 Input Protocols                 | v0.13.4   | L     | Tentative   | kitty 1.0; 128–130, 141            |
 | 191 | Kitty 1.0 Text and Rendering              | v0.13.4   | XL    | Tentative   | kitty 1.0; 104                     |
 | 192 | Kitty 1.0 Small Additions                 | v0.13.4   | M     | Tentative   | kitty 1.0; 105, 135                |
@@ -132,6 +134,7 @@ Why each lane is ordered as it is:
 | 215 | Keep a Scrolled-Back View Through Output  | v0.13.4   | M     | Stub        | 159, 177; R215.1 ruled             |
 | 216 | Website: Hide a Stale Nightly             | v0.13.4   | S     | Stub        | 19; Lane F, after 208–210          |
 | 217 | Nightly Fuzz Keeps Crash Details          | v0.13.4   | S     | Stub        | 165, 195; Lane F, first            |
+| 218 | Shell Tests Isolated From the Host's /etc | v0.13.4   | S     | In progress | 145; Lane F, after 217             |
 
 ---
 
@@ -2618,6 +2621,123 @@ depends on earlier inputs is reported as not reproducing on its own. Then re-tri
 the next nightly that crashes; #690 stays open until then.
 
 Decomposed at activation.
+
+---
+
+## Task 218 — Shell Tests Isolated From the Host's /etc (v0.13.4; activated 2026-12-22)
+
+**Goal.** Every test that starts a real bash, zsh or fish gets the same result whatever the
+build host's system startup files (`/etc/bashrc`, `/etc/profile`, `/etc/zshenv`,
+`/etc/fish/...`) do. Test infrastructure only: no product change, no changelog fragment (the
+PR carries `no-changelog`). Approved by the maintainer on 2026-12-22; Lane F, after 217.
+
+**Evidence.** fredsystems/nixos PR #3426 bumps the freminal flake input to `a7fccad7`. Its
+Darwin CI builds the freminal package with `doCheck` on two self-hosted nix-darwin Macs, and
+on both, in both attempts, `marker_tests::bash_underscore_command_gets_c_and_its_exit_status`
+fails: `bash: _build: command not found`, `D;127` instead of `D;3`. It passes in freminal's own
+CI, `Nix package macos-latest` included.
+
+**Root cause (confirmed).**
+
+1. nixpkgs builds bash with `SYS_BASHRC="/etc/bashrc"`. An interactive bash started with
+   `--rcfile` reads `/etc/bashrc` first (strace of nixpkgs bash 5.3: `/etc/bashrc`, then the
+   rcfile). bash's manual, INVOCATION: `--norc` is the only way to skip it short of POSIX mode.
+2. Nix builds on macOS have no filesystem sandbox by default, so the host's `/etc` is visible.
+3. nix-darwin's `/etc/bashrc` sources its set-environment, which assigns `PATH`, dropping the
+   `<tmp>/bin` that `run_interactive_bash` prepended through the environment.
+4. GitHub's macOS image has Apple's `/etc/bashrc`, which leaves `PATH` alone; Linux builds are
+   sandboxed and have no host `/etc`.
+5. The other marker tests run builtins (`false`), which need no `PATH`.
+
+**Reproduced on Linux (activation, 2026-12-22).** NixOS's `/etc/bashrc` and `/etc/zshenv`
+source set-environment only when `__NIXOS_SET_ENVIRONMENT_DONE` (and `__ETC_PROFILE_DONE`) are
+unset; a desktop session sets them, a build does not. Running
+`env -u __NIXOS_SET_ENVIRONMENT_DONE -u __ETC_PROFILE_DONE -u __ETC_BASHRC_SOURCED -u
+__ETC_ZSHENV_SOURCED cargo nextest run -p freminal shell_integration` on `39a4d1f0` fails the
+same bash test with the same output, **and six zsh `sudo_wrapper_tests`** (the fake `sudo` on
+`PATH` is lost): `zsh_scan_is_independent_of_ksh_arrays`, `commands_get_preserve_env`,
+`edit_invocations_are_left_unchanged`, `feature_list_is_matched_by_whole_item`,
+`feature_absent_leaves_sudo_alone`, `no_terminfo_means_no_wrapper`. They pass on the nix-darwin
+builders only because the package build has no zsh (skipped); a nix-darwin developer running
+`cargo xtask test` would hit them. zsh reads `/etc/zshenv` even under `-f` (zsh manual,
+"Startup/Shutdown Files": "Commands are first read from /etc/zshenv; this cannot be
+overridden"; `NO_RCS` and `NO_GLOBAL_RCS` act only on the files after it).
+
+### Activation audit (2026-12-22, against `39a4d1f0`)
+
+| Test (helper)                                     | Startup files it reads                       | Depends on               | Fix           |
+| ------------------------------------------------- | -------------------------------------------- | ------------------------ | ------------- |
+| `marker_tests` bash, `run_interactive_bash`       | `/etc/bashrc` (`--rcfile -i`)                | `PATH` (`_build`), hooks | 218.1         |
+| `marker_tests` bash, `run_shell` / `bash_has_ps0` | none (`--norc --noprofile -c`, `-c`)         | —                        | none          |
+| `marker_tests` zsh, `run_shell`                   | `/etc/zshenv` (`-f -c`)                      | builtins only today      | 218.2         |
+| `marker_tests` fish, `run_shell`                  | none found (`--no-config`; strace: no reads) | —                        | confirm 218.2 |
+| `sudo_wrapper_tests` bash, `run_sudo_after`       | none (`--norc --noprofile -c`)               | `PATH` (fake `sudo`)     | none          |
+| `sudo_wrapper_tests` zsh, `run_sudo_after`        | `/etc/zshenv` (`-f -c`)                      | `PATH` (fake `sudo`)     | 218.2         |
+| `sudo_wrapper_tests` fish, `run_sudo_after`       | none found (`--no-config`)                   | `PATH` (fake `sudo`)     | confirm 218.2 |
+| `pane_teardown` bash `--norc --noprofile -i`      | none                                         | —                        | none          |
+| `pty.rs` `run_terminal` tests with `shell: None`  | not yet audited (default shell?)             | to audit                 | 218.2         |
+
+**Open question for the maintainer (blocks 218.1 onward).**
+
+- **R218.1 — freminal's injected bash reads no system startup file (product).** freminal
+  starts bash as `bash --posix` with `ENV=freminal-init.bash` (`pty.rs`, around line 857). In
+  POSIX mode an interactive bash reads only `$ENV` (bash manual, "Bash Startup Files": "No other
+  startup files are read"). The script then sources `~/.bash_profile` / `~/.bash_login` /
+  `~/.profile` (login) or `~/.bashrc`, but never `/etc/profile` or `/etc/bashrc` /
+  `/etc/bash.bashrc`. strace on activation: `bash --posix -i` and `bash --posix -l -i` with
+  `ENV` set open only the `ENV` file; `bash --rcfile f -i` opens `/etc/bashrc`, `/etc/profile`,
+  `/etc/bashrc`, then `f`. So under freminal, bash users lose whatever their system's
+  interactive init does (on NixOS and nix-darwin: `programs.bash.*` init, completion, the
+  set-environment fallback; on Fedora: `/etc/profile.d` for non-login shells) unless their own
+  dot files source it. zsh (`ZDOTDIR`) and fish (`XDG_DATA_DIRS`) injection keep the system
+  files. Not recorded in `DESIGN_DECISIONS.md`. *Why it blocks this task:* if the script is
+  changed to source the system files itself, the marker tests that source the script would read
+  the host's `/etc/bashrc` inside the integration, after the rcfile's own setup, and 218.1's
+  design (set `PATH` in the rcfile before sourcing) would no longer isolate them. *Options:*
+  (a) keep the behaviour, record it as a decision, and Task 218 proceeds as decomposed below;
+  (b) a product task (Lane E, after 181) makes the script mimic bash's system-file order, and
+  Task 218's helpers gain a way to point that step at a fake system file; (c) (b) first, then
+  218.
+
+### Subtasks (Task 218)
+
+Each subtask: action class IMPLEMENTATION; scope limited to the files named; no product code
+(`shell-integration/`, non-test Rust); verification `cargo xtask test`, `cargo clippy
+--workspace --all-targets --all-features -- -D warnings`, `cargo machete`; stop after
+verification, no commit (the task lead commits).
+
+- **218.1 — `run_interactive_bash` sets `PATH` itself.** *Scope:*
+  `freminal/src/shell_integration/marker_tests.rs`. *Change:* the rcfile assigns `PATH` (the
+  fixture `bin` first, then the test process's `PATH`, quoted) before sourcing the integration,
+  so nothing `/etc/bashrc` did can remove it. `_build` is still found through `PATH`, never by
+  absolute path; no assertion changes. *Deliverable:* the diff and the 218.3 check passing.
+- **218.2 — Audit and fix the other real-shell tests.** *Scope:* `marker_tests.rs`,
+  `sudo_wrapper_tests.rs`, and test modules in `freminal-terminal-emulator/src/io/pty.rs` and
+  `pane_teardown.rs` (test code only). *Change:* finish the table above (the `pty.rs`
+  `shell: None` tests; fish `--no-config` confirmed against fish's documentation). zsh: the
+  `-c` command assigns `PATH` first, since `/etc/zshenv` cannot be skipped (cite the zsh
+  manual). fish: keep `--no-config` and cite fish's documentation. Bash `--norc` helpers need
+  nothing. Any other variable a startup file sets that a test depends on is reset the same
+  way. No assertion changes. *Deliverable:* the completed table in this section and the diff.
+- **218.3 — Regression check that runs in `cargo xtask test`.** *Scope:* the two test modules
+  above. *Mechanism (proposed):* the helpers take a host-startup prologue that runs where the
+  host's file runs: the first lines of the bash rcfile (where `/etc/bashrc` has just finished)
+  and the start of the zsh and fish `-c` command (after `/etc/zshenv`). A test per helper runs
+  a prologue that does what nix-darwin's set-environment does (`PATH` reset to a directory
+  without the fixtures) and asserts the normal result. It fails on `39a4d1f0` (`_build` and the
+  fake `sudo` not found) and passes after 218.1–218.2; it needs no namespace, root or extra
+  tool, so it runs in the Nix build and on every CI platform. A real-`/etc` check was
+  considered: `unshare` and `bwrap` are not in the dev shells (`flake-dev-shell-discipline`),
+  unprivileged user namespaces are restricted on Ubuntu 24.04 runners, and Darwin has none; the
+  NixOS guard reproduction above is host-specific. *Deliverable:* the tests and their recorded
+  failure on the pre-fix code.
+- **218.4 — Record.** *Scope:* this section and Task 145's. A Done note here; in Task 145's
+  section, a line that its test-hermeticity follow-up is Task 218.
+
+**Verification (task).** As above, plus `cargo xtask check-macos` and `nix build .#freminal`
+(the sandboxed test suite); the NixOS guard reproduction passes; a spec review (bash, zsh and
+fish startup-file semantics) and an adversarial review, findings fixed or scheduled as
+`218.C<n>`.
 
 ---
 

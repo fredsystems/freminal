@@ -28,7 +28,7 @@ span milestones. Each milestone's tasks live in their own document:
 | v0.13.1   | Shipped-Protocol Conformance (heavy)       | 134–137, 152–159                                        | (retired — see DESIGN_DECISIONS.md)                   | Complete    |
 | v0.13.2   | Clipboard, Changelog & Website             | 19, 97, 160–179, 182–184                                | (retired — see DESIGN_DECISIONS.md)                   | Complete    |
 | v0.13.3   | New Protocols: Text Sizing, Transfer, Clip | 102–104, 133, 141, 146, 185–188, 195, 197, 198, 204–206 | (retired — see DESIGN_DECISIONS.md)                   | Complete    |
-| v0.13.4   | Drag & Drop                                | 105, 142–145, 180, 181, 189–194, 196, 199–203, 207–215  | `PLAN_VERSION_130_4.md`                               | Planned     |
+| v0.13.4   | Drag & Drop                                | 105, 142–145, 180, 181, 189–194, 196, 199–203, 207–218  | `PLAN_VERSION_130_4.md`                               | Planned     |
 
 **Tiered decomposition.** Per `plan-decomposition`, a task carries a full subtask breakdown
 only once its milestone is activated. Every v0.13.0 task was decomposed and is complete.
@@ -76,7 +76,7 @@ re-decomposed at activation.
 | 142 | Unscroll (`CSI Ps + T`)                     | v0.13.4   | M     | Planned     | 128                                |
 | 143 | DECCARA / DECSACE                           | v0.13.4   | M     | Planned     | 128, 140                           |
 | 144 | Color Control (OSC 21) & Colour Stack       | v0.13.4   | L     | Planned     | 128, 129, 130, 132                 |
-| 145 | Kitty Shell-Integration Compatibility       | v0.13.4   | M     | Planned     | 129; R145.1, R145.2 ruled          |
+| 145 | Kitty Shell-Integration Compatibility       | v0.13.4   | M     | Complete    | 129; R145.1, R145.2 ruled          |
 | 160 | Freminal-Owned Clipboard                    | v0.13.2   | L     | Complete    | 156                                |
 | 161 | PRIMARY Selection                           | v0.13.2   | M     | Complete    | 160                                |
 | 162 | Full-Redraw Shaping Cost                    | v0.13.2   | M     | Complete    | 156                                |
@@ -106,7 +106,7 @@ re-decomposed at activation.
 | 201 | Program-Status Attention                    | v0.13.4   | M     | Stub        | 76, 186                            |
 | 202 | Kitty File Transmission Consent             | v0.13.4   | M     | Stub        | 133, 146, 148, 187                 |
 | 203 | Triple-Click Line Selection on Wide Words   | v0.13.4   | S     | Stub        | 104                                |
-| 207 | Wide-Glyph Integrity Across Buffer Ops      | v0.13.4   | L     | Stub        | 104, 195                           |
+| 207 | Wide-Glyph Integrity Across Buffer Ops      | v0.13.4   | L     | Complete    | 104, 195                           |
 | 208 | Nix Binary Cache (Cachix)                   | v0.13.4   | S     | Stub        | None                               |
 | 209 | Website Config Reference (freminal side)    | v0.13.4   | M     | Stub        | 19                                 |
 | 210 | FREC Compression                            | v0.13.4   | M     | Stub        | 59                                 |
@@ -115,6 +115,9 @@ re-decomposed at activation.
 | 213 | DECLRMM Full-Width Region Scroll            | v0.13.4   | M     | Stub        | 117, 177; Lane A after 207         |
 | 214 | OS Dark-Mode Preference as an Enum          | v0.13.4   | S     | Stub        | 52, 183                            |
 | 215 | Keep a Scrolled-Back View Through Output    | v0.13.4   | M     | Stub        | 159, 177; R215.1 ruled             |
+| 216 | Website: Hide a Stale Nightly               | v0.13.4   | S     | Stub        | 19; Lane F, after 208–210          |
+| 217 | Nightly Fuzz Keeps Crash Details            | v0.13.4   | S     | Stub        | 165, 195; Lane F, first            |
+| 218 | Shell Tests Isolated From the Host's /etc   | v0.13.4   | S     | In progress | 145; Lane F, after 217             |
 
 **Numbering.** Task numbers here are **allocation order, not execution order**, following the
 freminal convention recorded in `MASTER_PLAN.md`. Milestones carry execution order. Tasks
