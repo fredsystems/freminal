@@ -446,9 +446,10 @@ tests including after eviction; `pop`'s doc widened.
 #### 142.3 — `Buffer::splice_below_region` and `Buffer::unscroll_n`
 
 **Done (2026-12-22, `e611dc1f`).** `region_adjoins_scrollback`, `splice_below_region(removed,
-inserted: Option<(usize, RowJoin)>)` and `unscroll_n`, 23 tests. Deviation: `prompt_rows` is
-documented as not ascending, so the splice records through the plain `record_reflow_remap`
-(every mark visited); its line-feed cost is measured in 142.8. Review fix: a tall block that
+inserted: Option<(usize, RowJoin)>)` and `unscroll_n`, 23 tests. Deviation (superseded in
+142.10, which sorts `prompt_rows` and adds `record_splice_remap`): `prompt_rows` was documented
+as not ascending, so the splice recorded through the plain `record_reflow_remap` (every mark
+visited). Review fix: a tall block that
 reaches above the restored rows is erased on every row, scrollback included (decompressed
 first), not left as a stub.
 
@@ -636,6 +637,46 @@ and v0.13.4 row; `docs/kitty-protocols.md`; fragments `unscroll.toml` (added) an
 
 #### 142.10 — Reviews and gates
 
+**Done (2026-12-22, `6873bc0e`, `db26987c`, `057752d6`, `9b40e500`, `6a01569b`).** Three
+reviews (spec conformance, adversarial, final over the whole branch); every finding fixed or
+numbered:
+
+- **Spec review:** the DL difference from xterm (xterm saves on DL at the top row; kitty and
+  freminal do not) is 142.C2, to B.44, and recorded in `csi-dl`; tests now pin that RI, SD, IL
+  and DL save nothing, that DECOM does not affect unscroll, and that an autowrap save honours
+  the scrollback limit; docs state the partial-margins exception everywhere.
+- **Adversarial review:** B1 (blocking, trust boundary) — the log is bounded: at most
+  `MAX_REFLOW_ENTRY_STAGES` (256) stages per entry, a fold or chain past it does not happen,
+  and one remap past it invalidates the log (a lagging consumer gets `Gap`). S1 — a splice
+  visits only what it can move: prompt marks are kept ascending (every reader audited) and
+  searched, command blocks carry a running-maximum `reach` index, placements are skipped when
+  out of reach; equal to the full pass by an equivalence test; a region line feed with 10k marks
+  went from ~16.6 µs to ~0.1 µs. S2 — search matches are translated through splice-only stages
+  (focus kept, throttle kept) within a 250 000 match-stage budget, else invalidated. S3 — any
+  adjacent splice-only pair folds, so a resize entry survives a flood. R5 — a differential fuzz
+  oracle follows row content and prompt marks through every remap (break-checked in a scratch
+  copy), a `PromptMark` extended op, and a check that committed inputs use in-range extended
+  selectors (an out-of-range one would be reinterpreted when an op is appended). R8 — a pure
+  append keeps the merge cache and row epochs. R9 — `remove_rows` releases block references in
+  release builds. R10/R11 — docs; `ReflowRemap::chain` public, `append` removed.
+- **Final review:** R1 — output resumed after a file-transfer hold now records its scroll remap
+  (every output path audited); nits fixed (search budget, sorted-marks debug assert, exact
+  unscroll oracle skip, shared test helper). 142.C3 (an in-flight search corpus reply) to Task
+  215; 142.C4 (blocks and placements not fuzzed through splices) to B.45.
+- **Deviation:** `ReflowRemap::splice` is `pub`, not `pub(in crate::buffer)`: the emulator's
+  log tests build splice remaps directly.
+- **Intermittent test, root-caused:** `a_full_screen_su_keeps_the_rows_cached_merge_and_epochs`
+  failed once in a parallel lane's run. Cause: the buffer lane's break-check had put an
+  unconditional `merge_cache = None` into `scroll.rs` for the span of one compile and test run
+  (its own run showed this test failing); the failing run's count (8937 = 2388 buffer + 6549
+  emulator) matches that moment, and its passing re-run recompiled `freminal-buffer` after the
+  revert. The test reads only a per-buffer epoch counter (no statics, caches or hash order);
+  0 failures in 300 runs alone, 15 full-crate runs at 1, 16 and default threads, and 100 module
+  runs at 8 threads. Since then, break-checks are made only in scratch copies, and nothing is
+  committed while a lane is active (the pre-commit hook stashes unstaged files).
+- **Fuzz:** `multicell_ops` 300 s runs after each oracle change, no product finding (one oracle
+  false positive, stale alternate marks below the base, fixed in the oracle); `terminal_state`
+  300 s sandboxed; `fuzz-replay` green.
 - A spec-conformance review against the spec and K1–K5, and an adversarial review.
 - The fuzz decision.
 - Every finding is fixed or numbered `142.C<n>` with a home.
