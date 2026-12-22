@@ -27,6 +27,7 @@
 //! * [`args`] -- libFuzzer arguments for fuzz, replay and merge runs;
 //! * [`dictionary`] -- which target uses which `fuzz/dict/*.dict` file;
 //! * [`exit`] -- running a fuzz process and classifying how it ended;
+//! * [`worker`] -- keeping the logs of failed fork-mode jobs;
 //! * [`artifacts`] -- finding artifacts and run summaries;
 //! * [`cmin`] -- corpus minimisation planning and the directory swap;
 //! * [`corpus_repo`] -- persisting the working corpus in a separate git
@@ -42,6 +43,7 @@ mod dictionary;
 mod exit;
 mod report;
 mod sandbox;
+mod worker;
 
 use std::{
     fs,
@@ -78,6 +80,7 @@ pub use self::{
     corpus_repo::FuzzCorpusArgs,
     report::{fuzz_report, FuzzReportArgs},
     sandbox::Sandbox,
+    worker::worker_main,
 };
 
 /// What a fuzz run does when libFuzzer finds a crash, OOM or timeout.
@@ -508,6 +511,11 @@ fn fuzz_one(ctx: &FuzzContext, session: &Session, request: &FuzzRequest<'_>) -> 
         "fuzzing `{target}` for {}s{with_dictionary}",
         request.time_secs
     );
+    // Fork-mode jobs run through the xtask worker so their logs survive.
+    let worker = match request.policy {
+        CrashPolicy::Stop => None,
+        CrashPolicy::KeepGoing => worker::begin(&artifacts, session.sandbox),
+    };
     let result = run_fuzz_binary(
         session.sandbox,
         request.policy,
@@ -515,8 +523,25 @@ fn fuzz_one(ctx: &FuzzContext, session: &Session, request: &FuzzRequest<'_>) -> 
         &args,
         &[corpus, artifacts.clone()],
         FindingsLocation::Artifacts(&artifacts),
+        worker.as_ref(),
     );
     if let Some(before) = before {
+        // Finishing the logs must not turn a completed fuzz run into a failure.
+        match worker::finish(&artifacts) {
+            Ok(report) => {
+                if let Some(warning) = worker::jobs_warning(target, report.jobs) {
+                    tracing::warn!("{warning}");
+                } else {
+                    tracing::info!(
+                        "`{target}`: {} fork job(s) ran through the worker; {} log(s) kept in {}",
+                        report.jobs,
+                        report.kept,
+                        artifacts.join("worker-logs").display()
+                    );
+                }
+            }
+            Err(err) => tracing::warn!("`{target}`: could not finish the worker logs: {err:#}"),
+        }
         let after = finding_artifacts(&artifacts)?;
         let found = new_findings(&before, &after);
         let summary = findings_summary(&artifacts, &found, after.len());
@@ -570,6 +595,7 @@ fn replay_one(ctx: &FuzzContext, sandbox: Sandbox, target: &str) -> Result<()> {
         &replay_args(&inputs),
         &[],
         FindingsLocation::ReplayedInput,
+        None,
     )
 }
 
@@ -623,6 +649,7 @@ fn cmin_one(ctx: &FuzzContext, session: &Session, target: &str) -> Result<()> {
         &args,
         &[fresh.clone(), artifacts.clone()],
         FindingsLocation::Artifacts(&artifacts),
+        None,
     )?;
 
     match decide_cmin_swap(before, DirPresence::of(&plan.old), count_files(&fresh)?) {

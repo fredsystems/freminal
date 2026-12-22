@@ -22,6 +22,7 @@ use duct::cmd;
 
 use super::{
     sandbox::{sandboxed_argv, Sandbox},
+    worker::WorkerSetup,
     CrashPolicy,
 };
 
@@ -65,6 +66,24 @@ fn asan_options(existing: Option<&OsStr>) -> OsString {
             value
         }
         _ => OsString::from(ours),
+    }
+}
+
+/// Credentials a fuzz process must never see: the corpus token is for the git
+/// credential helper only, and the GitHub tokens are what a workflow step might
+/// hold. The fuzz binary may run unsandboxed (CI) with network access.
+const SCRUBBED_ENV: [&str; 3] = ["GH_TOKEN", "GITHUB_TOKEN", super::corpus_repo::TOKEN_ENV];
+
+/// The `RUST_BACKTRACE` value to give a fuzz process, if any.
+///
+/// A panic in a fuzz target prints only its message unless a backtrace is
+/// requested, and the backtrace is what identifies the crash. A value the
+/// caller already set is theirs and is inherited unchanged, so this returns
+/// `None` for it.
+const fn backtrace_setting(existing: Option<&OsStr>) -> Option<&'static str> {
+    match existing {
+        Some(_) => None,
+        None => Some("1"),
     }
 }
 
@@ -169,15 +188,37 @@ struct ProcessEnd {
 /// duct's `ReaderHandle` has no blocking `wait`: reading EOF already waits for
 /// the child (see its `Read` impl), after which `try_wait` is documented to
 /// return the exit status.
-fn run_streaming(program: &OsString, rest: &[OsString]) -> Result<ProcessEnd> {
-    let reader = cmd(program.clone(), rest.iter().cloned())
-        .env(
-            "ASAN_OPTIONS",
-            asan_options(std::env::var_os("ASAN_OPTIONS").as_deref()),
-        )
-        // The fuzz binary may run unsandboxed (CI) with network access; the
-        // corpus token is for the git credential helper only.
-        .env_remove(super::corpus_repo::TOKEN_ENV)
+fn run_streaming(
+    program: &OsString,
+    rest: &[OsString],
+    arg0: Option<&Path>,
+    extra_env: &[(&str, OsString)],
+) -> Result<ProcessEnd> {
+    let mut expression = cmd(program.clone(), rest.iter().cloned()).env(
+        "ASAN_OPTIONS",
+        asan_options(std::env::var_os("ASAN_OPTIONS").as_deref()),
+    );
+    if let Some(value) = backtrace_setting(std::env::var_os("RUST_BACKTRACE").as_deref()) {
+        expression = expression.env("RUST_BACKTRACE", value);
+    }
+    for name in SCRUBBED_ENV {
+        expression = expression.env_remove(name);
+    }
+    for (name, value) in extra_env {
+        expression = expression.env(name, value);
+    }
+    #[cfg(unix)]
+    if let Some(arg0) = arg0 {
+        use std::os::unix::process::CommandExt;
+        let arg0 = arg0.to_owned();
+        expression = expression.before_spawn(move |command| {
+            command.arg0(&arg0);
+            Ok(())
+        });
+    }
+    #[cfg(not(unix))]
+    let _ = arg0;
+    let reader = expression
         .stderr_to_stdout()
         .unchecked()
         .reader()
@@ -214,8 +255,15 @@ fn run_streaming(program: &OsString, rest: &[OsString]) -> Result<ProcessEnd> {
 
 /// Run `binary` with `args` under `sandbox` and judge how it ended.
 ///
-/// `ASAN_OPTIONS` is always set (see [`asan_options`]); bubblewrap inherits
-/// the environment (`bwrap_argv` never passes `--clearenv`). The exit code is
+/// `ASAN_OPTIONS` is always set (see [`asan_options`]), `RUST_BACKTRACE` is set
+/// unless the caller has one ([`backtrace_setting`]) and the credentials in
+/// [`SCRUBBED_ENV`] are removed; bubblewrap inherits the environment
+/// (`bwrap_argv` never passes `--clearenv`).
+///
+/// With a `worker` the process is started with the worker's executable as its
+/// `argv[0]` (see the `worker` module), so libFuzzer's fork-mode jobs run
+/// through the worker; the worker's environment is added to the process. The
+/// exit code is
 /// classified by [`classify_exit`]:
 ///
 /// * clean exit: `Ok`;
@@ -232,18 +280,26 @@ pub(super) fn run_fuzz_binary(
     args: &[OsString],
     writable: &[PathBuf],
     findings: FindingsLocation<'_>,
+    worker: Option<&WorkerSetup>,
 ) -> Result<()> {
     ensure!(
         binary.is_file(),
         "fuzz binary not found: {} (did `cargo fuzz build` succeed?)",
         binary.display()
     );
-    let cmdline = sandboxed_argv(sandbox, binary, args, writable)?;
+    let worker_exe = worker.map(|setup| setup.exe.as_path());
+    let cmdline = sandboxed_argv(sandbox, binary, args, writable, worker_exe)?;
     let (program, rest) = cmdline
         .split_first()
         .ok_or_else(|| eyre!("empty fuzz command line"))?;
     tracing::info!("running command: {cmdline:?}");
-    let end = run_streaming(program, rest)?;
+    // Bubblewrap takes `--argv0` itself; otherwise the process is spawned with it.
+    let spawn_arg0 = match sandbox {
+        Sandbox::None => worker_exe,
+        Sandbox::Bwrap => None,
+    };
+    let worker_env = worker.map(|setup| setup.env(binary)).unwrap_or_default();
+    let end = run_streaming(program, rest, spawn_arg0, &worker_env)?;
     let while_running = end
         .last_input
         .as_deref()
@@ -316,6 +372,20 @@ mod tests {
     }
 
     #[test]
+    fn a_caller_backtrace_setting_is_respected() {
+        assert_eq!(backtrace_setting(None), Some("1"));
+        assert_eq!(backtrace_setting(Some(OsStr::new("full"))), None);
+        assert_eq!(backtrace_setting(Some(OsStr::new("0"))), None);
+    }
+
+    #[test]
+    fn credentials_are_scrubbed_from_the_fuzz_environment() {
+        for name in ["GH_TOKEN", "GITHUB_TOKEN", "FREMINAL_FUZZ_CORPUS_TOKEN"] {
+            assert!(SCRUBBED_ENV.contains(&name), "{name}");
+        }
+    }
+
+    #[test]
     fn classify_exit_zero_is_clean() {
         assert_eq!(classify_exit(Some(0)), RunEnd::Clean);
     }
@@ -376,6 +446,7 @@ mod tests {
             &[],
             &[],
             FindingsLocation::ReplayedInput,
+            None,
         )
     }
 
@@ -452,9 +523,47 @@ mod tests {
             &args,
             &os(&["-runs=1"]),
             &[],
-            FindingsLocation::ReplayedInput
+            FindingsLocation::ReplayedInput,
+            None
         )
         .is_ok());
+
+        // The process sees a backtrace request and none of the credentials.
+        let env = stub(
+            d,
+            "env",
+            "[ -n \"$RUST_BACKTRACE\" ] && [ -z \"${GH_TOKEN+x}\" ] && [ -z \"${GITHUB_TOKEN+x}\" ] \
+             && [ -z \"${FREMINAL_FUZZ_CORPUS_TOKEN+x}\" ] || exit 5",
+        );
+        assert!(run_stub(&env, Stop).is_ok());
+
+        // A worker sets the process's argv[0] and environment. `sh -c` shows
+        // its argv[0] as `$0`, which a script stub cannot.
+        let shell = Path::new("/bin/sh");
+        let show = d.join("shown");
+        let setup = WorkerSetup {
+            exe: PathBuf::from("/custom/argv0"),
+            log_dir: d.join("worker-logs"),
+        };
+        let script = format!(
+            "printf '%s\\n%s\\n%s\\n' \"$0\" \"$FREMINAL_FUZZ_WORKER_BINARY\" \
+             \"$FREMINAL_FUZZ_WORKER_LOG_DIR\" > {}",
+            show.display()
+        );
+        run_fuzz_binary(
+            Sandbox::None,
+            Stop,
+            shell,
+            &os(&["-c", &script]),
+            &[],
+            FindingsLocation::ReplayedInput,
+            Some(&setup),
+        )
+        .unwrap();
+        assert_eq!(
+            fs::read_to_string(&show).unwrap(),
+            format!("/custom/argv0\n/bin/sh\n{}\n", setup.log_dir.display())
+        );
 
         // A missing binary is reported before anything is spawned.
         let err = run_stub(&d.join("missing"), Stop).unwrap_err().to_string();

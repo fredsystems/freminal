@@ -59,7 +59,7 @@ impl FindingKind {
 }
 
 /// Which kind of finding artifact a file name is, if any.
-fn finding_kind(file_name: &str) -> Option<FindingKind> {
+pub(super) fn finding_kind(file_name: &str) -> Option<FindingKind> {
     FindingKind::ALL
         .into_iter()
         .find(|kind| file_name.starts_with(kind.prefix()))

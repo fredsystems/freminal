@@ -33,6 +33,11 @@ use tracing::level_filters::LevelFilter;
 use tracing_log::AsTrace;
 
 fn main() -> Result<()> {
+    // A fuzz fork-mode job is `xtask` started by libFuzzer with the fuzz
+    // binary's arguments, which `Args` could not parse: handle it first.
+    if let Some(code) = fuzz::worker_main() {
+        std::process::exit(code);
+    }
     color_eyre::install()?;
     let args = Args::parse();
     // Logs go to stderr so that commands whose stdout is data (such as
