@@ -121,3 +121,6 @@ import.
     only at the `FIONBIO` call. Behaviour is unchanged. `redirect_stdio_impl` on unix now
     delegates to a private function that takes the step clearing close-on-exec as a parameter,
     so a test can reach the rollback of item 13; the public behaviour is the same.
+19. `benches/pipe_io.rs` — bench only: adds `pipe_io/poll_read_4x4k` (Unix only), which polls the
+    data pipe and an idle pipe with no timeout before each read, to measure the cost of a poll
+    before each read. No library code changes, so no version bump.

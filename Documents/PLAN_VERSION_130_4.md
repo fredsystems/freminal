@@ -30,6 +30,12 @@ Also on 2026-12-21, while the v0.13.x plans were being retired, the maintainer a
 (macOS Option-as-Alt check, from v0.13.1 entries 152.C2 and 137.C17), 213 (DECLRMM full-width
 region scroll, from v0.13.2 entry 177.C1), 214 (OS dark-mode preference as an enum, from v0.13.2
 entry 183.C13) and 215 (keep a scrolled-back view through output, from v0.13.2 entry 177.C3).
+On 2026-12-22 the maintainer added Task 216 (hide a nightly older than the release on the
+website), after the v0.13.3 release showed v0.13.3's entries as unreleased, and Task 217
+(nightly fuzz keeps crash details), after issue #690's two crashes on `main` left no backtrace. Task 218 (shell tests isolated from the host's `/etc`) was added and
+activated on 2026-12-22, after the nix-darwin package build failed a bash marker test; its
+activation found that the injected bash reads no system startup file, and Task 219 was added
+the same day (R218.1).
 Every task is an enriched stub, decomposed at activation.
 
 ## Scope (maintainer, 2026-12-21)
@@ -53,8 +59,8 @@ code as it then exists.
 | B    | PTY                | 199                                     | Also closes 197.C3 and 102.C42                     |
 | C    | Parser and render  | 196 → 144 → 200                         | 200 waits for Lane A's 194                         |
 | D    | GUI and policy     | 203 → 202 → 201 → 214 → 215 → 180       | 180 last: it rewrites the strip                    |
-| E    | Shell integration  | 145 → 181 → 211                         | One editor for the shell scripts                   |
-| F    | Infrastructure     | 208, 209, 210                           | 209 before Lane D reaches 202; 208 with maintainer |
+| E    | Shell integration  | 145 → 181 → 219 → 211                   | One editor for the shell scripts                   |
+| F    | Infrastructure     | 217, 218, 208, 209, 210, 216            | 209 before Lane D reaches 202; 208 with maintainer |
 | —    | Maintainer         | 212                                     | macOS run by the maintainer; no lane               |
 | —    | Blocked            | 105, 189                                | Windowing stack; see the stubs                     |
 
@@ -82,11 +88,14 @@ Why each lane is ordered as it is:
   Tasks 214 and 215 are independent of the strip and of each other; they run before 180 so
   the strip rewrite comes last.
 - **Lane E.** Task 181's mechanism may be a shell-integration hook. Running it after Task 145
-  keeps the shell scripts with one editor. Task 211 builds on the command-block model Task 145
-  changes.
-- **Lane F.** The three tasks share no code and may run in any order, except that Task 209
-  lands before Lane D reaches Task 202. Task 208 runs in a dedicated session with the
-  maintainer, who owns the cache and its secret.
+  keeps the shell scripts with one editor. Task 219 changes the bash script's startup and
+  follows 181 for the same reason; it needs Task 218's host-startup hook. Task 211 builds on
+  the command-block model Task 145 changes.
+- **Lane F.** The tasks share no code and may run in any order, except that Task 209
+  lands before Lane D reaches Task 202. Task 218 went first, because it unblocks the downstream
+  nix-darwin build. Task 217 is next: it is small, and each nightly without it can lose
+  another crash. Task 216 (done in the website repository) was not prioritised. Task 208
+  runs in a dedicated session with the maintainer, who owns the cache and its secret.
 - **Across lanes.** Tasks 203 (Lane D) and 211 (Lane E) both edit
   `freminal/src/gui/terminal/input.rs`: expect a merge conflict in the file, not in the logic.
 - **Blocked.** Tasks 105 and 189 wait on winit; neither has an approved FFI route.
@@ -100,12 +109,12 @@ Why each lane is ordered as it is:
 | 142 | Unscroll (`CSI Ps + T`)                   | v0.13.4   | M     | Planned     | 128                                |
 | 143 | DECCARA / DECSACE                         | v0.13.4   | M     | Planned     | 128, 140                           |
 | 144 | Color Control (OSC 21) & Colour Stack     | v0.13.4   | L     | Planned     | 128, 129, 130, 132                 |
-| 145 | Kitty Shell-Integration Compatibility     | v0.13.4   | M     | Planned     | 129; R145.1, R145.2 ruled          |
+| 145 | Kitty Shell-Integration Compatibility     | v0.13.4   | M     | Complete    | 129; R145.1, R145.2 ruled          |
 | 180 | Tab Groups and Tab Bar Revamp             | v0.13.4   | L     | Stub        | 97                                 |
 | 181 | Shell Prompt After Reset Terminal         | v0.13.4   | S     | Stub        | 170                                |
 | 105 | Kitty Drag & Drop (OSC 72)                | v0.13.4   | XL    | Planned     | 102, 133; windowing DnD capability |
 | 189 | Kitty Keyboard: Lock-State Bits           | v0.13.4   | S     | Stub        | 137; winit lock state              |
-| 199 | Wakeable PTY Reader                       | v0.13.4   | M     | Stub        | 197                                |
+| 199 | Wakeable PTY Reader                       | v0.13.4   | M     | Complete    | 197                                |
 | 200 | SGR Decoration Completion                 | v0.13.4   | L     | Stub        | 104, 140                           |
 | 201 | Program-Status Attention                  | v0.13.4   | M     | Stub        | 76, 186                            |
 | 202 | Kitty File Transmission Consent           | v0.13.4   | M     | Stub        | 133, 146, 148, 187                 |
@@ -122,9 +131,13 @@ Why each lane is ordered as it is:
 | 210 | FREC Compression                          | v0.13.4   | M     | Stub        | 59                                 |
 | 211 | Click to Move the Cursor at a Prompt      | v0.13.4   | M     | Stub        | 145                                |
 | 212 | macOS Option-as-Alt Check (137.C17)       | v0.13.4   | S     | Stub        | 137, 152; maintainer macOS run     |
-| 213 | DECLRMM Full-Width Region Scroll          | v0.13.4   | M     | In progress | 117, 177; Lane A after 207         |
+| 213 | DECLRMM Full-Width Region Scroll          | v0.13.4   | M     | Complete    | 117, 177; Lane A after 207         |
 | 214 | OS Dark-Mode Preference as an Enum        | v0.13.4   | S     | Stub        | 52, 183                            |
 | 215 | Keep a Scrolled-Back View Through Output  | v0.13.4   | M     | Stub        | 159, 177; R215.1 ruled             |
+| 216 | Website: Hide a Stale Nightly             | v0.13.4   | S     | Complete    | 19; Lane F, after 208–210          |
+| 217 | Nightly Fuzz Keeps Crash Details          | v0.13.4   | S     | Stub        | 165, 195; Lane F, first            |
+| 218 | Shell Tests Isolated From the Host's /etc | v0.13.4   | S     | Complete    | 145; Lane F, after 217             |
+| 219 | Bash Reads the System Startup Files       | v0.13.4   | M     | Stub        | 218; Lane E, after 181             |
 | 220 | Line-Size Controls With L/R Margins       | v0.13.4   | M     | Stub        | 194; Lane A after 193              |
 
 ---
@@ -267,7 +280,7 @@ Re-check the R18 note above against Task 136's per-cell fill before deciding on 
 - kitty master reworked OSC 10–19, 21 and 110–119 for correctness; re-read the spec at
   activation.
 
-## Task 145 — Kitty Shell-Integration Compatibility (stub, v0.13.4; ruled 2026-12-21)
+## Task 145 — Kitty Shell-Integration Compatibility (activated 2026-12-21, v0.13.4)
 
 **Goal.** Accept the shell-integration escape codes that kitty's own scripts, fish 3.8+ and
 nushell emit.
@@ -287,7 +300,8 @@ reverses a recorded design decision, so it waited on the maintainer.
 
 - **R145.1: foreign and untagged OSC 133 markers drive command blocks** in panes where
   freminal's own shell integration is not active. This reverses the `DESIGN_DECISIONS.md`
-  section "The `freminal=1; fid=<id>` marker convention".
+  section "The `freminal=1; fid=<id>` marker convention" (retitled "The OSC 133 marker
+  convention (`aid=freminal-<pid>`)" in 145.9).
   - freminal's scripts move to canonical OSC 133 carrying the semantic-prompts spec's `aid=`
     parameter. `aid`'s semantics are recalled, not yet re-read: verify them against the
     semantic-prompts spec at activation before relying on them.
@@ -308,8 +322,8 @@ reverses a recorded design decision, so it waited on the maintainer.
 
 **Activation checklist (what changes when this lands).**
 
-- Rewrite the `DESIGN_DECISIONS.md` section "The `freminal=1; fid=<id>` marker convention" to
-  the R145.1 rule. It is deliberately left unchanged until then.
+- Rewrite the `DESIGN_DECISIONS.md` section "The `freminal=1; fid=<id>` marker convention" (now
+  "The OSC 133 marker convention (`aid=freminal-<pid>`)") to the R145.1 rule. It is deliberately left unchanged until then.
 - The `freminal-shell-integration` skill: the `freminal=1;fid=` gate, the marker format, and
   the one-version acceptance of the old form.
 - The `docs/vt` OSC 133 entries (`docs/vt/sequences/osc/osc-133-*.toml`) and the
@@ -336,6 +350,673 @@ reverses a recorded design decision, so it waited on the maintainer.
 
 **Re-audit additions (2026-12-18).** OSC 9;9 is a second working-directory path (Task 188
 routes it through the OSC 7 sink); reuse that sink here rather than adding another.
+
+### 145 — Activation (2026-12-21)
+
+Branch `task-145/shell-integration-compat` from `main` at `60bc2fd2`, worktree
+`/home/fred/GitHub/freminal-145`. Lane E, first of 145 → 181 → 211.
+
+#### 145 — What the sources say (read 2026-12-21)
+
+**The semantic-prompts proposal** (Per Bothner, `proposals/semantic-prompts.md` on
+gitlab.freedesktop.org, read in full through the GitLab files API; last changed 2019-10-17, so
+not a moving target). Behaviour it states:
+
+- **`aid` is an application identifier**, an arbitrary string chosen by the application,
+  "suggested" to be or contain its process id. Its purpose is tracking **nesting**: a command
+  sequence may run inside the output of another command (a REPL started from the shell).
+- **`A`** (options `aid`, `cl`): first a *fresh-line* (if the cursor is not in the first column,
+  do `\r\n`), then start a new command and enter prompt mode, as if followed by `P;k=i`.
+- **`N`** (options `aid`, `cl`): like `A`, but first, when an open command with a matching `aid`
+  exists, finish the innermost such command and every command nested inside it. No `aid` means
+  the empty `aid`.
+- **`P`** (option `k`): explicit prompt start, optional after `A`/`N`. `k=i` (default) primary,
+  `k=r` right prompt, `k=c` continuation (earlier lines editable), `k=s` secondary (not).
+- **`B`**: end of prompt, start of input. **`I`**: the same, input ends at end of line.
+- **`C`**: end of input, start of output.
+- **`D [; exit-code] options`** (options `aid`, `err`): end of the current command. The exit code
+  may be absent when there are no options or the command was cancelled (no `C`); `err=` takes
+  precedence over it (empty = success, any non-empty value = error). The proposal does **not**
+  spell out how a `D`'s `aid` selects the command it ends.
+- **`L`**: fresh-line only.
+- **Options**: `name=value` (or any string without control characters or `;`); a terminal
+  **must ignore** an option it does not recognise. `cl=` (`line`, `m`, `v`, `w`) asks the
+  terminal to turn clicks into cursor keys (Task 211's subject); `move-keys=` overrides the keys.
+- The proposal's fish example also emits `133;Z;aid=…` on shell exit; `Z` is mentioned (under
+  `err=`) but never defined.
+- `redraw=`, `special_key=`, `click_events=`, `cmdline=`, `cmdline_url=` and `k=s` **on `A`** are
+  **not** in the proposal: they are kitty extensions (below).
+
+**DomTerm** (the proposal author's reference implementation, BSD licence, `hlib/domterm-parser.js`
+read as the tie-breaker for `D`): a `D` closes the innermost open command whose `aid` equals the
+`D`'s `aid`, closing everything nested inside it; a `D` without `aid` matches only a command that
+also has none. `A` opens a nested command and closes nothing; only `N` closes implicitly. A
+repeated `A` while still in prompt or input mode reuses the current command.
+
+**kitty** ("Notes for shell developers" on sw.kovidgoyal.net, documentation only, clean room).
+Kitty's minimal protocol is `A` before PS1, **`A;k=s` before PS2** (so an `A` carrying `k=s` is
+a secondary prompt, **not** a new command), `C` before running a command, and an **optional**
+`D;<status>`. So a kitty-style emitter may never send `D`. Extra `A` options: `redraw=0`,
+`special_key=1`, `click_events=1|2`; extra `C` options: `cmdline=` (`%q`-quoted) and
+`cmdline_url=` (URL-encoded). No `aid`.
+
+- Kitty's bash integration also emits `133;k;<name>_kitty` sentinels (start, end,
+  start_secondary, end_secondary, start_suffix, end_suffix) as prompt-rewriting markers; they
+  carry no semantics for the terminal.
+- Its scripts report the directory as `OSC 7;kitty-shell-cwd://<host><path>` with the path
+  **not** percent-encoded. Kitty's receiving side (read for behaviour only) takes the text after
+  the host verbatim for `kitty-shell-cwd://` and percent-decodes only `file://`.
+- **Clean-room warning for implementers:** the kitty shell-integration documentation page embeds
+  kitty's GPL script source. Implementers must not open it; everything needed is written here.
+
+**fish** (fishshell.com "Terminal compatibility", MIT): fish emits `133;A;click_events=1`,
+`133;B`, `133;C;cmdline_url=…` and `133;D;<status>` itself, with no `aid`. So in a fish pane
+with freminal's integration, fish's own untagged markers arrive alongside freminal's.
+
+**WezTerm** docs say it supports OSC 133 and link the same proposal, with no extra semantics.
+Ghostty's docs document no OSC 133 options. Neither changes anything above.
+
+#### 145 — Premises checked against `main` (`60bc2fd2`)
+
+- **Held.** `parse_ftcs_params` (`freminal-common/src/buffer_states/ftcs.rs`) returns `None` for
+  untagged `A`/`B`/`C`/`D`; `P` is accepted from anyone; `k=s` maps to `Initial` today.
+- **Held.** `handle_osc_ftcs` (`ansi_components/osc.rs`) pushes `PromptStartSeen` for **any**
+  bare `A` (including `A;k=s`), drops known untagged markers silently, and warns on anything else,
+  so `133;k;…` warns on every prompt.
+- **Held.** OSC 7 rejects every scheme but `file://` with a warn (`Osc7Rejection::NotFileScheme`,
+  `terminal_handler/shell_integration.rs`, reached through `apply_reported_cwd` in
+  `terminal_handler/osc.rs`, the sink OSC 9;9 shares).
+- **Held.** Blocks are keyed by `fid` only (`Buffer::start_command_block`,
+  `mark_command_start_row`, `mark_output_start_row`, `finish_command_block` in
+  `freminal-buffer/src/buffer/lifecycle.rs`); `A` never closes an earlier block;
+  `running_command_fid` and `CommandBlockClosure` drive the Task 170 reset
+  (`TerminalState::reset_input_reporting_on_command_end`); RIS clears `ftcs_state`,
+  `last_exit_code` and `running_command_fid` (`terminal_handler/reset.rs`).
+- **Held.** Every test the stub lists exists under the names given (the `D` parser test is
+  `parse_d_without_freminal_returns_none`). Also pinning the drop:
+  `osc133_ftcs_plain_marker_silently_consumed` (`ansi_components/osc.rs`) and the
+  `parse_*_without_fid_returns_none` tests (`ftcs.rs`).
+- **Held.** The GUI reads `CommandBlock` but never `fid` outside tests, so the correlation key
+  is internal to the emulator and buffer.
+- **Found.** zsh emits `A` and `B` from `PROMPT`, so every prompt redraw (`zle reset-prompt`,
+  a resize) re-emits `A` with the same `fid` and opens a duplicate block (145.C1).
+- **Found.** `fid=` also appears in `assets/profiling/parity/workloads.sh`,
+  `Documents/PROFILING.md`, `freminal-buffer/benches/buffer_row_bench.rs` (through the buffer
+  API), `config_example.toml` (the `reset_input_modes_on_command_end` comment),
+  `docs/shell-integration.md` (lines 22 and 149), `Documents/KITTY_PROTOCOL_REFERENCE.md`
+  (program-status notes) and the `freminal-kitty-protocol-work` skill.
+- **Consequence of R145.1, noted, not a premise failure.** Foreign blocks feed everything a
+  block feeds: gutters, fold, the command-finished notification and bell, the close guard
+  (`close_guard.rs` asks before closing a pane whose block is `Running`), and the program-status
+  prompt signal. A foreign emitter that never sends `D` would leave blocks `Running` forever and
+  make the close guard ask every time; Q145.3 addresses that.
+
+#### 145 — "freminal's integration is active in this pane"
+
+Defined as a per-pane latch on `TerminalHandler`, a named enum
+`ShellIntegrationPresence { NotSeen, Active }` (not a bool: it crosses into the snapshot only if
+a later task needs it, and `freminal-state-representation` asks for the enum regardless).
+
+- **Turns on** when the handler applies the first OSC 133 marker that is freminal's own (new form
+  per Q145.1, or the old `freminal=1;fid=` form). Nothing else turns it on: not
+  `TERM_PROGRAM`, not spawn-time injection, not OSC 1338, not OSC 7.
+- **While `NotSeen`**, every marker drives command blocks.
+- **While `Active`**, markers that are not freminal's are consumed with no effect on blocks,
+  state or the Task 170 reset. ("Untagged" in R145.1 is read as "not freminal's": a foreign
+  marker carrying its own `aid`, such as a REPL nested inside freminal's shell, is ignored too.)
+  The program-status prompt signal is unaffected by the latch (Q145.6 covers `k=s`).
+- **Turning off.** It cannot be detected that the shell `exec`'d another shell, or that an
+  `ssh` session started a remote shell, so none of those turn it off. While `Active`, a remote
+  fish's native markers inside `ssh` are ignored and the `ssh` command stays one local block,
+  which is the same outcome as today. Whether RIS turns it off is Q145.4.
+- **Nested shells.** A nested shell that inherits freminal's injection (fish always does, via
+  `XDG_DATA_DIRS`) emits freminal markers with its own `aid` (its own pid), so nesting follows
+  the `aid` rules: the inner shell's blocks open inside the outer command's output and close on
+  their own `D`. A nested shell without freminal's injection emits foreign markers, ignored
+  while `Active`.
+- **tmux.** tmux does not forward OSC 133 from its panes unless the program wraps it in DCS
+  passthrough, and the handler already processes passthrough payloads like top-level output. So
+  freminal markers arriving through passthrough latch the outer pane like any other; tmux's own
+  redraws make any such blocks' rows approximate. This is today's behaviour for tagged markers
+  and is not changed.
+- **Open untagged blocks at the moment of latching** (fish's own `A` can arrive before freminal's
+  first `A`): handled per Q145.4.
+
+#### 145 — Questions for the maintainer
+
+- **Q145.1 — How freminal's own markers are recognised in the canonical form.**
+  (a) The `aid` value carries a fixed prefix: `aid=freminal-<shell pid>` (the proposal suggests
+  an `aid` contain the pid). Canonical, one option. (b) Canonical `aid=<pid>` plus a
+  `freminal=1` option, which other terminals must ignore. (c) A per-spawn random token in the
+  environment, used as the `aid` prefix, so output that is merely `cat`-ed cannot claim to be
+  freminal's. Every form is forgeable by a program that tries (today's `freminal=1` is too), and
+  (c) adds a secret that nested shells and `sudo` must carry. **Recommendation: (a).** It retires
+  `freminal=1` as R145.1 intends, and a per-prompt counter is no longer needed because each
+  shell sends `D` before its next `A`.
+- **Q145.2 — Which block a `D` closes.** (a) DomTerm's rule: the innermost open block whose `aid`
+  equals the `D`'s `aid` (no `aid` matches only no `aid`), and every open block opened after it.
+  (b) As (a), but a foreign `D` **without** `aid` closes the innermost open foreign block
+  whatever its `aid`. Emitters that put `aid` on `A` but not on `D` would otherwise leave blocks
+  stuck `Running`. (c) Most recent open block regardless of `aid`. **Recommendation: (b).**
+  freminal's own `D` always carries its `aid`, so (b) changes nothing for freminal's blocks.
+  Blocks closed because they are nested inside the closed one finish with no exit code
+  (`CommandStatus::Unknown`).
+- **Q145.3 — An `A` that arrives while a block with the same `aid` (or both without one) has
+  reached `C` but has no `D`.** R145.1 already makes an `A` before `C` a no-op (a prompt redraw,
+  or Ctrl-C at the prompt). After `C`, the command ran and its emitter did not send `D`, which
+  kitty's protocol allows. (a) Close that block (and blocks nested in it) with no exit code, as
+  the proposal's `N` does, then open the new one. (b) Leave it `Running` and open the new one
+  (the proposal's `A`, which nests). **Recommendation: (a)**; under (b) the close guard asks for
+  every kitty-style pane forever. An `A` with a different `aid` nests under either option.
+  - **Q145.3b:** under (a), does that implicit close run the Task 170 input-reporting reset?
+    R145.2 says "any `D` that closes a block". **Recommendation: yes**, because the command is
+    over either way. Without it, kitty-style panes never get the reset.
+- **Q145.4 — Latch lifetime and the blocks it supersedes.** (a) The latch is cleared by RIS
+  (hard reset) and kept by DECSTR, like `running_command_fid` today; when it turns on, open
+  foreign blocks are **removed**. Fish's own `A` would otherwise leave a duplicate `Running`
+  block beside freminal's. (b) The latch is never cleared for the life of the pane. (c) As (a),
+  but open foreign blocks are finished as `Unknown` rather than removed. **Recommendation: (a).**
+  After Reset Terminal, freminal's next prompt re-latches. Task 181 may make that immediate.
+- **Q145.5 — The rest of the proposal: `L`, `N`, `I` and the fresh-line on `A`/`N`.**
+  (a) Implement all of it in 145: `L` and `A`/`N` do a fresh-line, `N` closes per its `aid`
+  rule, `I` acts as `B`. (b) Recognise `N` (as `A` plus the implicit close) and `I` (as `B`),
+  consume `L` silently, and do **not** add the fresh-line in 145. The entries then document
+  `osc-133-a` as `partial` and `osc-133-l` as `stub` with a gap, scheduled as a follow-up task.
+  (c) As (b), but `N` and `I` are consumed silently too. **Recommendation: (b).** The fresh-line
+  moves the cursor on every prompt from every emitter, freminal's included (for example after
+  zsh's `PROMPT_SP` mark), which is a visible change outside this task's goal and wants its own
+  test pass. `N` and `I` cost nothing extra once the `aid` rules exist.
+- **Q145.6 — Program status and secondary prompts.** The Program Status Protocol (rev. 0.4,
+  "Lifetime") drops `working` and `blocked` records when "a new shell prompt begins (OSC 133 A)".
+  kitty's `A;k=s` is a PS2 continuation, not a new prompt, but `PromptStartSeen` fires for it
+  today. (a) `PromptStartSeen` fires only for an `A` (or `N`) whose `k` is absent or `i`.
+  (b) Leave Task 186's behaviour as it is. **Recommendation: (a)**, with the
+  `program_status.rs` tests extended and the `osc-7501` entry's description updated.
+- **Q145.7 — The `D` exit status from `err=`.** The proposal gives `err=` precedence over the
+  numeric code: empty means success, and any other value is an error, non-numeric included
+  (`err=CANCEL`). (a) Parse `err=`: a numeric value is the exit code, empty is `0`, and a
+  non-numeric value finishes the block as `CommandStatus::Unknown` with no code.
+  (b) Ignore `err=` and use only the positional code. **Recommendation: (a).** No new status
+  variant is added: the GUI has nothing to show for a non-numeric error today.
+
+**Rulings (maintainer, 2026-12-21): every question as recommended.**
+
+- **R145.3 (Q145.1):** freminal's markers are recognised by an `aid` starting `freminal-`
+  (`aid=freminal-<shell pid>`).
+- **R145.4 (Q145.2):** a `D` closes the innermost open block whose `aid` equals its own, and every
+  open block opened after it; a foreign `D` without `aid` closes the innermost open foreign block.
+- **R145.5 (Q145.3):** an `A` after `C` with no `D` closes that block (and blocks nested in it)
+  with no exit code.
+- **R145.6 (Q145.3b):** that implicit close runs the input-reporting reset too.
+- **R145.7 (Q145.4):** RIS clears the latch and DECSTR keeps it; open foreign blocks are removed
+  when the latch turns on.
+- **R145.8 (Q145.5):** `N` and `I` are recognised; the fresh-line is deferred (145.C4, recorded
+  as `FUTURE_PLANS.md` B.39).
+- **R145.9 (Q145.6):** program status counts only an `A` or `N` with no `k` or `k=i` as a prompt
+  start.
+- **R145.10 (Q145.7), superseded by R145.11:** `err=` is parsed: a number is the exit code, empty is success, anything
+  else finishes with no code.
+- **R145.11 (145.C7; maintainer, 2026-12-21; supersedes R145.10): `err=` follows the proposal.**
+  When `D` carries `err=`, it decides and overrides the positional code: an empty value is
+  success; any non-empty value, `0` and non-numeric text included, is a failure. A numeric value
+  is shown as the exit code; a non-numeric one finishes the block as failed with no number, a new
+  named status (`freminal-state-representation`). Without `err=`, the positional code decides:
+  `0` is success, another number a failure, none (or non-numeric) unknown. This is the proposal's
+  `D` command read in full (orchestrator confirmation, 2026-12-21).
+- **R145.12 (145.C8; orchestrator, under the maintainer's delegation, 2026-12-21; extends
+  R145.4): a foreign `B`, `I` or `C` with no `aid` acts on the innermost open foreign block**,
+  whatever its `aid`, as an aid-less foreign `D` does. The orchestrator's message cited R145.2;
+  the aid-less `D` rule it extends is R145.4.
+
+Decided here (no question): an `aid` longer than `MAX_FTCS_AID_LEN = 128` bytes, or not valid
+UTF-8, drops the whole marker with a payload-free debug line. The `aid` is program-supplied text
+stored in every block, up to the scrollback cap, so it gets a named cap with boundary tests
+(`freminal-trust-boundary`). Unknown options are ignored, as the proposal requires. The
+`kitty-shell-cwd://` path is taken verbatim (not percent-decoded), behind the same host check,
+absolute-path rule, control-character rule and Windows path style as `file://`.
+
+#### 145 — Subtasks
+
+Written against the recommendations. A ruling that differs changes the named subtasks before
+they start. Every subtask's verification includes `cargo xtask test` and
+`cargo clippy --workspace --all-targets --all-features -- -D warnings`, run from the worktree
+through `nix develop . --command …`. Tests are written first and shown failing.
+
+##### 145.1 — OSC 7 accepts `kitty-shell-cwd://`
+
+- **Scope:** `freminal-terminal-emulator/src/terminal_handler/shell_integration.rs`; the OSC 7
+  tests in `freminal-terminal-emulator/tests/integration_osc.rs` if a stream-level test fits
+  there.
+- **What:** in `parse_osc7_uri_styled`, accept `kitty-shell-cwd://` as a second scheme through
+  a private `Osc7Scheme { File, KittyShellCwd }`. The host is split and checked exactly as for
+  `file://`. For `KittyShellCwd` the path is **not** percent-decoded, and must still be UTF-8,
+  absolute, free of control characters, and pass the Windows local-drive rule.
+  `NotFileScheme` keeps its name and gets a message naming both schemes. Nothing else changes;
+  OSC 9;9 is untouched.
+- **Tests:** table rows for kitty URIs: local, `localhost`, empty and foreign host; a path with a
+  literal `%41` kept verbatim; a control character; a relative path; the Windows style. One
+  handler-level test that `OSC 7;kitty-shell-cwd://…` sets the cwd and logs no warn
+  (`log_capture`).
+- **Stop if** the host rules seem to need to differ for the kitty scheme.
+- **Done (2026-12-21, `496d59d6`).** `Osc7Scheme`; verbatim kitty paths; table, Windows-style and
+  no-warn handler tests.
+
+##### 145.2 — FTCS marker types and parser (`freminal-common`)
+
+- **Scope:** `freminal-common/src/buffer_states/ftcs.rs`; the `Ftcs` `Display` test in
+  `freminal-common/src/buffer_states/osc.rs`; the mechanical call-site follow-through (below)
+  in `freminal-terminal-emulator/src/ansi_components/osc.rs` and
+  `freminal-terminal-emulator/src/terminal_handler/osc.rs`, with their existing tests.
+- **What:** replace the `fid`-carrying variants with an origin-aware shape:
+  - `MarkerOrigin { Freminal, Foreign }`;
+  - `MarkerKey { origin: MarkerOrigin, aid: Option<String> }`, where `aid` holds the
+    `freminal-…` value for the new form and the `fid` value for the old `freminal=1;fid=` form;
+  - `FtcsMarker::PromptStart { key, kind: PromptKind }` and `NewCommand { key, kind }` (`N`);
+  - `CommandStart { key }` for both `B` and `I`;
+  - `OutputStart { key }` for `C`;
+  - `CommandFinished { key, exit: Option<i32>, status: FinishStatus }` for `D`;
+  - `PromptProperty(PromptKind)` for `P`;
+  - `FreshLine` (`L`) and `KittyPromptMark` (`k`), both consumed.
+
+  `PromptKind` gains `Secondary` (`k=s`). `FinishStatus` encodes the Q145.7 outcome
+  (`Code(i32)`, `NoCode`).
+  - **Freminal form** (Q145.1 (a)): an `aid` starting `freminal-` → `MarkerOrigin::Freminal`.
+  - **Old form:** `freminal=1` with `fid=<v>` → `Freminal`, key `fid` value, accepted for one
+    version (145.C2).
+  - Anything else → `Foreign`. A `freminal-…` `aid` together with `freminal=1;fid=` is the new
+    form.
+
+  `MAX_FTCS_AID_LEN = 128`. `is_known_ftcs_marker` learns `N`, `I`, `L`, `k`. `Display`
+  round-trips each variant.
+- **Tests:** the `parse_*_without_freminal_tag_returns_none` and `*_without_fid_*` tests are
+  reversed to assert `Foreign` markers. New tests: both freminal forms; kitty's `A;k=s`,
+  `A;redraw=0;click_events=1`, `C;cmdline_url=…`, `D;1`; fish's markers; `D;0;err=`,
+  `D;1;err=CANCEL`, `D;;err=2`; `aid` at 128 and 129 bytes, and non-UTF-8; options in any order;
+  unknown options ignored.
+- **Not here:** buffer and handler wiring (145.3, 145.4). The crate must still build, so 145.2
+  lands with the mechanical follow-through in `ansi_components/osc.rs` and
+  `terminal_handler/osc.rs`: the same behaviour, with the handler dropping `Foreign` markers
+  and passing a `Freminal` key's `aid` string to today's `fid`-keyed buffer API, so the suite
+  stays green.
+- **Done (2026-12-21, `45300b66`).** As specified, plus `PromptKind::from_value`. The empty
+  `aid=` is treated as no `aid`.
+
+##### 145.3 — Parse layer: consume `k`, `L`; program-status prompt signal
+
+- **Scope:** `freminal-terminal-emulator/src/ansi_components/osc.rs`;
+  `freminal-terminal-emulator/tests/program_status.rs`.
+- **What:** `handle_osc_ftcs` emits every parsed marker (the handler decides). `133;k;…` and
+  `L` produce no output and no log. `PromptStartSeen` fires for `A`/`N` whose kind is `Initial`
+  only (Q145.6 (a)). The unrecognised-marker warn stays for genuinely unknown letters (`Z`
+  included, at debug instead of warn per the proposal's own use of it; see 145.C3).
+- **Tests:** reverse `osc133_ftcs_foreign_marker_silently_consumed`,
+  `osc133_known_foreign_marker_consumed_without_output` and
+  `osc133_ftcs_plain_marker_silently_consumed`. Add: `k` sentinels make no output or warn;
+  `A;k=s` does not fire `PromptStartSeen`; `program_status.rs` cases for `A;k=s` and `N`;
+  re-read `an_untagged_prompt_start_*` against R145.1.
+- **Done (2026-12-21, `1fbdca75`).** `is_primary_prompt_start`; `k`, `L` and `Z` consumed with
+  no output (145.C3's code half); program-status tests for `k=s`, `k=c`, `N` and `k=i`.
+
+##### 145.4 — Buffer: blocks keyed by origin and `aid`
+
+- **Scope:** `freminal-common/src/buffer_states/command_block.rs`;
+  `freminal-buffer/src/buffer/lifecycle.rs` (the OSC 133 command-block API and its tests);
+  `freminal-buffer/benches/buffer_row_bench.rs` (call-site update only);
+  `freminal/src/gui/pty.rs` and `freminal/src/gui/terminal/input.rs` (test constructors only).
+- **What:** `CommandBlock.fid: String` becomes `key: MarkerKey`. The API:
+  - `start_command_block(cwd, key)`;
+  - `mark_command_start_row(&key)` and `mark_output_start_row(&key)`, which act on the
+    innermost open block with that key;
+  - `finish_command_block(exit, &key) -> Vec<CommandBlock>`, which finishes the innermost open
+    block with that key and every open block after it (`Unknown`), per Q145.2;
+  - `finish_innermost_foreign_open_block(exit)` for the Q145.2 (b) aid-less foreign `D`;
+  - `remove_open_blocks(origin)` for Q145.4 (a).
+
+  No new row references, so no `ReflowRemap` change (`freminal-row-addressing`).
+- **Tests:** nesting (inner `D` closes inner only; outer `D` closes both), same key reused
+  after close, the aid-less foreign rule, removal, the eviction cap unchanged.
+- **Bench:** `buffer_row_bench` eviction benches must still compile and run.
+- **Done (2026-12-21, `9d461d82`).** As specified; `mark_*` now act on open blocks only. Beyond
+  the listed GUI files, the test constructors in eleven more `freminal/src/gui/` files and one doc
+  comment in `folding.rs` changed, all mechanically (no non-test GUI code read `fid`). The
+  handler test `finish_by_correct_fid_only` became `finish_by_correct_key_only`, because
+  finishing an outer block now closes the blocks nested in it (R145.4).
+
+##### 145.5 — Handler: latch, repeated markers, implicit close, the reset
+
+- **Scope:** `freminal-terminal-emulator/src/terminal_handler/osc.rs` (`handle_osc_ftcs`,
+  `CommandBlockClosure`); `terminal_handler/mod.rs` (the new field);
+  `terminal_handler/reset.rs`; `terminal_handler/shell_integration.rs` tests;
+  `freminal-terminal-emulator/src/interface.rs` tests;
+  `freminal-terminal-emulator/tests/command_end_mode_reset.rs`.
+- **What:**
+  - `ShellIntegrationPresence` latch as defined above.
+  - Repeated markers are no-ops: an `A` while the innermost open block with its key has no `C`;
+    a `C` while it already has one; a `D` that matches no open block.
+  - An `A` after `C` with no `D` closes implicitly (Q145.3 (a)), and `N` likewise.
+  - `running_command_fid` becomes `running_command: Option<MarkerKey>`.
+  - `CommandBlockClosure::Closed` for any explicit or implicit close (R145.2, Q145.3b).
+  - RIS clears the latch (Q145.4 (a)); DECSTR keeps it.
+- **Tests:** reverse `foreign_osc_133_markers_produce_no_command_blocks`,
+  `plain_osc_133_markers_without_freminal_tag_produce_no_blocks`,
+  `foreign_marker_rejection_is_handled_at_parse_layer`, `an_untagged_d_resets_nothing` and
+  `a_d_through_tmux_passthrough_that_is_untagged_resets_nothing`. Add stream-level tests:
+  - kitty minimal (`A`, `A;k=s`, `C`, no `D`, `A`);
+  - fish with and without freminal's integration (fish's own untagged `A` first, then freminal's);
+  - Apple-style `aid` on `A` only;
+  - a nested REPL with another `aid`;
+  - zsh prompt redraw (145.C1);
+  - the latch ignoring a foreign `D` mid-command;
+  - RIS and DECSTR;
+  - each R145.2 reset case, including through tmux passthrough.
+- **Stop if** any GUI consumer (close guard, notifications, fold) needs a change to keep its
+  tests green: that is outside this scope and goes back to the lead.
+- **Done (2026-12-21, `e923f239`).** As specified; the reset also runs after `A` and `N`.
+  `foreign_marker_rejection_is_handled_at_parse_layer` had already gone in 145.2. An `A` or `N`
+  with the running command's key ends it even when eviction pruned its block, so no stale claim
+  survives; a different-key `A` no longer clears it. New `tests/osc133_foreign_blocks.rs`
+  (19 stream tests); no GUI change was needed.
+
+##### 145.6 — Shell scripts move to the canonical form (all three shells)
+
+- **Scope:** `shell-integration/bash/freminal-init.bash`, `shell-integration/zsh/freminal-integration`,
+  `shell-integration/fish/vendor_conf.d/freminal.fish`, `shell-integration/README.md`,
+  `freminal/src/shell_integration.rs` (version constant), the script behaviour tests under
+  `freminal/src/shell_integration/`.
+- **What:** emit `OSC 133;A;aid=freminal-<pid>`, `B;aid=…`, `C;aid=…` and `D;<status>;aid=…`, with
+  no per-command counter. The pid is `$$` in bash and zsh and `$fish_pid` in fish; a bash
+  subshell's `$$` is its parent's, which is correct here.
+  - Delete the fid counter machinery and its comments.
+  - Keep each marker's emission in one named function per shell (`__freminal_mark_prompt_start`,
+    and so on). Task 181 can then re-emit a prompt start from a redraw hook without
+    duplicating code.
+  - Bump `# freminal-shell-integration v5` → `v6` in all three files and
+    `FREMINAL_SHELL_INTEGRATION_VERSION` to `6`.
+  - Clean room: written from this plan and the proposal, never from kitty's or Ghostty's GPL
+    scripts.
+- **Also (from v0.13.2, entry 19.C9; maintainer, 2026-12-21):** fix two stale comments in the
+  same change, comment-only:
+  - the zsh header says the file is sourced after the user's zsh startup files have run; it
+    is sourced during zsh's first startup file, after only the user's own `.zshenv` and before
+    `.zprofile`, `.zshrc` and `.zlogin`;
+  - the guard comments in the bash and zsh scripts name "the persisted copy in
+    ~/.local/share/freminal". The scripts are synced to `shell_integration_dir()`
+    (`freminal-common/src/config.rs`); the comments describe its real locations, checked
+    against the code.
+- **Tests:** each shell's emitted bytes under a fake terminal (the existing
+  `sudo_wrapper_tests.rs` pattern): the `aid` is present and constant across prompts, `D` is
+  sent before the next `A`, and nothing contains `fid=`. Missing `zsh` or `fish` skips visibly.
+- **Done (2026-12-21, `ed69f1cf`).** As specified, with the 19.C9 comments fixed. `__FREMINAL_MARK_A`
+  and `__FREMINAL_MARK_B` hold the prompt wrap and `__freminal_mark_prompt_start` prints `A`. The
+  bash and zsh strip functions remove both the old and the new wrap. `zsh/.zshenv` got only its
+  version marker, which the version test requires. `marker_tests.rs` runs all three shells.
+
+##### 145.7 — Fuzz coverage
+
+- **Scope:** `fuzz/dict/ansi.dict` and its mapping in `xtask/src/fuzz/dictionary.rs` if needed;
+  `fuzz/seeds/terminal_state/`; the `terminal_state` oracle module under `fuzz/src/` (new file if
+  none fits); `fuzz/nightly-plan.txt` only if minutes must move.
+- **What:** OSC 133 is untrusted program output. Add dictionary tokens (`133;A;aid=`,
+  `aid=freminal-`, `133;N`, `133;I`, `133;L`, `133;k;`, `k=s`, `err=`, `kitty-shell-cwd://`) and
+  byte-exact seeds (kitty minimal, fish mixed, nested `aid`, latch then foreign `D`, RIS
+  mid-command, an over-cap `aid`).
+  - Add a command-block oracle checked after every step: for every block, `prompt_start_row` ≤
+    its later rows; the number of blocks never exceeds the scrollback cap; after the first
+    freminal marker, no foreign-origin block is ever opened; no `aid` longer than the cap is
+    stored. The oracle reads the snapshot's command blocks, and has unit tests that fail on a
+    hand-made violation.
+  - Run `terminal_state` for 10 minutes and record exec/s, `cov`, `ft` and findings in the Done
+    note.
+- **Stop if** the oracle needs an API the snapshot does not expose.
+- **Done (2026-12-21, `1cfd5d0c`).** Nine dictionary tokens; eleven `osc133_*` / `osc7_*` seeds.
+  The oracle in `fuzz/src/command_blocks.rs` checks the cap, increasing ids, the `aid` cap and
+  "no open foreign block beside a freminal one" on every snapshot, legacy path included. The
+  planned row-order rule was dropped: markers record the cursor's row and a program may move the
+  cursor between them (fold ranges and command history already skip reversed ranges); the
+  reproducer is the seed `osc133_cursor_up_between_markers`. 10-minute `terminal_state` run:
+  83,236 execs, 138 exec/s at the end, `cov` 29,098, `ft` 133,415, no findings (local corpus,
+  not a cold start).
+
+##### 145.8 — Reference data, user docs, config comment, changelog
+
+- **Scope:** `docs/vt/sequences/osc/osc-133-{a,b,c,d,p}.toml`; new `osc-133-n.toml`,
+  `osc-133-i.toml`, `osc-133-l.toml`, `osc-133-k.toml`; `docs/vt/sequences/osc/osc-7.toml`;
+  `osc-7501.toml` (Q145.6); `docs/vt/concepts/osc-133-freminal.md` (same slug, rewritten); the
+  generated `Documents/ESCAPE_SEQUENCE_*.md` via `cargo xtask vt render`;
+  `docs/shell-integration.md`; `config_example.toml` (the `reset_input_modes_on_command_end`
+  comment, and the `config.rs` doc comment if `site-data` exports it); one `changelog.d/`
+  fragment.
+- **What:** statuses as implemented (`osc-133-a` `partial` and `osc-133-l` `stub` under
+  Q145.5 (b), each with a gap pointing at the follow-up release). The `semantic-prompts` source
+  is cited with its section names, and kitty's shell-integration page added as a `de-facto`
+  source if it is not already one. The concept page describes the latch, the `aid` rules and the
+  one-version acceptance of the old form, in users' words.
+- **Verification:** `cargo xtask vt check`, `cargo xtask site-data` (it must still generate),
+  `cargo xtask changelog check`, `cargo xtask lint-markdown`.
+- **Done (2026-12-21, `36b2ab4e`).** `osc-133-a` and `osc-133-n` `partial` (fresh line), `osc-133-l`
+  and `osc-133-k` `stub`, the rest `done`; every gap `low`, none planned. No `Z` entry: the
+  proposal names no behaviour to cite. The kitty source already existed. Fragment
+  `changelog.d/osc-133-other-shells.toml`.
+
+##### 145.9 — Durable documents and skills
+
+- **Scope:** `Documents/DESIGN_DECISIONS.md` (rewrite "The `freminal=1; fid=<id>` marker
+  convention", the Task 170 reset paragraph, "Why we do NOT attempt to detect and disable other
+  FTCS emitters", and the line about parity workloads); the `freminal-shell-integration` and
+  `freminal-kitty-protocol-work` skills; `Documents/KITTY_PROTOCOL_REFERENCE.md` (the
+  program-status prompt note); `Documents/PROFILING.md` and
+  `assets/profiling/parity/workloads.sh` (marked workload moves to the new form).
+- **What:** record R145.1, R145.2 and the Q145 rulings as the current design, with the reasons
+  (spec citations), and the old form's removal schedule (145.C2).
+- **Done (2026-12-21, `30581705`).** The `DESIGN_DECISIONS.md` section is retitled "The OSC 133
+  marker convention (`aid=freminal-<pid>`)". The parity workload, its test and `PROFILING.md`
+  use the new form; the kitty-protocol skill loses its Task 145 stop gate.
+
+##### 145.10 — Performance gate
+
+- **Scope:** read-only measurement plus a results note here.
+- **What:** callgrind Ir against `main` for the `buffer_row_bench` eviction benches (command
+  blocks every N lines) and an ANSI-parser bench over an OSC 133-dense stream (add one to the
+  existing parser bench file if none covers OSC 133; `freminal-bench-table` names it). Gate:
+  above +2% is explained here; above +5% stops. `CommandBlock` grows by an enum tag plus
+  `Option<String>`. Its size is reported, but it is not `Cell` or `Row`.
+- **Done (2026-12-21).** Callgrind Ir, base `60bc2fd2` against `a9f77709`, one run each, driven
+  through `TerminalState::handle_incoming_data` (so parser, handler and buffer together) by a
+  scratch driver outside the repo. No new bench was needed: `bench_parse_osc_heavy` (`prompts`)
+  and `buffer_row_bench`'s eviction benches already cover OSC 133, and both compile.
+
+  | Workload                                         | Base                  | Branch                | Change     |
+  | ------------------------------------------------ | --------------------- | --------------------- | ---------- |
+  | `osc133_tagged`: 400 old-form A/B/C/D cycles     | 24,483,150            | 24,642,171            | +0.65%     |
+  | `osc`: OSC 8 links plus 100 untagged prompts     | 11,849,390            | 11,943,522            | +0.79%     |
+  | `evict_blocks`: 14,000 lines, a prompt every 20  | 177,498,043           | 176,139,439           | -0.77%     |
+  | `evict_dense`: 14,000 lines, a prompt every line | 1,158,222,343         | 1,163,823,467         | +0.48%     |
+  | `text_lines` / `parse` / `ascii` (no OSC 133)    | 1.72M / 1.11M / 1.61M | 1.70M / 1.09M / 1.59M | -1% to -2% |
+  | `osc133_aid`: 400 `aid=freminal-` cycles         | 19,780,415            | 21,918,590            | +10.8%     |
+  | `osc133_foreign`: 400 fish-style untagged cycles | 16,829,801            | 17,952,918            | +6.7%      |
+
+  The gate passes on every workload whose work is the same on both sides. The last two rows are
+  not like for like: base dropped both marker forms at the parser, and the branch builds, marks
+  and closes a command block for each cycle, about 5.3k and 2.8k Ir per prompt. That is the
+  feature (R145.1, R145.3). 145.C5 and 145.C6 were fixed before this measurement (before them:
+  `osc133_tagged` +10.9%, `evict_dense` +35%). `CommandBlock` grows from 168 to 176 bytes; it is
+  neither `Cell` nor `Row`, and there is at most one per retained prompt.
+
+#### 145 — Execution order
+
+145.1 is independent and may run first or alongside 145.2. Then 145.2 → 145.3 → 145.4 → 145.5
+in order: shared types first, each leaving the suite green. 145.6 starts after 145.5, since the
+scripts' new form must be accepted end to end before the scripts emit it. Then 145.7, 145.8,
+145.9 and 145.10. One editor for the shell scripts throughout (Lane E).
+
+#### 145 — Cleanup entries
+
+- **145.C1 — zsh prompt redraw duplicates the block.** *Surface:* zsh emits `A`/`B` from
+  `PROMPT`, so a redraw re-emits `A` with the same `fid` and `start_command_block` opens a second
+  block. *Impact:* duplicate gutters and fold entries after a redraw. *Fix:* R145.1's
+  repeated-`A` no-op (145.5). *Verification:* a stream test with two `A`s and one key, then one
+  block. *Scheduled:* 145.5. **Done** in `e923f239` (`a_repeated_prompt_start_*` stream tests).
+- **145.C2 — Remove the old `freminal=1;fid=` form.** *Surface:* `parse_ftcs_params`'s legacy
+  branch. *Impact:* none while accepted; R145.1 limits it to one version. *Fix:* delete the
+  branch, its tests and its docs mention. *Verification:* the reversed tests. *Scheduled:* the
+  first release after v0.13.4; the maintainer gives it a task number when that version is
+  activated.
+- **145.C3 — `133;Z` warns.** *Surface:* the proposal's own fish example sends `Z` on shell exit,
+  and freminal warns on it as unrecognised. *Impact:* log noise. *Fix:* consume `Z` at debug
+  level with a `stub` entry. *Scheduled:* 145.3 and 145.8. **Done:** code in `1fbdca75`; the
+  `osc-133-z` `stub` entry cites the proposal's "Standard options" and "Omitted-newline sequence",
+  where `Z` is named beside `D` but never defined, so freminal still does nothing with it.
+- **145.C4 — Fresh-line (`L`, and on `A`/`N`).** *Surface:* R145.8 defers it. *Impact:* a
+  prompt after output without a final newline starts mid-line (today's behaviour). *Fix:*
+  implement the proposal's fresh-line with its own tests and a visible-behaviour review.
+  *Scheduled:* `FUTURE_PLANS.md` B.39; it is not in v0.13.4 because it changes the cursor at
+  every prompt from every emitter and needs its own visible-behaviour pass.
+- **145.C5 — OSC 133 cost on the tagged workload.** *Surface:* the early callgrind read after
+  145.5 (driver `/tmp/opencode/irdrv145`, base `60bc2fd2`): `osc133_tagged` (old-form markers,
+  the same work on both sides) 24.48M → 27.16M Ir, +10.9%. *Cause:* `is_primary_prompt_start`
+  re-scans every OSC 133 body (B, C and D too, about 1.2M), and `finish_open_blocks_from` walks
+  the block deque from index 0 on every close (about 0.96M). *Fix:* derive the prompt-start
+  signal from the parsed marker (scan only when parsing failed), and start the close walk at the
+  matched index. *Verification:* the 145.10 gate. *Scheduled:* 145.10, before its measurement.
+  **Done** in `05d1fd47`: 27.16M → 25.20M Ir (+2.9% over base; the rest is key matching).
+- **145.C6 — Open-block lookup walks every retained block.** *Surface:* the 145.10 probe
+  `evict_dense` (a prompt cycle on every line, 14,000 lines): 1,158M → 1,567M Ir, +35%, about
+  29k Ir per prompt at the 10,000-block cap. *Cause:* `innermost_open_index` scans backwards
+  over every block on each `A`, normally with nothing open. *Fix:* `CommandBlockLog` keeps an
+  exact open-block count, maintained by every mutator (closure-based mutable access so `end_row`
+  cannot change behind it), and the lookup returns at once when nothing is open. *Verification:*
+  count tests, debug recount, the probe. *Scheduled:* 145.10, before its results note.
+  **Done** in `a9f77709`: `evict_dense` +35% → +0.48%.
+- **145.C7 — `err=` disagrees with the proposal.** *Surface:* `exit_status` in
+  `freminal-common/src/buffer_states/ftcs.rs`, implementing R145.10. Re-reading the proposal's
+  `D` command and "Standard options" during 145.10: an empty `err=` is success, and **any
+  non-empty value is an error, "even 0"**, need not be an integer, and takes precedence over the
+  positional code. R145.10 (recommended by the lead from an incomplete reading) maps `err=0` to
+  exit code 0, so a success, and `err=CANCEL` to no code, so status unknown. *Impact:* a program
+  using `err=` the proposal's way gets success or unknown where it meant failure: wrong gutter
+  colour, notification and status. Nothing freminal itself emits uses `err=`. *Fix options:* (a)
+  keep R145.10; (b) follow the proposal: any non-empty `err=` is a failure, a numeric one keeps
+  its number and a non-numeric one needs a "failed, no numeric code" status. `CommandBlock`
+  stores `exit_code: Option<i32>` and derives status from it, so (b) is a type change reaching the
+  GUI's status consumers. *Verification:* parser tests for `err=0`, `err=CANCEL`, `err=` and
+  precedence; a GUI status test for the new case. *Scheduled:* Task 145, after the maintainer
+  rules on (a) or (b); raised in the 145 lead's report.
+  **Ruled (b), R145.11, 2026-12-21. Done** in `7465fb10`: `FinishStatus::{Failed,
+  FailedWithoutCode}`, `CommandBlock.verdict: FinishVerdict`, `CommandStatus::FailedWithoutCode`
+  (failure gutter, error notification with no number, history badge `ER`).
+- **145.C8 — `B` and `C` without an `aid` miss a block opened with one.** *Surface:* the final
+  review (R2): an emitter that puts `aid` on `A` only (`A;aid=123`, `B`, `C`, `D;0`) gets its
+  block closed by R145.4's aid-less foreign `D` rule, but its `B` and `C` match nothing, so the
+  block has no command or output row, no `executed_at`, and `running_command` is never set (no
+  close guard, duration includes typing). *Fix options:* (a) keep it, documented; (b) extend
+  R145.4's fallback to `B` and `C`: a foreign `B`/`C` with no `aid` acts on the innermost open
+  foreign block. (b) extends a ruling, so it waits for the maintainer. *Verification:* the
+  pinning test `osc133_foreign_blocks` (aid on `A` only) flips under (b). *Scheduled:* Task 145,
+  after the maintainer rules; raised in the 145 lead's report. **Ruled (b), R145.12, 2026-12-21.**
+  **Done** in `4cf4a744` (`marker_target_index`; seed `osc133_aid_on_a_only`). Ir after it:
+  `osc133_foreign` 17,928,731 (was 17,952,918), `osc133_aid` 21,977,560 (was 21,918,590).
+- **145.C9 — "Open" meant `end_row` unset.** *Surface:* the final review (R6):
+  `drop_alternate_marks` clears `end_row` on a block finished on the alternate screen, so the
+  lookups (`innermost_open_index`, `remove_open_blocks`, `open_count`) saw a finished block as
+  open; a later `A`/`N`/`D` with its key re-finished it (duplicate event, overwritten exit code,
+  spurious reset). *Fix:* `CommandBlock::is_open()` (`finished_at` unset, as `status()`) used by
+  the log, the lookups and the fuzz oracle. *Verification:* an alternate-screen test. *Scheduled:*
+  the review-fix round of Task 145. **Done** in `7465fb10`.
+- **145.C10 — Empty Enter marks the empty prompt as failed (bash, zsh).** *Surface:* the bash
+  3.2 pty run for PR #692's macOS failure: after `false`, an empty Enter makes `PROMPT_COMMAND`
+  (zsh: `precmd`) send `D;1;aid=…` with the previous `$?`, so the empty prompt's block is shown
+  as failed. Pre-existing (v5 did the same with its `fid`). *Fix:* as fish already does, send a
+  code-less `D;aid=…` when no `C` was sent since the last prompt; the proposal omits the code for
+  a command that never ran. *Verification:* `marker_tests` cases for both shells, run under bash
+  5 and bash 3.2. *Scheduled:* the PR #692 fix round. **Done** in `2ee15e21`; the first prompt
+  no longer sends `D;0` (it never matched a block), as in fish.
+- **145.C11 — bash's DEBUG filter hid `_`-named commands and fired before the first prompt.**
+  *Surface:* CodeRabbit on PR #692 (comment 5012635033), confirmed through the real DEBUG trap in
+  an interactive bash 3.2.57 and 5.3 under a pty. The trap skipped every command matching `_*`,
+  so a user's `_build` that exits 3 sent no `C` and, after 145.C10, a code-less `D` that lost the
+  failure. The same run showed that a command after the script in `.bashrc` got a `C`, and the
+  first prompt then sent `D;0`. zsh's `preexec` and fish's `fish_preexec` have no such filter.
+  *Fix:* the trap emits `C` only after the prompt hook has armed it, and it tells prompt
+  machinery apart by an exact match against a whole `PROMPT_COMMAND` entry instead of the `_`
+  prefix. A sentinel at the front of `PROMPT_COMMAND` was rejected because it would clobber
+  `$?` and `PIPESTATUS` for the entries after it. *Verification:* `marker_tests` through the real
+  trap: `_build` gives `D;3`, an empty line with an underscore-named prompt hook gives no `C`,
+  and an rc command after the source gives nothing before the first `A`; run under bash 3.2.57
+  and 5. *Scheduled:* the PR #692 fix round. **Done** in the commit after `6dd27e59`
+  (tests drive an interactive bash through the real trap; array `PROMPT_COMMAND` on bash 5.1+).
+  Second round (CodeRabbit 5013225261): on bash 4.4+ a PS0 fragment (no fork, prints nothing,
+  ignored when PS0 is rendered inside a function) marks a submitted line, so a typed command equal
+  to a `PROMPT_COMMAND` entry keeps its `C`; the whole-entry text match remains only for bash
+  < 4.4, where that case is a documented limit. A top-level `${PS0@P}` render from a prompt hook
+  still counts as a submission (documented limit). Checked by hand with bash-preexec 0.7.0 and
+  Starship 1.28.0 in both load orders: one `C` per command, status kept, their hooks unchanged.
+- **145.C12 — Starship loaded after the bash script removes the A/B wrap.** *Surface:* the
+  bash-preexec/Starship check for 145.C11, confirmed on `main`'s script too (pre-existing).
+  Starship wraps a string `PROMPT_COMMAND` as `starship_precmd_pre`, the old entries,
+  `starship_precmd_post`; our hook is re-armed to the end only for an array `PROMPT_COMMAND`, so
+  `_post` rewrites PS1 after our wrap and no `A`/`B` reach the terminal (`C`/`D` stay correct).
+  *Impact:* no prompt marks or command blocks start for bash + Starship when Starship is
+  initialised after freminal's script (the usual order with automatic injection). *Approach:*
+  not a plain move-to-end: after `starship_precmd_post` the `$?` our hook reads is no longer the
+  command's status, so the wrap must be re-applied after `_post` while the status is still taken
+  before it (for example a status capture early and a wrap-only step last). *Verification:* a
+  marker test with a stand-in framework that wraps `PROMPT_COMMAND` the same way, plus a manual
+  Starship run. *Scheduled:* fixed in PR #692 (orchestrator ruling, 2026-12-22). **Done** in the
+  commit after `1bc2639e`: the wrap is a separate `__freminal_wrap_prompt` entry kept last in
+  `PROMPT_COMMAND` (string or array), moved only when PS1 reached the main hook unwrapped; the
+  main hook stays put and returns the status it read. No front entry and no Starship names.
+  Limits: the first prompt after a framework rewrites `PROMPT_COMMAND` has no A/B (bash already
+  runs the old string); bash 3.2 clears `PIPESTATUS` under any DEBUG trap. Real Starship 1.28.0
+  and bash-preexec 0.7.0 checked by hand in every order on bash 5.3.
+- **145.C13 — bash 5.3 with `promptvars` off shows the wrap's `\[`/`\]`.** *Surface:* checking
+  CodeRabbit 5014043608 (PS0 under `shopt -u promptvars`) on PR #692. In a real pty on bash
+  5.3.20 with `promptvars` off, bash still decodes `\033` but prints `\[` and `\]` literally, so
+  every prompt shows them around the A/B markers; 3.2.57 and 4.4.18 do not. *Impact:* visible
+  noise in the prompt for bash 5.3 users with `promptvars` off; markers still arrive. *Fix:* with
+  `promptvars` off, wrap with readline's raw ignore bytes (`\001` … `\002`) instead of `\[`/`\]`;
+  the strip removes either form. *Verification:* marker tests switching `promptvars` off and on,
+  and a pty check of prompt width on 3.2, 4.4 and 5.3. *Attempted* in the PR #692 fix round and
+  backed out: bash 3.2.57's readline does not treat raw `\001`/`\002` in PS1 as zero-width (a
+  pty run with a 40-character line scrolls early), so the raw form needs a version gate whose
+  cut-off (where `\[` starts printing literally with `promptvars` off) is between 4.4.18 and
+  5.3.20 and has not been tested. *Scheduled:* Task 181 (Lane E, shell scripts), as a subtask
+  added at its activation: find the cut-off and gate the raw wrap on it.
+- **145.C14 — Parent-aid strip tests failed when the shell's pid began with `111`.** *Surface:*
+  one unexplained `zsh_strip_removes_old_and_new_wrap_only` failure in the PR #692 fix round.
+  `assert_one_current_wrap` asserted that the prompt does not contain `freminal-111` (the
+  fixture's parent aid), which the current aid `freminal-<pid>` contains whenever the pid starts
+  with `111` (about 0.24% of runs with `pid_max` 4194304). Affected the bash and zsh tests.
+  *Fix:* the parent aid is `freminal-0111`; no pid starts with `0`. *Verification:* the strip
+  tests on bash 3.2.57, 4.4.18, 5.3.20 and zsh. **Done** in the PR #692 fix round.
+
+- **Final review (2026-12-21).** Whole-branch review: R1 fish empty prompts (fixed), R2 → 145.C8,
+  R3–R5, R7, R9–R13, R15, R16 fixed, R6 → 145.C9 (fixed), R8 commented as defensive, R14 scope note
+  corrected; all in `7465fb10`. Re-review of that round: ten findings (wording, docs, `Display`
+  and nesting tests), all fixed in `69699078`.
+- **PR #692 review (2026-12-22).** CI: the bash marker test used `${PS1@P}` (bash 4.4+), so macOS's
+  bash 3.2 lost the A/B output; the script itself works on bash 3.2 (checked with a local 3.2.57
+  build, interactively and in the marker tests), and the test now renders `PS1` portably. A
+  rustdoc link to a private item broke `check-docs`. CodeRabbit: ten findings, nine fixed (an
+  aid-less `D` closing a nested prompt dropped the outer running claim; bool parameters; inherited
+  wrappers with another pid; `BASH_ENV`; `k`/`Z` `not-planned`; docs on the persistent marker
+  choice); the OSC 7 kitty citation was unverified and is removed rather than replaced by kitty's
+  GPL script. All in `2ee15e21`, with 145.C10.
+
+#### 145 — Cross-lane notes
+
+- **Task 218 (Lane F):** the test-hermeticity follow-up to this task's marker tests; the
+  nix-darwin package build failed `bash_underscore_command_gets_c_and_its_exit_status` because
+  the host's `/etc/bashrc` reset `PATH`.
+
+- **Task 181 (next in Lane E):** 145.6 keeps each marker's emission in one named function per
+  shell, so a redraw-on-reset hook can call the prompt-start function. Under Q145.4 (a), RIS
+  clears the latch, and the redrawn prompt's `A` re-latches at once.
+- **Task 211 (Lane E):** `cl=` (proposal) and `click_events=` / `special_key=` (kitty) are parsed
+  as ignored options in 145. 211 extends `PromptStart` with them and needs `MarkerKey` to find
+  the prompt's input region.
+- **Task 186 (merged):** Q145.6 changes which `A` counts as a prompt start for program status.
+- **Lane D (Tasks 201, 202) and Lane C:** no shared files found. Task 203 and 211 share
+  `input.rs`, as recorded above; 145.4 touches only test constructors there.
 
 ## Task 180 — Tab groups and tab bar visual revamp (stub, v0.13.4)
 
@@ -372,7 +1053,7 @@ branch: it is activated in its own session, against the code as it then exists.
   collapsed state must be sampled too, or changes will not repaint
   (`freminal-damage-model`).
 - Saved layouts round-trip through the layout module and its fuzz target (`layout_toml`,
-  with the deterministic key order from 165.6); the new fields need both.
+  with its deterministic `BTreeMap` key order); the new fields need both.
 - A theme or style option that changes appearance needs a `VisualPreview` field
   (`freminal-pending-visual-preview`) and the config wiring checklist
   (`freminal-config-options`).
@@ -487,6 +1168,10 @@ long session never runs out of room for grapheme clusters or text sizing block t
   not help a long session, and it leaves ordinary clusters unchanged.
 - (c) A per-pane cap with an eviction policy for `w≠0` texts. This needs a decision on what an
   evicted block shows.
+
+**Also in scope: 213.C10 (R213.6).** A `multicell_ops` oracle rule that a block operation which
+draws no block cell leaves the screen, the cursor and the wrap state as they were; details,
+the skip-past-a-block caveat and verification in the 213.C10 entry (Task 213).
 
 **Open questions (decide at activation).**
 
@@ -1238,7 +1923,7 @@ Carried in: 175.C10–C14 (194.4, 194.5), 104.C26 (cases 1 and 2: 194.4, 194.6),
 
 ---
 
-## Task 199 — Wakeable PTY Reader (stub, v0.13.4)
+## Task 199 — Wakeable PTY Reader (v0.13.4; activated 2026-12-21)
 
 **Goal.** Closing a pane really hangs its terminal up, so nothing that holds the slave open
 outlives the pane with a working terminal, and the pane's reader thread always exits. Added on
@@ -1286,6 +1971,637 @@ the same thread and process behind.
   `freminal-terminal-emulator/Cargo.toml`. *Verification:*
   `an_exited_child_stays_a_zombie_until_its_reap_is_recorded` enabled on macOS, run by the
   macOS CI job.
+
+### Activation (2026-12-21)
+
+Lane B, worktree `freminal-199`, branch `task-199/wakeable-pty-reader` from `main` at
+`60bc2fd2`. Decomposed against that code. Implementation waits for the rulings on Q199.1–Q199.5.
+
+**Premises checked against the code.** All hold.
+
+- The reader thread (`freminal-pty-read-<id>`, `io/pty.rs` `run_terminal`) reads a dup of the
+  master taken with `try_clone_reader_termios` and blocks in `read()`. The writer thread owns
+  `pair.master` and a second dup from `take_writer`. No other code holds a master descriptor.
+  The master and slave are close-on-exec (`portable-pty` `openpty`), and a spawned child marks
+  every inherited descriptor above stderr close-on-exec, so other panes' children do not keep a
+  master open.
+- Task 197's signals are as the stub says: `send_hangup` sends `SIGHUP` and `SIGCONT` to the
+  foreground group (when it is not the child's) and to the child, and `kill_unless_reaped`
+  sends `SIGKILL` after `HANGUP_GRACE` (5 s). They are sent while the master is still open.
+- After the pane closes, the reader discards output until the child is reaped
+  (`ReaderDelivery::Draining`, `ChildTeardown::child_reaped`). That is its only exit apart
+  from end of file, a read error or an anomalous send failure.
+- Windows: `end_child_on_close` only records the close (`ChildTeardown::pane_closed`), and
+  dropping the master closes the pseudoconsole. Nothing here changes it.
+- nix 0.32 (the workspace pin) has `waitid` only on Linux, Android and FreeBSD. Its `event`
+  feature provides a safe `Kqueue::kevent`, `EventFilter::EVFILT_PROC` and
+  `FilterFlag::NOTE_EXIT` on Apple targets (`nix-0.32.0/src/sys/event.rs`). `event` also turns
+  on nix's `poll` feature. The emulator currently enables `fs`, `hostname`, `mman`, `process`,
+  `signal`, `term` and `user`.
+- 102.C42: both `PaneExitPolicy::Close` returns in `spawn_pty_consumer_thread`
+  (`freminal/src/gui/pty.rs`, the read-closed branch and the child-exit branch) return without
+  storing `reader_shutdown`. Only `InputOutcome::Closed` stores it. Recon also found that the two
+  `PaneExitPolicy::Hold` branches drop the receiver (`pty_read_rx = never()`) without storing
+  it. See 199.C1.
+- No unsafe code is needed. The vendored `filedescriptor` crate already has a safe `poll` and a
+  close-on-exec `Pipe`. Its `poll` uses `select(2)` on macOS, because macOS `poll(2)` does not
+  support devices (macOS `poll(2)` man page, BUGS). nix's kqueue API is safe.
+- Sandbox: `nix build .#freminal` runs the test suite in the build sandbox on Linux and macOS
+  (`.github/workflows/ci.yml`, "Nix package"). The real-PTY tests in `pane_teardown.rs`
+  already run there with `/bin/sh` and `bash`. Every new test follows the same rules: no
+  `HOME`, no setuid, no `/proc` outside `cfg(target_os = "linux")`, temporary files under
+  `tempfile`, and no `nohup` binary (it writes `nohup.out` to the working directory or `HOME`).
+  `trap '' HUP` ignores `SIGHUP` the same way.
+
+**Specification.** POSIX `close()`: the last close of a pseudo-terminal master sends `SIGHUP`
+to the controlling process of the slave. POSIX General Terminal Interface, "Modem Disconnect":
+after a hangup, reads from the terminal return 0 (end of file) and writes fail with `EIO`.
+Linux (`pty_close` → `tty_vhangup`) and macOS (`ptcclose` → the line discipline's modem-close
+path) behave this way. On Linux the kernel signals only the session leader. The leader's
+foreground group is signalled when the leader exits (`disassociate_ctty`), so a leader that
+blocks `SIGHUP` (`su`) still needs freminal's foreground-group signal. The tests check these
+facts; nothing is assumed.
+
+**Design (decided here, subject to the questions).**
+
+- *Wake.* A close-on-exec pipe from `filedescriptor::Pipe`, made in `run_terminal`. The reader
+  owns the read end and waits with `filedescriptor::poll` (no timeout) on two descriptors: its
+  master dup and the pipe. The writer thread wakes it by dropping the write end, so no byte is
+  written and a writer thread that unwinds still wakes the reader. If both descriptors are
+  ready, the wake wins: the pane is closed and its output is discarded anyway. `EINTR` retries.
+  An idle pane blocks in `poll` with no timeout, so it uses no CPU.
+- *Fallback.* If the readiness check fails for any other reason, the reader reports that once,
+  logs it at `warn` with no payload, and goes back to today's blocking read for the rest of the
+  pane. Today's drain-until-reaped and Task 197's signals then still end the child. On macOS
+  this happens only for a descriptor at or above `FD_SETSIZE` (1024), which the default
+  256-descriptor limit makes rare.
+- *Order on close (Unix).* The writer loop ends. The writer is dropped and the foreground group
+  is read from the master. `ChildTeardown` moves a running child to `HungUp` (so its exit is
+  logged as freminal's). Then, outside the lock, the line is closed: wake the reader, wait
+  until it has released its master dup (or reported the fallback), and drop the master. That
+  is the last close, and the kernel hangs the line up. Only then, under the lock and only if
+  the child has not been reaped, do Task 197's signals go out, followed by the grace wait.
+  Closing the line before signalling means a child that writes in its `SIGHUP` handler gets
+  `EIO` instead of blocking, so the reader no longer has to drain after the close.
+- *Reader after close.* With the consumer gone (`reader_shutdown` set), the reader discards
+  output until it is woken, not until the child is reaped. That covers a background job still
+  writing after the child exits (102.C42).
+- *macOS reap (197.C3).* `wait_for_exit_without_reaping` gets a kqueue branch: register
+  `EVFILT_PROC` with `NOTE_EXIT` for the pid (`EV_ADD`) and block in `kevent` for the event.
+  An `EV_ERROR` event or `Err` with `ESRCH` means the child has already exited. Only the
+  watcher reaps, so the child is still a zombie and the function returns `true`. `EINTR`
+  retries. Any other error returns `false`, which keeps today's reap-first path.
+
+**Questions for the maintainer.**
+
+- **Q199.1 — Do Task 197's explicit signals stay?** With a real hangup, the kernel sends the
+  session leader `SIGHUP`, and a job that ignores it gets end of file or `EIO` when it next
+  uses the terminal.
+  - (A) Keep all of them: the foreground-group and child `SIGHUP` and `SIGCONT`, and `SIGKILL`
+    of the child after 5 s. Send them after the hangup instead of before it.
+  - (B) Keep the `SIGHUP` and `SIGCONT`, and drop `SIGKILL`. That matches Alacritty and xterm,
+    which do not escalate (`DESIGN_DECISIONS.md`, Task 197). A child that ignores `SIGHUP` and
+    never touches the terminal then outlives its pane, and so does its child-watcher thread.
+  - (C) Drop all of them. This breaks the `su` case: the leader blocks `SIGHUP`, and the
+    foreground group is signalled only when the leader exits.
+  - **Recommendation: (A).** The foreground-group signal is still required (C fails it), and
+    `SIGKILL` reaches only freminal's own child, which the user has closed. Task 197's
+    behaviour and tests stay as they are, and only the order changes.
+- **Q199.2 — The wake mechanism.**
+  - (A) A self-pipe from the vendored `filedescriptor` crate, woken by dropping its write end,
+    waited on with `filedescriptor::poll`. It works on Linux, macOS and the BSDs, needs no new
+    `unsafe` and no new third-party dependency (the emulator gains a dependency on the
+    vendored `filedescriptor`), and uses `select(2)` on macOS, where `poll(2)` does not work on
+    a pty. It needs the fallback above for a descriptor at or above `FD_SETSIZE` on macOS.
+  - (B) `eventfd` (nix `eventfd`). It exists only on Linux, Android and FreeBSD, so (A) is
+    needed anyway on macOS. It also needs nix's `poll` feature, and nix's `poll(2)` wrapper
+    cannot be used on macOS.
+  - (C) Interrupting the blocked `read()` with a signal sent to the reader thread. That needs
+    a signal handler (`unsafe`), is racy (the signal can arrive just before `read()`), and
+    changes process-wide signal state.
+  - (D) A kqueue `EVFILT_READ` on macOS. libuv falls back to `select` for terminal devices on
+    macOS because kqueue does not support them, so this is not reliable.
+  - **Recommendation: (A), with the fallback.** The alternative to the fallback is to fail the
+    pane's spawn when the descriptor is out of range, and a pane that cannot be woken is
+    better than no pane.
+- **Q199.3 — nix's `event` feature, and on which platforms.**
+  - (A) Turn on `event` for the emulator's Unix nix dependency and use kqueue on macOS only.
+    The module exists only on BSD-family targets, so Linux and Windows build nothing new.
+  - (B) As (A), and also use kqueue on OpenBSD, NetBSD and DragonFly, which have the same gap
+    (nix has no `waitid` there). freminal has no CI on them, so that code would be compiled and
+    tested nowhere.
+  - (C) Raw `libc::kqueue` / `kevent`. This needs `unsafe`, which is not approved.
+  - (D) A separate kqueue crate: a new third-party dependency for a few lines nix already has.
+  - **Recommendation: (A).** The other BSDs keep today's reap-first behaviour, with the gap
+    stated in the code comment, as it is today. Code that nothing compiles is not added.
+- **Q199.4 — A held pane and a job that outlives its child (199.C1).** With `[shell]`
+  hold-on-exit, a held pane drops its read receiver when the child exits, without storing
+  `reader_shutdown`. The reader's next send then fails as `Anomalous` (an `error!` log) and the
+  reader returns. Its master dup closes, but the writer still holds the master, so a
+  background job still writing blocks once the terminal's buffer is full, until the pane
+  closes.
+  - (A) Store `reader_shutdown` before both `Hold` branches drop the receiver. The reader then
+    discards the job's output until the pane closes and is woken. No error log, and the job
+    keeps running.
+  - (B) Keep showing the job's output under the `[process exited]` line. That changes what a
+    held pane shows, which hold-on-exit does not specify.
+  - (C) Leave the behaviour as it is (the job blocks) and only lower the log level.
+  - **Recommendation: (A).** It matches the close path, keeps a background job from blocking
+    without warning, and removes the false error.
+- **Q199.5 — A desktop parity run for the reader's extra system call.** The reader now makes
+  one `poll` (on macOS, `select`) before each read of up to 4 KiB. No existing benchmark
+  covers the reader thread. 199.1 adds a pipe-level micro-benchmark, and the callgrind gate
+  covers the rest. A matched `flood` run with the parity harness (`Documents/PROFILING.md`)
+  would measure it end to end, and that needs the maintainer at the desktop.
+  - (A) Run one matched `flood` capture on `main` and on the branch before the PR.
+  - (B) The micro-benchmark and callgrind only.
+  - **Recommendation: (A).** The reader handles every byte of output, and only the desktop
+    harness measures the whole path.
+
+**Rulings (maintainer, 2026-12-21).** Every question was ruled as recommended.
+
+- **R199.1 = (A).** All of Task 197's signals stay, sent after the hangup.
+- **R199.2 = (A).** A `filedescriptor` self-pipe and `filedescriptor::poll` (`select` on
+  macOS). A descriptor at or above `FD_SETSIZE` falls back to the blocking read.
+- **R199.3 = (A).** nix's `event` feature, with kqueue on macOS only.
+- **R199.4 = (A).** A held pane stores `reader_shutdown`, and the reader discards the job's
+  output until the pane closes.
+- **R199.5 = (A).** A desktop parity `flood` run on `main` and on the branch, arranged by the
+  orchestrator with the maintainer. The lane prepares the commands and does not start it.
+  *Amended 2026-12-21 (maintainer):* the `flood` run is off the merge path. Task 199 merges
+  on the callgrind gate plus timed runs on a quiet machine, arranged by the orchestrator. The
+  `flood` run moves to the maintainer's checklist, comparing the commit before 199's merge with
+  the one after.
+
+**Execution.** The subtasks run strictly in order on one branch. 199.6 is independent of
+199.2–199.5, but it edits `pane_teardown.rs` and so follows them. Each subtask leaves
+`cargo xtask test` green and gets its own benchmark gate before the next one starts.
+
+Common verification for every implementation subtask, run from the worktree through
+`nix develop . --command`: `cargo xtask test`,
+`cargo clippy --workspace --all-targets --all-features -- -D warnings`,
+`cargo fmt --all -- --check`, `cargo machete`, `cargo xtask check-windows`,
+`cargo xtask check-macos`, and `cargo xtask check-docs`. "Gate" means callgrind instruction
+counts for the named benchmarks against `main` at `60bc2fd2` (over +2% must be explained, over
+5% is a stop), plus timed runs under `taskset -c 10` and `setarch -R` with PSI `some avg10`
+below 2.00.
+
+#### 199.1 — Benchmark the reader's wait before changing it
+
+Scope: `filedescriptor/benches/pipe_io.rs`, `filedescriptor/vendored.md`,
+`.opencode/skills/freminal-bench-table/SKILL.md` (the `pipe_io` table).
+
+What: add the ID `pipe_io/poll_read_4x4k` beside `write_read_4x4k`. It does the same four
+4 KiB write and read rounds, but each read is preceded by `filedescriptor::poll` with no
+timeout on two `pollfd`s: the data pipe's read end (`POLLIN`) and a second, idle pipe's read
+end standing in for the wake pipe. The bench asserts that the data descriptor's `revents` has
+`POLLIN` before reading. Add the row to the skill's `pipe_io` table and a numbered
+`vendored.md` entry (a bench-only change, no version bump).
+
+Deliverable: the bench, compiled and run. Record both IDs' timings (three alternated direct
+runs) and the per-round difference in the subtask's Done note. That difference is the
+reader's added cost per read.
+
+Verification: the common list, plus `cargo bench -p filedescriptor pipe_io` and
+`cargo bench --no-run --all`.
+
+Prohibitions: no change to `filedescriptor/src/`, no other bench.
+
+Stop: report the numbers and await review.
+
+Done (2026-12-21). `pipe_io/poll_read_4x4k` was added, Unix only. Three alternated pinned runs
+(`taskset -c 10 setarch -R`): `write_read_4x4k` took 1.82, 1.55 and 1.54 µs, and
+`poll_read_4x4k` took 3.65, 3.37 and 3.61 µs. The wait therefore adds 0.46–0.52 µs per read of
+up to 4 KiB.
+
+#### 199.2 — `portable-pty`: the reader exposes its descriptor
+
+Scope: `portable-pty/src/lib.rs`, `portable-pty/src/unix.rs`, `portable-pty/Cargo.toml`,
+`portable-pty/vendored.md`, `Cargo.lock`.
+
+What: add a Unix-only provided method to `PtyReader`,
+`fn as_fd(&self) -> Option<std::os::fd::BorrowedFd<'_>>`, which returns `None` by default.
+`PtyFd` overrides it with `Some(self.0.as_fd())`. `serial.rs` and Windows keep the default
+(Windows has no such method). Bump `portable-pty` to 0.11.0 (a public API addition) and add
+the numbered `vendored.md` entry.
+
+Deliverable: a unit test in `unix.rs` that opens a pty, takes `try_clone_reader_termios`,
+writes to the slave, and checks that `filedescriptor::poll` on `as_fd()` reports `POLLIN`.
+`filedescriptor` is already a dependency of `portable-pty`.
+
+Verification: the common list. No gate (no hot-path change).
+
+Prohibitions: no other `portable-pty` change, no `#[allow]`, no `unsafe`.
+
+Stop: report and await review.
+
+Done (2026-12-21). `portable-pty` is now 0.11.0, with `vendored.md` item 30. The test
+`the_reader_descriptor_polls_readable_when_the_slave_writes` fails when `as_fd` returns `None`.
+`nix build .#freminal` passes. The sandbox runs the tests of the package's own crates, and
+`portable-pty`'s tests run under `cargo xtask test`.
+
+#### 199.3 — `ChildTeardown::hang_up` closes the line before it signals
+
+Scope: `freminal-terminal-emulator/src/io/pane_teardown.rs`,
+`freminal-terminal-emulator/src/io/pty.rs` (`end_child_on_close` and its two call sites only).
+
+What: `hang_up(&self, child, foreground, grace, close_line: impl FnOnce()) -> HangupOutcome`
+(Unix). Under the lock it calls `close` (Running → `HungUp`) and records whether the child was
+running, then releases the lock. It then always runs `close_line` outside the lock. If the
+child was not running it returns `NotNeeded`. Otherwise it locks again. If the child was reaped
+meanwhile it returns `Exited` without signalling. If not, it calls `send_hangup` and
+`kill_unless_reaped` as today. `close_line` runs outside the lock because the reader's
+`output_ended` takes that lock. Unix `end_child_on_close` takes the master by value
+(`Box<dyn MasterPty + Send>`), reads the foreground group, and passes a `close_line` that drops
+the master. The take-writer-failed path does the same. Behaviour is unchanged in this subtask:
+the reader still holds its dup, so dropping the master is not yet the last close. Update the
+`hang_up` doc comment and the existing `hang_up_tests` calls (passing `|| {}`).
+
+Deliverable, with tests that fail without the change:
+
+- `close_line` runs before any signal and outside the lock. The child traps `HUP` and records
+  it in a file. Inside `close_line`, the test calls `teardown.output_ended()` (which would
+  deadlock under the lock) and checks that the child is alive and has no `HUP` record.
+- A child reaped while `close_line` runs is not signalled, the outcome is `Exited`, and its
+  reap is recorded as `Hangup::SentOnClose`. `close_line` ends the child with `SIGTERM` and
+  waits for the watcher thread's reap.
+
+Verification: the common list. Gate: none (no hot path).
+
+Prohibitions: no reader change, no wake, no change to the signal set (Q199.1).
+
+Stop: report and await review.
+
+Done (2026-12-21). `hang_up` takes `close_line`, and the second half is `signal_and_wait`
+(clippy's `significant_drop_tightening` ruled out holding the guard across the closure).
+`end_child_on_close` takes the master by value on both platforms. Both new tests failed with
+the old order, ran 10 times clean, and pass in `nix build .#freminal`.
+
+#### 199.4 — The reader is woken on close, and the line hangs up
+
+Scope: new `freminal-terminal-emulator/src/io/reader_wake.rs` (`cfg(unix)`), `io/mod.rs`
+(module declaration), `io/pty.rs` (`run_terminal`'s reader and writer threads,
+`end_child_on_close`), `io/pane_teardown.rs` (module docs, `pane_close_tests`),
+`freminal-terminal-emulator/Cargo.toml` (Unix dependency `filedescriptor.workspace = true`).
+
+What:
+
+- `reader_wake.rs` provides `reader_wake() -> Result<(ReaderWake, ReaderStop), PtyInitError>`
+  (the pipe, plus a `crossbeam_channel::bounded(1)` release channel). `ReaderWake::wait(&self,
+  output: BorrowedFd<'_>) -> Readiness` (`Output`, `Woken` or `Unwakeable`) polls both
+  descriptors with no timeout and retries `EINTR`. The decision is a pure function,
+  `classify_poll`, of the poll result and both `revents`. Any non-zero `revents` on the wake
+  descriptor is `Woken` and takes precedence. `ReaderWake::report_unwakeable(&self)` sends
+  once on the release channel. `ReaderStop::stop(self)` drops the pipe's write end, then blocks
+  on the release channel until it is disconnected (the reader thread released its dup and
+  ended) or receives the unwakeable report.
+- The reader: when `as_fd()` is `Some` and the wake exists, it calls `wait` before each read.
+  `Woken` drops the reader (its master dup) and then the release sender, and returns without
+  calling `output_ended`. `Unwakeable` logs once at `warn` (no payload), reports, and switches
+  to blocking reads for the rest of the pane. After `ReaderSendFailure::ExpectedShutdown`, the
+  wakeable reader discards output until it is woken. A reader in the fallback keeps today's
+  drain-until-reaped, so `child_reaped` stays for that path only.
+- The writer's `close_line` (199.3) becomes: `ReaderStop::stop()`, then drop the master.
+- Module docs in `pane_teardown.rs` and the reader's comments describe the hangup. Remove the
+  paragraph that says the line stays usable.
+
+Deliverable, with tests (the real-PTY ones fail on `main`):
+
+- `reader_wake` unit tests over pipes: output ready → `Output`; write end dropped → `Woken`;
+  both ready → `Woken`; a reader blocked in `wait` on another thread returns `Woken` when the
+  write end is dropped (bounded by a deadline, never a pause); `classify_poll` with `EINTR` →
+  retry, any other error → `Unwakeable`; `stop` returns once the reader side is dropped, and
+  returns on an unwakeable report while the reader side is still alive.
+- `closing_a_pane_hangs_up_a_job_that_ignores_sighup`. The child is `/bin/sh` running
+  `(trap '' HUP; <wait on FIFO A>; <try one write to the terminal and one read from it>;
+  <report on FIFO B>) &`, then prints `ready` and `exec sleep 600`. The FIFOs are made with
+  `nix::unistd::mkfifo` in a `tempfile` directory. After `Pane::close()` the test releases the
+  job through FIFO A and reads its report from FIFO B on a helper thread (bounded by
+  `DEADLINE`). The write failed and the read returned no line (end of file or error).
+- `the_reader_thread_ends_after_the_close_while_a_job_holds_the_terminal`. A job ignoring
+  `SIGHUP` keeps the slave open and writes nothing. The test keeps a clone of the read
+  receiver and closes the pane otherwise as `Pane::close` does. The receiver then reaches
+  `Disconnected` before `DEADLINE` (on `main` it times out).
+- The three existing `pane_close_tests` still pass. Rename
+  `output_written_while_the_child_exits_is_drained_after_the_close` to
+  `a_child_writing_while_it_exits_still_exits_after_the_close`, and keep
+  `Exited(3)`: its writes now fail with `EIO` instead of being drained.
+
+Verification: the common list, plus every `pane_teardown` and `pty` test 10 times in a row
+(`cargo nextest run -p freminal-terminal-emulator pane_teardown pty` in a loop) with no
+failure, and once under `nix build .#freminal -L --no-link`. Gate: `pipe_io` (both IDs) and
+`bench_flood_pipeline` (both IDs) by callgrind and timed runs.
+
+Prohibitions: no Windows change. No timeout in the reader's wait. No `unsafe`. No change to
+the signal set (Q199.1). No change to `gui/pty.rs`.
+
+Stop: report, including the 10-run results, and await review.
+
+Done (2026-12-21). The items in `reader_wake.rs` are `pub` inside the private module (clippy's
+`redundant_pub_crate`). `Readiness::Unwakeable` carries no text, and the log line is fixed.
+Leaking the wake's write end made both real-PTY tests fail. Ten runs of the PTY and teardown
+filter were clean (99/99 each), and 60 stress runs of the two new tests were clean. They pass in
+`nix build .#freminal`. During that work one flake surfaced: the kernel's hangup reached the job
+before it had ignored `SIGHUP`. It was fixed before the clean runs: the job now prints `armed`
+after its trap, and the test waits for that. The read loop's error arm moved inside the loop
+(clippy's `while_let_loop` on Windows), with no change in behaviour. Gate: only the reader
+thread changed, which no Criterion bench covers. The wait's cost per read is the 199.1 figure,
+and the callgrind gate for the branch is 199.7.
+
+#### 199.5 — The consumer flags every expected end of the read channel (102.C42, 199.C1)
+
+Scope: `freminal/src/gui/pty.rs` (`spawn_pty_consumer_thread`'s exit branches, the
+`ExitHarness` test helper), `freminal-terminal-emulator/src/io/pane_teardown.rs`
+(`pane_close_tests`).
+
+What: store `reader_shutdown` (`Release`) before each `PaneExitPolicy::Close` return. That is
+two places: the read-closed branch and the child-exit branch. Per Q199.4 (A), also store it
+before each `PaneExitPolicy::Hold` branch replaces `pty_read_rx` with `never()`. Each store
+gets a one-line comment giving the reason.
+
+Deliverable, with tests that fail without the change:
+
+- `ExitHarness` keeps its `reader_shutdown` `Arc`. For `Close` and for `Hold`, a child-exit
+  status sent on `child_exit_tx` leaves the flag set once `PaneDeath` arrives. The read-closed
+  `Close` case is tested the same way.
+- A real-PTY test in `pane_close_tests`. The child starts a job,
+  `(trap '' HUP; while printf bg; do :; done 2>/dev/null; <report on a FIFO>) &`, prints
+  `ready` and exits 0. The test waits for the exit status, stores `reader_shutdown` and drops
+  the read receiver, as the fixed consumer does, then drops the write senders. The job's
+  report arrives before `DEADLINE` (read on a helper thread): its write failed, because the
+  hangup gave it `EIO`. The test does not look for the job in the process table, because an
+  orphan's reaping depends on the sandbox's init.
+
+Verification: the common list. Gate: none (no hot path).
+
+Prohibitions: no change to the consumer's other branches or to the reader.
+
+Stop: report and await review.
+
+Done (2026-12-21). All four exit arms store the flag. The four harness tests failed before the
+change and pass after it. The real-PTY test needed a third FIFO, so that the child exits only
+after the job has written `armed`: the child could otherwise exit before the job's first line
+reached the reader. With it, 60 runs and then 10 were clean, and it passes in
+`nix build .#freminal`. 199.C1 is fixed here.
+
+#### 199.6 — macOS waits for the child's exit without reaping it (197.C3)
+
+Scope: `freminal-terminal-emulator/src/io/pane_teardown.rs`
+(`wait_for_exit_without_reaping`, the `wait_and_reap` and `hang_up` docs, the cfg of
+`an_exited_child_stays_a_zombie_until_its_reap_is_recorded`),
+`freminal-terminal-emulator/Cargo.toml` (add nix's `event` feature, per Q199.3), `Cargo.lock`
+if it changes.
+
+What: a `#[cfg(target_os = "macos")]` `wait_for_exit_without_reaping`. It converts the pid to
+`uintptr_t` through `conv2` (no `as`), creates `Kqueue::new()`, and builds
+`KEvent::new(pid, EventFilter::EVFILT_PROC, EvFlags::EV_ADD, FilterFlag::NOTE_EXIT, 0, 0)`.
+It calls `kevent(&[change], &mut [event], None)` in a loop: `EINTR` retries; `ESRCH`, as an
+`Err` or as an `EV_ERROR` event whose `data` is `ESRCH`, returns `true` (already a zombie); a
+`NOTE_EXIT` event returns `true`; anything else logs at `debug` and returns `false`. Widen
+the reap-first fallback's cfg so it excludes macOS, enable the zombie test on macOS, and
+rewrite the comments that describe the macOS gap.
+
+Deliverable: the zombie test enabled on macOS, plus a macOS-only test for a child that has
+already exited when the wait starts. The test spawns `/bin/sh -c 'exit 0'` and calls
+`wait_for_exit_without_reaping` once (it returns `true` at the exit). The second call takes the
+`ESRCH` path: it returns `true`, and the child is still a zombie (`kill(pid, None)` is `Ok`).
+The test then reaps it. Both calls run on a helper thread bounded by `DEADLINE`, so a wait that
+never returns fails the test instead of hanging it. Apple's `kevent(2)` documents `ESRCH` only
+as "the specified process to attach to does not exist". It does not say whether a zombie
+counts, or whether a registration on a zombie fires `NOTE_EXIT` at once. If CI shows neither,
+stop and report: that is a platform fact, and it is not to be guessed.
+
+Verification: the common list (`check-macos` compiles the new code). Both tests run on the
+`Test macos-latest` and `Nix package macos-latest` CI jobs when the orchestrator pushes. No
+local macOS run is possible; say so in the report.
+
+Prohibitions: no change to the Linux, Android or FreeBSD path, no `unsafe`, no other BSD
+(Q199.3).
+
+Stop: report and await review.
+
+Done (2026-12-21, pending macOS CI). The kqueue wait and the new test
+`a_child_that_exited_before_the_wait_is_still_seen_and_left_a_zombie` compile under
+`cargo xtask check-macos` (clippy for `aarch64-apple-darwin` with `--all-targets`).
+`an_exited_child_stays_a_zombie_until_its_reap_is_recorded` now includes macOS. Error numbers
+are compared through `conv2` (`isize::value_from(libc::ESRCH)`). The runtime behaviour, and
+Apple's answer for a zombie, are proved only on the `Test macos-latest` and
+`Nix package macos-latest` jobs once the branch is pushed. The stop condition above stands.
+
+#### 199.7 — Performance record
+
+Scope: this plan section (the Done notes) only, unless Q199.5 (A).
+
+What: run the whole-branch callgrind gate against `main` (`bench_flood_pipeline`,
+`pipe_io`, `bench_handle_incoming_data`) and record it. Per Q199.5 (A), run the matched
+`flood` parity capture on `main` and on the branch with the maintainer, following
+`Documents/PROFILING.md`'s quiet-machine rules, and record CPU per line for both.
+
+Stop: a regression over 5% is a stop for the maintainer.
+
+Done in part (2026-12-21). The callgrind instruction counts compare the branch with `main` at
+`60bc2fd2`. The driver is `/tmp/opencode/irdrv199`, with its base at `/tmp/opencode/base0134`.
+Each mode is three passes through `handle_incoming_data`, the parser or the pump:
+
+| Mode            | `main`     | Branch     | Change  |
+| --------------- | ---------- | ---------- | ------- |
+| `ascii`         | 3,637,298  | 3,642,543  | +0.144% |
+| `pty_read`      | 3,674,733  | 3,680,042  | +0.144% |
+| `reply`         | 5,245,609  | 5,247,416  | +0.034% |
+| `sgr`           | 6,744,631  | 6,749,866  | +0.078% |
+| `osc`           | 34,469,354 | 34,473,089 | +0.011% |
+| `text_lines`    | 3,937,431  | 3,942,694  | +0.134% |
+| `cjk`           | 9,900,515  | 9,905,750  | +0.053% |
+| `emoji`         | 10,544,578 | 10,549,823 | +0.050% |
+| `default_modes` | 68,128,360 | 68,133,605 | +0.008% |
+| `parse`         | 2,134,142  | 2,139,447  | +0.249% |
+| `pump_idle_emu` | 4,021,446  | 4,026,655  | +0.130% |
+
+Every mode moves by the same 1.8k–5.3k instructions, a fixed cost outside the measured paths
+(no code on those paths changed). All are well under the 2% threshold. The reader thread's added
+cost is the `poll` system call, which callgrind does not count; 199.1 timed it at 0.46–0.52 µs
+per read. The desktop `flood` run is on the maintainer's checklist (R199.5, as amended).
+
+#### 199.8 — Documents, changelog, fuzz decision
+
+Scope: `Documents/DESIGN_DECISIONS.md` ("Pane Close and Child Hang-Up (Task 197)"), a new
+`changelog.d/` fragment, this plan section.
+
+What:
+
+- Correct the Task 197 section, whose second paragraph no longer holds. Add: the reader is
+  woken and the line is hung up before the signals; the self-pipe and `select` on macOS; the
+  fallback; the macOS kqueue wait. Add the rulings on Q199.1–Q199.4.
+- Add a changelog fragment (`freminal-changelog`): closing a pane now hangs up its terminal, so
+  a background job that ignores `SIGHUP` gets end of file or an I/O error instead of keeping a
+  working terminal, and no thread is left waiting on it. Also: no error is logged when a pane
+  closes or holds after its program exits while a background job is still writing.
+- Fuzz decision, for the Done note and the PR: no fuzzing is needed. No byte from the
+  terminal decides when the reader is woken or how the line is closed, and the reader forwards
+  output unchanged.
+
+Verification: `cargo xtask lint-markdown`, `cargo xtask changelog check`.
+
+Stop: report and await review.
+
+Done (2026-12-21). `DESIGN_DECISIONS.md`: the Task 197 section's paragraph on the watcher and
+the drain is corrected, and there is a new section, "Wakeable PTY Reader and a Real Hangup
+(Task 199)". The changelog fragment is `changelog.d/pane-close-hangs-up-terminal.toml`
+(`fixed`, `tabs-and-panes`, Linux and macOS). Fuzz decision: no fuzzing is needed. No byte from
+the terminal decides when the reader is woken or how the line is closed, and the reader
+forwards output unchanged.
+
+**Cleanup entries.**
+
+- **199.C1 — A held pane drops its read receiver without flagging it.** *Surface:* the two
+  `PaneExitPolicy::Hold` branches in `spawn_pty_consumer_thread` (`freminal/src/gui/pty.rs`).
+  *Impact:* an `error!` "Failed to send data to terminal" when a background job writes after
+  the child exits. The reader then stops reading, and the job blocks once the buffer fills,
+  until the pane closes. *Fix:* 199.5, per Q199.4. *Verification:* the `Hold` harness test in
+  199.5. *Scheduled:* this task, 199.5. *Done:* fixed in 199.5.
+- **199.C2 — A concurrent fork delays the hangup, and one test assumed it could not.**
+  *Surface:* `closing_a_pane_hangs_up_a_job_that_ignores_sighup` (`io/pane_teardown.rs`), plus
+  the "last close" wording in `reader_wake.rs` and `DESIGN_DECISIONS.md`. *Impact:* the test
+  failed once in `nix build .#freminal`, with `wrote eof`. `cargo test` runs tests as threads of
+  one process, and a child forked by another test holds a copy of every descriptor, this pane's
+  master included, until it execs. So the master's drop was not the last close, freminal's
+  signals ended `sleep` first, and the job's write landed before the hangup. Production has the
+  same window when another pane spawns at that moment. The hangup is then late by one
+  fork-to-exec, which is harmless. *Fix:* the job reads first, which blocks until the hangup and
+  then returns end of file, and writes after. State the window where the docs say "last close".
+  *Verification:* the test, 60 runs, and `nix build .#freminal`. *Scheduled:* this task.
+  *Done:* the job reads `<&1` (the slave; a background job's stdin is `/dev/null`), then
+  writes. 40 in-process runs of the emulator lib were clean.
+- **199.C3 — The drain after a child's exit has no total bound (pre-existing).** *Surface:* the
+  `recv(child_exit)` branch of `spawn_pty_consumer_thread` (`freminal/src/gui/pty.rs`).
+  *Impact:* the drain ends only after 200 ms without output. A background job that writes more
+  often than that keeps the consumer draining forever. It never reaches the exit policy or the
+  new `reader_shutdown` store, so the pane neither closes nor holds. *Fix:* end the drain after
+  200 ms without output or 1 s in total, whichever comes first. *Verification:* a harness test
+  that keeps sending output after the child's exit and expects `PaneDeath` before the
+  deadline. *Scheduled:* this task. *Done:* `drain_after_child_exit`; both tests timed out
+  before the fix.
+- **199.C4 — Review: documentation accuracy.** *Surface:* the changelog fragment,
+  `pane_teardown.rs` and `reader_wake.rs` docs, `DESIGN_DECISIONS.md`, `ATTRIBUTIONS.md`,
+  `gui/pty.rs`. *Fix:*
+  - `nohup` redirects a terminal's standard streams, so it is not an example: say "a job that
+    ignores `SIGHUP` and still has the terminal open" (R1).
+  - POSIX requires only the `SIGHUP`. End of file and `EIO` are the modem-disconnect rules,
+    which Linux and XNU apply to a master close (R4).
+  - XNU refuses to attach `EVFILT_PROC` to an exited process, so the answer is `ESRCH`, never an
+    immediate `NOTE_EXIT`. State that the wait's correctness rests on this, and what a hang
+    would cost (R6).
+  - `filedescriptor` rejects a descriptor at or above `FD_SETSIZE` before `select` (R8).
+  - The module doc should say the kernel now signals on the close and freminal repeats the
+    signals (R8).
+  - The read-closed branches' comment: the store has no effect there (R10).
+  - `ATTRIBUTIONS.md` portable-pty 0.11.0 (R3).
+  - A pid-reuse note on `JobGuard` (R13).
+
+  *Verification:* lint-markdown, check-docs, changelog check. *Scheduled:* this task. *Done.*
+- **199.C5 — The reader's descriptor drop order on every exit (R7).** *Surface:* the reader
+  thread in `io/pty.rs`. *Impact:* only the `Woken` path drops the reader before the wake. On
+  the other returns, closure capture order decides. *Fix:* one owner whose `Drop` releases the
+  reader before the wake. *Verification:* a unit test of the drop order. *Scheduled:* this task.
+  *Done:* `ReaderOwner`, field order, with tests for a normal end and a panic.
+- **199.C6 — Review: test robustness (R9, R12).** *Surface:* `reader_wake.rs` and
+  `pane_teardown.rs` tests, and `PtyReader::as_fd`. *Fix:*
+  - `stop_returns_only_after_the_reader_half_is_dropped` becomes deterministic.
+  - The lock test runs on a helper thread under `DEADLINE`.
+  - The orphaned `sleep 60` is reaped.
+  - `touch` paths are quoted.
+  - `PtyReader::as_fd` is renamed `wait_fd`, so it no longer shadows `AsFd::as_fd`.
+
+  *Verification:* the tests, check-windows, check-macos. *Scheduled:* this task. *Done.*
+- **199.C7 — The foreground group after the kernel's own hangup (R5).** *Surface:*
+  `ChildTeardown::hang_up` (`pane_teardown.rs`). *Impact:* the line close sends the kernel's
+  `SIGHUP` to the leader. A leader that exits and is reaped before `signal_and_wait` skips
+  freminal's foreground-group signal. The job then relies on the kernel signalling the old
+  foreground group at the leader's exit (Linux `disassociate_ctty`). Signalling a group after
+  the leader is reaped is rejected: its id can be reused, which is what Task 197 prevents.
+  *Fix:* document that reliance in `hang_up`. Add a real-PTY test where the leader exits on
+  the hangup and a foreground job in its own group, with a `HUP` trap, records the signal.
+  *Verification:* that test on Linux and in `nix build`; macOS CI. *Scheduled:* this task.
+  *Done:* the test uses `set -m`. Because the kernel and freminal can both signal the job, it
+  accepts one or more reports. It cannot force the "reaped first" order without changing
+  `hang_up`, so it proves the job is hung up either way.
+- **199.C8 — Second review round.** *Surface:* the fixes in `b36f77fd`. *Fix:*
+  - S1: the C7 test's trap can run twice. A second run then blocks forever opening the report
+    FIFO. Make `trap '' HUP` the trap's first command, assert exactly `"hup"`, and have the
+    guard kill the job's process group.
+  - S2: the 1 s cap can drop queued output from a held pane, so the last lines go missing above
+    `[process exited]`. Apply the reads already queued when the drain starts with no time
+    limit; the idle and total bounds apply only to later reads. Add a harness test with a
+    large backlog whose last read must reach the emulator.
+  - S3: the reason given for skipping the signals is wrong. freminal sends nothing once the
+    child is reaped. The foreground group is signalled only together with an unreaped child.
+    The reliance on the kernel is checked on Linux, and on macOS only by the C7 test on CI.
+  - S4: a changelog sentence for the bounded drain.
+  - N1: `ReaderOwner`'s fields become private, behind an accessor.
+  - N2: the stop test's wording ("very likely within it").
+  - N3: a note on the own-group spawn.
+  - N4: `SIGCONT` is Linux, not POSIX.
+  - N5: the macOS CI coverage is pending, not done.
+
+  *Verification:* the tests, 40 in-process runs of the emulator lib, and the full gates.
+  *Scheduled:* this task. *Done:* the trap is an `onhup` function whose first command is
+  `trap '' HUP`. The drain applies the `rx.len()` reads queued at its start, then the bounds.
+  The unit test failed on the old drain (34 of 50 applied). The harness backlog test passes
+  either way and stays as an end-to-end check.
+- **199.C9 — Two real-PTY tests fail on macOS CI (PR #693).** *Surface:*
+  `closing_a_pane_hangs_up_a_job_that_ignores_sighup` gave `xeof failed`, and
+  `a_job_still_writing_after_its_child_exits_is_hung_up_when_the_pane_closes` gave `bgended`.
+  *Cause:* the test scripts, not the product. A shell's `printf` builtin writes through stdio
+  (bash 3.2 and 5.3 `builtins/printf.def`: on a failed `fflush` only `clearerr`). Apple's libc
+  `__sflush` (`stdio/FreeBSD/fflush.c`) keeps the bytes it failed to write in the buffer.
+  glibc's `new_do_write` resets the buffer whatever was written. So on macOS the job's failed
+  terminal write (`x`, `bg`) was flushed into the report by its next `printf`. The failures
+  themselves prove the hang-up works: `w=failed`, and the write loop ended. *Fix:* each
+  terminal write runs in a subshell, which owns its own buffer. The assertions are unchanged.
+  *Verification:* the tests on Linux (bash 5.3, and busybox in `nix build`), check-macos, and
+  macOS CI after the push. *Scheduled:* this task. *Done.*
+- **199.C10 — CodeRabbit on PR #693.** *Fix:*
+  - (a) `DESIGN_DECISIONS.md` records the premise without the schedule ("pending the first
+    macOS CI run" goes).
+  - (b) The Task 197 section's "at once" points to the Task 199 order.
+  - (c) The `pipe_io` doc and `freminal-bench-table`: the difference between the IDs is four
+    waits, so divide it by `CHUNKS`.
+  - (d) Leader-exit kernels compared:
+    - On a pty hangup, Linux records `tty_old_pgrp` (`tty_signal_session_leader`), and the
+      leader's exit sends it `SIGHUP` and `SIGCONT` (`disassociate_ctty`).
+    - XNU's `proc_exit` sends the foreground group only `SIGHUP`, because `ttymodem` keeps
+      `t_session`. `SIGCONT` comes only from `orphanpg`, for an orphaned group with a stopped
+      member.
+    - So on macOS a stopped foreground group that is not orphaned stayed stopped when the
+      leader was reaped before the signals. 199's order made that likely.
+    - The `Reaped` guard protects the child's pid, not the group. XNU never allocates a pid in
+      use as a pgid, and Linux keeps a group's `struct pid` while it has members.
+    - The fix: the foreground group (when it is not the child's own) gets `SIGHUP` and
+      `SIGCONT` even after a reap; only the signals aimed at the child's pid are skipped.
+
+  *Verification:* a test that reaps the child inside `close_line` and expects a stopped
+  foreground group to be continued and hung up; check-macos. *Scheduled:* this task.
+  *Done:* `send_foreground_hangup` and `send_child_hangup`. The new test failed at `DEADLINE`
+  on `d4a29303`.
+- **199.C11 — The foreground-group test lost its report under load (PR #693, Nix package
+  ubuntu-latest).**
+  - *Surface:* `a_foreground_job_is_hung_up_when_the_session_leader_exits_on_the_kernels_hangup`.
+  - *Reproduction:* busybox 1.37 bound as `/bin/sh` with bubblewrap, stress-ng on every core,
+    and the `pane_close_tests` module in process. 4–12 failures per 100 runs.
+  - *Cause:* the test, not the product. In every failure the job's `SIGHUP` trap ran: the
+    signal arrived. The trap's `printf hup > report` then failed with `can't create …:
+    Interrupted system call`. The same group `SIGHUP` ends the job's `sleep`, and its `SIGCHLD`
+    interrupted the trap's blocking FIFO `open()` before the test's reader had opened. busybox
+    ash installs its handlers with `sa_flags = 0` (`shell/ash.c:3800`), always handles
+    `SIGCHLD` (14512), and raises on any failed redirect `open()` with no retry (5577). The
+    logs also showed the trap running twice when the second signal was already pending.
+  - *Fix:* the test opens the FIFO's read end first (`O_NONBLOCK`, then blocking). The job
+    opens the write end once, before `armed`. The trap only writes to that descriptor, a flag
+    makes it report once, and `sleep` runs without the descriptor. The assertion stays exact
+    (`"hup"`). The other FIFO tests have no child to send `SIGCHLD` while they open, so they
+    are unaffected.
+  - *Verification:* after the fix, 500 of 500 runs passed under the same load with busybox,
+    and 100 of 100 with bash. *Scheduled:* this task. *Done.*
 
 ---
 
@@ -2454,6 +3770,8 @@ All as recommended below; logged for the maintainer's review.
 - **R213.4:** IL and DL on the bottom row clear it with the fill of the path they take
   (Q213.4).
 - **R213.5:** 213.C1 is fixed in this task, as 213.4 (Q213.5).
+- **R213.6 (orchestrator, 2026-12-22):** 213.C10, the fuzz oracle rule for a refused block, is
+  scheduled to Task 193.
 
 ### Questions for the maintainer (Task 213)
 
@@ -2809,8 +4127,9 @@ the landing prediction and the advance, so the widen lands at the left margin as
   - **Scope of fix:** `copy_margin_columns` and its callers in `scroll.rs`; no behaviour change.
   - **Approach:** move the cells of each row in place (a slice rotate or a copy within the
     row) instead of collecting them, keeping the straddler and placement handling.
-  - **Verification:** `su_m`, `sd_m`, `il_m`, `dl_m`, `lf_full_m` Ir and
-    `bench_region_scroll_declrmm`; the existing confinement tests unchanged.
+  - **Verification:** `su_m`, `sd_m`, `il_m`, `dl_m`, `lf_full_mi` Ir (the line feed inside the
+    margins; since 213.8 `lf_full_m` starts outside them and does not scroll, so it is only a
+    control) and `bench_region_scroll_declrmm`; the existing confinement tests unchanged.
   - **Scheduling:** a performance item outside this correctness task: `FUTURE_PLANS.md`
     B.40 (added on this branch, 2026-12-22, at the orchestrator's direction), with the
     measured numbers, trigger and scope.
@@ -2901,6 +4220,48 @@ the landing prediction and the advance, so the widen lands at the left margin as
     panics without the fix; `fuzz-replay`.
   - **Status:** fixed on this branch (2026-12-22). Off the benchmarked paths (a `#[cold]`
     function reached only on a resize of a buffer holding a block), so no Ir re-check.
+- **213.C9 — a text-sizing block refused after its wrap has already changed the screen.**
+  - **Surface:** PR #695 review. `fit_block_top` ran `advance_row_for_wrap` (which scrolls the
+    margin columns, moves the cursor, re-joins or pushes a row) and only then
+    `make_room_below` checked the block's rows for a DECDWL/DECDHL row; a refusal there left
+    the wrap's changes in place. The pre-wrap check looked at the landing row only.
+  - **Impact:** a block that freminal ignores (`osc-66`: "a scaled block on a double-width line
+    is ignored"; kitty's text-sizing spec discards a block that cannot be drawn) still scrolled
+    the margin columns or moved the cursor and cleared its pending wrap. Two forms: the wrap
+    at the bottom of a region confined by narrower margins, with a double-size row above the
+    landing row (introduced by this task's 213.3/213.4: on `main` the same streams place the
+    block); and a wrap from above the bottom margin onto a row with a double-size row below it,
+    with or without margins (on `main` since Task 104).
+  - **Scope of fix:** `freminal-buffer/src/buffer/multicell/mod.rs`.
+  - **Approach:** the refusal decision (`rows` above the region's height, or any row the block
+    ends on being double size) moves out of `make_room_below` into the read-only
+    `block_verdict_at`, which `make_room_below` and `fit_block_top` call; `fit_block_top` asks
+    it for the landing row before the wrap. No wrap branch changes a row width, so the verdict
+    is the same before and after the wrap; a wrap onto a fresh row cannot be refused. Refusal
+    semantics are unchanged. `push_missing_insert_row` was checked for the same order problem
+    and cannot precede a refusal: without a wrap the cursor row always exists, and a wrap's
+    landing row is now checked first.
+  - **Verification:** three tests in `multicell/scroll_room_tests.rs` (the reported 20×6 case,
+    the partial-region case, the no-margins case), each comparing every row's cells, width,
+    origin and join, the cursor and the pending wrap before and after, each failing first; two
+    guards (no double-size row: the block wraps and is placed); seed
+    `fuzz/seeds/multicell_ops/block_refused_after_confined_wrap`; `fuzz-replay`.
+  - **Status:** fixed on this branch (2026-12-22). The block path is not on a benchmarked text
+    or wrap path, so no Ir re-check.
+- **213.C10 — no fuzz oracle notices a refused block that changed the screen.**
+  - **Surface:** checking 213.C9's fuzz reach. `multicell_ops` generates every ingredient
+    (DECLRMM, margins, DECSTBM, DECDWL, DECAWM, text, tall blocks) but its oracle checks
+    structure only, so 213.C9 passed it; `terminal_state` has the same gap.
+  - **Impact:** a regression of 213.C9's kind is found only by the unit tests.
+  - **Scope of fix:** the `multicell_ops` oracle (`fuzz/src/multicell_ops/`): after a block
+    operation that draws no block cell, the screen, cursor and wrap state equal those before
+    it.
+  - **Approach:** snapshot before each block op; compare when the op placed nothing. Needs care
+    where a block legitimately skips past another block before it is discarded (the skip moves
+    the cursor), so the rule may apply only to a block discarded by its first fit.
+  - **Verification:** the rule fails on the 213.C9 seed with the fix reverted; `fuzz-replay`;
+    a 300 s run.
+  - **Status:** scheduled to Task 193 (R213.6, 2026-12-22); listed in its stub's scope.
 
 ### Cross-lane notes (Task 213)
 
@@ -2974,6 +4335,314 @@ resize.
 **Verification.** Tests that a scrolled-back view stays on the same logical row through output,
 through eviction, and through a width-changing resize followed by output; a manual check in a
 real bash and zsh at a prompt (needs the desktop).
+
+Decomposed at activation.
+
+---
+
+## Task 216 — Website: Hide a Nightly Older Than the Release (v0.13.4; complete 2026-12-22)
+
+**Goal.** The website never pairs a release with a nightly built before it. Added on 2026-12-22
+(maintainer). Lane F, after Tasks 208–210; not prioritised.
+
+**Evidence.** The v0.13.3 release notified the website at 23:08 UTC on 2026-12-21. The image
+built from that sync paired stable v0.13.3 with `nightly-20261221` (version `0.13.3-beta.1`),
+which was built before the release:
+
+- the changelog page's "Unreleased" section, rendered from the nightly's `changelog.json`
+  `unreleased` list (`src/data/changelog.ts` in the website), listed every entry v0.13.3 had
+  just shipped;
+- the nightly download section (`ChannelDownloads.astro`) linked a build older than the release.
+
+The data from both channels is correct; the website's pairing of them is wrong. It stays wrong
+until the next nightly sync, and it happens on every release.
+
+**Proposed approach.** In the website's data loader, treat the nightly channel as absent when
+its manifest `version` is not newer than the stable manifest's under semver precedence
+(`0.13.3-beta.1` < `0.13.3`; `0.13.4-beta.1` > `0.13.3`). The site already renders correctly
+with no nightly data (it ran that way before the first nightly), so the "Unreleased" section,
+the nightly download link and the `/nightly/` pages disappear together. They return with the
+first nightly after the post-release beta bump (`freminal-release`).
+
+**Scope.** The website repository (`fredsystems/freminal-website`) only: no freminal change and
+no `site-data` schema change.
+
+**Open questions (decide at activation).**
+
+- Whether `/nightly/` URLs redirect to their stable pages while the nightly is hidden, rather
+  than returning 404.
+- Whether the changelog shows a line such as "No changes since v0.13.3" instead of omitting
+  the section.
+
+**Verification.** Tests in the website for a nightly older than, equal to and newer than stable,
+and for no stable data. A build with stable v0.13.3 and `nightly-20261221` shows no "Unreleased"
+section and no nightly link; with `nightly-20261222` both are present.
+
+**Done (2026-12-22).** Implemented in the website repository, fredsystems/freminal-website PR #10
+(merge `a824a598`); no freminal change.
+
+---
+
+## Task 217 — Nightly Fuzz Keeps Crash Details (stub, v0.13.4)
+
+**Goal.** Every crash the nightly fuzz run finds arrives with its panic message and backtrace.
+Added on 2026-12-22 (maintainer). Lane F, first.
+
+**Evidence (issue #690).** The nightly of 2026-12-22 fuzzed `main` at `60bc2fd2`. The
+`terminal_state` target reported two crashes: the run's crash counter went 0, 1, 2, and the
+log shows two `ERROR: libFuzzer: deadly signal` lines. The cause is lost:
+
+- **No backtrace.** `xtask fuzz` in keep-going mode passes `-fork=N -ignore_crashes=1`
+  (`xtask/src/fuzz/args.rs`). In fork mode each worker's output, panic and backtrace included,
+  goes to the worker's own temporary directory, which the workflow
+  (`.github/workflows/fuzz-nightly.yml`) never collects. The parent log has only the bare
+  signal line. Reproduced locally: a known crash run with the nightly's flags writes the input
+  but no backtrace to the parent's output.
+- **The crashes were real and deterministic.** Both inputs crash `main` at `a7fccad7` and
+  `v0.13.3` on a `debug_assert!` in `cells_vec_mut`, fixed as 213.C8.
+
+**Ruling (maintainer, 2026-12-22).** The earlier triage's clean replays were wrong, and a saved
+backtrace would have identified the crash at once. The process-global-counters theory is
+withdrawn, and with it the "make inputs independent" step; the task keeps the per-worker crash
+logs and the replay of new findings.
+
+**Proposed approach.**
+
+1. **Collect worker output.** Give each fork worker's output a collected location, or run the
+   workers so their output reaches the job log. Upload it with the findings artifact.
+2. **Replay new findings immediately.** After the run, replay each new finding in stop mode
+   (no fork) and put the panic and backtrace in the findings issue. When a replay does not
+   crash, say so in the issue.
+
+**Open questions (decide at activation).**
+
+- Whether the replay step runs in the nightly job, or as a job triggered by its findings.
+
+**Verification.** A deliberately crashing test target, run with the nightly's flags in CI or
+locally, produces an issue body containing the panic message and a backtrace. A finding whose
+replay does not crash is reported as not reproducing.
+
+Decomposed at activation.
+
+---
+
+## Task 218 — Shell Tests Isolated From the Host's /etc (v0.13.4; activated 2026-12-22)
+
+**Goal.** Every test that starts a real bash, zsh or fish gets the same result whatever the
+build host's system startup files (`/etc/bashrc`, `/etc/profile`, `/etc/zshenv`,
+`/etc/fish/...`) do. Test infrastructure only: no product change, no changelog fragment (the
+PR carries `no-changelog`). Approved by the maintainer on 2026-12-22; Lane F, after 217.
+
+**Evidence.** fredsystems/nixos PR #3426 bumps the freminal flake input to `a7fccad7`. Its
+Darwin CI builds the freminal package with `doCheck` on two self-hosted nix-darwin Macs, and
+on both, in both attempts, `marker_tests::bash_underscore_command_gets_c_and_its_exit_status`
+fails: `bash: _build: command not found`, `D;127` instead of `D;3`. It passes in freminal's own
+CI, `Nix package macos-latest` included.
+
+**Root cause (confirmed).**
+
+1. nixpkgs builds bash with `SYS_BASHRC="/etc/bashrc"`. An interactive bash started with
+   `--rcfile` reads `/etc/bashrc` first (strace of nixpkgs bash 5.3: `/etc/bashrc`, then the
+   rcfile). The file is the compile-time `SYS_BASHRC` build option, which the upstream manual
+   does not document (`/etc/bash.bashrc` on Debian); bash skips it under `--norc`, in POSIX
+   mode, and when invoked as `sh`.
+2. Nix builds on macOS have no filesystem sandbox by default, so the host's `/etc` is visible.
+3. nix-darwin's `/etc/bashrc` sources its set-environment, which assigns `PATH`, dropping the
+   `<tmp>/bin` that `run_interactive_bash` prepended through the environment.
+4. GitHub's macOS image has Apple's `/etc/bashrc`, which leaves `PATH` alone; Linux builds are
+   sandboxed and have no host `/etc`.
+5. The other marker tests run builtins (`false`), which need no `PATH`.
+
+**Reproduced on Linux (activation, 2026-12-22).** NixOS's `/etc/bashrc` and `/etc/zshenv`
+source set-environment only when `__NIXOS_SET_ENVIRONMENT_DONE` (and `__ETC_PROFILE_DONE`) are
+unset; a desktop session sets them, a build does not. Running
+`env -u __NIXOS_SET_ENVIRONMENT_DONE -u __ETC_PROFILE_DONE -u __ETC_BASHRC_SOURCED -u
+__ETC_ZSHENV_SOURCED cargo nextest run -p freminal shell_integration` on `39a4d1f0` fails the
+same bash test with the same output, **and six zsh `sudo_wrapper_tests`** (the fake `sudo` on
+`PATH` is lost): `zsh_scan_is_independent_of_ksh_arrays`, `commands_get_preserve_env`,
+`edit_invocations_are_left_unchanged`, `feature_list_is_matched_by_whole_item`,
+`feature_absent_leaves_sudo_alone`, `no_terminfo_means_no_wrapper`. They pass on the nix-darwin
+builders only because the package build has no zsh (skipped); a nix-darwin developer running
+`cargo xtask test` would hit them. zsh reads `/etc/zshenv` even under `-f` (zsh manual,
+"Startup/Shutdown Files": "Commands are first read from /etc/zshenv; this cannot be
+overridden"; `NO_RCS` and `NO_GLOBAL_RCS` act only on the files after it).
+
+### Audit (2026-12-22; final against `68871e8e`)
+
+| Test (helper)                                    | Startup files it reads                        | Depends on                      | Fix                              |
+| ------------------------------------------------ | --------------------------------------------- | ------------------------------- | -------------------------------- |
+| `marker_tests` bash, `run_interactive_bash`      | system bashrc (`SYS_BASHRC`), then `--rcfile` | `PATH` (`_build`), prompt state | rcfile sets `PATH`, resets state |
+| `marker_tests` bash, `run_shell`, `bash_has_ps0` | `$BASH_ENV` only (`--norc -c`), removed       | builtins only                   | none                             |
+| `marker_tests` zsh, `run_shell`                  | global zshenv (`-f -c`)                       | builtins and functions only     | none; comment says why           |
+| `marker_tests` fish, `run_shell`                 | none (`--no-config`)                          | builtins only                   | none                             |
+| `sudo_wrapper_tests` bash, `run_sudo_with_host`  | `$BASH_ENV` only, now removed                 | `PATH` (fake `sudo`)            | env isolation, `PATH` in `-c`    |
+| `sudo_wrapper_tests` zsh, `run_sudo_with_host`   | global zshenv (`-f -c`)                       | `PATH` (fake `sudo`)            | `PATH` set first in `-c`         |
+| `sudo_wrapper_tests` fish, `run_sudo_with_host`  | none (`--no-config`)                          | `PATH` (fake `sudo`)            | `PATH` set first (uniformity)    |
+| `pty.rs` `run_terminal` tests (`shell: None`)    | none: they run `/bin/sh -c`, non-interactive  | inherited `PATH` for coreutils  | none                             |
+| `pane_teardown.rs` `/bin/sh -c` panes            | none                                          | —                               | none                             |
+| `pane_teardown.rs` `bash --norc --noprofile -i`  | none                                          | the test's own typed prompt     | none                             |
+
+zsh options a global zshenv sets (for example `KSH_ARRAYS`, `NO_UNSET`) persist under `-f`. The
+integration's functions run under `emulate -L zsh`, and no zsh test today depends on an option
+its top-level `setopt PROMPT_SUBST` line could meet; a test that does must reset it in its `-c`
+command, as the sudo helper does for `PATH`.
+
+**Maintainer ruling.**
+
+- **R218.1 — freminal's injected bash reads no system startup file (product).** freminal
+  starts bash as `bash --posix` with `ENV=freminal-init.bash` (`pty.rs`, around line 857). In
+  POSIX mode an interactive bash reads only `$ENV` (bash manual, "Bash Startup Files": "No other
+  startup files are read"). The script then sources `~/.bash_profile` / `~/.bash_login` /
+  `~/.profile` (login) or `~/.bashrc`, but never `/etc/profile` or `/etc/bashrc` /
+  `/etc/bash.bashrc`. strace on activation: `bash --posix -i` and `bash --posix -l -i` with
+  `ENV` set open only the `ENV` file; `bash --rcfile f -i` opens `/etc/bashrc`, `/etc/profile`,
+  `/etc/bashrc`, then `f`. So under freminal, bash users lose whatever their system's
+  interactive init does (on NixOS and nix-darwin: `programs.bash.*` init, completion, the
+  set-environment fallback; on Fedora: `/etc/profile.d` for non-login shells) unless their own
+  dot files source it. zsh (`ZDOTDIR`) and fish (`XDG_DATA_DIRS`) injection keep the system
+  files. Not recorded in `DESIGN_DECISIONS.md`. *Why it blocks this task:* if the script is
+  changed to source the system files itself, the marker tests that source the script would read
+  the host's `/etc/bashrc` inside the integration, after the rcfile's own setup, and 218.1's
+  design (set `PATH` in the rcfile before sourcing) would no longer isolate them. *Options:*
+  (a) keep the behaviour, record it as a decision, and Task 218 proceeds as decomposed below;
+  (b) a product task (Lane E, after 181) makes the script mimic bash's system-file order, and
+  Task 218's helpers gain a way to point that step at a fake system file; (c) (b) first, then
+  218. **Ruled (maintainer, 2026-12-22): (b).** Task 218 proceeds as decomposed, and 218.3's
+  hook is designed so a later task can point the integration's own system-file step at the
+  same fake file. The product change is Task 219 (Lane E, after 181).
+
+### Subtasks (Task 218)
+
+Each subtask: action class IMPLEMENTATION; scope limited to the files named; no product code
+(`shell-integration/`, non-test Rust); verification `cargo xtask test`, `cargo clippy
+--workspace --all-targets --all-features -- -D warnings`, `cargo machete`; stop after
+verification, no commit (the task lead commits).
+
+- **218.1 — `run_interactive_bash` sets `PATH` itself.** *Scope:*
+  `freminal/src/shell_integration/marker_tests.rs`. *Change:* the rcfile assigns `PATH` (the
+  fixture `bin` first, then the test process's `PATH`, quoted) before sourcing the integration,
+  so nothing `/etc/bashrc` did can remove it. `_build` is still found through `PATH`, never by
+  absolute path; no assertion changes. *Deliverable:* the diff and the 218.3 check passing.
+- **218.2 — Audit and fix the other real-shell tests.** *Scope:* `marker_tests.rs`,
+  `sudo_wrapper_tests.rs`, and test modules in `freminal-terminal-emulator/src/io/pty.rs` and
+  `pane_teardown.rs` (test code only). *Change:* finish the table above (the `pty.rs`
+  `shell: None` tests; fish `--no-config` confirmed against fish's documentation). zsh: the
+  `-c` command assigns `PATH` first, since `/etc/zshenv` cannot be skipped (cite the zsh
+  manual). fish: keep `--no-config` and cite fish's documentation. Bash `--norc` helpers need
+  nothing. Any other variable a startup file sets that a test depends on is reset the same
+  way. No assertion changes. *Deliverable:* the completed table in this section and the diff.
+- **218.3 — Regression check that runs in `cargo xtask test`.** *Scope:* the two test modules
+  above. *Mechanism (R218.1):* the helpers take a host-startup snippet, written to a file under
+  the test's temporary directory (one fake system file per shell) and sourced where the host's
+  file runs; the path is exposed so Task 219 can hand the same file to the integration's
+  system-file step. It runs: the first lines of the bash rcfile (where `/etc/bashrc` has just finished)
+  and the start of the zsh and fish `-c` command (after `/etc/zshenv`). A test per helper runs
+  a prologue that does what nix-darwin's set-environment does (`PATH` reset to a directory
+  without the fixtures) and asserts the normal result. It fails on `39a4d1f0` (`_build` and the
+  fake `sudo` not found) and passes after 218.1–218.2; it needs no namespace, root or extra
+  tool, so it runs in the Nix build and on every CI platform. A real-`/etc` check was
+  considered: `unshare` and `bwrap` are not in the dev shells (`flake-dev-shell-discipline`),
+  unprivileged user namespaces are restricted on Ubuntu 24.04 runners, and Darwin has none; the
+  NixOS guard reproduction above is host-specific. *Deliverable:* the tests and their recorded
+  failure on the pre-fix code.
+- **218.4 — Record.** *Scope:* this section and Task 145's. A Done note here; in Task 145's
+  section, a line that its test-hermeticity follow-up is Task 218.
+
+### Done (Task 218)
+
+- **218.1–218.3** in `87e94b7a`, review fixes in `68871e8e`. The interactive bash rcfile merges
+  stderr, runs the fake host file, sets `PATH`, then clears `PROMPT_COMMAND`, `PS0`, the DEBUG,
+  ERR and RETURN traps, `nounset`, `errexit`, `functrace`, `errtrace`, `posix`, `extdebug` and
+  aliases. The sudo helper sets `PATH` first in every shell's `-c` command and, like the marker
+  helpers, strips `BASH_ENV`, `ENV`, `POSIXLY_CORRECT`, `SHELLOPTS` and exported `BASH_FUNC_*`
+  functions. The shared helpers live in `freminal/src/shell_integration/test_shells.rs`;
+  `HostStartup::path` gives Task 219 the fake system file's path. `run_shell` has no host hook:
+  its tests run only builtins (see the table).
+- **Regression checks** (`bash_underscore_command_is_found_after_the_host_file_resets_path`,
+  `bash_host_prompt_state_does_not_leak_into_the_session`,
+  `wrapper_finds_sudo_after_the_host_file_resets_path`). Each fix reverted on its own makes one
+  fail: `PATH` gives `_build: command not found` / `D;127`; the sudo `PATH` line gives "command
+  not found: sudo" on bash, zsh and fish; each of `PROMPT_COMMAND`, `PS0`, the DEBUG and ERR
+  traps, `nounset`, `errexit` and the aliases shows its leak; `functrace` shows stray `C`
+  markers when both its reset and `shopt -u extdebug` (which also clears it) are removed.
+- **Verification.** The NixOS real-`/etc` reproduction passes (40/40), also with a hostile
+  `BASH_ENV` and an exported `BASH_FUNC_printf%%`; `cargo xtask test` 17884/17884; clippy,
+  `cargo machete`, fmt, `cargo xtask check-macos` and `nix build .#freminal` pass.
+
+### Cleanup entries (Task 218)
+
+- **218.C1 — A user `set -o functrace` (or `extdebug`) before the hooks breaks bash markers
+  (product).** *Surface:* the adversarial review of 218.3. With `functrace` on when the
+  integration installs its DEBUG trap, the trap fires inside functions and `PROMPT_COMMAND`
+  entries and emits stray `C` markers (observed: `C`, `A`, `B`, `D;3`, `C`, …). A user's
+  `~/.bashrc` (sourced by the script before the hooks) is enough. *Impact:* broken command
+  blocks for bash users with `set -T` or `extdebug`. *Approach:* the trap handler ignores
+  calls from inside functions (`FUNCNAME` depth), or the script records and clears `functrace`
+  around its own hooks; decide at activation. *Verification:* a marker test with `set -T` and
+  one with `shopt -s extdebug` before the hooks; the markers match a bare bash's.
+  *Scheduled:* Task 219 (Lane E, the same script's startup), as a subtask added at activation.
+
+### Review findings (Task 218)
+
+- **Spec review (`87e94b7a`).** R1 (system bashrc is a build option, not in the manual), R2
+  (`bash -c` reads `BASH_ENV`), R3 (fish variant hypothetical), R4 (broader reset, visible reset
+  errors), R5 (distro claim), R6 ("global zshenv") fixed in `68871e8e` and this section; R7 (zsh
+  option leakage) recorded under the table above.
+- **Adversarial review (`87e94b7a`).** R1 (sudo helper env isolation) and R5 (`BASH_FUNC_*`)
+  fixed in `68871e8e`; R2 (shell options) fixed there, its `functrace` part recorded as 218.C1;
+  R3 (`run_shell` host hook could not fail) resolved by removing it; R4 (records) this section;
+  R6 (`var_os`) and R7 (empty `PATH` component comment) fixed in `68871e8e`.
+- **Final branch review (`0f58d2c4`).** No blocking or should-fix findings; every earlier
+  disposition re-verified by removing each reset in turn. Nits R1 (POSIX mode in the rcfile
+  comment), R2 (218.C1 verification clause) and R3 (Lane F order wording) fixed in the
+  following commit.
+- **PR #694 review (CodeRabbit 5019473402).** `HostStartup::install` substituted the host-etc
+  directory unquoted, so a space in the temporary path turned the `PATH` reset into a
+  one-command assignment (bash, zsh) or two list items (fish). Fixed in the PR #694 fix round:
+  the directory and the `source` line are quoted per shell (fish's single quotes also escape
+  `\\` and `\'`), with a test using a directory holding a space, a quote and two backslashes;
+  it fails unquoted on all three shells and with bash-style quoting on fish.
+
+**Verification (task).** As above, plus `cargo xtask check-macos` and `nix build .#freminal`
+(the sandboxed test suite); the NixOS guard reproduction passes; a spec review (bash, zsh and
+fish startup-file semantics) and an adversarial review, findings fixed or scheduled as
+`218.C<n>`.
+
+---
+
+## Task 219 — Bash Integration Reads the System Startup Files (stub, v0.13.4)
+
+**Goal.** With shell integration on, bash reads the system interactive and login startup files
+that the same bash would read without freminal.
+
+**Evidence (Task 218 activation, R218.1).** freminal starts bash as `bash --posix` with
+`ENV=freminal-init.bash`. In POSIX mode an interactive bash reads only `$ENV` (bash manual,
+"Bash Startup Files"), and the script sources only the user's dot files. strace of nixpkgs bash
+5.3: `bash --posix -i` and `bash --posix -l -i` with `ENV` set open only the `ENV` file;
+`bash --rcfile f -i` opens `/etc/bashrc`, `/etc/profile` (from NixOS's `/etc/bashrc`), then `f`.
+zsh and fish injection keep the system files.
+
+**Rule.** Determine the files from the bash manual and the distributions' bash builds, under
+the clean-room rule (`freminal-shell-integration`): kitty's and Ghostty's GPL bash scripts are
+not read.
+
+**Open questions (decide at activation).**
+
+- Which files the user's bash itself reads. `SYS_BASHRC` is a compile-time setting and
+  distributions differ: `/etc/bash.bashrc` on Debian, `/etc/bashrc` on Fedora and NixOS, and
+  Fedora's skeleton `~/.bashrc` sources `/etc/bashrc` itself, so it could run twice.
+- Login versus non-login: `/etc/profile` for a login shell, the system bashrc for an
+  interactive non-login one.
+- Avoiding double sourcing, both with dot files that source the system file and with system
+  files that guard themselves.
+
+**Also at activation.** Cleanup entry 218.C1 (a user's `functrace` or `extdebug` breaks the
+bash markers) is added as a subtask: it lives in the same script's startup.
+
+**Depends on.** Task 218's host-startup hook (218.3): the marker tests point the
+integration's system-file step at the fake file, so they stay hermetic. Shell-script edits
+follow `freminal-shell-integration` (all three shells considered, version marker bumped); a
+user-visible change, so a changelog fragment.
 
 Decomposed at activation.
 

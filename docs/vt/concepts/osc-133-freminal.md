@@ -9,34 +9,81 @@ Setup for your shell is covered in the [shell integration
 guide](../../shell-integration.md);
 this page covers how freminal's parser treats the markers once they arrive.
 
-## The `freminal=1;fid=` extension
+## Which markers freminal understands
 
-Freminal extends the `A` (prompt start), `B` (prompt end), `C`
-(pre-execution) and `D` (command finished) markers with a
-`freminal=1;fid=<id>` parameter. A marker without `freminal=1` is silently
-dropped by the parser rather than acted on. This matters when more than one
-shell-integration layer is active at once (for example WezTerm's, Starship's
-or kitty's own): without it, each layer's markers would otherwise produce
-their own, duplicate command blocks. The `fid` value is a per-command
-correlation id that lets a matching `A`/`D` pair be found directly instead of
-by guessing from position in the output. The `P` (prompt property) marker is
-accepted from any emitter and does not require `freminal=1`, since it only
-carries informational metadata.
+Freminal accepts `A` (prompt start), `N` (new command), `B` and `I` (prompt
+end), `C` (output start), `D` (command finished) and `P` (prompt property),
+with the `aid=<id>` option naming a command (at most 128 bytes; a marker with
+a longer or non-UTF-8 `aid` is dropped whole) and, on `D`, an exit code or an
+`err=` option. `L` (fresh line) and kitty's `k` prompt mark are accepted and
+do nothing.
 
-## Input-reporting reset on `D`
+Only an `A` or `N` with no `k` option or `k=i` is a primary prompt. A `k=s`,
+`k=c` or `k=r` prompt (continuation or right-hand) never starts a command
+block.
 
-A `D` marker that closes an open command block — meaning it carries a
-`fid` that matches one still open — resets a set of input-reporting modes
-that a crashed or killed program can otherwise leave on, so garbage does not
-start appearing at the next prompt: mouse tracking and its encoding, focus
-reporting, the kitty keyboard protocol flags (on both the primary and
-alternate screen), `modifyOtherKeys`, in-band resize reporting, and the
-application escape key mode. Bracketed paste, cursor-key mode, keypad mode,
-backarrow-key mode and alternate-scroll mode are left untouched, since
-programs do not normally forget to restore those. This reset is controlled by
-`[shell_integration] reset_input_modes_on_command_end` in the configuration
-(on by default); turning it off means a matching `D` leaves every input mode
-unchanged, so a mode stays set until the program that set it clears it or the
-terminal is fully reset (RIS, `ESC c`, or the Reset Terminal action), which
-still returns them all to their defaults. A `D` with no `freminal=1` tag, an unrecognized
-`fid`, or no matching open block resets nothing.
+## How command blocks are built
+
+A primary prompt opens a command block, identified by the tool that sent it
+and its `aid`. After that:
+
+- A repeated `A` before the command's output has started (a prompt redraw)
+  changes nothing, and neither does a repeated `C`.
+- A `D` closes the innermost open block with the same `aid`, along with every
+  block opened after it; those get no exit code. A `D` with no `aid` closes the
+  innermost open block from a tool other than freminal's own integration,
+  whatever its `aid`. A `D` that matches no open block changes nothing.
+- A `B`, `I` or `C` from another tool with no `aid` acts on the innermost open
+  block from another tool, whatever its `aid`, the same way. With an `aid`, and
+  for freminal's own markers, the block must have the same `aid`.
+- On a `D`, the number after it is the exit code; a missing or non-numeric one
+  gives no code and an unknown status. An `err=` option takes precedence, as
+  the proposal says: empty means success, and any other value means the command
+  failed. A numeric value is shown as the exit code (`err=0` is a failure with
+  code 0) and a non-numeric one (`err=CANCEL`) is a failure with no number.
+- An `A` or `N` that arrives after the output started and before any `D`
+  closes that block with no exit code, so shells that never send `D` still
+  get complete blocks. `N` also closes the innermost open block with the same
+  `aid` first.
+
+## Which tool's markers are used
+
+Freminal's own shell integration sends `aid=freminal-<pid>` on its markers.
+Other tools that mark the prompt, such as fish's built-in markers, kitty's
+integration, Starship or iTerm2-style scripts, send markers without that
+prefix.
+
+- In a pane where freminal's markers have not been seen, the other tool's
+  markers build the command blocks.
+- From the first freminal marker in a pane on, markers from other tools are
+  ignored there, so two integrations cannot produce duplicate blocks. Blocks
+  the other tool left open are removed. This holds for the whole pane, so a
+  shell started inside it stays ignored even when freminal's scripts are not
+  loaded in that shell.
+- A full reset (RIS, `ESC c`, or the Reset Terminal action) forgets this and
+  the pane goes back to using whichever tool marks it next. A soft reset
+  (DECSTR) keeps it.
+
+The older form `freminal=1;fid=<id>` is still accepted and counts as
+freminal's own, but it will stop working in a future release. Scripts you
+maintain should send `aid=freminal-<pid>` instead.
+
+## Input-reporting reset when a command ends
+
+When a command block closes, by `D` or because the next prompt started, freminal
+resets a set of input-reporting modes that a crashed or killed program can
+otherwise leave on, so garbage does not start appearing at the next prompt:
+mouse tracking and its encoding, focus reporting, the kitty keyboard protocol
+flags (on both the primary and alternate screen), `modifyOtherKeys`, in-band
+resize reporting, and the application escape key mode. It also happens when a
+`D` ends a running command whose block has already scrolled out of history.
+Bracketed paste, cursor-key mode, keypad mode, backarrow-key mode and
+alternate-scroll mode are left untouched, since programs do not normally forget
+to restore those. The reset only moves modes back toward their defaults and
+sends nothing to the program.
+
+This applies to whichever tool's markers freminal is currently accepting. It is
+controlled by `[shell_integration] reset_input_modes_on_command_end` in the
+configuration (on by default); turning it off means a mode stays set until the
+program that set it clears it or the terminal is fully reset (RIS, `ESC c`, or
+the Reset Terminal action).

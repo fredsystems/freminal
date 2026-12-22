@@ -197,8 +197,8 @@ tooltip listing the overridden variables.
 
 ## Task 97 — moved to v0.13.2
 
-Moved to `PLAN_VERSION_130_2.md` on 2026-12-12 (maintainer decision). The stub and its open
-questions moved with it.
+Moved to v0.13.2 on 2026-12-12 (maintainer decision) and complete; see `DESIGN_DECISIONS.md`,
+"Tab Width and Overflow (Task 97)".
 
 ---
 

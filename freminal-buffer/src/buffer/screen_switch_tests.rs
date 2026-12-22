@@ -20,6 +20,7 @@ use freminal_common::{
         cursor::StateColors,
         fonts::FontWeight,
         format_tag::FormatTag,
+        ftcs::MarkerKey,
         modes::{declrmm::Declrmm, decom::Decom},
         row_number::RowNumber,
         tchar::TChar,
@@ -815,7 +816,7 @@ fn alternate_marks_are_dropped_on_leave_even_though_the_rows_persist() {
 /// Open a block on the current screen: prompt mark plus a running block.
 fn open_block(buf: &mut Buffer, fid: &str) {
     buf.mark_prompt_row();
-    let _ = buf.start_command_block(None, fid.to_owned());
+    let _ = buf.start_command_block(None, MarkerKey::freminal(fid));
 }
 
 #[test]
@@ -827,9 +828,9 @@ fn leaving_the_alternate_screen_clears_alternate_fields_of_an_older_block() {
     let mut buf = Buffer::new(30, 4);
     open_block(&mut buf, "old");
     open_block(&mut buf, "new");
-    let _ = buf.finish_command_block(Some(0), "new");
+    let _ = buf.finish_command_block(Some(0), &MarkerKey::freminal("new"));
     buf.switch_to_alternate();
-    buf.mark_command_start_row("old");
+    buf.mark_command_start_row(&MarkerKey::freminal("old"));
     assert!(
         buf.command_blocks()[0]
             .command_start_row
@@ -860,7 +861,7 @@ fn marks_of_both_namespaces_are_handled_on_a_clear_and_on_leaving() {
     buf.switch_to_primary();
 
     assert_eq!(buf.command_blocks().len(), 1);
-    assert_eq!(buf.command_blocks()[0].fid, "p");
+    assert_eq!(buf.command_blocks()[0].key, MarkerKey::freminal("p"));
     assert_eq!(buf.prompt_rows().len(), 1);
     assert!(!buf.prompt_rows()[0].is_alternate());
 }

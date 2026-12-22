@@ -470,7 +470,8 @@ pub(in crate::gui) const fn egui_mods_to_binding_mods(m: Modifiers) -> BindingMo
 ///    which is always *after* every completed block, so case 1 never
 ///    matches and this fallback is the path users actually exercise.
 ///
-/// Running blocks (`end_row.is_none()`) and blocks that never saw an OSC
+/// Blocks with no end row (running ones, and ones finished on the alternate
+/// screen) and blocks that never saw an OSC
 /// 133 `C` marker (`command_start_row.is_none()`) are not foldable and
 /// are excluded from both passes.
 ///
@@ -508,8 +509,8 @@ fn find_fold_target(snap: &TerminalSnapshot) -> Option<CommandBlockId> {
 /// command block, if both bounds are present.
 ///
 /// Blocks without an OSC 133 `C` marker (`output_start_row == None`) or
-/// still-running blocks (`end_row == None`) cannot have their output
-/// copied and return `None`.
+/// blocks with no end row (still running, or finished on the alternate screen)
+/// cannot have their output copied and return `None`.
 ///
 /// The bounds are buffer indices of the snapshot whose oldest retained row is
 /// numbered `row_base` (the block stores logical row numbers).
@@ -551,7 +552,7 @@ fn find_block_at_cursor(snap: &TerminalSnapshot) -> Option<&CommandBlock> {
 ///
 /// Used by the right-click "Copy Command Output" menu entry and by
 /// `CopyCommandOutputAtCursor` to map a visible row back to a block.
-/// Running blocks (no `end_row`) and blocks missing
+/// Blocks with no end row (running, or finished on the alternate screen) and blocks missing
 /// `command_start_row` are skipped. If multiple blocks cover the same
 /// row (which should not happen for well-formed OSC 133 streams), the
 /// first match in insertion order wins.
@@ -2321,6 +2322,7 @@ mod fold_target_tests {
     use super::*;
     use freminal_common::buffer_states::command_block::{CommandBlock, CommandBlockId};
     use freminal_common::buffer_states::cursor::CursorPos;
+    use freminal_common::buffer_states::ftcs::MarkerKey;
     use std::sync::Arc;
     use std::time::SystemTime;
 
@@ -2334,7 +2336,7 @@ mod fold_target_tests {
     fn completed(id: u64, prompt: usize, end: usize) -> CommandBlock {
         CommandBlock {
             id: CommandBlockId(id),
-            fid: format!("test-{id}"),
+            key: MarkerKey::freminal(format!("test-{id}")),
             prompt_start_row: rn(prompt),
             command_start_row: Some(rn(prompt)),
             output_start_row: Some(rn(prompt + 1)),
@@ -2344,6 +2346,7 @@ mod fold_target_tests {
             started_at: SystemTime::UNIX_EPOCH,
             executed_at: Some(SystemTime::UNIX_EPOCH),
             finished_at: Some(SystemTime::UNIX_EPOCH),
+            verdict: freminal_common::buffer_states::command_block::FinishVerdict::FromExitCode,
         }
     }
 
@@ -2351,7 +2354,7 @@ mod fold_target_tests {
     fn running(id: u64, prompt: usize) -> CommandBlock {
         CommandBlock {
             id: CommandBlockId(id),
-            fid: format!("test-{id}"),
+            key: MarkerKey::freminal(format!("test-{id}")),
             prompt_start_row: rn(prompt),
             command_start_row: Some(rn(prompt)),
             output_start_row: Some(rn(prompt + 1)),
@@ -2361,6 +2364,7 @@ mod fold_target_tests {
             started_at: SystemTime::UNIX_EPOCH,
             executed_at: None,
             finished_at: None,
+            verdict: freminal_common::buffer_states::command_block::FinishVerdict::FromExitCode,
         }
     }
 
@@ -2648,6 +2652,7 @@ mod scroll_window_tests {
 
     use super::*;
     use freminal_common::buffer_states::command_block::{CommandBlock, CommandBlockId};
+    use freminal_common::buffer_states::ftcs::MarkerKey;
     use std::collections::HashSet;
     use std::sync::Arc;
     use std::time::SystemTime;
@@ -2661,7 +2666,7 @@ mod scroll_window_tests {
     fn completed(id: u64, prompt: usize, end: usize) -> CommandBlock {
         CommandBlock {
             id: CommandBlockId(id),
-            fid: format!("test-{id}"),
+            key: MarkerKey::freminal(format!("test-{id}")),
             prompt_start_row: rn(prompt),
             command_start_row: Some(rn(prompt)),
             output_start_row: Some(rn(prompt + 1)),
@@ -2671,6 +2676,7 @@ mod scroll_window_tests {
             started_at: SystemTime::UNIX_EPOCH,
             executed_at: Some(SystemTime::UNIX_EPOCH),
             finished_at: Some(SystemTime::UNIX_EPOCH),
+            verdict: freminal_common::buffer_states::command_block::FinishVerdict::FromExitCode,
         }
     }
 
@@ -5656,6 +5662,7 @@ mod mouse_report_raw_path_tests {
 mod logical_row_seam_tests {
     use super::*;
     use freminal_common::buffer_states::command_block::CommandBlock;
+    use freminal_common::buffer_states::ftcs::MarkerKey;
     use freminal_common::buffer_states::modes::mouse::{MouseEncoding, MouseTrack};
     use std::time::SystemTime;
 
@@ -5889,7 +5896,7 @@ mod logical_row_seam_tests {
         let mut snap = snapshot_at_base(100);
         snap.command_blocks = std::sync::Arc::from(vec![CommandBlock {
             id: CommandBlockId::next(),
-            fid: "t".to_owned(),
+            key: MarkerKey::freminal("t"),
             prompt_start_row: RowNumber::new(102),
             command_start_row: Some(RowNumber::new(102)),
             output_start_row: Some(RowNumber::new(103)),
@@ -5899,6 +5906,7 @@ mod logical_row_seam_tests {
             started_at: SystemTime::UNIX_EPOCH,
             executed_at: Some(SystemTime::UNIX_EPOCH),
             finished_at: Some(SystemTime::UNIX_EPOCH),
+            verdict: freminal_common::buffer_states::command_block::FinishVerdict::FromExitCode,
         }]);
         let mut vs = ViewState::new();
         let (tx, rx) = crossbeam_channel::unbounded();

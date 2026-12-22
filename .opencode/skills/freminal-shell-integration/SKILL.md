@@ -1,6 +1,6 @@
 ---
 name: freminal-shell-integration
-description: Use ONLY when working in the freminal repository AND editing anything under shell-integration/ (bash/freminal-init.bash, zsh/.zshenv, zsh/freminal-integration, fish/vendor_conf.d/freminal.fish, README.md), freminal/src/shell_integration.rs or its tests, the spawn-time injection in freminal-terminal-emulator/src/io/pty.rs (ENV, ZDOTDIR, XDG_DATA_DIRS, FREMINAL_SHELL_FEATURES, TERM_PROGRAM), the [shell_integration] config section, or the parsing of freminal's OSC 133 / OSC 1338 / OSC 7 emissions. Codifies the version-marker bump, the freminal=1;fid= gate, cross-shell parity and tests, the clean-room rule for third-party shell scripts, the sudo wrapper, and the fail-graceful spawn semantics.
+description: Use ONLY when working in the freminal repository AND editing anything under shell-integration/ (bash/freminal-init.bash, zsh/.zshenv, zsh/freminal-integration, fish/vendor_conf.d/freminal.fish, README.md), freminal/src/shell_integration.rs or its tests, the spawn-time injection in freminal-terminal-emulator/src/io/pty.rs (ENV, ZDOTDIR, XDG_DATA_DIRS, FREMINAL_SHELL_FEATURES, TERM_PROGRAM), the [shell_integration] config section, or the parsing of freminal's OSC 133 / OSC 1338 / OSC 7 emissions. Codifies the version-marker bump, the aid=freminal-<pid> marker identity and per-pane latch, cross-shell parity and tests, the clean-room rule for third-party shell scripts, the sudo wrapper, and the fail-graceful spawn semantics.
 ---
 
 # Freminal: shell integration
@@ -19,15 +19,23 @@ and Fold". This skill is the procedure for changing it.
    `freminal/src/shell_integration.rs` must equal it. The test only checks they agree, not that
    you bumped them, so an edit without a bump passes CI. Bump both for every behavioural edit.
 3. **Keep the emission protocol.** Command-block markers are OSC 133 A/B/C/D carrying
-   `freminal=1` and a per-command `fid=`; freminal ignores untagged OSC 133 by design (other
-   FTCS emitters stay harmless). D is matched to its A by `fid` only, with no "most recent open
-   block" fallback. `HISTFILE` is reported with OSC 1338 after the rc files ran. Changing any of
-   this is a parser change too: update the handler, its tests and the escape-sequence docs
-   (`freminal-escape-sequence-docs`).
+   `aid=freminal-<pid>`: the `freminal-` prefix is what makes the parser treat a marker as
+   freminal's own, and there is no per-command counter. The scripts build the markers once
+   (`__FREMINAL_AID`, the `__FREMINAL_MARK_A` / `__FREMINAL_MARK_B` strings, and the
+   `__freminal_mark_prompt_start` function) and strip any earlier wrap, including the old
+   `freminal=1;fid=` one, before re-wrapping the prompt. freminal does not ignore other
+   emitters' OSC 133: they drive command blocks in a pane until the first `freminal-` marker
+   is seen there (a per-pane latch), after which only freminal's markers act. A `D` closes the
+   innermost open block with its `aid` and every newer one; a foreign `B`, `I`, `C` or `D` with no
+   `aid` acts on the innermost open foreign block instead. The old `freminal=1;fid=<id>`
+   form is still accepted for one release and no script may emit it. `HISTFILE` is reported
+   with OSC 1338 after the rc files ran. Changing any of this is a parser change too: update
+   the handler, its tests and the escape-sequence docs (`freminal-escape-sequence-docs`), and
+   `Documents/DESIGN_DECISIONS.md`, "Shell Integration Architecture".
 4. **Respect the shells' gotchas** already documented in the scripts' comments (bash PS1
-   escaping, `$(...)` capturing the fid counter, bash-preexec under `--posix`, zsh
-   `KSH_ARRAYS` via `emulate -L zsh`, fish `case` globbing). Read the surrounding comments
-   before editing.
+   escaping, markers built once rather than via `$(...)` in `PS1`, bash-preexec under
+   `--posix`, zsh `KSH_ARRAYS` via `emulate -L zsh`, fish `case` globbing). Read the
+   surrounding comments before editing.
 5. **Test every shell.** Script behaviour tests run the real shells against fakes (see
    `freminal/src/shell_integration/sudo_wrapper_tests.rs` for the pattern); missing `zsh` or
    `fish` skips visibly. Generated fixtures name interpreters found on `PATH`, because the Nix
@@ -64,7 +72,10 @@ case table extended in all three shells. Terminfo context is in `freminal-termin
 
 ## When to stop and ask
 
-- A change would accept untagged OSC 133 or kitty-format shell integration (Task 145; a
-  recorded decision would be reversed).
+- A change would alter the latch (foreign markers acting after freminal's own are seen), the
+  `aid=freminal-` identity, or the D / implicit-close rules; they are recorded maintainer
+  decisions in `Documents/DESIGN_DECISIONS.md`.
+- A change would keep the legacy `freminal=1;fid=` form past the release it is scheduled for
+  removal in (the next minor release), or emit it from a script.
 - A fix seems to need code from a GPL script.
 - One shell cannot express the behaviour the others have.

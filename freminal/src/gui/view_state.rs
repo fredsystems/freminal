@@ -1721,8 +1721,8 @@ impl ViewState {
         }
     }
 
-    /// Fold every completed block in `blocks`. Running blocks (those without
-    /// a recorded `end_row`) are skipped.
+    /// Fold every completed block in `blocks`. Blocks with no end row
+    /// (running ones, and ones finished on the alternate screen) are skipped.
     pub fn fold_all<'a, I>(&mut self, blocks: I)
     where
         I: IntoIterator<Item = &'a freminal_common::buffer_states::command_block::CommandBlock>,
@@ -2296,6 +2296,7 @@ mod tests {
     use crate::gui::test_support::natural_widths;
     use freminal_common::buffer_states::cluster_table::ClusterTable;
     use freminal_common::buffer_states::command_block::{CommandBlock, CommandBlockId};
+    use freminal_common::buffer_states::ftcs::MarkerKey;
     use freminal_common::buffer_states::row_number::RowNumber;
 
     fn paste(text: &str, guard_mode: PasteGuardMode) -> PendingPaste {
@@ -2472,7 +2473,7 @@ mod tests {
         cmd_start: Option<usize>,
         end: Option<usize>,
     ) -> CommandBlock {
-        let mut b = CommandBlock::new_running(rn(prompt), None, String::new());
+        let mut b = CommandBlock::new_running(rn(prompt), None, MarkerKey::freminal(""));
         b.id = CommandBlockId(id);
         b.command_start_row = cmd_start.map(rn);
         b.end_row = end.map(rn);

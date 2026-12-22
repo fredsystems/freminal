@@ -1,0 +1,17 @@
+family = "osc"
+mnemonic = "FTCS_FRESH_LINE"
+name = "Fresh Line"
+syntax = "OSC 133 ; L ST"
+status = "stub"
+summary = "Asks the terminal to start a new line unless the cursor is already at the start of one."
+concepts = ["osc-parsing", "osc-133-freminal"]
+description = '''
+Freminal accepts the marker and does nothing with it.
+'''
+
+[gap]
+importance = "low"
+
+[[reference]]
+source = "semantic-prompts"
+section = "Commands"

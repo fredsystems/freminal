@@ -10456,7 +10456,7 @@ mod coverage_gap_tests {
 #[cfg(test)]
 mod resize_smoke {
     use super::*;
-    use freminal_common::buffer_states::tchar::TChar;
+    use freminal_common::buffer_states::{ftcs::MarkerKey, tchar::TChar};
 
     fn t(s: &str) -> Vec<TChar> {
         s.bytes().map(TChar::Ascii).collect()
@@ -10519,18 +10519,18 @@ mod resize_smoke {
         let mut buf = Buffer::new(20, 5);
 
         // Prompt + command on row 0, output starting on row 1.
-        let _id = buf.start_command_block(None, "fid1".to_owned());
+        let _id = buf.start_command_block(None, MarkerKey::freminal("fid1"));
         buf.mark_prompt_row();
         buf.insert_text(&t("prompt$ cmd"));
-        buf.mark_command_start_row("fid1"); // command_start_row = 0
+        buf.mark_command_start_row(&MarkerKey::freminal("fid1")); // command_start_row = 0
         buf.handle_lf(); // cursor -> row 1
-        buf.mark_output_start_row("fid1"); // output_start_row = 1
+        buf.mark_output_start_row(&MarkerKey::freminal("fid1")); // output_start_row = 1
 
         // A long output line that re-wraps differently at a new width.
         buf.insert_text(&t(
             "0123456789012345678901234567890123456789012345678901234567890",
         ));
-        let _ = buf.finish_command_block(Some(0), "fid1"); // end_row = cursor row
+        let _ = buf.finish_command_block(Some(0), &MarkerKey::freminal("fid1")); // end_row = cursor row
 
         let last_content_row_before = buf.rows.len() - 1;
         assert_eq!(
@@ -10557,16 +10557,16 @@ mod resize_smoke {
     // is `output_len` chars wide, starting from a fresh cursor row. Returns the
     // recorded (prompt_start_row, output_start_row, end_row) for assertions.
     fn push_block(buf: &mut Buffer, fid: &str, prompt: &str, output_len: usize) {
-        let _ = buf.start_command_block(None, fid.to_owned());
+        let _ = buf.start_command_block(None, MarkerKey::freminal(fid));
         buf.mark_prompt_row();
         buf.insert_text(&t(prompt));
-        buf.mark_command_start_row(fid);
+        buf.mark_command_start_row(&MarkerKey::freminal(fid));
         buf.handle_lf();
         buf.handle_cr();
-        buf.mark_output_start_row(fid);
+        buf.mark_output_start_row(&MarkerKey::freminal(fid));
         let output: String = "0123456789".chars().cycle().take(output_len).collect();
         buf.insert_text(&t(&output));
-        let _ = buf.finish_command_block(Some(0), fid);
+        let _ = buf.finish_command_block(Some(0), &MarkerKey::freminal(fid));
         buf.handle_lf();
         buf.handle_cr();
     }
@@ -10656,6 +10656,7 @@ mod resize_smoke {
 mod scrollback_compaction_tests {
     use super::*;
     use crate::row::Row;
+    use freminal_common::buffer_states::ftcs::MarkerKey;
 
     fn ascii(c: char) -> TChar {
         TChar::from(c)
@@ -10845,11 +10846,11 @@ mod scrollback_compaction_tests {
         push_numbered_lines(&mut buf, 3);
 
         buf.mark_prompt_row();
-        let _id = buf.start_command_block(None, "fid1".to_owned());
+        let _id = buf.start_command_block(None, MarkerKey::freminal("fid1"));
         buf.insert_text(&text("cmd"));
         buf.handle_lf();
         buf.handle_cr();
-        let _finished = buf.finish_command_block(Some(0), "fid1");
+        let _finished = buf.finish_command_block(Some(0), &MarkerKey::freminal("fid1"));
 
         // Confirm compaction actually engaged before the drain below, so
         // this test exercises the real interaction between compaction and

@@ -11,7 +11,7 @@
 //! reference stays attached to its row across eviction, resize and the
 //! alternate screen, and that numbers are never re-issued.
 
-use freminal_common::buffer_states::{row_number::RowNumber, tchar::TChar};
+use freminal_common::buffer_states::{ftcs::MarkerKey, row_number::RowNumber, tchar::TChar};
 
 use crate::buffer::images::native_size;
 use crate::{
@@ -494,12 +494,12 @@ fn place_image_origin_is_a_number_not_a_post_drain_index() {
 /// command-start and output-start markers on the following rows and finish it.
 fn block(buf: &mut Buffer, fid: &str) {
     buf.mark_prompt_row();
-    let _ = buf.start_command_block(None, fid.to_owned());
+    let _ = buf.start_command_block(None, MarkerKey::freminal(fid));
     line(buf, &format!("{fid}$ cmd"));
-    buf.mark_command_start_row(fid);
-    buf.mark_output_start_row(fid);
+    buf.mark_command_start_row(&MarkerKey::freminal(fid));
+    buf.mark_output_start_row(&MarkerKey::freminal(fid));
     line(buf, &format!("{fid} out"));
-    let _ = buf.finish_command_block(Some(0), fid);
+    let _ = buf.finish_command_block(Some(0), &MarkerKey::freminal(fid));
 }
 
 #[test]
@@ -692,7 +692,7 @@ fn alt_era_marks_are_dropped_when_the_alternate_screen_is_left() {
     buf.switch_to_primary();
 
     assert_eq!(buf.command_blocks().len(), 1, "alt block dropped");
-    assert_eq!(buf.command_blocks()[0].fid, "primary");
+    assert_eq!(buf.command_blocks()[0].key, MarkerKey::freminal("primary"));
     assert_eq!(buf.prompt_rows().len(), 1, "alt prompt mark dropped");
     assert!(!buf.prompt_rows()[0].is_alternate());
 }
@@ -701,13 +701,13 @@ fn alt_era_marks_are_dropped_when_the_alternate_screen_is_left() {
 fn a_block_that_straddles_the_alternate_screen_loses_only_its_alt_fields() {
     let mut buf = Buffer::new(30, 4);
     buf.mark_prompt_row();
-    let _ = buf.start_command_block(None, "straddle".to_owned());
+    let _ = buf.start_command_block(None, MarkerKey::freminal("straddle"));
     line(&mut buf, "straddle$ vim");
-    buf.mark_command_start_row("straddle");
+    buf.mark_command_start_row(&MarkerKey::freminal("straddle"));
 
     buf.enter_fresh_alternate();
-    buf.mark_output_start_row("straddle");
-    let _ = buf.finish_command_block(Some(0), "straddle");
+    buf.mark_output_start_row(&MarkerKey::freminal("straddle"));
+    let _ = buf.finish_command_block(Some(0), &MarkerKey::freminal("straddle"));
     buf.switch_to_primary();
 
     let b = &buf.command_blocks()[0];
@@ -722,13 +722,13 @@ fn a_block_that_straddles_the_alternate_screen_loses_only_its_alt_fields() {
 /// A block whose output is `output_len` digits wide, on a 20-column buffer.
 fn long_block(buf: &mut Buffer, fid: &str, output_len: usize) {
     buf.mark_prompt_row();
-    let _ = buf.start_command_block(None, fid.to_owned());
+    let _ = buf.start_command_block(None, MarkerKey::freminal(fid));
     line(buf, &format!("{fid}$ cmd"));
-    buf.mark_command_start_row(fid);
-    buf.mark_output_start_row(fid);
+    buf.mark_command_start_row(&MarkerKey::freminal(fid));
+    buf.mark_output_start_row(&MarkerKey::freminal(fid));
     let output: String = "0123456789".chars().cycle().take(output_len).collect();
     buf.insert_text(&text(&output));
-    let _ = buf.finish_command_block(Some(0), fid);
+    let _ = buf.finish_command_block(Some(0), &MarkerKey::freminal(fid));
     buf.handle_lf();
     buf.handle_cr();
 }
@@ -1179,7 +1179,7 @@ fn shrinking_the_height_forgets_marks_on_popped_padding_rows() {
     let mut buf = buffer_with_padding_down_to(3);
     // Mark the bottom padding row, then return to the top.
     buf.mark_prompt_row();
-    let _ = buf.start_command_block(None, "gone".to_owned());
+    let _ = buf.start_command_block(None, MarkerKey::freminal("gone"));
     let marked = buf.cursor_row_number();
     buf.set_cursor_pos(Some(0), Some(0));
     assert_eq!(buf.rows().len(), 4, "setup: three padding rows below row 0");
@@ -1211,8 +1211,8 @@ fn shrinking_the_height_forgets_marks_on_popped_padding_rows() {
 fn shrinking_the_height_keeps_marks_on_surviving_rows() {
     let mut buf = Buffer::new(10, 5);
     buf.mark_prompt_row();
-    let _ = buf.start_command_block(None, "kept".to_owned());
-    buf.mark_command_start_row("kept");
+    let _ = buf.start_command_block(None, MarkerKey::freminal("kept"));
+    buf.mark_command_start_row(&MarkerKey::freminal("kept"));
     let kept = buf.cursor_row_number();
     buf.set_cursor_pos(Some(0), Some(3));
     buf.set_cursor_pos(Some(0), Some(0));
@@ -1231,12 +1231,12 @@ fn shrinking_the_height_keeps_marks_on_surviving_rows() {
 fn shrinking_the_height_clamps_a_surviving_blocks_later_boundaries() {
     let mut buf = Buffer::new(10, 5);
     buf.mark_prompt_row();
-    let _ = buf.start_command_block(None, "span".to_owned());
+    let _ = buf.start_command_block(None, MarkerKey::freminal("span"));
     let top = buf.cursor_row_number();
     // Output and the finish land on padding rows further down.
     buf.set_cursor_pos(Some(0), Some(3));
-    buf.mark_output_start_row("span");
-    let _ = buf.finish_command_block(Some(0), "span");
+    buf.mark_output_start_row(&MarkerKey::freminal("span"));
+    let _ = buf.finish_command_block(Some(0), &MarkerKey::freminal("span"));
     buf.set_cursor_pos(Some(0), Some(0));
     assert_eq!(buf.rows().len(), 4, "setup: padding below the marked row");
 

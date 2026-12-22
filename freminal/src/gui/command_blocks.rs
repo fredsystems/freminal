@@ -127,8 +127,9 @@ pub fn gutter_status_for_row(
 
 /// Whether a command block can be folded.
 ///
-/// Only finished blocks (those with an `end_row`) are foldable; a running
-/// block has no defined output range to collapse, so a gutter click on it
+/// Only blocks with an end row are foldable; a running block (or one
+/// finished on the alternate screen, which has none) has no defined output
+/// range to collapse, so a gutter click on it
 /// is a no-op (it still focuses the pane).  This mirrors the
 /// `command_start_row.is_some() && end_row.is_some()` guard used by the
 /// `FoldPreviousCommand` keybinding.
@@ -236,6 +237,7 @@ pub fn format_command_duration(d: Duration) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use freminal_common::buffer_states::ftcs::MarkerKey;
 
     #[test]
     fn sub_second_rounds_up_to_one() {
@@ -386,7 +388,7 @@ mod tests {
         let started = SystemTime::UNIX_EPOCH;
         CommandBlock {
             id: CommandBlockId::next(),
-            fid: "t".to_owned(),
+            key: MarkerKey::freminal("t"),
             prompt_start_row: rn(prompt_start),
             command_start_row: Some(rn(prompt_start)),
             output_start_row: Some(rn(prompt_start + 1)),
@@ -396,6 +398,7 @@ mod tests {
             started_at: started,
             executed_at: Some(started),
             finished_at: Some(started + Duration::from_secs(1)),
+            verdict: freminal_common::buffer_states::command_block::FinishVerdict::FromExitCode,
         }
     }
 
@@ -403,7 +406,7 @@ mod tests {
     fn running_block(prompt_start: usize) -> CommandBlock {
         CommandBlock {
             id: CommandBlockId::next(),
-            fid: "t".to_owned(),
+            key: MarkerKey::freminal("t"),
             prompt_start_row: rn(prompt_start),
             command_start_row: Some(rn(prompt_start)),
             output_start_row: Some(rn(prompt_start + 1)),
@@ -413,6 +416,7 @@ mod tests {
             started_at: SystemTime::UNIX_EPOCH,
             executed_at: None,
             finished_at: None,
+            verdict: freminal_common::buffer_states::command_block::FinishVerdict::FromExitCode,
         }
     }
 

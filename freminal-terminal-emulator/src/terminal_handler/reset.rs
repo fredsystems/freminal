@@ -21,7 +21,7 @@ use freminal_buffer::buffer::Buffer;
 use freminal_common::buffer_states::{
     charset::CharsetState,
     format_tag::FormatTag,
-    ftcs::FtcsState,
+    ftcs::{FtcsState, MarkerKey, ShellIntegrationPresence},
     modes::{
         allow_column_mode_switch::AllowColumnModeSwitch,
         application_escape_key::ApplicationEscapeKey, decanm::Decanm, decawm::Decawm,
@@ -131,15 +131,28 @@ fn clear_stacks(
 }
 
 /// RIS forgets what the shell's OSC 133 markers told the handler: the prompt
-/// phase, the last exit code and the command that was running.
-fn reset_shell_integration_state(
+/// phase, the last exit code, the command that was running and whether
+/// freminal's own shell integration had been seen.
+fn reset_shell_state(
     ftcs_state: &mut FtcsState,
     last_exit_code: &mut Option<i32>,
-    running_command_fid: &mut Option<String>,
+    running_command: &mut Option<MarkerKey>,
+    presence: &mut ShellIntegrationPresence,
 ) {
     *ftcs_state = FtcsState::default();
     *last_exit_code = None;
-    *running_command_fid = None;
+    *running_command = None;
+    *presence = ShellIntegrationPresence::default();
+}
+
+/// RIS turns off the application escape key (`?7727`) and in-band resize
+/// reports (`?2048`); DECSTR keeps both.
+const fn reset_report_toggles(
+    application_escape_key: &mut ApplicationEscapeKey,
+    in_band_resize_enabled: &mut InBandResizeMode,
+) {
+    *application_escape_key = ApplicationEscapeKey::Reset;
+    *in_band_resize_enabled = InBandResizeMode::Reset;
 }
 
 /// The buffer half of DECSTR.  Resets auto-wrap, origin mode, the scroll region and the
@@ -227,7 +240,8 @@ impl TerminalHandler {
             window_commands: _,            // already-emitted events in transit: survives both
             pending_command_events: _,     // already-emitted events in transit: survives both
             last_command_block_closure: _, // one-shot, read in the same output: survives both
-            running_command_fid,
+            running_command,
+            shell_integration_presence: presence,
             last_graphic_char,
             ascii_cell_scratch: _, // reusable buffer, holds no state between chunks: survives both
             current_working_directory: _, // describes the process, not the screen: survives both
@@ -301,7 +315,7 @@ impl TerminalHandler {
                 buffer.full_reset();
                 clear_saved_cursors(saved_decsc);
                 *last_graphic_char = None;
-                reset_shell_integration_state(ftcs_state, last_exit_code, running_command_fid);
+                reset_shell_state(ftcs_state, last_exit_code, running_command, presence);
                 reset_column_mode(allow_column_mode_switch, pre_deccolm_width);
                 // Foreground, background, cursor and selection overrides.
                 color_state.reset_dynamic_all();
@@ -312,16 +326,14 @@ impl TerminalHandler {
                 // longer holds the state they continue. DECSTR keeps it.
                 *kitty_clipboard_write = KittyClipboardWrite::Idle;
                 // Program Status Protocol, "Records and ids": RIS removes every record.
-                program_status.clear_all();
-                // Placement stores of both screens are emptied by `buffer.full_reset()`.
-                *application_escape_key = ApplicationEscapeKey::Reset;
-                *in_band_resize_enabled = InBandResizeMode::Reset;
+                program_status.clear_all(); // placements are emptied by `buffer.full_reset()`
+                reset_report_toggles(application_escape_key, in_band_resize_enabled);
                 reset_sixel(sixel_mode, color_registers, shared_palette);
                 reset_parser_modes(vt52_mode, vt52_saved_charset, vt52_saved_modes, s8c1t_mode);
             }
             // Soft keeps (today's behaviour, no table row): the REP
-            // character, FTCS state, the running command's `fid` (the
-            // shell's command is still running), the colour overrides, ?40, the
+            // character, FTCS state, the running command and the shell-integration
+            // latch (the command is still running), the colour overrides, ?40, the
             // sixel and S8C1T/DECANM state (and with it the pre-VT52
             // charset and modes, which leaving VT52 mode restores; DECSTR
             // is a CSI sequence, which VT52 mode never dispatches, so no

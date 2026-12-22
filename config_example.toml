@@ -436,13 +436,13 @@ limit = 10000
 # Default: true.
 # sudo_preserve_terminfo = true
 
-# When true, a shell-integration command-end marker (OSC 133 D carrying
-# freminal's own `freminal=1;fid=` tag) that closes an open command block turns
-# off the input-reporting modes a crashed or killed program can leave on, so
-# they do not print garbage at the prompt: mouse tracking and encoding, focus
-# reporting (?1004), the kitty keyboard flags on both screens, modifyOtherKeys,
-# in-band resize (?2048) and the application escape key (?7727).  Bracketed
-# paste, DECCKM, keypad mode, DECBKM and alternate scroll are left alone.
+# When true, closing a command block (an OSC 133 D marker, or the next prompt
+# starting) turns off the input-reporting modes a crashed or killed program
+# can leave on, so they do not print garbage at the prompt: mouse tracking and
+# encoding, focus reporting (?1004), the kitty keyboard flags on both screens,
+# modifyOtherKeys, in-band resize (?2048) and the application escape key
+# (?7727).  Bracketed paste, DECCKM, keypad mode, DECBKM and alternate scroll
+# are left alone.
 # Set to false to keep every mode until the program that set it clears it.
 # Does not depend on set_term_program; applies to running panes immediately.
 # Default: true.
@@ -581,7 +581,8 @@ limit = 10000
 # Template for the body of command-finished notifications.  Tokens:
 #   {command}   - the command text (or "Command" if it scrolled away)
 #   {duration}  - human-readable elapsed time (e.g. "3s", "2m15s")
-#   {exit_code} - the numeric exit code, or "?" if the shell omitted it
+#   {exit_code} - the numeric exit code, or "?" if there is no number (the
+#                 shell omitted it, or reported a failure without one)
 #   {cwd}       - the working directory at prompt start, or empty
 #   {tab_name}  - the display name of the tab the command ran in
 # Default: "{command} finished in {duration} (exit {exit_code})".

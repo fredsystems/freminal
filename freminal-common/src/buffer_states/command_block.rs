@@ -16,6 +16,7 @@ use std::fmt;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime};
 
+use super::ftcs::{FinishStatus, MarkerKey};
 use super::row_number::RowNumber;
 
 /// Process-global monotonic counter for allocating `CommandBlockId` values.
@@ -53,6 +54,9 @@ pub enum CommandStatus {
     Failure(i32),
     /// Finished but no exit code was provided in the `D` marker.
     Unknown,
+    /// The shell reported the command failed (`err=` on the `D` marker) with
+    /// a value that is not a number, so there is no code to show.
+    FailedWithoutCode,
 }
 
 impl fmt::Display for CommandStatus {
@@ -62,8 +66,25 @@ impl fmt::Display for CommandStatus {
             Self::Success => write!(f, "Success"),
             Self::Failure(code) => write!(f, "Failure({code})"),
             Self::Unknown => write!(f, "Unknown"),
+            Self::FailedWithoutCode => write!(f, "Failed"),
         }
     }
+}
+
+/// Whether the shell said outright that a finished command failed.
+///
+/// Kept apart from [`CommandBlock::exit_code`], which stays "the number to
+/// show": a `D` with `err=0` is a failure that has the code `0`, and one with
+/// `err=CANCEL` is a failure with no code, neither of which the code alone can
+/// say.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum FinishVerdict {
+    /// The outcome follows from [`CommandBlock::exit_code`]: `0` is success,
+    /// another number a failure, and no number is unknown.
+    #[default]
+    FromExitCode,
+    /// The shell reported failure through `err=`.
+    ReportedFailure,
 }
 
 /// A single shell command's full lifecycle.
@@ -72,11 +93,10 @@ pub struct CommandBlock {
     /// Stable identifier, monotonically increasing for the life of the process.
     pub id: CommandBlockId,
 
-    /// Freminal correlation ID — matches the `fid` carried in the `A` and `D`
-    /// markers emitted by the freminal shell integration scripts.  Used to
-    /// correlate `A`/`B`/`C`/`D` marker pairs explicitly rather than relying
-    /// on "most-recent-open" heuristics.
-    pub fid: String,
+    /// Which emitter opened the block and the application identifier its
+    /// `A` marker carried.  Used to match the `B`, `C` and `D` markers that
+    /// follow, rather than relying on "most-recent-open" heuristics.
+    pub key: MarkerKey,
 
     /// Row of `OSC 133 A` (prompt start), as a stable [`RowNumber`] that
     /// survives scrollback eviction.  Convert to a retained
@@ -100,6 +120,10 @@ pub struct CommandBlock {
     /// Exit code from `OSC 133 D ; <code>`.  `None` if not yet finished or
     /// if the shell omitted the code.
     pub exit_code: Option<i32>,
+
+    /// Whether the shell reported failure outright, rather than leaving it to
+    /// [`Self::exit_code`].  See [`FinishVerdict`].
+    pub verdict: FinishVerdict,
 
     /// CWD captured from OSC 7 at the time of prompt start.
     pub cwd: Option<String>,
@@ -126,18 +150,19 @@ pub struct CommandBlock {
 
 impl CommandBlock {
     /// Construct a fresh block at the given prompt row, with the given cwd and
-    /// freminal correlation ID, started right now (`SystemTime::now()`).
+    /// marker key, started right now (`SystemTime::now()`).
     /// Allocates a new `CommandBlockId`.
     #[must_use]
-    pub fn new_running(prompt_start_row: RowNumber, cwd: Option<String>, fid: String) -> Self {
+    pub fn new_running(prompt_start_row: RowNumber, cwd: Option<String>, key: MarkerKey) -> Self {
         Self {
             id: CommandBlockId::next(),
-            fid,
+            key,
             prompt_start_row,
             command_start_row: None,
             output_start_row: None,
             end_row: None,
             exit_code: None,
+            verdict: FinishVerdict::FromExitCode,
             cwd,
             started_at: SystemTime::now(),
             executed_at: None,
@@ -145,20 +170,43 @@ impl CommandBlock {
         }
     }
 
-    /// Status derived from `finished_at` and `exit_code`.
+    /// Record how the block finished, from the `D` marker's status.  Sets
+    /// `exit_code` and `verdict`; leaves the finish time and row to the caller.
+    pub const fn record_finish(&mut self, status: FinishStatus) {
+        self.exit_code = status.exit_code();
+        self.verdict = match status {
+            FinishStatus::Code(_) | FinishStatus::NoCode => FinishVerdict::FromExitCode,
+            FinishStatus::Failed(_) | FinishStatus::FailedNoCode => FinishVerdict::ReportedFailure,
+        };
+    }
+
+    /// Status derived from `finished_at`, `verdict` and `exit_code`.
     ///
     /// - `finished_at` is `None` ⇒ [`CommandStatus::Running`]
-    /// - `finished_at` is `Some` and `exit_code == Some(0)` ⇒ [`CommandStatus::Success`]
-    /// - `finished_at` is `Some` and `exit_code == Some(n)` where `n != 0` ⇒ `Failure(n)`
-    /// - `finished_at` is `Some` and `exit_code` is `None` ⇒ [`CommandStatus::Unknown`]
+    /// - `verdict` is [`FinishVerdict::ReportedFailure`] ⇒ `Failure(n)` when
+    ///   there is a code `n` (even `0`), else [`CommandStatus::FailedWithoutCode`]
+    /// - `exit_code == Some(0)` ⇒ [`CommandStatus::Success`]
+    /// - `exit_code == Some(n)` where `n != 0` ⇒ `Failure(n)`
+    /// - no `exit_code` ⇒ [`CommandStatus::Unknown`]
     #[must_use]
     pub const fn status(&self) -> CommandStatus {
-        match (self.finished_at, self.exit_code) {
-            (None, _) => CommandStatus::Running,
-            (Some(_), Some(0)) => CommandStatus::Success,
-            (Some(_), Some(n)) => CommandStatus::Failure(n),
-            (Some(_), None) => CommandStatus::Unknown,
+        match (self.finished_at, self.verdict, self.exit_code) {
+            (None, _, _) => CommandStatus::Running,
+            (Some(_), FinishVerdict::FromExitCode, Some(0)) => CommandStatus::Success,
+            (Some(_), _, Some(n)) => CommandStatus::Failure(n),
+            (Some(_), FinishVerdict::ReportedFailure, None) => CommandStatus::FailedWithoutCode,
+            (Some(_), FinishVerdict::FromExitCode, None) => CommandStatus::Unknown,
         }
+    }
+
+    /// Whether the block is still open: no `D` (or implicit close) has
+    /// finished it, so `finished_at` is `None`.  This is the same predicate as
+    /// `status() == CommandStatus::Running`.  It deliberately does not look at
+    /// `end_row`, which is cleared when a block finished on the alternate
+    /// screen loses its alternate row number.
+    #[must_use]
+    pub const fn is_open(&self) -> bool {
+        self.finished_at.is_none()
     }
 
     /// Whether a command actually executed in this block.
@@ -263,13 +311,13 @@ mod tests {
         let block = CommandBlock::new_running(
             RowNumber::new(7),
             Some("/home/user".to_string()),
-            "test-fid".to_owned(),
+            MarkerKey::freminal("test-fid"),
         );
         let after = SystemTime::now();
 
         assert_eq!(block.prompt_start_row, RowNumber::new(7));
         assert_eq!(block.cwd.as_deref(), Some("/home/user"));
-        assert_eq!(block.fid, "test-fid");
+        assert_eq!(block.key, MarkerKey::freminal("test-fid"));
         assert!(
             block.started_at >= before && block.started_at <= after,
             "started_at should be recent"
@@ -283,35 +331,38 @@ mod tests {
 
     #[test]
     fn new_running_allocates_unique_ids() {
-        let b1 = CommandBlock::new_running(RowNumber::ZERO, None, "fid-a".to_owned());
-        let b2 = CommandBlock::new_running(RowNumber::ZERO, None, "fid-b".to_owned());
+        let b1 = CommandBlock::new_running(RowNumber::ZERO, None, MarkerKey::freminal("fid-a"));
+        let b2 = CommandBlock::new_running(RowNumber::ZERO, None, MarkerKey::freminal("fid-b"));
         assert_ne!(b1.id, b2.id, "each block must get a unique id");
     }
 
     #[test]
     fn new_running_preserves_cwd_none() {
-        let block = CommandBlock::new_running(RowNumber::ZERO, None, "fid-c".to_owned());
+        let block = CommandBlock::new_running(RowNumber::ZERO, None, MarkerKey::freminal("fid-c"));
         assert!(block.cwd.is_none());
     }
 
     #[test]
-    fn new_running_stores_fid() {
-        let block =
-            CommandBlock::new_running(RowNumber::ZERO, None, "my-correlation-id".to_owned());
-        assert_eq!(block.fid, "my-correlation-id");
+    fn new_running_stores_key() {
+        let block = CommandBlock::new_running(
+            RowNumber::ZERO,
+            None,
+            MarkerKey::freminal("my-correlation-id"),
+        );
+        assert_eq!(block.key, MarkerKey::freminal("my-correlation-id"));
     }
 
     // ── status() ────────────────────────────────────────────────────────
 
     #[test]
     fn status_fresh_block_is_running() {
-        let block = CommandBlock::new_running(RowNumber::ZERO, None, "f1".to_owned());
+        let block = CommandBlock::new_running(RowNumber::ZERO, None, MarkerKey::freminal("f1"));
         assert_eq!(block.status(), CommandStatus::Running);
     }
 
     #[test]
     fn status_finished_exit_0_is_success() {
-        let mut block = CommandBlock::new_running(RowNumber::ZERO, None, "f1".to_owned());
+        let mut block = CommandBlock::new_running(RowNumber::ZERO, None, MarkerKey::freminal("f1"));
         block.finished_at = Some(SystemTime::now());
         block.exit_code = Some(0);
         assert_eq!(block.status(), CommandStatus::Success);
@@ -319,7 +370,7 @@ mod tests {
 
     #[test]
     fn status_finished_exit_1_is_failure() {
-        let mut block = CommandBlock::new_running(RowNumber::ZERO, None, "f1".to_owned());
+        let mut block = CommandBlock::new_running(RowNumber::ZERO, None, MarkerKey::freminal("f1"));
         block.finished_at = Some(SystemTime::now());
         block.exit_code = Some(1);
         assert_eq!(block.status(), CommandStatus::Failure(1));
@@ -327,7 +378,7 @@ mod tests {
 
     #[test]
     fn status_finished_exit_negative_is_failure() {
-        let mut block = CommandBlock::new_running(RowNumber::ZERO, None, "f1".to_owned());
+        let mut block = CommandBlock::new_running(RowNumber::ZERO, None, MarkerKey::freminal("f1"));
         block.finished_at = Some(SystemTime::now());
         block.exit_code = Some(-1);
         assert_eq!(block.status(), CommandStatus::Failure(-1));
@@ -335,23 +386,95 @@ mod tests {
 
     #[test]
     fn status_finished_no_exit_code_is_unknown() {
-        let mut block = CommandBlock::new_running(RowNumber::ZERO, None, "f1".to_owned());
+        let mut block = CommandBlock::new_running(RowNumber::ZERO, None, MarkerKey::freminal("f1"));
         block.finished_at = Some(SystemTime::now());
         block.exit_code = None;
         assert_eq!(block.status(), CommandStatus::Unknown);
+    }
+
+    // ── record_finish() and the reported-failure verdict ────────────────
+
+    fn finished_with(status: FinishStatus) -> CommandBlock {
+        let mut block = CommandBlock::new_running(RowNumber::ZERO, None, MarkerKey::freminal("f1"));
+        block.finished_at = Some(SystemTime::now());
+        block.record_finish(status);
+        block
+    }
+
+    #[test]
+    fn record_finish_maps_every_status_to_a_command_status() {
+        assert_eq!(
+            finished_with(FinishStatus::Code(0)).status(),
+            CommandStatus::Success
+        );
+        assert_eq!(
+            finished_with(FinishStatus::Code(3)).status(),
+            CommandStatus::Failure(3)
+        );
+        assert_eq!(
+            finished_with(FinishStatus::NoCode).status(),
+            CommandStatus::Unknown
+        );
+        assert_eq!(
+            finished_with(FinishStatus::Failed(0)).status(),
+            CommandStatus::Failure(0)
+        );
+        assert_eq!(
+            finished_with(FinishStatus::Failed(2)).status(),
+            CommandStatus::Failure(2)
+        );
+        assert_eq!(
+            finished_with(FinishStatus::FailedNoCode).status(),
+            CommandStatus::FailedWithoutCode
+        );
+    }
+
+    #[test]
+    fn record_finish_keeps_exit_code_as_the_number_to_show() {
+        assert_eq!(finished_with(FinishStatus::Failed(0)).exit_code, Some(0));
+        assert_eq!(finished_with(FinishStatus::FailedNoCode).exit_code, None);
+    }
+
+    #[test]
+    fn a_running_block_is_running_whatever_its_verdict() {
+        let mut block = CommandBlock::new_running(RowNumber::ZERO, None, MarkerKey::freminal("f1"));
+        block.record_finish(FinishStatus::FailedNoCode);
+        assert_eq!(block.status(), CommandStatus::Running);
+    }
+
+    #[test]
+    fn failed_without_code_displays_as_failed() {
+        assert_eq!(CommandStatus::FailedWithoutCode.to_string(), "Failed");
+    }
+
+    // ── is_open() ───────────────────────────────────────────────────────
+
+    #[test]
+    fn is_open_follows_finished_at_not_end_row() {
+        let mut block = CommandBlock::new_running(RowNumber::ZERO, None, MarkerKey::freminal("f1"));
+        assert!(block.is_open());
+        // A finished block whose end_row was cleared stays finished.
+        block.finished_at = Some(SystemTime::now());
+        block.end_row = None;
+        assert!(!block.is_open());
+        assert_ne!(block.status(), CommandStatus::Running);
+        // An end_row alone does not close a block.
+        block.finished_at = None;
+        block.end_row = Some(RowNumber::new(3));
+        assert!(block.is_open());
     }
 
     // ── duration() ──────────────────────────────────────────────────────
 
     #[test]
     fn duration_running_is_none() {
-        let block = CommandBlock::new_running(RowNumber::ZERO, None, "f1".to_owned());
+        let block = CommandBlock::new_running(RowNumber::ZERO, None, MarkerKey::freminal("f1"));
         assert!(block.duration().is_none());
     }
 
     #[test]
     fn duration_finished_after_start_is_some_positive() {
-        let mut block = CommandBlock::new_running(RowNumber::ZERO, None, "f1".to_owned());
+        let mut block = CommandBlock::new_running(RowNumber::ZERO, None, MarkerKey::freminal("f1"));
         // A command executed (C received) right at prompt start, ran 500ms.
         block.executed_at = Some(block.started_at);
         block.finished_at = Some(block.started_at + Duration::from_millis(500));
@@ -366,7 +489,7 @@ mod tests {
 
     #[test]
     fn duration_clock_skew_is_none() {
-        let mut block = CommandBlock::new_running(RowNumber::ZERO, None, "f1".to_owned());
+        let mut block = CommandBlock::new_running(RowNumber::ZERO, None, MarkerKey::freminal("f1"));
         // Command executed, but finished_at is before executed_at — clock skew.
         block.executed_at = Some(block.started_at);
         block.finished_at = Some(block.started_at - Duration::from_secs(1));
@@ -381,7 +504,7 @@ mod tests {
         // Regression: an instant command after a long pause at the
         // prompt must report only the execution time (C->D), not the time
         // the user spent typing/reading (A->C->D).
-        let mut block = CommandBlock::new_running(RowNumber::ZERO, None, "f1".to_owned());
+        let mut block = CommandBlock::new_running(RowNumber::ZERO, None, MarkerKey::freminal("f1"));
         // User sat at the prompt for 30 s before the command executed...
         block.executed_at = Some(block.started_at + Duration::from_secs(30));
         // ...and the command itself took 5 ms.
@@ -404,7 +527,7 @@ mod tests {
         // command ran.  There is no execution interval, so duration() must
         // report None rather than measuring prompt-idle time from
         // started_at.
-        let mut block = CommandBlock::new_running(RowNumber::ZERO, None, "f1".to_owned());
+        let mut block = CommandBlock::new_running(RowNumber::ZERO, None, MarkerKey::freminal("f1"));
         assert!(block.executed_at.is_none());
         // User idled 30s at the prompt then pressed Ctrl-C.
         block.finished_at = Some(block.started_at + Duration::from_secs(30));
@@ -419,13 +542,13 @@ mod tests {
     #[test]
     fn executed_false_until_output_start_received() {
         // Fresh block: only A received.
-        let block = CommandBlock::new_running(RowNumber::ZERO, None, "f1".to_owned());
+        let block = CommandBlock::new_running(RowNumber::ZERO, None, MarkerKey::freminal("f1"));
         assert!(!block.executed(), "block with no C marker has not executed");
     }
 
     #[test]
     fn executed_true_once_executed_at_set() {
-        let mut block = CommandBlock::new_running(RowNumber::ZERO, None, "f1".to_owned());
+        let mut block = CommandBlock::new_running(RowNumber::ZERO, None, MarkerKey::freminal("f1"));
         block.executed_at = Some(block.started_at + Duration::from_secs(1));
         assert!(block.executed(), "block with a C marker has executed");
     }
@@ -433,7 +556,7 @@ mod tests {
     #[test]
     fn executed_unaffected_by_finish_without_c() {
         // A -> D with no C (Ctrl-C on idle prompt) stays "not executed".
-        let mut block = CommandBlock::new_running(RowNumber::ZERO, None, "f1".to_owned());
+        let mut block = CommandBlock::new_running(RowNumber::ZERO, None, MarkerKey::freminal("f1"));
         block.finished_at = Some(block.started_at + Duration::from_secs(5));
         block.exit_code = Some(130);
         assert!(
@@ -444,7 +567,7 @@ mod tests {
 
     #[test]
     fn duration_clock_skew_against_executed_at_is_none() {
-        let mut block = CommandBlock::new_running(RowNumber::ZERO, None, "f1".to_owned());
+        let mut block = CommandBlock::new_running(RowNumber::ZERO, None, MarkerKey::freminal("f1"));
         block.executed_at = Some(block.started_at + Duration::from_secs(2));
         // finished_at before executed_at — skew relative to the new anchor.
         block.finished_at = Some(block.started_at + Duration::from_secs(1));
@@ -458,13 +581,14 @@ mod tests {
 
     #[test]
     fn row_range_running_block() {
-        let block = CommandBlock::new_running(RowNumber::new(5), None, "f1".to_owned());
+        let block = CommandBlock::new_running(RowNumber::new(5), None, MarkerKey::freminal("f1"));
         assert_eq!(block.row_range(), (RowNumber::new(5), None));
     }
 
     #[test]
     fn row_range_finished_block() {
-        let mut block = CommandBlock::new_running(RowNumber::new(5), None, "f1".to_owned());
+        let mut block =
+            CommandBlock::new_running(RowNumber::new(5), None, MarkerKey::freminal("f1"));
         block.end_row = Some(RowNumber::new(12));
         assert_eq!(
             block.row_range(),

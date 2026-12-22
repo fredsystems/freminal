@@ -1,6 +1,6 @@
 [package]
 name = "portable-pty"
-version = "0.10.0"
+version = "0.11.0"
 # Originally authored by Wez Furlong as part of wezterm; the `authors` key is
 # deprecated by Cargo, so attribution is retained here as a comment.
 edition.workspace = true

@@ -20,6 +20,7 @@ use freminal_buffer::image_store::{
 };
 use freminal_buffer::placement_store::PlacementSize;
 use freminal_buffer::row::Row;
+use freminal_common::buffer_states::ftcs::MarkerKey;
 use freminal_common::buffer_states::kitty_graphics::ImageUsageHint;
 use freminal_common::buffer_states::{
     cluster_table::ClusterTable,
@@ -422,15 +423,15 @@ fn drive_prompt_cycle(buf: &mut Buffer, line: usize) {
     if phase > 1 && phase != EVICTION_PROMPT_INTERVAL - 1 {
         return;
     }
-    let fid = format!("bench-fid-{}", line / EVICTION_PROMPT_INTERVAL);
+    let key = MarkerKey::freminal(format!("bench-fid-{}", line / EVICTION_PROMPT_INTERVAL));
     if phase == 0 {
         buf.mark_prompt_row();
-        let _id = buf.start_command_block(None, fid.clone());
-        buf.mark_command_start_row(&fid);
+        let _id = buf.start_command_block(None, key.clone());
+        buf.mark_command_start_row(&key);
     } else if phase == 1 {
-        buf.mark_output_start_row(&fid);
+        buf.mark_output_start_row(&key);
     } else {
-        let _ = buf.finish_command_block(Some(0), &fid);
+        let _ = buf.finish_command_block(Some(0), &key);
     }
 }
 
@@ -1498,9 +1499,9 @@ fn bench_command_block_record(c: &mut Criterion) {
             || Buffer::new(80, 24),
             |mut buffer| {
                 for i in 0..10_000u32 {
-                    let fid = format!("bench-{i}");
-                    let _id = buffer.start_command_block(None, fid.clone());
-                    let _ = buffer.finish_command_block(Some(0), &fid);
+                    let key = MarkerKey::freminal(format!("bench-{i}"));
+                    let _id = buffer.start_command_block(None, key.clone());
+                    let _ = buffer.finish_command_block(Some(0), &key);
                 }
             },
             criterion::BatchSize::SmallInput,
