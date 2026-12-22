@@ -193,6 +193,42 @@ fn a_foreign_prompt_start_with_extra_parameters_drops_working_and_blocked() {
 }
 
 #[test]
+fn a_secondary_or_continuation_prompt_keeps_working_and_blocked_records() {
+    for marker in [
+        &b"\x1b]133;A;k=s\x1b\\"[..],
+        b"\x1b]133;A;k=c\x1b\\",
+        b"\x1b]133;N;k=s\x1b\\",
+    ] {
+        let mut rig = Rig::new();
+        rig.report_every_state();
+
+        rig.feed(marker);
+
+        assert_eq!(rig.count(), 5, "{marker:?}");
+    }
+}
+
+#[test]
+fn a_new_command_marker_drops_working_and_blocked_only() {
+    let mut rig = Rig::new();
+    rig.report_every_state();
+
+    rig.feed(b"\x1b]133;N\x1b\\");
+
+    rig.assert_only_resting_records_remain("OSC 133 N");
+}
+
+#[test]
+fn a_prompt_start_of_kind_initial_drops_working_and_blocked_only() {
+    let mut rig = Rig::new();
+    rig.report_every_state();
+
+    rig.feed(b"\x1b]133;A;k=i\x1b\\");
+
+    rig.assert_only_resting_records_remain("OSC 133 A with k=i");
+}
+
+#[test]
 fn other_osc_133_markers_do_not_drop_anything() {
     let mut rig = Rig::new();
     rig.report_every_state();
@@ -211,7 +247,7 @@ fn other_osc_133_markers_do_not_drop_anything() {
 }
 
 #[test]
-fn an_untagged_prompt_start_changes_nothing_else_about_osc_133() {
+fn an_untagged_prompt_start_does_not_open_a_command_block() {
     let mut rig = Rig::new();
     let handler = &rig.emu.internal.handler;
     let ftcs_before = handler.ftcs_state();

@@ -6,7 +6,7 @@
 use crate::ansi::{ParserOutcome, PrevByte, parse_param_as};
 use crate::ansi_components::tracer::{Decimal, lossy_sequence_for_log_bounded};
 use freminal_common::buffer_states::ftcs::{
-    MAX_FTCS_ITEMS, is_known_ftcs_marker, parse_ftcs_params,
+    FtcsMarker, MAX_FTCS_ITEMS, is_known_ftcs_marker, is_primary_prompt_start, parse_ftcs_params,
 };
 use freminal_common::buffer_states::osc::{AnsiOscToken, AnsiOscType, OscTarget, UrlResponse};
 use freminal_common::buffer_states::program_status::{
@@ -901,14 +901,12 @@ fn handle_osc_url(raw_params: &[u8], output: &mut Vec<TerminalOutput>) -> Parser
     ParserOutcome::Finished
 }
 
-/// Whether the first item of an FTCS `body` is the bare marker `A`
-/// (`OSC 133 ; A`), however many parameters follow and whether or not the
-/// `freminal=1` tag is among them. Counted like the FTCS parser counts: empty
-/// items are skipped and the marker is the first remaining item.
-fn is_bare_prompt_start(body: &[u8]) -> bool {
+/// Whether the first item of an FTCS `body` is the bare marker `Z`, which a
+/// shell may emit on exit. It carries nothing freminal acts on.
+fn is_exit_marker(body: &[u8]) -> bool {
     matches!(
         tokenize(body, KeyValueSeparator::Semicolon, MAX_FTCS_ITEMS).next(),
-        Some(Ok(KeyValueItem::Bare(b"A")))
+        Some(Ok(KeyValueItem::Bare(b"Z")))
     )
 }
 
@@ -924,25 +922,40 @@ fn handle_osc_ftcs(raw_params: &[u8], output: &mut Vec<TerminalOutput>) {
         .and_then(|sep| raw_params.get(sep + 1..))
         .unwrap_or_default();
 
-    // A prompt start from any emitter ends in-flight program-status records.
-    // The signal is pushed first and carries nothing.
-    if is_bare_prompt_start(body) {
+    // A new primary prompt from any emitter ends in-flight program-status
+    // records; a secondary or continuation prompt does not. The signal is
+    // pushed first and carries nothing.
+    if is_primary_prompt_start(body) {
         output.push(TerminalOutput::OscResponse(AnsiOscType::PromptStartSeen));
     }
 
-    if let Some(marker) = parse_ftcs_params(body) {
-        output.push(TerminalOutput::OscResponse(AnsiOscType::Ftcs(marker)));
+    match parse_ftcs_params(body) {
+        // Fresh-line and kitty prompt marks have no effect here.
+        Some(FtcsMarker::FreshLine | FtcsMarker::KittyPromptMark) => {
+            tracing::debug!("OSC 133: marker without an effect ignored");
+        }
+        Some(marker) => {
+            output.push(TerminalOutput::OscResponse(AnsiOscType::Ftcs(marker)));
+        }
+        None => handle_unparsed_ftcs(body, raw_params.len()),
+    }
+}
+
+/// Log an OSC 133 body [`parse_ftcs_params`] produced nothing for.
+fn handle_unparsed_ftcs(body: &[u8], raw_len: usize) {
+    if is_exit_marker(body) {
+        // `Z` is mentioned by the proposal for shell exit but never defined.
+        tracing::debug!("OSC 133: exit marker ignored; body length {raw_len}");
     } else if is_known_ftcs_marker(body) {
         // A known marker whose identifier is not UTF-8 or is over the cap:
         // dropped whole, without a warning. The program chose the content, so
         // only the body's length is logged.
         tracing::debug!(
-            "OSC 133: marker with an unusable identifier dropped; body length {}",
-            raw_params.len()
+            "OSC 133: marker with an unusable identifier dropped; body length {raw_len}"
         );
     } else {
         // Unknown or malformed OSC 133: the marker letter is not one we
-        // recognise (e.g. `Z`, or a future FTCS addition like `E`), or
+        // recognise (e.g. a future FTCS addition like `E`), or
         // the parameter list was empty. Unlike a known-foreign marker,
         // this is a genuine gap — the OSC 133 surface may have grown a
         // variant we do not handle, or a program sent something
@@ -951,10 +964,7 @@ fn handle_osc_ftcs(raw_params: &[u8], output: &mut Vec<TerminalOutput>) {
         // command lines in OSC 133, so the debug line gives the body's
         // length only.
         tracing::warn!("OSC 133: unrecognised or malformed FTCS marker");
-        tracing::debug!(
-            "OSC 133: unrecognised or malformed FTCS marker; body length {}",
-            raw_params.len()
-        );
+        tracing::debug!("OSC 133: unrecognised or malformed FTCS marker; body length {raw_len}");
     }
 }
 
@@ -1534,8 +1544,62 @@ mod tests {
         // is treated as an unrecognised/malformed OSC 133: no buffer output,
         // but it IS logged at warn (with the raw sequence) so a new/unknown
         // OSC 133 variant surfaces for auditing rather than vanishing.
-        let output = feed_osc(b"133;Z\x07");
+        let output = feed_osc(b"133;E\x07");
         assert_eq!(output, []);
+        let events = crate::log_capture::capture(|| {
+            assert_eq!(feed_osc(b"133;E\x07"), []);
+        });
+        assert!(
+            !crate::log_capture::warnings(&events).is_empty(),
+            "an unknown marker must warn: {events:?}"
+        );
+    }
+
+    #[test]
+    fn osc133_markers_without_an_effect_produce_nothing_and_do_not_warn() {
+        for seq in [
+            &b"133;k;start_kitty\x07"[..],
+            b"133;L\x07",
+            b"133;Z;aid=fish1\x07",
+            b"133;Z\x07",
+        ] {
+            let events = crate::log_capture::capture(|| {
+                assert_eq!(feed_osc(seq), [], "{seq:?}");
+            });
+            assert!(
+                crate::log_capture::warnings(&events).is_empty(),
+                "{seq:?} must not warn: {events:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn osc133_secondary_prompt_is_not_a_prompt_start_signal() {
+        let output = feed_osc(b"133;A;k=s\x07");
+        assert_eq!(
+            output,
+            [TerminalOutput::OscResponse(AnsiOscType::Ftcs(
+                FtcsMarker::PromptStart {
+                    key: MarkerKey::foreign(None),
+                    kind: PromptKind::Secondary,
+                }
+            ))]
+        );
+    }
+
+    #[test]
+    fn osc133_new_command_is_a_prompt_start_signal() {
+        let output = feed_osc(b"133;N;aid=x\x07");
+        assert_eq!(
+            output,
+            [
+                prompt_start_seen(),
+                TerminalOutput::OscResponse(AnsiOscType::Ftcs(FtcsMarker::NewCommand {
+                    key: MarkerKey::foreign(Some("x".to_owned())),
+                    kind: PromptKind::Initial,
+                })),
+            ]
+        );
     }
 
     #[test]

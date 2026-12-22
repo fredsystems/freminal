@@ -466,6 +466,22 @@ pub fn is_known_ftcs_marker(body: &[u8]) -> bool {
     )
 }
 
+/// Whether `body` starts a new primary shell prompt: its first item is the
+/// bare marker `A` or `N` and its last `k=` option is `i` or absent.
+///
+/// A secondary, continuation or right-hand prompt (`k=s`, `k=c`, `k=r`) is not
+/// a new prompt. Items are counted like [`parse_ftcs_params`] counts them, and
+/// the identifier is not examined: an `A` whose `aid=` is unusable still
+/// starts a prompt.
+#[must_use]
+pub fn is_primary_prompt_start(body: &[u8]) -> bool {
+    let fields = scan_ftcs_body(body);
+    matches!(fields.marker, Some("A" | "N"))
+        && fields
+            .prompt_kind
+            .is_none_or(|kind| kind == PromptKind::Initial)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1052,6 +1068,42 @@ mod tests {
         assert_eq!(parse_ftcs_params(b"K"), None);
         assert_eq!(parse_ftcs_params(b"\xe9;freminal=1;fid=x"), None);
         assert_eq!(parse_ftcs_params(b"A=1;freminal=1;fid=x"), None);
+    }
+
+    // ── is_primary_prompt_start ─────────────────────────────────────────
+
+    #[test]
+    fn primary_prompt_starts_are_recognised() {
+        let over = "x".repeat(200);
+        for body in [
+            "A".to_owned(),
+            "A;k=i".to_owned(),
+            "N".to_owned(),
+            "N;aid=x".to_owned(),
+            ";A".to_owned(),
+            "A;k=s;k=i".to_owned(),
+            format!("A;aid={over}"),
+        ] {
+            assert!(is_primary_prompt_start(body.as_bytes()), "{body}");
+        }
+    }
+
+    #[test]
+    fn secondary_and_other_markers_are_not_primary_prompt_starts() {
+        for body in [
+            "A;k=s",
+            "A;k=c",
+            "A;k=r",
+            "N;k=s",
+            "A;k=i;k=s",
+            "B",
+            "D;0",
+            "P;k=i",
+            "AB",
+            "",
+        ] {
+            assert!(!is_primary_prompt_start(body.as_bytes()), "{body:?}");
+        }
     }
 
     // ── is_known_ftcs_marker ────────────────────────────────────────────
