@@ -5093,8 +5093,10 @@ reached; the blank-trim rule; the `build_snapshot` benchmark impact (`freminal-b
   `row_offsets` (including `window_extra_rows`), each the row's own `join`. `RowJoin` is
   already a named two-state domain enum in `freminal-buffer` and the snapshot already carries
   `freminal_buffer::row::LineWidth`, so no new type or crate edge is needed.
-- **R221.2 (task lead, at activation; refined 2026-12-22 for R221.3 and R221.4): off-window
-  rows are resolved on the PTY thread at snapshot time, never by the GUI.** The snapshot
+- **R221.2 (task lead, at activation; refined 2026-12-22 for R221.3 and R221.4; the
+  per-snapshot `WrapEdges` below is superseded by R221.6, which keeps "the PTY thread
+  resolves, never the GUI"): off-window rows are resolved on the PTY thread at snapshot
+  time, never by the GUI.** The snapshot
   carries one `WrapEdges` value (`Copy`, in `freminal-terminal-emulator/src/snapshot.rs`) with
   four fields, each `None` on the alternate screen (no scrollback there, as kitty) and
   whenever the window's edge row is not joined to the row beyond it:
@@ -5150,6 +5152,44 @@ reached; the blank-trim rule; the `build_snapshot` benchmark impact (`freminal-b
   `TChar`). It moves to `freminal-common` next to `TChar` and the GUI calls it there, so the
   two sides cannot drift. No new dependency edge.
 
+- **R221.6 (task lead on the orchestrator's brief, 2026-12-22): off-window units are resolved
+  on demand; this supersedes `WrapEdges` in R221.2.** Measured on the worst-case fixture (one
+  10,024-row soft-wrapped line, compressed, view at offset 5000; release build, single
+  timings): `row_joins` 15 ns; the join-only line walks 1.85 µs up and 1.91 µs down; the
+  cell-reading part of `line_end_below` about 0 when the line's last row has text but 5.5 ms
+  when it ends in ~5,000 blank continuation rows; the word walks 5.78 ms up and 5.81 ms down.
+  So every snapshot paid up to ~11.6 ms for something used only by a double or triple click
+  whose unit reaches the window edge. A cross-snapshot cache would make it cheap but adds a
+  buffer invariant: the 221.2 audit (static read of every row writer plus a 500k-token
+  differential fuzz) found scrollback rows change only through reflow, ED 3, RIS, eviction and
+  compression, **and resize** (a height grow pulls scrollback rows onto the editable screen and
+  a shrink pushes them back), so the cache would need a counter bumped on every resize and on
+  every future scrollback-touching operation (unscroll, Task 142, is one) — the bug class
+  `freminal-row-addressing` exists for. On demand needs no buffer invariant, only request
+  identity. Design:
+  - Every snapshot carries `row_joins` (R221.1) and `join_below_window: RowJoin` (the join of
+    the row after the window, `NewLogicalLine` when there is none or on the alternate screen):
+    O(window rows) + O(1), no walks.
+  - When a double or triple click's unit, computed inside the window from `row_joins` and
+    `visible_chars`, reaches the window's top row with `row_joins[0]` a continuation, or its
+    bottom row's last cell (word) or the bottom row (line) with `join_below_window` a
+    continuation, the GUI highlights the visible part at once and sends
+    `InputEvent::ResolveSelectionUnit { request, kind, cell, reflow }` with the clicked cell.
+  - The PTY thread resolves the whole unit with the buffer walks (R221.3 for lines, R221.4 for
+    words, the `freminal-common` predicate from R221.5), translating the cell through any
+    reflow since `reflow` as `ExtractSelection` does, and publishes
+    `resolved_unit: Option<ResolvedSelectionUnit { request, kind, start, end, reflow }>` (logical
+    `RowNumber`s) in the next snapshot.
+  - The GUI applies an answer only if its `request` is the one still pending (any new click,
+    dismissal or selection change drops the pending request), carries it through
+    `reflow_since` like any held anchor (a gap drops it), widens the unit and the selection,
+    and re-offers a settled selection to PRIMARY. The lag is at most one snapshot, only in
+    that case, and only ever adds to the highlight. A drag whose pointer row's unit reaches the
+    window edge sends a request the same way; latest request wins.
+  - Cost: per snapshot O(window rows) + O(1); per request O(the unit's rows). The worst-case
+    bench IDs stay as the regression check for the per-snapshot path. A later optimisation
+    must not assume scrollback rows are immutable across a resize (the audit above).
+
 ### Questions for the maintainer (Task 221, ruled)
 
 - **R221.3 — Blank cells at the logical line's ends.** Options:
@@ -5185,40 +5225,48 @@ R221.4 ruled 2026-12-22).
 
 Done at activation: the findings above.
 
-#### 221.2 — Publish the soft wrap in the snapshot (R221.1, R221.2, R221.5)
+#### 221.2 — Publish the soft wrap; resolve off-window units on demand (R221.1, R221.5, R221.6)
 
 Scope: `freminal-common/src/buffer_states/tchar.rs` (the word-character predicate, moved
 from the GUI with its tests), `freminal/src/gui/view_state.rs` (call it there; delete the
-local copy), `freminal-buffer/src/buffer/` (a new module for the logical-line and word walks
-over retained rows, with tests), `freminal-terminal-emulator/src/snapshot.rs` (`row_joins`,
-`wrap_edges: WrapEdges`, `LineEdge`), `freminal-terminal-emulator/src/interface.rs`
-(`build_snapshot`), every `TerminalSnapshot` literal in tests and benches that needs the new
-fields, `freminal-terminal-emulator/benches/buffer_benches.rs` (the worst-case bench).
+local copy), `freminal-buffer/src/buffer/logical_line.rs` (new: the whole-unit walks around a
+cell, with tests), `freminal-buffer/src/buffer/flatten.rs` (`block_entry_text` made
+`pub(super)`), `freminal-terminal-emulator/src/snapshot.rs` (`row_joins`,
+`join_below_window`, `resolved_unit`), `freminal-terminal-emulator/src/io/mod.rs`
+(`InputEvent::ResolveSelectionUnit`, `SelectionUnitKind`, the request id type),
+`freminal-terminal-emulator/src/interface.rs` (`build_snapshot`, the resolve entry point),
+`freminal-terminal-emulator/src/lib.rs` (re-export `RowJoin`), `freminal/src/gui/pty.rs`
+(handling the event), `freminal-terminal-emulator/benches/buffer_benches.rs` (the worst-case
+bench).
 
-What: per R221.1, R221.2 and R221.5, with the columns per R221.3. The line walks read `join`
-only and never decompress; only the rows whose cells decide a column (the last non-blank
-cell, a word's run) are read.
+What: per R221.1, R221.5 and R221.6, with the columns per R221.3 and R221.4. No walk runs in
+`build_snapshot`. The first attempt (`WrapEdges` per snapshot, 2026-12-22) was replaced by
+R221.6 before commit.
 
 Tests: `row_joins` matches each window row's `join` with and without `window_extra_rows`;
-each edge for a line or word that starts in compressed scrollback above the window, for one
-running below a scrolled-back viewport, for one wholly inside the window (`None`), on the
-alternate screen (`None`), after eviction trims the line's first rows (the oldest retained
-row), and after ED 3; a blank continuation below the window (`line_end_below` is `None`); a
-word broken by a space at the wrap (`None`); a wide glyph that did not fit at the wrap.
+`join_below_window` scrolled back, live, and on the alternate screen; the resolved line and
+word for a unit that starts in compressed scrollback, runs below a scrolled-back viewport, is
+wholly inside the window, after eviction trims the line's first rows (the oldest retained
+row), after ED 3 (no answer), across a reflow between request and resolve, an all-blank line,
+a blank tail, a space at the wrap, a wide glyph that did not fit at the wrap, a trailing wide
+glyph; the answer carries the request id.
 
 Verification: `cargo xtask test`; clippy `-D warnings`; the new bench compiles and runs.
 
 #### 221.3 — Triple-click and its drag select the logical line (R203.3, R221.3, 203.C4)
 
-Scope: a new module `freminal/src/gui/logical_line.rs` (the logical-line extent of a snapshot
-row from `row_joins`, `visible_chars` and the edges, returning `(LogicalCell, LogicalCell)`),
+Scope: a new module `freminal/src/gui/logical_line.rs` (the in-window logical-line extent of a
+snapshot row from `row_joins`, `join_below_window` and `visible_chars`, and whether it reaches
+past the window), `freminal/src/gui/view_state.rs` (the pending request),
 `freminal/src/gui/terminal/input.rs` (the count-3 press branch, `unit_drag_endpoints`'s
-`Line` arm and the drag arm's unit-less fallback, tests), `freminal/src/gui/mod.rs` (module
-declaration).
+`Line` arm and the drag arm's unit-less fallback, applying `resolved_unit`, tests),
+`freminal/src/gui/panes/reflow_anchors.rs` (if the pending request needs translating),
+`freminal/src/gui/mod.rs` (module declaration).
 
 What: the press selects the extent of the clicked row's logical line and records it as the
-`SelectionUnit`; a line drag snaps the moving edge to the pointer row's logical line, keeping
-the unit whole. Reverse `a_triple_click_on_a_wrapped_row_selects_only_that_row` into
+`SelectionUnit`; when it reaches past the window it sends the request and widens on the answer
+(R221.6); a line drag snaps the moving edge to the pointer row's logical line, keeping the
+unit whole. Reverse `a_triple_click_on_a_wrapped_row_selects_only_that_row` into
 `a_triple_click_on_a_wrapped_row_selects_the_whole_logical_line`.
 
 Tests (handler-level through `write_input_to_terminal`, built from a real headless emulator
@@ -5239,9 +5287,9 @@ Scope: `freminal/src/gui/logical_line.rs` (the word extent across wraps),
 `Word` arm and the unit-less fallback, tests).
 
 What: a double-click selects the word extent continued over joined rows per R221.4, inside
-the window from `row_joins` and `visible_chars`, beyond it from `word_start_above` /
-`word_end_below`; the word drag snaps the moving edge to the pointer's continued word and
-keeps the clicked word whole (203.C4).
+the window from `row_joins` and `visible_chars`, beyond it through the R221.6 request; the
+word drag snaps the moving edge to the pointer's continued word and keeps the clicked word
+whole (203.C4).
 
 Tests (handler-level, real headless emulator): a word split across a wrap selects whole from
 either half; a word continuing into scrollback above the window and below a scrolled-back
