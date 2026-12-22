@@ -1353,6 +1353,11 @@ state what happens to a cut wide character, with the xterm (and agreeing kitty) 
 
 #### 207.11 — Final gates and reviews
 
+**Done (2026-12-21).** Every gate above passes on `dea4662d` and again after the review fixes.
+Two reviews: spec conformance (R1–R4) and adversarial (R1–R8). The fixes are in `d7eb711b`.
+Three cleanup entries came out of them: 207.C1 goes to Task 194, 207.C2 is fixed here, and
+207.C3 goes to Task 213.
+
 - **Gates:** every Phase 2 gate in the activation brief: `cargo xtask test`, clippy, fmt,
   machete, `cargo deny check`, `check-windows`, `check-macos`, `check-docs`, `lint-markdown`,
   `changelog check`, `vt check`, `nix build .#freminal -L --no-link`, `fuzz-replay`.
@@ -1393,7 +1398,21 @@ state what happens to a cut wide character, with the xterm (and agreeing kitty) 
     `taskset -c 10 setarch -R`, at PSI `some avg10` below 2. Cover `bench_wide_line_edits`,
     the 207.4 list and the erase and region-scroll groups.
   - **Verification:** no group regresses by more than 15% (`performance-benchmarks`).
-  - **Scheduling:** see the 207.C2 Done note.
+  - **Status: fixed in this task (2026-12-21).**
+    - **First pass:** three alternating rounds of the gated groups. Half the base rounds ran at
+      PSI 40–46. Using the fastest run per ID, five IDs showed +17% to +37%.
+    - **Re-run of those IDs:** five alternating rounds, each started only at PSI `avg10` below 2
+      (0.4–1.9 measured). Median changes against base:
+      - `erase_display_to_scrollback`: +0.7%, −8.7% and +6.6%;
+      - `insert_chunks_1000_mixed`: +0.9%;
+      - `insert_chunks_1000_emoji_zwj_flags`: +8.0% (fastest run +2.6%; callgrind `emoji`
+        +0.07%);
+      - `ech_from_continuation`: +12.3%, and `el0_from_continuation`: +8.8%. These two are the
+        fixed operations on the case they fix: they blank one more cell and keep a continuation
+        they used to drop.
+    - Callgrind for `edsb` and `edsb80` is −0.00% and +0.01%.
+    - In the first pass, every other gated ID was between −11% and +5%.
+    - No ID regresses past 15%.
 - **207.C3 — IL and DL on the bottom row of the scroll region do nothing.**
   - **Surface:** the `first >= last` early return in `scroll_slice_up`, `scroll_slice_down`,
     `scroll_slice_up_columns` and `scroll_slice_down_columns`
@@ -1410,8 +1429,9 @@ state what happens to a cut wide character, with the xterm (and agreeing kitty) 
   - **Verification:** IL and DL at the bottom row, with and without margins, clear the row with
     the erase tag (tests fail first). The `il`, `dl`, `il_m` and `dl_m` callgrind modes stay
     within the gate. `multicell_ops` still passes.
-  - **Scheduling:** Task 142 (unscroll), which works in the same scroll paths in this lane.
-    It is outside 207's subject, which is wide glyphs.
+  - **Scheduling:** Task 213 (DECLRMM full-width region scroll), next in Lane A, which reworks
+    the same IL/DL and region-scroll paths (`scroll.rs`, `lines.rs`). It is outside 207's
+    subject, which is wide glyphs.
 
 ### Cross-lane notes (Task 207)
 
