@@ -1,23 +1,41 @@
 family = "osc"
 mnemonic = "FTCS_PROMPT"
 name = "Prompt Start"
-syntax = "OSC 133 ; A ; freminal=1 ; fid=id ST"
-status = "done"
+syntax = "OSC 133 ; A [ ; aid=id ] [ ; k=kind ] ST"
+status = "partial"
 summary = "Marks the start of a shell prompt for command-block tracking."
 concepts = ["osc-parsing", "osc-133-freminal"]
 description = '''
-Freminal extends the FinalTerm/semantic-prompts `A` marker with its own
-`freminal=1 ; fid=<id>` parameters; a marker without `freminal=1` is
-silently dropped so that another shell integration running at the same
-time (WezTerm, Starship, iTerm2, Kitty) does not create duplicate command
-blocks. See the freminal shell-integration scripts for how `fid` is
-generated.
+Starts a new command block. `k=i` (the default) is a primary prompt; `k=s`
+(secondary or continuation), `k=c` and `k=r` (right-hand prompt) describe other
+prompts and never start a block. `aid=<id>` names the command, at most 128
+bytes; a marker whose `aid` is longer or is not valid UTF-8 is dropped whole.
 
-The one exception to that rule: any `OSC 133 ; A`, tagged or not, also tells
-the program-status feature that a new prompt has started, which removes
-`working` and `blocked` program-status records (see `OSC 7501`). It creates no
-command block and changes nothing else.
+A repeated `A` while the open block has not started its output (a prompt
+redraw) changes nothing. An `A` that arrives after the output started and
+before any `D` closes that block with no exit code, so shells that never send
+`D` still get tidy blocks.
+
+Freminal's own shell integration sends `aid=freminal-<pid>`. Until a marker
+like that is seen in a pane, markers from other tools drive the blocks; from
+then on only freminal's do. See the concept page for details.
+
+A primary `A`, from any emitter, also tells the program-status feature that a
+new prompt has started, which removes `working` and `blocked` program-status
+records (see `OSC 7501`).
+
+The proposal's fresh-line behaviour (moving to a new line first when the cursor
+is not in the first column) is not implemented.
 '''
+internal_notes = '''
+Parser: `freminal-common/src/buffer_states/ftcs.rs` and
+`ansi_components/osc.rs`; blocks in `terminal_handler/osc.rs`. The legacy
+`freminal=1 ; fid=<id>` form is still accepted as freminal's own and is planned
+for removal in the next minor release.
+'''
+
+[gap]
+importance = "low"
 
 [[reference]]
 source = "semantic-prompts"
@@ -26,6 +44,10 @@ section = "Commands"
 [[reference]]
 source = "iterm2-escape-codes"
 section = "FTCS_PROMPT"
+
+[[reference]]
+source = "kitty-shell-integration"
+section = "Notes for shell developers"
 
 [[reference]]
 source = "freminal-shell-integration"

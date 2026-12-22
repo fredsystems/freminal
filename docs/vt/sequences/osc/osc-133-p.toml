@@ -6,9 +6,8 @@ status = "done"
 summary = "Annotates the kind of prompt that follows: initial, continuation or right-aligned."
 concepts = ["osc-parsing", "osc-133-freminal"]
 description = '''
-Unlike the `A`/`B`/`C`/`D` markers, `P` is informational only and is
-accepted from any emitter — it does not require freminal's `freminal=1`
-extension.
+`P` is informational only and has no effect on command blocks, whichever tool
+sends it.
 '''
 
 [[reference]]

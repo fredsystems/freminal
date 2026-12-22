@@ -1,0 +1,10 @@
+kind = "added"
+area = "shell-integration"
+summary = "Command blocks now work with prompt markers from fish, kitty, Starship and other OSC 133 integrations."
+details = """
+In a pane where freminal's own shell integration is not running, the OSC 133 markers other tools send now
+build command blocks, with exit codes and the input-mode reset when a command ends. Once freminal's own
+scripts send a marker in a pane, other tools' markers are ignored there, so blocks are never doubled.
+Scripts that tag markers with `freminal=1;fid=` keep working for now; use `aid=freminal-<pid>` instead.
+Working-directory reports from kitty's shell integration (`kitty-shell-cwd://`) are also understood.
+"""

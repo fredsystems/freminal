@@ -1,0 +1,25 @@
+family = "osc"
+mnemonic = "FTCS_NEW_COMMAND"
+name = "New Command"
+syntax = "OSC 133 ; N [ ; aid=id ] [ ; k=kind ] ST"
+status = "partial"
+summary = "Starts a new prompt like A, first finishing the open command with the same aid."
+concepts = ["osc-parsing", "osc-133-freminal"]
+description = '''
+Works like `A`, but first closes the innermost open command block with the same
+`aid`, and any block opened after it, with no exit code. Shells use it to start
+a prompt without sending `D` for the previous command.
+
+The proposal's fresh-line behaviour is not implemented.
+'''
+
+[gap]
+importance = "low"
+
+[[reference]]
+source = "semantic-prompts"
+section = "Commands"
+
+[[reference]]
+source = "kitty-shell-integration"
+section = "Notes for shell developers"
