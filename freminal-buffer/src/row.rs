@@ -1546,10 +1546,14 @@ impl Row {
                     break;
                 }
                 // A block that starts under the second column of a wide glyph
-                // is erased whole, as it is under the first.
-                if let Some(geometry) = cells[idx].multicell() {
-                    let erase_tag = (geometry.dx() == 0).then(|| erase_blank_tag(tag));
-                    Self::blank_block_around(cells, idx, geometry, erase_tag.as_ref());
+                // is erased whole, as it is under the first; so is the
+                // continuation of a wide glyph whose head lands there, which
+                // would otherwise be left without its head.
+                if matches!(
+                    cells[idx].role(),
+                    CellRole::WideHead | CellRole::Multicell(_)
+                ) {
+                    Self::cleanup_wide_overwrite_in(cells, idx, tag);
                 }
                 cells[idx] = Cell::wide_continuation();
             }
@@ -4352,6 +4356,64 @@ mod right_limit_wide_glyph_tests {
         let mut row = row_of("ab中cdefgh");
         row.insert_spaces_at_with_right_limit(3, 1, &FormatTag::default(), (3, 10));
         assert_eq!(shape(&row, 10), "ab___cdefg");
+    }
+
+    /// `文` written at `col` of `row`, which is wide and so reaches the loop
+    /// that writes continuations.
+    fn write_wide_at(row: &mut Row, col: usize) {
+        row.insert_text(col, &[TChar::from('文')], &FormatTag::default());
+    }
+
+    #[test]
+    fn a_wide_write_whose_second_column_lands_on_a_head_blanks_that_glyph_whole() {
+        let mut row = row_of("ab中");
+        assert_eq!(shape(&row, 4), "abW~");
+        write_wide_at(&mut row, 1);
+
+        assert_eq!(shape(&row, 5), "aV~__");
+        assert!(row.cells()[1].is_head());
+        assert!(row.cells()[2].is_continuation());
+        assert!(!row.cells()[3].is_head());
+        assert!(!row.cells()[3].is_continuation());
+        assert_eq!(row.cells().len(), 4);
+    }
+
+    #[test]
+    fn a_wide_write_over_a_head_leaves_what_follows_in_place() {
+        let mut row = row_of("ab中c");
+        assert_eq!(shape(&row, 5), "abW~c");
+        write_wide_at(&mut row, 1);
+
+        assert_eq!(shape(&row, 5), "aV~_c");
+        assert!(row.cells()[2].is_continuation());
+        assert!(!row.cells()[3].is_continuation());
+        assert!(!row.cells()[3].is_head());
+        assert_eq!(row.cells().len(), 5);
+    }
+
+    #[test]
+    fn a_wide_write_ending_at_the_last_column_stores_only_whole_pairs() {
+        // A wide glyph that does not fit before the limit is not drawn by the
+        // row at all (the caller decides what to do with it), so the head at
+        // the limit's last column, which a stored row cannot hold, is never
+        // reached. The pairs already stored stay whole.
+        let mut row = Row::new(5);
+        row.insert_text(
+            0,
+            &[TChar::from('a'), TChar::from('b')],
+            &FormatTag::default(),
+        );
+        row.insert_text(
+            2,
+            &[TChar::from('中'), TChar::from('x')],
+            &FormatTag::default(),
+        );
+        assert_eq!(shape(&row, 5), "abW~x");
+        write_wide_at(&mut row, 3);
+
+        assert_eq!(shape(&row, 5), "ab_V~");
+        assert!(row.cells()[3].is_head());
+        assert!(row.cells()[4].is_continuation());
     }
 
     #[test]

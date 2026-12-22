@@ -5,4 +5,7 @@ details = """
 A wide character such as `中` that follows an insert (ICH or insert mode) was drawn one column to the
 right of the cell it was stored in, so selecting and copying it picked up the wrong text. Wide
 characters now keep both of their columns, and what is on screen matches what is stored.
+
+Writing a wide character so that its second column lands on the first column of another wide
+character no longer leaves half of the old character behind: the old character is cleared whole.
 """

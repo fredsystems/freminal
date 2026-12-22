@@ -1131,6 +1131,14 @@ PSI `avg10` 20–35 (other lanes building) and are not usable as a gate; Ir is t
 
 #### 207.4 — A wide glyph written over another glyph's head
 
+**Done (2026-12-21).** The continuation loop sends a `WideHead` (and, as before, a block) at
+the new glyph's second column through `cleanup_wide_overwrite_in`; four tests (three fail
+first, one guard) and the reproducer `wide_write_over_second_column_head`. 400-input count:
+**17** (this class is never a first failure in the set; the direct probe found it). Callgrind:
+`ascii` +0.00%, `cjk` +0.30%, `emoji` +0.07%, `combining` +0.00%, `decdwl` −0.27%, `cjk_over`
++0.11%. Criterion and `render_terminal_text_bursty` not usable as gates (CPU PSI `avg10` 15–30);
+Ir is the gate of record.
+
 - **Scope:** `freminal-buffer/src/row.rs` (`insert_clusters_with_limit`, its continuation
   loop, tests), `freminal-buffer/src/buffer/mod.rs` (tests), `fuzz/regressions/multicell_ops/`
   and `fuzz/src/multicell_ops/tests.rs` (one input and its test), the 207.3 changelog

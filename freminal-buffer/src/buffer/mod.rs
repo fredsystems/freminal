@@ -9136,6 +9136,26 @@ mod resize_and_insert_tests {
         assert!(buf.rows[0].resolve_cell(3).is_continuation());
     }
 
+    #[test]
+    fn a_wide_write_whose_second_column_lands_on_a_head_leaves_only_whole_pairs() {
+        let mut buf = Buffer::new(8, 3);
+        buf.insert_clusters(&[narrow(b'a'), narrow(b'b'), wide(TChar::from('中'))]);
+        buf.insert_clusters(&[narrow(b'c')]);
+        assert_eq!(row_picture(&buf, 0, 5), "ab#+c");
+        buf.set_cursor_pos(Some(1), Some(0));
+
+        buf.insert_clusters(&[wide(TChar::from('文'))]);
+
+        // The new glyph covers columns 1-2; the glyph it cut in half is
+        // blanked whole rather than leaving a continuation at column 3.
+        assert_eq!(row_picture(&buf, 0, 5), "a#+.c");
+        assert!(buf.rows[0].resolve_cell(1).is_head());
+        assert!(buf.rows[0].resolve_cell(2).is_continuation());
+        assert!(!buf.rows[0].resolve_cell(3).is_continuation());
+        assert!(!buf.rows[0].resolve_cell(3).is_head());
+        assert_eq!(buf.cursor.pos.x, 3);
+    }
+
     /// Widen the cell before the cursor with a VS16, as the text path does.
     fn widen_previous_cell(buf: &mut Buffer) -> AttachOutcome {
         let prev = buf

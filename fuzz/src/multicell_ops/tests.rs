@@ -181,3 +181,16 @@ fn the_wide_glyph_rule_holds_after_insert_mode_writes_two_wide_glyphs() {
         Session::with_wide_glyph_rule(input.header, WideGlyphRule::Checked).run(&input.ops, 1);
     assert_eq!(result, Ok(()));
 }
+
+#[test]
+fn the_wide_glyph_rule_holds_after_a_wide_write_lands_on_another_glyphs_head() {
+    let bytes = crate::corpus_files::read(
+        &corpus_dir("regressions").join("wide_write_over_second_column_head"),
+    );
+    let input = decode_input(&bytes);
+    let families: Vec<String> = input.ops.iter().map(family).collect();
+    assert_eq!(families, ["Text", "CursorMove", "Text"]);
+    let result =
+        Session::with_wide_glyph_rule(input.header, WideGlyphRule::Checked).run(&input.ops, 1);
+    assert_eq!(result, Ok(()));
+}
