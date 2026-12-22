@@ -779,8 +779,25 @@ ramp. Bell damage is unchanged.
     decoded-cap edge: base64 decoding to exactly 1 MiB, and to 1 MiB + 1, inside the sequence
     cap.
   - **Verification:** each seed measured on its side of the cap; `fuzz-replay`.
-  - **Home:** this task, before 144.12. Flagged to the orchestrator, who may instead retire or
-    replace the regression.
+  - **Ruling R144.5 (orchestrator):** keep the regression unchanged. `fuzz/regressions/` keeps
+    no per-file notes, so this entry is the record that it is stale: the bug it was saved for
+    (182.C2) became unreachable when 146.3 made OSC 52 writes binary-safe. The decoded-size
+    cap is guarded by the seeds below and by the unit tests in `osc_clipboard.rs`.
+  - **What each `osc52_*` seed reaches (measured):**
+    - `osc52_at_cap`: dropped as invalid base64 (payload 1 mod 4).
+    - `osc52_base64_within_cap`: accepted (917,668 decoded bytes).
+    - `osc52_over_cap`: dropped by the parser at the sequence cap.
+    - `osc52_decoded_just_over_write_cap` (new, field `0x800f`): dropped by the decoded-size
+      cap (1,048,764 bytes, 188 over).
+    - `osc52_decoded_just_under_write_cap` (new, field `0x7ffa`): accepted (1,048,572 bytes).
+  - **Proof:** `fuzz/src/string_caps_osc52.rs` feeds each seed through the emulator under log
+    capture and asserts the outcome. The over-cap seed must log the decoded-size-cap warning and
+    must not log the base64 error.
+  - **Single construction:** the target's input decoding moved to `fuzz/src/string_caps.rs`
+    (`Spec::decode`), shared by the target and the test. A pinned table of all 39 committed
+    seeds and regressions, recorded from the target before the move, shows the decoding is
+    unchanged.
+  - **Status:** fixed (`test: 144.C5`).
 
 ## Task 225 — Transparent Background Colours at Their Own Opacity (stub, v0.13.4)
 

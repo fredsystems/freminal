@@ -8,6 +8,9 @@
 //! `TerminalEmulator::handle_incoming_data` in 64 KiB pieces, so the harness
 //! holds one piece and the emulator holds what its own caps allow.
 //!
+//! The input is decoded by `freminal_fuzz::string_caps::Spec::decode`, which
+//! the unit tests that pin the committed seeds share with this target.
+//!
 //! Input layout (inputs shorter than five bytes are ignored):
 //!
 //! - byte 0 picks the introducer, modulo `KINDS.len()`: APC (kitty graphics
@@ -63,158 +66,15 @@
 
 use freminal_common::buffer_states::window_manipulation::WindowManipulation;
 use freminal_common::host_capabilities::{HostCapabilities, KittyFileTransmission};
+use freminal_fuzz::string_caps::Spec;
 use freminal_terminal_emulator::ansi::ParserInner;
 use freminal_terminal_emulator::ansi_components::apc::MAX_APC_BYTES;
 use freminal_terminal_emulator::ansi_components::csi::MAX_CSI_BYTES;
 use freminal_terminal_emulator::ansi_components::dcs::MAX_DCS_BYTES;
-use freminal_terminal_emulator::ansi_components::osc::{
-    MAX_OSC_BYTES, MAX_OSC_CLIPBOARD_BYTES, MAX_OSC_COLOR_CONTROL_BYTES,
-    MAX_OSC_FILE_TRANSFER_BYTES, MAX_OSC_KITTY_CLIPBOARD_BYTES, MAX_OSC_LARGE_BYTES,
-    MAX_OSC_TEXT_SIZING_BYTES, MAX_TITLE_BYTES,
-};
+use freminal_terminal_emulator::ansi_components::osc::MAX_TITLE_BYTES;
 use freminal_terminal_emulator::ansi_components::osc_clipboard::MAX_OSC52_WRITE_BYTES;
 use freminal_terminal_emulator::interface::TerminalEmulator;
 use libfuzzer_sys::fuzz_target;
-
-/// Bytes fed to the emulator per call, and the size of the one piece built.
-const PIECE_LEN: usize = 64 * 1024;
-
-/// The most body bytes fed for an introducer whose real cap is far above the
-/// others (the two 64 MiB caps). Parsing is linear, but in the instrumented
-/// fuzz build a byte costs on the order of 20,000 instructions through the
-/// emulator (about 20 G for 1 MiB of ESC-dense body, a few seconds), so a
-/// 64 MiB feed would run far past the per-input timeout.
-const LARGE_CAP_FED: usize = 1024 * 1024;
-
-/// A body length at or above this value of the length field lands near the cap.
-const NEAR_CAP_FROM: u16 = 0x8000;
-
-/// How far either side of the cap a near-cap length may fall, in bytes.
-const NEAR_CAP_SPAN: usize = 16;
-
-/// What opens a string and which cap bounds it.
-struct Kind {
-    /// The bytes that open the string, counted in the body length.
-    open: &'static [u8],
-    /// The cap on the accumulated body, in bytes.
-    cap: usize,
-}
-
-/// The introducers a spec can pick.
-const KINDS: [Kind; 14] = [
-    Kind {
-        open: b"\x1b_G",
-        cap: MAX_APC_BYTES,
-    },
-    Kind {
-        open: b"\x1b_X",
-        cap: MAX_APC_BYTES,
-    },
-    Kind {
-        open: b"\x1b]2;",
-        cap: MAX_OSC_BYTES,
-    },
-    Kind {
-        open: b"\x1b]52;c;",
-        cap: MAX_OSC_CLIPBOARD_BYTES,
-    },
-    Kind {
-        open: b"\x1b]1337;File=inline=1:",
-        cap: MAX_OSC_LARGE_BYTES,
-    },
-    Kind {
-        open: b"\x1bPq",
-        cap: MAX_DCS_BYTES,
-    },
-    Kind {
-        open: b"\x1bPtmux;",
-        cap: MAX_DCS_BYTES,
-    },
-    Kind {
-        open: b"\x1bP1;1|",
-        cap: MAX_DCS_BYTES,
-    },
-    Kind {
-        open: b"\x1b[",
-        cap: MAX_CSI_BYTES,
-    },
-    Kind {
-        open: b"\x1b]0;",
-        cap: MAX_OSC_BYTES,
-    },
-    Kind {
-        open: b"\x1b]66;s=2;",
-        cap: MAX_OSC_TEXT_SIZING_BYTES,
-    },
-    Kind {
-        open: b"\x1b]5113;",
-        cap: MAX_OSC_FILE_TRANSFER_BYTES,
-    },
-    Kind {
-        open: b"\x1b]5522;",
-        cap: MAX_OSC_KITTY_CLIPBOARD_BYTES,
-    },
-    Kind {
-        open: b"\x1b]21;",
-        cap: MAX_OSC_COLOR_CONTROL_BYTES,
-    },
-];
-
-/// How the string ends.
-#[derive(Clone, Copy)]
-enum Terminator {
-    /// Nothing: the string stays open.
-    None,
-    /// `ESC \`.
-    St,
-    /// BEL for an OSC, `ESC \` for everything else.
-    Bel,
-    /// CAN, which aborts the string.
-    Can,
-}
-
-impl Terminator {
-    const fn from_byte(byte: u8) -> Self {
-        match byte % 4 {
-            0 => Self::None,
-            1 => Self::St,
-            2 => Self::Bel,
-            _ => Self::Can,
-        }
-    }
-
-    /// The bytes to feed, given whether the introducer is an OSC.
-    const fn bytes(self, is_osc: bool) -> &'static [u8] {
-        match self {
-            Self::None => b"",
-            Self::Bel if is_osc => b"\x07",
-            Self::St | Self::Bel => b"\x1b\\",
-            Self::Can => b"\x18",
-        }
-    }
-
-    /// Whether the string is closed normally, so the parser must be idle.
-    const fn closes(self) -> bool {
-        matches!(self, Self::St | Self::Bel)
-    }
-}
-
-/// The body length (opener included) a length field selects for `cap`.
-///
-/// Below `NEAR_CAP_FROM` the length is `cap * field / NEAR_CAP_FROM`, so the
-/// field spreads it evenly from nothing up to just under the cap. The product
-/// is formed before the division, otherwise a cap smaller than `NEAR_CAP_FROM`
-/// (the 16 KiB and 4 KiB OSC caps) would round the factor to zero and every
-/// such field would feed only the opener. A field at or above `NEAR_CAP_FROM`
-/// lands within `NEAR_CAP_SPAN` bytes either side of the cap.
-fn body_len(field: u16, cap: usize) -> usize {
-    if field < NEAR_CAP_FROM {
-        cap.saturating_mul(usize::from(field)) / usize::from(NEAR_CAP_FROM)
-    } else {
-        let offset = usize::from(field - NEAR_CAP_FROM) % (2 * NEAR_CAP_SPAN + 1);
-        (cap + offset).saturating_sub(NEAR_CAP_SPAN)
-    }
-}
 
 /// Check what the caps protect against the emulator's current state, then
 /// clear the window commands so they cannot pile up.
@@ -251,24 +111,10 @@ fn check_and_drain(emulator: &mut TerminalEmulator) {
 }
 
 fuzz_target!(|data: &[u8]| {
-    let [kind, terminator, len_lo, len_hi, block_len, rest @ ..] = data else {
+    let Some(spec) = Spec::decode(data) else {
         return;
     };
-    let Some(kind) = KINDS.get(usize::from(*kind) % KINDS.len()) else {
-        return;
-    };
-    let terminator = Terminator::from_byte(*terminator);
-    let fed_cap = if kind.cap > MAX_OSC_CLIPBOARD_BYTES {
-        LARGE_CAP_FED
-    } else {
-        kind.cap
-    };
-    let wanted = body_len(u16::from_le_bytes([*len_lo, *len_hi]), fed_cap);
-    let block_len = 1 + usize::from(*block_len) % 64;
-    let block: &[u8] = rest.get(..block_len).unwrap_or(rest);
-    let block: &[u8] = if block.is_empty() { b"A" } else { block };
-
-    let piece: Vec<u8> = block.iter().copied().cycle().take(PIECE_LEN).collect();
+    let piece = spec.piece();
 
     let (mut emulator, write_rx) = TerminalEmulator::new_headless(None);
     emulator
@@ -282,25 +128,22 @@ fuzz_target!(|data: &[u8]| {
         return;
     }
 
-    emulator.handle_incoming_data(kind.open);
-    let mut remaining = wanted.saturating_sub(kind.open.len());
-    while remaining > 0 {
-        let take = remaining.min(PIECE_LEN);
+    emulator.handle_incoming_data(spec.kind.open);
+    for take in spec.takes() {
         emulator.handle_incoming_data(piece.get(..take).unwrap_or(&piece));
-        remaining -= take;
         check_and_drain(&mut emulator);
         write_rx.try_iter().for_each(drop);
     }
 
-    let is_osc = kind.open.starts_with(b"\x1b]");
-    emulator.handle_incoming_data(terminator.bytes(is_osc));
+    emulator.handle_incoming_data(spec.terminator_bytes());
     check_and_drain(&mut emulator);
     write_rx.try_iter().for_each(drop);
 
-    let block_is_inert = !block
+    let block_is_inert = !spec
+        .block
         .iter()
         .any(|&byte| matches!(byte, 0x18 | 0x1a | 0x1b | 0x80..=0x9f));
-    if terminator.closes() && block_is_inert {
+    if spec.terminator.closes() && block_is_inert {
         assert!(
             matches!(emulator.internal.parser.inner, ParserInner::Empty),
             "parser still inside a string after its terminator"
