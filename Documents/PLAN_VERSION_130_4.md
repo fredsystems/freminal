@@ -865,7 +865,9 @@ scripts' new form must be accepted end to end before the scripts emit it. Then 1
   GUI's status consumers. *Verification:* parser tests for `err=0`, `err=CANCEL`, `err=` and
   precedence; a GUI status test for the new case. *Scheduled:* Task 145, after the maintainer
   rules on (a) or (b); raised in the 145 lead's report.
-  **Ruled (b), R145.11, 2026-12-21;** implemented in the review-fix round.
+  **Ruled (b), R145.11, 2026-12-21. Done** in `7465fb10`: `FinishStatus::{Failed,
+  FailedWithoutCode}`, `CommandBlock.verdict: FinishVerdict`, `CommandStatus::FailedWithoutCode`
+  (failure gutter, error notification with no number, history badge `ER`).
 - **145.C8 — `B` and `C` without an `aid` miss a block opened with one.** *Surface:* the final
   review (R2): an emitter that puts `aid` on `A` only (`A;aid=123`, `B`, `C`, `D;0`) gets its
   block closed by R145.4's aid-less foreign `D` rule, but its `B` and `C` match nothing, so the
@@ -881,7 +883,12 @@ scripts' new form must be accepted end to end before the scripts emit it. Then 1
   open; a later `A`/`N`/`D` with its key re-finished it (duplicate event, overwritten exit code,
   spurious reset). *Fix:* `CommandBlock::is_open()` (`finished_at` unset, as `status()`) used by
   the log, the lookups and the fuzz oracle. *Verification:* an alternate-screen test. *Scheduled:*
-  the review-fix round of Task 145.
+  the review-fix round of Task 145. **Done** in `7465fb10`.
+
+- **Final review (2026-12-21).** Whole-branch review: R1 fish empty prompts (fixed), R2 → 145.C8,
+  R3–R5, R7, R9–R13, R15, R16 fixed, R6 → 145.C9 (fixed), R8 commented as defensive, R14 scope note
+  corrected; all in `7465fb10`. Re-review of that round: ten findings (wording, docs, `Display`
+  and nesting tests), all fixed in `69699078`.
 
 #### 145 — Cross-lane notes
 
