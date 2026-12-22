@@ -30,8 +30,10 @@ removed"), so it is cited to xterm's control sequences instead.
 xterm's `xtermIndex` (cursor.c) is `CursorDown` instead of a scroll while DECLRMM is on and the
 cursor column is outside the margins. xterm with a scrollbar (`scroll_all_lines`: `scrollWidget &&
 !whichBuf && top_marg == 0`, util.c) saves lines scrolled out of any top-anchored region;
-freminal does the same on the primary screen whenever no partial DECLRMM margins confine the
-scroll, for LF, IND, NEL, autowrap and SU.
+freminal saves the scrolled-off line when all three hold (`region_adjoins_scrollback()`): the
+primary screen, the top margin on the first row (the bottom margin can be anywhere), and no
+partial DECLRMM margins confining the scroll. The same rule applies to LF, IND, NEL, autowrap
+and SU.
 
 A scroll at the margin is confined only while `declrmm_margins_are_partial()`
 holds (DECLRMM on and the margins narrower than the screen), on both screens:

@@ -974,6 +974,47 @@ impl SearchState {
         self.buffer_request_state = BufferRequestState::Idle;
     }
 
+    /// Rows were renumbered or removed without any text being re-wrapped (a
+    /// scroll region at the top of the screen scrolled, or an unscroll):
+    /// follow each match to where its text is now.
+    ///
+    /// `translate` maps a match to its new position, or `None` when its text
+    /// is gone; such a match is dropped. The focused match stays focused; when
+    /// it was dropped, focus moves to the nearest surviving match after it
+    /// (the last one if none follows).
+    ///
+    /// The cached corpus is numbered from before the change, so it is dropped
+    /// and the next [`Self::step_corpus`] fetches a new one; the matches are
+    /// not re-run until it arrives. Unlike [`Self::invalidate_for_reflow`] the
+    /// refresh throttle is kept: this happens on every frame of sustained
+    /// scrolling output, and a request per frame would defeat it.
+    ///
+    /// Does nothing while the overlay is closed.
+    pub fn translate_matches(&mut self, translate: impl Fn(MatchSpan) -> Option<MatchSpan>) {
+        if !self.is_open {
+            return;
+        }
+        let focused = self.current_match;
+        let mut kept = Vec::with_capacity(self.matches.len());
+        let mut new_current = 0;
+        for (index, span) in self.matches.iter().enumerate() {
+            if index == focused {
+                new_current = kept.len();
+            }
+            if let Some(moved) = translate(*span) {
+                kept.push(moved);
+            }
+        }
+        self.current_match = new_current.min(kept.len().saturating_sub(1));
+        self.matches = kept;
+        self.cached_full_buffer = None;
+        self.cached_full_buffer_widths = Arc::default();
+        self.cached_full_buffer_clusters = ClusterTableView::default();
+        self.last_known_extent = None;
+        self.searched_extent = None;
+        self.buffer_request_state = BufferRequestState::Idle;
+    }
+
     /// Move to the next match, wrapping around.
     ///
     /// Does nothing when there are no matches.
@@ -4612,6 +4653,88 @@ mod tests {
         // The focused match itself vanished: back to the first.
         st.replace_matches(vec![span(30), span(40)]);
         assert_eq!(st.current_match, 0);
+    }
+
+    /// Move every match one row down, and drop the match on `gone`.
+    fn shift_down(gone: u64) -> impl Fn(MatchSpan) -> Option<MatchSpan> {
+        move |m| {
+            (m.row != RowNumber::new(gone)).then_some(MatchSpan {
+                row: m.row.saturating_add(1),
+                ..m
+            })
+        }
+    }
+
+    fn open_search_with(matches: Vec<MatchSpan>, focused: usize) -> SearchState {
+        let mut st = SearchState {
+            is_open: true,
+            query: "x".to_owned(),
+            ..SearchState::default()
+        };
+        st.replace_matches(matches);
+        st.current_match = focused;
+        st
+    }
+
+    #[test]
+    fn translated_matches_keep_the_focused_match_and_the_throttle() {
+        let mut st = open_search_with(vec![span(10), span(20), span(30)], 2);
+        st.last_corpus_request_at = Some(5.0);
+
+        st.translate_matches(shift_down(u64::MAX));
+
+        assert_eq!(st.matches, vec![span(11), span(21), span(31)]);
+        assert_eq!(st.current(), Some(span(31)));
+        assert_eq!(st.last_corpus_request_at, Some(5.0), "throttle kept");
+    }
+
+    #[test]
+    fn a_dropped_focused_match_focuses_the_next_survivor() {
+        let mut st = open_search_with(vec![span(10), span(20), span(30)], 1);
+
+        st.translate_matches(shift_down(20));
+
+        assert_eq!(st.matches, vec![span(11), span(31)]);
+        assert_eq!(st.current(), Some(span(31)));
+    }
+
+    #[test]
+    fn a_dropped_last_focused_match_focuses_the_last_survivor() {
+        let mut st = open_search_with(vec![span(10), span(20), span(30)], 2);
+
+        st.translate_matches(shift_down(30));
+
+        assert_eq!(st.current(), Some(span(21)));
+    }
+
+    #[test]
+    fn dropping_every_match_leaves_none_focused() {
+        let mut st = open_search_with(vec![span(10)], 0);
+
+        st.translate_matches(shift_down(10));
+
+        assert_eq!(st.matches, Vec::new());
+        assert_eq!(st.current_match, 0);
+    }
+
+    #[test]
+    fn translating_matches_discards_the_stale_corpus() {
+        let mut st = SearchState {
+            is_open: true,
+            ..SearchState::default()
+        };
+        let _ = st.step_corpus(Some(corpus(extent(0, 5))), extent(0, 5), 1.0);
+        st.replace_matches(vec![span(1)]);
+
+        st.translate_matches(shift_down(u64::MAX));
+
+        assert!(st.cached_full_buffer.is_none());
+        assert_eq!(st.last_known_extent, None);
+        assert_eq!(
+            st.matches,
+            vec![span(2)],
+            "matches kept until the next corpus"
+        );
     }
 
     #[test]

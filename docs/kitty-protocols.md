@@ -247,7 +247,7 @@ Freminal does not support the others:
 printf '\e[2+T'
 ```
 
-It works on the main screen when the scroll region starts at the first row, whatever its bottom row is. In every other case, including the alternate screen and an empty scrollback, it scrolls down like [SD](/docs/vt/csi-sd/) and the new lines are blank. A count of 0 or none means 1. Freminal never brings back more lines than the scroll region holds, where kitty accepts a larger count and loses the lines that do not fit. The cursor stays on its row. See [unscroll](/docs/vt/csi-unscroll/).
+It works on the main screen when the scroll region starts at the first row, whatever its bottom row is. In every other case, including the alternate screen, an empty scrollback and partial left and right margins, it scrolls down like [SD](/docs/vt/csi-sd/) and the new lines are blank. A count of 0 or none means 1. Freminal never brings back more lines than the scroll region holds, where kitty accepts a larger count and loses the lines that do not fit. The cursor stays on its row. See [unscroll](/docs/vt/csi-unscroll/).
 
 Scrolling at the bottom of a region that starts at the first row, whether by a line feed, wrapping text or [SU](/docs/vt/csi-su/), saves the lines that leave the top to the scrollback, even when the region stops above the last row, as under a status line.
 

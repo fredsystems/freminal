@@ -48,7 +48,8 @@ use freminal_terminal_emulator::{
 use tracing::debug;
 
 use crate::gui::tabs::TabManager;
-use crate::gui::view_state::{LogicalCell, SelectionState, ViewState};
+use crate::gui::view_state::{LogicalCell, MatchSpan, SelectionState, ViewState};
+use freminal_common::buffer_states::row_number::RowNumber;
 
 /// What [`follow_reflow`] did to a pane's anchors.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -77,22 +78,45 @@ impl Translation<'_> {
     /// Where `cell`'s text is after every stage, or `None` if its row was
     /// evicted.
     fn cell(&self, cell: LogicalCell) -> Option<LogicalCell> {
-        let (row, col) =
-            self.stages
-                .iter()
-                .try_fold((cell.row, cell.col), |(row, col), stage| {
-                    // A cell past the last row (Select All in a young terminal,
-                    // a click below the text) has no text to follow; it keeps its
-                    // distance from the end of the rows.
-                    match stage.follow_cell(row, col) {
-                        MappedCell::At(row, col) => Some((row, col)),
-                        MappedCell::Gone => None,
-                    }
-                })?;
+        let (row, col) = self.follow(cell.row, cell.col)?;
         Some(LogicalCell {
             row,
             col: col.min(self.last_col),
         })
+    }
+
+    /// Where the text at (`row`, `col`) is after every stage, unclamped, or
+    /// `None` if its row was evicted.
+    fn follow(&self, row: RowNumber, col: usize) -> Option<(RowNumber, usize)> {
+        self.stages
+            .iter()
+            .try_fold((row, col), |(row, col), stage| {
+                // A cell past the last row (Select All in a young terminal,
+                // a click below the text) has no text to follow; it keeps its
+                // distance from the end of the rows.
+                match stage.follow_cell(row, col) {
+                    MappedCell::At(row, col) => Some((row, col)),
+                    MappedCell::Gone => None,
+                }
+            })
+    }
+
+    /// `span` where its text is after every stage, or `None` if either end's
+    /// row is gone. Only meaningful for splice-only stages, which keep every
+    /// row's text and columns, so a single-row span stays a single-row span.
+    fn match_span(&self, span: MatchSpan) -> Option<MatchSpan> {
+        let (row, col_start) = self.follow(span.row, span.col_start)?;
+        let (end_row, col_end) = self.follow(span.row, span.col_end)?;
+        (row == end_row).then_some(MatchSpan {
+            row,
+            col_start,
+            col_end,
+        })
+    }
+
+    /// Whether every stage only renumbers or removes whole rows.
+    fn is_splice_only(&self) -> bool {
+        self.stages.iter().all(|stage| stage.is_splice_only())
     }
 
     /// `selection` with both endpoints translated, or `None` if either text
@@ -146,9 +170,14 @@ fn drop_anchors(view_state: &mut ViewState) {
 /// snapshot's latest generation and that generation is acknowledged on
 /// `input_tx`. A failed send means the pane is closing and is only logged.
 ///
-/// Search matches are not translated. A match is a single-row span, and a
-/// re-wrap can split it across rows or join it with another, so there is
-/// nothing sound to translate it to. They are dropped instead, and the search
+/// Search matches follow their text when every missed stage is splice-only
+/// (rows renumbered or removed, none re-wrapped): a match is a single-row span
+/// and keeps its columns, so each is translated, a match on a removed row is
+/// dropped, and the focused match stays focused
+/// ([`SearchState::translate_matches`]). The refresh throttle is kept, since
+/// sustained scrolling output publishes such a stage every frame. After a
+/// re-wrap a match can be split across rows or joined with another, so there
+/// is nothing sound to translate it to: the matches are dropped and the search
 /// asks for a fresh corpus on the next frame regardless of its refresh
 /// throttle ([`SearchState::invalidate_for_reflow`]), so no highlight is drawn
 /// on the wrong text in the meantime.
@@ -160,6 +189,7 @@ fn drop_anchors(view_state: &mut ViewState) {
 /// corners is the chosen behaviour.
 ///
 /// [`SearchState::invalidate_for_reflow`]: crate::gui::view_state::SearchState::invalidate_for_reflow
+/// [`SearchState::translate_matches`]: crate::gui::view_state::SearchState::translate_matches
 pub fn follow_reflow(
     view_state: &mut ViewState,
     snap: &TerminalSnapshot,
@@ -168,19 +198,26 @@ pub fn follow_reflow(
     let followed = match snap.reflow_since(view_state.applied_reflow) {
         ReflowSince::Current => return ReflowFollow::Current,
         ReflowSince::Stages(stages) => {
-            Translation {
+            let translation = Translation {
                 stages: &stages,
                 last_col: snap.term_width.saturating_sub(1),
+            };
+            translation.apply(view_state);
+            if translation.is_splice_only() {
+                view_state
+                    .search_state
+                    .translate_matches(|span| translation.match_span(span));
+            } else {
+                view_state.search_state.invalidate_for_reflow();
             }
-            .apply(view_state);
             ReflowFollow::Followed
         }
         ReflowSince::Gap => {
             drop_anchors(view_state);
+            view_state.search_state.invalidate_for_reflow();
             ReflowFollow::Lost
         }
     };
-    view_state.search_state.invalidate_for_reflow();
     let latest = snap.reflow_latest;
     view_state.applied_reflow = latest;
     if let Err(e) = input_tx.send(InputEvent::ReflowApplied(latest)) {
@@ -1192,22 +1229,148 @@ mod tests {
         assert_eq!(selected_text(&world).as_deref(), Some("L089"));
     }
 
+    /// Open the search on `query` in `world` and find its matches in a real
+    /// corpus, with a corpus request just made at time 10.
+    fn search_for(world: &mut World, query: &str) {
+        world.view.search_state = crate::gui::view_state::SearchState {
+            is_open: true,
+            query: query.to_owned(),
+            ..crate::gui::view_state::SearchState::default()
+        };
+        let snap = world.snapshot();
+        let _ = matches_for(&mut world.emu, &mut world.view.search_state, &snap);
+        world.view.search_state.last_corpus_request_at = Some(10.0);
+    }
+
+    /// The text each of `world`'s search matches names, in order.
+    fn match_texts(world: &World) -> Vec<String> {
+        world
+            .view
+            .search_state
+            .matches
+            .iter()
+            .map(|m| {
+                world.emu.extract_selection_text(
+                    m.row,
+                    m.col_start,
+                    m.row,
+                    m.col_end,
+                    SelectionShape::Linear,
+                )
+            })
+            .collect()
+    }
+
+    /// A pane with a match on the first row and one on a status line below a
+    /// scroll region, the first row's text being scrolled off by line feeds.
+    fn world_with_matches_around_a_region() -> World {
+        let mut world = World::new(40);
+        world
+            .emu
+            .handle_incoming_data(b"\x1b[1;1HSTATA\x1b[10;1HSTATUS\x1b[1;9r\x1b[9;1H");
+        let snap = world.snapshot();
+        world.view.applied_reflow = snap.reflow_latest;
+        search_for(&mut world, "STAT");
+        assert_eq!(match_texts(&world), vec!["STAT", "STAT"], "fixture");
+        world
+    }
+
     #[test]
-    fn a_scroll_follow_drops_stale_search_highlights() {
-        let mut world = world_with_a_search_match();
-        let stale_row = world.view.search_state.matches[0].row;
+    fn a_splice_only_follow_translates_search_matches_and_keeps_the_focus() {
+        let mut world = world_with_matches_around_a_region();
+        world.view.search_state.current_match = 1;
+        let before = world.view.search_state.matches.clone();
+
+        world.emu.handle_incoming_data(b"\n\n\n");
+        let snap = world.snapshot();
+        assert_eq!(world.follow(&snap), ReflowFollow::Followed);
+
+        let search = &world.view.search_state;
+        assert_eq!(search.matches.len(), 2, "no match lost");
+        assert_ne!(
+            search.matches[1].row, before[1].row,
+            "fixture: the status line was renumbered"
+        );
+        assert_eq!(search.current_match, 1, "the focus did not move");
+        let focused = search.current().expect("a focused match");
+        assert_eq!(
+            row_starting_with(&world.emu, &snap, "STATUS"),
+            Some(focused.row),
+            "the focused match is still on the status line"
+        );
+        assert_eq!(match_texts(&world), vec!["STAT", "STAT"]);
+    }
+
+    #[test]
+    fn a_match_on_a_row_an_unscroll_removed_is_dropped() {
+        let mut world = World::new(40);
+        search_for(&mut world, "L09");
+        let all = match_texts(&world);
+        assert_eq!(all.len(), 10, "fixture: L090 to L099");
+        // Focus L098, one of the bottom rows the unscroll removes.
+        world.view.search_state.current_match = 8;
 
         world.emu.handle_incoming_data(b"\x1b[3+T");
         let snap = world.snapshot();
         assert_eq!(world.follow(&snap), ReflowFollow::Followed);
 
+        let search = &world.view.search_state;
+        assert_eq!(search.matches.len(), 8, "L098 and L099 are gone");
+        assert!(
+            search.matches.iter().all(|m| {
+                row_starting_with(&world.emu, &snap, "L098") != Some(m.row)
+                    && row_starting_with(&world.emu, &snap, "L099") != Some(m.row)
+            }),
+            "{:?}",
+            search.matches
+        );
+        let focused = search.current().expect("a focused match");
+        assert_eq!(
+            row_starting_with(&world.emu, &snap, "L097"),
+            Some(focused.row),
+            "with no survivor after it, the focus lands on the last one"
+        );
+    }
+
+    #[test]
+    fn a_splice_only_follow_keeps_the_corpus_refresh_throttle() {
+        let mut world = world_with_matches_around_a_region();
+
+        world.emu.handle_incoming_data(b"\n\n\n");
+        let snap = world.snapshot();
+        assert_eq!(world.follow(&snap), ReflowFollow::Followed);
+
         let search = &mut world.view.search_state;
-        assert!(search.matches.iter().all(|m| m.row != stale_row));
+        assert_eq!(search.last_corpus_request_at, Some(10.0));
+        assert!(
+            matches!(
+                search.step_corpus(None, snap.extent(), 10.01),
+                crate::gui::view_state::CorpusRequest::RetryAfter(_)
+            ),
+            "a request inside the throttle is held back"
+        );
+        assert!(matches!(
+            search.step_corpus(None, snap.extent(), 10.3),
+            crate::gui::view_state::CorpusRequest::Send
+        ));
+    }
+
+    #[test]
+    fn a_resize_still_invalidates_the_search_and_resets_the_focus() {
+        let mut world = world_with_matches_around_a_region();
+        world.view.search_state.current_match = 1;
+
+        world.resize(20);
+        let snap = world.snapshot();
+        assert_eq!(world.follow(&snap), ReflowFollow::Followed);
+
+        let search = &mut world.view.search_state;
         assert_eq!(search.matches, Vec::new());
+        assert_eq!(search.current_match, 0);
+        assert_eq!(search.last_corpus_request_at, None);
         assert_eq!(
             search.step_corpus(None, snap.extent(), 10.01),
-            crate::gui::view_state::CorpusRequest::Send,
-            "the next frame asks for a fresh corpus inside the throttle"
+            crate::gui::view_state::CorpusRequest::Send
         );
     }
 
