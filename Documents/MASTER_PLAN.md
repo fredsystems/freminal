@@ -264,7 +264,7 @@ into v0.14.0–v0.16.0 and v0.20.0) and remaining Category C housekeeping (Task 
 | 142 | Unscroll (CSI + T)                          | `PLAN_VERSION_130_4.md` (Task 142)            | Planned     | Task 128                      |
 | 143 | DECCARA / DECSACE                           | `PLAN_VERSION_130_4.md` (Task 143)            | Planned     | Tasks 128, 140                |
 | 144 | Color Control (OSC 21) & Colour Stack       | `PLAN_VERSION_130_4.md` (Task 144)            | Planned     | Tasks 128–130, 132            |
-| 145 | Kitty Shell-Integration Compatibility       | `PLAN_VERSION_130_4.md` (Task 145)            | In progress | Task 129                      |
+| 145 | Kitty Shell-Integration Compatibility       | `PLAN_VERSION_130_4.md` (Task 145)            | Complete    | Task 129                      |
 | 160 | Freminal-Owned Clipboard                    | `PLAN_VERSION_130_2.md` (Task 160)            | Complete    | Task 156 (hybrid clipboard)   |
 | 161 | PRIMARY Selection                           | `PLAN_VERSION_130_2.md` (Task 161)            | Complete    | Task 160                      |
 | 162 | Full-Redraw Shaping Cost                    | `PLAN_VERSION_130_2.md` (Task 162)            | Complete    | Task 156                      |
@@ -286,7 +286,7 @@ into v0.14.0–v0.16.0 and v0.20.0) and remaining Category C housekeeping (Task 
 | 178 | Settings Picker: Non-Mono Nerd Fonts        | `PLAN_VERSION_130_2.md` (Task 178)            | Complete    | Task 161                      |
 | 179 | Coverage From the Live Wayland Test         | `PLAN_VERSION_130_2.md` (Task 179)            | Complete    | Task 160                      |
 | 180 | Tab Groups and Tab Bar Revamp               | `PLAN_VERSION_130_4.md` (Task 180)            | Stub        | Task 97                       |
-| 181 | Shell Prompt After Reset Terminal           | `PLAN_VERSION_130_4.md` (Task 181)            | Stub        | Task 170                      |
+| 181 | Shell Prompt After Reset Terminal           | `PLAN_VERSION_130_4.md` (Task 181)            | In progress | Task 170                      |
 | 182 | Changelog: Fragments and History            | `PLAN_VERSION_130_2.md` (Task 182)            | Complete    | None                          |
 | 183 | Escape-Sequence Reference as Data           | `PLAN_VERSION_130_2.md` (Task 183)            | Complete    | Task 182                      |
 | 184 | Pre-Release Fixes From the User Docs        | `PLAN_VERSION_130_2.md` (Task 184)            | Complete    | Task 19 (Phase C)             |
@@ -1002,8 +1002,9 @@ Update this section as tasks complete:
 | 204  | 2026-12-20 | 2026-12-21 | 204.1-204.10, C1-C4 (R204.2: C4 ruled no change); merged via PR #679 (`6bc87058`)                         |
 | 205  | 2026-12-20 | 2026-12-21 | 205.1-205.9, C1-C2 (C2 ruled: --workspace coverage in the dependency PR); merged via PR #680 (`75a8f9a8`) |
 | 206  | 2026-12-20 | 2026-12-21 | 206.1-206.4, from 198.C3; merged via PR #681 (`da2bfb8f`)                                                 |
-| 145  | 2026-12-21 |            | 145.1-145.10, C1, C3, C5-C7, C9 (C2 next minor, C4 B.39, C8 R145.12); PR pending                          |
+| 145  | 2026-12-21 | 2026-12-22 | 145.1-145.10, C1, C3, C5-C14 (C2 next minor, C4 B.39, C13 to 181); merged via PR #692 (`a7fccad7`)        |
 | 207  | 2026-12-21 |            | Activated 2026-12-21; R207.1-R207.4 ruled; 207.1-207.11 done; C1 to 194, C3 to 213                        |
+| 181  | 2026-12-22 |            | Activated 2026-12-22; Q181.1-Q181.7 open; 181.1-181.6 planned (181.4 is 145.C13)                          |
 
 ---
 
