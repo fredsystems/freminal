@@ -1086,4 +1086,176 @@ mod tests {
             "L042"
         );
     }
+
+    /// The row whose first characters are `label`, or `None` if no row holds it.
+    fn row_starting_with(
+        emu: &TerminalEmulator,
+        snap: &TerminalSnapshot,
+        label: &str,
+    ) -> Option<RowNumber> {
+        let last = label.chars().count().saturating_sub(1);
+        (0..snap.total_rows)
+            .map(|index| snap.row_number_at(index))
+            .find(|&row| {
+                emu.extract_selection_text(row, 0, row, last, SelectionShape::Linear) == label
+            })
+    }
+
+    /// Select the whole of `label`, which must start a row, as a linear
+    /// selection.
+    fn select_row_text(world: &mut World, label: &str) -> RowNumber {
+        let snap = world.snapshot();
+        let row = row_starting_with(&world.emu, &snap, label).expect("the text is on a row");
+        world.view.selection = SelectionState {
+            anchor: Some(LogicalCell { row, col: 0 }),
+            end: Some(LogicalCell {
+                row,
+                col: label.chars().count().saturating_sub(1),
+            }),
+            is_selecting: false,
+            shape: SelectionShape::Linear,
+        };
+        row
+    }
+
+    /// The text the held selection names, or `None` if it has no two ends.
+    fn selected_text(world: &World) -> Option<String> {
+        let (anchor, end) = (world.view.selection.anchor?, world.view.selection.end?);
+        Some(world.emu.extract_selection_text(
+            anchor.row,
+            anchor.col,
+            end.row,
+            end.col,
+            SelectionShape::Linear,
+        ))
+    }
+
+    /// A pane with a status line on the bottom row of a 10-row grid, a scroll
+    /// region over the nine rows above it, and the cursor on the region's
+    /// bottom row.
+    fn world_with_a_status_line() -> World {
+        let mut world = World::new(40);
+        world
+            .emu
+            .handle_incoming_data(b"\x1b[10;1HSTATUS\x1b[1;9r\x1b[9;1H");
+        let snap = world.snapshot();
+        world.view.applied_reflow = snap.reflow_latest;
+        world
+    }
+
+    #[test]
+    fn a_selection_on_a_status_line_follows_line_feeds_at_the_region_bottom() {
+        let mut world = world_with_a_status_line();
+        let before = select_row_text(&mut world, "STATUS");
+
+        world.emu.handle_incoming_data(b"\n\n\n");
+        let snap = world.snapshot();
+        assert_eq!(world.follow(&snap), ReflowFollow::Followed);
+
+        let after = row_starting_with(&world.emu, &snap, "STATUS").expect("the status line");
+        assert_ne!(after, before, "fixture: the line feeds renumbered the row");
+        assert_eq!(
+            world.view.selection.anchor.map(|cell| cell.row),
+            Some(after)
+        );
+        assert_eq!(world.view.selection.end.map(|cell| cell.row), Some(after));
+        assert_eq!(selected_text(&world).as_deref(), Some("STATUS"));
+    }
+
+    /// A pane whose last three screen rows (`L098`, `L099` and the blank row
+    /// under it) an unscroll of three lines removes, holding a selection on
+    /// the given fixture line.
+    fn unscroll_three(world: &mut World, selected: &str) -> ReflowFollow {
+        select_row_text(world, selected);
+        world.emu.handle_incoming_data(b"\x1b[3+T");
+        let snap = world.snapshot();
+        world.follow(&snap)
+    }
+
+    #[test]
+    fn a_selection_on_rows_removed_by_an_unscroll_is_dropped() {
+        let mut world = World::new(40);
+
+        assert_eq!(unscroll_three(&mut world, "L099"), ReflowFollow::Followed);
+
+        assert_eq!(world.view.selection.anchor, None);
+        assert_eq!(world.view.selection.end, None);
+    }
+
+    #[test]
+    fn a_selection_on_scrollback_pulled_in_by_an_unscroll_is_kept() {
+        let mut world = World::new(40);
+
+        assert_eq!(unscroll_three(&mut world, "L089"), ReflowFollow::Followed);
+
+        assert!(world.view.selection.has_selection());
+        assert_eq!(selected_text(&world).as_deref(), Some("L089"));
+    }
+
+    #[test]
+    fn a_scroll_follow_drops_stale_search_highlights() {
+        let mut world = world_with_a_search_match();
+        let stale_row = world.view.search_state.matches[0].row;
+
+        world.emu.handle_incoming_data(b"\x1b[3+T");
+        let snap = world.snapshot();
+        assert_eq!(world.follow(&snap), ReflowFollow::Followed);
+
+        let search = &mut world.view.search_state;
+        assert!(search.matches.iter().all(|m| m.row != stale_row));
+        assert_eq!(search.matches, Vec::new());
+        assert_eq!(
+            search.step_corpus(None, snap.extent(), 10.01),
+            crate::gui::view_state::CorpusRequest::Send,
+            "the next frame asks for a fresh corpus inside the throttle"
+        );
+    }
+
+    #[test]
+    fn a_selection_survives_a_flood_of_published_batches_the_pane_did_not_follow() {
+        let mut world = world_with_a_status_line();
+        let before = select_row_text(&mut world, "STATUS");
+        let applied = world.view.applied_reflow;
+
+        // Twice the log's capacity in published batches, none followed.
+        for _ in 0..2 * MAX_REFLOW_LOG_ENTRIES {
+            world.emu.handle_incoming_data(b"\n");
+            let _ = world.snapshot();
+        }
+        let snap = world.snapshot();
+        assert!(
+            matches!(snap.reflow_since(applied), ReflowSince::Stages(_)),
+            "the pane's generation is the start of the oldest entry, so folding keeps a chain"
+        );
+
+        assert_eq!(world.follow(&snap), ReflowFollow::Followed);
+
+        let after = row_starting_with(&world.emu, &snap, "STATUS").expect("the status line");
+        assert_ne!(after, before, "fixture: the flood renumbered the row");
+        assert_eq!(
+            world.view.selection.anchor.map(|cell| cell.row),
+            Some(after)
+        );
+        assert_eq!(selected_text(&world).as_deref(), Some("STATUS"));
+    }
+
+    #[test]
+    fn a_full_screen_flood_records_nothing_and_leaves_a_selection_alone() {
+        let mut world = World::new(40);
+        world.hold_anchors(SelectionShape::Linear);
+        let held = world.view.selection.clone();
+
+        for n in 100..400 {
+            world
+                .emu
+                .handle_incoming_data(format!("{}\r\n", fixture_line(n)).as_bytes());
+            let _ = world.snapshot();
+        }
+        let snap = world.snapshot();
+
+        assert_eq!(world.follow(&snap), ReflowFollow::Current);
+        assert_eq!(world.view.selection.anchor, held.anchor);
+        assert_eq!(world.view.selection.end, held.end);
+        assert!(world.sent().is_empty(), "nothing is acknowledged");
+    }
 }
