@@ -11,6 +11,9 @@
 //! field added to an input is only published once it is copied here on
 //! purpose, so a note meant for maintainers cannot reach the site by accident.
 //!
+//! Every struct also derives `JsonSchema`, so the declared shape of each file
+//! (`shape_v*.txt`) is computed from these types and not from the data.
+//!
 //! Optional values serialise as `null` rather than being left out, so every
 //! key is always present and the site never has to distinguish "absent" from
 //! "empty". Fields that are plain `bool` are JSON booleans in the contract
@@ -19,7 +22,7 @@
 use serde::Serialize;
 
 /// `manifest.json`: which build of freminal the rest of the bundle describes.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, schemars::JsonSchema)]
 pub struct Manifest {
     /// The bundle format version; the site refuses a bundle it does not know.
     pub schema_version: u32,
@@ -38,14 +41,14 @@ pub struct Manifest {
 }
 
 /// `config.json`: the configuration reference page.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, schemars::JsonSchema)]
 pub struct ConfigFile {
     /// The `[section]` tables of the configuration file, in file order.
     pub sections: Vec<ConfigSection>,
 }
 
 /// One `[section]` of the configuration file.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, schemars::JsonSchema)]
 pub struct ConfigSection {
     /// The table name, shown as the section heading.
     pub key: String,
@@ -60,7 +63,7 @@ pub struct ConfigSection {
 }
 
 /// One option of a configuration section.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, schemars::JsonSchema)]
 pub struct ConfigOption {
     /// The key name, shown as the option's name.
     pub key: String,
@@ -91,7 +94,7 @@ pub struct ConfigOption {
 }
 
 /// One place in the Settings window where an option has a control.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, schemars::JsonSchema)]
 pub struct ConfigSettingsLocation {
     /// The tab, as the Settings window labels it.
     pub tab: String,
@@ -101,7 +104,7 @@ pub struct ConfigSettingsLocation {
 }
 
 /// One accepted value of an enumerated configuration option.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, schemars::JsonSchema)]
 pub struct ConfigValue {
     /// The value as written in the configuration file.
     pub value: String,
@@ -110,7 +113,7 @@ pub struct ConfigValue {
 }
 
 /// `cli.json`: the command-line reference page.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, schemars::JsonSchema)]
 pub struct Cli {
     /// The program name, shown in the usage line.
     pub name: String,
@@ -121,7 +124,7 @@ pub struct Cli {
 }
 
 /// One command-line option.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, schemars::JsonSchema)]
 pub struct CliArg {
     /// The long name without the leading dashes, shown as `--name`, or `null`
     /// for an option that has none (the positional program, `-e`).
@@ -139,7 +142,7 @@ pub struct CliArg {
 }
 
 /// One entry of `themes.json`: a built-in colour theme and its swatch.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, schemars::JsonSchema)]
 pub struct Theme {
     /// The identifier used in the configuration file and in page URLs.
     pub slug: String,
@@ -164,7 +167,7 @@ pub struct Theme {
 }
 
 /// One entry of `keybindings.json`: an action and its default shortcuts.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, schemars::JsonSchema)]
 pub struct Keybinding {
     /// The action's name as written in the configuration file.
     pub action: String,
@@ -178,7 +181,7 @@ pub struct Keybinding {
 
 /// One shortcut, kept structured so the site can write it as `Ctrl+Shift+T`
 /// or as `⌘⇧T` as the reader's platform prefers.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, schemars::JsonSchema)]
 pub struct KeyCombo {
     /// The key name, as written in the configuration file.
     pub key: String,
@@ -191,7 +194,7 @@ pub struct KeyCombo {
 }
 
 /// `changelog.json`: the changelog page and its feed.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, schemars::JsonSchema)]
 pub struct Changelog {
     /// Every released version, newest first.
     pub released: Vec<ReleasedVersion>,
@@ -200,7 +203,7 @@ pub struct Changelog {
 }
 
 /// One released version in the changelog.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, schemars::JsonSchema)]
 pub struct ReleasedVersion {
     /// The version, shown as the heading and used in the page URL.
     pub version: String,
@@ -213,7 +216,7 @@ pub struct ReleasedVersion {
 }
 
 /// One user-visible change in the changelog.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, schemars::JsonSchema)]
 pub struct ChangelogEntry {
     /// The kind of change (`added`, `fixed`, ...); the site groups by it.
     pub kind: String,
@@ -236,7 +239,7 @@ pub struct ChangelogEntry {
 }
 
 /// One entry of `assets.json`: a downloadable file of a release.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, schemars::JsonSchema)]
 pub struct Asset {
     /// The file name, shown on the download page.
     pub name: String,
@@ -251,7 +254,7 @@ pub struct Asset {
 /// One entry of `vt/sequences.json`: an escape sequence, control code, mode or
 /// SGR code, and how much of it freminal supports. Implementation notes are
 /// not part of this type, so they cannot be published.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, schemars::JsonSchema)]
 pub struct VtSequence {
     /// The entry's identifier, such as `csi-cup`, used in its page URL.
     pub id: String,
@@ -287,7 +290,7 @@ pub struct VtSequence {
 }
 
 /// One place in a source that defines an entry's behaviour.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, schemars::JsonSchema)]
 pub struct VtReference {
     /// The id of the source in `vt/sources.json`.
     pub source: String,
@@ -301,7 +304,7 @@ pub struct VtReference {
 }
 
 /// What is missing from a sequence freminal does not fully support.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, schemars::JsonSchema)]
 pub struct VtGap {
     /// How much the gap matters: `low`, `medium` or `not-planned`.
     pub importance: String,
@@ -311,7 +314,7 @@ pub struct VtGap {
 }
 
 /// One entry of `vt/sources.json`: a document the reference cites.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, schemars::JsonSchema)]
 pub struct VtSource {
     /// The identifier entries cite the source by.
     pub id: String,

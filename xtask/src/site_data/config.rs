@@ -1032,7 +1032,7 @@ mod tests {
     #[test]
     fn the_module_filling_in_synthetic_options_sets_their_home_manager_paths() {
         let module = home_manager::parse(
-            "cfg = config.programs.freminal;\ns = cfg.settings;\nx = { inherit (s.t) a; };\nr = { t = x; };\n",
+            "cfg = config.programs.freminal;\ns = cfg.settings;\nx = { inherit (s.t) a; };\nresult = { t = x; };\n",
         )
         .unwrap();
         let rows = rows_for(&["t.a"]);
@@ -1057,7 +1057,7 @@ mod tests {
     #[test]
     fn a_module_key_the_configuration_does_not_have_is_an_error() {
         let module = home_manager::parse(
-            "cfg = config.programs.freminal;\ns = cfg.settings;\nx = { inherit (s.t) a nope; };\nr = { t = x; };\n",
+            "cfg = config.programs.freminal;\ns = cfg.settings;\nx = { inherit (s.t) a nope; };\nresult = { t = x; };\n",
         )
         .unwrap();
         let rows = rows_for(&["t.a"]);
@@ -1075,7 +1075,7 @@ mod tests {
     #[test]
     fn a_module_section_the_configuration_does_not_have_is_an_error() {
         let module = home_manager::parse(
-            "cfg = config.programs.freminal;\ns = cfg.settings;\nx = { inherit (s.gone) a; };\nr = { gone = x; };\n",
+            "cfg = config.programs.freminal;\ns = cfg.settings;\nx = { inherit (s.gone) a; };\nresult = { gone = x; };\n",
         )
         .unwrap();
         let rows = rows_for(&["t.a"]);
@@ -1158,9 +1158,7 @@ mod tests {
             .iter()
             .map(|released| semver::Version::parse(&released.version).unwrap())
             .collect();
-        let workspace =
-            semver::Version::parse(&super::super::workspace_version(root).unwrap()).unwrap();
-        let core = semver::Version::new(workspace.major, workspace.minor, workspace.patch);
+        let core = release_core(&super::super::workspace_version(root).unwrap()).unwrap();
         (released, core)
     }
 
@@ -1224,6 +1222,9 @@ mod tests {
                 "config.json contains `{forbidden}`"
             );
         }
+        // A word ending in `.rs` is taken for a source path. A legitimate one in
+        // a description fails here, loudly, so it can be reworded or this
+        // pattern narrowed on purpose.
         let source_path = Regex::new(r"[\w/-]+\.rs\b").unwrap();
         if let Some(found) = source_path.find(&text) {
             panic!(
@@ -1234,8 +1235,9 @@ mod tests {
     }
 
     /// How many rows of the option reference name each release as the one that
-    /// introduced the option, for every release already published. A row for a
-    /// new option declares the upcoming release, so it is not counted here.
+    /// introduced the option, for every release already published. A row for
+    /// a release that is not published yet is not counted, so cutting a
+    /// release adds its entry here.
     /// The counts are pinned so that copying a neighbour's old `since` onto a
     /// new option, which the changelog cannot catch, fails this test.
     const ROWS_PER_RELEASE: [(&str, usize); 16] = [
@@ -1259,12 +1261,15 @@ mod tests {
 
     #[test]
     fn the_number_of_options_introduced_in_each_release_is_pinned() {
-        let (_, core) = release_versions();
+        let (released, core) = release_versions();
         let mut counted: std::collections::BTreeMap<String, usize> =
             std::collections::BTreeMap::new();
         for row in OPTION_REFERENCES {
             let since = row.since.to_string();
-            if since != core.to_string() {
+            let is_released = semver::Version::parse(&since)
+                .map(|version| released.contains(&version))
+                .unwrap();
+            if is_released {
                 *counted.entry(since).or_default() += 1;
             }
         }
@@ -1275,10 +1280,11 @@ mod tests {
 
         assert_eq!(
             counted, pinned,
-            "the options introduced in each release changed. A new option declares the upcoming \
-             release ({core}, the workspace version without its pre-release suffix) as its \
-             `since`, not an older one copied from a neighbour; only a correction of a wrong \
-             `since` should change these counts"
+            "the options introduced in each released version changed. A new option declares the \
+             upcoming release ({core}, the workspace version without its pre-release suffix) as \
+             its `since`, not an older one copied from a neighbour; only a correction of a wrong \
+             `since` should change these counts. When a release is cut, add its count to \
+             ROWS_PER_RELEASE"
         );
     }
 

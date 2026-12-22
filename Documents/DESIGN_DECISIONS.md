@@ -4869,7 +4869,8 @@ time.
   published by accident; escape-sequence internal notes have no output field at all.
 - **The bundle is the contract between the repositories:** reproducible (sorted keys, fixed archive
   order and times), with a `schema_version` bumped on any change to a file's shape, because the
-  website validates the bundle strictly. A test pins each file's shape to the version.
+  website validates the bundle strictly. The shape is derived from the output types, and a test
+  freezes each version's shape file by its digest.
 - **Published text carries no internal references**, checked by the same rule as the changelog; a
   violation fails the export.
 - **The configuration reference comes from the code:** a JSON schema derived on `Config` behind a
@@ -4894,8 +4895,9 @@ time.
     unreleased.
   - The Home Manager path is read from the hand-written module's `inherit` lists, and from
     where each list is written into the generated file.
-    - The parser rejects any use of the settings attrset it does not recognise, any comment it
-      cannot tell apart from string text, and any section that never reaches the result.
+    - The parser reads Nix strings and comments, and rejects three things: any use of the
+      settings attrset it does not recognise (including inside a string interpolation), a
+      block comment, and any section that never reaches the result.
     - A test fails when a non-deprecated option is missing from the module.
   - The Settings window's tab functions may not draw a heading from a string literal, so a new
     heading has to become a `SettingsGroup`. Moving a control to another tab still needs its

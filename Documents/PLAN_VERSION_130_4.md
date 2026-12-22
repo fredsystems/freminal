@@ -3176,6 +3176,39 @@ to R209.4 are ruled.
 - **C8 — The skill is stale.**
   - Already 209.C1 and 209.C2, which carry the proposed text.
 
+**Third review (2026-12-22), of the fix commit `9b1f83da`.** Every item above was confirmed
+fixed, except A2, A6, A7, A10 and A11, which had gaps. The gaps were these, all fixed:
+
+- **R1 (blocking).** The shape file was derived from today's data, so the first fragment
+  carrying issues or PRs would have failed it.
+  - The declared shape now comes from the output types, and a separate test checks the
+    bundle's data against it.
+- **R2.** The shape file could be edited in place without bumping the schema version.
+  - Each published shape file is now frozen by a pinned digest.
+- **R3.** A field that became nullable, or a key missing from some items, could slip
+  through.
+  - Covered by deriving the shape from the types.
+- **R4.** A `${…}` inside a string could hide uses of the settings attrset.
+  - It is now an error.
+- **R5.** Ways round `cfg.settings` were not caught.
+  - They are rejected.
+- **R6.** The scanner's module doc described the old behaviour.
+  - Updated.
+- **R7.** The wiring check matched text that is not the result.
+  - It is anchored, and must lie inside the result.
+- **R8.** The heading check missed raw strings, longer method chains, `ui.strong`,
+  `CollapsingHeader` and `.heading()`.
+  - All covered.
+- **R9, R12 and R13.** Scanner tests that could not fail, and Nix escape and name edge cases.
+  - Fixed, with tests that fail without the fixes.
+- **R10.** A version bump alone failed the pinned counts.
+  - Only released versions are counted. The release step is 209.C3.
+- **R11.** Nothing tested that the export runs the `since` check.
+  - Now tested.
+- **R14 to R17.** Nits: the test-module split marker, a duplicated helper, a regex comment,
+  and regexes rebuilt in loops.
+  - Fixed.
+
 **Cleanup entries.**
 
 - **209.C1 — Skill wording on schema-version bumps.**
@@ -3203,6 +3236,18 @@ to R209.4 are ruled.
   - Approach: the task's final report gives the proposed text.
   - Verification: the maintainer reviews it.
   - Status: the orchestrator takes it to the maintainer with 209.C1.
+- **209.C3 — A release adds its option count to the pinned table.**
+  - Found by the third review (R10).
+  - Impact: the test pinning how many options each release introduced counts only released
+    versions. When a release is cut, its options start counting, and the test fails until the
+    new count is added.
+  - Scope: the `freminal-release` skill's release procedure.
+  - Approach: add a step next to the changelog fold: add the release's row count to the
+    pinned table in `xtask/src/site_data/config.rs`. The test's failure message already says
+    so.
+  - Verification: the maintainer reviews the skill edit.
+  - Status: skills are maintainer-owned. The orchestrator takes it to the maintainer with
+    209.C1 and 209.C2.
 
 ---
 

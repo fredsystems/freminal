@@ -3526,46 +3526,105 @@ mod tests {
         None
     }
 
-    /// The string literals `source` uses as a section title: the argument of a
-    /// `.heading(` call, or the text of a `RichText::new(` that is then made
-    /// `.strong()`.
+    /// The string literal `text` starts with, once leading whitespace is
+    /// skipped (ordinary, `r"…"` or `r#"…"#`): its raw text and what follows.
+    fn leading_string_literal(text: &str) -> Option<(&str, &str)> {
+        let text = text.trim_start();
+        if let Some(body) = text.strip_prefix('"') {
+            return string_literal(body);
+        }
+        let raw = text.strip_prefix('r')?;
+        let hashes = raw.len() - raw.trim_start_matches('#').len();
+        let body = raw[hashes..].strip_prefix('"')?;
+        let closer = format!("\"{}", "#".repeat(hashes));
+        let end = body.find(&closer)?;
+        Some((&body[..end], &body[end + closer.len()..]))
+    }
+
+    /// The rest of the expression a call's literal argument belongs to, given
+    /// the text after the literal: the call's own closing parenthesis, the
+    /// method chain that follows it, and nothing past the end of the
+    /// statement, the argument list or the enclosing call.
+    fn rest_of_expression(after_literal: &str) -> &str {
+        // Inside the parentheses of the call the literal is the argument of.
+        let mut depth = 1_i32;
+        let mut skip_to = 0;
+        for (at, character) in after_literal.char_indices() {
+            if at < skip_to {
+                continue;
+            }
+            match character {
+                '"' => {
+                    if let Some((literal, _)) = string_literal(&after_literal[at + 1..]) {
+                        skip_to = at + 1 + literal.len() + 1;
+                    }
+                }
+                '(' | '[' | '{' => depth += 1,
+                ')' | ']' | '}' => {
+                    depth -= 1;
+                    if depth < 0 {
+                        return &after_literal[..at];
+                    }
+                }
+                ';' | ',' if depth <= 0 => return &after_literal[..at],
+                _ => {}
+            }
+        }
+        after_literal
+    }
+
+    /// When a literal argument of a call is a section title.
+    #[derive(Clone, Copy)]
+    enum Titled {
+        /// Whatever the call does with it.
+        Always,
+        /// Only when the expression it is part of is made `.strong()` or
+        /// `.heading()`.
+        WhenEmphasised,
+    }
+
+    /// The string literals `source` uses as a section title: the literal
+    /// argument of a `.heading(`, `.strong(` or `CollapsingHeader::new(` call,
+    /// or the text of a `RichText::new(` that is then made `.strong()` or
+    /// `.heading()` further along the same expression.
     fn literal_section_titles(source: &str) -> Vec<String> {
         let mut found = Vec::new();
-        for (call, needs_strong) in [(".heading(", false), ("RichText::new(", true)] {
+        for (call, titled) in [
+            (".heading(", Titled::Always),
+            (".strong(", Titled::Always),
+            ("CollapsingHeader::new(", Titled::Always),
+            ("RichText::new(", Titled::WhenEmphasised),
+        ] {
             let mut rest = source;
             while let Some(at) = rest.find(call) {
                 rest = &rest[at + call.len()..];
-                let Some(arguments) = rest.trim_start().strip_prefix('"') else {
+                let Some((literal, after)) = leading_string_literal(rest) else {
                     continue;
                 };
-                let Some((literal, after)) = string_literal(arguments) else {
-                    continue;
-                };
-                if needs_strong {
-                    let tail = after.trim_start();
-                    let strong = tail
-                        .strip_prefix(',')
-                        .unwrap_or(tail)
-                        .trim_start()
-                        .strip_prefix(')')
-                        .is_some_and(|tail| tail.trim_start().starts_with(".strong()"));
-                    if !strong {
-                        continue;
+                let emphasised = match titled {
+                    Titled::Always => true,
+                    Titled::WhenEmphasised => {
+                        let chain = rest_of_expression(after);
+                        chain.contains(".strong(") || chain.contains(".heading(")
                     }
+                };
+                if emphasised {
+                    found.push(literal.to_owned());
                 }
-                found.push(literal.to_owned());
             }
         }
         found
     }
 
     #[test]
-    fn the_title_scanner_finds_literal_headings_and_strong_labels_only() {
-        let source = r#"
+    fn the_title_scanner_finds_every_form_of_literal_title_and_nothing_else() {
+        let source = r##"
             ui.heading("Literal");
             ui.heading(
                 "Wrapped \" quote",
             );
+            ui.heading(r"Raw");
+            ui.heading(r#"Raw "hashed""#);
             ui.heading(SettingsGroup::PasteGuard.label());
             ui.heading(format!("Recording: {}", name));
             ui.label(egui::RichText::new("Bold").strong());
@@ -3573,14 +3632,40 @@ mod tests {
                 "Wrapped bold",
             )
             .strong());
+            ui.label(egui::RichText::new("Chained").size(14.0).color(c)
+                .strong());
+            ui.label(egui::RichText::new("Headed").heading());
+            ui.label(egui::RichText::new(r#"Raw bold"#).strong());
+            ui.strong("Direct");
+            let header = CollapsingHeader::new("Collapsing");
+            let header = CollapsingHeader::new(name);
             ui.label(egui::RichText::new("Plain").weak());
+            ui.label(egui::RichText::new("Not emphasised"), other.strong());
+            ui.add(egui::Button::new(egui::RichText::new("Delete").color(c)).small(), ui.strong());
             ui.label(egui::RichText::new(group.label()).strong());
-        "#;
+            ui.strong(label);
+        "##;
 
-        assert_eq!(
-            literal_section_titles(source),
-            ["Literal", r#"Wrapped \" quote"#, "Bold", "Wrapped bold"]
-        );
+        let mut found = literal_section_titles(source);
+        found.sort();
+        let mut expected: Vec<String> = [
+            "Literal",
+            r#"Wrapped \" quote"#,
+            "Raw",
+            r#"Raw "hashed""#,
+            "Direct",
+            "Collapsing",
+            "Bold",
+            "Wrapped bold",
+            "Chained",
+            "Headed",
+            "Raw bold",
+        ]
+        .iter()
+        .map(|title| (*title).to_owned())
+        .collect();
+        expected.sort();
+        assert_eq!(found, expected);
     }
 
     /// The headings in the Settings tabs are the labels of `SettingsGroup`, so
@@ -3589,17 +3674,15 @@ mod tests {
     #[test]
     fn settings_tabs_draw_their_section_titles_from_settings_group() {
         let source = include_str!("settings.rs");
-        let production = source
-            .split("\n#[cfg(test)]\nmod tests")
-            .next()
-            .unwrap_or_default();
+        let marker = "\n#[cfg(test)]\nmod tests";
+        assert_eq!(source.matches(marker).count(), 1);
+        let production = source.split(marker).next().unwrap_or_default();
 
         // The window's own title is the one literal heading; the dialogs for
         // recording and assigning a shortcut build theirs with `format!`.
-        let unexpected: Vec<String> = literal_section_titles(production)
-            .into_iter()
-            .filter(|title| title != "Settings")
-            .collect();
+        let window_title = "ui.heading(\"Settings\")";
+        assert_eq!(production.matches(window_title).count(), 1);
+        let unexpected = literal_section_titles(&production.replacen(window_title, "", 1));
 
         assert!(
             unexpected.is_empty(),

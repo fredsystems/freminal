@@ -1,3 +1,9 @@
+assets.json: $: array
+assets.json: [].name: string
+assets.json: [].sha256: string
+assets.json: [].size: number
+assets.json: [].url: string
+assets.json: []: object
 changelog.json: $: object
 changelog.json: released: array
 changelog.json: released[].date: string
@@ -21,14 +27,17 @@ changelog.json: released[].version: string
 changelog.json: released[]: object
 changelog.json: unreleased: array
 changelog.json: unreleased[].advisories: array
+changelog.json: unreleased[].advisories[]: string
 changelog.json: unreleased[].area: string
 changelog.json: unreleased[].details: null|string
 changelog.json: unreleased[].issues: array
+changelog.json: unreleased[].issues[]: number
 changelog.json: unreleased[].kind: string
 changelog.json: unreleased[].migration: null|string
 changelog.json: unreleased[].platforms: array
 changelog.json: unreleased[].platforms[]: string
 changelog.json: unreleased[].prs: array
+changelog.json: unreleased[].prs[]: number
 changelog.json: unreleased[].summary: string
 changelog.json: unreleased[]: object
 cli.json: $: object
