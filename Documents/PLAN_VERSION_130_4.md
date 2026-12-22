@@ -1266,6 +1266,16 @@ structural oracle either way; the column count is pinned by the unit tests). 400
 
 #### 207.8 — Margin-confined line moves blank straddling glyphs
 
+**Done (2026-12-21).** `Buffer::blank_margin_straddlers` runs before any cell moves in both
+column-confined scrolls (the only DECLRMM line-move paths: SU, SD, IL, DL, LF/IND/RI/NEL at a
+margin, the autowrap scroll) and in the equivalence tests' reference shifts. It blanks a glyph
+across either margin with the erase tag and deletes placements over exactly the outside cell it
+blanked (a first version widened the band for every row and deleted untouched placements;
+fixed in review with a test). Ten tests in `buffer/margin_scroll_wide_tests.rs` (seven fail
+first, three guards), reproducers `margin_su_through_left_straddler` and
+`margin_ri_through_right_straddler`. 400-input count: **0**. Callgrind: `su_m`, `sd_m`, `il_m`,
+`dl_m` +0.25%; `*_mw` +0.57% to +0.85%; `lf_region`, `ri_region` +0.01%.
+
 - **Scope:** `freminal-buffer/src/buffer/scroll.rs` (`scroll_slice_up_columns`,
   `scroll_slice_down_columns`), a new test module
   `freminal-buffer/src/buffer/margin_scroll_wide_tests.rs` (registered in `buffer/mod.rs`),

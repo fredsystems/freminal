@@ -87,6 +87,8 @@ mod image_tall_placement_tests;
 mod images;
 mod lifecycle;
 mod lines;
+#[cfg(test)]
+mod margin_scroll_wide_tests;
 mod multicell;
 #[cfg(test)]
 mod placeholder_runs_tests;

@@ -251,3 +251,35 @@ fn the_wide_glyph_rule_holds_after_dch_on_a_head() {
     );
     assert_eq!(result, Ok(()));
 }
+
+#[test]
+fn the_wide_glyph_rule_holds_after_su_with_a_glyph_on_the_left_margin() {
+    let result = run_checked_regression(
+        "margin_su_through_left_straddler",
+        &[
+            "Text",
+            "LeftRightMarginMode",
+            "LeftRightMargins",
+            "ScrollUp",
+        ],
+    );
+    assert_eq!(result, Ok(()));
+}
+
+#[test]
+fn the_wide_glyph_rule_holds_after_ri_with_a_glyph_on_the_right_margin() {
+    let result = run_checked_regression(
+        "margin_ri_through_right_straddler",
+        &[
+            "Text",
+            "Text",
+            "CursorPosition",
+            "Text",
+            "Text",
+            "LeftRightMarginMode",
+            "LeftRightMargins",
+            "ReverseIndex",
+        ],
+    );
+    assert_eq!(result, Ok(()));
+}

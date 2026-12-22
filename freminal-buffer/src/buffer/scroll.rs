@@ -561,6 +561,8 @@ impl Buffer {
         // Past the height of the region every row is blank; the clamp keeps
         // the arithmetic below from overflowing on a huge count.
         let n = n.min(last - first + 1);
+        // A glyph across a margin would be left half behind; blank it first.
+        self.blank_margin_straddlers((first, last), (left_col, right_col));
         // Delete the sixel and iTerm2 placements that cover a cell of the
         // columns [left_col, right_col] on any of the rows [first, last]:
         // the shift overwrites those cells, and a placement cannot be torn.
@@ -601,6 +603,7 @@ impl Buffer {
         // Past the height of the region every row is blank; the clamp keeps
         // the arithmetic below from overflowing on a huge count.
         let n = n.min(last - first + 1);
+        self.blank_margin_straddlers((first, last), (left_col, right_col));
         self.delete_overwritten_placements(&TouchedCells::band(
             first..last + 1,
             left_col..right_col + 1,
@@ -621,6 +624,47 @@ impl Buffer {
             self.copy_margin_columns(row_idx, first, (left_col, right_col));
         }
         self.apply_block_marks(first, &marks);
+    }
+
+    /// Blank, whole and with the erase tag, every wide glyph that straddles a
+    /// margin on the rows `[first, last]`: one whose continuation is on
+    /// `left_col` (its head just outside) or whose head is on `right_col` (its
+    /// continuation just outside). A line move copies only the margin columns,
+    /// so it would otherwise leave the outside half without its partner or
+    /// carry one half away from the other.
+    ///
+    /// The sixel and iTerm2 placements over the half outside the margins are
+    /// deleted too, one cell at a time: the move changes only that cell there,
+    /// so a placement beside it on any other row is left alone. A row with no
+    /// straddler costs two cell lookups.
+    fn blank_margin_straddlers(
+        &mut self,
+        (first, last): (usize, usize),
+        (left_col, right_col): (usize, usize),
+    ) {
+        let tag = self.erase_tag();
+        for row_idx in first..=last {
+            let cells = self.rows[row_idx].cells();
+            let split_left = left_col > 0 && cells.get(left_col).is_some_and(Cell::is_continuation);
+            let split_right = cells.get(right_col + 1).is_some_and(Cell::is_continuation);
+            if split_left {
+                self.rows[row_idx].erase_cells_at(left_col, 1, &tag);
+                self.delete_overwritten_placements(&TouchedCells::band(
+                    row_idx..row_idx + 1,
+                    left_col - 1..left_col,
+                ));
+            }
+            if split_right {
+                self.rows[row_idx].erase_cells_at(right_col, 1, &tag);
+                self.delete_overwritten_placements(&TouchedCells::band(
+                    row_idx..row_idx + 1,
+                    right_col + 1..right_col + 2,
+                ));
+            }
+            if split_left || split_right {
+                self.rows.cache_mut()[row_idx] = None;
+            }
+        }
     }
 
     /// Copy the cells of columns `[left_col, right_col]` of row `src` into row
@@ -883,6 +927,8 @@ mod column_scroll_equivalence_tests {
             // Delete the sixel and iTerm2 placements that cover a cell of the
             // columns [left_col, right_col] on any of the rows [first, last]:
             // the shift overwrites those cells, and a placement cannot be torn.
+            // A glyph across a margin is blanked first, as the real shift does.
+            self.blank_margin_straddlers((first, last), (left_col, right_col));
             self.delete_overwritten_placements(&TouchedCells::band(
                 first..last + 1,
                 left_col..right_col + 1,
@@ -935,6 +981,8 @@ mod column_scroll_equivalence_tests {
             // Delete the sixel and iTerm2 placements that cover a cell of the
             // columns [left_col, right_col] on any of the rows [first, last]:
             // the shift overwrites those cells, and a placement cannot be torn.
+            // A glyph across a margin is blanked first, as the real shift does.
+            self.blank_margin_straddlers((first, last), (left_col, right_col));
             self.delete_overwritten_placements(&TouchedCells::band(
                 first..last + 1,
                 left_col..right_col + 1,

@@ -22,4 +22,8 @@ Deleting characters (DCH) inside a wide character now clears that character and 
 requested number of columns from the cursor, as xterm does. Before, deleting one column on a wide
 character removed both of its columns, which left the rest of the line a column away from where the
 program expected it.
+
+With left and right margins set, scrolling, inserting lines and deleting lines no longer split a
+wide character that crosses a margin. The character is cleared whole, including the half outside the
+margins, instead of leaving half of it behind.
 """
