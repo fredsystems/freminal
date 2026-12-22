@@ -3956,15 +3956,23 @@ stop after verification, no commit (the task lead commits), no next subtask.
 - **217.4** in `d70acaac`, updated in `2f4ff814`.
 - **217.5 (end to end).** A temporary target (not committed) crashing on inputs starting `CR!`
   and on the 30,000th input of a process, fuzzed for 60 s with `--on-crash keep-going --jobs 8
-  --sandbox none` and `TMPDIR` set: 5,111 fork jobs ran through the worker, 48 logs were kept,
-  each named after its finding, 2,780 findings. `fuzz-triage` replayed 50: the `CR!` findings
-  reproduced with the panic message and a symbolised `stack backtrace:`; the counter findings
-  were reported as not reproducing and quoted the worker log, which carries the panic and
-  backtrace. The rendered issue body is 59,905 bytes (and characters) with 200 listed names and
-  17 backtraces; the summary details 59,915. A run with the xtask binary under `/tmp` and
-  `--sandbox bwrap` (substitution refused) wrote a count of 0, warned, and still found 639
-  crashes; the workflow's detector-only path commented once and stayed quiet when the issue
-  already carried the warning line. `fuzz-replay` and `fuzz-smoke` pass on all 19 targets.
+  --sandbox none` and `TMPDIR` set. First run (at `9e3e2b57`): 5,111 fork jobs through the
+  worker, 2,780 findings; the `CR!` findings reproduced with the panic message and a symbolised
+  `stack backtrace:`, and the counter findings were reported as not reproducing and quoted the
+  worker log, which carries the panic and backtrace. A run with the xtask binary under `/tmp`
+  and `--sandbox bwrap` (substitution refused) wrote a count of 0, warned, and still found 639
+  crashes; the detector-only path commented once and stayed quiet when the issue already
+  carried the warning line. The final review found that the body figures then quoted were
+  rendered from fragments written before the review fixes, so the check was repeated at
+  `59ad887c`, running the workflow's own step scripts with a fake `gh` whose issue already
+  listed 300 of the findings: 3,373 jobs through the worker, 64 logs kept (the cap), 569
+  findings, 269 new; all 50 replays were new findings and reproduced with backtraces; the issue
+  comment is 59,891 bytes (and characters) with 200 listed names and 18 backtraces, the summary
+  60,038 bytes; neither, nor any replay fragment, contains a `/home`, `/tmp` or `/nix/store`
+  path (registry frames read `~/.cargo/...`), and the fake token appears nowhere. That run
+  found no counter crash, so a non-reproducing finding was planted (a harmless input beside a
+  real kept log renamed after it): it was reported as not reproducing, quoting the log's panic
+  and backtrace, with no absolute path. `fuzz-replay` and `fuzz-smoke` pass on all 19 targets.
 
 ### Cleanup entries (Task 217)
 
@@ -3995,6 +4003,12 @@ stop after verification, no commit (the task lead commits), no next subtask.
   full tmpfs turns the run red) fixed in `2f4ff814` and `477f5069`; R3 (cap counted old logs and
   duplicates) fixed in `477f5069`; R4 (runner paths in the public issue), R5 (format characters)
   and R6 (rebuilding xtask during a run, documented in `fuzz/README.md`) fixed in `2f4ff814`.
+- **Final review (whole branch, `3e0e64f8`).** R1 (runner temp, artifacts and cargo paths not
+  redacted) fixed in `96312cfc`; R2 (the 217.5 body figures came from pre-fix fragments) fixed by
+  repeating the check at HEAD (above); R3 (dedupe matched substrings of quoted output, now
+  whole lines), R4 (invalid names counted as new every night), R5 (always-true check), R6 (the
+  stderr test did not guard `note`), R7 (prefix replaced mid-name; a fragment offered one byte
+  too many) fixed in `96312cfc`.
 
 ---
 
