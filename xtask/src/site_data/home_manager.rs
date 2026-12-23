@@ -12,38 +12,45 @@
 //! reference can name the Home Manager option for each setting.
 //!
 //! The reading is strict, because a module this does not understand would
-//! silently drop options from the reference:
+//! silently drop options from the reference. It accepts one small grammar and
+//! fails, naming the line, on anything else:
 //!
-//! - The module must bind `cfg = config.programs.freminal;` and
-//!   `s = cfg.settings;`. `cfg.settings`, `programs.freminal.settings`,
-//!   `inherit (cfg) settings` and `cfg."…"` are errors anywhere else, so the
-//!   settings cannot be reached by a route this does not follow.
-//! - A section's keys are passed on in one of two shapes, each assigned to a
-//!   binding: `<binding> = { inherit (s.<section>) <keys>; };`, optionally
-//!   wrapped in `lib.filterAttrs (_: v: v != null)`, or
-//!   `<binding> = s.<section>;` for a whole section.
-//! - The binding must then be written to the `result = …` binding as
-//!   `<section> = <binding>;`, with the section name standing alone (not
-//!   `my-font` or `x.font`), so a section that is computed but never written
-//!   to the file is an error.
-//! - Every other mention of `s` is an error naming the line: a bare `s`
-//!   (`with s;`, `inherit (s) a;`), `s` with spaces around the dot, an
-//!   unrecognised `s.<name>` use, or a nested table such as
-//!   `inherit (s.a.b) c;`. Nested configuration tables are therefore not
-//!   supported and fail loudly.
+//! - `cfg = config.programs.freminal;` and `s = cfg.settings;` bindings.
+//!   `cfg.settings`, `programs.freminal.settings`, `inherit (cfg) settings`
+//!   and `cfg."…"` are errors anywhere else, so the settings cannot be reached
+//!   by a route this does not follow.
+//! - A section binding is a whole statement starting a line:
+//!   `<name> = { inherit (s.<section>) <keys>; };`, the same wrapped in
+//!   `lib.filterAttrs (_: v: v != null)`, or `<name> = s.<section>;` for a
+//!   whole section. `<name>` is a plain name, so `other-name = …` or
+//!   `a.name = …` is not a binding, and its `s.<section>` is then an
+//!   unrecognised use.
+//! - The one `result = …;` expression is a top-level `{ … }` followed by any
+//!   number of `// lib.optionalAttrs (…) { … }` terms. A section is written
+//!   when `<section> = <binding>;` sits directly in one of those attrsets, not
+//!   nested deeper and not elsewhere in the file. Literal entries
+//!   (`version = 1;`) are allowed; any other entry or term is an error.
+//! - Every other mention of `s` is an error: a bare `s` (`with s;`,
+//!   `inherit (s) a;`), `s` with spaces around the dot, an unrecognised
+//!   `s.<name>` use, or a nested table such as `inherit (s.a.b) c;`. Nested
+//!   configuration tables are therefore not supported and fail loudly.
 //! - Comments are `#` to the end of the line. A `/*` in code is an error,
 //!   because block comments are not read. Inside a string (`"…"` or
 //!   `''…''`, however many lines it spans) `#` and `/*` are ordinary text, and
 //!   so is anything that looks like code. An unescaped `${` in a string is an
 //!   error, since interpolation would put code where this reads text; write
 //!   `\${` in `"…"` and `''${` in `''…''` for a literal one.
+//! - Line endings may be LF or CRLF; the text is read as LF.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
     ops::Range,
 };
 
-use color_eyre::{eyre::bail, Result};
+use color_eyre::{
+    eyre::{bail, eyre},
+    Result,
+};
 use regex::Regex;
 
 /// The text of the Home Manager module, read when xtask is compiled so that
@@ -394,9 +401,11 @@ fn inherited_keys(
 /// `<binding> = s.<section>;` of `stripped` into `reading`.
 fn read_statements(stripped: &str, reading: &mut Reading) -> Result<()> {
     let inherit = Regex::new(&format!(
-        r"({IDENTIFIER})\s*=\s*(?:lib\.filterAttrs\s*\(\s*_\s*:\s*v\s*:\s*v\s*!=\s*null\s*\)\s*)?\{{\s*inherit\s*\(\s*s\.({IDENTIFIER})\s*\)([^;]*);\s*\}}\s*;"
+        r"(?m)^[ \t]*({IDENTIFIER})\s*=\s*(?:lib\.filterAttrs\s*\(\s*_\s*:\s*v\s*:\s*v\s*!=\s*null\s*\)\s*)?\{{\s*inherit\s*\(\s*s\.({IDENTIFIER})\s*\)([^;]*);\s*\}}\s*;"
     ))?;
-    let direct = Regex::new(&format!(r"({IDENTIFIER})\s*=\s*s\.({IDENTIFIER})\s*;"))?;
+    let direct = Regex::new(&format!(
+        r"(?m)^[ \t]*({IDENTIFIER})\s*=\s*s\.({IDENTIFIER})\s*;"
+    ))?;
     let identifier = Regex::new(&format!(r"^{IDENTIFIER}$"))?;
 
     for found in inherit.captures_iter(stripped) {
@@ -508,30 +517,168 @@ fn reject_other_routes_to_settings(
     Ok(())
 }
 
-/// An error for the first section whose binding is not written to the
-/// `result` binding as `<section> = <binding>;`.
-fn check_every_binding_is_written(stripped: &str, reading: &Reading) -> Result<()> {
-    let result = Regex::new(r"(?:^|[^A-Za-z0-9_'.-])result\s*=")?;
-    let Some(result_binding) = result.find(stripped) else {
+/// The index in `text` of the bracket that closes the one at `open`, counting
+/// every kind of bracket. Strings are already blanked.
+fn matching_close(text: &str, open: usize) -> Option<usize> {
+    let mut depth = 0_usize;
+    for (offset, character) in text[open..].char_indices() {
+        match character {
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => {
+                depth = depth.checked_sub(1)?;
+                if depth == 0 {
+                    return Some(open + offset);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// The expression of the one `result = …;` binding of `stripped`, up to the
+/// `;` that ends it.
+fn result_expression(stripped: &str) -> Result<&str> {
+    let binding = Regex::new(r"(?m)^[ \t]*result\s*=")?;
+    let mut found = binding.find_iter(stripped);
+    let Some(first) = found.next() else {
         bail!("the Home Manager module has no `result = …` binding to write the sections to");
     };
-    let written_text = &stripped[result_binding.end()..];
+    if found.next().is_some() {
+        bail!("the Home Manager module has more than one `result = …` binding");
+    }
+    let expression = &stripped[first.end()..];
+    let mut depth = 0_usize;
+    for (offset, character) in expression.char_indices() {
+        match character {
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => depth = depth.saturating_sub(1),
+            ';' if depth == 0 => return Ok(&expression[..offset]),
+            _ => {}
+        }
+    }
+    bail!("the Home Manager module's `result = …` binding has no closing `;`")
+}
 
-    // A name is only a section name when it stands alone: `my-font` and
-    // `x.font` are different attributes.
-    let assignment = Regex::new(&format!(r"([A-Za-z0-9_'.-]+)\s*=\s*({IDENTIFIER})\s*;"))?;
-    let identifier = Regex::new(&format!(r"^{IDENTIFIER}$"))?;
-    let written: BTreeSet<(&str, &str)> = assignment
-        .captures_iter(written_text)
-        .filter_map(|found| {
-            let section = found.get(1)?.as_str();
-            let binding = found.get(2)?.as_str();
-            identifier.is_match(section).then_some((section, binding))
-        })
-        .collect();
+/// The `{ … }` at the start of `text` (after whitespace): what is inside the
+/// braces, and what follows them.
+fn braced(text: &str) -> Option<(&str, &str)> {
+    let text = text.trim_start();
+    text.strip_prefix('{')?;
+    let close = matching_close(text, 0)?;
+    Some((&text[1..close], &text[close + 1..]))
+}
 
+/// Add the `<name> = <name>;` entries of one attrset body to `written`. A
+/// literal value (`version = 1;`, `managed_by = "…";`) is allowed and ignored;
+/// anything else is an error.
+fn read_entries(
+    body: &str,
+    plain_name: &Regex,
+    written: &mut BTreeSet<(String, String)>,
+) -> Result<()> {
+    let mut depth = 0_usize;
+    let mut start = 0;
+    let mut statements = Vec::new();
+    for (offset, character) in body.char_indices() {
+        match character {
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => depth = depth.saturating_sub(1),
+            ';' if depth == 0 => {
+                statements.push(&body[start..offset]);
+                start = offset + 1;
+            }
+            _ => {}
+        }
+    }
+    if !body[start..].trim().is_empty() {
+        bail!(
+            "the Home Manager module's `result` has an entry without a closing `;`: `{}`",
+            body[start..].trim()
+        );
+    }
+    for statement in statements {
+        let Some((name, value)) = statement.split_once('=') else {
+            bail!(
+                "the Home Manager module's `result` has an entry this export does not read: `{}`",
+                statement.trim()
+            );
+        };
+        let (name, value) = (name.trim(), value.trim());
+        if !plain_name.is_match(name) {
+            bail!(
+                "the Home Manager module's `result` sets `{name}`, which is not a plain name; \
+                 write `<section> = <binding>;`"
+            );
+        }
+        let literal = value.chars().all(|c| c.is_ascii_digit())
+            || matches!(value, "true" | "false" | "null")
+            || (value.starts_with('"')
+                && value.ends_with('"')
+                && value.trim_matches(['"', ' ']).is_empty());
+        if literal {
+            continue;
+        }
+        if !plain_name.is_match(value) {
+            bail!(
+                "the Home Manager module's `result` sets `{name}` to `{value}`; write \
+                 `<section> = <binding>;`, a literal, or nothing nested"
+            );
+        }
+        written.insert((name.to_owned(), value.to_owned()));
+    }
+    Ok(())
+}
+
+/// Every `<section> = <binding>;` the `result` expression writes: directly in
+/// its top attrset or in an attrset of a `// lib.optionalAttrs (…) { … }` term
+/// after it, and nowhere deeper.
+fn written_sections(stripped: &str) -> Result<BTreeSet<(String, String)>> {
+    let plain_name = Regex::new(&format!(r"^{IDENTIFIER}$"))?;
+    let expression = result_expression(stripped)?;
+    let unsupported = |rest: &str| {
+        let snippet: String = rest.trim().chars().take(60).collect();
+        eyre!(
+            "the Home Manager module's `result` has a term this export does not read: \
+             `{snippet}`; only a top-level `{{ … }}` followed by `// lib.optionalAttrs (…) {{ … }}` \
+             terms is supported"
+        )
+    };
+
+    let mut written = BTreeSet::new();
+    let Some((body, mut rest)) = braced(expression) else {
+        return Err(unsupported(expression));
+    };
+    read_entries(body, &plain_name, &mut written)?;
+    while !rest.trim().is_empty() {
+        let term = rest
+            .trim_start()
+            .strip_prefix("//")
+            .map(str::trim_start)
+            .and_then(|term| term.strip_prefix("lib.optionalAttrs"))
+            .map(str::trim_start)
+            .filter(|term| term.starts_with('('));
+        let Some(term) = term else {
+            return Err(unsupported(rest));
+        };
+        let Some(close) = matching_close(term, 0) else {
+            return Err(unsupported(rest));
+        };
+        let Some((body, after)) = braced(&term[close + 1..]) else {
+            return Err(unsupported(rest));
+        };
+        read_entries(body, &plain_name, &mut written)?;
+        rest = after;
+    }
+    Ok(written)
+}
+
+/// An error for the first section whose binding is not written to the
+/// `result` expression as `<section> = <binding>;`.
+fn check_every_binding_is_written(stripped: &str, reading: &Reading) -> Result<()> {
+    let written = written_sections(stripped)?;
     for (section, binding) in &reading.bindings {
-        if !written.contains(&(section.as_str(), binding.name.as_str())) {
+        if !written.contains(&(section.clone(), binding.name.clone())) {
             bail!(
                 "the Home Manager module computes section `{section}` in `{name}` (line {line}) \
                  but never writes it to the result as `{section} = {name};`",
@@ -545,6 +692,9 @@ fn check_every_binding_is_written(stripped: &str, reading: &Reading) -> Result<(
 
 /// Read what the module text `text` passes through.
 pub(super) fn parse(text: &str) -> Result<HomeManagerModule> {
+    // A checkout that turned line feeds into CRLF reads the same.
+    let text = text.replace("\r\n", "\n");
+    let text = text.as_str();
     let stripped = scrub(text)?;
 
     let settings_binding = Regex::new(r"(?m)^\s*s\s*=\s*cfg\.settings\s*;")?;
@@ -617,7 +767,7 @@ mod tests {
     #[test]
     fn a_direct_assignment_passes_the_whole_section() {
         let parsed = parse(&module(
-            "keybindingsSection = s.keybindings;\nresult = lib.optionalAttrs (x != { }) { keybindings = keybindingsSection; };\n",
+            "keybindingsSection = s.keybindings;\nresult = { } // lib.optionalAttrs (x != { }) { keybindings = keybindingsSection; };\n",
         ))
         .unwrap();
 
@@ -839,7 +989,8 @@ mod tests {
             let error = failure(&module(&format!(
                 "x = {{ inherit (s.font) size; }};\nresult = {{ {written} }};\n"
             )));
-            assert!(error.contains("`font`"), "{written}: {error}");
+            let name = written.split(" =").next().unwrap();
+            assert!(error.contains(name), "{written}: {error}");
         }
         for written in ["font = x;", "other = 1;font = x;", "other = 1; font = x;"] {
             let parsed = parse(&module(&format!(
@@ -873,6 +1024,92 @@ mod tests {
         let error = failure(&font_module("a'' = 1; bad = s.cursor.shape;"));
 
         assert!(error.contains("line 3"), "{error}");
+    }
+
+    #[test]
+    fn a_binding_must_be_a_whole_statement_at_the_start_of_a_line() {
+        for body in [
+            "other-fontSection = { inherit (s.font) size; };",
+            "a.fontSection = { inherit (s.font) size; };",
+            "other-fontSection = lib.filterAttrs (_: v: v != null) { inherit (s.font) size; };",
+            "other-fontSection = s.font;",
+            "x.y = s.font;",
+            "q = 1; fontSection = { inherit (s.font) size; };",
+        ] {
+            let error = failure(&module(&format!(
+                "{body}\nresult = {{ font = fontSection; }};\n"
+            )));
+            assert!(error.contains("line 3"), "{body}: {error}");
+        }
+        let parsed = parse(&module(
+            "  fontSection = lib.filterAttrs (_: v: v != null) {\n    inherit (s.font) size;\n  };\nresult = { font = fontSection; };\n",
+        ))
+        .unwrap();
+        assert_eq!(keys(&parsed, "font"), ["size"]);
+    }
+
+    #[test]
+    fn a_write_must_sit_directly_in_the_result_attrset_or_an_optional_attrs_term() {
+        let bound = "x = { inherit (s.font) size; };\n";
+        for (result, wired) in [
+            ("result = { font = x; };", true),
+            ("result = { version = 1; managed_by = \"m\"; font = x; };", true),
+            (
+                "result = { version = 1; } // lib.optionalAttrs (x != { }) { font = x; };",
+                true,
+            ),
+            (
+                "result = { a = 1; }\n  // lib.optionalAttrs (a) { b = 1; }\n  // lib.optionalAttrs (b) { font = x; };",
+                true,
+            ),
+            ("result = {}; unused = { font = x; };", false),
+            ("result = { a = { font = x; }; };", false),
+            ("result = { } // lib.optionalAttrs (f { font = x; }) { };", false),
+        ] {
+            let outcome = parse(&module(&format!("{bound}{result}\n")));
+            assert_eq!(outcome.is_ok(), wired, "{result}: {outcome:?}");
+        }
+    }
+
+    #[test]
+    fn a_result_this_export_does_not_read_is_an_error_naming_the_term() {
+        for (result, term) in [
+            ("result = { } // other { font = x; };", "other"),
+            ("result = { } // { font = x; };", "{ font"),
+            ("result = other // { font = x; };", "other"),
+            ("result = { a.font = x; };", "a.font"),
+            ("result = { font = f x; };", "f x"),
+            ("result = { font = x };", "font = x"),
+        ] {
+            let error = failure(&module(&format!(
+                "x = {{ inherit (s.font) size; }};\n{result}\n"
+            )));
+            assert!(error.contains(term), "{result}: {error}");
+        }
+    }
+
+    #[test]
+    fn the_result_binding_must_appear_exactly_once() {
+        let error = failure(&module(
+            "x = { inherit (s.font) size; };\nresult = { font = x; };\nresult = { };\n",
+        ));
+
+        assert!(error.contains("more than one"), "{error}");
+    }
+
+    #[test]
+    fn a_module_with_crlf_line_endings_reads_the_same() {
+        let text = font_module("# comment\nd = ''\n  a ${'' }\n  '';").replace("${'' }", "x");
+        let lf = parse(&text).unwrap();
+        let crlf = parse(&text.replace('\n', "\r\n")).unwrap();
+
+        assert_eq!(keys(&crlf, "font"), keys(&lf, "font"));
+        let real = real_module().unwrap();
+        let real_crlf = parse(&MODULE_TEXT.replace('\n', "\r\n")).unwrap();
+        assert_eq!(
+            real.sections().collect::<Vec<_>>(),
+            real_crlf.sections().collect::<Vec<_>>()
+        );
     }
 
     #[test]

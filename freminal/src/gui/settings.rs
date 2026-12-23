@@ -3668,15 +3668,39 @@ mod tests {
         assert_eq!(found, expected);
     }
 
+    /// The part of `source` before its test module, with LF line endings, so
+    /// a checkout that converted line endings splits in the same place.
+    fn production_part(source: &str) -> String {
+        let source = source.replace("\r\n", "\n");
+        let marker = "\n#[cfg(test)]\nmod tests";
+        assert_eq!(source.matches(marker).count(), 1);
+        source.split(marker).next().unwrap_or_default().to_owned()
+    }
+
+    #[test]
+    fn the_production_part_is_found_in_text_with_crlf_line_endings() {
+        let lf = "fn a() {}\n\n#[cfg(test)]\nmod tests {\n}\n";
+
+        assert_eq!(production_part(lf), "fn a() {}\n");
+        assert_eq!(production_part(&lf.replace('\n', "\r\n")), "fn a() {}\n");
+    }
+
+    #[test]
+    fn this_file_gives_the_same_production_part_with_crlf_line_endings() {
+        let source = include_str!("settings.rs");
+
+        assert_eq!(
+            production_part(&source.replace('\n', "\r\n")),
+            production_part(source)
+        );
+    }
+
     /// The headings in the Settings tabs are the labels of `SettingsGroup`, so
     /// the configuration reference, which names the same headings, cannot
     /// drift from the window. A literal title would not be checked against it.
     #[test]
     fn settings_tabs_draw_their_section_titles_from_settings_group() {
-        let source = include_str!("settings.rs");
-        let marker = "\n#[cfg(test)]\nmod tests";
-        assert_eq!(source.matches(marker).count(), 1);
-        let production = source.split(marker).next().unwrap_or_default();
+        let production = production_part(include_str!("settings.rs"));
 
         // The window's own title is the one literal heading; the dialogs for
         // recording and assigning a shortcut build theirs with `format!`.

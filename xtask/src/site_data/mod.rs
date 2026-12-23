@@ -830,9 +830,15 @@ mod tests {
             .collect()
     }
 
-    /// The current shape file.
-    fn current_shape_file() -> &'static str {
-        SHAPE_FILES[SHAPE_FILES.len() - 1].1
+    /// `text` with LF line endings: a working copy from a client that ignores
+    /// `.gitattributes` still has the bytes the pinned digests are of.
+    fn lf(text: &str) -> String {
+        text.replace("\r\n", "\n")
+    }
+
+    /// The current shape file, with LF line endings.
+    fn current_shape_file() -> String {
+        lf(SHAPE_FILES[SHAPE_FILES.len() - 1].1)
     }
 
     #[test]
@@ -852,7 +858,7 @@ mod tests {
     fn a_published_shape_file_is_never_edited() {
         for (version, text, pinned) in SHAPE_FILES {
             assert_eq!(
-                sha256_hex(text),
+                sha256_hex(&lf(text)),
                 pinned,
                 "shape_v{version}.txt changed. A shape file is frozen once the website accepts \
                  its version: add shape_v{next}.txt, bump SCHEMA_VERSION to {next}, add the new \
@@ -877,9 +883,24 @@ mod tests {
         );
     }
 
+    /// A working copy with CRLF line endings verifies the same digests and
+    /// holds the same shape.
+    #[test]
+    fn a_crlf_copy_of_a_shape_file_verifies_like_the_original() {
+        for (_, text, pinned) in SHAPE_FILES {
+            let crlf = text.replace('\n', "\r\n");
+
+            assert_ne!(crlf, text);
+            assert_eq!(sha256_hex(&lf(&crlf)), pinned);
+        }
+        let last = SHAPE_FILES[SHAPE_FILES.len() - 1].1;
+        assert_eq!(lf(&last.replace('\n', "\r\n")), declared_shape_text());
+    }
+
     #[test]
     fn every_array_in_the_shape_file_declares_its_items() {
-        let lines: BTreeSet<&str> = current_shape_file().lines().collect();
+        let shape = current_shape_file();
+        let lines: BTreeSet<&str> = shape.lines().collect();
         let paths: BTreeSet<(&str, &str)> = lines
             .iter()
             .filter_map(|line| {
