@@ -770,8 +770,12 @@ impl super::FreminalGui {
             KeyAction::SwitchToTab7 => win.switch_to_tab_n(6),
             KeyAction::SwitchToTab8 => win.switch_to_tab_n(7),
             KeyAction::SwitchToTab9 => win.switch_to_tab_n(8),
-            KeyAction::MoveTabLeft => win.tabs.move_active_left(),
-            KeyAction::MoveTabRight => win.tabs.move_active_right(),
+            KeyAction::MoveTabLeft => {
+                win.tabs.move_active_left();
+            }
+            KeyAction::MoveTabRight => {
+                win.tabs.move_active_right();
+            }
             KeyAction::ZoomIn => win.apply_zoom(1.0, self.config.font.size),
             KeyAction::ZoomOut => win.apply_zoom(-1.0, self.config.font.size),
             KeyAction::ZoomReset => {

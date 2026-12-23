@@ -1453,8 +1453,8 @@ Each is run as `cd /home/fred/GitHub/freminal-180 && nix develop . --command …
 | #      | Subtask                                                                         | Status      |
 | ------ | ------------------------------------------------------------------------------- | ----------- |
 | 180.0  | Bench baseline and bar-height measurement under both profiles                   | Done        |
-| 180.1  | Types: `TabGroupColor`, `TabGroupId`, `TabGroup`, `GroupCollapse`, `Tab::group` | Not started |
-| 180.2  | Group operations on `TabManager`, pure helpers, property tests                  | Not started |
+| 180.1  | Types: `TabGroupColor`, `TabGroupId`, `TabGroup`, `GroupCollapse`, `Tab::group` | Done        |
+| 180.2  | Group operations on `TabManager`, pure helpers, property tests                  | Done        |
 | 180.3  | Colour resolver and the every-theme contrast test                               | Not started |
 | 180.4  | `TabBarSample` samples membership and groups                                    | Not started |
 | 180.5  | `layout_tab_strip` over chips and tabs                                          | Not started |
@@ -1557,7 +1557,29 @@ Each is run as `cd /home/fred/GitHub/freminal-180 && nix develop . --command …
       - ids are unique.
     - The property test uses a seeded deterministic generator, as other repo property tests
       do; no new dependency.
+- **180.1 and 180.2 — done (2026-12-22),** committed together. 180.1 alone left `TabGroupId::from_raw`
+  unused, so clippy failed; 180.2 is its first caller.
+  - The group operations are an `impl TabManager` block in `tab_groups.rs`, and `TabManager`'s
+    fields became `pub(super)`.
+  - `ungroup`, `set_group_name` and `set_group_color` return `UnknownGroup` like the rest.
+  - `add_tab_to_group_end` returns a `RejectedTab` that carries the tab back, so a spawned shell
+    is never dropped on an error.
+  - `switch_to_without_reveal` serves the dead-pane loop's temporary switches.
+  - The property test uses the existing `proptest` dev-dependency: 500 cases of 40 steps with a
+    fixed seed.
+  - The review sent back one change: the `MoveTabLeft` and `MoveTabRight` arms no longer settle
+    a tab switch, because a keyboard move keeps the same active tab and settling would
+    acknowledge its program status.
+  - No bench gate: nothing on the tab bar's draw path changed.
 - **180.3 — Colour resolver.**
+  - **Placement corrected at review time.** The resolver is `ThemePalette::tab_group_colors` in
+    `freminal-common/src/themes.rs`, next to `gutter_color_for` and `chrome_role`, so it reuses
+    that file's private contrast helpers rather than copying them. Orange's OKLab helpers come
+    from `colors/wide_gamut.rs` (made `pub(crate)`). This replaces the `tab_group_colors.rs` file
+    named below.
+  - A third rung guarantees the floor: when neither slot reaches 3:1, the resolver pushes the
+    better slot away from the surface until it does, as `chrome_role` does. That makes the
+    every-theme test a strict assertion.
   - Scope: new `freminal/src/gui/tab_group_colors.rs`, `freminal/src/gui/mod.rs`.
   - `resolve_group_color(color, palette) -> GroupColors { fill: Color32, on_fill: Color32 }`
     applies R180.3:

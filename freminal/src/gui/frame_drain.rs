@@ -346,7 +346,7 @@ pub(super) fn process_dead_panes(
 
         // Switch to the dead pane's tab temporarily if needed so we can
         // operate on it.
-        if !is_active_tab && let Err(e) = win.tabs.switch_to(tab_idx) {
+        if !is_active_tab && let Err(e) = win.tabs.switch_to_without_reveal(tab_idx) {
             error!("Failed to switch to tab {tab_idx} for dead pane cleanup: {e}");
             continue;
         }
@@ -426,7 +426,7 @@ pub(super) fn process_dead_panes(
         if !is_active_tab {
             let restore_idx = win.tabs.iter().position(|t| t.id == original_active_tab_id);
             if let Some(restore_idx) = restore_idx {
-                let _ = win.tabs.switch_to(restore_idx);
+                let _ = win.tabs.switch_to_without_reveal(restore_idx);
             }
         }
     }

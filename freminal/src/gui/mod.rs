@@ -37,6 +37,7 @@ pub mod search;
 pub mod settings;
 pub mod shaping;
 pub mod shell_history;
+pub mod tab_groups;
 pub mod tabs;
 pub mod terminal;
 pub mod title_stack;

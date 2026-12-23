@@ -18,6 +18,9 @@ use std::borrow::Cow;
 use freminal_common::config::TabTitlePolicy;
 
 use super::panes::{Pane, PaneId, PaneTree};
+use super::tab_groups::{
+    KeyboardStep, StepDirection, TabGroup, TabGroupId, TabMove, drop_membership, keyboard_step,
+};
 
 /// A unique, monotonically increasing identifier for each tab.
 ///
@@ -101,6 +104,12 @@ pub struct Tab {
     /// `false`.  Toggled via `KeyAction::ToggleBroadcastInput` or
     /// [`Tab::toggle_broadcast`].
     pub broadcast_input: bool,
+
+    /// The group this tab belongs to, if any.
+    ///
+    /// A group's tabs are always contiguous in the window's tab order;
+    /// `TabManager` maintains that.
+    pub group: Option<TabGroupId>,
 }
 
 impl Tab {
@@ -116,6 +125,7 @@ impl Tab {
             custom_name: None,
             has_pending_event: false,
             broadcast_input: false,
+            group: None,
         }
     }
 
@@ -228,6 +238,7 @@ impl std::fmt::Debug for Tab {
             .field("zoomed_pane", &self.zoomed_pane)
             .field("custom_name", &self.custom_name)
             .field("broadcast_input", &self.broadcast_input)
+            .field("group", &self.group)
             .finish_non_exhaustive()
     }
 }
@@ -254,6 +265,28 @@ pub enum TabError {
         /// The index that was both source and destination.
         index: usize,
     },
+
+    /// No tab group has the given id.
+    #[error("no tab group with id {}", .0.raw())]
+    UnknownGroup(TabGroupId),
+
+    /// Collapsing the group would leave no visible tab to activate.
+    #[error("no tab outside the group could be made active")]
+    NoTabOutsideGroup,
+}
+
+/// A tab a `TabManager` refused to take, returned to the caller with the
+/// reason.
+///
+/// Dropping a `Tab` tears down its panes, which for a freshly spawned tab
+/// means killing its shell, so the manager hands the tab back instead.
+#[derive(Debug)]
+pub struct RejectedTab {
+    /// Why the tab was refused.
+    pub error: TabError,
+
+    /// The tab, unchanged.
+    pub tab: Box<Tab>,
 }
 
 /// Manages a collection of terminal tabs.
@@ -264,13 +297,20 @@ pub enum TabError {
 #[derive(Debug)]
 pub struct TabManager {
     /// All open tabs, in display order.
-    tabs: Vec<Tab>,
+    pub(super) tabs: Vec<Tab>,
 
     /// Index of the currently active (visible) tab.
-    active: usize,
+    pub(super) active: usize,
 
     /// Counter for generating unique `TabId` values.
-    next_id: u64,
+    pub(super) next_id: u64,
+
+    /// The window's tab groups, in creation order. The order they appear in
+    /// the tab strip follows the tabs, not this list.
+    pub(super) groups: Vec<TabGroup>,
+
+    /// Counter for generating unique `TabGroupId` values.
+    pub(super) next_group_id: u64,
 }
 
 impl TabManager {
@@ -286,6 +326,8 @@ impl TabManager {
             tabs: vec![initial],
             active: 0,
             next_id,
+            groups: Vec::new(),
+            next_group_id: 0,
         }
     }
 
@@ -373,28 +415,60 @@ impl TabManager {
         }
 
         let removed = self.tabs.remove(index);
+        self.prune_empty_groups();
 
-        // Adjust active index after removal.
-        if self.active >= self.tabs.len() {
-            // Was on the last tab and it got removed — move to new last.
-            self.active = self.tabs.len() - 1;
+        if self.active == index {
+            // The active tab was closed. The new active tab is the nearest one
+            // that is shown: to the right of the removed position first (the
+            // natural successor when no groups are collapsed), then to the
+            // left. When every remaining tab is hidden in a collapsed group,
+            // take the natural successor and show its group.
+            let len = self.tabs.len();
+            let shown = (index..len)
+                .chain((0..index).rev())
+                .find(|&i| !self.is_hidden(i));
+            if let Some(shown) = shown {
+                self.active = shown;
+            } else {
+                self.active = index.min(len - 1);
+                if let Some(group) = self.tabs[self.active].group {
+                    self.expand_group(group);
+                }
+            }
         } else if self.active > index {
             // A tab before the active one was removed — shift left.
             self.active -= 1;
         }
         // If active < index, no adjustment needed.
-        // If active == index and index < len, we now point at the tab that
-        // slid into this slot, which is the natural successor — no change.
 
         Ok(removed)
     }
 
-    /// Switch to the tab at `index`.
+    /// Switch to the tab at `index`, showing its group if it is collapsed.
+    ///
+    /// This is the user-facing activation.
     ///
     /// # Errors
     ///
     /// Returns `TabError::IndexOutOfBounds` if `index >= tab_count()`.
     pub fn switch_to(&mut self, index: usize) -> Result<(), TabError> {
+        self.switch_to_without_reveal(index)?;
+        if let Some(group) = self.tabs[self.active].group {
+            self.expand_group(group);
+        }
+        Ok(())
+    }
+
+    /// Switch to the tab at `index` without showing its group.
+    ///
+    /// Only for a caller that switches temporarily to operate on a background
+    /// tab and then restores the visible one. The active tab may be in a
+    /// collapsed group until it does.
+    ///
+    /// # Errors
+    ///
+    /// Returns `TabError::IndexOutOfBounds` if `index >= tab_count()`.
+    pub fn switch_to_without_reveal(&mut self, index: usize) -> Result<(), TabError> {
         if index >= self.tabs.len() {
             return Err(TabError::IndexOutOfBounds {
                 index,
@@ -408,18 +482,30 @@ impl TabManager {
         Ok(())
     }
 
-    /// Switch to the next tab (wrapping around to the first).
+    /// Switch to the next shown tab (wrapping around to the first).
+    ///
+    /// Tabs in a collapsed group are skipped.
     pub fn next_tab(&mut self) {
-        self.active = (self.active + 1) % self.tabs.len();
+        let len = self.tabs.len();
+        let target = (1..=len)
+            .map(|step| (self.active + step) % len)
+            .find(|&i| !self.is_hidden(i));
+        if let Some(target) = target {
+            self.active = target;
+        }
         self.tabs[self.active].has_pending_event = false;
     }
 
-    /// Switch to the previous tab (wrapping around to the last).
+    /// Switch to the previous shown tab (wrapping around to the last).
+    ///
+    /// Tabs in a collapsed group are skipped.
     pub fn prev_tab(&mut self) {
-        if self.active == 0 {
-            self.active = self.tabs.len() - 1;
-        } else {
-            self.active -= 1;
+        let len = self.tabs.len();
+        let target = (1..=len)
+            .map(|step| (self.active + len - step % len) % len)
+            .find(|&i| !self.is_hidden(i));
+        if let Some(target) = target {
+            self.active = target;
         }
         self.tabs[self.active].has_pending_event = false;
     }
@@ -446,6 +532,30 @@ impl TabManager {
             return Err(TabError::MoveToSelf { index: from });
         }
 
+        self.relocate(from, to);
+
+        // The moved tab takes its group from where it landed.
+        let left = to
+            .checked_sub(1)
+            .and_then(|i| self.tabs.get(i))
+            .and_then(|t| t.group);
+        let right = self.tabs.get(to + 1).and_then(|t| t.group);
+        let own = self.tabs[to].group;
+        self.tabs[to].group = drop_membership(left, right, own);
+        self.prune_empty_groups();
+        self.reveal_active();
+
+        Ok(())
+    }
+
+    /// Move the tab at `from` to position `to`, with no change to groups.
+    ///
+    /// The active index follows the moved tab or adjusts for the shift. Both
+    /// indices must be in bounds.
+    pub(super) fn relocate(&mut self, from: usize, to: usize) {
+        if from == to {
+            return;
+        }
         let tab = self.tabs.remove(from);
         self.tabs.insert(to, tab);
 
@@ -459,27 +569,52 @@ impl TabManager {
             // Tab moved left past the active one — active shifts right.
             self.active += 1;
         }
-
-        Ok(())
     }
 
-    /// Move the active tab one position to the left.
+    /// Move the active tab one position to the left, or in or out of a group.
     ///
-    /// Does nothing if the active tab is already the first.
-    pub fn move_active_left(&mut self) {
-        if self.active > 0 {
-            self.tabs.swap(self.active, self.active - 1);
-            self.active -= 1;
-        }
+    /// Within a group the tab swaps with its neighbour; at the group's edge it
+    /// leaves the group without moving. An ungrouped tab next to a group joins
+    /// it without moving. A tab alone in its group jumps over a neighbouring
+    /// group. At the first tab nothing happens.
+    pub fn move_active_left(&mut self) -> TabMove {
+        self.move_active(StepDirection::Left)
     }
 
-    /// Move the active tab one position to the right.
+    /// Move the active tab one position to the right, or in or out of a group.
     ///
-    /// Does nothing if the active tab is already the last.
-    pub fn move_active_right(&mut self) {
-        if self.active + 1 < self.tabs.len() {
-            self.tabs.swap(self.active, self.active + 1);
-            self.active += 1;
+    /// See [`TabManager::move_active_left`] for the rules.
+    pub fn move_active_right(&mut self) -> TabMove {
+        self.move_active(StepDirection::Right)
+    }
+
+    fn move_active(&mut self, direction: StepDirection) -> TabMove {
+        let members: Vec<Option<TabGroupId>> = self.tabs.iter().map(|t| t.group).collect();
+        let from = self.active;
+        match keyboard_step(&members, from, direction) {
+            KeyboardStep::Unchanged => TabMove::Unchanged,
+            KeyboardStep::Swap => {
+                let to = match direction {
+                    StepDirection::Left => from - 1,
+                    StepDirection::Right => from + 1,
+                };
+                self.relocate(from, to);
+                TabMove::Moved
+            }
+            KeyboardStep::JumpPast { to } => {
+                self.relocate(from, to);
+                TabMove::Moved
+            }
+            KeyboardStep::Join(group) => {
+                self.tabs[from].group = Some(group);
+                self.expand_group(group);
+                TabMove::Joined
+            }
+            KeyboardStep::Leave => {
+                self.tabs[from].group = None;
+                self.prune_empty_groups();
+                TabMove::Left
+            }
         }
     }
 
@@ -516,6 +651,11 @@ mod tests {
         title.clone_into(&mut pane.title);
 
         Tab::new(id, pane)
+    }
+
+    #[test]
+    fn new_tab_has_no_group() {
+        assert_eq!(dummy_tab(TabId(0), "Tab 1").group, None);
     }
 
     #[test]
@@ -1325,5 +1465,112 @@ mod tests {
                 .scroll_offset,
             0
         );
+    }
+
+    mod group_invariants {
+        use super::*;
+        use crate::gui::tab_groups::test_support::assert_invariants;
+        use crate::gui::tab_groups::{GroupCollapse, TabGroupId};
+        use freminal_common::tab_group::TabGroupColor;
+        use proptest::prelude::*;
+        use proptest::test_runner::{Config, RngAlgorithm, RngSeed};
+
+        /// The most tabs a sequence keeps open, so a case stays small.
+        const MAX_TABS: usize = 10;
+
+        /// A group chosen by `pick`: an existing one, or one that does not exist.
+        fn pick_group(mgr: &TabManager, pick: usize) -> TabGroupId {
+            let groups = mgr.groups();
+            groups
+                .get(pick % (groups.len() + 1))
+                .map_or(TabGroupId::from_raw(u64::MAX), |g| g.id)
+        }
+
+        /// Apply one operation chosen by `op`. Errors are expected and ignored:
+        /// the invariants must hold whether or not the operation succeeds.
+        fn apply(mgr: &mut TabManager, op: usize, a: usize, b: usize) {
+            let count = mgr.tab_count();
+            match op {
+                0 if count < MAX_TABS => {
+                    let id = mgr.next_tab_id();
+                    mgr.add_tab(dummy_tab(id, "added"));
+                }
+                1 => drop(mgr.close_tab(a % (count + 1))),
+                2 => drop(mgr.switch_to(a % (count + 1))),
+                3 => mgr.next_tab(),
+                4 => mgr.prev_tab(),
+                5 => drop(mgr.move_tab(a % (count + 1), b % (count + 1))),
+                6 => drop(mgr.move_active_left()),
+                7 => drop(mgr.move_active_right()),
+                8 => drop(mgr.create_group_from_tab(a % (count + 1))),
+                9 => {
+                    let group = pick_group(mgr, b);
+                    drop(mgr.add_tab_to_group(a % (count + 1), group));
+                }
+                10 => drop(mgr.remove_tab_from_group(a % (count + 1))),
+                11 => {
+                    let group = pick_group(mgr, a);
+                    drop(mgr.ungroup(group));
+                }
+                12 => {
+                    let group = pick_group(mgr, a);
+                    let state = if b.is_multiple_of(2) {
+                        GroupCollapse::Collapsed
+                    } else {
+                        GroupCollapse::Expanded
+                    };
+                    drop(mgr.set_group_collapse(group, state));
+                }
+                13 => {
+                    let group = pick_group(mgr, a);
+                    drop(mgr.toggle_group_collapse(group));
+                }
+                14 if count < MAX_TABS => {
+                    let group = pick_group(mgr, a);
+                    let id = mgr.next_tab_id();
+                    drop(mgr.add_tab_to_group_end(dummy_tab(id, "grouped"), group));
+                }
+                15 => {
+                    let group = pick_group(mgr, a);
+                    drop(mgr.set_group_name(group, Some(format!(" name {b} "))));
+                    drop(
+                        mgr.set_group_color(
+                            group,
+                            TabGroupColor::ALL[b % TabGroupColor::ALL.len()],
+                        ),
+                    );
+                }
+                _ => {}
+            }
+        }
+
+        proptest! {
+            #![proptest_config(Config {
+                cases: 500,
+                rng_algorithm: RngAlgorithm::ChaCha,
+                rng_seed: RngSeed::Fixed(0x180),
+                failure_persistence: None,
+                ..Config::default()
+            })]
+
+            /// Whatever the user does, groups stay contiguous and non-empty,
+            /// no tab names a missing group, the active tab is shown, and ids
+            /// stay unique.
+            #[test]
+            fn invariants_hold_after_every_operation(
+                steps in proptest::collection::vec((0usize..16, 0usize..16, 0usize..16), 40),
+            ) {
+                let mut mgr = TabManager::new(dummy_tab(TabId(0), "t0"));
+                for _ in 0..3 {
+                    let id = mgr.next_tab_id();
+                    mgr.add_tab(dummy_tab(id, "t"));
+                }
+                mgr.switch_to(0).unwrap();
+                for (op, a, b) in steps {
+                    apply(&mut mgr, op, a, b);
+                    assert_invariants(&mgr);
+                }
+            }
+        }
     }
 }
