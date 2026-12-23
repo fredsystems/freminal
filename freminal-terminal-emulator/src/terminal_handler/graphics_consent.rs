@@ -200,7 +200,8 @@ impl ImageRefusal {
     /// denial, and the platform limit is not a setting the user can change.
     const fn notice(self) -> Option<ImageRefusalNotice> {
         match self {
-            Self::Policy | Self::UserDenied | Self::PaneDenied => Some(ImageRefusalNotice::Blocked),
+            Self::Policy => Some(ImageRefusalNotice::Blocked),
+            Self::UserDenied | Self::PaneDenied => Some(ImageRefusalNotice::UserDenied),
             Self::TimedOut => Some(ImageRefusalNotice::TimedOut),
             Self::NotAsked
             | Self::ProgramEnded

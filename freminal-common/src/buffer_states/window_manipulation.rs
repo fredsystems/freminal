@@ -542,9 +542,11 @@ pub enum WindowManipulation {
 /// One pane raises one notice for its lifetime, whichever of these it is first.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ImageRefusalNotice {
-    /// The policy, the user's denial, or a prompt that could not be shown
-    /// stopped the request.
+    /// The `deny` policy stopped the request.
     Blocked,
+    /// The user chose Deny at the prompt (the refusal of that request, or of a
+    /// later one by the pane's sticky denial).
+    UserDenied,
     /// The user did not answer the prompt in time.
     TimedOut,
 }

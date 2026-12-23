@@ -4987,7 +4987,11 @@ mod tests {
     #[test]
     fn the_image_refusal_notice_is_a_report_with_no_payload() {
         use freminal_common::buffer_states::window_manipulation::ImageRefusalNotice;
-        for notice in [ImageRefusalNotice::Blocked, ImageRefusalNotice::TimedOut] {
+        for notice in [
+            ImageRefusalNotice::Blocked,
+            ImageRefusalNotice::UserDenied,
+            ImageRefusalNotice::TimedOut,
+        ] {
             let command = WindowManipulation::KittyFileImagesRefused(notice);
             assert_eq!(payload_bytes(&command), 0);
             assert!(matches!(

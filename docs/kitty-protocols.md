@@ -51,7 +51,7 @@ When a program asks to read an image file, freminal shows a prompt naming the ta
 - **Allow for this pane** reads this image and every later one from the same pane, without asking, until the pane closes.
 - **Deny** refuses this image and every later one from the same pane, without asking again, until the pane closes.
 
-If you do not answer within 30 seconds, that image is refused and the pane carries on; the next image asks again. A refused image gets the same failure reply as an unreadable file, so the program cannot tell a refusal from a missing file. The first time a pane refuses an image, a toast says so and names the setting below; `routing_kitty_file_images` in the `[notifications]` section turns that toast off.
+If you do not answer within 30 seconds, that image is refused and the pane carries on; the next image asks again. A refused image gets the same failure reply as an unreadable file, so the program cannot tell a refusal from a missing file. The first time a pane refuses an image, a toast says so and why: you chose Deny, the request went unanswered, or the setting below refuses such images; `routing_kitty_file_images` in the `[notifications]` section turns that toast off.
 
 The setting is `allow_kitty_file_transfer` in the `[security]` section:
 

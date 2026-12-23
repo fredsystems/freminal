@@ -964,7 +964,7 @@ fn a_user_deny_before_the_program_ends_keeps_its_notice() {
     rig.feed(&transmit_file(&path, 7, ""));
     let id = rig.sole_request();
     rig.decide(id, ConsentDecision::Denied);
-    assert_eq!(rig.notices(), vec![ImageRefusalNotice::Blocked]);
+    assert_eq!(rig.notices(), vec![ImageRefusalNotice::UserDenied]);
 
     rig.emu.finish_deferred_output();
     rig.feed(&transmit_file(&path, 8, ""));
@@ -1077,7 +1077,7 @@ fn a_user_deny_and_the_sticky_refusals_after_it_raise_one_notice() {
     let id = rig.sole_request();
 
     rig.decide(id, ConsentDecision::Denied);
-    assert_eq!(rig.notices(), vec![ImageRefusalNotice::Blocked]);
+    assert_eq!(rig.notices(), vec![ImageRefusalNotice::UserDenied]);
 
     rig.feed(&transmit_file(&path, 8, ""));
     rig.feed(&transmit_file(&path, 9, ""));
@@ -1135,7 +1135,7 @@ fn a_refusal_nobody_was_asked_about_raises_no_notice_and_keeps_the_latch() {
         rig.decide(id, ConsentDecision::Denied);
         assert_eq!(
             rig.notices(),
-            vec![ImageRefusalNotice::Blocked],
+            vec![ImageRefusalNotice::UserDenied],
             "{reason:?}"
         );
     }
