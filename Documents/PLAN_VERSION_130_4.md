@@ -122,7 +122,7 @@ Why each lane is ordered as it is:
 | 189 | Kitty Keyboard: Lock-State Bits           | v0.13.4   | S     | Stub        | 137; winit lock state              |
 | 199 | Wakeable PTY Reader                       | v0.13.4   | M     | Complete    | 197                                |
 | 200 | SGR Decoration Completion                 | v0.13.4   | L     | Stub        | 104, 140                           |
-| 201 | Program-Status Attention                  | v0.13.4   | M     | In progress | 76, 186                            |
+| 201 | Program-Status Attention                  | v0.13.4   | M     | Complete    | 76, 186                            |
 | 202 | Kitty File Transmission Consent           | v0.13.4   | M     | Complete    | 133, 146, 148, 187                 |
 | 203 | Triple-Click Line Selection on Wide Words | v0.13.4   | S     | Complete    | 104                                |
 | 207 | Wide-Glyph Integrity Across Buffer Ops    | v0.13.4   | L     | Complete    | 104, 195                           |
@@ -138,7 +138,7 @@ Why each lane is ordered as it is:
 | 211 | Click to Move the Cursor at a Prompt      | v0.13.4   | M     | Stub        | 145                                |
 | 212 | macOS Option-as-Alt Check (137.C17)       | v0.13.4   | S     | Stub        | 137, 152; maintainer macOS run     |
 | 213 | DECLRMM Full-Width Region Scroll          | v0.13.4   | M     | Complete    | 117, 177; Lane A after 207         |
-| 214 | OS Dark-Mode Preference as an Enum        | v0.13.4   | S     | Stub        | 52, 183                            |
+| 214 | OS Dark-Mode Preference as an Enum        | v0.13.4   | S     | In progress | 52, 183                            |
 | 215 | Keep a Scrolled-Back View Through Output  | v0.13.4   | M     | Stub        | 159, 177; R215.1 ruled             |
 | 216 | Website: Hide a Stale Nightly             | v0.13.4   | S     | Complete    | 19; Lane F, after 208–210          |
 | 217 | Nightly Fuzz Keeps Crash Details          | v0.13.4   | S     | Complete    | 165, 195; Lane F, first            |
@@ -8882,7 +8882,7 @@ tests. No behaviour change.
 **Verification.** Existing theme, preview and `?2031` tests pass unchanged; `active_slug` tests
 take the enum. `cargo xtask test`, clippy.
 
-### Activation (2026-12-22)
+### Activation (2026-12-22) (Task 214)
 
 **Ruling R214.1 (task lead, 2026-12-22): the OS preference is carried as `ColorScheme`, not a
 new enum.** Reasons:
@@ -8907,7 +8907,7 @@ so no behaviour changes. When the OS reports no preference, `ctx.theme()` falls 
 own default exactly as before; the conversion `egui::Theme::Dark => ColorScheme::Dark`, otherwise
 `Light`, maps the same as `ctx.theme() == egui::Theme::Dark` did.
 
-### Subtasks
+### Subtasks (Task 214)
 
 - **214.1 — Carry the OS preference as `ColorScheme`.** One commit, because every signature
   changes together. **Done 2026-12-22:** every former `false` seed maps to `ColorScheme::Light`;
