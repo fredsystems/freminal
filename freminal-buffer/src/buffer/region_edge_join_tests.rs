@@ -171,7 +171,7 @@ fn scrolled_primary_with_top_margin_zero() -> (Buffer, usize) {
 }
 
 #[test]
-fn primary_top_margin_zero_discards_the_top_row_and_does_not_continue_scrollback() {
+fn primary_top_margin_zero_saves_the_top_row_and_keeps_the_wrapped_line_joined() {
     let (mut buf, top) = scrolled_primary_with_top_margin_zero();
     let rows_before = buf.rows().len();
     assert_eq!(row_text(&buf, top - 1), "ln", "setup");
@@ -180,13 +180,22 @@ fn primary_top_margin_zero_discards_the_top_row_and_does_not_continue_scrollback
 
     assert_eq!(
         buf.rows().len(),
-        rows_before,
-        "the top row is discarded, not pushed into scrollback"
+        rows_before + 1,
+        "the top row goes into the scrollback"
     );
-    assert_eq!(row_text(&buf, top - 1), "ln", "scrollback is untouched");
-    assert_eq!(row_text(&buf, top), "fghij", "the region scrolled");
+    assert_eq!(
+        row_text(&buf, top - 1),
+        "ln",
+        "older scrollback is untouched"
+    );
+    assert_eq!(
+        row_text(&buf, top),
+        "abcde",
+        "the top row is the newest scrollback line"
+    );
     assert_new_logical_line(&buf, top);
-    assert_new_logical_line(&buf, top - 1);
+    assert_eq!(row_text(&buf, top + 1), "fghij", "the region scrolled");
+    assert_continuation(&buf, top + 1);
     buf.debug_assert_invariants();
 }
 

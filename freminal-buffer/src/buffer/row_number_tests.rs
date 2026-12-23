@@ -555,40 +555,31 @@ fn evicting_a_blocks_prompt_row_drops_the_block_and_its_mark() {
 }
 
 #[test]
-fn eviction_pruning_only_trims_the_leading_run_of_stale_marks() {
+fn a_prompt_mark_for_a_row_above_an_older_mark_goes_in_front_of_it() {
     let mut buf = small_buffer();
     for i in 0..6 {
         line(&mut buf, &format!("row {i}"));
     }
-    // An out-of-order mark list: a high mark first, then a low one.
+    // The cursor moves up before the second prompt is drawn.
     buf.cursor.pos.y = 6;
     buf.mark_prompt_row();
+    let high = buf.prompt_rows()[0];
     buf.cursor.pos.y = 0;
     buf.mark_prompt_row();
-    let high = buf.prompt_rows()[0];
-    let low = buf.prompt_rows()[1];
+    buf.mark_prompt_row();
+    let low = buf.prompt_rows()[0];
     assert!(high > low);
+    assert_eq!(
+        buf.prompt_rows(),
+        [low, low, high],
+        "ascending, a repeat of a row after the one already there"
+    );
 
+    // Eviction then trims exactly the leading run of marks below the base.
     for i in 0..20 {
         line(&mut buf, &format!("more {i}"));
     }
-
-    // `low` is evicted but sits behind the (also evicted) `high`; both are
-    // below the base, so both are trimmed here. Re-add them in the stale
-    // order with a retained mark in front to pin the documented behaviour.
-    buf.prompt_rows.clear();
-    let retained = buf.row_number_at(buf.rows().len() - 1);
-    buf.prompt_rows.push(retained);
-    buf.prompt_rows.push(low);
-    buf.prune_evicted_marks();
-
-    assert_eq!(
-        buf.prompt_rows().len(),
-        2,
-        "stale mark behind a retained one stays"
-    );
-    assert_eq!(buf.row_index_of(low), None, "and is filtered by consumers");
-    assert!(buf.row_index_of(retained).is_some());
+    assert!(buf.prompt_rows().is_empty(), "every mark was evicted");
 }
 
 // ── Alternate screen ─────────────────────────────────────────────────────

@@ -309,12 +309,21 @@ const RESET_TERMINAL_BYTES: &[u8] = b"\x18\x18\x1b<\x1bc";
 /// that says how the child ended, leaving a blank pane whose next key closes
 /// it, and there is nothing stale to clear: a dead child's modes are already
 /// treated as off when the GUI encodes input and reports the mouse.
+///
+/// An open shell prompt (OSC 133 `A` seen, `C` not) is put back at the top
+/// of the cleared screen after the reset, with the cursor in place, so the
+/// shell's line editor carries on from where it was. The reset itself is
+/// unchanged, and nothing is written to the child.
 fn reset_terminal(emulator: &mut TerminalEmulator, child_life: ChildLife) {
     if child_life == ChildLife::Ended {
         tracing::debug!("Reset Terminal ignored: the pane's child has ended");
         return;
     }
+    let prompt = emulator.capture_prompt_for_reset();
     emulator.handle_incoming_data(RESET_TERMINAL_BYTES);
+    if let Some(prompt) = prompt {
+        emulator.restore_prompt_after_reset(prompt);
+    }
 }
 
 /// Whether the PTY consumer thread asks the GUI to wake after publishing a
@@ -7974,6 +7983,180 @@ mod tests {
         assert!(
             visible_text(&snap).contains("hidden"),
             "the earlier output is still on screen"
+        );
+    }
+
+    const PROMPT_AID: &str = "freminal-7";
+
+    /// A 30 by 6 headless emulator showing one line of earlier output, then a
+    /// shell prompt `$ ` with `abc` typed after it, marked as freminal's
+    /// integration marks it. Whatever setup wrote to the child is discarded.
+    fn emulator_at_a_prompt() -> (TerminalEmulator, crossbeam_channel::Receiver<PtyWrite>) {
+        let (mut emu, write_rx) = TerminalEmulator::new_headless(None);
+        emu.handle_resize_event(30, 6, 8, 16);
+        emu.handle_incoming_data(
+            format!(
+                "earlier\r\n\x1b]133;A;aid={PROMPT_AID}\x07$ \x1b]133;B;aid={PROMPT_AID}\x07abc"
+            )
+            .as_bytes(),
+        );
+        let _ = write_rx.try_iter().count();
+        (emu, write_rx)
+    }
+
+    #[test]
+    fn reset_terminal_puts_an_open_prompt_back_at_the_top() {
+        let (mut emu, _write_rx) = emulator_at_a_prompt();
+        let _ = emu.build_snapshot();
+
+        reset_terminal(&mut emu, ChildLife::Running);
+
+        let snap = emu.build_snapshot();
+        assert_eq!(visible_text(&snap), "$abc");
+        assert_eq!(snap.cursor_pos.x, 5, "the cursor is right after `abc`");
+        assert_eq!(snap.cursor_pos.y, 0);
+    }
+
+    #[test]
+    fn reset_terminal_keeps_every_mode_reset_when_it_restores_a_prompt() {
+        use freminal_common::buffer_states::modes::{mouse::MouseTrack, rl_bracket::RlBracket};
+
+        let (mut emu, _write_rx) = emulator_at_a_prompt();
+        emu.handle_incoming_data(b"\x1b[?1003h\x1b[?2004h");
+        assert_ne!(emu.internal.modes.mouse_tracking, MouseTrack::default());
+
+        reset_terminal(&mut emu, ChildLife::Running);
+
+        assert_eq!(emu.internal.modes.mouse_tracking, MouseTrack::default());
+        assert_eq!(emu.internal.modes.bracketed_paste, RlBracket::default());
+        assert_eq!(visible_text(&emu.build_snapshot()), "$abc");
+    }
+
+    #[test]
+    fn a_command_after_a_restored_prompt_makes_one_block_from_row_zero() {
+        use freminal_common::buffer_states::command_block::CommandStatus;
+
+        let (mut emu, _write_rx) = emulator_at_a_prompt();
+        reset_terminal(&mut emu, ChildLife::Running);
+
+        emu.handle_incoming_data(
+            format!(
+                "\r\n\x1b]133;C;aid={PROMPT_AID}\x07output\r\n\x1b]133;D;0;aid={PROMPT_AID}\x07"
+            )
+            .as_bytes(),
+        );
+
+        let snap = emu.build_snapshot();
+        assert_eq!(snap.command_blocks.len(), 1);
+        let block = &snap.command_blocks[0];
+        assert_eq!(snap.retained_index_of(block.prompt_start_row), Some(0));
+        assert_eq!(block.exit_code, Some(0));
+        assert_eq!(block.status(), CommandStatus::Success);
+    }
+
+    #[test]
+    fn reset_terminal_with_no_integration_leaves_a_blank_screen() {
+        let (mut emu, _write_rx) = TerminalEmulator::new_headless(None);
+        emu.handle_resize_event(30, 6, 8, 16);
+        emu.handle_incoming_data(b"earlier\r\n$ abc");
+
+        reset_terminal(&mut emu, ChildLife::Running);
+
+        let snap = emu.build_snapshot();
+        assert_eq!(visible_text(&snap), "");
+        assert_eq!((snap.cursor_pos.x, snap.cursor_pos.y), (0, 0));
+    }
+
+    #[test]
+    fn reset_terminal_while_a_command_runs_leaves_a_blank_screen() {
+        let (mut emu, _write_rx) = emulator_at_a_prompt();
+        emu.handle_incoming_data(format!("\r\n\x1b]133;C;aid={PROMPT_AID}\x07running").as_bytes());
+
+        reset_terminal(&mut emu, ChildLife::Running);
+
+        let snap = emu.build_snapshot();
+        assert_eq!(visible_text(&snap), "");
+        assert_eq!((snap.cursor_pos.x, snap.cursor_pos.y), (0, 0));
+    }
+
+    #[test]
+    fn restoring_a_prompt_writes_nothing_to_the_child() {
+        let (mut emu, write_rx) = emulator_at_a_prompt();
+
+        reset_terminal(&mut emu, ChildLife::Running);
+
+        assert_eq!(visible_text(&emu.build_snapshot()), "$abc");
+        assert!(
+            write_rx.try_recv().is_err(),
+            "restoring a prompt must write nothing to the child"
+        );
+    }
+
+    /// The snapshot built after a reset that restored a prompt carries the
+    /// restored row, even when an earlier snapshot of the screen exists to be
+    /// reused.
+    #[test]
+    fn a_snapshot_after_a_restore_publishes_the_restored_row() {
+        let (mut emu, _write_rx) = emulator_at_a_prompt();
+        let before = emu.build_snapshot();
+        assert_eq!(visible_text(&before), "earlier$abc");
+
+        reset_terminal(&mut emu, ChildLife::Running);
+        let after = emu.build_snapshot();
+
+        assert_eq!(visible_text(&after), "$abc");
+        assert_ne!(
+            after.row_epochs.first(),
+            before.row_epochs.first(),
+            "row 0 reports a content change"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_reset_that_is_held_back_restores_no_prompt() {
+        use freminal_common::buffer_states::{
+            ftcs::parse_ftcs_params, osc::AnsiOscType, terminal_output::TerminalOutput,
+        };
+
+        let (mut emu, _home, _write_rx) = emulator_holding_a_large_delta();
+        assert_eq!(emu.internal.handler.file_transfer_hold(), InputHold::Held);
+        // A prompt open on the second row, put in place directly because
+        // bytes fed now would be held back too.
+        let handler = &mut emu.internal.handler;
+        handler.process_outputs(&[TerminalOutput::CarriageReturn, TerminalOutput::Newline]);
+        let marker =
+            |handler: &mut freminal_terminal_emulator::terminal_handler::TerminalHandler,
+             body: &str| {
+                let marker = parse_ftcs_params(body.as_bytes()).unwrap();
+                handler.handle_osc(&AnsiOscType::Ftcs(marker));
+            };
+        marker(handler, &format!("A;aid={PROMPT_AID}"));
+        handler.handle_data(b"$ ");
+        marker(handler, &format!("B;aid={PROMPT_AID}"));
+        handler.handle_data(b"abc");
+        assert_eq!(emu.internal.handler.buffer().command_blocks().len(), 1);
+
+        assert!(
+            emu.capture_prompt_for_reset().is_none(),
+            "a reset that will not take effect yet has nothing to restore"
+        );
+        reset_terminal(&mut emu, ChildLife::Running);
+
+        let handler = &emu.internal.handler;
+        assert_eq!(
+            handler.buffer().command_blocks().len(),
+            1,
+            "no second block was opened"
+        );
+        let top = handler.buffer().screen_row_index(0).unwrap();
+        assert!(
+            handler.buffer().rows()[top].cells().iter().all(|cell| {
+                cell.into_utf8(handler.buffer().clusters())
+                    .trim()
+                    .is_empty()
+            }),
+            "nothing was written to the top row"
         );
     }
 }

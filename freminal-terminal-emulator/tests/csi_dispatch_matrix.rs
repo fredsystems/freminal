@@ -256,7 +256,7 @@ fn mode_and_report_routes() -> Vec<Route> {
     ]
 }
 
-/// Keys with an intermediate byte and no private-marker prefix (3 keys).
+/// Keys with an intermediate byte and no private-marker prefix (4 keys).
 fn intermediate_routes() -> Vec<Route> {
     vec![
         route(
@@ -267,6 +267,7 @@ fn intermediate_routes() -> Vec<Route> {
             vec![TerminalOutput::Mode(Mode::Irm(Irm::Query))],
         ),
         route(None, b"!", b'p', b"", vec![TerminalOutput::SoftReset]),
+        route(None, b"+", b'T', b"3", vec![TerminalOutput::Unscroll(3)]),
         route(
             None,
             b" ",
@@ -521,10 +522,10 @@ fn matrix_prefix_x_intermediate_x_final() {
         }
     }
 
-    // 34 plain + 3 intermediate + 9 `?` + 6 `>` + 1 `<` + 2 `=` + 1 `> SP` = 56 keys.
-    assert_eq!(routes.len(), 56, "routed table size drifted");
+    // 34 plain + 4 intermediate + 9 `?` + 6 `>` + 1 `<` + 2 `=` + 1 `> SP` = 57 keys.
+    assert_eq!(routes.len(), 57, "routed table size drifted");
     assert_eq!(
-        routed_seen, 56,
+        routed_seen, 57,
         "a routed key was not reached by the matrix"
     );
     assert!(unrouted_count > 10_000, "matrix did not cover enough keys");
@@ -606,16 +607,28 @@ fn csi_question_w_other_parameters_are_unhandled() {
 // ── Regression: each misroute the final-byte-only dispatch produced ──────────
 
 #[test]
-fn csi_3_plus_t_kitty_unscroll_is_not_sd() {
+fn csi_3_plus_t_kitty_unscroll_is_unscroll_not_sd() {
     let (output, outcome) = parse(b"3+T");
-    assert!(
-        !output
-            .iter()
-            .any(|o| matches!(o, TerminalOutput::ScrollDown(_))),
-        "CSI 3 + T must not scroll: {output:?}"
-    );
-    assert_eq!(output, []);
+    assert_eq!(output, [TerminalOutput::Unscroll(3)]);
     assert_eq!(outcome, ParserOutcome::Finished);
+}
+
+#[test]
+fn csi_plus_t_without_a_count_or_with_zero_unscrolls_one_line() {
+    for body in [&b"+T"[..], b"0+T", b"1+T"] {
+        let (output, outcome) = parse(body);
+        assert_eq!(output, [TerminalOutput::Unscroll(1)], "body {body:?}");
+        assert_eq!(outcome, ParserOutcome::Finished, "body {body:?}");
+    }
+}
+
+#[test]
+fn other_finals_with_a_plus_intermediate_stay_unhandled() {
+    for body in [&b"3+S"[..], b"3+U", b"3+A", b"3+m", b"+t"] {
+        let (output, outcome) = parse(body);
+        assert_eq!(output, [], "body {body:?}");
+        assert_eq!(outcome, ParserOutcome::Finished, "body {body:?}");
+    }
 }
 
 #[test]

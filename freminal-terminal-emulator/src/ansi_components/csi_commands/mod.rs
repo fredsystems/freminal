@@ -107,6 +107,7 @@ pub mod sgr;
 pub mod sgr_color;
 pub mod su;
 pub mod tbc;
+pub mod unscroll;
 pub mod util;
 pub mod vpa;
 pub mod xtsave;

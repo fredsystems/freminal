@@ -3856,6 +3856,54 @@ mod rsync_send {
     }
 
     #[test]
+    fn rows_scrolled_by_output_that_waited_behind_a_packet_reach_the_reflow_log() {
+        use freminal_terminal_emulator::reflow_log::ReflowSince;
+
+        let (mut rig, _old, delta) = ready_to_copy_a_large_file();
+        rig.state.set_win_size(20, 10, 8, 16);
+        for n in 0..30 {
+            rig.feed_bytes(format!("line {n:02}\r\n").as_bytes());
+        }
+        rig.feed_bytes(b"\x1b[10;1HSTATUS");
+        let status = rig.state.handler.buffer().cursor_row_number();
+        let (before, _) = rig.state.handler.reflow_snapshot();
+
+        // One read: the packet that holds the output, then a scroll region
+        // over every row but the status line, and three line feeds at its
+        // bottom. They scroll rows into the scrollback and renumber the
+        // status line, but only after the packet is applied.
+        let one_read = format!(
+            "\x1b]5113;{}\x1b\\\x1b[1;9r\x1b[9;1H\n\n\n",
+            end_data("s1", "f1", &delta)
+        );
+        rig.feed_bytes(one_read.as_bytes());
+        assert_eq!(rig.state.handler.file_transfer_hold(), InputHold::Held);
+        assert_eq!(
+            rig.state.handler.reflow_snapshot().0,
+            before,
+            "nothing has scrolled while the output waits"
+        );
+
+        pump_until_flowing(&mut rig);
+
+        let (after, log) = rig.state.handler.reflow_snapshot();
+        assert_eq!(after, before.next(), "the resumed output was recorded");
+        let log = log.unwrap_or_else(|| panic!("the log holds the entry"));
+        let ReflowSince::Stages(stages) = log.since(before) else {
+            panic!("the entry chains onto the generation before it");
+        };
+        assert_eq!(stages.len(), 1);
+        let followed = stages
+            .iter()
+            .try_fold((status, 2), |(row, col), stage| stage.map_cell(row, col));
+        assert_eq!(
+            followed,
+            Some((status.saturating_add(3), 2)),
+            "the status line moved up by the three lines that scrolled"
+        );
+    }
+
+    #[test]
     fn the_output_loop_is_flagged_only_for_a_tmux_payload_or_an_outstanding_hold() {
         use freminal_terminal_emulator::terminal_handler::BatchAttention;
 

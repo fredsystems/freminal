@@ -701,7 +701,7 @@ impl TerminalState {
     fn parse_and_process(&mut self, bytes: &[u8]) {
         let mut rest = bytes;
         loop {
-            if !self.deferred.is_empty() || self.handler.file_transfer_hold() == InputHold::Held {
+            if self.defers_new_input() {
                 self.deferred.push_raw(rest);
                 return;
             }
@@ -773,6 +773,18 @@ impl TerminalState {
         progress
     }
 
+    /// Whether bytes fed now are kept unparsed instead of acted on: output is
+    /// already waiting behind a partly applied file-transfer packet, or the
+    /// packet is still held.
+    ///
+    /// The one answer both [`Self::parse_and_process`] and callers that must
+    /// know whether a byte sequence takes effect at once (a reset that is
+    /// bracketed by a capture and a restore) read.
+    #[must_use]
+    pub(crate) fn defers_new_input(&self) -> bool {
+        !self.deferred.is_empty() || self.handler.file_transfer_hold() == InputHold::Held
+    }
+
     /// Whether output is waiting for a file-transfer packet to be applied.
     #[must_use]
     pub(crate) const fn has_deferred_outputs(&self) -> bool {
@@ -823,6 +835,9 @@ impl TerminalState {
             let raw = self.deferred.take_raw();
             self.parse_and_process(&raw);
         }
+        // The resumed output is a batch of its own: rows it renumbered must
+        // reach the reflow log before the consumer builds a snapshot.
+        self.handler.record_scroll_reflow_remap();
         self.window_commands
             .extend(self.handler.take_window_commands());
         self.deferred.note_resumed();
@@ -1181,6 +1196,11 @@ impl TerminalState {
         // so a mode change inside a wrapper's payload governs the bytes after
         // it, as it does when the read ends at the wrapper.
         self.parse_and_process(&incoming);
+
+        // Rows renumbered by scrolling during the batch leave one pending
+        // translation in the buffer; move it into the reflow log once, so the
+        // batch is one entry however many lines it scrolled.
+        self.handler.record_scroll_reflow_remap();
 
         // Drain window commands queued by the new handler into the shared vec
         // so that the GUI's existing drain loop in handle_window_manipulation

@@ -32,6 +32,7 @@ use freminal_common::buffer_states::{
 };
 use freminal_common::colors::TerminalColor;
 
+use std::sync::Once;
 use std::time::Duration;
 
 // ---------------------------------------------------------------
@@ -848,6 +849,24 @@ fn bench_cursor_ops(c: &mut Criterion) {
     group.finish();
 }
 
+/// Put the allocator into the state a long-running process converges to.
+///
+/// glibc returns the top of the heap to the OS whenever the free chunk there
+/// exceeds a trim threshold, and it raises that threshold dynamically to
+/// match the largest mmapped block the process has freed (capped at 32 MiB,
+/// with the trim threshold set to twice that). A benchmark that builds and
+/// drops about 25 MB of rows per iteration is therefore either trimmed and
+/// re-faulted every iteration or not, depending on what ran earlier in the
+/// process. Freeing one large block just under the cap, once, makes the
+/// outcome deterministic. On other allocators this is a harmless allocation.
+fn settle_heap_trim_threshold() {
+    static SETTLE: Once = Once::new();
+    SETTLE.call_once(|| {
+        let block = Vec::<u8>::with_capacity(31 << 20);
+        drop(std::hint::black_box(block));
+    });
+}
+
 // ---------------------------------------------------------------
 // Benchmark: LF until scrollback limit — stress handle_lf + limit enforcement
 // ---------------------------------------------------------------
@@ -861,7 +880,13 @@ fn bench_lf_heavy(c: &mut Criterion) {
     // unchanged so historical baselines stay comparable. Eviction at the real
     // default capacity is covered by `bench_lf_eviction_at_capacity` and
     // `bench_lf_eviction_scaling`.
+    //
+    // The allocator is settled first, so the freed rows are not trimmed back
+    // to the OS between iterations: the ID measures the line-feed and growth
+    // cost, not page faults.
     const LF_COUNT: usize = 4_100;
+
+    settle_heap_trim_threshold();
 
     let letters = lowercase_tchars();
 
@@ -1221,6 +1246,8 @@ fn bench_lf_heavy_bce(c: &mut Criterion) {
     // with `bench_lf_heavy`, 4 100 LFs stay below the default 10 000-row
     // scrollback limit, so no eviction occurs (see the note there).
     const LF_COUNT: usize = 4_100;
+
+    settle_heap_trim_threshold();
 
     let bce_tag = FormatTag {
         colors: StateColors::default().with_background_color(TerminalColor::Blue),
@@ -2106,6 +2133,121 @@ fn region_buffer(screen: RegionScreen) -> Buffer {
     buf
 }
 
+/// Lines pushed into the scrollback before an unscroll benchmark: more than
+/// `REGION_OPS`, so every unscroll restores a real line.
+const UNSCROLL_HISTORY: usize = 200;
+
+/// An 80x24 primary-screen buffer holding `UNSCROLL_HISTORY` lines of
+/// scrollback, with the region set to the 1-based `region` rows when given
+/// (the full screen otherwise). Built untimed.
+fn unscroll_buffer(region: Option<(usize, usize)>) -> Buffer {
+    let mut buf = Buffer::new(80, 24);
+    let line = gen_ascii_tchars(20);
+    for _ in 0..(UNSCROLL_HISTORY + 24) {
+        buf.insert_text(&line);
+        buf.handle_cr();
+        buf.handle_lf();
+    }
+    if let Some((top, bottom)) = region {
+        buf.set_scroll_region(top, bottom);
+    }
+    buf.set_cursor_pos(Some(0), Some(0));
+    buf
+}
+
+/// The scrollback-saving SU and unscroll IDs of `bench_region_scroll`.
+fn bench_saving_and_unscroll(group: &mut BenchmarkGroup<'_, WallTime>) {
+    // SU under a status line: the region starts at the first row, so the
+    // lines scrolled off the top are saved to the scrollback.
+    group.bench_function("su_saving_region", |b| {
+        b.iter_batched(
+            || unscroll_buffer(Some((1, 23))),
+            |mut buf| {
+                for _ in 0..REGION_OPS {
+                    buf.scroll_region_up_n(1);
+                }
+                buf
+            },
+            BatchSize::SmallInput,
+        );
+    });
+
+    // Unscroll restores scrollback lines when the region starts at the first
+    // row, and is plain SD when it starts lower.
+    for (id, region) in [
+        ("unscroll_full_screen", None),
+        ("unscroll_top_anchored_region", Some((1, 23))),
+        (
+            "unscroll_lower_top_region",
+            Some((REGION_TOP, REGION_BOTTOM)),
+        ),
+    ] {
+        group.bench_function(id, |b| {
+            b.iter_batched(
+                || unscroll_buffer(region),
+                |mut buf| {
+                    for _ in 0..REGION_OPS {
+                        buf.unscroll_n(1);
+                    }
+                    buf
+                },
+                BatchSize::SmallInput,
+            );
+        });
+    }
+}
+
+/// Prompt marks the marked-scrollback line-feed IDs hold.
+const MARKED_HISTORY: usize = 10_000;
+
+/// An 80x24 primary-screen buffer whose scrollback holds `MARKED_HISTORY`
+/// prompt marks, one per line, with the region set to the 1-based `region`
+/// rows when given (the full screen otherwise) and the cursor on the region's
+/// bottom row. Built untimed.
+fn marked_scrollback_buffer(region: Option<(usize, usize)>) -> Buffer {
+    let mut buf = Buffer::new(80, 24).with_scrollback_limit(MARKED_HISTORY * 2);
+    let line = gen_ascii_tchars(20);
+    for _ in 0..(MARKED_HISTORY + 24) {
+        buf.mark_prompt_row();
+        buf.insert_text(&line);
+        buf.handle_cr();
+        buf.handle_lf();
+    }
+    let bottom = match region {
+        Some((top, bottom)) => {
+            buf.set_scroll_region(top, bottom);
+            bottom - 1
+        }
+        None => 23,
+    };
+    buf.set_cursor_pos(Some(0), Some(bottom));
+    buf
+}
+
+/// Line feeds at the bottom of the scroll region with 10,000 prompt marks in
+/// the scrollback. A region that starts on the first row takes the splice
+/// path, which renumbers the rows below the region; the cost of that must not
+/// depend on how many marks lie above it.
+fn bench_marked_scrollback_lf(group: &mut BenchmarkGroup<'_, WallTime>) {
+    for (id, region) in [
+        ("lf_region_1_23_10k_marks", Some((1, 23))),
+        ("lf_full_screen_10k_marks", None),
+    ] {
+        group.bench_function(id, |b| {
+            b.iter_batched(
+                || marked_scrollback_buffer(region),
+                |mut buf| {
+                    for _ in 0..REGION_OPS {
+                        buf.handle_lf();
+                    }
+                    buf
+                },
+                BatchSize::SmallInput,
+            );
+        });
+    }
+}
+
 fn bench_region_scroll(c: &mut Criterion) {
     // Scrolls that stay inside a partial region take the whole-row shift of
     // the region's rows (`scroll_slice_up` / `scroll_slice_down`), not the
@@ -2176,6 +2318,9 @@ fn bench_region_scroll(c: &mut Criterion) {
             BatchSize::SmallInput,
         );
     });
+
+    bench_saving_and_unscroll(&mut group);
+    bench_marked_scrollback_lf(&mut group);
 
     // IL and DL at the region's top row move every row of the region.
     group.bench_function("il", |b| {

@@ -10,6 +10,8 @@ pub(crate) mod csi_dispatch;
 pub(crate) mod csi_key;
 pub mod dcs;
 pub mod osc;
+#[cfg(test)]
+mod osc_bulk_tests;
 pub mod osc_clipboard;
 pub mod osc_colors;
 pub mod osc_file_transfer;

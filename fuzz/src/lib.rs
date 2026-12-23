@@ -4,6 +4,7 @@
 //! logic that more than one target needs, so it is written once, and logic
 //! that needs unit tests (the fuzz binaries are `test = false`).
 
+pub mod ansi_parser;
 pub mod command_blocks;
 pub mod file_transfer_session;
 pub mod frec_blocks;
