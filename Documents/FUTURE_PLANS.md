@@ -736,6 +736,9 @@ the scrollback becomes a save splice (`splice_below_region`) of the deleted coun
 
 **Severity: Low** | **Reference: Task 142 (cleanup entry 142.C4)**
 
+**Status: absorbed into Task 193 as subtask 193.7 (R193.4, 2026-12-22).** Task 220 no longer
+carries it.
+
 The `multicell_ops` target's differential oracle follows row content and prompt marks through
 every remap a scroll splice records, but it has no operation that creates a command block or an
 image placement, so the splice's remap of those two is pinned only by the deterministic

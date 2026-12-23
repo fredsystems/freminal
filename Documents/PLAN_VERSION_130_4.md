@@ -329,7 +329,8 @@ kitty's behaviour, read for behaviour only (clean room):
   - **Approach:** see `FUTURE_PLANS.md` B.45.
   - **Verification:** a scratch-copy break-check of each part of `record_splice_remap` fires.
   - **Status:** scheduled to `FUTURE_PLANS.md` B.45, triggered by the next task that adds
-    `multicell_ops` operations (193 and 220 are expected to).
+    `multicell_ops` operations (193 and 220 are expected to). Absorbed into Task 193 as
+    193.7 (R193.4, 2026-12-22).
 
 ### Design after the rulings (orchestrator, 2026-12-22)
 
@@ -2008,7 +2009,7 @@ Holders, by kind:
   cells whatever the table does later. The danger is raw-id equality across time: a reused
   raw id compares equal to an older holder's id and hides a change.
 
-#### Proposed design (R193.1 pending)
+#### Design (R193.1, R193.2 ruled)
 
 - **Raw ids are never reissued; storage slots are.**
   - `ClusterId` becomes 3 width bits, 13 generation bits and 16 index bits. Every id of a
@@ -2035,41 +2036,57 @@ Holders, by kind:
     it holds (`None` when it holds none, which is nearly every block). The sweep reads the
     summary and never decompresses. A block's rows cannot change while it is compressed:
     touching a block decompresses it and removes it.
-- **When the sweep runs (R193.2 pending).** On the idle tick, after compaction and
+- **When the sweep runs (R193.2).** On the idle tick, after compaction and
   compression, when the table is under pressure and has grown since the last sweep. A
   per-batch backstop covers a flood that never lets the idle tick fire: a constant-time
   check of a "refused since last sweep" mark after each PTY batch.
 
 #### Rulings (Task 193)
 
-- **R193.1 (pending): the id-reuse model.** Recommended: generation bits in the id (above).
-  - Alternative: a snapshot epoch with a GUI acknowledgement, like `ReflowApplied`, holding
+- **R193.1 (orchestrator, 2026-12-22): generation bits in the id (above).**
+  - Rejected: a snapshot epoch with a GUI acknowledgement, like `ReflowApplied`, holding
     freed slots in quarantine until every pane acknowledges. Hidden panes and withheld
     frames stall it, and it adds an `InputEvent` and GUI state.
-  - Alternative: quarantine on view liveness (`Weak` of the entries vector). The GUI's
+  - Rejected: quarantine on view liveness (`Weak` of the entries vector). The GUI's
     `last_rendered_visible` carries no view, and a hidden pane holds one indefinitely.
-- **R193.2 (pending): eager or near-full.** Recommended: pressure-triggered.
+  - **No index is lost.** `MAX_CLUSTER_TABLE_ENTRIES` is `1 << 16` (65,536), and both
+    `intern` and `intern_multicell` refuse once `entries.len()` reaches it. The largest index
+    ever issued is therefore 65,535, which fits 16 bits.
+  - **Raw ids never leave the process.** Checked 2026-12-22. The only serialisation is
+    `CompactRow`'s byte form (`compact_row.rs`, `TCHAR_TAG_CLUSTER`), and it is read and
+    written only in memory: compressed scrollback blocks, and the fuzz targets. FREC
+    recordings hold PTY bytes and topology. Layouts hold no cells. `site-data` (xtask) does
+    not name `TChar` or `ClusterId`.
+  - Required tests:
+    - a stale id resolves to U+FFFD, never to another entry's text;
+    - retirement on an exhausted generation is exercised, through a lower generation
+      ceiling injected under `cfg(test)`.
+- **R193.2 (orchestrator, 2026-12-22): pressure-triggered, with the post-batch backstop.** The
+  backstop is a constant-time check per batch, never per cell, and it is covered by the
+  write-path benchmarks (`bench_cluster_text`, `bench_flood_pipeline`).
   - The trigger: at least half of any budget (entries, cluster bytes, block-text bytes) in
     use, and growth since the last sweep of at least 1/16 of that budget, or a refusal since
     the last sweep. The idle tick sweeps when that holds; the per-batch backstop sweeps only
     when an intern was refused and something was interned or written since.
   - Eager (a sweep every idle tick) is the alternative. It scans the whole scrollback (about
     1.2 M `TChar`s at 10k × 124) every 100 ms of idleness for no gain.
-- **R193.3 (pending, maintainer: visible): exhausted block text.** This applies only when
+- **R193.3 (pending with the maintainer; visible): exhausted block text.** Not implemented
+  until the ruling is relayed; 193.8 runs last for that reason. This applies only when
   live content genuinely holds the whole budget.
   - (a) Keep today's behaviour: the block is discarded.
   - (b) Draw the block with U+FFFD as its text, keeping its geometry, as ordinary clusters
     already fall back.
   - Recommended: (b). The screen layout a program asked for is kept, and the two kinds stop
     failing differently.
-- **R193.4 (pending): B.45.** Its trigger, "the next task that adds `multicell_ops`
-  operations", fires in 193.5. Recommended: do B.45 here as 193.7 (fuzz only, small). The
-  alternative is to leave it to Task 220.
+- **R193.4 (orchestrator, 2026-12-22): B.45 is absorbed here as 193.7.** Its trigger, "the
+  next task that adds `multicell_ops` operations", fires in 193.5. `FUTURE_PLANS.md` B.45 and
+  Task 220's stub are marked accordingly.
 
 #### Subtasks (Task 193)
 
-Order: 193.0 → 193.1 → 193.2 → 193.3 → 193.4 → 193.5 → 193.6 → (193.7) → (193.8) → 193.9 →
-193.10. Each gets its own benchmark gate where it touches a benchmarked crate.
+Order: 193.0 → 193.1 → 193.2 → 193.3 → 193.4 → 193.5 → 193.6 → 193.7 → 193.9 → 193.10 →
+193.8. 193.8 depends on R193.3 and runs last, with its own docs, tests and a gate re-run.
+Each subtask gets its own benchmark gate where it touches a benchmarked crate.
 
 - **193.0 — Benchmarks first.**
   - Scope: `freminal-terminal-emulator/benches/buffer_benches.rs` and
@@ -2136,10 +2153,12 @@ Order: 193.0 → 193.1 → 193.2 → 193.3 → 193.4 → 193.5 → 193.6 → (19
 - **193.6 — 213.C10: the refused-block oracle.** Scope: `fuzz/src/multicell_ops/`. As in the
   213.C10 entry: it applies to a block discarded at its first fit. Break-check on the 213.C9
   seed with the fix reverted, in a scratch copy.
-- **193.7 — B.45 (if R193.4 rules it in).** Command-block and placement operations, with
+- **193.7 — B.45 (R193.4).** Command-block and placement operations, with
   survivor oracles through splices.
-- **193.8 — Exhausted block text (if R193.3 rules (b)).** Scope: the text sizing path
-  (`text_sizing.rs`, `attach.rs`) and the tests that pin today's discard.
+- **193.8 — Exhausted block text (last; only if R193.3 rules (b)).**
+  - Scope: the text sizing path (`text_sizing.rs`, `attach.rs`) and the tests that pin
+    today's discard.
+  - It carries its own doc and changelog edits, and re-runs the 193.10 gates.
 - **193.9 — Docs and changelog.**
   - The `cluster_table` module docs and the `intern_multicell` comment.
   - `DESIGN_DECISIONS.md`: the Task 134 and Task 104 "never shrinks" text, and a new Task
@@ -5683,6 +5702,9 @@ line-width op under `?69`) that make a line double under DECLRMM.
 
 **Open at activation.** Whether any golden or seed changes meaning, and whether the
 `multicell_ops` oracle needs a rule for it.
+
+**Not in scope:** `FUTURE_PLANS.md` B.45 (command blocks and placements fuzzed through
+splices). It was absorbed into Task 193 as 193.7 (R193.4, 2026-12-22).
 
 **Verification.** A test per control under DECLRMM, each failing first; the existing
 double-size tests that set the size before DECLRMM unchanged.
