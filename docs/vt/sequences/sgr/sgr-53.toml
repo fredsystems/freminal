@@ -1,21 +1,21 @@
 family = "sgr"
 name = "Overlined"
 syntax = "CSI 53 m"
-status = "stub"
-summary = "Draws a line above following text; freminal recognises this but does not render it."
+status = "done"
+summary = "Draws a line above following text."
 codes = "53"
+concepts = ["sgr-decorations"]
+description = '''
+A line of the font's stroke thickness along the top of the cell, in the foreground color. SGR 55 and SGR 0 clear it. The `Smol` terminfo capability (also answered by XTGETTCAP) advertises this sequence.
+'''
 internal_notes = '''
-SGR.md note: "Not supported in Terminal.app." Completion "missing"; the
-code recognises and ignores it (not `Unknown`), so status follows the
-code (R183.6): `stub`. `freminal-common/src/sgr.rs:142`
-(`53 => Self::Overlined`); `terminal_handler/sgr.rs:268` is the
-catch-all no-op arm. Neither SGR.md nor GAPS.md marks this
-`not planned`, so importance is `low` per R183.8.
+`Overline::On`. Drawn by `push_overline_and_ideogram_lines` in `renderer/decorations.rs`; with SGR 62 also set it draws one overline. Reported by DECRQSS as 53. `Smol=\E[53m` in `res/freminal.ti`, `lookup_termcap` arm in `terminal_handler/dcs.rs`.
 '''
 
 [[reference]]
 source = "ecma-48"
 section = "8.3.117"
 
-[gap]
-importance = "low"
+[[reference]]
+source = "wezterm-escape-sequences"
+anchor = "graphic-rendition-sgr"

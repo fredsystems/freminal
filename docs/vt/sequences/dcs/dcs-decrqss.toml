@@ -8,7 +8,9 @@ concepts = ["dcs-apc-limits"]
 description = """
 Supports `m` (SGR), `r` (DECSTBM), `SP q` (DECSCUSR) and `" p` (DECSCL); an unrecognized setting
 gets `DCS 0 $ r ST`. The SGR reply reports an indexed colour as `38;5;n` / `48;5;n` / `58;5;n`
-rather than converting it to RGB.
+rather than converting it to RGB. It also reports slow and rapid blink (5, 6), framed and
+encircled (51, 52), overlined (53), the ideogram lines and stress marking (60 to 64) and
+superscript and subscript (73, 74), so a program can read back what it set.
 """
 internal_notes = """
 COVERAGE: "Supports `m` (SGR), `r` (DECSTBM), `SP q` (DECSCUSR); unknown → error response. The

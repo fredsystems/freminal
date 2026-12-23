@@ -3307,6 +3307,14 @@ gates run against the previous subtask's commit.
   (34 -> 33). About 970 exec/s with the report check; no findings in 120 s + 60 s.
 - **200.9 Documentation.** `docs/vt/sequences/sgr/` entries 51–55, 60–65, 73–75 to `done`,
   concept page if the geometry needs one, `DESIGN_DECISIONS.md` entry, changelog fragment.
+  **Done (2026-12-23).** Fourteen entries `done`; concept page
+  `docs/vt/concepts/sgr-decorations.md` (the geometry spans fourteen entries); DECRQSS and
+  XTGETTCAP entries updated; new source `wezterm-escape-sequences` (verified: documents 53, 55,
+  73-75 under `#graphic-rendition-sgr`); kitty's fractional-scaling section verified for 73/74;
+  `DESIGN_DECISIONS.md` "SGR Decoration Completion (Task 200)"; fragment
+  `changelog.d/sgr-decorations.toml`. No page under `docs/` lists SGR attributes. Also re-padded
+  the `fuzz/README.md` target table, whose 200.8 row broke MD060 under `lint-markdown` (the hook
+  disables MD060).
 - **200.10 Reviews.** Spec-conformance review and adversarial review; findings fixed or
   numbered here.
 

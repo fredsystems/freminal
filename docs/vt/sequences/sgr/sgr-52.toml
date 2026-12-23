@@ -1,21 +1,17 @@
 family = "sgr"
 name = "Encircled"
 syntax = "CSI 52 m"
-status = "stub"
-summary = "Draws a circle around following text; freminal recognises this but does not render it."
+status = "done"
+summary = "Draws an ellipse around each following character."
 codes = "52"
+concepts = ["sgr-decorations"]
+description = '''
+Each character gets its own ellipse inscribed in the cells it occupies; a double-width character gets a wide ellipse. The ring uses the foreground color. SGR 51 replaces it (the two share one state, the last one wins); SGR 54 and SGR 0 clear it. Inside a text-sizing block taller than one row the frame and ring are drawn once around the block, not once per row.
+'''
 internal_notes = '''
-SGR.md completion "missing"; the code recognises and ignores it (not
-`Unknown`), so status follows the code (R183.6): `stub`.
-`freminal-common/src/sgr.rs:141` (`52 => Self::Encircled`);
-`terminal_handler/sgr.rs:267` is the catch-all no-op arm. Neither
-SGR.md nor GAPS.md marks this `not planned`, so importance is `low`
-per R183.8.
+`Framing::Encircled`. Drawn by `push_ellipse` (per-pixel-row spans merged into quads, mirrored in whole pixels) in `renderer/decorations.rs`. Multi-row blocks draw one ellipse per character at the block's size. Reported by DECRQSS as 52.
 '''
 
 [[reference]]
 source = "ecma-48"
 section = "8.3.117"
-
-[gap]
-importance = "low"

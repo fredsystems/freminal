@@ -1,21 +1,21 @@
 family = "sgr"
 name = "Neither Superscript Nor Subscript"
 syntax = "CSI 75 m"
-status = "stub"
-summary = "Cancels superscript (SGR 73) and subscript (SGR 74); freminal recognises this but neither has a visual effect to cancel."
+status = "done"
+summary = "Cancels superscript (SGR 73) and subscript (SGR 74)."
 codes = "75"
+concepts = ["sgr-decorations"]
+description = '''
+Clears both flags, returning following text to normal size and position.
+'''
 internal_notes = '''
-Completion "not planned" in SGR.md. `freminal-common/src/sgr.rs:160`
-(`75 => Self::NeitherSuperscriptNorSubscript`);
-`terminal_handler/sgr.rs:279` is the catch-all no-op arm. ECMA-48 8.3.117
-enumerates SGR parameters only up to 65 and does not define 75, so no
-ECMA-48 citation applies; mintty's Tips wiki page (`mintty-tips`)
-documents it, as for the SGR 73 entry.
+Clears `Superscript` and `Subscript` together.
 '''
 
 [[reference]]
 source = "mintty-tips"
 anchor = "text-attributes-and-rendering"
 
-[gap]
-importance = "not-planned"
+[[reference]]
+source = "wezterm-escape-sequences"
+anchor = "graphic-rendition-sgr"

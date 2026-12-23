@@ -5948,6 +5948,106 @@ toasts and the layout "Failed to start session" panel from the typed failure: "s
 a command. The spawn path is not fuzzed, because the program comes from the command line,
 config or a layout, never from terminal output.
 
+## SGR Decoration Completion (Task 200)
+
+The user-facing geometry is on the concept page `docs/vt/concepts/sgr-decorations.md`; the
+per-code entries are under `docs/vt/sequences/sgr/`. This section records the decisions behind
+them. ECMA-48 8.3.117 settles the semantics of 51-55 and 60-65 and says nothing about drawing;
+73-75 are mintty extensions, taken from its documentation only (its source is GPLv3, so clean
+room). SGR 50 stays a no-op: freminal is monospace and does not implement SGR 26. The mintty
+private forms `CSI ? 4 m` and `CSI ? 5 m` are not implemented, because `CSI ? Ps m` is xterm's
+XTQMODKEYS.
+
+### Storage: one packed 3-byte word
+
+`FormatTag`'s `font_weight`, `font_decorations` and `blink` became one `TextAttributes`
+(`[u8; 3]`, align 1): bits 0-15 hold `FontDecorationFlags` (now `u16`), bit 16 the weight, bits
+17-18 the blink state, 19-23 spare. Measured in a scratch copy before the change: widening only
+the flags to `u16` took `FormatTag` from 40 to 48 bytes and `Cell` from 64 to 72, which a cell
+that is stored by the million cannot pay; folding the blink state into a `u16` was 16 of 16 bits
+and did not fit once the ideogram parts compose. The packed word keeps `FormatTag` 40, `Cell`
+64 and `Row` 128, asserted by tests. Accessors are plain bit operations, with hand-written
+`PartialEq` and `Hash`; two derived forms (`FormatTag::default` out of line, a derived `[u8; 3]`
+compare in `CompactRow::from_row`) cost 4 % in callgrind and were replaced. The compact-row
+encoding gains one byte per format run in memory only.
+
+### Semantics
+
+- **Framed and encircled share one state**; the last of 51 and 52 wins and 54 clears it.
+- **Ideogram attributes are three independent parts**: under (60/61), over (62/63) and stress
+  (64). Within a part the last code wins and 65 clears all three. They are separate from SGR 4,
+  SGR 53 and the other decorations, which is why 53 with 62 draws one overline.
+- **73 and 74 are independent flags** (mintty), 75 clears both, and both set draws half-size
+  characters vertically centred. WezTerm keeps a single vertical-align state; the independent
+  form is the one that can express mintty's documented "small characters at normal position".
+- **Colour:** SGR 58 colours only SGR 4 and 21; every new decoration uses the effective
+  foreground, so reverse video and the cursor treat them like text.
+
+### Geometry
+
+- **Overline** is a font-stroke line at the top of the cell box; double overline mirrors double
+  underline. The **ideogram lines** are drawn as single underline, double underline, overline and
+  double overline; there are no side lines because freminal writes horizontally only.
+- **Frame:** one rectangle per run of framed cells, with each side edge decided from the
+  neighbouring cell rather than from the run, so splitting the same row into runs differently
+  draws the same pixels (pinned by a test). **Circle:** an ellipse inscribed in each character's
+  cells, wide for a wide character, built from per-pixel-row spans merged into quads and mirrored
+  in whole pixels. **Stress mark:** one dot centred above each character, diameter
+  `max(2 * stroke, 2)` clamped to a quarter of the box and of the character width, a square under
+  3 px, one stroke below the box top or just below a double overline.
+- **Superscript and subscript** are half size, top- or bottom-aligned and left-aligned in the
+  cell (kitty's text-sizing default `h=0`, so a superscript sits against the character before
+  it). Decorations keep the cell's metrics.
+- **Inside a text-sizing block** the block's own scale wins and 73/74 are ignored. A frame is one
+  rectangle around the block's whole box, a circle one ellipse per character and a stress mark
+  one dot per character above the block's top row, all at the block's size; underline, overline,
+  strikethrough and the ideogram lines stay per row. Drawing them per row had put a line through
+  the middle of a framed block and a ring on every row. A block split across faces is still
+  marked whole, and one-row blocks on DECDWL/DECDHL rows follow the row's scale and clip.
+
+### Superscript and subscript are a cold path
+
+Superscript and subscript reuse the fractional-scale text-sizing drawing: each glyph is placed
+as a one-row `n=1:d=2` block in its own cells, so ordinary, fallback, colour and procedural
+glyphs share one geometry and the glyph key carries the half size, which keeps sizes from mixing
+in the atlas. The ordinary run loop pays one mask test per run and routes a scaled run to an
+out-of-line function; decoration drawing is the same, with a single `has_line_decorations` mask
+admitting overline, ideogram lines, framing and stress before any helper runs. An earlier cut
+without the mask cost +4.3 % on the decorated bench. Rule for future work: a decoration that
+must look at every run is admitted by one mask test and drawn out of line, so the undecorated
+path is unchanged.
+
+### Reporting
+
+DECRQSS reports 51/52/53/60-64/73/74 and blink (5/6, which it omitted), in an order that a
+replay into a fresh handler reproduces. `res/freminal.ti` declares tmux's `Smol=\E[53m` with a
+matching XTGETTCAP arm, tied by the table-of-truth test.
+
+### Measurement
+
+- **Gating:** callgrind against the previous subtask's commit, summing only the timed
+  `Bencher::iter*` frames. Instance-geometry tests pin the exact quads; gl-pixel tests
+  (`decoration_pixel_tests`) pin where the ink lands, at 99 % opacity because the harness draws
+  opaque frames with blending off, unlike production.
+- **Why the decorated bench warms its buffers.** The first measurement of the packed storage
+  showed +2.98 % on `instanced_bg_decorated`, all in `_int_malloc` and `memcpy`. The bench built
+  its vectors inside `bench_function`, so the one iteration of a `--test` pass grew them from
+  empty and the cost depended on glibc heap state; the reserve call counts were identical in both
+  builds. Production builds into the renderer's persistent buffers, which keep their capacity
+  between frames. Both `instanced_bg` groups now grow the buffers in one untimed build before
+  timing, and the timed region was then 5,439,290 Ir on both builds. A one-iteration allocation
+  difference is not a regression in the code under test.
+
+### Fuzzing
+
+The `sgr_attributes` target feeds each input byte as one SGR step through the real handler and
+compares an independent per-field model (`test_support::sgr_model`) after every step, field by
+field and as a whole packed word, so a code that bled into another field is caught. Written
+cells must survive eviction, idle compaction and compression, and the compact-row encoding;
+every eighth step a DECRQSS report is replayed into a fresh handler and must reproduce the
+attributes and colours. Neither byte-stream target could assert per-field state, which is why
+this one is direct. The same model drives `tests/sgr_packed_word.rs` in the normal test run.
+
 ---
 
 ## Workspace Lint Configuration (issue 552)
