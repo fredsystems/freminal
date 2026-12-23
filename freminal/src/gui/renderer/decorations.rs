@@ -3,14 +3,17 @@
 // license that can be found in the LICENSE file or at
 // https://opensource.org/licenses/MIT.
 
-//! Underline and strikethrough decoration geometry.
+//! Underline, strikethrough, overline and ideogram line decoration geometry.
 //!
-//! Pure CPU builders that turn a shaped run's underline style and
-//! strikethrough flag into solid-colour quads in the decoration vertex
-//! stream. Called from [`super::vertex::build_background_instances`].
+//! Pure CPU builders that turn a shaped run's underline style,
+//! strikethrough, overline and ideogram-line attributes into solid-colour
+//! quads in the decoration vertex stream. Called from [`super::vertex::build_background_instances`].
 
 use conv2::ConvUtil;
-use freminal_common::buffer_states::fonts::{FontDecorations, UnderlineStyle};
+use freminal_common::buffer_states::fonts::{
+    FontDecorationFlags, FontDecorations, IdeogramOverline, IdeogramUnderline, Overline,
+    UnderlineStyle,
+};
 use freminal_terminal_emulator::LineWidth;
 
 use super::super::{colors::internal_color_to_gl, shaping::ShapedRun};
@@ -59,11 +62,13 @@ impl RowLayout {
     }
 }
 
-/// Push the underline and strikethrough quads for one run of the row whose
-/// top edge is `y_top` and whose line width is `line_width`.
+/// Push the underline, strikethrough, overline and ideogram-line quads for one
+/// run of the row whose top edge is `y_top` and whose line width is
+/// `line_width`.
 ///
-/// The caller has checked that the run has an active underline or a
-/// strikethrough.  Kept out of line so the common no-decoration path through
+/// The caller has checked (`FontDecorationFlags::has_line_decorations`) that
+/// the run has an underline, strikethrough, overline or ideogram line.  Kept
+/// out of line so the common no-decoration path through
 /// [`super::vertex::build_background_instances`] stays a tight loop.
 #[inline(never)]
 pub(super) fn push_run_decorations(
@@ -99,63 +104,69 @@ pub(super) fn push_run_decorations(
     let x0 = gl_f32(run.col_start) * gl_f32_u32(cell_width) * scale;
     let x1 = gl_f32(col_end) * gl_f32_u32(cell_width) * scale;
 
-    if underline_style.is_active() {
-        // Use underline color if set, otherwise fall back to
-        // foreground. The underline color ITSELF is independent of
-        // fg/bg inversion and is deliberately NOT routed through
-        // `effective_fg` — only the fallback-to-foreground path is,
-        // so the underline stays visible against a DECSCNM-swapped
-        // background.
-        let ul_color_raw = run.colors.underline_color();
-        let ul_color = if matches!(
-            ul_color_raw,
-            freminal_common::colors::TerminalColor::DefaultUnderlineColor
-        ) {
-            internal_color_to_gl(
-                effective_fg(&run.colors, screen_inversion),
-                is_faint,
-                colors,
-            )
-        } else {
-            internal_color_to_gl(ul_color_raw, is_faint, colors)
-        };
+    // The effective (DECSCNM × SGR-7 composed) foreground: strikethrough,
+    // overline and every ideogram line use it so they stay visible under
+    // whole-screen reverse video.  Resolved only by the lines that need it.
+    let fg_color = || {
+        internal_color_to_gl(
+            effective_fg(&run.colors, screen_inversion),
+            is_faint,
+            colors,
+        )
+    };
 
+    let has_extra_lines = run.font_decorations.has_overline_or_ideogram_lines();
+    if has_extra_lines || underline_style.is_active() {
         // underline_offset from swash is negative (below baseline in font
         // coords).  In top-down pixel coords the baseline is at
         // box_top + ascent, so subtracting the (negative) offset places the
         // line below the baseline.  The raw position is clamped to the
         // cell box by `push_underline_quads`.
+        let mut params = UnderlineParams {
+            x0,
+            x1,
+            top: layout.box_top,
+            cell_height: box_height,
+            cell_width: gl_f32_u32(cell_width) * scale,
+            raw_y: frame
+                .underline_offset
+                .mul_add(-layout.y_scale, layout.box_top + ascent),
+            stroke,
+            color: [0.0; 4],
+        };
+
         let start = deco.len();
-        push_underline_quads(
-            deco,
-            underline_style,
-            &UnderlineParams {
-                x0,
-                x1,
-                top: layout.box_top,
-                cell_height: box_height,
-                cell_width: gl_f32_u32(cell_width) * scale,
-                raw_y: frame
-                    .underline_offset
-                    .mul_add(-layout.y_scale, layout.box_top + ascent),
-                stroke,
-                color: ul_color,
-            },
-        );
+        // Overline and the ideogram lines first, in the foreground colour, so
+        // an SGR 4 underline (in its own colour) is drawn on top of them.
+        if has_extra_lines {
+            params.color = fg_color();
+            push_overline_and_ideogram_lines(deco, run.font_decorations, &params);
+        }
+
+        if underline_style.is_active() {
+            // Use underline color if set, otherwise fall back to
+            // foreground. The underline color ITSELF is independent of
+            // fg/bg inversion and is deliberately NOT routed through
+            // `effective_fg` — only the fallback-to-foreground path is,
+            // so the underline stays visible against a DECSCNM-swapped
+            // background.
+            let ul_color_raw = run.colors.underline_color();
+            params.color = if matches!(
+                ul_color_raw,
+                freminal_common::colors::TerminalColor::DefaultUnderlineColor
+            ) {
+                fg_color()
+            } else {
+                internal_color_to_gl(ul_color_raw, is_faint, colors)
+            };
+            push_underline_quads(deco, underline_style, &params);
+        }
         if let Some([row_top, row_bottom]) = layout.clip {
             clip_quads_to_rows(deco, start, row_top, row_bottom);
         }
     }
 
     if has_strike && box_height > 0.0 {
-        // Strikethrough uses the effective (DECSCNM ×
-        // SGR-7 composed) foreground so it stays visible under
-        // whole-screen reverse video.
-        let fg_color = internal_color_to_gl(
-            effective_fg(&run.colors, screen_inversion),
-            is_faint,
-            colors,
-        );
         // strikeout_offset from OS/2 is positive (above baseline in font
         // coords).  In top-down pixel coords, subtracting it from the
         // baseline places the line above the baseline (middle of cell).
@@ -168,7 +179,7 @@ pub(super) fn push_run_decorations(
             stroke,
         );
         let start = deco.len();
-        push_quad(deco, x0, st_top, x1, st_top + thick, fg_color);
+        push_quad(deco, x0, st_top, x1, st_top + thick, fg_color());
         if let Some([row_top, row_bottom]) = layout.clip {
             clip_quads_to_rows(deco, start, row_top, row_bottom);
         }
@@ -278,6 +289,40 @@ fn push_underline_quads(deco: &mut Vec<f32>, style: UnderlineStyle, p: &Underlin
         UnderlineStyle::Curly => push_curly_underline(deco, p, y, thick),
         UnderlineStyle::Dotted => push_dotted_underline(deco, p, y, thick),
         UnderlineStyle::Dashed => push_dashed_underline(deco, p, y, thick),
+    }
+}
+
+/// Push the overline and the ideogram underline / overline lines.
+///
+/// SGR 60 and 61 draw like a single and a double underline, SGR 62 and 63 like
+/// an overline and a double overline, and SGR 53 is the overline; all use the
+/// colour in `p.color` (the foreground).  The overline is a line of the font's
+/// stroke thickness at the top of the cell box, the double overline mirrors the
+/// double underline measured down from the top.  SGR 53 and 62 together are one
+/// overline, and a double overline already contains the single one, so each
+/// overline is drawn at most once.
+fn push_overline_and_ideogram_lines(
+    deco: &mut Vec<f32>,
+    flags: FontDecorationFlags,
+    p: &UnderlineParams,
+) {
+    if p.cell_height <= 0.0 || p.cell_width <= 0.0 || p.x1 <= p.x0 {
+        return;
+    }
+    let (y, thick) = clamp_to_cell(p.top, p.cell_height, p.raw_y, p.stroke);
+    match flags.ideogram_underline() {
+        IdeogramUnderline::None => {}
+        IdeogramUnderline::Single => push_quad(deco, p.x0, y, p.x1, y + thick, p.color),
+        IdeogramUnderline::Double => push_double_underline(deco, p, y, thick),
+    }
+
+    let (_, thick) = clamp_to_cell(p.top, p.cell_height, p.top, p.stroke);
+    match (flags.ideogram_overline(), flags.overline()) {
+        (IdeogramOverline::Double, _) => push_double_underline(deco, p, p.top, thick),
+        (IdeogramOverline::Single, _) | (IdeogramOverline::None, Overline::On) => {
+            push_quad(deco, p.x0, p.top, p.x1, p.top + thick, p.color);
+        }
+        (IdeogramOverline::None, Overline::Off) => {}
     }
 }
 
@@ -491,6 +536,7 @@ mod decoration_geometry {
         y0: f32,
         x1: f32,
         y1: f32,
+        color: [f32; 4],
     }
 
     /// Font metrics fed to `build_background_instances`.
@@ -524,6 +570,7 @@ mod decoration_geometry {
                     y0: b.y0,
                     x1: b.x1,
                     y1: b.y1,
+                    color: b.color,
                 }
             })
             .collect()
@@ -577,6 +624,14 @@ mod decoration_geometry {
     }
 
     fn deco_for(lines: &[Arc<ShapedLine>], m: Metrics) -> Vec<Quad> {
+        deco_for_inversion(lines, m, ScreenInversion::Normal)
+    }
+
+    fn deco_for_inversion(
+        lines: &[Arc<ShapedLine>],
+        m: Metrics,
+        screen_inversion: ScreenInversion,
+    ) -> Vec<Quad> {
         let mut instances = Vec::new();
         let mut deco = Vec::new();
         let _cursor_range = build_background_instances(
@@ -596,7 +651,7 @@ mod decoration_geometry {
                 command_block_hover_rows: None,
                 term_width_cols: 0,
                 colors: &mocha_colors(),
-                screen_inversion: ScreenInversion::Normal,
+                screen_inversion,
             },
             &mut instances,
             &mut deco,
@@ -1403,7 +1458,307 @@ mod decoration_geometry {
                     2.0 * ch,
                     &format!("strikethrough / height {height} / stroke {stroke}"),
                 );
+                for (label, flags) in line_attribute_cases() {
+                    let line = make_run_line(&[(4, default_colors())], flags, LineWidth::Normal);
+                    assert_inside(
+                        &row_one_quads(line, m),
+                        0.0,
+                        32.0,
+                        ch,
+                        2.0 * ch,
+                        &format!("{label} / height {height} / stroke {stroke}"),
+                    );
+                }
             }
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    //  Overline and ideogram lines
+    // -----------------------------------------------------------------------
+
+    fn overline() -> FontDecorationFlags {
+        let mut flags = FontDecorationFlags::empty();
+        flags.set_overline(Overline::On);
+        flags
+    }
+
+    fn ideogram_underline(value: IdeogramUnderline) -> FontDecorationFlags {
+        let mut flags = FontDecorationFlags::empty();
+        flags.set_ideogram_underline(value);
+        flags
+    }
+
+    fn ideogram_overline(value: IdeogramOverline) -> FontDecorationFlags {
+        let mut flags = FontDecorationFlags::empty();
+        flags.set_ideogram_overline(value);
+        flags
+    }
+
+    /// Every attribute this module draws besides the SGR 4 underline styles.
+    fn line_attribute_cases() -> [(&'static str, FontDecorationFlags); 5] {
+        [
+            ("overline", overline()),
+            (
+                "ideogram underline",
+                ideogram_underline(IdeogramUnderline::Single),
+            ),
+            (
+                "ideogram double underline",
+                ideogram_underline(IdeogramUnderline::Double),
+            ),
+            (
+                "ideogram overline",
+                ideogram_overline(IdeogramOverline::Single),
+            ),
+            (
+                "ideogram double overline",
+                ideogram_overline(IdeogramOverline::Double),
+            ),
+        ]
+    }
+
+    fn quads_for(flags: FontDecorationFlags, m: Metrics) -> Vec<Quad> {
+        row_one_quads(
+            make_run_line(&[(6, default_colors())], flags, LineWidth::Normal),
+            m,
+        )
+    }
+
+    #[test]
+    fn overline_is_one_stroke_thick_at_the_top_of_the_box() {
+        let quads = quads_for(overline(), NORMAL);
+        assert_eq!(quads.len(), 1);
+        let q = quads[0];
+        assert!(approx(q.x0, 0.0) && approx(q.x1, 48.0), "{q:?}");
+        assert!(approx(q.y0, 16.0) && approx(q.y1, 17.0), "{q:?}");
+
+        let thick = quads_for(
+            overline(),
+            Metrics {
+                stroke_size: 3.0,
+                ..NORMAL
+            },
+        );
+        assert!(approx(thick[0].y0, 16.0) && approx(thick[0].y1, 19.0));
+    }
+
+    #[test]
+    fn overline_ignores_the_underline_and_strikeout_positions() {
+        for underline_offset in [-40.0, 13.0, 60.0] {
+            let m = Metrics {
+                underline_offset,
+                strikeout_offset: underline_offset,
+                ..NORMAL
+            };
+            let q = quads_for(overline(), m)[0];
+            assert!(approx(q.y0, 16.0), "{q:?}");
+        }
+    }
+
+    #[test]
+    fn double_overline_mirrors_the_double_underline_from_the_top() {
+        let quads = quads_for(
+            ideogram_overline(IdeogramOverline::Double),
+            Metrics {
+                stroke_size: 2.0,
+                ..NORMAL
+            },
+        );
+        assert_eq!(quads.len(), 2);
+        let (upper, lower) = (quads[0], quads[1]);
+        // Stroke 2: lines of 2 px with a gap of stroke + 1 = 3 px.
+        assert!(
+            approx(upper.y0, 16.0) && approx(upper.y1, 18.0),
+            "{upper:?}"
+        );
+        assert!(approx(lower.y0 - upper.y1, 3.0), "{upper:?} {lower:?}");
+        assert!(approx(lower.y1 - lower.y0, 2.0), "{lower:?}");
+        assert!(approx(upper.x0, 0.0) && approx(upper.x1, 48.0));
+        assert!(approx(lower.x0, 0.0) && approx(lower.x1, 48.0));
+    }
+
+    #[test]
+    fn ideogram_underline_lines_draw_like_underline_styles() {
+        for (ideogram, style) in [
+            (IdeogramUnderline::Single, UnderlineStyle::Single),
+            (IdeogramUnderline::Double, UnderlineStyle::Double),
+        ] {
+            for m in [NORMAL, REALISTIC, STROKE_3] {
+                assert_positions_eq(
+                    &quads_for(ideogram_underline(ideogram), m),
+                    &positions(&underline_quads(style, 6, m)),
+                    &format!("{ideogram:?}"),
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn ideogram_overlines_draw_like_overlines() {
+        let single = positions(&quads_for(overline(), NORMAL));
+        let double = positions(&quads_for(
+            ideogram_overline(IdeogramOverline::Double),
+            NORMAL,
+        ));
+        assert_eq!(double.len(), 2);
+        assert_positions_eq(
+            &quads_for(ideogram_overline(IdeogramOverline::Single), NORMAL),
+            &single,
+            "SGR 62",
+        );
+        // Together with SGR 53 the single overline is drawn once.
+        let mut both = overline();
+        both.set_ideogram_overline(IdeogramOverline::Single);
+        assert_positions_eq(&quads_for(both, NORMAL), &single, "SGR 53 + 62");
+        // A double overline already contains the single one.
+        let mut both = overline();
+        both.set_ideogram_overline(IdeogramOverline::Double);
+        assert_positions_eq(&quads_for(both, NORMAL), &double, "SGR 53 + 63");
+    }
+
+    #[test]
+    fn overline_and_ideogram_lines_use_the_foreground_not_sgr_58() {
+        let fg = internal_color_to_gl(TerminalColor::Red, false, &mocha_colors());
+        let sgr58 = internal_color_to_gl(TerminalColor::Green, false, &mocha_colors());
+        assert_ne!(fg, sgr58);
+        let colors = default_colors()
+            .with_color(TerminalColor::Red)
+            .with_underline_color(TerminalColor::Green);
+
+        for (label, flags) in line_attribute_cases() {
+            let quads = row_one_quads(
+                make_run_line(&[(3, colors)], flags, LineWidth::Normal),
+                NORMAL,
+            );
+            assert!(!quads.is_empty(), "{label}");
+            for q in quads {
+                assert_eq!(q.color, fg, "{label}");
+            }
+        }
+
+        // SGR 58 still colours the SGR 4 underline.
+        let underline = row_one_quads(
+            make_run_line(
+                &[(3, colors)],
+                decorations(UnderlineStyle::Single),
+                LineWidth::Normal,
+            ),
+            NORMAL,
+        );
+        assert_eq!(underline[0].color, sgr58);
+    }
+
+    #[test]
+    fn underline_and_ideogram_underline_together_draw_both() {
+        let green = default_colors()
+            .with_color(TerminalColor::Red)
+            .with_underline_color(TerminalColor::Green);
+        let mut flags = decorations(UnderlineStyle::Single);
+        flags.set_ideogram_underline(IdeogramUnderline::Single);
+        flags.set_overline(Overline::On);
+        let quads = row_one_quads(
+            make_run_line(&[(3, green)], flags, LineWidth::Normal),
+            NORMAL,
+        );
+        // Ideogram underline and overline (foreground), then the SGR 4
+        // underline (its own colour) last so it is on top.
+        assert_eq!(quads.len(), 3, "{quads:?}");
+        let fg = internal_color_to_gl(TerminalColor::Red, false, &mocha_colors());
+        let sgr58 = internal_color_to_gl(TerminalColor::Green, false, &mocha_colors());
+        assert!(approx(quads[1].y0, 16.0), "{quads:?}");
+        assert_eq!(quads[0].color, fg);
+        assert_eq!(quads[1].color, fg);
+        assert_eq!(quads[2].color, sgr58);
+        assert!(approx(quads[0].y0, quads[2].y0) && approx(quads[0].y1, quads[2].y1));
+    }
+
+    #[test]
+    fn overline_follows_decscnm_like_the_strikethrough() {
+        let colour = |flags, inversion| {
+            let line = make_run_line(&[(2, default_colors())], flags, LineWidth::Normal);
+            deco_for_inversion(&[line], NORMAL, inversion)[0].color
+        };
+        let inverted = ScreenInversion::Reversed;
+        assert_eq!(
+            colour(overline(), inverted),
+            colour(strikethrough(), inverted)
+        );
+        assert_ne!(
+            colour(overline(), inverted),
+            colour(overline(), ScreenInversion::Normal)
+        );
+    }
+
+    #[test]
+    fn overline_and_ideogram_lines_stay_inside_the_box_on_every_layout() {
+        let cases: [(&str, Metrics); 4] = [
+            ("normal", NORMAL),
+            (
+                "offset far above",
+                Metrics {
+                    underline_offset: 60.0,
+                    ..NORMAL
+                },
+            ),
+            (
+                "stroke thicker than the cell",
+                Metrics {
+                    stroke_size: 40.0,
+                    ..NORMAL
+                },
+            ),
+            ("realistic", REALISTIC),
+        ];
+        for (label, m) in cases {
+            let ch = gl_f32_u32(m.cell_height);
+            for (name, flags) in line_attribute_cases() {
+                assert_inside(
+                    &quads_for(flags, m),
+                    0.0,
+                    48.0,
+                    ch,
+                    2.0 * ch,
+                    &format!("{name} / {label}"),
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn double_height_overline_halves_are_the_doubled_box_clipped() {
+        let ch = 16.0;
+        for (label, flags) in line_attribute_cases() {
+            let reference = doubled_box_reference(flags);
+            assert!(!reference.is_empty(), "{label}");
+            let (top, bottom) = dhl_halves(flags, REALISTIC);
+            assert_positions_eq(&top, &clipped(&reference, 0.0, ch), &format!("{label} top"));
+            assert_positions_eq(
+                &bottom,
+                &clipped(&reference, ch, 2.0 * ch),
+                &format!("{label} bottom"),
+            );
+        }
+        // The overline sits at the top of the pair: only the top half draws.
+        let (top, bottom) = dhl_halves(overline(), REALISTIC);
+        assert_eq!(top.len(), 1);
+        assert!(bottom.is_empty(), "{bottom:?}");
+        assert!(
+            approx(top[0].y0, 0.0) && approx(top[0].y1, 2.0),
+            "{:?}",
+            top[0]
+        );
+    }
+
+    #[test]
+    fn zero_cell_height_emits_no_overline_or_ideogram_quads() {
+        let m = Metrics {
+            cell_height: 0,
+            ..NORMAL
+        };
+        for (label, flags) in line_attribute_cases() {
+            let line = make_run_line(&[(4, default_colors())], flags, LineWidth::Normal);
+            assert!(row_one_quads(line, m).is_empty(), "{label}");
         }
     }
 }

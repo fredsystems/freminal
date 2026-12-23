@@ -3169,6 +3169,10 @@ SGR 4 and 9 only. `fuzz/dict/ansi.dict` has 53 and 55 but not 51, 52, 54, 60–6
 - **Fuzzing.** The SGR dictionary and seeds cover every new code, and an oracle round-trips
   every field of the packed word through set and clear with no bleed between fields.
 
+- **R200.12 Horizontal placement of a half-size glyph: left-aligned** in its cell(s), kitty's
+  text-sizing default `h=0`, so a superscript sits against the character before it (orchestrator,
+  2026-12-22, Q200.12 (a)).
+
 ### Subtasks (Task 200)
 
 Each subtask is one implementer pass, reviewed and gated before the next starts. Callgrind
@@ -3220,10 +3224,27 @@ gates run against the previous subtask's commit.
   RIS tested. Callgrind against 200.1: every row within ±0.6 % except `instanced_bg_decorated`
   +2.98 %, all in `_int_malloc` and `memcpy` (no GUI code changed; per-function diff shows the
   decoration path flat).
+  **Cause of the `instanced_bg_decorated` row (orchestrator query).** The bench created its
+  instance and decoration vectors inside `bench_function`, so the one iteration of a `--test`
+  pass grew them from empty. The reserve call counts are identical in both builds
+  (`push_dotted_underline` 11, `push_dashed_underline` 4, `push_curly_underline` 31); only the
+  cost of each `do_reserve_and_handle` differs with the glibc heap state (+295,289, +147,473 and
+  -147,325 Ir: the whole +295,618). Production builds into the renderer's persistent
+  `bg_instances`/`deco_verts`, which keep their capacity between frames. Both
+  `instanced_bg` groups now grow the buffers in one untimed build before timing; with that
+  change the timed `Bencher::iter` region is 5,439,290 Ir on both 200.1 and 200.2. Callgrind
+  gates from here on sum only the timed `Bencher::iter*` frames.
 - **200.3 Overline and ideogram lines.** In `renderer/decorations.rs`: overline and double
   overline at the top of the cell box (R200.6), ideogram lines per R200.5, all in the
   effective foreground (R200.10); the decoration gate in `vertex.rs` covers them. Pixel-level
   geometry tests in the style of `every_style_stays_inside_the_cell_box`.
+  **Done (2026-12-22).** `has_line_decorations` (gate) and `has_overline_or_ideogram_lines`
+  (one mask test before the new helper). Draw order: ideogram underline, overline, SGR 4
+  underline, strikethrough; 53 with 62 draws one overline. Damage: no new trigger (lines stay in
+  the cell box; the format compare already changes the row epoch). The gl-pixel harness has no
+  decoration test to extend. Callgrind timed region against 200.2 (same bench source):
+  `instanced_bg_decorated` +0.08 % (a first cut without the mask was +4.34 %), `instanced_fg`
+  +0.57 %, `render_sgr_decorations` +0.25 %.
 - **200.4 Superscript and subscript.** Half-size glyphs, top, bottom or centre aligned (R200.2,
   R200.3), reusing Task 104's fractional-scale drawing; not applied in block cells. The glyph
   key carries the size so the atlas does not mix sizes.

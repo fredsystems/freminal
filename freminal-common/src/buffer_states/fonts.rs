@@ -281,6 +281,36 @@ impl FontDecorationFlags {
         }
     }
 
+    /// Returns `true` if any line decoration is active: an underline style,
+    /// strikethrough, overline, or an ideogram underline or overline.
+    ///
+    /// One mask test, so the renderer can gate its decoration pass on it
+    /// without adding per-cell cost to undecorated runs.
+    #[inline]
+    #[must_use]
+    pub const fn has_line_decorations(self) -> bool {
+        const LINES: u16 = FontDecorationFlags::UNDERLINE_MASK
+            | FontDecorationFlags::STRIKETHROUGH
+            | FontDecorationFlags::OVERLINE
+            | FontDecorationFlags::IDEOGRAM_UNDERLINE_MASK
+            | FontDecorationFlags::IDEOGRAM_OVERLINE_MASK;
+        (self.0 & LINES) != 0
+    }
+
+    /// Returns `true` if an overline or an ideogram underline or overline is
+    /// active.
+    ///
+    /// One mask test, so a run with only an SGR 4 underline or strikethrough
+    /// skips the overline and ideogram geometry entirely.
+    #[inline]
+    #[must_use]
+    pub const fn has_overline_or_ideogram_lines(self) -> bool {
+        const LINES: u16 = FontDecorationFlags::OVERLINE
+            | FontDecorationFlags::IDEOGRAM_UNDERLINE_MASK
+            | FontDecorationFlags::IDEOGRAM_OVERLINE_MASK;
+        (self.0 & LINES) != 0
+    }
+
     /// Add a decoration to the set (idempotent).
     ///
     /// For `FontDecorations::Underline`, sets the style to `Single`.
@@ -688,6 +718,53 @@ mod tests {
         assert!(flags.contains(FontDecorations::Faint));
         assert!(flags.contains(FontDecorations::Strikethrough));
         assert_eq!(flags.underline_style(), UnderlineStyle::Dotted);
+    }
+
+    #[test]
+    fn has_line_decorations_covers_exactly_the_line_attributes() {
+        assert!(!FontDecorationFlags::empty().has_line_decorations());
+
+        // Attributes that draw no line do not open the gate.
+        let mut flags = FontDecorationFlags::empty();
+        flags.insert(FontDecorations::Italic);
+        flags.insert(FontDecorations::Faint);
+        flags.set_ideogram_stress(IdeogramStress::Marked);
+        flags.set_superscript(Superscript::On);
+        flags.set_framing(Framing::Framed);
+        assert!(!flags.has_line_decorations());
+
+        let with = |f: fn(&mut FontDecorationFlags)| {
+            let mut flags = FontDecorationFlags::empty();
+            f(&mut flags);
+            flags.has_line_decorations()
+        };
+        assert!(with(|f| f.set_underline_style(UnderlineStyle::Dashed)));
+        assert!(with(|f| f.insert(FontDecorations::Strikethrough)));
+        assert!(with(|f| f.set_overline(Overline::On)));
+        assert!(with(|f| f.set_ideogram_underline(IdeogramUnderline::Single)));
+        assert!(with(|f| f.set_ideogram_underline(IdeogramUnderline::Double)));
+        assert!(with(|f| f.set_ideogram_overline(IdeogramOverline::Single)));
+        assert!(with(|f| f.set_ideogram_overline(IdeogramOverline::Double)));
+    }
+
+    #[test]
+    fn has_overline_or_ideogram_lines_excludes_underline_and_strikethrough() {
+        assert!(!FontDecorationFlags::empty().has_overline_or_ideogram_lines());
+
+        let with = |f: fn(&mut FontDecorationFlags)| {
+            let mut flags = FontDecorationFlags::empty();
+            f(&mut flags);
+            flags.has_overline_or_ideogram_lines()
+        };
+        assert!(!with(|f| f.set_underline_style(UnderlineStyle::Curly)));
+        assert!(!with(|f| f.insert(FontDecorations::Strikethrough)));
+        assert!(!with(|f| f.set_ideogram_stress(IdeogramStress::Marked)));
+        assert!(!with(|f| f.set_framing(Framing::Framed)));
+        assert!(with(|f| f.set_overline(Overline::On)));
+        assert!(with(|f| f.set_ideogram_underline(IdeogramUnderline::Single)));
+        assert!(with(|f| f.set_ideogram_underline(IdeogramUnderline::Double)));
+        assert!(with(|f| f.set_ideogram_overline(IdeogramOverline::Single)));
+        assert!(with(|f| f.set_ideogram_overline(IdeogramOverline::Double)));
     }
 
     #[test]

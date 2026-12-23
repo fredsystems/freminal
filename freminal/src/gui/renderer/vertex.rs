@@ -1092,11 +1092,9 @@ fn build_instances<P: ListedPolicy>(
             }
         }
 
-        // --- Underline and strikethrough decoration quads ---
+        // --- Underline, strikethrough, overline and ideogram line quads ---
         for run in &line.runs {
-            let flags = run.font_decorations;
-            if flags.underline_style().is_active() || flags.contains(FontDecorations::Strikethrough)
-            {
+            if run.font_decorations.has_line_decorations() {
                 super::decorations::push_run_decorations(deco, frame, run, y_top, lw);
             }
         }

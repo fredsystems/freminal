@@ -1687,10 +1687,8 @@ fn bench_bg_instances(c: &mut Criterion) {
         group.bench_function(
             BenchmarkId::new("build_bg_instances", format!("{width}x{height}")),
             |b| {
-                let mut instances = Vec::new();
-                let mut deco = Vec::new();
-                b.iter(|| {
-                    let _cursor_range = build_background_instances(
+                let build = |instances: &mut Vec<f32>, deco: &mut Vec<f32>| {
+                    build_background_instances(
                         &BackgroundFrame {
                             shaped_lines: &lines,
                             cell_width,
@@ -1709,9 +1707,20 @@ fn bench_bg_instances(c: &mut Criterion) {
                             colors: &colors,
                             screen_inversion: ScreenInversion::Normal,
                         },
-                        &mut instances,
-                        &mut deco,
-                    );
+                        instances,
+                        deco,
+                    )
+                };
+                let mut instances = Vec::new();
+                let mut deco = Vec::new();
+                // One untimed build grows both buffers to their steady-state
+                // capacity, as the renderer's reused per-frame buffers are.
+                // Without it the first timed iteration pays the growth
+                // reallocations, whose cost depends on the allocator's heap
+                // state rather than on the code under test.
+                let _ = build(&mut instances, &mut deco);
+                b.iter(|| {
+                    let _cursor_range = build(&mut instances, &mut deco);
                     std::hint::black_box(instances.len());
                     std::hint::black_box(deco.len());
                 });
@@ -1884,10 +1893,8 @@ fn bench_bg_instances_decorated_group(
         group.bench_function(
             BenchmarkId::new("build_bg_instances", format!("{width}x{height}")),
             |b| {
-                let mut instances = Vec::new();
-                let mut deco = Vec::new();
-                b.iter(|| {
-                    let _cursor_range = build_background_instances(
+                let build = |instances: &mut Vec<f32>, deco: &mut Vec<f32>| {
+                    build_background_instances(
                         &BackgroundFrame {
                             shaped_lines: &lines,
                             cell_width,
@@ -1906,9 +1913,20 @@ fn bench_bg_instances_decorated_group(
                             colors: &colors,
                             screen_inversion: ScreenInversion::Normal,
                         },
-                        &mut instances,
-                        &mut deco,
-                    );
+                        instances,
+                        deco,
+                    )
+                };
+                let mut instances = Vec::new();
+                let mut deco = Vec::new();
+                // One untimed build grows both buffers to their steady-state
+                // capacity, as the renderer's reused per-frame buffers are.
+                // Without it the first timed iteration pays the growth
+                // reallocations, whose cost depends on the allocator's heap
+                // state rather than on the code under test.
+                let _ = build(&mut instances, &mut deco);
+                b.iter(|| {
+                    let _cursor_range = build(&mut instances, &mut deco);
                     std::hint::black_box(instances.len());
                     std::hint::black_box(deco.len());
                 });
