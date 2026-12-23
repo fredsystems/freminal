@@ -307,7 +307,7 @@ into v0.14.0–v0.16.0 and v0.20.0) and remaining Category C housekeeping (Task 
 | 198 | Abandoned Deps & Vendored-Crate Hygiene     | See `DESIGN_DECISIONS.md`                     | Complete    | None                          |
 | 199 | Wakeable PTY Reader                         | `PLAN_VERSION_130_4.md` (Task 199)            | Complete    | Task 197                      |
 | 200 | SGR Decoration Completion                   | `PLAN_VERSION_130_4.md` (Task 200)            | Stub        | Tasks 104, 140                |
-| 201 | Program-Status Attention                    | `PLAN_VERSION_130_4.md` (Task 201)            | In progress | Tasks 76, 186                 |
+| 201 | Program-Status Attention                    | `PLAN_VERSION_130_4.md` (Task 201)            | Complete    | Tasks 76, 186                 |
 | 202 | Kitty File Transmission Consent             | `PLAN_VERSION_130_4.md` (Task 202)            | Complete    | Tasks 133, 146, 148, 187      |
 | 203 | Triple-Click Line Selection on Wide Words   | `PLAN_VERSION_130_4.md` (Task 203)            | Complete    | Task 104                      |
 | 207 | Wide-Glyph Integrity Across Buffer Ops      | `PLAN_VERSION_130_4.md` (Task 207)            | Complete    | Tasks 104, 195                |
@@ -317,7 +317,7 @@ into v0.14.0–v0.16.0 and v0.20.0) and remaining Category C housekeeping (Task 
 | 211 | Click to Move the Cursor at a Prompt        | `PLAN_VERSION_130_4.md` (Task 211)            | Stub        | Task 145                      |
 | 212 | macOS Option-as-Alt Check (137.C17)         | `PLAN_VERSION_130_4.md` (Task 212)            | Stub        | Tasks 137, 152; macOS run     |
 | 213 | DECLRMM Full-Width Region Scroll            | `PLAN_VERSION_130_4.md` (Task 213)            | Complete    | Tasks 117, 177                |
-| 214 | OS Dark-Mode Preference as an Enum          | `PLAN_VERSION_130_4.md` (Task 214)            | Stub        | Tasks 52, 183                 |
+| 214 | OS Dark-Mode Preference as an Enum          | `PLAN_VERSION_130_4.md` (Task 214)            | In progress | Tasks 52, 183                 |
 | 215 | Keep a Scrolled-Back View Through Output    | `PLAN_VERSION_130_4.md` (Task 215)            | Stub        | Tasks 159, 177                |
 | 216 | Website: Hide a Stale Nightly               | `PLAN_VERSION_130_4.md` (Task 216)            | Complete    | Task 19                       |
 | 217 | Nightly Fuzz Keeps Crash Details            | `PLAN_VERSION_130_4.md` (Task 217)            | Complete    | Tasks 165, 195                |
@@ -1034,7 +1034,8 @@ Update this section as tasks complete:
 | 241  | 2026-12-22 | 2026-12-23 | 241.1-241.5, C1-C13 (C3 to B.59, C8 to B.69); merged via PR #707 (`8f321e2f`)                             |
 | 202  | 2026-12-22 | 2026-12-23 | R202.1-R202.9; 202.1-202.7, C1-C44 (C29 maintainer skills); PR #708 (`846b31a1`)                          |
 | 221  | 2026-12-22 | 2026-12-23 | R221.1-7; 221.1-221.9, C1-C8 (C1 B.56, C2 accepted); merged via PR #709 (`3f5b89ee`)                      |
-| 201  | 2026-12-22 |            | R201.1-R201.11; 201.1-201.5, C1-C21 (B.48, B.49); PR pending                                              |
+| 201  | 2026-12-22 | 2026-12-23 | R201.1-11; 201.1-201.5, C1-C26 (C25/C26 to 228); merged via PR #710 (`e99302cf`)                          |
+| 214  | 2026-12-22 |            | R214.1 ruled (`ColorScheme`); os_dark_mode bool replaced; PR pending                                      |
 
 ---
 

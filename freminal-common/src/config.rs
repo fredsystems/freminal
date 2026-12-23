@@ -316,20 +316,17 @@ impl ThemeConfig {
 
     /// Return the active theme slug based on `mode` and the OS preference.
     ///
-    /// `os_is_dark` reflects the current OS dark/light state; it is only
-    /// consulted when `mode = "auto"`.
+    /// `os_preference` is the colour scheme the operating system currently
+    /// asks for; it is only consulted when `mode = "auto"`.
     #[must_use]
-    pub fn active_slug(&self, os_is_dark: bool) -> &str {
+    pub fn active_slug(&self, os_preference: ColorScheme) -> &str {
         match self.mode {
             ThemeMode::Dark => self.effective_dark_name(),
             ThemeMode::Light => &self.light_name,
-            ThemeMode::Auto => {
-                if os_is_dark {
-                    self.effective_dark_name()
-                } else {
-                    &self.light_name
-                }
-            }
+            ThemeMode::Auto => match os_preference {
+                ColorScheme::Dark => self.effective_dark_name(),
+                ColorScheme::Light => &self.light_name,
+            },
         }
     }
 }
@@ -6091,8 +6088,8 @@ unfocused_style = "dotted"
             mode: ThemeMode::Dark,
             name: None,
         };
-        assert_eq!(cfg.active_slug(true), "solarized-dark");
-        assert_eq!(cfg.active_slug(false), "solarized-dark");
+        assert_eq!(cfg.active_slug(ColorScheme::Dark), "solarized-dark");
+        assert_eq!(cfg.active_slug(ColorScheme::Light), "solarized-dark");
     }
 
     #[test]
@@ -6103,8 +6100,8 @@ unfocused_style = "dotted"
             mode: ThemeMode::Light,
             name: None,
         };
-        assert_eq!(cfg.active_slug(true), "solarized-light");
-        assert_eq!(cfg.active_slug(false), "solarized-light");
+        assert_eq!(cfg.active_slug(ColorScheme::Dark), "solarized-light");
+        assert_eq!(cfg.active_slug(ColorScheme::Light), "solarized-light");
     }
 
     #[test]
@@ -6116,12 +6113,12 @@ unfocused_style = "dotted"
             name: None,
         };
         assert_eq!(
-            cfg.active_slug(true),
+            cfg.active_slug(ColorScheme::Dark),
             "catppuccin-mocha",
             "os dark => dark_name"
         );
         assert_eq!(
-            cfg.active_slug(false),
+            cfg.active_slug(ColorScheme::Light),
             "catppuccin-latte",
             "os light => light_name"
         );
@@ -6183,8 +6180,8 @@ unfocused_style = "dotted"
             mode: ThemeMode::Dark,
             name: Some("gruvbox-dark".to_string()),
         };
-        assert_eq!(cfg.active_slug(true), "gruvbox-dark");
-        assert_eq!(cfg.active_slug(false), "gruvbox-dark");
+        assert_eq!(cfg.active_slug(ColorScheme::Dark), "gruvbox-dark");
+        assert_eq!(cfg.active_slug(ColorScheme::Light), "gruvbox-dark");
     }
 
     // ── ThemeConfig validation ─────────────────────────────────────────

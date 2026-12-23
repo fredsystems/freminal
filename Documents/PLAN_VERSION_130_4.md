@@ -122,7 +122,7 @@ Why each lane is ordered as it is:
 | 189 | Kitty Keyboard: Lock-State Bits           | v0.13.4   | S     | Stub        | 137; winit lock state              |
 | 199 | Wakeable PTY Reader                       | v0.13.4   | M     | Complete    | 197                                |
 | 200 | SGR Decoration Completion                 | v0.13.4   | L     | Stub        | 104, 140                           |
-| 201 | Program-Status Attention                  | v0.13.4   | M     | In progress | 76, 186                            |
+| 201 | Program-Status Attention                  | v0.13.4   | M     | Complete    | 76, 186                            |
 | 202 | Kitty File Transmission Consent           | v0.13.4   | M     | Complete    | 133, 146, 148, 187                 |
 | 203 | Triple-Click Line Selection on Wide Words | v0.13.4   | S     | Complete    | 104                                |
 | 207 | Wide-Glyph Integrity Across Buffer Ops    | v0.13.4   | L     | Complete    | 104, 195                           |
@@ -138,7 +138,7 @@ Why each lane is ordered as it is:
 | 211 | Click to Move the Cursor at a Prompt      | v0.13.4   | M     | Stub        | 145                                |
 | 212 | macOS Option-as-Alt Check (137.C17)       | v0.13.4   | S     | Stub        | 137, 152; maintainer macOS run     |
 | 213 | DECLRMM Full-Width Region Scroll          | v0.13.4   | M     | Complete    | 117, 177; Lane A after 207         |
-| 214 | OS Dark-Mode Preference as an Enum        | v0.13.4   | S     | Stub        | 52, 183                            |
+| 214 | OS Dark-Mode Preference as an Enum        | v0.13.4   | S     | In progress | 52, 183                            |
 | 215 | Keep a Scrolled-Back View Through Output  | v0.13.4   | M     | Stub        | 159, 177; R215.1 ruled             |
 | 216 | Website: Hide a Stale Nightly             | v0.13.4   | S     | Complete    | 19; Lane F, after 208–210          |
 | 217 | Nightly Fuzz Keeps Crash Details          | v0.13.4   | S     | Complete    | 165, 195; Lane F, first            |
@@ -8882,7 +8882,58 @@ tests. No behaviour change.
 **Verification.** Existing theme, preview and `?2031` tests pass unchanged; `active_slug` tests
 take the enum. `cargo xtask test`, clippy.
 
-Decomposed at activation.
+### Activation (2026-12-22) (Task 214)
+
+**Ruling R214.1 (task lead, 2026-12-22): the OS preference is carried as `ColorScheme`, not a
+new enum.** Reasons:
+
+- The value space is the same two states, dark and light, and the code already treats an OS
+  preference as a `ColorScheme`: `ThemeMode::color_scheme(os_preference: ColorScheme)`
+  (`freminal-common/src/config.rs`), `EffectiveTheme::resolve(theme, os_preference:
+  ColorScheme)` and `FreminalGui::layout_theme(os_preference: ColorScheme)` (`gui/layout_ops.rs`) take it, and
+  `PerWindowState::os_color_scheme()` converts the stored `bool` into one on every read. A second
+  enum would add a conversion at each of those seams for no added meaning.
+- `ColorScheme` names a scheme, not whose choice it is; the field and parameter names carry the
+  source (`os_color_scheme`). Its doc comment, which today describes only the effective scheme,
+  is widened to say it also names the scheme the operating system asks for.
+- It already lives in `freminal-common`, which both `ThemeConfig` and the GUI see, so no new
+  type crosses a crate boundary.
+
+The one trap is the default. `ColorScheme::default()` is `Dark`, while the two places that seed
+the preference before a window exists use `false`, that is light: `SettingsModal::new()` and the
+`VisualPreview::from_config(&config, false)` seed in `FreminalGui::new` (`gui/mod.rs`). Those
+become an explicit `ColorScheme::Light`, never `ColorScheme::default()` or `..Default::default()`,
+so no behaviour changes. When the OS reports no preference, `ctx.theme()` falls back to egui's
+own default exactly as before; the conversion `egui::Theme::Dark => ColorScheme::Dark`, otherwise
+`Light`, maps the same as `ctx.theme() == egui::Theme::Dark` did.
+
+### Subtasks (Task 214)
+
+- **214.1 — Carry the OS preference as `ColorScheme`.** One commit, because every signature
+  changes together. **Done 2026-12-22:** every former `false` seed maps to `ColorScheme::Light`;
+  the suite passes with only call sites changed. The final review found no behaviour change;
+  its six naming and comment nits (stale "OS-dark" comments and field docs, a local shadowing
+  `os_color_scheme(ctx)`, two fully qualified `ColorScheme` paths, a clumsy loop variable) were
+  fixed in a follow-up commit. No cleanup entries were needed.
+  - `os_prefers_dark(ctx) -> bool` in `gui/app_impl.rs` becomes `os_color_scheme(ctx) ->
+    ColorScheme`, read once per site from `ctx.theme()`, with the same mapping.
+  - `ThemeConfig::active_slug(&self, os_preference: ColorScheme)`; its tests take the enum.
+  - `PerWindowState.os_dark_mode: bool` becomes `os_color_scheme: ColorScheme`; the bool-to-enum
+    accessor `PerWindowState::os_color_scheme()` goes (callers read the field).
+  - `SettingsModal.os_dark_mode` and its public methods (`open`, `open_to_tab`,
+    `show`, `show_standalone`, `draft_active_theme_slug`, the `os_dark_mode()` getter, renamed
+    `os_color_scheme()`) take or return `ColorScheme`.
+  - `VisualPreview::from_config(config, os_preference: ColorScheme)`.
+  - Every `bool` parameter carrying the preference in `app_impl.rs`, `layout_ops.rs`,
+    `settings_dispatch.rs`, `tab_spawning.rs`, `actions.rs`, `menu.rs`, `effective_theme.rs`
+    and `mod.rs`, and the `if os_dark_mode { Dark } else { Light }` conversions they feed; the
+    `false` seeds in the test and bench helpers (`app_impl/window_bench.rs`, `tab_bar_bench.rs`,
+    `test_support.rs`, `menu_bar_visibility.rs`) become `ColorScheme::Light`.
+  - Comments naming `os_dark_mode` are updated; `ColorScheme`'s doc comment is widened (R214.1).
+  - **Verification.** Existing theme, preview and `?2031` tests pass with only their call sites
+    changed to the enum; `cargo xtask test`, clippy `-D warnings`, fmt, machete, `check-docs`,
+    `check-windows`, `check-macos`. No changelog fragment: nothing a user can see changes (the PR
+    carries `no-changelog`).
 
 ---
 

@@ -125,6 +125,7 @@ use std::time::{Duration, Instant};
 
 use arc_swap::ArcSwap;
 use crossbeam_channel::{Receiver, Sender};
+use freminal_common::buffer_states::modes::theme::ColorScheme;
 use freminal_common::buffer_states::pointer_shape::PointerShape;
 use freminal_common::buffer_states::program_status::{
     MAX_PROGRAM_STATUS_RECORDS, ProgramStatusId, Progress, ReportedState,
@@ -297,7 +298,7 @@ impl WindowFixture {
         let mut win = FreminalGui::new_per_window_state(
             Tab::new(TabId::first(), make_pane(first_pane)),
             widget,
-            false,
+            ColorScheme::Light,
             Arc::clone(&window_post),
             Arc::new(OnceLock::new()),
         );

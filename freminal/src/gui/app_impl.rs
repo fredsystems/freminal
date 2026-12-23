@@ -192,7 +192,7 @@ const fn cursor_blink_wants_repaint(appearance: &CursorAppearance, focus: Cursor
     is_blink_style && matches!(focus, CursorFocus::Focused)
 }
 
-/// Whether the OS asks for a dark theme, as reported to egui by the windowing
+/// The colour scheme the OS asks for, as reported to egui by the windowing
 /// layer.
 ///
 /// This reads egui's theme resolution (`RawInput::system_theme`, falling back
@@ -200,9 +200,12 @@ const fn cursor_blink_wants_repaint(appearance: &CursorAppearance, focus: Cursor
 /// `Visuals::dark_mode`: freminal overwrites the active visuals every frame
 /// with a `dark_mode` derived from the palette background, so reading that back
 /// would report the palette's lightness as an OS preference and flip
-/// `os_dark_mode` whenever a dark-on-light or light-on-dark theme is chosen.
-fn os_prefers_dark(ctx: &egui::Context) -> bool {
-    ctx.theme() == egui::Theme::Dark
+/// `os_color_scheme` whenever a dark-on-light or light-on-dark theme is chosen.
+fn os_color_scheme(ctx: &egui::Context) -> ColorScheme {
+    match ctx.theme() {
+        egui::Theme::Dark => ColorScheme::Dark,
+        egui::Theme::Light => ColorScheme::Light,
+    }
 }
 
 /// Whether the cursor described by `inputs` needs the periodic blink wake.
@@ -1135,14 +1138,14 @@ impl freminal_windowing::App for FreminalGui {
             // always, which broke the owning-window-close guard (the
             // guard compares `settings_owner` against a real
             // terminal window id, which could then never match) and the
-            // "Test Paste" routing / os_dark_mode lookup, both of which key
+            // "Test Paste" routing / os_color_scheme lookup, both of which key
             // off `settings_owner` to find the owning terminal window.
             // Don't create a PerWindowState — the settings window renders
             // only the settings UI via show_standalone().
             return;
         }
 
-        let os_dark_mode = os_prefers_dark(ctx);
+        let os_scheme = os_color_scheme(ctx);
 
         if let Some(initial) = self.initial_state.take() {
             // Start the periodic session auto-save timer, bound to the first
@@ -1161,7 +1164,7 @@ impl freminal_windowing::App for FreminalGui {
                     ctx,
                     handle,
                     inner_size,
-                    os_dark_mode,
+                    os_scheme,
                     initial.repaint_handle,
                     initial.window_post,
                 );
@@ -1171,7 +1174,7 @@ impl freminal_windowing::App for FreminalGui {
                     ctx,
                     handle,
                     inner_size,
-                    os_dark_mode,
+                    os_scheme,
                     initial.repaint_handle,
                     initial.window_post,
                 );
@@ -1191,7 +1194,7 @@ impl freminal_windowing::App for FreminalGui {
                     ctx,
                     Some(handle.event_loop_proxy()),
                     inner_size,
-                    os_dark_mode,
+                    os_scheme,
                     None,
                 ) {
                     self.inject_layout_commands(&cmds);
@@ -1200,9 +1203,8 @@ impl freminal_windowing::App for FreminalGui {
             }
 
             // Subsequent window — spawn a new PTY tab.
-            let theme =
-                freminal_common::themes::by_slug(self.config.theme.active_slug(os_dark_mode))
-                    .unwrap_or(&freminal_common::themes::CATPPUCCIN_MOCHA);
+            let theme = freminal_common::themes::by_slug(self.config.theme.active_slug(os_scheme))
+                .unwrap_or(&freminal_common::themes::CATPPUCCIN_MOCHA);
             rendering::set_egui_options(
                 ctx,
                 theme,
@@ -1257,11 +1259,7 @@ impl freminal_windowing::App for FreminalGui {
                         .security
                         .kitty_file_transfer_password
                         .clone(),
-                    color_scheme: self.config.theme.mode.color_scheme(if os_dark_mode {
-                        ColorScheme::Dark
-                    } else {
-                        ColorScheme::Light
-                    }),
+                    color_scheme: self.config.theme.mode.color_scheme(os_scheme),
                 },
                 &repaint_handle,
                 initial_size,
@@ -1319,7 +1317,7 @@ impl freminal_windowing::App for FreminalGui {
                     let win = Self::new_per_window_state(
                         tab,
                         terminal_widget,
-                        os_dark_mode,
+                        os_scheme,
                         window_post,
                         repaint_handle,
                     );
@@ -1616,9 +1614,12 @@ impl freminal_windowing::App for FreminalGui {
             // Fully opaque: use the terminal background color from the theme.
             // Honor the live preview override so the window background tracks a
             // theme being previewed in Settings, not just the committed config.
-            let os_dark_mode = self.windows.get(&window_id).is_some_and(|w| w.os_dark_mode);
+            let os_color_scheme = self
+                .windows
+                .get(&window_id)
+                .map_or(ColorScheme::Light, |w| w.os_color_scheme);
             let theme = self.preview_theme.unwrap_or_else(|| {
-                freminal_common::themes::by_slug(self.config.theme.active_slug(os_dark_mode))
+                freminal_common::themes::by_slug(self.config.theme.active_slug(os_color_scheme))
                     .unwrap_or(&freminal_common::themes::CATPPUCCIN_MOCHA)
             });
             let (r, g, b) = theme.background;
@@ -1903,14 +1904,14 @@ impl freminal_windowing::App for FreminalGui {
         if self.settings_window_id == Some(window_id) {
             // OS dark/light preference (used to pick the auto-mode theme slug).
             // The settings window has no `PerWindowState`, so source it from
-            // the owning terminal window's stable `os_dark_mode`. We must NOT
+            // the owning terminal window's stable `os_color_scheme`. We must NOT
             // read it back from `ctx.global_style().visuals.dark_mode`, because
             // we overwrite the visuals below with a palette-derived `dark_mode`
             // — reading that back next frame would be self-referential.
-            let os_dark = self
+            let os_scheme = self
                 .settings_owner
                 .and_then(|owner| self.windows.get(&owner))
-                .map_or_else(|| os_prefers_dark(ctx), |w| w.os_dark_mode);
+                .map_or_else(|| os_color_scheme(ctx), |w| w.os_color_scheme);
 
             // Apply the centralized themed chrome `Visuals` to the settings
             // window's own egui context. The settings window is a separate OS
@@ -1922,7 +1923,7 @@ impl freminal_windowing::App for FreminalGui {
             // Style from the *draft* (unsaved) theme so selecting a new theme
             // in the picker repaints the settings window live, instead of
             // staying on the committed theme until Apply + re-open.
-            let active_slug = self.settings_modal.draft_active_theme_slug(os_dark);
+            let active_slug = self.settings_modal.draft_active_theme_slug(os_scheme);
             let theme = freminal_common::themes::by_slug(&active_slug)
                 .unwrap_or(&freminal_common::themes::CATPPUCCIN_MOCHA);
             let visuals = crate::gui::chrome_style::build_visuals(
@@ -1939,7 +1940,7 @@ impl freminal_windowing::App for FreminalGui {
             // Sync discovered layout list into the modal each frame so the
             // Startup tab always shows fresh data.
             self.settings_modal.discovered_layouts = self.discovered_layouts.clone();
-            let settings_action = self.settings_modal.show_standalone(ctx, os_dark);
+            let settings_action = self.settings_modal.show_standalone(ctx, os_scheme);
             self.handle_settings_action(&settings_action, handle, window_id);
 
             // Check whether a stashed debounced-preview value -- font,
@@ -2189,12 +2190,12 @@ impl freminal_windowing::App for FreminalGui {
             .flush_egui_fonts_if_dirty(ctx, &self.config);
 
         // ── Detect OS dark/light preference changes ───────────────────────────
-        let current_os_dark = os_prefers_dark(ctx);
-        if current_os_dark != win.os_dark_mode {
-            win.os_dark_mode = current_os_dark;
+        let current_os_scheme = os_color_scheme(ctx);
+        if current_os_scheme != win.os_color_scheme {
+            win.os_color_scheme = current_os_scheme;
 
             if self.config.theme.mode == ThemeMode::Auto {
-                let slug = self.config.theme.active_slug(win.os_dark_mode);
+                let slug = self.config.theme.active_slug(win.os_color_scheme);
                 if let Some(theme) = freminal_common::themes::by_slug(slug) {
                     // Notify every pane in every tab so all PTY threads get the new palette.
                     win.send_palette(theme);
@@ -2540,7 +2541,7 @@ impl freminal_windowing::App for FreminalGui {
                 self.settings_modal.open_to_tab(
                     &self.config,
                     families,
-                    win.os_dark_mode,
+                    win.os_color_scheme,
                     crate::gui::settings::SettingsTab::Keybindings,
                 );
                 self.settings_owner = Some(window_id);
@@ -4076,7 +4077,7 @@ impl freminal_windowing::App for FreminalGui {
                     )
                 } else {
                     let theme = freminal_common::themes::by_slug(
-                        self.config.theme.active_slug(win.os_dark_mode),
+                        self.config.theme.active_slug(win.os_color_scheme),
                     )
                     .unwrap_or(&freminal_common::themes::CATPPUCCIN_MOCHA);
                     let (br, bg, bb) = theme.ansi[12];
@@ -5522,15 +5523,16 @@ impl FreminalGui {
         ctx: &egui::Context,
         handle: &freminal_windowing::WindowHandle<'_>,
         inner_size: (u32, u32),
-        os_dark_mode: bool,
+        os_color_scheme: ColorScheme,
         repaint_handle: Arc<std::sync::OnceLock<(freminal_windowing::RepaintProxy, WindowId)>>,
         window_post: Arc<Mutex<WindowPostRenderer>>,
     ) {
         let proxy = handle.event_loop_proxy();
         let _ = repaint_handle.set((proxy, window_id));
 
-        let theme = freminal_common::themes::by_slug(self.config.theme.active_slug(os_dark_mode))
-            .unwrap_or(&freminal_common::themes::CATPPUCCIN_MOCHA);
+        let theme =
+            freminal_common::themes::by_slug(self.config.theme.active_slug(os_color_scheme))
+                .unwrap_or(&freminal_common::themes::CATPPUCCIN_MOCHA);
         rendering::set_egui_options(
             ctx,
             theme,
@@ -5570,11 +5572,7 @@ impl FreminalGui {
                     self.clipboard_backend.get(),
                 ),
                 file_transfer_password: self.config.security.kitty_file_transfer_password.clone(),
-                color_scheme: self.config.theme.mode.color_scheme(if os_dark_mode {
-                    ColorScheme::Dark
-                } else {
-                    ColorScheme::Light
-                }),
+                color_scheme: self.config.theme.mode.color_scheme(os_color_scheme),
             },
             &repaint_handle,
             initial_size,
@@ -5631,7 +5629,7 @@ impl FreminalGui {
         let win = Self::new_per_window_state(
             tab,
             terminal_widget,
-            os_dark_mode,
+            os_color_scheme,
             window_post,
             repaint_handle,
         );
@@ -5694,14 +5692,14 @@ impl FreminalGui {
     pub(super) fn new_per_window_state(
         tab: Tab,
         terminal_widget: FreminalTerminalWidget,
-        os_dark_mode: bool,
+        os_color_scheme: ColorScheme,
         window_post: Arc<Mutex<WindowPostRenderer>>,
         repaint_handle: Arc<std::sync::OnceLock<(freminal_windowing::RepaintProxy, WindowId)>>,
     ) -> PerWindowState {
         Self::new_per_window_state_with_tabs(
             TabManager::new(tab),
             terminal_widget,
-            os_dark_mode,
+            os_color_scheme,
             window_post,
             repaint_handle,
         )
@@ -5712,7 +5710,7 @@ impl FreminalGui {
     pub(super) fn new_per_window_state_with_tabs(
         tabs: TabManager,
         terminal_widget: FreminalTerminalWidget,
-        os_dark_mode: bool,
+        os_color_scheme: ColorScheme,
         window_post: Arc<Mutex<WindowPostRenderer>>,
         repaint_handle: Arc<std::sync::OnceLock<(freminal_windowing::RepaintProxy, WindowId)>>,
     ) -> PerWindowState {
@@ -5720,7 +5718,7 @@ impl FreminalGui {
             tabs,
             terminal_widget,
             last_window_title: String::from("Freminal"),
-            os_dark_mode,
+            os_color_scheme,
             style_cache: None,
             pending_close_pane: false,
             pending_focus_direction: None,
@@ -5790,7 +5788,7 @@ impl FreminalGui {
         ctx: &egui::Context,
         handle: &freminal_windowing::WindowHandle<'_>,
         inner_size: (u32, u32),
-        os_dark_mode: bool,
+        os_color_scheme: ColorScheme,
         repaint_handle: Arc<std::sync::OnceLock<(freminal_windowing::RepaintProxy, WindowId)>>,
         window_post: Arc<Mutex<WindowPostRenderer>>,
     ) {
@@ -5802,7 +5800,7 @@ impl FreminalGui {
                 ctx,
                 handle,
                 inner_size,
-                os_dark_mode,
+                os_color_scheme,
                 repaint_handle,
                 window_post,
             );
@@ -5830,7 +5828,7 @@ impl FreminalGui {
             ctx,
             Some(handle.event_loop_proxy()),
             inner_size,
-            os_dark_mode,
+            os_color_scheme,
             Some((repaint_handle, window_post)),
         );
 
@@ -6096,7 +6094,7 @@ fn shader_hot_reload_poll_delay(
 mod tests {
     use super::{
         SHADER_HOT_RELOAD_RETRY_POLL, SettingsOwnerCloseDecision, WindowShaderState,
-        cursor_blink_wants_repaint, cursor_wants_blink_wake, os_prefers_dark,
+        cursor_blink_wants_repaint, cursor_wants_blink_wake, os_color_scheme,
         pointer_forces_full_present, settings_owner_close_decision, shader_hot_reload_poll_delay,
     };
     use super::{ShaderHandOff, hand_shader_to_window};
@@ -6109,6 +6107,7 @@ mod tests {
     };
     use crate::gui::test_support::gui_with_windows;
     use freminal_common::args::Args;
+    use freminal_common::buffer_states::modes::theme::ColorScheme;
     use freminal_common::config::{Config, UnfocusedCursorStyle};
     use freminal_common::cursor::CursorVisualStyle;
     use freminal_terminal_emulator::io::PaneProgram;
@@ -6173,24 +6172,24 @@ mod tests {
         run_pass(&ctx, Some(egui::Theme::Light), true);
         // The palette wrote `dark_mode = true`; the OS still says light.
         assert!(ctx.global_style().visuals.dark_mode);
-        assert!(!os_prefers_dark(&ctx));
+        assert_eq!(os_color_scheme(&ctx), ColorScheme::Light);
 
         // Stable across frames even though the palette keeps writing dark.
         run_pass(&ctx, Some(egui::Theme::Light), true);
-        assert!(!os_prefers_dark(&ctx));
+        assert_eq!(os_color_scheme(&ctx), ColorScheme::Light);
     }
 
     #[test]
     fn os_theme_change_registers() {
         let ctx = egui::Context::default();
         run_pass(&ctx, Some(egui::Theme::Dark), false);
-        assert!(os_prefers_dark(&ctx));
+        assert_eq!(os_color_scheme(&ctx), ColorScheme::Dark);
 
         run_pass(&ctx, Some(egui::Theme::Light), false);
-        assert!(!os_prefers_dark(&ctx));
+        assert_eq!(os_color_scheme(&ctx), ColorScheme::Light);
 
         run_pass(&ctx, Some(egui::Theme::Dark), false);
-        assert!(os_prefers_dark(&ctx));
+        assert_eq!(os_color_scheme(&ctx), ColorScheme::Dark);
     }
 
     fn shader_config(
