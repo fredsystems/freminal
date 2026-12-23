@@ -3687,11 +3687,13 @@ mod tests {
 
     #[test]
     fn this_file_gives_the_same_production_part_with_crlf_line_endings() {
-        let source = include_str!("settings.rs");
+        // Normalised first: on a checkout that already has CRLF endings,
+        // converting again would produce `\r\r\n`.
+        let source = include_str!("settings.rs").replace("\r\n", "\n");
 
         assert_eq!(
             production_part(&source.replace('\n', "\r\n")),
-            production_part(source)
+            production_part(&source)
         );
     }
 
