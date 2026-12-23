@@ -4559,7 +4559,10 @@ on R215.9.
   moves while the rows stay put forces the same repaint and `Full` present a hover change does.
   Classification: BOUNDABLE-WITH-WORK (old and new thumb rects are knowable, but the thumb is on
   the egui painter, outside per-pane damage, and no sanctioned transform for a non-cell rect
-  exists); recorded as 215.C1.
+  exists); recorded as 215.C1. **Done 2026-12-22:** `ScrollbarOutcome::thumb_rect`,
+  `ScrollbarDamageState::thumb` and `PaneRenderCache::scrollbar_thumb_last_frame`; four tests,
+  including one that drives `handle_scrollbar` at a held offset with a growing scrollback (the
+  thumb moves) and one that fails with the old decision (scratch copy).
 - **215.5 — Return to the bottom on input (waits on R215.9).**
 - **215.6 — Documentation.** `DESIGN_DECISIONS.md` (the Task 177 bullet that says output resets
   the view, and a Task 215 entry), a `changelog.d/` fragment, and the plan's done notes. No page

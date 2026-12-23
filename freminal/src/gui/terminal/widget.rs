@@ -634,6 +634,10 @@ pub(super) struct ScrollbarOutcome {
     /// pointer-motion predicate can compare it across the previous and
     /// current pointer position without recomputing scrollbar geometry.
     pub(super) hit_rect: Option<egui::Rect>,
+    /// The thumb rect actually painted this frame, or `None` when the thumb
+    /// was not rendered. Compared across frames so a thumb that moves or
+    /// resizes while the rows stay put still triggers a repaint.
+    pub(super) thumb_rect: Option<egui::Rect>,
 }
 
 impl ScrollbarOutcome {
@@ -645,6 +649,7 @@ impl ScrollbarOutcome {
             rendered: false,
             hovered: false,
             hit_rect: None,
+            thumb_rect: None,
         }
     }
 }
@@ -812,6 +817,7 @@ pub(super) fn handle_scrollbar(
         rendered: true,
         hovered: effectively_hovered,
         hit_rect: Some(hit_rect),
+        thumb_rect: Some(thumb_rect),
     }
 }
 
@@ -860,7 +866,7 @@ const fn gutter_hover_repaint_decision(
 /// parameters) both reads more clearly at the two call sites (this frame's
 /// observed state vs. the previous frame's cached state) and keeps
 /// `scrollbar_damage_decision` under clippy's bool-parameter-count limit.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) struct ScrollbarDamageState {
     /// Whether the thumb was rendered (shown) this frame.
     pub(super) rendered: bool,
@@ -869,6 +875,8 @@ pub(super) struct ScrollbarDamageState {
     /// the `interact_pos()` one-frame window-exit lag that the gutter
     /// hover also guards against.
     pub(super) effectively_hovered: bool,
+    /// The thumb rect painted this frame, `None` when not rendered.
+    pub(super) thumb: Option<egui::Rect>,
 }
 
 /// Decide whether the scrollbar's damage state changed enough to need a
@@ -882,14 +890,25 @@ pub(super) struct ScrollbarDamageState {
 /// nothing else is guaranteed to wake a frame. Returns whether a repaint +
 /// forced Full present is needed — the single bool drives both, matching
 /// the gutter's `request_repaint` + Full pattern.
-const fn scrollbar_damage_decision(
+///
+/// A thumb that moves or resizes while rendered (for example a scrolled-back
+/// view that keeps its rows while output grows the scrollback) also needs the
+/// repaint: the rows and their damage are unchanged, yet the old thumb pixels
+/// must be erased and the new ones drawn. Classification: boundable with work.
+/// Both rects are knowable, but the thumb lives on the egui painter outside
+/// per-pane damage, and a bounded present would need the old and new thumb
+/// rects converted to framebuffer pixels, which no existing transform does for
+/// a non-cell rect. Until then the thumb move forces `Full`, as a hover change
+/// does.
+fn scrollbar_damage_decision(
     current: ScrollbarDamageState,
     previous: ScrollbarDamageState,
 ) -> bool {
     let visibility_changed = current.rendered != previous.rendered;
     let hover_changed =
         current.rendered && (current.effectively_hovered != previous.effectively_hovered);
-    visibility_changed || hover_changed
+    let thumb_moved = current.rendered && current.thumb != previous.thumb;
+    visibility_changed || hover_changed || thumb_moved
 }
 
 /// Duration of the visual bell flash overlay.
@@ -1975,6 +1994,10 @@ pub struct PaneRenderCache {
     /// force one Full clear to erase the previously-painted thumb pixels; a
     /// hover-only latch misses the common visible-but-unhovered vanish case.
     pub(super) scrollbar_was_rendered_last_frame: bool,
+    /// The scrollbar thumb rect painted on the previous frame (`None` when it
+    /// was not rendered). A thumb that moves while the rows stay put leaves
+    /// the per-pane damage empty, so the move itself must force the repaint.
+    pub(super) scrollbar_thumb_last_frame: Option<egui::Rect>,
     /// Terminal width (columns) from the last full vertex rebuild.  When this
     /// changes (window resize), the cell-instance VBOs still contain vertices
     /// for the old column count; drawing them into a smaller viewport leaves
@@ -2193,6 +2216,7 @@ impl PaneRenderCache {
             pointer_in_gutter_last_frame: false,
             scrollbar_was_hovered_last_frame: false,
             scrollbar_was_rendered_last_frame: false,
+            scrollbar_thumb_last_frame: None,
             previous_term_width: 0,
             previous_term_height: 0,
             previous_fold_epoch: 0,
@@ -5560,10 +5584,12 @@ impl FreminalTerminalWidget {
         let current_scrollbar_state = ScrollbarDamageState {
             rendered: scrollbar_outcome.rendered,
             effectively_hovered: scrollbar_outcome.hovered,
+            thumb: scrollbar_outcome.thumb_rect,
         };
         let previous_scrollbar_state = ScrollbarDamageState {
             rendered: cache.scrollbar_was_rendered_last_frame,
             effectively_hovered: cache.scrollbar_was_hovered_last_frame,
+            thumb: cache.scrollbar_thumb_last_frame,
         };
         if scrollbar_damage_decision(current_scrollbar_state, previous_scrollbar_state) {
             // 16ms, not `Duration::ZERO` — see the
@@ -5575,6 +5601,7 @@ impl FreminalTerminalWidget {
         }
         cache.scrollbar_was_rendered_last_frame = scrollbar_outcome.rendered;
         cache.scrollbar_was_hovered_last_frame = scrollbar_outcome.hovered;
+        cache.scrollbar_thumb_last_frame = scrollbar_outcome.thumb_rect;
 
         // ── Visual bell flash overlay ────────────────────────────────
         // Fold the returned delay into `cache` — see
@@ -6906,14 +6933,86 @@ mod scrollbar_damage_decision_tests {
     //! the case where hover *would* differ but the thumb isn't rendered at
     //! all, which must be ignored (governed only by visibility).
 
-    use super::{ScrollbarDamageState, scrollbar_damage_decision};
+    use super::{ScrollbarDamageState, handle_scrollbar, scrollbar_damage_decision};
 
-    /// Test-only shorthand for building a [`ScrollbarDamageState`].
-    const fn state(rendered: bool, effectively_hovered: bool) -> ScrollbarDamageState {
+    /// A fixed thumb rect used by states that do not care about its position.
+    fn thumb_at(top: f32) -> egui::Rect {
+        egui::Rect::from_min_max(egui::pos2(90.0, top), egui::pos2(96.0, top + 20.0))
+    }
+
+    /// Test-only shorthand for building a [`ScrollbarDamageState`]. A rendered
+    /// state gets a fixed thumb so existing cases keep the thumb constant.
+    fn state(rendered: bool, effectively_hovered: bool) -> ScrollbarDamageState {
         ScrollbarDamageState {
             rendered,
             effectively_hovered,
+            thumb: rendered.then(|| thumb_at(10.0)),
         }
+    }
+
+    /// Test-only: a rendered, unhovered state with the thumb at `top`.
+    fn state_with_thumb(top: f32) -> ScrollbarDamageState {
+        ScrollbarDamageState {
+            rendered: true,
+            effectively_hovered: false,
+            thumb: Some(thumb_at(top)),
+        }
+    }
+
+    #[test]
+    fn thumb_moved_with_same_visibility_and_hover_forces_damage() {
+        assert!(scrollbar_damage_decision(
+            state_with_thumb(40.0),
+            state_with_thumb(10.0)
+        ));
+    }
+
+    #[test]
+    fn identical_thumb_no_damage() {
+        assert!(!scrollbar_damage_decision(
+            state_with_thumb(10.0),
+            state_with_thumb(10.0)
+        ));
+    }
+
+    #[test]
+    fn not_rendered_both_frames_ignores_thumb() {
+        let hidden_a = ScrollbarDamageState {
+            rendered: false,
+            effectively_hovered: false,
+            thumb: Some(thumb_at(10.0)),
+        };
+        let hidden_b = ScrollbarDamageState {
+            rendered: false,
+            effectively_hovered: false,
+            thumb: Some(thumb_at(70.0)),
+        };
+        assert!(!scrollbar_damage_decision(hidden_a, hidden_b));
+    }
+
+    /// Run `handle_scrollbar` once in a fresh context and return the painted
+    /// thumb rect.
+    fn thumb_for(scroll_offset: usize, max_scroll_offset: usize) -> Option<egui::Rect> {
+        let ctx = egui::Context::default();
+        let mut thumb = None;
+        let output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let mut dragging = false;
+            thumb =
+                handle_scrollbar(scroll_offset, max_scroll_offset, ui, &mut dragging).thumb_rect;
+        });
+        output.drop_without_applying_deltas();
+        thumb
+    }
+
+    #[test]
+    fn growing_scrollback_at_a_held_offset_moves_the_thumb() {
+        // A view held on the same rows while output arrives: the offset and
+        // the maximum grow together, so the thumb changes though the rows
+        // do not.
+        let before = thumb_for(50, 100);
+        let after = thumb_for(60, 200);
+        assert!(before.is_some() && after.is_some());
+        assert_ne!(before, after, "thumb must differ so the repaint fires");
     }
 
     #[test]
