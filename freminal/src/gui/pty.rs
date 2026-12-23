@@ -135,6 +135,10 @@ pub(crate) fn forward_command_events(
 /// At the reader thread's 4096-byte read buffer, 64 chunks is ~256 KiB of
 /// output per batch — comfortably more than any single interactive redraw,
 /// while bounding worst-case input-handling latency to one batch of parses.
+///
+/// The channel the batch is drained from holds `PTY_READ_QUEUE_CAPACITY` (256)
+/// reads, just under four batches of 65 (the read waited for plus these 64),
+/// so a full batch is always available without waiting for the reader.
 const MAX_PTY_READ_BATCH: usize = 64;
 
 /// The channel carrying `ExtractSelection` replies to the GUI.
@@ -703,7 +707,11 @@ fn run_paced_retry(
 /// While a file-transfer packet is partly applied, or an image-file request
 /// waits for the user, the loop does not read the program's output (it would
 /// only be kept back), so the pump's next step and the GUI's input are served
-/// first; `idle` is a receiver that never yields.
+/// first; `idle` is a receiver that never yields. Not receiving is what
+/// stalls the program: the reader thread's channel is bounded, so it fills, the
+/// reader blocks in `send`, the kernel's buffer fills and the program blocks in
+/// `write`. The pane's close must therefore drop `reads` (it is dropped when
+/// the consumer thread ends), which is what ends a reader blocked that way.
 fn read_arm_for<'a>(
     emulator: &TerminalEmulator,
     reads: &'a Receiver<PtyRead>,
@@ -8262,5 +8270,89 @@ mod tests {
             visible_text(&snap).contains("hidden"),
             "the earlier output is still on screen"
         );
+    }
+
+    /// Run `script` as a pane's program under the production consumer (the
+    /// real reader thread, the real consumer loop, a snapshot per batch) and
+    /// return the wall time from spawn until the pane reports its end, which is
+    /// after the output has been read and parsed.
+    #[cfg(unix)]
+    fn flood_wall_time(script: &str) -> std::time::Duration {
+        let command = [
+            String::from("/bin/sh"),
+            String::from("-c"),
+            script.to_owned(),
+        ];
+        let cwd = std::env::temp_dir();
+        let args = <Args as clap::Parser>::parse_from(["freminal"]);
+        let started = std::time::Instant::now();
+        let channels = spawn_pty_tab(
+            &args,
+            10_000,
+            PtyTabInitialState {
+                theme: &freminal_common::themes::CATPPUCCIN_MOCHA,
+                auto_detect_urls: false,
+                cursor_style: freminal_common::cursor::CursorVisualStyle::default(),
+                host_capabilities: HostCapabilities::default(),
+                file_transfer_password: None,
+                color_scheme: ColorScheme::Dark,
+            },
+            &Arc::new(OnceLock::new()),
+            SpawnSize {
+                terminal: FreminalTerminalSize {
+                    width: 124,
+                    height: 31,
+                    pixel_width: 124 * 7,
+                    pixel_height: 31 * 15,
+                },
+                cell_px: (7, 15),
+            },
+            PtyTabConfig {
+                spawn: PaneSpawnChoice {
+                    program: PaneProgram::Command(&command),
+                    exit_policy: PaneExitPolicy::Close,
+                },
+                cwd: Some(&cwd),
+                shell_override: None,
+                extra_env: None,
+                recording_swap: RecordingSwap::default(),
+                recording_pane_id: 0,
+                term_program: TermProgramEnv::Omit,
+                sudo_terminfo: SudoTerminfo::Unchanged,
+                term: TermName::default(),
+            },
+        )
+        .expect("spawn a PTY child");
+        let death = channels
+            .pty_dead_rx
+            .recv_timeout(std::time::Duration::from_secs(300))
+            .expect("the pane ends once its output is parsed");
+        let elapsed = started.elapsed();
+        assert_eq!(death, PaneDeath::Closed);
+        elapsed
+    }
+
+    /// End-to-end flood: `seq 1 3000000` through a real PTY child, the real
+    /// reader thread and the production consumer loop, with no window. Prints
+    /// `flood_wall_ms=<n>`. It is the gate for the PTY read channel (its size
+    /// and its `send`), measured in alternation against a base build on a quiet
+    /// machine. Run with
+    /// `cargo test --release -p freminal -- --ignored --nocapture flood_seq`.
+    #[cfg(unix)]
+    #[test]
+    #[ignore = "a timing measurement; run by hand"]
+    fn flood_seq() {
+        let elapsed = flood_wall_time("seq 1 3000000");
+        println!("flood_wall_ms={}", elapsed.as_millis());
+    }
+
+    /// End-to-end flood of 64 MiB of one letter with no line breaks. Prints
+    /// `flood_wall_ms=<n>`. Run like `flood_seq`, with the filter `flood_zeros`.
+    #[cfg(unix)]
+    #[test]
+    #[ignore = "a timing measurement; run by hand"]
+    fn flood_zeros() {
+        let elapsed = flood_wall_time("head -c 67108864 /dev/zero | tr '\\0' 'a'");
+        println!("flood_wall_ms={}", elapsed.as_millis());
     }
 }

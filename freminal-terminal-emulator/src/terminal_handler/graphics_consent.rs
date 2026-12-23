@@ -12,8 +12,13 @@
 //! after the command is parsed until the answer arrives. The command then runs
 //! at its stream position, with the cursor as it stands after any resize that
 //! happened while it waited, and the output behind it follows in order, so
-//! replies to later queries stay in order too. The PTY thread never blocks: the
-//! hold only stops the consumer from reading further output.
+//! replies to later queries stay in order too. The PTY consumer thread never
+//! blocks: the hold only stops it from receiving further output. The reader
+//! thread's channel to it is bounded, so the output waits there, then in the
+//! kernel's terminal buffer, and the program blocks in `write` until the
+//! request is settled (see `PTY_READ_QUEUE_CAPACITY`). A request therefore costs
+//! a bounded amount of memory however much the program writes, and the program
+//! is stalled for as long as the request waits (at most the 30 s wait).
 //!
 //! The state is per pane. A hold means at most one request can wait at a time,
 //! because nothing after the waiting command is parsed.
