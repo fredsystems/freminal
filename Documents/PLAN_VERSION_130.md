@@ -127,6 +127,7 @@ re-decomposed at activation.
 | 241 | Clipboard Fuzz Oracle False Positive        | v0.13.4   | S     | Complete    | 195; Lane F                        |
 | 225 | Transparent Background Colours              | v0.13.4   | M     | Stub        | 144; Lane C, after 144             |
 | 234 | Finish Recordings on Fatal Exits            | v0.13.4   | S     | Stub        | 210                                |
+| 228 | Lib-Only Cross-Platform Check               | v0.13.4   | S     | Stub        | 201 (201.C25, 201.C26)             |
 | 242 | Typos Gate Clean on main                    | v0.13.4   | S     | Complete    | None; Lane F                       |
 
 **Numbering.** Task numbers here are **allocation order, not execution order**, following the

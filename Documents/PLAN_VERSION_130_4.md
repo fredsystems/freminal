@@ -149,6 +149,7 @@ Why each lane is ordered as it is:
 | 241 | Clipboard Fuzz Oracle False Positive      | v0.13.4   | S     | Complete    | 195; Lane F                        |
 | 225 | Transparent Background Colours            | v0.13.4   | M     | Stub        | 144; Lane C, after 144             |
 | 234 | Finish Recordings on Fatal Exits          | v0.13.4   | S     | Stub        | 210                                |
+| 228 | Lib-Only Cross-Platform Check             | v0.13.4   | S     | Stub        | 201 (201.C25, 201.C26)             |
 | 242 | Typos Gate Clean on main                  | v0.13.4   | S     | Complete    | None; Lane F                       |
 
 ---
@@ -5245,11 +5246,11 @@ Findings from CodeRabbit on PR #710 (`4e92d654`):
       does off Linux.
     - Add a line to the `freminal-windows-crosscheck` skill saying that the lib-only pass
       catches test-only items reached from non-test lib code, which `--all-targets` hides.
-    - That is an xtask change and a skill change, both outside this task, so it needs a home
-      from the orchestrator. Task 228 (one of this task's reserved numbers) is proposed.
+    - That is an xtask change and a skill change, both outside this task. Scheduled to
+      Task 228 (stub below), confirmed by the orchestrator.
     - Its clippy form (`-D warnings`) would at first fail on 201.C26.
-- **201.C26 (pre-existing; scheduled with 201.C25's check).** The same lib-only Windows build
-  warns that `UNKNOWN_SIZE_BLOCK_SIZE` and `default_block_size` in
+- **201.C26 (pre-existing; scheduled to Task 228 with 201.C25's check).** The same lib-only
+  Windows build warns that `UNKNOWN_SIZE_BLOCK_SIZE` and `default_block_size` in
   `freminal-terminal-emulator/src/terminal_handler/file_transfer/rsync.rs` are never used.
   - Something gates their only callers off on Windows (or reaches them only through
     `test-utils`).
@@ -10423,6 +10424,63 @@ recording toggle still shows recording on, and nothing appears on screen.
 
 **Depends on.** Task 210 (`finish_recordings`, `flush_active_recordings`). Small, and a
 user-visible fix, so it needs a changelog fragment.
+
+Decomposed at activation.
+
+---
+
+## Task 228 — Lib-Only Cross-Platform Check (stub, v0.13.4)
+
+**Goal.** A test-only item reached from non-test library code is caught on the developer's
+machine, before the release package build in CI.
+
+**Evidence (cleanup entries 201.C25, 201.C26).** PR #710's macOS Nix package build failed. The
+`freminal` lib called `PlainSink::nowhere`, which exists outside `freminal-notify`'s
+`test-utils` only on Linux and the BSDs. Nothing local caught it:
+
+- `cargo xtask check-windows` runs clippy with `--all-targets`, which turns on the
+  dev-dependency features (`test-utils`) for the lib.
+- `cargo xtask check-macos` excludes `freminal` and `freminal-notify`, because
+  `mac-notification-sys` needs the Apple SDK.
+- The Windows CI job builds tests.
+
+A lib-only check of `freminal` for `x86_64-pc-windows-gnu` reproduced the error. Today the
+only gate that combines `test-utils` with a platform condition (`PlainSink::nowhere`) excludes
+macOS and Windows alike. So that Windows pass also stands in for macOS, until a gate tells them
+apart.
+
+**Scope.**
+
+1. **A lib-only pass in `check-windows`.**
+   - Add a second pass to `cargo xtask check-windows`: clippy on the workspace's library
+     targets only (`--lib`, not `--all-targets`) for `x86_64-pc-windows-gnu`, through the
+     same cross cargo, with `-D warnings`.
+   - Without test targets in the build, dev-dependency features stay off, as in a release
+     package.
+   - Decide at activation whether it is `--workspace --lib` or `-p freminal --lib` (the
+     package CI builds), and whether a matching pass belongs in CI.
+   - Update `check_windows`'s doc comment and the `agents.md` command table.
+2. **The `rsync.rs` dead items (201.C26).**
+   - That build warns that `UNKNOWN_SIZE_BLOCK_SIZE` and `default_block_size` in
+     `freminal-terminal-emulator/src/terminal_handler/file_transfer/rsync.rs` are never used.
+   - Find why no Windows non-test caller reaches them. Gate them with their callers, or
+     remove them if they are dead everywhere outside tests. No `#[allow(dead_code)]`.
+   - This must land before or with item 1, or the new pass fails at once.
+3. **Skill line, for the maintainer to apply** (lanes do not edit skills). Proposed addition
+   to `freminal-windows-crosscheck`, under what the gate catches:
+
+   > `check-windows` also runs a lib-only pass with dev-dependency features off, the way a
+   > release package builds. It catches non-test library code that reaches an item that
+   > exists only under a crate's `test-utils` feature or under `cfg(test)` on some
+   > platforms, which the `--all-targets` pass hides because test targets turn those
+   > features on. It is also the only local check of `freminal`'s library code with
+   > non-Linux cfgs, since `check-macos` excludes `freminal`.
+
+**Out of scope.** Building `freminal-notify` or `freminal` for macOS from Linux (that needs the
+Apple SDK).
+
+**Depends on.** Task 201 (201.C25 found it). Small; no user-visible change, so no changelog
+fragment.
 
 Decomposed at activation.
 
