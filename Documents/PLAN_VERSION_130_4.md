@@ -2172,21 +2172,124 @@ differs from the specification.
   record clears or the user looks, because plain notifications are untracked (part of B.48).
   (b) Withdraw toasts only.
 
-**Provisional subtasks (fixed after the rulings).**
+**Rulings (2026-12-22, maintainer, relayed by the orchestrator).** R201.1–R201.10: option (a)
+each, exactly as written above. Click to focus and withdrawal (R201.9, R201.10) are
+`FUTURE_PLANS.md` B.48. The orchestrator added three points:
 
-| #     | Subtask                                                                               | Status  |
-| ----- | ------------------------------------------------------------------------------------- | ------- |
-| 201.1 | Config keys, wiring, Settings rows, home-manager, `config_example.toml`, fuzz dict    | Pending |
-| 201.2 | Badge icon per `kind`: `ChromeIcon::Shield`, `icon()`, overflow-menu width probe      | Pending |
-| 201.3 | Transition tracker on `ViewState`: per-`id` last state, rate limit, unit tests        | Pending |
-| 201.4 | Trigger in the frame drain and the frameless pass: routing, text, urgency hint, tests | Pending |
-| 201.5 | Docs: kitty reference, `docs/`, `docs/vt`, changelog, design decisions, test script   | Pending |
+- **R201.11 — Badges on panes that are not active.** The tab badge (and the overflow-menu entry)
+  shows the most urgent record across **every** pane of the tab, each pane filtered by its own
+  acknowledgement. Within a tab, ties go to the active pane, then tree order. The tooltip
+  describes the winning record. Acknowledgement itself is unchanged: switching to a tab still
+  acknowledges only its active pane, so a `done` record in a split neighbour shows until that
+  pane is focused or typed in.
+- **No `config_reference` rows.** Task 209 is not merged, so the four new keys carry no
+  Settings-location or "since" data. Task 209 adds them (R202.1 a).
+- **R201.5, made precise (lead).** "`blocked` replaces a dropped `done` or `error`" means that
+  when one look at a pane finds several transitions (several records changed between two
+  passes), only one may fire. The order is `blocked` > `error` > `done`, then the newest
+  `updated`. Every other transition in that look is dropped. A transition inside a pane's 10 s
+  window is dropped whatever its state. A dropped transition is never replayed.
 
-Fuzzing: no parser, emulator or snapshot change is planned. The trigger is GUI-only and no fuzz
-target reaches the GUI, so the recorded decision is expected to be "no target change", with
-hermetic unit tests on the tracker instead (confirmed at 201.4). Performance: `Cell`, `Row` and
-the snapshot are untouched. The per-frame cost is one `Arc` pointer comparison per pane.
-Callgrind IDs are named at 201.4.
+**Subtasks.**
+
+| #     | Subtask                                                                                   | Status  |
+| ----- | ----------------------------------------------------------------------------------------- | ------- |
+| 201.1 | Config: four keys through the full `freminal-config-options` checklist                    | Pending |
+| 201.2 | Badges: icon per `kind` (`ChromeIcon::Shield`), most urgent over every pane, width probe  | Pending |
+| 201.3 | `ProgramStatusWatch`: per-pane transition tracker, rate limit, notice text (pure, tested) | Pending |
+| 201.4 | Trigger: drain over every pane in the frame and the frameless pass, routing, urgency hint | Pending |
+| 201.5 | Docs: kitty reference, `docs/`, `docs/vt`, changelog, design decisions, test script       | Pending |
+
+- **201.1** — Scope: `freminal-common/src/config.rs`, `freminal/src/gui/settings.rs`,
+  `freminal/src/gui/settings_dispatch.rs` (only if a row needs an action),
+  `nix/home-manager-module.nix`, `config_example.toml`, `fuzz/dict/config_toml.dict`.
+  - In `NotificationsConfig`, add `routing_program_blocked`, `routing_program_done` and
+    `routing_program_error` (`NotificationRouting`; defaults `SystemWhenUnfocused`,
+    `Disabled`, `SystemWhenUnfocused`).
+  - Add `program_status_attention: ProgramStatusUrgency`, a new enum `{ Blocked, BlockedOrError,
+    Off }` serialised `"blocked"` / `"blocked_or_error"` / `"off"`, default `Blocked`. It has
+    the schema derive and a doc comment on every variant. Each field's doc comment is written
+    for users and says that the routing keys obey `enabled` and the attention key does not.
+  - Settings: three rows in the Routing section ("Program blocked", "Program done", "Program
+    failed") and a combo box "Window attention for programs".
+  - home-manager: the inherit list and four `mkOption`s.
+  - Deliverable: round-trip and default tests, an enum serialisation test, the schema
+    description tests, and a `load_config` test that sets each key.
+- **201.2** — Scope: `freminal/src/gui/icons.rs`, `freminal/src/gui/program_status_badge.rs`,
+  `freminal/src/gui/chrome_damage.rs` (`TabBarSample::program_status_of*`, tooltip),
+  `freminal/src/gui/menu.rs` (only the call sites of those), `freminal/src/gui/tab_strip_layout.rs`
+  (the width probe and its guard test).
+  - Add `ChromeIcon::Shield` (`f132`). `icon()` maps `Blocked` by kind: `Question` → `Question`,
+    `Permission` → `Shield`, `Auth` → `Lock`, none → `Hand`.
+  - Make the tab's badge and tooltip the most urgent over all its panes (R201.11).
+  - Deliverable: an icon-per-kind test, a test that a split neighbour's `blocked` record badges
+    the tab and its tooltip, a test that the active pane wins a tie, a test that an
+    acknowledged neighbour `done` shows until that pane is acknowledged, and the probe with
+    `Shield` and `Lock` (the measured widths are updated if they move).
+- **201.3** — Scope: a new `freminal/src/gui/program_status_watch.rs`, with its `mod` line in
+  `freminal/src/gui/mod.rs` and a field on `ViewState` (`view_state.rs`). This is pure logic
+  with no egui. `ProgramStatusWatch` holds, per pane:
+  - the last `Arc<[ProgramStatusEntry]>` it looked at (an unchanged `Arc` costs one pointer
+    comparison);
+  - the last state class per record `id` (`Blocked(Option<BlockedKind>)`, `Done`, `Error`,
+    `Other`);
+  - the `Instant` of the last fire.
+
+  `observe(&mut self, entries, Looking::{Yes, No}, now) -> Option<ProgramStatusNotice>` applies
+  R201.4 and R201.5 (precise form above) with a named `PROGRAM_STATUS_NOTIFY_INTERVAL` of 10 s.
+  The notice carries the state, the kind, the resolved app and the sanitised title and message.
+  `ProgramStatusNotice::summary()` and `body(tab, pane)` produce the R201.7 text: the title and
+  message cut to 200 characters at a grapheme boundary with "…", then `In tab N, pane M`.
+
+  Deliverable: unit tests for each transition and non-transition (repeat in the same state, a
+  new `msg`, a kind change, from absent, a clear, looking-then-not), the 10 s boundary (at 10 s
+  and one tick before), the in-look priority (`blocked` replaces `done` / `error`), sanitising
+  and the length cut.
+- **201.4** — Scope: `freminal/src/gui/program_status_watch.rs` (the drain function),
+  `freminal/src/gui/frame_drain.rs` (making `osc99_pane_state` reusable),
+  `freminal/src/gui/app_impl.rs` (`update()` and `run_frameless_pass`),
+  `freminal/src/gui/notifications.rs`,
+  `freminal-common/src/buffer_states/window_manipulation.rs` (`NotificationKind` gains
+  `ProgramBlocked`, `ProgramDone` and `ProgramError`), the exhaustive matches that variant
+  forces, and the `window_bench` seam plus `freminal/benches/render_loop_bench.rs`.
+  - `drain_program_status_attention(tabs, window_focus, window_minimized, &NotificationsConfig,
+    now, toasts, system_notifications) -> ProgramStatusAttentionRequest::{Request, None}` runs
+    over every pane of every tab. It computes `Looking` from `Osc99PaneState` (looking = the pane
+    has keyboard focus, per R201.1) and routes each notice through `NotificationRouter::route`
+    with the new kinds.
+    - Routing: blocked → `routing_program_blocked`, done → `routing_program_done`, error →
+      `routing_program_error`.
+    - Toast kind: blocked → warning, error → error, done → info.
+    - System urgency: `Critical` for error, `Normal` otherwise.
+    - The function returns `Request` when a fired notice matches `program_status_attention` and
+      the window is unfocused or minimised.
+  - In `update()`, it runs after the frame's window-command drain, with that drain's facts, and
+    a `Request` becomes `RequestUserAttention(Informational)`.
+  - In `run_frameless_pass`, it runs after the command-finished drain, with the pass's focus and
+    minimised state, and a `Request` goes to `host.request_user_attention`.
+  - Deliverable:
+    - tests: a window whose frames are withheld (Wayland, hidden workspace) fires through
+      `run_frameless_pass` (system sink and attention recorded); a split neighbour in a focused
+      window counts as not looking (a toast, with focused routing); the focused pane does not
+      fire; repeated same-state reports do not fire; `blocked` replaces a dropped `done` /
+      `error`; `enabled = false` routes nothing but still raises the hint; `off` raises none;
+      the shared 10 s limit covers the hint.
+    - a bench ID `damage_decision/program_status_watch_steady` over the `DrainFixture` panes.
+- **201.5** — Scope: `Documents/KITTY_PROTOCOL_REFERENCE.md` (program status: presentation,
+  limits, differences), `docs/` (the notifications and kitty-protocol pages),
+  `docs/vt/sequences/osc/` (the OSC 7501 entry), `changelog.d/program-status-attention.toml`,
+  `Documents/DESIGN_DECISIONS.md` (Task 186's program-status section), `test-scripts/` (an
+  OSC 7501 exerciser if none exists, or the existing one extended). Deliverable:
+  `lint-markdown`, `vt check`, `changelog check` and `site-data` pass.
+
+**Fuzzing decision (to confirm at 201.4).** No parser, emulator or snapshot change. The tracker
+is GUI-only and reads already-capped snapshot data, and no fuzz target reaches the GUI, so
+there is no target change. The tracker gets exhaustive hermetic unit tests instead.
+
+**Performance.** `Cell`, `Row` and the snapshot are untouched. Benches to run against `main` (the
+orchestrator's callgrind gate): `tab_bar` (`few_tabs/4`, `overflow/40`, `long_titles/8`),
+`damage_decision` (`stage_chrome_steady_frame`, `drain_window_commands_steady`, and the new
+`program_status_watch_steady`).
 
 ---
 
