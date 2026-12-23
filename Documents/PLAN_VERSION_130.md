@@ -123,7 +123,7 @@ re-decomposed at activation.
 | 218 | Shell Tests Isolated From the Host's /etc   | v0.13.4   | S     | Complete    | 145; Lane F, after 217             |
 | 219 | Bash Reads the System Startup Files         | v0.13.4   | M     | Stub        | 218; Lane E, after 181             |
 | 220 | Line-Size Controls With L/R Margins         | v0.13.4   | M     | Stub        | 194; Lane A after 193              |
-| 221 | Triple-Click Selects the Logical Line       | v0.13.4   | M     | Stub        | 203; Lane D, after 203             |
+| 221 | Triple-Click Selects the Logical Line       | v0.13.4   | M     | Complete    | 203; Lane D, after 203             |
 | 241 | Clipboard Fuzz Oracle False Positive        | v0.13.4   | S     | Complete    | 195; Lane F                        |
 | 225 | Transparent Background Colours              | v0.13.4   | M     | Stub        | 144; Lane C, after 144             |
 | 234 | Finish Recordings on Fatal Exits            | v0.13.4   | S     | Stub        | 210                                |

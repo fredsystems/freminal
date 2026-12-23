@@ -25,8 +25,8 @@ use freminal_common::buffer_states::{
     row_number::RowNumber, tchar::TChar,
 };
 use freminal_terminal_emulator::{
-    AnimationControl, AnimationRunMode, InlineImage, ReflowGeneration,
-    io::{SearchCorpus, SelectionShape},
+    AnimationControl, AnimationRunMode, InlineImage, ReflowGeneration, UnitText,
+    io::{SearchCorpus, SelectionShape, SelectionUnitKind, UnitRequestId},
     snapshot::{BufferExtent, ImageKey, TerminalSnapshot},
 };
 use tracing::debug;
@@ -411,8 +411,8 @@ pub struct ImageAnimationTick {
     pub next_due: Option<Duration>,
 }
 
-/// The word or line a double or triple click selected, in reading order
-/// (`start` is not after `end`).
+/// The unit (a word or a line) a double or triple click selected, in reading
+/// order (`start` is not after `end`).
 ///
 /// A drag that follows the click keeps this unit whole and extends the
 /// selection from whichever edge is on the far side of the pointer, so
@@ -423,6 +423,71 @@ pub struct SelectionUnit {
     pub start: LogicalCell,
     /// The unit's last cell.
     pub end: LogicalCell,
+    /// Whether the unit holds text. A unit that does stays selected on
+    /// release even when it is one cell; one that does not collapses, as an
+    /// empty click does.
+    pub text: UnitText,
+}
+
+/// Which side of the clicked unit a drag's moving edge is on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UnitSide {
+    /// The pointer is above (before) the unit.
+    Before,
+    /// The pointer is below (after) the unit.
+    After,
+}
+
+/// A request for the whole unit (a word or a line) a double or triple click
+/// selected, sent because the unit reaches past the snapshot window, and not
+/// yet answered.
+///
+/// It lives on the [`SelectionState`] it would widen, so every path that
+/// drops or replaces the selection drops the request, and an answer to a
+/// request that is no longer pending is ignored.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PendingUnit {
+    /// The id the answer in a snapshot must carry.
+    pub request: UnitRequestId,
+}
+
+/// Where the widening of a drag's moving edge stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EdgeState {
+    /// Asked for; the answer must carry this id.
+    Pending(UnitRequestId),
+    /// Answered: the edge's cell, in the reflow generation of the
+    /// [`EdgeWidening`] that holds it.
+    Resolved(LogicalCell),
+    /// Answered that nothing is there (the unit's rows are gone), or with
+    /// cells a reflow dropped. The edge keeps what the window shows, and a
+    /// move over the same unit does not ask again.
+    Failed,
+}
+
+/// The widening of a drag's moving edge over a unit (a line or a word) that
+/// reaches past the snapshot window, kept for the unit it was asked for.
+///
+/// It is independent of [`PendingUnit`]: the clicked unit and the unit under
+/// the pointer are different questions, each with its own answer. A move that
+/// stays on the same unit and side asks nothing new and keeps a resolved edge,
+/// so the edge neither floods the PTY thread with requests nor snaps back to
+/// the part of the unit inside the window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EdgeWidening {
+    /// The cell that names the unit the edge was asked for: the first cell
+    /// of the unit's part inside the window for [`UnitSide::Before`], its last
+    /// cell for [`UnitSide::After`]. Every row of one unit has the same key.
+    pub key: LogicalCell,
+    /// Whether a line or a word was asked for.
+    pub kind: SelectionUnitKind,
+    /// Which side of the clicked unit the edge is on.
+    pub side: UnitSide,
+    /// The reflow generation `key` and a resolved edge are numbered in. After
+    /// a reflow the row names other text, so a new request is made.
+    pub reflow: ReflowGeneration,
+    /// Whether the answer is still awaited.
+    pub state: EdgeState,
 }
 
 /// Tracks an in-progress or completed text selection.
@@ -432,7 +497,10 @@ pub struct SelectionUnit {
 /// fixed; the end moves with the pointer.
 ///
 /// The selection is "active" when a drag is in progress (`is_selecting`), and
-/// "present" when anchor != end (i.e. something is highlighted).
+/// "present" ([`Self::has_selection`]) when anchor != end, or when anchor ==
+/// end on a double or triple click's unit that holds text (a one-letter word,
+/// a lone delimiter, a line of one character). A plain click on one cell, or a
+/// unit of blanks, is not a selection.
 ///
 /// Endpoints are [`LogicalCell`]s (stable row numbers), so a selection stays
 /// attached to its text while scrollback rows are evicted. Use
@@ -457,10 +525,21 @@ pub struct SelectionState {
     /// wrapping across rows).  [`SelectionShape::Block`] (Alt+drag) highlights
     /// every row in the range between the same two column boundaries.
     pub shape: SelectionShape,
-    /// The word or line a double or triple click selected, kept whole while
+    /// The unit a double or triple click selected, kept whole while
     /// the selection is dragged. `None` for a single-click selection, Select
     /// All, and anything not made by a multi-click.
     pub unit: Option<SelectionUnit>,
+    /// The request for the rest of the clicked unit, if the unit reaches past
+    /// the snapshot window and the answer has not come.
+    pub pending_unit: Option<PendingUnit>,
+    /// The widening of the edge a drag is moving over a unit that reaches past
+    /// the snapshot window.
+    pub edge_widening: Option<EdgeWidening>,
+
+    /// Whether an answer widened this selection after it was offered to
+    /// PRIMARY, so it is owed another offer. It belongs to the selection:
+    /// clearing or replacing the selection drops it.
+    pub primary_offer: PrimaryOffer,
 }
 
 impl SelectionState {
@@ -563,6 +642,8 @@ impl SelectionState {
         ));
         self.is_selecting = false;
         self.unit = None;
+        self.pending_unit = None;
+        self.edge_widening = None;
     }
 
     /// Apply the eviction rules against `snap`'s buffer.
@@ -646,13 +727,20 @@ impl SelectionState {
         self.is_selecting = false;
         self.shape = SelectionShape::Linear;
         self.unit = None;
+        self.pending_unit = None;
+        self.edge_widening = None;
+        self.primary_offer = PrimaryOffer::Settled;
     }
 
-    /// Returns `true` if there is a visible selection (anchor and end differ).
+    /// Returns `true` if there is a visible selection: the anchor and end
+    /// differ, or they are one cell that a double or triple click selected as
+    /// a unit holding text (a one-letter word, a lone delimiter).
     #[must_use]
     pub fn has_selection(&self) -> bool {
         match (self.anchor, self.end) {
-            (Some(a), Some(e)) => a != e,
+            (Some(a), Some(e)) => {
+                a != e || self.unit.is_some_and(|unit| unit.text == UnitText::Present)
+            }
             _ => false,
         }
     }
@@ -666,7 +754,9 @@ impl SelectionState {
     /// (`anchor != end`) is kept as a completed selection so the user can
     /// still copy it, or clear it with the next click; a drag that never
     /// moved past its starting cell (`anchor == end`, or either endpoint is
-    /// still unset) is fully cleared so nothing is left stranded.
+    /// still unset) is fully cleared so nothing is left stranded. A unit
+    /// whose answer is still awaited is kept, as a normal release keeps it:
+    /// the text it holds is not yet known.
     ///
     /// Without this, force-clearing only `is_selecting` (e.g. when a modal
     /// opens mid-drag, the scrollbar starts being dragged, or a drag's
@@ -676,7 +766,7 @@ impl SelectionState {
     /// the "clear existing selection, don't start a new drag" branch,
     /// which feels like the selection state machine is stuck.
     pub fn finalize_interrupted_drag(&mut self) {
-        if self.has_selection() {
+        if self.has_selection() || self.pending_unit.is_some() {
             self.is_selecting = false;
         } else {
             self.clear();
@@ -1673,6 +1763,24 @@ pub struct ViewState {
     /// reached here. Copy requests are tagged with it so the PTY thread
     /// translates the rows through anything newer.
     pub applied_reflow: ReflowGeneration,
+
+    /// The id the next [`InputEvent::ResolveSelectionUnit`] request takes.
+    ///
+    /// One counter per pane that only moves forward, so a selection that is
+    /// cleared and remade never reuses the id of a request still in flight.
+    ///
+    /// [`InputEvent::ResolveSelectionUnit`]: freminal_terminal_emulator::io::InputEvent::ResolveSelectionUnit
+    next_unit_request: UnitRequestId,
+}
+
+/// Whether a settled selection that grew still has to be offered to PRIMARY.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum PrimaryOffer {
+    /// Nothing is owed.
+    #[default]
+    Settled,
+    /// The selection changed after it settled and should be offered again.
+    Owed,
 }
 
 impl Default for ViewState {
@@ -1716,6 +1824,7 @@ impl Default for ViewState {
             selection_committed_this_frame: false,
             copy_request: CopyTracker::default(),
             applied_reflow: ReflowGeneration::ZERO,
+            next_unit_request: UnitRequestId::FIRST,
         }
     }
 }
@@ -1726,6 +1835,13 @@ impl ViewState {
     #[must_use]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// The id for a new unit request: never one this pane handed out before.
+    pub const fn issue_unit_request(&mut self) -> UnitRequestId {
+        let id = self.next_unit_request;
+        self.next_unit_request = id.next();
+        id
     }
 
     // ── Resize debounce ───────────────────────────────────────────────
@@ -2216,20 +2332,6 @@ fn next_gapful_frame(img: &InlineImage, from: u32, frame_count: u32) -> Option<F
         })
 }
 
-/// Returns `true` if `tc` is a word character for selection purposes.
-///
-/// Word characters are ASCII alphanumerics, `_`, and any non-ASCII Unicode
-/// grapheme (treated conservatively as a word constituent).  Spaces and
-/// newlines are not word characters.
-const fn is_word_char(tc: &TChar) -> bool {
-    match tc {
-        TChar::Ascii(b) => b.is_ascii_alphanumeric() || *b == b'_',
-        // Non-ASCII graphemes (e.g. accented letters, CJK) are word chars.
-        TChar::Utf8(..) | TChar::Cluster(_) => true,
-        TChar::Space | TChar::NewLine => false,
-    }
-}
-
 /// Walk `visible_chars` and collect all displayable cells for `screen_row`.
 ///
 /// Returns a `Vec<(start_display_col, column_span, TChar)>` for each
@@ -2247,23 +2349,45 @@ fn collect_row_cells(
     visible_widths: &[u8],
     screen_row: usize,
 ) -> Vec<(usize, usize, TChar)> {
+    collect_row_cells_at(visible_chars, visible_widths, &[], screen_row)
+}
+
+/// [`collect_row_cells`] with the row found through `row_offsets`, the
+/// snapshot's flat index of each row's first entry, instead of a scan from the
+/// start of `visible_chars`.
+///
+/// The cost is the row's own length, whichever row it is. An empty
+/// `row_offsets` (a snapshot built without them) falls back to the scan; a row
+/// the table does not name yields no cells.
+pub(crate) fn collect_row_cells_at(
+    visible_chars: &[TChar],
+    visible_widths: &[u8],
+    row_offsets: &[usize],
+    screen_row: usize,
+) -> Vec<(usize, usize, TChar)> {
     debug_assert_eq!(
         visible_chars.len(),
         visible_widths.len(),
         "visible_widths must be parallel to visible_chars"
     );
-    let mut current_row: usize = 0;
     let mut idx: usize = 0;
-
-    // Advance past all preceding rows.
-    while current_row < screen_row {
-        if idx >= visible_chars.len() {
-            return Vec::new();
+    if row_offsets.is_empty() {
+        // Advance past all preceding rows.
+        let mut current_row: usize = 0;
+        while current_row < screen_row {
+            if idx >= visible_chars.len() {
+                return Vec::new();
+            }
+            if matches!(visible_chars[idx], TChar::NewLine) {
+                current_row += 1;
+            }
+            idx += 1;
         }
-        if matches!(visible_chars[idx], TChar::NewLine) {
-            current_row += 1;
+    } else {
+        match row_offsets.get(screen_row) {
+            Some(&start) if start <= visible_chars.len() => idx = start,
+            _ => return Vec::new(),
         }
-        idx += 1;
     }
 
     // Collect cells for this row until the next NewLine or end of slice.
@@ -2284,80 +2408,6 @@ fn collect_row_cells(
         idx += 1;
     }
     cells
-}
-
-/// Find the display-column boundaries of the word that contains `col` in
-/// `screen_row` of `visible_chars`.
-///
-/// `visible_chars` is the flat terminal character buffer (from
-/// `TerminalSnapshot::visible_chars`), using `TChar::NewLine` as a row
-/// separator, and `visible_widths` its parallel column spans (from
-/// `TerminalSnapshot::visible_widths`).  `screen_row` is **screen-relative**
-/// (0 = first visible row).
-///
-/// Word characters are defined by [`is_word_char`]: ASCII alphanumerics, `_`,
-/// and non-ASCII Unicode graphemes.
-///
-/// Returns `(start_col, end_col)` as **inclusive** display-column indices for
-/// the word boundaries.  If `col` falls on a non-word character, only that
-/// character's span is returned.  If the row has no content, `(col, col)` is
-/// returned.
-pub(crate) fn word_boundaries(
-    visible_chars: &[TChar],
-    visible_widths: &[u8],
-    screen_row: usize,
-    col: usize,
-) -> (usize, usize) {
-    let cells = collect_row_cells(visible_chars, visible_widths, screen_row);
-    if cells.is_empty() {
-        return (col, col);
-    }
-
-    // Find the cell that contains display column `col`.
-    let hit = cells
-        .iter()
-        .position(|&(start, w, _)| col >= start && col < start + w);
-
-    // If `col` is beyond row content, clamp to the last cell and
-    // fall through to the word-expansion logic so we return the full
-    // word span rather than a bare single-cell span.
-    let Some(hit) = hit else {
-        let last = cells.len() - 1;
-        // Re-enter the function logic at the word-expansion step by
-        // treating the last cell as the hit.
-        let hit = last;
-        if !is_word_char(&cells[hit].2) {
-            return (cells[hit].0, cells[hit].0 + cells[hit].1 - 1);
-        }
-        let mut start = hit;
-        while start > 0 && is_word_char(&cells[start - 1].2) {
-            start -= 1;
-        }
-        let mut end = hit;
-        while end + 1 < cells.len() && is_word_char(&cells[end + 1].2) {
-            end += 1;
-        }
-        return (cells[start].0, cells[end].0 + cells[end].1 - 1);
-    };
-
-    if !is_word_char(&cells[hit].2) {
-        // Clicked on a delimiter — select just that cell.
-        return (cells[hit].0, cells[hit].0 + cells[hit].1 - 1);
-    }
-
-    // Expand left while the preceding cell is also a word char.
-    let mut start = hit;
-    while start > 0 && is_word_char(&cells[start - 1].2) {
-        start -= 1;
-    }
-
-    // Expand right while the following cell is also a word char.
-    let mut end = hit;
-    while end + 1 < cells.len() && is_word_char(&cells[end + 1].2) {
-        end += 1;
-    }
-
-    (cells[start].0, cells[end].0 + cells[end].1 - 1)
 }
 
 /// Find the display-column boundaries of the entire visual line at
@@ -2388,7 +2438,6 @@ pub(crate) fn line_boundaries(
 mod tests {
     use super::*;
     use crate::gui::test_support::natural_widths;
-    use freminal_common::buffer_states::cluster_table::ClusterTable;
     use freminal_common::buffer_states::command_block::{CommandBlock, CommandBlockId};
     use freminal_common::buffer_states::ftcs::MarkerKey;
     use freminal_common::buffer_states::row_number::RowNumber;
@@ -2856,7 +2905,7 @@ mod tests {
         assert_eq!(count, 1, "click 2 cells away should reset count");
     }
 
-    // ── word_boundaries tests ─────────────────────────────────────────────
+    // ── Row cells ─────────────────────────────────────────────────────────
 
     fn make_visible(rows: &[&str]) -> Vec<TChar> {
         let mut chars = Vec::new();
@@ -2872,122 +2921,6 @@ mod tests {
     }
 
     #[test]
-    fn word_boundaries_single_word() {
-        // Row: "hello" — clicking anywhere gives (0, 4).
-        let chars = make_visible(&["hello"]);
-        assert_eq!(
-            word_boundaries(&chars, &natural_widths(&chars), 0, 0),
-            (0, 4)
-        );
-        assert_eq!(
-            word_boundaries(&chars, &natural_widths(&chars), 0, 2),
-            (0, 4)
-        );
-        assert_eq!(
-            word_boundaries(&chars, &natural_widths(&chars), 0, 4),
-            (0, 4)
-        );
-    }
-
-    #[test]
-    fn word_boundaries_word_then_space() {
-        // Row: "hi there" — click on 'h'/'i' gives word "hi" (0..1),
-        // click on space gives just the space, click on "there" gives (3..7).
-        let chars = make_visible(&["hi there"]);
-        assert_eq!(
-            word_boundaries(&chars, &natural_widths(&chars), 0, 0),
-            (0, 1)
-        ); // 'h'
-        assert_eq!(
-            word_boundaries(&chars, &natural_widths(&chars), 0, 1),
-            (0, 1)
-        ); // 'i'
-        assert_eq!(
-            word_boundaries(&chars, &natural_widths(&chars), 0, 2),
-            (2, 2)
-        ); // space
-        assert_eq!(
-            word_boundaries(&chars, &natural_widths(&chars), 0, 3),
-            (3, 7)
-        ); // 'there'
-        assert_eq!(
-            word_boundaries(&chars, &natural_widths(&chars), 0, 7),
-            (3, 7)
-        ); // 'e' of 'there'
-    }
-
-    #[test]
-    fn word_boundaries_underscore_included() {
-        // '_' is a word character.
-        let chars = make_visible(&["my_var"]);
-        assert_eq!(
-            word_boundaries(&chars, &natural_widths(&chars), 0, 0),
-            (0, 5)
-        );
-        assert_eq!(
-            word_boundaries(&chars, &natural_widths(&chars), 0, 2),
-            (0, 5)
-        ); // '_'
-        assert_eq!(
-            word_boundaries(&chars, &natural_widths(&chars), 0, 5),
-            (0, 5)
-        );
-    }
-
-    #[test]
-    fn word_boundaries_punctuation_not_word() {
-        // Punctuation breaks the word.  "foo.bar": '.' is not a word char.
-        let chars = make_visible(&["foo.bar"]);
-        assert_eq!(
-            word_boundaries(&chars, &natural_widths(&chars), 0, 0),
-            (0, 2)
-        ); // "foo"
-        assert_eq!(
-            word_boundaries(&chars, &natural_widths(&chars), 0, 3),
-            (3, 3)
-        ); // '.'
-        assert_eq!(
-            word_boundaries(&chars, &natural_widths(&chars), 0, 4),
-            (4, 6)
-        ); // "bar"
-    }
-
-    #[test]
-    fn word_boundaries_second_row() {
-        // Two rows — clicking on row 1.
-        let chars = make_visible(&["abc", "def"]);
-        assert_eq!(
-            word_boundaries(&chars, &natural_widths(&chars), 1, 0),
-            (0, 2)
-        );
-        assert_eq!(
-            word_boundaries(&chars, &natural_widths(&chars), 1, 2),
-            (0, 2)
-        );
-    }
-
-    #[test]
-    fn word_boundaries_empty_row() {
-        // An empty row returns (col, col).
-        let chars = make_visible(&["", "abc"]);
-        assert_eq!(
-            word_boundaries(&chars, &natural_widths(&chars), 0, 0),
-            (0, 0)
-        );
-    }
-
-    #[test]
-    fn word_boundaries_col_beyond_row_clamps() {
-        // `col` beyond row content: should return the last cell's span.
-        let chars = make_visible(&["hi"]);
-        // 'h' at col 0, 'i' at col 1.  col=5 is beyond.
-        assert_eq!(
-            word_boundaries(&chars, &natural_widths(&chars), 0, 5),
-            (0, 1)
-        ); // last cell is 'i' at col 1
-    }
-
-    #[test]
     fn row_cells_follow_stored_widths() {
         // Narrow ASCII entries whose stored spans are 2 and 1: the columns
         // come from the widths, not from the characters.
@@ -2998,11 +2931,35 @@ mod tests {
             cells.iter().map(|c| (c.0, c.1)).collect::<Vec<_>>(),
             vec![(0, 2), (2, 1)]
         );
-        // Column 1 is still the first cell's second column, so the word is
-        // 'xy' and ends at column 2 (it would end at column 1 if the spans
-        // were ignored).
-        assert_eq!(word_boundaries(&chars, &widths, 0, 1), (0, 2));
         assert_eq!(line_boundaries(&chars, &widths, 0), (0, 2));
+    }
+
+    #[test]
+    fn row_cells_at_reads_the_row_the_offsets_name() {
+        // Offsets that do not follow the newline layout show which one is used:
+        // row 1 starts at index 1, not after the first newline.
+        let chars = make_visible(&["ab", "cd"]);
+        let widths: Vec<u8> = vec![1; chars.len()];
+        let cells = collect_row_cells_at(&chars, &widths, &[0, 1], 1);
+        assert_eq!(
+            cells.iter().map(|c| c.0).collect::<Vec<_>>(),
+            vec![0],
+            "the row is `b`, up to the newline"
+        );
+        // A row the offsets do not name, or name past the data, has no cells.
+        assert_eq!(
+            collect_row_cells_at(&chars, &widths, &[0, 3], 2),
+            Vec::new()
+        );
+        assert_eq!(
+            collect_row_cells_at(&chars, &widths, &[0, 99], 1),
+            Vec::new()
+        );
+        // No offsets: the same rows as the scan.
+        assert_eq!(
+            collect_row_cells_at(&chars, &widths, &[], 1),
+            collect_row_cells(&chars, &widths, 1)
+        );
     }
 
     #[test]
@@ -3438,6 +3395,7 @@ mod tests {
             unit: Some(SelectionUnit {
                 start: cell,
                 end: cell,
+                text: UnitText::Present,
             }),
             ..SelectionState::default()
         };
@@ -3459,6 +3417,9 @@ mod tests {
             is_selecting: false,
             shape: SelectionShape::Block,
             unit: None,
+            pending_unit: None,
+            edge_widening: None,
+            primary_offer: PrimaryOffer::Settled,
         };
         sel.clear();
         assert_eq!(
@@ -3486,6 +3447,9 @@ mod tests {
             is_selecting: false,
             shape: SelectionShape::Block,
             unit: None,
+            pending_unit: None,
+            edge_widening: None,
+            primary_offer: PrimaryOffer::Settled,
         };
         assert!(
             sel.has_selection(),
@@ -3508,6 +3472,9 @@ mod tests {
             is_selecting: false,
             shape: SelectionShape::Block,
             unit: None,
+            pending_unit: None,
+            edge_widening: None,
+            primary_offer: PrimaryOffer::Settled,
         };
         let (s, e) = sel.normalised().unwrap();
         assert_eq!(
@@ -3621,6 +3588,9 @@ mod tests {
             is_selecting: false,
             shape: SelectionShape::Linear,
             unit: None,
+            pending_unit: None,
+            edge_widening: None,
+            primary_offer: PrimaryOffer::Settled,
         };
         sel.reconcile(&snap_at_base(103, 10));
         assert_eq!(
@@ -3639,6 +3609,9 @@ mod tests {
             is_selecting: false,
             shape: SelectionShape::Block,
             unit: None,
+            pending_unit: None,
+            edge_widening: None,
+            primary_offer: PrimaryOffer::Settled,
         };
         sel.reconcile(&snap_at_base(103, 10));
         assert_eq!(
@@ -3669,6 +3642,9 @@ mod tests {
             is_selecting: true,
             shape: SelectionShape::Block,
             unit: None,
+            pending_unit: None,
+            edge_widening: None,
+            primary_offer: PrimaryOffer::Settled,
         };
         sel.reconcile(&snap_at_base(110, 10));
         assert_eq!(sel.anchor, None);
@@ -3687,6 +3663,9 @@ mod tests {
             is_selecting: true,
             shape: SelectionShape::Linear,
             unit: None,
+            pending_unit: None,
+            edge_widening: None,
+            primary_offer: PrimaryOffer::Settled,
         };
         sel.reconcile(&snap_at_base(101, 10));
         assert_eq!(sel.anchor, Some(lc(0, 101)));
@@ -3716,6 +3695,9 @@ mod tests {
             is_selecting: true,
             shape: SelectionShape::Block,
             unit: None,
+            pending_unit: None,
+            edge_widening: None,
+            primary_offer: PrimaryOffer::Settled,
         };
         sel.reconcile(&snap_at_base(100, 10));
         assert_eq!(sel.anchor, Some(lc(1, 102)));
@@ -4543,6 +4525,9 @@ mod tests {
             is_selecting: true,
             shape: SelectionShape::Linear,
             unit: None,
+            pending_unit: None,
+            edge_widening: None,
+            primary_offer: PrimaryOffer::Settled,
         };
         sel.finalize_interrupted_drag();
         assert_eq!(
@@ -4582,10 +4567,61 @@ mod tests {
             is_selecting: true,
             shape: SelectionShape::Linear,
             unit: None,
+            pending_unit: None,
+            edge_widening: None,
+            primary_offer: PrimaryOffer::Settled,
         };
         sel.finalize_interrupted_drag();
         assert!(sel.anchor.is_none(), "point selection anchor must clear");
         assert!(sel.end.is_none(), "point selection end must clear");
+        assert!(!sel.is_selecting);
+    }
+
+    /// A one-cell selection made by a double click on a unit with `text`.
+    fn one_cell_unit_selection(text: UnitText) -> SelectionState {
+        let cell = LogicalCell {
+            col: 3,
+            row: RowNumber::new(1),
+        };
+        SelectionState {
+            anchor: Some(cell),
+            end: Some(cell),
+            is_selecting: true,
+            unit: Some(SelectionUnit {
+                start: cell,
+                end: cell,
+                text,
+            }),
+            ..SelectionState::default()
+        }
+    }
+
+    #[test]
+    fn a_one_cell_unit_holding_text_is_a_selection_and_a_blank_one_is_not() {
+        assert!(one_cell_unit_selection(UnitText::Present).has_selection());
+        assert!(!one_cell_unit_selection(UnitText::Blank).has_selection());
+    }
+
+    #[test]
+    fn finalize_interrupted_drag_keeps_a_one_cell_unit_holding_text() {
+        let mut sel = one_cell_unit_selection(UnitText::Present);
+        sel.finalize_interrupted_drag();
+        assert!(sel.anchor.is_some());
+        assert!(!sel.is_selecting);
+
+        let mut blank = one_cell_unit_selection(UnitText::Blank);
+        blank.finalize_interrupted_drag();
+        assert!(blank.anchor.is_none(), "a blank unit is cleared");
+    }
+
+    #[test]
+    fn finalize_interrupted_drag_keeps_a_unit_whose_answer_is_awaited() {
+        let mut sel = one_cell_unit_selection(UnitText::Blank);
+        sel.pending_unit = Some(PendingUnit {
+            request: UnitRequestId::FIRST,
+        });
+        sel.finalize_interrupted_drag();
+        assert!(sel.anchor.is_some(), "kept while the answer is awaited");
         assert!(!sel.is_selecting);
     }
 
@@ -4602,6 +4638,9 @@ mod tests {
             is_selecting: true,
             shape: SelectionShape::Linear,
             unit: None,
+            pending_unit: None,
+            edge_widening: None,
+            primary_offer: PrimaryOffer::Settled,
         };
         sel.finalize_interrupted_drag();
         assert!(sel.anchor.is_none());
@@ -4627,6 +4666,9 @@ mod tests {
             is_selecting: true,
             shape: SelectionShape::Linear,
             unit: None,
+            pending_unit: None,
+            edge_widening: None,
+            primary_offer: PrimaryOffer::Settled,
         };
         sel.finalize_interrupted_drag();
         assert!(
@@ -5927,21 +5969,6 @@ mod tests {
             }],
         );
         assert_eq!(a.render_epoch(), b.render_epoch());
-    }
-
-    /// A grapheme longer than the inline `Utf8` capacity is held as a
-    /// `Cluster`; it is a word constituent exactly like any other non-ASCII
-    /// grapheme.
-    #[test]
-    fn is_word_char_treats_a_cluster_as_a_word_character() {
-        let cluster = TChar::from_cluster(
-            "e\u{0301}\u{0301}\u{0301}\u{0301}\u{0301}\u{0301}\u{0301}",
-            &mut ClusterTable::new(),
-        );
-        assert!(matches!(cluster, TChar::Cluster(_)));
-        assert!(is_word_char(&cluster));
-        assert!(is_word_char(&TChar::from('é')));
-        assert!(!is_word_char(&TChar::Space));
     }
 
     // ── Paste guard mode ───────────────────────────────────────────────

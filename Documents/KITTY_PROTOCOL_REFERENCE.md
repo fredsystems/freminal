@@ -3720,6 +3720,10 @@ A selection, linear or rectangular, that covers any cell of a block includes the
 block: the highlight covers every row and column of it, and its text is copied once, where
 the selection first reaches the block in reading order (its top-left cell, when that is
 selected). A block whose top row has been evicted copies nothing.
+A block that did not fit and moved whole to the next line leaves the columns it skipped
+unwritten; copying the wrapped line adds no spaces for them, as for a wide character that
+wrapped, and a double-click word continues over that wrap. The same columns left by an
+erase cannot be told apart from them, so they are treated alike.
 Search and URL detection see a block's text once, at its top-left cell; a match covers
 the block's top row, and a URL inside a block is one link. The multiple-cursors extras
 stay per cell.

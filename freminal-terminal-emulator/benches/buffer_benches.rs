@@ -1524,6 +1524,129 @@ fn bench_build_snapshot_with_scrollback(c: &mut Criterion) {
 }
 
 // ---------------------------------------------------------------
+// bench_build_snapshot_wrapped_line — a window inside one huge soft-wrapped line
+//
+// One logical line, soft-wrapped over the whole 10,000-row scrollback, with
+// the view scrolled to its middle: the window's top row continues the line
+// above it and its bottom row continues below. A snapshot publishes only the
+// per-row joins and the join below the window, so it must cost the same as any
+// other snapshot; the walks over the line run only for a click. Idle
+// compaction and compression have run, as on the PTY thread, so the rows a
+// walk reads are compressed. Both snapshot fixtures acknowledge their setup
+// resize's reflow.
+//
+//   snapshot_10k_wrapped_line_mid_dirty
+//     First snapshot after the data feed (every window row dirty).
+//
+//   snapshot_10k_wrapped_line_mid_clean
+//     Repeated snapshots with nothing changed.
+//
+//   resolve_line_mid / resolve_word_mid
+//     One whole-unit resolution of a click in the window's middle row: the
+//     per-request cost of `resolve_selection_unit`. The word is all word
+//     characters, so its walk reads every row of the line.
+//
+//     The line walk reads only each row's `join` to find the line's rows
+//     (10k of them, no decompression) and the cells of the one row it ends
+//     on. The word walk must read every cell of every row it continues over,
+//     so it is O(cells): one decompression of each compressed block it
+//     touches, then each compacted row is read in place, as runs of text
+//     slices, without building a `Row` or a `Cell` and without leaving a
+//     decompaction behind. Per request that is dominated by the block
+//     decompression (a `CompactRow` per row) and by one visit per cell.
+// ---------------------------------------------------------------
+fn bench_build_snapshot_wrapped_line(c: &mut Criterion) {
+    let mut group = c.benchmark_group("bench_build_snapshot_wrapped_line");
+    group.throughput(Throughput::Elements((80 * 24) as u64));
+
+    // 10,024 rows of 80 word characters and no line break: one logical line.
+    let payload: Vec<u8> = (0..10_024 * 80)
+        .map(|i| b'a' + u8::try_from(i % 26).unwrap())
+        .collect();
+
+    let build = || {
+        let mut emulator = TerminalEmulator::dummy_for_bench();
+        emulator.internal.set_win_size(80, 24, 8, 16);
+        emulator.internal.handle_incoming_data(&payload);
+        let buffer = emulator.internal.handler.buffer_mut();
+        let _ = buffer.compact_idle_scrollback(usize::MAX);
+        let _ = buffer.compress_idle_scrollback(usize::MAX);
+        settle_setup_reflow(&mut emulator);
+        emulator.set_requested_scroll_offset(5_000);
+        emulator
+    };
+
+    group.bench_function("snapshot_10k_wrapped_line_mid_dirty", |b| {
+        b.iter_batched(
+            build,
+            |mut emulator| {
+                // The emulator (a 10k-row buffer) and the snapshot are returned,
+                // so criterion drops them outside the measured interval.
+                let snapshot = emulator.build_snapshot();
+                (emulator, snapshot)
+            },
+            criterion::BatchSize::LargeInput,
+        );
+    });
+
+    {
+        let mut emulator = build();
+        // Warm the cache, and check the fixture is the worst case: the window
+        // sits inside the line, so both of its edges continue past it.
+        let warm = emulator.build_snapshot();
+        assert_eq!(
+            warm.row_joins.first(),
+            Some(&freminal_terminal_emulator::RowJoin::ContinueLogicalLine),
+            "the window's top row must continue the line above it"
+        );
+        assert_eq!(
+            warm.join_below_window,
+            freminal_terminal_emulator::RowJoin::ContinueLogicalLine,
+            "the row below the window must continue the window's line"
+        );
+        drop(warm);
+
+        group.bench_function("snapshot_10k_wrapped_line_mid_clean", |b| {
+            b.iter(|| {
+                std::hint::black_box(emulator.build_snapshot());
+            });
+        });
+    }
+
+    // ── One on-demand resolution of the whole line or word ──────────────────
+    {
+        use freminal_common::buffer_states::row_number::RowNumber;
+        use freminal_terminal_emulator::io::{SelectionUnitKind, UnitRequestId, UnitRequestSlot};
+
+        let mut emulator = build();
+        let snap = emulator.build_snapshot();
+        let middle = RowNumber::new(snap.row_base.get() + 5_012);
+        let reflow = snap.reflow_latest;
+        drop(snap);
+
+        for (id, kind) in [
+            ("resolve_line_mid", SelectionUnitKind::Line),
+            ("resolve_word_mid", SelectionUnitKind::Word),
+        ] {
+            group.bench_function(id, |b| {
+                b.iter(|| {
+                    emulator.resolve_selection_unit(
+                        UnitRequestId::FIRST,
+                        UnitRequestSlot::ClickedUnit,
+                        kind,
+                        std::hint::black_box(middle),
+                        40,
+                        reflow,
+                    );
+                });
+            });
+        }
+    }
+
+    group.finish();
+}
+
+// ---------------------------------------------------------------
 // bench_build_snapshot_command_blocks
 //
 // `build_snapshot` copies the buffer's command blocks into the snapshot's
@@ -2752,6 +2875,7 @@ criterion_group!(
         bench_data_and_format_for_gui,
         bench_build_snapshot,
         bench_build_snapshot_with_scrollback,
+        bench_build_snapshot_wrapped_line,
         bench_build_snapshot_command_blocks,
         bench_build_snapshot_images,
         bench_kitty_place,

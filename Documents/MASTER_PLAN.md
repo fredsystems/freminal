@@ -324,7 +324,7 @@ into v0.14.0–v0.16.0 and v0.20.0) and remaining Category C housekeeping (Task 
 | 218 | Shell Tests Isolated From the Host's /etc   | `PLAN_VERSION_130_4.md` (Task 218)            | Complete    | Task 145                      |
 | 219 | Bash Reads the System Startup Files         | `PLAN_VERSION_130_4.md` (Task 219)            | Stub        | Tasks 181, 218                |
 | 220 | Line-Size Controls With L/R Margins         | `PLAN_VERSION_130_4.md` (Task 220)            | Stub        | Task 194                      |
-| 221 | Triple-Click Selects the Logical Line       | `PLAN_VERSION_130_4.md` (Task 221)            | Stub        | Task 203                      |
+| 221 | Triple-Click Selects the Logical Line       | `PLAN_VERSION_130_4.md` (Task 221)            | Complete    | Task 203                      |
 | 241 | Clipboard Fuzz Oracle False Positive        | `PLAN_VERSION_130_4.md` (Task 241)            | Complete    | Task 195                      |
 | 225 | Transparent Background Colours              | `PLAN_VERSION_130_4.md` (Task 225)            | Stub        | Task 144                      |
 | 242 | Typos Gate Clean on main                    | `PLAN_VERSION_130_4.md` (Task 242)            | Complete    | None                          |
@@ -1032,7 +1032,8 @@ Update this section as tasks complete:
 | 144  | 2026-12-22 | 2026-12-23 | 144.1-144.11, C1-C15 (C10/C11 declined); merged via PR #706 (`b2aa86c8`)                                  |
 | 241  | 2026-12-22 | 2026-12-23 | 241.1-241.5, C1-C13 (C3 to B.59, C8 to B.69); merged via PR #707 (`8f321e2f`)                             |
 | 202  | 2026-12-22 | 2026-12-23 | R202.1-R202.9; 202.1-202.7, C1-C44 (C29 maintainer skills); PR #708 (`846b31a1`)                          |
-| 201  | 2026-12-22 |            | R201.1-R201.10; 201.1-201.5, C1-C20 (B.48, B.49); PR pending                                              |
+| 221  | 2026-12-22 | 2026-12-23 | R221.1-7; 221.1-221.9, C1-C8 (C1 B.56, C2 accepted); merged via PR #709 (`3f5b89ee`)                      |
+| 201  | 2026-12-22 |            | R201.1-R201.11; 201.1-201.5, C1-C21 (B.48, B.49); PR pending                                              |
 
 ---
 

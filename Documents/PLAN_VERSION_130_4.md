@@ -145,7 +145,7 @@ Why each lane is ordered as it is:
 | 218 | Shell Tests Isolated From the Host's /etc | v0.13.4   | S     | Complete    | 145; Lane F, after 217             |
 | 219 | Bash Reads the System Startup Files       | v0.13.4   | M     | Stub        | 218; Lane E, after 181             |
 | 220 | Line-Size Controls With L/R Margins       | v0.13.4   | M     | Stub        | 194; Lane A after 193              |
-| 221 | Triple-Click Selects the Logical Line     | v0.13.4   | M     | Stub        | 203; Lane D, after 203             |
+| 221 | Triple-Click Selects the Logical Line     | v0.13.4   | M     | Complete    | 203; Lane D, after 203             |
 | 241 | Clipboard Fuzz Oracle False Positive      | v0.13.4   | S     | Complete    | 195; Lane F                        |
 | 225 | Transparent Background Colours            | v0.13.4   | M     | Stub        | 144; Lane C, after 144             |
 | 234 | Finish Recordings on Fatal Exits          | v0.13.4   | S     | Stub        | 210                                |
@@ -9448,7 +9448,7 @@ Decomposed at activation.
 
 ---
 
-## Task 221 — Triple-Click Selects the Logical Line (stub, v0.13.4)
+## Task 221 — Triple-Click Selects the Logical Line (v0.13.4; activated 2026-12-22)
 
 **Goal.** A triple-click selects the whole logical line: every row joined to the clicked one
 by a soft wrap, above and below, including rows in scrollback and below the viewport, as
@@ -9479,6 +9479,561 @@ variants) both extend over soft-wrapped rows.
 
 **Decide at activation.** The enum's name and where it lives; how off-window rows are
 reached; the blank-trim rule; the `build_snapshot` benchmark impact (`freminal-bench-table`).
+
+### Task 221 — activation findings (2026-12-22, against `42a40761`)
+
+- **The buffer already records the soft wrap, for every row.** `Row::join`
+  (`freminal-buffer/src/row.rs`, `RowJoin::ContinueLogicalLine` / `NewLogicalLine`) is the
+  authoritative flag: reflow groups rows on it alone (`resize_and_alt.rs`), and
+  `extract_text`, URL grouping and the wrap walk read it. `Row::origin` is copied alongside and
+  is not consulted. A compacted or LZ4-compressed scrollback row keeps `join` on its
+  placeholder `Row`, so reading it is O(1) with no decompression (`row.rs`, the
+  `evicted_to_block` doc; `flatten.rs`).
+- **Copying already treats a soft wrap as one line.** `Buffer::extract_text`
+  (`flatten.rs`) emits no `\n` between rows joined by `ContinueLogicalLine`, pads a wrapping
+  row to its wrap column, and trims trailing blanks only at a hard line end or the range end.
+  So once the selection's endpoints span the logical line, the copied text is already right;
+  the work is the extent, not the extraction.
+- **The GUI cannot see the wrap.** `TerminalSnapshot` publishes no per-row join; it has
+  `row_offsets`, `row_epochs` and `visible_line_widths` per window row. A per-row vector
+  built like `visible_line_widths_extended` (`scroll.rs`) is the natural model.
+- **Rows outside the flattened window are reachable only through the emulator.** The window
+  is `visible_window_bounds` (including `window_extra_rows`); rows above it and rows below a
+  scrolled-back viewport are not flattened. The selection stores `LogicalCell`s (stable
+  `RowNumber`s) and extraction resolves them on the PTY side, so an endpoint off the window is
+  already legal; only its position has to be published.
+- **A join-only change does not bump a row's epoch** (`row_renders_identically` ignores
+  `join`), so a published join vector cannot ride the clean-path `Arc` reuse keyed on epochs;
+  it is rebuilt per snapshot, as `visible_line_widths` is.
+- **Reflow.** A logical line's first cell and last cell map to the same line's first and last
+  cell under `ReflowRemap::follow_cell`, so the existing `follow_reflow` translation of
+  `SelectionState` (endpoints and `unit`) keeps a line selection whole. Tests pin it.
+- **Reference behaviour (from the sources, fetched 2026-12-22).**
+  - xterm (`button.c`, `ComputeSelect` `case Select_LINE`, `trimLastLine`; defaults in
+    `charproc.c`): the end walks down while `LineTstWrapped`; with `cutToBeginningOfLine`
+    (default `True`) the start is column 0 and walks up while `isPrevWrapped`;
+    `trimLastLine` with `cutNewline` (default `True`) puts the end at column 0 of the next
+    row, so the copy carries the line's newline; without it the end is `LastTextCol + 1`
+    (after the last drawn cell). `isPrevWrapped` requires `row > 0`, so xterm's upward walk
+    stops at the top screen row and does not enter scrollback; R203.3 already ruled that
+    freminal follows kitty here.
+  - kitty (`screen.c`, `screen_selection_range_for_line_`, `continue_line_upwards`,
+    `continue_line_downwards`, `continue_line_upwards_scrollback`,
+    `continue_line_downwards_offscreen`, the `EXTEND_LINE` arm of `screen_update_selection`):
+    the start is the first non-blank cell of the line's first row and the end the last
+    non-blank cell of its last row (a blank is an empty cell or a space); the line extends
+    over continued rows, into scrollback above and below the viewport, on the main screen
+    only. A blank row gives `0..0`. While extending, a pointer left of the top row's first
+    text re-includes that row's leading whitespace.
+  - **They disagree on leading blanks** (xterm keeps them, kitty drops them) **and on the
+    newline** (xterm's default copies it, kitty's does not). They agree on the wrapped
+    extent within the screen. This is R221.3, for the maintainer.
+- **Word selection across a wrap is the same gap.** Both references extend a double-click word
+  over a soft wrap (xterm `Select_WORD` with `isPrevWrapped` / `LineTstWrapped`; kitty
+  `continue_word_upwards_scrollback` and its siblings). freminal's `word_boundaries` stops at
+  the row edge. Outside the stub's scope; R221.4.
+- **Performance.** `build_snapshot` gains a per-window-row join vector (O(window rows), like
+  `visible_line_widths`) and, only when the window's top or bottom row belongs to a line that
+  crosses the window edge, a walk over `join` flags to that line's end (O(rows of that line),
+  no decompression), plus one row's cells for the trimmed column. Gate:
+  `freminal-terminal-emulator/benches/buffer_benches.rs` `build_snapshot_80x24_dirty`,
+  `build_snapshot_80x24_clean`, `build_snapshot_80x24_partial_dirty`,
+  `bench_build_snapshot_with_scrollback`, and a new worst-case ID (a window inside one long
+  wrapped line at full scrollback) added in 221.2. The maintainer runs callgrind against
+  `main`.
+- **Fuzzing.** Mouse clicks are the user's input; the snapshot additions are derived from
+  buffer state the fuzz targets already drive. No target change; the `terminal_state` target
+  builds snapshots, so a panic in the new walk would surface there.
+
+### Rulings (Task 221)
+
+- **R221.1 (task lead, at activation): the snapshot publishes the wrap, reusing `RowJoin`.**
+  `TerminalSnapshot::row_joins: Arc<[RowJoin]>`, one entry per window row parallel to
+  `row_offsets` (including `window_extra_rows`), each the row's own `join`. `RowJoin` is
+  already a named two-state domain enum in `freminal-buffer` and the snapshot already carries
+  `freminal_buffer::row::LineWidth`, so no new type or crate edge is needed.
+- **R221.2 (task lead, at activation; refined 2026-12-22 for R221.3 and R221.4; the
+  per-snapshot `WrapEdges` below is superseded by R221.6, which keeps "the PTY thread
+  resolves, never the GUI"): off-window rows are resolved on the PTY thread at snapshot
+  time, never by the GUI.** The snapshot
+  carries one `WrapEdges` value (`Copy`, in `freminal-terminal-emulator/src/snapshot.rs`) with
+  four fields, each `None` on the alternate screen (no scrollback there, as kitty) and
+  whenever the window's edge row is not joined to the row beyond it:
+  - `line_start_above: Option<RowNumber>` — the first row of the logical line that the
+    window's top row continues (walking `join` upward; the oldest retained row if the line's
+    head was evicted). The column is 0 by R221.3.
+  - `line_end_below: Option<LineEdge>` — the last non-blank cell of the rows below the window
+    that continue the window's bottom row's line; `None` when they are all blank (the end
+    then lies inside the window).
+  - `word_start_above: Option<LineEdge>` — the first cell of the run of word characters that
+    ends at the last flattened cell of the row directly above the window and continues
+    upward over wraps; `None` unless that cell is a word character.
+  - `word_end_below: Option<LineEdge>` — the last cell of the run of word characters that
+    starts at the first cell of the row directly below the window and continues downward
+    over wraps; `None` unless that cell is a word character.
+
+  `LineEdge { row: RowNumber, col: usize }` is the cell's first column for a start and its
+  last column (a wide glyph's right half) for an end. Rejected: a request/reply round trip (a
+  click would wait a frame and the highlight would lag), and a symbolic "to line start"
+  endpoint resolved at extraction (it would change `ExtractSelection`, PRIMARY and the
+  highlight renderer, and the GUI still could not draw the off-window rows when scrolled to).
+- **R221.3 (orchestrator, 2026-12-22): (a).** The selection starts at column 0 of the
+  logical line's first row (xterm: `button.c` `ComputeSelect` `Select_LINE` with
+  `cutToBeginningOfLine`, default `True` in `charproc.c`), so indentation is kept and a
+  copied indented line pastes correctly. It ends at the last non-blank cell of the line
+  (kitty: `screen.c` `screen_selection_range_for_line_`, blank = empty cell or space), and
+  the copy carries no trailing newline (kitty; freminal's current copy), so a paste into a
+  shell does not run the line. The walk follows kitty into scrollback in both directions
+  (`continue_line_upwards_scrollback`, `continue_line_downwards_offscreen`); xterm stops at
+  the top screen row only because of its own storage (`isPrevWrapped` requires `row > 0`).
+  Edge cases, each tested:
+  - **An all-blank logical line.** The orchestrator asked for the full width "as today",
+    but today a triple-click on an empty row selects `(0, 0)` (`line_boundaries`) and the
+    release collapses that to no selection (`finalize_selection_drag`: anchor equal to end);
+    a row holding written spaces selects column 0 to the last stored space. Following
+    today's empty-row behaviour, as ruled: a logical line with no non-blank cell selects
+    column 0 to column 0 of its first row, which collapses on release. The written-spaces
+    row changes from "selects the spaces" to the same collapse, which is what "last
+    non-blank cell" means; reported to the orchestrator.
+  - **A trailing wide glyph** ends the selection at its right half, and a wide glyph that
+    did not fit and wrapped leaves no stored cell behind (`wrapped_row_padding`), so the
+    line continues past that column (Task 203's whole-unit rule).
+- **R221.4 (orchestrator, 2026-12-22): yes, in this task (221.4).** A double-clicked word
+  continues over a soft wrap in both directions and into scrollback, with the 221.2 data;
+  the 203.C4 drag rule keeps the clicked word whole; a reflow test covers a word spanning
+  the wrap. A word continues over a wrap when the two rows are joined, the upper row's last
+  flattened cell and the lower row's first cell are both word characters (xterm
+  `Select_WORD` with `LineTstWrapped` / `isPrevWrapped`; kitty
+  `continue_word_upwards_scrollback` and its siblings).
+- **R221.5 (task lead, 2026-12-22): one word-character predicate, in `freminal-common`.**
+  The PTY thread must compute `word_start_above` / `word_end_below` with the same predicate
+  the GUI uses (`is_word_char` in `freminal/src/gui/view_state.rs`, a pure function of
+  `TChar`). It moves to `freminal-common` next to `TChar` and the GUI calls it there, so the
+  two sides cannot drift. No new dependency edge.
+
+- **R221.6 (task lead on the orchestrator's brief, 2026-12-22): off-window units are resolved
+  on demand; this supersedes `WrapEdges` in R221.2.** Measured on the worst-case fixture (one
+  10,024-row soft-wrapped line, compressed, view at offset 5000; release build, single
+  timings): `row_joins` 15 ns; the join-only line walks 1.85 µs up and 1.91 µs down; the
+  cell-reading part of `line_end_below` about 0 when the line's last row has text but 5.5 ms
+  when it ends in ~5,000 blank continuation rows; the word walks 5.78 ms up and 5.81 ms down.
+  So every snapshot paid up to ~11.6 ms for something used only by a double or triple click
+  whose unit reaches the window edge. A cross-snapshot cache would make it cheap but adds a
+  buffer invariant: the 221.2 audit (static read of every row writer plus a 500k-token
+  differential fuzz) found scrollback rows change only through reflow, ED 3, RIS, eviction and
+  compression, **and resize** (a height grow pulls scrollback rows onto the editable screen and
+  a shrink pushes them back), so the cache would need a counter bumped on every resize and on
+  every future scrollback-touching operation (unscroll, Task 142, is one) — the bug class
+  `freminal-row-addressing` exists for. On demand needs no buffer invariant, only request
+  identity. Design:
+  - Every snapshot carries `row_joins` (R221.1) and `join_below_window: RowJoin` (the join of
+    the row after the window, `NewLogicalLine` when there is none or on the alternate screen):
+    O(window rows) + O(1), no walks.
+  - When a double or triple click's unit, computed inside the window from `row_joins` and
+    `visible_chars`, reaches the window's top row with `row_joins[0]` a continuation, or its
+    bottom row's last cell (word) or the bottom row (line) with `join_below_window` a
+    continuation, the GUI highlights the visible part at once and sends
+    `InputEvent::ResolveSelectionUnit { request, kind, cell, reflow }` with the clicked cell.
+  - The PTY thread resolves the whole unit with the buffer walks (R221.3 for lines, R221.4 for
+    words, the `freminal-common` predicate from R221.5), translating the cell through any
+    reflow since `reflow` as `ExtractSelection` does, and publishes the answer (logical
+    `RowNumber`s) in the next snapshot. As built (221.3): the request names its slot
+    (`UnitRequestSlot::{ClickedUnit, MovingEdge}`) and the snapshot carries the newest answer
+    per slot (`resolved_units: ResolvedUnits`), so the click's and the drag's requests can
+    never overwrite each other's answer and at most two answers are held.
+  - The GUI applies an answer only if its `request` is the one still pending (any new click,
+    dismissal or selection change drops the pending request), carries it through
+    `reflow_since` like any held anchor (a gap drops it), widens the unit and the selection,
+    and re-offers a settled selection to PRIMARY. The lag is at most one snapshot, only in
+    that case, and only ever adds to the highlight. A drag whose pointer row's unit reaches the
+    window edge sends a request the same way; a newer request replaces only its own slot's.
+  - Cost: per snapshot O(window rows) + O(1); per request O(the unit's rows). The worst-case
+    bench IDs stay as the regression check for the per-snapshot path. A later optimisation
+    must not assume scrollback rows are immutable across a resize (the audit above).
+- **R221.7 (task lead, 2026-12-22, from the spec review; accepted by the orchestrator): a word or line selection is kept
+  when it holds text and collapses only when it is blank.** R221.3 collapses an all-blank
+  line; the first implementation collapsed every unit whose ends coincide, so a line `x`, a
+  prompt row holding `$` and a written trailing space, and a one-letter word selected nothing,
+  though xterm (`ComputeSelect`) and kitty (`screen_selection_range_for_line_`, the word arm)
+  both select them. The unit carries whether it holds text as a named enum, and the release,
+  the interrupted-drag finalize and the answer path all use it; a plain single click keeps the
+  anchor-equals-end collapse. This also changes Task 203's incidental collapse of a
+  double-clicked one-letter word or single delimiter, which now stays selected.
+
+### Questions for the maintainer (Task 221, ruled)
+
+- **R221.3 — Blank cells at the logical line's ends.** Options:
+  - (a) xterm's start, kitty's end: start at column 0 of the first row (leading
+    indentation kept), end at the last non-blank cell of the last row, no newline in the
+    copy. Today's start rule, today's copy (the extraction already trims), and the highlight
+    stops at the text instead of at a written trailing space.
+  - (b) kitty: first non-blank cell of the first row to the last non-blank cell of the last
+    row. Indentation is dropped from the copy.
+  - (c) xterm defaults: column 0 to column 0 of the next row, so the copy ends with the
+    line's newline.
+
+  Recommendation: (a). Keeping leading blanks preserves indentation when a user copies a
+  line of indented code or output, which is the common reason to triple-click; xterm
+  agrees. Dropping the newline keeps freminal's current copy, kitty agrees, and it keeps a
+  triple-click paste into a shell from executing the line. The blank row stays `0..0`.
+- **R221.4 — Does a double-click word also continue over a soft wrap?** Options: (a) yes, in
+  this task: `word_boundaries` continues into the previous or next row when the word touches
+  the row edge and the rows are joined, using the same `row_joins` and edge data (a word
+  longer than the window is bounded by the edge data the same way); (b) no; record it as a
+  cleanup entry and schedule it to a new task (needs a number from the maintainer).
+  Recommendation: (a). It is the same gap, both references do it, and the snapshot data
+  221.2 adds is all it needs; it is one more subtask (221.4).
+
+### Execution model (Task 221)
+
+Sequential, one implementer at a time, in `/home/fred/GitHub/freminal-221` (R221.3 and
+R221.4 ruled 2026-12-22).
+
+### Subtasks (Task 221)
+
+#### 221.1 — Audit (READ-ONLY)
+
+Done at activation: the findings above.
+
+#### 221.2 — Publish the soft wrap; resolve off-window units on demand (R221.1, R221.5, R221.6)
+
+Done: `row_joins`, `join_below_window`, `InputEvent::ResolveSelectionUnit` and the answer
+in the snapshot (one slot at first; two slots from 221.3); bench IDs `bench_build_snapshot_wrapped_line/*` (the worst-case snapshot
+and the per-request resolvers).
+
+Scope: `freminal-common/src/buffer_states/tchar.rs` (the word-character predicate, moved
+from the GUI with its tests), `freminal/src/gui/view_state.rs` (call it there; delete the
+local copy), `freminal-buffer/src/buffer/selection_unit.rs` (named `logical_line.rs` until 221.7) (new: the whole-unit walks around a
+cell, with tests), `freminal-buffer/src/buffer/flatten.rs` (`block_entry_text` made
+`pub(super)`), `freminal-terminal-emulator/src/snapshot.rs` (`row_joins`,
+`join_below_window`, `resolved_units` (`ResolvedUnits`)), `freminal-terminal-emulator/src/io/mod.rs`
+(`InputEvent::ResolveSelectionUnit`, `SelectionUnitKind`, the request id type),
+`freminal-terminal-emulator/src/interface.rs` (`build_snapshot`, the resolve entry point),
+`freminal-terminal-emulator/src/lib.rs` (re-export `RowJoin`), `freminal/src/gui/pty.rs`
+(handling the event), `freminal-terminal-emulator/benches/buffer_benches.rs` (the worst-case
+bench).
+
+What: per R221.1, R221.5 and R221.6, with the columns per R221.3 and R221.4. No walk runs in
+`build_snapshot`. The first attempt (`WrapEdges` per snapshot, 2026-12-22) was replaced by
+R221.6 before commit.
+
+Tests: `row_joins` matches each window row's `join` with and without `window_extra_rows`;
+`join_below_window` scrolled back, live, and on the alternate screen; the resolved line and
+word for a unit that starts in compressed scrollback, runs below a scrolled-back viewport, is
+wholly inside the window, after eviction trims the line's first rows (the oldest retained
+row), after ED 3 (no answer), across a reflow between request and resolve, an all-blank line,
+a blank tail, a space at the wrap, a wide glyph that did not fit at the wrap, a trailing wide
+glyph; the answer carries the request id.
+
+Verification: `cargo xtask test`; clippy `-D warnings`; the new bench compiles and runs.
+
+#### 221.3 — Triple-click and its drag select the logical line (R203.3, R221.3, 203.C4)
+
+Done. Review fixes folded in before commit: one blank predicate for both sides
+(`TChar::is_selection_blank`: `Space` or `Ascii(b' ')`); the clicked-unit and moving-edge
+requests have separate pending slots and, on the emulator side, separate answer slots
+(`UnitRequestSlot`, `ResolvedUnits`), so two answers served in one PTY batch cannot
+overwrite each other; a moving-edge request is sent once per row and side; a release does
+not collapse a selection whose clicked-unit request is still pending.
+
+Scope: a new module `freminal/src/gui/selection_unit.rs` (named `logical_line.rs` until 221.7) (the in-window logical-line extent of a
+snapshot row from `row_joins`, `join_below_window` and `visible_chars`, and whether it reaches
+past the window), `freminal/src/gui/view_state.rs` (the pending request),
+`freminal/src/gui/terminal/input.rs` (the count-3 press branch, `unit_drag_endpoints`'s
+`Line` arm and the drag arm's unit-less fallback, applying `resolved_units` (`ResolvedUnits`), tests),
+`freminal/src/gui/panes/reflow_anchors.rs` (if the pending request needs translating),
+`freminal/src/gui/mod.rs` (module declaration).
+
+What: the press selects the extent of the clicked row's logical line and records it as the
+`SelectionUnit`; when it reaches past the window it sends the request and widens on the answer
+(R221.6); a line drag snaps the moving edge to the pointer row's logical line, keeping the
+unit whole. Reverse `a_triple_click_on_a_wrapped_row_selects_only_that_row` into
+`a_triple_click_on_a_wrapped_row_selects_the_whole_logical_line`.
+
+Tests (handler-level through `write_input_to_terminal`, built from a real headless emulator
+where wraps and scrollback matter): every row of a three-row wrapped line selects the whole
+line; a line starting in scrollback above the window; a line continuing below a scrolled-back
+viewport; with a fold's extra rows in the window; a hard break ends the line; the copied text
+is the logical line with no inner newline; dragging up and down from a wrapped line keeps it
+whole and snaps the far rows to their logical lines; a narrowing and a widening reflow keep a
+held line selection on the same text (`follow_reflow`); eviction of the line's first rows;
+the blank-trim cases ruled in R221.3.
+
+Verification: `cargo xtask test`; clippy `-D warnings`.
+
+#### 221.4 — Double-click words continue over a soft wrap (R221.4)
+
+Done. Also in scope by necessity: `view_state.rs` (`EdgeWidening` records the unit kind; the
+now-unused `word_boundaries` and its tests removed, their cases ported to `word_around` tests).
+
+Scope: `freminal/src/gui/selection_unit.rs` (named `logical_line.rs` until 221.7) (the word extent across wraps),
+`freminal/src/gui/terminal/input.rs` (the count-2 press branch, `unit_drag_endpoints`'s
+`Word` arm and the unit-less fallback, tests).
+
+What: a double-click selects the word extent continued over joined rows per R221.4, inside
+the window from `row_joins` and `visible_chars`, beyond it through the R221.6 request; the
+word drag snaps the moving edge to the pointer's continued word and keeps the clicked word
+whole (203.C4).
+
+Tests (handler-level, real headless emulator): a word split across a wrap selects whole from
+either half; a word continuing into scrollback above the window and below a scrolled-back
+viewport; a space at the wrap stops it; a wide glyph that did not fit; a drag back across the
+word restores it; a narrowing and a widening reflow that move the wrap keep the selection on
+the same word; the copied text is the word with no newline.
+
+#### 221.5 — Changelog fragment
+
+Done: `changelog.d/triple-click-logical-line.toml`.
+
+`changelog.d/triple-click-logical-line.toml`, `kind = "changed"`, `area = "selection"`.
+Verification: `cargo xtask changelog check`.
+
+#### 221.6 — Reviews and full gates
+
+Reviews done 2026-12-22 (findings below; fixes are 221.7). Gates on the 221.7 tree:
+`cargo xtask test` (18228 passed), clippy, fmt, machete, `check-docs`, `check-windows`,
+`check-macos`, `lint-markdown`, `changelog check`, `cargo bench --no-run --all`.
+
+A spec-conformance review and an adversarial review; every finding fixed or recorded as
+`221.C<n>` with a home. Gates: `cargo xtask test`, clippy, fmt, machete, `check-docs`,
+`check-windows`, `check-macos`, `lint-markdown`, `changelog check`.
+
+#### 221.7 — Review fixes
+
+Done. `UnitText { Present, Blank }` on the buffer's and the GUI's units (R221.7);
+`EdgeState::Failed`; one `RowReader` in `compression.rs` shared with `row_cells_for_read`;
+answers settled for every pane during the reflow follow, with a deferred PRIMARY offer
+(`PrimaryOffer`) for a pane not shown.
+
+From the 221.6 reviews (below). Scope: the files 221.2–221.4 touched, plus
+`freminal-buffer/src/buffer/compression.rs` (one shared block-caching row reader) and the
+frame code that follows reflows per pane (answers for hidden panes). The two `logical_line.rs`
+modules are renamed `selection_unit.rs`, since they hold words as well as lines.
+
+#### 221.8 — Final-review fixes
+
+Done. The PRIMARY debt lives on `SelectionState` (dropped with the selection), is owed only
+when an answer changed the selection, and is settled without an offer for every pane but the
+active pane of the active tab (those were offered on release; a non-focused split pane in the
+shown tab therefore makes no late offer either; trade-off accepted by the orchestrator,
+2026-12-22). Gates on this tree: `cargo xtask test`
+(18236 passed) and every gate listed in 221.6.
+
+From the final whole-branch review (F-findings below). Scope: the GUI selection-unit, input,
+view-state, reflow-anchor and frame-dirty modules, and `compression.rs`.
+
+#### 221.9 — The word walk's per-row cost
+
+Raised by the orchestrator before the PR: `resolve_word_mid` measured about 9.8 ms per request
+against about 4.1 µs for `resolve_line_mid`, on the same 10,024-row wrapped line, so the two
+benches are already comparable. Callgrind (profiling profile, `--toggle-collect` on
+`resolve_selection_unit`), 2026-12-22, on `bf162549`:
+
+| Walk | Ir per request | Per row   | What it reads                                                    |
+| ---- | -------------- | --------- | ---------------------------------------------------------------- |
+| line | 75 k           | 7.5 Ir    | `Row::join` of every row, the cells of one row                   |
+| word | 186 M          | 18.6 k Ir | every entry of every row (~230 Ir per cell, ~55 mallocs per row) |
+
+Part of the gap is inherent: a word continues over a row only if the whole row is word
+characters, so its walk is O(cells), where the line walk is O(rows) and never reads cells but
+those of the row its end sits on. The rest was an inefficiency: `RowReader::cells` rebuilt every
+compressed row as a full `Row` and `Vec<Cell>` (`CompactRow::to_row`, cloning each format tag),
+and a live compacted row was read through `Row::characters`, which warms its decompaction memo,
+so a walk also left a decompacted copy of every compacted row it passed resident. Fix: the walks
+read entries in place (`CompactRow::cells` for compressed and compacted rows, borrowed cells for
+live ones), with no per-row allocation and no memo warmed; the block decompress stays once per
+block per walk.
+
+Done. The walks fold over a `RowView` (borrowed cells, or a `CompactRow` read a run of one
+column class at a time through the new `CompactRow::text_runs`; `row_entry` stays the one entry
+rule), and the backward scans became forward passes. Callgrind after the fix, same method:
+
+| Walk | Before (Ir per request) | After  | Note                                                        |
+| ---- | ----------------------- | ------ | ----------------------------------------------------------- |
+| word | 186.8 M                 | 79.1 M | 47.7 M block decompress, 30.5 M walk (about 38 Ir per cell) |
+| line | 75.5 k                  | 78.6 k | +4 %: the end row's last non-blank cell is found forward    |
+
+Of the walk's 38 Ir per cell, about 15 are `TChar::is_selection_word_char`; the remaining 60 %
+of the request is decompressing the 39 compressed blocks the 10,024-row line spans, which a
+walk over compressed scrollback cannot avoid. 79 M Ir is a pathological case (one word of
+800,000 word characters over the whole scrollback); an ordinary word reads a handful of rows.
+`CompactRow::cells` was tried first and kept about 100 Ir per cell in its iterator layering.
+`a_word_walk_over_compacted_rows_decompacts_nothing` and
+`walks_resolve_the_same_over_live_compacted_and_compressed_rows` pin the memo and the
+equivalence of the three row forms.
+
+The unconfirmed +16% on `snapshot_10k_wrapped_line_mid_dirty` after 221.7 is noise. Callgrind
+(`--toggle-collect` on `TerminalEmulator::build_snapshot`, 818 calls each): 1,465,181 Ir per
+snapshot on `3d5c423d` (before 221.7) against 1,464,416 on `bf162549` (−0.05 %).
+
+### Review findings (Task 221)
+
+Spec-conformance review (S) and adversarial review (A), 2026-12-22, over `42a40761..3d5c423d`.
+Neither found a blocking defect.
+
+- **S-R1 — a one-cell line or word selected nothing.** Fixed in 221.7 by R221.7.
+- **S-R2 / A-R1 — an answer arriving mid-drag put the anchor on the wrong end** of a unit whose
+  in-window part was one cell (side decided from anchor equality). Fixed in 221.7: the side
+  comes from the moving end.
+- **A-R2 — the widened moving edge flickered back on every row change** (the edge request's
+  key was per row). Fixed in 221.7: keyed on the in-window extent.
+- **A-R3 — the GUI walks scanned `visible_chars` from the start for every row.** Fixed in
+  221.7: rows are indexed through `row_offsets`.
+- **A-R4 / A-R5 — the buffer's block-caching reader duplicated `row_cells_for_read` and
+  silently cached a failed decompress.** A-R4 fixed in 221.7: one reader in `compression.rs`
+  for both. A-R5 partly: an unreadable block is remembered for the walk and its rows read as
+  empty, as `row_cells_for_read` always did; no warning, because `freminal-buffer` carries no
+  logging and a block that fails to decompress is one this process wrote itself.
+- **A-R6 / S-R6 — docs said "line" where words share the code.** Fixed in 221.7 (and the
+  module renames).
+- **A-R7 — the plan named the superseded single answer field.** Fixed in the plan text.
+- **A-R8 — a test name claimed more than it tested.** Fixed in 221.7: renamed, and the real
+  word-then-line replacement path tested.
+- **A-R9 — the interrupted-drag finalize ignored a pending request.** Fixed in 221.7.
+- **A-R10 — an answer could be lost while its pane's tab was hidden** (a reflow acknowledged
+  for the hidden pane pruned the log). Fixed in 221.7: answers are applied during the reflow
+  follow for every pane, before the acknowledgement.
+- **A-R11 — a `Gone` moving-edge answer re-requested on every move.** Fixed in 221.7.
+- **A-R12 — a copy in the frame before the answer copies only the part in view.** Accepted
+  as the R221.6 trade-off; the changelog fragment says so.
+- **S-R3 — the changelog credited xterm with scrollback and repeated Task 203's drag text.**
+  Fixed in the fragment.
+- **S-R4 / S-R5 — attribution of the line-end rule (freminal's, from kitty's per-row trim)
+  and of continuing a word past a wide glyph that did not fit (xterm `LastTextCol`; kitty
+  tests the physical last column and stops).** Fixed in 221.7 comments.
+- **S-R7 — the word predicate is narrower than both references** (xterm selects by character
+  class, so a double-click on whitespace selects the run; kitty adds
+  `select_by_word_characters`, default `@-./_~?&=%+#`). Pre-existing; 221.C1.
+- **S-R8 — a unit touching a top row with nothing above it (an evicted head, the alternate
+  screen) sends a request whose answer equals what is shown.** Accepted: one walk per click;
+  commented in 221.7.
+
+Final whole-branch review (F), 2026-12-22, over `42a40761..1fb198ce`. No blocking defect.
+
+- **F-R1 — the deferred PRIMARY offer for a hidden pane could fire for a selection then
+  auto-cleared, or after a newer selection elsewhere, and was set by answers that changed
+  nothing.** Fixed in 221.8.
+- **F-R2 — the 221.2–221.4 scopes still named `resolved_unit` and the old module paths
+  (A-R7 incomplete).** Fixed in the plan text.
+- **F-R3 — the edge request's key and generation could name different reflows after a
+  settle.** Fixed in 221.8.
+- **F-R4 — an answer mid-drag could leave the moving end inside the resolved unit.** Fixed in
+  221.8: "inside" is tested against the resolved unit first.
+- **F-R5 / F-R6 — two comments still described the anchor-not-equal-end rule.** Fixed in 221.8.
+- **F-R7 — `collect_row_cells` widened to `pub(crate)` with no outside caller.** Fixed in 221.8.
+- **F-R8 — `BlockCache::holds` compared inner fields.** Fixed in 221.8.
+- **F-R9 — the `MASTER_PLAN.md` tracking row listed only R221.1–R221.5.** Fixed.
+- **Test gap — a kept one-letter word dismissed by a single click and auto-cleared on a
+  content change had no test.** Added in 221.8.
+
+### Cleanup entries (Task 221)
+
+- **221.C1 — The double-click word class is narrower than xterm's and kitty's.** Surface:
+  221.6 spec review (S-R7). Impact: a double-click on whitespace or on a URL selects less than
+  in xterm or kitty. Pre-existing; Task 221 only moved the predicate
+  (`TChar::is_selection_word_char`). Scope: the predicate and, for kitty's behaviour, a
+  configuration key. Approach: decide between xterm's character classes and kitty's
+  `select_by_word_characters` list (a maintainer decision on behaviour and configuration).
+  Verification: handler tests per class. Scheduling: `FUTURE_PLANS.md` B.56 (number from the
+  orchestrator, 2026-12-22), which records both references and the open decision.
+- **221.C2 — `build_snapshot` allocated the window's joins twice on every snapshot.** Surface:
+  the orchestrator's callgrind comparison against `main` (`846b31a1`) after merging it,
+  2026-12-23, Ir inside `Bencher::iter`: `build_snapshot_80x24_clean` 1,958 → 2,793 (+42.65 %),
+  `snapshot_10k_scrollback_clean` 2,094 → 2,866 (+36.87 %), `command_blocks/text_change/0`
+  11,422 → 11,958 (+4.69 %); the dirty and parse paths moved by under 0.2 %. Impact: the
+  "nothing changed" snapshot, built on every PTY batch and idle tick, cost about 40 % more.
+  Cause: `row_joins` was collected into a `Vec` and copied into a fresh `Arc<[RowJoin]>` per
+  snapshot (malloc Ir 233 → 593 on the clean path). Scope: `build_snapshot` and the buffer's
+  window-join reader. Approach: keep the previous snapshot's `row_joins`, compare the window's
+  joins against it without allocating, reuse the `Arc` when equal, and build a new one in one
+  allocation when not (epochs do not cover a join-only change, so the comparison is by value).
+  Verification: tests for a join-only change, `Arc` reuse across clean snapshots, scroll, folds
+  and a buffer switch; callgrind against the same base binary. Status: fixed in part in
+  `3c170994`; the remainder is accepted by the maintainer (ruling 2026-12-23: about 420 Ir,
+  roughly 0.1 µs, per unchanged snapshot; the by-value comparison of the joins is needed for
+  correctness, because a join can change without its row being marked dirty). After the fix (callgrind `--test`, one iteration,
+  the same base binary for every row, Ir inside `Bencher::iter`):
+
+  | Bench                           | `main`  | 221 before | 221 after          |
+  | ------------------------------- | ------- | ---------- | ------------------ |
+  | `build_snapshot_80x24_clean`    | 2,094   | 2,840      | 2,518 (+20.2 %)    |
+  | `snapshot_10k_scrollback_clean` | 2,094   | 2,790      | 2,386 (+13.9 %)    |
+  | `command_blocks/text_change/0`  | 11,679  | 11,557     | 11,469 (−1.8 %)    |
+  | `build_snapshot_80x24_dirty`    | 996,832 | —          | 1,003,445 (+0.7 %) |
+
+  The remaining ~420 Ir on the 80×24 clean path: 231 the by-value compare of 24 joins, 39
+  `join_below_window`, 58 `build_snapshot` itself (the new fields, the `Arc` clone), 88 slower
+  allocator paths for the same allocations as `main` (most likely the larger snapshot struct,
+  unconfirmed). Reaching +2 % would need an O(1) "joins changed" signal on the buffer, which
+  every writer of `Row::join` would have to maintain; not pursued, per the ruling.
+- **221.C3 — The plan's benchmark tables were not padded.** Surface: CodeRabbit on PR #709.
+  Impact: the repository's table rule (every column padded to one width on every row) was
+  broken in the 221.9 and 221.C2 tables, though markdownlint passed. Fixed: the three tables
+  padded. Verification: `lint-markdown`.
+- **221.C4 — A double-click word continued over a soft wrap across an erased tail.** Surface:
+  CodeRabbit on PR #709, both walks. Impact: after an erase left the upper row's trailing
+  columns unstored, a double-click on the last word before the gap or the first word after the
+  wrap selected both words, and the copy (which pads the gap with spaces,
+  `wrapped_row_padding`) held the spaces inside the "word". Reference: xterm clears a row's
+  wrap flag when its right part is erased (`ClearRight` in `util.c`: "with the right part
+  cleared, we can't be wrapping"), so its `Select_WORD` never crosses such a gap. Fixed: both
+  walks continue a word only when the upper row's last entry reaches the wrap column (the
+  row's width, halved on a double-width or double-height row), or falls one column short
+  before a wide glyph that moved whole, exactly the copy path's padding rule. The line walk is
+  unchanged: a line still joins, as the copy does. Verification: buffer tests for both click
+  directions (a four-column gap, no gap, one column before a wide head and before a narrow
+  one, a filled and a short double-width row); a GUI test that drives a real emulator and
+  checks the GUI walk against `resolve_word_around` for each case; every rule removed in turn
+  fails them. `resolve_word_mid` after: 75.65 M Ir per request (79.1 M before).
+- **221.C5 — `snapshot_10k_wrapped_line_mid_dirty` measured the buffer's teardown.** Surface:
+  CodeRabbit on PR #709. Impact: the routine owned the emulator, so the 10,024-row buffer was
+  dropped inside the measured interval. Fixed: the routine returns the emulator and the
+  snapshot, which criterion drops outside the timing; 158.98 µs before, 109.00 µs after (one
+  run). The plan's callgrind figures collect `build_snapshot` or `resolve_selection_unit`
+  only and do not change; the criterion "+16 %" that 221.9 showed to be noise was measured
+  with the teardown in.
+- **221.C6 — A drag over the clicked line could settle the selection to one cell.** Surface:
+  CodeRabbit on PR #709. Impact: with a triple-click's request pending and the pointer moved
+  onto another row of the same logical line (an autoscroll brings it in), the clicked answer
+  set the anchor to the line's start and the moving-edge answer then set the end to the same
+  cell, so one cell was selected and offered to PRIMARY. Reproduced (a 60-character line
+  settled to `a`). Fixed: settlement no longer patches each end; after either answer both
+  ends are recomputed from the clicked unit and the moving edge with the drag's own rule
+  (the whole clicked unit, the anchor on its edge away from the pointer, the moving end on the
+  far side of the pointer's unit), so the order of the answers does not matter. Verification:
+  clicked first, edge first and both in one snapshot, with the pointer above and below, each
+  selecting and offering the whole line; fails on the old code.
+- **221.C7 — CodeRabbit's fifth finding** is the same erased-tail gap on the GUI path
+  (`freminal/src/gui/selection_unit.rs`), fixed with 221.C4 so the two walks agree.
+- **221.C8 — A text sizing block that wrapped whole: the walks disagreed, and copy padded
+  its gap.** Surface: CodeRabbit's reply on the 221.C7 thread of PR #709. Impact: the GUI walk
+  joined a word over a one-column gap before any first entry two or more columns wide, the
+  buffer walk only before a wide head, so the two disagreed for a block. Root cause in copy:
+  `wrapped_row_padding` (`flatten.rs`) padded every short wrapped row except one column short
+  before a wide head, but a block that does not fit also moves whole (kitty text sizing spec,
+  "Wrapping and overwriting behavior": the cursor "is moved to the start of the next line and
+  the character is drawn there"), leaving up to `s*w − 1` never-written columns that copy
+  turned into spaces. Scope (extended to `flatten.rs` by the orchestrator, 2026-12-23): one
+  shared rule for copy and both walks: a wrapped row short by fewer columns than the width of
+  the next row's first entry, when that entry is a wide head (2) or a block's top-left cell
+  (`s*w`), joins without padding; any other short row is an erased tail, padded in copy, and a
+  word stops there. Limitation, recorded in the rule's doc comment: an erase just before a block
+  that then wrapped cannot be told from the block's own gap and is treated as it, the same
+  trade-off the wide-glyph rule accepts. Docs: the OSC 66 entry and
+  `KITTY_PROTOCOL_REFERENCE.md` ("Copy, search and links"); the changelog fragment.
+  Verification: copy tests (2-wide, `w=3`, `s=2` blocks; an erased tail before a block), the
+  buffer walk from both click directions, and the GUI-versus-buffer comparison (CodeRabbit's
+  case, `w=3` with a gap of 2, a scale-2 block); callgrind on the flatten, snapshot and copy
+  benches against `main`. Status: fixed. The rule is `wrap_gap_joins` with `WrappedHead`
+  (`freminal-common/src/buffer_states/wrap_gap.rs`), called by `wrapped_row_padding` and both
+  walks. The GUI reads the head from the flattened entry: a wide glyph and a two-column block
+  need the same two columns, and a lower row of a tall block flattens to a space, so it reads as
+  ordinary. A block whose own text is blank also reads as ordinary there (the buffer reads it as
+  a block origin), which no user can see: a blank entry is not a word character, so a word stops
+  at it either way, and the GUI walk serves words only. No bench covers copy; callgrind
+  (`Bencher::iter`, against `main`): `flatten_80x24` 357,578 → 356,305 (−0.4 %),
+  `build_snapshot_80x24_dirty` +0.7 % (unchanged by this fix), `snapshot_10k_scrollback_dirty`
+  236,716,450 → 237,175,781 (+0.2 %), `resolve_word_mid` 75.65 M → 76.07 M (+0.55 %).
 
 ---
 
