@@ -112,7 +112,7 @@ re-decomposed at activation.
 | 207 | Wide-Glyph Integrity Across Buffer Ops      | v0.13.4   | L     | Complete    | 104, 195                           |
 | 208 | Nix Binary Cache (Cachix)                   | v0.13.4   | S     | Stub        | None                               |
 | 209 | Website Config Reference (freminal side)    | v0.13.4   | M     | Complete    | 19                                 |
-| 210 | FREC Compression                            | v0.13.4   | M     | Stub        | 59                                 |
+| 210 | FREC Compression                            | v0.13.4   | M     | In progress | 59                                 |
 | 211 | Click to Move the Cursor at a Prompt        | v0.13.4   | M     | Stub        | 145                                |
 | 212 | macOS Option-as-Alt Check (137.C17)         | v0.13.4   | S     | Stub        | 137, 152; maintainer macOS run     |
 | 213 | DECLRMM Full-Width Region Scroll            | v0.13.4   | M     | Complete    | 117, 177; Lane A after 207         |
@@ -124,6 +124,7 @@ re-decomposed at activation.
 | 219 | Bash Reads the System Startup Files         | v0.13.4   | M     | Stub        | 218; Lane E, after 181             |
 | 220 | Line-Size Controls With L/R Margins         | v0.13.4   | M     | Stub        | 194; Lane A after 193              |
 | 221 | Triple-Click Selects the Logical Line       | v0.13.4   | M     | Stub        | 203; Lane D, after 203             |
+| 234 | Finish Recordings on Fatal Exits            | v0.13.4   | S     | Stub        | 210                                |
 | 242 | Typos Gate Clean on main                    | v0.13.4   | S     | In progress | None; Lane F                       |
 
 **Numbering.** Task numbers here are **allocation order, not execution order**, following the

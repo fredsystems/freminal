@@ -130,7 +130,7 @@ Why each lane is ordered as it is:
 | 196 | OSC Parser Bulk Terminator Scan           | v0.13.4   | M     | Complete    | 102                                |
 | 208 | Nix Binary Cache (Cachix)                 | v0.13.4   | S     | Stub        | None                               |
 | 209 | Website Config Reference (freminal side)  | v0.13.4   | M     | Complete    | 19                                 |
-| 210 | FREC Compression                          | v0.13.4   | M     | Stub        | 59                                 |
+| 210 | FREC Compression                          | v0.13.4   | M     | In progress | 59                                 |
 | 211 | Click to Move the Cursor at a Prompt      | v0.13.4   | M     | Stub        | 145                                |
 | 212 | macOS Option-as-Alt Check (137.C17)       | v0.13.4   | S     | Stub        | 137, 152; maintainer macOS run     |
 | 213 | DECLRMM Full-Width Region Scroll          | v0.13.4   | M     | Complete    | 117, 177; Lane A after 207         |
@@ -142,6 +142,7 @@ Why each lane is ordered as it is:
 | 219 | Bash Reads the System Startup Files       | v0.13.4   | M     | Stub        | 218; Lane E, after 181             |
 | 220 | Line-Size Controls With L/R Margins       | v0.13.4   | M     | Stub        | 194; Lane A after 193              |
 | 221 | Triple-Click Selects the Logical Line     | v0.13.4   | M     | Stub        | 203; Lane D, after 203             |
+| 234 | Finish Recordings on Fatal Exits          | v0.13.4   | S     | Stub        | 210                                |
 | 242 | Typos Gate Clean on main                  | v0.13.4   | S     | In progress | None; Lane F                       |
 
 ---
@@ -5524,7 +5525,7 @@ fixed, except A2, A6, A7, A10 and A11, which had gaps. The gaps were these, all 
 
 ---
 
-## Task 210 — FREC Compression (stub, v0.13.4)
+## Task 210 — FREC Compression (v0.13.4; activated 2026-12-22)
 
 **Goal.** Recordings made with `--recording-path` are compressed, so they stay small enough to
 keep and to attach to a bug report. Added on 2026-12-21 (maintainer) from issue #674.
@@ -5554,12 +5555,623 @@ and `sequence_decoder.py`.
   parser surface, with a decompressed-size bound (`freminal-fuzz-coverage`,
   `freminal-trust-boundary`).
 
-**Open questions (decide at activation).**
+**Open questions from the stub.**
 
-- Whether older, uncompressed recordings stay readable by `sequence_decoder.py`.
-- The compression level, measured against the recorder's cost on the PTY thread.
+- Whether older, uncompressed recordings stay readable by `sequence_decoder.py`. **Answered by
+  the task brief (2026-12-22): yes.** The decoder keeps reading v1 and v2 and gains v3; the
+  Rust reader keeps v2 and gains v3.
+- The compression level, measured against the recorder's cost on the PTY thread. See Q210.4:
+  the PTY thread does not compress, so the level is measured against the writer thread.
 
-Decomposed at activation.
+### Activation audit (2026-12-22, against `e9b13402`)
+
+- **A1. Where the cost lands.** PTY and GUI threads only call `RecordingHandle::emit`: build
+  the `EventPayload`, then `try_send` on a bounded crossbeam channel (capacity 4096,
+  `main.rs:85`, `gui/recording.rs:195`). Serialisation (`rmp_serde`) and file I/O run on the
+  `freminal-recording-writer` thread (`recording.rs`, `WriterThread`). Compression would run
+  there too, so it adds no work to the PTY thread. Its indirect cost is a slower writer. When
+  the channel is full, events are dropped silently, and nothing counts the drops (see Q210.6).
+- **A2. The seek index.** `write_event` adds an entry for the first event, then for each event
+  whose timestamp is at least 1 s after the previous entry. `file_offset` is the event's byte
+  offset, taken from `stream_position()` on the `BufWriter<File>`.
+- **A3. Finalisation is not reached on a normal exit (pre-existing; 210.C1).**
+  - For `--recording-path`, `main.rs:86` throws away the `RecordingJoinHandle` (`_join`).
+  - The handle lives in the `RecordingSwap`. The PTY consumer threads, which are detached
+    (`pty.rs:2270`), hold clones of the swap.
+  - Nothing stores `None` into the swap or joins the writer at exit.
+  - `main` returns while the writer can still be waiting for senders to drop. The process exit
+    then kills it, so the footer, the seek index and up to a `BufWriter` of events (8 KiB) can
+    be lost.
+  - A recording started with the toggle has the same exposure if freminal is quit while it is
+    still running: `stop_recording` runs only from the toggle.
+  - `docs/recording.md` says "Quit freminal normally to finish the file".
+- **A4. No panic hook.** No crate calls `std::panic::set_hook`. Every profile uses `unwind`.
+  No production thread uses `catch_unwind`, so a panic in a PTY thread kills that thread and
+  the application keeps running.
+- **A5. Readers.**
+  - The Rust reader `parse_recording_from_bytes` has no production caller. Its callers are the
+    `frec_parse` fuzz target and tests.
+  - It accepts only version `0x02`, needs the footer, and ignores `Flags`. An old Rust reader
+    given a compressed v2 file would misparse it rather than reject it, which is why the version
+    must be bumped.
+  - `sequence_decoder.py` reads v1 and v2. It decodes a recording with no footer up to EOF
+    (the crash and A3 case). Its `--summary`, `--raw-pty` and event loops each walk the raw
+    event region separately.
+- **A6. Event sizes.** A PTY read is one `PtyOutput` event. A paste is one `PtyInput` event,
+  and clipboard reads are capped at 64 MiB (`freminal-clipboard/src/read_limits.rs`,
+  `READ_CAP`). So one event can be about 64 MiB. A block must therefore be able to hold one
+  oversized event, and the reader's per-block cap must allow it.
+- **A7. Benchmarks.** No benchmark covers the recorder (`freminal-bench-table`), so one is
+  added before the writer changes (210.2).
+- **A8. Python dependency.** The default dev shell already provides `msgpack`
+  (`flake.nix:506`). Python's standard `zlib` module reads RFC 1950 streams, so nothing new is
+  needed.
+- **A9. Size measurement.** Measured with CPython `zlib` on a 10 MB colour `git log -p`
+  stream framed as 4 KiB `PtyOutput` events (text-heavy; TUI redraws compress better). Each
+  1 MiB block was compressed separately:
+
+  | Level | Ratio | Throughput |
+  | ----- | ----- | ---------- |
+  | 1     | 3.20x | 165 MB/s   |
+  | 3     | 3.49x | 124 MB/s   |
+  | 6     | 3.87x | 56 MB/s    |
+  | 9     | 3.90x | 25 MB/s    |
+
+  `flate2`'s default backend, `miniz_oxide`, is measured in 210.2 and 210.4.
+
+### Design questions (open: orchestrator / maintainer)
+
+The maintainer's stub ruling (deflate through `flate2`, blocks aligned with the seek index,
+`Flags` plus a version bump, flush on exit and on panic) stands. These questions are the details
+it leaves open. Each has a recommendation. Subtasks 210.3 onward are written to the
+recommendations and are rewritten if a ruling differs.
+
+- **Q210.1 — Codec.**
+  - The task brief prefers LZ4, which `freminal-buffer` already uses for scrollback. The
+    maintainer's stub ruling (2026-12-21) chose deflate through `flate2`, which
+    `freminal-terminal-emulator` already depends on.
+  - Deflate's advantage is that Python's standard library reads it. LZ4 would need the `lz4`
+    Python package in the dev shell and for every user who decodes a recording.
+  - **Recommendation: deflate, as ruled.** Use the zlib wrapper (RFC 1950) per block, which
+    adds an Adler-32 checksum, so `zlib.decompress` reads a block directly.
+- **Q210.2 — Framing and the seek index.**
+  - **Layout.** In v3 the event region is a sequence of blocks:
+    `[u32 LE stored_len][u32 LE raw_len][stored_len bytes of zlib stream]`. A block
+    decompresses to `raw_len` bytes of complete v2-format event records (the 13-byte event
+    header plus the `MessagePack` payload, unchanged).
+  - **When a block closes.** A block holds whole events. The writer closes the open block when
+    the next event's timestamp is at least 1 s after the block's first event (today's seek-index
+    rule), when its raw size reaches 1 MiB, when 1 s of wall time passes with no event (so an
+    idle session is on disk within about a second), on a flush request, and at finalisation. One
+    event larger than 1 MiB gets a block of its own.
+  - **The seek index.** Each block gets one seek index entry: `timestamp_us` is its first
+    event's, and `file_offset` is the block header's offset. So an entry is written at least
+    every second of recording time, and more often under a flood. The index and footer layouts
+    are unchanged.
+  - **Per-block cap.** `MAX_BLOCK_RAW_LEN` = 80 MiB: the 64 MiB paste cap plus framing headroom.
+    *Superseded in 210.9: 144 MiB. A `Vec<u8>` is a `MessagePack` array of integers, so a
+    64 MiB high-byte paste encodes to about 128 MiB.*
+    A reader rejects a larger `raw_len`. It decompresses through a reader limited to `raw_len`
+    bytes, and fails when the output is longer or shorter.
+  - **Total cap.** `parse_recording_from_bytes` keeps every event in memory, so it also gets a
+    total decompressed budget. `ParseLimits { max_total_raw_len }` defaults to 1 GiB, and
+    `parse_recording_from_bytes_with_limits` lets the fuzz target pass a small one.
+  - **Python decoder.** It decodes one block at a time with the same per-block cap, so its
+    memory use is bounded without a total cap.
+  - **Alternative not recommended:** one zlib stream with full-flush points recorded in the
+    index. It is harder to read in Python, and a damaged byte loses everything after it.
+- **Q210.3 — Version and flags.**
+  - The version becomes `0x03`, and `Flags` bit 0 (`FLAG_DEFLATE_BLOCKS`) means the event
+    region is deflate blocks. The v3 writer always sets it.
+  - Readers reject v3 with bit 0 clear, and reject any other bit, as unsupported.
+  - The writer only writes v3. Readers keep v2, and Python keeps v1.
+  - **Alternative:** define "v3, bit 0 clear" as stored (uncompressed) blocks. Rejected for
+    now: no writer would produce them, so they would be a reader path that only tests exercise.
+- **Q210.4 — Default and level.**
+  - **Recommendation:** compression is always on, with no CLI or config option. Recordings are
+    diagnostic files, and the decoder extracts raw bytes (`--raw-pty`).
+  - **Level:** `flate2::Compression::fast()` (level 1). It is about 3x faster than level 6 for
+    about 20% more size (A9), and a slower writer drops events under a flood (A1). 210.4
+    measures `miniz_oxide` levels 1 and 6 on the new bench. If level 6's writer throughput is
+    at least twice the `bench_flood_pipeline/seq_batch64` byte rate, the task lead switches to
+    level 6 and records the numbers.
+- **Q210.5 — Flush on exit and on panic (fixes 210.C1).**
+  - **Normal exit:** `normal_run` keeps a clone of the swap and the `--recording-path` join
+    handle. `FreminalGui` hands back its toggle join handle when `run` returns (or stops its
+    recording on `on_close_requested` for the last window). After `gui::run` returns, `main`
+    stores `None` and joins the writer with a bounded wait (2 s), so the file is finalised.
+  - **Panic:** `main` installs a panic hook that chains to the previous hook. It calls
+    `recording::flush_active_recordings(Duration::from_millis(500))`. That function signals
+    every live writer, through a process-wide registry of weak handles in `recording.rs`, to
+    close and write its open block and flush the file. It does **not** write the footer:
+    under `unwind` the application can keep running after a thread panics. The result is a
+    footer-less v3 file, which the Python decoder reads to EOF (A5).
+  - **Mechanism:** the flush request reaches the writer through a second, unbounded control
+    channel that it waits on with `crossbeam_channel::select!`. The event channel's `try_send`
+    could fail when the event channel is full. This control channel belongs to the recorder,
+    not to the PTY.
+- **Q210.6 — Count dropped events (scope question).**
+  - Today a full channel drops events with no trace (A1), and compression makes a slower writer
+    more likely.
+  - Option (a): the v3 footer gains `dropped_events: u64`, counted by an `AtomicU64` shared
+    by every handle clone. The footer grows from 28 to 36 bytes and the magic stays last.
+    Doing this later would need a v4.
+  - Option (b): the 210.4 bench shows whether drops happen; the counter becomes
+    `FUTURE_PLANS` B.52.
+  - **Recommendation: (a).** The version bump is happening anyway, and the change is small.
+    It is outside the stub, though, so it needs a ruling.
+
+### Rulings (orchestrator, 2026-12-22; Task 210)
+
+- **R210.1 (Q210.1):** deflate through `flate2`, zlib-wrapped per block. The maintainer's
+  2026-12-21 ruling stands. `cargo deny` and `cargo machete` stay clean, and the dependency
+  version is fully pinned.
+- **R210.2 (Q210.2):** the framing and caps are accepted as proposed.
+- **R210.5 (Q210.5):** accepted.
+  - The second, unbounded control channel inside the recording module is fine: it is not a PTY
+    or GUI transport.
+  - The panic hook chains to any previous hook and must never panic itself.
+  - 210.C1 is fixed in this task.
+- **R210.6 (Q210.6): option (a).** The v3 footer gains `dropped_events: u64`. A test fills
+  the channel, drops events, and finds the count in the footer.
+- **R210.3 (Q210.3; maintainer, 2026-12-22):**
+  - The version becomes `0x03`, and `Flags` bit 0 means deflate blocks.
+  - Readers reject v3 with that bit clear, and reject any unknown bit.
+  - Rust keeps reading v2, and Python keeps reading v1 and v2.
+- **R210.4 (Q210.4; maintainer, 2026-12-22):**
+  - Compression is always on, with no CLI or config option, at level 1.
+  - Switch to level 6 only if the 210.4 bench shows its writer throughput is at least twice
+    the `bench_flood_pipeline` byte rate.
+  - Record the numbers either way.
+
+### Subtasks (Task 210)
+
+Every implementation subtask has action class IMPLEMENTATION, no commit (the task lead
+commits), and no next subtask. Its verification is `cargo xtask test`,
+`cargo clippy --workspace --all-targets --all-features -- -D warnings`, and
+`cargo fmt --all -- --check`, all run through `nix develop . --command` in the worktree. It
+stops after verification and reports. Rust code follows `rust-best-practices`,
+`freminal-numeric-conversions`, `freminal-state-representation` and
+`freminal-source-comments`.
+
+- **210.1 — Activation audit (done).** The findings are the audit above.
+- **210.2 — Recorder benchmark first.**
+  - *Scope:* new `freminal-terminal-emulator/benches/recording_benches.rs`, and its
+    `[[bench]]` entry in `freminal-terminal-emulator/Cargo.toml`.
+  - *What:* group `bench_recording` uses only the public API (`start_recording`, `emit`,
+    dropping the handle, `RecordingJoinHandle::join`), so it compiles on `e9b13402` unchanged.
+    The channel capacity is the event count plus one, so nothing is dropped. The file is written
+    under `target/`.
+  - *IDs:*
+    - `write_pty_output/4MiB`: 1024 4 KiB `PtyOutput` events from the A9-style colour text
+      corpus, embedded deterministically.
+    - `write_tui_redraw/4MiB`: CUP and SGR-heavy redraws.
+    - `write_mixed_small/10k`: keyboard, mouse and resize events.
+    - `emit_only/4KiB`: the per-event cost to the PTY thread. Its receiver is held and not
+      drained, and the handle comes from a test-support constructor if one is needed (stop if
+      that needs non-bench scope).
+  - *Deliverable:* the bench file. The task lead adds its rows to `freminal-bench-table`.
+- **210.3 — v3 format types and reader.**
+  - *Scope:* `freminal-terminal-emulator/src/recording.rs` (reader half, constants, errors),
+    `freminal-terminal-emulator/tests/recording_parse_bounds.rs`, and new fixtures under
+    `freminal-terminal-emulator/tests/fixtures/frec/`.
+  - *What:*
+    - Add `FREC_VERSION_V2 = 0x02`, `FREC_VERSION = 0x03`, `FLAG_DEFLATE_BLOCKS = 1`,
+      `BLOCK_HEADER_SIZE = 8`, `MAX_BLOCK_RAW_LEN` (80 MiB, documented; 144 MiB from 210.9), and
+      `ParseLimits`/`DEFAULT_MAX_TOTAL_RAW_LEN` (1 GiB).
+    - Add `parse_recording_from_bytes_with_limits`.
+    - `ParsedRecording` gains `version: FrecVersion`, an enum `V2`/`V3`.
+    - v2 parses exactly as today. v3 reads blocks up to `seek_index_offset`, decompresses each
+      through `flate2::read::ZlibDecoder` with a `take(raw_len + 1)` limit, requires exactly
+      `raw_len` bytes and whole events, and charges every block against the total budget
+      before decompressing it.
+    - New `ParseError` variants: `UnsupportedFlags`, `BlockTooLarge`, `BlockLengthMismatch`,
+      `DecompressBudgetExceeded`, and `Decompress(std::io::Error)`.
+    - Q210.6 (a), if ruled: the footer size depends on the version.
+  - *Tests:*
+    - A v2 fixture produced by the `e9b13402` writer (the task lead generates and commits it)
+      still parses with identical events.
+    - A hand-built v3 file round-trips.
+    - Every cap at its boundary: raw length 1 over the cap, declared length larger and smaller
+      than the real output, a truncated block, an event straddling two blocks, bit 0 clear,
+      an unknown flag bit, and the budget exceeded by one byte.
+  - *Prohibitions:* the writer does not change yet; it is 210.4.
+- **210.4 — Block-compressing writer.**
+  - *Scope:* `recording.rs` (writer half).
+  - *What:*
+    - `WriterThread` buffers encoded events into the open block and closes it on the
+      Q210.2 conditions, using `recv_timeout` for the 1 s idle close.
+    - Each closed block is compressed at the ruled level, its header and stream are written,
+      its seek entry is added, and the `BufWriter` is flushed.
+    - The writer tracks its file offset itself rather than calling `stream_position()`.
+    - The header is v3 with `FLAG_DEFLATE_BLOCKS`. `finalize` closes the open block first.
+    - Q210.6 (a), if ruled: an `Arc<AtomicU64>` drop counter in `RecordingHandle::send`,
+      written to the footer.
+  - *Tests:*
+    - A writer → `parse_recording` round trip for every event type.
+    - The block boundary at 1 s and at 1 MiB, and an oversized single event in its own block.
+    - The seek entries point at block headers.
+    - The idle close writes a block with no further events, driven by a channel the test
+      controls, not by sleeping (`flaky-tests-are-bugs`).
+    - Every existing caller's recording test passes unchanged (`pty.rs`, `gui/recording.rs`,
+      `key_input.rs`).
+  - *Gate:* `bench_recording` before and after (the base copy is built under
+    `target/t210/base`), plus callgrind instruction counts over the bench binary in `--test`
+    mode. Writer throughput is reported in MB/s with output sizes per level.
+    `emit_only` must be within +2% (the brief's thresholds: over +2% needs an explanation, over
+    5% stops).
+  - **Done (2026-12-22).** `BlockWriter` is a pure state machine driven by `run_writer`, which
+    waits with `recv_timeout(IDLE_CLOSE)`. The dropped-event counter is shared by every handle
+    and written to the footer.
+  - *Gate* (base `e9b13402`, alternated runs, each started at PSI avg10 < 2):
+    - `emit_only/4KiB` (the PTY thread's cost): the three quiet pairs were base 71.5 / 72.8 /
+      86.9 ns against new 68.9 / 70.4 / 77.3 ns. That is no regression. Callgrind counts on the
+      main thread were 185.227M base and 185.223M new.
+    - The `write_*` rows measure the writer thread's drain time. It grows because it now
+      compresses: `write_pty_output` went from 7.8–9.0 to 14.1 ms, `write_tui_redraw` from
+      11.1–12.1 to 20.0 ms, and `write_mixed_small` from 4.15 to 1.75 ms.
+    - Callgrind, whole program at one iteration: +120M Ir on `write_pty_output`, +131M on
+      `write_tui_redraw` and +10.7M on `write_mixed_small`, all on the writer thread.
+  - *Sizes* (bench corpora, base v2 against v3 at level 1):
+
+    | Corpus        | v2 (base) | v3, level 1 |
+    | ------------- | --------- | ----------- |
+    | `pty_output`  | 4.24 MB   | 0.99 MB     |
+    | `tui_redraw`  | 5.38 MB   | 1.42 MB     |
+    | `mixed_small` | 629 KB    | 46 KB       |
+
+  - *R210.4 level check* (quiet pass): `bench_flood_pipeline/flood_pipeline/seq_batch64` ran
+    at 53.5 MiB/s.
+    - Level 1 writer: 284 MiB/s (colour text) and 199 MiB/s (TUI).
+    - Level 6 writer: 38.3 and 29.4 MiB/s, with outputs of 0.52 and 0.92 MB.
+    - Level 6 does not reach twice the flood rate (107 MiB/s); it is slower than the flood
+      itself. **Level 1 stays.**
+- **210.5 — Flush on exit and on panic (Q210.5; fixes 210.C1).**
+  - *Scope:*
+    - `recording.rs`: the control channel, the registry,
+      `flush_active_recordings`, and `RecordingJoinHandle::join_timeout`.
+    - `freminal/src/main.rs`.
+    - `freminal/src/gui/run.rs` and `freminal/src/gui/recording.rs`: returning or stopping the
+      toggle recording at exit.
+  - *Tests:*
+    - A flush request writes the open block, and the file parses as a footer-less v3 prefix.
+      `parse_recording_prefix`, a reader function for footer-less files, is added only if the
+      test needs it; otherwise the check reads the block headers directly.
+    - `flush_active_recordings` returns within its timeout when the writer is gone.
+    - A recording stopped by the exit path has a footer.
+    - The panic hook chains to the previous hook. Tested through the hook function itself, not
+      a real panic in the test process.
+  - **Done (2026-12-22); the design was simplified at the task lead's call.** Each writer
+    registers in a process-wide `ACTIVE_WRITERS` registry, with a control sender and a `done`
+    receiver, and removes itself when it exits.
+    - `flush_active_recordings` (used by the panic hook) closes every open block and drains only
+      the events already queued. It writes no footer, takes the registry with `try_lock`, and
+      skips flushing when called on a writer thread.
+    - `finish_active_recordings` waits on every `done` receiver until one shared deadline.
+    - `normal_run` stores `None` into the swap after `gui::run` returns, then calls
+      `finish_active_recordings` with a 2 s limit. This covers `--recording-path` and toggle
+      recordings without GUI changes, so `RecordingJoinHandle::join_timeout` and the
+      `run.rs`/`gui/recording.rs` edits were not needed.
+    - The only long-lived `RecordingHandle` holder is the swap. Every other use is a
+      per-statement `load_full`.
+    - `main` installs `chain_flush_on_panic(take_hook(), 500 ms)`.
+    - Fixes 210.C1.
+- **210.6 — `sequence_decoder.py` reads v3.**
+  - *Scope:* `sequence_decoder.py`.
+  - *What:*
+    - One event-region iterator serves the summary, `--raw-pty` and the event loop, for v2
+      and v3.
+    - v3 blocks are decompressed one at a time with `zlib.decompressobj` and a `max_length`
+      cap. The per-block cap and the exact-length check match the Rust reader.
+    - A truncated or footer-less v3 file decodes every complete block and then reports
+      truncation the way v2 does.
+    - `--summary` prints the version, the block count and the compressed and raw sizes.
+    - v1 and v2 output is byte-identical to today's on the committed fixtures.
+  - *Verification:* run against the 210.3 fixtures, a file written by 210.4, and the v2 fuzz
+    seeds, and diff against the base decoder on v2.
+  - **Done (2026-12-22).**
+    - One `iter_events` generator serves every mode.
+    - v2 parity: 6 files × 7 modes gave 0 diffs against the `e9b13402` decoder.
+    - v3 bench files decode. `--raw-pty` exports exactly 4,194,304 bytes.
+    - Hand-made edge files are rejected or reported as truncated as specified: truncated
+      mid-block, no footer, flags 0 and 3, a block over the cap, trailing data, a length
+      mismatch, bad zlib, and records straddling a block end.
+    - Unlike the Rust reader, which rejects the whole file, the decoder prints the events
+      before an invalid block and then fails.
+- **210.7 — Fuzz coverage.**
+  - *Scope:* `fuzz/fuzz_targets/frec_parse.rs`, `fuzz/seeds/frec_parse/`,
+    `fuzz/regressions/frec_parse/` (for findings only), and the `frec_parse` dictionary mapping
+    in `xtask/src/fuzz/dictionary.rs` with its dictionary file.
+  - *What:*
+    - The target calls `parse_recording_from_bytes_with_limits` with a 16 MiB budget.
+    - On success it asserts the oracle: the decompressed total is at most the budget, the event
+      count is at least the number of blocks, and the seek entries are no more than the blocks.
+    - Add v3 seeds (an empty recording, a single block, multiple blocks, an oversized-event
+      block) and dictionary tokens (`FREC`, `\x03`, zlib headers `x\x01` and `x\x9c`).
+    - Run it for 5 minutes and record exec/s, `cov` and `ft`.
+  - **Done (2026-12-22).**
+    - **`frec_parse`:** runs with a 16 MiB budget. Its oracle: a success under the small budget
+      is an identical success under the default one. Four v3 seeds written by the real writer
+      were added, and the target is mapped to the shared `frec.dict` dictionary.
+    - **New structured `frec_blocks`:** builds a valid v3 file around its input, from scripted
+      records or raw bytes, at a zlib level the input chooses. It also breaks the framing on
+      purpose: `raw_len` ±1, trailing data, a truncated stream, and bad flags.
+      - Oracle with framing intact: exactly the written records, footer and seek index, or a
+        failure when a block is not whole records.
+      - Oracle with framing broken: the file never parses.
+      - The oracle has 16 unit tests, including tests that show it fires on a hand-made
+        violation.
+    - **Nightly plan:** `frec_parse 1` and `frec_blocks 2`, taken from `frec_parse`'s 3, so
+      the total stays 90.
+    - **Runs:**
+
+      | Target        | Time  | Executions | Exec/s  | cov    | ft     | Findings |
+      | ------------- | ----- | ---------- | ------- | ------ | ------ | -------- |
+      | `frec_blocks` | 300 s | 428,546    | ~1,420  | —      | —      | none     |
+      | `frec_blocks` | 60 s  | —          | ~1,050  | 2,236  | 10,987 | none     |
+      | `frec_parse`  | 300 s | 10,971,972 | ~36,400 | —      | —      | none     |
+      | `frec_parse`  | 60 s  | —          | ~36,700 | 13,608 | 21,522 | none     |
+
+      The 300 s runs did not capture `cov` or `ft`.
+    - `fuzz-replay` passes.
+- **210.8 — Documentation.** **Done (2026-12-22):**
+  - `FREC_FORMAT.md` is rewritten for v3, `docs/recording.md` is updated, and there are two
+    fragments: `frec-compression` (changed) and `recording-finished-on-quit` (fixed).
+  - The skill edits were withdrawn (skills are maintainer-owned); their text is 210.C2.
+  - *Scope:* `Documents/FREC_FORMAT.md`, `.opencode/skills/freminal-frec-decoder/SKILL.md`,
+    `docs/recording.md`, a new `changelog.d/frec-compression.toml`, and the bench rows in
+    `.opencode/skills/freminal-bench-table/SKILL.md`.
+  - *What:*
+    - `FREC_FORMAT.md` describes v3 exactly: blocks, caps, flags, the seek index meaning, the
+      footer-less crash case and the versions each reader accepts. It also fixes the stale
+      "MessagePack / bincode" wording and the "no backward compatibility" line.
+    - The skill names v1, v2 and v3.
+    - The user docs say recordings are compressed and that an older file still decodes.
+- **210.9 — Review and gates (task lead).**
+  - A format/compatibility reviewer and an adversarial reviewer, each finding fixed or given a
+    cleanup entry.
+  - The full gate list: test, clippy, fmt, machete, deny, `check-windows`, `check-macos`,
+    `check-docs`, `lint-markdown`, `changelog check`, `site-data`, `nix build .#freminal` and
+    `fuzz-replay`.
+  - **Review findings and dispositions (2026-12-22).** "F" is the format/compatibility review,
+    "A" the adversarial one.
+    - **Tests interfered under plain `cargo test` (A1, blocking):** fixed. A test-only serial
+      guard covers every test that touches the writer registry or the panic hook, and the hook
+      test counts only its own thread's panic. 30 runs at 32 threads: 0 failures.
+    - **Block-count tests depended on scheduling (A7):** fixed. `run_writer` takes the idle
+      limit, and the tests pass one hour.
+    - **The block cap did not hold a 64 MiB high-byte paste (F1, A3):** fixed.
+      `MAX_BLOCK_RAW_LEN` is 144 MiB in both readers, with the reason stated: `Vec<u8>` is
+      a `MessagePack` array of integers. The encoding is unchanged.
+    - **A write error left a torn file with a wrong footer (A4, F8):** fixed. `SinkState::Failed`
+      stops writing, counts the open block's and every later event as dropped, and writes no
+      footer. `total_events` counts only written blocks.
+    - **The `frec_blocks` oracle never required success (A5):** fixed. A clean, fully scripted
+      file must parse.
+    - **Fatal `process::exit` paths skip the finish (A6, F7):** 210.C3, scheduled to Task 234.
+      Documented in `FREC_FORMAT.md`.
+    - **Python's 1 GiB total cap went against Q210.2 (A2):** fixed. The cap is removed; the
+      per-block cap bounds memory.
+    - **A crash file cut on a block boundary exported with status 0 (F3):** fixed.
+      `--raw-pty` fails on any footer-less v3 file.
+    - **Malformed tail misreported (A14, part of F4):** fixed. In a footer-less file a bad
+      tail is truncation. With a valid footer a cut block is an error.
+    - **Doc fixes (F2, F4–F6, F9, A8, A12):** done.
+      - Payload encoding and corrected event field types.
+      - A "Decoder leniency" section.
+      - Panic, exit and crash wording: a 2 s shared deadline, and up to about 2 s lost.
+      - The budget limits bytes, not memory.
+      - Empty blocks: the Rust reader rejects them; Python accepts them.
+    - **Per-block 32 KiB buffer (A9):** fixed. Blocks use `bufread::ZlibDecoder`, and the
+      flate2 version requirement is stated.
+    - **Writer reallocation (A10):** fixed. The buffer is reused and records are serialized in
+      place. Callgrind, whole process, before → after the fix:
+
+      | Row                 | Before | After  | Change |
+      | ------------------- | ------ | ------ | ------ |
+      | `write_pty_output`  | 475.9M | 429.6M | −9.7%  |
+      | `write_tui_redraw`  | 520.9M | 469.7M | −9.8%  |
+      | `write_mixed_small` | 230.1M | 212.1M | −7.8%  |
+      | `emit_only`         | 186.4M | 186.2M | −0.1%  |
+
+    - **A panicking writer left its registry entry (A11):** fixed with a drop guard.
+    - **The reader trusted `total_events` and the seek index (A13):** fixed for v3. The
+      count, one entry per block, offsets and first timestamps are checked, and empty blocks
+      are rejected. v2 is unchanged.
+    - **Stale v2 wording in the decoder (F10):** fixed. The v1 message is kept byte-identical
+      for v1 parity.
+  - **Re-review of the fix commit `314179c0` (2026-12-22):** nothing blocking.
+    - **R1 (should-fix):** `frec_blocks` promised success past the 16 MiB budget. Fixed:
+      `must_parse` requires the file to fit the budget and the block cap.
+    - **R3:** an over-cap record kept its buffer capacity. Fixed: the buffer shrinks on
+      discard.
+    - **R4:** a declared total of 0 was unreachable. Fixed: 255 is the "true count" sentinel.
+    - **R8:** the seed `clean_seek_count` is renamed `inconsistent_seek_count`.
+    - **R2, R6, R7:** wording fixes: a torn tail after a write failure, the superseded 80 MiB
+      figures, and the decoder's offset message.
+    - **R5:** the `MASTER_PLAN.md` v0.13.4 roadmap row omits 234. Adding it needs the whole
+      table's column widened, which conflicts with `main`'s 220/221 change to that row. Left
+      to the orchestrator at merge.
+
+Sequencing: strictly 210.2 → 210.3 → 210.4 → 210.5 → 210.6 → 210.7 → 210.8 → 210.9, in one
+worktree.
+
+### Cleanup entries (Task 210)
+
+- **210.C1 — Recordings are not finalised on a normal exit (pre-existing).**
+  - *Found:* activation audit A3, against `e9b13402`.
+  - *Impact:* a `--recording-path` recording, or a toggle recording still running at quit, can
+    lose its footer, its seek index and its last few KiB. The Rust reader then rejects the file,
+    and the user docs promise otherwise.
+  - *Fix:* Q210.5's exit path.
+  - *Verification:* the 210.5 exit test (`finish_waits_for_the_footer_once_the_swap_is_cleared`).
+  - *Status:* fixed in 210.5.
+- **210.C2 — Proposed skill text for the maintainer.**
+  - *Found:* 210.8. Skills are maintainer-owned (orchestrator ruling, 2026-12-22), so the task
+    edits no skill file.
+  - *Impact:* `freminal-frec-decoder` still describes only v1 and v2. `freminal-bench-table`
+    has no row for `recording_benches.rs`.
+  - *Fix:* the maintainer applies the text below, or edits it first.
+  - *Verification:* `cargo xtask lint-markdown`.
+  - *Status:* scheduled to the maintainer, through the orchestrator, at Task 210's review
+    before merge.
+  - **`.opencode/skills/freminal-frec-decoder/SKILL.md`:**
+    - In the frontmatter `description`, "emitted by the FREC recorder" becomes "emitted by the
+      FREC recorder, v1 to v3".
+    - The first "What the decoder does" bullet becomes "Decodes v1 (legacy), v2 (uncompressed)
+      and v3 (current, zlib-compressed blocks) FREC files. A v3 file with no footer (a crash)
+      decodes up to its last complete block."
+    - The `--summary` bullet becomes "Prints a recording summary (`--summary`, v2 and v3). For
+      v3 it also reports the block count, the stored and raw byte totals, and the number of
+      dropped events."
+    - Every usage comment "(v2 only)" becomes "(v2 and v3)".
+  - **`.opencode/skills/freminal-bench-table/SKILL.md`:** a new section before "Gate rules in
+    this repo":
+    - Title: "freminal-terminal-emulator/benches/recording_benches.rs".
+    - Intro: the bench uses only the public recording API, so it compiles against older
+      commits. Run it with `cargo bench -p freminal-terminal-emulator --bench
+      recording_benches`, group `bench_recording`.
+    - Rows:
+      - `write_pty_output/4MiB`: 1024 PTY-output events of 4096 bytes of colour text. One
+        iteration starts a recording, emits every event, drops the handle and waits for the file
+        to be finalised.
+      - `write_tui_redraw/4MiB`: the same with full-screen redraw data.
+      - `write_mixed_small/10k`: 10,000 small keyboard, PTY input, mouse and resize events.
+      - `emit_accepted/4KiB`: batches of 512 `emit` calls into a fresh recording, below the
+        channel capacity, so every send is accepted. This is the PTY thread's per-event cost,
+        measured deterministically: Criterion's time is per batch of 512, and its throughput
+        is events per second.
+      - `emit_under_load/4KiB` (formerly `emit_only`): one `emit` while the writer
+        drains concurrently. The writer is slower than the emitter, so most emits take the
+        full-channel (drop) path. Read it as the concurrent-load cost.
+    - Note: the `write_*` rows are the writer thread's drain time, where compression runs. A
+      deterministic drop-path bench would need the writer stalled, which the public API cannot
+      do. Gate a writer change with alternated before/after runs.
+- **210.C3 — Fatal exits skip the recording finish (pre-existing).**
+  - *Found:* 210.9 adversarial review (R6).
+  - *Impact:* the fatal-error Exit button and the font-manager fatal paths call
+    `std::process::exit(1)` (`app_impl.rs`, `terminal/widget.rs`). This skips both the exit
+    finish and the panic flush, so the file has no footer and loses its open block.
+  - *Fix:* GUI files outside Task 210's scope, so it gets its own task: route each path through
+    the event-loop exit, or call a shared finish or flush helper before `exit`.
+  - *Verification:* a test on that helper, plus a manual run of the fatal-error window with
+    recording on.
+  - *Status:* scheduled to Task 234 (v0.13.4). `FREC_FORMAT.md` documents the current behaviour
+    until then.
+
+PR #704 review (CodeRabbit, 2026-12-23): each finding was verified against the code. 210.C4 to
+210.C12 are those findings; 210.C13 and 210.C14 were found while fixing and reviewing the
+fixes. All are fixed in the PR #704 review commit unless marked declined.
+
+- **210.C4 — Event table column widths (`FREC_FORMAT.md`).** Declined. The table already has
+  uniform widths on every row, header and separator included (9, 16, 122 and 32 characters,
+  all ASCII, checked with a script), and `cargo xtask lint-markdown` passes.
+- **210.C5 — The security note overstated the reader bound (`FREC_FORMAT.md`).** Fixed. It now
+  says inflation is bounded, and that decoded events can take more memory than the
+  decompressed-byte budget.
+- **210.C6 — Underscore emphasis in the plan text.** Declined. `.markdownlint-cli2.yaml`
+  configures no MD049 style; only `line-length` is set. The rule's default is "consistent",
+  and the plan already uses asterisk emphasis throughout, so changing only this task's lines
+  would mix the two styles in one file.
+- **210.C7 — `emit_only` mixed accepted sends with drops (`recording_benches.rs`).** Fixed.
+  - The new `emit_accepted/4KiB` emits batches of 512 into a fresh recording, below the
+    channel capacity, so every send is accepted.
+  - The old bench is renamed `emit_under_load/4KiB` and labelled as the concurrent-load bench.
+  - A deterministic drop-path bench would need the writer stalled, which the public API cannot
+    do. No test hook was added; the bench's module doc says so.
+- **210.C8 — A failed or panicked writer was reported as finished (`recording.rs`).** Fixed.
+  - The done channel carries `WriterExit::{Finalized, Failed}`. The drop guard reports
+    `Failed` unless the footer was written, and still deregisters while unwinding.
+  - `FinishOutcome::WriterFailed` is new. Precedence: `TimedOut`, then `WriterFailed`, then
+    `AllFinished`.
+  - `finish_recordings(swap, timeout)` replaces `finish_active_recordings`. It notes the
+    running writers before it clears the swap, so a writer that fails and exits before the
+    wait begins is still reported. This closed a race the first fix left open.
+  - `main.rs` warns on `WriterFailed`, without any payload.
+  - Tests include `a_writer_that_failed_and_exited_before_the_wait_is_still_reported`,
+    `finish_recordings_reports_a_real_writer_whose_block_write_fails` and
+    `a_writer_that_panics_reports_failed`.
+- **210.C9 — The v3 seek index could end before the footer (`recording.rs`).** Fixed.
+  - The new `SeekIndexNotAdjacentToFooter` error enforces this for v3; v2 is unchanged.
+  - Tests: `v3_seek_index_must_end_where_the_footer_starts` and
+    `v2_seek_index_may_end_before_the_footer`.
+  - `frec_blocks` gained a "byte before the footer" perturbation, with the seed
+    `gap_before_footer`.
+- **210.C10 — `must_parse` was a public bool (`fuzz/src/frec_blocks.rs`).** Fixed with
+  `ParseExpectation::{MustSucceed, MayReject}`. The neighbouring `perturbed` and `consistent`
+  bools are now `Framing` and `Consistency` too.
+- **210.C11 — Scripted records wrote the wrong type byte (`frec_blocks.rs`).** Fixed.
+  `WindowResize` wrote `0x03` instead of `0x04`, and `TabClose` wrote `0x03` instead of
+  `0x06`. The test `every_scripted_step_writes_the_type_byte_of_its_payload` checks every
+  branch.
+- **210.C12 — A NaN float gave a false `LimitAltersResult` (`frec_blocks.rs`).** Fixed.
+  Reachable: `PaneSplit.ratio`, `MouseScroll` deltas and the metadata's split ratios are
+  floats. The comparison now uses `to_bits()`. Covered by
+  `a_nan_float_in_a_file_does_not_make_two_identical_parses_differ` and the seed
+  `v3_nan_float_event`.
+- **210.C13 — The v3 reader did not check the record type byte (found while fixing 210.C11).**
+  Fixed. v3 rejects a record whose type byte is not its payload's variant
+  (`EventTypeMismatch`); v2 is unchanged. Tests: `v3_record_type_byte_must_be_the_type_of_its_payload`,
+  `v2_record_type_byte_is_not_checked`. In `frec_blocks`, a wrong type byte is an
+  inconsistency, with the seed `raw_wrong_type_byte`.
+- **210.C14 — A stray doc paragraph on `RecordingJoinHandle` (pre-existing at `e9b13402`).**
+  Fixed. It was a stale copy of `start_recording`'s doc ahead of the handle's own doc, and is
+  removed.
+- **210.C15 — A writer that failed long before quit was reported as finished (PR #704
+  follow-up).**
+  - *Found:* CodeRabbit's follow-up on 210.C8, confirmed by the orchestrator and the task lead.
+  - *Impact:* a writer that failed or panicked early (a header write error, say) deregistered
+    through its drop guard. `finish_recordings` never saw it and returned `AllFinished`. The
+    210.C8 snapshot only covered failures after it was taken.
+  - *Fix:* a process-wide failed-writer count, set by the drop guard on `Failed` (a panic
+    included) and never reset in production. `finish_recordings` reports `WriterFailed` while
+    it is non-zero. A failed recording later replaced by a successful one still reports at
+    quit, because the earlier file is still broken. Deregistration stays unconditional.
+  - *Verification:* a writer whose header write fails is fully exited before
+    `finish_recordings`, and must give `WriterFailed`; this test fails on the 210.C8 code. A
+    failed writer followed by a good one also gives `WriterFailed`. The counter is reset inside
+    the test serial guard, so plain `cargo test` sees no leakage.
+  - *What the user sees today:*
+    - A file that cannot be created gets an error toast.
+    - A writer failure after that (a header, block or footer write) is only an `error!` log
+      line: the toggle still shows recording on, and the "started" toast has already shown.
+    - The quit-time `WriterFailed` is a log line too.
+    - Showing a notice needs GUI files outside this task's scope, so it is added to Task 234,
+      which already covers how recordings end in the GUI.
+  - *Status:* the counter fix is in the 210.C15 commit; the UI notice is scheduled to Task 234.
+  - **Amendment (CodeRabbit follow-up): ordering.**
+    - *The race:* the exit guard deregistered before it incremented the count, so a
+      `finish_recordings` could snapshot the registry and read the count between those two
+      steps, and report `AllFinished`.
+    - *The fix:* the guard now increments (Release) before it deregisters, and
+      `finish_recordings` reads the count (Acquire) only after waiting on every writer it
+      snapshotted.
+    - *Why every failure is seen:* a writer is either in the snapshot, and its `Failed` arrives
+      on its done channel, or it deregistered before the snapshot and so had already counted.
+      The argument is written in comments at both sites.
+    - *Test:* `a_writer_caught_midway_through_exiting_is_not_reported_as_finished`.
+      - A `#[cfg(test)]` hook, compiled out of production, parks the guard between its two
+        steps.
+      - `finish_recordings` must then not report `AllFinished`. With the old order the test
+        fails with `AllFinished`.
+- **210.C16 — macOS Cmd+Q skipped the recording finish (PR #704 follow-up).**
+  - *Found:* CodeRabbit, on `main.rs`.
+  - *Cause:* winit 0.30's default macOS menu maps Cmd+Q to `terminate:`. Cocoa calls `exit()`
+    once `applicationWillTerminate:` returns, so `gui::run` never returns and the finish after
+    it never runs. Before Task 210 no recording was finished at quit at all, so this is a gap in
+    the new exit path, not a regression.
+  - *Checked in the winit 0.30.13 source:* the delegate's `applicationWillTerminate:`
+    (`platform_impl/macos/app_state.rs`, `will_terminate`) calls `internal_exit`, which sends
+    `Event::LoopExiting`. That reaches `ApplicationHandler::exiting` before `exit()` is
+    called. freminal-windowing implements `exiting` but forwarded nothing to the app.
+  - *Fix:* freminal-windowing's `exiting` calls a new `App` hook. freminal's implementation
+    runs the same bounded finish as `main.rs`, through one helper that runs at most once per
+    process. The call after `gui::run` stays as the backstop for paths that never reach
+    `exiting`.
+  - *Verification:* off-macOS tests of the hook forwarding and of the run-once helper;
+    `cargo xtask check-macos`. A real Cmd+Q run is added to the maintainer's macOS session in
+    Task 212.
+  - *Status:* fixed in the 210.C16 commit; the macOS run is scheduled with Task 212.
 
 ---
 
@@ -5624,6 +6236,10 @@ only verify by reading the source and by the macOS CI compile: OSC 9 and the Set
 Notification" button show a system notification; an OSC 99 notification with a title, body and
 a transmitted icon (`p=icon`) shows it; and a standard icon name shows its glyph tile. The known
 platform limits (no activation or close reports on macOS) are in `docs/kitty-protocols.md`.
+
+Also in the same session (210.C16): start freminal with `--recording-path`, quit with Cmd+Q, and
+check that `sequence_decoder.py --summary` reports a complete file (a footer, no truncation).
+Then do the same with a recording started from the toggle.
 
 **Ruling needed (137.C17).** Keep the shipped behaviour (documented), or keep Alt for the kitty
 encodings when the policy names that Option side, leaving legacy unchanged. Changing it changes
@@ -6975,6 +7591,44 @@ doc comment claimed "typos / codespell (separate hook)", which was wrong.
   allow unnecessary. Impact: none today; the exclusion hides only that one escaped test
   script. Declined: the orchestrator directed a file exclusion for this file, and removing
   `hthe` is outside this task. The orchestrator may overturn this and schedule the swap.
+
+---
+
+## Task 234 — Finish Recordings on Fatal Exits (stub, v0.13.4)
+
+**Goal.** A recording running when freminal leaves through `std::process::exit` gets the same
+ending as a normal quit: its open block is written and, where the handles can be released, its
+footer too.
+
+**Evidence (cleanup entry 210.C3).** Task 210 finishes recordings after `gui::run` returns and
+flushes them from the panic hook. Several fatal paths call `std::process::exit(1)` directly and
+skip both:
+
+- the fatal-error window's Exit button (`freminal/src/gui/app_impl.rs`), shown when the shell
+  fails to start, which is exactly when a user records a session for a bug report;
+- another `app_impl.rs` exit, and the font-manager fatal paths in
+  `freminal/src/gui/terminal/widget.rs`.
+
+On those paths the file has no footer and loses up to about two seconds of events.
+
+**Approach (decide at activation).** Either route each path through the normal event-loop exit,
+so `normal_run`'s finish runs, or call one shared helper before `exit` that calls
+`finish_recordings` (it clears the swap itself), or at least `flush_active_recordings`,
+with a short bound. List every `process::exit` in the GUI first.
+
+**Also: tell the user when a recording fails (210.C15).** When a recording writer fails after
+the file was created (a header, block or footer write error), freminal only logs it. The
+recording toggle still shows recording on, and nothing appears on screen.
+
+- Surface the failure through the recording toast category (`freminal-toast-options`) and turn
+  the toggle off.
+- Decide at activation how the GUI learns of the failure: a GUI-side poll of the writer's
+  outcome, or a message from the writer.
+
+**Depends on.** Task 210 (`finish_recordings`, `flush_active_recordings`). Small, and a
+user-visible fix, so it needs a changelog fragment.
+
+Decomposed at activation.
 
 ---
 
