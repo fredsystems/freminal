@@ -196,7 +196,8 @@ pub struct TerminalSnapshot {
     /// output keeps a scrolled-back view on the same rows, so the value grows
     /// as output arrives. It drops to 0, whatever the GUI last sent, when the
     /// view returns to the bottom: on the alternate screen, after ED 3, RIS
-    /// or Clear Scrollback, or at the GUI's request.
+    /// or Clear Scrollback, when typing or pasting sends bytes to the child
+    /// (a key press that sends bytes, a paste), or at the GUI's request.
     pub scroll_offset: usize,
 
     /// Maximum valid scroll offset (total scrollback rows above the visible

@@ -19,7 +19,7 @@ use freminal_common::buffer_states::{
 use crate::row::{RowJoin, RowOrigin};
 
 use super::clamped_offset;
-use crate::buffer::{Buffer, HistoryEpoch};
+use crate::buffer::Buffer;
 
 /// Whether a saved cursor was in the pending-wrap position.
 ///
@@ -227,14 +227,6 @@ impl Buffer {
     #[must_use]
     pub const fn row_base(&self) -> RowNumber {
         self.rows.base()
-    }
-
-    /// Which history of the primary screen is current: changes when the
-    /// scrollback is erased, on a full reset and whenever the active screen
-    /// changes, and not on eviction, scrolling or reflow. See [`HistoryEpoch`].
-    #[must_use]
-    pub const fn history_epoch(&self) -> HistoryEpoch {
-        self.history_epoch
     }
 
     /// The retained scrollback of the active screen as the logical numbers

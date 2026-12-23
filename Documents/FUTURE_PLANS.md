@@ -775,6 +775,25 @@ transform, a damage-decision test and a pixel-harness check).
 
 ---
 
+### B.62 — Fold Extension While a Held View Is Pinned at the Oldest Row
+
+**Severity: Low** | **Reference: Task 215 (cleanup entry 215.C10)**
+
+A scrolled-back view keeps its rows through output. Once those rows are evicted, the view is held
+at the oldest row retained and the history slides under it. The GUI computes the extra rows a
+folded command block needs (`extra_flatten_rows`, sent with a scroll request) only on fold and
+scroll actions, so while the text slides the extension is not recomputed. The effective count
+clamps to 0 at the top, so nothing draws wrong, but a fold that slides into view can leave blank
+rows at the bottom of the pane until the next scroll or fold action.
+
+**Approach:** recompute the extension when a published snapshot shows the window's first row
+changed while the offset did not (the pinned case), in the same place the GUI resends it after a
+fold action. **Trigger:** a report of blank rows below a fold while output streams into a full
+scrollback, or the next change to fold rendering. **Scope:** Small (one resend condition and a
+test with a fold, a full scrollback and a pinned view).
+
+---
+
 ### A.2 — Split Panes
 
 **Status: Subsumed by Task 58 (Built-in Multiplexer) in v0.5.0.**

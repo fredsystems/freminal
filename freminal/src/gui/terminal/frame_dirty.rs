@@ -2686,6 +2686,50 @@ mod evaluate_frame_dirty_state_tests {
         assert!(view_state.selection.has_selection());
     }
 
+    /// A view held at the oldest retained row keeps its scroll offset (at the
+    /// maximum) while output evicts rows, so no scroll change is reported, yet
+    /// the visible text slides: the selected rows are being evicted and the
+    /// highlight would sit over different text, so the selection is cleared.
+    #[test]
+    fn output_sliding_the_text_of_a_view_held_at_the_oldest_row_clears_the_selection() {
+        let snap_a = snapshot_at_base(100);
+        let mut view_state = ViewState::new();
+        select_rows(&mut view_state, (2, 102), (5, 103));
+        let render_state = render_state_with_deco_verts(true);
+        let first = call(
+            &snap_a,
+            &mut view_state,
+            &settled_cache(&snap_a, true, solid()),
+            &render_state,
+            true,
+            solid(),
+        );
+        assert!(view_state.selection.has_selection(), "setup: selected");
+        let cache = cache_after(&snap_a, &first);
+
+        // One row evicted, the offset unchanged at the maximum, and the rows
+        // now hold different text.
+        let mut snap_b = snapshot_at_base(101);
+        snap_b.row_epochs = Arc::from(vec![2_u64, 3, 4, 5, 6]);
+        snap_b.scroll_changed = false;
+        snap_b.visible_chars = Arc::new(vec![freminal_common::buffer_states::tchar::TChar::Ascii(
+            b'z',
+        )]);
+        let _ = call(
+            &snap_b,
+            &mut view_state,
+            &cache,
+            &render_state,
+            true,
+            solid(),
+        );
+
+        assert!(
+            !view_state.selection.has_selection(),
+            "the selected text is being evicted from under a held view"
+        );
+    }
+
     /// An endpoint whose own row was evicted clamps to the oldest retained
     /// row, at column 0 for a linear selection; the rest of the selection is
     /// kept and still highlights.

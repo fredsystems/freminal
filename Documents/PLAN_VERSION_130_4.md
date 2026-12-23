@@ -4634,7 +4634,16 @@ real bash and zsh at a prompt (needs the desktop).
   eviction pins the view, the window's text slides but the GUI does not recompute the fold
   `extra_rows` (it resends them only on fold and scroll actions). The effective count clamps to 0
   at the top, so nothing draws wrong, but a fold sliding into view can leave blank rows at the
-  bottom until the next scroll. Home: pending a number from the orchestrator.
+  bottom until the next scroll. Home: `FUTURE_PLANS.md` B.62 (orchestrator, 2026-12-22).
+- **215.C11 — Final review findings (whole-branch reviewer).** A requested offset that clamped to 0
+  (no scrollback) noted the live top row, so output pinned a view that was at the bottom (public
+  `set_requested_scroll_offset`; the GUI already sent `LiveBottom`); `HistoryEpoch` had no
+  buffer-level tests; fuzzing never applied a queued `ScrollTarget` (fuzz decision for 215.3 and
+  215.C3: `terminal_state` now holds the request built from a snapshot and applies it after more
+  input, resizes and screen switches, asserting the offset stays within the maximum and a request
+  from a replaced history lands on the bottom; 60 s run and `fuzz-replay` clean); the accessor
+  lived in `cursor.rs`; two doc comments were inaccurate; no test pinned that a view held at the
+  oldest row clears a selection as the text slides. Fixed in the round-C review commit.
 
 ---
 

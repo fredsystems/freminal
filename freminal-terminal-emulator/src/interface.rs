@@ -859,10 +859,16 @@ impl TerminalEmulator {
     /// buffer has changed under it. `None` at the live bottom and on the
     /// alternate screen, where there is nothing to keep.
     ///
+    /// A requested offset that clamps to 0 (there is no scrollback to scroll
+    /// into) is a view at the live bottom, and gets `None` too: noting the
+    /// live top row would pin a view that is really following the output.
+    ///
     /// The reflow generation is recorded with the row so that a reflow in
     /// between can be followed.
     fn note_scrolled_view_top(&self) -> Option<ScrolledViewTop> {
-        if self.requested_scroll_offset == 0 {
+        if self.requested_scroll_offset == 0
+            || self.internal.handler.buffer().max_scroll_offset() == 0
+        {
             return None;
         }
         self.internal
@@ -1049,8 +1055,11 @@ impl TerminalEmulator {
     /// Reset the scroll offset to 0 (live bottom) and clear any extra-row
     /// fold request.
     ///
-    /// Called when the view must end at the live bottom: output that leaves
-    /// the screen alternate, or a view whose text is gone.
+    /// Called whenever the view must end at the live bottom: output after
+    /// which the alternate screen is active, output that erases or replaces
+    /// the history the view was showing, a view that was already at the live
+    /// bottom with a fold extension to drop, and a return to the live bottom
+    /// ([`Self::return_to_live_bottom`]).
     pub const fn reset_scroll_offset(&mut self) {
         self.requested_scroll_offset = 0;
         self.extra_flatten_rows = 0;
@@ -2650,6 +2659,25 @@ mod tests {
 
         assert!(emu.build_snapshot().row_base > RowNumber::ZERO, "evicted");
         assert_eq!(emu.internal.handler.buffer().history_epoch(), before);
+    }
+
+    #[test]
+    fn handle_incoming_data_requested_offset_that_clamps_to_zero_keeps_following_output() {
+        // No scrollback yet: the requested offset clamps to 0, so the view is
+        // at the live bottom and must not be pinned to the row that was on top.
+        let (mut emu, _rx) = TerminalEmulator::new_headless(None);
+        let _ = emu.set_win_size(20, 5, 8, 16);
+        // Fill the screen exactly: every row exists, none is scrollback.
+        emu.handle_incoming_data(b"a\r\nb\r\nc\r\nd\r\ne");
+        assert_eq!(emu.build_snapshot().max_scroll_offset, 0, "setup");
+        emu.set_requested_scroll_offset(5);
+
+        for i in 0..20 {
+            emu.handle_incoming_data(format!("line{i}\r\n").as_bytes());
+        }
+
+        assert_eq!(emu.requested_scroll_offset, 0);
+        assert_eq!(emu.build_snapshot().scroll_offset, 0);
     }
 
     #[test]
