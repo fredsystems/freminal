@@ -210,6 +210,29 @@ impl TransparentBackgroundColors {
     }
 }
 
+/// The host's background transparency settings a pane needs for `OSC 21`.
+///
+/// They are the window `background_opacity` and the configured transparent
+/// background colours, which are the layer a bare-key reset returns to.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BackgroundTransparency {
+    /// The window background opacity, in `0.0..=1.0`. A transparent colour
+    /// whose opacity follows the window reports this.
+    pub window_opacity: f32,
+    /// The configured transparent background colours.
+    pub configured: TransparentBackgroundColors,
+}
+
+impl Default for BackgroundTransparency {
+    /// An opaque window and no configured colours.
+    fn default() -> Self {
+        Self {
+            window_opacity: 1.0,
+            configured: TransparentBackgroundColors::empty(),
+        }
+    }
+}
+
 /// The transparent colour changes a program made, per slot.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct TransparentColorOverrides {

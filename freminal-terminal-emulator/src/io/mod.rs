@@ -168,6 +168,20 @@ pub enum InputEvent {
     /// at pane-spawn time. It changes nothing visible, so it requests no
     /// repaint.
     HostCapabilitiesChange(freminal_common::host_capabilities::HostCapabilities),
+    /// The background transparency settings (the window `background_opacity`
+    /// and the configured transparent background colours) changed while a pane
+    /// was already running.
+    ///
+    /// Sent by the GUI on a Settings preview, on Apply and on a config reload.
+    /// The PTY thread calls `handler.set_background_transparency()`, exactly
+    /// like the initial seed applied at pane-spawn time. The handler needs them
+    /// to answer an `OSC 21` query of a transparent background colour: one
+    /// whose opacity follows the window reports the window opacity, and a slot
+    /// a program has not changed reports the configured colour. A NaN opacity
+    /// is ignored and any other is clamped to `0.0..=1.0`. It changes nothing
+    /// visible, so it requests no repaint. Boxed because the colour list alone
+    /// is larger than the size every other variant fits in.
+    BackgroundTransparencyChange(Box<freminal_common::colors::BackgroundTransparency>),
     /// The password that lets a file transfer skip its confirmation prompt
     /// changed (or was cleared, `None`) while a pane was already running.
     ///

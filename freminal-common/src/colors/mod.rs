@@ -33,9 +33,9 @@ pub use spec::{
     ColorSpecError, parse_color_spec, parse_color_spec_ignoring_alpha, parse_color_spec_with_alpha,
 };
 pub use transparent::{
-    TRANSPARENT_COLOR_COUNT, TransparentBackgroundColor, TransparentBackgroundColors,
-    TransparentColorIndex, TransparentColorOverrides, TransparentColorSetting, TransparentOpacity,
-    UnitOpacity,
+    BackgroundTransparency, TRANSPARENT_COLOR_COUNT, TransparentBackgroundColor,
+    TransparentBackgroundColors, TransparentColorIndex, TransparentColorOverrides,
+    TransparentColorSetting, TransparentOpacity, UnitOpacity,
 };
 
 use crate::themes::ThemePalette;

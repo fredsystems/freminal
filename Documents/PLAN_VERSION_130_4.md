@@ -1058,9 +1058,15 @@ Authority: the kitty spec governs; kitty's code breaks ties for kitty features.
   to every pane, at spawn, on Apply and hot reload, and on Settings preview, through the existing
   input channel (never a shared read), within the `InputEvent` size guard. A query of a colour
   whose opacity follows the window reports that opacity (kitty).
-- **R225.3 (orchestrator, Q225.3 pending).** Whether to add kitty's `transparent_background_colors`
-  config option is with the maintainer. 225.1–225.5 and 225.7–225.9 are built so it slots in: the
-  handler resolves overrides over a configured list, which is empty until 225.6. 225.6 is held.
+- **R225.3 (maintainer, 2026-12-22, Q225.3 (a)).** Add `[ui] transparent_background_colors`: a
+  TOML string array in kitty's `color@opacity` syntax, at most 7 entries, a repeated colour
+  replacing the earlier one (kitty). It gets the full `freminal-config-options` checklist
+  (`ConfigPartial` / `apply_partial`, Settings field, a `VisualPreview` field so Cancel reverts it,
+  the home-manager module, `config_example.toml`, a round-trip test, a changelog entry). It
+  reaches the PTY in the same event as the window opacity, as the configured layer a bare-key
+  OSC 21 reset returns to. An invalid entry is reported like other config errors and skipped,
+  never fatal. No `config_reference` row: Task 209's table is not on this base. 225.6 runs after
+  225.3–225.5.
 - **R225.4 (orchestrator).** With a background image (or a below-background image) in the pane,
   a listed cell blends over it, as kitty does. Without either, it replaces what lies beneath.
 - **R225.5 — empty value unsets.** `transparent_background_colorN=` leaves the slot empty,
@@ -1146,9 +1152,16 @@ types the parser's `Eq` items carry.
 
 #### 225.3 — Handler, stack, reset, reply and the opacity event
 
+**Done (2026-12-22).** As specified. Senders: the spawn seed (`PtyTabInitialState`), Settings
+preview (which also carries Cancel's revert) and `apply_config_state` (Apply, Reload Config),
+the last only when the value changed and including the window `update()` holds. The event is
+not a repaint today; 225.4 revisits that when the list enters the snapshot.
+
 - **Scope:** `terminal_handler/{color_state,color_control,color_stack,reset,mod}.rs`,
   `io/mod.rs` (`InputEvent`), the PTY consumer that applies it, and the GUI senders (spawn,
-  Apply/hot reload, `apply_preview_background_opacity`).
+  Apply/hot reload, `apply_preview_background_opacity`). The event is
+  `BackgroundTransparencyChange(Box<BackgroundTransparency>)`: the window opacity and the
+  configured list (empty until 225.6), built by one GUI helper.
 - **What:** overrides and an (empty) configured list on `ColorState`; OSC 21 set, unset, reset
   and query (R225.2, R225.8); the stack entry gains the overrides; RIS clears, DECSTR keeps; the
   window opacity event (R225.2).
@@ -1181,10 +1194,12 @@ types the parser's `Eq` items carry.
   colour more and less transparent than the window, at window opacity 1, over a background image,
   faint, and R18's fill over a simulated panel fill.
 
-#### 225.6 — Config option (held: R225.3)
+#### 225.6 — Config option (R225.3)
 
 kitty's `transparent_background_colors` as the configured layer, with the full
-`freminal-config-options` and `freminal-pending-visual-preview` checklists.
+`freminal-config-options` and `freminal-pending-visual-preview` checklists. The GUI builds the
+`BackgroundTransparency` it sends (225.3) from the option; an invalid entry is reported and
+skipped (tested).
 
 #### 225.7 — Fuzz coverage
 

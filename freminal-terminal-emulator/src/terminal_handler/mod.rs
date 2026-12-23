@@ -62,7 +62,10 @@ use freminal_common::{
         unicode_cells::{self, Cluster},
         window_manipulation::WindowManipulation,
     },
-    colors::{ColorPalette, ColorSetting, CursorColors, DynamicColorSlot, ResolvedColors},
+    colors::{
+        BackgroundTransparency, ColorPalette, ColorSetting, CursorColors, DynamicColorSlot,
+        ResolvedColors, TransparentBackgroundColors,
+    },
     config::FileTransferPassword,
     cursor::CursorVisualStyle,
     host_capabilities::{FileTransferPolicy, HostCapabilities, Osc99Support},
@@ -840,6 +843,31 @@ impl TerminalHandler {
     /// not terminal state. The value is never logged.
     pub fn set_file_transfer_password(&mut self, password: Option<FileTransferPassword>) {
         self.file_transfer_password = password;
+    }
+
+    /// Record the host's background transparency settings: the window
+    /// opacity (`[ui] background_opacity`) and the configured transparent
+    /// background colours.
+    ///
+    /// Called with the GUI's value at pane spawn and again whenever it
+    /// changes. The opacity is clamped to `0.0..=1.0` and a NaN is ignored.
+    /// Not touched by a terminal reset: it is host state, not terminal state.
+    pub const fn set_background_transparency(&mut self, transparency: BackgroundTransparency) {
+        self.color_state.set_background_transparency(transparency);
+    }
+
+    /// The window background opacity last delivered, in `0.0..=1.0`; `1.0`
+    /// before any is delivered.
+    #[must_use]
+    pub const fn window_background_opacity(&self) -> f32 {
+        self.color_state.window_background_opacity()
+    }
+
+    /// The transparent background colours in effect: the program's settings
+    /// folded over the configured colours.
+    #[must_use]
+    pub fn transparent_background_colors(&self) -> TransparentBackgroundColors {
+        self.color_state.transparent_background_colors()
     }
 
     /// The file-transfer bypass password, if one is configured. For the

@@ -10,6 +10,7 @@
 //! know by itself, and re-sends them to every pane when
 //! they change. Later facets are added here.
 
+use freminal_common::colors::{BackgroundTransparency, TransparentBackgroundColors};
 use freminal_common::config::{
     Config, FileTransferPassword, KittyFileTransferPolicy, NotificationRouting, NotificationsConfig,
 };
@@ -97,6 +98,21 @@ pub(super) fn host_capabilities(
         command_end_mode_reset: command_end_mode_reset(config),
         file_transfer: file_transfer(config),
         kitty_clipboard: kitty_clipboard(config, clipboard),
+    }
+}
+
+/// The background transparency settings a pane needs to answer `OSC 21`,
+/// from the config: the window `background_opacity` and the configured
+/// transparent background colours.
+///
+/// Every pane seed (`PtyTabInitialState`) and every send of
+/// `InputEvent::BackgroundTransparencyChange` builds its value here, so a
+/// setting that joins the value is wired in one place. No transparent colour
+/// is configurable yet, so the configured list is empty.
+pub(super) const fn background_transparency(config: &Config) -> BackgroundTransparency {
+    BackgroundTransparency {
+        window_opacity: config.ui.background_opacity,
+        configured: TransparentBackgroundColors::empty(),
     }
 }
 

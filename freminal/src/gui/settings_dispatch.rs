@@ -12,6 +12,7 @@ use freminal_windowing::WindowId;
 use tracing::{error, warn};
 
 use super::FreminalGui;
+use super::host_capabilities::background_transparency;
 use super::menu_bar_visibility::{MenuBarSessionOverride, MenuBarVisibility};
 use super::osc99::{Osc99Filter, Osc99Registry};
 use super::settings::SettingsAction;
@@ -332,6 +333,16 @@ impl FreminalGui {
                         }
                     }
                 }
+            }
+        }
+
+        // Broadcast the background transparency settings to all panes when
+        // they changed (Reload Config; an Apply that was previewed already
+        // delivered the opacity).
+        let transparency = background_transparency(&new_cfg);
+        if transparency != background_transparency(&self.config) {
+            for win in with_current(self.windows.values(), current.as_deref()) {
+                win.send_background_transparency(transparency);
             }
         }
 
@@ -690,7 +701,10 @@ impl FreminalGui {
         self.schedule_pty_roundtrip_repaint(handle);
     }
 
-    /// Preview a window background opacity change (GUI-side only).
+    /// Preview a window background opacity change: the GUI redraws with it
+    /// and every pane is told, so a transparent colour that follows the window
+    /// answers a query with the previewed value. A revert is a preview of the
+    /// committed value and takes the same path.
     fn apply_preview_background_opacity(
         &mut self,
         diff: &VisualPreviewDiff,
@@ -700,6 +714,10 @@ impl FreminalGui {
             return;
         };
         self.config.ui.background_opacity = opacity;
+        let transparency = background_transparency(&self.config);
+        for win in self.windows.values() {
+            win.send_background_transparency(transparency);
+        }
         self.request_repaint_all_windows(handle);
     }
 
@@ -1731,6 +1749,82 @@ mod tests {
 
         for (_, rx) in windows.iter().flatten() {
             assert_eq!(capability_changes(rx), Vec::<HostCapabilities>::new());
+        }
+    }
+
+    // ── Window background opacity broadcast ──────
+
+    use freminal_common::colors::{BackgroundTransparency, TransparentBackgroundColors};
+
+    /// The window opacities of the `BackgroundTransparencyChange` events
+    /// waiting on `rx`.
+    fn opacity_changes(rx: &crossbeam_channel::Receiver<InputEvent>) -> Vec<f32> {
+        rx.try_iter()
+            .filter_map(|event| match event {
+                InputEvent::BackgroundTransparencyChange(transparency) => {
+                    Some(transparency.window_opacity)
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn config_with_opacity(opacity: f32) -> Config {
+        let mut config = Config::default();
+        config.ui.background_opacity = opacity;
+        config
+    }
+
+    #[test]
+    fn applying_a_new_background_opacity_sends_it_to_every_pane_of_every_window() {
+        let (mut gui, windows) = gui_with_windows(&Config::default(), &[2, 1]);
+
+        gui.apply_config_state(config_with_opacity(0.5), None);
+
+        for (pane, rx) in windows.iter().flatten() {
+            assert_eq!(opacity_changes(rx), vec![0.5], "pane {pane:?}");
+        }
+    }
+
+    #[test]
+    fn applying_a_new_background_opacity_reaches_the_in_flight_window_too() {
+        let (mut gui, windows) = gui_with_windows(&Config::default(), &[1, 2]);
+        let mut in_flight = gui
+            .windows
+            .remove(&WindowId::for_test(2))
+            .expect("window 2 exists");
+
+        gui.apply_config_state(config_with_opacity(0.25), Some(&mut in_flight));
+
+        for (pane, rx) in windows.iter().flatten() {
+            assert_eq!(opacity_changes(rx), vec![0.25], "pane {pane:?}");
+        }
+    }
+
+    #[test]
+    fn applying_an_unchanged_background_opacity_sends_nothing() {
+        let (mut gui, windows) = gui_with_windows(&config_with_opacity(0.5), &[1]);
+
+        gui.apply_config_state(config_with_opacity(0.5), None);
+
+        for (_, rx) in windows.iter().flatten() {
+            assert_eq!(opacity_changes(rx), Vec::<f32>::new());
+        }
+    }
+
+    #[test]
+    fn a_window_pushes_its_background_opacity_to_every_pane() {
+        let (gui, windows) = gui_with_windows(&Config::default(), &[2]);
+
+        for win in gui.windows.values() {
+            win.send_background_transparency(BackgroundTransparency {
+                window_opacity: 0.3,
+                configured: TransparentBackgroundColors::empty(),
+            });
+        }
+
+        for (pane, rx) in windows.iter().flatten() {
+            assert_eq!(opacity_changes(rx), vec![0.3], "pane {pane:?}");
         }
     }
 
