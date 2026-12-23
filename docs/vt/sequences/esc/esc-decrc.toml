@@ -13,7 +13,7 @@ The live OSC 8 hyperlink is kept, not restored.
 '''
 internal_notes = '''
 `standard.rs:286` dispatches to `TerminalOutput::RestoreCursor`;
-`terminal_handler/mod.rs:2128` routes it to `handle_restore_cursor`
+the `RestoreCursor` arm of `process_output_in_batch` (`terminal_handler/mod.rs`) routes it to `handle_restore_cursor`
 (`cursor_ops.rs:136`), which calls `Buffer::restore_cursor` and restores the
 character-set state from `saved_decsc`.
 '''

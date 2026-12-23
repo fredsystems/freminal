@@ -83,7 +83,6 @@ pub(super) fn push_run_decorations(
     deco: &mut Vec<f32>,
     frame: &BackgroundFrame<'_>,
     run: &ShapedRun,
-    line: &ShapedLine,
     y_top: f32,
     line_width: LineWidth,
 ) {
@@ -202,12 +201,27 @@ pub(super) fn push_run_decorations(
         if run.font_decorations.has_framing() || run.font_decorations.has_stress_marking() {
             push_block_row_marks(deco, frame, run, y_top, line_width);
         }
-    } else {
-        if run.font_decorations.has_framing() {
-            push_run_framing(deco, frame, run, line, y_top, line_width);
-        }
-        if run.font_decorations.has_stress_marking() {
-            push_run_stress(deco, frame, run, y_top, line_width);
+    } else if run.font_decorations.has_stress_marking() {
+        push_run_stress(deco, frame, run, y_top, line_width);
+    }
+}
+
+/// Push the frame or ellipses of every ordinary run of `line` that has them.
+///
+/// Called once for a row with framing, after its runs' other decorations; a
+/// run's neighbours are the entries either side of it, so no run is searched
+/// for.  Text sizing blocks are drawn by [`push_block_row_marks`] instead.
+#[inline(never)]
+pub(super) fn push_row_framing(
+    deco: &mut Vec<f32>,
+    frame: &BackgroundFrame<'_>,
+    line: &ShapedLine,
+    y_top: f32,
+    line_width: LineWidth,
+) {
+    for (index, run) in line.runs.iter().enumerate() {
+        if run.block.is_none() && run.font_decorations.has_framing() {
+            push_run_framing(deco, frame, (line, index), y_top, line_width);
         }
     }
 }
@@ -258,8 +272,8 @@ fn frame_metrics(
 /// `max(2 * stroke, 2)`, scaled with the row like the glyphs, limited to a
 /// quarter of the cell height and to the character's width.  It is centred on
 /// the character's cells, on whole pixels so it is symmetric.  Its top is one
-/// stroke below the top of the cell box, which clears a single overline, and
-/// one pixel below the lower line of a double overline; it stays inside the
+/// stroke below the top of the cell box, and wherever an overline is drawn
+/// (SGR 53, 62 or 63) one pixel below its lowest line; it stays inside the
 /// box even where that leaves no room below the overline.  The colour is the
 /// effective foreground.  A text sizing block's run is drawn by
 /// [`push_block_row_marks`] instead.
@@ -283,15 +297,22 @@ fn push_run_stress(
     let height = stress_dot_height(base * layout.y_scale, &m);
     let bottom = m.box_top + m.box_height;
     let mut top = m.box_top + m.ty;
-    if run.font_decorations.ideogram_overline() == IdeogramOverline::Double {
+    let flags = run.font_decorations;
+    let ideogram = flags.ideogram_overline();
+    if ideogram != IdeogramOverline::None || flags.overline() == Overline::On {
+        // The overline's lowest line, and one pixel of clearance below it.
         let (_, thick) = clamp_to_cell(
             m.box_top,
             m.box_height,
             m.box_top,
             frame.stroke_size * layout.y_scale,
         );
-        let (_, lower) = double_line_tops(m.box_top, m.box_height, m.box_top, thick);
-        top = top.max(lower + thick + 1.0);
+        let lowest = if ideogram == IdeogramOverline::Double {
+            double_line_tops(m.box_top, m.box_height, m.box_top, thick).1
+        } else {
+            m.box_top
+        };
+        top = top.max(lowest + thick + 1.0);
     }
     let top = top.min(bottom - height).max(m.box_top);
     let color = internal_color_to_gl(
@@ -348,7 +369,9 @@ fn push_stress_dot(deco: &mut Vec<f32>, dot: &StressDot, color: [f32; 4]) {
     if ((width - dot_width) / 2.0).fract() != 0.0 {
         dot_width += if dot_width > 1.0 { -1.0 } else { 1.0 };
     }
-    let left = x0 + ((width - dot_width) / 2.0).max(0.0);
+    // Never wider than the character, whose box can be under a pixel.
+    dot_width = dot_width.min(width.max(0.0));
+    let left = x0 + (width - dot_width) / 2.0;
     if dot_width < 3.0 || dot.height < 3.0 {
         push_quad(
             deco,
@@ -476,8 +499,8 @@ fn push_block_row_marks(
     clip_quads_to_rows(deco, start, y_top, y_top + cell_height);
 }
 
-/// Push the frame (SGR 51) or the ellipses (SGR 52) of `run`, one of the runs
-/// of `line`.
+/// Push the frame (SGR 51) or the ellipses (SGR 52) of the run at `index` of
+/// `line`.
 ///
 /// Framing is decided per cell, not per shaped run: a run's frame is closed on
 /// its left (right) only where the cell to its left (right) is not framed, so
@@ -492,13 +515,12 @@ fn push_block_row_marks(
 pub(super) fn push_run_framing(
     deco: &mut Vec<f32>,
     frame: &BackgroundFrame<'_>,
-    run: &ShapedRun,
-    line: &ShapedLine,
+    (line, index): (&ShapedLine, usize),
     y_top: f32,
     line_width: LineWidth,
 ) {
     let runs = &line.runs;
-    let Some(index) = runs.iter().position(|r| std::ptr::eq(r, run)) else {
+    let Some(run) = runs.get(index) else {
         return;
     };
     let cols = run_col_count(run);
@@ -1128,6 +1150,28 @@ mod decoration_geometry {
             runs: out,
             line_width: lw,
         })
+    }
+
+    /// Run `f` with the background frame `deco_for` draws from.
+    fn with_frame(lines: &[Arc<ShapedLine>], m: Metrics, f: impl FnOnce(&BackgroundFrame<'_>)) {
+        f(&BackgroundFrame {
+            shaped_lines: lines,
+            cell_width: m.cell_width,
+            cell_height: m.cell_height,
+            ascent: m.ascent,
+            underline_offset: m.underline_offset,
+            strikeout_offset: m.strikeout_offset,
+            stroke_size: m.stroke_size,
+            cursor: &hidden_cursor(),
+            selection: None,
+            selection_shape: SelectionShape::Linear,
+            selected_blocks: &[],
+            match_highlights: &[],
+            command_block_hover_rows: None,
+            term_width_cols: 0,
+            colors: &mocha_colors(),
+            screen_inversion: ScreenInversion::Normal,
+        });
     }
 
     fn deco_for(lines: &[Arc<ShapedLine>], m: Metrics) -> Vec<Quad> {
@@ -2452,6 +2496,66 @@ mod decoration_geometry {
     }
 
     #[test]
+    fn a_long_row_of_alternating_single_cell_framed_runs_is_one_frame() {
+        let red = default_colors().with_color(TerminalColor::Red);
+        let green = default_colors().with_color(TerminalColor::Green);
+        let cells = 60;
+        let specs: Vec<_> = (0..cells)
+            .map(|i| (1, framed(), if i % 2 == 0 { red } else { green }))
+            .collect();
+        assert_eq!(
+            framed_pixels(&specs, NORMAL),
+            frame_pixels((0, 8 * 60), (16, 32), (1, 1), (true, true))
+        );
+    }
+
+    #[test]
+    fn a_runs_frame_is_drawn_from_its_index_in_the_row() {
+        let line = make_flagged_line(
+            &[
+                (2, framed(), default_colors()),
+                (2, framed(), default_colors()),
+                (2, framed(), default_colors()),
+            ],
+            LineWidth::Normal,
+        );
+        let plain = make_run_line(
+            &[(1, default_colors())],
+            FontDecorationFlags::empty(),
+            LineWidth::Normal,
+        );
+        let lines = [plain, line];
+        let draw_index = |index: usize| {
+            let mut deco = Vec::new();
+            with_frame(&lines, NORMAL, |frame| {
+                push_run_framing(
+                    &mut deco,
+                    frame,
+                    (&lines[1], index),
+                    16.0,
+                    LineWidth::Normal,
+                );
+            });
+            pixels(&decode_quads(&deco))
+        };
+        // The middle run has framed neighbours on both sides: no side edges.
+        assert_eq!(
+            draw_index(1),
+            frame_pixels((16, 32), (16, 32), (1, 1), (false, false))
+        );
+        // The ends are open on the outside only.
+        assert_eq!(
+            draw_index(0),
+            frame_pixels((0, 16), (16, 32), (1, 1), (true, false))
+        );
+        assert_eq!(
+            draw_index(2),
+            frame_pixels((32, 48), (16, 32), (1, 1), (false, true))
+        );
+        assert!(draw_index(3).is_empty(), "no such run, nothing drawn");
+    }
+
+    #[test]
     fn a_frame_takes_the_foreground_not_sgr_58() {
         let colors = default_colors()
             .with_color(TerminalColor::Red)
@@ -2829,28 +2933,46 @@ mod decoration_geometry {
     }
 
     #[test]
-    fn a_stress_dot_does_not_touch_an_overline() {
+    fn a_stress_dot_is_one_pixel_clear_of_a_single_overline() {
         for stroke in [1.0, 2.0, 3.0] {
             let m = Metrics {
                 stroke_size: stroke,
                 ..NORMAL
             };
-            let mut both = stressed();
-            both.set_overline(Overline::On);
-            let line = make_wide_line(&[1, 1], both, LineWidth::Normal);
-            let over = pixels(&row_one_quads(
-                make_wide_line(&[1, 1], overline(), LineWidth::Normal),
-                m,
-            ));
-            let dots = pixels(&stress_quads(&[1, 1], m));
-            assert!(!over.is_empty() && !dots.is_empty());
-            assert!(
-                over.is_disjoint(&dots),
-                "stroke {stroke}: overline overlaps the dot"
-            );
-            let mut union = over;
-            union.extend(dots);
-            assert_eq!(pixels(&row_one_quads(line, m)), union);
+            let sgr_53 = overline();
+            let sgr_62 = ideogram_overline(IdeogramOverline::Single);
+            for (name, over_flags) in [("53", sgr_53), ("62", sgr_62)] {
+                let mut both = stressed();
+                both.set_overline(over_flags.overline());
+                both.set_ideogram_overline(over_flags.ideogram_overline());
+                let over = pixels(&row_one_quads(
+                    make_wide_line(&[1, 1], over_flags, LineWidth::Normal),
+                    m,
+                ));
+                let dots = pixels(&stress_quads(&[1, 1], m));
+                let drawn = pixels(&row_one_quads(
+                    make_wide_line(&[1, 1], both, LineWidth::Normal),
+                    m,
+                ));
+                assert!(!over.is_empty() && !dots.is_empty());
+                assert!(over.is_disjoint(&dots), "{name} / stroke {stroke}");
+                let lowest = over.iter().map(|p| p.1).max().unwrap_or(0);
+                let dot_top = drawn
+                    .iter()
+                    .filter(|p| !over.contains(p))
+                    .map(|p| p.1)
+                    .min()
+                    .unwrap_or(0);
+                // Exactly one empty pixel row between the overline and the dot.
+                assert_eq!(dot_top, lowest + 2, "{name} / stroke {stroke}");
+                assert!(
+                    drawn.iter().all(|p| p.1 != lowest + 1),
+                    "{name} / stroke {stroke}: the gap row is empty"
+                );
+                let mut union = over;
+                union.extend(drawn.iter().copied().filter(|p| p.1 > lowest));
+                assert_eq!(drawn, union, "{name} / stroke {stroke}");
+            }
         }
     }
 
@@ -2907,6 +3029,10 @@ mod decoration_geometry {
             );
             // One pixel of clearance below the second line.
             assert_eq!(top, lowest + 2, "stroke {stroke}");
+            assert!(
+                both_pixels.iter().all(|p| p.1 != lowest + 1),
+                "stroke {stroke}: the gap row is empty"
+            );
             let mut union = over;
             union.extend(both_pixels.iter().copied().filter(|p| p.1 > lowest));
             assert_eq!(both_pixels, union);
@@ -3117,6 +3243,29 @@ mod decoration_geometry {
                 .copied()
                 .collect()
         );
+    }
+
+    #[test]
+    fn a_stress_dot_never_passes_the_box_of_a_character_under_a_pixel_wide() {
+        // `n:d = 1:15`: each of the two characters is 8 / 15 of a pixel wide.
+        let sizing = block_sizing(1, Some((1, 15)));
+        let rows = vec![vec![block_run(
+            stressed(),
+            sizing,
+            (0, 2),
+            &[(0.0, 1), (8.0 / 15.0, 1)],
+            (0, 0, 2),
+        )]];
+        let quads = deco_for(&block_rows(rows), NORMAL);
+        assert!(!quads.is_empty());
+        let edge = 8.0 / 15.0;
+        for q in &quads {
+            assert!(q.x0 >= -EPS && q.x1 <= 2.0f32.mul_add(edge, EPS), "{q:?}");
+            assert!(
+                q.x1 <= edge + EPS || q.x0 >= edge - EPS,
+                "{q:?} crosses into the next character"
+            );
+        }
     }
 
     #[test]

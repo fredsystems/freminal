@@ -12,7 +12,7 @@ halved on a double-width row.
 '''
 internal_notes = '''
 `standard.rs:211` dispatches to `TerminalOutput::DoubleWidthLine`;
-`terminal_handler/mod.rs:2113` sets `LineWidth::DoubleWidth`; the renderer
+the `DoubleWidthLine` arm of `process_output_in_batch` (`terminal_handler/mod.rs`) sets `LineWidth::DoubleWidth`; the renderer
 applies 2x x-scale (Task 49). The discard-on-overflow behaviour is Task
 148.5 (before, it wrapped without progress); `insert_text` checks
 `LineWidth` to halve the wrap column (Task 117, v0.11.1).

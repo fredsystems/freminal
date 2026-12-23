@@ -1094,10 +1094,15 @@ fn build_instances<P: ListedPolicy>(
         }
 
         // --- Underline, strikethrough, overline and ideogram line quads ---
+        let mut any_framing = false;
         for run in &line.runs {
             if run.font_decorations.has_line_decorations() {
-                super::decorations::push_run_decorations(deco, frame, run, line, y_top, lw);
+                super::decorations::push_run_decorations(deco, frame, run, y_top, lw);
+                any_framing |= run.font_decorations.has_framing();
             }
+        }
+        if any_framing {
+            super::decorations::push_row_framing(deco, frame, line, y_top, lw);
         }
     }
 

@@ -605,11 +605,17 @@ pub(super) fn emit_scaled_run(
         viewport_right: style.viewport_right,
     };
 
+    // The column where the next leading glyph starts, and the cells of the
+    // glyph last placed, which a following mark that advances nothing shares.
+    let mut next_col = run.col_start;
     let mut col = run.col_start;
+    let mut columns = 1;
     for glyph in &run.glyphs {
-        // The glyph's own cells are its box; a mark that advances nothing
-        // shares the cells of the glyph before it.
-        let columns = glyph.cell_width.max(1);
+        if glyph.cell_width > 0 {
+            col = next_col;
+            columns = glyph.cell_width;
+            next_col += glyph.cell_width;
+        }
         let mut inputs = base;
         inputs.col_start = col;
         inputs.block.placement.columns = u8::try_from(columns).unwrap_or(u8::MAX);
@@ -630,7 +636,6 @@ pub(super) fn emit_scaled_run(
                 row_params,
             );
         }
-        col += glyph.cell_width;
     }
 }
 
@@ -2266,6 +2271,24 @@ mod tests {
             face: Option<FaceId>,
             spans: &[MulticellSpan],
         ) -> Drawn {
+            draw_edited(
+                cells,
+                line,
+                (face, spans),
+                &ClusterTableView::default(),
+                &|_| (),
+            )
+        }
+
+        /// As [`draw_with`], with the cells' clusters and a change to make to
+        /// each shaped line before it is drawn.
+        fn draw_edited(
+            cells: &[Cell],
+            line: LineWidth,
+            (face, spans): (Option<FaceId>, &[MulticellSpan]),
+            clusters: &ClusterTableView,
+            edit: &dyn Fn(&mut crate::gui::shaping::ShapedLine),
+        ) -> Drawn {
             let mut fm = FontManager::new_for_tests(&Config::default(), 1.0).unwrap();
             let mut atlas = GlyphAtlas::new(512, 1024);
             let chars: Vec<TChar> = cells.iter().map(|c| c.0).collect();
@@ -2290,7 +2313,7 @@ mod tests {
                     chars: &chars,
                     widths: &widths,
                     tags: &tags,
-                    clusters: &ClusterTableView::default(),
+                    clusters,
                     term_width: 80,
                     line_widths: &line_widths,
                     row_keys: VisibleRowKeys::new(RowNumber::ZERO, &epochs).with_multicells(spans),
@@ -2299,22 +2322,22 @@ mod tests {
                 cell_w,
                 LigatureShaping::Disabled,
             );
-            let lines: Vec<_> = match face {
-                None => lines,
-                Some(face) => lines
-                    .iter()
-                    .map(|line| {
-                        let mut line = (**line).clone();
+            let lines: Vec<_> = lines
+                .iter()
+                .map(|line| {
+                    let mut line = (**line).clone();
+                    if let Some(face) = face {
                         for run in &mut line.runs {
                             for glyph in &mut run.glyphs {
                                 glyph.face_id = face;
                                 glyph.is_color = false;
                             }
                         }
-                        std::sync::Arc::new(line)
-                    })
-                    .collect(),
-            };
+                    }
+                    edit(&mut line);
+                    std::sync::Arc::new(line)
+                })
+                .collect();
             let colors = ResolvedColors::resolve(
                 &themes::CATPPUCCIN_MOCHA,
                 &ColorPalette::default(),
@@ -2375,6 +2398,77 @@ mod tests {
             let i = d.instances[0];
             assert!(i[1] >= d.cell_h / 2.0 - 1.0 && bottom(&i) <= d.cell_h + 1e-3);
             assert!(right(&i) <= d.cell_w / 2.0 + 1.0);
+        }
+
+        /// The cell-0 instances: those starting left of the second cell.
+        fn first_cell(d: &Drawn) -> Vec<[f32; 13]> {
+            d.instances
+                .iter()
+                .copied()
+                .filter(|i| i[0] < d.cell_w)
+                .collect()
+        }
+
+        #[test]
+        fn a_mark_that_advances_nothing_stays_in_its_base_glyphs_half_box() {
+            // A zero-advance glyph at the base's own x, then the next character.
+            let add_mark = |line: &mut crate::gui::shaping::ShapedLine| {
+                for run in &mut line.runs {
+                    if let Some(base) = run.glyphs.first().cloned() {
+                        let mut mark = base;
+                        mark.cell_width = 0;
+                        run.glyphs.insert(1, mark);
+                    }
+                }
+            };
+            for (name, f) in [("73", sup()), ("74", sub()), ("both", both())] {
+                let cells = [ch('H', 1, f), ch('H', 1, f)];
+                let marked = draw_edited(
+                    &cells,
+                    LineWidth::Normal,
+                    (None, &[]),
+                    &ClusterTableView::default(),
+                    &add_mark,
+                );
+                let plain_marks = draw(&cells, LineWidth::Normal, None);
+                assert_eq!(
+                    marked.instances.len(),
+                    plain_marks.instances.len() + 1,
+                    "{name}: the mark is drawn"
+                );
+                let first = first_cell(&marked);
+                assert_eq!(first.len(), 2, "{name}: base and mark in cell 0");
+                for i in &first {
+                    assert!(right(i) <= marked.cell_w / 2.0 + 1.0, "{name}: {i:?}");
+                    assert!(bottom(i) <= marked.cell_h + 1e-3, "{name}: {i:?}");
+                }
+                // The mark is drawn where its base is.
+                assert_eq!(first[0], first[1], "{name}");
+            }
+        }
+
+        #[test]
+        fn a_combining_sequence_keeps_its_mark_in_the_half_box_under_scripts() {
+            let mut table = freminal_common::buffer_states::cluster_table::ClusterTable::new();
+            let marked = TChar::from_cluster("x\u{301}", &mut table);
+            let view = table.view();
+            let cells = |f| [(marked, 1, f), ch('y', 1, f)];
+            let draw_cells =
+                |f| draw_edited(&cells(f), LineWidth::Normal, (None, &[]), &view, &|_| ());
+            let plain_count = draw_cells(plain()).instances.len();
+            for (name, f) in [("73", sup()), ("74", sub()), ("both", both())] {
+                let d = draw_cells(f);
+                assert_eq!(d.instances.len(), plain_count, "{name}: nothing dropped");
+                let first = first_cell(&d);
+                assert_eq!(
+                    first.len(),
+                    plain_count - 1,
+                    "{name}: the base and its mark are in cell 0"
+                );
+                for i in &first {
+                    assert!(right(i) <= d.cell_w / 2.0 + 1.0, "{name}: {i:?}");
+                }
+            }
         }
 
         #[test]

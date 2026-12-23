@@ -18,7 +18,7 @@ COVERAGE: "Supports `m` (SGR), `r` (DECSTBM), `SP q` (DECSCUSR); unknown → err
 RGB value (Task 132)."
 
 Finding (183.6g): COVERAGE's row does not mention `" p` (DECSCL); the code
-(freminal-terminal-emulator/src/terminal_handler/dcs.rs:178-184, `handle_decrqss`) also answers
+(freminal-terminal-emulator/src/terminal_handler/dcs.rs, `handle_decrqss`) also answers
 it with `DCS 1 $ r 65 ; <c1_mode> " p ST` (VT525 conformance level; `c1_mode` from
 `s8c1t_mode`). Added to this entry's description since it is real, working behaviour.
 

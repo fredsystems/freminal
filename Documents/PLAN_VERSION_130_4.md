@@ -3181,6 +3181,16 @@ SGR 4 and 9 only. `fuzz/dict/ansi.dict` has 53 and 55 but not 51, 52, 54, 60–6
   metrics. (The per-row behaviour this replaces: 200.5 drew a `s=2` framed block with a top and
   bottom line on each row and an encircled block with one ring per row.)
 
+- **R200.14 Encircled and stress over a ligature: per character** (orchestrator, 2026-12-23,
+  raised by the 200.10 spec review as Q200.14, ruled (a)). A ligature glyph spanning several
+  characters gets one ellipse (52) and one dot (64) per character, each over that character's
+  own cells; shaping is unchanged. Source check: mintty's manual and wiki (Tips, CtrlSeqs,
+  `mintty.1`) describe ligature support (`Ligatures`, `LigaturesSupport`) but say nothing about
+  marks drawn over a ligature, and mintty uses 51/52 as emoji-style selectors rather than drawing
+  them, so no source decides it.
+- **200.10 lead geometry fix:** the stress dot keeps a 1 px gap below a single overline too (it
+  was adjacent with no gap; a double overline already had the gap). Agreed by the orchestrator.
+
 ### Subtasks (Task 200)
 
 Each subtask is one implementer pass, reviewed and gated before the next starts. Callgrind
@@ -3317,6 +3327,25 @@ gates run against the previous subtask's commit.
   disables MD060).
 - **200.10 Reviews.** Spec-conformance review and adversarial review; findings fixed or
   numbered here.
+  **Review round 1 (2026-12-23).** Spec review: nothing blocking; ligature question raised as
+  Q200.14 (ruled R200.14, in progress below). Adversarial review: one blocking finding. Fixed in
+  this commit:
+  - Superscript/subscript dropped combining marks (a zero-advance glyph took the next cell as its
+    box and was clipped away); marks now share their base's cells, tested with an injected mark
+    and with `x\u{301}y` through the shaper.
+  - Framing found its run's neighbours with a search per framed run (quadratic in a row of
+    alternating framed runs); a per-row pass now passes the index. Every other shape moved
+    `push_curly_underline` codegen by about +8 % on `instanced_bg_decorated`.
+  - The stress dot keeps a 1 px gap under a single overline too; it never passes a character box
+    narrower than its parity-fixed width.
+  - Docs: `sgr-51`/`sgr-52` block wording, `sgr-64` variant name and overline wording, mintty
+    anchors (`user-content-` form), and `file.rs:NNN` line references in the internal notes of
+    entries for files this branch changed replaced by item names (they go stale with every
+    edit). A stale `u8` comment in `compact_row.rs`.
+  - Kept: `FontDecorationFlags::iter` (its caller is the `Debug` impl).
+  Callgrind against the committed decorations state: `instanced_bg/` +1.31 % (+68 Ir on a
+  5,254 Ir region, the per-row framing test; no decoration code runs there),
+  `instanced_bg_decorated` -0.07 %, `instanced_fg` -0.00 %, `render_sgr_decorations` +0.01 %.
 
 ### Cleanup entries (Task 200)
 
@@ -3343,11 +3372,25 @@ gates run against the previous subtask's commit.
   production always draws with blending on (egui enables it before every pane callback). A glyph
   quad then overwrites decorations under its bounding box in the harness only, so the decoration
   pixel tests run at 99 %. Impact: test-only; the default 100 % path is pixel-tested without
-  blending, unlike production. Fix: enable blending for every harness frame and re-capture the
-  opaque baselines that change (antialiased edges, translucent images), then drop the 99 %
-  workaround. Verify with the full gl-pixel suite. Scheduling: needs a home outside this task
-  (it re-baselines unrelated pixel tests); a `FUTURE_PLANS.md` number is requested from the
-  orchestrator in the final report.
+  blending, unlike production. Fix: enable blending for every harness frame and re-derive the
+  affected expectations, then drop the 99 % workaround. Verify with the full gl-pixel suite.
+  Scheduled: `FUTURE_PLANS.md` B.46 (the same defect, from 225.C2), which now names the
+  workaround to remove (orchestrator, 2026-12-23).
+- **200.C5 `freminal-bench-table` does not list the benches this task added.** Found in 200.0:
+  `bench_parse_sgr_decorations` and `render_sgr_decorations` are not in the skill's catalog, so
+  a later change to SGR parsing or decoration drawing would not be pointed at them. Fix (skill
+  text, which a task lead may not edit), two rows:
+  - `buffer_benches.rs` table: "ANSI parser + handler — SGR decorations (51–55, 60–65, 73–75
+    set and cleared across a screen)" | `bench_parse_sgr_decorations`.
+  - `render_loop_bench.rs` table: "Snapshot to render instances for decorated text (frame,
+    circle, overline, ideogram lines, stress) and superscript/subscript text, 80x24" |
+    `render_sgr_decorations` (IDs `decorated_80x24`, `super_subscript_80x24`) |
+    `bench_render_sgr_decorations`. And a note under the `instanced_bg` rows: both
+    `instanced_bg` groups warm their instance buffers in one untimed build, so a one-iteration
+    `--test` callgrind pass measures the steady state.
+  Verify: the skill names each bench and its IDs exist (`cargo bench --no-run`). Scheduled:
+  handed over to the maintainer (orchestrator, 2026-12-23); the skill lives in this repository's
+  `.opencode/skills/`.
 - **200.C3 Framing and stress inside text-sizing blocks per R200.13.** Found reviewing 200.5:
   51/52 (and 64 from 200.6) draw per row inside multi-row blocks. Fix: implement R200.13 for 51,
   52 and 64 only, with tests: a 2-row framed block has no line through its middle, a 2-row

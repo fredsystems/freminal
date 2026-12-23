@@ -18,7 +18,7 @@ Every decoration here is drawn in the foreground color. SGR 58 (underline color)
 
 ## Stress marking
 
-SGR 64 draws a small filled dot above each character, centred across a double-width one and inside the top of the cell. Its size follows the stroke thickness. If a double overline is also drawn, the dot sits below it.
+SGR 64 draws a small filled dot above each character, centred across a double-width one and inside the top of the cell. Its size follows the stroke thickness. If an overline or double overline is also drawn, the dot sits just below it.
 
 ## Superscript and subscript
 

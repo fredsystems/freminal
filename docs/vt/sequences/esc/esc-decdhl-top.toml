@@ -12,7 +12,7 @@ doubled glyph box and clipped to this half.
 '''
 internal_notes = '''
 `standard.rs:208` dispatches to `TerminalOutput::DoubleLineHeightTop`;
-`terminal_handler/mod.rs:2101` sets `LineWidth::DoubleHeightTop` via
+the `DoubleLineHeightTop` arm of `process_output_in_batch` (`terminal_handler/mod.rs`) sets `LineWidth::DoubleHeightTop` via
 `Buffer::set_cursor_line_width`; the renderer applies 2x x-scale and 2x
 y-scale (Task 49, `vertex.rs`); `insert_text` halves the wrap column on
 double-height rows (Task 117, v0.11.1).

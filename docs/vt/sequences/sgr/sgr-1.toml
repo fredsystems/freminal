@@ -7,7 +7,7 @@ codes = "1"
 internal_notes = '''
 SGR.md note: "As with faint, the color change is a PC (SCO / CGA)
 invention." `freminal-common/src/sgr.rs:80` (`1 => Self::Bold`);
-`terminal_handler/sgr.rs:171` sets the bold font decoration.
+the `Bold` arm of `apply_sgr` (`terminal_handler/sgr.rs`) sets the bold font decoration.
 '''
 
 [[reference]]

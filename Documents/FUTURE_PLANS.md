@@ -779,6 +779,11 @@ expectations one by one, confirming each new value is what production draws (a t
 opaque window at the same pixel). **Trigger:** the next change to the renderer's blend handling or
 to those three tests. **Scope:** Small (`pixel_harness.rs` and the three tests' expectations).
 
+The SGR decoration pixel tests (`decoration_pixel_tests` in `pixel_harness.rs`, Task 200 cleanup
+entry 200.C4) render at 99 % opacity to get blending on, because with it off a glyph quad
+overwrites the frame and circle under its bounding box. Once blending is on for every frame,
+return their `plain()` frame to the default opacity.
+
 ---
 
 ### A.2 — Split Panes

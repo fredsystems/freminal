@@ -6,7 +6,7 @@ status = "done"
 summary = "Returns the current line to normal single-width, single-height."
 internal_notes = '''
 `standard.rs:210` dispatches to `TerminalOutput::SingleWidthLine`;
-`terminal_handler/mod.rs:2109` resets `LineWidth::Normal` via
+the `SingleWidthLine` arm of `process_output_in_batch` (`terminal_handler/mod.rs`) resets `LineWidth::Normal` via
 `Buffer::set_cursor_line_width`.
 '''
 

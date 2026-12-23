@@ -17,8 +17,8 @@ sequence or split UTF-8 character that follows the RIS in the same read.
 '''
 internal_notes = '''
 `standard.rs:290` dispatches to `TerminalOutput::ResetDevice`;
-`terminal_handler/mod.rs:2134` routes it to `full_reset`
-(`terminal_handler/mod.rs:762`), the exhaustive reset table (Task 131.8,
+the `ResetDevice` arm of `process_output_in_batch` (`terminal_handler/mod.rs`) routes it to `full_reset`
+(`terminal_handler/mod.rs`), the exhaustive reset table (Task 131.8,
 `terminal_handler/reset.rs`). Applied at its position in the byte stream
 (Task 130.1): replies to queries earlier in the same write use the old
 state, later ones the reset state.

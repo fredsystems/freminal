@@ -6,7 +6,7 @@ summary = "Draws a rectangle around following text."
 codes = "51"
 concepts = ["sgr-decorations"]
 description = '''
-Consecutive framed cells share one rectangle: the left edge is drawn where the framing starts and the right edge where it ends, so the result does not depend on how the text was split into runs. The frame uses the foreground color. SGR 52 replaces it (the two share one state, the last one wins); SGR 54 and SGR 0 clear it. Inside a text-sizing block taller than one row the frame and ring are drawn once around the block, not once per row.
+Consecutive framed cells share one rectangle: the left edge is drawn where the framing starts and the right edge where it ends, so the result does not depend on how the text was split into runs. The frame uses the foreground color. SGR 52 replaces it (the two share one state, the last one wins); SGR 54 and SGR 0 clear it. Inside a text-sizing block taller than one row the frame is one rectangle round the whole block, with no line between its rows.
 '''
 internal_notes = '''
 `TextAttributes` framing field (`Framing::Framed`); `terminal_handler/sgr.rs` `apply_sgr`. Drawn by `push_run_framing` in `renderer/decorations.rs`, which decides each side from the neighbouring cell. Multi-row blocks: `BlockDecorationGeometry` in `renderer/vertex/block_glyphs.rs` (one rectangle, clipped per row). Reported by DECRQSS as 51.

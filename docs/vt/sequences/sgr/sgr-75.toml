@@ -14,7 +14,7 @@ Clears `Superscript` and `Subscript` together.
 
 [[reference]]
 source = "mintty-tips"
-anchor = "text-attributes-and-rendering"
+anchor = "user-content-text-attributes-and-rendering"
 
 [[reference]]
 source = "wezterm-escape-sequences"

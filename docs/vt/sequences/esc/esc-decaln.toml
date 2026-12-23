@@ -6,7 +6,7 @@ status = "done"
 summary = "Fills the screen with the letter E and resets the cursor and scroll region, for a screen-alignment test."
 internal_notes = '''
 `standard.rs:212` dispatches to `TerminalOutput::ScreenAlignmentTest`;
-`terminal_handler/mod.rs:2117` calls `Buffer::screen_alignment_test`.
+the `ScreenAlignmentTest` arm of `process_output_in_batch` (`terminal_handler/mod.rs`) calls `Buffer::screen_alignment_test`.
 '''
 
 [[reference]]
