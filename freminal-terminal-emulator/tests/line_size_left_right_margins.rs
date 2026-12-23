@@ -41,6 +41,21 @@ fn size(state: &TerminalState, row: usize) -> LineWidth {
         .map_or(LineWidth::Normal, |r| r.line_width)
 }
 
+/// The text of screen row `row`.
+fn row_text(state: &TerminalState, row: usize) -> String {
+    let buffer = state.handler.buffer();
+    let start = buffer.rows().len().saturating_sub(buffer.terminal_height());
+    (0..buffer.terminal_width())
+        .map(|col| {
+            buffer
+                .rows()
+                .get(start + row)
+                .and_then(|r| r.cells().get(col))
+                .map_or_else(|| " ".to_string(), |cell| cell.into_utf8(buffer.clusters()))
+        })
+        .collect()
+}
+
 /// The cursor as `(column, row, wrap state)` on the screen.
 fn cursor(state: &TerminalState) -> (usize, usize, WrapState) {
     let pos = state.handler.buffer().cursor_screen_pos();
@@ -170,4 +185,13 @@ fn setting_declrmm_on_the_alternate_screen_leaves_the_primary_row_double() {
     // is current: the primary row is the parked one and stays double.
     let state = run(b"\x1b#6\x1b[?47h\x1b[?69h\x1b[?47l");
     assert_eq!(size(&state, 0), LineWidth::DoubleWidth);
+}
+
+#[test]
+fn a_pending_wrap_on_a_double_row_survives_setting_declrmm_and_wraps_to_the_next_row() {
+    let state = run(b"\x1b#6abcde\x1b[?69hZ");
+    assert_eq!(row_text(&state, 0).trim_end(), "abcde");
+    assert_eq!(row_text(&state, 1).trim_end(), "Z");
+    let pos = state.handler.buffer().cursor_screen_pos();
+    assert_eq!((pos.x, pos.y), (1, 1));
 }

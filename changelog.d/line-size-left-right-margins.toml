@@ -3,7 +3,8 @@ area = "terminal"
 summary = "Line-size controls are ignored while left and right margin mode is on, and turning that mode on makes every line on the screen single width."
 details = """
 With `?69` (left and right margin mode) set, `ESC # 3`, `ESC # 4`, `ESC # 5` and `ESC # 6` now
-do nothing, as on DEC terminals and in xterm. Setting the mode, and restoring it set with
+do nothing: DEC terminals ignore the double-size controls in this mode, and xterm ignores
+`ESC # 5` too. Setting the mode, and restoring it set with
 `XTRESTORE`, makes every line on the screen single width, single height, including the bottom
 line; the cursor and a pending wrap are not moved. Lines in the scrollback and on the other screen
 keep their size, and resetting the mode changes no line.

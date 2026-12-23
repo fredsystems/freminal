@@ -16,11 +16,11 @@ Setting or resetting it does not move the cursor and leaves a pending wrap as it
 
 Setting it makes every line on the screen single width, single height, including the bottom
 line, each time it is set and when `XTRESTORE` restores it set. Scrollback lines and the other
-screen (parked by `?47`) keep their size. While it is set, `ESC # 3`, `ESC # 4`, `ESC # 5` and
+screen (parked by `?47`, `?1047` or `?1049`) keep their size. While it is set, `ESC # 3`, `ESC # 4`, `ESC # 5` and
 `ESC # 6` are ignored. Resetting it changes no line.
 """
 internal_notes = """
-Gates `DECSLRM` (`CSI Pl;Pr s`) (Task 20). Every scroll asks
+Gates `DECSLRM` (`CSI Pl;Pr s`). Every scroll asks
 `declrmm_margins_are_partial()`, which is this mode on with margins narrower than the screen
 (xterm `xtermScroll`: `scroll_full_line` is `left == 0 && right == max_col`).
 

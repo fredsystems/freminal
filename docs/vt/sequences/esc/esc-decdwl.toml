@@ -26,8 +26,8 @@ While left and right margin mode (`CSI ? 69 h`) is set the control is ignored: t
 size and the cursor does not move.
 '''
 internal_notes = '''
-`standard.rs:211` dispatches to `TerminalOutput::DoubleWidthLine`;
-`terminal_handler/mod.rs:2113` sets `LineWidth::DoubleWidth`; the renderer
+The ESC parser (`standard.rs`) dispatches to `TerminalOutput::DoubleWidthLine`; the handler's
+`set_line_size` sets `LineWidth::DoubleWidth`; the renderer
 applies 2x x-scale (Task 49). The discard-on-overflow behaviour is Task
 148.5 (before, it wrapped without progress); `insert_text` checks
 `LineWidth` to halve the wrap column (Task 117, v0.11.1).

@@ -1581,15 +1581,24 @@ impl Buffer {
     /// - Reflows the buffer to the new width
     /// - Clears the screen
     /// - Resets the top/bottom scroll region and the left/right margins to the
-    ///   full screen (left and right margin mode itself stays as it is)
+    ///   full screen
+    /// - Turns DECLRMM (left and right margin mode) off
     /// - Makes every screen row single width, single height
-    /// - Resets DECOM (Origin Mode)
+    /// - Resets DECOM (Origin Mode), but only when the width changes
     /// - Homes the cursor to (0, 0)
     ///
     /// xterm's `set_column_mode` (`charproc.c`) calls `xterm_ResetDouble`,
     /// `resetMargins` and `CursorSet(0, 0)`. The line sizes and the right
     /// margin are reset after the resize, so they apply to the new width.
+    ///
+    /// Two points differ from xterm's code and follow the VT510 manual
+    /// instead: DECLRMM is turned off ("DECCOLM resets vertical split screen
+    /// mode (DECLRMM) to unavailable", DECCOLM.html), which xterm's
+    /// `set_column_mode` does not do. Origin mode is cleared only when the
+    /// width changes, as in xterm, where only `ScreenResize` clears it.
     pub fn set_column_mode(&mut self, columns: usize) {
+        let width_changes = columns != self.width;
+
         // Reflow to the new width (height stays the same).
         // set_size returns the new scroll offset; DECCOLM always operates at
         // live bottom, so pass 0 and discard the result.
@@ -1598,17 +1607,42 @@ impl Buffer {
         // Clear the visible screen.
         self.erase_display();
 
-        // Reset scroll region to full screen.
+        // Reset scroll region to full screen; DECLRMM off resets the
+        // left/right margins to the new width.
         self.scroll_region_top = 0;
         self.scroll_region_bottom = self.height.saturating_sub(1);
-        self.reset_scroll_region_left_right();
+        self.set_declrmm(Declrmm::Disabled);
         self.reset_line_sizes();
 
         // Reset DECOM without the cursor-home side effect (we home below).
-        self.decom_enabled = Decom::NormalCursor;
+        if width_changes {
+            self.decom_enabled = Decom::NormalCursor;
+        }
 
-        // Home cursor.
+        // Home cursor. With the margins reset, the origin-relative home is
+        // the screen's top left whether or not DECOM is still set.
         self.set_cursor_pos(Some(0), Some(0));
+    }
+
+    /// Restore a saved `?3` (XTRESTORE), as xterm's `restoremodes` does for
+    /// `srm_DECCOLM`: clear the screen, home the cursor with the current flags
+    /// (origin-relative under DECOM), and only when `columns` differs from the
+    /// current width resize to it. That resize (`ScreenResize`) resets every
+    /// margin and clears origin mode. Line sizes and DECLRMM are not touched.
+    ///
+    /// Returns whether the width changed.
+    pub fn restore_column_mode(&mut self, columns: usize) -> bool {
+        self.erase_display();
+        self.set_cursor_pos(Some(0), Some(0));
+        if columns == self.width {
+            return false;
+        }
+        let _ = self.set_size(columns, self.height, 0);
+        self.scroll_region_top = 0;
+        self.scroll_region_bottom = self.height.saturating_sub(1);
+        self.reset_scroll_region_left_right();
+        self.decom_enabled = Decom::NormalCursor;
+        true
     }
 
     /// Switch to the alternate screen.

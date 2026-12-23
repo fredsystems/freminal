@@ -129,13 +129,13 @@ fn the_rendition_is_cleared_and_the_colours_are_kept() {
     assert_eq!(format.blink, BlinkState::None);
     assert_eq!(format.colors.reverse_video, ReverseVideo::Off);
     assert_eq!(format.colors.color, TerminalColor::Custom(10, 20, 30));
-    assert_ne!(
+    assert_eq!(
         format.colors.background_color,
-        TerminalColor::DefaultBackground
+        TerminalColor::PaletteIndex(100)
     );
-    assert_ne!(
+    assert_eq!(
         format.colors.underline_color,
-        TerminalColor::DefaultUnderlineColor
+        TerminalColor::PaletteIndex(7)
     );
 
     // The text written afterwards carries the same.

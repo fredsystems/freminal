@@ -165,6 +165,38 @@ impl TerminalHandler {
         self.saved_modes.mode_to_restore(key, selection)
     }
 
+    /// Apply a restored `?3` (XTRESTORE) the way xterm's `restoremodes` does,
+    /// which is not a DECCOLM: with `?40` set it clears the screen, homes the
+    /// cursor and resizes only when the saved width differs from the current
+    /// one. The margins, line sizes, DECLRMM and DECOM are left alone unless
+    /// the width changes, and then only the margins and DECOM are reset. See
+    /// [`freminal_buffer::buffer::Buffer::restore_column_mode`].
+    ///
+    /// `pre_deccolm_width` follows the DECCOLM arms: a restored 132 records the
+    /// current width if none is recorded yet, and a restored 80 takes the
+    /// recorded width (80 when there is none), so a later `?3l` or a reset
+    /// returns to the same place as after a typed `?3h` / `?3l`.
+    pub(crate) fn restore_column_mode(&mut self, mode: &Deccolm) {
+        if self.allow_column_mode_switch != AllowColumnModeSwitch::AllowColumnModeSwitch {
+            return;
+        }
+        let width = match mode {
+            Deccolm::Column132 => {
+                if self.pre_deccolm_width.is_none() {
+                    self.pre_deccolm_width = Some(self.buffer.terminal_width());
+                }
+                132
+            }
+            Deccolm::Column80 => self.pre_deccolm_width.take().unwrap_or(80),
+            Deccolm::Query => return,
+        };
+        if self.buffer.restore_column_mode(width) {
+            self.refit_multi_cursor();
+            self.record_reflow_remap();
+            self.send_pty_resize(width);
+        }
+    }
+
     /// The mode that sets `key` back to its value right now, read from
     /// whichever owner holds it (`modes` is the caller's `TerminalModes`).
     ///

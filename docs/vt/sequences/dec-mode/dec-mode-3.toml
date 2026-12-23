@@ -10,8 +10,13 @@ Only takes effect while `?40` (allow column-mode switching) is also set; otherwi
 is ignored, as xterm does.
 
 A switch clears the screen and homes the cursor. It also puts the top, bottom, left and right
-margins back to the screen edges (left and right margin mode itself stays as it is), makes every
-line on the screen single width, single height, and turns origin mode off.
+margins back to the screen edges, turns left and right margin mode (`?69`) off, and makes every
+line on the screen single width, single height. Origin mode is turned off only when the width
+changes; a switch to the width the screen already has keeps it.
+
+Restoring `?3` with `XTRESTORE` is not a switch: it clears the screen and homes the cursor, and
+only when the saved width differs from the current one does it resize, which resets every margin and
+turns origin mode off. Line sizes and left and right margin mode are not touched.
 """
 internal_notes = """
 Column switching is active only when `AllowColumnModeSwitch` (`?40`) is enabled.
@@ -20,6 +25,18 @@ Column switching is active only when `AllowColumnModeSwitch` (`?40`) is enabled.
 `resetMargins` (top/bottom and left/right) and `CursorSet(0, 0)`. The line sizes and the right
 margin are reset after the resize, so they apply to the new width. A resize that changes the width
 rebuilds the rows, so the line-size reset only matters when the width stays the same.
+
+Differences from xterm's code, both following the VT510 manual: DECLRMM is turned off ("DECCOLM
+resets vertical split screen mode (DECLRMM) to unavailable"; xterm's `set_column_mode` leaves
+`LEFT_RIGHT` alone and its comment calls DEC STD 070 inconsistent here), and the bottom row's line
+size is reset too (xterm's `xterm_ResetDouble` skips it). Origin mode is cleared only when the width
+changes, as in xterm, where only `ScreenResize` clears `ORIGIN`.
+
+`XTRESTORE` of `?3` is xterm's `restoremodes` (`srm_DECCOLM`), implemented by
+`TerminalHandler::restore_column_mode` and `Buffer::restore_column_mode`, not a replay of the
+DECCOLM arm. It needs `?40`; the width change does the PTY resize, reflow record and multi-cursor
+refit the DECCOLM arm does, and `pre_deccolm_width` is kept as the arm keeps it (a restored 132
+records the current width if none is recorded, a restored 80 takes it).
 """
 
 [[reference]]

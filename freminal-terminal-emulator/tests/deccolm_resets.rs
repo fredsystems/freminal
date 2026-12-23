@@ -5,10 +5,16 @@
 
 //! What a column mode switch (`?3h` / `?3l`) resets, end to end through the
 //! parser. xterm's `set_column_mode` (`charproc.c`) calls `xterm_ResetDouble`,
-//! `resetMargins` (top/bottom and left/right) and `CursorSet(0, 0)`; left and
-//! right margin mode itself is not changed.
+//! `resetMargins` (top/bottom and left/right) and `CursorSet(0, 0)`. The VT510
+//! DECCOLM page also turns left and right margin mode off, which xterm's code
+//! does not, and origin mode is cleared only when the width changes. An
+//! XTRESTORE of `?3` is xterm's `restoremodes`, not a DECCOLM: it clears the
+//! screen, homes the cursor and resizes only when the width differs.
 
+use crossbeam_channel::Receiver;
+use freminal_buffer::buffer::WrapState;
 use freminal_buffer::row::LineWidth;
+use freminal_common::buffer_states::modes::declrmm::Declrmm;
 use freminal_common::pty_write::PtyWrite;
 use freminal_terminal_emulator::state::internal::TerminalState;
 
@@ -27,6 +33,45 @@ fn run_at(cols: usize, stream: &[u8]) -> TerminalState {
 fn run(stream: &[u8]) -> TerminalState {
     run_at(COLS, stream)
 }
+
+fn run_with_replies(cols: usize, stream: &[u8]) -> (TerminalState, Receiver<PtyWrite>) {
+    let (tx, rx) = crossbeam_channel::unbounded::<PtyWrite>();
+    let mut state = TerminalState::new(tx, None);
+    state.set_win_size(cols, ROWS, 8, 16);
+    state.handle_incoming_data(stream);
+    (state, rx)
+}
+
+/// Every byte the terminal has written back so far.
+fn replies(rx: &Receiver<PtyWrite>) -> Vec<u8> {
+    rx.try_iter()
+        .filter_map(|w| match w {
+            PtyWrite::Write(bytes) => Some(bytes),
+            _ => None,
+        })
+        .flatten()
+        .collect()
+}
+
+fn row_text(state: &TerminalState, row: usize) -> String {
+    let buffer = state.handler.buffer();
+    let start = buffer.rows().len().saturating_sub(buffer.terminal_height());
+    (0..buffer.terminal_width())
+        .map(|col| {
+            buffer
+                .rows()
+                .get(start + row)
+                .and_then(|r| r.cells().get(col))
+                .map_or_else(|| " ".to_string(), |cell| cell.into_utf8(buffer.clusters()))
+        })
+        .collect()
+}
+
+/// A double line on the alternate screen with DECLRMM, margins 3..6 and origin
+/// mode set, the alternate screen current: the only way to a double line and
+/// margins together.
+const DOUBLE_LINE_WITH_MARGINS: &[u8] =
+    b"\x1b[?40h\x1b[?47h\x1b#6\x1b[?47l\x1b[?69h\x1b[3;6s\x1b[?6h\x1b[?47h";
 
 fn assert_every_row_single(state: &TerminalState) {
     let buffer = state.handler.buffer();
@@ -96,10 +141,70 @@ fn switching_columns_resets_the_margins_to_the_new_edges() {
 }
 
 #[test]
-fn switching_columns_keeps_left_and_right_margin_mode_set() {
-    let state = run(b"\x1b[?40h\x1b[?69h\x1b[3;6s\x1b[?3h");
+fn switching_columns_turns_left_and_right_margin_mode_off() {
+    let (state, rx) = run_with_replies(COLS, b"\x1b[?40h\x1b[?69h\x1b[3;6s\x1b[?3h\x1b[?69$p");
     assert_eq!(
         state.handler.buffer().is_declrmm_enabled(),
-        freminal_common::buffer_states::modes::declrmm::Declrmm::Enabled
+        Declrmm::Disabled
     );
+    assert_eq!(replies(&rx), b"\x1b[?69;2$y");
+}
+
+#[test]
+fn after_a_switch_decslrm_no_longer_sets_margins() {
+    let state = run_at(132, b"\x1b[?40h\x1b[?69h\x1b[?3h\x1b[3;6s");
+    assert_eq!(state.handler.buffer().left_right_margins(), (0, 131));
+}
+
+#[test]
+fn a_switch_that_keeps_the_width_keeps_origin_mode() {
+    let (_state, rx) = run_with_replies(132, b"\x1b[?40h\x1b[?6h\x1b[?3h\x1b[?6$p");
+    assert_eq!(replies(&rx), b"\x1b[?6;1$y");
+}
+
+#[test]
+fn a_switch_that_changes_the_width_clears_origin_mode() {
+    let (_state, rx) = run_with_replies(COLS, b"\x1b[?40h\x1b[?6h\x1b[?3h\x1b[?6$p");
+    assert_eq!(replies(&rx), b"\x1b[?6;2$y");
+}
+
+// ── XTRESTORE of ?3 ──────────────────────────────────────────────────────
+
+#[test]
+fn restoring_the_same_width_keeps_the_line_size_margins_and_modes_and_clears_and_homes() {
+    let mut stream = DOUBLE_LINE_WITH_MARGINS.to_vec();
+    stream.extend_from_slice(b"\x1b[?3sxyz\x1b[?3r\x1b[?6$p\x1b[?69$p");
+    let (state, rx) = run_with_replies(132, &stream);
+    let buffer = state.handler.buffer();
+    assert_eq!(buffer.terminal_width(), 132);
+    let start = buffer.rows().len().saturating_sub(buffer.terminal_height());
+    assert_eq!(buffer.rows()[start].line_width, LineWidth::DoubleWidth);
+    assert_eq!(buffer.left_right_margins(), (2, 5));
+    assert_eq!(buffer.is_declrmm_enabled(), Declrmm::Enabled);
+    assert_eq!(row_text(&state, 0).trim(), "");
+    let pos = buffer.cursor_screen_pos();
+    assert_eq!((pos.x, pos.y), (2, 0));
+    assert_eq!(buffer.wrap_state(), WrapState::Settled);
+    assert_eq!(replies(&rx), b"\x1b[?6;1$y\x1b[?69;1$y");
+}
+
+#[test]
+fn restoring_another_width_resizes_and_resets_the_margins_and_origin_mode() {
+    let (state, rx) = run_with_replies(
+        COLS,
+        b"\x1b[?40h\x1b[?3s\x1b[?3h\x1b[?69h\x1b[3;6s\x1b[?6h\x1b[?3r\x1b[?6$p\x1b[?69$p",
+    );
+    let buffer = state.handler.buffer();
+    assert_eq!(buffer.terminal_width(), COLS);
+    assert_eq!(buffer.left_right_margins(), (0, COLS - 1));
+    assert_eq!(buffer.is_declrmm_enabled(), Declrmm::Enabled);
+    assert_eq!(replies(&rx), b"\x1b[?6;2$y\x1b[?69;1$y");
+}
+
+#[test]
+fn restoring_does_nothing_while_column_switching_is_not_allowed() {
+    let mut stream = b"\x1b[?3s\x1b[?40l\x1b#6a\x1b[?3r".to_vec();
+    stream.extend_from_slice(b"");
+    let state = run_at(132, &stream);
+    assert_eq!(row_text(&state, 0).trim(), "a");
 }

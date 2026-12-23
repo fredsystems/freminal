@@ -19,8 +19,8 @@ and underline colours, and an open hyperlink, are kept. Lines in the scrollback 
 screen are not touched.
 '''
 internal_notes = '''
-`standard.rs:212` dispatches to `TerminalOutput::ScreenAlignmentTest`;
-`terminal_handler/mod.rs:2117` calls `Buffer::screen_alignment_test`.
+The ESC parser (`standard.rs`) dispatches to `TerminalOutput::ScreenAlignmentTest`; the handler's
+`ScreenAlignmentTest` arm calls `Buffer::screen_alignment_test` and then resets the rendition.
 
 xterm `CASE_DECALN` (`charproc.c`) homes the cursor with `CursorSet`, which calls `ResetWrap`. It
 also clears `ORIGIN`, calls `resetRendition`, `resetMargins` (top/bottom and left/right) and

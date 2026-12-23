@@ -7007,15 +7007,54 @@ mod deccolm_reset_tests {
     }
 
     #[test]
-    fn set_column_mode_resets_the_margins_to_the_new_width_and_keeps_declrmm() {
+    fn set_column_mode_resets_the_margins_to_the_new_width_and_turns_declrmm_off() {
         for columns in [20, 8, 10] {
             let mut buf = double_rows();
             buf.set_declrmm(Declrmm::Enabled);
             buf.set_left_right_margins(3, 6);
             buf.set_column_mode(columns);
             assert_eq!(buf.left_right_margins(), (0, columns - 1), "{columns}");
-            assert_eq!(buf.is_declrmm_enabled(), Declrmm::Enabled);
+            assert_eq!(buf.is_declrmm_enabled(), Declrmm::Disabled);
         }
+    }
+
+    #[test]
+    fn set_column_mode_clears_origin_mode_only_when_the_width_changes() {
+        let mut buf = double_rows();
+        buf.set_decom_without_homing(Decom::OriginMode);
+        buf.set_column_mode(10);
+        assert_eq!(buf.is_decom_enabled(), Decom::OriginMode);
+        assert_eq!(buf.cursor_screen_pos(), CursorPos { x: 0, y: 0 });
+        buf.set_column_mode(20);
+        assert_eq!(buf.is_decom_enabled(), Decom::NormalCursor);
+    }
+
+    #[test]
+    fn restore_column_mode_at_the_same_width_clears_and_homes_and_keeps_the_rest() {
+        let mut buf = double_rows();
+        buf.set_declrmm(Declrmm::Enabled);
+        buf.set_left_right_margins(3, 6);
+        buf.set_decom_without_homing(Decom::OriginMode);
+        buf.cursor.pos.y = 0;
+        buf.set_cursor_line_width(LineWidth::DoubleWidth);
+        assert!(!buf.restore_column_mode(10));
+        assert_eq!(buf.rows[0].line_width, LineWidth::DoubleWidth);
+        assert_eq!(buf.left_right_margins(), (2, 5));
+        assert_eq!(buf.is_declrmm_enabled(), Declrmm::Enabled);
+        assert_eq!(buf.is_decom_enabled(), Decom::OriginMode);
+        assert_eq!(buf.cursor_screen_pos(), CursorPos { x: 2, y: 0 });
+    }
+
+    #[test]
+    fn restore_column_mode_to_another_width_resets_the_margins_and_origin_mode() {
+        let mut buf = double_rows();
+        buf.set_declrmm(Declrmm::Enabled);
+        buf.set_left_right_margins(3, 6);
+        buf.set_decom_without_homing(Decom::OriginMode);
+        assert!(buf.restore_column_mode(20));
+        assert_eq!(buf.left_right_margins(), (0, 19));
+        assert_eq!(buf.is_declrmm_enabled(), Declrmm::Enabled);
+        assert_eq!(buf.is_decom_enabled(), Decom::NormalCursor);
     }
 }
 
