@@ -25,6 +25,7 @@ mod changelog;
 mod cli;
 mod config;
 mod docs;
+mod home_manager;
 mod keybindings;
 pub mod output;
 mod published;
@@ -51,9 +52,10 @@ use sha2::{Digest, Sha256};
 
 use crate::published_text::PublishedText;
 
-/// The version of the bundle format. A change a reader of the bundle would
-/// break on bumps this.
-const SCHEMA_VERSION: u32 = 1;
+/// The version of the bundle format. Any change to the shape of a file bumps
+/// this, because the website validates the bundle strictly and rejects a shape
+/// it does not know.
+const SCHEMA_VERSION: u32 = 2;
 
 /// The directory inside the output directory, and the top-level directory of
 /// the tarball.
@@ -316,6 +318,7 @@ fn build_bundle(root: &Path, options: &Options) -> Result<Bundle> {
         },
     )?;
     let config = config::config()?;
+    config::check_since_not_later(&config, &workspace_version(root)?)?;
     let cli = cli::cli();
     let themes = themes::themes();
     let keybindings = keybindings::keybindings()?;
@@ -644,13 +647,392 @@ mod tests {
         serde_json::from_slice(&bundle[path]).unwrap()
     }
 
+    /// Every published shape file: the schema version, its text, and the
+    /// SHA-256 of its text. A shape file is never edited after the website has
+    /// been told to accept its version; the next shape is a new file. The last
+    /// entry is the current version.
+    const SHAPE_FILES: [(u32, &str, &str); 1] = [(
+        2,
+        include_str!("shape_v2.txt"),
+        "bae9d83fcd8fe3e5a644b8979252b868de48645368e00922c176aa44cd87b91a",
+    )];
+
+    /// The JSON files of the bundle and the output type each one is written
+    /// from, as a schema of that type.
+    fn file_schemas() -> BTreeMap<&'static str, Value> {
+        [
+            (
+                "assets.json",
+                schemars::schema_for!(Vec<output::Asset>).to_value(),
+            ),
+            (
+                "changelog.json",
+                schemars::schema_for!(output::Changelog).to_value(),
+            ),
+            ("cli.json", schemars::schema_for!(output::Cli).to_value()),
+            (
+                "config.json",
+                schemars::schema_for!(output::ConfigFile).to_value(),
+            ),
+            (
+                "keybindings.json",
+                schemars::schema_for!(Vec<output::Keybinding>).to_value(),
+            ),
+            (
+                "manifest.json",
+                schemars::schema_for!(output::Manifest).to_value(),
+            ),
+            (
+                "themes.json",
+                schemars::schema_for!(Vec<output::Theme>).to_value(),
+            ),
+            (
+                "vt/sequences.json",
+                schemars::schema_for!(Vec<output::VtSequence>).to_value(),
+            ),
+            (
+                "vt/sources.json",
+                schemars::schema_for!(Vec<output::VtSource>).to_value(),
+            ),
+        ]
+        .into_iter()
+        .collect()
+    }
+
+    /// What a type declares about the JSON it is written as: the types at each
+    /// key path (objects add `.key`, arrays `[]`; an optional value adds
+    /// `null`), and the keys each object must have.
+    #[derive(Default)]
+    struct Declared {
+        types: BTreeMap<String, BTreeSet<String>>,
+        required: BTreeMap<String, BTreeSet<String>>,
+    }
+
+    /// The path of member `key` of the object at `path`.
+    fn member_path(path: &str, key: &str) -> String {
+        if path.is_empty() {
+            key.to_owned()
+        } else {
+            format!("{path}.{key}")
+        }
+    }
+
+    /// The type name the shape files use for a JSON Schema type.
+    fn shape_type(schema_type: &str) -> String {
+        match schema_type {
+            "integer" => "number".to_owned(),
+            other => other.to_owned(),
+        }
+    }
+
+    /// Add what the schema `node` declares at `path` to `declared`.
+    fn declare(root: &Value, node: &Value, path: &str, declared: &mut Declared) {
+        if let Some(reference) = node.get("$ref").and_then(Value::as_str) {
+            if let Some(target) = reference
+                .strip_prefix("#/$defs/")
+                .and_then(|name| root["$defs"].get(name))
+            {
+                declare(root, target, path, declared);
+            }
+            return;
+        }
+        for alternatives in ["anyOf", "oneOf"] {
+            for alternative in node
+                .get(alternatives)
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+            {
+                declare(root, alternative, path, declared);
+            }
+        }
+        let kinds: Vec<&str> = match node.get("type") {
+            Some(Value::String(kind)) => vec![kind.as_str()],
+            Some(Value::Array(kinds)) => kinds.iter().filter_map(Value::as_str).collect(),
+            _ => Vec::new(),
+        };
+        for kind in kinds {
+            declared
+                .types
+                .entry(path.to_owned())
+                .or_default()
+                .insert(shape_type(kind));
+        }
+        if let Some(properties) = node.get("properties").and_then(Value::as_object) {
+            declared
+                .required
+                .entry(path.to_owned())
+                .or_default()
+                .extend(
+                    node.get("required")
+                        .and_then(Value::as_array)
+                        .into_iter()
+                        .flatten()
+                        .filter_map(Value::as_str)
+                        .map(str::to_owned),
+                );
+            for (key, member) in properties {
+                declare(root, member, &member_path(path, key), declared);
+            }
+        }
+        if let Some(items) = node.get("items") {
+            declare(root, items, &format!("{path}[]"), declared);
+        }
+    }
+
+    /// The declared shape of every file of the bundle, from its output type.
+    fn declared_shapes() -> BTreeMap<&'static str, Declared> {
+        file_schemas()
+            .into_iter()
+            .map(|(file, schema)| {
+                let mut declared = Declared::default();
+                declare(&schema, &schema, "", &mut declared);
+                (file, declared)
+            })
+            .collect()
+    }
+
+    /// The path as the shape file writes it.
+    fn shown(path: &str) -> &str {
+        if path.is_empty() {
+            "$"
+        } else {
+            path
+        }
+    }
+
+    /// The declared shapes as the text of a shape file: one
+    /// `file: path: type|type` line per path, sorted.
+    fn declared_shape_text() -> String {
+        let mut lines: Vec<String> = declared_shapes()
+            .iter()
+            .flat_map(|(file, declared)| {
+                declared.types.iter().map(move |(path, kinds)| {
+                    let kinds: Vec<&str> = kinds.iter().map(String::as_str).collect();
+                    format!("{file}: {}: {}", shown(path), kinds.join("|"))
+                })
+            })
+            .collect();
+        lines.sort();
+        lines.into_iter().map(|line| line + "\n").collect()
+    }
+
+    /// The SHA-256 of `text` as lowercase hex.
+    fn sha256_hex(text: &str) -> String {
+        Sha256::digest(text.as_bytes())
+            .iter()
+            .flat_map(|byte| {
+                [
+                    char::from(HEX_DIGITS[usize::from(byte >> 4)]),
+                    char::from(HEX_DIGITS[usize::from(byte & 0x0f)]),
+                ]
+            })
+            .collect()
+    }
+
+    /// `text` with LF line endings: a working copy from a client that ignores
+    /// `.gitattributes` still has the bytes the pinned digests are of.
+    fn lf(text: &str) -> String {
+        text.replace("\r\n", "\n")
+    }
+
+    /// The current shape file, with LF line endings.
+    fn current_shape_file() -> String {
+        lf(SHAPE_FILES[SHAPE_FILES.len() - 1].1)
+    }
+
+    #[test]
+    fn the_current_shape_file_is_for_the_schema_version() {
+        let (version, _, _) = SHAPE_FILES[SHAPE_FILES.len() - 1];
+
+        assert_eq!(
+            version, SCHEMA_VERSION,
+            "SCHEMA_VERSION changed: write xtask/src/site_data/shape_v{SCHEMA_VERSION}.txt, add \
+             it to SHAPE_FILES with its SHA-256, and have the website accept the new version \
+             first"
+        );
+        assert!(SHAPE_FILES.windows(2).all(|pair| pair[0].0 < pair[1].0));
+    }
+
+    #[test]
+    fn a_published_shape_file_is_never_edited() {
+        for (version, text, pinned) in SHAPE_FILES {
+            assert_eq!(
+                sha256_hex(&lf(text)),
+                pinned,
+                "shape_v{version}.txt changed. A shape file is frozen once the website accepts \
+                 its version: add shape_v{next}.txt, bump SCHEMA_VERSION to {next}, add the new \
+                 file to SHAPE_FILES, and have the website accept the new version first",
+                next = version + 1
+            );
+        }
+    }
+
+    /// The shape file is the declared shape of the output types, in full,
+    /// whatever today's data holds.
+    #[test]
+    fn the_shape_file_is_what_the_output_types_declare() {
+        let declared = declared_shape_text();
+
+        assert_eq!(
+            current_shape_file(),
+            declared,
+            "the bundle's shape changed: bump SCHEMA_VERSION, write the new shape file, and \
+             have the website accept the new version first. The output types now declare:\n\
+             {declared}"
+        );
+    }
+
+    /// A working copy with CRLF line endings verifies the same digests and
+    /// holds the same shape.
+    #[test]
+    fn a_crlf_copy_of_a_shape_file_verifies_like_the_original() {
+        for (_, text, pinned) in SHAPE_FILES {
+            let crlf = text.replace('\n', "\r\n");
+
+            assert_ne!(crlf, text);
+            assert_eq!(sha256_hex(&lf(&crlf)), pinned);
+        }
+        let last = SHAPE_FILES[SHAPE_FILES.len() - 1].1;
+        assert_eq!(lf(&last.replace('\n', "\r\n")), declared_shape_text());
+    }
+
+    #[test]
+    fn every_array_in_the_shape_file_declares_its_items() {
+        let shape = current_shape_file();
+        let lines: BTreeSet<&str> = shape.lines().collect();
+        let paths: BTreeSet<(&str, &str)> = lines
+            .iter()
+            .filter_map(|line| {
+                let (file, rest) = line.split_once(": ")?;
+                let (path, _) = rest.split_once(": ")?;
+                Some((file, path))
+            })
+            .collect();
+
+        for line in &lines {
+            let mut parts = line.splitn(3, ": ");
+            let (file, path, kinds) = (
+                parts.next().unwrap(),
+                parts.next().unwrap(),
+                parts.next().unwrap(),
+            );
+            if kinds.split('|').any(|kind| kind == "array") {
+                let items = if path == "$" {
+                    "[]".to_owned()
+                } else {
+                    format!("{path}[]")
+                };
+                assert!(
+                    paths.contains(&(file, items.as_str())),
+                    "{file}: {path} is an array with no `{items}` line"
+                );
+            }
+        }
+    }
+
+    /// Check `value` against the declared shape of its file, collecting
+    /// everything that does not conform.
+    fn conform(
+        value: &Value,
+        path: &str,
+        declared: &Declared,
+        file: &str,
+        problems: &mut Vec<String>,
+    ) {
+        let kind = match value {
+            Value::Null => "null",
+            Value::Bool(_) => "boolean",
+            Value::Number(_) => "number",
+            Value::String(_) => "string",
+            Value::Array(_) => "array",
+            Value::Object(_) => "object",
+        };
+        match declared.types.get(path) {
+            None => {
+                problems.push(format!("{file}: {} is not declared", shown(path)));
+                return;
+            }
+            Some(kinds) if !kinds.contains(kind) => problems.push(format!(
+                "{file}: {} is {kind}, declared {kinds:?}",
+                shown(path)
+            )),
+            Some(_) => {}
+        }
+        match value {
+            Value::Array(items) => {
+                for item in items {
+                    conform(item, &format!("{path}[]"), declared, file, problems);
+                }
+            }
+            Value::Object(map) => {
+                for key in declared.required.get(path).into_iter().flatten() {
+                    if !map.contains_key(key) {
+                        problems.push(format!(
+                            "{file}: an object at {} has no `{key}`",
+                            shown(path)
+                        ));
+                    }
+                }
+                for (key, member) in map {
+                    conform(member, &member_path(path, key), declared, file, problems);
+                }
+            }
+            Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => {}
+        }
+    }
+
+    /// The real bundle's data fits the shapes its types declare.
+    #[test]
+    fn the_bundle_data_conforms_to_the_declared_shape() {
+        let bundle = build_bundle(workspace_root().unwrap(), &options()).unwrap();
+        let declared = declared_shapes();
+
+        let mut problems = Vec::new();
+        let mut checked = 0;
+        for (name, bytes) in &bundle {
+            let is_json = Path::new(name)
+                .extension()
+                .is_some_and(|extension| extension.eq_ignore_ascii_case("json"));
+            if !is_json {
+                continue;
+            }
+            let Some(shape) = declared.get(name.as_str()) else {
+                problems.push(format!("{name} has no output type in the shape test"));
+                continue;
+            };
+            conform(
+                &serde_json::from_slice(bytes).unwrap(),
+                "",
+                shape,
+                name,
+                &mut problems,
+            );
+            checked += 1;
+        }
+
+        assert!(problems.is_empty(), "{}", problems.join("\n"));
+        assert!(checked >= 8, "{checked}");
+    }
+
+    #[test]
+    fn serde_renames_and_optional_values_reach_the_declared_shape() {
+        let text = declared_shape_text();
+
+        assert!(text.contains("config.json: sections[].options[].type: string\n"));
+        assert!(!text.contains("sections[].options[].kind"));
+        assert!(text.contains("config.json: sections[].options[].default: null|string\n"));
+        assert!(text.contains("changelog.json: unreleased[].issues[]: number\n"));
+        assert!(text.contains("vt/sequences.json: [].number: null|number\n"));
+    }
+
     #[test]
     fn manifest_records_the_build() {
         let root = root_with_version("9.8.7-beta.1");
         let bundle = build_bundle(root.path(), &options()).unwrap();
 
         let manifest = json(&bundle, "manifest.json");
-        assert_eq!(manifest["schema_version"], 1);
+        assert_eq!(manifest["schema_version"], 2);
         assert_eq!(manifest["channel"], "nightly");
         assert_eq!(manifest["version"], "9.8.7-beta.1");
         assert_eq!(manifest["tag"], "nightly-20261214");
@@ -731,6 +1113,18 @@ mod tests {
 
         assert!(bundle.contains_key("cli.json"));
         assert!(bundle.contains_key("vt/sequences.json"));
+    }
+
+    #[test]
+    fn an_option_introduced_after_the_workspace_release_fails_the_build_naming_it() {
+        // The real option reference names releases later than 0.1.0.
+        let root = root_with_version("0.1.0");
+
+        let error = build_bundle(root.path(), &options()).unwrap_err();
+
+        let message = format!("{error:#}");
+        assert!(message.contains("later than the release"), "{message}");
+        assert!(message.contains("`font."), "{message}");
     }
 
     #[test]
@@ -1032,6 +1426,9 @@ mod tests {
             description: String::new(),
             values: Vec::new(),
             deprecated: false,
+            settings: Vec::new(),
+            home_manager: None,
+            since: "0.1.0".to_owned(),
         };
 
         let value = serde_json::to_value(&option).unwrap();

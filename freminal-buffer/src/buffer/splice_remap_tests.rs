@@ -171,29 +171,17 @@ fn held(buf: &Buffer) -> Held {
     (buf.prompt_rows().to_vec(), blocks, placements)
 }
 
-/// Splice `removed` rows out of and `inserted` rows into row `index` of two
-/// identical buffers, one through the bounded path and one through the full
-/// pass, and assert they hold the same and translate the same.
-fn assert_equivalent(index: usize, removed: usize, inserted: usize) {
-    let mut bounded = marked_buffer();
-    let mut full = marked_buffer();
-    let at = number(&bounded, index);
-    let old_end = bounded.rows.next_number();
-    let _ = (bounded.take_reflow_remap(), full.take_reflow_remap());
-
-    bounded.record_splice_remap(at, removed, inserted, old_end);
-    full.record_reflow_remap(ReflowRemap::splice(at, removed, inserted, old_end));
-
-    let context = format!("splice at row index {index}, removed {removed}, inserted {inserted}");
-    let (a, b) = (held(&bounded), held(&full));
+/// Assert two buffers that took the same splice hold the same marks and blocks
+/// and translate row numbers the same, whatever they did with placements.
+fn assert_same_marks_blocks_and_remap(
+    bounded: &mut Buffer,
+    full: &mut Buffer,
+    old_end: RowNumber,
+    context: &str,
+) {
+    let (a, b) = (held(bounded), held(full));
     assert_eq!(a.0, b.0, "prompt marks: {context}");
     assert_eq!(a.1, b.1, "command blocks: {context}");
-    assert_eq!(a.2, b.2, "placements: {context}");
-    assert_eq!(
-        bounded.placements().len(),
-        full.placements().len(),
-        "placement count: {context}"
-    );
 
     let (ra, rb) = (
         bounded.take_reflow_remap().expect("a remap was recorded"),
@@ -211,12 +199,57 @@ fn assert_equivalent(index: usize, removed: usize, inserted: usize) {
     }
 }
 
+/// Splice `removed` rows out of and `inserted` rows into row `index` of two
+/// identical buffers, one through the bounded path and one through the full
+/// pass, and assert they hold the same and translate the same.
+fn assert_equivalent(index: usize, removed: usize, inserted: usize) {
+    let mut bounded = marked_buffer();
+    let mut full = marked_buffer();
+    let at = number(&bounded, index);
+    let old_end = bounded.rows.next_number();
+    let _ = (bounded.take_reflow_remap(), full.take_reflow_remap());
+
+    bounded.record_splice_remap(at, removed, inserted, old_end);
+    full.record_reflow_remap(ReflowRemap::splice(at, removed, inserted, old_end));
+
+    let context = format!("splice at row index {index}, removed {removed}, inserted {inserted}");
+    assert_eq!(held(&bounded).2, held(&full).2, "placements: {context}");
+    assert_eq!(
+        bounded.placements().len(),
+        full.placements().len(),
+        "placement count: {context}"
+    );
+    assert_same_marks_blocks_and_remap(&mut bounded, &mut full, old_end, &context);
+}
+
+/// Remove `removed` rows at, or insert `inserted` rows at, row `index` of two
+/// identical buffers, one through the bounded path that moves placements by
+/// the screen and one through the full pass, and assert the marks, blocks and
+/// the remap handed to the GUI are the same. Placements are left out: this
+/// path keeps a placement that straddles the region's edge on its screen rows
+/// (see `unscroll_tests` and `region_scrollback_tests`), which the full pass,
+/// following each placement's first shown row, does not.
+fn assert_screen_equivalent(index: usize, removed: usize, inserted: usize) {
+    let mut bounded = marked_buffer();
+    let mut full = marked_buffer();
+    let at = number(&bounded, index);
+    let old_end = bounded.rows.next_number();
+    let window = number(&bounded, bounded.rows().len() - HEIGHT);
+    let _ = (bounded.take_reflow_remap(), full.take_reflow_remap());
+
+    bounded.record_screen_splice_remap(at, removed, inserted, old_end, window);
+    full.record_reflow_remap(ReflowRemap::splice(at, removed, inserted, old_end));
+
+    let context = format!("splice at row index {index}, removed {removed}, inserted {inserted}");
+    assert_same_marks_blocks_and_remap(&mut bounded, &mut full, old_end, &context);
+}
+
 #[test]
 fn the_bounded_remap_equals_the_full_pass_for_inserted_bands() {
     let rows = marked_buffer().rows().len();
     for index in [0, 1, 6, 8, 40, 42, rows / 2, rows - 9, rows - 4, rows - 1] {
         for inserted in [1, 3] {
-            assert_equivalent(index, 0, inserted);
+            assert_screen_equivalent(index, 0, inserted);
         }
     }
 }
@@ -226,7 +259,7 @@ fn the_bounded_remap_equals_the_full_pass_for_removed_bands() {
     let rows = marked_buffer().rows().len();
     for index in [0, 1, 6, 8, 40, 42, rows / 2, rows - 9, rows - 4, rows - 2] {
         for removed in [1, 2, 4] {
-            assert_equivalent(index, removed, 0);
+            assert_screen_equivalent(index, removed, 0);
         }
     }
 }

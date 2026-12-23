@@ -140,7 +140,9 @@ use crate::io::{FreminalTerminalSize, PtyRead, PtyWrite, SelectionShape};
 use crate::reflow_log::{ReflowGeneration, ReflowSince};
 use crate::snapshot::{ProgramStatusEntry, TerminalSnapshot};
 use crate::state::{ResumedOutput, TerminalSections, internal::TerminalState};
-use crate::terminal_handler::{ConsentReceipt, PacedProgress, PtyResizeSend, PumpTrigger};
+use crate::terminal_handler::{
+    ConsentReceipt, PacedProgress, PromptRestore, PtyResizeSend, PumpTrigger,
+};
 use crossbeam_channel::{Receiver, unbounded};
 use freminal_buffer::buffer::{CommandBlocksGeneration, MappedCell};
 use freminal_buffer::image_store::InlineImage;
@@ -801,6 +803,30 @@ impl TerminalEmulator {
         if self.requested_scroll_offset > 0 || self.extra_flatten_rows > 0 {
             self.reset_scroll_offset();
         }
+    }
+
+    /// Copy out the shell prompt that is open, to keep across a full reset.
+    ///
+    /// Returns `None` while output is held behind a partly applied
+    /// file-transfer packet. See
+    /// [`TerminalHandler::capture_prompt_for_reset`](crate::terminal_handler::TerminalHandler::capture_prompt_for_reset).
+    #[must_use]
+    pub fn capture_prompt_for_reset(&self) -> Option<PromptRestore> {
+        // Bytes fed while output is held are kept unparsed, so a reset fed now
+        // would take effect after the restore instead of before it.
+        if self.internal.defers_new_input() {
+            return None;
+        }
+        self.internal.handler.capture_prompt_for_reset()
+    }
+
+    /// Put a captured prompt back after a full reset.
+    ///
+    /// The rows it writes are marked dirty in the buffer, which is what the
+    /// next [`Self::build_snapshot`] reads, so no other signal needs setting.
+    /// See [`TerminalHandler::restore_prompt_after_reset`](crate::terminal_handler::TerminalHandler::restore_prompt_after_reset).
+    pub fn restore_prompt_after_reset(&mut self, restore: PromptRestore) {
+        self.internal.handler.restore_prompt_after_reset(restore);
     }
 
     pub const fn win_size(&mut self) -> (usize, usize) {

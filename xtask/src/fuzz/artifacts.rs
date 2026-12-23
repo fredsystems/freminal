@@ -27,7 +27,7 @@ pub(super) enum FindingKind {
 
 impl FindingKind {
     /// Every kind, in the order a summary lists them.
-    const ALL: [Self; 5] = [
+    pub(super) const ALL: [Self; 5] = [
         Self::Crash,
         Self::Oom,
         Self::Timeout,
@@ -36,7 +36,7 @@ impl FindingKind {
     ];
 
     /// The file-name prefix libFuzzer gives this kind of artifact.
-    const fn prefix(self) -> &'static str {
+    pub(super) const fn prefix(self) -> &'static str {
         match self {
             Self::Crash => "crash-",
             Self::Oom => "oom-",
@@ -59,7 +59,7 @@ impl FindingKind {
 }
 
 /// Which kind of finding artifact a file name is, if any.
-fn finding_kind(file_name: &str) -> Option<FindingKind> {
+pub(super) fn finding_kind(file_name: &str) -> Option<FindingKind> {
     FindingKind::ALL
         .into_iter()
         .find(|kind| file_name.starts_with(kind.prefix()))

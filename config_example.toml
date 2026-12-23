@@ -815,7 +815,10 @@ limit = 10000
 #                                              defaults, as if the program sent ESC c;
 #                                              recovers a pane left printing mouse,
 #                                              focus or key reports after a program
-#                                              died. Also in the Edit menu)
+#                                              died. With shell integration an
+#                                              open prompt and what you typed
+#                                              come back at the top. Also in
+#                                              the Edit menu)
 #
 #   Command-block folding (OSC 133):
 #     fold_previous_command = ""              (unbound — no default to avoid conflicting with open_search)
