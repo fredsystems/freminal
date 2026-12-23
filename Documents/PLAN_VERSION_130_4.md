@@ -5313,6 +5313,8 @@ the same word; the copied text is the word with no newline.
 
 #### 221.5 — Changelog fragment
 
+Done: `changelog.d/triple-click-logical-line.toml`.
+
 `changelog.d/triple-click-logical-line.toml`, `kind = "changed"`, `area = "selection"`.
 Verification: `cargo xtask changelog check`.
 

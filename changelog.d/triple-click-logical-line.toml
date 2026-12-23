@@ -1,0 +1,14 @@
+kind = "changed"
+area = "selection"
+summary = "Triple-click selects the whole line a long line wrapped onto, and double-click selects a word split by the wrap."
+details = """
+A triple-click on any row of a line that wrapped across several rows selects all of it, including
+the parts in scrollback above the view or below it when scrolled back, as in xterm and kitty.
+The selection starts at the line's first column, so indentation is kept, and ends at its last
+character, so trailing spaces are not selected and the copy has no trailing newline. A
+triple-click on a line holding only spaces selects nothing.
+
+A double-click on a word that wrapped onto the next row selects the whole word, and dragging
+after either keeps the clicked word or line whole. When part of the word or line is outside the
+view, the rest of the highlight can appear one frame after the click.
+"""
