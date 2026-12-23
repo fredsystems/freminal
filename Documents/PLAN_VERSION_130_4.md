@@ -390,6 +390,20 @@ kitty's behaviour, read for behaviour only (clean room):
   - **Verification:** tests that a mark on a rotated row follows its text through SD, RI, IL, DL.
   - **Status:** scheduled to `FUTURE_PLANS.md` B.65.
 
+- **142.C8 — a dropped stale search corpus can delay search under streaming output.**
+  - **Surface:** 142.12's fix for the stale corpus (PR #702 review).
+  - **Impact:** `step_corpus` drops a corpus reply cut before the pane's applied reflow
+    generation. Output that renumbers rows every batch (a status-line application streaming
+    under a top-anchored region) can overtake each reply, so search refreshes only when the
+    output pauses, rather than showing stale rows. Correct, less fresh (orchestrator: correct
+    beats fresh).
+  - **Scope of fix:** the GUI corpus reply path (`view_state.rs`, `reflow_anchors.rs`).
+  - **Approach:** translate a stale reply's row numbers through `reflow_since(reply.reflow)`
+    (splice-only stages shift rows; a reflow or gap still drops it) instead of dropping it.
+  - **Verification:** a test that streams region scrolls with search open and checks a corpus is
+    accepted and its matches name the right rows during the stream.
+  - **Status:** scheduled to `FUTURE_PLANS.md` B.66.
+
 ### Design after the rulings (orchestrator, 2026-12-22)
 
 The row-number audit (142.0) is the evidence for each point.
@@ -774,7 +788,7 @@ images and needed no change.
    request and the throttle so a fresh request follows. Tests with a never-drawn pane across a
    splice and a resize; the drop tests fail without the filter (scratch-copy break-check). Closes
    142.C3. Trade-off: under sustained renumbering output, replies can keep being overtaken, so
-   search refreshes when output pauses rather than showing stale rows.
+   search refreshes when output pauses rather than showing stale rows (142.C8, B.66).
 
 ## Task 143 — DECCARA / DECSACE (stub, v0.13.4)
 

@@ -826,6 +826,22 @@ the text; check the cost against `bench_region_scroll` and the callgrind region 
 next pass over the scroll primitives. **Scope:** Medium (the rotating paths, remap recording,
 tests per scroll kind).
 
+### B.66 — Translate a Stale Search Corpus Through the Reflow Log
+
+**Severity: Low** | **Reference: Task 142 (cleanup entry 142.C8)**
+
+A search corpus reply carries the reflow generation it was cut at, and the GUI drops a reply
+older than the pane's applied generation (`step_corpus`, `freminal/src/gui/view_state.rs`), so
+stale row numbers never reach the matches. Output that renumbers rows every batch, such as a
+status-line application streaming under a scroll region whose top margin is the first row, can
+overtake each reply, and search then refreshes only when the output pauses. Correct, but less
+fresh than it could be.
+
+**Approach:** translate a stale reply's row numbers through `reflow_since(reply.reflow)` when
+every stage is a splice (rows shift; removed rows drop out), and drop it only on a reflow or a
+gap. **Trigger:** search that visibly lags during a status-line application's streaming output.
+**Scope:** Small (the corpus reply path and its tests).
+
 ---
 
 ### A.2 — Split Panes
