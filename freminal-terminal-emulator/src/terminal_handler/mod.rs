@@ -142,6 +142,8 @@ mod placement_rescale;
 mod pointer_shape_stack;
 mod program_status;
 pub use program_status::{ProgramStatusRecord, ProgramStatusRecords};
+mod prompt_restore;
+pub use prompt_restore::{PromptPhase, PromptRestore};
 mod protocol_owner;
 pub use protocol_owner::{ProtocolOwner, RequestKey, SessionKey};
 mod pty_writer;

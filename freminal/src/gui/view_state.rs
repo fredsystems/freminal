@@ -411,6 +411,20 @@ pub struct ImageAnimationTick {
     pub next_due: Option<Duration>,
 }
 
+/// The word or line a double or triple click selected, in reading order
+/// (`start` is not after `end`).
+///
+/// A drag that follows the click keeps this unit whole and extends the
+/// selection from whichever edge is on the far side of the pointer, so
+/// dragging back across it restores it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SelectionUnit {
+    /// The unit's first cell.
+    pub start: LogicalCell,
+    /// The unit's last cell.
+    pub end: LogicalCell,
+}
+
 /// Tracks an in-progress or completed text selection.
 ///
 /// Selection is defined by an *anchor* (where the mouse was pressed) and an
@@ -443,6 +457,10 @@ pub struct SelectionState {
     /// wrapping across rows).  [`SelectionShape::Block`] (Alt+drag) highlights
     /// every row in the range between the same two column boundaries.
     pub shape: SelectionShape,
+    /// The word or line a double or triple click selected, kept whole while
+    /// the selection is dragged. `None` for a single-click selection, Select
+    /// All, and anything not made by a multi-click.
+    pub unit: Option<SelectionUnit>,
 }
 
 impl SelectionState {
@@ -544,6 +562,7 @@ impl SelectionState {
             },
         ));
         self.is_selecting = false;
+        self.unit = None;
     }
 
     /// Apply the eviction rules against `snap`'s buffer.
@@ -626,6 +645,7 @@ impl SelectionState {
         self.end = None;
         self.is_selecting = false;
         self.shape = SelectionShape::Linear;
+        self.unit = None;
     }
 
     /// Returns `true` if there is a visible selection (anchor and end differ).
@@ -1482,10 +1502,12 @@ pub struct ViewState {
 
     /// Click multiplicity for the current multi-click sequence.
     ///
-    /// - `0` — no primary click has been recorded yet.
+    /// - `0` — no sequence: no primary click has been recorded yet, or a
+    ///   single click dismissing a selection ended the sequence.
     /// - `1` — single click (normal press-drag-release selection).
     /// - `2` — double click (expand to word boundaries).
-    /// - `3` — triple click (expand to line boundaries; capped here).
+    /// - `3` — triple click (expand to line boundaries). The count cycles:
+    ///   a click after a triple click is counted as `1` again.
     pub click_count: u8,
 
     // ── Context menu ─────────────────────────────────────────────────
@@ -1979,8 +2001,19 @@ impl ViewState {
     /// Rules:
     /// - If there is a previous click within `DOUBLE_CLICK_TIMEOUT` **and**
     ///   within `DOUBLE_CLICK_MAX_CELL_DISTANCE` cells on each axis, the
-    ///   count is incremented (capped at 3).
+    ///   count is incremented, and a click after a triple click cycles back
+    ///   to 1 (xterm maps the count through its `on2Clicks`..`on5Clicks`
+    ///   table modulo the number configured, `EvalSelectUnit`; kitty empties
+    ///   its click queue after a third press, `add_press` in mouse.c).
     /// - Otherwise the count resets to 1.
+    ///
+    /// The press handler adds one rule on top: a single click over an
+    /// existing selection only dismisses it and ends the sequence. So a
+    /// fourth quick click over a line selection is a single click that
+    /// dismisses it, the fifth is a single click again, and the sixth is a
+    /// double click. xterm and kitty go character, word, line, character,
+    /// word, line; the dismiss-only single click shifts freminal's cycle by
+    /// one.
     ///
     /// Returns the new `click_count` so the caller can branch on single /
     /// double / triple click behaviour.
@@ -2000,7 +2033,11 @@ impl ViewState {
         };
 
         if is_multi {
-            self.click_count = (self.click_count + 1).min(3);
+            self.click_count = if self.click_count >= 3 {
+                1
+            } else {
+                self.click_count + 1
+            };
         } else {
             self.click_count = 1;
         }
@@ -2724,9 +2761,36 @@ mod tests {
         let count = vs.register_click(coord(2, 1), t1);
         assert_eq!(count, 3, "quick third click should be triple (count=3)");
 
-        // Fourth click is capped at 3.
+        // A fourth click starts the cycle again (xterm's click-unit map
+        // wraps; kitty empties its click queue after a triple press).
         let count = vs.register_click(coord(2, 1), t1);
-        assert_eq!(count, 3, "click_count must be capped at 3");
+        assert_eq!(count, 1, "the fourth rapid click cycles back to single");
+    }
+
+    #[test]
+    fn the_click_cycle_keeps_going_past_the_fourth_click() {
+        // `register_click` alone cycles 1, 2, 3, 1, 2, 3, 1. The press handler
+        // ends the sequence when a single click dismisses a selection, which
+        // is tested through the handler.
+        let mut vs = ViewState::new();
+        let t = Instant::now();
+        let counts: Vec<u8> = (0..7).map(|_| vs.register_click(coord(2, 1), t)).collect();
+        assert_eq!(counts, [1, 2, 3, 1, 2, 3, 1]);
+        assert_eq!(vs.click_count, 1);
+    }
+
+    #[test]
+    fn a_click_after_the_timeout_restarts_the_cycle_at_single() {
+        let mut vs = ViewState::new();
+        let t0 = Instant::now();
+        for _ in 0..3 {
+            vs.register_click(coord(2, 1), t0);
+        }
+        assert_eq!(vs.click_count, 3, "fixture: a triple click");
+
+        let late = t0 + DOUBLE_CLICK_TIMEOUT + Duration::from_millis(1);
+        assert_eq!(vs.register_click(coord(2, 1), late), 1);
+        assert_eq!(vs.register_click(coord(2, 1), late), 2);
     }
 
     #[test]
@@ -2972,452 +3036,6 @@ mod tests {
     fn line_boundaries_single_char() {
         let chars = make_visible(&["a"]);
         assert_eq!(line_boundaries(&chars, &natural_widths(&chars), 0), (0, 0));
-    }
-
-    // ── integration-style selection tests ────────────────────────────────
-
-    /// Simulate the press-handler logic for a double-click and verify that
-    /// `SelectionState` is set to the full word span.
-    ///
-    /// This mirrors the `click_count == 2` branch in `input.rs`:
-    ///   anchor = `word_start`, end = `word_end`.
-    #[test]
-    fn double_click_sets_word_selection() {
-        let chars = make_visible(&["hello world"]);
-        // "hello" spans cols 0–4; "world" spans cols 6–10; space is col 5.
-        let t = Instant::now();
-        let mut vs = ViewState::new();
-
-        // First click (single) — on 'h' at col 0, abs_row 0.
-        let click_coord = LogicalCell {
-            col: 0,
-            row: RowNumber::new(0),
-        };
-        vs.register_click(click_coord, t);
-        let (anchor_col, end_col) = word_boundaries(&chars, &natural_widths(&chars), 0, 0);
-        vs.selection.anchor = Some(LogicalCell {
-            col: anchor_col,
-            row: RowNumber::new(0),
-        });
-        vs.selection.end = Some(LogicalCell {
-            col: end_col,
-            row: RowNumber::new(0),
-        });
-        vs.selection.is_selecting = true;
-
-        // Second click (double) — same position, within timeout.
-        let count = vs.register_click(click_coord, t);
-        assert_eq!(count, 2, "second click should be double");
-        let (anchor_col, end_col) = word_boundaries(&chars, &natural_widths(&chars), 0, 0);
-        vs.selection.anchor = Some(LogicalCell {
-            col: anchor_col,
-            row: RowNumber::new(0),
-        });
-        vs.selection.end = Some(LogicalCell {
-            col: end_col,
-            row: RowNumber::new(0),
-        });
-
-        // "hello" is cols 0–4.
-        assert_eq!(
-            vs.selection.anchor,
-            Some(LogicalCell {
-                col: 0,
-                row: RowNumber::new(0)
-            }),
-            "anchor at word start"
-        );
-        assert_eq!(
-            vs.selection.end,
-            Some(LogicalCell {
-                col: 4,
-                row: RowNumber::new(0)
-            }),
-            "end at word end"
-        );
-    }
-
-    /// Simulate the press-handler logic for a triple-click and verify that
-    /// `SelectionState` is set to the full line span.
-    ///
-    /// This mirrors the `click_count >= 3` branch in `input.rs`:
-    ///   anchor = `line_start` (col 0), end = `line_end` (last col).
-    #[test]
-    fn triple_click_sets_line_selection() {
-        let chars = make_visible(&["hello world"]);
-        // Row 0 spans cols 0–10 (11 chars).
-        let t = Instant::now();
-        let mut vs = ViewState::new();
-
-        let click_coord = LogicalCell {
-            col: 3,
-            row: RowNumber::new(0),
-        };
-
-        // First click.
-        vs.register_click(click_coord, t);
-        // Second click.
-        vs.register_click(click_coord, t);
-        // Third click.
-        let count = vs.register_click(click_coord, t);
-        assert_eq!(count, 3, "third click should be triple");
-
-        let (start_col, end_col) = line_boundaries(&chars, &natural_widths(&chars), 0);
-        vs.selection.anchor = Some(LogicalCell {
-            col: start_col,
-            row: RowNumber::new(0),
-        });
-        vs.selection.end = Some(LogicalCell {
-            col: end_col,
-            row: RowNumber::new(0),
-        });
-
-        // Line spans cols 0–10 inclusive.
-        assert_eq!(
-            vs.selection.anchor,
-            Some(LogicalCell {
-                col: 0,
-                row: RowNumber::new(0)
-            }),
-            "anchor at line start"
-        );
-        assert_eq!(
-            vs.selection.end,
-            Some(LogicalCell {
-                col: 10,
-                row: RowNumber::new(0)
-            }),
-            "end at line end"
-        );
-    }
-
-    /// Verify that a single click clears any prior multi-click selection
-    /// and records a point selection (anchor == end).
-    #[test]
-    fn single_click_sets_point_selection() {
-        let mut vs = ViewState::new();
-        let t = Instant::now();
-
-        // Simulate double-click state left over.
-        vs.click_count = 2;
-        vs.selection.anchor = Some(LogicalCell {
-            col: 0,
-            row: RowNumber::new(0),
-        });
-        vs.selection.end = Some(LogicalCell {
-            col: 4,
-            row: RowNumber::new(0),
-        });
-
-        // A new single click well past the timeout resets to 1.
-        let far_future = t + DOUBLE_CLICK_TIMEOUT + Duration::from_millis(1);
-        let click_coord = LogicalCell {
-            col: 7,
-            row: RowNumber::new(2),
-        };
-        let count = vs.register_click(click_coord, far_future);
-        assert_eq!(count, 1, "click after timeout must reset to single");
-
-        // Simulate press handler: single-click sets anchor == end.
-        vs.selection.anchor = Some(click_coord);
-        vs.selection.end = Some(click_coord);
-        vs.selection.is_selecting = true;
-
-        assert_eq!(
-            vs.selection.anchor, vs.selection.end,
-            "point selection: anchor==end"
-        );
-        assert!(vs.selection.is_selecting);
-    }
-
-    // ── release-without-move regression tests ────────────────────────────
-
-    /// Helper that mirrors `release_end_col()` from `input.rs`.
-    ///
-    /// Given the current `ViewState` (with `click_count` and `selection`
-    /// already set by the press handler), compute the end column that the
-    /// release handler should use.
-    fn release_end_col(
-        vs: &ViewState,
-        visible_chars: &[TChar],
-        x: usize,
-        y: usize,
-        abs_row: RowNumber,
-    ) -> usize {
-        if vs.click_count >= 3 {
-            let anchor_row = vs.selection.anchor.map_or(abs_row, |a| a.row);
-            let widths = natural_widths(visible_chars);
-            let (line_start, line_end) = line_boundaries(visible_chars, &widths, y);
-            if abs_row >= anchor_row {
-                line_end
-            } else {
-                line_start
-            }
-        } else if vs.click_count == 2 {
-            let anchor_row = vs.selection.anchor.map_or(abs_row, |a| a.row);
-            let anchor_col = vs.selection.anchor.map_or(x, |a| a.col);
-            let widths = natural_widths(visible_chars);
-            let (word_start, word_end) = word_boundaries(visible_chars, &widths, y, x);
-            if abs_row > anchor_row || (abs_row == anchor_row && word_end >= anchor_col) {
-                word_end
-            } else {
-                word_start
-            }
-        } else {
-            x
-        }
-    }
-
-    /// Double-click press+release without any pointer-move in between must
-    /// keep the full word selection (regression test for the release handler
-    /// collapsing the selection to the raw mouse column).
-    #[test]
-    fn double_click_release_without_move_keeps_word() {
-        let chars = make_visible(&["hello world"]);
-        // "hello" = cols 0–4, space = col 5, "world" = cols 6–10.
-        // Double-click on 'e' (col 1) — press selects "hello" (0–4).
-        let t = Instant::now();
-        let mut vs = ViewState::new();
-        let click_coord = LogicalCell {
-            col: 1,
-            row: RowNumber::new(0),
-        };
-
-        // First click.
-        vs.register_click(click_coord, t);
-        // Second click (double).
-        let count = vs.register_click(click_coord, t);
-        assert_eq!(count, 2);
-
-        // Press handler: set anchor/end to word boundaries.
-        let (word_start, word_end) = word_boundaries(&chars, &natural_widths(&chars), 0, 1);
-        vs.selection.anchor = Some(LogicalCell {
-            col: word_start,
-            row: RowNumber::new(0),
-        });
-        vs.selection.end = Some(LogicalCell {
-            col: word_end,
-            row: RowNumber::new(0),
-        });
-        vs.selection.is_selecting = true;
-
-        // Release at the same raw position (col 1) — no PointerMoved fired.
-        let end_col = release_end_col(&vs, &chars, 1, 0, RowNumber::new(0));
-        vs.selection.end = Some(LogicalCell {
-            col: end_col,
-            row: RowNumber::new(0),
-        });
-        vs.selection.is_selecting = false;
-
-        // Selection must still span the full word "hello" (0–4), NOT col 1.
-        assert_eq!(
-            vs.selection.anchor,
-            Some(LogicalCell {
-                col: 0,
-                row: RowNumber::new(0)
-            }),
-            "anchor must stay at word start"
-        );
-        assert_eq!(
-            vs.selection.end,
-            Some(LogicalCell {
-                col: 4,
-                row: RowNumber::new(0)
-            }),
-            "end must stay at word end, not collapse to raw col"
-        );
-    }
-
-    /// Triple-click press+release without any pointer-move in between must
-    /// keep the full line selection.
-    #[test]
-    fn triple_click_release_without_move_keeps_line() {
-        let chars = make_visible(&["hello world"]);
-        // Row 0 spans cols 0–10.
-        let t = Instant::now();
-        let mut vs = ViewState::new();
-        let click_coord = LogicalCell {
-            col: 3,
-            row: RowNumber::new(0),
-        };
-
-        vs.register_click(click_coord, t);
-        vs.register_click(click_coord, t);
-        let count = vs.register_click(click_coord, t);
-        assert_eq!(count, 3);
-
-        // Press handler: set anchor/end to line boundaries.
-        let (line_start, line_end) = line_boundaries(&chars, &natural_widths(&chars), 0);
-        vs.selection.anchor = Some(LogicalCell {
-            col: line_start,
-            row: RowNumber::new(0),
-        });
-        vs.selection.end = Some(LogicalCell {
-            col: line_end,
-            row: RowNumber::new(0),
-        });
-        vs.selection.is_selecting = true;
-
-        // Release at raw col 3 — no PointerMoved fired.
-        let end_col = release_end_col(&vs, &chars, 3, 0, RowNumber::new(0));
-        vs.selection.end = Some(LogicalCell {
-            col: end_col,
-            row: RowNumber::new(0),
-        });
-        vs.selection.is_selecting = false;
-
-        assert_eq!(
-            vs.selection.anchor,
-            Some(LogicalCell {
-                col: 0,
-                row: RowNumber::new(0)
-            }),
-            "anchor must stay at line start"
-        );
-        assert_eq!(
-            vs.selection.end,
-            Some(LogicalCell {
-                col: 10,
-                row: RowNumber::new(0)
-            }),
-            "end must stay at line end, not collapse to raw col"
-        );
-    }
-
-    // ── upward drag in word/line mode ────────────────────────────────────
-
-    /// Double-click on row 1, then drag upward to row 0.  The end should
-    /// snap to the word boundary on row 0, and after normalisation the
-    /// anchor word on row 1 must still be fully included.
-    #[test]
-    fn double_click_drag_upward_preserves_anchor_word() {
-        let chars = make_visible(&["foo bar", "baz qux"]);
-        // Row 0: "foo"=0–2, ' '=3, "bar"=4–6
-        // Row 1: "baz"=0–2, ' '=3, "qux"=4–6
-        let t = Instant::now();
-        let mut vs = ViewState::new();
-
-        // Double-click on "qux" (row 1, col 5) — abs_row = 1.
-        let click_coord = LogicalCell {
-            col: 5,
-            row: RowNumber::new(1),
-        };
-        vs.register_click(click_coord, t);
-        let count = vs.register_click(click_coord, t);
-        assert_eq!(count, 2);
-
-        // Press handler: anchor/end to "qux" word boundaries on row 1.
-        let (ws, we) = word_boundaries(&chars, &natural_widths(&chars), 1, 5);
-        vs.selection.anchor = Some(LogicalCell {
-            col: ws,
-            row: RowNumber::new(1),
-        });
-        vs.selection.end = Some(LogicalCell {
-            col: we,
-            row: RowNumber::new(1),
-        });
-        vs.selection.is_selecting = true;
-
-        // Drag upward to row 0, col 1 (inside "foo").
-        // The drag handler snaps to word boundaries:
-        // abs_row (0) < anchor_row (1), so use word_start.
-        let (drag_word_start, _) = word_boundaries(&chars, &natural_widths(&chars), 0, 1);
-        vs.selection.end = Some(LogicalCell {
-            col: drag_word_start,
-            row: RowNumber::new(0),
-        });
-
-        // After normalisation, the selection should span from "foo" start
-        // on row 0 to "qux" end on row 1.
-        let (start, end) = vs.selection.normalised().unwrap();
-        assert_eq!(
-            start,
-            LogicalCell {
-                col: 0,
-                row: RowNumber::new(0)
-            },
-            "start at 'foo' begin"
-        );
-        assert_eq!(
-            end,
-            LogicalCell {
-                col: 4,
-                row: RowNumber::new(1)
-            },
-            "end at 'qux' anchor"
-        );
-    }
-
-    /// Triple-click on row 1, then drag upward to row 0.  The end should
-    /// snap to line start on row 0, and after normalisation the anchor
-    /// line (row 1) must still be fully included.
-    #[test]
-    fn triple_click_drag_upward_preserves_anchor_line() {
-        let chars = make_visible(&["hello", "world"]);
-        // Row 0: cols 0–4, Row 1: cols 0–4.
-        let t = Instant::now();
-        let mut vs = ViewState::new();
-
-        // Triple-click on row 1, col 2 — abs_row = 1.
-        let click_coord = LogicalCell {
-            col: 2,
-            row: RowNumber::new(1),
-        };
-        vs.register_click(click_coord, t);
-        vs.register_click(click_coord, t);
-        let count = vs.register_click(click_coord, t);
-        assert_eq!(count, 3);
-
-        // Press handler: anchor/end to full line on row 1.
-        let (ls, le) = line_boundaries(&chars, &natural_widths(&chars), 1);
-        vs.selection.anchor = Some(LogicalCell {
-            col: ls,
-            row: RowNumber::new(1),
-        });
-        vs.selection.end = Some(LogicalCell {
-            col: le,
-            row: RowNumber::new(1),
-        });
-        vs.selection.is_selecting = true;
-
-        // Drag upward to row 0, col 3.
-        // abs_row (0) < anchor_row (1), so use line_start.
-        let (drag_line_start, _) = line_boundaries(&chars, &natural_widths(&chars), 0);
-        vs.selection.end = Some(LogicalCell {
-            col: drag_line_start,
-            row: RowNumber::new(0),
-        });
-
-        // After normalisation: row 0 col 0 → row 1 col 4.
-        let (start, end) = vs.selection.normalised().unwrap();
-        assert_eq!(
-            start,
-            LogicalCell {
-                col: 0,
-                row: RowNumber::new(0)
-            },
-            "start at row 0 line begin"
-        );
-        assert_eq!(
-            end,
-            LogicalCell {
-                col: 0,
-                row: RowNumber::new(1)
-            },
-            "end at anchor row line start (anchor holds line end)"
-        );
-
-        // The anchor (row 1, col 0) and the original anchor end (col 4)
-        // ensure the full anchor line is covered.  Verify the anchor
-        // itself still points at the line start of row 1.
-        assert_eq!(
-            vs.selection.anchor,
-            Some(LogicalCell {
-                col: 0,
-                row: RowNumber::new(1)
-            }),
-            "anchor stays at line start of row 1"
-        );
     }
 
     // ── font zoom tests ─────────────────────────────────────────────
@@ -3793,6 +3411,25 @@ mod tests {
     }
 
     #[test]
+    fn selection_state_clear_resets_the_unit() {
+        let cell = LogicalCell {
+            col: 2,
+            row: RowNumber::new(1),
+        };
+        let mut sel = SelectionState {
+            anchor: Some(cell),
+            end: Some(cell),
+            unit: Some(SelectionUnit {
+                start: cell,
+                end: cell,
+            }),
+            ..SelectionState::default()
+        };
+        sel.clear();
+        assert_eq!(sel.unit, None);
+    }
+
+    #[test]
     fn selection_state_clear_resets_shape() {
         let mut sel = SelectionState {
             anchor: Some(LogicalCell {
@@ -3805,6 +3442,7 @@ mod tests {
             }),
             is_selecting: false,
             shape: SelectionShape::Block,
+            unit: None,
         };
         sel.clear();
         assert_eq!(
@@ -3831,6 +3469,7 @@ mod tests {
             }),
             is_selecting: false,
             shape: SelectionShape::Block,
+            unit: None,
         };
         assert!(
             sel.has_selection(),
@@ -3852,6 +3491,7 @@ mod tests {
             }),
             is_selecting: false,
             shape: SelectionShape::Block,
+            unit: None,
         };
         let (s, e) = sel.normalised().unwrap();
         assert_eq!(
@@ -3964,6 +3604,7 @@ mod tests {
             end: Some(lc(2, 105)),
             is_selecting: false,
             shape: SelectionShape::Linear,
+            unit: None,
         };
         sel.reconcile(&snap_at_base(103, 10));
         assert_eq!(
@@ -3981,6 +3622,7 @@ mod tests {
             end: Some(lc(2, 105)),
             is_selecting: false,
             shape: SelectionShape::Block,
+            unit: None,
         };
         sel.reconcile(&snap_at_base(103, 10));
         assert_eq!(
@@ -4010,6 +3652,7 @@ mod tests {
             end: Some(lc(4, 102)),
             is_selecting: true,
             shape: SelectionShape::Block,
+            unit: None,
         };
         sel.reconcile(&snap_at_base(110, 10));
         assert_eq!(sel.anchor, None);
@@ -4027,6 +3670,7 @@ mod tests {
             end: None,
             is_selecting: true,
             shape: SelectionShape::Linear,
+            unit: None,
         };
         sel.reconcile(&snap_at_base(101, 10));
         assert_eq!(sel.anchor, Some(lc(0, 101)));
@@ -4055,6 +3699,7 @@ mod tests {
             end: Some(lc(4, 105)),
             is_selecting: true,
             shape: SelectionShape::Block,
+            unit: None,
         };
         sel.reconcile(&snap_at_base(100, 10));
         assert_eq!(sel.anchor, Some(lc(1, 102)));
@@ -4768,6 +4413,7 @@ mod tests {
             }),
             is_selecting: true,
             shape: SelectionShape::Linear,
+            unit: None,
         };
         sel.finalize_interrupted_drag();
         assert_eq!(
@@ -4806,6 +4452,7 @@ mod tests {
             }),
             is_selecting: true,
             shape: SelectionShape::Linear,
+            unit: None,
         };
         sel.finalize_interrupted_drag();
         assert!(sel.anchor.is_none(), "point selection anchor must clear");
@@ -4825,6 +4472,7 @@ mod tests {
             end: None,
             is_selecting: true,
             shape: SelectionShape::Linear,
+            unit: None,
         };
         sel.finalize_interrupted_drag();
         assert!(sel.anchor.is_none());
@@ -4849,6 +4497,7 @@ mod tests {
             }),
             is_selecting: true,
             shape: SelectionShape::Linear,
+            unit: None,
         };
         sel.finalize_interrupted_drag();
         assert!(

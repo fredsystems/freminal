@@ -9,6 +9,7 @@ use freminal_common::buffer_states::ftcs::{
     FtcsMarker, MAX_FTCS_ITEMS, PromptKind, is_known_ftcs_marker, is_primary_prompt_start,
     parse_ftcs_params,
 };
+use freminal_common::buffer_states::modes::s8c1t::S8c1t;
 use freminal_common::buffer_states::osc::{AnsiOscToken, AnsiOscType, OscTarget, UrlResponse};
 use freminal_common::buffer_states::program_status::{
     MAX_PROGRAM_STATUS_SEQUENCE_BYTES, PROGRAM_STATUS_FRAMING_BYTES,
@@ -479,6 +480,60 @@ impl AnsiOscParser {
                 // invariant ever breaks.
                 ParserOutcome::Invalid("OSC parser received byte after termination".to_string())
             }
+        }
+    }
+
+    /// How many leading bytes of `bytes` are a run of plain body bytes that
+    /// [`Self::push_body_run`] can take in one step; zero when none can.
+    ///
+    /// A run is equivalent to pushing its bytes one at a time because none of
+    /// them is a terminator, a cancel, an ignored byte or an ESC, so each one
+    /// only extends the body (or, once the body is dropped, the dropped
+    /// total). It is cut at the room left under the cap, so it never crosses
+    /// the cap: the per-byte path still handles the byte that crosses it and
+    /// decides the number's cap. Under S8C1T the run holds ASCII only, which
+    /// never continues a UTF-8 character and is never `0x9C`.
+    ///
+    /// Nothing is a run while the number is unfinished and over the smallest
+    /// cap (its counting is per byte), after a stored ESC (the next byte
+    /// decides whether it ends the body), or in an overflowed sequence after
+    /// an ESC.
+    pub(crate) fn body_run_len(&self, bytes: &[u8], s8c1t: S8c1t) -> usize {
+        let room = match (&self.state, self.limit) {
+            (AnsiOscParserState::Params, limit)
+                if limit != OscLimit::Pending && self.params.last() != Some(&0x1b) =>
+            {
+                limit
+                    .max_bytes()
+                    .saturating_sub(self.params.len().saturating_add(self.dropped))
+            }
+            (
+                AnsiOscParserState::Overflow {
+                    prev: PrevByte::Other,
+                    ..
+                },
+                _,
+            ) => usize::MAX,
+            _ => return 0,
+        };
+        let window = bytes.get(..bytes.len().min(room)).unwrap_or_default();
+        window
+            .iter()
+            .position(|&b| !is_run_byte(b, s8c1t))
+            .unwrap_or(window.len())
+    }
+
+    /// Take a run that [`Self::body_run_len`] approved: the same effect as
+    /// pushing each byte. In any other state it does nothing.
+    pub(crate) fn push_body_run(&mut self, run: &[u8]) {
+        match &mut self.state {
+            AnsiOscParserState::Params => self.params.extend_from_slice(run),
+            AnsiOscParserState::Overflow { total, .. } => {
+                *total = total.saturating_add(run.len());
+            }
+            AnsiOscParserState::Finished
+            | AnsiOscParserState::Cancelled
+            | AnsiOscParserState::OverflowFinished => {}
         }
     }
 
@@ -1138,6 +1193,18 @@ const fn osc_byte_class(b: u8) -> OscByteClass {
         0x07 | 0x1b => OscByteClass::Body,
         0x00..=0x1f | 0x7f => OscByteClass::Ignored,
         _ => OscByteClass::Body,
+    }
+}
+
+/// Whether `b` belongs to a run of plain body bytes (see
+/// [`AnsiOscParser::body_run_len`]): printable ASCII, plus `0x80`–`0xFF` under
+/// S7C1T, where they are body bytes. Under S8C1T the high bytes may be C1
+/// controls or UTF-8 and stay on the per-byte path.
+const fn is_run_byte(b: u8, s8c1t: S8c1t) -> bool {
+    match b {
+        0x20..=0x7e => true,
+        0x80..=0xff => matches!(s8c1t, S8c1t::SevenBit),
+        _ => false,
     }
 }
 
