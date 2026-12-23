@@ -1246,11 +1246,13 @@ structures required by each shell's standard startup-file discovery:
     before the login launch existed, so this is not new.
   - **Which program decides the kind.** The shell kind is decided from the
     program `portable_pty` will run, not from freminal's own `SHELL`: an
-    explicit shell as given, otherwise `CommandBuilder::get_shell()` on the
-    builder carrying the pane's `SHELL` (the builder's `SHELL` if executable,
-    else the password database). On Windows the default program is `cmd.exe`
-    and freminal's `SHELL` is still used.
-  - **Non-login** (an explicit shell, and any bash on Windows): the script is
+    explicit shell as given, otherwise `CommandBuilder::get_shell()` on a copy
+    of the builder with the pane's `env` applied, on every platform (Unix: the
+    `SHELL` if executable, else the password database; Windows: `ComSpec`,
+    which is `cmd.exe` and none of the recognised shells, so a Windows default
+    program is never injected and never replaced).
+  - **Non-login** (an explicit shell; on Windows a bash is always an explicit
+    one): the script is
     passed as `--rcfile` and `ENV` is left alone. Bash reads its compiled-in
     system bashrc itself before the rcfile; that path differs per distribution
     and cannot be discovered from outside, which is why the script does not

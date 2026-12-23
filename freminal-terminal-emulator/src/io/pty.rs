@@ -905,12 +905,12 @@ fn detect_shell(program: &str) -> Option<Shell> {
 ///
 /// An explicit shell (`--shell`, `[shell] path`, a layout override) is the
 /// program as given.  A default-program builder runs whatever
-/// [`CommandBuilder::get_shell`] resolves: the builder's `SHELL` if it is
-/// executable, otherwise the account's login shell.  The pane's `env` is
-/// applied to the builder only after the integration is injected, so its
-/// `SHELL` is folded into a copy of the builder here; the answer then matches
-/// what `portable_pty` runs.
-#[cfg(unix)]
+/// [`CommandBuilder::get_shell`] resolves, which is what `portable_pty` runs on
+/// each platform: on Unix the builder's `SHELL` if it is executable, otherwise
+/// the account's login shell; on Windows `ComSpec` (`cmd.exe`), which is none
+/// of the recognised shells.  The pane's `env` is applied to the builder only
+/// after the integration is injected, so it is applied to a copy here exactly
+/// as [`run_terminal`] applies it, and the answer matches what is run.
 fn resolve_shell_program(
     cmd: &CommandBuilder,
     explicit: Option<&str>,
@@ -920,28 +920,10 @@ fn resolve_shell_program(
         return program.to_owned();
     }
     let mut probe = cmd.clone();
-    if let Some(shell) = pane_env.and_then(|env| env.get("SHELL")) {
-        probe.env("SHELL", shell);
+    if let Some(env) = pane_env {
+        apply_extra_env(&mut probe, env);
     }
     probe.get_shell()
-}
-
-/// Windows keeps using freminal's own `$SHELL` for a default-program builder;
-/// the result is empty (no recognised shell) when it is unset.
-// TODO(219.C11): the maintainer is deciding whether integration applies only to
-// a shell the user named on Windows, since the default program there is
-// `cmd.exe`.
-#[cfg(not(unix))]
-fn resolve_shell_program(
-    cmd: &CommandBuilder,
-    explicit: Option<&str>,
-    pane_env: Option<&HashMap<String, String>>,
-) -> String {
-    let _ = (cmd, pane_env);
-    explicit
-        .map(str::to_owned)
-        .or_else(|| std::env::var("SHELL").ok())
-        .unwrap_or_default()
 }
 
 /// Decide whether and how a spawn gets shell integration: the recognised shell
@@ -1004,7 +986,8 @@ fn plan_shell_integration(
 ///   reads the login files itself.  The user's own `ENV` is kept in
 ///   `__FREMINAL_BASH_ENV` and `__FREMINAL_BASH_RESTORE_ENV=1` tells the
 ///   script to put it back.
-/// - **Non-login** (an explicit shell, or any bash on Windows): the script is
+/// - **Non-login** (an explicit shell; on Windows the only bash there is, since
+///   the default program is `cmd.exe`): the script is
 ///   passed as `--rcfile`.  `ENV` is untouched and both sentinels are removed,
 ///   so bash reads its own system bashrc and then the script.
 ///
@@ -1092,8 +1075,9 @@ enum BashLaunch {
 
 impl BashLaunch {
     /// Login exactly when the spawn without integration would be a login
-    /// shell: the Unix default program.  An explicit shell, and any bash on
-    /// Windows (where the default program is `cmd.exe`), are non-login.
+    /// shell: the Unix default program.  An explicit shell is non-login, and
+    /// so is every bash on Windows, where the default program is `cmd.exe` and a
+    /// bash can only be one the user named.
     const fn select(platform: TermPlatform, cmd: &CommandBuilder) -> Self {
         match platform {
             TermPlatform::Other if cmd.is_default_prog() => Self::Login,
@@ -2561,13 +2545,12 @@ mod child_term_real_pty_tests {
 
 #[cfg(test)]
 mod shell_integration_injection_tests {
-    use super::{
-        BashInjection, BashLaunch, BashLogin, Shell, SudoTerminfo, TermPlatform, apply_extra_env,
-        apply_spawn_shell_features, detect_shell, escape_env_path, inject_shell_integration_env,
-    };
     #[cfg(unix)]
+    use super::resolve_shell_program;
     use super::{
-        SpawnedProgramKind, TermProgramEnv, plan_shell_integration, resolve_shell_program,
+        BashInjection, BashLaunch, BashLogin, Shell, SpawnedProgramKind, SudoTerminfo,
+        TermPlatform, TermProgramEnv, apply_extra_env, apply_spawn_shell_features, detect_shell,
+        escape_env_path, inject_shell_integration_env, plan_shell_integration,
     };
     use crate::io::shell_features::SHELL_FEATURES_ENV;
     use portable_pty::CommandBuilder;
@@ -2930,14 +2913,55 @@ mod shell_integration_injection_tests {
         );
     }
 
-    /// Windows' default program is `cmd.exe`, so a bash there is non-login and
-    /// is started with `--rcfile` through the default-program builder.
+    /// Windows' default program is `ComSpec` (`cmd.exe`), so freminal's `SHELL`
+    /// naming a bash gets no injection, whether it is set on the builder or in
+    /// the pane's `env`; a pane `ComSpec` naming bash is what would run, so it
+    /// counts.
     #[cfg(windows)]
     #[test]
-    fn bash_on_windows_default_program_gets_rcfile() {
+    fn windows_default_program_is_cmd_and_gets_no_injection() {
+        let plan = |cmd: &CommandBuilder, pane: Option<&HashMap<String, String>>| {
+            plan_shell_integration(
+                cmd,
+                SpawnedProgramKind::Shell,
+                TermProgramEnv::Advertise,
+                None,
+                pane,
+            )
+        };
         let mut cmd = CommandBuilder::new_default_prog();
-        assert_eq!(inject_bash(&mut cmd), Some(BashInjection::NonLogin));
-        assert_eq!(argv_of(&cmd), ["/usr/bin/bash", "--rcfile", &script()]);
+        cmd.env("ComSpec", r"C:\Windows\System32\cmd.exe");
+        cmd.env("SHELL", r"C:\Git\bin\bash.exe");
+        assert_eq!(plan(&cmd, None), None);
+        let pane = HashMap::from([("SHELL".to_owned(), r"C:\Git\bin\bash.exe".to_owned())]);
+        assert_eq!(plan(&cmd, Some(&pane)), None);
+
+        let pane = HashMap::from([("ComSpec".to_owned(), r"C:\Git\bin\bash.exe".to_owned())]);
+        assert_eq!(
+            plan(&cmd, Some(&pane)),
+            Some((Shell::Bash, r"C:\Git\bin\bash.exe".to_owned()))
+        );
+    }
+
+    /// An explicit bash on Windows is non-login and gets `--rcfile`.
+    #[cfg(windows)]
+    #[test]
+    fn windows_explicit_bash_gets_rcfile() {
+        let program = r"C:\Git\bin\bash.exe";
+        let mut cmd = CommandBuilder::new(program);
+        let plan = plan_shell_integration(
+            &cmd,
+            SpawnedProgramKind::Shell,
+            TermProgramEnv::Advertise,
+            Some(program),
+            None,
+        );
+        assert_eq!(plan, Some((Shell::Bash, program.to_owned())));
+        assert_eq!(
+            inject_shell_integration_env(&mut cmd, Shell::Bash, Path::new(RESOURCES), program),
+            Some(BashInjection::NonLogin)
+        );
+        assert_eq!(argv_of(&cmd), [program, "--rcfile", &script()]);
         assert_eq!(env_of(&cmd, "__FREMINAL_BASH_RESTORE_ENV"), None);
     }
 

@@ -5380,10 +5380,10 @@ freminal's own environment, and fish leaving its directory in `XDG_DATA_DIRS`. T
 - **R219.4 — The shell kind is decided from the program portable-pty will run (orchestrator,
   2026-12-22).** *Unix: fix here (219.C10).* Today `detect_shell` reads freminal's own `$SHELL`,
   while a default-program builder runs `get_shell()` (the builder's `SHELL`, including a pane
-  `env` `SHELL`, or the password database). *Windows: pending the maintainer (219.C11).* With no
-  shell configured, integration off runs `ComSpec` (`cmd.exe`) and integration on runs the bash
-  named by freminal's `$SHELL`; whether integration applies only to a shell the user named is
-  the maintainer's call. Windows behaviour is unchanged until then.
+  `env` `SHELL`, or the password database). *Windows: ruled by the maintainer on 2026-12-23
+  (219.C11): integration only for the program portable-pty runs, `cmd.exe` by default.* Before
+  the ruling, with no shell configured, integration off ran `ComSpec` (`cmd.exe`) and
+  integration on ran the bash named by freminal's `$SHELL`.
 - **Exported functions with non-identifier names (orchestrator, 2026-12-22): accepted and
   documented (219.C14).** The login bash starts in POSIX mode, which does not import them; the
   integration started bash with `--posix` before this task too, so it is not a regression.
@@ -5442,7 +5442,12 @@ after verification, no commit.
 - **219.7 — R219.4, Unix half (219.C10), and 219.C14 docs.** *Scope:* `pty.rs` (shell
   detection for a default-program builder from `get_shell()` after the pane env), its tests,
   `docs/shell-integration.md` and `DESIGN_DECISIONS.md` (the non-identifier function names).
-  The Windows half (219.C11) waits for the maintainer.
+  The Windows half (219.C11) followed the maintainer's ruling as 219.9.
+- **219.9 — 219.C11, Windows.** *Scope:* `pty.rs` (`resolve_shell_program` uniform across
+  platforms, Windows tests), `docs/shell-integration.md`, `DESIGN_DECISIONS.md`.
+  **Done:** one `resolve_shell_program` applies the pane `env` to a copy of the builder with
+  `apply_extra_env` and asks `get_shell()` (`ComSpec` on Windows); `TODO(219.C11)` removed;
+  two `cfg(windows)` tests (default program gets no injection, explicit bash gets `--rcfile`).
 
 #### 219 — Done
 
@@ -5547,8 +5552,10 @@ after verification, no commit.
   tests with a builder or pane `SHELL` naming bash, zsh, fish and another shell while freminal's
   own `$SHELL` differs. *Scheduled:* this task, 219.7.
 - **219.C11 — Windows: integration replaces `cmd.exe` with bash (product).** *Surface:* S-R3,
-  A-R11; R219.4. *Scheduled:* this task once the maintainer rules (219.7 or a follow-up
-  subtask); no Windows change until then.
+  A-R11; R219.4. **Ruled (maintainer, 2026-12-23): integration applies only to the program
+  portable-pty runs, so with no shell configured Windows runs `cmd.exe` with integration on, as
+  with it off.** *Fix:* 219.9 (one `resolve_shell_program` for every platform; the
+  `TODO(219.C11)` goes).
 - **219.C12 — zsh/fish parity gaps.** *Surface:* S-R4, S-R6, S-R13. *Scheduled:* Task 237.
 - **219.C13 — Stale and imprecise comments and docs.** *Surface:* S-R7, S-R8, S-R10, A-R7,
   A-R8, A-R10. *Fix:* 219.6.

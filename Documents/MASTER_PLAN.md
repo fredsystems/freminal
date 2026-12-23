@@ -1019,7 +1019,7 @@ Update this section as tasks complete:
 | 194  | 2026-12-22 | 2026-12-22 | 194.1-194.13, C1-C7 (C5 to 220); 213 merged in; merged via PR #696 (`682b6996`)                           |
 | 203  | 2026-12-22 | 2026-12-22 | 203.2-203.9, C1-C4; R203.1-R203.4 ruled (Task 221 stubbed); merged via PR #697 (`42a40761`)               |
 | 181  | 2026-12-22 |            | R181.1-R181.9; 181.1-181.3, 181.5-181.6, C1 (181.4 withdrawn, R181.8); PR pending                         |
-| 219  | 2026-12-22 |            | 219.1-219.7, C1-C10, C13-C15 (C11 pending maintainer, C12 to 237); PR pending                             |
+| 219  | 2026-12-22 |            | 219.1-219.9, C1-C11, C13-C15 (C11 ruled by maintainer, C12 to 237); PR pending                            |
 
 ---
 
