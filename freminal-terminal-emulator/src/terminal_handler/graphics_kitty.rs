@@ -204,6 +204,13 @@ const fn medium_reads_host(medium: KittyTransmission) -> bool {
     }
 }
 
+#[cfg(any(test, feature = "test-utils"))]
+thread_local! {
+    /// How many times a host medium was opened to be read on this thread; see
+    /// [`TerminalHandler::host_media_opens_attempted`].
+    static HOST_MEDIA_OPENS_ATTEMPTED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
 /// The reply to send for a failure to turn a `medium` transmission into an
 /// image.
 ///
@@ -1732,6 +1739,20 @@ fn continues_discarded_transfer(discarded: KittyAction, control: &KittyControlDa
     is_bare_continuation(&rest)
 }
 
+#[cfg(any(test, feature = "test-utils"))]
+impl TerminalHandler {
+    /// How many times a file or shared-memory object was opened for reading on
+    /// the calling thread since it started, whether or not the read or the
+    /// decode that follows succeeded. It exists so a test can tell that
+    /// nothing was opened without a licence when the open leaves no trace of
+    /// its own (a file that is read and not deleted, an image that fails to
+    /// decode). Only the difference between two calls means anything.
+    #[must_use]
+    pub fn host_media_opens_attempted(&self) -> u64 {
+        HOST_MEDIA_OPENS_ATTEMPTED.with(std::cell::Cell::get)
+    }
+}
+
 impl TerminalHandler {
     /// Dispatch a parsed Kitty graphics command.
     pub(super) fn handle_kitty_graphics(&mut self, cmd: KittyGraphicsCommand) {
@@ -2618,6 +2639,13 @@ impl TerminalHandler {
                 .map(u64::from),
             format_cap: format_cap.and_then(|cap| u64::value_from(cap).ok()),
         };
+
+        // The one place a host medium is opened, once the consent gate above
+        // has passed; counted whether or not the read or the decode succeeds.
+        #[cfg(any(test, feature = "test-utils"))]
+        if medium_reads_host(medium) {
+            HOST_MEDIA_OPENS_ATTEMPTED.with(|opens| opens.set(opens.get().saturating_add(1)));
+        }
 
         match medium {
             KittyTransmission::Direct => Some(payload.to_vec()),

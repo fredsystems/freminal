@@ -636,6 +636,7 @@ impl Session {
     fn step(&mut self, op: Op) -> Result<(), Failure> {
         let licence = self.licence_for(&op);
         let before = self.footprint();
+        let opens_before = self.emulator.internal.handler.host_media_opens_attempted();
         let waiting_before = self.ledger.waiting();
         self.ledger.begin_operation(match op {
             Op::Answer(_) | Op::Lapse(_) | Op::Policy(_) => Settling::Possible,
@@ -658,6 +659,13 @@ impl Session {
         };
         self.ledger.check_hold(hold, deadline)?;
         let after = self.footprint();
+        let opens = self
+            .emulator
+            .internal
+            .handler
+            .host_media_opens_attempted()
+            .saturating_sub(opens_before);
+        Ledger::check_opens(licence, opens)?;
         Ledger::check_reads(licence, Self::reads(&before, &after))?;
         let (stored, consumed) = Self::effects(&before, &after);
         self.ledger
@@ -1005,6 +1013,52 @@ mod tests {
         assert_eq!(
             session.licence_for(&Op::Answer(Outcome::AllowPane)),
             Licence::Open
+        );
+    }
+
+    #[test]
+    fn a_grant_for_a_file_that_does_not_decode_counts_an_open_and_passes() {
+        // A 1x1 RGBA image needs 4 bytes; reading only 3 (`S=3`) opens the
+        // file and then fails to decode, leaving no stored image behind.
+        let mut session = session(KittyFileTransmission::Ask);
+        let mut undecodable = command(Medium::File, Slot::Existing);
+        undecodable.size = 3;
+        let ask = Op::Send {
+            command: undecodable,
+            action: Action::Display,
+            quiet: 0,
+        };
+        run_ops(&mut session, &[ask]);
+        let asked = session
+            .emulator
+            .internal
+            .handler
+            .host_media_opens_attempted();
+        assert_eq!(session.step(Op::Answer(Outcome::Allow)), Ok(()));
+        let after = session
+            .emulator
+            .internal
+            .handler
+            .host_media_opens_attempted();
+        assert_eq!(after - asked, 1, "the granted open is counted");
+    }
+
+    #[test]
+    fn an_asked_transmission_opens_nothing() {
+        let mut session = session(KittyFileTransmission::Ask);
+        let before = session
+            .emulator
+            .internal
+            .handler
+            .host_media_opens_attempted();
+        run_ops(&mut session, &[send(Medium::File, Slot::Existing)]);
+        assert_eq!(
+            session
+                .emulator
+                .internal
+                .handler
+                .host_media_opens_attempted(),
+            before
         );
     }
 

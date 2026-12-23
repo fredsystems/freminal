@@ -451,6 +451,22 @@ impl Ledger {
         }
     }
 
+    /// Nothing is opened by an operation with no licence, and a one-time allow
+    /// opens at most once. `opens` is the difference of the emulator's count of
+    /// host media opened for reading, which also counts an open whose decode
+    /// then failed and left no other trace.
+    ///
+    /// # Errors
+    ///
+    /// [`Failure::ReadWithoutLicence`], [`Failure::LicenceLeaked`].
+    pub const fn check_opens(licence: Licence, opens: u64) -> Result<(), Failure> {
+        match (licence, opens) {
+            (Licence::Closed, 1..) => Err(Failure::ReadWithoutLicence),
+            (Licence::Once(_), 2..) => Err(Failure::LicenceLeaked),
+            _ => Ok(()),
+        }
+    }
+
     /// Under a one-time allow whose command is known, every image stored and
     /// every fixture entry consumed belongs to that command: a second command
     /// that read while the allowed one read nothing is a leak even though only
@@ -1109,6 +1125,20 @@ mod tests {
         ledger.issue(2, 0, Sent::Query);
         ledger.begin_operation(Settling::Impossible);
         assert_eq!(ledger.observe(&[notice()]), Err(Failure::NoticeForAQuery));
+    }
+
+    #[test]
+    fn an_open_without_a_licence_fails_and_a_licensed_one_passes() {
+        assert_eq!(Ledger::check_opens(Licence::Closed, 0), Ok(()));
+        assert_eq!(
+            Ledger::check_opens(Licence::Closed, 1),
+            Err(Failure::ReadWithoutLicence)
+        );
+        assert_eq!(Ledger::check_opens(Licence::Open, 5), Ok(()));
+        let once = Licence::Once(OnceFor::Unknown);
+        assert_eq!(Ledger::check_opens(once, 1), Ok(()));
+        assert_eq!(Ledger::check_opens(once, 0), Ok(()));
+        assert_eq!(Ledger::check_opens(once, 2), Err(Failure::LicenceLeaked));
     }
 
     #[test]
