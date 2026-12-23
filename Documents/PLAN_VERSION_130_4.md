@@ -5504,6 +5504,12 @@ per target pins that every needle is long enough to hold a verbatim byte.
 
 #### 241.3 — Gates and review
 
+**Done (2026-12-22, on `2c0f3a0b`).** Every gate below passed. Three 300 s
+`kitty_clipboard_session` runs found nothing: on `78809fa4` (17,024 runs, `cov` 6510, `ft`
+31605), `10fbb74a` (15,812 runs, `cov` 6749, `ft` 33763) and `2c0f3a0b` (19,623 runs, `cov`
+6923, `ft` 35088); 50 to 130 exec/s, falling as the corpus grows, half the runs capturing trace
+logs. Two review rounds (R1–R10) are dispositioned in 241.C4–C9.
+
 `cargo xtask test`, clippy `-D warnings`, fmt, machete, deny, `check-docs`, `check-windows`,
 `check-macos`, `lint-markdown`, `changelog check`, `fuzz-replay`, a 300 s
 `kitty_clipboard_session` run, and one adversarial review focused on other payload-in-log
