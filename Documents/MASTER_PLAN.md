@@ -1021,7 +1021,7 @@ Update this section as tasks complete:
 | 181  | 2026-12-22 | 2026-12-23 | R181.1-R181.9; 181.1-181.3, 181.5-181.6, C1-C3 (181.4 withdrawn, R181.8); merged via PR #698 (`ee713f8f`) |
 | 196  | 2026-12-22 | 2026-12-23 | 196.1-196.8, R196.1-R196.6, C1-C3 (C1 to B.41, C2 in 217, C3 to B.42); merged via PR #699 (`1b878f00`)    |
 | 217  | 2026-12-22 |            | 217.1-217.6, R217.1-R217.2, C1-C7 (C1 fixed as C7); 196.C2 fixed in 217.6; PR pending                     |
-| 242  | 2026-12-22 |            | 242.1, C1; typos clean, narrow allowances; CI guard recommended; PR pending                               |
+| 242  | 2026-12-22 |            | 242.1, 242.2, C1 (C2 declined); typos clean, narrow allowances, typos in CI; PR pending                   |
 
 ---
 

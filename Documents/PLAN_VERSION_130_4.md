@@ -6025,6 +6025,14 @@ doc comment claimed "typos / codespell (separate hook)", which was wrong.
   ignore the regex `\[31mapp` rather than allowing that fragment as a word everywhere.
   Verification: `typos` exits 0, and the three misspelled words are still reported in any
   other text. **Done** (2026-12-22).
+- **242.2 — Typos in CI.** Approved by the orchestrator on 2026-12-22 (option 1 of the
+  task's guard recommendation; the alternative, a repo-local `typos` pre-commit hook, was not
+  taken). Add `cargo xtask lint-typos` to the "Run checks in devShell" step of the
+  `build-and-check` job in `.github/workflows/ci.yml`, inside the existing `nix develop .#ci`
+  block after `cargo xtask changelog check`. That step already builds xtask, and calling the
+  xtask command keeps CI on the same invocation and `typos.toml` as `cargo xtask lint`.
+  Verification:
+  `actionlint`; `cargo xtask lint-typos` exits 0. **Done** (2026-12-22).
 - **242.C1 — `xtask pc` doc comment.** Found during 242's investigation: the `precommit` doc
   comment in `xtask/src/main.rs` said typos ran as a separate hook. Impact: misleads anyone
   deciding what the hooks cover. Fix: say that codespell is the hook and typos runs only in
@@ -6036,12 +6044,6 @@ doc comment claimed "typos / codespell (separate hook)", which was wrong.
   allow unnecessary. Impact: none today; the exclusion hides only that one escaped test
   script. Declined: the orchestrator directed a file exclusion for this file, and removing
   `hthe` is outside this task. The orchestrator may overturn this and schedule the swap.
-
-**Recommendation (maintainer decision; workflow and hook changes need approval).** Add a
-guard so this cannot recur silently: either a `typos` line in CI's lint job, inside the
-existing `nix develop .#ci` block (the `ci` shell already ships `pkgs.typos`), or a
-repo-local `typos` hook through `extraHooks` in `flake.nix`, so the hook and `xtask lint`
-read the same `typos.toml`. Not done in this task.
 
 ---
 
