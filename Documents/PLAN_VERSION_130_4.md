@@ -116,7 +116,7 @@ Why each lane is ordered as it is:
 | 189 | Kitty Keyboard: Lock-State Bits           | v0.13.4   | S     | Stub        | 137; winit lock state              |
 | 199 | Wakeable PTY Reader                       | v0.13.4   | M     | Complete    | 197                                |
 | 200 | SGR Decoration Completion                 | v0.13.4   | L     | Stub        | 104, 140                           |
-| 201 | Program-Status Attention                  | v0.13.4   | M     | Stub        | 76, 186                            |
+| 201 | Program-Status Attention                  | v0.13.4   | M     | In progress | 76, 186                            |
 | 202 | Kitty File Transmission Consent           | v0.13.4   | M     | In progress | 133, 146, 148, 187                 |
 | 203 | Triple-Click Line Selection on Wide Words | v0.13.4   | S     | Stub        | 104                                |
 | 207 | Wide-Glyph Integrity Across Buffer Ops    | v0.13.4   | L     | Complete    | 104, 195                           |
@@ -2021,7 +2021,7 @@ settled layout. Lane A's later tasks (142, 143, 193) do not change `Cell` and ar
 
 ---
 
-## Task 201 — Program-Status Attention (stub, v0.13.4)
+## Task 201 — Program-Status Attention (v0.13.4; activated 2026-12-22)
 
 **Goal.** A program that reports itself `blocked` over OSC 7501 (waiting on the user) can reach
 a user who is in another tab, window or workspace. Added on 2026-12-20 (maintainer). Depends on
@@ -2072,6 +2072,121 @@ is the tab badge.
 **Docs at activation.** The user docs in `docs/` on program status and notifications,
 `config_example.toml`, and the "Program status (OSC 7501)" section of
 `KITTY_PROTOCOL_REFERENCE.md`, whose PS24 and PS26 entries change.
+
+### Task 201 — activation findings (2026-12-22, against `765bcc82`, Task 202's branch)
+
+**Sequencing deviation.** Task 209 has still not landed. As with R202.1 (a), the new keys go in
+without Settings-location or "since" data, and Task 209 adds it to every option when it lands.
+
+**The specification (Program Status Protocol 0.4, rechecked 2026-12-22, unchanged).** It
+leaves presentation to the terminal and "MAY produce a notification when a record changes". Two
+SHOULDs apply to anything shown outside the grid: say which terminal it came from, and
+rate-limit it. Program text must not be treated as markup, and invisible formatting characters
+SHOULD be disarmed. kitty 0.51.1's page shows the status only in the tab bar, `kitten @ ls`
+and watchers. It raises no notification, so every choice below is freminal's own, and none
+differs from the specification.
+
+**What the code does today.**
+
+- The snapshot carries `program_status: Arc<[ProgramStatusEntry]>` per pane. Each entry has
+  `updated`, a per-terminal report clock that is strictly larger for every later report,
+  including a repeat. The GUI can therefore detect a transition by remembering, per pane and
+  `id`, the last state it handled and the `updated` value that went with it. The snapshot
+  needs no change.
+- Only the badge reads the records, and only for each tab's active pane
+  (`TabBarSample::program_status_of_pane`). A blocked pane that is not the active pane of its
+  tab shows no badge today.
+- `ProgramStatusBadge::icon()` maps every `blocked` to `ChromeIcon::Hand`. The overflow-menu
+  width probe in `tab_strip_layout.rs` (`menu_entry_metrics`) lays out each badge icon, so a
+  new icon joins that probe. Tab widths are fixed constants.
+- `NotificationRouter::route` is stateless, gated by `[notifications] enabled` (default
+  `false`), and has no rate limit. Plain desktop notifications are untracked: no withdrawal and
+  no click handling. Only OSC 99 on the D-Bus leg has activation. The Linux/BSD leg escapes body
+  markup (`freminal_notify::escape_body_markup`).
+- `RequestUserAttention(Informational)` is raised today for BEL (when `[bell]` is not off) and
+  for a consent prompt, each only while the window is unfocused. Neither has its own config key.
+- "Is the user looking at this pane" already exists as `Osc99PaneState` (`frame_drain.rs`):
+  keyboard focus (window focused, not minimised, active tab, active pane) and visibility
+  (active tab, not hidden by zoom, window not minimised).
+- On Wayland a window on another workspace gets no frames. Command-finished notifications
+  still go out through Task 157's frameless pass, and this task's trigger must run there too,
+  or the main case (the user on another workspace) never fires.
+- Icons: `Question` (`f059`) exists. `Lock` (`f023`) is the in-grid password lock, and
+  `LockKey` (`f084`) is the tab's echo-off badge. The bundled CaskaydiaCove covers
+  `f000`–`f381`, so the Font Awesome shield (`f132`) is available for a new `ChromeIcon::Shield`.
+
+**Open questions (maintainer).** Each lists options, and the recommendation comes first.
+
+- **R201.1 — When the user is "not looking".** (a) Any pane that is not the keyboard-focused
+  pane of a focused, non-minimised window. This is OSC 99's `o=unfocused`, and it includes a
+  visible split neighbour, which today shows no badge at all. (b) Only panes that are not
+  visible: a background tab, zoomed out, or the window minimised or unfocused. (c) Only an
+  unfocused or minimised window.
+- **R201.2 — Config keys and defaults.** Three `NotificationRouting` keys in `[notifications]`:
+  `routing_program_blocked`, `routing_program_done` and `routing_program_error`.
+  - (a) `blocked` and `error` default to `"system_when_unfocused"`, as command-finished does,
+    and `done` to `"disabled"`. A program such as opencode reports `done` after every turn, and
+    a finished command is already covered by `on_command_finished`.
+  - (b) All three default to `"system_when_unfocused"`.
+  - (c) Only `blocked` gets a key, and `done` and `error` never notify.
+- **R201.3 — The master switch.** (a) The keys obey `[notifications] enabled` (default `false`),
+  like every other program-driven notification (`freminal-toast-options` model 1). Out of the
+  box, a user then gets the new icons and the urgency hint (R201.6) but no notifications. (b)
+  Program status ignores `enabled` and is governed only by its own keys.
+- **R201.4 — What counts as a transition.** (a) A notification fires when a record (pane + `id`)
+  enters `blocked`, `done` or `error` from any other state or from absent, while the user is not
+  looking (R201.1). A `blocked` record whose `kind` changes also counts. A repeated report in the
+  same state does not, even with a new `msg`. A transition that happens while the user is
+  looking never fires later. Root and child records count alike. (b) As (a), but every new
+  `blocked` report counts, so a program that asks a second question without leaving `blocked`
+  notifies again (the rate limit still applies).
+- **R201.5 — Rate limit (PS26).** (a) Per pane, at most one program-status notification every
+  10 s. A transition inside the window is dropped, not deferred (the badge still shows it),
+  except that `blocked` replaces a dropped `done` or `error`. It is a named constant with
+  boundary tests, and the urgency hint shares it. (b) The same at 5 s. (c) Per pane plus a
+  global cap of three per 10 s across all panes.
+- **R201.6 — Window urgency hint.** (a) A new `[notifications] program_status_attention`
+  key (`"blocked"` | `"blocked_or_error"` | `"off"`, default `"blocked"`) asks the window
+  manager for attention (`Informational`, as BEL does) when a matching transition fires in an
+  unfocused or minimised window. Like BEL and consent, it is not gated by `enabled`. It clears
+  when the window is focused: winit clears it on X11, Windows and macOS, and on Wayland it is
+  an xdg-activation request whose display is up to the compositor. Per-platform behaviour goes
+  in the user docs. (b) A plain `bool` key for `blocked` only, default `true`. (c) No key: always
+  on for `blocked`, as BEL is.
+- **R201.7 — Notification text (PS24).** Summary: `<app>: waiting for permission`, `<app>:
+  has a question`, `<app>: waiting to sign in`, `<app>: waiting for you` (no kind), `<app>:
+  done`, `<app>: failed`, with `A program` when there is no `app`. Body: the sanitised `title`
+  and `msg` joined by " — ", shortened to 200 characters at a grapheme boundary with "…", then a
+  line `In tab N, pane M` (the R202.9 wording). Text goes through `sanitize_for_display`, and the
+  existing D-Bus markup escaping still applies. Option (b): the tab's name instead of its
+  number.
+- **R201.8 — Icons per kind.** (a) `question`: `Question`; `permission`: a new
+  `ChromeIcon::Shield` (`f132`); `auth`: `Lock` (`f023`, the padlock, not the echo-off key);
+  no kind: `Hand`. (b) `auth` uses `LockKey`, which duplicates the echo-off badge during a
+  password prompt. (c) `permission` keeps `Hand`.
+- **R201.9 — Clicking a notification.** (a) Nothing in this task, as with every plain
+  notification today. A click on a desktop notification or toast that focuses the pane needs
+  tracked notifications, which only OSC 99 has. This becomes `FUTURE_PLANS.md` B.48. (b) In this
+  task, routed through the OSC 99 registry (Linux D-Bus only).
+- **R201.10 — Withdrawal.** (a) Notifications are one-shot. They are not withdrawn when the
+  record clears or the user looks, because plain notifications are untracked (part of B.48).
+  (b) Withdraw toasts only.
+
+**Provisional subtasks (fixed after the rulings).**
+
+| #     | Subtask                                                                               | Status  |
+| ----- | ------------------------------------------------------------------------------------- | ------- |
+| 201.1 | Config keys, wiring, Settings rows, home-manager, `config_example.toml`, fuzz dict    | Pending |
+| 201.2 | Badge icon per `kind`: `ChromeIcon::Shield`, `icon()`, overflow-menu width probe      | Pending |
+| 201.3 | Transition tracker on `ViewState`: per-`id` last state, rate limit, unit tests        | Pending |
+| 201.4 | Trigger in the frame drain and the frameless pass: routing, text, urgency hint, tests | Pending |
+| 201.5 | Docs: kitty reference, `docs/`, `docs/vt`, changelog, design decisions, test script   | Pending |
+
+Fuzzing: no parser, emulator or snapshot change is planned. The trigger is GUI-only and no fuzz
+target reaches the GUI, so the recorded decision is expected to be "no target change", with
+hermetic unit tests on the tracker instead (confirmed at 201.4). Performance: `Cell`, `Row` and
+the snapshot are untouched. The per-frame cost is one `Arc` pointer comparison per pane.
+Callgrind IDs are named at 201.4.
 
 ---
 
