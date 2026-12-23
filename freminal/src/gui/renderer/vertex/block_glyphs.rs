@@ -170,22 +170,45 @@ fn fraction(sizing: TextSizing) -> f32 {
     })
 }
 
-impl BlockFrame {
-    /// The frame of the row slice `inputs` describes.
-    pub(super) fn new(inputs: &BlockInputs) -> Self {
+/// Where a block's row slice puts the block's box and its text: the geometry
+/// the glyphs and the decorations around them are both laid out from.
+///
+/// Small and inlined everywhere, so the decorations can share it without
+/// adding a caller to [`BlockFrame::new`], which the per-glyph superscript and
+/// subscript path relies on being inlined into it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct BlockLayout {
+    /// Left edge of the block's box.
+    left: f32,
+    /// Width of the block's box.
+    width: f32,
+    /// Left edge of the text area.
+    area_left: f32,
+    /// Top of the text's line box, measured from the top of this row.
+    text_top: f32,
+    /// Height of the text's line box.
+    line_height: f32,
+    /// The uniform scale that makes text wider than the block fit it (at most 1).
+    shrink: f32,
+    /// Top of the block's box, measured from the top of this row.
+    top: f32,
+    /// Height of the block's box.
+    height: f32,
+}
+
+impl BlockLayout {
+    #[inline]
+    fn new(inputs: &BlockInputs) -> Self {
         let BlockInputs {
             block,
             col_start,
             cell_width,
             cell_height,
-            ascent,
-            base_ppem,
-            viewport_right,
+            ..
         } = *inputs;
         let sizing = block.placement.sizing;
         let scale = f32::from(sizing.scale.get());
         let columns = usize::from(block.placement.columns);
-        let factor = scale_factor(sizing);
         let fraction = fraction(sizing);
 
         let left = gl_f32(col_start) * cell_width;
@@ -206,7 +229,7 @@ impl BlockFrame {
             .max(0.0)
             .mul_add(aligned(horizontal_share(sizing.horizontal)), left);
         let line_height = height * fraction * shrink;
-        let block_top = -f32::from(block.placement.dy) * cell_height;
+        let top = -f32::from(block.placement.dy) * cell_height;
         // Text shrunk to fit sits in the middle of the block's height rather
         // than at its top (the protocol leaves the placement of text that does
         // not fit to the terminal). A fraction keeps its own `v`.
@@ -215,7 +238,43 @@ impl BlockFrame {
         } else {
             aligned(vertical_share(sizing.vertical))
         };
-        let text_top = (height - line_height).mul_add(vertical, block_top);
+        let text_top = (height - line_height).mul_add(vertical, top);
+        Self {
+            left,
+            width,
+            area_left,
+            text_top,
+            line_height,
+            shrink,
+            top,
+            height,
+        }
+    }
+}
+
+impl BlockFrame {
+    /// The frame of the row slice `inputs` describes.
+    pub(super) fn new(inputs: &BlockInputs) -> Self {
+        let BlockInputs {
+            block,
+            cell_width,
+            cell_height,
+            ascent,
+            base_ppem,
+            viewport_right,
+            ..
+        } = *inputs;
+        let BlockLayout {
+            left,
+            width,
+            area_left,
+            text_top,
+            line_height,
+            shrink,
+            ..
+        } = BlockLayout::new(inputs);
+        let factor = scale_factor(block.placement.sizing);
+        let columns = usize::from(block.placement.columns);
 
         let size_px = f32::from(block.size_px.max(1));
         let draw_size_px =
@@ -258,6 +317,82 @@ impl BlockFrame {
     /// The pixels a glyph of `cells` cells advances, at the text's scale.
     fn advance(&self, cells: usize) -> f32 {
         gl_f32(cells.max(1)) * self.cell_width * self.line_height / self.cell_height
+    }
+}
+
+/// Where a block's row slice puts the block's box and its characters, for the
+/// decorations drawn around them (frame, ellipse, stress dot).
+///
+/// Every length is in pixels before the row's own scaling, `y` measured down
+/// from the top of the row being drawn, as in [`BlockFrame`]; both lay out
+/// from the same [`BlockLayout`].
+#[derive(Debug, Clone, Copy)]
+pub(in crate::gui::renderer) struct BlockDecorationGeometry {
+    layout: BlockLayout,
+    cell_width: f32,
+    cell_height: f32,
+    /// Left edge of the block's box.
+    pub left: f32,
+    /// Right edge of the block's box.
+    pub right: f32,
+    /// Top edge of the block's box; negative on every row below the first.
+    pub top: f32,
+    /// Bottom edge of the block's box.
+    pub bottom: f32,
+    /// Top of the text's line box, which every character's box shares.
+    pub text_top: f32,
+    /// Height of the text's line box.
+    pub text_height: f32,
+    /// How many base cells one cell of the drawn text stands for: the block's
+    /// scale times its fraction times the shrink that fits it.
+    pub text_scale: f32,
+}
+
+impl BlockDecorationGeometry {
+    /// The geometry of the row slice of `block` whose run starts at `col_start`.
+    pub(in crate::gui::renderer) fn new(
+        block: ShapedBlock,
+        col_start: usize,
+        cell_width: f32,
+        cell_height: f32,
+    ) -> Self {
+        let layout = BlockLayout::new(&BlockInputs {
+            block,
+            col_start,
+            cell_width,
+            cell_height,
+            ascent: 0.0,
+            base_ppem: 1.0,
+            viewport_right: f32::MAX,
+        });
+        Self {
+            layout,
+            cell_width,
+            cell_height,
+            left: layout.left,
+            right: layout.left + layout.width,
+            top: layout.top,
+            bottom: layout.top + layout.height,
+            text_top: layout.text_top,
+            text_height: layout.line_height,
+            text_scale: layout.line_height / cell_height.max(f32::EPSILON),
+        }
+    }
+
+    /// The horizontal extent `(left, right)` of the character `glyph` shows, or
+    /// `None` for a mark that advances nothing and shares its base's extent.
+    pub(in crate::gui::renderer) fn character_span(
+        &self,
+        glyph: &ShapedGlyph,
+    ) -> Option<(f32, f32)> {
+        if glyph.cell_width == 0 {
+            return None;
+        }
+        let layout = &self.layout;
+        let pen = (glyph.x_px - layout.left).mul_add(layout.shrink, layout.area_left);
+        let advance =
+            gl_f32(glyph.cell_width) * self.cell_width * layout.line_height / self.cell_height;
+        Some((pen, pen + advance))
     }
 }
 

@@ -283,8 +283,9 @@ impl FontDecorationFlags {
         }
     }
 
-    /// Returns `true` if any line decoration is active: an underline style,
-    /// strikethrough, overline, an ideogram underline or overline, or framing.
+    /// Returns `true` if any decoration drawn into the decoration stream is
+    /// active: an underline style, strikethrough, overline, an ideogram
+    /// underline or overline, framing, or stress marking.
     ///
     /// One mask test, so the renderer can gate its decoration pass on it
     /// without adding per-cell cost to undecorated runs.
@@ -296,8 +297,16 @@ impl FontDecorationFlags {
             | FontDecorationFlags::OVERLINE
             | FontDecorationFlags::IDEOGRAM_UNDERLINE_MASK
             | FontDecorationFlags::IDEOGRAM_OVERLINE_MASK
-            | FontDecorationFlags::FRAMING_MASK;
+            | FontDecorationFlags::FRAMING_MASK
+            | FontDecorationFlags::IDEOGRAM_STRESS;
         (self.0 & LINES) != 0
+    }
+
+    /// Returns `true` if the text carries ideogram stress marking (SGR 64).
+    #[inline]
+    #[must_use]
+    pub const fn has_stress_marking(self) -> bool {
+        (self.0 & Self::IDEOGRAM_STRESS) != 0
     }
 
     /// Returns `true` if the text is framed or encircled.
@@ -790,7 +799,6 @@ mod tests {
         let mut flags = FontDecorationFlags::empty();
         flags.insert(FontDecorations::Italic);
         flags.insert(FontDecorations::Faint);
-        flags.set_ideogram_stress(IdeogramStress::Marked);
         flags.set_superscript(Superscript::On);
         assert!(!flags.has_line_decorations());
         assert!(!flags.has_framing());
@@ -808,6 +816,7 @@ mod tests {
         assert!(with(|f| f.set_ideogram_overline(IdeogramOverline::Single)));
         assert!(with(|f| f.set_ideogram_overline(IdeogramOverline::Double)));
         assert!(with(|f| f.set_framing(Framing::Framed)));
+        assert!(with(|f| f.set_ideogram_stress(IdeogramStress::Marked)));
         assert!(with(|f| f.set_framing(Framing::Encircled)));
     }
 
@@ -829,6 +838,24 @@ mod tests {
         assert!(with(|f| f.set_ideogram_underline(IdeogramUnderline::Double)));
         assert!(with(|f| f.set_ideogram_overline(IdeogramOverline::Single)));
         assert!(with(|f| f.set_ideogram_overline(IdeogramOverline::Double)));
+    }
+
+    #[test]
+    fn has_stress_marking_is_exactly_the_stress_bit() {
+        assert!(!FontDecorationFlags::empty().has_stress_marking());
+        let mut flags = FontDecorationFlags::empty();
+        flags.set_underline_style(UnderlineStyle::Single);
+        flags.set_overline(Overline::On);
+        flags.set_framing(Framing::Encircled);
+        flags.set_ideogram_underline(IdeogramUnderline::Double);
+        flags.set_ideogram_overline(IdeogramOverline::Double);
+        flags.set_superscript(Superscript::On);
+        flags.insert(FontDecorations::Strikethrough);
+        assert!(!flags.has_stress_marking());
+        flags.set_ideogram_stress(IdeogramStress::Marked);
+        assert!(flags.has_stress_marking());
+        flags.set_ideogram_stress(IdeogramStress::Off);
+        assert!(!flags.has_stress_marking());
     }
 
     #[test]

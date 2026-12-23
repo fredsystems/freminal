@@ -33,6 +33,7 @@ mod block_glyphs;
 mod cursor_block;
 mod selected_blocks;
 
+pub(super) use block_glyphs::BlockDecorationGeometry;
 pub use cursor_block::{CursorBlockExtent, snapshot_cursor_block};
 use selected_blocks::blocks_cover;
 pub use selected_blocks::{SelectedBlockRow, rows_with_blocks, selected_block_rows};
