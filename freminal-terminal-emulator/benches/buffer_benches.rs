@@ -50,6 +50,7 @@ use freminal_terminal_emulator::{
     },
     interface::TerminalEmulator,
     state::internal::TerminalState,
+    terminal_handler::ReclaimTrigger,
 };
 use std::fmt::Write as _;
 use std::time::Duration;
@@ -2697,7 +2698,7 @@ fn rss_kib() -> Option<usize> {
 }
 
 #[cfg(not(target_os = "linux"))]
-fn rss_kib() -> Option<usize> {
+const fn rss_kib() -> Option<usize> {
     None
 }
 
@@ -2720,10 +2721,22 @@ fn cluster_clock_probe(_c: &mut Criterion) {
         return;
     }
 
-    let payload = clock_redraws_payload(REDRAWS);
     let mut state = TerminalState::default();
     let rss_before = rss_label();
-    state.handle_incoming_data(&payload);
+    // Each redraw is its own call, and the idle tick a real once-a-second
+    // clock would get is stood in for by one check after each.
+    let mut sweeps = 0_usize;
+    for tick in 1..=REDRAWS {
+        let redraw = format!("\x1b[1;1H\x1b]66;w=2;{}\x1b\\", clock_text(tick));
+        state.handle_incoming_data(redraw.as_bytes());
+        if state
+            .handler
+            .reclaim_clusters_if_due(ReclaimTrigger::IdleTick)
+            .is_some()
+        {
+            sweeps += 1;
+        }
+    }
     let rss_after = rss_label();
 
     let clusters = state.handler.buffer().clusters();
@@ -2735,7 +2748,7 @@ fn cluster_clock_probe(_c: &mut Criterion) {
     eprintln!(
         "[cluster-table clock redraws={REDRAWS}] entries={} cluster_bytes={} \
          multicell_bytes={} last_block_drawn={drawn} rss_kib_before={rss_before} \
-         rss_kib_after={rss_after}",
+         rss_kib_after={rss_after} sweeps={sweeps}",
         clusters.len(),
         clusters.byte_len(),
         clusters.multicell_byte_len(),

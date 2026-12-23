@@ -40,7 +40,7 @@ use freminal_terminal_emulator::recording::{
 use freminal_terminal_emulator::snapshot::TerminalSnapshot;
 use freminal_terminal_emulator::state::ResumedOutput;
 use freminal_terminal_emulator::terminal_handler::{
-    ConsentReceipt, InputHold, PumpTrigger, TerminalHandler,
+    ConsentReceipt, InputHold, PumpTrigger, ReclaimTrigger, TerminalHandler,
 };
 use freminal_windowing::{RepaintProxy, WindowId};
 
@@ -2850,6 +2850,19 @@ fn spawn_pty_consumer_thread(
                             } else {
                                 0
                             };
+
+                            // Free cluster-table entries no cell still uses. A
+                            // sweep never changes what any cell resolves to, so
+                            // like compaction it posts nothing and leaves the
+                            // re-arm and backlog decision below alone. The tick
+                            // that follows each burst of output is what recovers
+                            // a table that a long-running redraw (a clock)
+                            // filled with dead text, before it starts refusing
+                            // new entries.
+                            emulator
+                                .internal
+                                .handler
+                                .reclaim_clusters_if_due(ReclaimTrigger::IdleTick);
 
                             // OSC 9;4 staleness: `expire_stale_progress`
                             // (15s timeout) previously only ran from

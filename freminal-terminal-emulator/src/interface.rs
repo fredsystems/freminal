@@ -3887,6 +3887,47 @@ mod tests {
         assert_eq!(old.clusters.cluster_str(old_id), Some(before));
     }
 
+    /// A snapshot taken before a reclaim keeps resolving its cell to the
+    /// text it showed, even though the entry was freed and its slot reused;
+    /// the snapshot taken after resolves the new text, under a different id.
+    #[test]
+    fn a_snapshot_held_across_a_reclaim_keeps_its_text() {
+        use freminal_common::buffer_states::{cluster_table::ClusterLookup, tchar::TChar};
+
+        let first = "a\u{0301}\u{0301}\u{0301}\u{0301}\u{0301}\u{0301}\u{0301}";
+        let second = "o\u{0301}\u{0301}\u{0301}\u{0301}\u{0301}\u{0301}\u{0301}";
+        let (mut emu, _rx) = TerminalEmulator::new_headless(None);
+        let cluster_id = |snap: &TerminalSnapshot| {
+            snap.visible_chars
+                .iter()
+                .find_map(|c| match c {
+                    TChar::Cluster(id) => Some(*id),
+                    _ => None,
+                })
+                .expect("a Cluster cell in the window")
+        };
+
+        emu.handle_incoming_data(first.as_bytes());
+        let held = emu.build_snapshot();
+        let held_id = cluster_id(&held);
+
+        // Erase the cell and draw an ASCII character, so neither the grid nor
+        // REP's character holds the cluster, then sweep.
+        emu.handle_incoming_data(b"\x1b[H\x1b[2Kx");
+        let outcome = emu.internal.handler.reclaim_clusters();
+        assert_eq!(outcome.freed, 1);
+
+        emu.handle_incoming_data(format!("\x1b[H{second}").as_bytes());
+        let later = emu.build_snapshot();
+        let later_id = cluster_id(&later);
+
+        assert_eq!(held_id.index(), later_id.index(), "the slot is reused");
+        assert_ne!(held_id.raw(), later_id.raw(), "the id is not reissued");
+        assert_eq!(held.clusters.cluster_str(held_id), Some(first));
+        assert_eq!(later.clusters.cluster_str(later_id), Some(second));
+        assert_eq!(later.clusters.cluster_str(held_id), None);
+    }
+
     // ── Unicode placeholder runs ─────────────────────────────────────────────
 
     /// A headless emulator with image 42 transmitted (not displayed), and a

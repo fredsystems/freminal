@@ -17,6 +17,7 @@ use freminal_common::{
         buffer_type::BufferType,
         cell_width::CellWidth,
         charset::CharsetState,
+        cluster_table::{ReclaimDue, ReclaimOutcome},
         command_block::CommandBlock,
         consent::{ConsentAnswer, ConsentId, ConsentProtocol, SessionChoice},
         cursor::CursorPos,
@@ -56,7 +57,7 @@ use freminal_common::{
         osc::ITerm2InlineImageData,
         pointer_shape::PointerShape,
         progress::ProgressReport,
-        tchar::TChar,
+        tchar::{ClusterId, TChar},
         terminal_output::{TabClearMode, TerminalOutput},
         terminal_sections::TerminalSections,
         unicode_cells::{self, Cluster},
@@ -259,6 +260,20 @@ const MAX_RETAINED_ASCII_CELLS: usize = 4096;
 /// decodes to itself and holds nothing a cell discards.
 fn is_printable_ascii_run(bytes: &[u8]) -> bool {
     bytes.iter().all(|byte| matches!(byte, b' '..=b'~'))
+}
+
+/// Which caller is asking whether the cluster table is worth sweeping, and so
+/// how much pressure justifies the sweep.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReclaimTrigger {
+    /// The PTY thread's idle tick. Sweeps when the table reports `Pressure`
+    /// (at least half of one of its budgets is used and it has grown since
+    /// the last sweep) or `Refusal` (it turned entries away for want of room).
+    IdleTick,
+    /// The end of a call that processed program output. Sweeps only on
+    /// `Refusal`: the check is constant time, so a flood that never lets the
+    /// idle tick fire still recovers room instead of storing U+FFFD forever.
+    AfterOutput,
 }
 
 /// Processes parsed terminal output sequences and drives mutations on the underlying [`Buffer`].
@@ -1142,6 +1157,37 @@ impl TerminalHandler {
     /// Get a mutable reference to the underlying buffer
     pub const fn buffer_mut(&mut self) -> &mut Buffer {
         &mut self.buffer
+    }
+
+    /// Free every cluster-table entry no cell and no handler state still uses.
+    ///
+    /// The buffer sees every cell; the one holder it cannot see is the
+    /// character REP repeats, which outlives the cells that drew it, so its
+    /// id is passed as an extra root. A sweep never changes what any cell
+    /// resolves to.
+    pub fn reclaim_clusters(&mut self) -> ReclaimOutcome {
+        let rep_root: Option<ClusterId> = self.last_graphic_char.and_then(|cluster| match cluster
+            .text
+        {
+            TChar::Cluster(id) => Some(id),
+            TChar::Ascii(_) | TChar::Space | TChar::Utf8(..) | TChar::NewLine => None,
+        });
+        self.buffer.reclaim_clusters(rep_root.as_slice())
+    }
+
+    /// Sweep the cluster table when it is due for `trigger`.
+    ///
+    /// Constant time when it is not due: the table keeps the counters
+    /// [`Buffer::cluster_reclaim_due`] reads.
+    pub fn reclaim_clusters_if_due(&mut self, trigger: ReclaimTrigger) -> Option<ReclaimOutcome> {
+        let due = matches!(
+            (trigger, self.buffer.cluster_reclaim_due()),
+            (
+                ReclaimTrigger::IdleTick,
+                ReclaimDue::Pressure | ReclaimDue::Refusal
+            ) | (ReclaimTrigger::AfterOutput, ReclaimDue::Refusal)
+        );
+        due.then(|| self.reclaim_clusters())
     }
 
     /// Get a reference to the 256-color palette.
