@@ -2264,6 +2264,23 @@ migration of the old bool through the real load path (`ConfigPartial` / `apply_p
   read at a time and parses it before the next `try_recv`, so slots free during parsing and the
   reader refills in parallel.
 
+  **Outcome (orchestrator, 2026-12-22): bound 256.** It passes the gate as written, and 1 MiB per
+  held pane is still a hard bound where the old channel had none. Measured with the production
+  consumer (`spawn_pty_tab`, headless) and a real child, the `#[ignore]`d tests `flood_seq` and
+  `flood_zeros` in `freminal/src/gui/pty.rs`, base `e9b13402` against the branch, interleaved,
+  every pass at PSI `some avg10` below 2 (value in brackets). Times in ms; outliers kept.
+
+  | Bound | Workload        | Base                                                        | New                                                         | Medians           |
+  | ----- | --------------- | ----------------------------------------------------------- | ----------------------------------------------------------- | ----------------- |
+  | 64    | `seq 1 3000000` | 704 (1.49), 741 (1.00), 743 (0.67), 782 (0.54), 768 (0.36)  | 711 (1.49), 726 (1.00), 788 (0.67), 784 (0.44), 3102 (0.36) | 743 / 784, +5.5 % |
+  | 64    | 64 MiB of `a`   | 936 (1.22), 1003 (0.82), 899 (0.67), 905 (0.44), 894 (1.45) | 939, 888, 889, 901, 941 (same passes)                       | 905 / 889, −1.8 % |
+  | 256   | `seq 1 3000000` | 887 (1.85), 1245 (1.58), 759 (1.16), 762 (0.95), 753 (0.63) | 1756 (1.85), 913 (1.58), 760 (1.16), 783 (0.77), 720 (0.63) | 762 / 783, +2.8 % |
+  | 256   | 64 MiB of `a`   | 990 (1.94), 2312 (1.30), 910 (1.16), 891 (0.77), 899 (0.52) | 1092 (1.94), 895 (1.41), 906 (0.95), 908 (0.63), 924 (0.52) | 910 / 908, −0.2 % |
+
+  At 64 the `seq` median failed the gate on one outlier (3102 ms; without it +1.6 %), so 256 was
+  measured as the ruling required. The bench-table row now says `drain_batch64_4k` measures the
+  handoff alone and is not a regression gate, and names the two flood tests as the gate.
+
 **Subtasks (revised after the rulings).**
 
 | #     | Subtask                                                                                     | Status  |
@@ -2401,12 +2418,20 @@ Cleanup entries (from the spec-conformance and security reviews of the branch):
   `[keybindings]` layers whole, as `docs/configuration.md` says; the result is never `allow`.
 - **202.C11 (fixed).** Module docs said a kept command runs at the cursor it arrived at (a
   resize while waiting moves it) and implied the hold throttles the child. Corrected.
-- **202.C12 (ruled R202.10; in progress).** While a request waits, the consumer stops reading
-  but the PTY reader thread keeps sending 4 KiB reads into an unbounded channel
-  (`interface.rs`), so `t=f` followed by a flood grows memory without bound for up to 30 s per
-  request, repeatably. Fix per R202.10: a bounded read channel.
+- **202.C12 (fixed, R202.10 and R202.12).** While a request waited, the consumer stopped
+  reading but the PTY reader thread kept sending 4 KiB reads into an unbounded channel
+  (`interface.rs`), so `t=f` followed by a flood grew memory without bound for up to 30 s per
+  request, repeatably. The channel now comes from `io::pty_read_channel`, bounded to
+  `PTY_READ_QUEUE_CAPACITY` (256 reads, 1 MiB): a held pane parks the reader in `send`, the
+  kernel buffer fills and the child blocks in `write`. A reader parked there ends when the
+  consumer drops the receiver, which every consumer exit path does; the consumer itself never
+  blocks on the channel (its read arm is `never()` while held, and its drains use `try_recv`).
+  Tests with a real PTY child: the flood stops at the bound and loses nothing when resumed; a
+  dropped receiver ends a parked reader and the child is hung up; a held `t=f` leaves a flooding
+  child at the bound until Allow. Each asserts the channel's capacity, so all three fail against
+  an unbounded channel.
 - **202.C13 (Task 102; fixed by 202.C12).** Task 102's file-transfer hold (OSC 5113, a partly
-  applied packet) has the same unbounded queueing behind an off-by-default policy. The bounded
+  applied packet) had the same unbounded queueing behind an off-by-default policy. The bounded
   channel of 202.C12 stalls the child for that hold too.
 
 Spec-review findings settled by the rulings, no change: the prompt's "and delete it after
