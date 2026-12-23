@@ -1443,6 +1443,29 @@ impl FreminalToastRouting {
     }
 }
 
+/// Which program-status reports ask the window manager for attention.
+///
+/// Asks the window manager for attention (a taskbar flash or an urgent
+/// workspace marker) when a program running in the terminal reports that it
+/// is blocked (or, with `blocked_or_error`, failed) while you are not looking
+/// at its pane and the window is unfocused or minimised. At most once every
+/// 10 seconds per pane, shared with that pane's notifications. Does not
+/// depend on `enabled`. This chooses which reports do that.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ProgramStatusUrgency {
+    /// Ask for attention only when a program reports it is blocked waiting
+    /// for you.
+    #[default]
+    Blocked,
+    /// Ask for attention when a program reports it is blocked, and also when
+    /// it reports that it failed.
+    BlockedOrError,
+    /// Never ask the window manager for attention for program status.
+    Off,
+}
+
 /// The category of a freminal-derived, toast-only notification.
 ///
 /// Each category routes independently via its own `routing_*` field on
@@ -1583,6 +1606,42 @@ pub struct NotificationsConfig {
     /// shared memory were blocked in a pane. Default: `"toast"`.
     pub routing_kitty_file_images: FreminalToastRouting,
 
+    /// Routing for the notification shown when a program running in the
+    /// terminal reports that it is blocked waiting for you (for example an
+    /// assistant asking for approval) and you are not looking at its pane,
+    /// meaning it is not the keyboard-focused pane of a focused window.
+    /// Obeys `enabled`. A notification from one pane is shown at most once
+    /// every 10 seconds. Values: `"toast"`, `"system"`, `"both"`,
+    /// `"system_when_unfocused"`, `"disabled"`. Default:
+    /// `"system_when_unfocused"`.
+    pub routing_program_blocked: NotificationRouting,
+
+    /// Routing for the notification shown when a program running in the
+    /// terminal reports that it is done and you are not looking at its pane,
+    /// meaning it is not the keyboard-focused pane of a focused window.
+    /// Obeys `enabled`. A notification from one pane is shown at most once
+    /// every 10 seconds. Values: `"toast"`, `"system"`, `"both"`,
+    /// `"system_when_unfocused"`, `"disabled"`. Default: `"disabled"`.
+    pub routing_program_done: NotificationRouting,
+
+    /// Routing for the notification shown when a program running in the
+    /// terminal reports that it failed and you are not looking at its pane,
+    /// meaning it is not the keyboard-focused pane of a focused window.
+    /// Obeys `enabled`. A notification from one pane is shown at most once
+    /// every 10 seconds. Values: `"toast"`, `"system"`, `"both"`,
+    /// `"system_when_unfocused"`, `"disabled"`. Default:
+    /// `"system_when_unfocused"`.
+    pub routing_program_error: NotificationRouting,
+
+    /// Ask the window manager for attention (a taskbar flash or an urgent
+    /// workspace marker) when a program running in the terminal reports that
+    /// it is blocked (or, with `blocked_or_error`, failed) while you are not
+    /// looking at its pane and the window is unfocused or minimised. At most
+    /// once every 10 seconds per pane, shared with that pane's notifications.
+    /// Does not depend on `enabled`. Values: `"blocked"`, `"blocked_or_error"`,
+    /// `"off"`. Default: `"blocked"`.
+    pub program_status_attention: ProgramStatusUrgency,
+
     /// Template for the body of command-finished notifications.
     ///
     /// Supported tokens, substituted at notification time:
@@ -1635,6 +1694,10 @@ impl Default for NotificationsConfig {
             routing_paste_blocked: FreminalToastRouting::Toast,
             routing_config_reload: FreminalToastRouting::Toast,
             routing_kitty_file_images: FreminalToastRouting::Toast,
+            routing_program_blocked: NotificationRouting::SystemWhenUnfocused,
+            routing_program_done: NotificationRouting::Disabled,
+            routing_program_error: NotificationRouting::SystemWhenUnfocused,
+            program_status_attention: ProgramStatusUrgency::Blocked,
             command_finished_template: String::from(
                 "{command} finished in {duration} (exit {exit_code})",
             ),
@@ -5250,6 +5313,105 @@ mode = "both"
             back.notifications
                 .routing_for_category(FreminalToastCategory::KittyFileImages),
             FreminalToastRouting::Disabled
+        );
+    }
+
+    #[test]
+    fn program_status_keys_default() {
+        let cfg = NotificationsConfig::default();
+        assert_eq!(
+            cfg.routing_program_blocked,
+            NotificationRouting::SystemWhenUnfocused
+        );
+        assert_eq!(cfg.routing_program_done, NotificationRouting::Disabled);
+        assert_eq!(
+            cfg.routing_program_error,
+            NotificationRouting::SystemWhenUnfocused
+        );
+        assert_eq!(cfg.program_status_attention, ProgramStatusUrgency::Blocked);
+        assert_eq!(
+            ProgramStatusUrgency::default(),
+            ProgramStatusUrgency::Blocked
+        );
+    }
+
+    #[test]
+    fn program_status_routing_keys_round_trip() {
+        let mut cfg = Config::default();
+        cfg.notifications.routing_program_blocked = NotificationRouting::Both;
+        cfg.notifications.routing_program_done = NotificationRouting::Toast;
+        cfg.notifications.routing_program_error = NotificationRouting::Disabled;
+        let toml_str = toml::to_string_pretty(&cfg).expect("serialize");
+        assert!(toml_str.contains("routing_program_blocked = \"both\""));
+        assert!(toml_str.contains("routing_program_done = \"toast\""));
+        assert!(toml_str.contains("routing_program_error = \"disabled\""));
+        let back: Config = toml::from_str(&toml_str).expect("round trip");
+        assert_eq!(
+            back.notifications.routing_program_blocked,
+            NotificationRouting::Both
+        );
+        assert_eq!(
+            back.notifications.routing_program_done,
+            NotificationRouting::Toast
+        );
+        assert_eq!(
+            back.notifications.routing_program_error,
+            NotificationRouting::Disabled
+        );
+    }
+
+    #[test]
+    fn program_status_attention_serialises_and_parses_every_value() {
+        for (value, text) in [
+            (ProgramStatusUrgency::Blocked, "blocked"),
+            (ProgramStatusUrgency::BlockedOrError, "blocked_or_error"),
+            (ProgramStatusUrgency::Off, "off"),
+        ] {
+            let mut cfg = Config::default();
+            cfg.notifications.program_status_attention = value;
+            let toml_str = toml::to_string_pretty(&cfg).expect("serialize");
+            assert!(toml_str.contains(&format!("program_status_attention = \"{text}\"")));
+            let back: Config = toml::from_str(&toml_str).expect("round trip");
+            assert_eq!(back.notifications.program_status_attention, value);
+
+            let parsed = Config::from_toml_str(&format!(
+                "[notifications]\nprogram_status_attention = \"{text}\"\n"
+            ))
+            .expect("parse single value");
+            assert_eq!(parsed.notifications.program_status_attention, value);
+        }
+    }
+
+    #[test]
+    fn load_config_applies_program_status_keys() {
+        let dir = crate::test_temp::tempdir().expect("failed to create temp dir");
+        let path = dir.path().join("program_status.toml");
+        fs::write(
+            &path,
+            "[notifications]\n\
+             routing_program_blocked = \"toast\"\n\
+             routing_program_done = \"system\"\n\
+             routing_program_error = \"both\"\n\
+             program_status_attention = \"blocked_or_error\"\n",
+        )
+        .expect("write temp config");
+
+        let loaded = load_config(Some(&path)).expect("load should succeed");
+        assert_eq!(
+            loaded.notifications.routing_program_blocked,
+            NotificationRouting::Toast
+        );
+        assert_eq!(
+            loaded.notifications.routing_program_done,
+            NotificationRouting::System
+        );
+        assert_eq!(
+            loaded.notifications.routing_program_error,
+            NotificationRouting::Both
+        );
+        assert_eq!(
+            loaded.notifications.program_status_attention,
+            ProgramStatusUrgency::BlockedOrError
         );
     }
 

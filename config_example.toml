@@ -581,6 +581,30 @@ limit = 10000
 # Images a program sent as files or shared memory were blocked in a pane.
 # routing_kitty_file_images = "toast"
 
+# Routing for notifications about a program running in the terminal that
+# reports its status (OSC 7501): that it is blocked waiting for you, done, or
+# failed. They fire only while you are not looking at the program's pane (it is
+# not the keyboard-focused pane of a focused window), obey `enabled` above, and
+# a pane's notification is shown at most once every 10 seconds.
+# Values are the same as the routing values above.
+# Defaults: blocked = "system_when_unfocused", done = "disabled",
+#           error = "system_when_unfocused".
+# routing_program_blocked = "system_when_unfocused"
+# routing_program_done = "disabled"
+# routing_program_error = "system_when_unfocused"
+
+# Ask the window manager for attention (a taskbar flash or an urgent workspace
+# marker) when a program running in the terminal reports that it is blocked
+# (or, with "blocked_or_error", failed) while you are not looking at its pane
+# and the window is unfocused or minimised. At most once every 10 seconds per
+# pane, shared with that pane's notifications. Does not depend on `enabled`.
+# One of:
+#   "blocked"           - for programs that report they are blocked
+#   "blocked_or_error"  - also for programs that report they failed
+#   "off"               - never
+# Default: "blocked".
+# program_status_attention = "blocked"
+
 # Show a transient overlay with the terminal's new size (cols×rows) while the
 # OS window is being resized (not on split-border / pane-border drags).
 # Default: true.

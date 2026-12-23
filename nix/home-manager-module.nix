@@ -190,6 +190,10 @@ let
           routing_paste_blocked
           routing_config_reload
           routing_kitty_file_images
+          routing_program_blocked
+          routing_program_done
+          routing_program_error
+          program_status_attention
           command_finished_template
           osc99_filters
           ;
@@ -1323,6 +1327,84 @@ in
             or shared memory were blocked in a pane: "toast" (in-app only)
             or "disabled" (suppress).
             Null uses the default ("toast").
+          '';
+        };
+
+        routing_program_blocked = mkOption {
+          type = types.nullOr (
+            types.enum [
+              "toast"
+              "system"
+              "both"
+              "system_when_unfocused"
+              "disabled"
+            ]
+          );
+          default = null;
+          description = ''
+            Routing for the notification shown when a program running in the
+            terminal reports that it is blocked waiting for you and you are
+            not looking at its pane. Obeys `enabled`.
+            Null uses the default ("system_when_unfocused").
+          '';
+        };
+
+        routing_program_done = mkOption {
+          type = types.nullOr (
+            types.enum [
+              "toast"
+              "system"
+              "both"
+              "system_when_unfocused"
+              "disabled"
+            ]
+          );
+          default = null;
+          description = ''
+            Routing for the notification shown when a program running in the
+            terminal reports that it is done and you are not looking at its
+            pane. Obeys `enabled`.
+            Null uses the default ("disabled").
+          '';
+        };
+
+        routing_program_error = mkOption {
+          type = types.nullOr (
+            types.enum [
+              "toast"
+              "system"
+              "both"
+              "system_when_unfocused"
+              "disabled"
+            ]
+          );
+          default = null;
+          description = ''
+            Routing for the notification shown when a program running in the
+            terminal reports that it failed and you are not looking at its
+            pane. Obeys `enabled`.
+            Null uses the default ("system_when_unfocused").
+          '';
+        };
+
+        program_status_attention = mkOption {
+          type = types.nullOr (
+            types.enum [
+              "blocked"
+              "blocked_or_error"
+              "off"
+            ]
+          );
+          default = null;
+          description = ''
+            Ask the window manager for attention (a taskbar flash or an
+            urgent workspace marker) when a program running in the terminal
+            reports that it is blocked (or, with "blocked_or_error", failed)
+            while you are not looking at its pane and the window is unfocused
+            or minimised. At most once every 10 seconds per pane, shared with
+            that pane's notifications. Values: "blocked", "blocked_or_error",
+            "off". Does not depend on `enabled`.
+            Null uses the default ("blocked").
           '';
         };
 

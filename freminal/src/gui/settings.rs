@@ -2074,22 +2074,7 @@ impl SettingsModal {
         )
         .clickable();
 
-        ui.add_space(12.0);
-        ui.horizontal(|ui| {
-            ui.label("Command threshold:");
-            ui.add(
-                DragValue::new(&mut self.draft.notifications.command_finished_threshold_secs)
-                    .speed(0.1)
-                    .range(0.0_f32..=600.0_f32)
-                    .suffix(" s"),
-            );
-        });
-        ui.add_space(4.0);
-        ui.colored_label(
-            ui.visuals().weak_text_color(),
-            "Minimum command duration before a command-finished notification \
-             fires. Avoids spamming notifications for fast commands.",
-        );
+        self.show_command_threshold_setting(ui);
 
         ui.add_space(12.0);
         ui.heading("Routing");
@@ -2105,6 +2090,7 @@ impl SettingsModal {
             "Command finished",
             &mut self.draft.notifications.routing_command_finished,
         );
+        self.show_program_status_settings(ui);
         // After the last routing row: the editor opens its own heading, so
         // any row below it would read as a filter setting.
         self.show_osc99_filters_editor(ui);
@@ -2388,6 +2374,79 @@ impl SettingsModal {
                     .clickable();
                 })
                 .response
+                .clickable();
+        });
+    }
+
+    /// Render the command-finished threshold drag value and its explanation.
+    fn show_command_threshold_setting(&mut self, ui: &mut Ui) {
+        ui.add_space(12.0);
+        ui.horizontal(|ui| {
+            ui.label("Command threshold:");
+            ui.add(
+                DragValue::new(&mut self.draft.notifications.command_finished_threshold_secs)
+                    .speed(0.1)
+                    .range(0.0_f32..=600.0_f32)
+                    .suffix(" s"),
+            );
+        });
+        ui.add_space(4.0);
+        ui.colored_label(
+            ui.visuals().weak_text_color(),
+            "Minimum command duration before a command-finished notification \
+             fires. Avoids spamming notifications for fast commands.",
+        );
+    }
+
+    /// Render the program-status routing rows and the
+    /// `[notifications] program_status_attention` combo box.
+    fn show_program_status_settings(&mut self, ui: &mut Ui) {
+        Self::notification_routing_row(
+            ui,
+            "Program blocked",
+            &mut self.draft.notifications.routing_program_blocked,
+        );
+        Self::notification_routing_row(
+            ui,
+            "Program done",
+            &mut self.draft.notifications.routing_program_done,
+        );
+        Self::notification_routing_row(
+            ui,
+            "Program failed",
+            &mut self.draft.notifications.routing_program_error,
+        );
+        ui.horizontal(|ui| {
+            ui.label("Window attention for programs");
+            ComboBox::from_id_salt("notif_program_status_attention")
+                .selected_text(program_status_urgency_label(
+                    self.draft.notifications.program_status_attention,
+                ))
+                .show_ui(ui, |ui| {
+                    for urgency in [
+                        config::ProgramStatusUrgency::Blocked,
+                        config::ProgramStatusUrgency::BlockedOrError,
+                        config::ProgramStatusUrgency::Off,
+                    ] {
+                        ui.selectable_value(
+                            &mut self.draft.notifications.program_status_attention,
+                            urgency,
+                            program_status_urgency_label(urgency),
+                        )
+                        .clickable();
+                    }
+                })
+                .response
+                .on_hover_text(
+                    "Ask the window manager for attention (a taskbar flash or \
+                     an urgent workspace marker) when a program running in \
+                     the terminal reports that it is blocked (or, with \
+                     \"Blocked or failed\", failed) while you are not looking \
+                     at its pane and the window is unfocused or minimised. At \
+                     most once every 10 seconds per pane, shared with that \
+                     pane's notifications. Does not depend on \"Enable \
+                     notifications\".",
+                )
                 .clickable();
         });
     }
@@ -3541,6 +3600,14 @@ const fn kitty_file_transmission_label(
     }
 }
 
+const fn program_status_urgency_label(urgency: config::ProgramStatusUrgency) -> &'static str {
+    match urgency {
+        config::ProgramStatusUrgency::Blocked => "Blocked",
+        config::ProgramStatusUrgency::BlockedOrError => "Blocked or failed",
+        config::ProgramStatusUrgency::Off => "Off",
+    }
+}
+
 const fn freminal_toast_routing_label(routing: config::FreminalToastRouting) -> &'static str {
     match routing {
         config::FreminalToastRouting::Toast => "Toast",
@@ -3945,6 +4012,22 @@ mod tests {
         assert_eq!(
             kitty_file_transmission_label(config::KittyFileTransmissionPolicy::Deny),
             "Deny"
+        );
+    }
+
+    #[test]
+    fn program_status_urgency_label_covers_every_variant() {
+        assert_eq!(
+            program_status_urgency_label(config::ProgramStatusUrgency::Blocked),
+            "Blocked"
+        );
+        assert_eq!(
+            program_status_urgency_label(config::ProgramStatusUrgency::BlockedOrError),
+            "Blocked or failed"
+        );
+        assert_eq!(
+            program_status_urgency_label(config::ProgramStatusUrgency::Off),
+            "Off"
         );
     }
 
