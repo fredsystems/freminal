@@ -3332,6 +3332,22 @@ gates run against the previous subtask's commit.
   that superscript ink lies in the top half of its cell, subscript ink in the bottom half, and
   overline, frame and stress ink where R200.6-R200.9 put it. Verify in `.#gl-pixel`. Scheduled:
   this task, after 200.6 and before 200.10.
+  **Fixed (2026-12-23).** `SyntheticFrame::with_decorated_run` (the faint helper generalised to
+  `decorate_range`; existing frames unchanged, full pixel suite passes) and seven
+  `decoration_pixel_tests` in `pixel_harness.rs`: superscript, subscript, both, overline, framed
+  run (sides only at its ends), encircled cell and stress dot, bounded as fractions of the cell.
+  76 pixel tests pass three runs in a row. The tests use 99 % opacity: 200.C4.
+- **200.C4 The pixel harness draws opaque frames with blending off.** Found in 200.C2:
+  `set_blend_for` (`freminal/src/gui/renderer/pixel_harness.rs`) disables blending at 100 %
+  opacity, deliberately, because the committed opaque baselines were captured with overwrite;
+  production always draws with blending on (egui enables it before every pane callback). A glyph
+  quad then overwrites decorations under its bounding box in the harness only, so the decoration
+  pixel tests run at 99 %. Impact: test-only; the default 100 % path is pixel-tested without
+  blending, unlike production. Fix: enable blending for every harness frame and re-capture the
+  opaque baselines that change (antialiased edges, translucent images), then drop the 99 %
+  workaround. Verify with the full gl-pixel suite. Scheduling: needs a home outside this task
+  (it re-baselines unrelated pixel tests); a `FUTURE_PLANS.md` number is requested from the
+  orchestrator in the final report.
 - **200.C3 Framing and stress inside text-sizing blocks per R200.13.** Found reviewing 200.5:
   51/52 (and 64 from 200.6) draw per row inside multi-row blocks. Fix: implement R200.13 for 51,
   52 and 64 only, with tests: a 2-row framed block has no line through its middle, a 2-row
