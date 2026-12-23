@@ -578,7 +578,16 @@ impl TabBarSample {
     /// walked only the active pane is considered.
     #[must_use]
     pub fn program_status_of(tab: &Tab) -> Option<ProgramStatusBadge> {
-        Self::with_winning_program_status(tab, |badge, _| badge)
+        // The badge alone: nothing is held across panes but the leading
+        // badge, so no snapshot is cloned and no record is scanned twice.
+        Self::lead_across_panes(tab, |pane, held| {
+            let badge = shown_badge(
+                &pane.arc_swap.load().program_status,
+                pane.view_state.program_status_ack,
+            )?;
+            held.is_none_or(|held| badge.outranks(*held))
+                .then_some(badge)
+        })
     }
 
     /// The tooltip text for the badge [`Self::program_status_of`] gives `tab`,
@@ -593,41 +602,52 @@ impl TabBarSample {
         tab: &Tab,
         read: impl FnOnce(ProgramStatusBadge, &ProgramStatusEntry) -> R,
     ) -> Option<R> {
-        let active = tab.active_pane();
-        // The panes in priority order: the active pane, then the rest in tree
-        // order, so that a strict comparison gives ties to the earlier.
         // The snapshot a pane's badge was decided from is kept only while the
         // pane leads, so the entry handed to `read` comes from the very
         // snapshot that decided the winner. A pane that does not lead costs
         // one guarded load and nothing is allocated for it.
-        let mut best: Option<(ProgramStatusBadge, ProgramStatusAck, Arc<TerminalSnapshot>)> = None;
-        let mut consider = |pane: &Pane| {
+        let (_, ack, snapshot) = Self::lead_across_panes(tab, |pane, held| {
             let ack = pane.view_state.program_status_ack;
             let snapshot = pane.arc_swap.load();
-            if let Some(badge) = shown_badge(&snapshot.program_status, ack)
-                && best
-                    .as_ref()
-                    .is_none_or(|(held, _, _)| badge.outranks(*held))
-            {
-                best = Some((badge, ack, arc_swap::Guard::into_inner(snapshot)));
+            let badge = shown_badge(&snapshot.program_status, ack)?;
+            held.is_none_or(
+                |(held, _, _): &(ProgramStatusBadge, ProgramStatusAck, Arc<TerminalSnapshot>)| {
+                    badge.outranks(*held)
+                },
+            )
+            .then(|| (badge, ack, arc_swap::Guard::into_inner(snapshot)))
+        })?;
+        // The badge is taken from the held snapshot, so it always describes
+        // the entry handed to `read`, even if the pane published since.
+        let (badge, entry) = badge_for(&snapshot.program_status, ack)?;
+        Some(read(badge, entry))
+    }
+
+    /// Walk the panes of `tab` in priority order, the active pane first and
+    /// then the rest in tree order, so that a strict comparison gives ties to
+    /// the earlier. `take_lead` is shown each pane and what leads so far, and
+    /// returns the new leader when the pane takes the lead. A tree that cannot
+    /// be walked leaves the active pane alone.
+    fn lead_across_panes<T>(
+        tab: &Tab,
+        mut take_lead: impl FnMut(&Pane, Option<&T>) -> Option<T>,
+    ) -> Option<T> {
+        let mut best: Option<T> = None;
+        let mut consider = |pane: &Pane| {
+            if let Some(leader) = take_lead(pane, best.as_ref()) {
+                best = Some(leader);
             }
         };
-        if let Some(pane) = active {
+        if let Some(pane) = tab.active_pane() {
             consider(pane);
         }
-        // A tree that cannot be walked leaves the active pane alone.
         let _ = tab.pane_tree.try_for_each_pane(|pane| {
             if pane.id != tab.active_pane {
                 consider(pane);
             }
             ControlFlow::<()>::Continue(())
         });
-
-        let (_, ack, snapshot) = best?;
-        // The badge is taken from the held snapshot, so it always describes
-        // the entry handed to `read`, even if the pane published since.
-        let (badge, entry) = badge_for(&snapshot.program_status, ack)?;
-        Some(read(badge, entry))
+        best
     }
 
     /// Whether the tab at `index` is the active one.
@@ -1974,6 +1994,29 @@ mod tests {
             neighbour_holders, 2,
             "the snapshot of a pane that does not lead is not held"
         );
+    }
+
+    #[test]
+    fn the_badge_alone_agrees_with_the_badge_of_the_held_snapshot_walk() {
+        use crate::gui::test_support::status_entry;
+        use freminal_common::buffer_states::program_status::ReportedState;
+
+        let fixtures = [
+            two_pane_tab(vec![blocked_entry(1, "n")], vec![]),
+            two_pane_tab(vec![blocked_entry(9, "n")], vec![blocked_entry(1, "a")]),
+            two_pane_tab(
+                vec![status_entry(ReportedState::Error, 1)],
+                vec![blocked_entry(5, "a")],
+            ),
+            two_pane_tab(vec![status_entry(ReportedState::Done, 3)], vec![]),
+            two_pane_tab(vec![], vec![]),
+        ];
+        for (tab, _first, _second, _rx) in &fixtures {
+            assert_eq!(
+                TabBarSample::program_status_of(tab),
+                TabBarSample::with_winning_program_status(tab, |badge, _| badge)
+            );
+        }
     }
 
     #[test]

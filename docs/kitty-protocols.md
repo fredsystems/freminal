@@ -137,7 +137,7 @@ A `done` or `error` badge goes away when you switch to that tab, move focus to t
 
 ### Notifications
 
-When a program becomes blocked, finishes or fails while you are not looking at its pane, freminal can notify you. You count as looking only when the pane has keyboard focus in a window that is focused and not minimised, so a pane you can see in a split is still one you are not looking at. A report that repeats the state a program is already in does not notify, and neither does a change you were watching when it happened. Each pane notifies at most once every 10 seconds, and when several changes arrive together the most urgent one is shown: blocked, then failed, then done.
+When a program becomes blocked, finishes or fails while you are not looking at its pane, freminal can notify you. You count as looking only when the pane has keyboard focus in a window that is focused and not minimised, so a pane you can see in a split is still one you are not looking at. A report that repeats the state a program is already in does not notify, and neither does a change you were watching when it happened. Each pane notifies at most once every 10 seconds, and when several changes arrive together the most urgent one is shown: blocked, then failed, then done. A change that would show nothing, because its kind is turned off, does not count towards that limit.
 
 Notifications are off until you turn them on, and then each kind has its own routing:
 

@@ -1084,6 +1084,10 @@ impl DrainFixture {
             });
             pane
         })?;
+        // Every watch looks at its pane's records once now, so the timed
+        // drains of an unchanged window are all steady.
+        let mut tabs = tabs;
+        let _ = timed_program_status_drain(&mut tabs, &NotificationsConfig::default());
         Some(Self {
             tabs,
             panes,
@@ -1122,9 +1126,9 @@ impl DrainFixture {
     /// Run one frame's program-status drain over every pane and return how
     /// long it took.
     ///
-    /// No pane's records change between calls, so after the first call this
-    /// is the cost every frame pays: one snapshot load and one pointer
-    /// comparison per pane. The window is unfocused, so a notice would reach
+    /// No pane's records change between calls, and the fixture looked at
+    /// every pane when it was built, so every call is the cost every frame
+    /// pays: one snapshot load and one pointer comparison per pane. The window is unfocused, so a notice would reach
     /// the full routing path; none is due.
     pub fn program_status_frame(&mut self) -> Duration {
         timed_program_status_drain(&mut self.tabs, &NotificationsConfig::default())
@@ -1264,11 +1268,71 @@ fn flood_window(first: usize, changing: ReportedState) -> Arc<[ProgramStatusEntr
         .collect()
 }
 
+/// How many consecutive windows an eviction ring holds.
+const FLOOD_EVICTION_WINDOWS: usize = 64;
+
+/// What the next timed drain of an eviction ring needs published first.
+enum RingStep {
+    /// The next window, one eviction after the one the pane holds.
+    Forward(Arc<[ProgramStatusEntry]>),
+    /// The ring ran out: the pane goes back to the first window and is looked
+    /// at there, off the timed path, and `then` is the window one eviction
+    /// after it.
+    Restart {
+        start: Arc<[ProgramStatusEntry]>,
+        then: Arc<[ProgramStatusEntry]>,
+    },
+}
+
+/// Consecutive windows of a flood, window `k` holding ids `k..k + 256`, handed
+/// out in order. Each is the one before with its front record dropped and a new
+/// id pushed, which is what the emulator does to a full collection.
+struct EvictionRing {
+    windows: Vec<Arc<[ProgramStatusEntry]>>,
+    /// The window the pane holds.
+    position: usize,
+}
+
+impl EvictionRing {
+    fn new(len: usize) -> Self {
+        Self {
+            windows: (0..len).map(|first| flood_window(first, WORKING)).collect(),
+            position: 0,
+        }
+    }
+
+    /// The window the pane holds before the first step.
+    fn start(&self) -> Option<Arc<[ProgramStatusEntry]>> {
+        self.windows.first().map(Arc::clone)
+    }
+
+    fn advance(&mut self) -> Option<RingStep> {
+        let next = self.position.saturating_add(1);
+        if let Some(window) = self.windows.get(next) {
+            self.position = next;
+            return Some(RingStep::Forward(Arc::clone(window)));
+        }
+        self.position = 1;
+        Some(RingStep::Restart {
+            start: Arc::clone(self.windows.first()?),
+            then: Arc::clone(self.windows.get(1)?),
+        })
+    }
+}
+
+/// Where a flood fixture's lists come from.
+enum FloodSource {
+    /// Two lists in turn.
+    Alternating(AlternatingRecords),
+    /// A ring of forward evictions.
+    Evicting(EvictionRing),
+}
+
 /// One pane holding the most records a terminal stores, whose records the
-/// fixture replaces by one of two prebuilt lists before each timed drain.
+/// fixture replaces before each timed drain.
 pub struct ProgramStatusFloodFixture {
     tabs: TabManager,
-    changes: AlternatingRecords,
+    source: FloodSource,
 }
 
 impl ProgramStatusFloodFixture {
@@ -1280,45 +1344,73 @@ impl ProgramStatusFloodFixture {
     pub fn new() -> Option<Self> {
         Some(Self {
             tabs: tab_manager_of(1, 1, |id| detached_pane(id).0)?,
-            changes: AlternatingRecords::new(
+            source: FloodSource::Alternating(AlternatingRecords::new(
                 flood_records(WORKING),
                 flood_records(ReportedState::Done),
-            ),
+            )),
         })
     }
 
-    /// Build the same window, whose two lists differ the way a full
-    /// collection does when a report with a new id arrives: the second is the
-    /// first with its front record dropped and a new one pushed, so every
-    /// record after the front is one place earlier. No record changes state.
+    /// Build the same window, fed the way a full collection changes when a
+    /// report with a new id arrives: each list is the one before with its
+    /// front record dropped and a new id pushed, so every other record is one
+    /// place earlier. No record changes state.
+    ///
+    /// A ring of 64 consecutive lists is walked forward. The pane starts
+    /// primed on the first one. When the ring ends, the pane is put back on
+    /// the first list and looked at there, off the timed path, so every timed
+    /// drain is exactly one forward eviction and none is a reverse step.
     ///
     /// `None` if the window cannot be built.
     #[must_use]
     pub fn evicting() -> Option<Self> {
+        let ring = EvictionRing::new(FLOOD_EVICTION_WINDOWS);
+        let mut tabs = tab_manager_of(1, 1, |id| detached_pane(id).0)?;
+        publish_first_pane(&tabs, &ring.start()?);
+        let _ = timed_program_status_drain(&mut tabs, &silent_notifications());
         Some(Self {
-            tabs: tab_manager_of(1, 1, |id| detached_pane(id).0)?,
-            changes: AlternatingRecords::new(flood_window(0, WORKING), flood_window(1, WORKING)),
+            tabs,
+            source: FloodSource::Evicting(ring),
         })
     }
 
-    /// Publish the other of the two lists (untimed), then run the
-    /// program-status drain and return how long it took.
+    /// Publish the next list (untimed), then run the program-status drain and
+    /// return how long it took.
     ///
     /// The ids of the 256 records are 127 bytes long and share all but their
-    /// last 15, and one record's state differs between the lists. Routing is
-    /// off and attention is `off`, so the span is the watch's own work.
+    /// last 15. For [`Self::new`] one record's state differs between the two
+    /// lists; for [`Self::evicting`] every timed drain follows a forward
+    /// eviction. Routing is off and attention is `off`, so the span is the
+    /// watch's own work.
     pub fn frame(&mut self) -> Duration {
-        let records = self.changes.take_next();
-        if let Some(pane) = self
-            .tabs
-            .iter()
-            .next()
-            .and_then(|tab| tab.pane_tree.iter_panes().ok())
-            .and_then(|panes| panes.into_iter().next())
-        {
-            publish_records(pane, &records);
+        let records = match &mut self.source {
+            FloodSource::Alternating(lists) => Some(lists.take_next()),
+            FloodSource::Evicting(ring) => match ring.advance() {
+                Some(RingStep::Forward(next)) => Some(next),
+                Some(RingStep::Restart { start, then }) => {
+                    publish_first_pane(&self.tabs, &start);
+                    let _ = timed_program_status_drain(&mut self.tabs, &silent_notifications());
+                    Some(then)
+                }
+                None => None,
+            },
+        };
+        if let Some(records) = records {
+            publish_first_pane(&self.tabs, &records);
         }
         timed_program_status_drain(&mut self.tabs, &silent_notifications())
+    }
+}
+
+/// Make `records` what the first pane of the first tab publishes.
+fn publish_first_pane(tabs: &TabManager, records: &Arc<[ProgramStatusEntry]>) {
+    if let Some(pane) = tabs
+        .iter()
+        .next()
+        .and_then(|tab| tab.pane_tree.iter_panes().ok())
+        .and_then(|panes| panes.into_iter().next())
+    {
+        publish_records(pane, records);
     }
 }
 
@@ -1482,10 +1574,19 @@ mod tests {
         assert_eq!(differing, 1);
     }
 
-    /// The evicting lists are the same collection one eviction apart: the
-    /// second holds the first's records from its second on, then one new id.
+    /// The number the id of a flood record ends in.
+    fn flood_number(entry: &ProgramStatusEntry) -> usize {
+        let id = entry.id.as_ref().expect("every id parses").as_str();
+        id[id.len() - FLOOD_SEGMENT_BYTES..]
+            .parse()
+            .expect("the last segment is a number")
+    }
+
+    /// Consecutive windows are the same collection one eviction apart: the
+    /// next holds the previous one's records from its second on, then one new
+    /// id.
     #[test]
-    fn the_evicting_lists_are_shifted_by_one() {
+    fn the_evicting_windows_are_shifted_by_one() {
         let first = flood_window(0, WORKING);
         let second = flood_window(1, WORKING);
         assert_eq!(first.len(), MAX_PROGRAM_STATUS_RECORDS);
@@ -1499,13 +1600,54 @@ mod tests {
         );
         assert_ne!(first[0].id, second[0].id);
         assert!(first.iter().all(|a| a.id != second[255].id));
+    }
 
+    /// Every timed drain of the evicting fixture is one forward eviction from
+    /// the list the pane held: the lists published run 1, 2, ... up to the end
+    /// of the ring, and the ring then restarts from 1 after the pane was put
+    /// back on 0 off the timed path.
+    #[test]
+    fn the_evicting_fixture_only_ever_steps_forward_by_one() {
         let mut fixture = ProgramStatusFloodFixture::evicting().expect("the window builds");
-        for _ in 0..3 {
+        let (primed, looked) = first_pane_records(&fixture.tabs);
+        assert!(looked, "the pane is primed on the first window");
+        assert_eq!(flood_number(&primed[0]), 0);
+
+        let mut published = Vec::new();
+        for _ in 0..(2 * FLOOD_EVICTION_WINDOWS) {
             let _ = fixture.frame();
-            let (_, looked) = first_pane_records(&fixture.tabs);
+            let (list, looked) = first_pane_records(&fixture.tabs);
             assert!(looked);
+            published.push(flood_number(&list[0]));
         }
+        let expected: Vec<usize> = (1..FLOOD_EVICTION_WINDOWS)
+            .chain(1..FLOOD_EVICTION_WINDOWS)
+            .chain(1..3)
+            .take(2 * FLOOD_EVICTION_WINDOWS)
+            .collect();
+        assert_eq!(published, expected);
+    }
+
+    /// The steady fixture has looked at every pane before the first timed
+    /// call, so no timed call observes anything.
+    #[test]
+    fn the_steady_program_status_frame_observes_nothing_from_the_first_call() {
+        let mut fixture = DrainFixture::new(4, 4).expect("the window builds");
+        let all_seen = |fixture: &DrainFixture| {
+            fixture.tabs.iter().all(|tab| {
+                tab.pane_tree
+                    .iter_panes()
+                    .expect("the tree has panes")
+                    .into_iter()
+                    .all(|pane| {
+                        let list = Arc::clone(&pane.arc_swap.load().program_status);
+                        pane.view_state.program_status_watch.has_seen(&list)
+                    })
+            })
+        };
+        assert!(all_seen(&fixture), "construction primes every watch");
+        let _ = fixture.program_status_frame();
+        assert!(all_seen(&fixture));
     }
 
     #[test]

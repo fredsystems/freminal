@@ -2394,6 +2394,21 @@ Findings from the spec-conformance review (S) and the adversarial review (A) of 
   program_status_watch_flood_256, program_status_watch_flood_evict_256) |
   bench_damage_decision |`. The badge across panes is covered by the existing `tab_bar` IDs.
 
+Findings from the final whole-branch review (F) of `765bcc82..27ccbff6`, all fixed in this task:
+
+- **201.C16 (F-S1).** The kitty reference, the design decisions and the user page did not say
+  that a transition that would show nothing does not rank or start the window (201.C2). Each
+  now says it.
+- **201.C17 (F-N1).** The comment on `FrameAttention::decide` claimed a focus gain never resets
+  and requests in one frame. A focused but minimised window can do both. The comment now names
+  that case: the reset goes first, so the new request stands.
+- **201.C18 (F-N2).** The badge-only path (every tab, every frame) cloned the leader's snapshot
+  and scanned the winner twice. It now keeps only the winning badge. Both paths share one walk.
+- **201.C19 (F-N3).** The steady bench's first iteration observed all 16 panes. The fixture now
+  primes the watches, and a test checks that.
+- **201.C20 (F-N4).** Half of the evicting flood bench's iterations were front insertions,
+  which the emulator never does. Every iteration is now a forward eviction.
+
 **Fuzzing decision (confirmed at 201.4).** No parser, emulator or snapshot change. The tracker
 is GUI-only and reads already-capped snapshot data, and no fuzz target reaches the GUI, so
 there is no target change. The tracker gets exhaustive hermetic unit tests instead.

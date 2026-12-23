@@ -2985,7 +2985,9 @@ The specification leaves presentation to the terminal.
   `[notifications] enabled` (default `false`).
 - **Rate limit.** At most one notification per pane every 10 seconds; extra
   transitions are dropped. When several transitions arrive together only one
-  fires: blocked beats error, and error beats done.
+  fires: blocked beats error, and error beats done. Only a transition that would
+  show something counts: one that is routed nowhere and raises no attention hint
+  is consumed without ranking or starting the 10-second window.
 - **Text.** The title is `<app>: waiting for permission`, `<app>: has a question`,
   `<app>: waiting to sign in`, `<app>: waiting for you`, `<app>: done` or
   `<app>: failed`; without an app it starts `A program`. The body is the

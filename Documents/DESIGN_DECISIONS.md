@@ -5726,7 +5726,9 @@ hint, under these rules:
   the same state does not. A transition seen while looking is consumed and never fires later.
 - One pane fires at most once per 10 seconds, shared by the notification and the hint; a
   transition dropped by the limit is not deferred. Several arriving in one look fire one
-  notice, chosen blocked over error over done.
+  notice, chosen blocked over error over done. Only a transition that would be shown (routed
+  somewhere, or raising the hint) counts; any other is consumed without ranking or starting
+  the window, so a silent `done` under the defaults cannot swallow a later `blocked` hint.
 - Routing obeys `[notifications] enabled`; the attention hint does not, because it is the
   cheap signal for a user who turned notifications off.
 - The check walks every pane of every tab in a pass that does not wait for a frame, because

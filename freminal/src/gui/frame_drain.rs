@@ -145,10 +145,11 @@ impl FrameAttention {
     /// Decide from the focus of the previous and current frame and what the
     /// program-status drain asked for this frame.
     ///
-    /// The drain only asks while the window is out of the user's sight, so a
-    /// frame that gains focus never both resets and requests: the drain runs
-    /// after the focus is known and answers `NotNeeded` for a focused,
-    /// restored window.
+    /// The drain only asks while the window is out of the user's sight
+    /// (unfocused or minimised), and it runs after the focus is known, so a
+    /// focused, restored window gets `NotNeeded`. A window that gains focus
+    /// while still minimised can get both: the reset goes out first and the
+    /// request after it, so the new request stands.
     pub(super) const fn decide(
         previous: WindowFocus,
         current: WindowFocus,
