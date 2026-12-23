@@ -2407,9 +2407,8 @@ Cleanup entries (from the spec-conformance and security reviews of the branch):
   to the end of a long block and the buttons off screen. `freminal/src/gui/consent/claim.rs`
   shows a claim over 256 bytes as `…`, its last 200 bytes (cut forward to a whole grapheme or
   escape) and its length in bytes of the escaped text, which is never shorter than the raw
-  claim; a `..` component adds the ruled warning line. Beyond the ruling, a claim whose escaped
-  form passed the shared 4096-byte display cap (so its end is lost) adds "This path is too long
-  to show in full, so where it points is not visible." No height cap was needed: the claim line
+  claim; a `..` component adds the ruled warning line. A claim whose escaped form would pass
+  the shared 4096-byte display cap is refused at the gate instead (202.C16). No height cap was needed: the claim line
   is now at most about 260 bytes, and a test bounds the body height.
 - **202.C9 (fixed).** On OpenBSD `t=s` prompted and held, then always failed. It is now refused
   at the gate there: uniform `EBADF`, no prompt, no hold, no notice.
@@ -2433,6 +2432,44 @@ Cleanup entries (from the spec-conformance and security reviews of the branch):
 - **202.C13 (Task 102; fixed by 202.C12).** Task 102's file-transfer hold (OSC 5113, a partly
   applied packet) had the same unbounded queueing behind an off-by-default policy. The bounded
   channel of 202.C12 stalls the child for that hold too.
+
+From the final whole-branch review:
+
+- **202.C14 (awaiting maintainer ruling).** After the user's Deny under `ask`, the "blocked"
+  toast (R202.8 wording) tells them to set the option to "ask" or "allow"; setting "ask" again is
+  not a change, so the pane stays denied and the advice does nothing (pinned by
+  `a_policy_set_again_to_the_same_value_keeps_the_pane_decision`). Recommended: a third notice
+  wording for a user's Deny, for example "Images sent as files were blocked in this pane because
+  you chose Deny. They are allowed again in a new pane, or after changing [security]
+  allow_kitty_file_transfer.", keeping the ruled wording for the `deny` policy. Done in this
+  task once ruled.
+- **202.C15 (fixed).** The op tag moved from `tag % 10` to `tag % 14`, so raw tag bytes of 10 and
+  more changed meaning; the seed `consent_lapse_then_next_asks` lost its lapse. Re-encoded; the
+  other seeds checked; the doc comment says what kept its meaning.
+- **202.C16 (fixed).** A raw path under 4096 bytes could escape past the shared display cap and
+  be prompted with its end not shown. It is now refused at the gate (uniform `EBADF`, no
+  prompt, no notice), as OSC 5113 does for a path too long to show; the extra prompt line of
+  202.C8 is gone.
+- **202.C17 (fixed).** The 202.C6 oracle limited a one-time Allow by count, not by command; it
+  now checks that every read, stored image and success reply belongs to the answered request.
+- **202.C18 (fixed).** Changelog fragment `file-transfer-pause-bounded.toml` for the user-visible
+  part of 202.C13.
+- **202.C19 (fixed).** `PTY_READ_QUEUE_CAPACITY` docs: at most 1 MiB (it counts reads); the old
+  queue grew rather than filled; the one-batch measurement was at 64 reads.
+- **202.C20 (fixed).** A non-UTF-8 path was prompted and then always failed on Allow; it is
+  refused at the gate like the platform case.
+- **202.C21 (fixed).** The consumer exit-path tests in `freminal/src/gui/pty.rs` now use the
+  bounded channel, with a Hold-exit test whose sender is parked on a full channel.
+- **202.C22 (orchestrator).** The R202.10 callgrind gate for the bounded channel is run by the
+  orchestrator against `main` before the PR; its result is recorded here when it comes back.
+- **202.C23 (fixed).** The platform refusal of 202.C9 takes the platform as a value, so both
+  cases are tested on every platform.
+- **202.C24 (fixed).** Bool fields and parameters in the consent fuzz harness became enums.
+- **202.C25 (fixed).** Two tests leaked a temp file on a failed assertion; they use drop guards.
+- **202.C26 (no change, explained).** 202.4 moved the kitty clipboard-write reset into
+  `reset_in_flight_transfers`. It was needed: with the reset table's new `image_consent: _`
+  line, `reset()` reaches 101 lines and fails `clippy::too_many_lines` otherwise.
+- **202.C27 (fixed).** A test compared a signal through an `as` cast; it no longer does.
 
 Spec-review findings settled by the rulings, no change: the prompt's "and delete it after
 reading" (R202.9), Escape on the prompt meaning a sticky Deny (R202.5), and the 30 s timeout
