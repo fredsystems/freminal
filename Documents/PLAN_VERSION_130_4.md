@@ -1452,7 +1452,7 @@ Each is run as `cd /home/fred/GitHub/freminal-180 && nix develop . --command …
 
 | #      | Subtask                                                                         | Status      |
 | ------ | ------------------------------------------------------------------------------- | ----------- |
-| 180.0  | Bench baseline and bar-height measurement under both profiles                   | Not started |
+| 180.0  | Bench baseline and bar-height measurement under both profiles                   | Done        |
 | 180.1  | Types: `TabGroupColor`, `TabGroupId`, `TabGroup`, `GroupCollapse`, `Tab::group` | Not started |
 | 180.2  | Group operations on `TabManager`, pure helpers, property tests                  | Not started |
 | 180.3  | Colour resolver and the every-theme contrast test                               | Not started |
@@ -1480,6 +1480,32 @@ Each is run as `cd /home/fred/GitHub/freminal-180 && nix develop . --command …
     temporary live-egui test that is not committed. Record the numbers here, and report them for
     R180.2.
   - Nothing else is committed.
+  - **Done (2026-12-22).** The binaries are frozen copies of this branch's base build, so later
+    gates can run the old and new builds alternately. Baseline `before_180`, captured on a quiet
+    machine (PSI below 1, idle at least 91%):
+
+    | ID                                          | Mean      |
+    | ------------------------------------------- | --------- |
+    | `tab_bar/few_tabs/4`                        | 24.71 µs  |
+    | `tab_bar/overflow/40`                       | 46.74 µs  |
+    | `tab_bar/long_titles/8`                     | 44.25 µs  |
+    | `tab_bar/mid_drag/8`                        | 43.08 µs  |
+    | `build_visuals/normal_display/modern`       | 772.5 ns  |
+    | `build_visuals/normal_display/retro`        | 766.1 ns  |
+    | `damage_decision/stage_chrome_steady_frame` | 118.6 ns  |
+    | `chrome/construct_4tabs_3borders`           | 11.31 µs  |
+    | `chrome/tessellate`                         | 8.03 µs   |
+
+    Bar height, measured on the real `show_tab_bar` in a default top panel with the profile's
+    visuals and spacing:
+
+    - `Modern`: 35 pt. That is the tab (a 20 pt content row from `interact_size.y`, 4 pt frame
+      margin top and bottom, a 1 pt stroke top and bottom = 30 pt), plus the panel's 2 pt top and
+      bottom margin, plus 1 pt.
+    - `Retro`: 37 pt (stroke 1.5).
+    - The 13 pt label is 15 pt tall, so 15 pt of the bar is text and 20 pt is space.
+    - Q180.2's change (frame margin 4 → 2, panel vertical margin 2 → 0) gives a 27 pt `Modern`
+      bar, 8 pt shorter. Reported for R180.2.
 - **180.1 — Types.**
   - Scope: new `freminal-common/src/tab_group.rs`, `freminal-common/src/lib.rs`, new
     `freminal/src/gui/tab_groups.rs`, `freminal/src/gui/mod.rs`, `freminal/src/gui/tabs.rs`.
