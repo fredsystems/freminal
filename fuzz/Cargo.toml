@@ -75,6 +75,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "sgr_attributes"
+path = "fuzz_targets/sgr_attributes.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "frec_parse"
 path = "fuzz_targets/frec_parse.rs"
 test = false

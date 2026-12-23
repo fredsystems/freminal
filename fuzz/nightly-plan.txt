@@ -21,7 +21,7 @@
 # edges on the first night with the newest code, and is the slowest per input.
 # Still the largest entry, trimmed to make room for the session targets, which
 # reach the protocols it cannot (their capabilities are closed here).
-terminal_state 34
+terminal_state 33
 # The host-media paths of terminal_state, against a private fixture. Trimmed
 # for the file-transfer session target, which shares its fixture model.
 terminal_state_host_media 6
@@ -43,6 +43,12 @@ file_transfer_session 6
 # below gave up four between them, being the lowest-risk targets with the
 # slowest growth.
 multicell_ops 4
+# The packed cell attribute word (weight, blink, every SGR decoration) against
+# an independent per-field model, through the real handler, scrollback
+# compaction and the row byte encoding. Direct data-model target, so fast and
+# small: one minute, taken from terminal_state, which reaches SGR only through
+# whatever else its streams do.
+sgr_attributes 1
 # Local-file parsers: slow, steady growth and low risk (their input is a file
 # the user loads, not terminal output), so a modest top-up each; trimmed to pay
 # for the session target and again for the multicell target.

@@ -3277,12 +3277,34 @@ gates run against the previous subtask's commit.
   site, no decoration code runs there; a per-row flag cost more), `instanced_fg` -0.04 %,
   `render_sgr_decorations` +0.54 % (`push_ellipse`). Text-sizing blocks: R200.13, 200.C3.
 - **200.6 Stress marking.** Per R200.9.
+  **Done (2026-12-23).** One dot per character (centred across a wide character), diameter
+  `max(2 * stroke, 2)` clamped to a quarter of the box and the character width, a square under
+  3 px and otherwise a filled disc from the ellipse span builder; top one stroke below the box
+  top, or one pixel below a double overline's second line (shared `double_line_tops` with the
+  double underline). Admitted by the single `has_line_decorations` mask; `has_stress_marking`
+  routes to an out-of-line helper. Damage: no new trigger. Callgrind against 200.5:
+  `instanced_bg*` +0.00 %, `instanced_fg` +0.04 %, `render_sgr_decorations` +0.01 % (its corpus
+  has SGR 64).
 - **200.7 Terminfo.** `Smol` in `res/freminal.ti`, the XTGETTCAP arm, `cargo xtask terminfo`.
   **Done (2026-12-23).** `Smol=\E[53m` in the user-defined section with a header note, the
   `lookup_termcap` arm and `xtgettcap_known_capability_smol`; the table-of-truth test covers it
   with no exception entry; tree and tar regenerated (`infocmp -x` shows `Smol=\E[53m`). The
   `docs/vt` XTGETTCAP and SGR 53/55 entries are updated in 200.9.
 - **200.8 Fuzzing.** Dictionary tokens and seeds; the packed-word oracle.
+  **Done (2026-12-23).** New direct target `sgr_attributes` (neither byte-stream target can
+  assert per-field state after each code): each input byte is one step (a code from a 52-entry
+  table of the new codes, a neighbour of each that nothing reads, 0, or a `4:n` style) through
+  the real `handle_sgr`; after every step an independent per-field model
+  (`test_support::sgr_model`, behind `test-utils`) is compared field by field and as a whole
+  packed word; cells written while attributes change must survive eviction, idle
+  compaction/compression and the `CompactRow` byte encoding; every 8 steps a DECRQSS report is
+  replayed into a fresh handler and must reproduce attributes and colours (nothing the model
+  tracks is excluded; named underline colours are not stepped). The same model drives
+  `tests/sgr_packed_word.rs` under `cargo xtask test`. Mutation checks (54 also clearing the
+  overline; DECRQSS reporting 73 for 74) are caught. Dictionary tokens for 51/52/54/60-65/73-75
+  and three combined forms; 5 seeds for the target and 2 for `terminal_state` (scroll into
+  history; DECSC/DECRC and DECRQSS). Nightly: `sgr_attributes 1`, taken from `terminal_state`
+  (34 -> 33). About 970 exec/s with the report check; no findings in 120 s + 60 s.
 - **200.9 Documentation.** `docs/vt/sequences/sgr/` entries 51–55, 60–65, 73–75 to `done`,
   concept page if the geometry needs one, `DESIGN_DECISIONS.md` entry, changelog fragment.
 - **200.10 Reviews.** Spec-conformance review and adversarial review; findings fixed or
@@ -3308,6 +3330,17 @@ gates run against the previous subtask's commit.
   encircled block draws a single ellipse per character, a stressed block has one dot per
   character above its top row; `n:d` blocks too. Scheduled: this task, after 200.6, before
   200.10.
+  **Fixed (2026-12-23), with 200.6.** `BlockLayout` (shared by `BlockFrame::new` and a new
+  `BlockDecorationGeometry`, so `BlockFrame::new` keeps its two callers and stays inlined into
+  the superscript/subscript path) gives the block box and each character's box; framed blocks
+  draw one rectangle clipped per row, encircled blocks one ellipse per character clipped per
+  row, stressed blocks one dot per character at the block's scale on the top row. Every run of
+  a block draws its characters' rings and dots (a block split across faces is still marked
+  whole); only frames and lines keep the owns-no-columns rule. One-row blocks on DECDWL and
+  DECDHL rows follow the row's scale and clip like their glyphs. Damage: placing a block marks
+  all its rows dirty, so they re-epoch together. Callgrind against 200.6:
+  `instanced_bg_decorated` +0.37 % (block routing and the double-overline check in
+  `push_run_decorations`), others within +0.01 %.
 
 ---
 

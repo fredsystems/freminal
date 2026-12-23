@@ -11,6 +11,7 @@ pub mod file_transfer_session;
 pub mod host_media;
 pub mod kitty_clipboard_session;
 pub mod multicell_ops;
+pub mod sgr_attributes;
 pub mod string_caps;
 #[cfg(test)]
 mod string_caps_osc52;
