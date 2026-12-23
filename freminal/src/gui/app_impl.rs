@@ -1586,6 +1586,12 @@ impl freminal_windowing::App for FreminalGui {
         }
     }
 
+    /// Finish the recordings: on macOS Cmd+Q the process ends in `exit()` after this
+    /// notification, so nothing after the event loop's `run` would get to.
+    fn on_exiting(&mut self) {
+        crate::recording_exit::finish_recordings_once(&self.recording_swap);
+    }
+
     /// Override the GL framebuffer clear color.
     ///
     /// When `background_opacity < 1.0` the viewport was created with

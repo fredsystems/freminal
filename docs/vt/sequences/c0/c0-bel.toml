@@ -3,9 +3,39 @@ mnemonic = "BEL"
 name = "Bell"
 syntax = "BEL (0x07)"
 status = "done"
-summary = "Rings the bell: a tab-bar flash, and an audible beep if enabled."
-internal_notes = """Emits `TerminalOutput::Bell` (`ansi.rs:511-515`); visual
-tab-bar flash plus optional audible beep (Task 41)."""
+summary = "Rings the bell: a flash over the pane and a bell mark on its tab, a beep, or both, as the bell setting chooses."
+description = """
+What happens depends on `mode` in the `[bell]` config section. `visual` (the
+default) flashes the pane that rang, `audio` plays the system beep, `both` does
+both, and `none` ignores the bell.
+
+The flash is a translucent overlay on the pane's text area. While the window is
+focused it fades out over about 150 ms. While the window is unfocused it stays,
+faintly, until the window is focused again. It is white unless a program has set
+a color with OSC 21 `visual_bell`, in which case the flash is tinted with that
+color. A tab that is not the one in view shows a bell mark on its label until
+you switch to it. A visual or audible bell in an unfocused window also asks the
+desktop for attention, such as a taskbar flash.
+
+The beep is best effort. On Linux freminal writes the bell character to its own
+standard error, so you hear it only when freminal was started from a terminal;
+macOS plays the system alert sound and Windows plays the default system sound.
+Nothing flashes or marks the tab in `audio` mode, and nothing beeps in `visual`
+mode. With `on_command_finished = true` in `[bell]`, a finished command (OSC 133
+`D`) rings the bell the same way.
+"""
+internal_notes = """
+`TerminalOutput::Bell` (C0 handler in `ansi.rs`) becomes
+`WindowManipulation::Bell` in `terminal_handler/mod.rs`. `gui/rendering.rs`
+(`handle_window_manipulation`) sets the pane's `bell_active` (the tab mark,
+cleared when the tab is switched to) and `view_state.bell_since` for the visual
+modes, calls `gui/platform.rs` `system_beep` for the audio modes, and requests
+user attention when the window is unfocused. `paint_bell_flash` in
+`gui/terminal/widget.rs` draws the overlay (`BELL_FLASH_DURATION`,
+`BELL_FLASH_MAX_ALPHA`, `BELL_PERSISTENT_ALPHA`) and clears `bell_since`;
+`bell_overlay_color` applies the OSC 21 `visual_bell` setting from the snapshot.
+The command-finished path is in `gui/frame_drain.rs`.
+"""
 
 [[reference]]
 source = "ecma-48"

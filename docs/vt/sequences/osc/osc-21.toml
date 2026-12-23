@@ -1,20 +1,91 @@
 family = "osc"
 name = "Kitty Color Control"
 syntax = "OSC 21 ; key = value ; … ST"
-status = "missing"
-summary = "Not implemented: setting or querying a named color by key has no effect."
+status = "partial"
+summary = "Sets, resets and queries named colors and palette entries in one sequence; the transparent background colors are not supported yet."
 concepts = ["osc-parsing"]
 description = '''
-Kitty's extended color-control protocol: a list of `key=value` pairs naming a
-color slot (including ones freminal has no override for yet, such as
-`cursor_text` and `visual_bell`) and a `?` query form. A request is currently
-silently consumed.
+Kitty's color-control protocol: one sequence carries any number of
+`key=value` fields, applied in order. A key is a palette index from 0 to 255
+or one of `foreground`, `background`, `selection_background`,
+`selection_foreground`, `cursor`, `cursor_text` and `visual_bell`.
+
+- `key=<color>` sets the color. Any color spec the other color sequences take
+  works, and a trailing `@alpha` is accepted and ignored.
+- A bare `key`, with no `=`, restores the default.
+- An empty `key=` makes the slot dynamic. It is ignored for `foreground`,
+  `background` and palette entries, which have no dynamic form.
+- `key=?` queries the color.
+
+A palette key may be written with leading zeros (`007` is entry 7); the reply
+repeats the key exactly as it was sent.
+
+A dynamic slot follows the screen: a dynamic `selection_background` is the
+cell's own text color and a dynamic `selection_foreground` is the cell's own
+background color (reverse video when both are dynamic; a color you set stays
+that color whatever the cell, and a default is the theme color), the cursor takes the color of the text under it, and the text
+under the cursor takes the color of the cell's background. A dynamic
+`visual_bell` keeps the usual flash, as the default does; only a color you set
+tints it. `cursor_text` and `visual_bell` have no color by default, so the text
+under the cursor keeps its own color and the bell flashes as it always has.
+
+The text under the cursor is recolored only while the cursor is a focused,
+visible, solid block. A bar or underline cursor, an unfocused (hollow) cursor,
+the off phase of a blinking cursor, a hidden cursor, a cursor scrolled out of
+view, and a cursor over text scaled by the text-sizing protocol leave the text
+as it is.
+
+A sequence that holds at least one query or unknown key gets one reply,
+`OSC 21 ; key=value ; … ST`, with the fields in request order. Colors are
+reported as 8-bit `rgb:rr/gg/bb`. A slot with no single color (dynamic, or
+`cursor_text` and `visual_bell` at their defaults) is reported as `key=` with
+nothing after it. A key freminal does not know is reported as
+`unknown=<name in unpadded base64>`, never echoed back as typed. That includes
+`transparent_background_color1` to `transparent_background_color7`, which
+freminal does not support yet, and kitty's own window-chrome keys.
+
+A sequence is limited to 16 KiB and 512 fields; the rest is dropped. A request
+that carries neither a query nor an unknown key sends no reply. The colors
+saved by the color stack include the ones set here.
 '''
 internal_notes = '''
-Falls into `OscTarget::Unknown` (freminal-common/src/buffer_states/osc.rs:194)
-and is warn-logged by `warn_unknown_osc`
-(freminal-terminal-emulator/src/ansi_components/osc.rs:660). Also owns
-`@alpha` (not accepted by the color-spec parser).
+Parsing: `ansi_components/osc_color_control.rs` (field split, key and value
+parse, `MAX_COLOR_CONTROL_FIELDS`), producing `AnsiOscType::ColorControl`
+(`freminal-common/src/buffer_states/osc_color_control.rs`; a palette key keeps
+its count of leading zeros in `PaletteKey` so the reply can echo it); the 16 KiB cap is
+`OscLimit::ColorControl`. `transparent_background_colorN` parses as an unknown
+key until the opacity rendering exists. A palette key set to the empty value is
+dropped by the parser (kitty resets 0-15 and stores a null for 16-255). The
+alpha suffix goes through `parse_color_spec_ignoring_alpha`; the shared
+`parse_color_spec` still rejects `@` for OSC 4 and 10-19.
+
+Handling: `terminal_handler/color_control.rs` (`handle_osc_color_control`,
+`cursor_cell_foreground`), state in `terminal_handler/color_state.rs`
+(`set_setting`, effective-change invalidation). The reply goes through
+`write_osc_response`, so it is ST-terminated and S8C1T-aware, and it is written
+in stream order before a following DA1.
+
+Rendering: `cursor_text` and the dynamic cursor are drawn in
+`freminal/src/gui/renderer/vertex.rs`; the selection reverse video is
+`CellRelativeColor` in `freminal-common/src/colors/cell_relative.rs`; the bell
+tint is `bell_overlay_color` in `freminal/src/gui/terminal/widget.rs`; image
+palette indices 250-253 follow the settings in
+`freminal/src/gui/renderer/image_palette.rs`. Index 253 is the default
+background whether `cursor_text` is unset or dynamic: unset it has no single
+colour (`cursor_text=?` answers empty), and an image has no cell to read.
+
+Cursor-text recolour conditions are `main_cursor_text_recolour` in
+`freminal/src/gui/terminal/frame_dirty.rs`. A dynamic `visual_bell` is the same
+as the default (`bell_overlay_color`).
+
+Differences from kitty: the empty palette value is ignored; a dynamic
+`visual_bell` keeps the usual flash where kitty chooses a colour from the
+screen colours; `url_color`,
+scrollbar and tab-bar keys answer `unknown=`; OSC 12 on a dynamic cursor
+answers the colour shown on the cursor cell, and OSC 17/19 on a dynamic
+selection answer the theme colour (kitty answers black); `foreground=` and
+`background=` (empty) are ignored because the spec marks dynamic "not
+applicable". Full list in `Documents/KITTY_PROTOCOL_REFERENCE.md`.
 '''
 
 [[reference]]

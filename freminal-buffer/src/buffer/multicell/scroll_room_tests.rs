@@ -16,6 +16,7 @@ use super::{
     tests::{block, scaled},
 };
 use crate::{
+    buffer::WrapState,
     cell::Cell,
     row::{LineWidth, RowJoin, RowOrigin},
 };
@@ -107,7 +108,7 @@ fn a_full_screen_region_confined_to_margins_refuses_a_block_that_would_land_on_a
 struct Snapshot {
     rows: Vec<(Vec<Cell>, LineWidth, RowOrigin, RowJoin)>,
     cursor: (usize, usize),
-    pending_wrap_column: Option<usize>,
+    wrap: WrapState,
 }
 
 fn snapshot(buf: &Buffer) -> Snapshot {
@@ -118,7 +119,7 @@ fn snapshot(buf: &Buffer) -> Snapshot {
             .map(|row| (row.cells().to_vec(), row.line_width, row.origin, row.join))
             .collect(),
         cursor: (buf.cursor.pos.x, buf.cursor.pos.y),
-        pending_wrap_column: buf.pending_wrap_column(buf.cursor.pos.y, buf.cursor.pos.x),
+        wrap: buf.wrap_state(),
     }
 }
 
@@ -155,7 +156,11 @@ fn pending_wrap_at_right_margin(
 fn a_block_refused_after_a_margin_confined_wrap_leaves_the_screen_as_it_was() {
     let mut buf = pending_wrap_at_right_margin(None, 4, LineWidth::DoubleWidth, 5);
     let before = snapshot(&buf);
-    assert_eq!(before.pending_wrap_column, Some(15), "a pending wrap");
+    assert_eq!(
+        (before.cursor.0, before.wrap),
+        (15, WrapState::Pending),
+        "a pending wrap"
+    );
 
     buf.insert_multicells(scaled(2), &[block(b'b', 1)], Irm::Replace);
 
@@ -181,7 +186,11 @@ fn the_same_wrapping_block_is_placed_when_the_row_above_is_normal() {
 fn a_block_refused_after_a_margin_confined_wrap_in_a_partial_region_leaves_the_screen_as_it_was() {
     let mut buf = pending_wrap_at_right_margin(Some((2, 5)), 3, LineWidth::DoubleWidth, 4);
     let before = snapshot(&buf);
-    assert_eq!(before.pending_wrap_column, Some(15), "a pending wrap");
+    assert_eq!(
+        (before.cursor.0, before.wrap),
+        (15, WrapState::Pending),
+        "a pending wrap"
+    );
 
     buf.insert_multicells(scaled(2), &[block(b'b', 1)], Irm::Replace);
 
@@ -204,7 +213,11 @@ fn a_block_whose_wrap_lands_one_row_above_a_double_width_row_is_refused_untouche
     buf.set_cursor_pos(Some(19), Some(2));
     buf.insert_text(&[TChar::Ascii(b'x')]);
     let before = snapshot(&buf);
-    assert_eq!(before.pending_wrap_column, Some(19), "a pending wrap");
+    assert_eq!(
+        (before.cursor.0, before.wrap),
+        (19, WrapState::Pending),
+        "a pending wrap"
+    );
 
     buf.insert_multicells(scaled(2), &[block(b'b', 1)], Irm::Replace);
 

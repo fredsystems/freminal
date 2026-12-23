@@ -58,7 +58,7 @@ use super::{
     is_cell_highlighted, text_override_in,
 };
 use crate::gui::atlas::{AtlasEntry, GlyphAtlas, GlyphKey};
-use crate::gui::colors::selection_fg_f;
+use crate::gui::colors::selection_text_f;
 use crate::gui::font_manager::FontManager;
 use crate::gui::shaping::{
     ShapedBlock, ShapedGlyph, ShapedLine, ShapedRun, fit_shrink, scale_factor,
@@ -358,7 +358,9 @@ fn emit_block_row(
             style.opts.selected_blocks,
         ) =>
         {
-            selection_fg_f(style.colors)
+            selection_text_f(style.colors, normal_fg, || {
+                cell_effective_bg_undimmed(&run.colors, style.opts.screen_inversion, style.colors)
+            })
         }
         None => normal_fg,
     };

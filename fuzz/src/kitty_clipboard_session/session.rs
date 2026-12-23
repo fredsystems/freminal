@@ -675,7 +675,7 @@ impl Session {
 
 #[cfg(test)]
 mod tests {
-    use super::super::ops::{CancelByte, decode_input, decode_ops};
+    use super::super::ops::{CancelByte, DATA_MARKER, decode_input, decode_ops};
     use super::super::ops::{MimeShape, MimeSpec, TagShape, TagSpec};
     use super::super::packets::WireStatus;
     use super::super::test_support::{noise, plain, plain_text, read_spec, write_spec};
@@ -767,6 +767,60 @@ mod tests {
         ]);
         assert_eq!(session.verify(), Ok(()));
         assert_eq!(session.ledger().mode_replies, vec![1, 2]);
+    }
+
+    /// Raw bytes that spell the data marker once the terminal has dropped
+    /// controls from a string body, or decoded a hex name, are not payload.
+    fn assert_raw_spells_no_payload(raw: &[u8]) {
+        let session = run(&[Op::Raw(raw.to_vec())]);
+        assert_eq!(session.verify(), Ok(()), "{raw:?}");
+    }
+
+    fn hex_text(text: &[u8]) -> String {
+        text.iter()
+            .flat_map(|byte| [byte >> 4, byte & 0x0f])
+            .filter_map(|nibble| char::from_digit(u32::from(nibble), 16))
+            .collect()
+    }
+
+    #[test]
+    fn controls_inside_an_osc_title_do_not_make_raw_bytes_spell_a_marker() {
+        let hex = hex_text(DATA_MARKER);
+        let (head, tail) = hex.split_at(4);
+        assert_raw_spells_no_payload(
+            &[
+                b"\x1b]2;".as_slice(),
+                head.as_bytes(),
+                b"\x01",
+                tail.as_bytes(),
+                b"\x07",
+            ]
+            .concat(),
+        );
+    }
+
+    #[test]
+    fn controls_inside_a_notification_title_do_not_make_raw_bytes_spell_a_marker() {
+        assert_raw_spells_no_payload(b"\x1b]777;notify;FUZZ-DA\x01TA-7f3a;b\x07");
+    }
+
+    #[test]
+    fn an_uppercase_hex_name_in_xtgettcap_does_not_make_raw_bytes_spell_a_marker() {
+        let hex = hex_text(DATA_MARKER).to_ascii_uppercase();
+        assert_raw_spells_no_payload(&[b"\x1bP+q".as_slice(), hex.as_bytes(), b"\x1b\\"].concat());
+    }
+
+    #[test]
+    fn the_hex_of_a_hex_spelling_in_xtgettcap_does_not_make_raw_bytes_spell_a_marker() {
+        let inner = hex_text(DATA_MARKER);
+        for hex in [
+            hex_text(inner.as_bytes()),
+            hex_text(inner.as_bytes()).to_ascii_uppercase(),
+        ] {
+            assert_raw_spells_no_payload(
+                &[b"\x1bP+q".as_slice(), hex.as_bytes(), b"\x1b\\"].concat(),
+            );
+        }
     }
 
     #[test]

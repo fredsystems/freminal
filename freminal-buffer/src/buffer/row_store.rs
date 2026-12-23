@@ -37,8 +37,11 @@
 //! of rows removed, so a surviving row's number never changes; anything that
 //! must keep pointing at a row across eviction stores its [`RowNumber`] and
 //! converts back with [`RowStore::index_of`]. A number is never re-issued after
-//! front eviction (a trailing [`RowStore::pop`] does re-issue the popped row's
-//! number: that row was never durable content, only blank screen padding).
+//! front eviction. A trailing [`RowStore::pop`] (or [`RowStore::remove_rows`]
+//! with nothing below the range) does re-issue the removed rows' numbers, and
+//! [`RowStore::insert_rows`] / [`RowStore::remove_rows`] in the middle shift
+//! the numbers of every row after the point; the caller records the remap
+//! for each of those, since the store itself only does the table surgery.
 //!
 //! # Moving-head storage and O(evicted) eviction
 //!
@@ -457,8 +460,12 @@ impl RowStore {
     /// Remove and return the bottom row together with its cache entry and
     /// block reference (both discarded).
     ///
+    /// Popping a row re-issues its number to the next push, so every caller
+    /// records a remap covering the popped rows: anything that named one of
+    /// them must be translated, not left to alias the row pushed next.
+    ///
     /// The caller is responsible for any bookkeeping keyed on a discarded
-    /// block reference; the rows popped today are blank padding that is never
+    /// block reference; the rows popped are window rows, which are never
     /// compressed.
     pub(in crate::buffer) fn pop(&mut self) -> Option<Row> {
         if self.is_empty() {
@@ -473,6 +480,97 @@ impl RowStore {
         );
         self.reset_if_drained();
         Some(row)
+    }
+
+    /// Insert `rows` before live index `at`, each with an empty cache entry
+    /// and no block reference. `at == len()` appends.
+    ///
+    /// The three tables are spliced at the same physical position, so they
+    /// stay in lockstep; `head`, `base`, the spare cell vector and the block
+    /// tally are untouched. The numbers of the rows from `at` onwards grow by
+    /// the count inserted, and the inserted rows take the numbers starting at
+    /// `number_of(at)`: the caller records the remap for that shift.
+    ///
+    /// An `at` past the end is a caller bug; it asserts in debug builds and is
+    /// clamped to the end in release builds rather than panicking.
+    pub(in crate::buffer) fn insert_rows(
+        &mut self,
+        at: usize,
+        rows: impl IntoIterator<Item = Row>,
+    ) {
+        debug_assert!(at <= self.len(), "insert_rows past the end of the store");
+        let physical = self.head + at.min(self.len());
+        let rows: Vec<Row> = rows.into_iter().collect();
+        let count = rows.len();
+        self.rows.splice(physical..physical, rows);
+        self.cache
+            .splice(physical..physical, (0..count).map(|_| None));
+        self.blocks
+            .splice(physical..physical, (0..count).map(|_| None));
+    }
+
+    /// Remove the live rows `[at, at + count)` (clamped to the rows stored)
+    /// from all three tables and drop them.
+    ///
+    /// `head`, `base` and the spare are untouched. The numbers of the rows
+    /// after the removed range fall by the number removed; when nothing lies
+    /// below, the removed numbers are issued again by later pushes, exactly as
+    /// after [`Self::pop`]. The caller records the remap for either case.
+    ///
+    /// A removed row that still references a compressed block settles that
+    /// reference the way [`Self::evict_front`] does: `release_block_rows` is
+    /// called once per run of consecutive removed rows of the same block, so
+    /// the caller keeps the block's live-row count right (and frees the block
+    /// at zero). The rows a caller removes are normally window rows, which
+    /// are never compressed, so the callback is normally not called. If no
+    /// live row remains afterwards the all-dead tables are discarded, as after
+    /// [`Self::pop`] and eviction.
+    pub(in crate::buffer) fn remove_rows(
+        &mut self,
+        at: usize,
+        count: usize,
+        mut release_block_rows: impl FnMut(BlockId, u32),
+    ) {
+        let start = at.min(self.len());
+        let end = start.saturating_add(count).min(self.len());
+        if start == end {
+            return;
+        }
+        let range = self.head + start..self.head + end;
+
+        let mut run: Option<(BlockId, u32)> = None;
+        #[cfg(debug_assertions)]
+        let mut refs_dropped = 0usize;
+        for block_ref in self.blocks[range.clone()].iter().flatten() {
+            #[cfg(debug_assertions)]
+            {
+                refs_dropped += 1;
+            }
+            let id = block_ref.block_id();
+            run = match run {
+                Some((run_id, run_count)) if run_id == id => {
+                    Some((run_id, run_count.saturating_add(1)))
+                }
+                Some((run_id, run_count)) => {
+                    release_block_rows(run_id, run_count);
+                    Some((id, 1))
+                }
+                None => Some((id, 1)),
+            };
+        }
+        if let Some((run_id, run_count)) = run {
+            release_block_rows(run_id, run_count);
+        }
+        #[cfg(debug_assertions)]
+        {
+            self.block_tally.sub_refs(refs_dropped);
+            self.block_tally.sub_live(refs_dropped);
+        }
+
+        self.rows.drain(range.clone());
+        self.cache.drain(range.clone());
+        self.blocks.drain(range);
+        self.reset_if_drained();
     }
 
     /// Remove the first `n` rows (clamped to the number stored) along with
@@ -1844,6 +1942,300 @@ mod tests {
         let mut store = full_store(2);
         let _ = store.pop();
     }
+    // ── Middle insert and remove ──────────────────────────
+
+    /// Each live row as `(row marker, cache entry length, block id)`.
+    type Layout = Vec<(usize, Option<usize>, Option<BlockId>)>;
+
+    fn layout(store: &RowStore) -> Layout {
+        assert_lockstep(store);
+        (0..store.len())
+            .map(|i| {
+                (
+                    marker_of(&store[i]),
+                    store.cache()[i].as_ref().map(|e| e.bytes.len()),
+                    ref_marker(store.block_map()[i]),
+                )
+            })
+            .collect()
+    }
+
+    /// What `full_store` gave the original row `m`.
+    fn original(m: usize) -> (usize, Option<usize>, Option<BlockId>) {
+        (
+            m,
+            Some(m + 1),
+            Some(BlockId::new(u32::try_from(m).unwrap())),
+        )
+    }
+
+    /// What an inserted row looks like: no cache entry, no block reference.
+    const fn inserted(m: usize) -> (usize, Option<usize>, Option<BlockId>) {
+        (m, None, None)
+    }
+
+    /// Drop the block references of live rows `range`, as a window row has
+    /// none, and bring the tally in line.
+    fn clear_refs(store: &mut RowStore, range: std::ops::Range<usize>) {
+        for r in &mut store.block_map_mut()[range] {
+            *r = None;
+        }
+        #[cfg(debug_assertions)]
+        retally(store);
+    }
+
+    #[test]
+    fn insert_rows_at_the_start_shifts_everything_down() {
+        let mut store = full_store(3);
+        store.insert_rows(0, [marked_row(100), marked_row(101)]);
+        assert_eq!(
+            layout(&store),
+            vec![
+                inserted(100),
+                inserted(101),
+                original(0),
+                original(1),
+                original(2)
+            ]
+        );
+        assert_eq!(store.next_number(), RowNumber::new(5));
+        assert_eq!(store.index_of(RowNumber::new(2)), Some(2));
+    }
+
+    #[test]
+    fn insert_rows_in_the_middle_moves_the_side_tables_with_their_rows() {
+        let mut store = full_store(4);
+        store.insert_rows(2, [marked_row(100)]);
+        assert_eq!(
+            layout(&store),
+            vec![
+                original(0),
+                original(1),
+                inserted(100),
+                original(2),
+                original(3)
+            ]
+        );
+        assert_eq!(store.number_of(2), RowNumber::new(2));
+        assert_eq!(store.index_of(RowNumber::new(4)), Some(4));
+        assert_eq!(store.next_number(), RowNumber::new(5));
+    }
+
+    #[test]
+    fn insert_rows_at_the_end_appends() {
+        let mut store = full_store(2);
+        store.insert_rows(2, [marked_row(100), marked_row(101)]);
+        assert_eq!(
+            layout(&store),
+            vec![original(0), original(1), inserted(100), inserted(101)]
+        );
+        assert_eq!(store.next_number(), RowNumber::new(4));
+    }
+
+    #[test]
+    fn insert_rows_of_nothing_changes_nothing() {
+        let mut store = full_store(3);
+        store.insert_rows(1, std::iter::empty());
+        assert_eq!(layout(&store), vec![original(0), original(1), original(2)]);
+    }
+
+    #[test]
+    fn insert_rows_into_an_empty_store() {
+        let mut store = RowStore::default();
+        store.insert_rows(0, [marked_row(7)]);
+        assert_eq!(layout(&store), vec![inserted(7)]);
+    }
+
+    #[test]
+    fn insert_rows_is_live_relative_after_the_head_moves() {
+        let mut store = full_store(6);
+        let _ = evict(&mut store, 2);
+        store.insert_rows(1, [marked_row(100)]);
+        assert_eq!(
+            layout(&store),
+            vec![
+                original(2),
+                inserted(100),
+                original(3),
+                original(4),
+                original(5)
+            ]
+        );
+        assert_eq!(store.dead_slots(), 2, "head is untouched");
+        assert_eq!(store.base(), RowNumber::new(2), "base is untouched");
+        assert_eq!(store.index_of(RowNumber::new(3)), Some(1));
+        assert_eq!(store.index_of(RowNumber::new(4)), Some(2));
+        assert_eq!(store.next_number(), RowNumber::new(7));
+        // The dead prefix is still dead.
+        assert_eq!(store.rows[1].max_width(), 0);
+        assert!(store.cache[1].is_none() && store.blocks[1].is_none());
+    }
+
+    #[test]
+    fn insert_rows_leaves_the_spare_alone() {
+        let mut store = store_with_a_spare();
+        let kept = store.spare_heap_bytes();
+        store.insert_rows(0, [marked_row(100)]);
+        assert_eq!(store.spare_heap_bytes(), kept);
+    }
+
+    #[test]
+    fn remove_rows_at_the_start() {
+        let mut store = full_store(5);
+        clear_refs(&mut store, 0..2);
+        store.remove_rows(0, 2, |_, _| {});
+        assert_eq!(layout(&store), vec![original(2), original(3), original(4)]);
+        assert_eq!(store.base(), RowNumber::ZERO);
+        assert_eq!(
+            store.index_of(RowNumber::new(2)),
+            Some(2),
+            "number 2 now names the row that was at index 4"
+        );
+        assert_eq!(store.index_of(RowNumber::new(3)), None, "past the end");
+        assert_eq!(store.next_number(), RowNumber::new(3));
+    }
+
+    #[test]
+    fn remove_rows_in_the_middle_moves_the_side_tables_with_their_rows() {
+        let mut store = full_store(6);
+        clear_refs(&mut store, 2..4);
+        store.remove_rows(2, 2, |_, _| {});
+        assert_eq!(
+            layout(&store),
+            vec![original(0), original(1), original(4), original(5)]
+        );
+        assert_eq!(store.number_of(2), RowNumber::new(2));
+        assert_eq!(store.next_number(), RowNumber::new(4));
+        assert_eq!(store.index_of(RowNumber::new(3)), Some(3));
+    }
+
+    #[test]
+    fn remove_rows_at_the_end_reissues_the_numbers() {
+        let mut store = full_store(4);
+        clear_refs(&mut store, 2..4);
+        store.remove_rows(2, 2, |_, _| {});
+        assert_eq!(layout(&store), vec![original(0), original(1)]);
+        assert_eq!(store.next_number(), RowNumber::new(2));
+        store.push(marked_row(9));
+        assert_eq!(store.number_of(2), RowNumber::new(2), "numbers re-issued");
+    }
+
+    #[test]
+    fn remove_rows_clamps_a_count_past_the_end() {
+        let mut store = full_store(4);
+        clear_refs(&mut store, 1..4);
+        store.remove_rows(1, 100, |_, _| {});
+        assert_eq!(layout(&store), vec![original(0)]);
+        store.remove_rows(usize::MAX, usize::MAX, |_, _| {});
+        store.remove_rows(5, 1, |_, _| {});
+        assert_eq!(layout(&store), vec![original(0)], "past the end is a no-op");
+    }
+
+    #[test]
+    fn remove_rows_of_zero_is_a_no_op() {
+        let mut store = full_store(3);
+        store.remove_rows(1, 0, |_, _| {});
+        assert_eq!(layout(&store), vec![original(0), original(1), original(2)]);
+    }
+
+    #[test]
+    fn remove_rows_is_live_relative_after_the_head_moves() {
+        let mut store = full_store(8);
+        let _ = evict(&mut store, 3);
+        clear_refs(&mut store, 1..3);
+        store.remove_rows(1, 2, |_, _| {});
+        assert_eq!(layout(&store), vec![original(3), original(6), original(7)]);
+        assert_eq!(store.dead_slots(), 3, "head is untouched");
+        assert_eq!(store.base(), RowNumber::new(3), "base is untouched");
+        assert_eq!(store.index_of(RowNumber::new(5)), Some(2));
+        assert_eq!(store.index_of(RowNumber::new(6)), None, "past the end");
+        assert_eq!(store.next_number(), RowNumber::new(6));
+        // The dead prefix is still dead.
+        assert!(store.rows[..3].iter().all(|r| r.max_width() == 0));
+    }
+
+    #[test]
+    fn remove_rows_of_everything_leaves_an_empty_consistent_store() {
+        let mut store = full_store(5);
+        let _ = evict(&mut store, 2);
+        clear_refs(&mut store, 0..3);
+        store.remove_rows(0, 3, |_, _| {});
+        assert!(store.is_empty());
+        assert_lockstep(&store);
+        assert_eq!(store.dead_slots(), 0, "the all-dead tables were discarded");
+        assert_eq!(store.rows.len(), 0);
+        assert_eq!(store.cache.len(), 0);
+        assert_eq!(store.blocks.len(), 0);
+        assert_eq!(store.base(), RowNumber::new(2));
+        // Still usable.
+        store.push(marked_row(1));
+        assert_eq!(store.len(), 1);
+        assert_lockstep(&store);
+    }
+
+    #[test]
+    fn insert_then_remove_round_trips() {
+        let mut store = full_store(4);
+        store.insert_rows(1, [marked_row(100), marked_row(101)]);
+        store.remove_rows(1, 2, |_, _| {});
+        assert_eq!(
+            layout(&store),
+            (0..4).map(original).collect::<Layout>(),
+            "the original rows and their entries are back"
+        );
+        assert_eq!(store.next_number(), RowNumber::new(4));
+    }
+
+    #[test]
+    fn remove_rows_releases_the_block_references_of_the_rows_it_removes() {
+        let mut store = full_store(6);
+        // Rows 1-2 reference block 7, row 3 block 9, row 4 block 7 again.
+        for (i, r) in store.block_map_mut().iter_mut().enumerate() {
+            *r = match i {
+                1 | 2 | 4 => Some(marked_ref(7)),
+                3 => Some(marked_ref(9)),
+                _ => None,
+            };
+        }
+        #[cfg(debug_assertions)]
+        retally(&mut store);
+        let mut releases: Vec<(BlockId, u32)> = Vec::new();
+        store.remove_rows(1, 4, |id, count| releases.push((id, count)));
+        assert_eq!(
+            releases,
+            vec![
+                (BlockId::new(7), 2),
+                (BlockId::new(9), 1),
+                (BlockId::new(7), 1)
+            ],
+            "one release per run of consecutive rows of the same block"
+        );
+        assert_lockstep(&store);
+        assert_eq!(store.len(), 2);
+        assert!(store.block_map().iter().all(Option::is_none));
+        // The tally followed the removals, so the next structural change does
+        // not trip over a count the removal left behind.
+        #[cfg(debug_assertions)]
+        assert_eq!(store.block_tally(), BlockTally { refs: 0, live: 0 });
+    }
+
+    #[test]
+    fn remove_rows_does_not_call_the_release_for_rows_without_a_reference() {
+        let mut store = full_store(4);
+        clear_refs(&mut store, 0..4);
+        let mut calls = 0;
+        store.remove_rows(1, 2, |_, _| calls += 1);
+        assert_eq!(calls, 0);
+    }
+
+    #[cfg(debug_assertions)]
+    #[test]
+    #[should_panic(expected = "past the end")]
+    fn insert_rows_past_the_end_trips_the_debug_assertion() {
+        let mut store = full_store(2);
+        store.insert_rows(3, [marked_row(1)]);
+    }
+
     #[cfg(debug_assertions)]
     #[test]
     #[should_panic(expected = "more block references removed than are tallied")]

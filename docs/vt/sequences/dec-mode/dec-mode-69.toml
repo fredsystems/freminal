@@ -11,6 +11,8 @@ and deleting lines move only the cells between the margins. With the margins at
 the full width (the default, or `CSI 1 ; <width> s`) the mode changes nothing
 about scrolling, inserting or deleting lines: whole lines scroll, as with the
 mode off. While the mode is on, a bare `CSI s` is DECSLRM, not save cursor.
+
+Setting or resetting it does not move the cursor and leaves a pending wrap as it is.
 """
 internal_notes = """
 Gates `DECSLRM` (`CSI Pl;Pr s`) (Task 20). Every scroll asks

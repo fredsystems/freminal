@@ -9,6 +9,7 @@ use freminal_common::buffer_states::ftcs::{
     FtcsMarker, MAX_FTCS_ITEMS, PromptKind, is_known_ftcs_marker, is_primary_prompt_start,
     parse_ftcs_params,
 };
+use freminal_common::buffer_states::modes::s8c1t::S8c1t;
 use freminal_common::buffer_states::osc::{AnsiOscToken, AnsiOscType, OscTarget, UrlResponse};
 use freminal_common::buffer_states::program_status::{
     MAX_PROGRAM_STATUS_SEQUENCE_BYTES, PROGRAM_STATUS_FRAMING_BYTES,
@@ -17,6 +18,7 @@ use freminal_common::buffer_states::terminal_output::TerminalOutput;
 use freminal_common::key_value::{KeyValueItem, KeyValueSeparator, tokenize};
 
 use super::osc_clipboard::{MAX_OSC52_WRITE_BYTES, handle_osc_clipboard};
+use super::osc_color_control::handle_osc_color_control;
 use super::osc_colors::{
     handle_osc_dynamic_colors, handle_osc_palette_color, handle_osc_reset_dynamic_color,
     handle_osc_reset_palette,
@@ -113,6 +115,17 @@ pub const MAX_OSC_FILE_TRANSFER_BYTES: usize = 16 * 1024;
 /// packets. A packet over the cap is dropped without being buffered past it.
 pub const MAX_OSC_KITTY_CLIPBOARD_BYTES: usize = 64 * 1024;
 
+/// Maximum size of an OSC sequence whose number is 21 (kitty colour control),
+/// in bytes. Counted exactly like [`MAX_OSC_BYTES`].
+///
+/// A full 256-entry palette set in the long `oklch()` form is about 7 KiB.
+/// 16 KiB leaves room above that without letting one sequence buffer the
+/// 1 MiB default. A sequence over the cap is dropped without being buffered
+/// past it.
+pub const MAX_OSC_COLOR_CONTROL_BYTES: usize = 16 * 1024;
+
+const _: () = assert!(MAX_OSC_PROGRAM_STATUS_BYTES < MAX_OSC_COLOR_CONTROL_BYTES);
+const _: () = assert!(MAX_OSC_COLOR_CONTROL_BYTES <= MAX_OSC_LARGE_BYTES);
 const _: () = assert!(MAX_OSC_PROGRAM_STATUS_BYTES < MAX_OSC_FILE_TRANSFER_BYTES);
 const _: () = assert!(MAX_OSC_FILE_TRANSFER_BYTES < MAX_OSC_KITTY_CLIPBOARD_BYTES);
 const _: () = assert!(MAX_OSC_KITTY_CLIPBOARD_BYTES < MAX_OSC_LARGE_BYTES);
@@ -139,9 +152,11 @@ enum OscLimit {
     KittyFileTransfer,
     /// [`MAX_OSC_KITTY_CLIPBOARD_BYTES`]: the OSC number is 5522.
     KittyClipboard,
+    /// [`MAX_OSC_COLOR_CONTROL_BYTES`]: the OSC number is 21.
+    ColorControl,
     /// The body is already past [`MAX_OSC_PROGRAM_STATUS_BYTES`] and its OSC
     /// number is still unfinished (no `;` yet), but it could still turn out to
-    /// be 52, 66, 1337, 5113, 5522 or 7501. The body is a compact form of the number (see
+    /// be 21, 52, 66, 1337, 5113, 5522 or 7501. The body is a compact form of the number (see
     /// [`canonical_selector`]) and the bytes dropped to make it compact are
     /// counted in `dropped`. The cap is chosen when the number completes.
     Pending,
@@ -164,6 +179,7 @@ impl OscLimit {
             Self::TextSizing => MAX_OSC_TEXT_SIZING_BYTES,
             Self::KittyFileTransfer => MAX_OSC_FILE_TRANSFER_BYTES,
             Self::KittyClipboard => MAX_OSC_KITTY_CLIPBOARD_BYTES,
+            Self::ColorControl => MAX_OSC_COLOR_CONTROL_BYTES,
         }
     }
 
@@ -173,10 +189,11 @@ impl OscLimit {
     fn for_body(params: &[u8]) -> Self {
         // Classify the number exactly as `dispatch_body` does before dispatch
         // (`parse_param_as::<AnsiOscToken>`), so a body is never dispatched as
-        // OSC 52 / 66 / 1337 / 5113 / 5522 / 7501 under a cap meant for another
-        // number (`052`, `+52`).
+        // OSC 21 / 52 / 66 / 1337 / 5113 / 5522 / 7501 under a cap meant for
+        // another number (`052`, `+52`).
         let number = params.split(|b| *b == b';').next().unwrap_or_default();
         match parse_param_as::<AnsiOscToken>(number) {
+            Ok(Some(AnsiOscToken::OscValue(21))) => Self::ColorControl,
             Ok(Some(AnsiOscToken::OscValue(52))) => Self::Clipboard,
             Ok(Some(AnsiOscToken::OscValue(66))) => Self::TextSizing,
             Ok(Some(AnsiOscToken::OscValue(1337))) => Self::Large,
@@ -196,7 +213,7 @@ impl OscLimit {
 /// leading zeros. So the form is the digits without the `+` and without
 /// redundant leading zeros (`0` for zero). `None` when `number` is not `+`
 /// optional and digits, or its value is over `u16::MAX`: it can then never
-/// become 52, 66, 1337, 5113, 5522 or 7501.
+/// become 21, 52, 66, 1337, 5113, 5522 or 7501.
 fn canonical_selector(number: &[u8]) -> Option<Vec<u8>> {
     let digits = number.strip_prefix(b"+").unwrap_or(number);
     if digits.is_empty() || !digits.iter().all(u8::is_ascii_digit) {
@@ -221,7 +238,10 @@ fn canonical_selector(number: &[u8]) -> Option<Vec<u8>> {
 /// transfers, images, and shell-integration marks that carry command lines.
 /// None of it may reach a log. Only the numbers listed here keep their body:
 /// their bodies are colour specifications and pointer-shape names, which are
-/// what a colour or pointer bug report needs.
+/// what a colour or pointer bug report needs. OSC 21 stays redacted: its keys
+/// are chosen by the sender and echoed back, so they are content. So do OSC
+/// 30001 and 30101 (the colour stack): the handler accepts and ignores a body
+/// after the number, so a body there is whatever the sender wrote.
 ///
 /// The policy is deny-by-default. An OSC that gains a handler is redacted until
 /// someone deliberately adds its number here.
@@ -482,6 +502,60 @@ impl AnsiOscParser {
         }
     }
 
+    /// How many leading bytes of `bytes` are a run of plain body bytes that
+    /// [`Self::push_body_run`] can take in one step; zero when none can.
+    ///
+    /// A run is equivalent to pushing its bytes one at a time because none of
+    /// them is a terminator, a cancel, an ignored byte or an ESC, so each one
+    /// only extends the body (or, once the body is dropped, the dropped
+    /// total). It is cut at the room left under the cap, so it never crosses
+    /// the cap: the per-byte path still handles the byte that crosses it and
+    /// decides the number's cap. Under S8C1T the run holds ASCII only, which
+    /// never continues a UTF-8 character and is never `0x9C`.
+    ///
+    /// Nothing is a run while the number is unfinished and over the smallest
+    /// cap (its counting is per byte), after a stored ESC (the next byte
+    /// decides whether it ends the body), or in an overflowed sequence after
+    /// an ESC.
+    pub(crate) fn body_run_len(&self, bytes: &[u8], s8c1t: S8c1t) -> usize {
+        let room = match (&self.state, self.limit) {
+            (AnsiOscParserState::Params, limit)
+                if limit != OscLimit::Pending && self.params.last() != Some(&0x1b) =>
+            {
+                limit
+                    .max_bytes()
+                    .saturating_sub(self.params.len().saturating_add(self.dropped))
+            }
+            (
+                AnsiOscParserState::Overflow {
+                    prev: PrevByte::Other,
+                    ..
+                },
+                _,
+            ) => usize::MAX,
+            _ => return 0,
+        };
+        let window = bytes.get(..bytes.len().min(room)).unwrap_or_default();
+        window
+            .iter()
+            .position(|&b| !is_run_byte(b, s8c1t))
+            .unwrap_or(window.len())
+    }
+
+    /// Take a run that [`Self::body_run_len`] approved: the same effect as
+    /// pushing each byte. In any other state it does nothing.
+    pub(crate) fn push_body_run(&mut self, run: &[u8]) {
+        match &mut self.state {
+            AnsiOscParserState::Params => self.params.extend_from_slice(run),
+            AnsiOscParserState::Overflow { total, .. } => {
+                *total = total.saturating_add(run.len());
+            }
+            AnsiOscParserState::Finished
+            | AnsiOscParserState::Cancelled
+            | AnsiOscParserState::OverflowFinished => {}
+        }
+    }
+
     /// Cancel the sequence on CAN or SUB: no output, buffer released, and the
     /// top-level parser returns to ground so following bytes are data.
     fn cancel(&mut self, b: u8) -> ParserOutcome {
@@ -530,8 +604,8 @@ impl AnsiOscParser {
     /// Called only once the accumulated body is longer than the current cap and
     /// is not terminated. A trailing ESC may still be the start of the
     /// terminator (and is never body once it is not), so it is not counted. If the rest is still over the cap, the
-    /// body's OSC number picks the cap (52 the clipboard one, 66 the text-sizing one,
-    /// 1337 the large one, 5113 the file-transfer one, 5522 the kitty-clipboard one, 7501 the
+    /// body's OSC number picks the cap (21 the colour-control one, 52 the clipboard one,
+    /// 66 the text-sizing one, 1337 the large one, 5113 the file-transfer one, 5522 the kitty-clipboard one, 7501 the
     /// program-status one, anything else the default) and, if it is still
     /// exceeded, the buffer is dropped.
     fn overflow_if_over_cap(&mut self) {
@@ -575,7 +649,8 @@ impl AnsiOscParser {
             | OscLimit::ProgramStatus
             | OscLimit::TextSizing
             | OscLimit::KittyFileTransfer
-            | OscLimit::KittyClipboard => {}
+            | OscLimit::KittyClipboard
+            | OscLimit::ColorControl => {}
         }
 
         if self.limit == OscLimit::Pending || counted(self) <= self.limit.max_bytes() {
@@ -597,7 +672,7 @@ impl AnsiOscParser {
     /// If the OSC number is complete (a `;` has arrived) it picks the cap. If
     /// not, the body is all number, and only the number matters: it is kept as
     /// its [`canonical_selector`] with the rest counted in `dropped`, and the
-    /// cap waits for the number to finish. A number that can never be 52, 66,
+    /// cap waits for the number to finish. A number that can never be 21, 52, 66,
     /// 1337, 5113, 5522 or 7501 takes the default cap at once and the body is kept as it is.
     fn classify_past_smallest_cap(&mut self) {
         if self.params.contains(&b';') {
@@ -620,7 +695,7 @@ impl AnsiOscParser {
     /// `;` finishes the number and picks the cap. A digit keeps the selector
     /// canonical: a zero after a zero, or any digit after a lone zero, replaces
     /// rather than extends it, and the dropped byte is counted. Anything else,
-    /// or a number that no longer fits in a `u16`, can never be 52, 66, 1337,
+    /// or a number that no longer fits in a `u16`, can never be 21, 52, 66, 1337,
     /// 5113, 5522 or 7501 and takes the default cap; the body is kept as it is.
     fn advance_selector(&mut self, last: u8) {
         if last == b';' {
@@ -1000,6 +1075,22 @@ fn dispatch_osc_target(
             handle_osc_reset_dynamic_color(reset_code, output);
             ParserOutcome::Finished
         }
+        // OSC 21 — kitty colour control. Parsed from the raw bytes: the body
+        // is `key[=value]` fields, and a value may be a colour name with spaces.
+        OscTarget::ColorControl => {
+            handle_osc_color_control(raw_params, output);
+            ParserOutcome::Finished
+        }
+        // OSC 30001 / 30101 — kitty colour stack push and pop. Any body after
+        // the number is ignored.
+        OscTarget::PushColors => {
+            output.push(TerminalOutput::OscResponse(AnsiOscType::PushColors));
+            ParserOutcome::Finished
+        }
+        OscTarget::PopColors => {
+            output.push(TerminalOutput::OscResponse(AnsiOscType::PopColors));
+            ParserOutcome::Finished
+        }
         OscTarget::IconNameAndTitle => {
             push_osc_title(raw_params, output, AnsiOscType::SetIconNameAndTitle)
         }
@@ -1141,14 +1232,26 @@ const fn osc_byte_class(b: u8) -> OscByteClass {
     }
 }
 
+/// Whether `b` belongs to a run of plain body bytes (see
+/// [`AnsiOscParser::body_run_len`]): printable ASCII, plus `0x80`–`0xFF` under
+/// S7C1T, where they are body bytes. Under S8C1T the high bytes may be C1
+/// controls or UTF-8 and stay on the per-byte path.
+const fn is_run_byte(b: u8, s8c1t: S8c1t) -> bool {
+    match b {
+        0x20..=0x7e => true,
+        0x80..=0xff => matches!(s8c1t, S8c1t::SevenBit),
+        _ => false,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::handle_osc_kitty_clipboard;
     use super::{
         AnsiOscParser, AnsiOscParserState, MAX_OSC_BYTES, MAX_OSC_CLIPBOARD_BYTES,
-        MAX_OSC_FILE_TRANSFER_BYTES, MAX_OSC_KITTY_CLIPBOARD_BYTES, MAX_OSC_LARGE_BYTES,
-        MAX_OSC_PROGRAM_STATUS_BYTES, MAX_OSC_TEXT_SIZING_BYTES, MAX_TITLE_BYTES, OscLimit,
-        OscTraceLabel,
+        MAX_OSC_COLOR_CONTROL_BYTES, MAX_OSC_FILE_TRANSFER_BYTES, MAX_OSC_KITTY_CLIPBOARD_BYTES,
+        MAX_OSC_LARGE_BYTES, MAX_OSC_PROGRAM_STATUS_BYTES, MAX_OSC_TEXT_SIZING_BYTES,
+        MAX_TITLE_BYTES, OscLimit, OscTraceLabel,
     };
     use crate::ansi::{FreminalAnsiParser, ParserOutcome};
     use crate::ansi_components::osc_clipboard::MAX_OSC52_WRITE_BYTES;
@@ -3274,6 +3377,61 @@ mod tests {
         }
     }
 
+    // ── OSC 21 cap ──────────────────────────────────────────────────────────
+
+    /// `OSC 21 ; foreground=?;...` padded with empty fields so the body
+    /// (number included, before the terminator) is exactly `len` bytes.
+    fn color_control_body(len: usize) -> Vec<u8> {
+        let mut body = b"21;foreground=?".to_vec();
+        body.resize(len, b';');
+        body
+    }
+
+    fn foreground_query() -> TerminalOutput {
+        use freminal_common::buffer_states::osc_color_control::{
+            ColorControlItem, ColorControlKey, ColorControlOp,
+        };
+        TerminalOutput::OscResponse(AnsiOscType::ColorControl(vec![ColorControlItem::Known {
+            key: ColorControlKey::Slot(freminal_common::colors::DynamicColorSlot::Foreground),
+            op: ColorControlOp::Query,
+        }]))
+    }
+
+    #[test]
+    fn osc_limit_for_colour_control_number() {
+        for body in [&b"21;foreground=?"[..], b"021;x", b"+21;x", b"21"] {
+            assert_eq!(OscLimit::for_body(body), OscLimit::ColorControl, "{body:?}");
+        }
+        for body in [&b"210;x"[..], b"2;x", b"121;x", b"21x;x", b"22;x"] {
+            assert_ne!(OscLimit::for_body(body), OscLimit::ColorControl, "{body:?}");
+        }
+    }
+
+    #[test]
+    fn colour_control_body_exactly_at_the_cap_is_dispatched() {
+        let body = color_control_body(MAX_OSC_COLOR_CONTROL_BYTES);
+        assert_eq!(body.len(), MAX_OSC_COLOR_CONTROL_BYTES);
+        for terminator in [&b"\x07"[..], &b"\x1b\\"[..]] {
+            let mut payload = body.clone();
+            payload.extend_from_slice(terminator);
+            let (output, outcome) = feed_osc_with_outcome(&payload);
+            assert_eq!(outcome, ParserOutcome::Finished);
+            assert_eq!(output, [foreground_query()]);
+        }
+    }
+
+    #[test]
+    fn colour_control_body_one_over_the_cap_is_dropped_without_output() {
+        let body = color_control_body(MAX_OSC_COLOR_CONTROL_BYTES + 1);
+        for terminator in [&b"\x07"[..], &b"\x1b\\"[..]] {
+            let mut payload = body.clone();
+            payload.extend_from_slice(terminator);
+            let (output, outcome) = feed_osc_with_outcome(&payload);
+            assert_eq!(outcome, ParserOutcome::Finished);
+            assert_eq!(output, []);
+        }
+    }
+
     // ── OSC 5113 and OSC 5522 caps ──────────────────────────────────────────
 
     /// Builds the output a number dispatches a body to. A 5113 filler holds no
@@ -4523,9 +4681,10 @@ mod tests {
             let body = format!("{number};x");
             assert_eq!(redaction_of(body.as_bytes()), None, "{body}");
         }
+        // The colour-stack numbers ignore a body, so one is content, not structure.
         let content = [
             0_u16, 1, 2, 3, 5, 7, 8, 9, 20, 21, 23, 52, 66, 99, 103, 105, 109, 120, 133, 777, 1337,
-            1338, 5113, 5522, 7501,
+            1338, 5113, 5522, 7501, 30001, 30101,
         ];
         for number in content {
             let body = format!("{number};x");
