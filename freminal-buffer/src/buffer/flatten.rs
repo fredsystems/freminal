@@ -51,6 +51,7 @@ use freminal_common::buffer_states::{
         resolve_placeholder_row,
     },
     url::Url,
+    wrap_gap::{WrappedHead, wrap_gap_joins},
 };
 
 use crate::cell::Cell;
@@ -63,6 +64,7 @@ use crate::url_detect;
 
 use super::images::resolved_touched_rows;
 use super::row_store::RowCacheSlot;
+use super::selection_unit::wrapped_head_of;
 use super::tags_same_format;
 use crate::buffer::Buffer;
 
@@ -2981,11 +2983,12 @@ impl Buffer {
     /// onward; a row that wraps is never the last row of the range, so there
     /// is no end column to respect).
     ///
-    /// The one other way a wrapping row is short: a wide glyph found a single
-    /// column left, did not fit, and moved whole to the next row. That leaves
-    /// no padding cell, so the row is exactly one column short and the next row
-    /// begins with a wide head; nothing is added then. (A wide glyph never wraps
-    /// while two columns remain, so there is no "wrapped although it fit" case.)
+    /// The one other way a wrapping row is short: a wide glyph or a text sizing
+    /// block did not fit in the columns left, and moved whole to the next row.
+    /// That leaves columns nobody wrote and no padding cell, so the row is
+    /// short by fewer columns than the next row's first entry needs and nothing
+    /// is added then ([`wrap_gap_joins`]). (Such an entry never wraps while it
+    /// fits, so there is no "wrapped although it fit" case.)
     fn wrapped_row_padding(&self, row_idx: usize, cells: &[Cell], col_begin: usize) -> usize {
         let Some(row) = self.rows.get(row_idx) else {
             return 0;
@@ -2999,12 +3002,11 @@ impl Buffer {
         if stored >= wrap_width {
             return 0;
         }
-        if wrap_width - stored == 1
-            && self
-                .row_cells_for_read(row_idx.saturating_add(1))
-                .first()
-                .is_some_and(Cell::is_head)
-        {
+        let head = self
+            .row_cells_for_read(row_idx.saturating_add(1))
+            .first()
+            .map_or(WrappedHead::Ordinary, |cell| wrapped_head_of(cell.role()));
+        if wrap_gap_joins(wrap_width - stored, head) {
             return 0;
         }
         wrap_width.saturating_sub(stored.max(col_begin))
@@ -6562,6 +6564,84 @@ mod extract_wrapped_line_tests {
         let copied = buf.extract_text(row(0), 0, row(1), WIDTH - 1);
         assert_eq!(copied, "abcdefghiあz");
         assert!(!copied.contains(' '), "no padding blank is copied");
+    }
+
+    /// `prefix` narrow cells, then one text sizing block of `scale` and
+    /// `width` holding `x`, in a ten-column buffer tall enough for the block.
+    fn buffer_with_block(prefix: &str, scale: u8, width: u8) -> Buffer {
+        use crate::buffer::multicell::MulticellBlock;
+        use freminal_common::buffer_states::{
+            cell_width::WidthSource,
+            modes::irm::Irm,
+            text_sizing::{TextScale, TextSizing},
+        };
+
+        let mut buf = Buffer::new(WIDTH, 6).with_scrollback_limit(200);
+        buf.insert_text(&text(prefix));
+        buf.insert_multicells(
+            TextSizing {
+                scale: TextScale::new(scale).expect("a valid scale"),
+                ..TextSizing::default()
+            },
+            &[MulticellBlock {
+                text: TChar::Ascii(b'x'),
+                width,
+                source: WidthSource::Explicit,
+            }],
+            Irm::Replace,
+        );
+        buf
+    }
+
+    /// Copy the first logical line of `buf` whole.
+    fn first_line(buf: &Buffer) -> String {
+        buf.extract_text(row(0), 0, row(1), WIDTH - 1)
+    }
+
+    #[test]
+    fn a_block_wrapped_for_lack_of_room_leaves_no_stray_space() {
+        // (prefix, scale, width): the block covers scale * width columns and
+        // the prefix leaves fewer than that.
+        for (prefix, scale, width) in [
+            ("abcdefghi", 1, 2),
+            ("abcdefgh", 1, 3),
+            ("abcdefg", 2, 2),
+            ("abcdefghi", 2, 2),
+        ] {
+            let buf = buffer_with_block(prefix, scale, width);
+            assert_eq!(
+                buf.rows[1].join,
+                RowJoin::ContinueLogicalLine,
+                "setup {prefix} {scale} {width}"
+            );
+            assert!(
+                buf.rows[0].stored_cell_count() < WIDTH,
+                "setup: the first row is short"
+            );
+            let copied = first_line(&buf);
+            assert_eq!(copied, format!("{prefix}x"), "{prefix} {scale} {width}");
+        }
+    }
+
+    #[test]
+    fn a_tail_wider_than_the_block_that_follows_it_copies_as_spaces() {
+        // A full row, then a block on the next row, then the first row's
+        // tail erased: five blank columns, more than the block's two.
+        let mut buf = buffer_with_block("abcdefghij", 1, 2);
+        assert_eq!(buf.rows[1].join, RowJoin::ContinueLogicalLine, "setup");
+        buf.set_cursor_pos(Some(5), Some(0));
+        buf.erase_line_to_end();
+        assert_eq!(first_line(&buf), "abcde     x");
+    }
+
+    #[test]
+    fn a_tail_as_wide_as_the_block_that_follows_it_copies_as_spaces() {
+        // The block would have fit in the two erased columns, so it did not
+        // wrap for lack of room: the gap is an erased tail.
+        let mut buf = buffer_with_block("abcdefghij", 1, 2);
+        buf.set_cursor_pos(Some(8), Some(0));
+        buf.erase_line_to_end();
+        assert_eq!(first_line(&buf), "abcdefgh  x");
     }
 
     /// The wrapped line with the tail of its first row erased from column 6.

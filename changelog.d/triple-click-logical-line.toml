@@ -15,5 +15,9 @@ xterm and kitty, instead of selecting nothing.
 A double-click on a word that wrapped onto the next row selects the whole word, and dragging
 keeps the wrapped word or line whole. When part of the word or line is outside the view, the
 rest of the highlight can appear one frame after the click, and a copy made in that frame copies
-only the part in view.
+only the part in view. A word does not continue over a wrap where the end of the upper row was
+erased.
+
+Copying a line onto which a text sizing block wrapped no longer inserts spaces for the columns
+the block left empty at the end of the row above, which the program never wrote.
 """

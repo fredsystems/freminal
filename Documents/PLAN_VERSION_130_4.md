@@ -9613,6 +9613,35 @@ Final whole-branch review (F), 2026-12-22, over `42a40761..1fb198ce`. No blockin
   selecting and offering the whole line; fails on the old code.
 - **221.C7 — CodeRabbit's fifth finding** is the same erased-tail gap on the GUI path
   (`freminal/src/gui/selection_unit.rs`), fixed with 221.C4 so the two walks agree.
+- **221.C8 — A text sizing block that wrapped whole: the walks disagreed, and copy padded
+  its gap.** Surface: CodeRabbit's reply on the 221.C7 thread of PR #709. Impact: the GUI walk
+  joined a word over a one-column gap before any first entry two or more columns wide, the
+  buffer walk only before a wide head, so the two disagreed for a block. Root cause in copy:
+  `wrapped_row_padding` (`flatten.rs`) padded every short wrapped row except one column short
+  before a wide head, but a block that does not fit also moves whole (kitty text sizing spec,
+  "Wrapping and overwriting behavior": the cursor "is moved to the start of the next line and
+  the character is drawn there"), leaving up to `s*w − 1` never-written columns that copy
+  turned into spaces. Scope (extended to `flatten.rs` by the orchestrator, 2026-12-23): one
+  shared rule for copy and both walks: a wrapped row short by fewer columns than the width of
+  the next row's first entry, when that entry is a wide head (2) or a block's top-left cell
+  (`s*w`), joins without padding; any other short row is an erased tail, padded in copy, and a
+  word stops there. Limitation, recorded in the rule's doc comment: an erase just before a block
+  that then wrapped cannot be told from the block's own gap and is treated as it, the same
+  trade-off the wide-glyph rule accepts. Docs: the OSC 66 entry and
+  `KITTY_PROTOCOL_REFERENCE.md` ("Copy, search and links"); the changelog fragment.
+  Verification: copy tests (2-wide, `w=3`, `s=2` blocks; an erased tail before a block), the
+  buffer walk from both click directions, and the GUI-versus-buffer comparison (CodeRabbit's
+  case, `w=3` with a gap of 2, a scale-2 block); callgrind on the flatten, snapshot and copy
+  benches against `main`. Status: fixed. The rule is `wrap_gap_joins` with `WrappedHead`
+  (`freminal-common/src/buffer_states/wrap_gap.rs`), called by `wrapped_row_padding` and both
+  walks. The GUI reads the head from the flattened entry: a wide glyph and a two-column block
+  need the same two columns, and a lower row of a tall block flattens to a space, so it reads as
+  ordinary. A block whose own text is blank also reads as ordinary there (the buffer reads it as
+  a block origin), which no user can see: a blank entry is not a word character, so a word stops
+  at it either way, and the GUI walk serves words only. No bench covers copy; callgrind
+  (`Bencher::iter`, against `main`): `flatten_80x24` 357,578 → 356,305 (−0.4 %),
+  `build_snapshot_80x24_dirty` +0.7 % (unchanged by this fix), `snapshot_10k_scrollback_dirty`
+  236,716,450 → 237,175,781 (+0.2 %), `resolve_word_mid` 75.65 M → 76.07 M (+0.55 %).
 
 ---
 

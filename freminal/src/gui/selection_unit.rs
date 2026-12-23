@@ -47,7 +47,10 @@ use freminal_terminal_emulator::{
     snapshot::{ResolvedSelectionUnit, TerminalSnapshot, UnitResolution},
 };
 
-use freminal_common::buffer_states::tchar::TChar;
+use freminal_common::buffer_states::{
+    tchar::TChar,
+    wrap_gap::{WrappedHead, wrap_gap_joins},
+};
 
 use crate::gui::terminal::primary_selection::{PrimarySelectionPolicy, publish_settled_selection};
 use crate::gui::view_state::{
@@ -94,16 +97,33 @@ fn wraps_over_gap(
     snap: &TerminalSnapshot,
     upper: usize,
     upper_end: usize,
-    lower_first_width: usize,
+    lower_first: (usize, TChar),
 ) -> bool {
     let wrap_width = match snap.visible_line_widths.get(upper) {
         Some(width) if width.is_double_width() => (snap.term_width / 2).max(1),
         _ => snap.term_width,
     };
-    match wrap_width.saturating_sub(upper_end.saturating_add(1)) {
-        0 => true,
-        1 => lower_first_width >= 2,
-        _ => false,
+    wrap_gap_joins(
+        wrap_width.saturating_sub(upper_end.saturating_add(1)),
+        wrapped_head(lower_first),
+    )
+}
+
+/// What the lower row's first cell, `(width, text)`, is as the head of a wrap.
+///
+/// The snapshot carries a block's top row as its text over the block's whole
+/// width and every lower row of it as a space over the same width, so an entry
+/// two or more columns wide with text is a wide glyph or a block's top-left
+/// cell, and a blank one is a lower row of a tall block.
+const fn wrapped_head((width, text): (usize, TChar)) -> WrappedHead {
+    if text.is_selection_blank() {
+        WrappedHead::Ordinary
+    } else if width == 2 {
+        WrappedHead::WideGlyph
+    } else if width > 2 {
+        WrappedHead::BlockOrigin { columns: width }
+    } else {
+        WrappedHead::Ordinary
     }
 }
 
@@ -256,7 +276,7 @@ impl WindowUnit {
         let window_rows = snap.row_joins.len();
 
         let (mut first_row, mut first_col) = (snap_row, cells[lo].0);
-        let mut lower_first_width = cells[0].1;
+        let mut lower_first = (cells[0].1, cells[0].2);
         let mut at_edge = lo == 0;
         let mut row = snap_row;
         let mut above = false;
@@ -277,16 +297,11 @@ impl WindowUnit {
             if !last_text.is_selection_word_char() {
                 break;
             }
-            if !wraps_over_gap(
-                snap,
-                row - 1,
-                last_start + last_width - 1,
-                lower_first_width,
-            ) {
+            if !wraps_over_gap(snap, row - 1, last_start + last_width - 1, lower_first) {
                 break;
             }
             let boundary = prev.iter().rposition(|c| !c.2.is_selection_word_char());
-            lower_first_width = prev[0].1;
+            lower_first = (prev[0].1, prev[0].2);
             first_row = row - 1;
             first_col = prev[boundary.map_or(0, |b| b + 1)].0;
             at_edge = boundary.is_none();
@@ -314,7 +329,7 @@ impl WindowUnit {
             if !first_text.is_selection_word_char() {
                 break;
             }
-            if !wraps_over_gap(snap, row, end_col, first_width) {
+            if !wraps_over_gap(snap, row, end_col, (first_width, first_text)) {
                 break;
             }
             let stop = next.iter().position(|c| !c.2.is_selection_word_char());
@@ -1187,6 +1202,53 @@ mod tests {
                 assert_eq!(gui, buffer, "{name}: lower half, col {col}");
                 assert_eq!(gui, lower, "{name}: lower half, col {col}");
             }
+            let (gui, buffer) = both_words(&emu, &snap, 0, 2);
+            assert_eq!(gui, buffer, "{name}: upper half");
+            assert_eq!(gui, upper, "{name}: upper half");
+        }
+    }
+
+    #[test]
+    fn a_word_over_a_wrapped_block_agrees_with_the_buffer_from_both_halves() {
+        // Bytes, then the word each half resolves to as (upper, lower).
+        let cases: Vec<(&str, &[u8], Cells, Cells)> = vec![
+            (
+                "a two-column block after nine letters",
+                b"abcdefghi\x1b]66;w=2;x\x07",
+                ((0, 0), (1, 1)),
+                ((0, 0), (1, 1)),
+            ),
+            (
+                "a three-column block after eight letters",
+                b"abcdefgh\x1b]66;w=3;x\x07",
+                ((0, 0), (1, 2)),
+                ((0, 0), (1, 2)),
+            ),
+            (
+                "a scale-two block after seven letters",
+                b"abcdefg\x1b]66;s=2:w=2;x\x07",
+                ((0, 0), (1, 3)),
+                ((0, 0), (1, 3)),
+            ),
+            (
+                "a tail wider than the block after it",
+                b"abcdefghij\x1b]66;w=2;x\x07\x1b[1;6H\x1b[K",
+                ((0, 0), (0, 4)),
+                ((1, 0), (1, 1)),
+            ),
+            (
+                "a tail as wide as the block after it",
+                b"abcdefghij\x1b]66;w=2;x\x07\x1b[1;9H\x1b[K",
+                ((0, 0), (0, 7)),
+                ((1, 0), (1, 1)),
+            ),
+        ];
+        for (name, data, upper, lower) in cases {
+            let (emu, snap) = emulator_with(data);
+            assert_eq!(snap.row_joins[1], CONT, "{name}: setup");
+            let (gui, buffer) = both_words(&emu, &snap, 1, 0);
+            assert_eq!(gui, buffer, "{name}: lower half");
+            assert_eq!(gui, lower, "{name}: lower half");
             let (gui, buffer) = both_words(&emu, &snap, 0, 2);
             assert_eq!(gui, buffer, "{name}: upper half");
             assert_eq!(gui, upper, "{name}: upper half");

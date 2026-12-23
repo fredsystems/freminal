@@ -42,7 +42,10 @@
 use std::ops::ControlFlow;
 
 use freminal_common::buffer_states::{
-    buffer_type::BufferType, row_number::RowNumber, tchar::TChar,
+    buffer_type::BufferType,
+    row_number::RowNumber,
+    tchar::TChar,
+    wrap_gap::{WrappedHead, wrap_gap_joins},
 };
 
 use crate::{
@@ -543,13 +546,28 @@ fn word_run_end(row: RowView<'_>) -> Option<WordRunEnd> {
 /// A row only wraps once it is full, so the last entry reaches the wrap
 /// column; stored cells stop short of it only when trailing blanks were erased
 /// (the text extraction copies those columns as blanks, so a word stops
-/// there), or when a wide glyph found one column left and moved whole to the
-/// next row, leaving a gap of exactly one before a wide head.
-const fn wraps_over_gap(wrap_width: usize, upper_end: usize, lower_first: CellRole) -> bool {
-    match wrap_width.saturating_sub(upper_end.saturating_add(1)) {
-        0 => true,
-        1 => matches!(lower_first, CellRole::WideHead),
-        _ => false,
+/// there), or when a wide glyph or text sizing block did not fit and moved
+/// whole to the next row ([`wrap_gap_joins`]).
+fn wraps_over_gap(wrap_width: usize, upper_end: usize, lower_first: CellRole) -> bool {
+    wrap_gap_joins(
+        wrap_width.saturating_sub(upper_end.saturating_add(1)),
+        wrapped_head_of(lower_first),
+    )
+}
+
+/// What a row's first cell, with `role`, is when the row soft-wraps from the
+/// row above it.
+pub(super) fn wrapped_head_of(role: CellRole) -> WrappedHead {
+    match role {
+        CellRole::WideHead => WrappedHead::WideGlyph,
+        CellRole::Multicell(geometry) if geometry.dx() == 0 && geometry.dy() == 0 => {
+            WrappedHead::BlockOrigin {
+                columns: geometry.columns(),
+            }
+        }
+        CellRole::Narrow | CellRole::WideContinuation | CellRole::Multicell(_) => {
+            WrappedHead::Ordinary
+        }
     }
 }
 
@@ -1278,6 +1296,85 @@ mod tests {
         assert_eq!(
             lower.map(|u| (u.start, u.end)),
             Some((cell(&buf, 1, 0), cell(&buf, 1, 2)))
+        );
+    }
+
+    // ── A wrap over the gap a block left ────────────────────────────────
+
+    /// `prefix`, then one text sizing block of `scale` and `width` holding
+    /// `x`, in a ten-column buffer tall enough for the block.
+    fn block_after(prefix: &str, scale: u8, width: u8) -> Buffer {
+        use freminal_common::buffer_states::{
+            cell_width::WidthSource,
+            modes::irm::Irm,
+            text_sizing::{TextScale, TextSizing},
+        };
+
+        let mut buf = Buffer::new(10, 6).with_scrollback_limit(100);
+        write(&mut buf, prefix);
+        buf.insert_multicells(
+            TextSizing {
+                scale: TextScale::new(scale).expect("a valid scale"),
+                ..TextSizing::default()
+            },
+            &[crate::buffer::MulticellBlock {
+                text: TChar::Ascii(b'x'),
+                width,
+                source: WidthSource::Explicit,
+            }],
+            Irm::Replace,
+        );
+        assert_eq!(buf.rows()[1].join, RowJoin::ContinueLogicalLine, "setup");
+        buf
+    }
+
+    #[test]
+    fn a_word_joins_a_block_that_wrapped_for_lack_of_room() {
+        // (prefix, scale, width, the block's last column)
+        for (prefix, scale, width, last) in [
+            ("abcdefghi", 1, 2, 1),
+            ("abcdefgh", 1, 3, 2),
+            ("abcdefg", 2, 2, 3),
+            ("abcdefghi", 2, 2, 3),
+        ] {
+            let buf = block_after(prefix, scale, width);
+            let (upper, lower) = both_halves(&buf, 2);
+            let whole = Some((cell(&buf, 0, 0), cell(&buf, 1, last)));
+            let case = format!("{prefix} {scale} {width}");
+            assert_eq!(upper.map(|u| (u.start, u.end)), whole, "{case}: upper");
+            assert_eq!(lower.map(|u| (u.start, u.end)), whole, "{case}: lower");
+        }
+    }
+
+    #[test]
+    fn a_word_stops_at_a_tail_wider_than_the_block_after_it() {
+        let mut buf = block_after("abcdefghij", 1, 2);
+        buf.set_cursor_pos(Some(5), Some(0));
+        buf.erase_line_to_end();
+        let (upper, lower) = both_halves(&buf, 2);
+        assert_eq!(
+            upper.map(|u| (u.start, u.end)),
+            Some((cell(&buf, 0, 0), cell(&buf, 0, 4)))
+        );
+        assert_eq!(
+            lower.map(|u| (u.start, u.end)),
+            Some((cell(&buf, 1, 0), cell(&buf, 1, 1)))
+        );
+    }
+
+    #[test]
+    fn a_word_stops_at_a_tail_as_wide_as_the_block_after_it() {
+        let mut buf = block_after("abcdefghij", 1, 2);
+        buf.set_cursor_pos(Some(8), Some(0));
+        buf.erase_line_to_end();
+        let (upper, lower) = both_halves(&buf, 2);
+        assert_eq!(
+            upper.map(|u| (u.start, u.end)),
+            Some((cell(&buf, 0, 0), cell(&buf, 0, 7)))
+        );
+        assert_eq!(
+            lower.map(|u| (u.start, u.end)),
+            Some((cell(&buf, 1, 0), cell(&buf, 1, 1)))
         );
     }
 }
