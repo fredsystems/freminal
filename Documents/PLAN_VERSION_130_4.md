@@ -3213,6 +3213,13 @@ gates run against the previous subtask's commit.
   60–65 and 73–75 per R200.2 and R200.4; SGR 0 clears them; DECSC/DECRC and every
   saved-format path carry them; DECRQSS reports them and blink (200.C1); the compact-row
   encoding round-trips them. No rendering.
+  **Done (2026-12-22).** Bits 6–15 of `FontDecorationFlags`: overline, framing (2), ideogram
+  under (2), ideogram over (2), stress, superscript, subscript; the compact word uses its own
+  bits (low byte 6–7, high byte 0–7). DECRQSS order: `0;1;2;3;4;5|6;9;7;51|52;53;60|61;62|63;64;73;74`
+  then colours (2 and 3 swapped from the iterator order). DECSC/DECRC, 1048, 1049, DECSTR and
+  RIS tested. Callgrind against 200.1: every row within ±0.6 % except `instanced_bg_decorated`
+  +2.98 %, all in `_int_malloc` and `memcpy` (no GUI code changed; per-function diff shows the
+  decoration path flat).
 - **200.3 Overline and ideogram lines.** In `renderer/decorations.rs`: overline and double
   overline at the top of the cell box (R200.6), ideogram lines per R200.5, all in the
   effective foreground (R200.10); the decoration gate in `vertex.rs` covers them. Pixel-level
@@ -3233,8 +3240,8 @@ gates run against the previous subtask's commit.
 
 - **200.C1 DECRQSS omits blink.** `build_sgr_response`
   (`freminal-terminal-emulator/src/terminal_handler/sgr.rs`) never reports SGR 5/6. Found in
-  the activation survey. Fix: report 5 or 6 from the tag's blink state, with a test. Scheduled:
-  this task, with the DECRQSS subtask.
+  the activation survey. Fix: report 5 or 6 from the tag's blink state, with a test. Fixed in
+  200.2.
 
 ---
 

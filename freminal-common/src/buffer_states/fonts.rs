@@ -86,20 +86,141 @@ impl UnderlineStyle {
     }
 }
 
+/// Overline (SGR 53 on, SGR 55 off).
+#[derive(Debug, Clone, Copy, Eq, PartialEq, Default, Hash)]
+pub enum Overline {
+    #[default]
+    Off,
+    On,
+}
+
+/// Framed or encircled (SGR 51 / 52 on, SGR 54 off). The two are one state:
+/// the last one set wins.
+#[derive(Debug, Clone, Copy, Eq, PartialEq, Default, Hash)]
+pub enum Framing {
+    #[default]
+    None,
+    Framed,
+    Encircled,
+}
+
+impl Framing {
+    const fn to_bits(self) -> u16 {
+        match self {
+            Self::None => 0,
+            Self::Framed => 1,
+            Self::Encircled => 2,
+        }
+    }
+
+    const fn from_bits(bits: u16) -> Self {
+        match bits {
+            1 => Self::Framed,
+            2 => Self::Encircled,
+            _ => Self::None,
+        }
+    }
+}
+
+/// Ideogram underline or right-side line (SGR 60 single, SGR 61 double).
+#[derive(Debug, Clone, Copy, Eq, PartialEq, Default, Hash)]
+pub enum IdeogramUnderline {
+    #[default]
+    None,
+    Single,
+    Double,
+}
+
+impl IdeogramUnderline {
+    const fn to_bits(self) -> u16 {
+        match self {
+            Self::None => 0,
+            Self::Single => 1,
+            Self::Double => 2,
+        }
+    }
+
+    const fn from_bits(bits: u16) -> Self {
+        match bits {
+            1 => Self::Single,
+            2 => Self::Double,
+            _ => Self::None,
+        }
+    }
+}
+
+/// Ideogram overline or left-side line (SGR 62 single, SGR 63 double).
+#[derive(Debug, Clone, Copy, Eq, PartialEq, Default, Hash)]
+pub enum IdeogramOverline {
+    #[default]
+    None,
+    Single,
+    Double,
+}
+
+impl IdeogramOverline {
+    const fn to_bits(self) -> u16 {
+        match self {
+            Self::None => 0,
+            Self::Single => 1,
+            Self::Double => 2,
+        }
+    }
+
+    const fn from_bits(bits: u16) -> Self {
+        match bits {
+            1 => Self::Single,
+            2 => Self::Double,
+            _ => Self::None,
+        }
+    }
+}
+
+/// Ideogram stress marking (SGR 64).
+#[derive(Debug, Clone, Copy, Eq, PartialEq, Default, Hash)]
+pub enum IdeogramStress {
+    #[default]
+    Off,
+    Marked,
+}
+
+/// Superscript (SGR 73). Independent of [`Subscript`].
+#[derive(Debug, Clone, Copy, Eq, PartialEq, Default, Hash)]
+pub enum Superscript {
+    #[default]
+    Off,
+    On,
+}
+
+/// Subscript (SGR 74). Independent of [`Superscript`].
+#[derive(Debug, Clone, Copy, Eq, PartialEq, Default, Hash)]
+pub enum Subscript {
+    #[default]
+    Off,
+    On,
+}
+
 /// A compact bitfield representing active font decorations.
 ///
 /// ## Bit layout
 ///
 /// ```text
-/// Bit 0:   Italic
-/// Bits 1–3: Underline style (3-bit field, 0=none, 1–5=styles)
-/// Bit 4:   Faint
-/// Bit 5:   Strikethrough
-/// Bits 6–15: reserved (preserved, never interpreted)
+/// Bit 0:     Italic
+/// Bits 1–3:  Underline style (3-bit field, 0=none, 1–5=styles)
+/// Bit 4:     Faint
+/// Bit 5:     Strikethrough
+/// Bit 6:     Overline
+/// Bits 7–8:  Framing (0=none, 1=framed, 2=encircled)
+/// Bits 9–10: Ideogram underline (0=none, 1=single, 2=double)
+/// Bits 11–12: Ideogram overline (0=none, 1=single, 2=double)
+/// Bit 13:    Ideogram stress
+/// Bit 14:    Superscript
+/// Bit 15:    Subscript
 /// ```
 ///
 /// Underline styles are mutually exclusive (only one can be active), so they
-/// share a 3-bit field rather than separate bits.
+/// share a 3-bit field rather than separate bits. The two-bit fields decode
+/// the unused value 3 as "none".
 #[derive(Clone, Copy, Eq, PartialEq, Default, Hash)]
 pub struct FontDecorationFlags(u16);
 
@@ -109,6 +230,16 @@ impl FontDecorationFlags {
     const UNDERLINE_SHIFT: u16 = 1;
     const FAINT: u16 = 0b0001_0000;
     const STRIKETHROUGH: u16 = 0b0010_0000;
+    const OVERLINE: u16 = 1 << 6;
+    const FRAMING_SHIFT: u16 = 7;
+    const FRAMING_MASK: u16 = 0b11 << Self::FRAMING_SHIFT;
+    const IDEOGRAM_UNDERLINE_SHIFT: u16 = 9;
+    const IDEOGRAM_UNDERLINE_MASK: u16 = 0b11 << Self::IDEOGRAM_UNDERLINE_SHIFT;
+    const IDEOGRAM_OVERLINE_SHIFT: u16 = 11;
+    const IDEOGRAM_OVERLINE_MASK: u16 = 0b11 << Self::IDEOGRAM_OVERLINE_SHIFT;
+    const IDEOGRAM_STRESS: u16 = 1 << 13;
+    const SUPERSCRIPT: u16 = 1 << 14;
+    const SUBSCRIPT: u16 = 1 << 15;
 
     /// The raw 16-bit representation, used to pack the flags into
     /// [`TextAttributes`](crate::buffer_states::text_attributes::TextAttributes).
@@ -211,7 +342,135 @@ impl FontDecorationFlags {
         UnderlineStyle::from_bits((self.0 & Self::UNDERLINE_MASK) >> Self::UNDERLINE_SHIFT)
     }
 
+    /// Return the overline state.
+    #[inline]
+    #[must_use]
+    pub const fn overline(self) -> Overline {
+        if self.0 & Self::OVERLINE != 0 {
+            Overline::On
+        } else {
+            Overline::Off
+        }
+    }
+
+    /// Set the overline state.
+    #[inline]
+    pub const fn set_overline(&mut self, overline: Overline) {
+        match overline {
+            Overline::On => self.0 |= Self::OVERLINE,
+            Overline::Off => self.0 &= !Self::OVERLINE,
+        }
+    }
+
+    /// Return the framing state.
+    #[inline]
+    #[must_use]
+    pub const fn framing(self) -> Framing {
+        Framing::from_bits((self.0 & Self::FRAMING_MASK) >> Self::FRAMING_SHIFT)
+    }
+
+    /// Set the framing state.
+    #[inline]
+    pub const fn set_framing(&mut self, framing: Framing) {
+        self.0 = (self.0 & !Self::FRAMING_MASK) | (framing.to_bits() << Self::FRAMING_SHIFT);
+    }
+
+    /// Return the ideogram underline state.
+    #[inline]
+    #[must_use]
+    pub const fn ideogram_underline(self) -> IdeogramUnderline {
+        IdeogramUnderline::from_bits(
+            (self.0 & Self::IDEOGRAM_UNDERLINE_MASK) >> Self::IDEOGRAM_UNDERLINE_SHIFT,
+        )
+    }
+
+    /// Set the ideogram underline state.
+    #[inline]
+    pub const fn set_ideogram_underline(&mut self, value: IdeogramUnderline) {
+        self.0 = (self.0 & !Self::IDEOGRAM_UNDERLINE_MASK)
+            | (value.to_bits() << Self::IDEOGRAM_UNDERLINE_SHIFT);
+    }
+
+    /// Return the ideogram overline state.
+    #[inline]
+    #[must_use]
+    pub const fn ideogram_overline(self) -> IdeogramOverline {
+        IdeogramOverline::from_bits(
+            (self.0 & Self::IDEOGRAM_OVERLINE_MASK) >> Self::IDEOGRAM_OVERLINE_SHIFT,
+        )
+    }
+
+    /// Set the ideogram overline state.
+    #[inline]
+    pub const fn set_ideogram_overline(&mut self, value: IdeogramOverline) {
+        self.0 = (self.0 & !Self::IDEOGRAM_OVERLINE_MASK)
+            | (value.to_bits() << Self::IDEOGRAM_OVERLINE_SHIFT);
+    }
+
+    /// Return the ideogram stress state.
+    #[inline]
+    #[must_use]
+    pub const fn ideogram_stress(self) -> IdeogramStress {
+        if self.0 & Self::IDEOGRAM_STRESS != 0 {
+            IdeogramStress::Marked
+        } else {
+            IdeogramStress::Off
+        }
+    }
+
+    /// Set the ideogram stress state.
+    #[inline]
+    pub const fn set_ideogram_stress(&mut self, value: IdeogramStress) {
+        match value {
+            IdeogramStress::Marked => self.0 |= Self::IDEOGRAM_STRESS,
+            IdeogramStress::Off => self.0 &= !Self::IDEOGRAM_STRESS,
+        }
+    }
+
+    /// Return the superscript state.
+    #[inline]
+    #[must_use]
+    pub const fn superscript(self) -> Superscript {
+        if self.0 & Self::SUPERSCRIPT != 0 {
+            Superscript::On
+        } else {
+            Superscript::Off
+        }
+    }
+
+    /// Set the superscript state.
+    #[inline]
+    pub const fn set_superscript(&mut self, value: Superscript) {
+        match value {
+            Superscript::On => self.0 |= Self::SUPERSCRIPT,
+            Superscript::Off => self.0 &= !Self::SUPERSCRIPT,
+        }
+    }
+
+    /// Return the subscript state.
+    #[inline]
+    #[must_use]
+    pub const fn subscript(self) -> Subscript {
+        if self.0 & Self::SUBSCRIPT != 0 {
+            Subscript::On
+        } else {
+            Subscript::Off
+        }
+    }
+
+    /// Set the subscript state.
+    #[inline]
+    pub const fn set_subscript(&mut self, value: Subscript) {
+        match value {
+            Subscript::On => self.0 |= Self::SUBSCRIPT,
+            Subscript::Off => self.0 &= !Self::SUBSCRIPT,
+        }
+    }
+
     /// Iterate over all active decorations.
+    ///
+    /// Covers the four original decorations only; the SGR 51–75 attributes
+    /// are read through their own accessors.
     #[inline]
     #[must_use]
     pub const fn iter(self) -> FontDecorationFlagsIter {
@@ -231,6 +490,33 @@ impl fmt::Debug for FontDecorationFlags {
         let style = self.underline_style();
         if style.is_active() && style != UnderlineStyle::Single {
             list.entry(&style);
+        }
+        if self.overline() != Overline::Off {
+            list.entry(&format_args!("Overline"));
+        }
+        if self.framing() != Framing::None {
+            list.entry(&self.framing());
+        }
+        if self.ideogram_underline() != IdeogramUnderline::None {
+            list.entry(&format_args!(
+                "IdeogramUnderline({:?})",
+                self.ideogram_underline()
+            ));
+        }
+        if self.ideogram_overline() != IdeogramOverline::None {
+            list.entry(&format_args!(
+                "IdeogramOverline({:?})",
+                self.ideogram_overline()
+            ));
+        }
+        if self.ideogram_stress() != IdeogramStress::Off {
+            list.entry(&format_args!("IdeogramStress"));
+        }
+        if self.superscript() != Superscript::Off {
+            list.entry(&format_args!("Superscript"));
+        }
+        if self.subscript() != Subscript::Off {
+            list.entry(&format_args!("Subscript"));
         }
         list.finish()
     }
@@ -489,6 +775,286 @@ mod tests {
     fn iter_empty_flags_yields_nothing() {
         let flags = FontDecorationFlags::empty();
         assert_eq!(flags.iter().count(), 0);
+    }
+
+    // --- SGR 51-75 attribute fields ---
+
+    type FieldSet = fn(&mut FontDecorationFlags, usize);
+    type FieldGet = fn(FontDecorationFlags) -> usize;
+
+    fn on_off(flags: &mut FontDecorationFlags, dec: FontDecorations, value: usize) {
+        if value == 0 {
+            flags.remove(dec);
+        } else {
+            flags.insert(dec);
+        }
+    }
+
+    /// Every field of the bitfield as `(name, value count, set, get)`, with
+    /// values addressed by index so one loop can cross every pair of fields.
+    fn all_fields() -> Vec<(&'static str, usize, FieldSet, FieldGet)> {
+        let mut fields = original_fields();
+        fields.extend(added_fields());
+        fields
+    }
+
+    /// Italic, underline style, faint and strikethrough.
+    fn original_fields() -> Vec<(&'static str, usize, FieldSet, FieldGet)> {
+        const UNDERLINES: [UnderlineStyle; 6] = [
+            UnderlineStyle::None,
+            UnderlineStyle::Single,
+            UnderlineStyle::Double,
+            UnderlineStyle::Curly,
+            UnderlineStyle::Dotted,
+            UnderlineStyle::Dashed,
+        ];
+        vec![
+            (
+                "italic",
+                2,
+                (|f, v| on_off(f, FontDecorations::Italic, v)) as FieldSet,
+                (|f| usize::from(f.contains(FontDecorations::Italic))) as FieldGet,
+            ),
+            (
+                "underline",
+                6,
+                |f, v| f.set_underline_style(UNDERLINES[v]),
+                |f| {
+                    UNDERLINES
+                        .iter()
+                        .position(|s| *s == f.underline_style())
+                        .unwrap_or(usize::MAX)
+                },
+            ),
+            (
+                "faint",
+                2,
+                |f, v| on_off(f, FontDecorations::Faint, v),
+                |f| usize::from(f.contains(FontDecorations::Faint)),
+            ),
+            (
+                "strikethrough",
+                2,
+                |f, v| on_off(f, FontDecorations::Strikethrough, v),
+                |f| usize::from(f.contains(FontDecorations::Strikethrough)),
+            ),
+        ]
+    }
+
+    /// The SGR 51-75 fields, in the same shape as `original_fields`.
+    fn added_fields() -> Vec<(&'static str, usize, FieldSet, FieldGet)> {
+        const FRAMINGS: [Framing; 3] = [Framing::None, Framing::Framed, Framing::Encircled];
+        const IUS: [IdeogramUnderline; 3] = [
+            IdeogramUnderline::None,
+            IdeogramUnderline::Single,
+            IdeogramUnderline::Double,
+        ];
+        const IOS: [IdeogramOverline; 3] = [
+            IdeogramOverline::None,
+            IdeogramOverline::Single,
+            IdeogramOverline::Double,
+        ];
+        vec![
+            (
+                "overline",
+                2,
+                (|f, v| {
+                    f.set_overline(if v == 0 { Overline::Off } else { Overline::On });
+                }) as FieldSet,
+                (|f| usize::from(f.overline() == Overline::On)) as FieldGet,
+            ),
+            (
+                "framing",
+                3,
+                |f, v| f.set_framing(FRAMINGS[v]),
+                |f| {
+                    FRAMINGS
+                        .iter()
+                        .position(|s| *s == f.framing())
+                        .unwrap_or(usize::MAX)
+                },
+            ),
+            (
+                "ideogram underline",
+                3,
+                |f, v| f.set_ideogram_underline(IUS[v]),
+                |f| {
+                    IUS.iter()
+                        .position(|s| *s == f.ideogram_underline())
+                        .unwrap_or(usize::MAX)
+                },
+            ),
+            (
+                "ideogram overline",
+                3,
+                |f, v| f.set_ideogram_overline(IOS[v]),
+                |f| {
+                    IOS.iter()
+                        .position(|s| *s == f.ideogram_overline())
+                        .unwrap_or(usize::MAX)
+                },
+            ),
+            (
+                "ideogram stress",
+                2,
+                |f, v| {
+                    f.set_ideogram_stress(if v == 0 {
+                        IdeogramStress::Off
+                    } else {
+                        IdeogramStress::Marked
+                    });
+                },
+                |f| usize::from(f.ideogram_stress() == IdeogramStress::Marked),
+            ),
+            (
+                "superscript",
+                2,
+                |f, v| {
+                    f.set_superscript(if v == 0 {
+                        Superscript::Off
+                    } else {
+                        Superscript::On
+                    });
+                },
+                |f| usize::from(f.superscript() == Superscript::On),
+            ),
+            (
+                "subscript",
+                2,
+                |f, v| {
+                    f.set_subscript(if v == 0 {
+                        Subscript::Off
+                    } else {
+                        Subscript::On
+                    });
+                },
+                |f| usize::from(f.subscript() == Subscript::On),
+            ),
+        ]
+    }
+
+    #[test]
+    fn every_field_value_reads_back_with_no_bleed_into_other_fields() {
+        let fields = all_fields();
+        for (fi, (fname, fcount, fset, _)) in fields.iter().enumerate() {
+            for (gi, (gname, gcount, gset, _)) in fields.iter().enumerate() {
+                if fi == gi {
+                    continue;
+                }
+                for fv in 0..*fcount {
+                    for gv in 0..*gcount {
+                        // Every other field holds a distinguishing value too.
+                        let mut flags = FontDecorationFlags::empty();
+                        for (oi, (_, ocount, oset, _)) in fields.iter().enumerate() {
+                            if oi != fi && oi != gi {
+                                oset(&mut flags, ocount - 1);
+                            }
+                        }
+                        gset(&mut flags, gv);
+                        fset(&mut flags, fv);
+                        for (oi, (oname, ocount, _, oget)) in fields.iter().enumerate() {
+                            let expected = if oi == fi {
+                                fv
+                            } else if oi == gi {
+                                gv
+                            } else {
+                                ocount - 1
+                            };
+                            assert_eq!(
+                                oget(flags),
+                                expected,
+                                "{oname} after setting {fname}={fv}, {gname}={gv}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn every_field_value_reads_back_alone() {
+        for (name, count, set, get) in all_fields() {
+            for v in 0..count {
+                let mut flags = FontDecorationFlags::empty();
+                set(&mut flags, v);
+                assert_eq!(get(flags), v, "{name}={v}");
+                assert_eq!(flags.is_empty(), v == 0, "{name}={v} emptiness");
+            }
+        }
+    }
+
+    #[test]
+    fn new_fields_use_the_documented_bits() {
+        let mut flags = FontDecorationFlags::empty();
+        flags.set_overline(Overline::On);
+        assert_eq!(flags.bits(), 1 << 6);
+        let mut flags = FontDecorationFlags::empty();
+        flags.set_framing(Framing::Encircled);
+        assert_eq!(flags.bits(), 2 << 7);
+        let mut flags = FontDecorationFlags::empty();
+        flags.set_ideogram_underline(IdeogramUnderline::Double);
+        assert_eq!(flags.bits(), 2 << 9);
+        let mut flags = FontDecorationFlags::empty();
+        flags.set_ideogram_overline(IdeogramOverline::Double);
+        assert_eq!(flags.bits(), 2 << 11);
+        let mut flags = FontDecorationFlags::empty();
+        flags.set_ideogram_stress(IdeogramStress::Marked);
+        assert_eq!(flags.bits(), 1 << 13);
+        let mut flags = FontDecorationFlags::empty();
+        flags.set_superscript(Superscript::On);
+        assert_eq!(flags.bits(), 1 << 14);
+        let mut flags = FontDecorationFlags::empty();
+        flags.set_subscript(Subscript::On);
+        assert_eq!(flags.bits(), 1 << 15);
+    }
+
+    #[test]
+    fn every_raw_16_bit_value_round_trips_and_decodes_totally() {
+        for raw in 0..=u16::MAX {
+            let flags = FontDecorationFlags::from_raw_bits(raw);
+            assert_eq!(flags.bits(), raw);
+            // The unused 2-bit value 3 decodes to none, never panics.
+            let _ = (
+                flags.framing(),
+                flags.ideogram_underline(),
+                flags.ideogram_overline(),
+            );
+        }
+        let three = FontDecorationFlags::from_raw_bits(3 << 7);
+        assert_eq!(three.framing(), Framing::None);
+        assert_eq!(
+            FontDecorationFlags::from_raw_bits(3 << 9).ideogram_underline(),
+            IdeogramUnderline::None
+        );
+        assert_eq!(
+            FontDecorationFlags::from_raw_bits(3 << 11).ideogram_overline(),
+            IdeogramOverline::None
+        );
+    }
+
+    #[test]
+    fn debug_shows_the_new_attributes() {
+        let mut flags = FontDecorationFlags::empty();
+        flags.set_overline(Overline::On);
+        flags.set_framing(Framing::Encircled);
+        flags.set_ideogram_underline(IdeogramUnderline::Double);
+        flags.set_ideogram_overline(IdeogramOverline::Single);
+        flags.set_ideogram_stress(IdeogramStress::Marked);
+        flags.set_superscript(Superscript::On);
+        flags.set_subscript(Subscript::On);
+        let dbg = format!("{flags:?}");
+        for needle in [
+            "Overline",
+            "Encircled",
+            "IdeogramUnderline(Double)",
+            "IdeogramOverline(Single)",
+            "IdeogramStress",
+            "Superscript",
+            "Subscript",
+        ] {
+            assert!(dbg.contains(needle), "{needle} missing from {dbg}");
+        }
     }
 
     #[test]

@@ -28,7 +28,11 @@ use freminal_common::{
     buffer_states::{
         cell_width::WidthSource,
         cursor::{ReverseVideo, StateColors},
-        fonts::{BlinkState, FontDecorationFlags, FontDecorations, FontWeight, UnderlineStyle},
+        fonts::{
+            BlinkState, FontDecorationFlags, FontDecorations, FontWeight, Framing,
+            IdeogramOverline, IdeogramStress, IdeogramUnderline, Overline, Subscript, Superscript,
+            UnderlineStyle,
+        },
         format_tag::FormatTag,
         tchar::{ClusterId, TCHAR_MAX_UTF8_LEN, TChar},
         text_attributes::TextAttributes,
@@ -897,6 +901,17 @@ const FONT_DECO_ITALIC_BIT: u8 = 0b0000_0001;
 const FONT_DECO_FAINT_BIT: u8 = 0b0000_0010;
 const FONT_DECO_STRIKETHROUGH_BIT: u8 = 0b0000_0100;
 const FONT_DECO_UNDERLINE_SHIFT: u8 = 3;
+/// The underline field is three bits wide (bits 3-5 of the low byte).
+const FONT_DECO_UNDERLINE_MASK: u8 = 0b111;
+const FONT_DECO_OVERLINE_BIT: u8 = 0b0100_0000;
+const FONT_DECO_IDEOGRAM_STRESS_BIT: u8 = 0b1000_0000;
+/// High byte: framing in bits 0-1 (no shift), then two further two-bit
+/// fields and the two script flags.
+const FONT_DECO_TWO_BIT_MASK: u8 = 0b11;
+const FONT_DECO_IDEOGRAM_UNDERLINE_SHIFT: u8 = 2;
+const FONT_DECO_IDEOGRAM_OVERLINE_SHIFT: u8 = 4;
+const FONT_DECO_SUPERSCRIPT_BIT: u8 = 0b0100_0000;
+const FONT_DECO_SUBSCRIPT_BIT: u8 = 0b1000_0000;
 
 /// Encode via `FontDecorationFlags`'s public API (`contains`/
 /// `underline_style`) rather than reaching into its private inner `u8` —
@@ -904,8 +919,15 @@ const FONT_DECO_UNDERLINE_SHIFT: u8 = 3;
 /// stable wire format, and the two happen to already look similar only by
 /// coincidence.
 ///
-/// The result is a 16-bit word written little-endian. Only the low byte is
-/// used today; the high byte is reserved and always written as zero.
+/// The result is a 16-bit word written little-endian, with its own layout
+/// (independent of the in-memory bit layout):
+///
+/// ```text
+/// low byte:  bit 0 italic, bit 1 faint, bit 2 strikethrough,
+///            bits 3-5 underline style, bit 6 overline, bit 7 ideogram stress
+/// high byte: bits 0-1 framing, bits 2-3 ideogram underline,
+///            bits 4-5 ideogram overline, bit 6 superscript, bit 7 subscript
+/// ```
 const fn encode_font_decorations(flags: FontDecorationFlags) -> u16 {
     let mut byte = 0u8;
     if flags.contains(FontDecorations::Italic) {
@@ -925,17 +947,48 @@ const fn encode_font_decorations(flags: FontDecorationFlags) -> u16 {
         UnderlineStyle::Dotted => 4,
         UnderlineStyle::Dashed => 5,
     };
+    if matches!(flags.overline(), Overline::On) {
+        byte |= FONT_DECO_OVERLINE_BIT;
+    }
+    if matches!(flags.ideogram_stress(), IdeogramStress::Marked) {
+        byte |= FONT_DECO_IDEOGRAM_STRESS_BIT;
+    }
+
+    let framing_bits: u8 = match flags.framing() {
+        Framing::None => 0,
+        Framing::Framed => 1,
+        Framing::Encircled => 2,
+    };
+    let ideogram_underline_bits: u8 = match flags.ideogram_underline() {
+        IdeogramUnderline::None => 0,
+        IdeogramUnderline::Single => 1,
+        IdeogramUnderline::Double => 2,
+    };
+    let ideogram_overline_bits: u8 = match flags.ideogram_overline() {
+        IdeogramOverline::None => 0,
+        IdeogramOverline::Single => 1,
+        IdeogramOverline::Double => 2,
+    };
+    let mut high = framing_bits
+        | (ideogram_underline_bits << FONT_DECO_IDEOGRAM_UNDERLINE_SHIFT)
+        | (ideogram_overline_bits << FONT_DECO_IDEOGRAM_OVERLINE_SHIFT);
+    if matches!(flags.superscript(), Superscript::On) {
+        high |= FONT_DECO_SUPERSCRIPT_BIT;
+    }
+    if matches!(flags.subscript(), Subscript::On) {
+        high |= FONT_DECO_SUBSCRIPT_BIT;
+    }
+
     // Widening a `u8` is lossless; `u16::from` is not const, so build the
     // word from its two bytes.
-    u16::from_le_bytes([byte | (underline_bits << FONT_DECO_UNDERLINE_SHIFT), 0])
+    u16::from_le_bytes([byte | (underline_bits << FONT_DECO_UNDERLINE_SHIFT), high])
 }
 
 /// Total: any 16-bit value decodes to *some* `FontDecorationFlags` (unknown
-/// underline bit patterns fall back to `UnderlineStyle::None` via
-/// `set_underline_style`), so this never fails. The reserved high byte is
-/// ignored.
+/// underline and two-bit field patterns fall back to their "none" value), so
+/// this never fails.
 const fn decode_font_decorations(word: u16) -> FontDecorationFlags {
-    let byte = word.to_le_bytes()[0];
+    let [byte, high] = word.to_le_bytes();
     let mut flags = FontDecorationFlags::empty();
     if byte & FONT_DECO_ITALIC_BIT != 0 {
         flags.insert(FontDecorations::Italic);
@@ -946,7 +999,39 @@ const fn decode_font_decorations(word: u16) -> FontDecorationFlags {
     if byte & FONT_DECO_STRIKETHROUGH_BIT != 0 {
         flags.insert(FontDecorations::Strikethrough);
     }
-    let underline_bits = byte >> FONT_DECO_UNDERLINE_SHIFT;
+    if byte & FONT_DECO_OVERLINE_BIT != 0 {
+        flags.set_overline(Overline::On);
+    }
+    if byte & FONT_DECO_IDEOGRAM_STRESS_BIT != 0 {
+        flags.set_ideogram_stress(IdeogramStress::Marked);
+    }
+    flags.set_framing(match high & FONT_DECO_TWO_BIT_MASK {
+        1 => Framing::Framed,
+        2 => Framing::Encircled,
+        _ => Framing::None,
+    });
+    flags.set_ideogram_underline(
+        match (high >> FONT_DECO_IDEOGRAM_UNDERLINE_SHIFT) & FONT_DECO_TWO_BIT_MASK {
+            1 => IdeogramUnderline::Single,
+            2 => IdeogramUnderline::Double,
+            _ => IdeogramUnderline::None,
+        },
+    );
+    flags.set_ideogram_overline(
+        match (high >> FONT_DECO_IDEOGRAM_OVERLINE_SHIFT) & FONT_DECO_TWO_BIT_MASK {
+            1 => IdeogramOverline::Single,
+            2 => IdeogramOverline::Double,
+            _ => IdeogramOverline::None,
+        },
+    );
+    if high & FONT_DECO_SUPERSCRIPT_BIT != 0 {
+        flags.set_superscript(Superscript::On);
+    }
+    if high & FONT_DECO_SUBSCRIPT_BIT != 0 {
+        flags.set_subscript(Subscript::On);
+    }
+    // The underline field is the top bits of the low byte's lower six.
+    let underline_bits = (byte >> FONT_DECO_UNDERLINE_SHIFT) & FONT_DECO_UNDERLINE_MASK;
     let style = match underline_bits {
         1 => UnderlineStyle::Single,
         2 => UnderlineStyle::Double,
@@ -1688,15 +1773,181 @@ mod tests {
         assert_byte_round_trip_exact(&row);
     }
 
+    /// Every value of each SGR 51-75 field on its own.
+    fn single_field_decorations() -> Vec<FontDecorationFlags> {
+        let mut all = Vec::new();
+        for v in [Framing::None, Framing::Framed, Framing::Encircled] {
+            let mut f = FontDecorationFlags::empty();
+            f.set_framing(v);
+            all.push(f);
+        }
+        for v in [Overline::Off, Overline::On] {
+            let mut f = FontDecorationFlags::empty();
+            f.set_overline(v);
+            all.push(f);
+        }
+        for v in [
+            IdeogramUnderline::None,
+            IdeogramUnderline::Single,
+            IdeogramUnderline::Double,
+        ] {
+            let mut f = FontDecorationFlags::empty();
+            f.set_ideogram_underline(v);
+            all.push(f);
+        }
+        for v in [
+            IdeogramOverline::None,
+            IdeogramOverline::Single,
+            IdeogramOverline::Double,
+        ] {
+            let mut f = FontDecorationFlags::empty();
+            f.set_ideogram_overline(v);
+            all.push(f);
+        }
+        for v in [IdeogramStress::Off, IdeogramStress::Marked] {
+            let mut f = FontDecorationFlags::empty();
+            f.set_ideogram_stress(v);
+            all.push(f);
+        }
+        for v in [Superscript::Off, Superscript::On] {
+            let mut f = FontDecorationFlags::empty();
+            f.set_superscript(v);
+            all.push(f);
+        }
+        for v in [Subscript::Off, Subscript::On] {
+            let mut f = FontDecorationFlags::empty();
+            f.set_subscript(v);
+            all.push(f);
+        }
+        all
+    }
+
+    /// The full product of every value of every new field (432 sets).
+    fn every_new_field_combination() -> Vec<FontDecorationFlags> {
+        let mut all = Vec::new();
+        for framing in [Framing::None, Framing::Framed, Framing::Encircled] {
+            for overline in [Overline::Off, Overline::On] {
+                for iu in [
+                    IdeogramUnderline::None,
+                    IdeogramUnderline::Single,
+                    IdeogramUnderline::Double,
+                ] {
+                    for io in [
+                        IdeogramOverline::None,
+                        IdeogramOverline::Single,
+                        IdeogramOverline::Double,
+                    ] {
+                        for stress in [IdeogramStress::Off, IdeogramStress::Marked] {
+                            for sup in [Superscript::Off, Superscript::On] {
+                                for sub in [Subscript::Off, Subscript::On] {
+                                    let mut f = FontDecorationFlags::empty();
+                                    f.set_framing(framing);
+                                    f.set_overline(overline);
+                                    f.set_ideogram_underline(iu);
+                                    f.set_ideogram_overline(io);
+                                    f.set_ideogram_stress(stress);
+                                    f.set_superscript(sup);
+                                    f.set_subscript(sub);
+                                    all.push(f);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        all
+    }
+
     #[test]
-    fn decoration_word_is_two_bytes_and_ignores_the_reserved_high_byte() {
+    fn byte_round_trip_every_value_of_every_new_field_alone() {
+        let all = single_field_decorations();
+        let mut row = Row::new(all.len());
+        for (i, flags) in all.iter().enumerate() {
+            row.insert_text(i, &[TChar::Ascii(b'f')], &tag_with_decorations(*flags));
+        }
+        assert_byte_round_trip_exact(&row);
+        for flags in all {
+            let mut bytes = Vec::new();
+            encode_format_tag(&tag_with_decorations(flags), &mut bytes);
+            let mut pos = 0;
+            let decoded = decode_format_tag(&bytes, &mut pos).expect("a tag decodes");
+            assert_eq!(decoded.attributes.decorations(), flags);
+        }
+    }
+
+    #[test]
+    fn byte_round_trip_every_combination_of_new_fields_with_existing_ones() {
+        let combos = every_new_field_combination();
+        assert_eq!(combos.len(), 432);
+        let mut plain = Row::new(combos.len());
+        let mut loaded = Row::new(combos.len());
+        for (i, flags) in combos.iter().enumerate() {
+            plain.insert_text(i, &[TChar::Ascii(b'c')], &tag_with_decorations(*flags));
+
+            let mut with_existing = *flags;
+            with_existing.insert(FontDecorations::Italic);
+            with_existing.insert(FontDecorations::Faint);
+            with_existing.insert(FontDecorations::Strikethrough);
+            with_existing.set_underline_style(UnderlineStyle::Dashed);
+            let tag = FormatTag {
+                attributes: TextAttributes::new(FontWeight::Bold, with_existing, BlinkState::Fast),
+                ..FormatTag::default()
+            };
+            loaded.insert_text(i, &[TChar::Ascii(b'c')], &tag);
+        }
+        assert_byte_round_trip_exact(&plain);
+        assert_byte_round_trip_exact(&loaded);
+    }
+
+    #[test]
+    fn decoration_word_layout_is_explicit_and_decoding_is_total() {
         let mut flags = FontDecorationFlags::empty();
         flags.insert(FontDecorations::Italic);
         flags.set_underline_style(UnderlineStyle::Curly);
         let word = encode_font_decorations(flags);
-        assert_eq!(word.to_le_bytes()[1], 0, "the high byte is reserved");
+        assert_eq!(word.to_le_bytes()[1], 0, "no new field set: high byte zero");
         assert_eq!(decode_font_decorations(word), flags);
-        assert_eq!(decode_font_decorations(word | 0xFF00), flags);
+
+        // Each new field sits at its documented compact position.
+        let single = |edit: fn(&mut FontDecorationFlags)| {
+            let mut f = FontDecorationFlags::empty();
+            edit(&mut f);
+            encode_font_decorations(f)
+        };
+        assert_eq!(single(|f| f.set_overline(Overline::On)), 0x0040);
+        assert_eq!(
+            single(|f| f.set_ideogram_stress(IdeogramStress::Marked)),
+            0x0080
+        );
+        assert_eq!(single(|f| f.set_framing(Framing::Framed)), 0x0100);
+        assert_eq!(single(|f| f.set_framing(Framing::Encircled)), 0x0200);
+        assert_eq!(
+            single(|f| f.set_ideogram_underline(IdeogramUnderline::Single)),
+            0x0400
+        );
+        assert_eq!(
+            single(|f| f.set_ideogram_underline(IdeogramUnderline::Double)),
+            0x0800
+        );
+        assert_eq!(
+            single(|f| f.set_ideogram_overline(IdeogramOverline::Single)),
+            0x1000
+        );
+        assert_eq!(
+            single(|f| f.set_ideogram_overline(IdeogramOverline::Double)),
+            0x2000
+        );
+        assert_eq!(single(|f| f.set_superscript(Superscript::On)), 0x4000);
+        assert_eq!(single(|f| f.set_subscript(Subscript::On)), 0x8000);
+
+        // Every 16-bit word decodes, and re-encoding the result is stable
+        // (unused two-bit patterns collapse to "none").
+        for raw in 0..=u16::MAX {
+            let decoded = decode_font_decorations(raw);
+            let again = decode_font_decorations(encode_font_decorations(decoded));
+            assert_eq!(again, decoded, "word {raw:#06x}");
+        }
 
         let mut bytes = Vec::new();
         encode_format_tag(&tag_with_decorations(flags), &mut bytes);

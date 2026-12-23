@@ -14,7 +14,12 @@
 
 use freminal_buffer::cell::Cell;
 use freminal_common::buffer_states::{
-    fonts::FontWeight, format_tag::FormatTag, modes::decom::Decom,
+    fonts::{
+        BlinkState, FontWeight, Framing, IdeogramOverline, IdeogramStress, IdeogramUnderline,
+        Overline, Subscript, Superscript,
+    },
+    format_tag::FormatTag,
+    modes::decom::Decom,
 };
 use freminal_common::colors::TerminalColor;
 use freminal_terminal_emulator::ansi::FreminalAnsiParser;
@@ -311,4 +316,64 @@ fn mode_1049_leave_after_a_resize_restores_onto_the_saved_text() {
     let row = pos(&h).1;
     let text: String = (0..5).map(|x| text_at(&h, x, row)).collect();
     assert_eq!(text, "row 8", "the cursor is on the row it was saved on");
+}
+
+/// Set 53;51;61;64;73 plus 74 and slow blink, so every new field and blink
+/// carry a non-default value.
+const SET_NEW_ATTRIBUTES: &str = "\x1b[53;51;61;62;64;73;74;5m";
+
+/// The decorations and blink the current format carries, as the new fields.
+fn assert_new_attributes_set(format: &FormatTag) {
+    let d = format.attributes.decorations();
+    assert_eq!(d.overline(), Overline::On);
+    assert_eq!(d.framing(), Framing::Framed);
+    assert_eq!(d.ideogram_underline(), IdeogramUnderline::Double);
+    assert_eq!(d.ideogram_overline(), IdeogramOverline::Single);
+    assert_eq!(d.ideogram_stress(), IdeogramStress::Marked);
+    assert_eq!(d.superscript(), Superscript::On);
+    assert_eq!(d.subscript(), Subscript::On);
+    assert_eq!(format.attributes.blink(), BlinkState::Slow);
+}
+
+#[test]
+fn decrc_restores_the_new_sgr_attributes_after_sgr_0() {
+    let mut h = TerminalHandler::new(80, 24);
+    feed(&mut h, SET_NEW_ATTRIBUTES);
+    feed(&mut h, "\x1b7\x1b[0m");
+    assert_eq!(*h.current_format(), FormatTag::default());
+
+    feed(&mut h, "\x1b8X");
+    assert_new_attributes_set(h.current_format());
+    // The restored rendition is what the next printed cell carries.
+    assert_new_attributes_set(cell_at(&h, 0, 0).tag());
+}
+
+#[test]
+fn mode_1049_round_trip_restores_the_new_sgr_attributes() {
+    let mut h = TerminalHandler::new(80, 24);
+    feed(&mut h, SET_NEW_ATTRIBUTES);
+    feed(&mut h, "\x1b[?1049h\x1b[0m\x1b[?1049lY");
+    assert!(!h.is_alternate_screen());
+    assert_new_attributes_set(h.current_format());
+    assert_new_attributes_set(cell_at(&h, 0, 0).tag());
+}
+
+#[test]
+fn mode_1048_round_trip_restores_the_new_sgr_attributes() {
+    let mut h = TerminalHandler::new(80, 24);
+    feed(&mut h, SET_NEW_ATTRIBUTES);
+    feed(&mut h, "\x1b[?1048h\x1b[0m\x1b[?1048l");
+    assert_new_attributes_set(h.current_format());
+}
+
+#[test]
+fn decstr_and_ris_clear_the_new_sgr_attributes() {
+    let mut h = TerminalHandler::new(80, 24);
+    feed(&mut h, SET_NEW_ATTRIBUTES);
+    feed(&mut h, "\x1b[!p");
+    assert_eq!(*h.current_format(), FormatTag::default());
+
+    feed(&mut h, SET_NEW_ATTRIBUTES);
+    feed(&mut h, "\x1b7\x1bc\x1b8");
+    assert_eq!(*h.current_format(), FormatTag::default());
 }
