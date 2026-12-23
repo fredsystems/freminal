@@ -4521,7 +4521,10 @@ on R215.9.
   (124x31, scrollback at capacity, parse plus one `build_snapshot()` per drain) with IDs
   `seq_batch1` and `seq_batch64`, and the offset requested before every drain with
   `set_requested_scroll_offset`, so it compiles on `main` (where output resets the view) and
-  measures the same input on both sides. Benches only.
+  measures the same input on both sides. Benches only. **Done 2026-12-22:** group id
+  `scrolled_back_output` (IDs `seq_batch64`, `seq_batch1`), named like `flood_pipeline`; the flood
+  fixture moved to file-level helpers both groups share, with `bench_flood_pipeline`'s timed body
+  unchanged. Catalogue row: 215.C2.
 - **215.2 — Keep a scrolled-back view through output (R215.2–R215.5, R215.7).**
   `interface.rs` (`handle_incoming_data` and the field docs), `terminal_handler/scroll_ops.rs`
   (doc comments only if needed). `handle_incoming_data_resets_scroll_offset` and the two

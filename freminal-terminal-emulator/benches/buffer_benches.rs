@@ -1986,6 +1986,72 @@ fn bench_sustained_output_at_capacity(c: &mut Criterion) {
 }
 
 // ---------------------------------------------------------------
+// Shared flood fixture, used by `bench_flood_pipeline` and
+// `bench_scrolled_back_output` so both measure the same input on the same
+// emulator state.
+// ---------------------------------------------------------------
+const FLOOD_WIDTH: usize = 124;
+const FLOOD_HEIGHT: usize = 31;
+const FLOOD_DEFAULT_LIMIT: usize = 10_000;
+const FLOOD_FILL_LINES: usize = 10_100;
+const FLOOD_CHUNK_BYTES: usize = 4096;
+/// A multiple of every batch size the flood groups use, so a ring pass is a
+/// whole number of batches.
+const FLOOD_RING_CHUNKS: usize = 256;
+
+/// Pre-fill payload: dense 80-column-ish lines as shell output would be.
+fn flood_fill_payload() -> Vec<u8> {
+    let mut fill = Vec::with_capacity(FLOOD_FILL_LINES * 82);
+    for row in 0..FLOOD_FILL_LINES {
+        for col in 0..80 {
+            fill.push(b'a' + u8::try_from((row + col) % 26).unwrap());
+        }
+        fill.extend_from_slice(b"\r\n");
+    }
+    fill
+}
+
+/// A continuous `seq` stream, long enough for the ring.
+fn flood_seq_stream() -> Vec<u8> {
+    let mut stream = Vec::with_capacity(FLOOD_RING_CHUNKS * FLOOD_CHUNK_BYTES + 16);
+    let mut n: usize = 1;
+    while stream.len() < FLOOD_RING_CHUNKS * FLOOD_CHUNK_BYTES {
+        stream.extend_from_slice(n.to_string().as_bytes());
+        stream.extend_from_slice(b"\r\n");
+        n += 1;
+    }
+    stream
+}
+
+/// The stream cut into the ring of whole chunks.
+fn flood_ring(stream: &[u8]) -> &[[u8; FLOOD_CHUNK_BYTES]] {
+    let (whole_chunks, _) = stream.as_chunks::<FLOOD_CHUNK_BYTES>();
+    &whole_chunks[..FLOOD_RING_CHUNKS]
+}
+
+fn flood_emulator_at_capacity(fill: &[u8]) -> TerminalEmulator {
+    let mut emulator = TerminalEmulator::dummy_for_bench();
+    emulator
+        .internal
+        .set_win_size(FLOOD_WIDTH, FLOOD_HEIGHT, 8, 16);
+    emulator.handle_incoming_data(fill);
+    // The PTY thread has published a snapshot before any flood starts.
+    let _ = emulator.build_snapshot();
+    settle_setup_reflow(&mut emulator);
+    emulator
+}
+
+fn assert_flood_at_capacity(emulator: &TerminalEmulator) {
+    let buffer = emulator.internal.handler.buffer();
+    assert_eq!(buffer.scrollback_limit(), FLOOD_DEFAULT_LIMIT);
+    assert_eq!(
+        buffer.heap_bytes().total_rows,
+        FLOOD_HEIGHT + FLOOD_DEFAULT_LIMIT,
+        "emulator must sit exactly at the default scrollback capacity"
+    );
+}
+
+// ---------------------------------------------------------------
 // bench_flood_pipeline
 //
 // The PTY consumer thread takes the first received chunk of a wake and then
@@ -2028,69 +2094,24 @@ fn bench_sustained_output_at_capacity(c: &mut Criterion) {
 // measurement.
 // ---------------------------------------------------------------
 fn bench_flood_pipeline(c: &mut Criterion) {
-    const WIDTH: usize = 124;
-    const HEIGHT: usize = 31;
-    const DEFAULT_LIMIT: usize = 10_000;
-    const FILL_LINES: usize = 10_100;
-    const CHUNK_BYTES: usize = 4096;
-    // A multiple of every batch size below, so a ring pass is a whole number
-    // of batches.
-    const RING_CHUNKS: usize = 256;
-
-    // Pre-fill payload: dense 80-column-ish lines as shell output would be.
-    let mut fill = Vec::with_capacity(FILL_LINES * 82);
-    for row in 0..FILL_LINES {
-        for col in 0..80 {
-            fill.push(b'a' + u8::try_from((row + col) % 26).unwrap());
-        }
-        fill.extend_from_slice(b"\r\n");
-    }
-
-    // A continuous `seq` stream, long enough for the ring, cut to whole chunks.
-    let mut stream = Vec::with_capacity(RING_CHUNKS * CHUNK_BYTES + 16);
-    let mut n: usize = 1;
-    while stream.len() < RING_CHUNKS * CHUNK_BYTES {
-        stream.extend_from_slice(n.to_string().as_bytes());
-        stream.extend_from_slice(b"\r\n");
-        n += 1;
-    }
-    let (whole_chunks, _) = stream.as_chunks::<CHUNK_BYTES>();
-    let ring = &whole_chunks[..RING_CHUNKS];
-
-    let build_at_capacity = || {
-        let mut emulator = TerminalEmulator::dummy_for_bench();
-        emulator.internal.set_win_size(WIDTH, HEIGHT, 8, 16);
-        emulator.handle_incoming_data(&fill);
-        // The PTY thread has published a snapshot before any flood starts.
-        let _ = emulator.build_snapshot();
-        settle_setup_reflow(&mut emulator);
-        emulator
-    };
-
-    let assert_at_capacity = |emulator: &TerminalEmulator| {
-        let buffer = emulator.internal.handler.buffer();
-        assert_eq!(buffer.scrollback_limit(), DEFAULT_LIMIT);
-        assert_eq!(
-            buffer.heap_bytes().total_rows,
-            HEIGHT + DEFAULT_LIMIT,
-            "emulator must sit exactly at the default scrollback capacity"
-        );
-    };
+    let fill = flood_fill_payload();
+    let stream = flood_seq_stream();
+    let ring = flood_ring(&stream);
 
     let mut group = c.benchmark_group("flood_pipeline");
     for (id, chunks_per_batch) in [("seq_batch64", 64_usize), ("seq_batch1", 1_usize)] {
-        let mut emulator = build_at_capacity();
-        assert_at_capacity(&emulator);
+        let mut emulator = flood_emulator_at_capacity(&fill);
+        assert_flood_at_capacity(&emulator);
 
         group.throughput(Throughput::Bytes(
-            u64::try_from(chunks_per_batch * CHUNK_BYTES).unwrap(),
+            u64::try_from(chunks_per_batch * FLOOD_CHUNK_BYTES).unwrap(),
         ));
         let mut next = 0_usize;
         group.bench_function(id, |b| {
             b.iter(|| {
                 for _ in 0..chunks_per_batch {
                     emulator.handle_incoming_data(&ring[next]);
-                    next = (next + 1) % RING_CHUNKS;
+                    next = (next + 1) % FLOOD_RING_CHUNKS;
                 }
                 // Dropped inside the timed region, as the publish drops the
                 // previous snapshot.
@@ -2099,7 +2120,61 @@ fn bench_flood_pipeline(c: &mut Criterion) {
         });
 
         // Outside the timed spans: drains kept the emulator at capacity.
-        assert_at_capacity(&emulator);
+        assert_flood_at_capacity(&emulator);
+    }
+    group.finish();
+}
+
+// ---------------------------------------------------------------
+// bench_scrolled_back_output
+//
+// The `bench_flood_pipeline` drain (124x31, scrollback at the default
+// 10,000-row capacity, a continuous `seq` stream in 4,096-byte chunks, parse
+// plus one `build_snapshot()` per drain), measured while the user is scrolled
+// back into history. The scroll offset is requested before every drain with
+// `set_requested_scroll_offset`.
+//
+// The offset is requested again on every drain so the same input measures the
+// same scenario on every build. On a build where output resets the view to
+// the live screen, the request is cleared by the drain and this group measures
+// the live path; on a build that keeps a scrolled-back view through output,
+// it measures the scrolled-back path. Comparing the two across versions shows
+// what keeping the view costs.
+//
+//   seq_batch64  64 chunks, then one `build_snapshot()`.
+//   seq_batch1   1 chunk, then one `build_snapshot()`.
+//
+// Throughput is the bytes fed per iteration.
+// ---------------------------------------------------------------
+fn bench_scrolled_back_output(c: &mut Criterion) {
+    // Rows back from the live screen, well inside the scrollback.
+    const SCROLLED_BACK_ROWS: usize = 200;
+
+    let fill = flood_fill_payload();
+    let stream = flood_seq_stream();
+    let ring = flood_ring(&stream);
+
+    let mut group = c.benchmark_group("scrolled_back_output");
+    for (id, chunks_per_batch) in [("seq_batch64", 64_usize), ("seq_batch1", 1_usize)] {
+        let mut emulator = flood_emulator_at_capacity(&fill);
+        assert_flood_at_capacity(&emulator);
+
+        group.throughput(Throughput::Bytes(
+            u64::try_from(chunks_per_batch * FLOOD_CHUNK_BYTES).unwrap(),
+        ));
+        let mut next = 0_usize;
+        group.bench_function(id, |b| {
+            b.iter(|| {
+                emulator.set_requested_scroll_offset(SCROLLED_BACK_ROWS);
+                for _ in 0..chunks_per_batch {
+                    emulator.handle_incoming_data(&ring[next]);
+                    next = (next + 1) % FLOOD_RING_CHUNKS;
+                }
+                std::hint::black_box(emulator.build_snapshot());
+            });
+        });
+
+        assert_flood_at_capacity(&emulator);
     }
     group.finish();
 }
@@ -2492,6 +2567,7 @@ criterion_group!(
         bench_insert_text_over_images,
         bench_sustained_output_at_capacity,
         bench_flood_pipeline,
+        bench_scrolled_back_output,
         bench_alt_screen_transition_e2e,
         bench_scrollback_memory_realworld,
 );
