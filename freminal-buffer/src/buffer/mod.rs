@@ -10,7 +10,7 @@ use conv2::ValueFrom;
 use freminal_common::buffer_states::{
     buffer_type::BufferType,
     cell_width::CellWidth,
-    cluster_table::ClusterTable,
+    cluster_table::{ClusterMarks, ClusterTable},
     cursor::CursorState,
     format_tag::FormatTag,
     modes::{decawm::Decawm, declrmm::Declrmm, decom::Decom, lnm::Lnm},
@@ -606,6 +606,13 @@ pub struct Buffer {
     /// rows held, and no id is ever handed out twice. The table is capped, so
     /// it cannot grow without bound between sweeps.
     pub(in crate::buffer) clusters: ClusterTable,
+
+    /// The slots a sweep marks (8 KiB), kept between sweeps so a sweep does
+    /// not allocate. `None` until the first sweep and only while a sweep has
+    /// it out. It lives here, not in the table, because the buffer is what
+    /// fills it (from its rows and blocks) and the table only reads it: the
+    /// table's API stays "free what this set does not mark".
+    pub(in crate::buffer) cluster_marks: Option<ClusterMarks>,
 }
 
 /// One screen's state, parked while the other screen is active.

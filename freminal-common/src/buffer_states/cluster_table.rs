@@ -241,9 +241,15 @@ pub enum ReclaimDue {
     /// The table refused entries since the last sweep, as many times as the
     /// current backoff allows.
     Refusal,
+    /// The table refused at least one entry since the last sweep, but fewer
+    /// than the current backoff allows. A caller that is idle may sweep anyway
+    /// (a sweep then costs nothing a busy caller would miss); a caller that is
+    /// in the middle of a flood should not.
+    RefusedBelowThreshold,
 }
 
-/// Counters behind [`ClusterTable::reclaim_due`]. All reset by a sweep.
+/// Counters behind [`ClusterTable::reclaim_due`]. All reset by a sweep,
+/// except `refusal_threshold`, which a sweep adjusts.
 #[derive(Debug, Clone)]
 struct ReclaimPressure {
     /// Entries interned since the last sweep.
@@ -254,9 +260,22 @@ struct ReclaimPressure {
     block_bytes: usize,
     /// Budget or entry-cap refusals since the last sweep.
     refusals: usize,
-    /// Refusals that make a sweep due. Doubles after a sweep that freed
-    /// nothing, resets to 1 after one that freed something, so a table that is
-    /// full of text still in use is not swept on every refusal.
+    /// Of `refusals`, those because no slot was free and the entry cap was
+    /// reached. A refusal can count against the entry cap and a byte budget
+    /// at once.
+    refused_entries: usize,
+    /// Of `refusals`, those because the cluster byte budget had no room.
+    refused_cluster_bytes: usize,
+    /// Of `refusals`, those because the block-text byte budget had no room.
+    refused_block_bytes: usize,
+    /// Refusals that make an end-of-output sweep due. A sweep that frees at
+    /// least `1 / RECLAIM_GROWTH_DIVISOR` of the capacity of a budget that was
+    /// refusing resets it to 1; any other sweep doubles it (up to
+    /// [`MAX_CLUSTER_TABLE_ENTRIES`]), so a table full of text still in use,
+    /// or a stream that makes each sweep free one entry, is not swept on
+    /// every refusal. A sweep with no refusal since the previous one (a
+    /// pressure sweep) resets it when it freed anything and doubles it when
+    /// it freed nothing.
     refusal_threshold: usize,
 }
 
@@ -267,6 +286,9 @@ impl Default for ReclaimPressure {
             cluster_bytes: 0,
             block_bytes: 0,
             refusals: 0,
+            refused_entries: 0,
+            refused_cluster_bytes: 0,
+            refused_block_bytes: 0,
             refusal_threshold: 1,
         }
     }
@@ -296,6 +318,10 @@ pub struct ClusterTable {
     /// A slot whose generation would pass this when freed is retired.
     generation_ceiling: u32,
     pressure: ReclaimPressure,
+    /// Sweeps run so far, for tests that bound how often a stream can force
+    /// one. Not compiled into production builds.
+    #[cfg(any(test, feature = "test-utils"))]
+    sweeps: usize,
 }
 
 impl Default for ClusterTable {
@@ -309,6 +335,8 @@ impl Default for ClusterTable {
             multicell_bytes: 0,
             generation_ceiling: CLUSTER_MAX_GENERATION,
             pressure: ReclaimPressure::default(),
+            #[cfg(any(test, feature = "test-utils"))]
+            sweeps: 0,
         }
     }
 }
@@ -394,7 +422,18 @@ impl ClusterTable {
             .is_some_and(|total| total <= cap);
         let has_slot = !self.free.is_empty() || self.slots.len() < MAX_CLUSTER_TABLE_ENTRIES;
         if !fits_bytes || !has_slot {
-            self.pressure.refusals = self.pressure.refusals.saturating_add(1);
+            let pressure = &mut self.pressure;
+            pressure.refusals = pressure.refusals.saturating_add(1);
+            if !has_slot {
+                pressure.refused_entries = pressure.refused_entries.saturating_add(1);
+            }
+            if !fits_bytes {
+                let counter = match budget {
+                    ClusterBudget::Cluster => &mut pressure.refused_cluster_bytes,
+                    ClusterBudget::BlockText => &mut pressure.refused_block_bytes,
+                };
+                *counter = counter.saturating_add(1);
+            }
             return None;
         }
         self.place(text, budget)
@@ -488,6 +527,14 @@ impl ClusterTable {
         self.occupied == 0
     }
 
+    /// How many sweeps ([`ClusterTable::reclaim`]) this table has run. Only
+    /// for tests that bound how often a stream can force a sweep.
+    #[cfg(any(test, feature = "test-utils"))]
+    #[must_use]
+    pub const fn sweep_count(&self) -> usize {
+        self.sweeps
+    }
+
     /// Total bytes of cluster text held, not counting multicell text.
     #[must_use]
     pub const fn byte_len(&self) -> usize {
@@ -509,11 +556,23 @@ impl ClusterTable {
     /// ceiling. The slot vector is copied (when a view shares it) only if
     /// something is freed.
     ///
-    /// Resets the counters behind [`ClusterTable::reclaim_due`]: the refusal
-    /// threshold doubles (up to [`MAX_CLUSTER_TABLE_ENTRIES`]) after a sweep
-    /// that freed nothing and returns to 1 after one that freed something.
+    /// Resets the counters behind [`ClusterTable::reclaim_due`] and adjusts
+    /// the refusal threshold. A sweep is *fruitful* only if it freed at least
+    /// `1 / RECLAIM_GROWTH_DIVISOR` of the capacity of a budget that was
+    /// refusing since the last sweep: entries freed for the entry cap, bytes
+    /// freed for a byte budget. A fruitful sweep returns the threshold to 1;
+    /// any other sweep that followed a refusal doubles it (up to
+    /// [`MAX_CLUSTER_TABLE_ENTRIES`]). A sweep that followed no refusal (one
+    /// due by pressure) returns it to 1 if it freed anything and doubles it
+    /// if it freed nothing. So a stream cannot make sweeps cheap to force by
+    /// freeing a single entry before each refusal.
     pub fn reclaim(&mut self, marks: &ClusterMarks) -> ReclaimOutcome {
+        #[cfg(any(test, feature = "test-utils"))]
+        {
+            self.sweeps += 1;
+        }
         let mut outcome = ReclaimOutcome::default();
+        let (mut freed_cluster_bytes, mut freed_block_bytes) = (0usize, 0usize);
         let anything_to_free = self.slots.iter().enumerate().any(|(index, slot)| {
             matches!(slot.state, SlotState::Occupied { .. }) && !marks.is_marked_index(index)
         });
@@ -535,9 +594,13 @@ impl ClusterTable {
                     SlotState::Free | SlotState::Retired => continue,
                 };
                 match budget {
-                    ClusterBudget::Cluster => self.bytes = self.bytes.saturating_sub(len),
+                    ClusterBudget::Cluster => {
+                        self.bytes = self.bytes.saturating_sub(len);
+                        freed_cluster_bytes += len;
+                    }
                     ClusterBudget::BlockText => {
                         self.multicell_bytes = self.multicell_bytes.saturating_sub(len);
+                        freed_block_bytes += len;
                     }
                 }
                 self.occupied = self.occupied.saturating_sub(1);
@@ -557,12 +620,23 @@ impl ClusterTable {
             self.accounting_is_consistent(),
             "the cluster table's counters, lookup map and free list disagree with its slots"
         );
-        let threshold = self.pressure.refusal_threshold;
+        let pressure = &self.pressure;
+        let fruitful = if pressure.refusals == 0 {
+            outcome.freed > 0
+        } else {
+            (pressure.refused_entries > 0
+                && outcome.freed >= MAX_CLUSTER_TABLE_ENTRIES / RECLAIM_GROWTH_DIVISOR)
+                || (pressure.refused_cluster_bytes > 0
+                    && freed_cluster_bytes >= MAX_CLUSTER_TABLE_BYTES / RECLAIM_GROWTH_DIVISOR)
+                || (pressure.refused_block_bytes > 0
+                    && freed_block_bytes >= MAX_MULTICELL_TABLE_BYTES / RECLAIM_GROWTH_DIVISOR)
+        };
+        let threshold = pressure.refusal_threshold;
         self.pressure = ReclaimPressure {
-            refusal_threshold: if outcome.freed == 0 {
-                threshold.saturating_mul(2).min(MAX_CLUSTER_TABLE_ENTRIES)
-            } else {
+            refusal_threshold: if fruitful {
                 1
+            } else {
+                threshold.saturating_mul(2).min(MAX_CLUSTER_TABLE_ENTRIES)
             },
             ..ReclaimPressure::default()
         };
@@ -614,18 +688,25 @@ impl ClusterTable {
 
     /// Whether a sweep is worth its cost now. Constant time.
     ///
+    /// [`ReclaimDue::NotDue`] when the table holds no live entry: a sweep frees
+    /// only live entries, so with none (for instance when every slot has been
+    /// retired) no refusal can make one worthwhile. Otherwise
     /// [`ReclaimDue::Refusal`] once the table has refused as many entries since
-    /// the last sweep as the current backoff allows. Otherwise
+    /// the last sweep as the current backoff allows, else
     /// [`ReclaimDue::Pressure`] when, for some one budget (entries, cluster
     /// bytes or block-text bytes), that budget is at least
     /// 1 / [`RECLAIM_PRESSURE_DIVISOR`] used *and* the same budget has grown by
     /// at least 1 / [`RECLAIM_GROWTH_DIVISOR`] of its cap since the last sweep.
-    /// Two different budgets cannot satisfy the two halves between them.
-    /// Refusals caused by a text's own length (too long, or empty) are not
-    /// counted: a sweep cannot fix them.
+    /// Two different budgets cannot satisfy the two halves between them. Else
+    /// [`ReclaimDue::RefusedBelowThreshold`] when anything was refused since
+    /// the last sweep. Refusals caused by a text's own length (too long, or
+    /// empty) are not counted: a sweep cannot fix them.
     #[must_use]
     pub const fn reclaim_due(&self) -> ReclaimDue {
         let pressure = &self.pressure;
+        if self.occupied == 0 {
+            return ReclaimDue::NotDue;
+        }
         if pressure.refusals >= pressure.refusal_threshold {
             return ReclaimDue::Refusal;
         }
@@ -642,6 +723,8 @@ impl ClusterTable {
             && pressure.block_bytes >= MAX_MULTICELL_TABLE_BYTES / RECLAIM_GROWTH_DIVISOR;
         if entries || cluster_bytes || block_bytes {
             ReclaimDue::Pressure
+        } else if pressure.refusals > 0 {
+            ReclaimDue::RefusedBelowThreshold
         } else {
             ReclaimDue::NotDue
         }
@@ -1464,7 +1547,11 @@ mod tests {
         assert_eq!(t.reclaim(&marks_of(&live)).freed, 0);
         assert_eq!(t.reclaim_due(), ReclaimDue::NotDue);
         assert!(t.intern_multicell("refused-2").is_none());
-        assert_eq!(t.reclaim_due(), ReclaimDue::NotDue, "one refusal of two");
+        assert_eq!(
+            t.reclaim_due(),
+            ReclaimDue::RefusedBelowThreshold,
+            "one refusal of two"
+        );
         assert!(t.intern_multicell("refused-3").is_none());
         assert_eq!(t.reclaim_due(), ReclaimDue::Refusal);
 
@@ -1474,6 +1561,151 @@ mod tests {
         fill_block_text(&mut t, 54, 1000);
         assert!(t.intern_multicell("refused-4").is_none());
         assert_eq!(t.reclaim_due(), ReclaimDue::Refusal);
+    }
+
+    #[test]
+    fn a_sweep_frees_a_sixteenth_of_the_refusing_budget_to_reset_the_threshold() {
+        const TEXTS_PER_SIXTEENTH: usize =
+            MAX_MULTICELL_TABLE_BYTES / RECLAIM_GROWTH_DIVISOR / MAX_MULTICELL_TEXT_BYTES;
+        assert_eq!(TEXTS_PER_SIXTEENTH, 4);
+        let mut t = ClusterTable::new();
+        let live = fill_block_text(&mut t, 64, 0);
+        assert!(t.intern_multicell("refused-1").is_none());
+
+        // Three texts are a little under a sixteenth of the budget: not
+        // fruitful, so the backoff doubles even though something was freed.
+        let kept = 64 - (TEXTS_PER_SIXTEENTH - 1);
+        assert_eq!(
+            t.reclaim(&marks_of(&live[..kept])).freed,
+            TEXTS_PER_SIXTEENTH - 1
+        );
+        assert_eq!(t.pressure.refusal_threshold, 2);
+
+        // Refill, refuse again, and free exactly a sixteenth: fruitful.
+        fill_block_text(&mut t, TEXTS_PER_SIXTEENTH - 1, 1000);
+        assert!(t.intern_multicell("refused-2").is_none());
+        let kept = 64 - TEXTS_PER_SIXTEENTH;
+        assert_eq!(
+            t.reclaim(&marks_of(&live[..kept])).freed,
+            TEXTS_PER_SIXTEENTH
+        );
+        assert_eq!(t.pressure.refusal_threshold, 1);
+    }
+
+    #[test]
+    fn freeing_another_budget_does_not_make_a_sweep_fruitful() {
+        let mut t = ClusterTable::new();
+        let live = fill_block_text(&mut t, 64, 0);
+        // More bytes than a sixteenth of the block-text budget, but from the
+        // cluster budget, which is not the one refusing.
+        let clusters = MAX_MULTICELL_TABLE_BYTES / RECLAIM_GROWTH_DIVISOR / MAX_CLUSTER_BYTES + 1;
+        for n in 0..clusters {
+            t.intern(&distinct(n, MAX_CLUSTER_BYTES)).unwrap();
+        }
+        assert!(t.intern_multicell("refused").is_none());
+        assert_eq!(t.reclaim(&marks_of(&live)).freed, clusters);
+        assert_eq!(t.pressure.refusal_threshold, 2);
+    }
+
+    #[test]
+    fn a_sweep_with_no_refusal_keeps_the_old_threshold_rule() {
+        let mut t = ClusterTable::new();
+        let live = fill_block_text(&mut t, 40, 0);
+        assert_eq!(t.reclaim_due(), ReclaimDue::Pressure);
+        // Nothing freed by a pressure sweep: the threshold doubles.
+        t.reclaim(&marks_of(&live));
+        assert_eq!(t.pressure.refusal_threshold, 2);
+        // Anything freed by one: it returns to 1.
+        t.reclaim(&marks_of(&live[..39]));
+        assert_eq!(t.pressure.refusal_threshold, 1);
+    }
+
+    #[test]
+    fn an_entry_cap_refusal_needs_a_sixteenth_of_the_entries_freed() {
+        const SHORTEST: usize = 15;
+        const SIXTEENTH: usize = MAX_CLUSTER_TABLE_ENTRIES / RECLAIM_GROWTH_DIVISOR;
+        const SIXTEEN_MINUS_ONE: usize = SIXTEENTH - 1;
+        let mut t = ClusterTable::new();
+        let ids: Vec<ClusterId> = (0..MAX_CLUSTER_TABLE_ENTRIES)
+            .map(|n| t.intern(&distinct(n, SHORTEST)).unwrap())
+            .collect();
+        assert!(
+            t.intern(&distinct(MAX_CLUSTER_TABLE_ENTRIES, SHORTEST))
+                .is_none()
+        );
+        t.reclaim(&marks_of(&ids[SIXTEEN_MINUS_ONE..]));
+        assert_eq!(t.pressure.refusal_threshold, 2, "one entry short");
+
+        for n in 0..SIXTEEN_MINUS_ONE {
+            t.intern(&distinct(MAX_CLUSTER_TABLE_ENTRIES + n, SHORTEST))
+                .unwrap();
+        }
+        assert!(
+            t.intern(&distinct(2 * MAX_CLUSTER_TABLE_ENTRIES, SHORTEST))
+                .is_none()
+        );
+        t.reclaim(&marks_of(&ids[SIXTEENTH..]));
+        assert_eq!(t.pressure.refusal_threshold, 1, "a sixteenth freed");
+    }
+
+    /// A table of [`MAX_CLUSTER_TABLE_ENTRIES`] 15-byte entries, every slot
+    /// then retired by a single use (generation ceiling 0), except those
+    /// whose id is in `ids[..keep]`. Returns the ids it issued.
+    fn exhausted_table(keep: usize) -> (ClusterTable, Vec<ClusterId>) {
+        const SHORTEST: usize = 15;
+        let mut t = ClusterTable::with_generation_ceiling(0);
+        let ids: Vec<ClusterId> = (0..MAX_CLUSTER_TABLE_ENTRIES)
+            .map(|n| t.intern(&distinct(n, SHORTEST)).unwrap())
+            .collect();
+        let outcome = t.reclaim(&marks_of(&ids[..keep]));
+        assert_eq!(outcome.freed, MAX_CLUSTER_TABLE_ENTRIES - keep);
+        assert_eq!(outcome.retired, MAX_CLUSTER_TABLE_ENTRIES - keep);
+        (t, ids)
+    }
+
+    #[test]
+    fn a_table_with_every_slot_retired_refuses_like_a_full_one_and_is_never_due() {
+        let (mut t, ids) = exhausted_table(0);
+        assert!(t.is_empty());
+        assert!(t.accounting_is_consistent());
+        assert_eq!(t.slot_count(), MAX_CLUSTER_TABLE_ENTRIES);
+        for id in ids.iter().step_by(997) {
+            assert_eq!(t.get(*id), None, "an old id still resolves to nothing");
+        }
+
+        for n in 0..200 {
+            let fresh = MAX_CLUSTER_TABLE_ENTRIES + n;
+            assert!(t.intern(&distinct(fresh, 15)).is_none());
+            assert!(t.intern_multicell(&distinct(fresh, 300)).is_none());
+            assert_eq!(
+                t.reclaim_due(),
+                ReclaimDue::NotDue,
+                "nothing live: no sweep could free anything"
+            );
+        }
+        assert!(t.is_empty(), "nothing was admitted");
+    }
+
+    #[test]
+    fn a_table_with_retired_slots_and_a_live_entry_sweeps_a_bounded_number_of_times() {
+        let (mut t, ids) = exhausted_table(1);
+        assert_eq!(t.len(), 1);
+        let mut sweeps = 0_usize;
+        for n in 0..1000 {
+            let fresh = MAX_CLUSTER_TABLE_ENTRIES + n;
+            assert!(t.intern(&distinct(fresh, 15)).is_none());
+            if t.reclaim_due() == ReclaimDue::Refusal {
+                assert_eq!(t.reclaim(&marks_of(&ids[..1])).freed, 0);
+                sweeps += 1;
+                assert_eq!(
+                    t.reclaim_due(),
+                    ReclaimDue::NotDue,
+                    "no sweep is due straight after one that freed nothing"
+                );
+            }
+        }
+        assert!(sweeps <= 10, "{sweeps} sweeps for 1000 refusals");
+        assert_eq!(t.get(ids[0]), Some(distinct(0, 15).as_str()));
     }
 
     #[test]

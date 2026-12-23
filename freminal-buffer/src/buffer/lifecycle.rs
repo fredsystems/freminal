@@ -91,6 +91,7 @@ impl Buffer {
             next_block_id: 0,
             decompress_scratch: Vec::new(),
             clusters: ClusterTable::new(),
+            cluster_marks: None,
         }
     }
 

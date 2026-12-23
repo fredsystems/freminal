@@ -268,11 +268,17 @@ fn is_printable_ascii_run(bytes: &[u8]) -> bool {
 pub enum ReclaimTrigger {
     /// The PTY thread's idle tick. Sweeps when the table reports `Pressure`
     /// (at least half of one of its budgets is used and it has grown since
-    /// the last sweep) or `Refusal` (it turned entries away for want of room).
+    /// the last sweep), or when it turned away any entry since the last sweep
+    /// (`Refusal` or `RefusedBelowThreshold`), whatever the backoff says: the
+    /// terminal is idle, so the sweep cannot be forced by a stream, and the
+    /// backoff is exactly what would otherwise leave room unrecovered after a
+    /// clear or reset made every entry dead.
     IdleTick,
     /// The end of a call that processed program output. Sweeps only on
-    /// `Refusal`: the check is constant time, so a flood that never lets the
-    /// idle tick fire still recovers room instead of storing U+FFFD forever.
+    /// `Refusal`, once the refusals since the last sweep reach the backoff
+    /// threshold: the check is constant time, so a flood that never lets the
+    /// idle tick fire still recovers room instead of storing U+FFFD forever,
+    /// and the threshold keeps a stream from forcing a sweep per call.
     AfterOutput,
 }
 
@@ -1178,13 +1184,16 @@ impl TerminalHandler {
     /// Sweep the cluster table when it is due for `trigger`.
     ///
     /// Constant time when it is not due: the table keeps the counters
-    /// [`Buffer::cluster_reclaim_due`] reads.
+    /// [`Buffer::cluster_reclaim_due`] reads. What counts as due for each
+    /// trigger is on [`ReclaimTrigger`]. A table with no live entry is never
+    /// due, so one whose every slot has been retired is not swept on every
+    /// idle tick.
     pub fn reclaim_clusters_if_due(&mut self, trigger: ReclaimTrigger) -> Option<ReclaimOutcome> {
         let due = matches!(
             (trigger, self.buffer.cluster_reclaim_due()),
             (
                 ReclaimTrigger::IdleTick,
-                ReclaimDue::Pressure | ReclaimDue::Refusal
+                ReclaimDue::Pressure | ReclaimDue::Refusal | ReclaimDue::RefusedBelowThreshold
             ) | (ReclaimTrigger::AfterOutput, ReclaimDue::Refusal)
         );
         due.then(|| self.reclaim_clusters())

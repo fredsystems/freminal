@@ -464,6 +464,8 @@ impl Buffer {
             // table; an empty one would hide that row and let the drop remove
             // it.
             clusters: std::mem::take(clusters),
+            // No sweep runs on this throwaway buffer.
+            cluster_marks: None,
         };
 
         // A parked screen has no scroll offset: the view is not tied to it.

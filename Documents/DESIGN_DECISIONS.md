@@ -5992,16 +5992,38 @@ genuinely full of live text is unchanged (see "Kitty Text Sizing (Task 104)").
   survives every cell and lives in the emulator, passed as an extra root. Saved cursors, marks,
   command blocks, placements, the image store and the reflow log hold no `TChar`.
 - **Triggers (pressure, with a backstop).** The idle tick, after compaction and compression,
-  sweeps when some budget (entries, cluster bytes, block-text bytes) is at least half used and a
-  sixteenth of it has been interned since the last sweep, or when entries were refused. A
-  constant-time check after each batch of output sweeps only on a refusal, for a flood that
-  never lets the idle tick fire. A sweep that frees nothing doubles the refusal count needed
-  to trigger the next, so a table full of live text is not swept on every refusal. Neither
+  sweeps when one budget (entries, cluster bytes, block-text bytes) is at least half used and
+  that same budget has grown by a sixteenth of its cap since the last sweep, or when anything
+  was refused since the last sweep, whatever the backoff says. A constant-time check after each
+  batch of output (and after resumed deferred output) sweeps only when the refusals since the
+  last sweep reach a backoff threshold, for a flood that never lets the idle tick fire. Neither
   trigger posts a snapshot: no cell's content changed. Eager sweeping on every idle tick was
   rejected: it scans about 1.2 million cells at the default scrollback every 100 ms of
   idleness for no gain.
-- Each sweep allocates its 8 KiB mark set instead of keeping one as a field. Accepted: sweeps are
-  rare and the field would sit in every buffer.
+- **The backoff recovers and cannot be forced.** A sweep that followed refusals is _fruitful_
+  only if it freed at least a sixteenth of the capacity of a budget that was refusing (entries
+  for the entry cap, bytes for a byte budget). A fruitful sweep returns the threshold to 1; any
+  other doubles it, up to the entry cap. Two failures shaped this. With a doubling-only rule, a
+  table that had been full of live text carried a large threshold into a clear, ED 3 or RIS,
+  and new long clusters stayed U+FFFD until that many refusals had piled up: the idle tick now
+  sweeps on any refusal, because an idle terminal cannot be made to sweep by a stream. And with
+  "anything freed" as the reset rule, a 32-byte call that interned one entry, killed it and was
+  refused made every end-of-output sweep free exactly that entry and reset the threshold: a full
+  sweep per call. A sweep with no refusal behind it (due by pressure) keeps the older rule: it
+  returns the threshold to 1 if it freed anything and doubles it if it freed nothing. A table
+  with no live entry is never due, since a sweep frees only live entries.
+- The 8 KiB mark set is a field of the buffer, allocated at the first sweep and cleared per sweep,
+  so a sweep allocates nothing after that. The buffer owns it because the buffer fills it from
+  its rows and blocks; the table only reads it. A buffer that never sweeps holds none.
+- **Generation exhaustion is an accepted limit.** A slot can be reused 8,191 times before it is
+  retired; a hostile stream that interns and frees every slot repeatedly retires them all after
+  about 8.6 GB of output. From then on long clusters in that pane show as U+FFFD and long
+  text-sizing block text is refused, through the same constant-time refusal path a full table
+  uses, with no sweep storm (a table with nothing live is never due, and with a live remnant the
+  backoff bounds end-of-output sweeps). Nothing crashes or leaks, other panes are unaffected, and
+  RIS does not recover it; a new pane does. A legitimate workload does not come near it (a clock
+  redrawn once a second would need centuries). Reusing a retired slot would break raw-id
+  uniqueness while a published snapshot can still name the id, so the fix is deferred.
 - RIS keeps the table, as before, for the same reason ids are never reissued; the sweep after it
   frees what the discarded rows held.
 

@@ -8,7 +8,9 @@
 //! a clock that redraws a text-sizing block far more times than the table has
 //! room for.
 
-use freminal_common::buffer_states::cluster_table::MAX_MULTICELL_TABLE_BYTES;
+use freminal_common::buffer_states::cluster_table::{
+    MAX_CLUSTER_TABLE_BYTES, MAX_MULTICELL_TABLE_BYTES,
+};
 use freminal_terminal_emulator::{
     state::internal::TerminalState, terminal_handler::ReclaimTrigger,
 };
@@ -34,6 +36,135 @@ fn clock_text(tick: usize) -> String {
 
 fn clock_redraw(tick: usize) -> Vec<u8> {
     format!("\x1b[1;1H\x1b]66;w=2;{}\x1b\\", clock_text(tick)).into_bytes()
+}
+
+/// The text of the cell at `row`, `col` of the visible screen.
+fn cell_text(state: &TerminalState, row: usize, col: usize) -> String {
+    let buffer = state.handler.buffer();
+    buffer
+        .visible_rows(0)
+        .get(row)
+        .and_then(|r| r.cells().get(col))
+        .map_or_else(String::new, |cell| cell.into_utf8(buffer.clusters()))
+}
+
+/// A grapheme cluster: `base` followed by combining marks U+0300..=U+036F
+/// chosen by the offsets in `marks`, the first of which vary with `n`. It is
+/// `1 + 2 * marks` bytes long, and distinct for distinct `(base, n)` as long
+/// as `n` stays under 112 ^ 3.
+fn cluster(base: char, n: usize, marks: usize) -> String {
+    let mut text = String::from(base);
+    for index in 0..marks {
+        let offset = match index {
+            0 => n % 112,
+            1 => (n / 112) % 112,
+            2 => (n / (112 * 112)) % 112,
+            _ => 1,
+        };
+        let mark = u32::try_from(offset)
+            .ok()
+            .and_then(|offset| char::from_u32(0x300 + offset))
+            .unwrap_or('\u{301}');
+        text.push(mark);
+    }
+    text
+}
+
+/// A 15-byte cluster, the shortest the table stores, distinct per `(n, tag)`.
+fn small(n: usize, tag: u8) -> String {
+    cluster(char::from(b'a' + tag), n, 7)
+}
+
+/// Fill the cluster-byte budget with clusters that stay on screen, leaving
+/// `leave` bytes free: 4,096 of 255 bytes, then as many of 15 as fit. The
+/// cursor is left at the start of a blank line.
+fn fill_cluster_budget(state: &mut TerminalState, leave: usize) {
+    let mut text = String::new();
+    for n in 0..4096 {
+        text.push_str(&cluster('f', n, 127));
+    }
+    for n in 0..(4096 - leave) / 15 {
+        text.push_str(&cluster('g', n, 7));
+    }
+    // End on a blank line, so what a test then writes at its start does not
+    // overwrite (and so free) a cluster from the fill.
+    text.push_str("\r\n");
+    state.handle_incoming_data(text.as_bytes());
+    assert_eq!(
+        state.handler.buffer().clusters().byte_len(),
+        MAX_CLUSTER_TABLE_BYTES - leave
+    );
+}
+
+const fn sweeps(state: &TerminalState) -> usize {
+    state.handler.buffer().clusters().sweep_count()
+}
+
+/// A table whose cluster budget is full of live text turns every new long
+/// cluster away. Six calls that each refuse twice as many as the last grow the
+/// end-of-output backoff to 64 refusals. Then everything on screen and in
+/// scrollback goes (`reset`), and new long clusters must draw again once an
+/// idle tick has run: the backoff must not stand between the program and the
+/// room that is free.
+fn assert_room_recovers_after(reset: &[u8]) {
+    let mut state = TerminalState::default();
+    fill_cluster_budget(&mut state, 1);
+    for k in 0..6 {
+        let mut refused = String::new();
+        for i in 0..(1_usize << k) {
+            refused.push('\r');
+            refused.push_str(&small(k * 100 + i, 0));
+        }
+        state.handle_incoming_data(refused.as_bytes());
+    }
+    assert_eq!(sweeps(&state), 6, "each call ended in a fruitless sweep");
+
+    state.handle_incoming_data(reset);
+
+    let mut unrecovered = Vec::new();
+    for i in 0..100 {
+        state.handle_incoming_data(format!("\x1b[5;1H{}", small(1000 + i, 1)).as_bytes());
+        let _ = state
+            .handler
+            .reclaim_clusters_if_due(ReclaimTrigger::IdleTick);
+        // The first cluster is the one the table turned away to start with;
+        // the idle tick that follows it is what frees the room.
+        if i > 0 && cell_text(&state, 4, 0) == "\u{FFFD}" {
+            unrecovered.push(i);
+        }
+    }
+    assert_eq!(unrecovered, Vec::<usize>::new(), "cells left as U+FFFD");
+}
+
+#[test]
+fn room_recovers_for_new_clusters_after_a_clear_and_ed_3() {
+    assert_room_recovers_after(b"\x1b[2J\x1b[3J\x1b[Hx\x1b[2J\x1b[H");
+}
+
+#[test]
+fn room_recovers_for_new_clusters_after_ris() {
+    assert_room_recovers_after(b"\x1bc");
+}
+
+/// Each 32-byte call interns one cluster, overwrites it, and is refused the
+/// next; the end-of-output sweep then frees exactly that one entry. If that
+/// reset the backoff, every call would sweep the whole table.
+#[test]
+fn a_stream_that_frees_one_entry_per_refusal_cannot_force_a_sweep_per_call() {
+    const CALLS: usize = 500;
+    // The backoff doubles on each such sweep: about log2(CALLS) of them, and
+    // a small margin.
+    const BOUND: usize = 2 * 9 + 3;
+    let mut state = TerminalState::default();
+    fill_cluster_budget(&mut state, 16);
+    let before = sweeps(&state);
+    for n in 0..CALLS {
+        let call = format!("\r{}\r{}", small(n, 3), small(n, 4));
+        state.handle_incoming_data(call.as_bytes());
+    }
+    let swept = sweeps(&state) - before;
+    assert!(swept <= BOUND, "{swept} sweeps in {CALLS} calls");
+    assert!(swept > 0, "the backstop still runs");
 }
 
 /// REP repeats a character that no cell holds any more; a sweep that did not

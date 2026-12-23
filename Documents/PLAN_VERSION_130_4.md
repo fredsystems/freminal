@@ -2284,6 +2284,13 @@ Each subtask gets its own benchmark gate where it touches a benchmarked crate.
     `bench_build_snapshot` and both idle ticks; sweep cost.
   - The RSS and table size before and after for the clock scenario.
   - A conformance review and an adversarial review; the full gate list.
+  - Progress:
+    - **Reviews:** both done. Round 1 fixes are in `ae55fdd5`. Round 2 (R193.6, R193.7)
+      follows; the held-output resume test stays in `tests/file_transfer.rs`, which owns the
+      file-transfer rig it needs.
+    - **Fuzz:** 300 s runs before round 2 were clean (`multicell_ops` 46,261 execs, cov 14,474;
+      `terminal_state` 35,628 execs, cov 28,613).
+    - **Timed runs:** not run (PSI above 2). The orchestrator runs callgrind.
 
 #### Cleanup entries (Task 193)
 
@@ -2379,6 +2386,22 @@ Each subtask gets its own benchmark gate where it touches a benchmarked crate.
       RSS for the 20,000-redraw clock.
   - **Verification:** the skill lists both groups.
   - **Status:** scheduled to the orchestrator, to apply to the skill when Task 193 merges.
+- **193.C6 — `cargo xtask ci` stops at `typos` on files this task does not touch.**
+  - **Surface:** 193.10's full CI run. `typos` 1.53.0 in the dev shell reports 19 errors, the
+    same 19 at the branch base `5589ce09`. Examples:
+    - the DECID mnemonic in a VT sequence file name under `docs/vt/sequences/c1/`;
+    - two test names with a possessive misspelt as a plural;
+    - escape-sequence fixture text, where a CUP is followed by capital letters.
+  - **Impact:** `cargo xtask ci` fails before its later steps run locally. None of the hits is
+    in a file the branch changes (`typos` over the branch's changed files is clean).
+  - **Scope of fix:** `typos.toml` (exclusions for fixtures and VT mnemonics) and the two test
+    names.
+  - **Approach:** allow the VT mnemonics (`decid`), exclude escape-sequence fixture files, and
+    rename the two misspelt test names. Check whether the newer `typos` or the files'
+    arrival introduced the hits.
+  - **Verification:** `typos` clean at the repository root; `cargo xtask ci` green.
+  - **Status:** scheduled to the orchestrator: repository tooling outside this task's scope
+    (it touches other tasks' files). The remaining CI steps were run one by one for Task 193.
 
 ---
 

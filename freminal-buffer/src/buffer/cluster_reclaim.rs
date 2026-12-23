@@ -63,11 +63,15 @@ impl Buffer {
     /// sweeps; [`Buffer::cluster_reclaim_due`] says when a sweep is worth its
     /// cost.
     ///
+    /// The marks set is kept in the buffer and cleared per sweep, so a sweep
+    /// allocates nothing after the first.
+    ///
     /// Reads only: no row is decompacted and no block is decompressed. The
     /// cost is one pass over the stored cells of the uncompressed rows plus
     /// the id lists of the compressed blocks.
     pub fn reclaim_clusters(&mut self, extra_roots: &[ClusterId]) -> ReclaimOutcome {
-        let mut marks = ClusterMarks::new();
+        let mut marks = self.cluster_marks.take().unwrap_or_default();
+        marks.clear();
 
         mark_rows(&mut marks, &self.rows);
         mark_blocks(&mut marks, &self.blocks);
@@ -82,7 +86,9 @@ impl Buffer {
             marks.mark(*id);
         }
 
-        self.clusters.reclaim(&marks)
+        let outcome = self.clusters.reclaim(&marks);
+        self.cluster_marks = Some(marks);
+        outcome
     }
 
     /// Whether a [`Buffer::reclaim_clusters`] sweep is worth doing now.
