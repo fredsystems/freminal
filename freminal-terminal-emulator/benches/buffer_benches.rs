@@ -1580,7 +1580,10 @@ fn bench_build_snapshot_wrapped_line(c: &mut Criterion) {
         b.iter_batched(
             build,
             |mut emulator| {
-                std::hint::black_box(emulator.build_snapshot());
+                // The emulator (a 10k-row buffer) and the snapshot are returned,
+                // so criterion drops them outside the measured interval.
+                let snapshot = emulator.build_snapshot();
+                (emulator, snapshot)
             },
             criterion::BatchSize::LargeInput,
         );

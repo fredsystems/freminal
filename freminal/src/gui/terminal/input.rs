@@ -6629,6 +6629,118 @@ mod multi_click_selection_tests {
         assert_eq!(widening.reflow, requested);
     }
 
+    // ── A drag over the clicked line itself, before the answers arrive ──
+
+    /// `x`, a line of 60 characters over six rows, then `y`: in a four-row
+    /// window, scrolled back by one the window holds rows 3 to 6 of the line
+    /// (it continues above), by two rows 2 to 5 (above and below), by three
+    /// rows 1 to 4 (below).
+    const SIX_ROW_LINE: &str = "x\r\n\
+        abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJKLMNOPQRSTUVWX\
+        \r\ny";
+    const SIX_ROW_TEXT: &str = "abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJKLMNOPQRSTUVWX";
+
+    /// The order the two answers reach the pane in.
+    #[derive(Debug, Clone, Copy)]
+    enum AnswerOrder {
+        ClickedFirst,
+        EdgeFirst,
+        SameSnapshot,
+    }
+
+    /// The text each `ExtractSelection` in `sent` asks for, as the PTY thread
+    /// would extract it.
+    fn extracted_texts(pane: &LivePane, sent: &[InputEvent]) -> Vec<String> {
+        sent.iter()
+            .filter_map(|event| match event {
+                InputEvent::ExtractSelection {
+                    start_row,
+                    start_col,
+                    end_row,
+                    end_col,
+                    ..
+                } => Some(pane.emu.extract_selection_text(
+                    *start_row,
+                    *start_col,
+                    *end_row,
+                    *end_col,
+                    SelectionShape::Linear,
+                )),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Triple-click row `click_row` with the view scrolled back by
+    /// `click_offset`, scroll to `drag_offset` and move the held pointer to
+    /// `(3, drag_row)`, then let the two answers arrive in `order`. Returns the
+    /// pane and everything it sent to the PTY thread after the answers.
+    fn drag_over_the_clicked_line(
+        click_offset: usize,
+        click_row: u16,
+        drag_offset: usize,
+        drag_row: u16,
+        order: AnswerOrder,
+    ) -> (LivePane, Vec<InputEvent>) {
+        let mut pane = LivePane::new(10, 4, SIX_ROW_LINE);
+        pane.emu.set_requested_scroll_offset(click_offset);
+        let _ = pane.click(0, click_row);
+        let _ = pane.click(0, click_row);
+        let clicked = pane.frame(vec![button(true, cell_centre(0, click_row))]).1;
+        assert_eq!(requests(&clicked).len(), 1, "setup: {clicked:?}");
+        // An autoscroll brings more of the line in, and the held pointer is on
+        // a row of the same line that is not part of what was clicked.
+        pane.emu.set_requested_scroll_offset(drag_offset);
+        let edge = pane
+            .frame(vec![Event::PointerMoved(cell_centre(3, drag_row))])
+            .1;
+        assert_eq!(requests(&edge).len(), 1, "setup: {edge:?}");
+
+        let mut after = Vec::new();
+        match order {
+            AnswerOrder::ClickedFirst => {
+                after.extend(pane.answered(&clicked));
+                after.extend(pane.answered(&edge));
+            }
+            AnswerOrder::EdgeFirst => {
+                after.extend(pane.answered(&edge));
+                after.extend(pane.answered(&clicked));
+            }
+            AnswerOrder::SameSnapshot => {
+                pane.serve(&clicked);
+                pane.serve(&edge);
+                after.extend(pane.frame(Vec::new()).1);
+            }
+        }
+        // Releasing the pointer publishes the settled selection to PRIMARY.
+        after.extend(pane.frame(vec![button(false, cell_centre(3, drag_row))]).1);
+        (pane, after)
+    }
+
+    #[test]
+    fn answers_for_a_drag_over_the_clicked_line_select_the_whole_line_in_any_order() {
+        for order in [
+            AnswerOrder::ClickedFirst,
+            AnswerOrder::EdgeFirst,
+            AnswerOrder::SameSnapshot,
+        ] {
+            // Above: the pointer is on a row above what was clicked.
+            // Below: the pointer is on a row below it.
+            for (name, click, drag) in [("above", (1, 1), (2, 0)), ("below", (3, 1), (2, 3))] {
+                let (pane, after) =
+                    drag_over_the_clicked_line(click.0, click.1, drag.0, drag.1, order);
+                let case = format!("{name}, {order:?}");
+                assert_eq!(pane.selected_text(), SIX_ROW_TEXT, "{case}");
+                let offered = extracted_texts(&pane, &after);
+                assert_eq!(
+                    offered.last().map(String::as_str),
+                    Some(SIX_ROW_TEXT),
+                    "{case}: what PRIMARY is offered"
+                );
+            }
+        }
+    }
+
     #[test]
     fn a_word_answer_that_is_late_for_a_triple_click_is_ignored_and_the_line_answer_applies() {
         // The window is `rown end`, `x`, `y`; the word and the line both start

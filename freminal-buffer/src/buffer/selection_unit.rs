@@ -99,6 +99,8 @@ struct RowEntry {
     last_col: usize,
     /// The text the flatten holds for the entry.
     text: TChar,
+    /// The part the entry's cell plays in the column layout.
+    role: CellRole,
 }
 
 impl RowEntry {
@@ -129,12 +131,14 @@ fn row_entry(col: usize, role: CellRole, text: TChar) -> Option<RowEntry> {
                 first_col: col,
                 last_col: col + geometry.columns().saturating_sub(1),
                 text: block_entry_text(geometry, text),
+                role,
             })
         }
         CellRole::Narrow | CellRole::WideHead => Some(RowEntry {
             first_col: col,
             last_col: col + role.columns().saturating_sub(1),
             text,
+            role,
         }),
     }
 }
@@ -166,6 +170,7 @@ fn try_for_each_entry<B>(
                                 first_col: col,
                                 last_col: col,
                                 text: *text,
+                                role: CellRole::Narrow,
                             })?;
                         }
                     }
@@ -367,11 +372,16 @@ impl Buffer {
 
         if lo == 0 {
             let mut below = clicked;
+            let mut lower_first = entries[0].role;
             while below > 0 && self.continues_line(below) {
                 let idx = below - 1;
                 let Some(run) = word_run_start(reader.row(idx)) else {
                     break;
                 };
+                if !wraps_over_gap(self.wrap_width(idx), run.end_col, lower_first) {
+                    break;
+                }
+                lower_first = run.first_role;
                 start = UnitCell {
                     row: self.rows.number_of(idx),
                     col: run.first_col,
@@ -384,11 +394,16 @@ impl Buffer {
         }
         if hi + 1 == entries.len() {
             let mut lower = clicked;
+            let mut upper_end = entries[hi].last_col;
             while self.continues_line(lower + 1) {
                 let idx = lower + 1;
                 let Some(run) = word_run_end(reader.row(idx)) else {
                     break;
                 };
+                if !wraps_over_gap(self.wrap_width(lower), upper_end, run.first_role) {
+                    break;
+                }
+                upper_end = run.last_col;
                 end = UnitCell {
                     row: self.rows.number_of(idx),
                     col: run.last_col,
@@ -403,6 +418,22 @@ impl Buffer {
             start,
             end,
             text: UnitText::Present,
+        })
+    }
+
+    /// The column a text write wraps at on the row at retained index `idx`:
+    /// the row's own width, halved on a double-width or double-height row.
+    ///
+    /// The same width the text extraction pads a wrapping row to
+    /// (`wrapped_row_padding`), so a word stops where a copy would insert
+    /// blanks.
+    fn wrap_width(&self, idx: usize) -> usize {
+        self.rows.get(idx).map_or(0, |row| {
+            if row.line_width.is_double_width() {
+                (row.width() / 2).max(1)
+            } else {
+                row.width()
+            }
         })
     }
 
@@ -429,6 +460,10 @@ enum RunReach {
 struct WordRunStart {
     /// First column of the run.
     first_col: usize,
+    /// The part the run's first entry plays in the column layout.
+    first_role: CellRole,
+    /// Last column of the row's last entry, which the run ends at.
+    end_col: usize,
     /// Whether the run reaches the row's first flattened cell, so it may
     /// continue into the row above.
     reach: RunReach,
@@ -440,20 +475,27 @@ struct WordRunStart {
 /// Found in one pass from the first column: a non-word entry restarts the run,
 /// and the run that is open at the end is the one that ends at the last entry.
 fn word_run_start(row: RowView<'_>) -> Option<WordRunStart> {
-    let mut first_col = None;
+    let mut first = None;
+    let mut end_col = 0;
     let mut reach = RunReach::RowEdge;
     let _ = try_for_each_entry(row, |entry| {
         if entry.is_word() {
-            if first_col.is_none() {
-                first_col = Some(entry.first_col);
+            if first.is_none() {
+                first = Some((entry.first_col, entry.role));
             }
+            end_col = entry.last_col;
         } else {
-            first_col = None;
+            first = None;
             reach = RunReach::Inside;
         }
         ControlFlow::<()>::Continue(())
     });
-    first_col.map(|first_col| WordRunStart { first_col, reach })
+    first.map(|(first_col, first_role)| WordRunStart {
+        first_col,
+        first_role,
+        end_col,
+        reach,
+    })
 }
 
 /// The word run that starts at a row's first flattened cell, found from the
@@ -461,6 +503,8 @@ fn word_run_start(row: RowView<'_>) -> Option<WordRunStart> {
 struct WordRunEnd {
     /// Last column of the run.
     last_col: usize,
+    /// The part the row's first entry plays in the column layout.
+    first_role: CellRole,
     /// Whether the run reaches the row's last flattened cell, so it may
     /// continue into the row below.
     reach: RunReach,
@@ -470,9 +514,13 @@ struct WordRunEnd {
 /// or `None` when that cell is not a word character (or the row is empty).
 fn word_run_end(row: RowView<'_>) -> Option<WordRunEnd> {
     let mut last_col = None;
+    let mut first_role = CellRole::Narrow;
     let mut reach = RunReach::RowEdge;
     let _ = try_for_each_entry(row, |entry| {
         if entry.is_word() {
+            if last_col.is_none() {
+                first_role = entry.role;
+            }
             last_col = Some(entry.last_col);
             ControlFlow::Continue(())
         } else {
@@ -481,7 +529,28 @@ fn word_run_end(row: RowView<'_>) -> Option<WordRunEnd> {
             ControlFlow::Break(())
         }
     });
-    last_col.map(|last_col| WordRunEnd { last_col, reach })
+    last_col.map(|last_col| WordRunEnd {
+        last_col,
+        first_role,
+        reach,
+    })
+}
+
+/// Whether a word continues from an upper row onto the row that soft-wraps
+/// from it, given the upper row's wrap column, the last column its last entry
+/// reaches, and the part the lower row's first entry plays.
+///
+/// A row only wraps once it is full, so the last entry reaches the wrap
+/// column; stored cells stop short of it only when trailing blanks were erased
+/// (the text extraction copies those columns as blanks, so a word stops
+/// there), or when a wide glyph found one column left and moved whole to the
+/// next row, leaving a gap of exactly one before a wide head.
+const fn wraps_over_gap(wrap_width: usize, upper_end: usize, lower_first: CellRole) -> bool {
+    match wrap_width.saturating_sub(upper_end.saturating_add(1)) {
+        0 => true,
+        1 => matches!(lower_first, CellRole::WideHead),
+        _ => false,
+    }
 }
 
 #[cfg(test)]
@@ -1103,5 +1172,112 @@ mod tests {
         let _ = every_resolution(&buf);
 
         assert_eq!(heap(&buf), before, "no row kept a decompaction behind");
+    }
+
+    // ── A wrap over an erased tail ──────────────────────────────────────
+
+    /// A 10-column buffer that holds `upper` on its first row, `lower` soft
+    /// wrapped onto its second, then has the first row erased from column
+    /// `erase_from` on (stored rows are sparse, so the erased columns hold no
+    /// cell; the join stays).
+    fn erased_tail(upper: &str, lower: &str, erase_from: usize) -> Buffer {
+        let mut buf = Buffer::new(10, 4).with_scrollback_limit(100);
+        write(&mut buf, upper);
+        write(&mut buf, lower);
+        assert_eq!(buf.rows()[1].join, RowJoin::ContinueLogicalLine, "setup");
+        if erase_from < buf.width {
+            buf.set_cursor_pos(Some(erase_from), Some(0));
+            buf.erase_line_to_end();
+        }
+        buf
+    }
+
+    /// The word from either half of the wrap, as `(upper click, lower click)`.
+    fn both_halves(buf: &Buffer, upper_col: usize) -> (Option<UnitExtent>, Option<UnitExtent>) {
+        (word(buf, 0, upper_col), word(buf, 1, 0))
+    }
+
+    #[test]
+    fn a_word_stops_at_an_erased_tail_of_the_upper_row() {
+        let buf = erased_tail("abcdefghij", "klm", 6);
+        let (upper, lower) = both_halves(&buf, 5);
+        assert_eq!(
+            upper.map(|u| (u.start, u.end)),
+            Some((cell(&buf, 0, 0), cell(&buf, 0, 5))),
+            "clicked above the gap"
+        );
+        assert_eq!(
+            lower.map(|u| (u.start, u.end)),
+            Some((cell(&buf, 1, 0), cell(&buf, 1, 2))),
+            "clicked below the gap"
+        );
+    }
+
+    #[test]
+    fn a_word_joins_over_a_wrap_with_no_gap() {
+        let buf = erased_tail("abcdefghij", "klm", 10);
+        let (upper, lower) = both_halves(&buf, 5);
+        let whole = Some((cell(&buf, 0, 0), cell(&buf, 1, 2)));
+        assert_eq!(upper.map(|u| (u.start, u.end)), whole);
+        assert_eq!(lower.map(|u| (u.start, u.end)), whole);
+    }
+
+    #[test]
+    fn a_word_joins_over_a_gap_of_one_before_a_wide_head() {
+        let buf = erased_tail("abcdefghi", "\u{4e2d}xy", 9);
+        assert_eq!(buf.rows()[0].cells().len(), 9, "setup: one column short");
+        let (upper, lower) = both_halves(&buf, 5);
+        let whole = Some((cell(&buf, 0, 0), cell(&buf, 1, 3)));
+        assert_eq!(upper.map(|u| (u.start, u.end)), whole);
+        assert_eq!(lower.map(|u| (u.start, u.end)), whole);
+    }
+
+    #[test]
+    fn a_word_stops_at_a_gap_of_one_before_a_narrow_head() {
+        let buf = erased_tail("abcdefghij", "klm", 9);
+        let (upper, lower) = both_halves(&buf, 5);
+        assert_eq!(
+            upper.map(|u| (u.start, u.end)),
+            Some((cell(&buf, 0, 0), cell(&buf, 0, 8)))
+        );
+        assert_eq!(
+            lower.map(|u| (u.start, u.end)),
+            Some((cell(&buf, 1, 0), cell(&buf, 1, 2)))
+        );
+    }
+
+    #[test]
+    fn a_word_joins_over_a_double_width_row_whose_halved_width_is_filled() {
+        use crate::row::LineWidth;
+
+        let mut buf = Buffer::new(10, 4).with_scrollback_limit(100);
+        buf.set_cursor_line_width(LineWidth::DoubleWidth);
+        write(&mut buf, "abcdefgh");
+        assert_eq!(buf.rows()[1].join, RowJoin::ContinueLogicalLine, "setup");
+        assert_eq!(buf.rows()[0].cells().len(), 5, "setup: the halved width");
+        let (upper, lower) = both_halves(&buf, 2);
+        let whole = Some((cell(&buf, 0, 0), cell(&buf, 1, 2)));
+        assert_eq!(upper.map(|u| (u.start, u.end)), whole);
+        assert_eq!(lower.map(|u| (u.start, u.end)), whole);
+    }
+
+    #[test]
+    fn a_word_stops_at_a_gap_on_a_double_width_row() {
+        use crate::row::LineWidth;
+
+        let mut buf = Buffer::new(10, 4).with_scrollback_limit(100);
+        buf.set_cursor_line_width(LineWidth::DoubleWidth);
+        write(&mut buf, "abcdefgh");
+        buf.set_cursor_pos(Some(3), Some(0));
+        buf.erase_line_to_end();
+        let (upper, lower) = both_halves(&buf, 2);
+        assert_eq!(
+            upper.map(|u| (u.start, u.end)),
+            Some((cell(&buf, 0, 0), cell(&buf, 0, 2)))
+        );
+        assert_eq!(
+            lower.map(|u| (u.start, u.end)),
+            Some((cell(&buf, 1, 0), cell(&buf, 1, 2)))
+        );
     }
 }

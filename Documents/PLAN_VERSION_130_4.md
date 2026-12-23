@@ -9437,10 +9437,10 @@ against about 4.1 µs for `resolve_line_mid`, on the same 10,024-row wrapped lin
 benches are already comparable. Callgrind (profiling profile, `--toggle-collect` on
 `resolve_selection_unit`), 2026-12-22, on `bf162549`:
 
-| Walk | Ir per request | Per row | What it reads |
-| ---- | -------------- | ------- | ------------- |
-| line | 75 k | 7.5 Ir | `Row::join` of every row, the cells of one row |
-| word | 186 M | 18.6 k Ir | every entry of every row (~230 Ir per cell, ~55 mallocs per row) |
+| Walk | Ir per request | Per row   | What it reads                                                    |
+| ---- | -------------- | --------- | ---------------------------------------------------------------- |
+| line | 75 k           | 7.5 Ir    | `Row::join` of every row, the cells of one row                   |
+| word | 186 M          | 18.6 k Ir | every entry of every row (~230 Ir per cell, ~55 mallocs per row) |
 
 Part of the gap is inherent: a word continues over a row only if the whole row is word
 characters, so its walk is O(cells), where the line walk is O(rows) and never reads cells but
@@ -9456,10 +9456,10 @@ Done. The walks fold over a `RowView` (borrowed cells, or a `CompactRow` read a 
 column class at a time through the new `CompactRow::text_runs`; `row_entry` stays the one entry
 rule), and the backward scans became forward passes. Callgrind after the fix, same method:
 
-| Walk | Before (Ir per request) | After | Note |
-| ---- | ----------------------- | ----- | ---- |
-| word | 186.8 M | 79.1 M | 47.7 M block decompress, 30.5 M walk (about 38 Ir per cell) |
-| line | 75.5 k | 78.6 k | +4 %: the end row's last non-blank cell is found forward |
+| Walk | Before (Ir per request) | After  | Note                                                        |
+| ---- | ----------------------- | ------ | ----------------------------------------------------------- |
+| word | 186.8 M                 | 79.1 M | 47.7 M block decompress, 30.5 M walk (about 38 Ir per cell) |
+| line | 75.5 k                  | 78.6 k | +4 %: the end row's last non-blank cell is found forward    |
 
 Of the walk's 38 Ir per cell, about 15 are `TChar::is_selection_word_char`; the remaining 60 %
 of the request is decompressing the 39 compressed blocks the 10,024-row line spans, which a
@@ -9562,18 +9562,57 @@ Final whole-branch review (F), 2026-12-22, over `42a40761..1fb198ce`. No blockin
   correctness, because a join can change without its row being marked dirty). After the fix (callgrind `--test`, one iteration,
   the same base binary for every row, Ir inside `Bencher::iter`):
 
-  | Bench | `main` | 221 before | 221 after |
-  | ----- | ------ | ---------- | --------- |
-  | `build_snapshot_80x24_clean` | 2,094 | 2,840 | 2,518 (+20.2 %) |
-  | `snapshot_10k_scrollback_clean` | 2,094 | 2,790 | 2,386 (+13.9 %) |
-  | `command_blocks/text_change/0` | 11,679 | 11,557 | 11,469 (−1.8 %) |
-  | `build_snapshot_80x24_dirty` | 996,832 | — | 1,003,445 (+0.7 %) |
+  | Bench                           | `main`  | 221 before | 221 after          |
+  | ------------------------------- | ------- | ---------- | ------------------ |
+  | `build_snapshot_80x24_clean`    | 2,094   | 2,840      | 2,518 (+20.2 %)    |
+  | `snapshot_10k_scrollback_clean` | 2,094   | 2,790      | 2,386 (+13.9 %)    |
+  | `command_blocks/text_change/0`  | 11,679  | 11,557     | 11,469 (−1.8 %)    |
+  | `build_snapshot_80x24_dirty`    | 996,832 | —          | 1,003,445 (+0.7 %) |
 
   The remaining ~420 Ir on the 80×24 clean path: 231 the by-value compare of 24 joins, 39
   `join_below_window`, 58 `build_snapshot` itself (the new fields, the `Arc` clone), 88 slower
   allocator paths for the same allocations as `main` (most likely the larger snapshot struct,
   unconfirmed). Reaching +2 % would need an O(1) "joins changed" signal on the buffer, which
   every writer of `Row::join` would have to maintain; not pursued, per the ruling.
+- **221.C3 — The plan's benchmark tables were not padded.** Surface: CodeRabbit on PR #709.
+  Impact: the repository's table rule (every column padded to one width on every row) was
+  broken in the 221.9 and 221.C2 tables, though markdownlint passed. Fixed: the three tables
+  padded. Verification: `lint-markdown`.
+- **221.C4 — A double-click word continued over a soft wrap across an erased tail.** Surface:
+  CodeRabbit on PR #709, both walks. Impact: after an erase left the upper row's trailing
+  columns unstored, a double-click on the last word before the gap or the first word after the
+  wrap selected both words, and the copy (which pads the gap with spaces,
+  `wrapped_row_padding`) held the spaces inside the "word". Reference: xterm clears a row's
+  wrap flag when its right part is erased (`ClearRight` in `util.c`: "with the right part
+  cleared, we can't be wrapping"), so its `Select_WORD` never crosses such a gap. Fixed: both
+  walks continue a word only when the upper row's last entry reaches the wrap column (the
+  row's width, halved on a double-width or double-height row), or falls one column short
+  before a wide glyph that moved whole, exactly the copy path's padding rule. The line walk is
+  unchanged: a line still joins, as the copy does. Verification: buffer tests for both click
+  directions (a four-column gap, no gap, one column before a wide head and before a narrow
+  one, a filled and a short double-width row); a GUI test that drives a real emulator and
+  checks the GUI walk against `resolve_word_around` for each case; every rule removed in turn
+  fails them. `resolve_word_mid` after: 75.65 M Ir per request (79.1 M before).
+- **221.C5 — `snapshot_10k_wrapped_line_mid_dirty` measured the buffer's teardown.** Surface:
+  CodeRabbit on PR #709. Impact: the routine owned the emulator, so the 10,024-row buffer was
+  dropped inside the measured interval. Fixed: the routine returns the emulator and the
+  snapshot, which criterion drops outside the timing; 158.98 µs before, 109.00 µs after (one
+  run). The plan's callgrind figures collect `build_snapshot` or `resolve_selection_unit`
+  only and do not change; the criterion "+16 %" that 221.9 showed to be noise was measured
+  with the teardown in.
+- **221.C6 — A drag over the clicked line could settle the selection to one cell.** Surface:
+  CodeRabbit on PR #709. Impact: with a triple-click's request pending and the pointer moved
+  onto another row of the same logical line (an autoscroll brings it in), the clicked answer
+  set the anchor to the line's start and the moving-edge answer then set the end to the same
+  cell, so one cell was selected and offered to PRIMARY. Reproduced (a 60-character line
+  settled to `a`). Fixed: settlement no longer patches each end; after either answer both
+  ends are recomputed from the clicked unit and the moving edge with the drag's own rule
+  (the whole clicked unit, the anchor on its edge away from the pointer, the moving end on the
+  far side of the pointer's unit), so the order of the answers does not matter. Verification:
+  clicked first, edge first and both in one snapshot, with the pointer above and below, each
+  selecting and offering the whole line; fails on the old code.
+- **221.C7 — CodeRabbit's fifth finding** is the same erased-tail gap on the GUI path
+  (`freminal/src/gui/selection_unit.rs`), fixed with 221.C4 so the two walks agree.
 
 ---
 

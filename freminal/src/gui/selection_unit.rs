@@ -66,6 +66,47 @@ fn row_cells(snap: &TerminalSnapshot, row: usize) -> Vec<(usize, usize, TChar)> 
     )
 }
 
+/// The first and last indexes of the run of word cells around `hit`.
+fn word_bounds(cells: &[(usize, usize, TChar)], hit: usize) -> (usize, usize) {
+    let is_word = |i: usize| cells[i].2.is_selection_word_char();
+    let mut lo = hit;
+    while lo > 0 && is_word(lo - 1) {
+        lo -= 1;
+    }
+    let mut hi = hit;
+    while hi + 1 < cells.len() && is_word(hi + 1) {
+        hi += 1;
+    }
+    (lo, hi)
+}
+
+/// Whether a word continues from window row `upper` onto the row that
+/// soft-wraps from it, given the last column its last cell reaches and the
+/// width of the lower row's first cell.
+///
+/// The buffer's whole-word resolution applies the same rule (see
+/// `Buffer::resolve_word_around`): a row only wraps once it is full, so the
+/// last cell reaches the wrap column (the terminal's width, halved on a
+/// double-width row). A gap is columns whose trailing blanks were erased, and
+/// a copy of the text pads them with blanks, so the word stops there; a gap of
+/// one before a wide glyph is the glyph that did not fit and moved whole.
+fn wraps_over_gap(
+    snap: &TerminalSnapshot,
+    upper: usize,
+    upper_end: usize,
+    lower_first_width: usize,
+) -> bool {
+    let wrap_width = match snap.visible_line_widths.get(upper) {
+        Some(width) if width.is_double_width() => (snap.term_width / 2).max(1),
+        _ => snap.term_width,
+    };
+    match wrap_width.saturating_sub(upper_end.saturating_add(1)) {
+        0 => true,
+        1 => lower_first_width >= 2,
+        _ => false,
+    }
+}
+
 /// How a unit found inside the snapshot window relates to the window's edges.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WindowReach {
@@ -79,7 +120,27 @@ pub enum WindowReach {
     PastBoth,
 }
 
+/// What a cell that is not a word character holds.
+const fn text_of_cell(cell: TChar) -> UnitText {
+    if cell.is_selection_blank() {
+        UnitText::Blank
+    } else {
+        UnitText::Present
+    }
+}
+
 impl WindowReach {
+    /// The reach of a unit that continues above the window, below it, both or
+    /// neither.
+    const fn from_edges(above: bool, below: bool) -> Self {
+        match (above, below) {
+            (false, false) => Self::Within,
+            (true, false) => Self::PastTop,
+            (false, true) => Self::PastBottom,
+            (true, true) => Self::PastBoth,
+        }
+    }
+
     /// Whether the unit continues above the window.
     #[must_use]
     pub const fn reaches_above(self) -> bool {
@@ -188,25 +249,14 @@ impl WindowUnit {
             .unwrap_or(cells.len() - 1);
         if !cells[hit].2.is_selection_word_char() {
             let (first, last) = span(&cells[hit]);
-            let text = if cells[hit].2.is_selection_blank() {
-                UnitText::Blank
-            } else {
-                UnitText::Present
-            };
-            return single(first, last, text);
+            return single(first, last, text_of_cell(cells[hit].2));
         }
-        let mut lo = hit;
-        while lo > 0 && cells[lo - 1].2.is_selection_word_char() {
-            lo -= 1;
-        }
-        let mut hi = hit;
-        while hi + 1 < cells.len() && cells[hi + 1].2.is_selection_word_char() {
-            hi += 1;
-        }
+        let (lo, hi) = word_bounds(&cells, hit);
         let continues = |row: usize| snap.row_joins.get(row) == Some(&RowJoin::ContinueLogicalLine);
         let window_rows = snap.row_joins.len();
 
         let (mut first_row, mut first_col) = (snap_row, cells[lo].0);
+        let mut lower_first_width = cells[0].1;
         let mut at_edge = lo == 0;
         let mut row = snap_row;
         let mut above = false;
@@ -221,10 +271,22 @@ impl WindowUnit {
                 break;
             }
             let prev = cells_of(row - 1);
-            if !prev.last().is_some_and(|c| c.2.is_selection_word_char()) {
+            let Some(&(last_start, last_width, last_text)) = prev.last() else {
+                break;
+            };
+            if !last_text.is_selection_word_char() {
+                break;
+            }
+            if !wraps_over_gap(
+                snap,
+                row - 1,
+                last_start + last_width - 1,
+                lower_first_width,
+            ) {
                 break;
             }
             let boundary = prev.iter().rposition(|c| !c.2.is_selection_word_char());
+            lower_first_width = prev[0].1;
             first_row = row - 1;
             first_col = prev[boundary.map_or(0, |b| b + 1)].0;
             at_edge = boundary.is_none();
@@ -246,7 +308,13 @@ impl WindowUnit {
                 break;
             }
             let next = cells_of(row + 1);
-            if !next.first().is_some_and(|c| c.2.is_selection_word_char()) {
+            let Some(&(_, first_width, first_text)) = next.first() else {
+                break;
+            };
+            if !first_text.is_selection_word_char() {
+                break;
+            }
+            if !wraps_over_gap(snap, row, end_col, first_width) {
                 break;
             }
             let stop = next.iter().position(|c| !c.2.is_selection_word_char());
@@ -256,19 +324,13 @@ impl WindowUnit {
             row += 1;
         }
 
-        let reach = match (above, below) {
-            (false, false) => WindowReach::Within,
-            (true, false) => WindowReach::PastTop,
-            (false, true) => WindowReach::PastBottom,
-            (true, true) => WindowReach::PastBoth,
-        };
         Self {
             first_row,
             first_col,
             end_row,
             end_col,
             probe: (snap_row, cells[lo].0),
-            reach,
+            reach: WindowReach::from_edges(above, below),
             text: UnitText::Present,
         }
     }
@@ -542,6 +604,65 @@ fn collapse_if_empty(selection: &mut SelectionState) {
     }
 }
 
+/// Set the selection's endpoints from the clicked unit and the moving edge, as
+/// a drag over them sets them, whichever answer arrived last.
+///
+/// The selection always covers the whole clicked unit; the anchor is the
+/// clicked unit's edge away from the pointer and the moving end is the far
+/// side of the pointer's unit, so an answer for either unit only changes the
+/// input here and the result does not depend on the order they arrive in. The
+/// moving edge is the one its answer resolved, or the end the drag set from
+/// the window while it is unanswered. The side is the edge's when a request
+/// for it was made, otherwise where the end sits against the unit (`shown`,
+/// the unit as the window showed it, counts as part of the unit). A pointer
+/// unit that overlaps the clicked unit yields the union with it.
+fn fit_endpoints_to_units(selection: &mut SelectionState, shown: Option<SelectionUnit>) {
+    let (Some(unit), Some(_), Some(end)) = (selection.unit, selection.anchor, selection.end) else {
+        return;
+    };
+    let moving = match selection.edge_widening {
+        Some(EdgeWidening {
+            state: EdgeState::Resolved(edge),
+            ..
+        }) => edge,
+        _ => end,
+    };
+    let at = |cell: LogicalCell| (cell.row, cell.col);
+    let on = |lo: LogicalCell, hi: LogicalCell| at(lo) <= at(moving) && at(moving) <= at(hi);
+    let side = match selection.edge_widening {
+        Some(widening) => Some(widening.side),
+        None if on(unit.start, unit.end)
+            || shown.is_some_and(|shown| on(shown.start, shown.end)) =>
+        {
+            None
+        }
+        None if at(moving) < at(unit.start) => Some(UnitSide::Before),
+        None => Some(UnitSide::After),
+    };
+    match side {
+        Some(UnitSide::Before) => {
+            selection.anchor = Some(unit.end);
+            selection.end = Some(if at(moving) < at(unit.start) {
+                moving
+            } else {
+                unit.start
+            });
+        }
+        Some(UnitSide::After) => {
+            selection.anchor = Some(unit.start);
+            selection.end = Some(if at(moving) > at(unit.end) {
+                moving
+            } else {
+                unit.end
+            });
+        }
+        None => {
+            selection.anchor = Some(unit.start);
+            selection.end = Some(unit.end);
+        }
+    }
+}
+
 /// Apply the answers in `snap` to the pane's pending requests, for the ones
 /// that are still waiting.
 ///
@@ -595,29 +716,19 @@ pub(in crate::gui) fn settle_resolved_units(view_state: &mut ViewState, snap: &T
     }
     let selection = &mut view_state.selection;
     let before = (selection.anchor, selection.end, selection.unit);
+    // The unit that was in the window when the click was made, before the
+    // answer replaces it.
+    let shown = selection.unit;
+    let mut resolved_any = false;
 
     if let Some(answer) = clicked {
         selection.pending_unit = None;
-        if let (Some((start, end, text)), Some(old)) =
+        if let (Some((start, end, text)), Some(_)) =
             (resolved_extent(snap, &answer), selection.unit)
         {
             selection.unit = Some(SelectionUnit { start, end, text });
-            if let (Some(_), Some(moving)) = (selection.anchor, selection.end) {
-                let at = |cell: LogicalCell| (cell.row, cell.col);
-                let on = |(lo, hi): (LogicalCell, LogicalCell)| {
-                    at(lo) <= at(moving) && at(moving) <= at(hi)
-                };
-                if on((start, end)) || on((old.start, old.end)) {
-                    selection.anchor = Some(start);
-                    selection.end = Some(end);
-                } else if at(moving) < at(start) {
-                    selection.anchor = Some(end);
-                } else {
-                    selection.anchor = Some(start);
-                }
-            }
+            resolved_any = true;
         }
-        collapse_if_empty(selection);
     }
 
     if let Some((widening, answer)) = edge {
@@ -627,7 +738,7 @@ pub(in crate::gui) fn settle_resolved_units(view_state: &mut ViewState, snap: &T
                     UnitSide::Before => start,
                     UnitSide::After => end,
                 };
-                selection.end = Some(resolved);
+                resolved_any = true;
                 EdgeWidening {
                     state: EdgeState::Resolved(resolved),
                     ..widening
@@ -638,6 +749,13 @@ pub(in crate::gui) fn settle_resolved_units(view_state: &mut ViewState, snap: &T
                 ..widening
             },
         });
+    }
+
+    if resolved_any {
+        fit_endpoints_to_units(selection, shown);
+    }
+    if clicked.is_some() {
+        collapse_if_empty(selection);
     }
     if (selection.anchor, selection.end, selection.unit) != before {
         selection.primary_offer = PrimaryOffer::Owed;
@@ -967,5 +1085,111 @@ mod tests {
             .collect();
         assert_eq!(keys[0], keys[1]);
         assert_eq!(keys[1], keys[2]);
+    }
+
+    // ── A wrap over an erased tail, against the emulator's own resolution ──
+
+    /// A word's first and last cell as `(row, col)`.
+    type Cells = ((u64, usize), (u64, usize));
+
+    /// A snapshot of a 10x4 terminal fed `data`, with the emulator.
+    fn emulator_with(
+        data: &[u8],
+    ) -> (
+        freminal_terminal_emulator::interface::TerminalEmulator,
+        TerminalSnapshot,
+    ) {
+        let (mut emu, _pty) =
+            freminal_terminal_emulator::interface::TerminalEmulator::new_headless(None);
+        let _ = emu.set_win_size(10, 4, 8, 16);
+        emu.handle_incoming_data(data);
+        let snap = emu.build_snapshot();
+        (emu, snap)
+    }
+
+    /// The word the snapshot gives for a click at `(row, col)` and the one the
+    /// emulator's buffer resolves, as `((row, col), (row, col))` of both ends.
+    fn both_words(
+        emu: &freminal_terminal_emulator::interface::TerminalEmulator,
+        snap: &TerminalSnapshot,
+        row: usize,
+        col: usize,
+    ) -> (Cells, Cells) {
+        let (first, last) = WindowUnit::word_around(snap, row, col).cells(snap, 0);
+        let base = snap.row_base.get();
+        let gui = (
+            (first.row.get() - base, first.col),
+            (last.row.get() - base, last.col),
+        );
+        let row_number = freminal_common::buffer_states::row_number::RowNumber::new(
+            snap.row_base.get() + u64::try_from(row).unwrap(),
+        );
+        let found = emu
+            .internal
+            .handler
+            .buffer()
+            .resolve_word_around(row_number, col)
+            .expect("the row exists");
+        let buffer = (
+            (found.start.row.get() - base, found.start.col),
+            (found.end.row.get() - base, found.end.col),
+        );
+        (gui, buffer)
+    }
+
+    /// The word cases: bytes fed to a 10x4 terminal and the word each half of
+    /// the wrap resolves to, as `(upper (start, end), lower (start, end))`
+    /// with cells as `(row, col)`.
+    fn gap_cases() -> Vec<(&'static str, &'static [u8], Cells, Cells)> {
+        vec![
+            (
+                "an erased tail of four columns",
+                b"abcdefghijklm\x1b[1;7H\x1b[K",
+                ((0, 0), (0, 5)),
+                ((1, 0), (1, 2)),
+            ),
+            (
+                "no gap",
+                b"abcdefghijklm",
+                ((0, 0), (1, 2)),
+                ((0, 0), (1, 2)),
+            ),
+            (
+                "a gap of one before a wide head",
+                "abcdefghi\u{4e2d}xy".as_bytes(),
+                ((0, 0), (1, 3)),
+                ((0, 0), (1, 3)),
+            ),
+            (
+                "a gap of one before a narrow head",
+                b"abcdefghijklm\x1b[1;10H\x1b[K",
+                ((0, 0), (0, 8)),
+                ((1, 0), (1, 2)),
+            ),
+            (
+                "a double-width row filled to its halved width",
+                b"\x1b#6abcdefgh",
+                ((0, 0), (1, 2)),
+                ((0, 0), (1, 2)),
+            ),
+        ]
+    }
+
+    #[test]
+    fn a_word_over_a_wrap_agrees_with_the_buffer_from_both_halves() {
+        for (name, data, upper, lower) in gap_cases() {
+            let (emu, snap) = emulator_with(data);
+            assert_eq!(snap.row_joins[1], CONT, "{name}: setup");
+            // Columns with text in every case (a click past the text is the
+            // documented difference between the two).
+            for col in 0..3 {
+                let (gui, buffer) = both_words(&emu, &snap, 1, col);
+                assert_eq!(gui, buffer, "{name}: lower half, col {col}");
+                assert_eq!(gui, lower, "{name}: lower half, col {col}");
+            }
+            let (gui, buffer) = both_words(&emu, &snap, 0, 2);
+            assert_eq!(gui, buffer, "{name}: upper half");
+            assert_eq!(gui, upper, "{name}: upper half");
+        }
     }
 }
