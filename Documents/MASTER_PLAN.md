@@ -287,7 +287,7 @@ into v0.14.0–v0.16.0 and v0.20.0) and remaining Category C housekeeping (Task 
 | 178 | Settings Picker: Non-Mono Nerd Fonts        | See `DESIGN_DECISIONS.md`                     | Complete    | Task 161                      |
 | 179 | Coverage From the Live Wayland Test         | See `DESIGN_DECISIONS.md`                     | Complete    | Task 160                      |
 | 180 | Tab Groups and Tab Bar Revamp               | `PLAN_VERSION_130_4.md` (Task 180)            | Stub        | Task 97                       |
-| 181 | Shell Prompt After Reset Terminal           | `PLAN_VERSION_130_4.md` (Task 181)            | In progress | Task 170                      |
+| 181 | Shell Prompt After Reset Terminal           | `PLAN_VERSION_130_4.md` (Task 181)            | Complete    | Task 170                      |
 | 182 | Changelog: Fragments and History            | See `DESIGN_DECISIONS.md`                     | Complete    | None                          |
 | 183 | Escape-Sequence Reference as Data           | See `DESIGN_DECISIONS.md`                     | Complete    | Task 182                      |
 | 184 | Pre-Release Fixes From the User Docs        | See `DESIGN_DECISIONS.md`                     | Complete    | Task 19 (Phase C)             |
@@ -302,7 +302,7 @@ into v0.14.0–v0.16.0 and v0.20.0) and remaining Category C housekeeping (Task 
 | 193 | Cluster and Block-Text Table Reclamation    | `PLAN_VERSION_130_4.md` (Task 193)            | Stub        | Task 104                      |
 | 194 | Pending-Wrap Cursor State                   | `PLAN_VERSION_130_4.md` (Task 194)            | Complete    | Task 104                      |
 | 195 | v0.13.3 Fuzz Coverage                       | See `DESIGN_DECISIONS.md`                     | Complete    | Tasks 102, 104, 146           |
-| 196 | OSC Parser Bulk Terminator Scan             | `PLAN_VERSION_130_4.md` (Task 196)            | Stub        | Task 102                      |
+| 196 | OSC Parser Bulk Terminator Scan             | `PLAN_VERSION_130_4.md` (Task 196)            | In progress | Task 102                      |
 | 197 | Pane Close Submits Typed Input              | See `DESIGN_DECISIONS.md`                     | Complete    | None                          |
 | 198 | Abandoned Deps & Vendored-Crate Hygiene     | See `DESIGN_DECISIONS.md`                     | Complete    | None                          |
 | 199 | Wakeable PTY Reader                         | `PLAN_VERSION_130_4.md` (Task 199)            | Complete    | Task 197                      |
@@ -1017,7 +1017,8 @@ Update this section as tasks complete:
 | 213  | 2026-12-22 | 2026-12-22 | 207.C3, 213.1-213.8, C1-C10 (C3 to B.40, C4 to 142, C6/C7 to 194, C10 to 193); PR #695 (`e9b13402`)       |
 | 194  | 2026-12-22 | 2026-12-22 | 194.1-194.13, C1-C7 (C5 to 220); 213 merged in; merged via PR #696 (`682b6996`)                           |
 | 203  | 2026-12-22 | 2026-12-22 | 203.2-203.9, C1-C4; R203.1-R203.4 ruled (Task 221 stubbed); merged via PR #697 (`42a40761`)               |
-| 181  | 2026-12-22 |            | R181.1-R181.9; 181.1-181.3, 181.5-181.6, C1 (181.4 withdrawn, R181.8); PR pending                         |
+| 181  | 2026-12-22 | 2026-12-23 | R181.1-R181.9; 181.1-181.3, 181.5-181.6, C1-C3 (181.4 withdrawn, R181.8); merged via PR #698 (`ee713f8f`) |
+| 196  | 2026-12-22 |            | 196.1-196.8, R196.1-R196.6, C1-C3 (C1 to B.41, C2 to 217, C3 to B.42); PR pending                         |
 
 ---
 

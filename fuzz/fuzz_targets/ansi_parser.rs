@@ -9,14 +9,14 @@
 //! Every returned `TerminalOutput` is formatted with `Display`, which
 //! exercises the formatting code reachable from untrusted bytes.
 //!
-//! Invariant asserted: none beyond "does not panic, hang or run out of memory".
-//! The parser makes no output-equivalence promise between chunkings that this
-//! harness could check.
+//! Invariant asserted: the bulk string scan (runs of plain OSC body
+//! bytes taken in one step) and the byte-at-a-time reference scan give
+//! identical outputs for every push and the same state at the end. Outputs are
+//! not compared across different chunkings, which the parser makes no promise
+//! about. See `freminal_fuzz::ansi_parser`.
 
 #![no_main]
 
-use freminal_fuzz::split_chunks;
-use freminal_terminal_emulator::ansi::FreminalAnsiParser;
 use libfuzzer_sys::fuzz_target;
 
 fuzz_target!(|data: &[u8]| {
@@ -24,10 +24,7 @@ fuzz_target!(|data: &[u8]| {
         return;
     };
 
-    let mut parser = FreminalAnsiParser::new();
-    for chunk in split_chunks(seed, 1, payload) {
-        for output in parser.push(chunk) {
-            let _ = output.to_string();
-        }
+    if let Err(mismatch) = freminal_fuzz::ansi_parser::run(seed, payload) {
+        panic!("bulk and per-byte string scans disagree: {mismatch:?}");
     }
 });

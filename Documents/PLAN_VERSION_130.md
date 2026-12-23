@@ -90,6 +90,8 @@ re-decomposed at activation.
 | 187 | Graphics `t=s` Non-Blocking Open            | v0.13.3   | S     | Complete    | 135, 148                           |
 | 188 | Kitty 0.51 Terminal Controls                | v0.13.3   | S     | Complete    | 76, 21                             |
 | 204 | Chunked Graphics Frame Hold                 | v0.13.3   | M     | Complete    | 136, 187                           |
+| 180 | Tab Groups and Tab Bar Revamp               | v0.13.4   | L     | Stub        | 97                                 |
+| 181 | Shell Prompt After Reset Terminal           | v0.13.4   | S     | Complete    | 170                                |
 | 189 | Kitty Keyboard: Lock-State Bits             | v0.13.4   | S     | Stub        | 137; winit lock state              |
 | 190 | Kitty 1.0 Input Protocols                   | v0.13.4   | L     | Tentative   | kitty 1.0; 128–130, 141            |
 | 191 | Kitty 1.0 Text and Rendering                | v0.13.4   | XL    | Tentative   | kitty 1.0; 104                     |
@@ -97,6 +99,7 @@ re-decomposed at activation.
 | 193 | Cluster and Block-Text Table Reclamation    | v0.13.4   | L     | Stub        | 104                                |
 | 194 | Pending-Wrap Cursor State                   | v0.13.4   | M     | Complete    | 104                                |
 | 195 | v0.13.3 Fuzz Coverage                       | v0.13.3   | L     | Complete    | 102, 104, 146                      |
+| 196 | OSC Parser Bulk Terminator Scan             | v0.13.4   | M     | In progress | 102                                |
 | 197 | Pane Close Submits Typed Input              | v0.13.3   | S     | Complete    | None                               |
 | 198 | Abandoned Deps & Vendored-Crate Hygiene     | v0.13.3   | M     | Complete    | None                               |
 | 205 | Text Sizing Review Follow-Ups               | v0.13.3   | S     | Complete    | 104                                |
