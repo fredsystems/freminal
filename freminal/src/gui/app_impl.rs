@@ -8765,7 +8765,8 @@ mod held_pane_pointer_tests {
     fn motion_is_reported_to_a_running_pane() {
         let sent = motion_over_pane(PaneLife::Running);
         assert!(
-            sent.iter().any(|e| matches!(e, InputEvent::Key(_))),
+            sent.iter()
+                .any(|e| matches!(e, InputEvent::PointerInput(_))),
             "the motion is reported: {sent:?}"
         );
     }
@@ -8928,7 +8929,7 @@ mod mouse_leave_tests {
             let bytes = |rx: &Receiver<InputEvent>| {
                 rx.try_iter()
                     .map(|event| match event {
-                        InputEvent::Key(bytes) => bytes,
+                        InputEvent::PointerInput(bytes) => bytes,
                         other => panic!("expected only mouse reports, got {other:?}"),
                     })
                     .collect::<Vec<_>>()
@@ -9241,7 +9242,7 @@ mod press_origin_tests {
     fn mouse_reports(sent: &[InputEvent]) -> Vec<&[u8]> {
         sent.iter()
             .map(|event| match event {
-                InputEvent::Key(bytes) => bytes.as_slice(),
+                InputEvent::PointerInput(bytes) => bytes.as_slice(),
                 other => panic!("expected only mouse reports, got {other:?}"),
             })
             .collect()

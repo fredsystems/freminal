@@ -844,7 +844,7 @@ pub(in crate::gui) fn send_mouse_report(bytes: Vec<u8>, input_tx: &Sender<InputE
     }
     send_or_log!(
         input_tx,
-        InputEvent::Key(bytes),
+        InputEvent::PointerInput(bytes),
         "Failed to send mouse report to PTY consumer"
     );
 }
@@ -897,7 +897,9 @@ pub(super) fn handle_scroll_fallback(
             for _ in 0..count {
                 send_or_log!(
                     input_tx,
-                    InputEvent::Key(bytes.clone()),
+                    // The wheel made these arrows, not typing, so they must not
+                    // pull a scrolled-back view to the live bottom.
+                    InputEvent::PointerInput(bytes.clone()),
                     "Failed to send key input to PTY consumer"
                 );
             }
@@ -1385,7 +1387,9 @@ pub(super) fn acknowledge_typing(view_state: &mut ViewState, snap: &TerminalSnap
 /// ## Input routing
 ///
 /// Each egui `Event` is classified and sent as a single
-/// `InputEvent::Key(Vec<u8>)` via `input_tx`.  Sending all bytes in a single
+/// `InputEvent::Key(Vec<u8>)` (typing) or `InputEvent::PointerInput(Vec<u8>)`
+/// (mouse reports, the alternate screen's wheel arrows) via `input_tx`.
+/// Sending all bytes in a single
 /// message is critical for multi-byte sequences (mouse reports,
 /// modifier-encoded arrows) — splitting across multiple sends would let the
 /// PTY application see them as individual typed characters.
@@ -2284,7 +2288,7 @@ pub(super) fn write_input_to_terminal(params: WriteInputParams<'_, '_>) -> Write
         state_changed = true;
 
         if !report.is_empty()
-            && let Err(e) = input_tx.send(InputEvent::Key(report.clone()))
+            && let Err(e) = input_tx.send(InputEvent::PointerInput(report.clone()))
         {
             error!("Failed to send mouse report to PTY consumer: {e}");
         }
@@ -2915,7 +2919,7 @@ mod mouse_report_scope_tests {
         let own: Vec<Vec<u8>> = input_rx
             .try_iter()
             .map(|event| match event {
-                InputEvent::Key(bytes) => bytes,
+                InputEvent::PointerInput(bytes) => bytes,
                 other => panic!("unexpected input event: {other:?}"),
             })
             .collect();
@@ -5592,7 +5596,7 @@ mod mouse_report_raw_path_tests {
         input_rx
             .try_iter()
             .map(|event| match event {
-                InputEvent::Key(bytes) => bytes,
+                InputEvent::PointerInput(bytes) => bytes,
                 other => panic!("unexpected input event: {other:?}"),
             })
             .collect()
@@ -5698,7 +5702,7 @@ mod mouse_report_raw_path_tests {
         let sent: Vec<Vec<u8>> = input_rx
             .try_iter()
             .map(|event| match event {
-                InputEvent::Key(bytes) => bytes,
+                InputEvent::PointerInput(bytes) => bytes,
                 other => panic!("unexpected input event: {other:?}"),
             })
             .collect();
@@ -6736,7 +6740,7 @@ mod zoom_wheel_tests {
         assert_eq!(reported.deferred, Vec::new());
         assert_eq!(reported.sent.len(), 1, "one wheel report");
         assert!(
-            matches!(&reported.sent[0], InputEvent::Key(bytes) if bytes == b"\x1b[<64;5;3M"),
+            matches!(&reported.sent[0], InputEvent::PointerInput(bytes) if bytes == b"\x1b[<64;5;3M"),
             "{:?}",
             reported.sent
         );
@@ -7285,7 +7289,10 @@ mod held_pane_input_tests {
         let mut life = PaneLife::Running;
         let driven = drive_on(&snap, vec![wheel_up()], &mut life);
         assert!(
-            driven.sent.iter().any(|e| matches!(e, InputEvent::Key(_))),
+            driven
+                .sent
+                .iter()
+                .any(|e| matches!(e, InputEvent::PointerInput(_))),
             "arrow keys are sent: {:?}",
             driven.sent
         );
@@ -7812,7 +7819,7 @@ mod shift_override_input_tests {
 
     fn reports(sent: &[InputEvent]) -> usize {
         sent.iter()
-            .filter(|e| matches!(e, InputEvent::Key(_)))
+            .filter(|e| matches!(e, InputEvent::PointerInput(_)))
             .count()
     }
 
@@ -8443,7 +8450,7 @@ mod middle_click_paste_input_tests {
         fn reports(&self) -> usize {
             self.sent
                 .iter()
-                .filter(|e| matches!(e, InputEvent::Key(_)))
+                .filter(|e| matches!(e, InputEvent::PointerInput(_)))
                 .count()
         }
     }

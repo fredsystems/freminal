@@ -126,8 +126,17 @@ pub enum ScrollTarget {
 /// The PTY thread receives them in its `select!` loop alongside `PtyRead`.
 #[derive(Debug, Clone)]
 pub enum InputEvent {
-    /// Raw bytes to write to the PTY (keyboard input).
+    /// Typed keys and pasted or inserted text, written to the PTY.
+    ///
+    /// Typing goes to the live bottom, where the cursor is, so the PTY thread
+    /// returns a scrolled-back view there before writing these bytes.
     Key(Vec<u8>),
+    /// Bytes the pointer produced for the child: mouse reports, and the
+    /// alternate screen's wheel converted to arrow keys.
+    ///
+    /// Written to the child like [`InputEvent::Key`], but they are not typing,
+    /// so they leave a scrolled-back view where it is.
+    PointerInput(Vec<u8>),
     /// New terminal dimensions in character cells and font pixel size.
     ///
     /// Fields: `(width_chars, height_chars, font_pixel_width, font_pixel_height)`.

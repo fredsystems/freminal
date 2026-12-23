@@ -315,6 +315,16 @@ impl DeferredChangeFlags {
     }
 }
 
+/// Whether [`TerminalEmulator::return_to_live_bottom`] changed the view.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ViewMove {
+    /// The view was scrolled back and now sits at the live bottom, so the
+    /// published snapshot is out of date.
+    Moved,
+    /// The view was already at the live bottom; nothing changed.
+    Unchanged,
+}
+
 /// The row at the top of a scrolled-back view, named so it can be found again
 /// after a resize or output has moved the live bottom.
 #[derive(Debug, Clone, Copy)]
@@ -1032,10 +1042,26 @@ impl TerminalEmulator {
         self.extra_flatten_rows = 0;
     }
 
+    /// Return a scrolled-back view to the live bottom, reporting whether the
+    /// view moved.
+    ///
+    /// Typing goes to the live bottom, where the cursor is, so the PTY thread
+    /// calls this before it writes typed bytes to the child. At the live bottom
+    /// nothing changes: a fold that extends the window there is kept, and the
+    /// caller has no new snapshot to publish.
+    pub const fn return_to_live_bottom(&mut self) -> ViewMove {
+        if self.requested_scroll_offset == 0 {
+            return ViewMove::Unchanged;
+        }
+        self.reset_scroll_offset();
+        ViewMove::Moved
+    }
+
     /// Write raw bytes directly to the PTY write channel.
     ///
-    /// Used by the PTY consumer thread to forward keyboard input bytes that
-    /// arrived via `InputEvent::Key(bytes)`, already encoded by the GUI.
+    /// Used by the PTY consumer thread to forward input bytes that arrived via
+    /// `InputEvent::Key` or `InputEvent::PointerInput`, already encoded by the
+    /// GUI.
     ///
     /// # Errors
     /// Returns an error if the send to the PTY write channel fails.
@@ -2958,6 +2984,28 @@ mod tests {
         assert_eq!(emu.requested_scroll_offset, 7);
         emu.reset_scroll_offset();
         assert_eq!(emu.requested_scroll_offset, 0);
+    }
+
+    #[test]
+    fn return_to_live_bottom_returns_a_scrolled_back_view_and_reports_the_move() {
+        let mut emu = scrollable_emulator(None, 40);
+        emu.set_requested_scroll_window(10, 3);
+
+        assert_eq!(emu.return_to_live_bottom(), ViewMove::Moved);
+
+        assert_eq!(emu.requested_scroll_offset, 0);
+        assert_eq!(emu.extra_flatten_rows, 0);
+    }
+
+    #[test]
+    fn return_to_live_bottom_at_the_bottom_changes_nothing() {
+        let mut emu = scrollable_emulator(None, 40);
+        emu.set_requested_scroll_window(0, 3);
+
+        assert_eq!(emu.return_to_live_bottom(), ViewMove::Unchanged);
+
+        assert_eq!(emu.requested_scroll_offset, 0);
+        assert_eq!(emu.extra_flatten_rows, 3, "a fold at the bottom is kept");
     }
 
     // ── write_gui_reply ───────────────────────────────────────────────────────

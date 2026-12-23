@@ -374,7 +374,7 @@ mod tests {
         );
         let events = sent(&f);
         assert!(
-            matches!(events.as_slice(), [InputEvent::Key(bytes)] if bytes == b"\x1b[<288;10;20M"),
+            matches!(events.as_slice(), [InputEvent::PointerInput(bytes)] if bytes == b"\x1b[<288;10;20M"),
             "{events:?}"
         );
     }
@@ -391,7 +391,7 @@ mod tests {
         );
         let events = sent(&f);
         assert!(
-            matches!(events.as_slice(), [InputEvent::Key(bytes)] if bytes == b"\x9b<292;10;20M"),
+            matches!(events.as_slice(), [InputEvent::PointerInput(bytes)] if bytes == b"\x9b<292;10;20M"),
             "{events:?}"
         );
     }
