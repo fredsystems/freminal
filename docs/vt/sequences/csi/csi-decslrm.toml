@@ -21,7 +21,8 @@ fit reset to full width, and a still-valid pair is kept. With DECLRMM set every 
 included, is DECSLRM; with it reset a bare `CSI s` is SCOSC (Save Cursor Position) and one with
 parameters does nothing; see `csi-scosc.toml`.
 
-A missing, zero or too-large left parameter is column 1 and a missing, zero or too-large right
+A missing or zero left parameter is column 1; a left past the screen leaves the margins unchanged.
+A missing, zero or too-large right
 parameter is the last column. The margins are set, and the cursor homed, only when the right
 margin is then right of the left one; otherwise nothing changes and the cursor stays. Setting the
 margins homes the cursor, which clears a pending wrap.

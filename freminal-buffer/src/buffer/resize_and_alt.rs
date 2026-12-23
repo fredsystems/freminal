@@ -27,6 +27,15 @@ use super::multicell::{PlacedBlockCell, ScreenLimit, erase_unsound_blocks, place
 use super::reflow_remap::{OldRowMeta, ReflowRemap};
 use super::{Buffer, ParkedScreen, RowStore, WrapState};
 use crate::image_store::ImageStore;
+
+/// What [`Buffer::restore_column_mode`] did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ColumnRestore {
+    /// The saved width differed, so the buffer was resized.
+    Resized,
+    /// The saved width was the current one; only the clear and home ran.
+    SameWidth,
+}
 use crate::placement_store::PlacementStore;
 
 /// What entering the alternate screen does to its contents.
@@ -1591,11 +1600,14 @@ impl Buffer {
     /// `resetMargins` and `CursorSet(0, 0)`. The line sizes and the right
     /// margin are reset after the resize, so they apply to the new width.
     ///
-    /// Two points differ from xterm's code and follow the VT510 manual
-    /// instead: DECLRMM is turned off ("DECCOLM resets vertical split screen
-    /// mode (DECLRMM) to unavailable", DECCOLM.html), which xterm's
-    /// `set_column_mode` does not do. Origin mode is cleared only when the
-    /// width changes, as in xterm, where only `ScreenResize` clears it.
+    /// Two points differ from xterm's code: DECLRMM is turned off ("DECCOLM
+    /// resets vertical split screen mode (DECLRMM) to unavailable",
+    /// DECCOLM.html), which xterm's `set_column_mode` does not do, and the
+    /// bottom row's line size is reset too, where xterm's `xterm_ResetDouble`
+    /// skips it (`row < max_row`).
+    ///
+    /// Origin mode is cleared only when the width changes, as in xterm, where
+    /// only `ScreenResize` clears it.
     pub fn set_column_mode(&mut self, columns: usize) {
         let width_changes = columns != self.width;
 
@@ -1628,21 +1640,21 @@ impl Buffer {
     /// `srm_DECCOLM`: clear the screen, home the cursor with the current flags
     /// (origin-relative under DECOM), and only when `columns` differs from the
     /// current width resize to it. That resize (`ScreenResize`) resets every
-    /// margin and clears origin mode. Line sizes and DECLRMM are not touched.
-    ///
-    /// Returns whether the width changed.
-    pub fn restore_column_mode(&mut self, columns: usize) -> bool {
+    /// margin and clears origin mode. DECLRMM is not touched, and line sizes
+    /// are kept at the same width; a width change rebuilds the rows in the
+    /// reflow, which loses them.
+    pub fn restore_column_mode(&mut self, columns: usize) -> ColumnRestore {
         self.erase_display();
         self.set_cursor_pos(Some(0), Some(0));
         if columns == self.width {
-            return false;
+            return ColumnRestore::SameWidth;
         }
         let _ = self.set_size(columns, self.height, 0);
         self.scroll_region_top = 0;
         self.scroll_region_bottom = self.height.saturating_sub(1);
         self.reset_scroll_region_left_right();
         self.decom_enabled = Decom::NormalCursor;
-        true
+        ColumnRestore::Resized
     }
 
     /// Switch to the alternate screen.

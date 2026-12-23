@@ -39,6 +39,7 @@ pub use images::{ImagePlacementMode, PlaceImageRequest, PlaceImageResult, Placem
 pub use multicell::MulticellBlock;
 use multicell::WrapRule;
 pub use reflow_remap::{MappedCell, ReflowRemap};
+pub use resize_and_alt::ColumnRestore;
 use row_store::RowStore;
 
 // Named only by intra-doc links on `BlockId`, `BlockRowRef` and the block
@@ -7037,7 +7038,7 @@ mod deccolm_reset_tests {
         buf.set_decom_without_homing(Decom::OriginMode);
         buf.cursor.pos.y = 0;
         buf.set_cursor_line_width(LineWidth::DoubleWidth);
-        assert!(!buf.restore_column_mode(10));
+        assert_eq!(buf.restore_column_mode(10), ColumnRestore::SameWidth);
         assert_eq!(buf.rows[0].line_width, LineWidth::DoubleWidth);
         assert_eq!(buf.left_right_margins(), (2, 5));
         assert_eq!(buf.is_declrmm_enabled(), Declrmm::Enabled);
@@ -7051,7 +7052,7 @@ mod deccolm_reset_tests {
         buf.set_declrmm(Declrmm::Enabled);
         buf.set_left_right_margins(3, 6);
         buf.set_decom_without_homing(Decom::OriginMode);
-        assert!(buf.restore_column_mode(20));
+        assert_eq!(buf.restore_column_mode(20), ColumnRestore::Resized);
         assert_eq!(buf.left_right_margins(), (0, 19));
         assert_eq!(buf.is_declrmm_enabled(), Declrmm::Enabled);
         assert_eq!(buf.is_decom_enabled(), Decom::NormalCursor);

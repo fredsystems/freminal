@@ -16,7 +16,8 @@ changes; a switch to the width the screen already has keeps it.
 
 Restoring `?3` with `XTRESTORE` is not a switch: it clears the screen and homes the cursor, and
 only when the saved width differs from the current one does it resize, which resets every margin and
-turns origin mode off. Line sizes and left and right margin mode are not touched.
+turns origin mode off. Left and right margin mode is not touched. Line sizes are kept only when the
+width stays the same; a width change rebuilds the rows and loses them.
 """
 internal_notes = """
 Column switching is active only when `AllowColumnModeSwitch` (`?40`) is enabled.

@@ -6277,6 +6277,18 @@ nothing about line size under DECLRMM.
 A spec-conformance review and an adversarial review of the branch; every finding fixed or
 recorded as 220.Cn; the full gate list.
 
+- **Done (2026-12-23).** After 220.3: the spec review (R1–R9) and the adversarial review (R1–R7).
+  Each finding was fixed in 220.5 or recorded: R1 became R220.8/220.C7, R3/R6 became
+  R220.9/220.C5, R4 became R220.10/220.C6, and the CSI s finding became 220.C8/220.6. The
+  final whole-branch review after 220.6 (R1–R11) was fixed in the last commit: wording in
+  `csi-decslrm`, `restore_left_right_margins`, `decslrm.rs`, `set_column_mode`, `dec-mode-3` and
+  `dec-mode-69`; `Buffer::restore_column_mode` returns `ColumnRestore` instead of a bool; a seed
+  re-enables `?69`; new tests for `pre_deccolm_width` on a restored 132, the cursor after a
+  width-changing restore, and `Display` of the new output; 220.C4 scheduled to B.67. Gates on the
+  final tree: `cargo xtask test` (18464), clippy `-D warnings`, fmt, machete, `check-docs`,
+  `check-windows`, `check-macos`, `lint-markdown`, `changelog check`, `vt check`, `site-data`,
+  `fuzz-replay` (`.#fuzz`), all green.
+
 ### Cleanup entries (Task 220)
 
 Carried in: 194.C7 (220.1).
@@ -6328,8 +6340,8 @@ Carried in: 194.C7 (220.1).
     not a port.
   - **Verification:** a narrowing and a widening resize keep a double line double, on screen
     and in scrollback.
-  - **Status:** to be scheduled to a `FUTURE_PLANS.md` entry; the number is requested from the
-    orchestrator. Not this task: the reflow rule is an open design decision.
+  - **Status:** scheduled to `FUTURE_PLANS.md` B.67 (number from the orchestrator,
+    2026-12-23). Not this task: the reflow rule is an open design decision.
 - **220.C5 — XTRESTORE of `?3` replays a DECCOLM.**
   - **Surface:** both 220.4 reviews. `restore_modes` replays the `?3` arm, so a restore runs
     `set_column_mode`: margins, DECOM, line sizes and (R220.8) DECLRMM are reset even at the same

@@ -49,6 +49,8 @@ use freminal_common::buffer_states::{
 };
 use freminal_common::cursor::CursorVisualStyle;
 
+use freminal_buffer::buffer::ColumnRestore;
+
 use super::TerminalHandler;
 
 /// The values XTSAVE has stored, one per [`SavedModeKey`], each as the
@@ -169,7 +171,8 @@ impl TerminalHandler {
     /// which is not a DECCOLM: with `?40` set it clears the screen, homes the
     /// cursor and resizes only when the saved width differs from the current
     /// one. The margins, line sizes, DECLRMM and DECOM are left alone unless
-    /// the width changes, and then only the margins and DECOM are reset. See
+    /// the width changes, and then the margins and DECOM are reset. A width
+    /// change rebuilds the rows in the reflow, which loses the line sizes. See
     /// [`freminal_buffer::buffer::Buffer::restore_column_mode`].
     ///
     /// `pre_deccolm_width` follows the DECCOLM arms: a restored 132 records the
@@ -190,7 +193,7 @@ impl TerminalHandler {
             Deccolm::Column80 => self.pre_deccolm_width.take().unwrap_or(80),
             Deccolm::Query => return,
         };
-        if self.buffer.restore_column_mode(width) {
+        if self.buffer.restore_column_mode(width) == ColumnRestore::Resized {
             self.refit_multi_cursor();
             self.record_reflow_remap();
             self.send_pty_resize(width);

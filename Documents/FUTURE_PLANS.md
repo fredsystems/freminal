@@ -805,6 +805,25 @@ change is cheaper. **Trigger:** a maintainer decision, or a report of a pane tha
 drawing long clusters. **Scope:** Medium (`freminal-common` cluster table, `freminal-buffer`
 id rewrite, fuzzing).
 
+### B.67 — A Width-Changing Resize Makes Every Line Single Size
+
+**Severity: Low** | **Reference: Task 220 (cleanup entry 220.C4)**
+
+Make a line double width (`ESC # 6`) or double height (`ESC # 3` / `ESC # 4`), then resize the
+window so the column count changes (or switch columns with `?3`): every double-size line, on
+screen and in the scrollback, is drawn single size afterwards. The reflow in `Buffer::set_size`
+rebuilds the rows and never carries `line_width`. A resize that keeps the width keeps the sizes.
+xterm does not reflow, so its line attributes survive a resize.
+
+**Approach:** decide how a double-size line reflows. Either keep it as its own unwrapped
+logical line at half the width (its cells past half the new width are lost, as when a line is
+made double), or carry the attribute to the first rebuilt row of its logical line. kitty has no
+double-size lines and xterm does not reflow, so neither breaks the tie: this is a design
+decision. Anything that keys on line width across a reflow (the halved wrap column, block
+scale limits, `ReflowRemap`) must agree. **Verification:** a narrowing and a widening resize
+keep a double line double, on screen and in the scrollback. **Scope:** Small to medium
+(`freminal-buffer` reflow).
+
 ---
 
 ### A.2 — Split Panes

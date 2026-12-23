@@ -192,19 +192,32 @@ fn restoring_the_same_width_keeps_the_line_size_margins_and_modes_and_clears_and
 fn restoring_another_width_resizes_and_resets_the_margins_and_origin_mode() {
     let (state, rx) = run_with_replies(
         COLS,
-        b"\x1b[?40h\x1b[?3s\x1b[?3h\x1b[?69h\x1b[3;6s\x1b[?6h\x1b[?3r\x1b[?6$p\x1b[?69$p",
+        b"\x1b[?40h\x1b[?3s\x1b[?3h\x1b[?69h\x1b[3;6s\x1b[?6h\x1b[3;4H\x1b[?3r\x1b[?6$p\x1b[?69$p",
     );
     let buffer = state.handler.buffer();
     assert_eq!(buffer.terminal_width(), COLS);
+    let pos = buffer.cursor_screen_pos();
+    // Homed before the resize with origin mode and the 3;6 margins still set,
+    // so at the left margin; the resize does not move the cursor.
+    assert_eq!((pos.x, pos.y), (2, 0));
     assert_eq!(buffer.left_right_margins(), (0, COLS - 1));
     assert_eq!(buffer.is_declrmm_enabled(), Declrmm::Enabled);
     assert_eq!(replies(&rx), b"\x1b[?6;2$y\x1b[?69;1$y");
 }
 
 #[test]
+fn a_restored_132_records_the_width_so_a_later_switch_back_returns_to_it() {
+    // `?3s` saves 132, `?3l` returns to 10, `?3r` restores 132, and `?3l` must
+    // go back to 10 as after a typed `?3h`.
+    let state = run(b"\x1b[?40h\x1b[?3h\x1b[?3s\x1b[?3l\x1b[?3r");
+    assert_eq!(state.handler.buffer().terminal_width(), 132);
+    let state = run(b"\x1b[?40h\x1b[?3h\x1b[?3s\x1b[?3l\x1b[?3r\x1b[?3l");
+    assert_eq!(state.handler.buffer().terminal_width(), COLS);
+}
+
+#[test]
 fn restoring_does_nothing_while_column_switching_is_not_allowed() {
-    let mut stream = b"\x1b[?3s\x1b[?40l\x1b#6a\x1b[?3r".to_vec();
-    stream.extend_from_slice(b"");
+    let stream = b"\x1b[?3s\x1b[?40l\x1b#6a\x1b[?3r".to_vec();
     let state = run_at(132, &stream);
     assert_eq!(row_text(&state, 0).trim(), "a");
 }

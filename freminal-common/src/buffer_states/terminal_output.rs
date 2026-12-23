@@ -775,6 +775,14 @@ mod tests {
     }
 
     #[test]
+    fn display_save_cursor_or_set_left_and_right_margins() {
+        assert_eq!(
+            TerminalOutput::SaveCursorOrSetLeftAndRightMargins.to_string(),
+            "SaveCursorOrSetLeftAndRightMargins"
+        );
+    }
+
+    #[test]
     fn display_repeat_character() {
         let s = TerminalOutput::RepeatCharacter(5).to_string();
         assert_eq!(s, "RepeatCharacter(5)");

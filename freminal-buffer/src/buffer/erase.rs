@@ -143,7 +143,8 @@ impl Buffer {
     /// [`Self::set_left_right_margins`] (DECSLRM) homes the cursor, which a
     /// restore must not do. Margins that no longer fit the width (a resize
     /// since they were captured) or are not a valid pair fall back to the full
-    /// width, as DECSLRM does for invalid parameters.
+    /// width; this fallback exists only for a restore, DECSLRM itself ignores
+    /// an invalid pair.
     ///
     /// Does nothing unless DECLRMM (`?69`) is enabled: with it off the margins
     /// are full width by construction ([`Self::set_declrmm`]).
