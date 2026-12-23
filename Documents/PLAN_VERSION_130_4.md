@@ -10084,6 +10084,20 @@ after verification, no commit.
   sentinel; the script re-applies the options it names after the POSIX-mode resets and unsets
   the sentinel. *Verification:* a login test with `inherit_errexit:shift_verbose` exported, and
   unit tests for the sentinel.
+- **219.C21 — Apple's bash 3.2 never reads `ENV` when started as `bash --posix` (product, since
+  `ENV` injection; CI macOS failure on `a5b6b078`).** Apple's `bash-144` source
+  (`bash-3.2/shell.c`, `run_startup_files`) wraps the interactive branch in
+  `{ int posixly_correct = 0; ... }`, so an interactive `bash --posix` reads the normal bash files
+  and reads `$ENV` only when invoked as `sh`. GNU bash 3.2.57 does read `$ENV` there. On `main`
+  the launch was `bash --posix -i` with `ENV`: under `/bin/bash` that read `~/.bashrc` only, left
+  the shell in POSIX mode and loaded no integration; `main`'s macOS job passed because no test
+  ran that launch (the marker tests source the script directly). Under 219's login launch,
+  Apple's bash reads `/etc/profile` and the first personal login file itself (as without
+  integration), stays in POSIX mode and loads no integration. The `--rcfile` launch (an
+  explicitly configured `/bin/bash`) works: the non-login tests pass on the runner. **Pending a
+  ruling** (orchestrator): (b) start Apple's `/bin/bash` exactly as without integration, or (c)
+  give it the `--rcfile` launch with the script reading the login files. Tests and docs follow
+  the ruling.
 
 ---
 
