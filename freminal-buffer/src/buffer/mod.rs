@@ -39,6 +39,7 @@ pub use images::{ImagePlacementMode, PlaceImageRequest, PlaceImageResult, Placem
 pub use multicell::MulticellBlock;
 use multicell::WrapRule;
 pub use reflow_remap::{MappedCell, ReflowRemap};
+pub use row_restore::{CapturedRows, RestoreOutcome};
 use row_store::RowStore;
 
 // Named only by intra-doc links on `BlockId`, `BlockRowRef` and the block
@@ -124,6 +125,9 @@ mod resize_virtual_child_tests;
 mod reverse_wrap_tests;
 #[cfg(test)]
 mod row_number_tests;
+mod row_restore;
+#[cfg(test)]
+mod row_restore_tests;
 mod row_store;
 #[cfg(test)]
 mod saved_cursor_resize_tests;

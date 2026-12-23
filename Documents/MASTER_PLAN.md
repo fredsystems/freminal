@@ -287,7 +287,7 @@ into v0.14.0–v0.16.0 and v0.20.0) and remaining Category C housekeeping (Task 
 | 178 | Settings Picker: Non-Mono Nerd Fonts        | See `DESIGN_DECISIONS.md`                     | Complete    | Task 161                      |
 | 179 | Coverage From the Live Wayland Test         | See `DESIGN_DECISIONS.md`                     | Complete    | Task 160                      |
 | 180 | Tab Groups and Tab Bar Revamp               | `PLAN_VERSION_130_4.md` (Task 180)            | Stub        | Task 97                       |
-| 181 | Shell Prompt After Reset Terminal           | `PLAN_VERSION_130_4.md` (Task 181)            | Stub        | Task 170                      |
+| 181 | Shell Prompt After Reset Terminal           | `PLAN_VERSION_130_4.md` (Task 181)            | In progress | Task 170                      |
 | 182 | Changelog: Fragments and History            | See `DESIGN_DECISIONS.md`                     | Complete    | None                          |
 | 183 | Escape-Sequence Reference as Data           | See `DESIGN_DECISIONS.md`                     | Complete    | Task 182                      |
 | 184 | Pre-Release Fixes From the User Docs        | See `DESIGN_DECISIONS.md`                     | Complete    | Task 19 (Phase C)             |
@@ -309,7 +309,7 @@ into v0.14.0–v0.16.0 and v0.20.0) and remaining Category C housekeeping (Task 
 | 200 | SGR Decoration Completion                   | `PLAN_VERSION_130_4.md` (Task 200)            | Stub        | Tasks 104, 140                |
 | 201 | Program-Status Attention                    | `PLAN_VERSION_130_4.md` (Task 201)            | Stub        | Tasks 76, 186                 |
 | 202 | Kitty File Transmission Consent             | `PLAN_VERSION_130_4.md` (Task 202)            | Stub        | Tasks 133, 146, 148, 187      |
-| 203 | Triple-Click Line Selection on Wide Words   | `PLAN_VERSION_130_4.md` (Task 203)            | In progress | Task 104                      |
+| 203 | Triple-Click Line Selection on Wide Words   | `PLAN_VERSION_130_4.md` (Task 203)            | Complete    | Task 104                      |
 | 207 | Wide-Glyph Integrity Across Buffer Ops      | `PLAN_VERSION_130_4.md` (Task 207)            | Complete    | Tasks 104, 195                |
 | 208 | Nix Binary Cache (Cachix)                   | `PLAN_VERSION_130_4.md` (Task 208)            | Stub        | None                          |
 | 209 | Website Config Reference (freminal side)    | `PLAN_VERSION_130_4.md` (Task 209)            | Stub        | Task 19                       |
@@ -1016,7 +1016,8 @@ Update this section as tasks complete:
 | 218  | 2026-12-22 | 2026-12-22 | 218.1-218.4, C1 to 219; R218.1 ruled (b), Task 219; merged via PR #694 (`04ab3c47`)                       |
 | 213  | 2026-12-22 | 2026-12-22 | 207.C3, 213.1-213.8, C1-C10 (C3 to B.40, C4 to 142, C6/C7 to 194, C10 to 193); PR #695 (`e9b13402`)       |
 | 194  | 2026-12-22 | 2026-12-22 | 194.1-194.13, C1-C7 (C5 to 220); 213 merged in; merged via PR #696 (`682b6996`)                           |
-| 203  | 2026-12-22 |            | 203.2-203.8, C1-C3; R203.1-R203.4 ruled (Task 221 stubbed); PR pending                                    |
+| 203  | 2026-12-22 | 2026-12-22 | 203.2-203.9, C1-C4; R203.1-R203.4 ruled (Task 221 stubbed); merged via PR #697 (`42a40761`)               |
+| 181  | 2026-12-22 |            | R181.1-R181.9; 181.1-181.3, 181.5-181.6, C1 (181.4 withdrawn, R181.8); PR pending                         |
 
 ---
 

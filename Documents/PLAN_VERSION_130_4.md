@@ -111,14 +111,14 @@ Why each lane is ordered as it is:
 | 144 | Color Control (OSC 21) & Colour Stack     | v0.13.4   | L     | Planned     | 128, 129, 130, 132                 |
 | 145 | Kitty Shell-Integration Compatibility     | v0.13.4   | M     | Complete    | 129; R145.1, R145.2 ruled          |
 | 180 | Tab Groups and Tab Bar Revamp             | v0.13.4   | L     | Stub        | 97                                 |
-| 181 | Shell Prompt After Reset Terminal         | v0.13.4   | S     | Stub        | 170                                |
+| 181 | Shell Prompt After Reset Terminal         | v0.13.4   | S     | In progress | 170                                |
 | 105 | Kitty Drag & Drop (OSC 72)                | v0.13.4   | XL    | Planned     | 102, 133; windowing DnD capability |
 | 189 | Kitty Keyboard: Lock-State Bits           | v0.13.4   | S     | Stub        | 137; winit lock state              |
 | 199 | Wakeable PTY Reader                       | v0.13.4   | M     | Complete    | 197                                |
 | 200 | SGR Decoration Completion                 | v0.13.4   | L     | Stub        | 104, 140                           |
 | 201 | Program-Status Attention                  | v0.13.4   | M     | Stub        | 76, 186                            |
 | 202 | Kitty File Transmission Consent           | v0.13.4   | M     | Stub        | 133, 146, 148, 187                 |
-| 203 | Triple-Click Line Selection on Wide Words | v0.13.4   | S     | In progress | 104                                |
+| 203 | Triple-Click Line Selection on Wide Words | v0.13.4   | S     | Complete    | 104                                |
 | 207 | Wide-Glyph Integrity Across Buffer Ops    | v0.13.4   | L     | Complete    | 104, 195                           |
 | 190 | Kitty 1.0 Input Protocols                 | v0.13.4   | L     | Tentative   | kitty 1.0; 128–130, 141            |
 | 191 | Kitty 1.0 Text and Rendering              | v0.13.4   | XL    | Tentative   | kitty 1.0; 104                     |
@@ -980,8 +980,10 @@ scripts' new form must be accepted end to end before the scripts emit it. Then 1
   backed out: bash 3.2.57's readline does not treat raw `\001`/`\002` in PS1 as zero-width (a
   pty run with a 40-character line scrolls early), so the raw form needs a version gate whose
   cut-off (where `\[` starts printing literally with `promptvars` off) is between 4.4.18 and
-  5.3.20 and has not been tested. *Scheduled:* Task 181 (Lane E, shell scripts), as a subtask
-  added at its activation: find the cut-off and gate the raw wrap on it.
+  5.3.20 and has not been tested. *Closed as not a bug* (R181.8, 2026-12-22): the cause is a
+  bash built without readline (nixpkgs' plain `bash`, used by the dev shell), not bash 5.3;
+  unpatched 5.3.0, 5.3 with all 20 official patches and `bashInteractive` 5.3p20 decode the
+  brackets. See Task 181.4.
 - **145.C14 — Parent-aid strip tests failed when the shell's pid began with `111`.** *Surface:*
   one unexplained `zsh_strip_removes_old_and_new_wrap_only` failure in the PR #692 fix round.
   `assert_one_current_wrap` asserted that the prompt does not contain `freminal-111` (the
@@ -1074,25 +1076,373 @@ branch: it is activated in its own session, against the code as it then exists.
 
 ---
 
-## Task 181 — Shell prompt after Reset Terminal (stub, v0.13.4)
+## Task 181 — Shell prompt after Reset Terminal (activated 2026-12-22, v0.13.4)
 
-**Goal.** After "Reset Terminal" (Task 170.4), the shell redraws its prompt at once. Added on
-2026-12-13 (maintainer request) from the manual check of Task 170: today the action is a
-plain RIS, so the screen is cleared with the cursor at the top left and the shell does not
-know; the prompt only reappears after the next command finishes. WezTerm's
-`ResetTerminal` behaves the same way.
+**Goal.** After "Reset Terminal" (Task 170.4), the shell's prompt is back on screen at once.
+Added on 2026-12-13 (maintainer request) from the manual check of Task 170: today the action is
+a plain RIS, so the screen is cleared with the cursor at the top left and the shell does not
+know; the prompt only reappears after the next command finishes. WezTerm's `ResetTerminal`
+behaves the same way.
 
 **Sequencing (2026-12-21).** Lane E, after Task 145: its mechanism may be a shell-integration
 hook, and running it after 145 keeps the shell scripts with one editor.
 
-**Scope (decide details at activation).**
+**Stub scope (kept).** Research how kitty and Ghostty bring the prompt back after their reset
+actions, describing behaviour only (clean room). Choose the mechanism; it must not inject input
+the user did not type, and must keep the reset itself a plain RIS in stream order. Tests for
+whatever the PTY or shell-integration side does, and the docs.
 
-- Research how kitty and Ghostty bring the prompt back after their reset actions (for
-  example a window-size notification to the child after the reset, or a shell-integration
-  hook), describing behaviour only (clean room).
-- Choose the mechanism; it must not inject input the user did not type, and must keep the
-  reset itself a plain RIS in stream order.
-- Tests for whatever the PTY or shell-integration side does, and the docs.
+**Added at activation (orchestrator, 2026-12-22).** 145.C13: bash 5.3 with `promptvars` off
+prints the prompt wrap's `\[`/`\]` literally (see 145's cleanup entries). It is a bash script
+change, so it rides with this task's script edits.
+
+### 181 — Activation (2026-12-22)
+
+Branch `task-181/prompt-after-reset` from `main` at `a7fccad7` (Task 145 merged).
+
+#### 181 — What the other terminals do (read 2026-12-22)
+
+- **kitty** (`clear_terminal reset active`, default `ctrl+shift+delete`; documentation, then
+  its window code read for behaviour only, as tie-breaker): the reset clears the screen and
+  scrollback, then restores the pty's termios to the state it had when the child was spawned.
+  Nothing is sent to the child and no signal is raised, so kitty does not bring the prompt
+  back either.
+- **Ghostty** (`reset` action, documentation): "If you do this while in a shell, you may have
+  to press enter after to get a new prompt." No redraw mechanism.
+- **WezTerm** (`ResetTerminal`): as the stub says, the same as freminal today.
+
+So no peer restores the prompt; freminal needs its own mechanism.
+
+#### 181 — Mechanisms tried (2026-12-22, real shells under a pty)
+
+Each shell was started interactively, `abc` typed at its prompt, then the probe run. bash 5.3.20,
+zsh 5.9, fish 4.9.3 from the dev shell; bash 3.2.57 built locally.
+
+| Probe                                         | bash 5.3   | bash 3.2 | zsh       | fish      |
+| --------------------------------------------- | ---------- | -------- | --------- | --------- |
+| Same-size `SIGWINCH` to the foreground group  | nothing    | redraws  | nothing   | nothing   |
+| Real size change (one row or one column less) | nothing    | —        | redraws   | nothing   |
+| Shell hook on `SIGWINCH` (integration-owned)  | deferred † | —        | redraws ‡ | redraws ‡ |
+
+† A bash `trap … WINCH` runs only after the line is submitted, so bash cannot redraw from a
+signal while readline waits. ‡ zsh `TRAPWINCH` with `zle reset-prompt`; fish a
+`--on-signal WINCH` function with `commandline -f repaint`.
+
+A size change is a resize the user did not make (the child redraws for a size the pane does
+not have, and two quick changes can coalesce into none), and no signal reaches bash 5's line
+editor, so **no signal-based mechanism covers the default shell**. Injecting a key (Ctrl-L, or
+a private sequence bound with `bind -x`) is input the user did not type, which the stub rules
+out.
+
+**kitty's termios restore was tested too and must not be copied:** setting the pty back to its
+spawn-time (canonical, echoing) mode while bash, zsh or fish waits at its prompt makes the tty
+echo keys itself and hold them until Enter; the line editor stops working (Tab does not
+complete) until the next prompt. That is exactly the situation this task is about.
+
+#### 181 — The proposed mechanism: freminal puts the prompt back
+
+The terminal already knows where the prompt is when shell integration (freminal's or another
+emitter's OSC 133) has opened a prompt block that has not reached `C`. Reset Terminal then:
+
+1. captures the rows from the open block's prompt-start row through the last row of the
+   cursor's logical line, and the cursor's offset into them, provided the prompt-start row is
+   on the visible screen;
+2. feeds the reset bytes exactly as today (a plain RIS in stream order);
+3. writes the captured rows back at the top of the cleared screen, puts the cursor at the same
+   offset, and re-opens the prompt block with its key and phase, as if its `A` (and `B`) had
+   just arrived there.
+
+Nothing is written to the child and no signal is sent. The shell's line editor positions the
+cursor with relative moves from where it believes the cursor is, and the cursor is at the same
+place relative to the prompt text, so editing continues. With no open prompt block (no shell
+integration, or a program running) the reset is exactly today's.
+
+#### 181 — Premises checked against `main` (`a7fccad7`)
+
+- **Reset Terminal is a plain RIS fed through the parser.** `reset_terminal` in
+  `freminal/src/gui/pty.rs` feeds `RESET_TERMINAL_BYTES` (`CAN CAN ESC < ESC c`) to
+  `TerminalEmulator::handle_incoming_data` on the PTY thread; a held pane is skipped. Holds.
+- **RIS clears the OSC 133 state and the latch.** `TerminalHandler::full_reset` runs the
+  `ResetKind::Hard` table; `full_reset_clears_ftcs_state` pins it, and
+  `docs/shell-integration.md` and `docs/vt/concepts/osc-133-freminal.md` say a full reset (RIS
+  or Reset Terminal) forgets that freminal's integration was seen. Holds; the restore must
+  re-open the block itself.
+- **Prompt phase is visible.** `FtcsState::{InPrompt, InCommand}` and the open block
+  (`CommandBlock::is_open`, Task 145) give the phase and the prompt-start row. Holds.
+- **145.C13 cut-off.** Built and GPG-checked bash 5.0, 5.1 and 5.2 (signatures from the bash
+  maintainer's key in the GNU keyring). With `shopt -u promptvars`, 4.4.18, 5.0, 5.1 and 5.2.0
+  decode `\[`/`\]`; 5.3.20 prints them. `${x@P}` agrees: on 5.3 it keeps `\[` with
+  `promptvars` on or off, on 5.2.0 and earlier it strips it. The raw `\001`/`\002` form was
+  shown zero-width on 4.4.18 and 5.3.20 and not on 3.2.57 in the 145 fix round. bash's
+  `CHANGES` has no entry for the 5.3 change.
+- **Hot paths.** The capture and restore run only on the user's Reset Terminal action; no
+  parser, handler or buffer path that output reaches changes. No callgrind gate (the
+  orchestrator's base `a7fccad7` is not needed); 181.6 confirms the diff stays off those
+  paths.
+
+#### 181 — Rulings (2026-12-22)
+
+- **R181.1 — Q181.1: (a), freminal restores the open prompt's rows itself after Reset Terminal.**
+  Maintainer ruling.
+- **R181.2 — Q181.2: no termios reset.** Orchestrator ruling under the maintainer's delegation,
+  as recommended.
+- **R181.3 — Q181.3: no guessing without an open prompt block.** Orchestrator, as recommended.
+- **R181.4 — Q181.4: from the prompt start through the cursor's wrapped line, only if the
+  prompt start is on screen; cells only, no images.** Orchestrator, as recommended.
+- **R181.5 — Q181.5: re-open the block with the same key and phase, no event.** Orchestrator, as
+  recommended.
+- **R181.6 — Q181.6: modes stay reset; documented.** Orchestrator, as recommended.
+- **R181.7 — Q181.7: gate 145.C13 on `BASH_VERSINFO` 5.3 or later with `promptvars` off, after
+  confirming unpatched 5.3.0 behaves as 5.3.20.** Orchestrator, as recommended.
+- **R181.8 — Q181.8: withdraw 181.4; close 145.C13 as not a bug.** Orchestrator ruling,
+  2026-12-22. The literal `\[`/`\]` comes from a bash built without readline, which is no
+  interactive bash: unpatched 5.3.0, upstream 5.3 with all 20 official patches, and nixpkgs'
+  `bashInteractive` 5.3p20 all decode them. R181.7's gate is therefore not implemented.
+- **R181.9 — rows captured (amends R181.4).** Orchestrator ruling, 2026-12-22, on the 181.6
+  adversarial review's finding that a multi-line command with the cursor moved back to its first
+  line, or fish's completion pager, lost its lower rows (the shells redraw only lines they think
+  changed). Capture from the prompt start through the furthest of: the end of the cursor's
+  wrapped line, the `B` row, and the last non-blank row below the cursor, capped at the screen
+  bottom. While no `C` has been seen, rows below the prompt start were drawn after `A` or were
+  already visible; restoring rows the user could see beats dropping lines the shell will not
+  redraw. The re-opened block's command-start row lies inside the restored rows (asserted by
+  tests, not clamped). The pty premise check is extended to those two cases; a shell that still
+  misbehaves is a stop, not a shell-specific workaround.
+
+#### 181 — Premise check for R181.1 (2026-12-22)
+
+Before implementation: bash 5.3.20, zsh 5.9 and fish 4.9.3 under a real pty, with `pyte`
+modelling the screen. In each run the shell printed some output, a command was partly typed,
+the screen was reset, the prompt rows were written back at the top with the cursor at the same
+offset, editing continued, and the screen was compared with a run that had no reset. Cases:
+editing in the middle of the line (left arrows, insert, Ctrl-A, right arrows), a 100-character
+line wrapped over two rows then deleted back across the wrap, Tab completion, and a two-line
+prompt (bash and zsh). All 11 matched the run without a reset. Negative controls: the cursor
+one column off differed in 5 of 8 cases, and not restoring the rows differed in all 11. The
+harness is `/tmp/opencode/t181/restore_premise.py` (scratch, not in the repo).
+
+**Re-run for R181.9 (2026-12-22).** The first run's `bash` was the dev shell's readline-less
+build, so its bash rows proved nothing about line editing; the re-run uses nixpkgs'
+`bashInteractive` 5.3p20 with zsh 5.9 and fish 4.9.3, and captures per R181.9. Added cases: a
+multi-line `for`/`do`/`done` command with the cursor moved back to its first line before the
+reset, then edited and submitted; and fish with its completion pager open below the prompt, then
+Tab, Tab, Enter, Enter. All 15 cases match the run without a reset at every step. With R181.4's
+rows instead, the multi-line case differs on bash and zsh and the pager case on fish (the lower
+rows stay blank). Harness: `/tmp/opencode/t181/restore_premise2.py` (scratch).
+
+#### 181 — Questions
+
+- **Q181.1 — Mechanism. MAINTAINER.** The stub says "the shell redraws its prompt"; the
+  evidence above shows no shell-side mechanism reaches bash 5 without injecting input.
+  - (a) freminal puts the prompt back (above): every shell with OSC 133, no child interaction.
+  - (b) shell hooks on `SIGWINCH` (zsh, fish) plus nothing for bash 5: partial, and a signal to
+    whatever runs in the foreground.
+  - (c) leave it, document "press Enter" (kitty, Ghostty).
+
+  *Recommendation:* (a). It is the only option that works for bash, it needs no script change
+  and no signal, and it degrades to today's behaviour without shell integration.
+- **Q181.2 — Restore the spawn-time termios as kitty does?** *Recommendation: no* (tested
+  above: it breaks the line editor at a prompt). Not a maintainer choice.
+- **Q181.3 — Without an open prompt block (no integration, or a command running), guess the
+  prompt from the cursor row?** *Recommendation: no.* freminal does not guess what is on screen;
+  the reset stays exactly today's, and the docs say the prompt comes back with shell
+  integration.
+- **Q181.4 — Which rows.** *Recommendation:* from the open block's prompt-start row through the
+  last row of the logical line holding the cursor (wrapped continuation rows included), only if
+  the prompt-start row is on the visible screen; otherwise nothing is restored. Cells are copied
+  as they are (text, colours, wide glyphs, hyperlinks); images and kitty placements are not.
+- **Q181.5 — The block after the restore.** *Recommendation:* re-open it at the restored
+  prompt-start row with the same key and phase (`InPrompt` or `InCommand`), without emitting a
+  prompt event. A `freminal-` key latches the pane as a received `A` would; Reset Terminal still
+  forgets the latch for any other key, which only matters until the shell's next marker. This
+  replays the existing rules rather than changing them (`freminal-shell-integration`'s stop
+  condition on the latch is not reached).
+- **Q181.6 — Modes the shell had set (bracketed paste, focus reporting, the kitty keyboard
+  flags fish pushes).** RIS clears them and the shell sets them again at its next prompt.
+  *Recommendation:* leave that to RIS, and say in the docs that until the next prompt a paste is
+  not bracketed. Restoring modes would make Reset Terminal not a reset.
+- **Q181.7 — 145.C13 gate.** *Recommendation:* the raw `\001`…`\002` wrap when `promptvars` is
+  off and `BASH_VERSINFO` is 5.3 or later; the `\[…\]` form otherwise. A version gate rather than
+  an `@P` probe: the probe tests a related but different behaviour. 181.4 confirms 5.3.0 behaves
+  as 5.3.20.
+
+- **Q181.8 — 181.4 after the C13 finding.** *Recommendation:* withdraw 181.4 and close 145.C13
+  with the finding: no interactive bash with a line editor shows the problem, and a raw
+  `\001`/`\002` wrap in a readline-less bash would print those bytes itself. The version gate
+  of R181.7 would also have been wrong (it keys on 5.3, and the cause is the build).
+  Orchestrator's call, since it changes R181.7.
+
+#### 181 — Subtasks
+
+Order: 181.1 → 181.2 → 181.3 → 181.5 → 181.6 (181.4 withdrawn, R181.8). If Q181.1 is (b) or (c), 181.1–181.3 are withdrawn and
+re-planned, keeping their numbers.
+
+##### 181.1 — Buffer: copy visible rows out and back in
+
+- **Scope:** `freminal-buffer/src/buffer/row_restore.rs` (new module, declared in
+  `freminal-buffer/src/buffer/mod.rs`), its tests in `row_restore_tests.rs`.
+- **What:**
+  - `pub struct CapturedRows` (rows of cells with their wrap flags, owned, no row numbers).
+  - `Buffer::capture_visible_rows(&self, first: usize, last: usize) -> Option<CapturedRows>`
+    (screen rows, inclusive; `None` when out of range).
+  - `Buffer::restore_rows_at_top(&mut self, rows: &CapturedRows)` (writes them at screen rows
+    `0..len`, clipped to the screen height, with the wrap flags; leaves the rest blank).
+  - Width changes are out of scope: a capture is restored on the same buffer straight after
+    RIS, which keeps the width unless DECCOLM restored a different one; then nothing is
+    restored (`restore_rows_at_top` returns `RestoreOutcome::WidthChanged` without writing).
+- **Tests (fail first):** plain text; SGR colours; a wide glyph and its continuation; a wrapped
+  logical line over two rows keeps its wrap flag; a capture taller than the screen is clipped;
+  a width mismatch writes nothing. The Task 207 wide-glyph check passes on every restored row.
+- **Verification:** `cargo xtask test`; workspace clippy `-D warnings`.
+- **Prohibitions:** no change to existing buffer operations; no `bool` parameters
+  (`freminal-state-representation`); `conv2` for conversions.
+- **Stop:** the buffer has no way to write a row's wrap flag without a new invariant (report).
+- **Done** in `67d44f6f`. `full_reset` keeps the cluster table, so re-interning matters only for a
+  restore into another buffer; it is tested that way. A text sizing block cut by the range or the
+  screen height is blanked whole.
+
+##### 181.2 — Handler: capture and re-open the prompt
+
+- **Scope:** `freminal-terminal-emulator/src/terminal_handler/prompt_restore.rs` (new) and its
+  tests; `freminal-terminal-emulator/src/terminal_handler/mod.rs` (module declaration);
+  `TerminalEmulator` pass-throughs in `freminal-terminal-emulator/src/interface.rs` if
+  `freminal` needs them.
+- **What:**
+  - `pub struct PromptRestore { rows: CapturedRows, cursor: (usize, usize), key: MarkerKey,
+    phase: PromptPhase }`, `enum PromptPhase { Prompt, Command }`.
+  - `TerminalHandler::capture_prompt_for_reset(&self) -> Option<PromptRestore>`: `Some` only
+    when the innermost open block is in `InPrompt` or `InCommand`, its prompt-start row is on
+    the visible screen, and the cursor is at or below it; rows per Q181.4.
+  - `TerminalHandler::restore_prompt_after_reset(&mut self, restore: PromptRestore)`: restores
+    the rows (181.1), moves the cursor, re-opens the block per Q181.5 without emitting events.
+- **Tests (fail first):** no integration → `None`; a running command (`C` seen) → `None`; a
+  prompt with typed text → rows, cursor and phase captured; a prompt whose start scrolled off
+  → `None`; after RIS plus restore, a following `C`/`D` with the key closes the re-opened block
+  with its status; a `freminal-` key re-latches, a foreign key does not.
+- **Verification:** `cargo xtask test`; clippy; `nix develop .#fuzz --command cargo xtask
+  fuzz-replay`.
+- **Prohibitions:** no change to `full_reset` or to the OSC 133 marker handling; no new channel.
+- **Stop:** re-opening a block needs a change to `CommandBlockLog`'s invariants (report).
+- **Done** (commit below). The phase comes from the innermost open block, not `FtcsState`
+  (one terminal-wide value with no row); the re-open reuses `mark_prompt_row`,
+  `start_command_block` and `mark_command_start_row`. A pending-wrap cursor comes back on the
+  last column: 181.C1, fixed after Task 194 merged.
+
+##### 181.3 — Reset Terminal uses it
+
+- **Scope:** `freminal/src/gui/pty.rs` (`reset_terminal` and its tests).
+- **What:** `reset_terminal` captures before feeding `RESET_TERMINAL_BYTES` and restores after;
+  a held pane is untouched as today; the doc comment says what is restored and why nothing is
+  written to the child.
+- **Tests (fail first):** a pane with A, B and typed `abc`, then Reset Terminal: row 0 shows the
+  prompt and `abc`, the cursor is after `abc`, every input-reporting mode is at its default (the
+  existing test still passes), and a following `C`, output, `D;0` make one block. With no
+  integration the screen is blank with the cursor at the top left, as today.
+- **Verification:** `cargo xtask test`; clippy; `cargo xtask check-windows`.
+- **Prohibitions:** the reset bytes and their order do not change.
+- **Stop:** the capture or restore needs the GUI thread (it must stay on the PTY thread).
+- **Done** (commit below). `reset_terminal` gains the capture before and the restore after the
+  reset bytes, through two thin `TerminalEmulator` pass-throughs; no other snapshot or damage
+  signal needed setting (the restored rows are marked dirty), and a test builds a snapshot to
+  prove it.
+
+##### 181.4 — bash 5.3: the prompt wrap with `promptvars` off (145.C13) — withdrawn (R181.8)
+
+- **Scope:** `shell-integration/bash/freminal-init.bash`; `freminal/src/shell_integration.rs`
+  (version constant); `freminal/src/shell_integration/marker_tests.rs`.
+- **What:** per Q181.7. When `promptvars` is off and bash is 5.3 or later, the A/B wrap is the
+  raw form (real `\001`, ESC, `]133;<A|B>;aid=freminal-<pid>`, BEL, `\002`); otherwise today's
+  `\[…\]` form. The strip removes both forms for any `freminal-<digits>` aid, so switching
+  `promptvars` between prompts never leaves two wraps. Version marker v6 → v7 in the script and
+  the constant. zsh and fish are exempt (bash-only behaviour).
+- **Tests (fail first):** with `promptvars` off on 5.3, no `\[` or `\]` text from freminal in
+  the output and the markers arrive; off → on → off leaves one wrap; a user prompt's own text is
+  kept; bash 3.2.57, 4.4.18, 5.2 and 5.3 all pass the marker tests.
+- **Manual check:** a pty run on 5.2 and 5.3 with a 40-character typed line: no early scroll.
+  Build bash 5.3.0 (unpatched, GPG-checked) and confirm it behaves as 5.3.20.
+- **Verification:** `cargo xtask test`; clippy; shellcheck; the marker tests under each bash.
+- **Stop:** 5.3.0 differs from 5.3.20, or the raw form is not zero-width on 5.3 (report).
+- **Held (2026-12-22): the stop fired, and the premise is wrong.** Unpatched 5.3.0 decodes
+  `\[`/`\]` with `promptvars` off, and so does upstream 5.3 with all 20 official patches built
+  from source (every patch GPG-checked). The literal brackets come from nixpkgs' plain `bash`
+  5.3p20, which is built **without readline**; nixpkgs' `bashInteractive` 5.3p20 (with
+  readline) decodes them like every other version. So 145.C13 is not a bash 5.3 change: it shows
+  only in a bash with no line editor and `promptvars` off. The dev shell's `bash` is that
+  readline-less build. See Q181.8.
+
+##### 181.5 — Docs and changelog
+
+- **Scope:** `docs/shell-integration.md`; `config_example.toml` (the `reset_terminal` binding
+  comment); `changelog.d/` (one `added`/`changed` fragment for the prompt, one `fixed` for
+  145.C13).
+- **What:** Reset Terminal keeps the prompt and what you typed when shell integration is
+  active; without it, press Enter. Until the next prompt a paste is not bracketed (Q181.6).
+- **Verification:** `cargo xtask lint-markdown`; `cargo xtask changelog check`.
+- **Done** (commit below). One `changed` fragment only (no 145.C13 fragment, R181.8); the
+  latch sentences in `docs/shell-integration.md` and `docs/vt/concepts/osc-133-freminal.md` now
+  say Reset Terminal with freminal's own prompt open keeps the pane latched.
+
+##### 181.6 — Final gates and reviews
+
+- Full gates per the lane brief; a spec-conformance review (RIS stays RIS in stream order;
+  nothing written to the child) and an adversarial review of the branch; every finding fixed
+  or a numbered `181.CN` entry. Fuzz decision (revised in review): the trigger is a user action,
+  but everything the restore copies is shaped by output bytes, so `terminal_state` runs the
+  Reset Terminal sequence (capture, reset bytes, restore) on seeds whose seed byte selects it,
+  with its existing snapshot and command-block checks as the oracle; the new seed
+  `osc133_open_prompt_then_reset_terminal` is shown to reach the restore. The selector (low two
+  bits of the seed byte at 2 or 3) is set by no other committed seed or regression, so existing
+  inputs keep their behaviour. 300 s run: 50,785 executions (cov 29913, ft 139078), no finding.
+
+#### 181 — Cross-lane notes
+
+- `freminal/src/gui/pty.rs` (181.3) is also near Task 199's teardown work (Lane B); expect a
+  textual conflict at most.
+- 181.1 adds a module to `freminal-buffer` while Lane A edits buffer operations; it touches no
+  existing operation.
+- Task 211 (Lane E, next) builds on the same prompt-block lookups as 181.2.
+
+#### 181 — Cleanup entries
+
+- **181.C1 — Pending-wrap cursor after the restore.** *Found:* 181.2 review. A prompt line that
+  exactly fills the row leaves the cursor in the pending-wrap position (one past the last
+  column); the restore puts it on the last column, because the buffer's cursor setters clamp to
+  `width - 1` and nothing outside the buffer can set the pending-wrap state. *Impact:* rare
+  (readline avoids that state at the right edge); the next printed character lands one column
+  early. *Fix:* restore the pending-wrap state with the cursor. *Approach:* capture and restore
+  it through the explicit pending-wrap cursor state Task 194 introduces. *Verification:* a
+  `prompt_restore` test with a line that exactly fills the row. *Scheduled:* Task 181, after
+  `main` (with Task 194's pending-wrap state) is merged into this branch; until then documented
+  on `restore_prompt_after_reset`. (Orchestrator ruling 2026-12-22: 194 merges before 181, so it
+  cannot fix code only this branch has.)
+  **Fixed** (2026-12-22, after `main` with Task 194 was merged in at `366952a0`). In 194's model
+  the cursor stays on the last column with `WrapState::Pending`; the capture now records the
+  wrap state and the restore puts it back after placing the cursor, so the next character wraps
+  as it would have. Tests: a full row (normal and double-width) comes back `Pending` and the next
+  character starts a continuation row; a short line comes back `Settled`. Review note kept, not
+  changed: the auto-wrap mode after the restore is the reset's (on), documented on
+  `restore_prompt_after_reset`.
+- **181.C2 — `capture_visible_rows` sized its copy before checking the range.** *Found:* PR #698
+  review (CodeRabbit). Both vectors were allocated from `last - first + 1` before any row was
+  checked against the screen, so `(0, usize::MAX)` overflowed (a panic in debug, a wrap in
+  release) and `(0, usize::MAX / 2)` asked for a huge allocation before returning `None`.
+  *Impact:* public buffer API only; the handler's capture passes rows that exist on screen.
+  *Fix:* reject `last >= height` with `first > last`, before allocating. *Verification:*
+  `an_oversized_range_captures_nothing_without_allocating` (panicked with overflow before the
+  fix), `a_range_ending_on_the_last_screen_row_still_captures`. **Fixed** (commit below).
+- **181.C3 — `restore_rows_at_top` could tear a text sizing block already on screen.** *Found:*
+  PR #698 review (CodeRabbit). Only the incoming rows' blocks were reconciled, so a block taller
+  than the replaced rows kept its lower rows with no origin ("a block is stored whole or not at
+  all"). *Impact:* public buffer API only: Reset Terminal restores into the single fresh row RIS
+  leaves, and the `terminal_state` fuzz target does the same, so neither reaches it; the
+  `multicell_ops` oracle checks whole blocks but never calls the restore, and
+  `debug_assert_invariants` does not check it. *Fix:* erase every tall block touching the
+  replaced rows first, with the helper ED 2 uses (`erase_blocks_in_screen_rows`). *Verification:*
+  `restoring_over_the_top_of_a_block_erases_the_rest_of_it` (failed before the fix),
+  `a_block_wholly_below_the_restored_rows_is_untouched`,
+  `a_block_wholly_inside_the_restored_rows_is_replaced`. No fuzz change: the paths that can
+  reach the method in production are fuzzed; the API contract is pinned by these tests.
+  **Fixed** (commit below).
 
 ---
 
