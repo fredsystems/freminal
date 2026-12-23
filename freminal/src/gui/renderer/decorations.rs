@@ -3,20 +3,25 @@
 // license that can be found in the LICENSE file or at
 // https://opensource.org/licenses/MIT.
 
-//! Underline, strikethrough, overline and ideogram line decoration geometry.
+//! Underline, strikethrough, overline, ideogram line, frame and ellipse
+//! decoration geometry.
 //!
 //! Pure CPU builders that turn a shaped run's underline style,
-//! strikethrough, overline and ideogram-line attributes into solid-colour
-//! quads in the decoration vertex stream. Called from [`super::vertex::build_background_instances`].
+//! strikethrough, overline, ideogram-line and framing attributes into
+//! solid-colour quads in the decoration vertex stream. Called from
+//! [`super::vertex::build_background_instances`].
 
 use conv2::ConvUtil;
 use freminal_common::buffer_states::fonts::{
-    FontDecorationFlags, FontDecorations, IdeogramOverline, IdeogramUnderline, Overline,
+    FontDecorationFlags, FontDecorations, Framing, IdeogramOverline, IdeogramUnderline, Overline,
     UnderlineStyle,
 };
 use freminal_terminal_emulator::LineWidth;
 
-use super::super::{colors::internal_color_to_gl, shaping::ShapedRun};
+use super::super::{
+    colors::internal_color_to_gl,
+    shaping::{ShapedLine, ShapedRun},
+};
 use super::vertex::{
     BackgroundFrame, QUAD_FLOATS, QuadBounds, effective_fg, gl_f32, gl_f32_u32, push_quad,
     quad_bounds, quad_vertices, run_col_count, x_scale,
@@ -66,15 +71,19 @@ impl RowLayout {
 /// run of the row whose top edge is `y_top` and whose line width is
 /// `line_width`.
 ///
+/// `line` is the row `run` belongs to; framing needs its other runs to find the
+/// neighbouring cells.
+///
 /// The caller has checked (`FontDecorationFlags::has_line_decorations`) that
-/// the run has an underline, strikethrough, overline or ideogram line.  Kept
-/// out of line so the common no-decoration path through
+/// the run has an underline, strikethrough, overline, ideogram line or
+/// framing.  Kept out of line so the common no-decoration path through
 /// [`super::vertex::build_background_instances`] stays a tight loop.
 #[inline(never)]
 pub(super) fn push_run_decorations(
     deco: &mut Vec<f32>,
     frame: &BackgroundFrame<'_>,
     run: &ShapedRun,
+    line: &ShapedLine,
     y_top: f32,
     line_width: LineWidth,
 ) {
@@ -182,6 +191,237 @@ pub(super) fn push_run_decorations(
         push_quad(deco, x0, st_top, x1, st_top + thick, fg_color());
         if let Some([row_top, row_bottom]) = layout.clip {
             clip_quads_to_rows(deco, start, row_top, row_bottom);
+        }
+    }
+
+    if run.font_decorations.has_framing() {
+        push_run_framing(deco, frame, run, line, y_top, line_width);
+    }
+}
+
+/// Geometry shared by the frame and the ellipse of one row.
+struct FrameMetrics {
+    /// Top of the box the lines are laid out in (see [`RowLayout`]).
+    box_top: f32,
+    /// Box height; positive.
+    box_height: f32,
+    /// Vertical stroke thickness, at most half the box.
+    ty: f32,
+    /// Horizontal stroke thickness; the vertical stroke scaled like the glyphs.
+    tx: f32,
+}
+
+/// Push the frame (SGR 51) or the ellipses (SGR 52) of `run`, one of the runs
+/// of `line`.
+///
+/// Framing is decided per cell, not per shaped run: a run's frame is closed on
+/// its left (right) only where the cell to its left (right) is not framed, so
+/// a framed region split into several runs draws the same frame as the
+/// unsplit region.  The neighbouring cells belong to the adjacent runs of the
+/// row; a run that owns no columns is skipped.  Lines are in the run's
+/// effective foreground colour.
+///
+/// The caller has checked that the run has a framing.  Kept out of line so
+/// runs without framing never reach it.
+#[inline(never)]
+pub(super) fn push_run_framing(
+    deco: &mut Vec<f32>,
+    frame: &BackgroundFrame<'_>,
+    run: &ShapedRun,
+    line: &ShapedLine,
+    y_top: f32,
+    line_width: LineWidth,
+) {
+    let runs = &line.runs;
+    let Some(index) = runs.iter().position(|r| std::ptr::eq(r, run)) else {
+        return;
+    };
+    let cols = run_col_count(run);
+    let framing = run.font_decorations.framing();
+    let scale = x_scale(line_width);
+    let cell_height = gl_f32_u32(frame.cell_height);
+    let layout = RowLayout::new(line_width, y_top, cell_height);
+    let box_height = cell_height * layout.y_scale;
+    let cell_px = gl_f32_u32(frame.cell_width);
+    if cols == 0 || framing == Framing::None || box_height <= 0.0 || cell_px <= 0.0 {
+        return;
+    }
+    let (_, thick) = clamp_to_cell(
+        layout.box_top,
+        box_height,
+        layout.box_top,
+        frame.stroke_size * layout.y_scale,
+    );
+    let metrics = FrameMetrics {
+        box_top: layout.box_top,
+        box_height,
+        ty: thick.min(box_height / 2.0),
+        tx: (frame.stroke_size * scale).max(1.0),
+    };
+    let col_end = run.col_start + cols;
+    let color = internal_color_to_gl(
+        effective_fg(&run.colors, frame.screen_inversion),
+        run.font_decorations.contains(FontDecorations::Faint),
+        frame.colors,
+    );
+    let x_of = |col: usize| gl_f32(col) * cell_px * scale;
+
+    let start = deco.len();
+    match framing {
+        Framing::None => {}
+        Framing::Framed => {
+            let before = runs
+                .iter()
+                .take(index)
+                .rev()
+                .find(|prev| run_col_count(prev) > 0);
+            let after = runs
+                .iter()
+                .skip(index + 1)
+                .find(|next| run_col_count(next) > 0);
+            let is_framed = |r: &ShapedRun| r.font_decorations.framing() == Framing::Framed;
+            let edges = FrameEdges {
+                left_open: !before.is_some_and(|prev| {
+                    is_framed(prev) && prev.col_start + run_col_count(prev) == run.col_start
+                }),
+                right_open: !after.is_some_and(|next| is_framed(next) && next.col_start == col_end),
+            };
+            push_frame(
+                deco,
+                &metrics,
+                (x_of(run.col_start), x_of(col_end)),
+                edges,
+                color,
+            );
+        }
+        Framing::Encircled => {
+            if run.block.is_some() {
+                push_ellipse(deco, &metrics, (x_of(run.col_start), x_of(col_end)), color);
+            } else {
+                let mut col = run.col_start;
+                for glyph in run.glyphs.iter().filter(|glyph| glyph.cell_width > 0) {
+                    let end = col + glyph.cell_width;
+                    push_ellipse(deco, &metrics, (x_of(col), x_of(end)), color);
+                    col = end;
+                }
+            }
+        }
+    }
+    if let Some([row_top, row_bottom]) = layout.clip {
+        clip_quads_to_rows(deco, start, row_top, row_bottom);
+    }
+}
+
+/// Which vertical sides of a framed run are drawn.
+#[derive(Clone, Copy)]
+struct FrameEdges {
+    /// The cell to the left of the run is not framed (or the run starts the row).
+    left_open: bool,
+    /// The cell to the right of the run is not framed (or the run ends the row).
+    right_open: bool,
+}
+
+/// Push the rectangle outline of one framed run spanning `x = (x0, x1)`:
+/// top and bottom along the run, a side only where `edges` asks for it.
+fn push_frame(
+    deco: &mut Vec<f32>,
+    m: &FrameMetrics,
+    (x0, x1): (f32, f32),
+    edges: FrameEdges,
+    color: [f32; 4],
+) {
+    if x1 <= x0 {
+        return;
+    }
+    let bottom = m.box_top + m.box_height;
+    push_quad(deco, x0, m.box_top, x1, m.box_top + m.ty, color);
+    push_quad(deco, x0, bottom - m.ty, x1, bottom, color);
+    // The sides fill what the top and bottom lines leave.
+    if m.ty * 2.0 >= m.box_height {
+        return;
+    }
+    let (inner_top, inner_bottom) = (m.box_top + m.ty, bottom - m.ty);
+    let side = m.tx.min((x1 - x0) / 2.0);
+    if edges.left_open {
+        push_quad(deco, x0, inner_top, x0 + side, inner_bottom, color);
+    }
+    if edges.right_open {
+        push_quad(deco, x1 - side, inner_top, x1, inner_bottom, color);
+    }
+}
+
+/// The pixel-row span of an ellipse ring, as offsets from the left edge: the
+/// outer edge, and the inner edge when the row has a hole.
+#[derive(Clone, Copy, PartialEq)]
+struct RingRow {
+    outer: f32,
+    inner: Option<f32>,
+}
+
+/// Push the outline of the ellipse inscribed in `x = (x0, x1)` and the box:
+/// one or two spans per pixel row, rows with equal spans merged into one quad.
+///
+/// The ring is `tx` thick horizontally and `ty` vertically.  Offsets are
+/// whole pixels measured from each side, so the ring is symmetric and every
+/// span is at least one pixel wide and inside the box.
+fn push_ellipse(deco: &mut Vec<f32>, m: &FrameMetrics, (x0, x1): (f32, f32), color: [f32; 4]) {
+    let width = x1 - x0;
+    let rows = m.box_height.round().approx_as::<usize>().unwrap_or(0);
+    if width < 1.0 || rows == 0 {
+        return;
+    }
+    let (a, b) = (width / 2.0, m.box_height / 2.0);
+    let (inner_a, inner_b) = (a - m.tx, b - m.ty);
+    let widest_offset = ((width - 1.0) / 2.0).floor().max(0.0);
+
+    let mut pending: Option<(RingRow, usize)> = None;
+    for row in 0..=rows {
+        let ring = (row < rows).then(|| {
+            let dy = gl_f32(row) + 0.5 - b;
+            let outer = (a - half_chord(a, b, dy)).round().min(widest_offset);
+            let inner = (inner_a > 0.0 && inner_b > 0.0 && dy.abs() < inner_b)
+                .then(|| {
+                    let half = half_chord(inner_a, inner_b, dy);
+                    (a - half).round().max(outer + 1.0)
+                })
+                .filter(|inner| inner * 2.0 < width);
+            RingRow { outer, inner }
+        });
+        match (pending, ring) {
+            (Some((open, first)), Some(next)) if open == next => {
+                pending = Some((open, first));
+            }
+            (Some((open, first)), next) => {
+                push_ring_rows(deco, m, (x0, x1), color, open, (first, row));
+                pending = next.map(|ring| (ring, row));
+            }
+            (None, next) => pending = next.map(|ring| (ring, row)),
+        }
+    }
+}
+
+/// Half the width of the ellipse with semi-axes `(a, b)` at height `dy` from
+/// its centre; zero at and beyond the top and bottom.
+fn half_chord(a: f32, b: f32, dy: f32) -> f32 {
+    let t = dy / b;
+    a * t.mul_add(-t, 1.0).max(0.0).sqrt()
+}
+
+/// Push the quads of ring rows `first..end` that share one span.
+fn push_ring_rows(
+    deco: &mut Vec<f32>,
+    m: &FrameMetrics,
+    (x0, x1): (f32, f32),
+    color: [f32; 4],
+    ring: RingRow,
+    (first, end): (usize, usize),
+) {
+    let (y0, y1) = (m.box_top + gl_f32(first), m.box_top + gl_f32(end));
+    match ring.inner {
+        None => push_quad(deco, x0 + ring.outer, y0, x1 - ring.outer, y1, color),
+        Some(inner) => {
+            push_quad(deco, x0 + ring.outer, y0, x0 + inner, y1, color);
+            push_quad(deco, x1 - inner, y0, x1 - ring.outer, y1, color);
         }
     }
 }
@@ -1759,6 +1999,399 @@ mod decoration_geometry {
         for (label, flags) in line_attribute_cases() {
             let line = make_run_line(&[(4, default_colors())], flags, LineWidth::Normal);
             assert!(row_one_quads(line, m).is_empty(), "{label}");
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    //  Frames and ellipses
+    // -----------------------------------------------------------------------
+
+    type Pixels = std::collections::BTreeSet<(i32, i32)>;
+
+    fn whole(v: f32) -> i32 {
+        v.round().approx_as::<i32>().unwrap_or(0)
+    }
+
+    fn pixels(quads: &[Quad]) -> Pixels {
+        let mut out = Pixels::new();
+        for q in quads {
+            for y in whole(q.y0)..whole(q.y1) {
+                for x in whole(q.x0)..whole(q.x1) {
+                    out.insert((x, y));
+                }
+            }
+        }
+        out
+    }
+
+    fn framing(value: Framing) -> FontDecorationFlags {
+        let mut flags = FontDecorationFlags::empty();
+        flags.set_framing(value);
+        flags
+    }
+
+    /// The pixels of a frame over `[x0, x1) x [y0, y1)` with the given
+    /// stroke, sides only where asked.
+    fn frame_pixels(
+        (x0, x1): (i32, i32),
+        (y0, y1): (i32, i32),
+        (tx, ty): (i32, i32),
+        (left, right): (bool, bool),
+    ) -> Pixels {
+        let mut out = Pixels::new();
+        for y in y0..y1 {
+            for x in x0..x1 {
+                let edge_y = y < y0 + ty || y >= y1 - ty;
+                let edge_x = (left && x < x0 + tx) || (right && x >= x1 - tx);
+                if edge_y || edge_x {
+                    out.insert((x, y));
+                }
+            }
+        }
+        out
+    }
+
+    /// A line of runs `(cells, flags, colours)`.
+    fn make_flagged_line(
+        specs: &[(usize, FontDecorationFlags, StateColors)],
+        lw: LineWidth,
+    ) -> Arc<ShapedLine> {
+        let mut col = 0;
+        let mut runs = Vec::new();
+        for &(cells, flags, colors) in specs {
+            let mut run = make_run_line(&[(cells, colors)], flags, lw).runs[0].clone();
+            run.col_start = col;
+            col += cells;
+            runs.push(run);
+        }
+        Arc::new(ShapedLine {
+            runs,
+            line_width: lw,
+        })
+    }
+
+    fn framed_pixels(specs: &[(usize, FontDecorationFlags, StateColors)], m: Metrics) -> Pixels {
+        pixels(&row_one_quads(
+            make_flagged_line(specs, LineWidth::Normal),
+            m,
+        ))
+    }
+
+    fn framed() -> FontDecorationFlags {
+        framing(Framing::Framed)
+    }
+
+    fn plain() -> FontDecorationFlags {
+        FontDecorationFlags::empty()
+    }
+
+    #[test]
+    fn a_single_framed_cell_is_a_closed_rectangle_on_the_cell_box() {
+        let got = framed_pixels(&[(1, framed(), default_colors())], NORMAL);
+        assert_eq!(got, frame_pixels((0, 8), (16, 32), (1, 1), (true, true)));
+    }
+
+    #[test]
+    fn a_framed_region_has_sides_only_at_its_ends() {
+        let got = framed_pixels(&[(4, framed(), default_colors())], NORMAL);
+        assert_eq!(got, frame_pixels((0, 32), (16, 32), (1, 1), (true, true)));
+    }
+
+    #[test]
+    fn a_framed_region_at_the_row_start_and_end_is_closed_there() {
+        let start = framed_pixels(
+            &[
+                (2, framed(), default_colors()),
+                (2, plain(), default_colors()),
+            ],
+            NORMAL,
+        );
+        assert_eq!(start, frame_pixels((0, 16), (16, 32), (1, 1), (true, true)));
+        let end = framed_pixels(
+            &[
+                (2, plain(), default_colors()),
+                (2, framed(), default_colors()),
+            ],
+            NORMAL,
+        );
+        assert_eq!(end, frame_pixels((16, 32), (16, 32), (1, 1), (true, true)));
+    }
+
+    #[test]
+    fn two_framed_regions_are_two_separate_frames() {
+        let got = framed_pixels(
+            &[
+                (2, framed(), default_colors()),
+                (1, plain(), default_colors()),
+                (2, framed(), default_colors()),
+            ],
+            NORMAL,
+        );
+        let mut want = frame_pixels((0, 16), (16, 32), (1, 1), (true, true));
+        want.extend(frame_pixels((24, 40), (16, 32), (1, 1), (true, true)));
+        assert_eq!(got, want);
+    }
+
+    #[test]
+    fn a_framed_run_next_to_an_encircled_or_decorated_run_is_closed_on_that_side() {
+        let mut underlined = decorations(UnderlineStyle::Single);
+        underlined.set_framing(Framing::None);
+        for neighbour in [framing(Framing::Encircled), underlined, plain()] {
+            let got = pixels(&row_one_quads(
+                make_flagged_line(
+                    &[
+                        (2, framed(), default_colors()),
+                        (2, neighbour, default_colors()),
+                    ],
+                    LineWidth::Normal,
+                ),
+                NORMAL,
+            ));
+            for y in 17..31 {
+                assert!(got.contains(&(15, y)), "right edge missing at y {y}");
+            }
+        }
+    }
+
+    #[test]
+    fn splitting_a_framed_region_into_runs_does_not_change_the_frame() {
+        let red = default_colors().with_color(TerminalColor::Red);
+        let green = default_colors().with_color(TerminalColor::Green);
+        let mut italic = framed();
+        italic.insert(FontDecorations::Italic);
+        let one = framed_pixels(&[(6, framed(), default_colors())], NORMAL);
+        let colours = framed_pixels(
+            &[(2, framed(), red), (1, framed(), green), (3, framed(), red)],
+            NORMAL,
+        );
+        let attributes = framed_pixels(
+            &[
+                (1, framed(), default_colors()),
+                (4, italic, default_colors()),
+                (1, framed(), default_colors()),
+            ],
+            NORMAL,
+        );
+        let every_cell = framed_pixels(
+            &(0..6)
+                .map(|_| (1, framed(), default_colors()))
+                .collect::<Vec<_>>(),
+            NORMAL,
+        );
+        assert_eq!(one, frame_pixels((0, 48), (16, 32), (1, 1), (true, true)));
+        assert_eq!(colours, one, "colour split");
+        assert_eq!(attributes, one, "attribute split");
+        assert_eq!(every_cell, one, "one run per cell");
+    }
+
+    #[test]
+    fn a_frame_takes_the_foreground_not_sgr_58() {
+        let colors = default_colors()
+            .with_color(TerminalColor::Red)
+            .with_underline_color(TerminalColor::Green);
+        let fg = internal_color_to_gl(TerminalColor::Red, false, &mocha_colors());
+        for flags in [framed(), framing(Framing::Encircled)] {
+            let quads = row_one_quads(
+                make_run_line(&[(3, colors)], flags, LineWidth::Normal),
+                NORMAL,
+            );
+            assert!(!quads.is_empty());
+            for q in &quads {
+                assert_eq!(q.color, fg, "{flags:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_framed_double_width_row_has_sides_scaled_with_the_cells() {
+        let got = pixels(&row_one_quads(
+            make_run_line(&[(3, default_colors())], framed(), LineWidth::DoubleWidth),
+            NORMAL,
+        ));
+        assert_eq!(got, frame_pixels((0, 48), (16, 32), (2, 1), (true, true)));
+    }
+
+    #[test]
+    fn a_framed_double_height_pair_is_one_frame_split_across_the_halves() {
+        let (top, bottom) = dhl_halves(framed(), REALISTIC);
+        // Five cells of 16 px, vertical stroke doubled to 2 px.
+        let whole_frame = frame_pixels((0, 80), (0, 32), (2, 2), (true, true));
+        assert_eq!(
+            pixels(&top),
+            whole_frame.iter().copied().filter(|p| p.1 < 16).collect()
+        );
+        assert_eq!(
+            pixels(&bottom),
+            whole_frame.iter().copied().filter(|p| p.1 >= 16).collect()
+        );
+    }
+
+    #[test]
+    fn frames_and_ellipses_stay_inside_the_box_on_tiny_cells() {
+        for height in [2_u32, 3, 4, 5] {
+            for stroke in [1.0, 3.0, 40.0] {
+                let m = Metrics {
+                    cell_height: height,
+                    ascent: gl_f32_u32(height) - 1.0,
+                    stroke_size: stroke,
+                    ..NORMAL
+                };
+                let ch = gl_f32_u32(height);
+                for lw in [LineWidth::Normal, LineWidth::DoubleWidth] {
+                    let right = if lw == LineWidth::Normal { 32.0 } else { 64.0 };
+                    for (label, flags) in [
+                        ("framed", framed()),
+                        ("encircled", framing(Framing::Encircled)),
+                    ] {
+                        let line = make_run_line(&[(4, default_colors())], flags, lw);
+                        assert_inside(
+                            &row_one_quads(line, m),
+                            0.0,
+                            right,
+                            ch,
+                            2.0 * ch,
+                            &format!("{label} / {lw:?} / height {height} / stroke {stroke}"),
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    /// The quads of one encircled line whose characters are `widths` cells.
+    fn ellipse_quads(widths: &[usize], m: Metrics) -> Vec<Quad> {
+        row_one_quads(
+            make_wide_line(widths, framing(Framing::Encircled), LineWidth::Normal),
+            m,
+        )
+    }
+
+    #[test]
+    fn an_ellipse_is_a_closed_symmetric_ring_inside_its_box() {
+        let m = REALISTIC;
+        for (label, widths) in [("narrow", &[1][..]), ("wide", &[2][..])] {
+            let cells = widths[0];
+            let (w, h) = (8 * i32::try_from(cells).unwrap_or(1), 16);
+            let quads = ellipse_quads(widths, m);
+            assert_inside(&quads, 0.0, gl_f32(cells) * 8.0, 16.0, 32.0, label);
+            let got: Pixels = pixels(&quads)
+                .into_iter()
+                .map(|(x, y)| (x, y - 16))
+                .collect();
+
+            for &(x, y) in &got {
+                assert!(
+                    got.contains(&(w - 1 - x, y)) && got.contains(&(x, h - 1 - y)),
+                    "{label}: ({x}, {y}) has no mirror"
+                );
+            }
+            // Between the top and bottom stroke every row has ring on both
+            // sides of the centre.
+            for y in 1..h - 1 {
+                assert!(
+                    got.iter().any(|&(x, yy)| yy == y && x < w / 2)
+                        && got.iter().any(|&(x, yy)| yy == y && x >= w / 2),
+                    "{label}: row {y} is open"
+                );
+            }
+            // The top and bottom rows are covered, and the middle is hollow.
+            assert!(got.iter().any(|&(_, y)| y == 0) && got.iter().any(|&(_, y)| y == h - 1));
+            assert!(!got.contains(&(w / 2, h / 2)), "{label}: centre is filled");
+        }
+    }
+
+    #[test]
+    fn every_character_gets_its_own_ellipse() {
+        // Characters of one, two and one cells: [0, 8), [8, 24), [24, 32).
+        let quads = ellipse_quads(&[1, 2, 1], NORMAL);
+        let bounds = [(0.0, 8.0), (8.0, 24.0), (24.0, 32.0)];
+        for q in &quads {
+            assert!(
+                bounds
+                    .iter()
+                    .any(|&(l, r)| q.x0 >= l - EPS && q.x1 <= r + EPS),
+                "{q:?} crosses a character boundary"
+            );
+        }
+        for (l, r) in bounds {
+            let own: Vec<Quad> = quads
+                .iter()
+                .copied()
+                .filter(|q| q.x0 >= l - EPS && q.x1 <= r + EPS)
+                .collect();
+            assert!(!own.is_empty(), "no ellipse in [{l}, {r})");
+            let got = pixels(&own);
+            let alone = pixels(&ellipse_quads(
+                &[usize::try_from(whole(r - l) / 8).unwrap_or(1)],
+                NORMAL,
+            ));
+            let shifted: Pixels = alone.into_iter().map(|(x, y)| (x + whole(l), y)).collect();
+            assert_eq!(
+                got, shifted,
+                "ellipse in [{l}, {r}) differs from a lone one"
+            );
+        }
+    }
+
+    #[test]
+    fn an_ellipse_does_not_depend_on_how_its_characters_split_into_runs() {
+        let red = default_colors().with_color(TerminalColor::Red);
+        let encircled = framing(Framing::Encircled);
+        let one = pixels(&row_one_quads(
+            make_run_line(&[(3, default_colors())], encircled, LineWidth::Normal),
+            NORMAL,
+        ));
+        let split = pixels(&row_one_quads(
+            make_flagged_line(
+                &[(1, encircled, default_colors()), (2, encircled, red)],
+                LineWidth::Normal,
+            ),
+            NORMAL,
+        ));
+        assert_eq!(one, split);
+    }
+
+    #[test]
+    fn an_encircled_double_height_pair_is_one_ellipse_split_across_the_halves() {
+        let (top, bottom) = dhl_halves(framing(Framing::Encircled), REALISTIC);
+        assert!(top.iter().all(|q| q.y0 >= -EPS && q.y1 <= 16.0 + EPS));
+        assert!(
+            bottom
+                .iter()
+                .all(|q| q.y0 >= 16.0 - EPS && q.y1 <= 32.0 + EPS)
+        );
+        let mut reference = Vec::new();
+        let m = FrameMetrics {
+            box_top: 0.0,
+            box_height: 32.0,
+            ty: 2.0,
+            tx: 2.0,
+        };
+        for cell in 0..5 {
+            let x0 = 16.0 * gl_f32(cell);
+            push_ellipse(&mut reference, &m, (x0, x0 + 16.0), [0.0; 4]);
+        }
+        let mut both = pixels(&top);
+        both.extend(pixels(&bottom));
+        assert_eq!(both, pixels(&decode_quads(&reference)));
+    }
+
+    #[test]
+    fn zero_cell_height_emits_no_frame_or_ellipse() {
+        let m = Metrics {
+            cell_height: 0,
+            ..NORMAL
+        };
+        for flags in [framed(), framing(Framing::Encircled)] {
+            for lw in [
+                LineWidth::Normal,
+                LineWidth::DoubleWidth,
+                LineWidth::DoubleHeightTop,
+                LineWidth::DoubleHeightBottom,
+            ] {
+                let line = make_run_line(&[(3, default_colors())], flags, lw);
+                assert!(row_one_quads(line, m).is_empty(), "{flags:?} on {lw:?}");
+            }
         }
     }
 }
