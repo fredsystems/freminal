@@ -5416,6 +5416,11 @@ after verification, no commit.
   `PROMPT_COMMAND`/`PS0`/DEBUG traps or `set -u`, `--norc`, sudo, nested shells, an integration
   already loaded, bash-preexec now that non-login bash is not in POSIX mode at startup).
 
+#### 219 — Done
+
+- **219.1** — `BashLaunch` picks login for the Unix default program, otherwise `--rcfile`;
+  `BashLogin` keeps the user's (or the pane's) `ENV` in the sentinel; Windows-separator review fix.
+
 #### 219 — Cleanup entries
 
 - **219.C1 — The injected `ENV` leaks into every child (product).** *Surface:* activation. An
