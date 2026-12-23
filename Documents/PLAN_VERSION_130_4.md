@@ -5261,6 +5261,14 @@ From PR #708 (Windows CI and the CodeRabbit review):
   a switch to `deny`; or a command sent while the `deny` policy or the pane's denial refuses it.
   Tests for an allowed or held transmission and for a short lapse fail without it; a 120 s
   run (57,174 executions) found nothing.
+- **202.C44 (declined, with a revisit trigger).** CodeRabbit: a short lapse taken after enough
+  real time can legitimately time out a waiting request, and the oracle (C43) would then fail
+  that timeout notice. Unreachable today: it needs about 29 s of real time
+  (`IMAGE_CONSENT_TIMEOUT` 30 s minus `SHORT_LAPSE` 1 s) inside one fuzz input, and every run
+  uses `-timeout=25` (`INPUT_TIMEOUT_SECS` in xtask, and the nightly flags), so such an input is
+  killed as a timeout first. Making it exact would need the emulator to expose its internal
+  request deadline, a production API change for a state the harness cannot reach. Revisit if
+  the per-input timeout is ever raised past 29 s.
 - **202.C39 (fixed).** The no-read-before-grant oracle saw reads only through deleted fixtures
   and stored images, so a read whose decode failed left no trace. A per-thread count of
   host-medium opens, compiled only under `test` / `test-utils` and incremented at the one place
