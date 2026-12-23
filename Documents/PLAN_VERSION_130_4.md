@@ -3135,6 +3135,84 @@ SGR 4 and 9 only. `fuzz/dict/ansi.dict` has 53 and 55 but not 51, 52, 54, 60–6
 - **Q200.11 Reporting.** DECRQSS reports 51/52/53/60–64/73/74, and `res/freminal.ti` declares
   tmux's `Smol=\E[53m` with a matching XTGETTCAP arm. Recommended.
 
+### Rulings (Task 200, orchestrator, 2026-12-22)
+
+- **R200.1 Storage: Q200.1 (c).** One 3-byte packed word replaces `FormatTag`'s
+  `font_weight`, `font_decorations` and `blink`; `Cell` stays 64, `FormatTag` 40, `Row` 128,
+  asserted by tests (the existing pattern). Accessors must be plain bit operations: callgrind
+  on the compaction, compressed-block, flatten, snapshot and plain-instance benches before and
+  after; over +2 % Ir needs an explanation, over 5 % goes to the orchestrator. The storage
+  change is its own subtask with no behaviour change, before any new attribute. One more
+  compact-row byte per format run is accepted; measure it on the scrollback memory bench.
+- **R200.2 73/74: Q200.2 (b), mintty's semantics.** 73 and 74 are independent flags and 75
+  clears both. Both set draws half-size characters vertically centred in the cell (kitty's
+  `v=2`), freminal's reading of mintty's "small characters at normal position".
+- **R200.3: Q200.3 (a).** Half size, superscript top-aligned, subscript bottom-aligned. Other
+  decorations keep the cell's metrics. Inside OSC 66 block cells the block's scale wins and
+  73/74 are ignored.
+- **R200.4: Q200.4 (b).** Three independent parts: under (60/61), over (62/63), stress (64).
+  65 clears all three. Within a part the last code wins.
+- **R200.5: Q200.5 (a).** 60–63 draw as single underline, double underline, overline and
+  double overline. No side lines.
+- **R200.6: Q200.6 (a).** Overline is a font-stroke line at the top of the cell box; double
+  overline mirrors double underline.
+- **R200.7: Q200.7 (a).** One rectangle per run of framed cells, side edges decided from the
+  neighbouring cells, pinned by a test that splits the same row into runs differently.
+- **R200.8: Q200.8 (a).** An ellipse inside each character's cells; a wide character gets a
+  wide ellipse.
+- **R200.9: Q200.9 (a).** A small dot centred above each character, inside the cell top.
+- **R200.10.** SGR 58 colours only SGR 4/21 underlines; every new decoration uses the
+  effective foreground.
+- **R200.11.** DECRQSS reports 51/52/53/60–64/73/74 and blink (200.C1). `res/freminal.ti`
+  declares `Smol=\E[53m` with a matching XTGETTCAP arm, regenerated with
+  `cargo xtask terminfo`.
+- **Fuzzing.** The SGR dictionary and seeds cover every new code, and an oracle round-trips
+  every field of the packed word through set and clear with no bleed between fields.
+
+### Subtasks (Task 200)
+
+Each subtask is one implementer pass, reviewed and gated before the next starts. Callgrind
+gates run against the previous subtask's commit.
+
+- **200.0 Benches first.** Add benches built only from byte streams through public API, so the
+  same source compiles on `main`: (1) `bench_parse_sgr_decorations` in
+  `freminal-terminal-emulator/benches/buffer_benches.rs`, a screen of text whose SGR runs mix
+  1, 2, 3, 4:1–4:5, 5, 9, 21, 51–55, 60–65, 73–75 through `handle_incoming_data`; (2) a
+  render-loop bench in `freminal/benches/render_loop_bench.rs` that feeds the same kind of
+  stream through the emulator, then builds the snapshot, shapes, and builds background,
+  decoration and foreground instances (IDs for a decorated screen and a superscript/subscript
+  screen). Bench-table rows in `freminal-bench-table` are proposed as a cleanup entry (no skill
+  edits).
+- **200.1 Packed attribute storage (no behaviour change).** New `TextAttributes` (3 bytes,
+  `[u8; 3]`, align 1) in `freminal-common/src/buffer_states/` replaces `FormatTag`'s three
+  fields. Bits 0–15 hold `FontDecorationFlags`, now `u16` (layout otherwise unchanged); bit 16
+  the weight; bits 17–18 the blink state; 19–23 spare. Accessors: `font_weight`/
+  `set_font_weight`, `blink`/`set_blink`, `decorations`/`set_decorations` and
+  `modify_decorations`. Every user migrates, including the compact-row encoding (decorations
+  become two bytes). Size tests: `FormatTag` 40, `Cell` 64, `Row` 128.
+- **200.2 Attribute model and SGR handling.** Named enums `Overline`, `Framing { None, Framed,
+  Encircled }`, `IdeogramUnderline { None, Single, Double }`, `IdeogramOverline { None,
+  Single, Double }`, `IdeogramStress`, `Superscript`, `Subscript` in `fonts.rs`, packed into
+  the spare `FontDecorationFlags` bits with getters and setters. `apply_sgr` handles 51–55,
+  60–65 and 73–75 per R200.2 and R200.4; SGR 0 clears them; DECSC/DECRC and every
+  saved-format path carry them; DECRQSS reports them and blink (200.C1); the compact-row
+  encoding round-trips them. No rendering.
+- **200.3 Overline and ideogram lines.** In `renderer/decorations.rs`: overline and double
+  overline at the top of the cell box (R200.6), ideogram lines per R200.5, all in the
+  effective foreground (R200.10); the decoration gate in `vertex.rs` covers them. Pixel-level
+  geometry tests in the style of `every_style_stays_inside_the_cell_box`.
+- **200.4 Superscript and subscript.** Half-size glyphs, top, bottom or centre aligned (R200.2,
+  R200.3), reusing Task 104's fractional-scale drawing; not applied in block cells. The glyph
+  key carries the size so the atlas does not mix sizes.
+- **200.5 Framed and encircled.** Per R200.7 and R200.8, with the run-split test.
+- **200.6 Stress marking.** Per R200.9.
+- **200.7 Terminfo.** `Smol` in `res/freminal.ti`, the XTGETTCAP arm, `cargo xtask terminfo`.
+- **200.8 Fuzzing.** Dictionary tokens and seeds; the packed-word oracle.
+- **200.9 Documentation.** `docs/vt/sequences/sgr/` entries 51–55, 60–65, 73–75 to `done`,
+  concept page if the geometry needs one, `DESIGN_DECISIONS.md` entry, changelog fragment.
+- **200.10 Reviews.** Spec-conformance review and adversarial review; findings fixed or
+  numbered here.
+
 ### Cleanup entries (Task 200)
 
 - **200.C1 DECRQSS omits blink.** `build_sgr_response`

@@ -1016,7 +1016,7 @@ Update this section as tasks complete:
 | 213  | 2026-12-22 |            | Activated 2026-12-22; 207.C3 and 213.C1 in scope                                                          |
 | 196  | 2026-12-22 |            | Activated 2026-12-22; Lane C, first                                                                       |
 | 144  | 2026-12-22 |            | Activated 2026-12-22; Lane C, after 196                                                                   |
-| 200  | 2026-12-22 |            | Activated 2026-12-22; Lane C, after 225; Q200.1-Q200.11 open                                              |
+| 200  | 2026-12-22 |            | Activated 2026-12-22; Lane C, after 225; R200.1-R200.11 ruled                                            |
 
 ---
 
