@@ -100,3 +100,27 @@ test-scripts/text_sizing.sh 7 9        # only sections 7 and 9
 Each section clears the screen and prints what to expect, including where
 freminal deliberately differs from kitty. `--no-pause` and `--no-clear` turn
 off the pause and the clearing.
+
+## program_status.sh
+
+Walks through program-status attention (OSC 7501): after a countdown that lets
+you leave the pane, it reports `blocked` for each kind (permission, question,
+auth and none), then `done`, `error`, a repeated `error`, a `blocked` and an
+`error` sent together, and `clear`, waiting past the 10 second per-pane limit
+between steps.
+
+Run it inside a freminal window with `[notifications] enabled = true`, and
+change focus while the countdown runs (another tab, another window, minimise,
+or another workspace):
+
+```sh
+test-scripts/program_status.sh                 # 10 s countdown, 11 s between steps
+test-scripts/program_status.sh --countdown 20  # more time to switch workspace
+test-scripts/program_status.sh --interval 3    # shorter gaps: later steps are rate limited
+```
+
+Each step prints what to expect. Watch for one notification per transition,
+the program name in its title, `In tab N, pane M` in its body, the window
+being flagged for attention, the tab badge icon changing per kind, and
+nothing for the repeated report. A shorter `--interval` shows the rate limit:
+steps inside 10 seconds of the last notification are dropped, not delayed.

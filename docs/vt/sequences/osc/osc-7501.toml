@@ -2,7 +2,7 @@ family = "osc"
 name = "Program Status"
 syntax = "OSC 7501 ; key=value : key=value ... ST"
 status = "done"
-summary = "Lets a program report whether it is idle, working, blocked on the user, done or failed, and shows it on the tab."
+summary = "Lets a program report whether it is idle, working, blocked on the user, done or failed, and shows it on the tab and in notifications."
 concepts = ["osc-parsing"]
 description = '''
 Follows revision 0.4 of the Program Status Protocol, which kitty also
@@ -27,11 +27,18 @@ when a new primary shell prompt starts (`OSC 133 ; A` with no `k` or `k=i`, or
 A full reset removes every record; a soft reset and switching between the
 primary and alternate screen leave them alone.
 
-The most urgent record of each tab's active pane is shown as a badge on the tab
+The most urgent record across every pane of a tab is shown as a badge on the tab
 (error, then blocked, then working, then done), with a tooltip holding the app,
-title and message as plain text. A `done` or `error` badge goes away when you
-switch to the tab, move focus to that pane, or type in it. Nothing is shown outside the freminal
-window, and the separate `OSC 9 ; 4` progress bar is unaffected.
+title and message as plain text. The icon of a blocked badge follows its `kind`: a
+question mark, a shield, a padlock, or a hand when there is none. A `done` or `error`
+badge goes away when you switch to the tab, move focus to that pane, or type in it.
+
+A pane that becomes blocked, done or failed while you are not looking at it can also
+raise a notification, which obeys the `[notifications]` settings
+(`routing_program_blocked`, `routing_program_done`, `routing_program_error` and
+`enabled`), and can ask the window manager for the window's attention
+(`program_status_attention`). Each pane does this at most once every 10 seconds. The
+separate `OSC 9 ; 4` progress bar is unaffected.
 '''
 internal_notes = '''
 Types and limits: `freminal-common/src/buffer_states/program_status.rs`.
@@ -46,6 +53,10 @@ The snapshot carries `program_status` (an `Arc` rebuilt only when the record
 generation changes); the tab badge and tooltip are in
 `freminal/src/gui/program_status_badge.rs`. The `id` limit is the spec's 128
 bytes, not kitty's 263. `OSC 9 ; 4` is not mapped onto the root record.
+Notifications and the attention hint come from `freminal/src/gui/program_status_watch.rs`
+(a transition watch per pane, the 10 second limit, and one pass over every pane of a
+window); kitty raises none for this sequence. The tab badge is chosen across the tab's
+panes in `TabBadges::program_status_of`.
 '''
 
 [[reference]]

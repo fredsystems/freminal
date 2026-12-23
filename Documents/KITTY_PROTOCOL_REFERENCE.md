@@ -1,6 +1,12 @@
 # Kitty Protocol Reference (freminal implementation notes)
 
-Last updated: 2026-12-21 — the maintainer's manual checks passed on the 0.13.3 build: the text
+Last updated: 2026-12-22 — "Program status (OSC 7501)": presentation now covers a tab badge
+across every pane of the tab with an icon per blocked kind, notifications and a window
+attention hint for a program that becomes blocked, done or failed while the user is not
+looking at its pane, and a ten-second per-pane rate limit. Difference 4 and "Where it
+lives" are updated. No other section changed.
+
+Earlier: 2026-12-21 — the maintainer's manual checks passed on the 0.13.3 build: the text
 sizing roadmap row no longer reads "visual check against kitty pending", and the note under
 the clipboard platform table records the `kitten clipboard` check (verified by the maintainer
 on 2026-12-21); the macOS and Windows rows now say what CI proves.
@@ -2946,10 +2952,13 @@ Every limit discards the whole report, before any stored record is touched.
 
 The specification leaves presentation to the terminal.
 
-- Each tab shows a badge for the most urgent record of its active pane, in the slot
-  of the bell dot, on every tab (including background tabs) and in the overflow
-  menu. The order is error, blocked, working, done; `idle` shows nothing. A working
-  badge carries its percentage when given.
+- Each tab shows a badge for the most urgent record across every pane of the tab, in
+  the slot of the bell dot, on every tab (including background tabs) and in the overflow
+  menu. At equal urgency the tab's active pane wins, then the first pane in tree order;
+  the `updated` values of different panes are never compared. The order is error,
+  blocked, working, done; `idle` shows nothing. A working badge carries its percentage
+  when given. The blocked icon follows the kind: a question mark for `question`, a
+  shield for `permission`, a padlock for `auth` and a hand when there is no kind.
 - Hovering the badge shows the state (and what a blocked program waits for), then
   the app, title and message. The text is drawn as plain text, never as markup, with
   bidirectional overrides, line and paragraph separators, the invisible Hangul
@@ -2957,10 +2966,44 @@ The specification leaves presentation to the terminal.
   The badge sits on the tab that holds the reporting pane, which says where it came from.
 - `done` and `error` stop showing when the user switches to the tab, moves focus to
   that pane (directional focus, a click, or the pane left in view after one closes
-  or dies), or types in that pane; a record reported again shows again. `working` and `blocked` always show
+  or dies), or types in that pane; a record reported again shows again. Switching to a
+  tab acknowledges only its active pane, so a `done` in a split neighbour keeps showing
+  until that pane is focused or typed in. `working` and `blocked` always show
   while they exist.
-- No desktop notification, toast or sound is produced, so there is nothing to
-  rate-limit.
+- **Notifications.** The terminal MAY produce a notification when a record changes,
+  SHOULD say which terminal it came from and SHOULD rate-limit; freminal does all
+  three. A notification is raised when a record (a pane and its `id`) enters
+  `blocked`, `done` or `error` while the user is not looking at its pane. The user
+  counts as looking only when the pane is the keyboard-focused pane of a focused,
+  non-minimised window, so a visible split neighbour is not being looked at. A change of
+  `kind` while blocked counts; a repeated report of the same state does not, even
+  with a new message. A transition seen while the user is looking is consumed and never
+  fires later, and a transition dropped by the rate limit is not replayed.
+- Notifications use the normal routing: `[notifications] routing_program_blocked`
+  (default `system_when_unfocused`), `routing_program_done` (default `disabled`) and
+  `routing_program_error` (default `system_when_unfocused`), and they obey
+  `[notifications] enabled` (default `false`).
+- **Rate limit.** At most one notification per pane every 10 seconds; extra
+  transitions are dropped. When several transitions arrive together only one
+  fires: blocked beats error, and error beats done.
+- **Text.** The title is `<app>: waiting for permission`, `<app>: has a question`,
+  `<app>: waiting to sign in`, `<app>: waiting for you`, `<app>: done` or
+  `<app>: failed`; without an app it starts `A program`. The body is the
+  sanitised title and message joined by " — ", cut to 200 characters with "…",
+  then `In tab N, pane M` (both 1-based). An error notification asks for critical
+  urgency from a Linux or BSD notification daemon.
+- **Window attention.** `[notifications] program_status_attention` (`blocked`, the
+  default, `blocked_or_error` or `off`) asks the window manager for attention, as
+  the bell does (informational), when a notification-worthy transition fires while
+  the window is unfocused or minimised. It shares the 10-second limit and does not
+  depend on `enabled`. It also works for a window on another workspace: the
+  program-status pass runs without waiting for a frame, which Wayland withholds there.
+  winit documents the platform effects: on macOS the dock icon bounces once, on
+  Windows the taskbar button flashes until the window is focused, on X11 the
+  request has to be cleared explicitly, and on Wayland it needs `xdg_activation_v1`
+  and how it shows is up to the compositor.
+- Not implemented: clicking a notification does nothing, and a notification is not
+  withdrawn when its record clears.
 - `OSC 9 ; 4` stays a separate progress display and is not mapped onto the root
   record (the specification allows either).
 
@@ -2972,8 +3015,10 @@ The specification leaves presentation to the terminal.
    there. The specification permits either.
 3. **`done` and `error` clear on switching to the tab, focusing the pane or typing in it.**
    kitty clears them when the window gains focus or a key is pressed in it.
-4. **Presentation is a tab badge and tooltip.** There is no title-template field,
-   no entry in a remote-control listing and no watcher hook.
+4. **Presentation is a tab badge and tooltip, plus notifications.** kitty shows only a
+   tab-bar field and raises no notification for OSC 7501; freminal also raises a
+   notification and a window-attention hint (the specification allows both). There is
+   no title-template field, no entry in a remote-control listing and no watcher hook.
 5. **A prompt start is any primary `OSC 133 ; A` or `N`.** kitty needs its shell
    integration for the same effect; freminal's own markers are not required, but the
    sequence still has to be emitted by something.
@@ -2997,7 +3042,13 @@ The specification leaves presentation to the terminal.
 - **GUI:** `freminal/src/gui/program_status_badge.rs` (badge choice, acknowledgement,
   sanitiser, tooltip text); `TabBadges::program_status` in
   `freminal/src/gui/chrome_damage.rs` so a badge change damages the tab bar only;
-  drawing in `freminal/src/gui/menu.rs`.
+  drawing in `freminal/src/gui/menu.rs`. The tab badge is chosen across the tab's panes
+  in `TabBarSample::program_status_of`.
+- **Notifications:** `freminal/src/gui/program_status_watch.rs` (the per-pane
+  transition watch, the rate limit, the notice text and `drain_program_status_attention`,
+  which walks every pane of a window); the routing and `NotificationKind::ProgramBlocked`,
+  `ProgramDone` and `ProgramError` in `freminal/src/gui/notifications.rs`; the config keys
+  in `NotificationsConfig`.
 
 ---
 

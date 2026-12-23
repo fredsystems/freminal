@@ -5717,8 +5717,27 @@ digit-only payloads were once eaten by the numeric token parser.
 ### Program status (OSC 7501)
 
 The protocol rules are in `KITTY_PROTOCOL_REFERENCE.md`. OSC `9;4` progress is deliberately not
-mapped onto the root record, and a status change raises no notification, toast or sound, so
-there is nothing to rate-limit. Acknowledgement state lives on `ViewState`, because the
+mapped onto the root record. A status change can raise a notification and a window-attention
+hint, under these rules:
+
+- The user is "looking" only at the keyboard-focused pane of a focused, non-minimised window;
+  a visible split neighbour is not watched.
+- Only a transition into `blocked` (a kind change counts), `done` or `error` fires; a repeat of
+  the same state does not. A transition seen while looking is consumed and never fires later.
+- One pane fires at most once per 10 seconds, shared by the notification and the hint; a
+  transition dropped by the limit is not deferred. Several arriving in one look fire one
+  notice, chosen blocked over error over done.
+- Routing obeys `[notifications] enabled`; the attention hint does not, because it is the
+  cheap signal for a user who turned notifications off.
+- The check walks every pane of every tab in a pass that does not wait for a frame, because
+  Wayland withholds frames from a window on another workspace and that is exactly where the
+  user is not looking.
+- The tab badge is chosen across all panes of the tab, ties to the active pane, because a
+  blocked program in a split neighbour is the one that needs the user.
+- Clicking a notification and withdrawing one when its record clears are not done: plain
+  notifications are untracked, so there is no handle to act on.
+
+Acknowledgement state lives on `ViewState`, because the
 typing path has no `Pane`. Closing a dead background tab must not acknowledge or focus the
 tab it reveals, and a no-op tab switch acknowledges nothing. Focus stays per tab: the active
 pane of every tab is the one told it is focused.

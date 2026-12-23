@@ -131,9 +131,36 @@ printf '\e]7501;state=working:app=backup:progress=40\e\\'
 printf '\e]7501;state=done:app=backup:msg=%s\e\\' "$(printf 'Backup finished' | base64)"
 ```
 
-Each tab shows a badge for the most urgent status reported in its active pane: an error first, then blocked, working and done. A working badge shows its percentage when the program gave one. Hover the badge to see the program name, title and message as plain text. The badge appears on every tab, including background tabs, so you can see which of them needs you.
+Each tab shows a badge for the most urgent status reported in any of its panes: an error first, then blocked, working and done. When two panes are equally urgent, the active pane wins. A working badge shows its percentage when the program gave one, and a blocked badge shows what the program is waiting for: a question mark for a question, a shield for a permission request, a padlock for signing in, and a hand when the program did not say. Hover the badge to see the program name, title and message as plain text. The badge appears on every tab, including background tabs, so you can see which of them needs you.
 
-A `done` or `error` badge goes away when you switch to that tab, move focus to that pane, or type in it. A `working` or `blocked` status goes away when the shell exits or a new shell prompt starts, which needs [shell integration](shell-integration.md) or another tool that marks prompts with OSC 133. Freminal does not show desktop notifications for status changes, and the separate `OSC 9;4` progress bar is unaffected by this protocol.
+A `done` or `error` badge goes away when you switch to that tab, move focus to that pane, or type in it. Switching to a tab counts only for its active pane, so a `done` in a split next to it stays until you focus or type in that pane. A `working` or `blocked` status goes away when the shell exits or a new shell prompt starts, which needs [shell integration](shell-integration.md) or another tool that marks prompts with OSC 133. The separate `OSC 9;4` progress bar is unaffected by this protocol.
+
+### Notifications
+
+When a program becomes blocked, finishes or fails while you are not looking at its pane, freminal can notify you. You count as looking only when the pane has keyboard focus in a window that is focused and not minimised, so a pane you can see in a split is still one you are not looking at. A report that repeats the state a program is already in does not notify, and neither does a change you were watching when it happened. Each pane notifies at most once every 10 seconds, and when several changes arrive together the most urgent one is shown: blocked, then failed, then done.
+
+Notifications are off until you turn them on, and then each kind has its own routing:
+
+```toml
+[notifications]
+enabled = true
+routing_program_blocked = "system_when_unfocused"
+routing_program_done = "disabled"
+routing_program_error = "system_when_unfocused"
+```
+
+The values shown are the defaults for the three routing keys; `enabled` defaults to `false`. A routing key takes `toast`, `system`, `both`, `system_when_unfocused` or `disabled`. The notification names the program and what it is doing, such as `cargo: waiting for permission`, followed by the program's title and message and the place it came from, such as `In tab 2, pane 1`. A failure asks a Linux or BSD notification daemon for critical urgency. Clicking a notification does nothing, and a notification is not withdrawn when the program clears its status.
+
+### Asking for window attention
+
+Separately from notifications, freminal can ask the window manager to draw your attention to the window when a program becomes blocked while the window is unfocused or minimised. This works even when the window is on another workspace, and it does not need `enabled = true`:
+
+```toml
+[notifications]
+program_status_attention = "blocked"
+```
+
+The values are `blocked` (the default), `blocked_or_error` and `off`. It shares the 10-second limit with the notifications. What you see depends on the system: on macOS the Dock icon bounces once, on Windows the taskbar button flashes until you focus the window, and on X11 the window manager decides how to mark the window. On Wayland the request goes through the compositor's activation protocol, and whether it shows as a highlighted window or an urgent workspace is up to the compositor. All of these options are listed in the [configuration reference](/docs/config/).
 
 A program can ask whether freminal supports the protocol with `OSC 7501 ; ? ST`, and freminal answers with the same sequence. The reply never contains anything a program reported, and a program cannot read its records back. A report that is too long, has invalid base64 or has control characters in its text is ignored whole. Freminal keeps up to 256 records per pane. The identifier limit is the specification's 128 bytes; kitty accepts longer ones. See [OSC 7501](/docs/vt/osc-7501/).
 
