@@ -5461,6 +5461,9 @@ after verification, no commit.
   its fix, the hidden-errors item replaced), `shell-integration/README.md`,
   `DESIGN_DECISIONS.md`, fragments `bash-startup-files.toml` (changed, with migration) and
   `bash-markers-functrace.toml` (fixed).
+- **219.6** — 219.C4–C9 and C13 fixed, each with a test failing without it. Lead decision:
+  `inherit_errexit` is reset unconditionally on the login launch, because an imported
+  `BASHOPTS` reads back as the live state and a user's own request cannot be told apart.
 
 #### 219 — Cleanup entries
 

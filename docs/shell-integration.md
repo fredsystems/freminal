@@ -129,7 +129,7 @@ end
 
 ## Load the scripts by hand
 
-Use this only for a shell that freminal started without the scripts, for example one inside a pane whose command is a wrapper script. The scripts do nothing unless `TERM_PROGRAM` is `freminal`.
+Use this only for a shell that freminal started without the scripts, for example one inside a pane whose command is a wrapper script. The zsh and fish scripts do nothing unless `TERM_PROGRAM` is `freminal`. The bash script installs nothing unless `TERM_PROGRAM` is `freminal`, but it still reads your startup files first, as bash would.
 
 For zsh, add this to `~/.zshrc`, using the folder from [Where the scripts are kept](#where-the-scripts-are-kept) (the examples assume `~/.config`):
 
@@ -143,7 +143,7 @@ For fish, add this to `~/.config/fish/config.fish`:
 source ~/.config/freminal/shell-integration/fish/vendor_conf.d/freminal.fish
 ```
 
-Do not source the bash script from `~/.bashrc` or `~/.bash_profile`. It reads your startup files itself, so sourcing it from them loops until bash crashes. Bash is supported only through freminal's own loading.
+Do not source the bash script from `~/.bashrc` or `~/.bash_profile`. It reads your startup files itself, so sourcing it from them reads those files a second time (it does not loop). Bash is supported only through freminal's own loading.
 
 ## Reset Terminal and your prompt
 

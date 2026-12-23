@@ -15,6 +15,12 @@
 //! its own system bashrc, which the tests model by a line in a generated rcfile
 //! that runs a fake one, and the script reads `~/.bashrc`.
 //!
+//! The non-login tests source the script from a generated rcfile instead of
+//! passing it as `--rcfile` themselves, because the host's real system bashrc
+//! runs before the rcfile and leaves prompt hooks, traps and options behind: the
+//! generated rcfile resets that state, and runs the fake system bashrc in its
+//! place, before it sources the script.
+//!
 //! Every fixture startup file appends its own name to a log, so order and
 //! counts are asserted exactly.  Nothing here reads the host's `/etc` files as
 //! input: the real system bashrc that a non-login bash on the build host reads
@@ -161,6 +167,8 @@ impl Fixture {
             .env("HOME", &self.home)
             .env("LC_ALL", "C")
             .env("TERM_PROGRAM", "freminal")
+            .env_remove("HISTFILE")
+            .env_remove("MAILCHECK")
             .env_remove("PROMPT_COMMAND")
             .env_remove("TERMINFO")
             .env_remove("FREMINAL_SHELL_FEATURES");
@@ -538,6 +546,9 @@ fn nested_posix_shells_do_not_run_the_integration_again() {
         eprintln!("SKIP: no `sh` on PATH");
         return;
     }
+    // Where `sh` is dash, the `sh` leg only shows that dash does not run the
+    // script; the `bash --posix` leg is the one that catches a leak of `ENV`.
+    // Where `sh` is bash (Fedora, macOS, NixOS) both legs do.
     let fixture = Fixture::new();
     let output = run(
         fixture.login_command(None),
@@ -563,4 +574,343 @@ fn nested_posix_shells_do_not_run_the_integration_again() {
             "marker {payload:?} does not carry the session aid {outer}: {output:?}"
         );
     }
+}
+
+/// The major version of the bash under test (0 when it cannot be read).
+fn bash_major_version() -> u32 {
+    let mut probe = Command::new(TestShell::Bash.program());
+    probe.args(["-c", r#"printf '%s' "${BASH_VERSINFO[0]}""#]);
+    isolate_shell_env(&mut probe);
+    probe
+        .output()
+        .ok()
+        .and_then(|out| String::from_utf8_lossy(&out.stdout).trim().parse().ok())
+        .unwrap_or(0)
+}
+
+/// The shell prints `HISTFILE` and `MAILCHECK` after startup.
+const PRINT_HISTORY_AND_MAIL: &str =
+    "printf 'HF:%s\\n' \"$HISTFILE\"\nprintf 'MC:%s\\n' \"$MAILCHECK\"\n";
+
+/// Starting in POSIX mode makes bash pick `~/.sh_history` and a mail check of
+/// 600 seconds, and leaving POSIX mode does not undo either.  The login shell
+/// must have what a login bash without freminal has: `~/.bash_history` and 60.
+#[test]
+fn login_has_the_normal_history_file_and_mail_check() {
+    if !bash_available() {
+        return;
+    }
+    let fixture = Fixture::new();
+    fixture.home_file(".bash_profile", "");
+    let output = run(fixture.login_command(None), PRINT_HISTORY_AND_MAIL);
+    assert_eq!(
+        tagged(&output, "HF:"),
+        fixture.home.join(".bash_history").display().to_string(),
+        "{output:?}"
+    );
+    assert_eq!(tagged(&output, "MC:"), "60", "{output:?}");
+    let output = run(
+        fixture.login_command(None),
+        "shopt -q inherit_errexit && echo 'IE:on' || echo 'IE:off'\n",
+    );
+    assert_eq!(
+        tagged(&output, "IE:"),
+        "off",
+        "POSIX-mode startup left inherit_errexit on: {output:?}"
+    );
+}
+
+/// The non-login launch is not started in POSIX mode: `inherit_errexit` is left
+/// as it finds it: one the system bashrc turned on stays on.
+#[test]
+fn non_login_leaves_inherit_errexit_as_bash_sets_it() {
+    if !bash_available() {
+        return;
+    }
+    let fixture = Fixture::new();
+    fixture.home_file(".bashrc", "");
+    let output = run(
+        fixture.non_login_command(Some("shopt -s inherit_errexit\n")),
+        "shopt -q inherit_errexit && echo 'IE:on' || echo 'IE:off'\n",
+    );
+    assert_eq!(tagged(&output, "IE:"), "on", "{output:?}");
+}
+
+/// A value the user's environment exported is theirs, not a POSIX-mode default,
+/// and is kept; so is one a startup file sets (the reset runs first).
+#[test]
+fn login_keeps_exported_and_startup_file_history_and_mail_values() {
+    if !bash_available() {
+        return;
+    }
+    let sh_history = |fixture: &Fixture| fixture.home.join(".sh_history").display().to_string();
+
+    let fixture = Fixture::new();
+    fixture.home_file(".bash_profile", "");
+    let mut command = fixture.login_command(None);
+    command
+        .env("HISTFILE", sh_history(&fixture))
+        .env("MAILCHECK", "600");
+    let output = run(command, PRINT_HISTORY_AND_MAIL);
+    assert_eq!(
+        tagged(&output, "HF:"),
+        sh_history(&fixture),
+        "exported HISTFILE: {output:?}"
+    );
+    assert_eq!(
+        tagged(&output, "MC:"),
+        "600",
+        "exported MAILCHECK: {output:?}"
+    );
+
+    let fixture = Fixture::new();
+    fixture.home_file(
+        ".bash_profile",
+        "HISTFILE=\"$HOME/.sh_history\"\nMAILCHECK=600",
+    );
+    let output = run(fixture.login_command(None), PRINT_HISTORY_AND_MAIL);
+    assert_eq!(
+        tagged(&output, "HF:"),
+        sh_history(&fixture),
+        "HISTFILE set by ~/.bash_profile: {output:?}"
+    );
+    assert_eq!(
+        tagged(&output, "MC:"),
+        "600",
+        "MAILCHECK set by ~/.bash_profile: {output:?}"
+    );
+}
+
+/// A non-login shell is not started in POSIX mode and has no defaults to undo:
+/// a value already in place when the script starts (here from the system
+/// bashrc) stays, even one that looks like a POSIX default.
+#[test]
+fn non_login_history_and_mail_values_are_left_alone() {
+    if !bash_available() {
+        return;
+    }
+    let fixture = Fixture::new();
+    fixture.home_file(".bashrc", "");
+    let output = run(
+        fixture.non_login_command(Some("HISTFILE=\"$HOME/.sh_history\"\nMAILCHECK=600\n")),
+        PRINT_HISTORY_AND_MAIL,
+    );
+    assert_eq!(
+        tagged(&output, "HF:"),
+        fixture.home.join(".sh_history").display().to_string(),
+        "{output:?}"
+    );
+    assert_eq!(tagged(&output, "MC:"), "600", "{output:?}");
+}
+
+/// Bash reads the history file after the startup files have run, so the file the
+/// script resets `HISTFILE` to is the one loaded at startup: a line saved in
+/// `~/.bash_history` is in the login session's history.
+#[test]
+fn login_session_starts_with_the_bash_history_file_loaded() {
+    if !bash_available() {
+        return;
+    }
+    let fixture = Fixture::new();
+    fixture.home_file(".bash_profile", "");
+    std::fs::write(
+        fixture.home.join(".bash_history"),
+        "fixture history entry\n",
+    )
+    .expect("write history");
+    std::fs::write(fixture.home.join(".sh_history"), "posix history entry\n")
+        .expect("write history");
+    let output = run(fixture.login_command(None), "history\n");
+    assert!(
+        output.contains("fixture history entry"),
+        "the ~/.bash_history entry is missing from the history in {output:?}"
+    );
+    assert!(
+        !output.contains("posix history entry"),
+        "~/.sh_history was loaded in {output:?}"
+    );
+}
+
+/// The login shell's `$0` is `-bash`, as for a login bash started without
+/// freminal.  `BASH_ARGV0` assigns `$0` from bash 5.0 on; older bash cannot.
+#[test]
+fn login_shell_zero_is_dash_bash() {
+    if !bash_available() {
+        return;
+    }
+    if bash_major_version() < 5 {
+        eprintln!("SKIP: bash older than 5.0 has no BASH_ARGV0");
+        return;
+    }
+    let fixture = Fixture::new();
+    fixture.home_file(".bash_profile", "printf 'ARG0:%s\\n' \"$0\"");
+    let output = run(fixture.login_command(None), "false\n");
+    let arg0 = tagged(&output, "ARG0:");
+    assert!(
+        arg0.starts_with('-') && arg0.ends_with("bash"),
+        "$0 in the login startup file is {arg0:?}, want -bash: {output:?}"
+    );
+}
+
+/// A top-level `break`, `continue` or `return` in the login file acts as it does
+/// when bash sources the file itself: the rest of the file runs (`return` ends
+/// only that file), the search does not go on to `~/.bash_login`, and the
+/// integration still installs.  A loop around the `.` would let `break` and
+/// `continue` end it and, for `continue`, move on to the next login file.
+#[test]
+fn login_file_with_top_level_break_continue_or_return_behaves_as_in_bash() {
+    if !bash_available() {
+        return;
+    }
+    for (keyword, rest_runs) in [("break", true), ("continue", true), ("return 0", false)] {
+        let fixture = Fixture::new();
+        let tail = fixture.log_line("after");
+        fixture.home_file(".bash_profile", &format!("{keyword}\n{tail}"));
+        fixture.home_file(".bash_login", "");
+        let output = run(fixture.login_command(None), "false\n");
+        let expected: &[&str] = if rest_runs {
+            &["profile", ".bash_profile", "after"]
+        } else {
+            &["profile", ".bash_profile"]
+        };
+        assert_eq!(
+            fixture.logged(),
+            logged_names(expected),
+            "top-level `{keyword}`: {output:?}"
+        );
+        assert_markers_for_false(&output, keyword);
+    }
+}
+
+/// The same for the non-login `~/.bashrc`.
+#[test]
+fn bashrc_with_top_level_break_or_continue_runs_to_the_end() {
+    if !bash_available() {
+        return;
+    }
+    for keyword in ["break", "continue"] {
+        let fixture = Fixture::new();
+        let tail = fixture.log_line("after");
+        fixture.home_file(".bashrc", &format!("{keyword}\n{tail}"));
+        let output = run(fixture.non_login_command(None), "false\n");
+        assert_eq!(
+            fixture.logged(),
+            logged_names(&[".bashrc", "after"]),
+            "top-level `{keyword}`: {output:?}"
+        );
+    }
+}
+
+/// A startup file that sources the integration script (a hand-loaded copy in
+/// `~/.bashrc` or `~/.bash_profile`) must not make the script read the startup
+/// files again, over and over: each file is read once, the shell starts, and the
+/// markers are the normal ones.  Under another `TERM_PROGRAM` the shell starts
+/// too and emits none.
+#[test]
+fn a_startup_file_that_sources_the_script_does_not_recurse() {
+    if !bash_available() {
+        return;
+    }
+    for term_program in ["freminal", "other"] {
+        // Login: `~/.bash_profile` sources the same copy bash was started with
+        // (its one system profile reference names the fake file).
+        let fixture = Fixture::new();
+        let copy = fixture.tmp.path().join("login-init.bash");
+        fixture.home_file(
+            ".bash_profile",
+            &format!(". {}", quote(&copy.display().to_string())),
+        );
+        let mut command = fixture.login_command(None);
+        command.env("TERM_PROGRAM", term_program);
+        let output = run(command, "false\n");
+        assert_eq!(
+            fixture.logged(),
+            logged_names(&["profile", ".bash_profile"]),
+            "login, TERM_PROGRAM={term_program}: {output:?}"
+        );
+        if term_program == "freminal" {
+            assert_markers_for_false(&output, "login that sources the script");
+        } else {
+            assert!(
+                osc133_payloads(&output).is_empty(),
+                "login: markers under another terminal: {output:?}"
+            );
+        }
+
+        // Non-login: `~/.bashrc` sources the script itself.
+        let fixture = Fixture::new();
+        fixture.home_file(
+            ".bashrc",
+            &format!(". {}", quote(&fixture.script().display().to_string())),
+        );
+        let mut command = fixture.non_login_command(None);
+        command.env("TERM_PROGRAM", term_program);
+        let output = run(command, "false\n");
+        assert_eq!(
+            fixture.logged(),
+            logged_names(&[".bashrc"]),
+            "non-login, TERM_PROGRAM={term_program}: {output:?}"
+        );
+        if term_program == "freminal" {
+            assert_markers_for_false(&output, "non-login that sources the script");
+        } else {
+            assert!(
+                osc133_payloads(&output).is_empty(),
+                "non-login: markers under another terminal: {output:?}"
+            );
+        }
+    }
+}
+
+/// The recursion flag exists while the startup files are read, is not exported
+/// (a child shell started by a startup file does not see it), and is gone after.
+#[test]
+fn the_recursion_flag_is_unexported_and_gone_after_startup() {
+    if !bash_available() {
+        return;
+    }
+    let fixture = Fixture::new();
+    fixture.home_file(
+        ".bash_profile",
+        "printf 'IN:%s\\n' \"${__freminal_reading_startup+set}\"\n\
+         bash -c 'printf \"CHILD:%s\\n\" \"${__freminal_reading_startup+set}\"'",
+    );
+    let output = run(
+        fixture.login_command(None),
+        "printf 'AFTER:%s\\n' \"${__freminal_reading_startup+set}\"\n",
+    );
+    assert_eq!(tagged(&output, "IN:"), "set", "{output:?}");
+    assert_eq!(tagged(&output, "CHILD:"), "", "{output:?}");
+    assert_eq!(tagged(&output, "AFTER:"), "", "{output:?}");
+}
+
+/// The user's `~/.zshenv` runs under the injected `ZDOTDIR`, and an error in it
+/// is shown, not sent to `/dev/null`.  Zsh always reads the global zshenv first
+/// and a test cannot skip it (`-f` also skips the one under test), so this only
+/// looks for the user file's own error text and runs no external command.
+#[test]
+fn zsh_errors_from_the_users_zshenv_are_visible() {
+    if !TestShell::Zsh.is_installed() {
+        eprintln!("SKIP: zsh is not installed");
+        return;
+    }
+    let fixture = Fixture::new();
+    std::fs::write(fixture.home.join(".zshenv"), "no_such_command_in_zshenv\n")
+        .expect("write .zshenv");
+    let mut command = Command::new(TestShell::Zsh.program());
+    command
+        .args(["-c", ":"])
+        .env("HOME", &fixture.home)
+        .env("ZDOTDIR", fixture.tmp.path().join("resources").join("zsh"))
+        .env("TERM_PROGRAM", "other")
+        .env_remove("__FREMINAL_ZSH_ZDOTDIR")
+        .env_remove("FREMINAL_SHELL_FEATURES")
+        .stdin(Stdio::null());
+    isolate_shell_env(&mut command);
+    let output = command.output().expect("run zsh");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("no_such_command_in_zshenv"),
+        "the error from ~/.zshenv is missing from stderr {stderr:?}"
+    );
 }

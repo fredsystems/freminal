@@ -1,17 +1,26 @@
 kind = "changed"
 area = "shell-integration"
-summary = "With shell integration on, bash reads the same startup files as with it off, including /etc/profile and your system bashrc."
+summary = "With shell integration on, bash is the same kind of shell and reads the same startup files as with it off, including /etc/profile."
 details = """
 The default shell is a login shell, so bash reads `/etc/profile` and then `~/.bash_profile` (or
 `~/.bash_login`, or `~/.profile`), and reads `~/.bashrc` only if one of those sources it. This is the
 same as with shell integration off. A shell you set explicitly is a non-login bash, which reads your
 system's bashrc and then `~/.bashrc`.
 
-Errors and prompts from your startup files are shown instead of hidden. Your own `ENV` is kept, and an
-interactive `sh` started inside the shell no longer loads freminal's script again. A pane `env` that sets
-`ENV` or `TERM_PROGRAM` no longer stops your startup files from loading.
+Bash's history is saved to `~/.bash_history` again, as without shell integration (it had been
+`~/.sh_history`, because freminal started bash in a mode that picks that file), the mail check interval
+is back to 60 seconds, and `$0` in a login shell reads `-bash`. A `HISTFILE` or `MAILCHECK` you export
+or set in a startup file is kept. A top-level `break`, `continue` or `return` in a startup file
+behaves as it does in bash, and `set -u` in a startup file no longer stops every command from running.
+
+Errors and prompts from your startup files are shown instead of hidden, including errors from your
+`~/.zshenv` in zsh. Your own `ENV` is kept, and an interactive `sh` started inside the shell no longer
+loads freminal's script again. A pane `env` that sets `ENV` or `TERM_PROGRAM` no longer stops your
+startup files from loading. A startup file that sources freminal's bash script no longer makes bash
+crash, and a resources folder whose path holds `$`, a backtick or a backslash works.
 """
 migration = """
 If you relied on `~/.bashrc` being read in freminal's default shell, source it from `~/.bash_profile`:
-`if [ -f ~/.bashrc ]; then . ~/.bashrc; fi`.
+`if [ -f ~/.bashrc ]; then . ~/.bashrc; fi`. If you want the history that was saved in `~/.sh_history`,
+append it to `~/.bash_history`.
 """

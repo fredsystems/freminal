@@ -909,7 +909,8 @@ fn detect_shell(program: &str) -> Option<Shell> {
 /// `shell_program` is the resolved shell executable path (from `--shell`,
 /// a layout override, or `$SHELL`).  It is required so that shells which
 /// need extra spawn-time arguments (currently only bash, which needs
-/// `--posix --login` or `--rcfile`) can be promoted from a *default-prog* builder to an explicit
+/// `--posix --login` for the login launch or `--rcfile` for the non-login one)
+/// can be promoted from a *default-prog* builder to an explicit
 /// `[shell, args...]` builder.
 ///
 /// # The default-prog / explicit-arg trap
@@ -1056,8 +1057,48 @@ impl BashLogin {
             None => cmd.env_remove(BASH_SAVED_ENV),
         }
         cmd.env(BASH_RESTORE_ENV, "1");
-        cmd.env("ENV", &self.script);
+        cmd.env("ENV", escape_env_path(&self.script));
     }
+}
+
+/// `path` as the value of `ENV` that makes bash open `path`.
+///
+/// An interactive bash in POSIX mode expands `$ENV` (parameter, command and
+/// arithmetic expansion, as inside double quotes) before it opens the file, so
+/// a path holding `$`, a backtick or a backslash would name another file.  Each
+/// of the three gets a backslash.  A double quote needs none: the expansion does
+/// not parse quotes.  The saved user `ENV` is not passed through this; the
+/// script puts it back verbatim.
+///
+/// Only the ASCII bytes are touched, so a path that is not valid UTF-8 keeps
+/// its bytes.  The login launch exists only on Unix; elsewhere the path is
+/// converted lossily because it is never used.
+#[cfg(unix)]
+fn escape_env_path(path: &Path) -> OsString {
+    use std::os::unix::ffi::{OsStrExt, OsStringExt};
+
+    let bytes = path.as_os_str().as_bytes();
+    let mut escaped = Vec::with_capacity(bytes.len());
+    for &byte in bytes {
+        if matches!(byte, b'\\' | b'$' | b'`') {
+            escaped.push(b'\\');
+        }
+        escaped.push(byte);
+    }
+    OsString::from_vec(escaped)
+}
+
+/// See the Unix version; the login launch is never used off Unix.
+#[cfg(not(unix))]
+fn escape_env_path(path: &Path) -> OsString {
+    let mut escaped = String::new();
+    for ch in path.to_string_lossy().chars() {
+        if matches!(ch, '\\' | '$' | '`') {
+            escaped.push('\\');
+        }
+        escaped.push(ch);
+    }
+    OsString::from(escaped)
 }
 
 /// Set or clear [`SHELL_FEATURES_ENV`](super::shell_features::SHELL_FEATURES_ENV) for a spawn.
@@ -2437,12 +2478,12 @@ mod child_term_real_pty_tests {
 mod shell_integration_injection_tests {
     use super::{
         BashLaunch, BashLogin, Shell, SudoTerminfo, TermPlatform, apply_extra_env,
-        apply_spawn_shell_features, detect_shell, inject_shell_integration_env,
+        apply_spawn_shell_features, detect_shell, escape_env_path, inject_shell_integration_env,
     };
     use crate::io::shell_features::SHELL_FEATURES_ENV;
     use portable_pty::CommandBuilder;
     use std::collections::HashMap;
-    use std::ffi::OsStr;
+    use std::ffi::{OsStr, OsString};
     use std::path::Path;
 
     fn features_after(
@@ -2678,6 +2719,109 @@ mod shell_integration_injection_tests {
         let pane = HashMap::from([("ENV".to_owned(), "/pane/env".to_owned())]);
         apply_extra_env(&mut cmd, &pane);
         assert_eq!(env_of(&cmd, "ENV").as_deref(), Some("/pane/env"));
+    }
+
+    /// Bash expands `$ENV` like the inside of double quotes, so `\`, `$` and a
+    /// backtick in the script path each get a backslash; other characters,
+    /// double quotes and spaces included, are left alone.
+    #[test]
+    fn env_path_escapes_expansion_characters_only() {
+        for (path, escaped) in [
+            ("/plain/dir/s.bash", "/plain/dir/s.bash"),
+            ("/a$x/s", "/a\\$x/s"),
+            ("/a`b/s", "/a\\`b/s"),
+            ("/a\\b/s", "/a\\\\b/s"),
+            ("/a\\$x/s", "/a\\\\\\$x/s"),
+            ("/a \"q\" ~!{b}*/s", "/a \"q\" ~!{b}*/s"),
+        ] {
+            assert_eq!(escape_env_path(Path::new(path)), OsString::from(escaped));
+        }
+    }
+
+    /// Only ASCII bytes are escaped: a path that is not valid UTF-8 keeps its bytes.
+    #[cfg(unix)]
+    #[test]
+    fn env_path_keeps_non_utf8_bytes() {
+        use std::os::unix::ffi::OsStrExt;
+
+        let path = Path::new(OsStr::from_bytes(b"/a\xff$\xfe/s"));
+        assert_eq!(
+            escape_env_path(path).as_os_str().as_bytes(),
+            b"/a\xff\\$\xfe/s"
+        );
+    }
+
+    /// The script path in `ENV` is escaped, and the saved user `ENV` is not: the
+    /// script puts that one back verbatim.
+    #[cfg(unix)]
+    #[test]
+    fn bash_login_escapes_the_script_path_but_not_the_saved_env() {
+        let login = BashLogin {
+            script: std::path::PathBuf::from("/res/$a`b\\c/freminal-init.bash"),
+            user_env: Some("/home/u/$HOME/.shrc".into()),
+        };
+        let mut cmd = CommandBuilder::new_default_prog();
+        login.apply(&mut cmd, None);
+        assert_eq!(
+            env_of(&cmd, "ENV").as_deref(),
+            Some("/res/\\$a\\`b\\\\c/freminal-init.bash")
+        );
+        assert_eq!(
+            env_of(&cmd, "__FREMINAL_BASH_ENV").as_deref(),
+            Some("/home/u/$HOME/.shrc")
+        );
+    }
+
+    /// A real `bash --posix -i` opens the script named by the injected `ENV`
+    /// even when its directory holds `$x`, a backtick and a backslash, which
+    /// bash would otherwise expand into another path.
+    #[cfg(unix)]
+    #[test]
+    fn bash_opens_an_env_script_whose_directory_needs_escaping() {
+        use std::process::{Command, Stdio};
+
+        let bash_works = Command::new("bash")
+            .arg("--version")
+            .output()
+            .is_ok_and(|out| out.status.success());
+        if !bash_works {
+            eprintln!("SKIP: bash is not installed");
+            return;
+        }
+        let tmp = freminal_common::test_temp::tempdir().expect("tempdir");
+        let dir = tmp.path().join("a$x`b\\c");
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        let script = dir.join("freminal-init.bash");
+        std::fs::write(&script, "printf 'ENV_SCRIPT_RAN\\n'\n").expect("write script");
+
+        let login = BashLogin {
+            script,
+            user_env: None,
+        };
+        let mut cmd = CommandBuilder::new_default_prog();
+        login.apply(&mut cmd, None);
+        let env_value = cmd.get_env("ENV").expect("ENV is set").to_os_string();
+
+        let mut bash = Command::new("bash");
+        bash.args(["--posix", "-i"])
+            .env_clear()
+            .env("ENV", env_value)
+            .env("HOME", tmp.path())
+            .env("TERM", "dumb")
+            .stdin(Stdio::null());
+        if let Some(path) = std::env::var_os("PATH") {
+            bash.env("PATH", path);
+        }
+        let output = bash.output().expect("run bash");
+        let combined = format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(
+            combined.contains("ENV_SCRIPT_RAN"),
+            "bash did not read the ENV script: {combined:?}"
+        );
     }
 
     /// zsh injection must not add any args (so the builder remains a

@@ -25,6 +25,15 @@
 # To opt out of shell-integration injection, set
 # `[shell_integration] set_term_program = false` in ~/.config/freminal/config.toml.
 
+# Sourced from one of the startup files this script reads (Step 2): the outer
+# run is still reading them and will install the integration when it is done,
+# so this run has nothing to add.  The flag is deliberately not exported, so no
+# child shell inherits it.  Without this, a ~/.bashrc that sources this file
+# would read itself again, and again, until bash ran out of stack.
+if [ -n "${__freminal_reading_startup+x}" ]; then
+	return 0
+fi
+
 # Step 1: cancel POSIX mode so the user's interactive features (history
 # expansion, aliases, etc.) work normally.  A login bash is launched with
 # --posix only so it would honour $ENV; we don't actually want POSIX
@@ -38,8 +47,12 @@ set +o posix
 # the user's own ENV would be lost.  Freminal keeps the user's value in
 # __FREMINAL_BASH_ENV (set, possibly empty, when the user had an ENV) and asks
 # for the restore with __FREMINAL_BASH_RESTORE_ENV=1; neither sentinel is
-# left behind for the children.
+# left behind for the children.  The restore request is also how this script
+# knows it is running as the login launch (the other launch never sets it), so
+# it is remembered in __freminal_posix_launch before the sentinel goes.
+__freminal_posix_launch=""
 if [ "${__FREMINAL_BASH_RESTORE_ENV-}" = "1" ]; then
+	__freminal_posix_launch=1
 	if [ -n "${__FREMINAL_BASH_ENV+x}" ]; then
 		export ENV="${__FREMINAL_BASH_ENV}"
 	else
@@ -47,6 +60,55 @@ if [ "${__FREMINAL_BASH_RESTORE_ENV-}" = "1" ]; then
 	fi
 	unset __FREMINAL_BASH_ENV __FREMINAL_BASH_RESTORE_ENV
 fi
+
+# Undo what starting in POSIX mode left behind, so the login shell is the one
+# bash would have started without freminal.  Bash chooses these defaults while
+# it initialises in POSIX mode, and `set +o posix` does not undo them (bash's
+# own switch out of POSIX mode resets only a few options):
+#   - HISTFILE is ~/.sh_history instead of ~/.bash_history.  Bash reads the
+#     history file after the $ENV file has run, so the reset below is the file
+#     it loads at startup.
+#   - MAILCHECK is 600 instead of 60.
+#   - `inherit_errexit` is on.
+# A HISTFILE or MAILCHECK that came from the environment (exported) is the
+# user's own and is kept.  Exported functions whose names are not identifiers
+# cannot be restored from here: bash does not import them in POSIX mode and they
+# are gone by the time this runs.
+__freminal_var_is_exported() {
+	local declaration flags
+	declaration="$(declare -p "$1" 2>/dev/null)"
+	flags="${declaration#declare -}"
+	flags="${flags%% *}"
+	case "${flags}" in
+	*x*) return 0 ;;
+	esac
+	return 1
+}
+if [ -n "${__freminal_posix_launch}" ]; then
+	__freminal_home=~
+	if [ "${HISTFILE-}" = "${__freminal_home}/.sh_history" ] && ! __freminal_var_is_exported HISTFILE; then
+		HISTFILE="${__freminal_home}/.bash_history"
+	fi
+	if [ "${MAILCHECK-}" = "600" ] && ! __freminal_var_is_exported MAILCHECK; then
+		MAILCHECK=60
+	fi
+	unset __freminal_home
+	# `inherit_errexit` is the third default POSIX-mode startup turns on.  An
+	# imported BASHOPTS reads back as the live state, so a user's own exported
+	# BASHOPTS asking for it cannot be told apart from the POSIX default and is
+	# overridden (rare; keeping it would need another sentinel from the spawn).
+	shopt -u inherit_errexit
+	# The login shell's `$0` is `-bash` (bash sets it from the leading dash of
+	# argv[0]), and startup files and the default prompt (`\s`) look at it.
+	# Freminal starts this launch as `bash --posix --login`, so `$0` is the
+	# shell's path.  `BASH_ARGV0` assigns `$0` in bash 5.0 and later; older bash
+	# treats it as a plain variable and `$0` stays the path.  `ps` still shows the
+	# path, and an unset HOME is not filled in from the password database as it
+	# would be for `-bash`; the `~` below finds the files either way.
+	BASH_ARGV0="-${0##*/}"
+fi
+unset -f __freminal_var_is_exported
+unset __freminal_posix_launch
 
 # Step 2: read the startup files bash itself would read for this kind of
 # shell (bash's own startup, shell.c `execute_profile_file` and
@@ -62,34 +124,52 @@ fi
 #     before this script, so it is not read here)
 # "Exists" is bash's rule, which is that the open did not fail with "no such
 # file": an unreadable file or a directory still ends the search, and bash
-# prints an error for it (`.` below prints the same one), while a dangling
-# symlink does not end it.  One known difference: when a directory on the path
-# cannot be searched, `-e` is false and the search goes on, whereas bash's open
-# fails with a permission error and stops.
+# prints an error for it (`.` below prints one too, as `bash: .: <file>: ...`
+# where bash's own open prints `bash: <file>: ...`), while a dangling symlink
+# does not end it.  Known differences: `-e` is false, so the search goes on,
+# where bash's open fails and stops, when the path cannot be resolved for a
+# reason other than a missing file: a directory on the path that cannot be
+# searched (EACCES), a symlink loop (ELOOP), or a path component that is not a
+# directory (ENOTDIR).
+#
+# The file is chosen first and sourced afterwards, outside any loop, so a
+# top-level `break`, `continue` or `return` in a user's file acts as it does
+# when bash sources the file itself.  The `~` paths are bash's own: they fall
+# back to the password database when HOME is unset.
 #
 # Errors are not silenced: bash shows startup-file errors and prompts, and after
 # `set +o posix` a failing `.` does not abort this script, so our hook install
 # is not at risk.  A login shell's logout files are run by bash itself at exit.
+#
+# While the files are read, __freminal_reading_startup is set (and not
+# exported), so that a file which sources this script returns at the top.
+__freminal_reading_startup=1
 if shopt -q login_shell; then
-	__freminal_startup_file=/etc/profile
-	if [ -e "${__freminal_startup_file}" ]; then
+	__freminal_system_profile=/etc/profile
+	if [ -e "${__freminal_system_profile}" ]; then
+		# shellcheck disable=SC1090
+		. "${__freminal_system_profile}"
+	fi
+	__freminal_startup_file=""
+	if [ -e ~/.bash_profile ]; then
+		__freminal_startup_file=~/.bash_profile
+	elif [ -e ~/.bash_login ]; then
+		__freminal_startup_file=~/.bash_login
+	elif [ -e ~/.profile ]; then
+		__freminal_startup_file=~/.profile
+	fi
+	if [ -n "${__freminal_startup_file}" ]; then
 		# shellcheck disable=SC1090
 		. "${__freminal_startup_file}"
 	fi
-	for __freminal_startup_file in "$HOME/.bash_profile" "$HOME/.bash_login" "$HOME/.profile"; do
-		if [ -e "${__freminal_startup_file}" ]; then
-			# shellcheck disable=SC1090
-			. "${__freminal_startup_file}"
-			break
-		fi
-	done
-	unset __freminal_startup_file
+	unset __freminal_system_profile __freminal_startup_file
 else
-	if [ -e "$HOME/.bashrc" ]; then
-		# shellcheck disable=SC1091
-		. "$HOME/.bashrc"
+	if [ -e ~/.bashrc ]; then
+		# shellcheck disable=SC1090
+		. ~/.bashrc
 	fi
 fi
+unset __freminal_reading_startup
 
 # Guard: only install the integration under Freminal (the startup files above
 # are the shell's own and are read either way).  Freminal sets TERM_PROGRAM=freminal at
@@ -99,8 +179,9 @@ fi
 # manually sourced a copy from the shell-integration directory — we must
 # not install hooks or emit OSC 133 sequences, since those terminals'
 # parsers may treat unrecognised tokens as errors.  Under normal use this
-# file is only sourced by freminal's own bash spawn (via `bash --posix`
-# + `ENV=`), so this guard is purely defensive.
+# file is only read by freminal's own bash spawn (as `$ENV` of
+# `bash --posix --login`, or as the `--rcfile` of a non-login bash), so this
+# guard is purely defensive.
 #
 # Freminal finds the shell-integration directory at startup:
 # `$FREMINAL_RESOURCES_DIR/shell-integration` if set, else a packaged
@@ -120,7 +201,9 @@ if [ "${TERM_PROGRAM:-}" != "freminal" ]; then
 fi
 
 # Guard: only install hooks once per shell session, even if this file is
-# sourced again (e.g. by `exec bash`).
+# sourced again in the same shell (for example by hand).  The flag is not
+# exported: a new bash (`exec bash`, a nested `bash`) is a new session, gets its
+# own aid, and runs this file from the top.
 if [ -n "${__FREMINAL_SHELL_INTEGRATION_LOADED:-}" ]; then
 	# Same dual-mode return as above; `true` is a harmless no-op fallback.
 	# shellcheck disable=SC2317
@@ -291,11 +374,12 @@ fi
 # non-empty anchor is a substring of length N; N is an arithmetic expansion
 # that sets __FREMINAL_SUBMITTED and evaluates to 0, so the result is empty and
 # nothing forks.  The assignment happens only when no shell function is running
-# (`${#FUNCNAME[@]}` is 0): a prompt framework that renders `${PS0@P}` from a
-# function of its own, to show or measure it, therefore cannot fake a
-# submission.  One rendered from the top level of a PROMPT_COMMAND string can;
-# that is a limit, and costs a spurious C for a later hook entry after an empty
-# line.
+# (`FUNCNAME` is unset, so `${FUNCNAME+1}` is empty and the sum is 0; unlike
+# `${#FUNCNAME[@]}` that test is safe under `set -u`): a prompt framework that
+# renders `${PS0@P}` from a function of its own, to show or measure it,
+# therefore cannot fake a submission.  One rendered from the top level of a
+# PROMPT_COMMAND string can; that is a limit, and costs a spurious C for a later
+# hook entry after an empty line.
 #
 # The fragment is appended to the user's PS0, never replacing it, and
 # re-appended from the prompt hook when something later assigned PS0 without
@@ -312,7 +396,7 @@ if [ "${BASH_VERSINFO[0]}" -gt 4 ] || { [ "${BASH_VERSINFO[0]}" -eq 4 ] && [ "${
 	__FREMINAL_PS0_SUPPORT=supported
 	__FREMINAL_PS0_ANCHOR=x
 	# shellcheck disable=SC2016
-	__FREMINAL_PS0_FRAGMENT='${__FREMINAL_PS0_ANCHOR:0:$((${#FUNCNAME[@]}==0?(__FREMINAL_SUBMITTED=1):0,0))}'
+	__FREMINAL_PS0_FRAGMENT='${__FREMINAL_PS0_ANCHOR:0:$((${FUNCNAME+1}+0?0:(__FREMINAL_SUBMITTED=1),0))}'
 else
 	__FREMINAL_PS0_SUPPORT=unsupported
 fi
@@ -627,12 +711,13 @@ __freminal_rearm_prompt_command
 #
 # We emit C from a DEBUG trap that we OWN and re-arm every prompt cycle.
 #
-# Why not bash-preexec's `preexec_functions`?  Freminal launches bash with
-# `--posix` (so it honours $ENV to load this file).  Under that launch,
-# bash-preexec's interactive-mode gating never enables, so its
-# `preexec_functions` dispatch silently never runs — WezTerm's and Starship's
-# preexec C markers are dropped too.  A DEBUG trap, by contrast, fires
-# natively regardless of bash-preexec's state.
+# Why not bash-preexec's `preexec_functions`?  It is a third-party script the
+# user may not have loaded at all, and one that is loaded dispatches from its
+# own DEBUG trap and PROMPT_COMMAND entries, which the user or another
+# framework can displace.  (bash-preexec 0.7.0 does fire in both launches,
+# the login bash started with `--posix` and the `--rcfile` one.)  A trap owned
+# here, with the PS0 "submitted" signal and the guards below, works the same
+# with or without a framework, and composes in front of whatever trap exists.
 #
 # Why re-arm every cycle?  Prompt frameworks (Starship via bash-preexec,
 # WezTerm) install their own DEBUG trap on the first prompt, clobbering ours.

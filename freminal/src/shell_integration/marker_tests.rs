@@ -274,6 +274,40 @@ fn bash_extdebug_gives_one_c_per_command() {
     );
 }
 
+/// A startup file that runs `set -u` must not stop the typed commands: the
+/// `PS0` fragment and every per-prompt hook are expanded under `nounset`, and
+/// an unbound variable in `PS0` aborts the command line before it runs.
+#[test]
+fn bash_nounset_before_the_integration_still_runs_and_marks_commands() {
+    let shell = TestShell::Bash;
+    if !shell.is_installed() {
+        eprintln!("SKIP: bash is not installed");
+        return;
+    }
+    let output = run_interactive_bash("set -u\nPS1='P> '", "", "true\nfalse\n");
+    let aid = format!("aid=freminal-{}", reported_pid(&output));
+    assert_eq!(
+        collapse_redraws(osc133_payloads(&output)),
+        vec![
+            format!("A;{aid}"),
+            format!("B;{aid}"),
+            format!("C;{aid}"),
+            format!("D;0;{aid}"),
+            format!("A;{aid}"),
+            format!("B;{aid}"),
+            format!("C;{aid}"),
+            format!("D;1;{aid}"),
+            format!("A;{aid}"),
+            format!("B;{aid}"),
+        ],
+        "unexpected markers in {output:?}"
+    );
+    assert!(
+        !output.contains("unbound variable"),
+        "an unbound variable under set -u in {output:?}"
+    );
+}
+
 /// A typed call of a user function under `functrace` still gets exactly one
 /// `C` (the call fires the trap at top level before the body runs), and the
 /// function's status reaches the `D`.
