@@ -120,6 +120,17 @@ pub enum OracleFailure {
     /// by the remap the operation recorded, or a surviving mark's row holds
     /// other content than its old row did.
     PromptMarksDiffer,
+    /// An attribute change altered the number of rows, grew a row past the
+    /// screen's width, or stored cells where it may not.
+    AttributeChangeRowCount,
+    /// An attribute change altered the text, role, width or block geometry of
+    /// a cell, a line width, or stored something other than a default blank.
+    AttributeChangeText { row: usize },
+    /// An attribute change changed the tag of a cell outside its extent.
+    AttributeChangeOutsideExtent { row: usize, column: usize },
+    /// An attribute change left the two halves of a wide glyph with different
+    /// tags.
+    AttributeChangeSplitGlyph { row: usize, column: usize },
     /// The scrollback extent disagrees with the retained rows: it must start
     /// at the first row's number and end at the first visible row's number,
     /// and the alternate screen has none.

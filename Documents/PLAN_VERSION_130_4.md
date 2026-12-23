@@ -930,6 +930,15 @@ of the cap in a scratch copy: both off-by-one directions fail the 256/257 tests.
 
 #### 143.4 — Fuzz coverage
 
+**Done (2026-12-22).** `multicell_ops` extended op 2 `ChangeAttributes` (corners absent, 0 or
+1–29; both extents; Reset, bold or a background) with an oracle (text and geometry unchanged,
+rows outside the band and columns outside the extent keep their tags, wide-glyph halves agree,
+padding bounded per R143.12); one golden line added, no committed input re-decoded; seeds for
+`multicell_ops` and `terminal_state`; `ansi.dict` entries. Replay clean; `multicell_ops` 300 s
+(213,270 runs) and `terminal_state` 300 s sandboxed (43,061 runs), no crash. Break-check: a
+stray change outside the extent fails the new seed. B.45 stays with Tasks 193 and 220: DECCARA
+renumbers no rows.
+
 - **Scope:** `fuzz/src/multicell_ops/` (extended op 2, `ChangeAttributes`, with an oracle that
   cells outside the extent and all text are unchanged), seeds, `fuzz/dict/ansi.dict`
   (`$r`, `*x`), a `terminal_state` seed. A new seed adds one golden line; no committed input

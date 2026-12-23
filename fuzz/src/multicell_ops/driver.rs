@@ -16,6 +16,8 @@ use freminal_buffer::{
 };
 use freminal_common::buffer_states::{
     cell_width::WidthSource,
+    fonts::FontWeight,
+    format_tag::FormatTag,
     modes::{
         declrmm::Declrmm, irm::Irm, reverse_wrap_around::ReverseWrapAround,
         xt_rev_wrap2::XtRevWrap2,
@@ -26,7 +28,8 @@ use freminal_common::buffer_states::{
 };
 
 use super::{
-    ops::{AlternateEntry, EraseDisplay, EraseLine, Header, Op},
+    attribute_change::AttributeSnapshot,
+    ops::{AlternateEntry, AttributeChoice, EraseDisplay, EraseLine, Header, Op},
     oracles::{OracleFailure, Oracles},
 };
 
@@ -65,6 +68,21 @@ const fn moves_rows(op: &Op) -> bool {
     )
 }
 
+/// The SGR effect a choice stands for, applied to one tag. A pure function of
+/// the tag, as `change_attributes` requires.
+fn apply_choice(choice: AttributeChoice, tag: &mut FormatTag) {
+    match choice {
+        AttributeChoice::Reset => {
+            // SGR 0 resets every field but keeps the hyperlink.
+            let url = tag.url.take();
+            *tag = FormatTag::default();
+            tag.url = url;
+        }
+        AttributeChoice::Bold => tag.font_weight = FontWeight::Bold,
+        AttributeChoice::Background(color) => tag.colors.set_background_color(color),
+    }
+}
+
 impl Session {
     /// A buffer the size the header asks for.
     #[must_use]
@@ -97,6 +115,12 @@ impl Session {
                 op_index: index,
                 failure,
             };
+            let attributes = match op {
+                Op::ChangeAttributes { area, extent, .. } => {
+                    Some(AttributeSnapshot::capture(&self.buffer, *area, *extent))
+                }
+                _ => None,
+            };
             let compacting = matches!(op, Op::CompactIdle(_));
             let before = compacting.then(|| Oracles::capture_rows(&self.buffer));
             let numbered = moves_rows(op).then(|| {
@@ -119,6 +143,9 @@ impl Session {
                     Oracles::check_moved_rows(&numbered, remap.as_ref(), &self.buffer)
                         .map_err(fail)?;
                 }
+            }
+            if let Some(snapshot) = attributes {
+                snapshot.check(&self.buffer).map_err(fail)?;
             }
             if let Some(before) = before {
                 Oracles::check_rows_unchanged(&before, &self.buffer).map_err(fail)?;
@@ -240,6 +267,15 @@ impl Session {
             Op::OriginMode(mode) => self.buffer.set_decom(*mode),
             Op::Unscroll(n) => self.buffer.unscroll_n(*n),
             Op::PromptMark => self.buffer.mark_prompt_row(),
+            Op::ChangeAttributes {
+                area,
+                extent,
+                change,
+            } => {
+                let change = *change;
+                self.buffer
+                    .change_attributes(*area, *extent, &|tag| apply_choice(change, tag));
+            }
         }
     }
 

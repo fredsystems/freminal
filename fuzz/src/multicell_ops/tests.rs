@@ -19,6 +19,7 @@ const SEED_FAMILIES: &[(&str, &str)] = &[
     ("alternate_plain", "EnterAlternate"),
     ("alternate_saving", "EnterAlternate"),
     ("attach_to_block", "Text"),
+    ("attribute_change_both_extents", "ChangeAttributes"),
     ("autowrap_off", "Autowrap"),
     ("block_cut_by_ich_and_reflowed", "Resize"),
     ("block_explicit_width", "Block"),
@@ -142,8 +143,8 @@ fn the_seeds_reach_every_operation_family() {
         let bytes = crate::corpus_files::read(&corpus_dir("seeds").join(name));
         seen.extend(decode_input(&bytes).ops.iter().map(family));
     }
-    // 41 families: `Block` is one of them whichever of its three tags makes it.
-    assert_eq!(seen.len(), 41, "{seen:?}");
+    // 42 families: `Block` is one of them whichever of its three tags makes it.
+    assert_eq!(seen.len(), 42, "{seen:?}");
 }
 
 /// What every committed input decodes to, one line each. A change to how
