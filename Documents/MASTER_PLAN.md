@@ -307,8 +307,8 @@ into v0.14.0–v0.16.0 and v0.20.0) and remaining Category C housekeeping (Task 
 | 198 | Abandoned Deps & Vendored-Crate Hygiene     | See `DESIGN_DECISIONS.md`                     | Complete    | None                          |
 | 199 | Wakeable PTY Reader                         | `PLAN_VERSION_130_4.md` (Task 199)            | Complete    | Task 197                      |
 | 200 | SGR Decoration Completion                   | `PLAN_VERSION_130_4.md` (Task 200)            | Stub        | Tasks 104, 140                |
-| 201 | Program-Status Attention                    | `PLAN_VERSION_130_4.md` (Task 201)            | Stub        | Tasks 76, 186                 |
-| 202 | Kitty File Transmission Consent             | `PLAN_VERSION_130_4.md` (Task 202)            | In progress | Tasks 133, 146, 148, 187      |
+| 201 | Program-Status Attention                    | `PLAN_VERSION_130_4.md` (Task 201)            | In progress | Tasks 76, 186                 |
+| 202 | Kitty File Transmission Consent             | `PLAN_VERSION_130_4.md` (Task 202)            | Complete    | Tasks 133, 146, 148, 187      |
 | 203 | Triple-Click Line Selection on Wide Words   | `PLAN_VERSION_130_4.md` (Task 203)            | Complete    | Task 104                      |
 | 207 | Wide-Glyph Integrity Across Buffer Ops      | `PLAN_VERSION_130_4.md` (Task 207)            | Complete    | Tasks 104, 195                |
 | 208 | Nix Binary Cache (Cachix)                   | `PLAN_VERSION_130_4.md` (Task 208)            | Stub        | None                          |
@@ -325,7 +325,7 @@ into v0.14.0–v0.16.0 and v0.20.0) and remaining Category C housekeeping (Task 
 | 219 | Bash Reads the System Startup Files         | `PLAN_VERSION_130_4.md` (Task 219)            | Stub        | Tasks 181, 218                |
 | 220 | Line-Size Controls With L/R Margins         | `PLAN_VERSION_130_4.md` (Task 220)            | Stub        | Task 194                      |
 | 221 | Triple-Click Selects the Logical Line       | `PLAN_VERSION_130_4.md` (Task 221)            | Stub        | Task 203                      |
-| 241 | Clipboard Fuzz Oracle False Positive        | `PLAN_VERSION_130_4.md` (Task 241)            | In progress | Task 195                      |
+| 241 | Clipboard Fuzz Oracle False Positive        | `PLAN_VERSION_130_4.md` (Task 241)            | Complete    | Task 195                      |
 | 225 | Transparent Background Colours              | `PLAN_VERSION_130_4.md` (Task 225)            | Stub        | Task 144                      |
 | 242 | Typos Gate Clean on main                    | `PLAN_VERSION_130_4.md` (Task 242)            | Complete    | None                          |
 | 234 | Finish Recordings on Fatal Exits            | `PLAN_VERSION_130_4.md` (Task 234)            | Stub        | Task 210                      |
@@ -1030,8 +1030,9 @@ Update this section as tasks complete:
 | 210  | 2026-12-22 | 2026-12-23 | 210.1-210.9, R210.1-6, C1-C16 (C2 maintainer, C3 to 234, C4/C6 declined); PR #704 (`35b87a92`)            |
 | 143  | 2026-12-22 | 2026-12-23 | R143.1-12; 143.0-143.7, C1-C9 (C1 B.54, C2 B.55, C6 declined, C9 B.68); PR #705 (`c85681b7`)              |
 | 144  | 2026-12-22 | 2026-12-23 | 144.1-144.11, C1-C15 (C10/C11 declined); merged via PR #706 (`b2aa86c8`)                                  |
-| 241  | 2026-12-22 |            | 241.1-241.5, C1-C13 (C3 to B.59, C8 to B.69); PR pending                                                  |
-| 202  | 2026-12-22 |            | Activated 2026-12-22; R202.1–R202.9 ruled (default `ask`)                                                 |
+| 241  | 2026-12-22 | 2026-12-23 | 241.1-241.5, C1-C13 (C3 to B.59, C8 to B.69); merged via PR #707 (`8f321e2f`)                             |
+| 202  | 2026-12-22 | 2026-12-23 | R202.1-R202.9; 202.1-202.7, C1-C44 (C29 maintainer skills); PR #708 (`846b31a1`)                          |
+| 201  | 2026-12-22 |            | R201.1-R201.10; 201.1-201.5, C1-C20 (B.48, B.49); PR pending                                              |
 
 ---
 
