@@ -29,7 +29,7 @@ use crate::{
 use super::command_block_log::CommandBlockLog;
 #[cfg(debug_assertions)]
 use crate::buffer::ParkedScreen;
-use crate::buffer::{Buffer, CommandBlocksGeneration, HistoryEpoch, RowStore};
+use crate::buffer::{Buffer, CommandBlocksGeneration, HistoryEpoch, RowStore, WrapState};
 #[cfg(debug_assertions)]
 use conv2::ValueFrom;
 
@@ -60,6 +60,7 @@ impl Buffer {
             width,
             height,
             cursor: CursorState::default(),
+            wrap_state: WrapState::Settled,
             current_tag: FormatTag::default(),
             // Compiled-in fallback used when no config value is supplied; kept
             // in sync with `ScrollbackConfig::default` (both were raised
@@ -164,6 +165,7 @@ impl Buffer {
         self.blocks.clear();
         self.next_block_id = 0;
         self.cursor = CursorState::default();
+        self.settle_wrap();
         self.current_tag = FormatTag::default();
         self.kind = BufferType::Primary;
         self.parked_primary = None;
@@ -194,8 +196,15 @@ impl Buffer {
     /// Record the current cursor row as a prompt-start marker.
     ///
     /// Called by `TerminalHandler` when an OSC 133 `PromptStart` fires.
+    ///
+    /// The marks are kept in ascending row order, so a mark for a row above
+    /// an older one (the cursor moved up before the prompt was drawn) goes in
+    /// front of it. The order is what lets a row remap that starts at some
+    /// row find the marks it can reach by binary search.
     pub fn mark_prompt_row(&mut self) {
-        self.prompt_rows.push(self.cursor_row_number());
+        let row = self.cursor_row_number();
+        let at = self.prompt_rows.partition_point(|&mark| mark <= row);
+        self.prompt_rows.insert(at, row);
     }
 
     /// Logical row numbers of all recorded prompt-start markers.
@@ -203,8 +212,8 @@ impl Buffer {
     /// Stable across scrollback eviction: a number is never rewritten, it
     /// simply falls below [`Buffer::row_base`] once its row is evicted
     /// (convert with [`Buffer::row_index_of`], which yields `None` for such a
-    /// number). Order is the order the markers fired, which is not guaranteed
-    /// to be ascending.
+    /// number). Ascending, with the primary screen's marks before the
+    /// alternate screen's.
     #[must_use]
     pub fn prompt_rows(&self) -> &[RowNumber] {
         &self.prompt_rows
@@ -217,8 +226,9 @@ impl Buffer {
     /// below [`Buffer::row_base`] (O(1) when there is nothing to trim). A
     /// block is dropped when its *prompt* row is evicted, as before.
     ///
-    /// Marks are appended in the order they fire, which is usually but not
-    /// always ascending, so a stale mark behind a retained one stays until the
+    /// Prompt marks are ascending, so the evicted ones are a leading run.
+    /// Command blocks are in the order they fired, which is not always
+    /// ascending, so a stale block behind a retained one stays until the
     /// retained one is itself evicted; consumers must filter with
     /// [`Buffer::row_index_of`] / `RowNumber::rows_after`.
     ///
@@ -386,6 +396,11 @@ impl Buffer {
                 "the command-block log is unchanged since its checkpoint but holds alternate marks"
             ),
         }
+        // Prompt marks are kept in row order, which the lookups rely on.
+        debug_assert!(
+            self.prompt_rows.is_sorted(),
+            "the prompt marks are out of row order"
+        );
         // Alternate prompt marks form a suffix: none is followed by a
         // primary one.
         let first_alt = self.prompt_rows.iter().position(|row| row.is_alternate());
@@ -696,7 +711,7 @@ impl Buffer {
             );
         } else {
             debug_assert!(
-                self.cursor.pos.x <= self.width,
+                self.cursor.pos.x < self.width,
                 "cursor.pos.x {} out of bounds for width {}",
                 self.cursor.pos.x,
                 self.width
@@ -846,9 +861,11 @@ impl Buffer {
                     parked.rows.len()
                 );
             }
+            // As for the active cursor: inside the width, or on column 0 of a
+            // zero-width buffer.
             debug_assert!(
-                parked.reflow_anchor.pos.x <= self.width,
-                "parked {name} reflow_anchor.x {} > width {}",
+                parked.reflow_anchor.pos.x < self.width.max(1),
+                "parked {name} reflow_anchor.x {} >= width {}",
                 parked.reflow_anchor.pos.x,
                 self.width
             );

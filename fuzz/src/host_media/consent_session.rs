@@ -25,7 +25,8 @@
 //! (`expire_image_consent_at`), and the oracles look at state, not at timing.
 
 use super::consent_ledger::{
-    Allowed, Asker, DeadlineState, Entry, Failure, Ledger, Licence, MediaOffer, Reads, Sent,
+    Allowed, Asker, DeadlineState, Entry, Failure, Ledger, Licence, MediaOffer, Reads, Refusals,
+    Sent,
 };
 use super::{COMMAND_BYTES, Command, Fixture, MAX_FIXTURE_BYTES, Medium, Reader, Slot};
 use freminal_common::base64;
@@ -425,6 +426,17 @@ fn tmux_wrap(inner: &[u8]) -> Vec<u8> {
 struct Model {
     policy: KittyFileTransmission,
     grant: PaneGrant,
+    denial: PaneDenial,
+}
+
+/// Whether the user denied host media for the whole pane.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PaneDenial {
+    /// "Deny" was answered and still stands: it survives a reset and a
+    /// policy set to its current value.
+    Denied,
+    /// It was not, or the policy changed since.
+    NotDenied,
 }
 
 /// Whether the user allowed host media for the whole pane.
@@ -437,6 +449,16 @@ enum PaneGrant {
 }
 
 impl Model {
+    /// Whether the pane refuses a command that names a host medium without
+    /// asking, and tells the user.
+    fn refuses_commands(self) -> bool {
+        match self.policy {
+            KittyFileTransmission::Refused => true,
+            KittyFileTransmission::Ask => self.denial == PaneDenial::Denied,
+            KittyFileTransmission::Allowed => false,
+        }
+    }
+
     /// Whether a feature query lists the host media now.
     fn offer(self) -> MediaOffer {
         if self.policy == KittyFileTransmission::Allowed
@@ -490,6 +512,7 @@ impl Session {
             model: Model {
                 policy,
                 grant: PaneGrant::NotGranted,
+                denial: PaneDenial::NotDenied,
             },
             next_id: 1,
             ids: Vec::new(),
@@ -631,11 +654,41 @@ impl Session {
         }
     }
 
+    /// What `op` can refuse with a notice, from the pane's state now.
+    ///
+    /// A waiting request is refused by a denial, by a lapse past the wait, and
+    /// by a policy that refuses; an allow, a request nobody was asked about, a
+    /// short lapse and the program ending raise no notice. Commands sent to a
+    /// pane that refuses them (the policy, or a denial that still stands) are
+    /// refused with one, but only when no request waits: otherwise they are
+    /// held.
+    fn refusals_for(&self, op: &Op) -> Refusals {
+        let waiting = self.ledger.is_waiting();
+        match op {
+            Op::Answer(Outcome::Deny) | Op::Lapse(Lapse::Long) if waiting => {
+                Refusals::WaitingRequest
+            }
+            Op::Policy(KittyFileTransmission::Refused)
+                if waiting && self.model.policy != KittyFileTransmission::Refused =>
+            {
+                Refusals::WaitingRequest
+            }
+            Op::Send { .. } | Op::Chunked { .. } | Op::Frame { .. } | Op::Tmux { .. }
+                if !waiting && self.model.refuses_commands() =>
+            {
+                Refusals::SentCommands
+            }
+            _ => Refusals::None,
+        }
+    }
+
     /// Run one operation and judge what followed.
     fn step(&mut self, op: Op) -> Result<(), Failure> {
         let licence = self.licence_for(&op);
         let before = self.footprint();
+        let opens_before = self.emulator.internal.handler.host_media_opens_attempted();
         let waiting_before = self.ledger.waiting();
+        self.ledger.begin_operation(self.refusals_for(&op));
         self.apply(op);
         self.pump();
 
@@ -653,9 +706,17 @@ impl Session {
         };
         self.ledger.check_hold(hold, deadline)?;
         let after = self.footprint();
+        let opens = self
+            .emulator
+            .internal
+            .handler
+            .host_media_opens_attempted()
+            .saturating_sub(opens_before);
+        Ledger::check_opens(licence, opens)?;
         Ledger::check_reads(licence, Self::reads(&before, &after))?;
         let (stored, consumed) = Self::effects(&before, &after);
-        Ledger::check_once_effects(licence, &stored, &consumed)?;
+        self.ledger
+            .check_once_effects(licence, &stored, &consumed)?;
         self.ledger.end_operation();
         // The program ending, and a policy that no longer asks, leave nothing
         // waiting. A lapse refuses the request that waited, and the output held
@@ -755,6 +816,9 @@ impl Session {
                 if outcome == Outcome::AllowPane {
                     self.model.grant = PaneGrant::Granted;
                 }
+                if outcome == Outcome::Deny {
+                    self.model.denial = PaneDenial::Denied;
+                }
                 self.ledger.answered(id);
                 let _ = self.emulator.receive_consent_answer(id, outcome.answer());
             }
@@ -769,6 +833,7 @@ impl Session {
             Op::Policy(policy) => {
                 if policy != self.model.policy {
                     self.model.grant = PaneGrant::NotGranted;
+                    self.model.denial = PaneDenial::NotDenied;
                 }
                 self.model.policy = policy;
                 self.set_policy(policy);
@@ -988,17 +1053,199 @@ mod tests {
                 send(Medium::File, Slot::Existing),
             ],
         );
+        let waiting = session
+            .ledger
+            .waiting()
+            .unwrap_or_else(|| panic!("the first command asked"));
         assert_eq!(
             session.licence_for(&Op::Answer(Outcome::Allow)),
-            Licence::Once(OnceFor::Command(Allowed {
-                image: 1,
-                entry: None
-            }))
+            Licence::Once(OnceFor::Matching(waiting))
         );
         assert_eq!(
             session.licence_for(&Op::Answer(Outcome::AllowPane)),
             Licence::Open
         );
+    }
+
+    #[test]
+    fn a_grant_for_a_file_that_does_not_decode_counts_an_open_and_passes() {
+        // A 1x1 RGBA image needs 4 bytes; reading only 3 (`S=3`) opens the
+        // file and then fails to decode, leaving no stored image behind.
+        let mut session = session(KittyFileTransmission::Ask);
+        let mut undecodable = command(Medium::File, Slot::Existing);
+        undecodable.size = 3;
+        let ask = Op::Send {
+            command: undecodable,
+            action: Action::Display,
+            quiet: 0,
+        };
+        run_ops(&mut session, &[ask]);
+        let asked = session
+            .emulator
+            .internal
+            .handler
+            .host_media_opens_attempted();
+        assert_eq!(session.step(Op::Answer(Outcome::Allow)), Ok(()));
+        let after = session
+            .emulator
+            .internal
+            .handler
+            .host_media_opens_attempted();
+        assert_eq!(after - asked, 1, "the granted open is counted");
+    }
+
+    #[test]
+    fn an_asked_transmission_opens_nothing() {
+        let mut session = session(KittyFileTransmission::Ask);
+        let before = session
+            .emulator
+            .internal
+            .handler
+            .host_media_opens_attempted();
+        run_ops(&mut session, &[send(Medium::File, Slot::Existing)]);
+        assert_eq!(
+            session
+                .emulator
+                .internal
+                .handler
+                .host_media_opens_attempted(),
+            before
+        );
+    }
+
+    fn refusals_of(session: &Session, op: Op) -> Refusals {
+        session.refusals_for(&op)
+    }
+
+    /// A session under `ask` with a request waiting.
+    fn waiting_session() -> Session {
+        let mut session = session(KittyFileTransmission::Ask);
+        run_ops(&mut session, &[send(Medium::File, Slot::Existing)]);
+        assert!(session.ledger.is_waiting());
+        session
+    }
+
+    #[test]
+    fn only_a_denial_a_long_lapse_or_a_refusing_policy_refuse_the_waiting_request() {
+        let session = waiting_session();
+        for op in [
+            Op::Answer(Outcome::Deny),
+            Op::Lapse(Lapse::Long),
+            Op::Policy(KittyFileTransmission::Refused),
+        ] {
+            assert_eq!(
+                refusals_of(&session, op),
+                Refusals::WaitingRequest,
+                "{op:?}"
+            );
+        }
+        for op in [
+            Op::Answer(Outcome::Allow),
+            Op::Answer(Outcome::AllowPane),
+            Op::Answer(Outcome::NotAskedReports),
+            Op::Answer(Outcome::NotAskedQueue),
+            Op::Lapse(Lapse::Short),
+            Op::Policy(KittyFileTransmission::Allowed),
+            Op::Policy(KittyFileTransmission::Ask),
+            Op::Exit,
+            send(Medium::File, Slot::Existing),
+        ] {
+            assert_eq!(refusals_of(&session, op), Refusals::None, "{op:?}");
+        }
+    }
+
+    #[test]
+    fn nothing_waiting_means_no_operation_refuses_a_request() {
+        let session = session(KittyFileTransmission::Ask);
+        for op in [
+            Op::Answer(Outcome::Deny),
+            Op::Lapse(Lapse::Long),
+            Op::Policy(KittyFileTransmission::Refused),
+        ] {
+            assert_eq!(refusals_of(&session, op), Refusals::None, "{op:?}");
+        }
+    }
+
+    #[test]
+    fn commands_sent_to_a_pane_that_refuses_them_can_raise_the_notice() {
+        let refused = session(KittyFileTransmission::Refused);
+        assert_eq!(
+            refusals_of(&refused, send(Medium::File, Slot::Existing)),
+            Refusals::SentCommands
+        );
+        let allowed = session(KittyFileTransmission::Allowed);
+        assert_eq!(
+            refusals_of(&allowed, send(Medium::File, Slot::Existing)),
+            Refusals::None
+        );
+        // `ask` with nobody denied: the command asks.
+        let asking = session(KittyFileTransmission::Ask);
+        assert_eq!(
+            refusals_of(&asking, send(Medium::File, Slot::Existing)),
+            Refusals::None
+        );
+    }
+
+    #[test]
+    fn a_pane_granted_for_the_session_refuses_nothing() {
+        let mut session = waiting_session();
+        run_ops(&mut session, &[Op::Answer(Outcome::AllowPane)]);
+        assert_eq!(
+            refusals_of(&session, send(Medium::File, Slot::Existing)),
+            Refusals::None
+        );
+    }
+
+    #[test]
+    fn a_denial_stands_until_the_policy_changes() {
+        let mut session = waiting_session();
+        run_ops(&mut session, &[Op::Answer(Outcome::Deny)]);
+        let again = send(Medium::File, Slot::Existing);
+        assert_eq!(refusals_of(&session, again), Refusals::SentCommands);
+        // A policy set to its current value, and a reset, change nothing.
+        run_ops(&mut session, &[Op::Policy(KittyFileTransmission::Ask)]);
+        assert_eq!(refusals_of(&session, again), Refusals::SentCommands);
+        run_ops(&mut session, &[Op::Reset(Reset::Soft)]);
+        assert_eq!(refusals_of(&session, again), Refusals::SentCommands);
+        // A different policy clears it, and going back to `ask` asks again.
+        run_ops(
+            &mut session,
+            &[
+                Op::Policy(KittyFileTransmission::Allowed),
+                Op::Policy(KittyFileTransmission::Ask),
+            ],
+        );
+        assert_eq!(refusals_of(&session, again), Refusals::None);
+    }
+
+    #[test]
+    fn the_emulators_notices_are_all_ones_the_oracle_accepts() {
+        // A denial, then commands the denied pane refuses, then a policy that
+        // refuses: the one notice comes with the denial and the oracle accepts
+        // the operations that follow.
+        let mut session = waiting_session();
+        run_ops(
+            &mut session,
+            &[
+                Op::Answer(Outcome::Deny),
+                send(Medium::File, Slot::Existing),
+                Op::Policy(KittyFileTransmission::Refused),
+                send(Medium::TempFile, Slot::Existing),
+            ],
+        );
+        // A refusing policy refuses the first command with the notice.
+        let mut refusing = session_with_policy_refused();
+        run_ops(&mut refusing, &[send(Medium::File, Slot::Existing)]);
+        // A long lapse refuses the waiting request with it.
+        let mut lapsing = waiting_session();
+        run_ops(
+            &mut lapsing,
+            &[Op::Lapse(Lapse::Short), Op::Lapse(Lapse::Long)],
+        );
+    }
+
+    fn session_with_policy_refused() -> Session {
+        session(KittyFileTransmission::Refused)
     }
 
     #[test]

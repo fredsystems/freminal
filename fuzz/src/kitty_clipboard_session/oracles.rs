@@ -8,6 +8,7 @@
 use super::ledger::{Expectation, Ledger, Quiescence, RawInput};
 use super::ops::{DATA_MARKER, MIME_MARKER, NAME_MARKER, PW_MARKER};
 use super::packets::{FramingFault, RequestKind, WireStatus};
+use crate::log_spellings::break_shown_spellings;
 use freminal_common::base64;
 use freminal_terminal_emulator::io::KittyClipboardStatus;
 use freminal_terminal_emulator::terminal_handler::{
@@ -442,38 +443,17 @@ fn spellings(marker: &[u8]) -> Vec<String> {
     out
 }
 
-/// Break every spelling of a marker or issued password in `bytes`, so raw
-/// fuzzer bytes never carry one: the terminal may log bytes it could not parse,
-/// and a log line that echoes the fuzzer's own bytes holds no payload even when
-/// it spells a marker. The oracle then only finds a marker the terminal took
-/// from a request the harness built.
-pub(super) fn break_spellings(mut bytes: Vec<u8>, ledger: &Ledger) -> Vec<u8> {
+/// Break every spelling of a marker or issued password in `bytes`, in every
+/// shape the terminal shows raw bytes in (the log trace's rendering, the bytes
+/// with controls removed as a string body keeps them, and hex-decoded names),
+/// so raw fuzzer bytes never carry one: the terminal may log or carry bytes it
+/// could not parse, and a line or command that echoes the fuzzer's own bytes
+/// holds no payload even when it spells a marker. The oracle then only finds a
+/// marker the terminal took from a request the harness built.
+pub(super) fn break_spellings(bytes: Vec<u8>, ledger: &Ledger) -> Vec<u8> {
     let texts: Vec<String> = needles(ledger).into_iter().map(|n| n.text).collect();
-    // Each pass breaks the first spelling of every text, so a run of the same
-    // marker takes one pass per copy; every pass that changes something changes
-    // one byte, so as many passes as there are bytes are enough.
-    for _ in 0..=bytes.len() {
-        let mut changed = false;
-        for text in &texts {
-            let wanted = text.as_bytes();
-            if let Some(at) = bytes.windows(wanted.len()).position(|w| w == wanted)
-                && let Some(byte) = bytes.get_mut(at)
-            {
-                // Stay printable: a control byte is logged as an escape whose
-                // digits could spell a marker again.
-                *byte = if *byte == b'~' {
-                    b'}'
-                } else {
-                    byte.saturating_add(1)
-                };
-                changed = true;
-            }
-        }
-        if !changed {
-            break;
-        }
-    }
-    bytes
+    let texts: Vec<&str> = texts.iter().map(String::as_str).collect();
+    break_shown_spellings(bytes, &texts)
 }
 
 fn needles(ledger: &Ledger) -> Vec<Needle> {
@@ -969,6 +949,50 @@ mod tests {
         );
         let clean = b"\x1b]2;a title\x07".to_vec();
         assert_eq!(break_spellings(clean.clone(), &ledger), clean);
+    }
+
+    #[test]
+    fn a_control_byte_cannot_start_a_hex_spelling_in_the_log_rendering() {
+        // `\x14` renders with a `4`; the hex of the marker without its first
+        // digit then completes the spelling in the log, not in the raw bytes.
+        let ledger = settled();
+        let hex: String = DATA_MARKER
+            .iter()
+            .flat_map(|byte| [byte >> 4, byte & 0x0f])
+            .filter_map(|nibble| char::from_digit(u32::from(nibble), 16))
+            .collect();
+        let mut raw = vec![0x14];
+        raw.extend_from_slice(hex.get(1..).unwrap_or_default().as_bytes());
+        let rendered = |bytes: &[u8]| {
+            freminal_terminal_emulator::ansi_components::tracer::escape_sequence_for_log(bytes)
+        };
+        assert!(rendered(&raw).contains(&hex), "the case spells the marker");
+        let broken = break_spellings(raw.clone(), &ledger);
+        assert_eq!(broken.len(), raw.len());
+        assert_eq!(broken.first(), Some(&0x14));
+        let shown = rendered(&broken);
+        for needle in needles(&ledger) {
+            assert!(!shown.contains(&needle.text), "{:?} survives", needle.kind);
+        }
+    }
+
+    #[test]
+    fn every_needle_is_long_enough_to_hold_a_byte_the_rendering_shows_as_itself() {
+        // An escape adds at most three characters that are not `\\`: `xNN`.
+        let ledger = settled();
+        for needle in needles(&ledger) {
+            assert!(
+                needle.text.len() >= 4,
+                "{:?} needle {:?} is too short",
+                needle.kind,
+                needle.text
+            );
+            assert!(
+                !needle.text.contains('\\'),
+                "{:?} holds a backslash",
+                needle.kind
+            );
+        }
     }
 
     #[test]

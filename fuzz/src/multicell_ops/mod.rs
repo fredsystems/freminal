@@ -36,7 +36,13 @@
 //!   a head that is the last stored cell. What is drawn must match what is
 //!   stored, and a head without its filler draws one column wide while the
 //!   buffer holds it as two.
-//! - **The cursor is on a row** and at most one column past the right edge.
+//! - **The cursor is on a row** and on a column: a pending wrap waits on the
+//!   last column, never past it.
+//! - **An attribute change touches only tags, only inside its extent**: text,
+//!   geometry and line widths are unchanged, no row outside the rows the
+//!   corners name changes, no cell outside the columns changes (a wide glyph
+//!   or block row decided by its head or leftmost cell excepted), and padding
+//!   is default blanks within the screen's width (see `attribute_change`).
 //! - **Compaction is lossless**: after an idle compaction every retained row
 //!   holds exactly what it held before.
 //!
@@ -57,6 +63,7 @@
 //!
 //! Spec: <https://sw.kovidgoyal.net/kitty/text-sizing-protocol/>.
 
+mod attribute_change;
 mod driver;
 mod ops;
 mod oracles;
@@ -67,7 +74,7 @@ mod tests;
 
 pub use driver::{RunFailure, Session};
 pub use ops::{
-    AlternateEntry, EraseDisplay, EraseLine, Header, Input, MAX_OPS, Op, SCROLLBACK_LIMITS,
-    SNAPSHOT_SPACINGS, decode_input,
+    AlternateEntry, AttributeChoice, EraseDisplay, EraseLine, Header, Input, MAX_OPS, Op,
+    SCROLLBACK_LIMITS, SNAPSHOT_SPACINGS, decode_input,
 };
 pub use oracles::{FlattenVector, OracleFailure};

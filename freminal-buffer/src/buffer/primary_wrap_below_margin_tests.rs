@@ -183,10 +183,13 @@ fn lf_at_the_region_bottom_still_scrolls_the_region() {
 
     buf.handle_lf();
 
-    assert_eq!(buf.rows().len(), rows, "a region scroll pushes no row");
+    // The region adjoins the scrollback, so its top line is saved by taking a
+    // row in below the region; the window slides over the rows.
+    assert_eq!(buf.rows().len(), rows + 1, "the top line is saved");
+    assert_eq!(buf.cursor().pos.y, y + 1);
     assert_eq!(
-        buf.cursor().pos.y,
-        y,
+        buf.cursor_screen_y(),
+        2,
         "the cursor stays on the bottom margin"
     );
     buf.debug_assert_invariants();

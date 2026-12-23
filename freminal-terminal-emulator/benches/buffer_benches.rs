@@ -51,6 +51,7 @@ use freminal_terminal_emulator::{
     interface::TerminalEmulator,
     state::internal::TerminalState,
 };
+use std::fmt::Write as _;
 use std::time::Duration;
 
 // ---------------------------------------------------------------
@@ -559,6 +560,179 @@ fn bench_parse_osc_heavy(c: &mut Criterion) {
 }
 
 // ---------------------------------------------------------------
+// bench_parse_osc_bulk
+// ---------------------------------------------------------------
+
+/// Base64 bytes in the large OSC 52 body.
+const OSC_BULK_1MIB: usize = 1024 * 1024;
+/// Number of OSC 5113 data packets in the `osc5113_packets` stream.
+const OSC_BULK_PACKETS: usize = 64;
+/// Base64 bytes per OSC 5113 data packet: unpadded base64 of exactly
+/// `MAX_FT_DATA_BYTES` (4096) decoded bytes, so each packet is a valid,
+/// full-size data chunk rather than one the decoder rejects as over the cap.
+const OSC_BULK_PACKET_BODY: usize = 5462;
+/// Number of OSC 2 titles in the `osc2_utf8_titles` stream.
+const OSC_BULK_TITLES: usize = 2000;
+/// Exact byte length of each OSC 2 title body.
+const OSC_BULK_TITLE_LEN: usize = 200;
+/// Body size of the over-cap OSC 2 sequence (the parser drops it).
+const OSC_BULK_OVERSIZE: usize = 4 * 1024 * 1024;
+/// Read size for the chunked-feed variant.
+const OSC_BULK_READ_SIZE: usize = 4096;
+
+/// `len` deterministic bytes drawn from the base64 alphabet `A-Za-z0-9+/`.
+fn base64_body(len: usize) -> Vec<u8> {
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    (0..len).map(|i| ALPHABET[(i * 7 + i / 64) % 64]).collect()
+}
+
+/// One OSC 52 clipboard write of 1 MiB of base64, `ESC \`-terminated.
+fn osc52_1mib_payload() -> Vec<u8> {
+    let mut payload = Vec::with_capacity(OSC_BULK_1MIB + 16);
+    payload.extend_from_slice(b"\x1b]52;c;");
+    payload.extend_from_slice(&base64_body(OSC_BULK_1MIB));
+    payload.extend_from_slice(b"\x1b\\");
+    payload
+}
+
+/// A file-transfer stream: `OSC_BULK_PACKETS` OSC 5113 data packets, each
+/// carrying `OSC_BULK_PACKET_BODY` bytes of base64, `ESC \`-terminated.
+fn osc5113_packets_payload() -> Vec<u8> {
+    let body = base64_body(OSC_BULK_PACKET_BODY);
+    let mut payload = Vec::with_capacity(OSC_BULK_PACKETS * (OSC_BULK_PACKET_BODY + 40));
+    for i in 0..OSC_BULK_PACKETS {
+        payload.extend_from_slice(format!("\x1b]5113;ac=data;id=t{i};d=").as_bytes());
+        payload.extend_from_slice(&body);
+        payload.extend_from_slice(b"\x1b\\");
+    }
+    payload
+}
+
+/// A title body of exactly `OSC_BULK_TITLE_LEN` bytes of valid UTF-8 mixing
+/// CJK, accented Latin and ASCII: a repeated sample cut at a char boundary,
+/// then padded with ASCII.
+fn utf8_title_body() -> String {
+    let sample = "日本語のタイトル café déjà vu naïve ascii title ";
+    let mut text = sample.repeat(OSC_BULK_TITLE_LEN / sample.len() + 2);
+    let mut cut = OSC_BULK_TITLE_LEN;
+    while !text.is_char_boundary(cut) {
+        cut -= 1;
+    }
+    text.truncate(cut);
+    while text.len() < OSC_BULK_TITLE_LEN {
+        text.push('x');
+    }
+    text
+}
+
+/// `OSC_BULK_TITLES` OSC 2 window titles of 200 UTF-8 bytes, BEL-terminated.
+fn osc2_utf8_titles_payload() -> Vec<u8> {
+    let title = utf8_title_body();
+    let mut payload = Vec::with_capacity(OSC_BULK_TITLES * (OSC_BULK_TITLE_LEN + 8));
+    for _ in 0..OSC_BULK_TITLES {
+        payload.extend_from_slice(b"\x1b]2;");
+        payload.extend_from_slice(title.as_bytes());
+        payload.push(0x07);
+    }
+    payload
+}
+
+/// The same titles under S8C1T: `ESC SP G` first, then each title introduced by
+/// the 8-bit OSC (0x9D) and ended by the 8-bit ST (0x9C). The CJK text has
+/// UTF-8 continuation bytes in `0x80..=0xBF`, 0x9C among them, which must stay
+/// text and not end the title early.
+fn osc2_utf8_titles_s8c1t_payload() -> Vec<u8> {
+    let title = utf8_title_body();
+    let mut payload = Vec::with_capacity(OSC_BULK_TITLES * (OSC_BULK_TITLE_LEN + 8));
+    payload.extend_from_slice(b"\x1b G");
+    for _ in 0..OSC_BULK_TITLES {
+        payload.extend_from_slice(b"\x9d2;");
+        payload.extend_from_slice(title.as_bytes());
+        payload.push(0x9C);
+    }
+    payload
+}
+
+/// Check, once and outside the timed region, that the 8-bit stream parses as
+/// `OSC_BULK_TITLES` whole titles.
+fn assert_s8c1t_titles_parse(payload: &[u8]) {
+    use freminal_common::buffer_states::{osc::AnsiOscType, terminal_output::TerminalOutput};
+    let titles = FreminalAnsiParser::new()
+        .push(payload)
+        .iter()
+        .filter(|o| matches!(o, TerminalOutput::OscResponse(AnsiOscType::SetTitleBar(_))))
+        .count();
+    assert_eq!(titles, OSC_BULK_TITLES, "the 8-bit title stream must parse");
+}
+
+/// The 1 MiB OSC 52 write under S8C1T: `ESC SP G` first, then the 8-bit OSC
+/// (0x9D) introducer and the 8-bit ST (0x9C) terminator.
+fn osc52_s8c1t_payload() -> Vec<u8> {
+    let mut payload = Vec::with_capacity(OSC_BULK_1MIB + 16);
+    payload.extend_from_slice(b"\x1b G");
+    payload.push(0x9D);
+    payload.extend_from_slice(b"52;c;");
+    payload.extend_from_slice(&base64_body(OSC_BULK_1MIB));
+    payload.push(0x9C);
+    payload
+}
+
+/// An OSC 2 body of 4 MiB, over the parser's OSC size cap, BEL-terminated.
+fn osc_oversize_payload() -> Vec<u8> {
+    let mut payload = Vec::with_capacity(OSC_BULK_OVERSIZE + 8);
+    payload.extend_from_slice(b"\x1b]2;");
+    payload.extend_from_slice(&base64_body(OSC_BULK_OVERSIZE));
+    payload.push(0x07);
+    payload
+}
+
+fn bench_parse_osc_bulk(c: &mut Criterion) {
+    let osc52 = osc52_1mib_payload();
+    let titles_s8c1t = osc2_utf8_titles_s8c1t_payload();
+    assert_s8c1t_titles_parse(&titles_s8c1t);
+    let whole_stream = [
+        ("osc52_1mib", osc52.clone()),
+        ("osc5113_packets", osc5113_packets_payload()),
+        ("osc2_utf8_titles", osc2_utf8_titles_payload()),
+        ("osc2_utf8_titles_s8c1t", titles_s8c1t),
+        ("osc52_s8c1t", osc52_s8c1t_payload()),
+        ("osc_oversize_4mib", osc_oversize_payload()),
+    ];
+
+    let mut group = c.benchmark_group("bench_parse_osc_bulk");
+    for (name, payload) in &whole_stream {
+        group.throughput(Throughput::Bytes(
+            u64::try_from(payload.len()).unwrap_or(u64::MAX),
+        ));
+        group.bench_function(BenchmarkId::from_parameter(name), |b| {
+            b.iter_batched(
+                FreminalAnsiParser::new,
+                |mut parser| {
+                    std::hint::black_box(parser.push(payload));
+                },
+                BatchSize::SmallInput,
+            );
+        });
+    }
+
+    group.throughput(Throughput::Bytes(
+        u64::try_from(osc52.len()).unwrap_or(u64::MAX),
+    ));
+    group.bench_function(BenchmarkId::from_parameter("osc52_1mib_reads_4096"), |b| {
+        b.iter_batched(
+            FreminalAnsiParser::new,
+            |mut parser| {
+                for read in osc52.chunks(OSC_BULK_READ_SIZE) {
+                    std::hint::black_box(parser.push(read));
+                }
+            },
+            BatchSize::SmallInput,
+        );
+    });
+    group.finish();
+}
+
+// ---------------------------------------------------------------
 // bench_parse_sixel — Sixel decoder on a realistic 400x300 image
 // ---------------------------------------------------------------
 
@@ -984,6 +1158,99 @@ fn bench_handle_sgr_indexed(c: &mut Criterion) {
 }
 
 // ---------------------------------------------------------------
+// bench_handle_deccara — parse + handle of a rectangular attribute change
+// ---------------------------------------------------------------
+
+/// A DECCARA carrying 256 values: the four rectangle parameters followed by 252
+/// attribute values, repeating `1`, `38;5;n` and `48;2;r;g;b` (1 + 3 + 5 = 9
+/// values per cycle, 28 cycles).
+fn deccara_max_params_payload() -> Vec<u8> {
+    let mut values: Vec<String> = ["1", "1", "24", "80"].map(String::from).to_vec();
+    for i in 0..28usize {
+        values.push("1".to_owned());
+        values.extend(["38".to_owned(), "5".to_owned(), (i * 9 % 256).to_string()]);
+        values.extend([
+            "48".to_owned(),
+            "2".to_owned(),
+            (i * 7 % 256).to_string(),
+            (i * 11 % 256).to_string(),
+            (i * 13 % 256).to_string(),
+        ]);
+    }
+    assert_eq!(values.len(), 256, "payload must carry exactly 256 values");
+    format!("\x1b[{}$r", values.join(";")).into_bytes()
+}
+
+/// An 80x24 screen of text where every cell carries a different foreground and
+/// background, so no two neighbours share a tag and the attribute change's memo
+/// never hits.
+fn mixed_tag_fill() -> Vec<u8> {
+    let mut fill = String::new();
+    for i in 0..80 * 24usize {
+        let letter = char::from(b'a' + u8::try_from(i % 26).unwrap());
+        write!(
+            fill,
+            "\x1b[38;5;{};48;5;{}m{letter}",
+            i % 256,
+            (i / 3 + 1) % 256
+        )
+        .unwrap();
+    }
+    fill.push_str("\x1b[0m");
+    fill.into_bytes()
+}
+
+// IDs: full_screen_one_attribute | max_params | max_params_mixed_tags. Each
+// parses and handles one
+// DECCARA on an 80x24 terminal already filled with text. The terminal is built
+// fresh in untimed setup for every iteration, so the attribute change is never
+// a no-op against already-changed cells, and it is returned so it is dropped
+// outside the timed span.
+fn bench_handle_deccara(c: &mut Criterion) {
+    let fill: Vec<u8> = (0..80 * 24)
+        .map(|i| b'a' + u8::try_from(i % 26).unwrap())
+        .collect();
+    let mixed_fill = mixed_tag_fill();
+    let cases = [
+        (
+            "full_screen_one_attribute",
+            b"\x1b[1;1;24;80;41$r".to_vec(),
+            &fill,
+        ),
+        ("max_params", deccara_max_params_payload(), &fill),
+        (
+            "max_params_mixed_tags",
+            deccara_max_params_payload(),
+            &mixed_fill,
+        ),
+    ];
+
+    let mut group = c.benchmark_group("bench_handle_deccara");
+
+    for (name, payload, fill) in &cases {
+        group.throughput(Throughput::Bytes(u64::try_from(payload.len()).unwrap()));
+        group.bench_function(*name, |b| {
+            b.iter_batched(
+                || {
+                    let mut state = TerminalState::default();
+                    state.set_win_size(80, 24, 8, 16);
+                    state.handle_incoming_data(fill);
+                    state
+                },
+                |mut state| {
+                    let parsed = state.parser.push(payload);
+                    state.handler.process_outputs(&parsed);
+                    state
+                },
+                BatchSize::SmallInput,
+            );
+        });
+    }
+
+    group.finish();
+}
+
+// ---------------------------------------------------------------
 // bench_data_and_format_for_gui — flatten cost on pre-populated handler
 // ---------------------------------------------------------------
 fn bench_data_and_format_for_gui(c: &mut Criterion) {
@@ -1251,6 +1518,129 @@ fn bench_build_snapshot_with_scrollback(c: &mut Criterion) {
                 std::hint::black_box(emulator.build_snapshot());
             });
         });
+    }
+
+    group.finish();
+}
+
+// ---------------------------------------------------------------
+// bench_build_snapshot_wrapped_line — a window inside one huge soft-wrapped line
+//
+// One logical line, soft-wrapped over the whole 10,000-row scrollback, with
+// the view scrolled to its middle: the window's top row continues the line
+// above it and its bottom row continues below. A snapshot publishes only the
+// per-row joins and the join below the window, so it must cost the same as any
+// other snapshot; the walks over the line run only for a click. Idle
+// compaction and compression have run, as on the PTY thread, so the rows a
+// walk reads are compressed. Both snapshot fixtures acknowledge their setup
+// resize's reflow.
+//
+//   snapshot_10k_wrapped_line_mid_dirty
+//     First snapshot after the data feed (every window row dirty).
+//
+//   snapshot_10k_wrapped_line_mid_clean
+//     Repeated snapshots with nothing changed.
+//
+//   resolve_line_mid / resolve_word_mid
+//     One whole-unit resolution of a click in the window's middle row: the
+//     per-request cost of `resolve_selection_unit`. The word is all word
+//     characters, so its walk reads every row of the line.
+//
+//     The line walk reads only each row's `join` to find the line's rows
+//     (10k of them, no decompression) and the cells of the one row it ends
+//     on. The word walk must read every cell of every row it continues over,
+//     so it is O(cells): one decompression of each compressed block it
+//     touches, then each compacted row is read in place, as runs of text
+//     slices, without building a `Row` or a `Cell` and without leaving a
+//     decompaction behind. Per request that is dominated by the block
+//     decompression (a `CompactRow` per row) and by one visit per cell.
+// ---------------------------------------------------------------
+fn bench_build_snapshot_wrapped_line(c: &mut Criterion) {
+    let mut group = c.benchmark_group("bench_build_snapshot_wrapped_line");
+    group.throughput(Throughput::Elements((80 * 24) as u64));
+
+    // 10,024 rows of 80 word characters and no line break: one logical line.
+    let payload: Vec<u8> = (0..10_024 * 80)
+        .map(|i| b'a' + u8::try_from(i % 26).unwrap())
+        .collect();
+
+    let build = || {
+        let mut emulator = TerminalEmulator::dummy_for_bench();
+        emulator.internal.set_win_size(80, 24, 8, 16);
+        emulator.internal.handle_incoming_data(&payload);
+        let buffer = emulator.internal.handler.buffer_mut();
+        let _ = buffer.compact_idle_scrollback(usize::MAX);
+        let _ = buffer.compress_idle_scrollback(usize::MAX);
+        settle_setup_reflow(&mut emulator);
+        emulator.set_requested_scroll_offset(5_000);
+        emulator
+    };
+
+    group.bench_function("snapshot_10k_wrapped_line_mid_dirty", |b| {
+        b.iter_batched(
+            build,
+            |mut emulator| {
+                // The emulator (a 10k-row buffer) and the snapshot are returned,
+                // so criterion drops them outside the measured interval.
+                let snapshot = emulator.build_snapshot();
+                (emulator, snapshot)
+            },
+            criterion::BatchSize::LargeInput,
+        );
+    });
+
+    {
+        let mut emulator = build();
+        // Warm the cache, and check the fixture is the worst case: the window
+        // sits inside the line, so both of its edges continue past it.
+        let warm = emulator.build_snapshot();
+        assert_eq!(
+            warm.row_joins.first(),
+            Some(&freminal_terminal_emulator::RowJoin::ContinueLogicalLine),
+            "the window's top row must continue the line above it"
+        );
+        assert_eq!(
+            warm.join_below_window,
+            freminal_terminal_emulator::RowJoin::ContinueLogicalLine,
+            "the row below the window must continue the window's line"
+        );
+        drop(warm);
+
+        group.bench_function("snapshot_10k_wrapped_line_mid_clean", |b| {
+            b.iter(|| {
+                std::hint::black_box(emulator.build_snapshot());
+            });
+        });
+    }
+
+    // ── One on-demand resolution of the whole line or word ──────────────────
+    {
+        use freminal_common::buffer_states::row_number::RowNumber;
+        use freminal_terminal_emulator::io::{SelectionUnitKind, UnitRequestId, UnitRequestSlot};
+
+        let mut emulator = build();
+        let snap = emulator.build_snapshot();
+        let middle = RowNumber::new(snap.row_base.get() + 5_012);
+        let reflow = snap.reflow_latest;
+        drop(snap);
+
+        for (id, kind) in [
+            ("resolve_line_mid", SelectionUnitKind::Line),
+            ("resolve_word_mid", SelectionUnitKind::Word),
+        ] {
+            group.bench_function(id, |b| {
+                b.iter(|| {
+                    emulator.resolve_selection_unit(
+                        UnitRequestId::FIRST,
+                        UnitRequestSlot::ClickedUnit,
+                        kind,
+                        std::hint::black_box(middle),
+                        40,
+                        reflow,
+                    );
+                });
+            });
+        }
     }
 
     group.finish();
@@ -2548,6 +2938,7 @@ criterion_group!(
         bench_parse_osc9,
         bench_parse_kitty_apc_chunks,
         bench_parse_osc_heavy,
+        bench_parse_osc_bulk,
         bench_parse_sixel,
         bench_encode_key,
         bench_parse_cup_writes,
@@ -2555,9 +2946,11 @@ criterion_group!(
         bench_parse_cursor_back,
         bench_handle_incoming_data,
         bench_handle_sgr_indexed,
+        bench_handle_deccara,
         bench_data_and_format_for_gui,
         bench_build_snapshot,
         bench_build_snapshot_with_scrollback,
+        bench_build_snapshot_wrapped_line,
         bench_build_snapshot_command_blocks,
         bench_build_snapshot_images,
         bench_kitty_place,

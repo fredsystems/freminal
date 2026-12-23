@@ -136,15 +136,23 @@ use crate::draw_hold::{DrawHold, FrameHold, SYNC_UPDATES_TIMEOUT_MS, SyncHold};
 use crate::error::InterfaceError;
 use crate::io::pane_spawn_env::ResolvedProgram;
 use crate::io::{FreminalPtyInputOutput, GuiReply, PaneSpawnEnv, PtySpawnConfig, ReplyQueue};
-use crate::io::{FreminalTerminalSize, PtyRead, PtyWrite, ScrollTarget, SelectionShape};
+use crate::io::{
+    FreminalTerminalSize, PtyRead, PtyWrite, ScrollTarget, SelectionShape, SelectionUnitKind,
+    UnitRequestId, UnitRequestSlot,
+};
 use crate::reflow_log::{ReflowGeneration, ReflowSince};
-use crate::snapshot::{ProgramStatusEntry, TerminalSnapshot};
+use crate::snapshot::{
+    ProgramStatusEntry, ResolvedSelectionUnit, ResolvedUnits, TerminalSnapshot, UnitResolution,
+};
 use crate::state::{ResumedOutput, TerminalSections, internal::TerminalState};
-use crate::terminal_handler::{ConsentReceipt, PacedProgress, PtyResizeSend, PumpTrigger};
+use crate::terminal_handler::{
+    ConsentReceipt, PacedProgress, PromptRestore, PtyResizeSend, PumpTrigger,
+};
 use crossbeam_channel::{Receiver, unbounded};
 use freminal_buffer::buffer::{CommandBlocksGeneration, HistoryEpoch, MappedCell};
 use freminal_buffer::image_store::InlineImage;
 use freminal_buffer::placement_store::{PlaceholderRun, PlacementsGeneration, ResolvedPlacement};
+use freminal_buffer::row::RowJoin;
 
 use freminal_common::buffer_states::buffer_type::BufferType;
 use freminal_common::buffer_states::command_block::CommandBlock;
@@ -368,6 +376,17 @@ pub struct TerminalEmulator {
     /// while the generation is unchanged the same `Arc` is handed out again
     /// and the GUI can tell "nothing new" with `Arc::ptr_eq`.
     program_status_cache: Option<(u64, Arc<[ProgramStatusEntry]>)>,
+    /// The `Arc<[RowJoin]>` handed to the last snapshot.
+    ///
+    /// Joins change rarely, so each snapshot compares the window's joins with
+    /// these without allocating and hands the same `Arc` out again when they
+    /// are equal; see [`Self::snapshot_row_joins`].
+    row_joins_cache: Option<Arc<[RowJoin]>>,
+
+    /// The newest answer to a selection-unit request of each slot, published by
+    /// every snapshot until a newer request of the same slot replaces it. See
+    /// [`Self::resolve_selection_unit`].
+    resolved_units: ResolvedUnits,
     /// The `Arc<ExtraCursors>` handed to the last snapshot, with the key it
     /// was built for: the extras' generation, the resolved-colour `Arc` the
     /// palette lookup used, and whether the view was scrolled back.
@@ -505,6 +524,8 @@ impl TerminalEmulator {
             previous_visible_snap: None,
             command_blocks_cache: None,
             program_status_cache: None,
+            row_joins_cache: None,
+            resolved_units: ResolvedUnits::default(),
             extra_cursors_cache: None,
             image_placements_cache: None,
             multicells_cache: None,
@@ -549,6 +570,8 @@ impl TerminalEmulator {
             previous_visible_snap: None,
             command_blocks_cache: None,
             program_status_cache: None,
+            row_joins_cache: None,
+            resolved_units: ResolvedUnits::default(),
             extra_cursors_cache: None,
             image_placements_cache: None,
             multicells_cache: None,
@@ -673,6 +696,8 @@ impl TerminalEmulator {
             previous_visible_snap: None,
             command_blocks_cache: None,
             program_status_cache: None,
+            row_joins_cache: None,
+            resolved_units: ResolvedUnits::default(),
             extra_cursors_cache: None,
             image_placements_cache: None,
             multicells_cache: None,
@@ -895,6 +920,30 @@ impl TerminalEmulator {
         self.internal
             .handler
             .scroll_offset_for_top_row(top.row, top.numbered_in)
+    }
+
+    /// Copy out the shell prompt that is open, to keep across a full reset.
+    ///
+    /// Returns `None` while output is held behind a partly applied
+    /// file-transfer packet. See
+    /// [`TerminalHandler::capture_prompt_for_reset`](crate::terminal_handler::TerminalHandler::capture_prompt_for_reset).
+    #[must_use]
+    pub fn capture_prompt_for_reset(&self) -> Option<PromptRestore> {
+        // Bytes fed while output is held are kept unparsed, so a reset fed now
+        // would take effect after the restore instead of before it.
+        if self.internal.defers_new_input() {
+            return None;
+        }
+        self.internal.handler.capture_prompt_for_reset()
+    }
+
+    /// Put a captured prompt back after a full reset.
+    ///
+    /// The rows it writes are marked dirty in the buffer, which is what the
+    /// next [`Self::build_snapshot`] reads, so no other signal needs setting.
+    /// See [`TerminalHandler::restore_prompt_after_reset`](crate::terminal_handler::TerminalHandler::restore_prompt_after_reset).
+    pub fn restore_prompt_after_reset(&mut self, restore: PromptRestore) {
+        self.internal.handler.restore_prompt_after_reset(restore);
     }
 
     pub const fn win_size(&mut self) -> (usize, usize) {
@@ -1502,6 +1551,18 @@ impl TerminalEmulator {
                 .visible_line_widths_extended(scroll_offset, extra_rows),
         );
 
+        // ── Per-row soft-wrap state and the wrap at the window's edges ───────
+        //
+        // Compared against the last snapshot's by value every time: a
+        // join-only change leaves a row's epoch alone, so this cannot ride the
+        // epoch-keyed reuse below.
+        let row_joins = self.snapshot_row_joins(scroll_offset, extra_rows);
+        let join_below_window = self
+            .internal
+            .handler
+            .buffer()
+            .join_below_window(scroll_offset, extra_rows);
+
         // ── Per-row content epochs ───────────────────────────────────────────
         //
         // Must run after `flatten_visible` above and with the same
@@ -1629,14 +1690,65 @@ impl TerminalEmulator {
             multicells,
             image_placeholder_runs,
             visible_line_widths,
+            row_joins,
+            join_below_window,
+            resolved_units: self.resolved_units,
             reflow_latest,
             reflow_log,
             history_epoch: self.internal.handler.buffer().history_epoch(),
-            cursor_color_override: self.internal.handler.cursor_color_override(),
+            cursor_colors: self.internal.handler.cursor_colors(),
+            visual_bell: self.internal.handler.visual_bell_color(),
             pointer_shape: self.internal.handler.pointer_shape(),
             progress: self.internal.handler.progress(),
             program_status,
         }
+    }
+
+    /// Resolve the unit around the cell `(row, col)`, numbered as of the
+    /// reflow generation `reflow`, and keep the answer for the snapshots that
+    /// follow. The answer is kept in `slot`: the newest answer of each slot is
+    /// kept, so a request of one slot never replaces the other slot's answer.
+    ///
+    /// The cell is carried through every reflow since `reflow` exactly as
+    /// [`Self::extract_selection_text_since`] carries its corners. A cell whose
+    /// row was evicted or dropped before a later entry, a log that no longer
+    /// reaches back to `reflow`, and a row the active screen does not hold all
+    /// answer [`UnitResolution::Gone`], so the requester can stop waiting.
+    pub fn resolve_selection_unit(
+        &mut self,
+        request: UnitRequestId,
+        slot: UnitRequestSlot,
+        kind: SelectionUnitKind,
+        row: RowNumber,
+        col: usize,
+        reflow: ReflowGeneration,
+    ) {
+        let log = self.internal.handler.reflow_log();
+        let current = log.latest();
+        let cell = match log.since(reflow) {
+            ReflowSince::Current => Some((row, col)),
+            ReflowSince::Stages(stages) => {
+                stages.iter().try_fold((row, col), |(row, col), stage| {
+                    match stage.follow_cell(row, col) {
+                        MappedCell::At(row, col) => Some((row, col)),
+                        MappedCell::Gone => None,
+                    }
+                })
+            }
+            ReflowSince::Gap => None,
+        };
+        let buffer = self.internal.handler.buffer();
+        let extent = cell.and_then(|(row, col)| match kind {
+            SelectionUnitKind::Word => buffer.resolve_word_around(row, col),
+            SelectionUnitKind::Line => buffer.resolve_line_around(row),
+        });
+        self.resolved_units.set(ResolvedSelectionUnit {
+            request,
+            slot,
+            kind,
+            reflow: current,
+            resolution: extent.map_or(UnitResolution::Gone, UnitResolution::Resolved),
+        });
     }
 
     /// The program-status entries for a snapshot, reusing the previous slice
@@ -1664,6 +1776,24 @@ impl TerminalEmulator {
             .into();
         self.program_status_cache = Some((generation, Arc::clone(&entries)));
         entries
+    }
+
+    /// The window's row joins for a snapshot, reusing the previous slice when
+    /// the joins have not changed. See [`Self::row_joins_cache`].
+    ///
+    /// Equal by value, so scrolling, a fold, a resize, a screen switch and a
+    /// change of one row's join are each seen: the length or a value differs
+    /// and a new slice is built, in one allocation.
+    fn snapshot_row_joins(&mut self, scroll_offset: usize, extra_rows: usize) -> Arc<[RowJoin]> {
+        let buffer = self.internal.handler.buffer();
+        if let Some(cached) = &self.row_joins_cache
+            && buffer.window_row_joins_equal(scroll_offset, extra_rows, cached)
+        {
+            return Arc::clone(cached);
+        }
+        let joins: Arc<[RowJoin]> = buffer.window_row_joins(scroll_offset, extra_rows).collect();
+        self.row_joins_cache = Some(Arc::clone(&joins));
+        joins
     }
 
     /// The command blocks for a snapshot, reusing the previous slice when the

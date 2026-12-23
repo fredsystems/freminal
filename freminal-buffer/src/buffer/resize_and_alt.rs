@@ -21,11 +21,11 @@ use freminal_common::buffer_states::{
 
 use crate::row::{Row, RowBlocks, RowJoin, RowOrigin};
 
-use super::command_block_log::CommandBlockLog;
+use super::command_block_log::{BlockRemap, CommandBlockLog};
 use super::cursor::SavedCursorPin;
 use super::multicell::{PlacedBlockCell, ScreenLimit, erase_unsound_blocks, placed_block_cells};
 use super::reflow_remap::{OldRowMeta, ReflowRemap};
-use super::{Buffer, HistoryEpoch, ParkedScreen, RowStore};
+use super::{Buffer, HistoryEpoch, ParkedScreen, RowStore, WrapState};
 use crate::image_store::ImageStore;
 use crate::placement_store::PlacementStore;
 
@@ -223,6 +223,8 @@ impl Buffer {
             self.clip_rows_to_width(new_width);
         }
 
+        self.move_cursor_past_pending_wrap();
+
         // Always clamp cursor after size change
         self.clamp_cursor_after_resize();
 
@@ -314,6 +316,10 @@ impl Buffer {
         for (row, entry) in rows.iter_mut().zip(cache.iter_mut()) {
             row.set_max_width(new_width);
             row.truncate_cells_to_width(new_width);
+            // A wrap recorded at a column the screen no longer has is stale.
+            if row.wrap_column().is_some_and(|col| col >= new_width) {
+                row.clear_wrap_column();
+            }
             row.dirty = true;
             *entry = None;
         }
@@ -414,6 +420,9 @@ impl Buffer {
             width: old_width,
             height: old_height,
             cursor: parked.reflow_anchor,
+            // The anchor only places the reflow; it carries no wrap of its
+            // own, so it stands for the cell it is on.
+            wrap_state: WrapState::Settled,
             current_tag: FormatTag::default(),
             // The caller's configured limit, not the compiled-in default: this
             // buffer's `enforce_scrollback_limit` evicts whatever exceeds it,
@@ -537,7 +546,9 @@ impl Buffer {
         self.ensure_decompressed(0..self.rows.len());
 
         let old_cursor_y = self.cursor.pos.y;
-        let old_cursor_x = self.cursor.pos.x;
+        // A cursor holding a pending wrap goes to the column after the last
+        // cell it wrote, wherever the reflow puts that.
+        let old_cursor_x = self.next_write_column();
         let old_base = self.rows.base();
 
         // Take ownership of the old rows
@@ -714,6 +725,10 @@ impl Buffer {
                         };
 
                         new_rows.push(new_row(origin, join, cur_cells));
+                        // The line wrapped here at the new width.
+                        if let Some(wrapped) = new_rows.last_mut() {
+                            wrapped.set_wrap_column(new_width.saturating_sub(1));
+                        }
 
                         cur_cells = Vec::new();
                         col = 0;
@@ -750,6 +765,10 @@ impl Buffer {
                         };
 
                         new_rows.push(new_row(origin, join, cur_cells));
+                        // The line wrapped here at the new width.
+                        if let Some(wrapped) = new_rows.last_mut() {
+                            wrapped.set_wrap_column(new_width.saturating_sub(1));
+                        }
 
                         cur_cells = Vec::new();
                         col = 0;
@@ -864,6 +883,8 @@ impl Buffer {
         } else if self.cursor.pos.x >= self.width {
             self.cursor.pos.x = self.width.saturating_sub(1);
         }
+        // The cursor is on the column after the last cell it wrote, settled.
+        self.settle_wrap();
 
         // 5) Translate every stored row number. Reflow changed the row boundaries, so command blocks and
         //    prompt rows would otherwise point at the wrong rows (or, now that
@@ -899,7 +920,7 @@ impl Buffer {
     /// cap are preserved (this only rewrites row fields and may drop whole
     /// entries; it never reorders). Only marks in the namespace the remap
     /// renumbers are affected.
-    fn record_reflow_remap(&mut self, remap: ReflowRemap) {
+    pub(in crate::buffer) fn record_reflow_remap(&mut self, remap: ReflowRemap) {
         self.prompt_rows.retain_mut(|r| {
             remap.map_start(*r).is_some_and(|new_r| {
                 *r = new_r;
@@ -934,6 +955,96 @@ impl Buffer {
         self.chain_pending_remap(remap);
     }
 
+    /// Record a splice -- `removed` rows taken out of the primary rows at row
+    /// number `at` and `inserted` put in their place, with `old_end` the next
+    /// row number before the splice -- exactly as
+    /// `record_reflow_remap(ReflowRemap::splice(..))` would, but touching only
+    /// what the splice can reach.
+    ///
+    /// A splice leaves every row number below `at` alone, and this runs on
+    /// every line feed at the bottom of a region that adjoins the scrollback,
+    /// so its cost must not grow with the history:
+    ///
+    /// - Prompt marks are kept ascending ([`Self::mark_prompt_row`]), so the
+    ///   ones from `at` on are a suffix found by binary search.
+    /// - Command blocks keep a running maximum of the rows they name
+    ///   ([`CommandBlockLog::remap_rows_from`]), which finds the first block
+    ///   that can reach `at` the same way.
+    /// - Placements are read without allocating, and are only remapped when
+    ///   one can be affected.
+    ///
+    /// Placements here follow their first shown row through the splice. A
+    /// splice that only takes rows out or only puts rows in uses
+    /// [`Self::record_screen_splice_remap`] instead.
+    pub(in crate::buffer) fn record_splice_remap(
+        &mut self,
+        at: RowNumber,
+        removed: usize,
+        inserted: usize,
+        old_end: RowNumber,
+    ) {
+        let remap = ReflowRemap::splice(at, removed, inserted, old_end);
+        self.remap_marks_and_blocks_for_splice(&remap, at);
+
+        if !self.splice_leaves_placements(at) {
+            self.remap_placements(&remap);
+        }
+
+        self.chain_pending_remap(remap);
+    }
+
+    /// Record a splice that only takes rows out (`inserted` is 0) or only puts
+    /// rows in (`removed` is 0): [`Self::record_splice_remap`] for the marks,
+    /// blocks and the remap handed to the GUI, with the placements following
+    /// the screen instead
+    /// ([`Self::remap_placements_by_screen`]). `old_window_start` is the
+    /// number of the window's first row before the splice.
+    pub(in crate::buffer) fn record_screen_splice_remap(
+        &mut self,
+        at: RowNumber,
+        removed: usize,
+        inserted: usize,
+        old_end: RowNumber,
+        old_window_start: RowNumber,
+    ) {
+        let remap = ReflowRemap::splice(at, removed, inserted, old_end);
+        self.remap_marks_and_blocks_for_splice(&remap, at);
+        self.remap_placements_by_screen(at, removed, inserted, old_end, old_window_start);
+        self.chain_pending_remap(remap);
+    }
+
+    /// Translate the prompt marks and command blocks that a splice at `at`
+    /// can reach through `remap`, leaving every one below `at` alone.
+    fn remap_marks_and_blocks_for_splice(&mut self, remap: &ReflowRemap, at: RowNumber) {
+        // A mark below `at` maps to itself, so only the suffix is visited.
+        // The survivors are compacted in place; they stay ascending because
+        // the map is monotone.
+        let first = self.prompt_rows.partition_point(|&row| row < at);
+        let mut write = first;
+        for read in first..self.prompt_rows.len() {
+            if let Some(mapped) = remap.map_start(self.prompt_rows[read]) {
+                self.prompt_rows[write] = mapped;
+                write += 1;
+            }
+        }
+        self.prompt_rows.truncate(write);
+
+        self.command_blocks.remap_rows_from(at, |block| {
+            let Some(new_prompt) = remap.map_start(block.prompt_start_row) else {
+                return BlockRemap::Drop;
+            };
+            block.prompt_start_row = new_prompt;
+            block.command_start_row = block
+                .command_start_row
+                .and_then(|row| remap.map_start_clamped(row));
+            block.output_start_row = block
+                .output_start_row
+                .and_then(|row| remap.map_start_clamped(row));
+            block.end_row = block.end_row.and_then(|row| remap.map_end(row));
+            BlockRemap::Keep
+        });
+    }
+
     /// Remember `remap` for [`Self::take_reflow_remap`], after any already
     /// pending: each stage translates the output of the one before.
     fn chain_pending_remap(&mut self, remap: ReflowRemap) {
@@ -943,18 +1054,22 @@ impl Buffer {
         }
     }
 
-    /// Take the translation produced by every reflow, and every drop of blank
-    /// rows from the bottom of the primary screen, since the last call, or
-    /// `None` if there was none.
+    /// Take the translation produced by every reflow, every drop of blank
+    /// rows from the bottom of the primary screen, and every splice (rows
+    /// removed from or inserted into the middle of the primary rows, by a
+    /// scroll that saves its top lines into the scrollback or by an unscroll)
+    /// since the last call, or `None` if there was none.
     ///
     /// The buffer applies the remap to the row numbers it owns itself (prompt
     /// marks, command blocks, placements). A consumer that keeps row numbers
     /// elsewhere -- the emulator's reflow log, and through it the GUI's
-    /// anchors -- calls this after any operation that may resize (a resize,
-    /// DECCOLM) and translates its own numbers with [`ReflowRemap::map_start`]
-    /// or [`ReflowRemap::follow_cell`]. A number the remap cannot translate
-    /// names a row that is gone: evicted, or dropped from the bottom, whose
-    /// number the next row written takes.
+    /// anchors -- calls this once per batch of input, after the batch has been
+    /// applied (not per operation: a batch of line feeds in such a region
+    /// chains into one remap), and translates its own numbers with
+    /// [`ReflowRemap::map_start`] or [`ReflowRemap::follow_cell`]. A number the
+    /// remap cannot translate names a row that is gone: evicted, removed by a
+    /// splice, or dropped from the bottom, whose number the next row written
+    /// takes.
     pub const fn take_reflow_remap(&mut self) -> Option<ReflowRemap> {
         self.pending_reflow_remap.take()
     }
@@ -1296,13 +1411,21 @@ impl Buffer {
         }
     }
 
+    /// For a resize that does not reflow (the alternate screen, or a change of
+    /// height only): a cursor holding a pending wrap goes to the column after
+    /// the last cell it wrote, as the reflow does. The clamp that follows keeps
+    /// it on the screen and settles the wrap. A reflow has already settled the
+    /// wrap, so for it this does nothing.
+    const fn move_cursor_past_pending_wrap(&mut self) {
+        self.cursor.pos.x = self.next_write_column();
+    }
+
     pub(in crate::buffer) const fn clamp_cursor_after_resize(&mut self) {
         // Clamp Y
         if self.cursor.pos.y >= self.rows.len() {
             self.cursor.pos.y = self.rows.len().saturating_sub(1);
         }
 
-        // Clamp X
         if self.cursor.pos.x >= self.width {
             self.cursor.pos.x = self.width.saturating_sub(1);
         }
@@ -1311,6 +1434,12 @@ impl Buffer {
             self.cursor.pos.x = 0;
             self.cursor.pos.y = 0;
         }
+
+        // A resize always settles a wrap the cursor held: the cursor is on the
+        // reflowed column after the last cell it wrote, clamped to the last
+        // column, so a line the reflow left full is overwritten from its last
+        // column rather than wrapped.
+        self.settle_wrap();
     }
 
     /// Enforce the scrollback row limit, adjusting the caller's `scroll_offset` if
@@ -1546,6 +1675,12 @@ impl Buffer {
             return;
         }
 
+        // An entry that clears does so through xterm's `ClearScreen`, which
+        // resets the wrap flag; one that keeps the contents leaves it.
+        if contents == AlternateContents::Clear {
+            self.settle_wrap();
+        }
+
         let screen_y = self.cursor_screen_pos().y;
 
         let parked = self.parked_alternate.take();
@@ -1676,6 +1811,8 @@ impl Buffer {
             return;
         }
 
+        // xterm's `ClearScreen` resets the wrap flag.
+        self.settle_wrap();
         let blank_tag = self.erase_tag();
         self.rows = Self::blank_alternate_store(
             self.rows.next_number(),

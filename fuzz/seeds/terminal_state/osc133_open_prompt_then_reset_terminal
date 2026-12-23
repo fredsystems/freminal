@@ -1,0 +1,5 @@
+
+earlier
+]133;A;aid=freminal-1P> ]133;B;aid=freminal-1for x in 1 2
+do echo $x
+done

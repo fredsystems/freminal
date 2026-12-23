@@ -7,6 +7,9 @@ summary = "Erases part of the current line: 0 to the end, 1 from the start, or 2
 description = '''
 Erased cells take only the current background colour (BCE). An erase that
 starts or ends inside a wide character clears the whole character.
+
+`CSI 0 K` clears a pending wrap: the next printed character is written at the cursor, with no wrap
+first. `CSI 1 K` and `CSI 2 K` leave it in place, so the next printed character still wraps first.
 '''
 example = 'printf "\e[2K"'
 internal_notes = '''
@@ -18,6 +21,9 @@ A wide glyph cut at the edge of the erase is blanked whole with the erase tag.
 EL 0 from a continuation blanks the head too (xterm `ClearRight`); EL 1 ending
 on a head blanks its continuation (xterm `ClearLeft`). kitty's
 `screen_erase_in_line` agrees.
+
+xterm `ClearRight` (`util.c`, EL 0) calls `ResetWrap`; `ClearLeft` (EL 1) and `ClearLine` (EL 2)
+do not.
 '''
 
 [[reference]]

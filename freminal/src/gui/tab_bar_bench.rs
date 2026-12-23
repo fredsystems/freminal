@@ -37,7 +37,7 @@
 //! A mirror of this seam on a version whose tab bar differs (an older drag,
 //! no overflow) compiles from the same text if these hold on that version:
 //!
-//! * `FreminalGui::show_tab_bar(&self, &mut PerWindowState, &mut egui::Ui)`
+//! * `FreminalGui::show_tab_bar(&self, &mut PerWindowState, &mut egui::Ui, &ProgramStatusLook)`
 //!   exists and is visible from `gui`. What it returns is dropped, so a
 //!   `TabBarAction` and a `TabBarOutput` both work.
 //! * `PerWindowState::dragging_tab` exists and has an `is_some` (an
@@ -81,6 +81,7 @@ use freminal_common::config::Config;
 
 use super::app_impl::window_bench::detached_pane;
 use super::panes::PaneIdGenerator;
+use super::program_status_watch::{ProgramStatusLook, refresh_program_status};
 use super::renderer::WindowPostRenderer;
 use super::tabs::{Tab, TabId};
 use super::terminal::FreminalTerminalWidget;
@@ -132,6 +133,9 @@ pub struct TabBarFixture {
     width: f32,
     /// Where the vertical middle of the bar was in the last frame.
     bar_middle: f32,
+    /// The proof the bar draws its badges from: the window's records were
+    /// loaded once at construction, and the fixture's tabs never publish.
+    status_look: ProgramStatusLook,
 }
 
 impl TabBarFixture {
@@ -189,12 +193,17 @@ impl TabBarFixture {
         }
         // Adding a tab makes it the active one.
         win.tabs.switch_to(0).ok()?;
+        // The bar reads the records the frame's refresh loaded. A frame of the
+        // real window does that before it draws the bar, so the refresh is the
+        // program-status watch's cost and stays out of the timed frame.
+        let status_look = refresh_program_status(&mut win.tabs);
 
         Some(Self {
             gui,
             win,
             width,
             bar_middle: 0.0,
+            status_look,
         })
     }
 
@@ -225,10 +234,11 @@ impl TabBarFixture {
         };
         let gui = &self.gui;
         let win = &mut self.win;
+        let status_look = &self.status_look;
         let mut bar_middle = self.bar_middle;
         let mut full = ctx.run_ui(raw_input, |root_ui| {
             let bar = egui::Panel::top("tab_bar").show(root_ui, |ui| {
-                std::hint::black_box(gui.show_tab_bar(win, ui));
+                std::hint::black_box(gui.show_tab_bar(win, ui, status_look));
             });
             bar_middle = bar.response.rect.center().y;
         });

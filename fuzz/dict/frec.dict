@@ -1,0 +1,18 @@
+# Tokens for the FREC recording parser (frec_parse): the file and footer magic,
+# the format versions, the v3 flags value, the zlib stream headers a block
+# starts with, and `EventPayload` variant names as `MessagePack` carries them.
+"FREC"
+"\x03"
+"\x02"
+"\x01\x00\x00\x00"
+"x\x01"
+"x\x5e"
+"x\x9c"
+"x\xda"
+"PtyOutput"
+"PtyInput"
+"PaneResize"
+"WindowResize"
+"TabCreate"
+"TabClose"
+"PaneSplit"

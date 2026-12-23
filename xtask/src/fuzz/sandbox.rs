@@ -76,11 +76,17 @@ pub(super) fn ensure_inputs_visible(sandbox: Sandbox, inputs: &[&Path]) -> Resul
 /// tmpfs mounts over `/tmp` and `/dev/shm` (see [`Sandbox`] for why). The
 /// `writable` directories are bound read-write **after** the tmpfs mounts so
 /// they are not masked by them. All paths must be absolute.
+///
+/// `argv0` is the `argv[0]` the binary should see instead of its own path.
+/// Under bubblewrap it becomes `--argv0`; for [`Sandbox::None`] the cmdline
+/// cannot express it (it is set on the spawned process instead), so it is
+/// ignored there.
 pub(super) fn sandboxed_argv(
     sandbox: Sandbox,
     binary: &Path,
     args: &[OsString],
     writable: &[PathBuf],
+    argv0: Option<&Path>,
 ) -> Result<Vec<OsString>> {
     ensure!(
         binary.is_absolute(),
@@ -106,13 +112,18 @@ pub(super) fn sandboxed_argv(
                     dir.display()
                 );
             }
-            Ok(bwrap_argv(binary, args, writable))
+            Ok(bwrap_argv(binary, args, writable, argv0))
         }
     }
 }
 
 /// The bubblewrap cmdline; see [`sandboxed_argv`].
-fn bwrap_argv(binary: &Path, args: &[OsString], writable: &[PathBuf]) -> Vec<OsString> {
+fn bwrap_argv(
+    binary: &Path,
+    args: &[OsString],
+    writable: &[PathBuf],
+    argv0: Option<&Path>,
+) -> Vec<OsString> {
     let mut cmdline: Vec<OsString> = [
         "bwrap",
         "--ro-bind",
@@ -140,10 +151,16 @@ fn bwrap_argv(binary: &Path, args: &[OsString], writable: &[PathBuf]) -> Vec<OsS
     // and fork-mode logs there.
     cmdline.extend(["--setenv", "TMPDIR", "/tmp"].iter().map(OsString::from));
     cmdline.extend(
-        ["--unshare-all", "--die-with-parent", "--new-session", "--"]
+        ["--unshare-all", "--die-with-parent", "--new-session"]
             .iter()
             .map(OsString::from),
     );
+    // bubblewrap's own option, so it comes before the `--` that ends them.
+    if let Some(argv0) = argv0 {
+        cmdline.push(OsString::from("--argv0"));
+        cmdline.push(argv0.as_os_str().to_owned());
+    }
+    cmdline.push(OsString::from("--"));
     cmdline.push(binary.as_os_str().to_owned());
     cmdline.extend(args.iter().cloned());
     cmdline
@@ -163,6 +180,7 @@ mod tests {
             Path::new("/repo/fuzz/target/t/release/x"),
             &os(&["/c", "-runs=1"]),
             &[PathBuf::from("/w1"), PathBuf::from("/w2")],
+            None,
         );
         let expected = os(&[
             "bwrap",
@@ -197,6 +215,30 @@ mod tests {
         assert_eq!(cmdline, expected);
     }
 
+    #[test]
+    fn bwrap_argv_puts_argv0_among_bwrap_options_before_the_separator() {
+        let cmdline = bwrap_argv(
+            Path::new("/repo/x"),
+            &os(&["-fork=2"]),
+            &[],
+            Some(Path::new("/nix/xtask")),
+        );
+        let start = cmdline.len() - 6;
+        assert_eq!(
+            cmdline[start..],
+            os(&[
+                "--new-session",
+                "--argv0",
+                "/nix/xtask",
+                "--",
+                "/repo/x",
+                "-fork=2"
+            ])
+        );
+        let without = bwrap_argv(Path::new("/repo/x"), &[], &[], None);
+        assert!(!without.contains(&OsString::from("--argv0")));
+    }
+
     #[cfg(target_os = "linux")]
     #[test]
     fn sandboxed_argv_bwrap_matches_bwrap_argv_on_linux() {
@@ -204,8 +246,8 @@ mod tests {
         let args = os(&["a"]);
         let writable = [PathBuf::from("/w")];
         assert_eq!(
-            sandboxed_argv(Sandbox::Bwrap, binary, &args, &writable).unwrap(),
-            bwrap_argv(binary, &args, &writable)
+            sandboxed_argv(Sandbox::Bwrap, binary, &args, &writable, None).unwrap(),
+            bwrap_argv(binary, &args, &writable, None)
         );
     }
 
@@ -218,15 +260,21 @@ mod tests {
     #[cfg(not(target_os = "linux"))]
     #[test]
     fn sandboxed_argv_bwrap_errors_off_linux() {
-        let err = sandboxed_argv(Sandbox::Bwrap, &absolute("repo/x"), &[], &[]).unwrap_err();
+        let err = sandboxed_argv(Sandbox::Bwrap, &absolute("repo/x"), &[], &[], None).unwrap_err();
         assert!(err.to_string().contains("Linux-only"));
     }
 
     #[test]
     fn sandboxed_argv_none_is_binary_plus_args() {
         let binary = absolute("repo/x");
-        let cmdline =
-            sandboxed_argv(Sandbox::None, &binary, &os(&["-runs=1"]), &[absolute("w")]).unwrap();
+        let cmdline = sandboxed_argv(
+            Sandbox::None,
+            &binary,
+            &os(&["-runs=1"]),
+            &[absolute("w")],
+            Some(Path::new("/x/xtask")),
+        )
+        .unwrap();
         assert_eq!(
             cmdline,
             vec![binary.into_os_string(), std::ffi::OsString::from("-runs=1")]
@@ -235,13 +283,14 @@ mod tests {
 
     #[test]
     fn sandboxed_argv_rejects_relative_paths() {
-        assert!(sandboxed_argv(Sandbox::None, Path::new("x"), &[], &[]).is_err());
+        assert!(sandboxed_argv(Sandbox::None, Path::new("x"), &[], &[], None).is_err());
         #[cfg(target_os = "linux")]
         assert!(sandboxed_argv(
             Sandbox::Bwrap,
             Path::new("/x"),
             &[],
-            &[PathBuf::from("relative")]
+            &[PathBuf::from("relative")],
+            None
         )
         .is_err());
     }

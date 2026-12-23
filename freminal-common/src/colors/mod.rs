@@ -7,11 +7,14 @@
 //!
 //! - [`TerminalColor`] (this module): the colour a cell asks for.
 //! - `palette`: the default 256-colour table and the OSC 4 override table.
-//! - `dynamic`: the OSC 10/11/12/17/19 dynamic-colour slots and overrides.
+//! - `dynamic`: the dynamic-colour slots (OSC 10/11/12/17/19, kitty OSC 21) and their settings.
+//! - `cell_relative`: [`CellRelativeColor`], a colour that may come from its cell.
 //! - `resolved`: [`ResolvedColors`], everything folded into plain RGB.
 //! - `spec`: parsing of xterm colour specifications.
 //! - `x11_names` / `wide_gamut`: named-colour and wide-gamut spec support.
 
+mod cell_relative;
+mod cursor_colors;
 mod dynamic;
 mod palette;
 mod resolved;
@@ -19,10 +22,12 @@ mod spec;
 mod wide_gamut;
 mod x11_names;
 
-pub use dynamic::{DynamicColorOverrides, DynamicColorSlot};
+pub use cell_relative::CellRelativeColor;
+pub use cursor_colors::CursorColors;
+pub use dynamic::{ColorSetting, DynamicColorOverrides, DynamicColorSlot};
 pub use palette::{ColorPalette, PALETTE_SIZE, default_palette_rgb};
-pub use resolved::ResolvedColors;
-pub use spec::{ColorSpecError, parse_color_spec};
+pub use resolved::{DynamicContent, ResolvedColors};
+pub use spec::{ColorSpecError, parse_color_spec, parse_color_spec_ignoring_alpha};
 
 use crate::themes::ThemePalette;
 use std::fmt;
