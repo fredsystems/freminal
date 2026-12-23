@@ -13,6 +13,8 @@ with DECLRMM off or the margins at the full width, whole lines scroll: each line
 double-width setting, its wrapped-line continuation and the images on it, and the vacated lines
 take default attributes (no BCE, matching kitty). On a one-row screen the scroll clears the only
 row (just the cells between the margins when they are narrower than the screen).
+
+Leaves a pending wrap in place: the next printed character still wraps first.
 '''
 example = 'printf "\e[2S"'
 internal_notes = '''
@@ -39,6 +41,8 @@ cells move. xterm's `scrollInMargins` repair loop (util.c) walks the rows `amoun
 every row of the region, the source rows plus up to `amount` rows outside it, so a row that only
 receives cells can keep a split character; freminal clears straddlers on every row of the region
 and on no row outside it.
+
+xterm `xtermScroll` (`util.c`) saves the flag and restores it after scrolling.
 '''
 
 [[reference]]

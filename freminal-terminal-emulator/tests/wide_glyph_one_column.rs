@@ -87,9 +87,10 @@ fn wide_glyph_terminates_on_the_alternate_screen() {
 
 #[test]
 fn wide_glyph_terminates_on_a_double_width_row() {
-    // `ESC # 6` makes the row double-width: a 3-column terminal offers a
-    // span of one cell there, narrower than the glyph.
-    let mut emulator = headless(3, 4);
+    // `ESC # 6` makes the row double-width: a 2-column terminal offers a
+    // span of one cell there (xterm `LineMaxCol` is `(2 - 1) / 2`), narrower
+    // than the glyph.
+    let mut emulator = headless(2, 4);
     emulator.handle_incoming_data(format!("\x1b#6{WIDE}a").as_bytes());
 
     assert_eq!(screen(&emulator)[0], "a");

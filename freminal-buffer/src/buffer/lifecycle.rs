@@ -29,7 +29,7 @@ use crate::{
 use super::command_block_log::CommandBlockLog;
 #[cfg(debug_assertions)]
 use crate::buffer::ParkedScreen;
-use crate::buffer::{Buffer, CommandBlocksGeneration, RowStore};
+use crate::buffer::{Buffer, CommandBlocksGeneration, RowStore, WrapState};
 #[cfg(debug_assertions)]
 use conv2::ValueFrom;
 
@@ -60,6 +60,7 @@ impl Buffer {
             width,
             height,
             cursor: CursorState::default(),
+            wrap_state: WrapState::Settled,
             current_tag: FormatTag::default(),
             // Compiled-in fallback used when no config value is supplied; kept
             // in sync with `ScrollbackConfig::default` (both were raised
@@ -161,6 +162,7 @@ impl Buffer {
         self.blocks.clear();
         self.next_block_id = 0;
         self.cursor = CursorState::default();
+        self.settle_wrap();
         self.current_tag = FormatTag::default();
         self.kind = BufferType::Primary;
         self.parked_primary = None;
@@ -693,7 +695,7 @@ impl Buffer {
             );
         } else {
             debug_assert!(
-                self.cursor.pos.x <= self.width,
+                self.cursor.pos.x < self.width,
                 "cursor.pos.x {} out of bounds for width {}",
                 self.cursor.pos.x,
                 self.width
@@ -843,9 +845,11 @@ impl Buffer {
                     parked.rows.len()
                 );
             }
+            // As for the active cursor: inside the width, or on column 0 of a
+            // zero-width buffer.
             debug_assert!(
-                parked.reflow_anchor.pos.x <= self.width,
-                "parked {name} reflow_anchor.x {} > width {}",
+                parked.reflow_anchor.pos.x < self.width.max(1),
+                "parked {name} reflow_anchor.x {} >= width {}",
                 parked.reflow_anchor.pos.x,
                 self.width
             );

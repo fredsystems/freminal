@@ -12,7 +12,9 @@ from a pending wrap it only clears the wrap."""
 internal_notes = """`Buffer::cursor_back`, mirroring xterm's `CursorBack`
 (Task 148.4, Task 175). Interacts with the `dec-mode-45` / `dec-mode-1045`
 entries, which say which rows qualify for the wrap and where the cursor
-lands."""
+lands.
+
+xterm `CursorBack` (`cursor.c`) calls `ResetWrap`."""
 
 [[reference]]
 source = "ecma-48"

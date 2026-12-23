@@ -7,6 +7,8 @@ status = "done"
 summary = "Lets Backspace and cursor-left wrap to the end of the previous line unconditionally."
 description = """
 Independent of `?45`. Only takes effect while DECAWM (`?7`) is also set, as xterm.
+
+From a pending wrap the cursor is on the last column and the first move only clears the wrap.
 """
 internal_notes = """
 Applies to BS, CUB and VT52 `ESC D`, which share one routine (Task 175). At the left margin the

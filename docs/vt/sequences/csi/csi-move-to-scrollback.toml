@@ -7,6 +7,8 @@ description = '''
 This is a kitty extension of ED (Erase in Display, `CSI Ps J`). On the primary screen the whole visible screen is pushed into the scrollback, as if the lines had scrolled off the top, whatever the top and bottom or left and right margins are. Command blocks on those lines move with them, and so do images wholly on the screen; an image that reaches below the last line of the screen is dropped, as `CSI 2 J` drops it. The oldest scrollback lines are dropped if the scrollback is full. The screen is then blank, with the current background colour, and the cursor stays where it was.
 
 The alternate screen has no scrollback, so there `CSI 22 J` is exactly `CSI 2 J`. The scroll position of the view is not changed. On either screen it also removes every extra cursor set with the multiple-cursors protocol, as `CSI 2 J` does.
+
+Like `CSI 2 J`, it clears a pending wrap.
 '''
 example = 'printf "\e[22J"'
 internal_notes = '''

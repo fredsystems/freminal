@@ -12,10 +12,13 @@
 # a target's exec/s or reach (compare `cov` / `ft` growth over the last
 # quarter of each target's run).
 #
-# The total is 90 minutes. A new target takes its minutes from a plateaued or
+# The total is 93 minutes. A new target takes its minutes from a plateaued or
 # low-risk one so the total stays put; the 99-minute plan before the kitty
 # clipboard session target was already over it, and that target had no entry
-# (so it ran the 10-minute default).
+# (so it ran the 10-minute default). The parser target's three extra minutes
+# when it started running two parsers per input were added rather than taken:
+# no other entry was plateaued with minutes to spare, and 93 minutes plus the
+# job's overhead allowance stays far inside its time limit.
 
 # Sits on the trust boundary (terminal output), grew every night, gained 1,030
 # edges on the first night with the newest code, and is the slowest per input.
@@ -64,9 +67,15 @@ kitty_clipboard_parse 1
 rsync_delta 2
 # Parser size caps through a short spec; each input can take a second or two.
 string_caps 2
+# Runs the bulk parser and the per-byte reference parser on every input and
+# compares them, so it manages about 420 to 470 inputs/s (about 1,150 when it
+# ran one parser). One minute used to run about 69,000 inputs; the same count
+# now takes about 2.7 minutes, and the bulk path is new code that has had no
+# nightly time, so it gets four minutes (about 100,000 to 113,000 inputs).
+# Retune once its coverage plateaus again.
+ansi_parser 4
 # Plateaued: no new coverage over seven nightly runs. Their gains will come
 # from dictionaries and seeds, not from time.
-ansi_parser 1
 sixel_parse 1
 osc99_parse 1
 base64 1
