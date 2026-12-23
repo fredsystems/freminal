@@ -574,20 +574,21 @@ impl TabBarSample {
     /// A higher urgency wins across panes; at equal urgency the tab's active
     /// pane wins, then the first pane in tree order. The `updated` values of
     /// different panes are not compared, because each is a clock of its own
-    /// terminal. A zoomed tab considers every pane too. If the tree cannot be
-    /// walked only the active pane is considered.
+    /// terminal. A zoomed tab considers every pane too.
     #[must_use]
     pub fn program_status_of(tab: &Tab) -> Option<ProgramStatusBadge> {
         // The badge alone: nothing is held across panes but the leading
         // badge, so no snapshot is cloned and no record is scanned twice.
-        Self::lead_across_panes(tab, |pane, held| {
-            let badge = shown_badge(
-                &pane.arc_swap.load().program_status,
-                pane.view_state.program_status_ack,
-            )?;
-            held.is_none_or(|held| badge.outranks(*held))
-                .then_some(badge)
-        })
+        Self::lead_across_panes(
+            tab,
+            |pane| {
+                shown_badge(
+                    &pane.arc_swap.load().program_status,
+                    pane.view_state.program_status_ack,
+                )
+            },
+            |badge| *badge,
+        )
     }
 
     /// The tooltip text for the badge [`Self::program_status_of`] gives `tab`,
@@ -602,48 +603,51 @@ impl TabBarSample {
         tab: &Tab,
         read: impl FnOnce(ProgramStatusBadge, &ProgramStatusEntry) -> R,
     ) -> Option<R> {
-        // The snapshot a pane's badge was decided from is kept only while the
-        // pane leads, so the entry handed to `read` comes from the very
-        // snapshot that decided the winner. A pane that does not lead costs
-        // one guarded load and nothing is allocated for it.
-        let (_, ack, snapshot) = Self::lead_across_panes(tab, |pane, held| {
-            let ack = pane.view_state.program_status_ack;
-            let snapshot = pane.arc_swap.load();
-            let badge = shown_badge(&snapshot.program_status, ack)?;
-            held.is_none_or(
-                |(held, _, _): &(ProgramStatusBadge, ProgramStatusAck, Arc<TerminalSnapshot>)| {
-                    badge.outranks(*held)
-                },
-            )
-            .then(|| (badge, ack, arc_swap::Guard::into_inner(snapshot)))
-        })?;
+        // Each pane showing a badge hands over the snapshot its badge was
+        // decided from, so the entry given to `read` comes from the very
+        // snapshot that decided the winner. A pane showing nothing costs one
+        // guarded load; a pane that loses gives its snapshot back at once.
+        // This path runs for a tooltip or a menu, not on every frame.
+        let (_, ack, snapshot) = Self::lead_across_panes(
+            tab,
+            |pane| {
+                let ack = pane.view_state.program_status_ack;
+                let snapshot = pane.arc_swap.load();
+                let badge = shown_badge(&snapshot.program_status, ack)?;
+                Some((badge, ack, arc_swap::Guard::into_inner(snapshot)))
+            },
+            |(badge, _, _): &(ProgramStatusBadge, ProgramStatusAck, Arc<TerminalSnapshot>)| *badge,
+        )?;
         // The badge is taken from the held snapshot, so it always describes
         // the entry handed to `read`, even if the pane published since.
         let (badge, entry) = badge_for(&snapshot.program_status, ack)?;
         Some(read(badge, entry))
     }
 
-    /// Walk the panes of `tab` in priority order, the active pane first and
-    /// then the rest in tree order, so that a strict comparison gives ties to
-    /// the earlier. `take_lead` is shown each pane and what leads so far, and
-    /// returns the new leader when the pane takes the lead. A tree that cannot
-    /// be walked leaves the active pane alone.
+    /// The leading candidate across the panes of `tab`, in one walk of the
+    /// tree in tree order. `candidate` gives a pane's candidate, `None` when
+    /// it shows nothing, and `badge_of` the badge a candidate ranks by.
+    ///
+    /// A candidate takes the lead when its badge outranks the leader's. At
+    /// equal urgency the tab's active pane takes the lead wherever it sits,
+    /// and otherwise the earlier pane keeps it. A tree that cannot be walked
+    /// has no panes, so it gives `None`.
     fn lead_across_panes<T>(
         tab: &Tab,
-        mut take_lead: impl FnMut(&Pane, Option<&T>) -> Option<T>,
+        mut candidate: impl FnMut(&Pane) -> Option<T>,
+        badge_of: impl Fn(&T) -> ProgramStatusBadge,
     ) -> Option<T> {
         let mut best: Option<T> = None;
-        let mut consider = |pane: &Pane| {
-            if let Some(leader) = take_lead(pane, best.as_ref()) {
-                best = Some(leader);
-            }
-        };
-        if let Some(pane) = tab.active_pane() {
-            consider(pane);
-        }
         let _ = tab.pane_tree.try_for_each_pane(|pane| {
-            if pane.id != tab.active_pane {
-                consider(pane);
+            if let Some(next) = candidate(pane) {
+                let takes_lead = best.as_ref().is_none_or(|held| {
+                    let (next_badge, held_badge) = (badge_of(&next), badge_of(held));
+                    next_badge.outranks(held_badge)
+                        || (pane.id == tab.active_pane && !held_badge.outranks(next_badge))
+                });
+                if takes_lead {
+                    best = Some(next);
+                }
             }
             ControlFlow::<()>::Continue(())
         });

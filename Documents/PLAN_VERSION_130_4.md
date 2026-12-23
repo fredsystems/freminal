@@ -5128,6 +5128,21 @@ Findings from the final whole-branch review (F) of `765bcc82..27ccbff6`, all fix
 - **201.C20 (F-N4).** Half of the evicting flood bench's iterations were front insertions,
   which the emulator never does. Every iteration is now a forward eviction.
 
+- **201.C21 (orchestrator's callgrind gate; partly fixed, the rest goes to the maintainer).**
+  - **Finding:** `damage_decision/stage_chrome_steady_frame` went from 1,911 to 2,473 Ir
+    (+29%) against `main` `846b31a1`. The fixture is 4 tabs, with 3 panes in the active tab.
+    `TabBarSample::still_shows` compares every tab's badge on every frame.
+  - **Fixed:** the badge walk looked up the active pane (a tree search), then walked the tree.
+    It is now one tree-order walk in which the active pane wins ties. Result: 2,240 Ir (+17%).
+  - **The remainder is the ruled behaviour itself (R201.11):** one snapshot load and an
+    empty-list scan for each pane that is not active, about 120 Ir each, the same per-pane cost
+    as before. Base checked 4 panes and the badge now checks 6. Nothing is allocated.
+  - **To get within 2%,** steady frames would have to stop reading the snapshots of panes that
+    are not active. The program-status drain already loads every pane each frame, earlier in
+    the same frame. The badge could read the records the pane's watch last saw instead of
+    loading again. That ties the badge to the drain having run, so it is a design choice for
+    the maintainer, not a lane fix.
+
 **Fuzzing decision (confirmed at 201.4).** No parser, emulator or snapshot change. The tracker
 is GUI-only and reads already-capped snapshot data, and no fuzz target reaches the GUI, so
 there is no target change. The tracker gets exhaustive hermetic unit tests instead.
