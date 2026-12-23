@@ -1073,8 +1073,8 @@ branch: it is activated in its own session, against the code as it then exists.
 ### 180 — Activation (2026-12-22)
 
 Activated on branch `task-180/tab-groups`, cut from Task 215's branch (215 → 214 → 201 → 202,
-none merged yet). Status: **questions open, nothing implemented.** The draft decomposition
-below is rewritten once Q180.1–Q180.15 are ruled.
+none merged yet). Status: **rulings recorded (R180.n); the independent subtasks run first.** R180.1, R180.14
+and R180.15 are with the maintainer.
 
 #### 180 — Survey: the code as it is
 
@@ -1377,31 +1377,6 @@ Each question below gives the options, a recommendation, and the reason for it.
   property test over random operation sequences.
 - **Colour line.** On a bottom bar the group's colour line is still drawn below the tabs.
 
-#### 180 — Draft decomposition (rewritten after the rulings)
-
-Types come first, then state and persistence, then behaviour, then rendering, then docs and
-fuzzing. Every subtask touching the bar runs the `tab_bar` bench gate (5%) before the next one
-starts.
-
-| #      | Subtask                                                                                                             |
-| ------ | ------------------------------------------------------------------------------------------------------------------- |
-| 180.0  | Benchmark baseline before any change (below), and a measurement of today's bar and tab heights under both profiles  |
-| 180.1  | Types: `TabGroupColor` (common), plus `TabGroupId`, `TabGroup` and `GroupCollapse`; `Tab.group`; unit tests         |
-| 180.2  | Group model operations in `tab_groups.rs`, wired into `TabManager`, with the contiguity property test               |
-| 180.3  | Layout format (Q180.14): types, `validate`, save and apply, tests, `layout_toml` seeds and dictionary               |
-| 180.4  | Colour resolver (Q180.3): `TabGroupColor` → `Color32` per palette with the contrast floor; tests over every theme   |
-| 180.5  | `TabBarSample` gains membership, groups and collapse state, plus the collapsed-chip attention; damage tests         |
-| 180.6  | `layout_tab_strip` over chips and tabs, collapse before overflow (Q180.8); pure tests and live-egui guards          |
-| 180.7  | Behaviour: collapse rules, active-tab moves, expand on activate, Next/Prev skipping (Q180.5–Q180.7, Q180.13)        |
-| 180.8  | Context menus and the group editor popup (Q180.12), with overlay and focus registration and `TabBarAction` variants |
-| 180.9  | `KeyAction`s (Q180.11): variants, parse and label tables, dispatch, menu entries, `config_example.toml`             |
-| 180.10 | Drag: tab join and leave rules and chip drag of a whole group (Q180.9); drag tests                                  |
-| 180.11 | Rendering: pill geometry and the shorter bar for `Modern` (Q180.1, Q180.2); chips and colour lines on both profiles |
-| 180.12 | Overflow dropdown grouped (Q180.8); `tab_bar` bench gains `groups/12` and `overflow_groups/40`                      |
-| 180.13 | `chrome_gallery` draws the real tab frame and a chip under both profiles                                            |
-| 180.14 | Docs: `docs/layouts.md` group keys; a tabs page or section (Q180.15); `LAYOUT_FORMAT.md`; changelog; site data      |
-| 180.15 | `DESIGN_DECISIONS.md` entry, the final bench gate, and the final review                                             |
-
 - **Q180.15 — Where the user docs go.**
   - **Recommendation:** a new user page `docs/tabs.md` covering tabs, groups, collapse,
     dragging and the tab keybindings. No user page covers tabs today.
@@ -1409,20 +1384,293 @@ starts.
     the config file.
   - **Ruling needed:** a new markdown file needs your approval (`no-summary-documents`).
 
-**180.0 bench IDs.** These are captured on this branch before any change, with the machine
-quiet, and the 5% gate is read against them:
+#### 180 — Rulings (orchestrator, 2026-12-22)
 
-- `tab_bar/few_tabs/4`, `tab_bar/overflow/40`, `tab_bar/long_titles/8` and
-  `tab_bar/mid_drag/8` (`freminal/benches/tab_bar_bench.rs`);
-- `damage_decision/stage_chrome_steady_frame` (`render_loop_bench.rs`), because
-  `TabBarSample` grows;
-- `build_visuals` (`render_loop_bench.rs`), in case the profile's spacing changes;
-- `chrome/construct_4tabs_3borders` and `chrome/tessellate` (`chrome_cost_bench.rs`), as a
-  control.
+- **R180.1 (Q180.1) — pending with the maintainer.** Whether the pill look replaces the `Modern`
+  profile's tab bar. Nothing pill-shaped lands until it is ruled (180.13).
+- **R180.2 (Q180.2) — as recommended.** 180.0 measures the exact height reduction, and it is
+  reported to the orchestrator before 180.13 lands.
+- **R180.3 (Q180.3) — as recommended,** plus a test that checks the 3:1 floor against every
+  bundled theme.
+- **R180.4 (Q180.4) — as recommended:** no custom colour.
+- **R180.5 – R180.9 (Q180.5 – Q180.9) — as recommended.**
+- **R180.10 (Q180.10).** Groups are per window. Moving tabs and groups between windows is
+  `FUTURE_PLANS.md` B.63. "Reopen closed groups" is not recorded.
+- **R180.11 (Q180.11) — as recommended:** three unbound `KeyAction`s.
+- **R180.12 (Q180.12) — as recommended, including Close Group.** Close Group asks for one
+  confirmation through the existing close guard. The group-name field follows
+  `freminal-modal-input-suppression`.
+- **R180.13 (Q180.13) — as recommended.**
+- **R180.14 (Q180.14) — pending with the maintainer.** Nothing in the layout format changes
+  until it is ruled (180.14).
+- **R180.15 (Q180.15) — pending with the maintainer.** No new docs page until it is ruled
+  (180.15).
+- **R180.16.** The task-lead decisions above are accepted: the module and type placement, the
+  `GroupCollapse` enum, and no new fuzz target.
 
-The new IDs `tab_bar/groups/12` (three groups, one collapsed) and `tab_bar/overflow_groups/40`
-cannot exist before the types do. Their baseline is the commit that adds them, and they are
-gated from then on.
+**Execution order (orchestrator).** Everything that does not depend on R180.1, R180.14 or
+R180.15 runs first, and group chips and colours are drawn with today's tab shapes. Pill geometry
+(180.13), layout persistence (180.14) and the docs page (180.15) are separate later subtasks, so
+the answers slot in without rework.
+
+#### 180 — Task-lead decisions made while decomposing
+
+- **The active tab is never inside a collapsed group.** This is a `TabManager` invariant. Every
+  operation that changes the active tab or a collapse state restores it, by expanding the group
+  or moving the active tab, and the property test checks it.
+- **An empty group is deleted** in the same operation that empties it.
+- **When the group holds every tab in the window,** Close Group is disabled, as collapse is
+  (R180.5). Closing every tab would otherwise mean closing the window from a group menu.
+- **Adding a tab to a collapsed group expands the group.**
+- **Removing a tab from its group.** A tab at either edge of its group's run stays where it is.
+  A tab from the middle moves to just after the run (as Chromium does), so the group stays
+  contiguous.
+- **"Add Tab to New Group" on a grouped tab** first removes the tab from its group, by that same
+  rule.
+- **New groups are expanded.** A new group takes the colour used least by the window's groups;
+  ties go to the earliest colour in `TabGroupColor::ALL`, which lists red, green, yellow, blue,
+  magenta, cyan, grey, orange.
+- **The group editor.** The name is committed on Enter or when the editor closes. Escape restores
+  the name the editor opened with. A colour swatch applies at once.
+- **Chips.**
+  - An unnamed group's chip is a coloured dot.
+  - A collapsed chip adds the tab count and the strongest attention badge (R180.7).
+  - A chip is between `CHIP_MIN_WIDTH` (24 pt) and `TAB_MIN_WIDTH` wide.
+  - The 2 pt colour line runs below the chip and the group's tabs, on a top or a bottom bar
+    alike.
+
+#### 180 — Decomposition
+
+Every subtask that touches the bar runs the `tab_bar` bench gate (5%, `freminal-bench-table`)
+before the next one starts. The verification suite for every code subtask is:
+
+- `cargo xtask test`
+- `cargo clippy --workspace --all-targets --all-features -- -D warnings`
+- `cargo machete`
+
+Each is run as `cd /home/fred/GitHub/freminal-180 && nix develop . --command …`.
+
+| #      | Subtask                                                                         | Status      |
+| ------ | ------------------------------------------------------------------------------- | ----------- |
+| 180.0  | Bench baseline and bar-height measurement under both profiles                   | Not started |
+| 180.1  | Types: `TabGroupColor`, `TabGroupId`, `TabGroup`, `GroupCollapse`, `Tab::group` | Not started |
+| 180.2  | Group operations on `TabManager`, pure helpers, property tests                  | Not started |
+| 180.3  | Colour resolver and the every-theme contrast test                               | Not started |
+| 180.4  | `TabBarSample` samples membership and groups                                    | Not started |
+| 180.5  | `layout_tab_strip` over chips and tabs                                          | Not started |
+| 180.6  | Chips and colour lines drawn with today's tab shapes; collapsed chips           | Not started |
+| 180.7  | `TabBarAction` group variants, dispatch, Close Group through the guard          | Not started |
+| 180.8  | Tab context-menu entries and the group editor popup                             | Not started |
+| 180.9  | Three unbound `KeyAction`s                                                      | Not started |
+| 180.10 | Drag: a tab joins and leaves groups across chips                                | Not started |
+| 180.11 | Drag: a chip carries its whole group                                            | Not started |
+| 180.12 | Grouped overflow dropdown; `tab_bar` bench gains group IDs                      | Not started |
+| 180.13 | Pill geometry and shorter `Modern` bar; `chrome_gallery` (waits on R180.1)      | Blocked     |
+| 180.14 | Groups in saved layouts; `layout_toml` seeds (waits on R180.14)                 | Blocked     |
+| 180.15 | Docs, `LAYOUT_FORMAT.md`, changelog, site data (page waits on R180.15)          | Blocked     |
+| 180.16 | `DESIGN_DECISIONS.md`, final bench gate, final review                           | Not started |
+
+- **180.0 — Baseline and measurement.**
+  - Capture these bench IDs before any change, with the machine quiet:
+    - `tab_bar/{few_tabs/4, overflow/40, long_titles/8, mid_drag/8}`;
+    - `damage_decision/stage_chrome_steady_frame`;
+    - `build_visuals`;
+    - `chrome/{construct_4tabs_3borders, tessellate}`.
+  - Measure the tab-bar panel height and a tab's height under `Modern` and `Retro`, with a
+    temporary live-egui test that is not committed. Record the numbers here, and report them for
+    R180.2.
+  - Nothing else is committed.
+- **180.1 — Types.**
+  - Scope: new `freminal-common/src/tab_group.rs`, `freminal-common/src/lib.rs`, new
+    `freminal/src/gui/tab_groups.rs`, `freminal/src/gui/mod.rs`, `freminal/src/gui/tabs.rs`.
+  - `TabGroupColor` has the variants `Red`, `Green`, `Yellow`, `Blue`, `Magenta`, `Cyan`, `Grey`
+    and `Orange`. It derives `Debug, Clone, Copy, PartialEq, Eq, Hash, Default` (`Grey`), has
+    serde lowercase, and carries `ALL: [Self; 8]` in that order. Every variant has a doc
+    comment.
+  - In `tab_groups.rs`:
+    - `TabGroupId(u64)`, shaped like `TabId`;
+    - `GroupCollapse { Expanded, Collapsed }`, with `Default` `Expanded`;
+    - `TabGroup { id, name: Option<String>, color: TabGroupColor, collapse: GroupCollapse }`.
+  - `Tab` gains `pub group: Option<TabGroupId>`, which defaults to `None` in `Tab::new` and is
+    shown in `Debug`.
+  - Unit tests for defaults and the serde round trip of every colour.
+- **180.2 — Group operations.**
+  - Scope: `tabs.rs`, `tab_groups.rs`, and the dispatch sites in `freminal/src/gui/actions.rs`
+    that call `next_tab`, `prev_tab`, `move_active_left`, `move_active_right` and `switch_to`.
+    Those sites change only to call `settle_tab_switch` when an operation changes the active tab.
+  - `TabManager` gains `groups: Vec<TabGroup>` and `next_group_id`, plus:
+    - `groups()` and `group(id)`;
+    - `create_group_from_tab(index) -> Result<TabGroupId, TabError>`;
+    - `add_tab_to_group(index, id)` and `remove_tab_from_group(index)`;
+    - `ungroup(id)`, `set_group_name(id, Option<String>)` and `set_group_color(id, color)`;
+    - `set_group_collapse(id, GroupCollapse) -> Result<(), TabError>`, which fails with a new
+      `TabError::NoTabOutsideGroup` when collapsing would leave no visible tab;
+    - `toggle_group_collapse(id)`;
+    - `add_tab_to_group_end(tab, id)`, the "New Tab in Group" path, which appends at the end of
+      the group's run and activates the tab;
+    - `group_tab_indices(id) -> Range<usize>`.
+  - Existing methods take on the rulings:
+    - `switch_to` expands the target's group;
+    - `next_tab` and `prev_tab` skip tabs of collapsed groups (R180.6);
+    - `close_tab` deletes a group it empties and keeps the invariant;
+    - `move_tab` applies R180.9's drop membership rule:
+      - both new neighbours are in group G → join G;
+      - otherwise the tab keeps its own group if a neighbour is in it;
+      - otherwise the tab is ungrouped.
+    - `move_active_left` and `move_active_right` apply R180.9's keyboard rule. At its group's
+      edge a tab first leaves the group. An ungrouped tab next to a group first joins it. A tab
+      alone in its group jumps over a neighbouring group's whole run.
+  - The decision logic lives in `tab_groups.rs` as pure functions over `&[Option<TabGroupId>]`
+    (`is_contiguous`, `drop_membership`, `keyboard_step`).
+  - Tests:
+    - unit tests for every operation and error;
+    - a property test that runs random operation sequences and checks, after every step:
+      - every group's members are contiguous;
+      - no group is empty;
+      - the active tab is not in a collapsed group;
+      - ids are unique.
+    - The property test uses a seeded deterministic generator, as other repo property tests
+      do; no new dependency.
+- **180.3 — Colour resolver.**
+  - Scope: new `freminal/src/gui/tab_group_colors.rs`, `freminal/src/gui/mod.rs`.
+  - `resolve_group_color(color, palette) -> GroupColors { fill: Color32, on_fill: Color32 }`
+    applies R180.3:
+    - the ANSI slot mapping;
+    - orange as the OKLab midpoint of the resolved red and yellow;
+    - the bright slot when contrast against the resolved `chrome_surface` is below 3:1;
+    - `on_fill` is whichever of `background` and `foreground` has more contrast.
+  - Tests:
+    - the mapping;
+    - the bright fallback;
+    - **every theme in `ALL_THEMES` × every colour**: `fill` against `chrome_surface` ≥ 3:1, or
+      no slot reaches it and the higher-contrast slot was chosen. That case is a failure the
+      test names, so a theme added later cannot slip by.
+    - `on_fill` against `fill` ≥ 4.5:1 for every theme and colour, or the best available is
+      chosen and the test records the theme.
+- **180.4 — Damage sampling.**
+  - Scope: `freminal/src/gui/chrome_damage.rs`, and its `refill` callers in `window.rs`.
+  - `TabBarSample` gains:
+    - `tab_groups: Vec<Option<TabGroupId>>`, parallel to `tab_ids`;
+    - `groups: Vec<TabGroupSample { id, name, color, collapse }>`.
+  - `refill` and `still_shows` cover them.
+  - Damage tests: changing membership, a name, a colour or the collapse state each changes the
+    sample; an unchanged frame does not.
+  - Classification: the same as the existing tab-bar sample (chrome `Changed`, presented in
+    full).
+- **180.5 — Strip layout over items.**
+  - Scope: `freminal/src/gui/tab_strip_layout.rs`.
+  - `StripItem { Chip { width: f32 }, Tab }` and
+    `layout_strip_items(available, items, active_item, start_hint, min, max) -> TabStripLayout`.
+    `visible` is a range of items. The tab width is the equal share of the room left after the
+    shown chips, held between the bounds.
+  - When everything fits at the minimum, everything shows. Otherwise there is one contiguous
+    run that holds the active item:
+    - it is filled rightward from the sticky hint;
+    - if the active item falls outside the run, the run moves by the least amount that brings it
+      in;
+    - when the run reaches the end, it slides left while items fit;
+    - it always shows at least one item and never all of them.
+  - `layout_tab_strip` stays as the all-tabs case, and every existing test still passes
+    unchanged.
+  - Tests: pure property loops over mixed chip widths, as the existing ones do.
+- **180.6 — Rendering with today's shapes.**
+  - Scope: `freminal/src/gui/menu.rs`, `freminal/src/gui/mod.rs`, `freminal/src/gui/window.rs`
+    if state is needed, and `freminal/src/gui/tab_bar_bench.rs` only if a signature changes.
+  - The strip draws items:
+    - a chip is a `tab_frame`-shaped frame filled with `GroupColors::fill`, showing its name or
+      a dot;
+    - a collapsed chip adds the count and the strongest attention badge (R180.7);
+    - grouped tabs get the 2 pt colour line.
+  - The chip's width is measured from its text and fed to `layout_strip_items`.
+  - Collapsed tabs are not drawn.
+  - Left-clicking a chip returns `TabBarAction::ToggleGroupCollapsed(id)`. Its dispatch arm
+    calls `toggle_group_collapse`, then `settle_tab_switch` when the active tab moved, and does
+    nothing on `NoTabOutsideGroup`.
+  - The chip gets the hand cursor through the single cursor writer
+    (`freminal-cursor-affordances`).
+  - Tests: live-egui tests with a grouped window, covering:
+    - a chip drawn before its tabs;
+    - a collapsed group drawing only its chip;
+    - a click toggling collapse.
+  - Bench gate.
+- **180.7 — Actions and dispatch.**
+  - Scope: `freminal/src/gui/mod.rs` (`TabBarAction`), `freminal/src/gui/actions.rs`,
+    `freminal/src/gui/close_guard.rs`, and `freminal/src/gui/consent/close.rs` if the prompt
+    text needs the new scope.
+  - Variants:
+    - `AddToNewGroup(usize)`, `AddToGroup(usize, TabGroupId)` and `RemoveFromGroup(usize)`;
+    - `NewTabInGroup(TabGroupId)`;
+    - `RenameGroup(TabGroupId, String)` and `SetGroupColor(TabGroupId, TabGroupColor)`;
+    - `Ungroup(TabGroupId)`;
+    - `CloseGroup(TabGroupId)`.
+  - Close Group goes through a new `CloseScope::Group(TabGroupId)`. It is one confirmation
+    summarising the running commands of every pane in the group's tabs; on confirm each tab is
+    closed. It does nothing when the group holds every tab.
+  - Every dispatch that changes the active tab calls `settle_tab_switch`.
+  - Tests: unit tests for each dispatch arm, and the guard's scope summary.
+- **180.8 — Menus and the group editor.**
+  - Scope: `freminal/src/gui/menu.rs`, `freminal/src/gui/window.rs` (editor state),
+    `freminal/src/gui/app_impl.rs` (overlay registration only).
+  - Tab menu entries (R180.12): "Add Tab to New Group", "Add Tab to Group" with a submenu of the
+    window's groups, and "Remove from Group".
+  - A right-click on a chip opens the group editor. Creating a group opens it at once, with the
+    name focused. The editor state is
+    `PerWindowState::group_editor: Option<GroupEditor { group, name, original_name }>`, and the
+    editor contains:
+    - a name field;
+    - eight swatches;
+    - "New Tab in Group", "Ungroup" and "Close Group" (disabled when the group holds every tab).
+  - It follows `freminal-modal-input-suppression`: it is registered in `ui_overlay_open` and
+    reported as `TabBarPopup::Open`, with `lock_focus(true)` and focus requested every frame.
+  - Tests: live-egui tests that check:
+    - typing reaches the field;
+    - Enter commits;
+    - Escape restores;
+    - a swatch applies;
+    - the overlay is reported.
+- **180.9 — Keybindings.**
+  - Scope: `freminal-common/src/keybindings.rs`, `freminal/src/gui/actions.rs`, the menu-bar
+    entries in `freminal/src/gui/menu.rs`, `config_example.toml`.
+  - `AddTabToNewGroup`, `RemoveTabFromGroup` and `ToggleTabGroupCollapsed` go through the whole
+    `BindingMap` ritual (name, label and parse tables), with no default binding.
+  - Tests: the parse and name round trip, and dispatch.
+- **180.10 — Tab drag across chips.**
+  - Scope: `freminal/src/gui/tab_drag.rs`, `freminal/src/gui/menu.rs`.
+  - Slots become item geometry, with variable chip widths frozen at pickup. A dragged tab moves
+    among the tab gaps around the chips. The drop maps its gap to a tab index and sends
+    `Reorder`, whose `move_tab` applies the membership rule.
+  - A change to the group set inside the run cancels the drag, as a change to the run's tabs
+    does.
+  - Tests:
+    - a drop inside a group joins it;
+    - a drop at the group's boundary keeps the tab's own group or leaves it;
+    - a drop next to a collapsed chip never joins.
+  - Bench gate (`mid_drag/8`).
+- **180.11 — Chip drag.**
+  - Scope: the same two files, and `tabs.rs` for `move_group(id, to_index)`.
+  - Dragging a chip lifts the chip and its shown tabs as one block. It is allowed only when the
+    whole group is in the run, or the group is collapsed. The drop calls `move_group`, which
+    never lands inside another group's run.
+  - Tests: a block move, the not-whole-group refusal, and the property test extended with
+    `move_group`.
+- **180.12 — Grouped overflow, and new bench IDs.**
+  - Scope: `freminal/src/gui/menu.rs`, `freminal/benches/tab_bar_bench.rs`,
+    `freminal/src/gui/tab_bar_bench.rs`.
+  - The dropdown lists groups as headers (not clickable), each with its tabs indented below,
+    then the ungrouped tabs. Choosing a collapsed group's tab expands its group.
+  - New bench IDs: `tab_bar/groups/12` (three groups, one of them collapsed) and
+    `tab_bar/overflow_groups/40`. Their baseline is this commit.
+  - The bench-table catalogue entry is updated by the orchestrator, because skills are not
+    edited here.
+- **180.13 — Pill geometry (waits on R180.1 and the 180.0 report).** Q180.2 geometry on the
+  ruled profile, live-egui guard tests re-measured, and `chrome_gallery` drawing the real tab
+  frame and a chip.
+- **180.14 — Layout persistence (waits on R180.14).** Types, validation, save and apply, the
+  documented compatibility, tests, and `layout_toml` seeds and dictionary entries.
+- **180.15 — Docs (the page waits on R180.15).** `docs/` (new page or section),
+  `docs/layouts.md`, `LAYOUT_FORMAT.md`, a changelog fragment, and `cargo xtask site-data`.
+- **180.16 — Close-out.** A `DESIGN_DECISIONS.md` entry, the final bench gate against the 180.0
+  baseline, and the final reviewer pass over the branch.
 
 ---
 

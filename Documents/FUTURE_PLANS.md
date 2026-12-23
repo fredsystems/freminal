@@ -794,6 +794,25 @@ test with a fold, a full scrollback and a pinned view).
 
 ---
 
+### B.63 — Move Tabs and Tab Groups Between Windows
+
+**Severity: Low** | **Reference: Task 180 (ruling R180.10)**
+
+Tabs and tab groups belong to one window. Freminal has no way to move a tab, or a whole group,
+to another window or out into a new one; browsers offer both, from a tab's or group's menu and by
+dragging out of the strip. Task 180 ruled groups per window and left this out.
+
+**Approach:** a "Move Tab to Window" / "Move Group to Window" menu entry (and a "New Window"
+target) that hands the `Tab` values `TabManager::close_tab` already returns to the target
+window's manager, with the group recreated there under the same name and colour. The panes'
+PTY threads and snapshot handles move with their `Tab`; hidden-tab sizing and the window's chrome
+samples must pick them up on the target's next frame. Dragging a tab out of the strip is a second
+step: it needs a cross-window drag the windowing layer does not offer today. **Trigger:** a user
+request, or multi-window work that already touches tab ownership. **Scope:** Medium (the menu
+path); Large with drag-out.
+
+---
+
 ### A.2 — Split Panes
 
 **Status: Subsumed by Task 58 (Built-in Multiplexer) in v0.5.0.**
