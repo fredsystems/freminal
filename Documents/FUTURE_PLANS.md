@@ -759,6 +759,91 @@ clipboard throughput becoming a user-visible limit, or the next pass over `base6
 
 ---
 
+### B.44 — Should DL at the Top of the Screen Save to the Scrollback (xterm)
+
+**Severity: Low** | **Reference: Task 142 (cleanup entry 142.C2)**
+
+xterm's `DeleteLine` (`util.c`) saves the deleted lines to the scrollback when the cursor is on
+the top row of a full-width scroll region whose top margin is the first row, on the main screen,
+and its `canSave` argument allows it. kitty's `screen_delete_lines` never saves, and freminal
+follows kitty: DL rotates the region and discards. Task 142 aligned SU, LF, IND, NEL and the
+autowrap with both terminals (they agree there); DL is where they differ.
+
+**Open question:** which terminal to follow. First confirm from xterm's `charproc.c` whether
+`CSI Ps M` reaches `DeleteLine` with `canSave` set, since an internal caller may be the only
+one that does. **Approach if xterm wins:** DL with the cursor on row 0 of a region that adjoins
+the scrollback becomes a save splice (`splice_below_region`) of the deleted count, as SU is.
+**Trigger:** a maintainer decision, or an application found to rely on either behaviour.
+**Scope:** Small (`delete_lines` in `freminal-buffer/src/buffer/lines.rs`, its tests, the
+`csi-dl` entry and a changelog fragment).
+
+### B.45 — Fuzz Command Blocks and Placements Through Row Splices
+
+**Severity: Low** | **Reference: Task 142 (cleanup entry 142.C4)**
+
+The `multicell_ops` target's differential oracle follows row content and prompt marks through
+every remap a scroll splice records, but it has no operation that creates a command block or an
+image placement, so the splice's remap of those two is pinned only by the deterministic
+equivalence test (`freminal-buffer/src/buffer/splice_remap_tests.rs`), not fuzzed.
+
+**Approach:** append extended operations (the 245 escape) that open and close a command block
+at the cursor and place a small image, and extend the oracle to check that each survivor sits
+on the content it was on. **Trigger:** the next task that adds `multicell_ops` operations
+(Tasks 193 and 220 are expected to), or a remap bug in either. **Scope:** Small (`fuzz/` only;
+seeds add golden lines, existing lines unchanged).
+
+### B.60 — Erase the Scrollback Rows of a Text-Sizing Block a Scroll Tears
+
+**Severity: Low** | **Reference: Task 142 (cleanup entry 142.C5)**
+
+When a scroll (SD, RI, or unscroll's plain-SD fallback) tears a multi-line text-sizing block
+that straddles the top of the visible window, freminal erases the block only on the screen's
+rows (`blank_tall_block` in `freminal-buffer/src/buffer/multicell/mod.rs` starts at
+`visible_window_start(0)`), so its rows in the scrollback stay as a remnant. kitty deletes a
+character a scroll would tear. Unscroll's splice already erases met blocks whole, scrollback
+rows included, through `blank_tall_block_from` after decompressing them.
+
+**Approach:** erase the scrollback rows too, by passing the block's top row as the first editable
+row (decompressing it first), and update `KITTY_PROTOCOL_REFERENCE.md`'s text-sizing scrolling
+notes. **Trigger:** a maintainer decision on the tear policy, or a user report of a stub.
+**Scope:** Small (`erase_blocks_torn_by_scroll`, a test, docs).
+
+### B.65 — Marks and Blocks Follow Text Through a Rotating Scroll
+
+**Severity: Low** | **Reference: Task 142 (cleanup entry 142.C7)**
+
+SD, RI at the top margin, IL, DL, and a line feed or IND in a region that does not adjoin the
+scrollback rotate the region's rows in place (`freminal-buffer/src/buffer/scroll.rs`,
+`lines.rs`) and record no `ReflowRemap`. Prompt marks and command blocks are held by row number,
+so after such a scroll they name whatever text rotated under them, and the GUI's anchors are not
+told either. Task 142's splices (the scrollback save and unscroll's restore) record their
+renumbering; unscroll's blank-line tail is plain SD and shares this deficiency.
+
+**Approach:** record a rotation as splice stages (remove the rows leaving at one edge, insert the
+blank rows at the other) through the existing remap path, so marks, blocks and GUI anchors follow
+the text; check the cost against `bench_region_scroll` and the callgrind region modes.
+**Trigger:** a report of a misplaced prompt mark or command block after a region scroll, or the
+next pass over the scroll primitives. **Scope:** Medium (the rotating paths, remap recording,
+tests per scroll kind).
+
+### B.66 — Translate a Stale Search Corpus Through the Reflow Log
+
+**Severity: Low** | **Reference: Task 142 (cleanup entry 142.C8)**
+
+A search corpus reply carries the reflow generation it was cut at, and the GUI drops a reply
+older than the pane's applied generation (`step_corpus`, `freminal/src/gui/view_state.rs`), so
+stale row numbers never reach the matches. Output that renumbers rows every batch, such as a
+status-line application streaming under a scroll region whose top margin is the first row, can
+overtake each reply, and search then refreshes only when the output pauses. Correct, but less
+fresh than it could be.
+
+**Approach:** translate a stale reply's row numbers through `reflow_since(reply.reflow)` when
+every stage is a splice (rows shift; removed rows drop out), and drop it only on a reflow or a
+gap. **Trigger:** search that visibly lags during a status-line application's streaming output.
+**Scope:** Small (the corpus reply path and its tests).
+
+---
+
 ### A.2 — Split Panes
 
 **Status: Subsumed by Task 58 (Built-in Multiplexer) in v0.5.0.**

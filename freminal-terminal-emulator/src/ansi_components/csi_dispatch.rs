@@ -22,6 +22,7 @@
 //! | none   | none         | ``A B C D E F G H I J K L M P S T X Z @ ` b d f g m h l n c r s u t x`` |
 //! | none   | `$`          | `p` (DECRQM, ANSI)                                                  |
 //! | none   | `!`          | `p` (DECSTR)                                                        |
+//! | none   | `+`          | `T` (kitty unscroll)                                                |
 //! | none   | SP           | `q` (DECSCUSR)                                                      |
 //! | `?`    | none         | `h l n u S s r`, and `W` only as `CSI ? 5 W` (DECST8C)              |
 //! | `?`    | `$`          | `p` (DECRQM, private)                                               |
@@ -69,6 +70,7 @@ use super::csi_commands::{
     sgr::ansi_parser_inner_csi_finished_sgr,
     su::ansi_parser_inner_csi_finished_su,
     tbc::ansi_parser_inner_csi_finished_tbc,
+    unscroll::ansi_parser_inner_csi_finished_unscroll,
     vpa::ansi_parser_inner_csi_finished_vpa,
     xtsave::{ansi_parser_inner_csi_finished_xtrestore, ansi_parser_inner_csi_finished_xtsave},
     xtsmgraphics::ansi_parser_inner_csi_finished_xtsmgraphics,
@@ -116,6 +118,7 @@ pub fn dispatch_csi(
         }
         (CsiPrefix::None, CsiIntermediate::Bang) => bang(key.final_byte, params, output),
         (CsiPrefix::None, CsiIntermediate::Dollar) => dollar(key.final_byte, params, output),
+        (CsiPrefix::None, CsiIntermediate::Plus) => plus(key.final_byte, params, output),
         (CsiPrefix::Question, CsiIntermediate::Dollar) => {
             question_dollar(key.final_byte, params, output)
         }
@@ -370,6 +373,15 @@ fn dollar(
     match final_byte {
         // DECRQM (ANSI mode).
         b'p' => Some(ansi_parser_inner_csi_finished_decrqm(params, output)),
+        _ => None,
+    }
+}
+
+/// `CSI Ps + <final>`.
+fn plus(final_byte: u8, params: &[u8], output: &mut Vec<TerminalOutput>) -> Option<ParserOutcome> {
+    match final_byte {
+        // Kitty unscroll. `CSI Ps T` without the `+` stays SD.
+        b'T' => Some(ansi_parser_inner_csi_finished_unscroll(params, output)),
         _ => None,
     }
 }

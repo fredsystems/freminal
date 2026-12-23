@@ -585,7 +585,15 @@ fn scrolling_under_a_pending_wrap_keeps_it() {
         buf.set_cursor_pos(Some(0), Some(ROW));
         buf.insert_text(&text(WIDTH));
         scroll(&mut buf, 1);
-        assert_pending_at(&buf, WIDTH - 1, ROW);
+        // SU on the primary screen saves the top line, so the window slides
+        // over the rows and the buffer index of the cursor moves with it; the
+        // cursor keeps its screen row.
+        let pos = buf.cursor_screen_pos();
+        assert_eq!(
+            (pos.x, pos.y, buf.wrap_state()),
+            (WIDTH - 1, ROW, WrapState::Pending)
+        );
+        assert_consistent(&buf);
     }
 }
 

@@ -476,10 +476,10 @@ impl Buffer {
     }
 
     /// Scroll the region the block is in up by `missing` rows, as that many line
-    /// feeds at the bottom margin would (the rows that leave a full-screen
-    /// region go to the scrollback), and return the buffer index the block's
-    /// top row, which was on `row_idx`, is on afterwards. The cursor column is
-    /// kept.
+    /// feeds at the bottom margin would (the rows that leave a primary-screen
+    /// region whose top margin is the first row go to the scrollback), and
+    /// return the buffer index the block's top row, which was on `row_idx`, is
+    /// on afterwards. The cursor column is kept.
     fn scroll_for_block(
         &mut self,
         row_idx: usize,
@@ -861,6 +861,20 @@ impl Buffer {
     /// Every erasure of a block goes through here.
     fn blank_tall_block(&mut self, hit: TallBlockHit, blanking: BlockBlanking) {
         let first_row = self.visible_window_start(0);
+        self.blank_tall_block_from(hit, blanking, first_row);
+    }
+
+    /// [`Self::blank_tall_block`] with the first row it may edit given: rows
+    /// above `first_row` are left as they are. A caller about to bring
+    /// scrollback rows onto the screen passes the first of them, so a block
+    /// reaching into those rows is erased there too instead of leaving a
+    /// stub of itself on the screen.
+    fn blank_tall_block_from(
+        &mut self,
+        hit: TallBlockHit,
+        blanking: BlockBlanking,
+        first_row: usize,
+    ) {
         let erase_tag = self.erase_tag();
         let tag = match blanking {
             BlockBlanking::Erase => Some(&erase_tag),
@@ -885,6 +899,56 @@ impl Buffer {
             };
             self.ensure_decompressed(row_idx..row_idx + 1);
             self.rows[row_idx].blank_block_row(hit.start_col, row_geometry, tag);
+        }
+    }
+
+    /// Erase, whole, every block more than one row tall that has a cell in
+    /// `rows`, before those rows are taken out of the grid. Rows from
+    /// `first_row` down are edited, where `first_row` is the first scrollback
+    /// row the removal brings onto the screen; a block that reaches up into
+    /// scrollback rows above it is erased there too, after those rows are
+    /// decompressed, so no stub of it is left. A row that never held a tall
+    /// block costs one comparison.
+    pub(in crate::buffer) fn erase_blocks_met_by_removed_rows(
+        &mut self,
+        rows: Range<usize>,
+        first_row: usize,
+    ) {
+        let mut topmost: Option<usize> = None;
+        for row_idx in rows.clone() {
+            for hit in self.tall_block_hits(row_idx, 0..self.width) {
+                let top = hit.at_row.saturating_sub(usize::from(hit.geometry.dy()));
+                topmost = Some(topmost.map_or(top, |found| found.min(top)));
+            }
+        }
+        let Some(topmost) = topmost else {
+            return;
+        };
+        let first_row = first_row.min(topmost);
+        self.ensure_decompressed(first_row..rows.start);
+        for row_idx in rows {
+            for hit in self.tall_block_hits(row_idx, 0..self.width) {
+                self.blank_tall_block_from(hit, BlockBlanking::Erase, first_row);
+            }
+        }
+    }
+
+    /// Erase, whole, every block more than one row tall that has rows on both
+    /// sides of the seam between the live rows `seam - 1` and `seam`, before
+    /// rows are put in at `seam`: the new rows would cut it in two.
+    pub(in crate::buffer) fn erase_blocks_crossing_seam(&mut self, seam: usize) {
+        let above_is_tall = seam
+            .checked_sub(1)
+            .and_then(|above| self.rows.get(above))
+            .is_some_and(|row| row.blocks() == RowBlocks::Tall);
+        if !above_is_tall {
+            return;
+        }
+        for hit in self.tall_block_hits(seam, 0..self.width) {
+            let top = hit.at_row.saturating_sub(usize::from(hit.geometry.dy()));
+            if top < seam {
+                self.blank_tall_block(hit, BlockBlanking::Erase);
+            }
         }
     }
 
@@ -916,14 +980,15 @@ impl Buffer {
 
     /// Erase the blocks a scroll of the rows `first..=last` by `count` lines
     /// would tear, before the scroll (SU, SD, LF, IND, RI, a wrap at the
-    /// bottom margin). A scroll up of the whole screen is left alone, and the
-    /// two ways it happens differ: on the primary screen LF, IND and a wrap at
-    /// the bottom push the top row into the scrollback, so a block that reaches
-    /// it is kept whole (its top rows in the scrollback, the rest on the
-    /// screen). SU drops the top row without keeping it, so a block that
-    /// reaches it keeps only its lower rows, as it does when scrollback
-    /// eviction removes its top row. The alternate screen has no scrollback, so
-    /// there LF drops the top row as SU does.
+    /// bottom margin). A scroll up of the whole screen is left alone: on the
+    /// primary screen the top row goes into the scrollback, so a block that
+    /// reaches it is kept whole (its top rows in the scrollback, the rest on
+    /// the screen). A primary-screen region that adjoins the scrollback saves
+    /// its top lines the same way without coming through here (they stay
+    /// where they are, and the rows below the region are spliced). Everywhere
+    /// else the top rows are dropped, and a block that reaches them keeps only
+    /// its lower rows, as it does when scrollback eviction removes its top
+    /// row; the alternate screen has no scrollback at all.
     #[inline]
     pub(in crate::buffer) fn erase_blocks_torn_by_scroll(
         &mut self,
@@ -1710,13 +1775,20 @@ mod tests {
     }
 
     #[test]
-    fn scroll_up_on_the_whole_screen_drops_the_top_row_and_keeps_only_the_lower_rows_of_a_block() {
+    fn scroll_up_on_the_whole_screen_keeps_a_block_whole_with_its_top_row_in_the_scrollback() {
         let mut buf = buffer_with_block_on_the_top_rows();
         buf.scroll_region_up_n(1);
-        let kept = geometries(&buf);
-        assert_eq!(kept.len(), 2, "only the lower row of the block is left");
-        assert!(kept.iter().all(|geometry| geometry.dy() == 1));
-        assert_eq!(buf.rows.len(), 4, "nothing went into the scrollback");
+        assert_eq!(geometries(&buf).len(), 4, "both rows of the block remain");
+        assert_eq!(buf.rows[0].blocks(), RowBlocks::Tall);
+        assert!(
+            buf.rows[0]
+                .cells()
+                .iter()
+                .filter_map(Cell::multicell)
+                .all(|geometry| geometry.dy() == 0),
+            "the top row went into the scrollback"
+        );
+        assert_eq!(buf.rows.len(), 5, "the top line went into the scrollback");
     }
 
     #[test]

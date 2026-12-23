@@ -73,7 +73,7 @@ re-decomposed at activation.
 | 159 | GUI Anchors Through Reflow                  | v0.13.1   | S     | Complete    | 158                                |
 | 103 | Multiple Cursors                            | v0.13.3   | L     | Complete    | 127, 128, 131, 132, 141            |
 | 141 | Misc Protocol Extensions                    | v0.13.3   | M     | Complete    | 128, 131                           |
-| 142 | Unscroll (`CSI Ps + T`)                     | v0.13.4   | M     | Planned     | 128                                |
+| 142 | Unscroll (`CSI Ps + T`)                     | v0.13.4   | M     | Complete    | 128                                |
 | 143 | DECCARA / DECSACE                           | v0.13.4   | M     | Planned     | 128, 140                           |
 | 144 | Color Control (OSC 21) & Colour Stack       | v0.13.4   | L     | Planned     | 128, 129, 130, 132                 |
 | 145 | Kitty Shell-Integration Compatibility       | v0.13.4   | M     | Complete    | 129; R145.1, R145.2 ruled          |
@@ -111,7 +111,7 @@ re-decomposed at activation.
 | 203 | Triple-Click Line Selection on Wide Words   | v0.13.4   | S     | Complete    | 104                                |
 | 207 | Wide-Glyph Integrity Across Buffer Ops      | v0.13.4   | L     | Complete    | 104, 195                           |
 | 208 | Nix Binary Cache (Cachix)                   | v0.13.4   | S     | Stub        | None                               |
-| 209 | Website Config Reference (freminal side)    | v0.13.4   | M     | Stub        | 19                                 |
+| 209 | Website Config Reference (freminal side)    | v0.13.4   | M     | Complete    | 19                                 |
 | 210 | FREC Compression                            | v0.13.4   | M     | Stub        | 59                                 |
 | 211 | Click to Move the Cursor at a Prompt        | v0.13.4   | M     | Stub        | 145                                |
 | 212 | macOS Option-as-Alt Check (137.C17)         | v0.13.4   | S     | Stub        | 137, 152; maintainer macOS run     |
@@ -119,7 +119,7 @@ re-decomposed at activation.
 | 214 | OS Dark-Mode Preference as an Enum          | v0.13.4   | S     | Stub        | 52, 183                            |
 | 215 | Keep a Scrolled-Back View Through Output    | v0.13.4   | M     | Stub        | 159, 177; R215.1 ruled             |
 | 216 | Website: Hide a Stale Nightly               | v0.13.4   | S     | Complete    | 19; Lane F, after 208–210          |
-| 217 | Nightly Fuzz Keeps Crash Details            | v0.13.4   | S     | In progress | 165, 195; Lane F, first            |
+| 217 | Nightly Fuzz Keeps Crash Details            | v0.13.4   | S     | Complete    | 165, 195; Lane F, first            |
 | 218 | Shell Tests Isolated From the Host's /etc   | v0.13.4   | S     | Complete    | 145; Lane F, after 217             |
 | 219 | Bash Reads the System Startup Files         | v0.13.4   | M     | Stub        | 218; Lane E, after 181             |
 | 220 | Line-Size Controls With L/R Margins         | v0.13.4   | M     | Stub        | 194; Lane A after 193              |

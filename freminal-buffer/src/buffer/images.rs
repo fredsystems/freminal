@@ -1258,6 +1258,14 @@ impl Buffer {
     /// with the placements relative to it, and the images left with no
     /// placement are freed as a delete frees them
     /// ([`Self::settle_removed_images`]).
+    ///
+    /// This is the placement step for a reflow, a cut, and a splice that both
+    /// takes rows out and puts rows in. A splice that only takes rows out
+    /// (unscroll) or only puts rows in (a scroll that saves its top lines into
+    /// the scrollback) follows the screen instead and goes through
+    /// [`Self::remap_placements_by_screen`]: following the first shown row
+    /// would move a placement that straddles the region's edge off its screen
+    /// rows.
     pub(in crate::buffer) fn remap_placements(&mut self, remap: &ReflowRemap) {
         if self.placements.is_empty() {
             return;
@@ -1301,6 +1309,176 @@ impl Buffer {
                 }
             });
         }
+    }
+
+    /// Move the placements through a splice of the primary rows that only
+    /// takes rows out (`removed` rows at row number `at`, the unscroll case) or
+    /// only puts rows in (`inserted` rows at `at`, a scroll that saves its top
+    /// line into the scrollback). The rows below the band move with the band's
+    /// net height change under their screen rows. The window started at
+    /// `old_window_start` before the splice and `old_end` was the store's next
+    /// row number. In both cases the band is the bottom of a scroll region that
+    /// starts on the first row, and the window slides over the rows above it.
+    ///
+    /// Placements follow the screen the way kitty's scroll with margins does,
+    /// not the way a reflow follows a cell ([`Self::remap_placements`]). Call
+    /// it with exactly one of `removed` and `inserted` non-zero:
+    ///
+    /// - **Nothing below the region** (the region is the whole screen, so no
+    ///   margins are active): the text moves as plain SD or a full-screen
+    ///   scroll does, so no placement is touched. A placement follows its text
+    ///   into the scrollback, or, after a removal, keeps its row numbers when
+    ///   its rows lie on the removed band and shows again if later output
+    ///   numbers those rows (as [`Self::scroll_placements_down`] keeps one
+    ///   pushed off the bottom); only the scrollback limit drops it.
+    /// - **Above the window** (every shown row in the scrollback, the rows a
+    ///   removal brings onto the screen included): untouched, so it follows its
+    ///   text.
+    /// - **Wholly inside the region** (from the window's first row to the row
+    ///   before the band's end): it moves with its text and nothing moves its
+    ///   origin. The rows of it that leave through a region edge are clipped
+    ///   for good, as in kitty's scroll with margins, and a placement with no
+    ///   rows left is removed. After a removal that edge is the region's
+    ///   bottom (the rows on the band). After an insertion it is the top: the
+    ///   region's first `inserted` rows become scrollback text, so the image is
+    ///   cut away from the text it was over, which stays in the scrollback.
+    /// - **Wholly below the region**: its origin moves with the rows, so it
+    ///   keeps its screen rows.
+    /// - **Straddling an edge of the region** (the window's first row or the
+    ///   band's end): it is not wholly inside, so it stays where it is on the
+    ///   screen: its origin moves with the rows below the region.
+    ///
+    /// Removed placements free their images as a delete does
+    /// ([`Self::settle_removed_images`]), and so do those relative to them.
+    /// Reads the placements without allocating until one has to change.
+    pub(in crate::buffer) fn remap_placements_by_screen(
+        &mut self,
+        at: RowNumber,
+        removed: usize,
+        inserted: usize,
+        old_end: RowNumber,
+        old_window_start: RowNumber,
+    ) {
+        debug_assert!(
+            removed == 0 || inserted == 0,
+            "the splice takes rows out or puts them in, not both"
+        );
+        if (removed == 0 && inserted == 0) || self.placements.is_empty() {
+            return;
+        }
+        let band_end = at.saturating_add(removed);
+        if band_end >= old_end {
+            return;
+        }
+        let shift = i64::value_from(inserted)
+            .unwrap_or(i64::MAX)
+            .saturating_sub(i64::value_from(removed).unwrap_or(i64::MAX));
+        let mut moves: Vec<(PlacementInstance, PlacementMove)> = Vec::new();
+        for placement in self.placements.iter() {
+            let (Some(first), Some(last), PlacementAnchor::Absolute { origin_row, .. }) = (
+                first_covered_row(placement),
+                last_covered_row(placement),
+                placement.anchor,
+            ) else {
+                continue;
+            };
+            if first > last || first.is_alternate() != at.is_alternate() || last < old_window_start
+            {
+                continue;
+            }
+            let stays_on_screen = || {
+                origin_row
+                    .checked_offset(shift)
+                    .map_or(PlacementMove::Remove, |origin| {
+                        PlacementMove::Set(origin, placement.clip)
+                    })
+            };
+            let outcome = if first >= band_end {
+                stays_on_screen()
+            } else if first >= old_window_start && last < band_end {
+                // Wholly inside the region. Its origin does not move; the rows
+                // that leave through the region's edge are cut for good: the
+                // bottom edge after a removal, the top edge after an insertion
+                // (those rows are now scrollback text).
+                let mut clip = placement.clip;
+                if removed > 0 {
+                    if last < at {
+                        continue;
+                    }
+                    let cut = last.get() - at.get() + 1;
+                    clip.bottom = clip
+                        .bottom
+                        .saturating_add(u32::value_from(cut).unwrap_or(u32::MAX));
+                } else {
+                    let top_edge = old_window_start.saturating_add(inserted);
+                    if first >= top_edge {
+                        continue;
+                    }
+                    let cut = top_edge.get() - first.get();
+                    clip.top = clip
+                        .top
+                        .saturating_add(u32::value_from(cut).unwrap_or(u32::MAX));
+                }
+                if clip.covers_all_of(placement.size.rows) {
+                    PlacementMove::Remove
+                } else {
+                    PlacementMove::Set(origin_row, clip)
+                }
+            } else {
+                stays_on_screen()
+            };
+            moves.push((placement.instance, outcome));
+        }
+        self.apply_placement_moves(moves);
+    }
+
+    /// Apply the outcomes of a scroll or splice to the placements: remove the
+    /// ones to remove (freeing the images no placement is left for) and set
+    /// the origin row and clip of the rest.
+    fn apply_placement_moves(&mut self, moves: Vec<(PlacementInstance, PlacementMove)>) {
+        let removed: HashSet<PlacementInstance> = moves
+            .iter()
+            .filter(|(_, outcome)| matches!(outcome, PlacementMove::Remove))
+            .map(|(instance, _)| *instance)
+            .collect();
+        if !removed.is_empty() {
+            let gone = self
+                .placements
+                .remove_where(|p| removed.contains(&p.instance));
+            self.settle_removed_images(&gone);
+        }
+        for (instance, outcome) in moves {
+            let PlacementMove::Set(new_row, clip) = outcome else {
+                continue;
+            };
+            let _ = self.placements.update(instance, |p| {
+                if let PlacementAnchor::Absolute { origin_row, .. } = &mut p.anchor {
+                    *origin_row = new_row;
+                }
+                p.clip = clip;
+            });
+        }
+    }
+
+    /// Whether a splice at row number `at` leaves every placement as it is,
+    /// so that [`Self::remap_placements`] would change nothing.
+    ///
+    /// A placement is followed through the first row it still shows, so one
+    /// whose first shown row lies above `at` (or in the other screen's
+    /// numbers) does not move whatever lies below. A relative placement has no
+    /// origin of its own. A placement whose clip covers all of its rows is
+    /// lost by any remap, so it answers `false`. Reads the placements without
+    /// allocating; the store holds at most a few thousand, and none on most
+    /// screens.
+    pub(in crate::buffer) fn splice_leaves_placements(&self, at: RowNumber) -> bool {
+        self.placements.iter().all(|placement| {
+            match (first_covered_row(placement), last_covered_row(placement)) {
+                (Some(first), Some(last)) => {
+                    first <= last && (first.is_alternate() != at.is_alternate() || first < at)
+                }
+                _ => true,
+            }
+        })
     }
 
     /// Move the placements for a scroll of the text up by `n` rows (LF or IND
@@ -1395,28 +1573,7 @@ impl Buffer {
             }
         }
 
-        let removed: HashSet<PlacementInstance> = moves
-            .iter()
-            .filter(|(_, outcome)| matches!(outcome, PlacementMove::Remove))
-            .map(|(instance, _)| *instance)
-            .collect();
-        if !removed.is_empty() {
-            let gone = self
-                .placements
-                .remove_where(|p| removed.contains(&p.instance));
-            self.settle_removed_images(&gone);
-        }
-        for (instance, outcome) in moves {
-            let PlacementMove::Set(new_row, clip) = outcome else {
-                continue;
-            };
-            let _ = self.placements.update(instance, |p| {
-                if let PlacementAnchor::Absolute { origin_row, .. } = &mut p.anchor {
-                    *origin_row = new_row;
-                }
-                p.clip = clip;
-            });
-        }
+        self.apply_placement_moves(moves);
     }
 
     /// Report the images the active screen's placements refer to (real and
