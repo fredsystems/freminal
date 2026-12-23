@@ -230,6 +230,34 @@ pub(super) fn kitty_medium(control: &KittyControlData) -> KittyTransmission {
     control.transmission.unwrap_or(KittyTransmission::Direct)
 }
 
+/// The `s` and `v` of a raw-format command, or why they cannot be used: either
+/// is missing, either is zero, or either is past [`MAX_KITTY_IMAGE_DIMENSION`].
+///
+/// The one check of a raw image's declared size, shared by the decode and by
+/// the consent gate, which refuses a host-medium command that would fail it
+/// before asking the user about it.
+pub(super) fn raw_dimensions(control: &KittyControlData) -> Result<(u32, u32), KittyGraphicsError> {
+    let width = control.src_width.ok_or(KittyGraphicsError::MissingWidth)?;
+    let height = control
+        .src_height
+        .ok_or(KittyGraphicsError::MissingHeight)?;
+    if width == 0 || height == 0 {
+        return Err(KittyGraphicsError::ZeroDimension);
+    }
+    if width > MAX_KITTY_IMAGE_DIMENSION || height > MAX_KITTY_IMAGE_DIMENSION {
+        return Err(KittyGraphicsError::ImageDimensionsTooLarge);
+    }
+    Ok((width, height))
+}
+
+/// Whether an animation frame names a rectangle past
+/// [`MAX_KITTY_IMAGE_DIMENSION`], whatever its pixel format.
+pub(super) fn frame_rect_oversize(control: &KittyControlData) -> bool {
+    let oversize =
+        |dimension: Option<u32>| dimension.is_some_and(|pixels| pixels > MAX_KITTY_IMAGE_DIMENSION);
+    oversize(control.src_width) || oversize(control.src_height)
+}
+
 /// Substring a `t=t` file's path must contain before freminal will delete it.
 const KITTY_TEMP_FILE_MARKER: &str = "tty-graphics-protocol";
 
@@ -2935,43 +2963,13 @@ impl TerminalHandler {
         id: KittyResponseId,
         quiet: u8,
     ) -> Option<(u32, u32)> {
-        let Some(w) = cmd.control.src_width else {
-            self.send_kitty_medium_error(
-                kitty_medium(&cmd.control),
-                id,
-                quiet,
-                KittyGraphicsError::MissingWidth,
-            );
-            return None;
-        };
-        let Some(h) = cmd.control.src_height else {
-            self.send_kitty_medium_error(
-                kitty_medium(&cmd.control),
-                id,
-                quiet,
-                KittyGraphicsError::MissingHeight,
-            );
-            return None;
-        };
-        if w == 0 || h == 0 {
-            self.send_kitty_medium_error(
-                kitty_medium(&cmd.control),
-                id,
-                quiet,
-                KittyGraphicsError::ZeroDimension,
-            );
-            return None;
+        match raw_dimensions(&cmd.control) {
+            Ok(dimensions) => Some(dimensions),
+            Err(error) => {
+                self.send_kitty_medium_error(kitty_medium(&cmd.control), id, quiet, error);
+                None
+            }
         }
-        if w > MAX_KITTY_IMAGE_DIMENSION || h > MAX_KITTY_IMAGE_DIMENSION {
-            self.send_kitty_medium_error(
-                kitty_medium(&cmd.control),
-                id,
-                quiet,
-                KittyGraphicsError::ImageDimensionsTooLarge,
-            );
-            return None;
-        }
-        Some((w, h))
     }
 
     /// Compute display dimensions, store an `InlineImage`, and optionally place
@@ -3325,10 +3323,7 @@ impl TerminalHandler {
     ) -> Option<(Vec<u8>, u32, u32)> {
         // An animation frame names its rectangle with `s=` / `v=` whatever the
         // pixel format, so the dimension limit applies to PNG frames too.
-        let oversize = |dimension: Option<u32>| {
-            dimension.is_some_and(|pixels| pixels > MAX_KITTY_IMAGE_DIMENSION)
-        };
-        if oversize(cmd.control.src_width) || oversize(cmd.control.src_height) {
+        if frame_rect_oversize(&cmd.control) {
             self.send_kitty_medium_error(
                 kitty_medium(&cmd.control),
                 id,

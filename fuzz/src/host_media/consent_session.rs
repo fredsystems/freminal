@@ -26,6 +26,7 @@
 
 use super::consent_ledger::{
     Allowed, Asker, DeadlineState, Entry, Failure, Ledger, Licence, MediaOffer, Reads, Sent,
+    Settling,
 };
 use super::{COMMAND_BYTES, Command, Fixture, MAX_FIXTURE_BYTES, Medium, Reader, Slot};
 use freminal_common::base64;
@@ -636,6 +637,10 @@ impl Session {
         let licence = self.licence_for(&op);
         let before = self.footprint();
         let waiting_before = self.ledger.waiting();
+        self.ledger.begin_operation(match op {
+            Op::Answer(_) | Op::Lapse(_) | Op::Policy(_) => Settling::Possible,
+            _ => Settling::Impossible,
+        });
         self.apply(op);
         self.pump();
 
@@ -655,7 +660,8 @@ impl Session {
         let after = self.footprint();
         Ledger::check_reads(licence, Self::reads(&before, &after))?;
         let (stored, consumed) = Self::effects(&before, &after);
-        Ledger::check_once_effects(licence, &stored, &consumed)?;
+        self.ledger
+            .check_once_effects(licence, &stored, &consumed)?;
         self.ledger.end_operation();
         // The program ending, and a policy that no longer asks, leave nothing
         // waiting. A lapse refuses the request that waited, and the output held
@@ -988,12 +994,13 @@ mod tests {
                 send(Medium::File, Slot::Existing),
             ],
         );
+        let waiting = session
+            .ledger
+            .waiting()
+            .unwrap_or_else(|| panic!("the first command asked"));
         assert_eq!(
             session.licence_for(&Op::Answer(Outcome::Allow)),
-            Licence::Once(OnceFor::Command(Allowed {
-                image: 1,
-                entry: None
-            }))
+            Licence::Once(OnceFor::Matching(waiting))
         );
         assert_eq!(
             session.licence_for(&Op::Answer(Outcome::AllowPane)),

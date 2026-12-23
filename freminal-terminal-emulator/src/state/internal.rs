@@ -2626,7 +2626,12 @@ mod payload_free_logs {
             // a pane that ends all log too.
             logs.extend(capture(|| {
                 state.handle_incoming_data(&command);
+                // A query whose payload decodes to the path, and one whose
+                // payload is the raw, undecodable path.
                 state.handle_incoming_data(b"\x1b_Ga=q,t=f,f=100,i=2;");
+                state.handle_incoming_data(encoded.as_bytes());
+                state.handle_incoming_data(b"\x1b\\");
+                state.handle_incoming_data(b"\x1b_Ga=q,t=f,f=100,i=3;");
                 state.handle_incoming_data(path.as_bytes());
                 state.handle_incoming_data(b"\x1b\\");
                 state.finish_deferred_work();

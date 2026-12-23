@@ -226,14 +226,20 @@ fn transmit_file(path: &Path, id: u32, extra: &str) -> Vec<u8> {
 /// A PNG in the system temp directory whose name marks it as a temporary
 /// transmission file (`t=t`). The file is removed when the guard drops, so a
 /// failed assertion leaves nothing behind.
-fn marked_png(tag: &str) -> tempfile::NamedTempFile {
-    let file = tempfile::Builder::new()
+///
+/// The guard owns the path only. A `NamedTempFile` would keep its handle open,
+/// and on Windows a file that is deleted while any handle is open stays
+/// delete-pending and still exists until that handle closes, so the terminal's
+/// own deletion of the file would look as if it had not happened.
+fn marked_png(tag: &str) -> tempfile::TempPath {
+    let path = tempfile::Builder::new()
         .prefix(&format!("tty-graphics-protocol-{tag}-"))
         .suffix(".png")
         .tempfile()
-        .unwrap_or_else(|error| panic!("creating a temporary PNG: {error}"));
-    write_png(file.path());
-    file
+        .unwrap_or_else(|error| panic!("creating a temporary PNG: {error}"))
+        .into_temp_path();
+    write_png(&path);
+    path
 }
 
 /// Several byte strings back to back.
@@ -586,16 +592,23 @@ fn a_path_longer_than_any_the_terminal_reads_is_refused_without_a_prompt() {
 fn a_path_too_long_to_show_once_escaped_is_refused_without_a_prompt() {
     // 519 control characters under 4096 raw bytes, each shown as an eight-byte
     // escape: the shown path passes the display cap, so its end (and where it
-    // points) could never be seen by the user. Nested one component at a time,
-    // because a file name is capped at 255 bytes; the file at the end is real.
+    // points) could never be seen by the user. The refusal happens before any
+    // file system call, so the claim is the same on every platform.
     let mut rig = Rig::asking();
     let mut dir = rig.dir.path().to_path_buf();
     for _ in 0..3 {
         dir.push("\u{1}".repeat(173));
-        std::fs::create_dir(&dir).unwrap_or_else(|error| panic!("creating a directory: {error}"));
     }
     let target = dir.join("target.png");
-    write_png(&target);
+    // Control characters are not legal in Windows file names, so the real
+    // directories and file (to show that nothing touches the file) exist only
+    // where they can be created. Elsewhere the claim names nothing.
+    #[cfg(unix)]
+    {
+        std::fs::create_dir_all(&dir)
+            .unwrap_or_else(|error| panic!("creating the directories: {error}"));
+        write_png(&target);
+    }
     let raw = path_text(&target).to_owned();
     assert!(raw.len() < 4096, "under the raw cap: {}", raw.len());
     let command = format!(
@@ -605,11 +618,15 @@ fn a_path_too_long_to_show_once_escaped_is_refused_without_a_prompt() {
 
     rig.feed(command.as_bytes());
 
-    assert_eq!(rig.requests().len(), 0, "nobody is asked about it");
+    assert_eq!(
+        rig.window_commands(),
+        vec![],
+        "no prompt, no withdrawal and no notice"
+    );
     assert_eq!(rig.replies(), failure(7));
     assert_eq!(rig.hold(), InputHold::Flowing);
-    assert_eq!(rig.notices(), vec![]);
     assert!(!rig.stored(7));
+    #[cfg(unix)]
     assert!(target.exists(), "the file was not touched");
 }
 
@@ -626,10 +643,108 @@ fn a_path_that_is_not_text_is_refused_without_a_prompt() {
 
         rig.feed(&command);
 
-        assert_eq!(rig.requests().len(), 0, "t={medium}: nobody is asked");
+        assert_eq!(
+            rig.window_commands(),
+            vec![],
+            "t={medium}: no prompt and no notice"
+        );
         assert_eq!(rig.replies(), failure(7), "t={medium}");
         assert_eq!(rig.hold(), InputHold::Flowing, "t={medium}");
-        assert_eq!(rig.notices(), vec![], "t={medium}");
+    }
+}
+
+/// A `t=f` command of `path` as image `id`, with `keys` as its control data.
+fn file_command(keys: &str, path: &Path) -> Vec<u8> {
+    format!(
+        "\x1b_G{keys};{}\x1b\\",
+        base64::encode(path_text(path).as_bytes())
+    )
+    .into_bytes()
+}
+
+#[test]
+fn a_raw_request_that_cannot_decode_is_refused_without_a_prompt() {
+    // The dimensions are checked by the decode that follows an allow, so the
+    // answer could not change the result: nobody is asked and the reply is the
+    // one every host-medium failure gets.
+    for (label, keys) in [
+        ("no dimensions", "a=T,t=f,f=32,i=7"),
+        ("no height", "a=T,t=f,f=32,s=1,i=7"),
+        ("zero width", "a=T,t=f,f=32,s=0,v=1,i=7"),
+        ("zero height", "a=T,t=f,f=24,s=1,v=0,i=7"),
+        ("oversize width", "a=T,t=f,f=32,s=10001,v=1,i=7"),
+        ("oversize height", "a=T,t=t,f=24,s=1,v=10001,i=7"),
+    ] {
+        let mut rig = Rig::asking();
+        let path = rig.png("dimensions.png");
+
+        rig.feed(&file_command(keys, &path));
+
+        assert_eq!(
+            rig.window_commands(),
+            vec![],
+            "{label}: no prompt or notice"
+        );
+        assert_eq!(rig.replies(), failure(7), "{label}");
+        assert_eq!(rig.hold(), InputHold::Flowing, "{label}");
+        assert!(!rig.stored(7), "{label}");
+    }
+}
+
+#[test]
+fn a_raw_request_with_usable_dimensions_and_a_png_without_any_still_ask() {
+    for keys in ["a=T,t=f,f=32,s=1,v=1,i=7", "a=T,t=f,f=100,i=7"] {
+        let mut rig = Rig::asking();
+        let path = rig.png("asks.png");
+
+        rig.feed(&file_command(keys, &path));
+
+        assert_eq!(rig.requests().len(), 1, "{keys}");
+        assert_eq!(rig.hold(), InputHold::Held, "{keys}");
+    }
+}
+
+#[test]
+fn an_animation_frame_that_cannot_decode_is_refused_without_a_prompt() {
+    // A direct image first, then a frame of it from a file.
+    for (label, keys) in [
+        ("oversize width", "a=f,t=f,f=32,s=10001,v=1,i=5"),
+        ("oversize height, PNG", "a=f,t=f,f=100,s=1,v=10001,i=5"),
+        ("zero width", "a=f,t=f,f=32,s=0,v=1,i=5"),
+        ("zero height", "a=f,t=f,f=24,s=1,v=0,i=5"),
+    ] {
+        let mut rig = Rig::asking();
+        let path = rig.png("frame-dimensions.png");
+        rig.feed(b"\x1b_Ga=t,t=d,f=32,s=1,v=1,i=5,q=2;AAAAAA==\x1b\\");
+        rig.replies();
+
+        rig.feed(&file_command(keys, &path));
+
+        assert_eq!(
+            rig.window_commands(),
+            vec![],
+            "{label}: no prompt or notice"
+        );
+        assert_eq!(rig.replies(), failure(5), "{label}");
+        assert_eq!(rig.hold(), InputHold::Flowing, "{label}");
+    }
+}
+
+#[test]
+fn an_animation_frame_with_a_usable_or_missing_rectangle_still_asks() {
+    for keys in [
+        "a=f,t=f,f=32,s=1,v=1,i=5",
+        "a=f,t=f,f=32,i=5",
+        "a=f,t=f,f=100,s=0,v=0,i=5",
+    ] {
+        let mut rig = Rig::asking();
+        let path = rig.png("frame-asks.png");
+        rig.feed(b"\x1b_Ga=t,t=d,f=32,s=1,v=1,i=5,q=2;AAAAAA==\x1b\\");
+        rig.replies();
+
+        rig.feed(&file_command(keys, &path));
+
+        assert_eq!(rig.requests().len(), 1, "{keys}");
     }
 }
 
@@ -782,7 +897,7 @@ fn a_query_after_a_deny_is_refused_like_any_other_probe() {
 fn a_marked_temp_file_is_deleted_only_after_the_allow() {
     let mut rig = Rig::asking();
     let guard = marked_png("consent");
-    let path = guard.path().to_path_buf();
+    let path = guard.to_path_buf();
     let command = format!(
         "\x1b_Ga=T,t=t,f=100,i=7;{}\x1b\\",
         base64::encode(path_text(&path).as_bytes())
@@ -808,7 +923,7 @@ fn one_allow_does_not_cover_a_second_command_released_in_the_same_batch() {
     let mut rig = Rig::asking();
     let first = rig.png("batch-first.png");
     let guard = marked_png("batch");
-    let second = guard.path().to_path_buf();
+    let second = guard.to_path_buf();
     let both = format!(
         "\x1b_Ga=T,t=f,f=100,i=7;{}\x1b\\\x1b_Ga=T,t=t,f=100,i=8;{}\x1b\\",
         base64::encode(path_text(&first).as_bytes()),
@@ -833,7 +948,7 @@ fn one_allow_does_not_cover_a_second_command_released_in_the_same_batch() {
 fn a_denied_temp_file_is_left_alone() {
     let mut rig = Rig::asking();
     let guard = marked_png("denied");
-    let path = guard.path().to_path_buf();
+    let path = guard.to_path_buf();
     let command = format!(
         "\x1b_Ga=T,t=t,f=100,i=7;{}\x1b\\",
         base64::encode(path_text(&path).as_bytes())

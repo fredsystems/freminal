@@ -646,12 +646,19 @@ mod tests {
             };
             return accepts(root, target, instance);
         }
-        for keyword in ["anyOf", "oneOf"] {
-            if let Some(alternatives) = node.get(keyword).and_then(Value::as_array) {
-                return alternatives
-                    .iter()
-                    .any(|alternative| accepts(root, alternative, instance));
-            }
+        let matches = |alternatives: &[Value]| {
+            alternatives
+                .iter()
+                .filter(|alternative| accepts(root, alternative, instance))
+                .count()
+        };
+        // `anyOf` needs at least one alternative to match, `oneOf` exactly one:
+        // a schema whose alternatives overlap rejects what they both accept.
+        if let Some(alternatives) = node.get("anyOf").and_then(Value::as_array) {
+            return matches(alternatives) >= 1;
+        }
+        if let Some(alternatives) = node.get("oneOf").and_then(Value::as_array) {
+            return matches(alternatives) == 1;
         }
         if let Some(constant) = node.get("const") {
             return constant == instance;
@@ -662,6 +669,28 @@ mod tests {
             Some("integer") => instance.is_i64() || instance.is_u64(),
             _ => false,
         }
+    }
+
+    #[test]
+    fn one_of_accepts_exactly_one_matching_alternative_and_any_of_at_least_one() {
+        let root = serde_json::json!({});
+        let overlapping = serde_json::json!([
+            {"const": "ask"},
+            {"type": "string"}
+        ]);
+        let ask = serde_json::json!("ask");
+        let deny = serde_json::json!("deny");
+        let one_of = serde_json::json!({ "oneOf": overlapping });
+        let any_of = serde_json::json!({ "anyOf": overlapping });
+        // "ask" matches both alternatives: `oneOf` rejects it, `anyOf` does not.
+        assert!(!accepts(&root, &one_of, &ask));
+        assert!(accepts(&root, &any_of, &ask));
+        // "deny" matches only the string alternative.
+        assert!(accepts(&root, &one_of, &deny));
+        assert!(accepts(&root, &any_of, &deny));
+        // Nothing matching is rejected by both.
+        assert!(!accepts(&root, &one_of, &serde_json::json!(1)));
+        assert!(!accepts(&root, &any_of, &serde_json::json!(1)));
     }
 
     /// The schema node of `[security] allow_kitty_file_transfer`, with the root
