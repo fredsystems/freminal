@@ -1072,7 +1072,7 @@ mod tests {
     }
 
     #[test]
-    fn the_repositorys_own_changelog_directories_pass() {
+    fn the_changelog_directories_in_this_repository_pass() {
         let problems = check_repository(workspace_root().unwrap()).unwrap();
         assert!(
             problems.is_empty(),

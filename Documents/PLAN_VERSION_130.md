@@ -73,7 +73,7 @@ re-decomposed at activation.
 | 159 | GUI Anchors Through Reflow                  | v0.13.1   | S     | Complete    | 158                                |
 | 103 | Multiple Cursors                            | v0.13.3   | L     | Complete    | 127, 128, 131, 132, 141            |
 | 141 | Misc Protocol Extensions                    | v0.13.3   | M     | Complete    | 128, 131                           |
-| 142 | Unscroll (`CSI Ps + T`)                     | v0.13.4   | M     | In progress | 128                                |
+| 142 | Unscroll (`CSI Ps + T`)                     | v0.13.4   | M     | Complete    | 128                                |
 | 143 | DECCARA / DECSACE                           | v0.13.4   | M     | Planned     | 128, 140                           |
 | 144 | Color Control (OSC 21) & Colour Stack       | v0.13.4   | L     | Planned     | 128, 129, 130, 132                 |
 | 145 | Kitty Shell-Integration Compatibility       | v0.13.4   | M     | Complete    | 129; R145.1, R145.2 ruled          |
@@ -124,6 +124,7 @@ re-decomposed at activation.
 | 219 | Bash Reads the System Startup Files         | v0.13.4   | M     | Stub        | 218; Lane E, after 181             |
 | 220 | Line-Size Controls With L/R Margins         | v0.13.4   | M     | Stub        | 194; Lane A after 193              |
 | 221 | Triple-Click Selects the Logical Line       | v0.13.4   | M     | Stub        | 203; Lane D, after 203             |
+| 242 | Typos Gate Clean on main                    | v0.13.4   | S     | In progress | None; Lane F                       |
 
 **Numbering.** Task numbers here are **allocation order, not execution order**, following the
 freminal convention recorded in `MASTER_PLAN.md`. Milestones carry execution order. Tasks
