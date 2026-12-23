@@ -1496,6 +1496,9 @@ pub struct ViewState {
     /// because typing into the pane advances it from the input path, which
     /// holds this struct and the snapshot but not the pane.
     pub program_status_ack: crate::gui::program_status_badge::ProgramStatusAck,
+    /// Decides when a change in the pane's program status is worth a
+    /// notification. Per pane, so its rate limit is per pane.
+    pub program_status_watch: crate::gui::program_status_watch::ProgramStatusWatch,
 
     // ── Cursor trail animation ───────────────────────────────────────
     /// Current visual cursor position (fractional cell coordinates).
@@ -1624,6 +1627,7 @@ impl Default for ViewState {
             zoom_delta: 0.0,
             bell_since: None,
             program_status_ack: crate::gui::program_status_badge::ProgramStatusAck::default(),
+            program_status_watch: crate::gui::program_status_watch::ProgramStatusWatch::default(),
             cursor_visual_col: 0.0,
             cursor_visual_row: 0.0,
             cursor_target_col: 0.0,
