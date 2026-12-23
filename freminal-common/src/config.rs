@@ -477,9 +477,10 @@ pub struct UiConfig {
     /// colours is drawn with that opacity.
     ///
     /// At most 7 colours are used, filling slots 1 to 7 in order; a colour
-    /// listed again replaces the earlier entry, and anything beyond the
-    /// seventh colour is ignored with a warning. An entry that is not a valid
-    /// colour is ignored with a warning and the rest still apply. Programs can
+    /// listed again replaces the earlier entry's opacity in its slot, and
+    /// anything beyond the seventh colour is ignored with a warning. An entry
+    /// that is not a valid colour, or whose opacity after the `@` is not a
+    /// number, is ignored with a warning and the rest still apply. Programs can
     /// change each slot at run time with the kitty colour-control sequence.
     /// The colours are only translucent while `background_opacity` is below
     /// `1.0` and the window can show what is behind it. Default: none.
@@ -493,7 +494,8 @@ pub struct UiConfig {
 
 impl UiConfig {
     /// Push a warning for every part of `transparent_background_colors` that
-    /// is not used (an invalid colour, or more colours than there are slots).
+    /// is not used (an invalid colour or opacity, or more colours than there
+    /// are slots).
     /// The list itself is left as written, so saving the config again does
     /// not silently rewrite it.
     fn warn_about_transparent_background_colors(&self, warnings: &mut Vec<String>) {

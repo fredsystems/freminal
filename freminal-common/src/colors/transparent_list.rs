@@ -10,10 +10,10 @@
 //! with, and reports every entry it had to skip, so a bad entry never stops the
 //! rest of the configuration from loading.
 
-use super::spec::{ColorSpecError, parse_color_spec_with_alpha};
+use super::spec::{ColorSpecError, parse_color_spec};
 use super::transparent::{
     TRANSPARENT_COLOR_COUNT, TransparentBackgroundColor, TransparentBackgroundColors,
-    TransparentColorIndex,
+    TransparentColorIndex, TransparentOpacity,
 };
 use thiserror::Error;
 
@@ -27,6 +27,13 @@ pub enum TransparentColorIssue {
         entry: String,
         /// Why its colour part did not parse.
         error: ColorSpecError,
+    },
+    /// An entry has an opacity after its `@` that is not a number; the entry
+    /// is skipped. An empty opacity is not this: it follows the window.
+    #[error("entry {entry:?} has an opacity that is not a number; it is ignored")]
+    InvalidOpacity {
+        /// The entry as written.
+        entry: String,
     },
     /// The list held more distinct colours than there are slots; the extra
     /// entries are dropped.
@@ -52,30 +59,32 @@ pub struct ResolvedTransparentColors {
 
 /// Resolve a configured `transparent_background_colors` list.
 ///
-/// Each entry is a colour with an optional `@opacity` suffix, parsed with
-/// [`parse_color_spec_with_alpha`] (the grammar `OSC 21` uses); without an
-/// opacity the colour follows the window opacity. Surrounding whitespace is
-/// ignored.
+/// Each entry is a colour with an optional `@opacity` suffix. Without an
+/// opacity, or with an empty one, the colour follows the window opacity.
+/// Surrounding whitespace is ignored.
 ///
-/// An entry whose colour does not parse is skipped and reported. A colour
-/// listed again replaces the earlier entry: the earlier one is dropped and the
-/// later one keeps its own position. Only the first seven distinct colours are
-/// used, and the rest are reported as [`TransparentColorIssue::TooMany`].
+/// This is stricter than `OSC 21`, where an opacity that is not a number
+/// follows the window: in the configuration, as in kitty's, an entry whose
+/// opacity is present but not a number is invalid. An entry whose colour does
+/// not parse, or whose opacity is not a number, is skipped and reported. A
+/// colour listed again replaces the earlier entry's opacity in the earlier
+/// slot. Only the first seven distinct colours are used, and the rest are
+/// reported as [`TransparentColorIssue::TooMany`].
 #[must_use]
 pub fn resolve_transparent_background_colors(entries: &[String]) -> ResolvedTransparentColors {
     let mut issues = Vec::new();
     let mut parsed: Vec<TransparentBackgroundColor> = Vec::new();
 
     for entry in entries {
-        match parse_color_spec_with_alpha(entry.trim()) {
-            Ok((rgb, opacity)) => {
-                parsed.retain(|earlier| earlier.rgb != rgb);
-                parsed.push(TransparentBackgroundColor { rgb, opacity });
+        match parse_entry(entry) {
+            Ok(color) => {
+                if let Some(earlier) = parsed.iter_mut().find(|earlier| earlier.rgb == color.rgb) {
+                    *earlier = color;
+                } else {
+                    parsed.push(color);
+                }
             }
-            Err(error) => issues.push(TransparentColorIssue::InvalidColor {
-                entry: entry.clone(),
-                error,
-            }),
+            Err(issue) => issues.push(issue),
         }
     }
 
@@ -94,6 +103,28 @@ pub fn resolve_transparent_background_colors(entries: &[String]) -> ResolvedTran
     }
 
     ResolvedTransparentColors { colors, issues }
+}
+
+/// Parse one configured entry: a colour and an optional `@opacity`.
+fn parse_entry(entry: &str) -> Result<TransparentBackgroundColor, TransparentColorIssue> {
+    let text = entry.trim();
+    let (colour, alpha) = text.split_once('@').unwrap_or((text, ""));
+    let rgb = parse_color_spec(colour).map_err(|error| TransparentColorIssue::InvalidColor {
+        entry: entry.to_owned(),
+        error,
+    })?;
+    let alpha = alpha.trim();
+    let opacity = if alpha.is_empty() {
+        TransparentOpacity::Window
+    } else {
+        alpha
+            .parse::<f64>()
+            .map(TransparentOpacity::from_clamped)
+            .map_err(|_| TransparentColorIssue::InvalidOpacity {
+                entry: entry.to_owned(),
+            })?
+    };
+    Ok(TransparentBackgroundColor { rgb, opacity })
 }
 
 /// Split the Settings text form of the list (entries separated by whitespace,
@@ -181,20 +212,64 @@ mod tests {
     }
 
     #[test]
-    fn a_repeated_colour_replaces_the_earlier_entry_and_keeps_its_own_position() {
+    fn a_repeated_colour_keeps_the_earlier_slot_with_the_later_opacity() {
         let resolved =
             resolve_transparent_background_colors(&list(&["red@0.1", "blue@0.2", "#ff0000@0.9"]));
         assert_eq!(resolved.issues, Vec::new());
-        // The first red is dropped, so blue moves up and the later red follows it.
-        assert_eq!(slot(&resolved, 1).map(|c| c.rgb), Some((0, 0, 255)));
+        // The later red overwrites the first red in slot 1; blue stays in slot 2.
         assert_eq!(
-            slot(&resolved, 2),
+            slot(&resolved, 1),
             Some(TransparentBackgroundColor {
                 rgb: (255, 0, 0),
                 opacity: fixed(0.9),
             })
         );
+        assert_eq!(
+            slot(&resolved, 2),
+            Some(TransparentBackgroundColor {
+                rgb: (0, 0, 255),
+                opacity: fixed(0.2),
+            })
+        );
         assert_eq!(slot(&resolved, 3), None);
+    }
+
+    #[test]
+    fn an_entry_with_an_opacity_that_is_not_a_number_is_skipped_and_reported() {
+        let resolved = resolve_transparent_background_colors(&list(&[
+            "red@x",
+            "green@0,5",
+            "blue@0.5",
+            "#fff@1@2",
+        ]));
+        assert_eq!(slot(&resolved, 1).map(|c| c.rgb), Some((0, 0, 255)));
+        assert_eq!(slot(&resolved, 2), None);
+        assert_eq!(
+            resolved.issues,
+            ["red@x", "green@0,5", "#fff@1@2"]
+                .map(|entry| TransparentColorIssue::InvalidOpacity {
+                    entry: entry.to_owned()
+                })
+                .to_vec()
+        );
+        for issue in &resolved.issues {
+            assert!(issue.to_string().contains("not a number"), "{issue}");
+        }
+    }
+
+    #[test]
+    fn an_entry_with_an_empty_opacity_follows_the_window() {
+        // Kitty's parser reads an empty opacity as "none given" (-1), so it is valid.
+        let resolved = resolve_transparent_background_colors(&list(&["red@", "blue@ "]));
+        assert_eq!(resolved.issues, Vec::new());
+        assert_eq!(
+            slot(&resolved, 1).map(|c| c.opacity),
+            Some(TransparentOpacity::Window)
+        );
+        assert_eq!(
+            slot(&resolved, 2).map(|c| c.opacity),
+            Some(TransparentOpacity::Window)
+        );
     }
 
     #[test]

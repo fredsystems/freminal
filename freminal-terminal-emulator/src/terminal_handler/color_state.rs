@@ -108,6 +108,12 @@ impl ColorState {
         self.transparent.set(index, setting);
     }
 
+    /// Return transparent background colour slot `index` to its configured
+    /// colour.
+    pub(super) fn reset_transparent(&mut self, index: TransparentColorIndex) {
+        self.transparent.reset(index);
+    }
+
     /// Return every transparent background colour slot to its configured
     /// colour (RIS).
     pub(super) fn reset_transparent_all(&mut self) {

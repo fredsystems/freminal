@@ -174,13 +174,15 @@ pub enum InputEvent {
     ///
     /// Sent by the GUI on a Settings preview, on Apply and on a config reload.
     /// The PTY thread calls `handler.set_background_transparency()`, exactly
-    /// like the initial seed applied at pane-spawn time. The handler needs them
-    /// to answer an `OSC 21` query of a transparent background colour: one
+    /// like the initial seed applied at pane-spawn time. The handler uses them
+    /// to answer an `OSC 21` query of a transparent background colour (one
     /// whose opacity follows the window reports the window opacity, and a slot
-    /// a program has not changed reports the configured colour. A NaN opacity
-    /// is ignored and any other is clamped to `0.0..=1.0`. It changes nothing
-    /// visible, so it requests no repaint. Boxed because the colour list alone
-    /// is larger than the size every other variant fits in.
+    /// a program has not changed reports the configured colour), and to resolve
+    /// the transparent colours the next snapshot carries to the renderer. The
+    /// resolved list can change what is drawn, so this event requests a repaint
+    /// to wake the pane. A NaN opacity is ignored and any other is clamped to
+    /// `0.0..=1.0`. Boxed because the colour list alone is larger than the
+    /// size every other variant fits in.
     BackgroundTransparencyChange(Box<freminal_common::colors::BackgroundTransparency>),
     /// The password that lets a file transfer skip its confirmation prompt
     /// changed (or was cleared, `None`) while a pane was already running.

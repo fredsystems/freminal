@@ -1060,7 +1060,9 @@ Authority: the kitty spec governs; kitty's code breaks ties for kitty features.
   whose opacity follows the window reports that opacity (kitty).
 - **R225.3 (maintainer, 2026-12-22, Q225.3 (a)).** Add `[ui] transparent_background_colors`: a
   TOML string array in kitty's `color@opacity` syntax, at most 7 entries, a repeated colour
-  replacing the earlier one (kitty). It gets the full `freminal-config-options` checklist
+  replacing the earlier one in its slot (kitty overwrites in place; 225.6 first moved it to the
+  end, corrected at review). A non-empty opacity that is not a number makes the entry invalid in
+  the config, as kitty's config parser rejects it (OSC 21 still follows the window). It gets the full `freminal-config-options` checklist
   (`ConfigPartial` / `apply_partial`, Settings field, a `VisualPreview` field so Cancel reverts it,
   the home-manager module, `config_example.toml`, a round-trip test, a changelog entry). It
   reaches the PTY in the same event as the window opacity, as the configured layer a bare-key
@@ -1078,9 +1080,12 @@ Authority: the kitty spec governs; kitty's code breaks ties for kitty features.
 - **R225.7 — a missing or non-numeric alpha is −1 (follow the window).** The two kitty pages
   disagree: the colour-encoding section gives an absent alpha 1.0, kitty.conf says an absent
   opacity uses `background_opacity`. kitty's code uses −1, and breaks the tie (accepted by the
-  orchestrator). An alpha is a number only if it matches the rgbi grammar exactly.
+  orchestrator). An alpha is a number only if it matches the rgbi grammar once surrounding ASCII
+  spaces are stripped (kitty's `parse_escape_code_float`; corrected at review, 225.10).
 - **R225.8 — tie-breakers from kitty's code, no ruling needed.**
-  - Index: exactly one digit 1–7; the key is echoed as sent.
+  - Index: ASCII digits whose value, leading zeros stripped, is 1–7 (`01`, `007` are slots 1
+    and 7, as in kitty's `parse_small_int`; the activation text said "exactly one digit", corrected
+    at review, 225.10); the key is echoed as sent.
   - Opacity clamped to [−1, 1]; any negative value follows the window.
   - Reply `rgb:rr/gg/bb@x.xxxx`, 4 decimals.
   - Matching on the resolved RGB of the effective background; a colour listed twice multiplies.
@@ -1260,6 +1265,19 @@ and `bench_build_snapshot`, against the base.
 
 #### 225.10 — Reviews
 
+**Done (2026-12-22).** Spec-conformance review: 4 should-fix, 5 nits. Adversarial review: 4
+should-fix, 8 nits. All fixed in one pass except one recorded entry (225.C2):
+
+- kitty tie-breaks corrected: index leading zeros (R225.8), spaces around the alpha (R225.7),
+  config duplicate overwrites in place (R225.3), config non-numeric opacity invalid.
+- The Settings box no longer re-splits entries containing spaces.
+- A list change in an opaque window no longer rebuilds the pane.
+- `config_toml` fuzzes the resolver with an oracle.
+- A pixel test draws the listed range from a non-zero offset.
+- Doc, comment and test-name corrections.
+
+Break-checked in a scratch copy: in-place dedupe, leading zeros, effective-list damage.
+
 A spec-conformance review and an adversarial review; every finding fixed or a `225.C<n>`.
 
 ### Cleanup entries (Task 225)
@@ -1275,6 +1293,13 @@ A spec-conformance review and an adversarial review; every finding fixed or a `2
   `buffer_benches` `bench_parse_osc_heavy/transparent_colours`." Verification: the skill names
   both IDs. Scheduled: the orchestrator applies it when merging Task 225 (skill edits are the
   maintainer's/orchestrator's).
+- **225.C2 — the pixel harness draws opaque frames with blending off.** Found fixing the adversarial
+  review's blend-precondition nit: production always enters the pane callback with blending on,
+  the harness only for translucent frames. Impact: alpha-edged content is checked under a
+  different blend state than production draws it with. 225.10 made the harness always set the
+  blend function; enabling blending everywhere fails three existing tests whose expectations were
+  derived with blending off, which is outside this task. Fix, verification and trigger: FUTURE_PLANS
+  B.46. Scheduled: B.46.
 
 ## Task 145 — Kitty Shell-Integration Compatibility (activated 2026-12-21, v0.13.4)
 

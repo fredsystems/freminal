@@ -180,8 +180,9 @@ limit = 10000
 # Each entry is `color@opacity`, as in kitty; without `@opacity` the colour
 # follows background_opacity. A cell whose background is exactly one of these
 # colours is drawn with that opacity. At most 7 colours are used, filling
-# slots 1 to 7 in order; a colour listed again replaces the earlier entry.
-# An entry that is not a colour is ignored with a warning.
+# slots 1 to 7 in order; a colour listed again replaces the earlier entry's
+# opacity in its slot. An entry that is not a colour, or whose opacity is not
+# a number, is ignored with a warning.
 #
 # The colours are only translucent while background_opacity is below 1.0 (and,
 # on X11, a compositor is running). A program can change each slot at run time

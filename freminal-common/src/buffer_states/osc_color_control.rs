@@ -43,6 +43,44 @@ impl PaletteKey {
     }
 }
 
+/// A transparent background colour slot as an `OSC 21` item named it.
+///
+/// Like a palette key, the digit may carry leading zeros
+/// (`transparent_background_color007` names slot 7), and the reply echoes the
+/// key exactly as it was received.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TransparentKey {
+    /// The slot.
+    pub index: TransparentColorIndex,
+    /// How many `0` characters came between the key name and the slot digit.
+    pub leading_zeros: usize,
+}
+
+impl TransparentKey {
+    /// The key name every transparent background key starts with.
+    pub const PREFIX: &'static str = "transparent_background_color";
+
+    /// A key written without leading zeros.
+    #[must_use]
+    pub const fn plain(index: TransparentColorIndex) -> Self {
+        Self {
+            index,
+            leading_zeros: 0,
+        }
+    }
+
+    /// The key as the sender wrote it.
+    #[must_use]
+    pub fn text(self) -> String {
+        format!(
+            "{}{}{}",
+            Self::PREFIX,
+            "0".repeat(self.leading_zeros),
+            self.index.get()
+        )
+    }
+}
+
 /// The colour an `OSC 21` item names.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ColorControlKey {
@@ -53,8 +91,9 @@ pub enum ColorControlKey {
     /// An entry of the 256-colour palette, named by its decimal index.
     Palette(PaletteKey),
     /// A transparent background colour slot: `transparent_background_color1`
-    /// to `transparent_background_color7`.
-    TransparentBackground(TransparentColorIndex),
+    /// to `transparent_background_color7`, with optional leading zeros on the
+    /// digit.
+    TransparentBackground(TransparentKey),
 }
 
 /// What an `OSC 21` item asks for.
@@ -136,5 +175,22 @@ mod tests {
         assert_eq!(key(7, 2).text(), "007");
         assert_eq!(key(255, 2).text(), "00255");
         assert_eq!(PaletteKey::plain(42).text(), "42");
+    }
+
+    #[test]
+    fn a_transparent_key_text_is_the_name_the_leading_zeros_and_the_digit() {
+        let index = TransparentColorIndex::new(7).expect("7 is a slot");
+        assert_eq!(
+            TransparentKey::plain(index).text(),
+            "transparent_background_color7"
+        );
+        assert_eq!(
+            TransparentKey {
+                index,
+                leading_zeros: 2
+            }
+            .text(),
+            "transparent_background_color007"
+        );
     }
 }

@@ -5038,8 +5038,12 @@ impl FreminalTerminalWidget {
                     }
                     cache.previous_theme = Some(snap.theme);
                     cache.previous_resolved_colors = Some(Arc::clone(&snap.resolved_colors));
+                    // The effective list, as `frame_dirty` compares it.
                     cache.previous_transparent_background_colors =
-                        Some(snap.transparent_background_colors);
+                        Some(ListedBackgrounds::effective_colors(
+                            &snap.transparent_background_colors,
+                            bg_opacity,
+                        ));
                     cache.previous_screen_inversion = Some(snap.screen_inversion);
                     cache.previous_bg_opacity = Some(bg_opacity);
                     // Captured BEFORE the overwrite below so the damage

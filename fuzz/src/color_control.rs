@@ -197,12 +197,19 @@ fn is_color_value(value: &str) -> bool {
 /// The stem of the seven transparent background colour keys.
 const TRANSPARENT_KEY_STEM: &str = "transparent_background_color";
 
-/// A transparent background colour key: the stem and exactly one digit `1..=7`.
-/// `0`, `8`, `9`, a second digit and a leading zero are not keys, so the
-/// emulator answers them as unknown keys.
+/// A transparent background colour key: the stem and ASCII digits whose value,
+/// once leading zeros are stripped, is `1..=7` (`007` is a key, as it is for a
+/// palette index). `0`, `00`, `8`, `10`, a non-digit and an empty suffix are
+/// not keys, so the emulator answers them as unknown keys.
 fn is_transparent_key(key: &str) -> bool {
     key.strip_prefix(TRANSPARENT_KEY_STEM)
-        .is_some_and(|digit| matches!(digit, "1" | "2" | "3" | "4" | "5" | "6" | "7"))
+        .is_some_and(|digits| {
+            digits.bytes().all(|byte| byte.is_ascii_digit())
+                && matches!(
+                    digits.trim_start_matches('0'),
+                    "1" | "2" | "3" | "4" | "5" | "6" | "7"
+                )
+        })
 }
 
 /// A transparent colour opacity: one digit, a point and exactly four decimals,
@@ -246,10 +253,11 @@ fn is_unpadded_base64(value: &str) -> bool {
 ///
 /// The body is printable ASCII. Every `;`-separated field after `21` is
 /// `key=value`: the key is one of the seven slot names or a palette index
-/// (colour values), `transparent_background_color1` to `7` (empty, or a colour
-/// and `@` and an opacity with four decimals in `0.0000..=1.0000`), or
-/// `unknown` (a non-empty unpadded base64 value). Any other transparent key
-/// (`0`, `8`, a second digit) is not answered under its own name.
+/// (colour values), `transparent_background_color1` to `7`, the digit possibly
+/// with leading zeros (empty, or a colour and `@` and an opacity with four
+/// decimals in `0.0000..=1.0000`), or `unknown` (a non-empty unpadded base64
+/// value). Any other transparent key (`0`, `8`, a second significant digit) is
+/// not answered under its own name.
 ///
 /// # Errors
 ///
@@ -657,8 +665,27 @@ mod tests {
             b"\x9d21;transparent_background_color3=rgb:0a/b0/5c@1.0000\x9c",
             b"\x1b]21;transparent_background_color2=rgb:00/00/00@0.0000\x07",
             b"\x1b]21;foreground=rgb:00/00/00;transparent_background_color4=;unknown=eA\x1b\\",
+            b"\x1b]21;transparent_background_color01=;transparent_background_color007=rgb:ff/00/00@0.5000\x1b\\",
         ] {
             assert_eq!(check_color_control_reply(reply), Ok(()), "{reply:?}");
+        }
+        let long = format!(
+            "\x1b]21;transparent_background_color{}7=\x1b\\",
+            "0".repeat(5000)
+        );
+        assert_eq!(check_color_control_reply(long.as_bytes()), Ok(()));
+    }
+
+    #[test]
+    fn transparent_keys_outside_one_to_seven_are_rejected() {
+        // Answered `unknown=<base64>` by the emulator, never by name.
+        for digits in ["0", "8", "10", "00", "08", "010", "1x", ""] {
+            let reply = format!("\x1b]21;transparent_background_color{digits}=\x1b\\");
+            assert_eq!(
+                check_color_control_reply(reply.as_bytes()),
+                Err(ColorControlViolation::BadKey { field: 0 }),
+                "{reply:?}"
+            );
         }
     }
 
@@ -666,27 +693,6 @@ mod tests {
     fn transparent_replies_in_any_other_form_are_rejected() {
         let key = |digit: &str| format!("transparent_background_color{digit}");
         let rejected: Vec<(String, ColorControlViolation)> = vec![
-            // Keys outside 1..=7 are answered `unknown=<base64>`, never by name.
-            (
-                format!("{}=", key("0")),
-                ColorControlViolation::BadKey { field: 0 },
-            ),
-            (
-                format!("{}=", key("8")),
-                ColorControlViolation::BadKey { field: 0 },
-            ),
-            (
-                format!("{}=", key("10")),
-                ColorControlViolation::BadKey { field: 0 },
-            ),
-            (
-                format!("{}=", key("01")),
-                ColorControlViolation::BadKey { field: 0 },
-            ),
-            (
-                "transparent_background_color=".to_owned(),
-                ColorControlViolation::BadKey { field: 0 },
-            ),
             // The value forms.
             (
                 format!("{}=?", key("1")),
@@ -778,6 +784,9 @@ mod tests {
         for number in 1..=7u8 {
             query.extend_from_slice(format!("transparent_background_color{number}=?;").as_bytes());
         }
+        query.extend_from_slice(
+            b"transparent_background_color007=?;transparent_background_color01=?;transparent_background_color08=?;",
+        );
         query.extend_from_slice(b"foreground=?\x1b\\");
         let mut named = 0usize;
         for window in 0..=u8::try_from(WINDOW_OPACITIES.len()).unwrap_or(0) {

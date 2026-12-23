@@ -597,7 +597,8 @@ in
             of these colours is drawn with that opacity, which only shows
             while background_opacity is below 1.0. At most 7 colours are used,
             filling slots 1 to 7 in order; a colour listed again replaces the
-            earlier entry, and an entry that is not a colour is ignored with a
+            earlier entry's opacity in its slot, and an entry that is not a
+            colour, or whose opacity is not a number, is ignored with a
             warning.
             Null uses the default (no colours).
           '';

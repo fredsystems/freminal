@@ -171,18 +171,23 @@ fn setup_capture(
 
 /// Set the blend state `frame` is drawn with.
 ///
-/// Production draws into egui's blend state (premultiplied alpha); the
-/// offscreen context enables none, so quads overwrite. That is identical while
-/// everything is opaque, so only a translucent frame, whose pixels depend on
-/// the blend, opts in. Called before **every** drawn frame, not once per
-/// context: a capture that draws frames of different opacities on one context
-/// would otherwise draw the later ones with the first one's state.
+/// Production draws into egui's blend state, which `prepare_painting` leaves
+/// on with the premultiplied-alpha function before every pane callback, and the
+/// renderer relies on that (the passes that draw with blending off switch it
+/// back on afterwards). The blend function is therefore set explicitly for
+/// every frame, opaque ones too. Blending itself is enabled only for a
+/// translucent frame, whose pixels depend on it: the committed opaque-frame
+/// results were captured with the offscreen context's overwrite, and with an
+/// opaque frame the two agree except where antialiased glyph edges and
+/// partly transparent images composite. Called before **every** drawn frame,
+/// not once per context, so a capture of frames of different opacities on one
+/// context does not draw a later frame with an earlier one's state.
 fn set_blend_for(off: &OffscreenGl, frame: &SyntheticFrame) {
     // SAFETY: plain state calls on the context `off` owns.
     unsafe {
+        off.gl().blend_func(glow::ONE, glow::ONE_MINUS_SRC_ALPHA);
         if frame.opacity_percent < 100 {
             off.gl().enable(glow::BLEND);
-            off.gl().blend_func(glow::ONE, glow::ONE_MINUS_SRC_ALPHA);
         } else {
             off.gl().disable(glow::BLEND);
         }
@@ -3392,8 +3397,39 @@ mod transparent_background_pixel_tests {
         );
     }
 
+    /// The listed range is drawn from a non-zero instance offset: an opaque
+    /// non-default cell comes first in the buffer, and both it and the listed
+    /// cell after it read back correctly. A listed range read from offset zero
+    /// would draw the opaque cell's instance at the listed alpha, or the listed
+    /// cell from the opaque one.
     #[test]
-    fn an_unlisted_colour_stays_opaque_beside_a_listed_one() {
+    fn a_listed_cell_after_an_opaque_cell_is_drawn_from_its_own_offset() {
+        const OPAQUE_CELL: (usize, usize) = (1, 1);
+        let f = listed_cell_frame(WINDOW_PERCENT, fixed(20))
+            .with_reversed_cell(OPAQUE_CELL.0, OPAQUE_CELL.1);
+        let Some(captured) =
+            capture_over_panel_or_skip(&f, theme_panel(WINDOW_PERCENT), "listed-offset")
+        else {
+            return;
+        };
+
+        let (r, g, b) = CATPPUCCIN_MOCHA.foreground;
+        assert_eq!(
+            pixel_at(&captured, OPAQUE_CELL),
+            [r, g, b, 255],
+            "the opaque cell ahead of the listed range is exact"
+        );
+        assert_close(
+            pixel_at(&captured, CELL),
+            translucent_at(20, explicit_rgb()),
+            "the listed cell is at its listed opacity",
+        );
+    }
+
+    /// Listing a colour no cell has changes nothing: an explicit background
+    /// that is not the listed colour stays opaque.
+    #[test]
+    fn an_explicit_background_stays_opaque_when_another_colour_is_listed() {
         let other = (1, 2, 3);
         let f = frame_at(WINDOW_PERCENT)
             .with_explicit_background_cell(CELL.0, CELL.1)
@@ -3494,11 +3530,13 @@ mod transparent_background_pixel_tests {
             let value = (u32::from(c) * p * 100 + u32::from(t) * p * (100 - p) + 5000) / 10_000;
             u8::try_from(value).unwrap()
         };
+        // The blended alpha is a*(2-a), as a percentage of 255.
+        let alpha = u8::try_from((255 * (10_000 - (100 - p) * (100 - p)) + 5000) / 10_000).unwrap();
         let (r, g, b) = rgb;
         let (tr, tg, tb) = CATPPUCCIN_MOCHA.background;
         assert_close(
             old,
-            [model(r, tr), model(g, tg), model(b, tb), 191],
+            [model(r, tr), model(g, tg), model(b, tb), alpha],
             "the blended GPU draw is c*a + theme*a*(1-a), alpha a*(2-a)",
         );
         assert_close(

@@ -761,6 +761,26 @@ clipboard throughput becoming a user-visible limit, or the next pass over `base6
 
 ---
 
+### B.46 — Pixel Harness Opaque Frames Blend Like Production
+
+**Severity: Low** | **Reference: Task 225 (cleanup entry 225.C2)**
+
+The `gl-pixel` harness draws opaque frames with blending off (`set_blend_for` in
+`freminal/src/gui/renderer/pixel_harness.rs`), but production always enters a pane's paint
+callback with blending on (egui_glow's `prepare_painting`: `ONE, ONE_MINUS_SRC_ALPHA` for colour).
+Content with fractional alpha (glyph edges, images with alpha, decorations) is therefore checked
+under a different blend state than it is drawn with. Task 225 made the harness always set the
+blend function, but enabling blending for opaque frames too fails three existing tests (an
+image-below-text golden, a Region-versus-Full comparison and a decoration-buffer reuse check),
+whose expectations were derived with blending off.
+
+**Approach:** enable blending for every harness frame, then re-derive the affected goldens and
+expectations one by one, confirming each new value is what production draws (a translucent and an
+opaque window at the same pixel). **Trigger:** the next change to the renderer's blend handling or
+to those three tests. **Scope:** Small (`pixel_harness.rs` and the three tests' expectations).
+
+---
+
 ### A.2 — Split Panes
 
 **Status: Subsumed by Task 58 (Built-in Multiplexer) in v0.5.0.**

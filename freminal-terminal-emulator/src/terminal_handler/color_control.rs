@@ -50,9 +50,7 @@ fn key_text(key: ColorControlKey) -> String {
     match key {
         ColorControlKey::Slot(slot) => slot_name(slot).to_owned(),
         ColorControlKey::Palette(key) => key.text(),
-        ColorControlKey::TransparentBackground(index) => {
-            format!("transparent_background_color{}", index.get())
-        }
+        ColorControlKey::TransparentBackground(key) => key.text(),
     }
 }
 
@@ -83,7 +81,8 @@ impl TerminalHandler {
     ///   transparent background colour, `transparent_background_colorN=`
     ///   empties it and the bare key returns it to the configured colour.
     ///   Its query is answered `rgb:rr/gg/bb@opacity`, or with nothing after
-    ///   the `=` for an empty slot.
+    ///   the `=` for an empty slot. The digit may carry leading zeros, which
+    ///   the reply echoes as written, like a palette key.
     /// - An unrecognised key adds `unknown=<base64 of the key>`; the key is
     ///   never echoed raw.
     pub(super) fn handle_osc_color_control(&mut self, items: &[ColorControlItem]) {
@@ -144,21 +143,20 @@ impl TerminalHandler {
                 self.color_state.reset_palette(key.index);
             }
             (
-                ColorControlKey::TransparentBackground(index),
+                ColorControlKey::TransparentBackground(key),
                 ColorControlOp::SetTransparent(color),
             ) => {
                 self.color_state
-                    .set_transparent_setting(index, TransparentColorSetting::Fixed(color));
+                    .set_transparent_setting(key.index, TransparentColorSetting::Fixed(color));
             }
             // `key=` empties the slot, hiding any configured colour.
-            (ColorControlKey::TransparentBackground(index), ColorControlOp::Dynamic) => {
+            (ColorControlKey::TransparentBackground(key), ColorControlOp::Dynamic) => {
                 self.color_state
-                    .set_transparent_setting(index, TransparentColorSetting::Unset);
+                    .set_transparent_setting(key.index, TransparentColorSetting::Unset);
             }
             // A bare key returns the slot to its configured colour.
-            (ColorControlKey::TransparentBackground(index), ColorControlOp::Reset) => {
-                self.color_state
-                    .set_transparent_setting(index, TransparentColorSetting::Default);
+            (ColorControlKey::TransparentBackground(key), ColorControlOp::Reset) => {
+                self.color_state.reset_transparent(key.index);
             }
             (key, ColorControlOp::Query) => {
                 let value = self.color_control_query_value(key);
@@ -184,10 +182,10 @@ impl TerminalHandler {
                 .color_state
                 .effective_dynamic(slot)
                 .map_or_else(String::new, rgb_spec_8bit),
-            ColorControlKey::TransparentBackground(index) => self
+            ColorControlKey::TransparentBackground(key) => self
                 .color_state
                 .transparent_background_colors()
-                .get(index)
+                .get(key.index)
                 .map_or_else(String::new, |color| {
                     let opacity = color
                         .opacity
@@ -585,6 +583,39 @@ mod tests {
     // ------------------------------------------------------------------
     // Transparent background colours
     // ------------------------------------------------------------------
+
+    #[test]
+    fn a_transparent_key_with_leading_zeros_is_echoed_as_sent_and_names_the_same_slot() {
+        let (mut handler, rx) = handler_with_rx();
+        feed(
+            &mut handler,
+            b"\x1b]21;transparent_background_color007=?;transparent_background_color07=red@0.5;transparent_background_color7=?;transparent_background_color007=?\x1b\\",
+        );
+        assert_eq!(
+            replies(&rx),
+            vec![reply(
+                "21;transparent_background_color007=;transparent_background_color7=rgb:ff/00/00@0.5000;transparent_background_color007=rgb:ff/00/00@0.5000"
+            )]
+        );
+    }
+
+    #[test]
+    fn a_zero_padded_out_of_range_transparent_key_is_unknown() {
+        let (mut handler, rx) = handler_with_rx();
+        let engine = freminal_common::base64::encode_unpadded;
+        feed(
+            &mut handler,
+            b"\x1b]21;transparent_background_color008=?;transparent_background_color00=?\x1b\\",
+        );
+        assert_eq!(
+            replies(&rx),
+            vec![reply(&format!(
+                "21;unknown={};unknown={}",
+                engine(b"transparent_background_color008"),
+                engine(b"transparent_background_color00"),
+            ))]
+        );
+    }
 
     #[test]
     fn a_set_transparent_colour_is_reported_with_its_colour_and_opacity() {

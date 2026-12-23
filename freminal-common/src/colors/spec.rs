@@ -143,8 +143,9 @@ pub fn parse_color_spec_ignoring_alpha(spec: &str) -> Result<(u8, u8, u8), Color
 /// colour part is an error. The text after it is the opacity:
 ///
 /// - no `@`, or an alpha that is not a number in the colour-spec float
-///   grammar (empty, `x`, ` 0.5`, `inf`, `nan`, `0.5@1`): the opacity follows
-///   the window ([`TransparentOpacity::Window`]);
+///   grammar (empty, `x`, `inf`, `nan`, `0.5@1`): the opacity follows the
+///   window ([`TransparentOpacity::Window`]). Spaces around the alpha are
+///   ignored, as kitty ignores them (`red@ 0.5 ` is `red@0.5`), but not tabs;
 /// - a number: clamped to `-1.0..=1.0`; a negative value follows the window,
 ///   anything else is a fixed opacity. `1e999` overflows to infinity and
 ///   clamps to fully opaque; `-1e999` follows the window.
@@ -160,6 +161,7 @@ pub fn parse_color_spec_with_alpha(
         return Ok((parse_color_spec(spec)?, TransparentOpacity::Window));
     };
     let rgb = parse_color_spec(colour)?;
+    let alpha = alpha.trim_matches(' ');
     let opacity = if is_float_grammar(alpha) {
         alpha
             .parse::<f64>()
@@ -388,7 +390,7 @@ mod tests {
         for spec in [
             "red@",
             "red@x",
-            "red@ 0.5",
+            "red@\t0.5",
             "red@inf",
             "red@nan",
             "red@0.5@1",
@@ -397,6 +399,24 @@ mod tests {
                 parse_color_spec_with_alpha(spec),
                 Ok((RED, TransparentOpacity::Window)),
                 "{spec}"
+            );
+        }
+    }
+
+    #[test]
+    fn with_alpha_ignores_spaces_around_the_number_but_not_inside_it() {
+        for spec in ["red@ 0.5", "red@0.5 ", "red@   0.5  "] {
+            assert_eq!(
+                parse_color_spec_with_alpha(spec),
+                Ok((RED, fixed(0.5))),
+                "{spec:?}"
+            );
+        }
+        for spec in ["red@0. 5", "red@ ", "red@ x "] {
+            assert_eq!(
+                parse_color_spec_with_alpha(spec),
+                Ok((RED, TransparentOpacity::Window)),
+                "{spec:?}"
             );
         }
     }

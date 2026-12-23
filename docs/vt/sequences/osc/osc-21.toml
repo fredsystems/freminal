@@ -19,8 +19,9 @@ or one of `foreground`, `background`, `selection_background`,
   `background` and palette entries, which have no dynamic form.
 - `key=?` queries the color.
 
-A palette key may be written with leading zeros (`007` is entry 7); the reply
-repeats the key exactly as it was sent.
+A palette key may be written with leading zeros (`007` is entry 7), and so may
+the digit of a transparent background key (`transparent_background_color007` is
+slot 7); the reply repeats the key exactly as it was sent.
 
 A dynamic slot follows the screen: the selection colors draw selected text in
 reverse video, the cursor takes the color of the text under it, and the text
@@ -37,18 +38,19 @@ as it is.
 
 A sequence that holds at least one query or unknown key gets one reply,
 `OSC 21 ; key=value ; … ST`, with the fields in request order. Colors are
-reported as 8-bit `rgb:rr/gg/bb`; a transparent background color that has its
-own opacity is reported as `rgb:rr/gg/bb@x.xxxx`. A slot with no single color (dynamic, or
+reported as 8-bit `rgb:rr/gg/bb`; a set transparent background color is
+reported as `rgb:rr/gg/bb@x.xxxx`, and one that follows the window reports the
+current `background_opacity`. A slot with no single color (dynamic, or
 `cursor_text` and `visual_bell` at their defaults) is reported as `key=` with
 nothing after it. A key freminal does not know is reported as
 `unknown=<name in unpadded base64>`, never echoed back as typed. That includes
-kitty's own window-chrome keys and a transparent key whose index is not a single
-digit from 1 to 7.
+kitty's own window-chrome keys and a transparent key whose number is not 1 to 7
+(`0`, `8`, `10`, `1x`, or no digits).
 
 The transparent background keys name up to seven colors that are drawn at their
 own opacity. `key=colour@alpha` sets one; an alpha is clamped to the range -1 to
-1, and a negative, absent or non-numeric alpha makes the color follow
-`background_opacity`. `key=?` answers an empty value while the slot is unset.
+1, spaces around it are ignored, and a negative, absent or non-numeric alpha
+makes the color follow `background_opacity`. `key=?` answers an empty value while the slot is unset.
 Unlike kitty, `key=` with an empty value unsets the slot, which also hides a
 configured color, and a bare `key` restores the configured color. A cell whose
 background is exactly a listed color is drawn at that color's opacity, but only
@@ -67,7 +69,8 @@ internal_notes = '''
 Parsing: `ansi_components/osc_color_control.rs` (field split, key and value
 parse, `MAX_COLOR_CONTROL_FIELDS`), producing `AnsiOscType::ColorControl`
 (`freminal-common/src/buffer_states/osc_color_control.rs`; a palette key keeps
-its count of leading zeros in `PaletteKey` so the reply can echo it); the 16 KiB cap is
+its count of leading zeros in `PaletteKey`, and a transparent key in
+`TransparentKey`, so the reply can echo it); the 16 KiB cap is
 `OscLimit::ColorControl`. `transparent_background_colorN` parses to a
 transparent-background item whose `@alpha` is clamped and stored beside the
 colour. A palette key set to the empty value is

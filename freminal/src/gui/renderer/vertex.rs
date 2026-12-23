@@ -276,6 +276,21 @@ impl<'a> ListedBackgrounds<'a> {
         }
     }
 
+    /// The listed colours that can change what is drawn: `colors` when the
+    /// gate is on, no colours otherwise. Two frames that agree on this and on
+    /// everything else draw identical backgrounds, so it is what a pane
+    /// compares to decide whether the list changed for it.
+    #[must_use]
+    pub fn effective_colors(
+        colors: &'a TransparentBackgroundColors,
+        window_opacity: f32,
+    ) -> TransparentBackgroundColors {
+        match Self::gate(colors, window_opacity) {
+            Self::Translucent { colors, .. } => *colors,
+            Self::Opaque => TransparentBackgroundColors::empty(),
+        }
+    }
+
     /// The opacity a background of colour `rgb` is drawn with, or `None` when
     /// the gate is off or the colour is not listed.
     #[must_use]
@@ -2527,8 +2542,17 @@ mod tests {
         ));
     }
 
+    /// With the gate off, the listed builder produces exactly what the opaque
+    /// builder does: the gate resolves to [`ListedBackgrounds::Opaque`] and
+    /// nothing is split off into a listed range. The baseline here is
+    /// `build_background_instances`, which is itself the listed builder with
+    /// the gate off, so this shows the gate's decision, not that the default
+    /// build is unchanged; that is guarded by the default-path tests
+    /// (`bg_explicit_backgrounds_are_final_opaque_alpha`,
+    /// `bg_a_faint_explicit_background_keeps_its_faint_alpha`,
+    /// `bg_decscnm_explicit_backgrounds_are_opaque`) and the pixel tests.
     #[test]
-    fn listed_gate_off_leaves_the_instance_buffer_byte_identical() {
+    fn listed_gate_off_gives_the_opaque_build() {
         let lines = [
             row_with_background(LISTED_RGB, FontDecorationFlags::empty()),
             row_with_background(UNLISTED_RGB, FontDecorationFlags::empty()),

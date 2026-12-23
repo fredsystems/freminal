@@ -4035,17 +4035,20 @@ integer arithmetic (`rgb:0ff/0/0` is `10/00/00`; `f` and `ff` are both full inte
 
 The seven keys `transparent_background_color1..7` name colours drawn at their own opacity.
 The set is also configured by `[ui] transparent_background_colors` (an array of
-`color@opacity`, at most 7; a later duplicate colour replaces the earlier entry; an invalid
-entry is skipped with a warning).
+`color@opacity`, at most 7; a colour listed again replaces the earlier entry's opacity in its
+slot; an entry with an invalid colour or an opacity that is not a number is skipped with a
+warning).
 
-- **Set:** `key=colour[@alpha]`. The alpha is clamped to -1..1; a negative, absent or
-  non-numeric alpha means "follow `background_opacity`".
+- **Set:** `key=colour[@alpha]`. The alpha is clamped to -1..1, spaces around it are ignored,
+  and a negative, absent or non-numeric alpha means "follow `background_opacity`" (in the
+  config file a non-empty alpha that is not a number invalidates the entry, as in kitty).
 - **Query:** `key=?` answers empty while the slot is unset, otherwise
   `rgb:rr/gg/bb@x.xxxx`; a window-following opacity is reported at the current
   `background_opacity`.
 - **Unset and reset:** `key=` unsets the slot (hiding a configured colour); a bare `key`
-  resets it to the configured colour. An index that is not a single digit 1 to 7 is
-  answered as unknown.
+  resets it to the configured colour. The index is ASCII digits whose value, leading zeros
+  stripped, is 1 to 7 (`01` and `007` are slots 1 and 7, echoed as sent in a reply, as kitty's
+  `parse_small_int` does); any other index is answered as unknown.
 - **Stack and resets:** the colour stack saves and restores the slots; RIS clears them,
   DECSTR keeps them.
 - **Drawing:** a cell whose effective background RGB matches a listed colour is drawn at

@@ -1764,6 +1764,13 @@ impl TerminalRenderer {
     ///
     /// Returns the bytes uploaded for the base fill and the background image
     /// quads, the only uploads this makes.
+    ///
+    /// Precondition: blending is enabled with the premultiplied-alpha
+    /// function when the pane callback starts, which is the state `egui_glow`'s
+    /// `prepare_painting` leaves for its paint callbacks. The passes that draw
+    /// with blending off (the base fill and the listed range, which replace
+    /// the pixels) switch it on again afterwards rather than restoring a state
+    /// they saved, so a caller that starts with blending off would leave it on.
     fn draw_pane_layers(&self, gl: &Gl<'_>, layers: LayeredDraw<'_>) -> u64 {
         let LayeredDraw {
             background,

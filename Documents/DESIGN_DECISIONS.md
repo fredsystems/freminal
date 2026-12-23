@@ -115,7 +115,7 @@ kitty's `transparent_background_colors` list (OSC 21 and `[ui] transparent_backg
 drawn as a second contiguous instance range after the opaque ones. Each listed instance carries its
 own alpha. Without a background image or an image placed below the background the range is drawn
 with blending off, replacing the pixels so the cell shows exactly its opacity; with one, it blends
-over the image. Listed cells are drawn only below full window opacity.
+over the image. Listed cells are translucent only below full window opacity.
 
 ---
 

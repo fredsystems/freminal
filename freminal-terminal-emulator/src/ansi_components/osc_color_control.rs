@@ -16,7 +16,8 @@
 //!   except on the transparent background keys, which keep it.
 //!
 //! A key is a colour name (`foreground`, `background`, `cursor`, ...), a
-//! decimal palette index, or `transparent_background_color1` to `7`. Any other
+//! decimal palette index, or `transparent_background_color1` to `7` (the digit
+//! may have leading zeros, as a palette index may). Any other
 //! key is kept as
 //! [`ColorControlItem::Unknown`] so the reply can report it.
 //!
@@ -30,7 +31,7 @@
 
 use freminal_common::buffer_states::osc::AnsiOscType;
 use freminal_common::buffer_states::osc_color_control::{
-    ColorControlItem, ColorControlKey, ColorControlOp, PaletteKey,
+    ColorControlItem, ColorControlKey, ColorControlOp, PaletteKey, TransparentKey,
 };
 use freminal_common::buffer_states::terminal_output::TerminalOutput;
 use freminal_common::colors::{
@@ -107,15 +108,23 @@ fn parse_palette_key(key: &[u8]) -> Option<PaletteKey> {
     })
 }
 
-/// The key name shared by the seven transparent background colours; one ASCII
-/// digit from 1 to 7 follows it.
-const TRANSPARENT_KEY_PREFIX: &[u8] = b"transparent_background_color";
-
-/// Read a transparent background key: the prefix and exactly one digit 1-7.
-fn parse_transparent_key(key: &[u8]) -> Option<TransparentColorIndex> {
-    let suffix = key.strip_prefix(TRANSPARENT_KEY_PREFIX)?;
-    match suffix {
-        [digit @ b'1'..=b'7'] => TransparentColorIndex::new(digit.saturating_sub(b'0')),
+/// Read a transparent background key: the key name and a non-empty run of
+/// ASCII digits whose value, once leading zeros are stripped, is 1 to 7.
+///
+/// The zeros are kept only as a count, since the reply echoes the key as
+/// written; a run of digits of any length is judged without being converted to
+/// a number.
+fn parse_transparent_key(key: &[u8]) -> Option<TransparentKey> {
+    let suffix = key.strip_prefix(TransparentKey::PREFIX.as_bytes())?;
+    if !suffix.iter().all(u8::is_ascii_digit) {
+        return None;
+    }
+    let leading_zeros = suffix.iter().position(|b| *b != b'0')?;
+    match suffix.get(leading_zeros..)? {
+        [digit @ b'1'..=b'7'] => Some(TransparentKey {
+            index: TransparentColorIndex::new(digit.saturating_sub(b'0'))?,
+            leading_zeros,
+        }),
         _ => None,
     }
 }
@@ -225,7 +234,7 @@ mod tests {
     use super::MAX_COLOR_CONTROL_FIELDS;
     use freminal_common::buffer_states::osc::AnsiOscType;
     use freminal_common::buffer_states::osc_color_control::{
-        ColorControlItem, ColorControlKey, ColorControlOp, PaletteKey,
+        ColorControlItem, ColorControlKey, ColorControlOp, PaletteKey, TransparentKey,
     };
     use freminal_common::buffer_states::terminal_output::TerminalOutput;
     use freminal_common::colors::{
@@ -414,7 +423,46 @@ mod tests {
 
     fn transparent(n: u8, op: ColorControlOp) -> ColorControlItem {
         let index = TransparentColorIndex::new(n).expect("index in 1..=7");
-        known(ColorControlKey::TransparentBackground(index), op)
+        known(
+            ColorControlKey::TransparentBackground(TransparentKey::plain(index)),
+            op,
+        )
+    }
+
+    /// A transparent key written with `leading_zeros` zeros before its digit.
+    fn transparent_padded(n: u8, leading_zeros: usize, op: ColorControlOp) -> ColorControlItem {
+        let index = TransparentColorIndex::new(n).expect("index in 1..=7");
+        known(
+            ColorControlKey::TransparentBackground(TransparentKey {
+                index,
+                leading_zeros,
+            }),
+            op,
+        )
+    }
+
+    #[test]
+    fn a_transparent_background_key_keeps_its_leading_zero_count() {
+        assert_eq!(
+            feed_osc(
+                b"21;transparent_background_color01=?;transparent_background_color007=?;transparent_background_color0000003=?\x07"
+            ),
+            items(vec![
+                transparent_padded(1, 1, Query),
+                transparent_padded(7, 2, Query),
+                transparent_padded(3, 6, Query),
+            ])
+        );
+        let many = [
+            b"21;transparent_background_color".to_vec(),
+            b"0".repeat(5000),
+            b"4=?\x07".to_vec(),
+        ]
+        .concat();
+        assert_eq!(
+            feed_osc(&many),
+            items(vec![transparent_padded(4, 5000, Query)])
+        );
     }
 
     fn fixed(value: f32) -> TransparentOpacity {
@@ -468,9 +516,13 @@ mod tests {
             "transparent_background_color0",
             "transparent_background_color8",
             "transparent_background_color10",
-            "transparent_background_color01",
+            "transparent_background_color00",
+            "transparent_background_color000",
+            "transparent_background_color08",
+            "transparent_background_color010",
             "transparent_background_color",
             "transparent_background_color1x",
+            "transparent_background_color+1",
         ] {
             assert_eq!(
                 feed_osc(format!("21;{key}=red\x07").as_bytes()),
