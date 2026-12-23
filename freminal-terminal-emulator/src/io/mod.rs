@@ -100,6 +100,52 @@ pub enum SelectionShape {
     Block,
 }
 
+/// What a double or triple click selects around the clicked cell.
+///
+/// Carried on the input channel with [`InputEvent::ResolveSelectionUnit`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum SelectionUnitKind {
+    /// A run of word characters, continued over soft wraps.
+    Word,
+    /// The whole logical line: every row joined by a soft wrap.
+    Line,
+}
+
+/// Which of the two questions a [`InputEvent::ResolveSelectionUnit`] request
+/// asks, and so which answer it supersedes.
+///
+/// A selection can have one request of each slot outstanding at once: the
+/// unit the user clicked, and the unit under the pointer the edge of a drag is
+/// moving over. The emulator keeps the newest answer of each slot, so a request
+/// of one slot never overwrites the other slot's answer, however the two are
+/// batched.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum UnitRequestSlot {
+    /// The unit of the click that began the selection.
+    ClickedUnit,
+    /// The unit under the pointer, for the edge a drag is moving.
+    MovingEdge,
+}
+
+/// Names one [`InputEvent::ResolveSelectionUnit`] request so the answer in a
+/// snapshot can be matched to the click that asked.
+///
+/// The GUI allocates ids, one counter per pane, and never reuses one: an
+/// answer whose id is not the pending one is stale and is ignored.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct UnitRequestId(u64);
+
+impl UnitRequestId {
+    /// The first id a counter hands out.
+    pub const FIRST: Self = Self(0);
+
+    /// The id after this one.
+    #[must_use]
+    pub const fn next(self) -> Self {
+        Self(self.0.saturating_add(1))
+    }
+}
+
 /// Events sent from the GUI thread to the PTY processing thread.
 ///
 /// The GUI sends these through a `crossbeam_channel::Sender<InputEvent>`.
@@ -178,6 +224,30 @@ pub enum InputEvent {
         /// block: every row from `start_row` to `end_row` is extracted between
         /// `start_col` and `end_col` (the same column range on each row).
         shape: SelectionShape,
+    },
+    /// Resolve a double or triple click's unit over the whole buffer.
+    ///
+    /// The GUI sends it when the unit it computed inside the snapshot window
+    /// reaches the window's edge across a soft wrap, so rows it does not hold
+    /// (scrollback above, rows below a scrolled-back view) are part of it. The
+    /// PTY thread carries the cell through any reflow since `reflow`, resolves
+    /// the unit, and the next snapshot carries the answer in
+    /// [`TerminalSnapshot::resolved_units`](crate::snapshot::TerminalSnapshot::resolved_units),
+    /// in the answer of `slot`.
+    ResolveSelectionUnit {
+        /// Names the request; the answer carries it back.
+        request: UnitRequestId,
+        /// The answer this request replaces: only the newest answer of each
+        /// slot is kept.
+        slot: UnitRequestSlot,
+        /// Resolve a word or a whole line.
+        kind: SelectionUnitKind,
+        /// The clicked cell's stable row number.
+        row: RowNumber,
+        /// The clicked cell's column (0-indexed).
+        col: usize,
+        /// The reflow generation `row` is numbered in.
+        reflow: ReflowGeneration,
     },
     /// Erase the scrollback buffer, leaving the visible display intact.
     ///

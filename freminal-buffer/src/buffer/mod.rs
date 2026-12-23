@@ -41,6 +41,7 @@ use multicell::WrapRule;
 pub use reflow_remap::{MappedCell, ReflowRemap};
 pub use row_restore::{CapturedRows, RestoreOutcome};
 use row_store::RowStore;
+pub use selection_unit::{UnitCell, UnitExtent, UnitText};
 
 // Named only by intra-doc links on `BlockId`, `BlockRowRef` and the block
 // fields; the code itself reaches blocks through `BlockSlot::block`.
@@ -139,6 +140,7 @@ mod saved_cursor_resize_tests;
 #[cfg(test)]
 mod screen_switch_tests;
 mod scroll;
+mod selection_unit;
 #[cfg(test)]
 mod sixel_overwrite_tests;
 #[cfg(test)]

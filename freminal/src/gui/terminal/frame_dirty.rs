@@ -1026,9 +1026,11 @@ pub(super) fn evaluate_frame_dirty_state(
     // `has_selection()` first: with nothing selected the clear is a no-op, so
     // this skips the comparison below on every frame of continuous PTY output.
     // Equivalent, not merely cheaper -- a degenerate selection (`anchor ==
-    // end`, or `end == None`) reports `false` here and `clear()` would have
-    // done nothing to it either, so a later primary press still starts a
-    // fresh drag rather than being consumed dismissing a phantom.
+    // end` on a plain click, a unit of blanks, or `end == None`) reports
+    // `false` here and `clear()` would have done nothing to it either, so a
+    // later primary press still starts a fresh drag rather than being consumed
+    // dismissing a phantom. A one-cell unit that holds text (a one-letter
+    // word) reports `true` and is cleared like any other selection.
     if view_state.selection.has_selection()
         && rows_changed.any()
         && !snap.scroll_changed
@@ -4882,6 +4884,38 @@ mod evaluate_frame_dirty_state_tests {
             !view_state.selection.has_selection(),
             "a real content change must still clear the selection"
         );
+    }
+
+    /// A one-letter word from a double click is a selection; a real content
+    /// change clears it like any other.
+    #[test]
+    fn genuine_content_change_discards_a_one_cell_unit_holding_text() {
+        let mut snap = base_snapshot();
+        let mut cache = settled_cache(&snap, true, solid());
+        bump_one_row_epoch(&mut snap);
+        snap.scroll_changed = false;
+        cache.last_rendered_visible = Some(Arc::new(vec![
+            freminal_common::buffer_states::tchar::TChar::Ascii(b'z'),
+        ]));
+        let mut view_state = ViewState::new();
+        let cell = LogicalCell {
+            col: 2,
+            row: RowNumber::new(1),
+        };
+        view_state.selection.anchor = Some(cell);
+        view_state.selection.end = Some(cell);
+        view_state.selection.unit = Some(crate::gui::view_state::SelectionUnit {
+            start: cell,
+            end: cell,
+            text: freminal_terminal_emulator::UnitText::Present,
+        });
+        assert!(view_state.selection.has_selection(), "setup");
+        let render_state = render_state_with_deco_verts(true);
+
+        let _ = call(&snap, &mut view_state, &cache, &render_state, true, solid());
+
+        assert!(!view_state.selection.has_selection());
+        assert_eq!(view_state.selection.anchor, None);
     }
 
     /// A pure scroll never invalidates a selection: coordinates are

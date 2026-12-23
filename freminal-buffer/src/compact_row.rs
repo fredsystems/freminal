@@ -161,6 +161,28 @@ impl<'a> CompactCell<'a> {
     }
 }
 
+/// The roles of the cells of one [`TextRun`].
+#[derive(Debug, Clone, Copy)]
+pub enum RunRoles<'a> {
+    /// Every cell of the run has this role (never a text sizing block's).
+    Uniform(CellRole),
+    /// The cells are text sizing block cells: the geometry of each, in cell
+    /// order. A cell the table has no geometry for is a narrow cell.
+    Blocks(&'a [MulticellGeometry]),
+}
+
+/// Consecutive stored cells of a [`CompactRow`] that share a column class,
+/// borrowed: see [`CompactRow::text_runs`].
+#[derive(Debug, Clone, Copy)]
+pub struct TextRun<'a> {
+    /// The column of the run's first cell.
+    pub col: usize,
+    /// The roles of the run's cells.
+    pub roles: RunRoles<'a>,
+    /// The cells' text, one entry per cell.
+    pub texts: &'a [TChar],
+}
+
 /// Byte layout of a serialised [`CellClass`].
 ///
 /// The low two bits hold the [`CellRole`] and bit 2 holds the
@@ -463,6 +485,41 @@ impl CompactRow {
                     width_source,
                 }
             })
+    }
+
+    /// The stored cells' text and role in column order, read in place, one
+    /// run of cells of the same column class at a time.
+    ///
+    /// The same columns, text and roles as [`CompactRow::cells`], without the
+    /// format: the format runs are not walked at all, which is most of what
+    /// reading a row's cells costs, and a run's text is one slice a reader can
+    /// loop over. Allocates nothing.
+    pub fn text_runs(&self) -> impl Iterator<Item = TextRun<'_>> {
+        let geometries = self.geometries();
+        let mut col = 0usize;
+        let mut next_geometry = 0usize;
+        self.class_runs.iter().filter_map(move |(class, len)| {
+            let count = usize::value_from(*len).unwrap_or(0);
+            let end = col.saturating_add(count).min(self.chars.len());
+            let texts = self.chars.get(col..end)?;
+            let first = col;
+            col = end;
+            let roles = match class & CLASS_ROLE_MASK {
+                CLASS_ROLE_NARROW => RunRoles::Uniform(CellRole::Narrow),
+                CLASS_ROLE_WIDE_HEAD => RunRoles::Uniform(CellRole::WideHead),
+                CLASS_ROLE_WIDE_CONTINUATION => RunRoles::Uniform(CellRole::WideContinuation),
+                _ => {
+                    let from = next_geometry.min(geometries.len());
+                    next_geometry = next_geometry.saturating_add(texts.len());
+                    RunRoles::Blocks(geometries.get(from..next_geometry).unwrap_or(&[]))
+                }
+            };
+            Some(TextRun {
+                col: first,
+                roles,
+                texts,
+            })
+        })
     }
 
     /// Serialize this row to bytes for LZ4 block compression
@@ -2618,6 +2675,50 @@ mod tests {
                 .collect();
             let row = Row::from_cells(24, RowOrigin::HardBreak, RowJoin::NewLogicalLine, cells);
             assert_cells_agree(&row, &CompactRow::from_row(&row));
+        }
+    }
+
+    #[test]
+    fn text_runs_agree_with_the_cells_on_varied_rows() {
+        let mut table = ClusterTable::new();
+        let texts = [
+            TChar::Ascii(b'a'),
+            TChar::Space,
+            TChar::from('中'),
+            TChar::from_cluster(&cluster_of_len(40), &mut table),
+        ];
+        let mut rng = Lcg(0xFEED);
+        for _ in 0..300 {
+            let len = rng.next(24);
+            let cells: Vec<Cell> = (0..len)
+                .map(|_| {
+                    Cell::from_parts(
+                        texts[rng.next(texts.len())],
+                        FormatTag::default(),
+                        ALL_ROLES[rng.next(ALL_ROLES.len())],
+                        ALL_SOURCES[rng.next(ALL_SOURCES.len())],
+                    )
+                })
+                .collect();
+            let row = Row::from_cells(24, RowOrigin::HardBreak, RowJoin::NewLogicalLine, cells);
+            let compact = CompactRow::from_row(&row);
+            let expected: Vec<(usize, CellRole, TChar)> = compact
+                .cells()
+                .map(|cell| (cell.col, cell.role, *cell.text))
+                .collect();
+            let mut seen: Vec<(usize, CellRole, TChar)> = Vec::new();
+            for run in compact.text_runs() {
+                for (i, text) in run.texts.iter().enumerate() {
+                    let role = match run.roles {
+                        RunRoles::Uniform(role) => role,
+                        RunRoles::Blocks(geometries) => geometries
+                            .get(i)
+                            .map_or(CellRole::Narrow, |geometry| CellRole::Multicell(*geometry)),
+                    };
+                    seen.push((run.col + i, role, *text));
+                }
+            }
+            assert_eq!(seen, expected);
         }
     }
 
