@@ -20,6 +20,11 @@ Errors and prompts from your startup files are shown instead of hidden, includin
 loads freminal's script again. A pane `env` that sets `ENV` or `TERM_PROGRAM` no longer stops your
 startup files from loading. A startup file that sources freminal's bash script no longer makes bash
 crash, and a resources folder whose path holds `$`, a backtick or a backslash works.
+
+On macOS, when your default shell is the built-in `/bin/bash`, it now starts exactly as with shell
+integration off. Freminal had been starting it with `--posix` and no integration, because that bash
+ignores `ENV` in posix mode. To get the integration, install a newer bash and make it your
+shell, or set `[shell] path = "/bin/bash"` for a non-login shell that loads it.
 """
 migration = """
 If you relied on `~/.bashrc` being read in freminal's default shell, source it from `~/.bash_profile`:

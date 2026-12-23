@@ -9851,6 +9851,14 @@ freminal's own environment, and fish leaving its directory in `XDG_DATA_DIRS`. T
   (219.C11): integration only for the program portable-pty runs, `cmd.exe` by default.* Before
   the ruling, with no shell configured, integration off ran `ComSpec` (`cmd.exe`) and
   integration on ran the bash named by freminal's `$SHELL`.
+- **R219.5 — Apple's `/bin/bash` starts as without integration (orchestrator, 2026-12-23).**
+  On macOS, when the program to run is Apple's bash (the canonical resolved path is
+  `/bin/bash`), freminal does not do the login injection: no `--posix`, no `ENV`, no sentinels.
+  An explicitly configured `/bin/bash` keeps the `--rcfile` launch, which works there. *Why:*
+  Apple's bash ignores `$ENV` under `--posix` (219.C21), so no Apple `/bin/bash` user had working
+  integration before, and this gives them exactly the shell they get with integration off rather
+  than a non-login or POSIX-mode one. The alternative, the `--rcfile` launch reading the login
+  files, breaks the "same kind of shell" principle and is `FUTURE_PLANS.md` B.70.
 - **Exported functions with non-identifier names (orchestrator, 2026-12-22): accepted and
   documented (219.C14).** The login bash starts in POSIX mode, which does not import them; the
   integration started bash with `--posix` before this task too, so it is not a regression.
@@ -9923,6 +9931,16 @@ after verification, no commit.
   skip below 4.4. The CI failure reproduced locally with a readline-enabled bash (nixpkgs'
   plain `bash` has no readline, which is why the lead's check did not echo); the fixed tests
   pass under it with and without `--noediting`.
+- **219.11 — R219.5, 219.C21.** *Scope:* `pty.rs` (the macOS system-bash decision, tested with the
+  OS as a parameter), `startup_tests.rs` (an echo-proof `$ENV` probe skipping the login tests),
+  `docs/shell-integration.md`, `shell-integration/README.md`, a changelog line.
+  **Done:** `HostOs` and a pure `is_apple_system_bash_login(os, launch, canonical)` (tested on
+  Linux for every OS), canonicalized only for the macOS login launch; `plan_shell_integration`
+  returns no plan and logs once at info. An explicit `/bin/bash` stays the `--rcfile` launch. A
+  skipped plan still sets `TERM_PROGRAM` (gated only on `set_term_program`, as for `sh`) and
+  clears `FREMINAL_SHELL_FEATURES`. The startup tests and the escaped-`ENV` test skip on an
+  echo-proof `$ENV` probe on macOS only; elsewhere a failed probe fails the test (lead review
+  fix, so the login tests cannot skip silently on Linux).
 
 #### 219 — Done
 
@@ -10094,10 +10112,8 @@ after verification, no commit.
   ran that launch (the marker tests source the script directly). Under 219's login launch,
   Apple's bash reads `/etc/profile` and the first personal login file itself (as without
   integration), stays in POSIX mode and loads no integration. The `--rcfile` launch (an
-  explicitly configured `/bin/bash`) works: the non-login tests pass on the runner. **Pending a
-  ruling** (orchestrator): (b) start Apple's `/bin/bash` exactly as without integration, or (c)
-  give it the `--rcfile` launch with the script reading the login files. Tests and docs follow
-  the ruling.
+  explicitly configured `/bin/bash`) works: the non-login tests pass on the runner. **Ruled
+  R219.5 (b).** *Fix:* 219.11. Option (c) is `FUTURE_PLANS.md` B.70.
 
 ---
 

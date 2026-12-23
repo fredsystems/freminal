@@ -11,6 +11,12 @@ yourself.
 The scripts are overwritten at every Freminal launch, so do not edit them. Bash
 reads the same startup files it reads without shell integration.
 
+On macOS, the built-in `/bin/bash` as your default shell starts without shell
+integration: it ignores the startup mechanism Freminal uses for a login bash.
+Install a newer bash (Homebrew or Nix) and make it your shell, or set
+`[shell] path = "/bin/bash"` for a non-login shell that does load the
+integration.
+
 ## Markers
 
 The scripts send the standard OSC 133 prompt markers (`A` prompt start, `B`

@@ -48,6 +48,8 @@ The scripts are only loaded for a shell that freminal starts itself. They are no
 
 Freminal looks at the shell the pane runs: a [layout](layouts.md) pane's own `shell`, else `--shell` or `[shell] path`, else your default shell. On Linux and macOS, your default shell is the program named by `SHELL` (a pane's `env` can set it), or your account's login shell when `SHELL` is unset or does not name an executable file. On Windows, your default program is `cmd.exe` (from `ComSpec`), so shell integration applies only to a bash, zsh or fish you set with `--shell`, `[shell] path` or a layout's `shell`.
 
+**macOS's built-in bash starts without shell integration.** When your default shell is Apple's `/bin/bash` (version 3.2), Freminal starts it exactly as it does with shell integration off, because that bash never reads `ENV` in posix mode, which is how the login launch loads the script. You get your normal login shell, without command blocks from the integration. To get the integration, install a newer bash (Homebrew or Nix) and make it your shell, or set `[shell] path = "/bin/bash"`: an explicitly set shell is a non-login bash started with `--rcfile`, which works with Apple's bash.
+
 Three limits come from bash's posix mode:
 
 - Exported functions whose names are not valid identifiers (for example `my-func`) are not available in that bash. Bash does not import them in posix mode. Shells you start from it do get them.

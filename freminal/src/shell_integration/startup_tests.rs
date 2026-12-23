@@ -282,6 +282,51 @@ fn bash_available() -> bool {
     }
 }
 
+/// Whether this bash reads `$ENV` when started as an interactive `bash --posix`,
+/// which the login launch relies on.  Apple's built-in bash does not, so the
+/// login tests skip there.  The fixture builds its marker at run time, so a
+/// shell that merely echoed the file's text could not satisfy the check.
+fn bash_reads_env_in_posix_mode() -> bool {
+    use std::sync::OnceLock;
+    static READS_ENV: OnceLock<bool> = OnceLock::new();
+    *READS_ENV.get_or_init(|| {
+        let tmp = freminal_common::test_temp::tempdir().expect("tempdir");
+        let env_file = tmp.path().join("probe-env");
+        std::fs::write(&env_file, "printf 'ENV%sREAD\\n' _\n").expect("write probe");
+        let mut command = Command::new(TestShell::Bash.program());
+        command
+            .args(["--posix", BASH_NO_LINE_EDITING, "-i"])
+            .env("HOME", tmp.path())
+            .env("LC_ALL", "C");
+        isolate_shell_env(&mut command);
+        command.env("ENV", &env_file);
+        run(command, "exit\n").contains("ENV_READ")
+    })
+}
+
+/// [`bash_available`], and the bash reads `$ENV` in POSIX mode: what the tests
+/// of the login launch need.
+fn login_bash_available() -> bool {
+    if !bash_available() {
+        return false;
+    }
+    if bash_reads_env_in_posix_mode() {
+        true
+    } else {
+        // Only Apple's bash is known to ignore `ENV` here; anywhere else a failed
+        // probe is a broken harness or bash, not a reason to skip every login test.
+        if cfg!(target_os = "macos") {
+            eprintln!("SKIP: this bash ignores ENV in POSIX mode (macOS's built-in bash)");
+            false
+        } else {
+            panic!(
+                "bash did not read ENV in POSIX mode, which only macOS's built-in bash is known \
+                 to do"
+            );
+        }
+    }
+}
+
 fn logged_names(names: &[&str]) -> Vec<String> {
     names.iter().map(|name| (*name).to_owned()).collect()
 }
@@ -290,7 +335,7 @@ fn logged_names(names: &[&str]) -> Vec<String> {
 /// file that exists, and never `~/.bashrc` unless that file sources it.
 #[test]
 fn login_reads_the_system_profile_then_the_first_personal_login_file() {
-    if !bash_available() {
+    if !login_bash_available() {
         return;
     }
     // (personal files present, what is read)
@@ -324,7 +369,7 @@ fn login_reads_the_system_profile_then_the_first_personal_login_file() {
 /// skeletons do; then it runs once, after the file that named it.
 #[test]
 fn login_file_that_sources_bashrc_runs_it_once() {
-    if !bash_available() {
+    if !login_bash_available() {
         return;
     }
     let fixture = Fixture::new();
@@ -343,7 +388,7 @@ fn login_file_that_sources_bashrc_runs_it_once() {
 /// error for it shows.
 #[test]
 fn login_unreadable_bash_profile_stops_the_search_and_its_error_shows() {
-    if !bash_available() {
+    if !login_bash_available() {
         return;
     }
     let fixture = Fixture::new();
@@ -371,7 +416,7 @@ fn login_unreadable_bash_profile_stops_the_search_and_its_error_shows() {
 /// on to `~/.bash_login`.
 #[test]
 fn login_dangling_bash_profile_does_not_stop_the_search() {
-    if !bash_available() {
+    if !login_bash_available() {
         return;
     }
     let fixture = Fixture::new();
@@ -392,7 +437,7 @@ fn login_dangling_bash_profile_does_not_stop_the_search() {
 /// A login shell started the product way emits the normal markers, one aid.
 #[test]
 fn login_markers_are_the_normal_sequence_with_one_aid() {
-    if !bash_available() {
+    if !login_bash_available() {
         return;
     }
     let fixture = Fixture::new();
@@ -464,7 +509,7 @@ fn non_login_reads_the_system_bashrc_then_bashrc_and_runs_neither_twice() {
 /// installs.
 #[test]
 fn login_startup_file_errors_are_visible_and_the_integration_still_installs() {
-    if !bash_available() {
+    if !login_bash_available() {
         return;
     }
     let fixture = Fixture::new();
@@ -502,20 +547,22 @@ fn startup_files_are_read_when_term_program_is_not_freminal() {
     if !bash_available() {
         return;
     }
-    let fixture = Fixture::new();
-    fixture.home_file(".bash_profile", "");
-    let mut command = fixture.login_command(None);
-    command.env("TERM_PROGRAM", "other");
-    let output = run(command, "false\n");
-    assert_eq!(
-        fixture.logged(),
-        logged_names(&["profile", ".bash_profile"]),
-        "login: {output:?}"
-    );
-    assert!(
-        osc133_payloads(&output).is_empty(),
-        "login: markers emitted under another terminal: {output:?}"
-    );
+    if login_bash_available() {
+        let fixture = Fixture::new();
+        fixture.home_file(".bash_profile", "");
+        let mut command = fixture.login_command(None);
+        command.env("TERM_PROGRAM", "other");
+        let output = run(command, "false\n");
+        assert_eq!(
+            fixture.logged(),
+            logged_names(&["profile", ".bash_profile"]),
+            "login: {output:?}"
+        );
+        assert!(
+            osc133_payloads(&output).is_empty(),
+            "login: markers emitted under another terminal: {output:?}"
+        );
+    }
 
     let fixture = Fixture::new();
     fixture.home_file(".bashrc", "");
@@ -537,7 +584,7 @@ fn startup_files_are_read_when_term_program_is_not_freminal() {
 /// sentinel survives.
 #[test]
 fn login_restores_or_unsets_env_and_drops_both_sentinels() {
-    if !bash_available() {
+    if !login_bash_available() {
         return;
     }
     // (the user's ENV as freminal saved it, what the session sees)
@@ -581,7 +628,7 @@ fn login_restores_or_unsets_env_and_drops_both_sentinels() {
 /// run the integration again: every marker carries the session shell's aid.
 #[test]
 fn nested_posix_shells_do_not_run_the_integration_again() {
-    if !bash_available() {
+    if !login_bash_available() {
         return;
     }
     let has_sh = std::env::var_os("PATH")
@@ -672,7 +719,7 @@ fn print_history_and_mail() -> String {
 /// must have what a login bash without freminal has: `~/.bash_history` and 60.
 #[test]
 fn login_has_the_normal_history_file_and_mail_check() {
-    if !bash_available() {
+    if !login_bash_available() {
         return;
     }
     let fixture = Fixture::new();
@@ -692,7 +739,7 @@ fn login_has_the_normal_history_file_and_mail_check() {
 /// normal shell) is off too.
 #[test]
 fn login_without_bashopts_has_inherit_errexit_and_shift_verbose_off() {
-    if !bash_available() || !bash_has_inherit_errexit() {
+    if !login_bash_available() || !bash_has_inherit_errexit() {
         return;
     }
     let fixture = Fixture::new();
@@ -716,7 +763,7 @@ fn login_without_bashopts_has_inherit_errexit_and_shift_verbose_off() {
 /// reads `BASHOPTS` at startup).  Names this bash does not know are ignored.
 #[test]
 fn login_applies_exported_bashopts_before_the_startup_files() {
-    if !bash_available() {
+    if !login_bash_available() {
         return;
     }
     // The `inherit_errexit` part needs bash 4.4 or later (querying the option
@@ -792,7 +839,7 @@ fn non_login_leaves_inherit_errexit_as_bash_sets_it() {
 /// and is kept; so is one a startup file sets (the reset runs first).
 #[test]
 fn login_keeps_exported_and_startup_file_history_and_mail_values() {
-    if !bash_available() {
+    if !login_bash_available() {
         return;
     }
     let sh_history = |fixture: &Fixture| fixture.home.join(".sh_history").display().to_string();
@@ -860,7 +907,7 @@ fn non_login_history_and_mail_values_are_left_alone() {
 /// `~/.bash_history` is in the login session's history.
 #[test]
 fn login_session_starts_with_the_bash_history_file_loaded() {
-    if !bash_available() {
+    if !login_bash_available() {
         return;
     }
     let fixture = Fixture::new();
@@ -887,7 +934,7 @@ fn login_session_starts_with_the_bash_history_file_loaded() {
 /// freminal.  `BASH_ARGV0` assigns `$0` from bash 5.0 on; older bash cannot.
 #[test]
 fn login_shell_zero_is_dash_bash() {
-    if !bash_available() {
+    if !login_bash_available() {
         return;
     }
     if bash_major_version() < 5 {
@@ -911,7 +958,7 @@ fn login_shell_zero_is_dash_bash() {
 /// `continue` end it and, for `continue`, move on to the next login file.
 #[test]
 fn login_file_with_top_level_break_continue_or_return_behaves_as_in_bash() {
-    if !bash_available() {
+    if !login_bash_available() {
         return;
     }
     for (keyword, rest_runs) in [("break", true), ("continue", true), ("return 0", false)] {
@@ -964,29 +1011,31 @@ fn a_startup_file_that_sources_the_script_does_not_recurse() {
         return;
     }
     for term_program in ["freminal", "other"] {
-        // Login: `~/.bash_profile` sources the same copy bash was started with
-        // (its one system profile reference names the fake file).
-        let fixture = Fixture::new();
-        let copy = fixture.tmp.path().join("login-init.bash");
-        fixture.home_file(
-            ".bash_profile",
-            &format!(". {}", quote(&copy.display().to_string())),
-        );
-        let mut command = fixture.login_command(None);
-        command.env("TERM_PROGRAM", term_program);
-        let output = run(command, "false\n");
-        assert_eq!(
-            fixture.logged(),
-            logged_names(&["profile", ".bash_profile"]),
-            "login, TERM_PROGRAM={term_program}: {output:?}"
-        );
-        if term_program == "freminal" {
-            assert_markers_for_false(&output, "login that sources the script");
-        } else {
-            assert!(
-                osc133_payloads(&output).is_empty(),
-                "login: markers under another terminal: {output:?}"
+        if login_bash_available() {
+            // Login: `~/.bash_profile` sources the same copy bash was started with
+            // (its one system profile reference names the fake file).
+            let fixture = Fixture::new();
+            let copy = fixture.tmp.path().join("login-init.bash");
+            fixture.home_file(
+                ".bash_profile",
+                &format!(". {}", quote(&copy.display().to_string())),
             );
+            let mut command = fixture.login_command(None);
+            command.env("TERM_PROGRAM", term_program);
+            let output = run(command, "false\n");
+            assert_eq!(
+                fixture.logged(),
+                logged_names(&["profile", ".bash_profile"]),
+                "login, TERM_PROGRAM={term_program}: {output:?}"
+            );
+            if term_program == "freminal" {
+                assert_markers_for_false(&output, "login that sources the script");
+            } else {
+                assert!(
+                    osc133_payloads(&output).is_empty(),
+                    "login: markers under another terminal: {output:?}"
+                );
+            }
         }
 
         // Non-login: `~/.bashrc` sources the script itself.
@@ -1018,7 +1067,7 @@ fn a_startup_file_that_sources_the_script_does_not_recurse() {
 /// (a child shell started by a startup file does not see it), and is gone after.
 #[test]
 fn the_recursion_flag_is_unexported_and_gone_after_startup() {
-    if !bash_available() {
+    if !login_bash_available() {
         return;
     }
     let fixture = Fixture::new();

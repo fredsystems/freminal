@@ -934,6 +934,9 @@ fn resolve_shell_program(
 /// executability check, which logs a warning for a `SHELL` that is not
 /// executable).  `explicit` is the shell named by `--shell`, `[shell] path` or a
 /// layout; `cmd` is the builder before the pane's `env` is applied.
+///
+/// On macOS the login launch of Apple's `/bin/bash` is not planned either (see
+/// [`is_apple_system_bash_login`]): it starts as it does with integration off.
 fn plan_shell_integration(
     cmd: &CommandBuilder,
     program_kind: SpawnedProgramKind,
@@ -945,7 +948,70 @@ fn plan_shell_integration(
         return None;
     }
     let program = resolve_shell_program(cmd, explicit, pane_env);
-    detect_shell(&program).map(|shell| (shell, program))
+    let shell = detect_shell(&program)?;
+    if shell == Shell::Bash
+        && declines_bash_injection(
+            HostOs::current(),
+            BashLaunch::select(TermPlatform::current(), cmd),
+            &program,
+        )
+    {
+        info!(
+            "shell integration is not loaded into macOS's built-in bash: it ignores ENV in POSIX \
+             mode, which the login launch relies on; set [shell] path or install a newer bash"
+        );
+        return None;
+    }
+    Some((shell, program))
+}
+
+/// The operating system freminal is running on, as far as the bash launch
+/// decision cares.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HostOs {
+    MacOs,
+    Windows,
+    Other,
+}
+
+impl HostOs {
+    const fn current() -> Self {
+        if cfg!(target_os = "macos") {
+            Self::MacOs
+        } else if cfg!(windows) {
+            Self::Windows
+        } else {
+            Self::Other
+        }
+    }
+}
+
+/// Apple's bash lives here; it is a real file, so its canonical path is itself.
+const APPLE_SYSTEM_BASH: &str = "/bin/bash";
+
+/// Whether this launch is the login injection into Apple's own bash.
+///
+/// Apple's bash 3.2 never reads `$ENV` in an interactive POSIX-mode shell, which
+/// is the way the login launch gets the integration script in, so the launch
+/// would give a `--posix` shell with no integration.  Such a spawn is left as it
+/// would be with integration off.  An explicit shell is a non-login launch, which
+/// uses `--rcfile` and works there, so only the login launch is declined.
+///
+/// `canonical` is the canonicalized program.  The program is identified by its
+/// path rather than by running it to see whether it honours `ENV`, because a
+/// spawn must not run an extra process.
+fn is_apple_system_bash_login(os: HostOs, launch: BashLaunch, canonical: &Path) -> bool {
+    os == HostOs::MacOs && launch == BashLaunch::Login && canonical == Path::new(APPLE_SYSTEM_BASH)
+}
+
+/// [`is_apple_system_bash_login`] for a program as resolved: canonicalizes it
+/// (as given when that fails) only when the OS and launch could make it true.
+fn declines_bash_injection(os: HostOs, launch: BashLaunch, program: &str) -> bool {
+    if os != HostOs::MacOs || launch != BashLaunch::Login {
+        return false;
+    }
+    let canonical = std::fs::canonicalize(program).unwrap_or_else(|_| PathBuf::from(program));
+    is_apple_system_bash_login(os, launch, &canonical)
 }
 
 /// Apply shell-integration env injection to `cmd` for `shell`, using
@@ -2567,9 +2633,10 @@ mod shell_integration_injection_tests {
     #[cfg(unix)]
     use super::resolve_shell_program;
     use super::{
-        BashInjection, BashLaunch, BashLogin, Shell, SpawnedProgramKind, SudoTerminfo,
-        TermPlatform, TermProgramEnv, apply_extra_env, apply_spawn_shell_features, detect_shell,
-        escape_env_path, inject_shell_integration_env, plan_shell_integration,
+        BashInjection, BashLaunch, BashLogin, HostOs, Shell, SpawnedProgramKind, SudoTerminfo,
+        TermPlatform, TermProgramEnv, apply_extra_env, apply_spawn_shell_features,
+        declines_bash_injection, detect_shell, escape_env_path, inject_shell_integration_env,
+        is_apple_system_bash_login, plan_shell_integration,
     };
     use crate::io::shell_features::SHELL_FEATURES_ENV;
     use portable_pty::CommandBuilder;
@@ -2932,6 +2999,43 @@ mod shell_integration_injection_tests {
         );
     }
 
+    /// Only the macOS login launch of Apple's `/bin/bash` is declined; an
+    /// explicit `/bin/bash` keeps the non-login `--rcfile` launch, and any other
+    /// bash or OS keeps its launch.
+    #[test]
+    fn apple_system_bash_login_is_declined_only_on_macos() {
+        let bin_bash = Path::new("/bin/bash");
+        let brew = Path::new("/opt/homebrew/bin/bash");
+        let launch = |os, kind, path: &Path| is_apple_system_bash_login(os, kind, path);
+        assert!(launch(HostOs::MacOs, BashLaunch::Login, bin_bash));
+        assert!(!launch(HostOs::MacOs, BashLaunch::NonLogin, bin_bash));
+        assert!(!launch(HostOs::MacOs, BashLaunch::Login, brew));
+        assert!(!launch(HostOs::Other, BashLaunch::Login, bin_bash));
+        assert!(!launch(HostOs::Windows, BashLaunch::Login, bin_bash));
+        assert!(!launch(HostOs::Windows, BashLaunch::NonLogin, bin_bash));
+    }
+
+    /// The impure wrapper never canonicalizes (or declines) off macOS, and an
+    /// unresolvable program is compared as given.
+    #[test]
+    fn declining_resolves_the_program_only_for_the_macos_login_launch() {
+        assert!(!declines_bash_injection(
+            HostOs::Other,
+            BashLaunch::Login,
+            "/bin/bash"
+        ));
+        assert!(!declines_bash_injection(
+            HostOs::MacOs,
+            BashLaunch::NonLogin,
+            "/bin/bash"
+        ));
+        assert!(!declines_bash_injection(
+            HostOs::MacOs,
+            BashLaunch::Login,
+            "/nonexistent-dir/bash"
+        ));
+    }
+
     /// Windows' default program is `ComSpec` (`cmd.exe`), so freminal's `SHELL`
     /// naming a bash gets no injection, whether it is set on the builder or in
     /// the pane's `env`; a pane `ComSpec` naming bash is what would run, so it
@@ -3201,6 +3305,33 @@ mod shell_integration_injection_tests {
             return;
         }
         let tmp = freminal_common::test_temp::tempdir().expect("tempdir");
+
+        // macOS's built-in bash never reads `$ENV` in POSIX mode.  The fixture
+        // builds its marker at run time, so an echoed `ENV` could not match it.
+        let probe = tmp.path().join("probe-env");
+        std::fs::write(&probe, "printf 'ENV%sREAD\\n' _\n").expect("write probe");
+        let mut probe_cmd = Command::new("bash");
+        probe_cmd
+            .args(["--posix", "--noediting", "-i"])
+            .env_clear()
+            .env("ENV", &probe)
+            .env("HOME", tmp.path())
+            .env("TERM", "dumb")
+            .stdin(Stdio::null());
+        if let Some(path) = std::env::var_os("PATH") {
+            probe_cmd.env("PATH", path);
+        }
+        let probed = probe_cmd.output().expect("run bash probe");
+        if !String::from_utf8_lossy(&probed.stdout).contains("ENV_READ") {
+            // Only Apple's bash is known to ignore `ENV` here; elsewhere a failed
+            // probe must fail the test rather than skip it.
+            if cfg!(target_os = "macos") {
+                eprintln!("SKIP: this bash ignores ENV in POSIX mode (macOS's built-in bash)");
+                return;
+            }
+            panic!("bash did not read ENV in POSIX mode: {probed:?}");
+        }
+
         let dir = tmp.path().join("a$x`b\\c");
         std::fs::create_dir_all(&dir).expect("mkdir");
         let script = dir.join("freminal-init.bash");
