@@ -51,9 +51,11 @@ use super::{
             CursorOnlyDrawInputs, CursorVertRange, FgRenderOptions, FrameDrawInputs, GlRetireQueue,
             ImageDrawEntry, ImageLayerRanges, ImagePalette, ImagePaletteColors, ImageVertsInput,
             MatchHighlight, PaneBackground, SceneImages, ScreenRows, TerminalRenderer,
-            WindowPostRenderer, build_background_instances, build_cursor_verts_only,
-            build_foreground_instances, build_image_verts, gl_facade::Gl, rows_with_blocks,
-            selected_block_rows, snapshot_cursor_block,
+            WindowPostRenderer, build_cursor_verts_only, build_foreground_instances,
+            build_image_verts,
+            gl_facade::Gl,
+            rows_with_blocks, selected_block_rows, snapshot_cursor_block,
+            vertex::{BackgroundBuild, ListedBackgrounds, build_background_instances_listed},
         },
         search::{
             SearchBarAction, matches_to_highlights, run_search, scroll_to_match_and_send,
@@ -129,7 +131,7 @@ pub mod damage_bench;
 ///
 /// `range` is the [`CursorVertRange`] recorded by the most recent full rebuild
 /// (or the previous cursor-only patch): the exact float range the cursor
-/// occupies in `deco_verts`. [`build_background_instances`] always emits the
+/// occupies in `deco_verts`. [`build_background_instances_listed`] always emits the
 /// cursor as the **final** region of the decoration buffer, so everything
 /// before `range.start` is non-cursor decoration (underlines, selection,
 /// search and hover quads) that this function must never touch.
@@ -1477,7 +1479,7 @@ pub struct RenderState {
     pub(super) image_palette: ImagePalette,
     /// The exact float range (not byte range) the cursor occupies in
     /// `deco_verts`; always the buffer's final region.  Set after every full
-    /// vertex rebuild from [`build_background_instances`]'s return value, and
+    /// vertex rebuild from [`build_background_instances_listed`]'s return value, and
     /// updated by every cursor-only patch, so cursor-only frames can replace
     /// just this region whatever its length (0, solid, or hollow).
     ///
@@ -1493,7 +1495,15 @@ pub struct RenderState {
     /// Cell dimensions in physical pixels, for the instanced background shader.
     pub(super) cell_width_px: f32,
     pub(super) cell_height_px: f32,
-    /// Background opacity (0.0–1.0), applied to the base fill.
+    /// How many floats at the end of [`Self::bg_instances`] are cells drawn
+    /// with a listed transparent opacity (see
+    /// [`BackgroundBuild::listed_floats`]); `0` when none are. Set by the
+    /// full-rebuild block with `bg_instances` and, like it, retained for
+    /// cursor-only frames.
+    pub(super) listed_bg_floats: usize,
+    /// The opacity (0.0–1.0) the base fill is drawn with: the window's
+    /// background opacity, or the opacity listed for the pane's default
+    /// background colour.
     pub(super) bg_opacity: f32,
     /// OSC 11 base fill: the pane's resolved default
     /// background as `[r, g, b]` in `0.0..=1.0`, or `None` when it equals the
@@ -1629,6 +1639,7 @@ pub fn new_render_state(window_post: Arc<Mutex<WindowPostRenderer>>) -> Arc<Mute
         renderer: TerminalRenderer::new(),
         atlas: GlyphAtlas::default(),
         bg_instances: Vec::new(),
+        listed_bg_floats: 0,
         deco_verts: Vec::new(),
         fg_instances: Vec::new(),
         image_verts: Vec::new(),
@@ -4814,7 +4825,14 @@ impl FreminalTerminalWidget {
                     let vertex_timer = freminal_windowing::frame_times::time(
                         freminal_windowing::frame_times::AppPhase::VertexBuild,
                     );
-                    let cursor_range = build_background_instances(
+                    // One decision per frame: the listed colours matter only in
+                    // a translucent window with a non-empty list.
+                    let listed =
+                        ListedBackgrounds::gate(&snap.transparent_background_colors, bg_opacity);
+                    let BackgroundBuild {
+                        cursor: cursor_range,
+                        listed_floats,
+                    } = build_background_instances_listed(
                         &BackgroundFrame {
                             shaped_lines: &rendered_shaped_lines,
                             cell_width: cell_w,
@@ -4836,9 +4854,11 @@ impl FreminalTerminalWidget {
                             // vertex builders via `effective_fg`/`effective_bg`.
                             screen_inversion: snap.screen_inversion,
                         },
+                        listed,
                         &mut rs_ref.bg_instances,
                         &mut rs_ref.deco_verts,
                     );
+                    rs_ref.listed_bg_floats = listed_floats;
 
                     let fg_opts = FgRenderOptions {
                         selection: screen_selection_rendered,
@@ -4930,12 +4950,17 @@ impl FreminalTerminalWidget {
                         CursorQuadRect::drawn(&cursor_draw, cell_w, cell_h, cursor_range, pane_px);
                     rs_ref.cell_width_px = f32::approx_from(cell_w).unwrap_or(0.0);
                     rs_ref.cell_height_px = f32::approx_from(cell_h).unwrap_or(0.0);
-                    rs_ref.bg_opacity = bg_opacity;
-                    rs_ref.base_fill = PaneBackground::base_fill_for(
+                    // The base fill's opacity is the window's, or the one a
+                    // program listed for the pane's default background colour.
+                    let pane_background = PaneBackground::resolve(
                         snap.theme.background,
                         &snap.resolved_colors,
                         snap.screen_inversion,
+                        bg_opacity,
+                        listed,
                     );
+                    rs_ref.bg_opacity = pane_background.opacity;
+                    rs_ref.base_fill = pane_background.base_fill;
                     rs_ref.bg_image_opacity = bg_image_opacity;
                     rs_ref.bg_image_mode = bg_image_mode;
                     drop(rs);
@@ -5385,6 +5410,7 @@ impl FreminalTerminalWidget {
                         // patched in place with the cursor quad above.
                         deco_verts: &rs_ref.deco_verts,
                         bg_inst_total_floats: rs_ref.bg_instances.len(),
+                        listed_bg_floats: rs_ref.listed_bg_floats,
                         fg_total_floats: rs_ref.fg_instances.len(),
                         image_total_floats: rs_ref.image_verts.len(),
                         // Reuse the draw order retained from the last full
@@ -5448,6 +5474,7 @@ impl FreminalTerminalWidget {
                                 atlas,
                                 FrameDrawInputs {
                                     bg_instances: &rs_ref.bg_instances,
+                                    listed_bg_floats: rs_ref.listed_bg_floats,
                                     deco_verts: &rs_ref.deco_verts,
                                     fg_instances: &rs_ref.fg_instances,
                                     image_verts: &rs_ref.image_verts,
@@ -5478,6 +5505,7 @@ impl FreminalTerminalWidget {
                             atlas,
                             FrameDrawInputs {
                                 bg_instances: &rs_ref.bg_instances,
+                                listed_bg_floats: rs_ref.listed_bg_floats,
                                 deco_verts: &rs_ref.deco_verts,
                                 fg_instances: &rs_ref.fg_instances,
                                 image_verts: &rs_ref.image_verts,
@@ -7647,6 +7675,7 @@ mod render_state_tests {
             renderer: TerminalRenderer::new(),
             atlas: GlyphAtlas::default(),
             bg_instances: Vec::new(),
+            listed_bg_floats: 0,
             deco_verts: Vec::new(),
             fg_instances: Vec::new(),
             cursor_vert_range: None,

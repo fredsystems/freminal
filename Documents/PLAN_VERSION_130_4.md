@@ -1091,6 +1091,14 @@ Authority: the kitty spec governs; kitty's code breaks ties for kitty features.
 - **R225.9 — faint.** A faint listed cell keeps freminal's half-alpha rule: listed alpha × 0.5.
 - **R225.10 — R18 is fixed with the same replace draw.** The base fill is drawn with blending
   off, so it shows its colour at exactly the pane's opacity, with no theme bleed.
+  - **Where output changes.** A base fill is drawn only when the pane's effective default
+    background differs from the theme's (an OSC 11 override, or DECSCNM); otherwise no GL call
+    is made for it. So the common translucent window (opacity below 1, theme background, no
+    list) is unchanged, with or without a background image, and so is every window at opacity
+    1 (source alpha 1 zeroes the destination term). A translucent pane with OSC 11 or DECSCNM
+    changes: it was `c·a + theme·a·(1−a)` with alpha `a·(2−a)`, and is now `c·a` with alpha
+    `a`. That is a user-visible fix, with its own changelog line (225.8), a before/after pixel
+    test, and a manual check.
 
 ### Execution model (Task 225)
 
@@ -1183,6 +1191,13 @@ event is now a repaint so the GUI wakes for the published snapshot.
 
 #### 225.5 — Drawing
 
+**Done (2026-12-22).** As specified. The gate (`ListedBackgrounds`) is decided once per
+frame; off, the instance buffer is byte-identical and the GPU makes the same single draw. The
+base fill is always a replace draw (R225.10; no GL call when there is no fill). Instances carry
+the straight colour with the final alpha (the shader premultiplies). A `bg_opacity` change
+already rebuilds the pane (`bg_opacity_changed`). The R18 before/after pixel tests draw both
+results on the GPU. The listed scratch `Vec` allocates only when a listed cell exists.
+
 - **Scope:** `gui/renderer/vertex.rs`, `gui/renderer/gpu.rs`, `gui/renderer/headless*.rs`,
   `gui/renderer/pixel_harness.rs`, `widget.rs`, the 225.0 bench.
 - **What:**
@@ -1214,7 +1229,9 @@ Seeds for the transparent keys in `ansi_parser`, `terminal_state` (reply oracle 
 
 `osc-21.toml` (to `done` but for 225.6 if held), `KITTY_PROTOCOL_REFERENCE.md`, `DESIGN_DECISIONS.md`
 ("Why instanced rendering", "OSC 11 draws a pane base fill"), `docs/kitty-protocols.md`, a
-changelog fragment.
+changelog fragment. The fragment carries a separate `fixed` line for R225.10: a translucent pane
+whose background was changed by OSC 11 or reverse video no longer shows the theme background
+through it.
 
 #### 225.9 — Benchmarks
 

@@ -866,10 +866,12 @@ pub(super) fn evaluate_frame_dirty_state(
     let screen_inversion_changed = cache.previous_screen_inversion != Some(snap.screen_inversion);
     // The pane's stored `RenderState.bg_opacity` is the alpha of the base
     // fill (`PaneBackground::opacity`), and the full-rebuild block is what
-    // refreshes it, so a change must take that path. No cell background
-    // depends on the opacity: default-background cells emit no instance and
-    // every other background is opaque. Compared by bits: the value is copied
-    // from config, never computed, so equal means bit-identical.
+    // refreshes it, so a change must take that path. Cell backgrounds depend
+    // on the opacity too when a program listed transparent background
+    // colours: the window opacity and the gate (translucent window, non-empty
+    // list) are baked into each listed instance's alpha, so this same trigger
+    // rebuilds those instances. Compared by bits: the value is copied from
+    // config, never computed, so equal means bit-identical.
     //
     // Damage classification (`freminal-damage-model`): BOUNDABLE-NOW at pane
     // level, same shape as `screen_inversion_changed`: the pane full-rebuild
