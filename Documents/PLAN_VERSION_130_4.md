@@ -1097,6 +1097,9 @@ orchestrator's gate; `Cell` and `Row` do not change.
 
 #### 225.0 — Bench IDs before the change
 
+**Done (2026-12-22).** Both IDs run on the base. The two identical `instanced_bg_indexed` cases
+share one loop (clippy `too_many_lines`).
+
 - **Scope:** `freminal/benches/render_loop_bench.rs`,
   `freminal-terminal-emulator/benches/buffer_benches.rs`. The `freminal-bench-table` rows for the
   new IDs are proposed as a cleanup entry (skills are not edited here).
@@ -1104,7 +1107,8 @@ orchestrator's gate; `Cell` and `Row` do not change.
   - `instanced_bg_indexed/build_bg_instances_transparent_colours/{80x24,200x50}`: the indexed
     corpus with no list yet (225.5 adds two listed colours present in the corpus).
   - `bench_parse_osc_heavy/transparent_colours`: OSC 21 sets and queries of the transparent keys
-    interleaved with text, through the handler (answered `unknown=` on the base).
+    interleaved with text, through the parser (the group is parser-only; on the base the keys
+    parse as unknown).
 - **Verification:** `cargo bench --no-run --all`.
 
 #### 225.1 — Types and the alpha parser (freminal-common)

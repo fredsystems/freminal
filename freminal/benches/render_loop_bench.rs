@@ -2041,9 +2041,15 @@ fn bench_bg_instances_indexed(c: &mut Criterion) {
             extras: Vec::new(),
         };
 
-        group.bench_function(
-            BenchmarkId::new("build_bg_instances", format!("{width}x{height}")),
-            |b| {
+        // `build_bg_instances_transparent_colours` measures the indexed corpus
+        // that the transparent-background-colour list will later cover (two of
+        // the corpus's indexed background colours listed). Until that list
+        // exists it is identical to `build_bg_instances`.
+        for id in [
+            "build_bg_instances",
+            "build_bg_instances_transparent_colours",
+        ] {
+            group.bench_function(BenchmarkId::new(id, format!("{width}x{height}")), |b| {
                 let mut instances = Vec::new();
                 let mut deco = Vec::new();
                 b.iter(|| {
@@ -2072,8 +2078,8 @@ fn bench_bg_instances_indexed(c: &mut Criterion) {
                     std::hint::black_box(instances.len());
                     std::hint::black_box(deco.len());
                 });
-            },
-        );
+            });
+        }
 
         // The whole grid selected with a cell-relative (dynamic) selection
         // background, over the coloured cells: every selected cell resolves
