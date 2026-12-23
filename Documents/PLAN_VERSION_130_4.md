@@ -35,7 +35,8 @@ website), after the v0.13.3 release showed v0.13.3's entries as unreleased, and 
 (nightly fuzz keeps crash details), after issue #690's two crashes on `main` left no backtrace. Task 218 (shell tests isolated from the host's `/etc`) was added and
 activated on 2026-12-22, after the nix-darwin package build failed a bash marker test; its
 activation found that the injected bash reads no system startup file, and Task 219 was added
-the same day (R218.1).
+the same day (R218.1). Task 242 (typos gate clean on `main`) was added and activated on
+2026-12-22, after `cargo xtask ci` was found stopping at `lint_typos` on `main`.
 Every task is an enriched stub, decomposed at activation.
 
 ## Scope (maintainer, 2026-12-21)
@@ -96,6 +97,7 @@ Why each lane is ordered as it is:
   nix-darwin build. Task 217 is next: it is small, and each nightly without it can lose
   another crash. Task 216 (done in the website repository) was not prioritised. Task 208
   runs in a dedicated session with the maintainer, who owns the cache and its secret.
+  Task 242 is independent of the others and runs in its own worktree.
 - **Across lanes.** Tasks 203 (Lane D) and 211 (Lane E) both edit
   `freminal/src/gui/terminal/input.rs`: expect a merge conflict in the file, not in the logic.
 - **Blocked.** Tasks 105 and 189 wait on winit; neither has an approved FFI route.
@@ -140,6 +142,7 @@ Why each lane is ordered as it is:
 | 219 | Bash Reads the System Startup Files       | v0.13.4   | M     | Stub        | 218; Lane E, after 181             |
 | 220 | Line-Size Controls With L/R Margins       | v0.13.4   | M     | Stub        | 194; Lane A after 193              |
 | 221 | Triple-Click Selects the Logical Line     | v0.13.4   | M     | Stub        | 203; Lane D, after 203             |
+| 242 | Typos Gate Clean on main                  | v0.13.4   | S     | Complete    | None; Lane F                       |
 
 ---
 
@@ -7233,6 +7236,58 @@ variants) both extend over soft-wrapped rows.
 
 **Decide at activation.** The enum's name and where it lives; how off-window rows are
 reached; the blank-trim rule; the `build_snapshot` benchmark impact (`freminal-bench-table`).
+
+---
+
+## Task 242 — Typos Gate Clean on main (v0.13.4; activated 2026-12-22)
+
+**Goal.** `typos` reports no errors on `main`, so `cargo xtask ci` (and `cargo xtask lint`)
+gets past `lint_typos`. Hygiene only: no product change, no changelog fragment (the PR
+carries `no-changelog`). Added and activated on 2026-12-22 by the orchestrator; Lane F.
+
+**Evidence.** On `main` at `9ba5dec9`, `typos` reported 19 errors in six files: two real
+misspellings in test names (the possessives "repository's" and "pass's" written without the
+apostrophe), a false positive in a clipboard test whose claimed name runs the SGR sequence
+`\x1b[31m` into "app", the DECID mnemonic in snake_case names (lower case, which the existing
+`DECID` identifier pattern did not match), and, in the escaped text-sizing exerciser
+script, cursor-position sequences such as `\x1b[8;2H` running into the mnemonics `ICH`, `EL`
+and `ED`, so that typos reads the final `H` as the first letter of a word.
+
+**Why nothing caught it.** The pre-commit hook bundle runs `codespell`, not `typos`; there is
+no `typos` hook. CI's lint job runs `pre-commit run --all-files` plus `changelog check`,
+`vt check` and `cargo-machete`, and no CI job runs `cargo xtask ci` or `cargo xtask lint`, so
+`typos.toml` is read only by a local `cargo xtask ci`, `lint` or `lint-typos`. The `xtask pc`
+doc comment claimed "typos / codespell (separate hook)", which was wrong.
+
+### Subtasks (Task 242)
+
+- **242.1 — Correct the misspellings and scope the deliberate ones.** Rename the two test
+  functions (`the_changelog_directories_in_this_repository_pass`,
+  `a_later_pass_that_reports_nothing_does_not_discard_the_damage_of_the_first_pass`). In
+  `typos.toml`: exclude the escaped exerciser file; allow the word `decid` as the DECID
+  mnemonic, replacing the `DECID` identifier pattern, which the word allow subsumes; and
+  ignore the regex `\[31mapp` rather than allowing that fragment as a word everywhere.
+  Verification: `typos` exits 0, and the three misspelled words are still reported in any
+  other text. **Done** (2026-12-22).
+- **242.2 — Typos in CI.** Approved by the orchestrator on 2026-12-22 (option 1 of the
+  task's guard recommendation; the alternative, a repo-local `typos` pre-commit hook, was not
+  taken). Add `cargo xtask lint-typos` to the "Run checks in devShell" step of the
+  `build-and-check` job in `.github/workflows/ci.yml`, inside the existing `nix develop .#ci`
+  block after `cargo xtask changelog check`. That step already builds xtask, and calling the
+  xtask command keeps CI on the same invocation and `typos.toml` as `cargo xtask lint`.
+  Verification:
+  `actionlint`; `cargo xtask lint-typos` exits 0. **Done** (2026-12-22).
+- **242.C1 — `xtask pc` doc comment.** Found during 242's investigation: the `precommit` doc
+  comment in `xtask/src/main.rs` said typos ran as a separate hook. Impact: misleads anyone
+  deciding what the hooks cover. Fix: say that codespell is the hook and typos runs only in
+  `lint` / `lint-typos`, and so in `ci`. Verification: review; `cargo xtask lint` (rustdoc).
+  **Done** (2026-12-22), with 242.1.
+- **242.C2 — A regex instead of the exerciser exclusion (declined).** Found by the final
+  review: `extend-ignore-re` with `\\x1b\[[0-9;?]*[A-Za-z]` passes the tree with the
+  exclusion removed, keeps the exerciser's prose checked, and would also make the `hthe` word
+  allow unnecessary. Impact: none today; the exclusion hides only that one escaped test
+  script. Declined: the orchestrator directed a file exclusion for this file, and removing
+  `hthe` is outside this task. The orchestrator may overturn this and schedule the swap.
 
 ---
 
