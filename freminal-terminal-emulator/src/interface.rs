@@ -1468,6 +1468,7 @@ impl TerminalEmulator {
             reflow_log,
             cursor_colors: self.internal.handler.cursor_colors(),
             visual_bell: self.internal.handler.visual_bell_color(),
+            transparent_background_colors: self.internal.handler.transparent_background_colors(),
             pointer_shape: self.internal.handler.pointer_shape(),
             progress: self.internal.handler.progress(),
             program_status,
@@ -2193,6 +2194,71 @@ mod tests {
 
         emu.handle_incoming_data(b"\x1b<");
         assert_eq!(emu.build_snapshot().vt52_mode, Decanm::Ansi);
+    }
+
+    // ── build_snapshot: transparent background colours ────────────────────────
+
+    /// The rgb in transparent slot 1 of a fresh snapshot, if the slot is set.
+    fn snapshot_slot_one_rgb(emu: &mut TerminalEmulator) -> Option<(u8, u8, u8)> {
+        let slot = freminal_common::colors::TransparentColorIndex::new(1)?;
+        emu.build_snapshot()
+            .transparent_background_colors
+            .get(slot)
+            .map(|color| color.rgb)
+    }
+
+    #[test]
+    fn build_snapshot_transparent_colours_follow_osc_21_and_the_colour_stack() {
+        use freminal_common::colors::{
+            BackgroundTransparency, TransparentBackgroundColor, TransparentBackgroundColors,
+            TransparentColorIndex, TransparentOpacity,
+        };
+
+        let (mut emu, _rx) = TerminalEmulator::new_headless(None);
+        assert!(
+            emu.build_snapshot()
+                .transparent_background_colors
+                .is_empty()
+        );
+
+        // A configured list delivered by the host reaches the snapshot.
+        let slot = TransparentColorIndex::new(1).expect("slot 1 exists");
+        let configured = TransparentBackgroundColors::empty().with(
+            slot,
+            Some(TransparentBackgroundColor {
+                rgb: (0x10, 0x20, 0x30),
+                opacity: TransparentOpacity::Window,
+            }),
+        );
+        emu.internal
+            .handler
+            .set_background_transparency(BackgroundTransparency {
+                window_opacity: 1.0,
+                configured,
+            });
+        assert_eq!(
+            emu.build_snapshot().transparent_background_colors,
+            configured
+        );
+
+        // An OSC 21 set overrides the configured colour.
+        emu.handle_incoming_data(b"\x1b]21;transparent_background_color1=red@0.5\x1b\\");
+        assert_eq!(snapshot_slot_one_rgb(&mut emu), Some((255, 0, 0)));
+
+        // `key=` empties the slot, hiding the configured colour.
+        emu.handle_incoming_data(b"\x1b]21;transparent_background_color1=\x1b\\");
+        assert_eq!(snapshot_slot_one_rgb(&mut emu), None);
+
+        // A bare key resets to the configured colour.
+        emu.handle_incoming_data(b"\x1b]21;transparent_background_color1\x1b\\");
+        assert_eq!(snapshot_slot_one_rgb(&mut emu), Some((0x10, 0x20, 0x30)));
+
+        // Push, change, pop: the pop restores the pushed colour.
+        emu.handle_incoming_data(b"\x1b]21;transparent_background_color1=red\x1b\\\x1b[#P");
+        emu.handle_incoming_data(b"\x1b]21;transparent_background_color1=blue\x1b\\");
+        assert_eq!(snapshot_slot_one_rgb(&mut emu), Some((0, 0, 255)));
+        emu.handle_incoming_data(b"\x1b[#Q");
+        assert_eq!(snapshot_slot_one_rgb(&mut emu), Some((255, 0, 0)));
     }
 
     // ── time_until_sync_updates_timeout ───────────────────────────────────────

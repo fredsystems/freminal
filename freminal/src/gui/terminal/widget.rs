@@ -24,7 +24,7 @@ use freminal_common::{
         pointer_shape::PointerShape, progress::ProgressState, row_number::RowNumber, tchar::TChar,
         url::Url,
     },
-    colors::{ColorSetting, CursorColors, ResolvedColors},
+    colors::{ColorSetting, CursorColors, ResolvedColors, TransparentBackgroundColors},
     config::{Config, MacosOptionAsAlt, UnfocusedCursorStyle},
     selection_policy::{MiddleClickPaste, PrimaryOnSelect},
     send_or_log,
@@ -1837,6 +1837,12 @@ pub struct PaneRenderCache {
     /// stale and a full rebuild is required.  `None` before the first
     /// rebuild or after [`Self::invalidate_theme_cache`].
     pub(super) previous_resolved_colors: Option<Arc<ResolvedColors>>,
+    /// The resolved transparent background colours from the last full vertex
+    /// rebuild.  Each cell's alpha is baked per instance from this list, so
+    /// any difference means every cell of this pane is stale and a full
+    /// rebuild is required.  `None` before the first rebuild or after
+    /// [`Self::invalidate_theme_cache`].
+    pub(super) previous_transparent_background_colors: Option<TransparentBackgroundColors>,
     /// The DECSCNM display mode from the last full vertex rebuild.  The mode
     /// is composed into every baked vertex colour (`effective_fg` /
     /// `effective_bg`), so a change means every vertex of this pane is stale
@@ -2201,6 +2207,7 @@ impl PaneRenderCache {
             atlas_shortfall: AtlasShortfall::None,
             previous_theme: None,
             previous_resolved_colors: None,
+            previous_transparent_background_colors: None,
             previous_screen_inversion: None,
             previous_bg_opacity: None,
             previous_bg_image: None,
@@ -2305,6 +2312,7 @@ impl PaneRenderCache {
     pub fn invalidate_theme_cache(&mut self) {
         self.previous_theme = None;
         self.previous_resolved_colors = None;
+        self.previous_transparent_background_colors = None;
         self.previous_screen_inversion = None;
         self.previous_bg_opacity = None;
     }
@@ -5005,6 +5013,8 @@ impl FreminalTerminalWidget {
                     }
                     cache.previous_theme = Some(snap.theme);
                     cache.previous_resolved_colors = Some(Arc::clone(&snap.resolved_colors));
+                    cache.previous_transparent_background_colors =
+                        Some(snap.transparent_background_colors);
                     cache.previous_screen_inversion = Some(snap.screen_inversion);
                     cache.previous_bg_opacity = Some(bg_opacity);
                     // Captured BEFORE the overwrite below so the damage

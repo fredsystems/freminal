@@ -211,9 +211,6 @@ enum InputOutcome {
 ///   carries; it only changes how later protocol queries are answered.
 /// - `FileTransferBypassChange`: stores the file-transfer bypass password in a
 ///   handler field no snapshot carries.
-/// - `BackgroundTransparencyChange`: stores the window background opacity and
-///   the configured transparent colours in handler fields that only change how
-///   a later colour query is answered.
 /// - `Reply`: a GUI-originated reply written to the child fd; no emulator
 ///   state change, nothing for the GUI to render.
 /// - `Consent`: the user's answer to a protocol request; emulator bookkeeping
@@ -227,6 +224,9 @@ enum InputOutcome {
 /// - `Resize`, `ScrollOffset`, `ThemeChange`, `CursorConfigChange`,
 ///   `AutoDetectUrls`, `ClearScrollback`, `ResetTerminal`:
 ///   all mutate snapshot-visible state.
+/// - `BackgroundTransparencyChange`: the configured transparent colours feed
+///   the resolved list the snapshot carries, so the pane must be woken to draw
+///   the new list.
 /// - `RequestSearchBuffer` / `ExtractSelection`: read-only, BUT the GUI POLLS
 ///   `search_buffer_rx` / `clipboard_rx` on a LATER frame (never a blocking
 ///   recv), so each needs a guaranteed wake or the result can stall while the
@@ -238,13 +238,13 @@ const fn input_event_needs_repaint(event: &InputEvent) -> bool {
         InputEvent::Key(_)
         | InputEvent::FocusChange(_)
         | InputEvent::HostCapabilitiesChange(_)
-        | InputEvent::BackgroundTransparencyChange(_)
         | InputEvent::FileTransferBypassChange(_)
         | InputEvent::Reply(_)
         | InputEvent::ColorSchemeUpdate(_)
         | InputEvent::Consent { .. }
         | InputEvent::ReflowApplied(_) => false,
-        InputEvent::Resize(..)
+        InputEvent::BackgroundTransparencyChange(_)
+        | InputEvent::Resize(..)
         | InputEvent::ScrollOffset { .. }
         | InputEvent::ThemeChange(_)
         | InputEvent::RequestSearchBuffer
@@ -3388,11 +3388,6 @@ mod tests {
         assert!(!input_event_needs_repaint(
             &InputEvent::FileTransferBypassChange(None)
         ));
-        // BackgroundTransparencyChange stores handler fields no snapshot
-        // carries.
-        assert!(!input_event_needs_repaint(
-            &InputEvent::BackgroundTransparencyChange(Box::default())
-        ));
         // Reply is a child-fd write only.
         assert!(!input_event_needs_repaint(&InputEvent::Reply(
             GuiReply::WindowState(WindowStateReport::Normal)
@@ -3415,6 +3410,11 @@ mod tests {
         assert!(input_event_needs_repaint(&InputEvent::ThemeChange(
             &DRACULA
         )));
+        // The configured transparent colours feed the resolved list the
+        // snapshot carries.
+        assert!(input_event_needs_repaint(
+            &InputEvent::BackgroundTransparencyChange(Box::default())
+        ));
         assert!(input_event_needs_repaint(&InputEvent::RequestSearchBuffer));
         assert!(input_event_needs_repaint(&InputEvent::ExtractSelection {
             start_row: RowNumber::ZERO,
@@ -4358,20 +4358,26 @@ mod tests {
 
         let h = exit_harness(PaneExitPolicy::Close);
         let slot = TransparentColorIndex::new(1).expect("slot 1 exists");
+        let configured = TransparentBackgroundColors::empty().with(
+            slot,
+            Some(TransparentBackgroundColor {
+                rgb: (0x10, 0x20, 0x30),
+                opacity: TransparentOpacity::Window,
+            }),
+        );
         h.input_tx
             .send(InputEvent::BackgroundTransparencyChange(Box::new(
                 BackgroundTransparency {
                     window_opacity: 0.5,
-                    configured: TransparentBackgroundColors::empty().with(
-                        slot,
-                        Some(TransparentBackgroundColor {
-                            rgb: (0x10, 0x20, 0x30),
-                            opacity: TransparentOpacity::Window,
-                        }),
-                    ),
+                    configured,
                 },
             )))
             .unwrap();
+        // The delivered list reaches a published snapshot, which is what the
+        // GUI draws from.
+        let published =
+            wait_for_snapshot(&h, |snap| snap.transparent_background_colors == configured);
+        assert_eq!(published.transparent_background_colors, configured);
         // The key is written to the child only once every event queued before
         // it has been applied, so it orders the delivery before the query.
         h.input_tx.send(InputEvent::Key(b"sync".to_vec())).unwrap();
@@ -4389,6 +4395,7 @@ mod tests {
         h.input_tx
             .send(InputEvent::BackgroundTransparencyChange(Box::default()))
             .unwrap();
+        wait_for_snapshot(&h, |snap| snap.transparent_background_colors.is_empty());
         h.input_tx.send(InputEvent::Key(b"sync".to_vec())).unwrap();
         assert_eq!(next_child_write(&h), b"sync".to_vec());
         h.pty_read_tx

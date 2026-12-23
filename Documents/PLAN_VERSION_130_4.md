@@ -1171,6 +1171,10 @@ not a repaint today; 225.4 revisits that when the list enters the snapshot.
 
 #### 225.4 — Snapshot transport and change detection
 
+**Done (2026-12-22).** As specified. A list change is pane content damage on the
+resolved-colours path (`Region(pane rect)`) and vetoes the cursor-only and bounded paths; the
+event is now a repaint so the GUI wakes for the published snapshot.
+
 - **Scope:** `snapshot.rs`, `interface.rs`, `gui/terminal/frame_dirty.rs`, `widget.rs`.
 - **What:** `TerminalSnapshot::transparent_background_colors` (the resolved list, by value). A
   change is pane content damage on the resolved-colours path, `Region(pane rect)`

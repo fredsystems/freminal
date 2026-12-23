@@ -55,7 +55,10 @@ use freminal_common::{
         row_number::RowNumber,
         tchar::TChar,
     },
-    colors::{ColorPalette, ColorSetting, CursorColors, DynamicColorOverrides, ResolvedColors},
+    colors::{
+        ColorPalette, ColorSetting, CursorColors, DynamicColorOverrides, ResolvedColors,
+        TransparentBackgroundColors,
+    },
     cursor::CursorVisualStyle,
     themes::ThemePalette,
 };
@@ -529,6 +532,14 @@ pub struct TerminalSnapshot {
     /// automatic flash.
     pub visual_bell: ColorSetting,
 
+    /// The resolved `transparent_background_color1..7` slots: OSC 21
+    /// overrides layered over the configured list the GUI delivered.
+    ///
+    /// Cells whose background matches a slot are drawn with that slot's
+    /// alpha. The value is small and `Copy`, so the GUI detects a change by
+    /// comparing it with the value its last full rebuild baked.
+    pub transparent_background_colors: TransparentBackgroundColors,
+
     /// Pointer (mouse cursor) shape requested by the application via OSC 22:
     /// the top entry of the active screen's pointer-shape stack.
     ///
@@ -813,6 +824,7 @@ impl TerminalSnapshot {
             reflow_log: None,
             cursor_colors: CursorColors::default(),
             visual_bell: ColorSetting::Default,
+            transparent_background_colors: TransparentBackgroundColors::empty(),
             pointer_shape: PointerShape::Default,
             progress: ProgressReport::default(),
             program_status: Arc::from([]),
@@ -952,6 +964,7 @@ mod tests {
         let snap = TerminalSnapshot::empty();
         assert_eq!(snap.cursor_colors, CursorColors::default());
         assert_eq!(snap.visual_bell, ColorSetting::Default);
+        assert!(snap.transparent_background_colors.is_empty());
     }
 
     #[test]
