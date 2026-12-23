@@ -4548,6 +4548,12 @@ on R215.9.
   `scroll_event` builds it from the snapshot; the PTY handler (`gui/pty.rs`) resolves it on the
   emulator. Tests: a request made against an older snapshot lands on the requested row after
   intervening output, eviction and a reflow.
+  **Done 2026-12-22:** `InputEvent::ScrollView { target: ScrollTarget, extra_rows }` with
+  `ScrollTarget::{LiveBottom, TopRow { row, numbered_in }}`; `scroll_event` keeps its signature, so
+  no sender changed; `set_requested_scroll_target` resolves through the same `scroll_offset_below`
+  as 215.2. Six emulator tests and two `scroll_event` tests; with the request applied as a bare
+  distance (scratch copy) the after-output, survives-eviction, resize and alternate-screen tests
+  fail. Stale `ScrollOffset` mentions in `search.rs`, `logging.rs` and `interface.rs` updated.
 - **215.4 — The scrollbar thumb repaints when it moves.** `handle_scrollbar` returns the painted
   thumb rect; `ScrollbarDamageState` and `scrollbar_damage_decision` compare it, so a thumb that
   moves while the rows stay put forces the same repaint and `Full` present a hover change does.

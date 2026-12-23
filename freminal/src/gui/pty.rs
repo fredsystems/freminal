@@ -184,7 +184,7 @@ fn send_clipboard_reply(clipboard_tx: &crossbeam_channel::Sender<String>, text: 
 ///   snapshot carries, and may write a report to the child fd);
 ///   `ReflowApplied` (prunes the reflow log, which nothing on screen depends
 ///   on).
-/// - `Repaint`: `Resize`, `ScrollOffset`, `ThemeChange`, `CursorConfigChange`,
+/// - `Repaint`: `Resize`, `ScrollView`, `ThemeChange`, `CursorConfigChange`,
 ///   `AutoDetectUrls`, `ClearScrollback` (all mutate
 ///   snapshot-visible state), and `RequestSearchBuffer` / `ExtractSelection`
 ///   (read-only, but the GUI POLLS `search_buffer_rx` / `clipboard_rx` on a
@@ -225,7 +225,7 @@ enum InputOutcome {
 ///   GUI has already applied what it acknowledges.
 ///
 /// `true` (repaint needed):
-/// - `Resize`, `ScrollOffset`, `ThemeChange`, `CursorConfigChange`,
+/// - `Resize`, `ScrollView`, `ThemeChange`, `CursorConfigChange`,
 ///   `AutoDetectUrls`, `ClearScrollback`, `ResetTerminal`:
 ///   all mutate snapshot-visible state.
 /// - `RequestSearchBuffer` / `ExtractSelection`: read-only, BUT the GUI POLLS
@@ -245,7 +245,7 @@ const fn input_event_needs_repaint(event: &InputEvent) -> bool {
         | InputEvent::Consent { .. }
         | InputEvent::ReflowApplied(_) => false,
         InputEvent::Resize(..)
-        | InputEvent::ScrollOffset { .. }
+        | InputEvent::ScrollView { .. }
         | InputEvent::ThemeChange(_)
         | InputEvent::RequestSearchBuffer
         | InputEvent::ExtractSelection { .. }
@@ -1042,7 +1042,7 @@ const fn input_event_scrollback_touch(event: &InputEvent) -> ScrollbackTouch {
         InputEvent::Resize(..) | InputEvent::ClearScrollback | InputEvent::ResetTerminal => {
             ScrollbackTouch::Reshaped
         }
-        InputEvent::ScrollOffset { .. }
+        InputEvent::ScrollView { .. }
         | InputEvent::RequestSearchBuffer
         | InputEvent::ExtractSelection { .. } => ScrollbackTouch::Read,
     }
@@ -2549,8 +2549,8 @@ fn spawn_pty_consumer_thread(
                             // change, nothing for the GUI to render (NoRepaint).
                             emulator.internal.send_focus_event(focused);
                         }
-                        InputEvent::ScrollOffset { offset, extra_rows } => {
-                            emulator.set_requested_scroll_window(offset, extra_rows);
+                        InputEvent::ScrollView { target, extra_rows } => {
+                            emulator.set_requested_scroll_target(target, extra_rows);
                         }
                         InputEvent::ThemeChange(theme) => {
                             emulator.internal.handler.set_theme(theme);
@@ -3101,7 +3101,7 @@ mod tests {
     };
     use freminal_common::pty_write::PtyWrite;
     use freminal_terminal_emulator::ReflowGeneration;
-    use freminal_terminal_emulator::io::{SelectionShape, WindowStateReport};
+    use freminal_terminal_emulator::io::{ScrollTarget, SelectionShape, WindowStateReport};
 
     /// Helper: build a fresh `CommandBlock` with the given fid.
     fn block_with_fid(fid: &str) -> CommandBlock {
@@ -3420,8 +3420,8 @@ mod tests {
         assert!(input_event_needs_repaint(&InputEvent::Resize(
             80, 24, 8, 16
         )));
-        assert!(input_event_needs_repaint(&InputEvent::ScrollOffset {
-            offset: 5,
+        assert!(input_event_needs_repaint(&InputEvent::ScrollView {
+            target: ScrollTarget::LiveBottom,
             extra_rows: 0,
         }));
         assert!(input_event_needs_repaint(&InputEvent::ThemeChange(
@@ -7177,8 +7177,8 @@ mod tests {
         let (emu, mut arming, _write_rx) = settled_emulator();
 
         for event in [
-            InputEvent::ScrollOffset {
-                offset: 3,
+            InputEvent::ScrollView {
+                target: ScrollTarget::LiveBottom,
                 extra_rows: 0,
             },
             InputEvent::RequestSearchBuffer,

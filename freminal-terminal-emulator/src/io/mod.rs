@@ -100,6 +100,26 @@ pub enum SelectionShape {
     Block,
 }
 
+/// Where a scroll request from the GUI wants the view to be.
+///
+/// A distance from the live bottom would land on a different row whenever
+/// output arrives between the snapshot the GUI computed it from and the moment
+/// the PTY thread applies it, so a scrolled-back target names the row instead.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScrollTarget {
+    /// The live view: the newest rows, following output.
+    LiveBottom,
+    /// A scrolled-back view whose first row is `row`.
+    TopRow {
+        /// The row's logical number in the snapshot the request was computed
+        /// from.
+        row: RowNumber,
+        /// The reflow generation `row` was numbered in. The PTY thread follows
+        /// the row through every reflow after it to find where the text went.
+        numbered_in: ReflowGeneration,
+    },
+}
+
 /// Events sent from the GUI thread to the PTY processing thread.
 ///
 /// The GUI sends these through a `crossbeam_channel::Sender<InputEvent>`.
@@ -116,19 +136,23 @@ pub enum InputEvent {
     Resize(usize, usize, usize, usize),
     /// Window focus gained (`true`) or lost (`false`).
     FocusChange(bool),
-    /// Desired scroll window: scroll offset (rows from the bottom, 0 = live
+    /// Desired scroll window: the row the view should start at (or the live
     /// view) plus extra rows to flatten above the visible window.
     ///
     /// Sent by the GUI when the user scrolls up/down on the primary screen, or
     /// when command-block folds in the visible window change. The PTY thread
-    /// stores both and uses them when building the next snapshot so the
-    /// flattened window covers `term_height + extra_rows` rows (the extra rows
-    /// sit above the normal visible window).
+    /// resolves `target` against the buffer as it is when the event arrives,
+    /// and uses the result and `extra_rows` when building the next snapshot so
+    /// the flattened window covers `term_height + extra_rows` rows (the extra
+    /// rows sit above the normal visible window).
     ///
     /// `extra_rows` is `0` in the common case (no folds in view). It only
     /// moves the top of the flatten window; the live bottom, `show_cursor`,
     /// and scroll position are unaffected.
-    ScrollOffset { offset: usize, extra_rows: usize },
+    ScrollView {
+        target: ScrollTarget,
+        extra_rows: usize,
+    },
     /// The user selected a new color theme in the Settings Modal.
     ///
     /// The PTY thread updates `handler.set_theme()` so subsequent snapshots

@@ -136,7 +136,7 @@ use crate::draw_hold::{DrawHold, FrameHold, SYNC_UPDATES_TIMEOUT_MS, SyncHold};
 use crate::error::InterfaceError;
 use crate::io::pane_spawn_env::ResolvedProgram;
 use crate::io::{FreminalPtyInputOutput, GuiReply, PaneSpawnEnv, PtySpawnConfig, ReplyQueue};
-use crate::io::{FreminalTerminalSize, PtyRead, PtyWrite, SelectionShape};
+use crate::io::{FreminalTerminalSize, PtyRead, PtyWrite, ScrollTarget, SelectionShape};
 use crate::reflow_log::{ReflowGeneration, ReflowSince};
 use crate::snapshot::{ProgramStatusEntry, TerminalSnapshot};
 use crate::state::{ResumedOutput, TerminalSections, internal::TerminalState};
@@ -402,7 +402,8 @@ pub struct TerminalEmulator {
     previous_screen: BufferType,
     /// Scroll offset requested by the GUI (rows from the bottom, 0 = live).
     ///
-    /// Updated when an `InputEvent::ScrollOffset(n)` is received.
+    /// Updated when an `InputEvent::ScrollView` is received, by resolving the
+    /// row it names (`set_requested_scroll_target`).
     ///
     /// A resize or new PTY output translates a nonzero offset instead of
     /// keeping it: the offset counts rows from the live bottom, which both
@@ -416,7 +417,7 @@ pub struct TerminalEmulator {
     /// visible window (command-block fold support).
     ///
     /// Updated alongside `requested_scroll_offset` when an
-    /// `InputEvent::ScrollOffset` is received. When the GUI has folds active
+    /// `InputEvent::ScrollView` is received. When the GUI has folds active
     /// in the visible window, it requests extra rows so the renderer can fill
     /// the screen after collapsing folds (keeping the live bottom pinned).
     /// `0` for the common case (no folds). Kept while new PTY output leaves
@@ -977,11 +978,12 @@ impl TerminalEmulator {
         }
     }
 
-    /// Update the GUI-requested scroll offset.
+    /// Update the requested scroll offset, a distance in rows from the
+    /// current live bottom.
     ///
-    /// Called by the PTY consumer thread when it receives
-    /// `InputEvent::ScrollOffset(n)`.  The value is clamped to
-    /// `max_scroll_offset()` during the next `build_snapshot()` call.
+    /// The value is clamped to `max_scroll_offset()` during the next
+    /// `build_snapshot()` call. A request that names a row (the GUI's) goes
+    /// through [`Self::set_requested_scroll_target`] instead.
     ///
     /// Leaves `extra_flatten_rows` unchanged; use
     /// [`Self::set_requested_scroll_window`] to update both at once.
@@ -993,13 +995,31 @@ impl TerminalEmulator {
     /// extra rows to flatten above the visible window (command-block fold
     /// support).
     ///
-    /// Called by the PTY consumer thread when it receives an
-    /// `InputEvent::ScrollOffset`. Both values are clamped during the next
-    /// `build_snapshot()` call (`offset` to `max_scroll_offset()`, and the
-    /// effective `extra_rows` to the available scrollback above the window).
+    /// `offset` is a distance in rows from the current live bottom. Both
+    /// values are clamped during the next `build_snapshot()` call (`offset` to
+    /// `max_scroll_offset()`, and the effective `extra_rows` to the available
+    /// scrollback above the window).
     pub const fn set_requested_scroll_window(&mut self, offset: usize, extra_rows: usize) {
         self.requested_scroll_offset = offset;
         self.extra_flatten_rows = extra_rows;
+    }
+
+    /// Apply a scroll request from the GUI, resolving the row it names against
+    /// the buffer as it is now.
+    ///
+    /// Called by the PTY consumer thread when it receives an
+    /// `InputEvent::ScrollView`. The GUI computed `target` from an older
+    /// snapshot, and output, eviction or a reflow may have moved rows since;
+    /// resolving the named row here (rather than trusting a distance from the
+    /// bottom) lands the view on the rows the user was looking at.
+    pub fn set_requested_scroll_target(&mut self, target: ScrollTarget, extra_rows: usize) {
+        let offset = match target {
+            ScrollTarget::LiveBottom => 0,
+            ScrollTarget::TopRow { row, numbered_in } => {
+                self.scroll_offset_below(ScrolledViewTop { row, numbered_in })
+            }
+        };
+        self.set_requested_scroll_window(offset, extra_rows);
     }
 
     /// Reset the scroll offset to 0 (live bottom) and clear any extra-row
@@ -2319,6 +2339,123 @@ mod tests {
 
         emu.handle_incoming_data(b"\x1b[?1049l");
         assert_eq!(emu.requested_scroll_offset, 0, "leaving keeps the bottom");
+    }
+
+    // ── set_requested_scroll_target ────────────────────────────────────────────
+
+    /// The target the GUI builds for a view `offset` rows above the bottom of
+    /// `snap`: the logical number of the top row and the generation it is
+    /// numbered in.
+    fn target_for(snap: &TerminalSnapshot, offset: usize) -> ScrollTarget {
+        let offset = offset.min(snap.max_scroll_offset);
+        let top_index = snap
+            .total_rows
+            .saturating_sub(snap.term_height)
+            .saturating_sub(offset);
+        ScrollTarget::TopRow {
+            row: snap.row_base.saturating_add(top_index),
+            numbered_in: snap.reflow_latest,
+        }
+    }
+
+    #[test]
+    fn scroll_target_lands_on_the_named_row_after_later_output() {
+        let mut emu = scrollable_emulator(None, 40);
+        let older = emu.build_snapshot();
+        let target = target_for(&older, 10);
+        emu.set_requested_scroll_offset(10);
+        let wanted = top_of_view(&mut emu);
+        emu.reset_scroll_offset();
+
+        // Output the GUI had not seen when it computed the request.
+        for i in 0..7 {
+            emu.handle_incoming_data(format!("late{i}\r\n").as_bytes());
+        }
+        emu.set_requested_scroll_target(target, 0);
+
+        assert_eq!(top_of_view(&mut emu), wanted, "the named row, not 10 up");
+        assert_eq!(emu.build_snapshot().scroll_offset, 17);
+    }
+
+    #[test]
+    fn scroll_target_lands_on_the_named_row_when_it_survives_eviction() {
+        let mut emu = scrollable_emulator(Some(10), 6);
+        let older = emu.build_snapshot();
+        let middle = older.max_scroll_offset / 2;
+        assert!(middle > 0, "setup: there is scrollback to scroll into");
+        let target = target_for(&older, middle);
+        emu.set_requested_scroll_offset(middle);
+        let wanted = top_of_view(&mut emu);
+        emu.reset_scroll_offset();
+
+        emu.handle_incoming_data(b"late\r\n");
+        let after = emu.build_snapshot();
+        assert!(after.row_base > RowNumber::ZERO, "setup: rows were evicted");
+        emu.set_requested_scroll_target(target, 0);
+
+        assert_eq!(top_of_view(&mut emu), wanted);
+    }
+
+    #[test]
+    fn scroll_target_for_an_evicted_row_pins_to_the_oldest_retained_row() {
+        let mut emu = scrollable_emulator(Some(10), 6);
+        let older = emu.build_snapshot();
+        let target = target_for(&older, older.max_scroll_offset / 2);
+
+        for i in 0..40 {
+            emu.handle_incoming_data(format!("late{i}\r\n").as_bytes());
+        }
+        emu.set_requested_scroll_target(target, 0);
+
+        let snap = emu.build_snapshot();
+        assert!(snap.max_scroll_offset > 0);
+        assert_eq!(snap.scroll_offset, snap.max_scroll_offset);
+    }
+
+    #[test]
+    fn scroll_target_follows_the_text_through_a_resize_after_it_was_built() {
+        let (mut emu, _rx) = TerminalEmulator::new_headless(None);
+        let _ = emu.set_win_size(20, 5, 8, 16);
+        for i in 0..30 {
+            emu.handle_incoming_data(format!("L{i:02}-xxxxxxxxxxxx\r\n").as_bytes());
+        }
+        let older = emu.build_snapshot();
+        let target = target_for(&older, 12);
+        emu.set_requested_scroll_offset(12);
+        let wanted = top_of_view(&mut emu);
+        emu.reset_scroll_offset();
+
+        // Narrower: every line wraps, so a distance from the bottom is wrong.
+        emu.handle_resize_event(10, 5, 8, 16);
+        emu.set_requested_scroll_target(target, 0);
+
+        let after = top_of_view(&mut emu);
+        assert!(
+            wanted.starts_with(&after) && after.starts_with('L'),
+            "follows the text: wanted {wanted:?}, got {after:?}"
+        );
+    }
+
+    #[test]
+    fn scroll_target_live_bottom_requests_offset_zero_and_keeps_extra_rows() {
+        let mut emu = scrollable_emulator(None, 40);
+        emu.set_requested_scroll_window(10, 0);
+
+        emu.set_requested_scroll_target(ScrollTarget::LiveBottom, 3);
+
+        assert_eq!(emu.requested_scroll_offset, 0);
+        assert_eq!(emu.extra_flatten_rows, 3);
+    }
+
+    #[test]
+    fn scroll_target_top_row_on_the_alternate_screen_requests_offset_zero() {
+        let mut emu = scrollable_emulator(None, 40);
+        let target = target_for(&emu.build_snapshot(), 10);
+        emu.handle_incoming_data(b"\x1b[?1049h");
+
+        emu.set_requested_scroll_target(target, 0);
+
+        assert_eq!(emu.requested_scroll_offset, 0);
     }
 
     #[test]

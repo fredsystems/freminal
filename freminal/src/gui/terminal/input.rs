@@ -30,7 +30,7 @@ use freminal_terminal_emulator::{
         EncodeModes, FunctionalKey, KeyEvent, KeyEventType, KeyId, KeyModifiers,
         TerminalInputPayload,
     },
-    io::{InputEvent, SelectionShape},
+    io::{InputEvent, ScrollTarget, SelectionShape},
     recording::{EventPayload, RecordingContext},
     snapshot::TerminalSnapshot,
     terminal_handler::InputReportingReset,
@@ -56,13 +56,20 @@ use crate::gui::folding::{compute_extra_rows, compute_fold_ranges};
 use crate::gui::panes::PaneLife;
 use crate::gui::panes::copy_request::{CopyDestination, SelectionAfterCopy};
 
-/// Build an [`InputEvent::ScrollOffset`] for a target raw scroll offset,
+/// Build an [`InputEvent::ScrollView`] for a target raw scroll offset,
 /// computing the fold-aware `extra_rows` the renderer needs at that offset.
+///
+/// The offset is a distance from the live bottom of `snap`, and output that
+/// arrives before the PTY thread applies the request would shift it, so the
+/// event names the row at the top of that view (and the reflow generation it
+/// is numbered in) instead. An offset of `0` asks for the live bottom, and an
+/// offset past `snap.max_scroll_offset` names the oldest row the snapshot
+/// holds.
 ///
 /// `extra_rows` is the number of rows that must be flattened above the normal
 /// visible window so the screen stays full after collapsing every fold that
 /// overlaps the window (see [`compute_extra_rows`]). When no fold is in view
-/// it is `0` and this is equivalent to the old `ScrollOffset(offset)`.
+/// it is `0`.
 pub fn scroll_event(
     snap: &TerminalSnapshot,
     folded_blocks: &std::collections::HashSet<CommandBlockId>,
@@ -75,7 +82,16 @@ pub fn scroll_event(
         let win_start = visible_window_start_for(snap, offset);
         compute_extra_rows(&ranges, win_start, snap.term_height)
     };
-    InputEvent::ScrollOffset { offset, extra_rows }
+    let target = if offset == 0 {
+        ScrollTarget::LiveBottom
+    } else {
+        let top_index = visible_window_start_for(snap, offset.min(snap.max_scroll_offset));
+        ScrollTarget::TopRow {
+            row: snap.row_base.saturating_add(top_index),
+            numbered_in: snap.reflow_latest,
+        }
+    };
+    InputEvent::ScrollView { target, extra_rows }
 }
 
 /// Map an on-screen row (0 = top of the painted terminal area) to a
@@ -848,8 +864,8 @@ pub(in crate::gui) fn send_mouse_report(bytes: Vec<u8>, input_tx: &Sender<InputE
 /// nearly all alternate-screen applications.
 ///
 /// On the **primary screen** scroll events adjust the scroll offset and send
-/// it to the PTY thread via `InputEvent::ScrollOffset`.  The PTY thread
-/// clamps the value to `max_scroll_offset()` when building the next snapshot.
+/// the view it asks for to the PTY thread via `InputEvent::ScrollView`, which
+/// names the row at the top of that view (see [`scroll_event`]).
 pub(super) fn handle_scroll_fallback(
     scroll_amount_to_do: f32,
     character_size_y: f32,
@@ -1380,7 +1396,7 @@ pub(super) fn acknowledge_typing(view_state: &mut ViewState, snap: &TerminalSnap
 /// | `PointerButton`      | Translated to X10/X11/SGR mouse report bytes when mouse tracking is active, except a Shift+left or Shift+middle press (and its release), which the terminal keeps (see `shift_override`). |
 /// | `PointerMoved`       | Mouse-move report when button-motion or any-event tracking is active; updates text selection when tracking is off or while a Shift-override press is down. |
 /// | `MouseWheel` (Ctrl alone) | Zoom: wheel up defers `ZoomIn`, down `ZoomOut`, one per notch. Consumed: never reported to the application, never scrolls. |
-/// | `Scroll`             | Alternate screen: unconditionally converted to arrow-key bytes (matching kitty/Alacritty/WezTerm). Primary screen: updates `ViewState::scroll_offset` and sends `InputEvent::ScrollOffset`. |
+/// | `Scroll`             | Alternate screen: unconditionally converted to arrow-key bytes (matching kitty/Alacritty/WezTerm). Primary screen: updates `ViewState::scroll_offset` and sends `InputEvent::ScrollView`. |
 /// | `WindowFocused`      | Sends `InputEvent::FocusChange`; clears mouse position on unfocus. |
 /// | `Paste`              | Bracketed-paste wrapped if `RlBracket::Bracketed` is set. |
 ///
@@ -2653,6 +2669,7 @@ mod scroll_window_tests {
     use super::*;
     use freminal_common::buffer_states::command_block::{CommandBlock, CommandBlockId};
     use freminal_common::buffer_states::ftcs::MarkerKey;
+    use freminal_terminal_emulator::ReflowGeneration;
     use std::collections::HashSet;
     use std::sync::Arc;
     use std::time::SystemTime;
@@ -2692,6 +2709,7 @@ mod scroll_window_tests {
         s.total_rows = total_rows;
         s.term_height = term_height;
         s.scroll_offset = scroll_offset;
+        s.max_scroll_offset = total_rows.saturating_sub(term_height);
         s.command_blocks = Arc::from(blocks);
         s
     }
@@ -2705,11 +2723,11 @@ mod scroll_window_tests {
         // total 100, height 24, at live bottom. No folds → extra 0.
         let snap = snap_geo(100, 24, 0, vec![]);
         match scroll_event(&snap, &HashSet::new(), 0) {
-            InputEvent::ScrollOffset { offset, extra_rows } => {
-                assert_eq!(offset, 0);
+            InputEvent::ScrollView { target, extra_rows } => {
+                assert_eq!(target, ScrollTarget::LiveBottom);
                 assert_eq!(extra_rows, 0);
             }
-            other => panic!("expected ScrollOffset, got {other:?}"),
+            other => panic!("expected ScrollView, got {other:?}"),
         }
     }
 
@@ -2721,11 +2739,11 @@ mod scroll_window_tests {
         // one placeholder frees 8 rows of screen.
         let snap = snap_geo(100, 24, 0, vec![completed(1, 80, 89)]);
         match scroll_event(&snap, &folded(&[1]), 0) {
-            InputEvent::ScrollOffset { offset, extra_rows } => {
-                assert_eq!(offset, 0);
+            InputEvent::ScrollView { target, extra_rows } => {
+                assert_eq!(target, ScrollTarget::LiveBottom);
                 assert_eq!(extra_rows, 8, "9 folded output rows free 8 rows of screen");
             }
-            other => panic!("expected ScrollOffset, got {other:?}"),
+            other => panic!("expected ScrollView, got {other:?}"),
         }
     }
 
@@ -2734,8 +2752,8 @@ mod scroll_window_tests {
         // The block exists but is not in the folded set → no extra rows.
         let snap = snap_geo(100, 24, 0, vec![completed(1, 80, 89)]);
         match scroll_event(&snap, &HashSet::new(), 0) {
-            InputEvent::ScrollOffset { extra_rows, .. } => assert_eq!(extra_rows, 0),
-            other => panic!("expected ScrollOffset, got {other:?}"),
+            InputEvent::ScrollView { extra_rows, .. } => assert_eq!(extra_rows, 0),
+            other => panic!("expected ScrollView, got {other:?}"),
         }
     }
 
@@ -2749,11 +2767,52 @@ mod scroll_window_tests {
         // Target offset 20 → window [56, 80). Block 60..=69: output rows
         // 61..=69 (9 rows) folded → frees 8.
         match scroll_event(&snap, &folded(&[1]), 20) {
-            InputEvent::ScrollOffset { offset, extra_rows } => {
-                assert_eq!(offset, 20);
+            InputEvent::ScrollView { target, extra_rows } => {
+                assert_eq!(
+                    target,
+                    ScrollTarget::TopRow {
+                        row: rn(56),
+                        numbered_in: snap.reflow_latest,
+                    }
+                );
                 assert_eq!(extra_rows, 8);
             }
-            other => panic!("expected ScrollOffset, got {other:?}"),
+            other => panic!("expected ScrollView, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn scroll_event_names_the_top_row_and_generation_of_a_scrolled_view() {
+        // 100 rows retained from row 1000 on, a 24-row window: 20 up is
+        // window [56, 80) in the snapshot, so row 1056 at the top.
+        let mut snap = snap_geo(100, 24, 0, vec![]);
+        snap.row_base = RowNumber::new(1000);
+        snap.reflow_latest = ReflowGeneration::ZERO.next();
+        match scroll_event(&snap, &HashSet::new(), 20) {
+            InputEvent::ScrollView { target, .. } => assert_eq!(
+                target,
+                ScrollTarget::TopRow {
+                    row: RowNumber::new(1056),
+                    numbered_in: ReflowGeneration::ZERO.next(),
+                }
+            ),
+            other => panic!("expected ScrollView, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn scroll_event_clamps_an_offset_past_the_scrollback_to_the_oldest_row() {
+        let mut snap = snap_geo(100, 24, 0, vec![]);
+        snap.row_base = RowNumber::new(1000);
+        match scroll_event(&snap, &HashSet::new(), 500) {
+            InputEvent::ScrollView { target, .. } => assert_eq!(
+                target,
+                ScrollTarget::TopRow {
+                    row: RowNumber::new(1000),
+                    numbered_in: snap.reflow_latest,
+                }
+            ),
+            other => panic!("expected ScrollView, got {other:?}"),
         }
     }
 
@@ -7252,10 +7311,13 @@ mod held_pane_input_tests {
         let mut life = PaneLife::Held;
         let driven = drive_on(&snap, vec![wheel_up()], &mut life);
         assert!(
-            driven
-                .sent
-                .iter()
-                .any(|e| matches!(e, InputEvent::ScrollOffset { offset, .. } if *offset > 0)),
+            driven.sent.iter().any(|e| matches!(
+                e,
+                InputEvent::ScrollView {
+                    target: ScrollTarget::TopRow { .. },
+                    ..
+                }
+            )),
             "the scroll window is moved up: {:?}",
             driven.sent
         );
