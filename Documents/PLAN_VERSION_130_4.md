@@ -4998,7 +4998,7 @@ migration of the old bool through the real load path (`ConfigPartial` / `apply_p
   | Bound | Workload        | Base                                                        | New                                                         | Medians           |
   | ----- | --------------- | ----------------------------------------------------------- | ----------------------------------------------------------- | ----------------- |
   | 64    | `seq 1 3000000` | 704 (1.49), 741 (1.00), 743 (0.67), 782 (0.54), 768 (0.36)  | 711 (1.49), 726 (1.00), 788 (0.67), 784 (0.44), 3102 (0.36) | 743 / 784, +5.5 % |
-  | 64    | 64 MiB of `a`   | 936 (1.22), 1003 (0.82), 899 (0.67), 905 (0.44), 894 (1.45) | 939, 888, 889, 901, 941 (same passes)                       | 905 / 889, −1.8 % |
+  | 64    | 64 MiB of `a`   | 936 (1.22), 1003 (0.82), 899 (0.67), 905 (0.44), 894 (1.45) | 939, 888, 889, 901, 941 (same passes)                       | 905 / 901, −0.4 % |
   | 256   | `seq 1 3000000` | 887 (1.85), 1245 (1.58), 759 (1.16), 762 (0.95), 753 (0.63) | 1756 (1.85), 913 (1.58), 760 (1.16), 783 (0.77), 720 (0.63) | 762 / 783, +2.8 % |
   | 256   | 64 MiB of `a`   | 990 (1.94), 2312 (1.30), 910 (1.16), 891 (0.77), 899 (0.52) | 1092 (1.94), 895 (1.41), 906 (0.95), 908 (0.63), 924 (0.52) | 910 / 908, −0.2 % |
 
@@ -5187,8 +5187,9 @@ From the final whole-branch review:
   refused at the gate like the platform case.
 - **202.C21 (fixed).** The consumer exit-path tests in `freminal/src/gui/pty.rs` now use the
   bounded channel, with a Hold-exit test whose sender is parked on a full channel.
-- **202.C22 (orchestrator).** The R202.10 callgrind gate for the bounded channel is run by the
-  orchestrator against `main` before the PR; its result is recorded here when it comes back.
+- **202.C22 (done, orchestrator).** The R202.10 callgrind gate for the bounded channel, run by
+  the orchestrator against `main` before the PR: every row under +1 % Ir, the largest
+  `sgr_indexed` at +0.77 %.
 - **202.C23 (fixed).** The platform refusal of 202.C9 takes the platform as a value, so both
   cases are tested on every platform.
 - **202.C24 (fixed).** Bool fields and parameters in the consent fuzz harness became enums.
@@ -5197,6 +5198,67 @@ From the final whole-branch review:
   `reset_in_flight_transfers`. It was needed: with the reset table's new `image_consent: _`
   line, `reset()` reaches 101 lines and fails `clippy::too_many_lines` otherwise.
 - **202.C27 (fixed).** A test compared a signal through an `as` cast; it no longer does.
+
+From PR #708 (Windows CI and the CodeRabbit review):
+
+- **202.C28 (fixed; verified by `check-windows` only, the tests cannot run here).** Three tests
+  in `tests/kitty_image_consent.rs` failed on Windows. The too-long-to-show fixture put U+0001
+  in directory names, which Windows does not allow: the refusal happens before any filesystem
+  call, so the claim is now fed on every platform and the real file exists only on Unix. The
+  two marked-temp-file tests held the file open through `NamedTempFile` (202.C25): the
+  product's delete marks it delete-pending, and it stays visible while the test's handle is
+  open. `marked_png()` now returns a `TempPath` (no open handle, still removed on drop). Not a
+  product bug: the product opens a `t=t` file with delete sharing and marks it for deletion, so
+  a client that holds its file open still gets the read, and the file goes when it closes it.
+- **202.C29 (for the maintainer; skills are maintainer-owned).** The branch had edited two
+  skills; both edits are reverted and proposed here instead:
+  - `freminal-trust-boundary`: the `[security]` defaults list says `allow_kitty_file_transfer
+    (off)`; it is now `ask` (the shared consent prompt) by default.
+  - `freminal-bench-table`: a section for `freminal-terminal-emulator/benches/
+    pty_read_channel_benches.rs`, group `bench_pty_read_channel`, ID `drain_batch64_4k` (2048
+    reads of 4096 bytes through `pty_read_channel`, drained as the consumer does, no parsing).
+    It measures the channel handoff alone and is not a regression gate (R202.12). A base that
+    predates the bound builds it after replacing the call with `crossbeam_channel::unbounded()`
+    and dropping `pty_read_channel` from the `use` line. The gate for the channel is the
+    end-to-end flood: the `#[ignore]`d `flood_seq` and `flood_zeros` tests in
+    `freminal/src/gui/pty.rs`, run with `cargo test --release -p freminal -- --ignored
+    --nocapture --exact gui::pty::tests::flood_seq` (and `flood_zeros`) against a base built
+    the same way, five interleaved passes each on a quiet machine, medians within 5 %. The full
+    proposed text is in `649b794a` and `d5fe1d8f`.
+- **202.C30 (fixed).** R202.12's 64-read table gave the 64 MiB new median as 889 ms (−1.8 %); the
+  samples' median is 901 ms (−0.4 %). Corrected; the gate outcome is unchanged.
+- **202.C31 (declined).** CodeRabbit asked to re-pad three tables (`MASTER_PLAN.md` completion
+  row, two tables here, the bench-table skill). `cargo xtask lint-markdown` (MD060) passes on all
+  of them, and the skill edit is reverted (202.C29).
+- **202.C32 (fixed).** The logging test's host-medium query now carries a base64 path; a raw
+  malformed case is kept beside it.
+- **202.C33 (fixed).** An answer could win the race against the expiry tick and run a command
+  after its 30 s. `settle_image_consent_at` refuses an answer at or after the deadline as a
+  timeout and leaves the pane's grant and denial as they were. Tests on an injected instant.
+- **202.C34 (fixed).** A host-medium command whose declared dimensions cannot decode (raw
+  format with missing, zero or oversize `s`/`v`; a frame rectangle over the limit) prompted and
+  held, then failed after Allow. The gate now refuses it first with the same uniform `EBADF`,
+  through the same checks the decode uses (`raw_dimensions`, `frame_rect_oversize`); no notice.
+- **202.C35 (fixed).** Two tests drained the window commands before checking notices; they now
+  assert on one snapshot.
+- **202.C36 (fixed).** When the last grapheme was longer than the 200-byte tail, the claim line
+  showed no path at all; it now shows that whole grapheme.
+- **202.C37 (fixed).** The fuzz ledger now fails a consent request that matches no command sent
+  (the prompt showed something the program did not send). Commands with the same path and
+  medium are attributed together. The first 120 s run caught an attribution bug of this entry
+  (not a product bug); its input is the seed `consent_twin_paths_refused_then_asks`. A second
+  120 s run (73,619 executions) found nothing.
+- **202.C38 (fixed).** A refusal notice must now come from a refused non-query command in the
+  same operation (or the waiting request it settles), not merely after some earlier
+  transmission. A query held behind a waiting request is not told apart from the command held
+  with it.
+- **202.C39 (approved; in progress).** The no-read-before-grant oracle saw reads only through
+  deleted fixtures and stored images, so a read whose decode failed left no trace. A count of
+  host-medium opens behind the `test-utils` feature, at the one place a medium is opened, gives
+  the oracle a direct observation.
+- **202.C40 (fixed).** `test-scripts/kitty_graphics.py`'s shared-memory step waits through the
+  consent window (35 s, returning at the first whole reply) before unlinking the object.
+- **202.C41 (fixed).** The schema test checker requires exactly one match for `oneOf`.
 
 Spec-review findings settled by the rulings, no change: the prompt's "and delete it after
 reading" (R202.9), Escape on the prompt meaning a sticky Deny (R202.5), and the 30 s timeout
