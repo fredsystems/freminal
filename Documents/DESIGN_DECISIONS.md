@@ -5994,24 +5994,45 @@ genuinely full of live text is unchanged (see "Kitty Text Sizing (Task 104)").
 - **Triggers (pressure, with a backstop).** The idle tick, after compaction and compression,
   sweeps when one budget (entries, cluster bytes, block-text bytes) is at least half used and
   that same budget has grown by a sixteenth of its cap since the last sweep, or when anything
-  was refused since the last sweep, whatever the backoff says. A constant-time check after each
-  batch of output (and after resumed deferred output) sweeps only when the refusals since the
-  last sweep reach a backoff threshold, for a flood that never lets the idle tick fire. Neither
-  trigger posts a snapshot: no cell's content changed. Eager sweeping on every idle tick was
-  rejected: it scans about 1.2 million cells at the default scrollback every 100 ms of
-  idleness for no gain.
-- **The backoff recovers and cannot be forced.** A sweep that followed refusals is _fruitful_
-  only if it freed at least a sixteenth of the capacity of a budget that was refusing (entries
-  for the entry cap, bytes for a byte budget). A fruitful sweep returns the threshold to 1; any
-  other doubles it, up to the entry cap. Two failures shaped this. With a doubling-only rule, a
-  table that had been full of live text carried a large threshold into a clear, ED 3 or RIS,
-  and new long clusters stayed U+FFFD until that many refusals had piled up: the idle tick now
-  sweeps on any refusal, because an idle terminal cannot be made to sweep by a stream. And with
-  "anything freed" as the reset rule, a 32-byte call that interned one entry, killed it and was
-  refused made every end-of-output sweep free exactly that entry and reset the threshold: a full
-  sweep per call. A sweep with no refusal behind it (due by pressure) keeps the older rule: it
-  returns the threshold to 1 if it freed anything and doubles it if it freed nothing. A table
-  with no live entry is never due, since a sweep frees only live entries.
+  was refused since the last sweep, whatever the backoff says. The PTY thread arms the idle tick
+  while a sweep is due, not only when the scrollback moved: a program that redraws in place (a
+  clock, a status line) never changes the scrollback extent, so without this its pane would never
+  tick and the pressure and recovery triggers would be unreachable. A sweep resets every counter
+  the due state is read from, and a table with no live entry is never due, so the tick disarms
+  again after the sweep rather than spinning. A constant-time check after each batch of output
+  (and after resumed deferred output) sweeps only when the refusals since the last sweep reach a
+  backoff threshold _and_ the work bound below is met, for a flood that never lets the idle tick
+  fire. Neither trigger posts a snapshot: no cell's content changed. Eager sweeping on every
+  idle tick was rejected: it scans about 1.2 million cells at the default scrollback every
+  100 ms of idleness for no gain.
+- **The backoff recovers; the work bound limits the cost.** A sweep that followed refusals is
+  _fruitful_ only if it freed at least a sixteenth of the capacity of a budget that was refusing
+  (entries for the entry cap, bytes for a byte budget). A fruitful sweep returns the threshold
+  to 1; any other doubles it, up to the entry cap. Two failures shaped this. With a doubling-only
+  rule, a table that had been full of live text carried a large threshold into a clear, ED 3 or
+  RIS, and new long clusters stayed U+FFFD until that many refusals had piled up: the idle tick
+  now sweeps on any refusal. The idle tick can do that because it runs only at the idle cadence
+  (the PTY thread's 100 ms idle arm): a stream pausing just over that between bursts gets one
+  sweep per pause, never one per call. And with "anything freed" as the reset rule, a 32-byte
+  call that interned one entry, killed it and was refused made every end-of-output sweep free
+  exactly that entry and reset the threshold: a full sweep per call. A sweep with no refusal
+  behind it (due by pressure) keeps the older rule: it returns the threshold to 1 if it freed
+  anything and doubles it if it freed nothing. A table with no live entry is never due, since a
+  sweep frees only live entries.
+- **The end-of-output sweep is bounded by work, not by the backoff.** The backoff does not bound
+  the work a stream can make sweeps cost: a stream that keeps the block-text budget full of live
+  text and, on every call, erases a row of four 4 KiB texts, writes four new ones and is refused a
+  fifth made every call sweep (500 sweeps in 500 calls of about 20.5 KB), each scanning every
+  stored cell. The end-of-output check therefore sweeps only when the input processed since the
+  last sweep is at least a sixteenth (`RECLAIM_WORK_DIVISOR`) of the cells that sweep scanned
+  (the first sweep has no previous scan and is allowed). "Cells scanned" is the stored cells of
+  every row of the active and both parked screens, plus the ids recorded by every compressed
+  block; a compact row counts its stored characters. The emulator adds the length of each read to
+  a saturating counter once per call and a sweep restarts it. The backstop's sweep work is
+  therefore amortised O(1) per input byte (at most 16 cells scanned per byte, plus one sweep),
+  whatever the stream does; the sixteenth rule governs the backoff only. The idle tick is not held
+  to the bound, and it stays armed while a sweep is due, so what the bound holds back at the end
+  of a flood is swept when the stream pauses.
 - The 8 KiB mark set is a field of the buffer, allocated at the first sweep and cleared per sweep,
   so a sweep allocates nothing after that. The buffer owns it because the buffer fills it from
   its rows and blocks; the table only reads it. A buffer that never sweeps holds none.

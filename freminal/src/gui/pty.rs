@@ -40,7 +40,7 @@ use freminal_terminal_emulator::recording::{
 use freminal_terminal_emulator::snapshot::TerminalSnapshot;
 use freminal_terminal_emulator::state::ResumedOutput;
 use freminal_terminal_emulator::terminal_handler::{
-    ConsentReceipt, InputHold, PumpTrigger, ReclaimTrigger, TerminalHandler,
+    ClusterSweep, ConsentReceipt, InputHold, PumpTrigger, ReclaimTrigger, TerminalHandler,
 };
 use freminal_windowing::{RepaintProxy, WindowId};
 
@@ -622,16 +622,34 @@ fn idle_wake_delay(
     }
 }
 
+/// The backlog the idle arm acts on: `backlog`, or `Pending` while the cluster
+/// table has a sweep due.
+///
+/// A program that redraws in place never changes the scrollback extent, so
+/// without this the tick would stay disarmed while the table fills with dead
+/// text and the sweep it exists for would never run. Armed this way the tick
+/// re-arms at the compaction cadence until it sweeps; a sweep resets what
+/// [`TerminalHandler::cluster_sweep_due`] reads, so it does not spin.
+const fn backlog_with_cluster_sweep(
+    backlog: CompactionBacklog,
+    sweep: ClusterSweep,
+) -> CompactionBacklog {
+    match sweep {
+        ClusterSweep::Due => CompactionBacklog::Pending,
+        ClusterSweep::NotDue => backlog,
+    }
+}
+
 /// The idle-arm timer for the emulator's current state: [`idle_wake_delay`]
 /// applied to the live progress, synchronized-update and graphics-hold
-/// deadlines.
+/// deadlines, with the backlog raised by [`backlog_with_cluster_sweep`].
 fn idle_deadline_for(
     emulator: &TerminalEmulator,
     backlog: CompactionBacklog,
     compaction_interval: std::time::Duration,
 ) -> Receiver<std::time::Instant> {
     idle_wake_delay(
-        backlog,
+        backlog_with_cluster_sweep(backlog, emulator.internal.handler.cluster_sweep_due()),
         compaction_interval,
         emulator.internal.handler.time_until_progress_stale(),
         emulator.time_until_sync_updates_timeout(),
@@ -2854,11 +2872,14 @@ fn spawn_pty_consumer_thread(
                             // Free cluster-table entries no cell still uses. A
                             // sweep never changes what any cell resolves to, so
                             // like compaction it posts nothing and leaves the
-                            // re-arm and backlog decision below alone. The tick
-                            // that follows each burst of output is what recovers
-                            // a table that a long-running redraw (a clock)
-                            // filled with dead text, before it starts refusing
-                            // new entries.
+                            // backlog decision below alone. This tick is what
+                            // recovers a table that a long-running redraw (a
+                            // clock) filled with dead text. It runs even though
+                            // such a redraw never changes the scrollback
+                            // extent, because `idle_deadline_for` keeps the arm
+                            // armed while `cluster_sweep_due` reports a sweep
+                            // due. The sweep resets that state, so the arm
+                            // disarms again after it.
                             emulator
                                 .internal
                                 .handler
@@ -7045,6 +7066,107 @@ mod tests {
         arming.ticked(CompactionBacklog::Drained);
         emu.handle_incoming_data(b"hi");
         assert_eq!(after_output(&mut arming, &emu), CompactionBacklog::Drained);
+    }
+
+    /// `count` distinct 4 KiB text-sizing blocks, two cells wide, each drawn
+    /// where the cursor is.
+    fn block_texts(first: usize, count: usize) -> Vec<u8> {
+        let mut out = Vec::new();
+        for seed in first..first + count {
+            let mut text = format!("{seed:08}-");
+            text.push_str(&"x".repeat(4096 - text.len()));
+            out.extend_from_slice(format!("\x1b]66;w=2;{text}\x1b\\").as_bytes());
+        }
+        out
+    }
+
+    #[test]
+    fn the_cluster_sweep_state_decides_the_backlog_the_idle_arm_acts_on() {
+        for backlog in [CompactionBacklog::Pending, CompactionBacklog::Drained] {
+            assert_eq!(
+                backlog_with_cluster_sweep(backlog, ClusterSweep::NotDue),
+                backlog,
+                "no sweep due leaves the backlog alone"
+            );
+        }
+        for backlog in [CompactionBacklog::Pending, CompactionBacklog::Drained] {
+            assert_eq!(
+                backlog_with_cluster_sweep(backlog, ClusterSweep::Due),
+                CompactionBacklog::Pending,
+                "a due sweep arms the tick whatever the backlog"
+            );
+        }
+    }
+
+    #[test]
+    fn an_in_place_redraw_that_leaves_a_cluster_sweep_due_arms_the_tick_until_it_sweeps() {
+        let (mut emu, mut arming, _write_rx) = settled_emulator();
+        assert!(!tick_is_armed(&emu, CompactionBacklog::Drained));
+
+        // Forty distinct 4 KiB blocks drawn at one spot: the table is more
+        // than half full of block text and has grown by far more than a
+        // sixteenth of it, with only the last block on screen. Nothing scrolls
+        // and no row is read, so the scrollback extent never moves.
+        let mut redraw = b"\x1b[1;1H".to_vec();
+        for seed in 0..40 {
+            redraw.extend_from_slice(&block_texts(seed, 1));
+            redraw.extend_from_slice(b"\x1b[1;1H");
+        }
+        emu.handle_incoming_data(&redraw);
+        assert_eq!(emu.internal.handler.cluster_sweep_due(), ClusterSweep::Due);
+
+        let backlog = after_output(&mut arming, &emu);
+        assert_eq!(
+            backlog,
+            CompactionBacklog::Drained,
+            "nothing about the scrollback changed"
+        );
+        assert!(
+            tick_is_armed(&emu, backlog),
+            "a sweep is due, so the idle arm is armed"
+        );
+
+        // The tick the arm brings sweeps, and the arm disarms again: the due
+        // state does not outlive the sweep it asks for.
+        assert!(
+            emu.internal
+                .handler
+                .reclaim_clusters_if_due(ReclaimTrigger::IdleTick)
+                .is_some()
+        );
+        assert_eq!(
+            emu.internal.handler.cluster_sweep_due(),
+            ClusterSweep::NotDue
+        );
+        arming.ticked(CompactionBacklog::Drained);
+        let backlog = after_output(&mut arming, &emu);
+        assert!(
+            !tick_is_armed(&emu, backlog),
+            "the arm disarms after the sweep"
+        );
+    }
+
+    #[test]
+    fn a_table_with_nothing_live_never_keeps_the_idle_arm_armed() {
+        let (mut emu, mut arming, _write_rx) = settled_emulator();
+        // Draw blocks over each other until the table has refused, then clear
+        // the screen so nothing live is left, and sweep once.
+        emu.handle_incoming_data(&block_texts(0, 70));
+        emu.handle_incoming_data(b"\x1b[2J\x1b[H");
+        let _ = emu
+            .internal
+            .handler
+            .reclaim_clusters_if_due(ReclaimTrigger::IdleTick);
+        // The blocks scrolled, so the extent moved: take it in, then let the
+        // tick settle, so only the sweep state is left to arm the arm.
+        let _ = after_output(&mut arming, &emu);
+        arming.ticked(CompactionBacklog::Drained);
+        let backlog = after_output(&mut arming, &emu);
+        assert_eq!(
+            emu.internal.handler.cluster_sweep_due(),
+            ClusterSweep::NotDue
+        );
+        assert!(!tick_is_armed(&emu, backlog));
     }
 
     #[test]

@@ -694,10 +694,15 @@ impl Row {
     /// warmed). A row whose content was moved into a compressed block holds
     /// nothing itself and marks nothing; the block's own id list covers it.
     /// A row without clusters costs one variant test per stored cell.
-    pub(crate) fn mark_clusters(&self, marks: &mut ClusterMarks) {
+    ///
+    /// Returns how many stored cells it looked at, so a sweep can report the
+    /// work it did.
+    pub(crate) fn mark_clusters(&self, marks: &mut ClusterMarks) -> usize {
+        let mut scanned = 0_usize;
         match &self.storage {
             RowStorage::Live(cells) => {
                 for cell in cells {
+                    scanned += 1;
                     if let TChar::Cluster(id) = cell.tchar() {
                         marks.mark(*id);
                     }
@@ -705,12 +710,14 @@ impl Row {
             }
             RowStorage::Compact { compact, .. } => {
                 for text in compact.chars() {
+                    scanned += 1;
                     if let TChar::Cluster(id) = text {
                         marks.mark(*id);
                     }
                 }
             }
         }
+        scanned
     }
 
     /// Release the memoized decompaction cache of a `Compact` row, freeing

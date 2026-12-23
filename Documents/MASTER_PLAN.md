@@ -1017,7 +1017,7 @@ Update this section as tasks complete:
 | 194  | 2026-12-22 |            | R194.1-R194.9 ruled; 194.1-194.12, C1-C5 (C5 to 220); 213 merged in; PR pending                           |
 | 142  | 2026-12-22 |            | R142.1-R142.6 ruled; 142.0-142.10, C1-C4 (C1/C3 to 215, C2 B.44, C4 B.45); 213.C4 fixed; PR pending       |
 | 143  | 2026-12-22 |            | Activated 2026-12-22; R143.1-R143.12 ruled; C1 B.54, C2 B.55; PR pending                                  |
-| 193  | 2026-12-22 |            | 193.0-193.7, C1-C4 (C4 fixed in Task 142); PR pending                                                     |
+| 193  | 2026-12-22 |            | 193.0-193.7, 193.9-193.10, C1-C6 (C4 in 142, C5/C6 orchestrator); 193.8 awaits R193.3; PR pending         |
 
 ---
 

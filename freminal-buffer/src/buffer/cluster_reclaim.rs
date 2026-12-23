@@ -37,20 +37,25 @@ use freminal_common::buffer_states::{
 use super::{BlockId, Buffer, compression::BlockSlot, row_store::RowStore};
 
 /// Mark every id held by the rows of `rows`, never decompacting a compact row.
-fn mark_rows(marks: &mut ClusterMarks, rows: &RowStore) {
-    for row in rows.as_slice() {
-        row.mark_clusters(marks);
-    }
+/// Returns the stored cells looked at.
+fn mark_rows(marks: &mut ClusterMarks, rows: &RowStore) -> usize {
+    rows.as_slice()
+        .iter()
+        .map(|row| row.mark_clusters(marks))
+        .sum()
 }
 
 /// Mark every id recorded by the compressed blocks in `blocks`, never
-/// decompressing one.
-fn mark_blocks(marks: &mut ClusterMarks, blocks: &HashMap<BlockId, BlockSlot>) {
+/// decompressing one. Returns the ids looked at.
+fn mark_blocks(marks: &mut ClusterMarks, blocks: &HashMap<BlockId, BlockSlot>) -> usize {
+    let mut scanned = 0_usize;
     for slot in blocks.values() {
         for id in slot.block.cluster_ids() {
+            scanned += 1;
             marks.mark(*id);
         }
     }
+    scanned
 }
 
 impl Buffer {
@@ -68,25 +73,27 @@ impl Buffer {
     ///
     /// Reads only: no row is decompacted and no block is decompressed. The
     /// cost is one pass over the stored cells of the uncompressed rows plus
-    /// the id lists of the compressed blocks.
+    /// the id lists of the compressed blocks, and the outcome's `scanned`
+    /// is exactly that count.
     pub fn reclaim_clusters(&mut self, extra_roots: &[ClusterId]) -> ReclaimOutcome {
         let mut marks = self.cluster_marks.take().unwrap_or_default();
         marks.clear();
 
-        mark_rows(&mut marks, &self.rows);
-        mark_blocks(&mut marks, &self.blocks);
+        let mut scanned = mark_rows(&mut marks, &self.rows);
+        scanned += mark_blocks(&mut marks, &self.blocks);
         for parked in [&self.parked_primary, &self.parked_alternate]
             .into_iter()
             .flatten()
         {
-            mark_rows(&mut marks, &parked.rows);
-            mark_blocks(&mut marks, &parked.blocks);
+            scanned += mark_rows(&mut marks, &parked.rows);
+            scanned += mark_blocks(&mut marks, &parked.blocks);
         }
         for id in extra_roots {
             marks.mark(*id);
         }
 
-        let outcome = self.clusters.reclaim(&marks);
+        let mut outcome = self.clusters.reclaim(&marks);
+        outcome.scanned = scanned;
         self.cluster_marks = Some(marks);
         outcome
     }

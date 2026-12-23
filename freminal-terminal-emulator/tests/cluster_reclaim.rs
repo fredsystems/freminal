@@ -9,10 +9,11 @@
 //! room for.
 
 use freminal_common::buffer_states::cluster_table::{
-    MAX_CLUSTER_TABLE_BYTES, MAX_MULTICELL_TABLE_BYTES,
+    MAX_CLUSTER_TABLE_BYTES, MAX_MULTICELL_TABLE_BYTES, RECLAIM_WORK_DIVISOR, ReclaimOutcome,
 };
 use freminal_terminal_emulator::{
-    state::internal::TerminalState, terminal_handler::ReclaimTrigger,
+    state::internal::TerminalState,
+    terminal_handler::{ClusterSweep, ReclaimTrigger},
 };
 
 /// A 15-byte grapheme: too long for an inline cell, so it is a table entry.
@@ -100,6 +101,57 @@ const fn sweeps(state: &TerminalState) -> usize {
     state.handler.buffer().clusters().sweep_count()
 }
 
+/// Input that changes nothing on screen: `bytes` bytes (rounded up to a whole
+/// sequence) of SGR reset. It counts toward the end-of-output sweep's work
+/// bound without touching the table.
+fn no_op_padding(bytes: usize) -> String {
+    "\x1b[m".repeat(bytes / 3 + 1)
+}
+
+/// Enough padding that the work bound is met for the small screens of the
+/// tests that do not fill the scrollback: a sweep of a few thousand cells is
+/// allowed again after a few hundred bytes.
+const WORK_PADDING_BYTES: usize = 4096;
+
+/// Lines of output that fill the scrollback to its limit, so a sweep scans
+/// hundreds of thousands of cells. A row stores only its content, so the
+/// lines are nearly as wide as the screen.
+const SCROLLBACK_FILL_LINES: usize = 12_000;
+
+fn fill_scrollback(state: &mut TerminalState) {
+    let line = format!("{}\r\n", "x".repeat(78));
+    for _ in 0..SCROLLBACK_FILL_LINES / 1000 {
+        state.handle_incoming_data(line.repeat(1000).as_bytes());
+    }
+}
+
+/// What the PTY loop does when the terminal goes quiet: it arms its idle tick
+/// while a sweep is due, and the tick sweeps. The streams in these tests never
+/// move the scrollback extent, never read it and have no deadline pending, so
+/// the due state is the only thing that can arm the tick; this replicates that
+/// rule through the same query the loop uses. A test that calls
+/// `reclaim_clusters_if_due(IdleTick)` unconditionally would pass even if the
+/// loop never ran the tick.
+fn idle_tick_when_armed(state: &mut TerminalState) -> Option<ReclaimOutcome> {
+    match state.handler.cluster_sweep_due() {
+        ClusterSweep::Due => state
+            .handler
+            .reclaim_clusters_if_due(ReclaimTrigger::IdleTick),
+        ClusterSweep::NotDue => None,
+    }
+}
+
+/// A block text of exactly 4,096 bytes, distinct for each `seed`.
+fn block_text(seed: usize) -> String {
+    let mut text = format!("{seed:08}-");
+    text.push_str(&"x".repeat(4096 - text.len()));
+    text
+}
+
+fn block(seed: usize) -> String {
+    format!("\x1b]66;w=2;{}\x1b\\", block_text(seed))
+}
+
 /// A table whose cluster budget is full of live text turns every new long
 /// cluster away. Six calls that each refuse twice as many as the last grow the
 /// end-of-output backoff to 64 refusals. Then everything on screen and in
@@ -110,7 +162,9 @@ fn assert_room_recovers_after(reset: &[u8]) {
     let mut state = TerminalState::default();
     fill_cluster_budget(&mut state, 1);
     for k in 0..6 {
-        let mut refused = String::new();
+        // Enough harmless input that the end-of-output sweep's work bound is
+        // met, so the call's sweep is decided by the refusals alone.
+        let mut refused = no_op_padding(WORK_PADDING_BYTES);
         for i in 0..(1_usize << k) {
             refused.push('\r');
             refused.push_str(&small(k * 100 + i, 0));
@@ -124,9 +178,7 @@ fn assert_room_recovers_after(reset: &[u8]) {
     let mut unrecovered = Vec::new();
     for i in 0..100 {
         state.handle_incoming_data(format!("\x1b[5;1H{}", small(1000 + i, 1)).as_bytes());
-        let _ = state
-            .handler
-            .reclaim_clusters_if_due(ReclaimTrigger::IdleTick);
+        let _ = idle_tick_when_armed(&mut state);
         // The first cluster is the one the table turned away to start with;
         // the idle tick that follows it is what frees the room.
         if i > 0 && cell_text(&state, 4, 0) == "\u{FFFD}" {
@@ -201,9 +253,10 @@ fn a_cluster_nothing_holds_is_freed() {
     assert_eq!(state.handler.buffer().clusters().len(), 0);
 }
 
-/// A clock redrawn 20 000 times, with the idle tick checked after each
-/// redraw, ends with its last text on screen and a table that never came near
-/// its cap.
+/// A clock redrawn 20 000 times, with the idle tick run after each redraw
+/// only when the PTY loop would arm it (a sweep is due: see
+/// [`idle_tick_when_armed`]), draws every redraw and ends with a table that
+/// never came near its cap.
 #[test]
 fn a_redrawing_clock_with_idle_ticks_keeps_the_table_small() {
     const REDRAWS: usize = 20_000;
@@ -216,11 +269,7 @@ fn a_redrawing_clock_with_idle_ticks_keeps_the_table_small() {
             clock_text(tick),
             "redraw {tick} was drawn"
         );
-        if state
-            .handler
-            .reclaim_clusters_if_due(ReclaimTrigger::IdleTick)
-            .is_some()
-        {
+        if idle_tick_when_armed(&mut state).is_some() {
             sweeps += 1;
         }
     }
@@ -276,4 +325,126 @@ fn output_does_not_sweep_a_table_that_refused_nothing() {
     );
     assert_eq!(state.handler.reclaim_clusters().freed, 1);
     assert_eq!(state.handler.buffer().clusters().len(), 0);
+}
+
+/// A stream that fills the block-text budget with 60 live texts and 4
+/// rotating ones, then on each call erases the row of the rotating ones,
+/// writes four new 4 KiB texts and is refused a fifth, makes the table
+/// refuse on every call and (without a work bound) sweep on every call, each
+/// sweep scanning the whole scrollback.
+///
+/// The end-of-output sweeps may scan at most `RECLAIM_WORK_DIVISOR` cells per
+/// input byte, plus one sweep (the first one has no previous scan to be held
+/// to). The count is cells, not time, so the test is deterministic.
+#[test]
+fn a_stream_of_refused_blocks_cannot_make_sweeps_scan_more_than_the_work_bound_allows() {
+    const CALLS: usize = 500;
+    let mut state = TerminalState::default();
+    fill_scrollback(&mut state);
+
+    // 60 texts that stay on screen, and the 4 that the calls below rotate.
+    let mut live = String::from("\x1b[3;1H");
+    for seed in 0..60 {
+        live.push_str(&block(100_000 + seed));
+    }
+    live.push_str("\x1b[1;1H");
+    for seed in 0..4 {
+        live.push_str(&block(200_000 + seed));
+    }
+    state.handle_incoming_data(live.as_bytes());
+
+    // One full sweep, to know what a sweep costs here.
+    let sweep_cost = state.handler.reclaim_clusters().scanned;
+    let call_len = {
+        let mut probe = String::from("\x1b[1;1H\x1b[2K");
+        for seed in 0..5 {
+            probe.push_str(&block(seed));
+        }
+        probe.len()
+    };
+    assert!(
+        sweep_cost >= RECLAIM_WORK_DIVISOR * call_len,
+        "a sweep of {sweep_cost} cells must cost more than {RECLAIM_WORK_DIVISOR} calls of \
+         {call_len} bytes, or the bound would never hold one back"
+    );
+
+    let scanned_before = state.handler.cluster_cells_scanned();
+    let sweeps_before = sweeps(&state);
+    let mut fed = 0_usize;
+    for n in 0..CALLS {
+        let mut call = String::from("\x1b[1;1H\x1b[2K");
+        for j in 0..5 {
+            call.push_str(&block(1_000 + n * 5 + j));
+        }
+        fed += call.len();
+        state.handle_incoming_data(call.as_bytes());
+    }
+
+    let swept = sweeps(&state) - sweeps_before;
+    let scanned = state.handler.cluster_cells_scanned() - scanned_before;
+    assert!(swept > 0, "the backstop still runs");
+    assert!(
+        scanned <= RECLAIM_WORK_DIVISOR * fed + sweep_cost,
+        "{swept} sweeps scanned {scanned} cells for {fed} bytes of input"
+    );
+}
+
+/// While the input since the last sweep is under `1 / RECLAIM_WORK_DIVISOR` of
+/// what that sweep scanned, refusals alone do not sweep at the end of a call;
+/// once the input reaches it, the end of the next call does.
+#[test]
+fn the_end_of_output_sweep_waits_for_the_work_bound_and_then_runs() {
+    let mut state = TerminalState::default();
+    fill_scrollback(&mut state);
+    fill_cluster_budget(&mut state, 1);
+    // A sweep that frees nothing doubles the refusal threshold to 2.
+    let cost = state.handler.reclaim_clusters().scanned;
+    assert!(cost > 16 * 64, "{cost}");
+    let before = sweeps(&state);
+
+    let refused = format!("\r{}\r{}", small(1, 2), small(2, 2));
+    state.handle_incoming_data(refused.as_bytes());
+    assert_eq!(sweeps(&state), before, "two refusals but too little input");
+    assert_eq!(state.handler.cluster_sweep_due(), ClusterSweep::Due);
+
+    let needed = cost.div_ceil(RECLAIM_WORK_DIVISOR);
+    state.handle_incoming_data(no_op_padding(needed / 2).as_bytes());
+    assert_eq!(sweeps(&state), before, "half the input is not enough");
+
+    state.handle_incoming_data(no_op_padding(needed).as_bytes());
+    assert_eq!(sweeps(&state), before + 1, "the bound is met");
+}
+
+/// A flood of refused clusters that never leaves a quiet moment is not swept
+/// for by the end-of-output check once the bound holds it back, but when the
+/// flood stops the table is due, the idle tick sweeps it and new clusters draw
+/// again.
+#[test]
+fn a_refusing_flood_recovers_at_the_next_idle_tick() {
+    let mut state = TerminalState::default();
+    fill_scrollback(&mut state);
+    fill_cluster_budget(&mut state, 1);
+    let cost = state.handler.reclaim_clusters().scanned;
+    // Everything on screen and in scrollback is dead from here on, but the
+    // last sweep was a large one.
+    state.handle_incoming_data(b"\x1b[2J\x1b[3J\x1b[H");
+    let before = sweeps(&state);
+
+    for n in 0..300 {
+        let call = format!("\r{}\r{}\r{}", small(n, 0), small(n, 1), small(n, 2));
+        state.handle_incoming_data(call.as_bytes());
+    }
+    assert_eq!(
+        sweeps(&state),
+        before,
+        "the work bound held every end-of-output sweep back ({cost} cells to repay)"
+    );
+    assert_eq!(state.handler.cluster_sweep_due(), ClusterSweep::Due);
+
+    let outcome = idle_tick_when_armed(&mut state).expect("the tick is armed and sweeps");
+    assert!(outcome.freed > 0, "the dead entries are freed");
+    assert_eq!(state.handler.cluster_sweep_due(), ClusterSweep::NotDue);
+
+    state.handle_incoming_data(format!("\x1b[5;1H{}", small(9_999, 3)).as_bytes());
+    assert_eq!(cell_text(&state, 4, 0), small(9_999, 3));
 }

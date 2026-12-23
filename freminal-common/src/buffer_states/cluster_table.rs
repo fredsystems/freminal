@@ -106,6 +106,17 @@ pub const RECLAIM_PRESSURE_DIVISOR: usize = 2;
 /// to free nothing.
 pub const RECLAIM_GROWTH_DIVISOR: usize = 16;
 
+/// The input a sweep triggered by refusals alone waits for: a sixteenth of the
+/// cells the previous sweep scanned.
+///
+/// A sweep of that kind is held back until at least
+/// `1 / RECLAIM_WORK_DIVISOR` as many input bytes have been processed as the
+/// previous sweep scanned cells. The sweep scans every stored cell, so without this a stream of a few KB
+/// per call could make each call pay a scan of the whole scrollback. With it
+/// the cells scanned by backstop sweeps total at most this many per input
+/// byte, plus one sweep.
+pub const RECLAIM_WORK_DIVISOR: usize = 16;
+
 /// Number of 64-bit words in a [`ClusterMarks`]: one bit per possible slot.
 const MARK_WORDS: usize = MAX_CLUSTER_TABLE_ENTRIES.div_ceil(64);
 
@@ -228,6 +239,11 @@ pub struct ReclaimOutcome {
     /// Of the freed entries, those whose slot ran out of generations and will
     /// never be reused.
     pub retired: usize,
+    /// Cells the sweep looked at to find the holders: the stored cells of
+    /// every row it marked plus the ids recorded by every compressed block.
+    /// The table does not scan cells, so [`ClusterTable::reclaim`] leaves it 0
+    /// and the buffer that did the scan fills it in.
+    pub scanned: usize,
 }
 
 /// Whether a sweep is worth doing now, and why.
@@ -564,8 +580,10 @@ impl ClusterTable {
     /// any other sweep that followed a refusal doubles it (up to
     /// [`MAX_CLUSTER_TABLE_ENTRIES`]). A sweep that followed no refusal (one
     /// due by pressure) returns it to 1 if it freed anything and doubles it
-    /// if it freed nothing. So a stream cannot make sweeps cheap to force by
-    /// freeing a single entry before each refusal.
+    /// if it freed nothing. So freeing a single entry before each refusal does
+    /// not reset the backoff. The backoff does not bound the work a stream can
+    /// make sweeps cost; the caller's check of bytes processed against
+    /// [`RECLAIM_WORK_DIVISOR`] does.
     pub fn reclaim(&mut self, marks: &ClusterMarks) -> ReclaimOutcome {
         #[cfg(any(test, feature = "test-utils"))]
         {
@@ -1167,7 +1185,8 @@ mod tests {
             outcome,
             ReclaimOutcome {
                 freed: 2,
-                retired: 0
+                retired: 0,
+                scanned: 0
             }
         );
         assert_eq!(t.len(), 2);
@@ -1320,7 +1339,8 @@ mod tests {
             outcome,
             ReclaimOutcome {
                 freed: 1,
-                retired: 1
+                retired: 1,
+                scanned: 0
             }
         );
 

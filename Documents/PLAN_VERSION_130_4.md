@@ -2073,9 +2073,14 @@ Holders, by kind:
       budget.
     - **Idle tick:** sweeps on pressure, or on any refusal since the last sweep.
     - **Backstop:** sweeps only when the refusals since the last sweep reach the backoff
-      threshold.
-    - **Threshold:** a sweep that frees at least 1/16 of the capacity of a budget that was
-      refusing resets it to 1. Any other sweep doubles it, up to the entry cap.
+      threshold, and (R193.8) the bytes processed since the last sweep are at least 1/16 of
+      the cells that sweep scanned.
+    - **Threshold:** after refusals, a sweep that frees at least 1/16 of the capacity of a
+      budget that was refusing resets it to 1; any other sweep after refusals doubles it, up
+      to the entry cap. A pressure sweep with no refusal behind it keeps the earlier rule: it
+      resets the threshold if it freed anything and doubles it if it freed nothing.
+    - **Arming:** the PTY loop arms the idle tick while a sweep is due. Output that redraws in
+      place changes no scrollback extent, so nothing else would arm it (final review R1).
   - Eager (a sweep every idle tick) is the alternative. It scans the whole scrollback (about
     1.2 M `TChar`s at 10k × 124) every 100 ms of idleness for no gain.
 - **R193.3 (pending with the maintainer; visible): exhausted block text.** Not implemented
@@ -2112,11 +2117,22 @@ Holders, by kind:
 
 #### Trust boundary (Task 193)
 
-- **Sweep cost under hostile output (R193.6).** One sweep per call at most. A sweep costs
-  O(stored cells + block summaries + slots) and never decompresses. Because a sweep counts as
-  fruitful only after freeing 1/16 of a refusing budget, refusal-triggered sweeps are amortised
-  O(1) per intern, and a forced-sweep stream gets a doubling threshold. Pinned by a counter
-  test.
+- **Sweep cost under hostile output (R193.6; final review R3, ruling pending).**
+  - **Per sweep:** at most one per call, at O(stored cells + block summaries + slots), and it
+    never decompresses.
+  - **What the 1/16 rule does:** it stops the cheap form (500 sweeps from 500 32-byte calls)
+    but does not make sweeps amortised O(1) per intern. A stream that interns 1/16 of a budget
+    per call and then gets refused still forces a sweep per call. For block text that is
+    4 × 4 KiB of text, about 20.5 KB per call. The final review showed 500 sweeps in 500 such
+    calls.
+  - **The real bound:** one sweep per 1/16 of a budget interned (16 KiB of block text, 64 KiB
+    of cluster text, or 4,096 entries). Each sweep scans the whole uncompressed scrollback
+    (about 1.2 M cells at 10k × 124). That is a linear slowdown, not a hang.
+  - **R193.8 (orchestrator, 2026-12-22): the backstop is bounded by work.** The end-of-call
+    backstop also requires the bytes processed since the last sweep to be at least 1/16 of the
+    cells the last sweep scanned (a named constant). Backstop sweep work is then amortised O(1)
+    per input byte, whatever the stream. The idle tick is not bound by it, because it runs only
+    at idle cadence. Pinned by a counter test (cells scanned ≤ k × bytes) on the 20.5 KB stream.
 - **Generation exhaustion (R193.7; accepted limit, flagged to the maintainer for
   confirmation).**
   - **How:** each slot can be reused 8,191 times before it is retired. A hostile stream that
@@ -2187,7 +2203,8 @@ Each subtask gets its own benchmark gate where it touches a benchmarked crate.
   - Done (`33e92dcf`). Also touched, outside the scope as written: `freminal-buffer/src/row.rs`
     (`Row::mark_clusters`) and `freminal-buffer/src/compact_row.rs` (`CompactRow::chars`).
     Each sweep allocates its 8 KiB `ClusterMarks` rather than keeping a
-    scratch field (accepted: sweeps are rare).
+    scratch field (accepted: sweeps are rare). Superseded by R193.6: the marks set is now a
+    reusable `Buffer` field.
 - **193.4 — Emulator and PTY wiring.**
   - Scope: `freminal-terminal-emulator/src/{terminal_handler/mod.rs,interface.rs}` and
     `freminal/src/gui/pty.rs`.
@@ -2291,6 +2308,21 @@ Each subtask gets its own benchmark gate where it touches a benchmarked crate.
     - **Fuzz:** 300 s runs before round 2 were clean (`multicell_ops` 46,261 execs, cov 14,474;
       `terminal_state` 35,628 execs, cov 28,613).
     - **Timed runs:** not run (PSI above 2). The orchestrator runs callgrind.
+    - **Final review (whole branch):**
+      - R1, blocking: the idle tick was never armed for in-place redraws. Fixed in round 3:
+        `idle_deadline_for` treats the backlog as pending while `cluster_sweep_due()` is `Due`.
+        It cannot spin, because a sweep resets the due state.
+      - R2: docs that depended on R1, true now.
+      - R3: forced-sweep cost, ruled R193.8 and implemented in round 3. `ReclaimWork` in
+        `TerminalHandler`; `ReclaimOutcome.scanned`; `RECLAIM_WORK_DIVISOR = 16`. The 500-call
+        20.5 KB stream is pinned at cells scanned ≤ 16 × bytes + one sweep.
+      - R4–R6: plan and `MASTER_PLAN.md` text fixed.
+      - R7: the idle-cadence wording.
+      - Break-checks: removing the arming or the work bound fails the clock test, the recovery
+        tests and the counter test.
+      - Deviation: `reset.rs` got `reset_clipboard_write_and_records` extracted (two statements
+        moved, no behaviour change) to stay under `too_many_lines`. Resumed deferred output is
+        not counted twice, because its bytes were counted when read.
 
 #### Cleanup entries (Task 193)
 

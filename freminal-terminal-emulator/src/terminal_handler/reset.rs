@@ -37,8 +37,8 @@ use freminal_common::buffer_states::{
 
 use super::{
     KittyClipboardReads, KittyClipboardWrite, KittyKeyboardStack, KittyTransfer,
-    MultipartImageState, PointerShapeStack, ScreenScoped, TerminalHandler, Vt52SavedModes,
-    cursor_ops::SavedDecscState, notify_99::PendingOsc99,
+    MultipartImageState, PointerShapeStack, ProgramStatusRecords, ScreenScoped, TerminalHandler,
+    Vt52SavedModes, cursor_ops::SavedDecscState, notify_99::PendingOsc99,
 };
 
 /// Which reset [`TerminalHandler::reset`] performs.
@@ -228,6 +228,19 @@ fn reset_paste_events(paste_events: &mut PasteEvents, reads: &mut KittyClipboard
     reads.paste_tokens.clear();
 }
 
+/// RIS drops a kitty clipboard write being collected, unanswered, like the
+/// other in-flight transfers: the packets that would complete it were sent to
+/// a terminal that no longer holds the state they continue. DECSTR keeps it.
+/// It also removes every program-status record (Program Status Protocol,
+/// "Records and ids"); placements are emptied by `buffer.full_reset()`.
+fn reset_clipboard_write_and_records(
+    kitty_clipboard_write: &mut KittyClipboardWrite,
+    program_status: &mut ProgramStatusRecords,
+) {
+    *kitty_clipboard_write = KittyClipboardWrite::Idle;
+    program_status.clear_all();
+}
+
 impl TerminalHandler {
     /// Reset the handler per the reset table.  See the module documentation.
     ///
@@ -281,6 +294,7 @@ impl TerminalHandler {
             cell_size_knowledge: _,    // describes the font metrics above: survives both
             tmux_passthrough_queue: _, // payloads awaiting the parser: survives both
             batch_attention: _,        // says a payload or a hold is waiting: survives both
+            reclaim_work: _, // counts input against the cluster table, which a reset keeps: survives both
             modify_other_keys_level,
             application_escape_key,
             in_band_resize_enabled,
@@ -334,13 +348,7 @@ impl TerminalHandler {
                 // Foreground, background, cursor and selection overrides.
                 color_state.reset_dynamic_all();
                 reset_in_flight_transfers(multipart_state, kitty_transfer, pending_osc99);
-                // A kitty clipboard write being collected is dropped
-                // unanswered, like the other in-flight transfers: the packets
-                // that would complete it were sent to a terminal that no
-                // longer holds the state they continue. DECSTR keeps it.
-                *kitty_clipboard_write = KittyClipboardWrite::Idle;
-                // Program Status Protocol, "Records and ids": RIS removes every record.
-                program_status.clear_all(); // placements are emptied by `buffer.full_reset()`
+                reset_clipboard_write_and_records(kitty_clipboard_write, program_status);
                 reset_report_toggles(application_escape_key, in_band_resize_enabled);
                 reset_sixel(sixel_mode, color_registers, shared_palette);
                 reset_parser_modes(vt52_mode, vt52_saved_charset, vt52_saved_modes, s8c1t_mode);

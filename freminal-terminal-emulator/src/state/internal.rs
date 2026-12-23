@@ -830,7 +830,9 @@ impl TerminalState {
             .extend(self.handler.take_window_commands());
         // Held output can turn entries away like a fresh read can, and the
         // pump that resumes it is not a read, so it needs the same
-        // constant-time backstop `handle_incoming_data` ends with.
+        // constant-time backstop `handle_incoming_data` ends with. Its bytes
+        // were counted toward the work bound when they were read, so none are
+        // added here.
         self.handler
             .reclaim_clusters_if_due(ReclaimTrigger::AfterOutput);
         self.deferred.note_resumed();
@@ -1108,6 +1110,9 @@ impl TerminalState {
         // Only the length is logged: the bytes are program output and can
         // carry clipboard, title, notification or file content.
         trace!(bytes = incoming.len(), "PTY data received");
+        // Once per call: the end-of-output cluster sweep is held back until
+        // enough input has gone by since the last one.
+        self.handler.note_output_bytes(incoming.len());
         let now = Instant::now();
 
         // Reassemble with any leftover bytes from a split UTF-8 sequence.

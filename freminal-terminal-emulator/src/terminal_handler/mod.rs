@@ -88,6 +88,8 @@ mod batch_attention;
 pub use batch_attention::BatchAttention;
 mod chunk_assembler;
 use chunk_assembler::BoundedChunkAssembler;
+mod cluster_reclaim_work;
+use cluster_reclaim_work::{ReclaimWork, WorkBound};
 mod color_state;
 use color_state::ColorState;
 mod consent_requests;
@@ -270,16 +272,31 @@ pub enum ReclaimTrigger {
     /// (at least half of one of its budgets is used and it has grown since
     /// the last sweep), or when it turned away any entry since the last sweep
     /// (`Refusal` or `RefusedBelowThreshold`), whatever the backoff says: the
-    /// terminal is idle, so the sweep cannot be forced by a stream, and the
     /// backoff is exactly what would otherwise leave room unrecovered after a
-    /// clear or reset made every entry dead.
+    /// clear or reset made every entry dead. The tick runs only at the idle
+    /// cadence (the PTY thread arms it while a sweep is due), so a stream can
+    /// get at most one sweep per pause that long, never one per call.
     IdleTick,
     /// The end of a call that processed program output. Sweeps only on
     /// `Refusal`, once the refusals since the last sweep reach the backoff
-    /// threshold: the check is constant time, so a flood that never lets the
-    /// idle tick fire still recovers room instead of storing U+FFFD forever,
-    /// and the threshold keeps a stream from forcing a sweep per call.
+    /// threshold, and only once the input processed since the last sweep is
+    /// at least `1 / RECLAIM_WORK_DIVISOR` of the cells that sweep scanned:
+    /// the check is constant time, so a flood that never lets the idle tick
+    /// fire still recovers room instead of storing U+FFFD forever. The
+    /// threshold stops a stream that frees nothing from sweeping on every
+    /// refusal, and the work bound keeps the cells these sweeps scan
+    /// proportional to the input fed in, whatever the stream does.
     AfterOutput,
+}
+
+/// Whether [`ReclaimTrigger::IdleTick`] has a sweep to do, as
+/// [`TerminalHandler::cluster_sweep_due`] reports it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClusterSweep {
+    /// The idle tick would sweep now.
+    Due,
+    /// The idle tick would leave the table alone.
+    NotDue,
 }
 
 /// Processes parsed terminal output sequences and drives mutations on the underlying [`Buffer`].
@@ -392,6 +409,9 @@ pub struct TerminalHandler {
     ///
     /// Stored with its width so REP repeats the cell as it was drawn.
     last_graphic_char: Option<Cluster>,
+    /// Input processed since the last cluster-table sweep and what that sweep
+    /// scanned, which bound how often the end-of-output check may sweep.
+    reclaim_work: ReclaimWork,
     /// Cells for a printable-ASCII chunk, kept between chunks so the common
     /// case of short text runs does not allocate one vector per chunk.
     ascii_cell_scratch: Vec<Cluster>,
@@ -733,6 +753,7 @@ impl TerminalHandler {
             running_command: None,
             shell_integration_presence: ShellIntegrationPresence::NotSeen,
             last_graphic_char: None,
+            reclaim_work: ReclaimWork::default(),
             ascii_cell_scratch: Vec::new(),
             current_working_directory: None,
             shell_histfile: None,
@@ -1178,7 +1199,23 @@ impl TerminalHandler {
             TChar::Cluster(id) => Some(id),
             TChar::Ascii(_) | TChar::Space | TChar::Utf8(..) | TChar::NewLine => None,
         });
-        self.buffer.reclaim_clusters(rep_root.as_slice())
+        let outcome = self.buffer.reclaim_clusters(rep_root.as_slice());
+        self.reclaim_work.note_sweep(outcome.scanned);
+        outcome
+    }
+
+    /// Count `bytes` of program output toward the work bound on the
+    /// end-of-output sweep. Called once per read, never per byte.
+    pub const fn note_output_bytes(&mut self, bytes: usize) {
+        self.reclaim_work.note_input(bytes);
+    }
+
+    /// Cells scanned by every cluster sweep this handler has run. Only for
+    /// tests that bound the work a stream can force.
+    #[cfg(any(test, feature = "test-utils"))]
+    #[must_use]
+    pub const fn cluster_cells_scanned(&self) -> usize {
+        self.reclaim_work.scanned_total()
     }
 
     /// Sweep the cluster table when it is due for `trigger`.
@@ -1187,16 +1224,37 @@ impl TerminalHandler {
     /// [`Buffer::cluster_reclaim_due`] reads. What counts as due for each
     /// trigger is on [`ReclaimTrigger`]. A table with no live entry is never
     /// due, so one whose every slot has been retired is not swept on every
-    /// idle tick.
+    /// idle tick. The end-of-output trigger is also held back until enough
+    /// input has been processed since the last sweep (see
+    /// [`RECLAIM_WORK_DIVISOR`](freminal_common::buffer_states::cluster_table::RECLAIM_WORK_DIVISOR));
+    /// the idle tick is not.
     pub fn reclaim_clusters_if_due(&mut self, trigger: ReclaimTrigger) -> Option<ReclaimOutcome> {
-        let due = matches!(
-            (trigger, self.buffer.cluster_reclaim_due()),
-            (
-                ReclaimTrigger::IdleTick,
-                ReclaimDue::Pressure | ReclaimDue::Refusal | ReclaimDue::RefusedBelowThreshold
-            ) | (ReclaimTrigger::AfterOutput, ReclaimDue::Refusal)
-        );
+        let due = match trigger {
+            ReclaimTrigger::IdleTick => self.cluster_sweep_due() == ClusterSweep::Due,
+            ReclaimTrigger::AfterOutput => {
+                self.buffer.cluster_reclaim_due() == ReclaimDue::Refusal
+                    && self.reclaim_work.bound() == WorkBound::Met
+            }
+        };
         due.then(|| self.reclaim_clusters())
+    }
+
+    /// Whether the idle tick would sweep the cluster table now. Constant time.
+    ///
+    /// The PTY thread arms its idle tick while this is [`ClusterSweep::Due`],
+    /// because a program that redraws in place never moves the scrollback and
+    /// so gives the tick no other reason to run. A sweep resets every counter
+    /// the answer is read from, and a table with no live entry is never due, so
+    /// the answer is [`ClusterSweep::NotDue`] right after a sweep and the tick
+    /// does not keep itself armed.
+    #[must_use]
+    pub const fn cluster_sweep_due(&self) -> ClusterSweep {
+        match self.buffer.cluster_reclaim_due() {
+            ReclaimDue::NotDue => ClusterSweep::NotDue,
+            ReclaimDue::Pressure | ReclaimDue::Refusal | ReclaimDue::RefusedBelowThreshold => {
+                ClusterSweep::Due
+            }
+        }
     }
 
     /// Get a reference to the 256-color palette.
