@@ -38,7 +38,8 @@ activation found that the injected bash reads no system startup file, and Task 2
 the same day (R218.1). Task 241 (a clipboard fuzz oracle false positive from a nightly run) was
 added and activated by the orchestrator on 2026-12-22. Task 242 (typos gate clean on `main`) was
 added and activated on 2026-12-22, after `cargo xtask ci` was found stopping at `lint_typos` on
-`main`.
+`main`. Task 245 (notification backend errors logged by kind) was promoted from
+`FUTURE_PLANS.md` B.59 and activated by the maintainer on 2026-12-23.
 Every task is an enriched stub, decomposed at activation.
 
 ## Scope (maintainer, 2026-12-21)
@@ -151,6 +152,7 @@ Why each lane is ordered as it is:
 | 234 | Finish Recordings on Fatal Exits          | v0.13.4   | S     | Stub        | 210                                |
 | 228 | Lib-Only Cross-Platform Check             | v0.13.4   | S     | Stub        | 201 (201.C25, 201.C26)             |
 | 242 | Typos Gate Clean on main                  | v0.13.4   | S     | Complete    | None; Lane F                       |
+| 245 | Notification Errors Logged by Kind        | v0.13.4   | S     | In progress | None; Lane F; R245.1–R245.3 ruled  |
 
 ---
 
@@ -10662,6 +10664,100 @@ doc comment claimed "typos / codespell (separate hook)", which was wrong.
   allow unnecessary. Impact: none today; the exclusion hides only that one escaped test
   script. Declined: the orchestrator directed a file exclusion for this file, and removing
   `hthe` is outside this task. The orchestrator may overturn this and schedule the swap.
+
+---
+
+## Task 245 — Notification Backend Errors Logged by Kind (v0.13.4; activated 2026-12-23)
+
+**Goal.** `freminal-notify` logs an error from its notification libraries (zbus on Linux/BSD,
+`notify-rust` on macOS, `tauri-winrt-notification` on Windows) by its kind, never by its
+`Display`, through one helper. A D-Bus error reply carries a name and a description that the
+notification daemon chooses, so a daemon that echoed a notification's title or body in either
+would put notification text in a freminal log line, against the payload-free-logs rule
+(`freminal-trust-boundary`). Promoted from `FUTURE_PLANS.md` B.59 (first recorded as cleanup
+entry 241.C3) by the maintainer on 2026-12-23; Lane F. Internal logging only: no user-visible
+behaviour changes, so there is no changelog fragment and the PR carries `no-changelog`.
+
+### Rulings (Task 245)
+
+- **R245.1 (maintainer, 2026-12-23).** Log each error's kind (its variant), not its `Display`,
+  through one helper. Log a D-Bus error name only when it is on an allowlist of well-known
+  names (`org.freedesktop.DBus.Error.*`, plus any `org.freedesktop.Notifications.*` names the
+  Desktop Notifications specification defines); log a fixed fallback for any other name. Keep
+  the daemon's description, capped to a fixed length. The loss of diagnostic detail is
+  accepted. The description cap is **superseded by R245.2**, and the allowlist's shape is
+  settled by R245.3.
+- **R245.2 (maintainer, 2026-12-23): option (b), the description's length only.** The task
+  lead's evidence was that a cap bounds how much text is logged, not what it is: a daemon that
+  echoed a title would still put its first N characters in the log, which is exactly the case
+  B.59 is about, so a capped description does not meet the rule that notification text "is
+  logged as a length or a failure kind". The daemon sources read on 2026-12-23:
+  - mako (`dbus/xdg.c`) fails every method with an errno, which sd-bus turns into an
+    `org.freedesktop.DBus.Error.*` reply carrying the OS error text: no notification content.
+  - dunst (`src/dbus.c`) fails `Notify` with the fixed text "Cannot decode notification!" under
+    the name `org.freedesktop.Notifications.Error`, which no specification defines. Its own
+    control methods put the caller's argument into the description (`There is no rule named
+    "%s"`), so echoing caller input in a description is a pattern real daemons use.
+  - GNOME Shell (GJS) returns a JavaScript exception from a method handler as an
+    `org.gnome.gjs.JSError.*` reply whose description is the exception message, which can
+    quote values (from the task lead's knowledge of GJS, not read in source).
+
+  No daemon is known to echo notification text from `Notify` today, but nothing stops one.
+  The options put to the maintainer were (a) the cap as R245.1 said, as a documented exception
+  to `freminal-trust-boundary`; (b) the length only; (c) the description for bus-driver errors
+  only, which zbus cannot tell apart for its `FDO` errors. Ruled (b): the helper logs the
+  error kind, the allowlisted name or the fixed fallback, and the description's length.
+- **R245.3 (maintainer, 2026-12-23): the allowlist is an exact list.** Only the names the
+  D-Bus specification defines, which is the set zbus 6.8's `fdo::Error` maps (48 names under
+  `org.freedesktop.DBus.Error.`, the `Spawn.*` ones included). No prefix match: with one, a
+  daemon could choose `org.freedesktop.DBus.Error.SecretTitle`. The Desktop Notifications
+  Specification (version 1.3, 2024-08-18, section 9 "D-Bus Protocol") defines no error names;
+  for `CloseNotification` it says only that "an empty D-Bus Error message is sent back". So
+  the allowlist holds no `org.freedesktop.Notifications.*` name, and dunst's
+  `org.freedesktop.Notifications.Error` logs the fixed fallback.
+
+### Audit (Task 245)
+
+Every log call in `freminal-notify` that formats an error was read (2026-12-23, `f9357e1d`).
+The audit scope was approved by the orchestrator on 2026-12-23.
+
+- **Changed: notification-library errors.** `linux/mod.rs` (the service failing to start or
+  reconnect, which logs `StartError`; closing a connection; `Notify`; closing a replaced
+  notification; `CloseNotification`; `GetCapabilities`; `GetNameOwner`), `linux/pump.rs` (the
+  signal stream failing, which B.59 did not list), `linux/plain.rs` (a plain `Notify`),
+  `plain_worker.rs` (the Windows and macOS plain show) and `untracked.rs` (the macOS and
+  Windows OSC 99 show).
+- **macOS.** `notify_rust::Error` keeps its kind private, so the helper logs a fixed kind.
+  `notify-rust`'s macOS `show()` does not fail in practice (the send happens when the handle
+  drops, and its error is discarded there).
+- **Windows.** `tauri_winrt_notification::Error` is `Os` (a Windows API error, logged as its
+  HRESULT) or `Io` (logged as its `std::io::ErrorKind` and OS error code).
+- **Unchanged, with reasons.** `std::io::Error` from spawning a thread (`linux/mod.rs`,
+  `plain_worker.rs`, `untracked.rs`, `icons/lookup.rs`): its text is the OS error message. The
+  icon temp-file sites (`icons/tempfiles.rs`, `untracked.rs`): the paths are freminal's own
+  temp directories and the error is an OS file error. The crossbeam send error in
+  `linux/mod.rs`'s `EventSink::emit`: its text is fixed. The Windows icon path that cannot be a
+  toast image source (`untracked.rs`): a temp file freminal wrote. None of these carries text
+  that a daemon or a program in the terminal chose.
+
+### Subtasks (Task 245)
+
+- **245.1 — Plan bookkeeping and rulings.** Task rows in `MASTER_PLAN.md`,
+  `PLAN_VERSION_130.md` and this document; this section; B.59 replaced by a pointer here.
+  **Done** (2026-12-23).
+- **245.2 — The helper and its callers.** A new module `freminal-notify/src/error_log.rs`
+  holds `LoggedError`, a `Display` value made only of fixed text and numbers: the error's
+  kind and, per kind, a well-known D-Bus error name or the fixed fallback, a description's or
+  message's length in bytes, a `std::io::ErrorKind` and OS error code, or an HRESULT. Its
+  constructors: one per zbus error (an `FDO` error under its name, an `fdo::Error::ZBus`
+  through the error it wraps, a `MethodError` or `DBus` error under its name when that is on
+  the allowlist), one for a `std::io::Error`, one for a Windows notification error, and a fixed
+  kind for `notify-rust`. Every changed site logs through it; `StartError` gains `for_log()`
+  and its `Display` no longer prints its source. Verification: a unit test per helper arm
+  (each error kind, an allowlisted name, a non-allowlisted name, dunst's name, a prefix-only
+  name, a long description logged as its length), a test that every allowlisted name arrives
+  from zbus as an `FDO` error and that every `fdo::Error` variant's name is on the list, none
+  needing a D-Bus daemon; `cargo xtask test`, clippy, `check-windows`.
 
 ---
 
