@@ -665,9 +665,21 @@ __freminal_emit_c() {
 #      checked only when C would otherwise be emitted so the cost is bounded;
 #      that match has the limits described at
 #      `__freminal_is_prompt_command_entry`.
+#   7. Inside a shell function.  `set -T` (functrace) and `shopt -s extdebug`
+#      make DEBUG fire inside functions too, including our own prompt hook and
+#      other tools' PROMPT_COMMAND functions, which would each look like a
+#      command.  A command line's C belongs to its first top-level command, and
+#      that command (a function call included) runs the trap before the
+#      function body does.  FUNCNAME[0] is this handler; FUNCNAME[1] is unset at
+#      an interactive top level and `main` at a script's, and names the caller
+#      (a function, or `source`) otherwise.
 #
 # Nothing in the trap forks: it uses parameter expansion only.
 __freminal_debug_trap() {
+	case "${FUNCNAME[1]:-main}" in
+	main) ;;
+	*) return 0 ;;
+	esac
 	[ -n "${COMP_LINE+x}" ] && return 0
 	[ -n "${READLINE_LINE+x}" ] && return 0
 	[ -z "${BASH_COMMAND:-}" ] && return 0

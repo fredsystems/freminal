@@ -165,6 +165,45 @@ shopt -u extdebug
 unalias -a
 ";
 
+/// The payload of every OSC 133 sequence in `output`, in order
+/// (`A;aid=...`, `D;3;aid=...`).
+pub(super) fn osc133_payloads(output: &str) -> Vec<String> {
+    output
+        .split("\x1b]133;")
+        .skip(1)
+        .filter_map(|chunk| chunk.split('\x07').next().map(str::to_owned))
+        .collect()
+}
+
+/// Drops a repeated `A`, `B` pair.  Bash 3.2 redraws the prompt once when it
+/// reads typed lines, repeating the pair; a repeated `A` is the redraw freminal
+/// already treats as a no-op.
+pub(super) fn collapse_redraws(payloads: Vec<String>) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for payload in payloads {
+        out.push(payload);
+        if let [.., a1, b1, a2, b2] = out.as_slice()
+            && a1.starts_with("A;")
+            && b1.starts_with("B;")
+            && a1 == a2
+            && b1 == b2
+        {
+            out.truncate(out.len() - 2);
+        }
+    }
+    out
+}
+
+/// The pid the shell reported with `PID:<n>`.
+pub(super) fn reported_pid(output: &str) -> String {
+    output
+        .lines()
+        .find_map(|l| l.strip_prefix("PID:"))
+        .unwrap_or_else(|| panic!("no PID line in {output:?}"))
+        .trim()
+        .to_owned()
+}
+
 /// What a nix-darwin `/etc/bashrc` (through `set-environment`) does to a
 /// shell: replaces `PATH` with one that holds none of the test's fixtures.
 pub(super) const fn path_reset_snippet(shell: TestShell) -> &'static str {

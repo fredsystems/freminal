@@ -28,7 +28,10 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use super::sync_to_disk;
-use super::test_shells::{BASH_STATE_RESET, HostStartup, TestShell, isolate_shell_env, quote};
+use super::test_shells::{
+    BASH_STATE_RESET, HostStartup, TestShell, collapse_redraws, isolate_shell_env, osc133_payloads,
+    quote, reported_pid,
+};
 
 /// Temporary directory holding a fake home, the synced scripts, the fake system
 /// files and the log the fixture startup files append to.
@@ -195,45 +198,6 @@ fn run(mut command: Command, input: &str) -> String {
     reader.read_to_end(&mut bytes).expect("read output");
     child.wait().expect("wait for bash");
     String::from_utf8_lossy(&bytes).into_owned()
-}
-
-/// The payload of every OSC 133 sequence in `output`, in order
-/// (`A;aid=...`, `D;1;aid=...`).
-fn osc133_payloads(output: &str) -> Vec<String> {
-    output
-        .split("\x1b]133;")
-        .skip(1)
-        .filter_map(|chunk| chunk.split('\x07').next().map(str::to_owned))
-        .collect()
-}
-
-/// Drops a repeated `A`, `B` pair.  Bash 3.2 redraws the prompt once when it
-/// reads typed lines, repeating the pair; a repeated `A` is the redraw freminal
-/// already treats as a no-op.
-fn collapse_redraws(payloads: Vec<String>) -> Vec<String> {
-    let mut out: Vec<String> = Vec::new();
-    for payload in payloads {
-        out.push(payload);
-        if let [.., a1, b1, a2, b2] = out.as_slice()
-            && a1.starts_with("A;")
-            && b1.starts_with("B;")
-            && a1 == a2
-            && b1 == b2
-        {
-            out.truncate(out.len() - 2);
-        }
-    }
-    out
-}
-
-/// The pid the shell reported with `PID:<n>`.
-fn reported_pid(output: &str) -> String {
-    output
-        .lines()
-        .find_map(|l| l.strip_prefix("PID:"))
-        .unwrap_or_else(|| panic!("no PID line in {output:?}"))
-        .trim()
-        .to_owned()
 }
 
 /// The text after `tag` up to the end of its line.

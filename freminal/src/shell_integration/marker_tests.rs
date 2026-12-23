@@ -18,7 +18,10 @@
 use std::process::Command;
 
 use super::sync_to_disk;
-use super::test_shells::{HostStartup, TestShell, isolate_shell_env, quote};
+use super::test_shells::{
+    BASH_STATE_RESET, HostStartup, TestShell, collapse_redraws, isolate_shell_env, osc133_payloads,
+    quote, reported_pid,
+};
 
 /// A hostile host file for an interactive bash: a nix-darwin `/etc/bashrc`
 /// (through `set-environment`) replaces `PATH` with one that holds none of the
@@ -85,26 +88,6 @@ fn run_shell(shell: TestShell, before_source: &str, body: &str) -> String {
     stdout
 }
 
-/// The payload of every OSC 133 sequence in `output`, in order
-/// (`A;aid=...`, `D;3;aid=...`).
-fn osc133_payloads(output: &str) -> Vec<String> {
-    output
-        .split("\x1b]133;")
-        .skip(1)
-        .filter_map(|chunk| chunk.split('\x07').next().map(str::to_owned))
-        .collect()
-}
-
-/// The pid the shell reported with `PID:<n>`.
-fn reported_pid(output: &str) -> String {
-    output
-        .lines()
-        .find_map(|l| l.strip_prefix("PID:"))
-        .unwrap_or_else(|| panic!("no PID line in {output:?}"))
-        .trim()
-        .to_owned()
-}
-
 /// Renders `$PS1` the way the prompt would be drawn, without `${PS1@P}` (bash
 /// 4.4+; macOS ships 3.2): drop the `\[` and `\]` readline markers, then expand
 /// the `\033` and `\007` escapes.
@@ -116,25 +99,6 @@ __render_ps1() {
     printf '%b' "$s"
 }
 "#;
-
-/// Drops a repeated `A`, `B` pair.  Bash 3.2 redraws the prompt once when it
-/// reads typed lines, repeating the pair; a repeated `A` is the redraw freminal
-/// already treats as a no-op.
-fn collapse_redraws(payloads: Vec<String>) -> Vec<String> {
-    let mut out: Vec<String> = Vec::new();
-    for payload in payloads {
-        out.push(payload);
-        if let [.., a1, b1, a2, b2] = out.as_slice()
-            && a1.starts_with("A;")
-            && b1.starts_with("B;")
-            && a1 == a2
-            && b1 == b2
-        {
-            out.truncate(out.len() - 2);
-        }
-    }
-    out
-}
 
 /// Runs the integration's real DEBUG trap: an interactive bash reads typed
 /// lines from a pipe (no terminal needed), so the trap fires natively for each
@@ -202,16 +166,15 @@ fn run_interactive_bash_with_host(
     // does not document it.  A host's file may replace `PATH` (nix-darwin's does) or leave prompt
     // hooks, DEBUG and ERR traps, shell options and aliases behind.  So the rcfile
     // merges stderr first, so that a failing reset shows, then sets `PATH` and
-    // clears the state these tests depend on, before the integration is
-    // sourced.  A readonly variable cannot be reset; the merged stderr makes
-    // that failure visible.  `shopt -u extdebug` also turns `functrace` off, so
-    // a host `set -o functrace` (stray C markers from inside functions) is only
-    // seen when both resets are missing; `errtrace`, `extdebug` and `posix` are
-    // undone as well, though no test here observes them.
+    // runs `BASH_STATE_RESET`, which clears the state these tests depend on,
+    // before the integration is sourced.  A readonly variable cannot be reset;
+    // the merged stderr makes that failure visible.  The reset turns `extdebug`
+    // and `functrace` off, so a host `set -o functrace` is gone by the time the
+    // test's own `before` runs (which may turn either back on).
     std::fs::write(
         &rcfile,
         format!(
-            "exec 2>&1\n{host_line}\nexport PATH={path_text}\nunset PROMPT_COMMAND PS0\ntrap - DEBUG ERR RETURN\nset +o nounset +o errexit +o functrace +o errtrace +o posix\nshopt -u extdebug\nunalias -a\n{before}\n. {script}\n{after}\nprintf '\\nPID:%s\\n' \"$$\"\n"
+            "exec 2>&1\n{host_line}\nexport PATH={path_text}\n{BASH_STATE_RESET}{before}\n. {script}\n{after}\nprintf '\\nPID:%s\\n' \"$$\"\n"
         ),
     )
     .expect("write rcfile");
@@ -259,6 +222,77 @@ fn bash_underscore_command_gets_c_and_its_exit_status() {
             format!("A;{aid}"),
             format!("B;{aid}"),
         ],
+        "unexpected markers in {output:?}"
+    );
+}
+
+/// The markers of one typed command that exits with `status`, as a bare bash
+/// emits them.
+fn markers_for_one_command(aid: &str, status: u8) -> Vec<String> {
+    vec![
+        format!("A;{aid}"),
+        format!("B;{aid}"),
+        format!("C;{aid}"),
+        format!("D;{status};{aid}"),
+        format!("A;{aid}"),
+        format!("B;{aid}"),
+    ]
+}
+
+/// `functrace` makes the DEBUG trap fire inside functions, including the
+/// prompt hooks: only the typed command may get a `C`.
+#[test]
+fn bash_functrace_gives_one_c_per_command() {
+    let shell = TestShell::Bash;
+    if !shell.is_installed() {
+        eprintln!("SKIP: bash is not installed");
+        return;
+    }
+    let output = run_interactive_bash("set -T\nPS1='P> '", "", "_build\n");
+    let aid = format!("aid=freminal-{}", reported_pid(&output));
+    assert_eq!(
+        collapse_redraws(osc133_payloads(&output)),
+        markers_for_one_command(&aid, 3),
+        "unexpected markers in {output:?}"
+    );
+}
+
+/// `extdebug` also makes the DEBUG trap fire inside functions.
+#[test]
+fn bash_extdebug_gives_one_c_per_command() {
+    let shell = TestShell::Bash;
+    if !shell.is_installed() {
+        eprintln!("SKIP: bash is not installed");
+        return;
+    }
+    let output = run_interactive_bash("shopt -s extdebug\nPS1='P> '", "", "_build\n");
+    let aid = format!("aid=freminal-{}", reported_pid(&output));
+    assert_eq!(
+        collapse_redraws(osc133_payloads(&output)),
+        markers_for_one_command(&aid, 3),
+        "unexpected markers in {output:?}"
+    );
+}
+
+/// A typed call of a user function under `functrace` still gets exactly one
+/// `C` (the call fires the trap at top level before the body runs), and the
+/// function's status reaches the `D`.
+#[test]
+fn bash_functrace_function_call_gets_one_c_and_its_status() {
+    let shell = TestShell::Bash;
+    if !shell.is_installed() {
+        eprintln!("SKIP: bash is not installed");
+        return;
+    }
+    let output = run_interactive_bash(
+        "set -T\nPS1='P> '",
+        "user_fn() { true; return 5; }",
+        "user_fn\n",
+    );
+    let aid = format!("aid=freminal-{}", reported_pid(&output));
+    assert_eq!(
+        collapse_redraws(osc133_payloads(&output)),
+        markers_for_one_command(&aid, 5),
         "unexpected markers in {output:?}"
     );
 }

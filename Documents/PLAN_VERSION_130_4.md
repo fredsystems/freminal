@@ -5426,6 +5426,9 @@ after verification, no commit.
   matrix failing on the old script). Lead decision: the `-e` test differs from bash's open only
   when a directory on the path cannot be searched (bash stops with an error, the script goes
   on); recorded in the script's comment.
+- **219.3** — 218.C1 fixed: the DEBUG trap returns inside a shell function (`FUNCNAME[1]` set,
+  not `main`); three marker tests (`set -T`, `extdebug`, a user function call) each failing
+  without the guard; shared test helpers moved to `test_shells.rs`.
 
 #### 219 — Cleanup entries
 
