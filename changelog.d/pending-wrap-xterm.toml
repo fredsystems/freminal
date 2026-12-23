@@ -35,8 +35,8 @@ the pending wrap the way xterm does.
 - A carriage return in origin mode goes to the left margin.
 - Without left and right margins, making a line double width or double height moves a cursor that is
   past half the screen width back onto the line, as xterm does; a pending wrap stays pending. With
-  left and right margins set the line still changes size and the cursor stays where it is (xterm
-  ignores the control there).
+  left and right margins set the control is ignored: the line keeps its size and the cursor stays
+  where it is, as in xterm.
 - A resize on the alternate screen settles a pending wrap after the last cell written, as on the
   primary screen.
 """

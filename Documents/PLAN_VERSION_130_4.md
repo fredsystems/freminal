@@ -6062,6 +6062,28 @@ nothing about line size under DECLRMM.
   the current screen only; the VT510 has no alternate screen). The cursor and its wrap state are
   untouched (`xterm_ResetDouble` touches neither `cur_col` nor `do_wrap`). Resetting DECLRMM
   changes no row.
+  - **Sources.** The VT510 manual, `DECLRMM.html`: "When DECLRMM is set, DECSLRM can set the
+    left and right margins. All line attributes currently in page memory for the session are
+    set to single width, single height. The terminal ignores any sequences to change the line
+    attributes to double width or double height (DECDWL or DECDHL)." xterm patch 415:
+    `set_left_right_margin_mode` (`charproc.c`, comment "DEC 070, pp 5-29 to 5-30"), called
+    from the `srm_DECLRMM` arm of `dpmodes` on every DECSET/DECRST of `?69`, calls
+    `xterm_ResetDouble` (`doublechr.c`) when the mode ends up set; the `srm_DECLRMM` arm of
+    `restoremodes` (`charproc.c`, XTRESTORE) does the same. `ctlseqs.txt` says nothing about
+    line attributes under DECLRMM.
+  - **Which rows.** Only the active screen's on-screen rows. `xterm_ResetDouble` walks
+    `ROW2INX(screen, row)` for the screen rows of the current screen; it never touches
+    scrollback or the other (alternate or primary) screen. freminal does the same, except
+    that it includes the bottom row.
+  - **What it does to the ported double-width-with-margins path** (213.C6, 194.5: the halved
+    right margin and the run to the halved last column from `dotext`). It stays reachable,
+    so it is neither dead code nor dead tests. 194.12's margin condition in
+    `set_cursor_line_width` is different: it is no longer reachable from the byte stream
+    (220.C3). The way in is a double line on the parked screen: `?47h`, `ESC # 6`, `?47l`,
+    `?69h` (which resets only the primary screen), `?47h`. xterm reaches the path the same way.
+    It also reaches it through its own bottom-row slip, which freminal does not copy. The
+    code and its buffer-level tests stay. The one terminal-level test that built the state
+    the old way is rewritten through the parked screen (220.1). No cleanup entry is needed.
 - **R220.3 — DECALN makes every screen row single width, single height** (`CASE_DECALN`).
 - **R220.4 — the raw buffer primitives keep their meaning.** `set_cursor_line_width` and
   `set_declrmm` are unchanged; a new `Buffer::reset_line_sizes` resets the active screen's rows;
@@ -6102,6 +6124,25 @@ nothing about line size under DECLRMM.
 - **Done when:** the per-control tests fail on the base and pass; every existing buffer-level
   double-size test is unchanged; `cargo xtask test`, clippy, `vt check`, `changelog check`,
   `fuzz-replay` green.
+- **Done (2026-12-22).** `Buffer::reset_line_sizes` (active screen's live window, bottom row
+  included; changed rows marked dirty as `set_cursor_line_width` does); the handler's
+  `set_line_size` gate and the reset on every `?69h` (XTRESTORE replays that arm through
+  `replay_mode`, so `saved_modes.rs` is unchanged); `set_cursor_line_width`'s doc states the
+  terminal never calls it under margins (220.C3). 15 terminal-level tests in
+  `tests/line_size_left_right_margins.rs` and 3 buffer unit tests. Fail-first tests, checked by
+  temporarily reverting the gate, the reset call, the bottom row and the scrollback bound: one
+  per control (`ESC # 3`, `4`, `5`, `6`), each reset case, and the scrollback bound. Guards: the
+  cursor, the parked screen, `?69l`, and no DECLRMM. The two `pending_wrap_xterm.rs` tests were
+  updated as planned, with expected values unchanged. Every other existing test is unchanged
+  (18422 pass). Seeds: `decdwl_bottom_row_with_margins` and the `ESC # 6`/`ESC # 5` part of
+  `pending_wrap_at_declrmm_right_margin` reach the double row through the parked screen; new
+  `declrmm_set_resets_double_lines` and `declrmm_ignores_line_size_controls`. `multicell_ops`
+  resets on enable, with decoding unchanged. Fuzz runs: `terminal_state` 60 s, 10,504 runs at
+  about 172 exec/s, cov 27425; `multicell_ops` 60 s, 22,896 runs at about 375 exec/s, cov 13986;
+  no findings; `fuzz-replay` and `cargo test` in `fuzz/` (250) green. Entries: `esc-decdwl`,
+  `esc-decdhl-*`, `esc-decswl` (194.C7, done), `dec-mode-69`. New fragment
+  `line-size-left-right-margins.toml`; a sentence in the unreleased `pending-wrap-xterm.toml`
+  corrected.
 
 #### 220.2 — DECALN resets line sizes, margins, origin mode and rendition (R220.3, R220.6, 220.C1)
 
@@ -6147,6 +6188,21 @@ Carried in: 194.C7 (220.1).
   - **Approach:** R220.7.
   - **Verification:** the 220.3 tests.
   - **Status:** scheduled to 220.3.
+- **220.C3 — `set_cursor_line_width`'s DECLRMM condition is unreachable from the byte stream.**
+  - **Surface:** the orchestrator's question on R220.2, 2026-12-22. 194.12 made the cursor
+    clamp apply only when DECLRMM is off (`repaint_line`). After R220.1 the handler never calls
+    `set_cursor_line_width` with DECLRMM set, so the terminal cannot take the "margins set"
+    branch. Only the raw buffer API can: the `multicell_ops` `LineWidth` op, and the
+    buffer-level guard test.
+  - **Impact:** none on behaviour. The branch is reachable only by direct callers.
+  - **Scope of fix:** the condition and its guard test in `freminal-buffer`, or none.
+  - **Approach:** keep it. The primitive stays a faithful `repaint_line`, which skips the
+    clamp under margins. Removing the condition would make `multicell_ops` move the cursor
+    where xterm's primitive does not, and would change an existing double-size test, which
+    this task keeps unchanged. The doc comment on `set_cursor_line_width` says the terminal
+    does not call it under margins (220.1).
+  - **Verification:** the existing guard test; the 220.1 handler tests.
+  - **Status:** ruled no change (2026-12-22). The doc-comment line is part of 220.1's review.
 
 ---
 

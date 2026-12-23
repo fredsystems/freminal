@@ -6959,6 +6959,54 @@ mod line_width_tests {
     }
 
     #[test]
+    fn reset_line_sizes_makes_every_screen_row_normal_including_the_bottom() {
+        let mut buf = Buffer::new(10, 3);
+        buf.handle_lf();
+        buf.handle_lf();
+        for (y, lw) in [
+            LineWidth::DoubleWidth,
+            LineWidth::DoubleHeightTop,
+            LineWidth::DoubleHeightBottom,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            buf.cursor.pos.y = y;
+            buf.set_cursor_line_width(lw);
+        }
+        for row in &mut buf.rows {
+            row.dirty = false;
+        }
+        buf.reset_line_sizes();
+        for y in 0..3 {
+            assert_eq!(buf.rows[y].line_width, LineWidth::Normal, "row {y}");
+            assert!(buf.rows[y].dirty, "row {y} is marked dirty");
+        }
+    }
+
+    #[test]
+    fn reset_line_sizes_leaves_normal_rows_clean_and_the_cursor_alone() {
+        let mut buf = Buffer::new(10, 3);
+        buf.cursor.pos.x = 7;
+        buf.rows[0].dirty = false;
+        buf.reset_line_sizes();
+        assert!(!buf.rows[0].dirty, "a normal row is not touched");
+        assert_eq!(buf.cursor.pos.x, 7);
+    }
+
+    #[test]
+    fn reset_line_sizes_keeps_a_scrollback_row_double() {
+        let mut buf = Buffer::new(10, 3);
+        buf.set_cursor_line_width(LineWidth::DoubleWidth);
+        for _ in 0..5 {
+            buf.handle_lf();
+        }
+        assert!(buf.rows.len() > 3, "the first row is in scrollback");
+        buf.reset_line_sizes();
+        assert_eq!(buf.rows[0].line_width, LineWidth::DoubleWidth);
+    }
+
+    #[test]
     fn visible_line_widths_returns_correct_count() {
         let mut buf = Buffer::new(10, 3);
         buf.handle_lf();
