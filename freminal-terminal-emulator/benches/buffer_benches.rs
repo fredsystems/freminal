@@ -51,6 +51,7 @@ use freminal_terminal_emulator::{
     interface::TerminalEmulator,
     state::internal::TerminalState,
 };
+use std::fmt::Write as _;
 use std::time::Duration;
 
 // ---------------------------------------------------------------
@@ -1007,7 +1008,27 @@ fn deccara_max_params_payload() -> Vec<u8> {
     format!("\x1b[{}$r", values.join(";")).into_bytes()
 }
 
-// IDs: full_screen_one_attribute | max_params. Each parses and handles one
+/// An 80x24 screen of text where every cell carries a different foreground and
+/// background, so no two neighbours share a tag and the attribute change's memo
+/// never hits.
+fn mixed_tag_fill() -> Vec<u8> {
+    let mut fill = String::new();
+    for i in 0..80 * 24usize {
+        let letter = char::from(b'a' + u8::try_from(i % 26).unwrap());
+        write!(
+            fill,
+            "\x1b[38;5;{};48;5;{}m{letter}",
+            i % 256,
+            (i / 3 + 1) % 256
+        )
+        .unwrap();
+    }
+    fill.push_str("\x1b[0m");
+    fill.into_bytes()
+}
+
+// IDs: full_screen_one_attribute | max_params | max_params_mixed_tags. Each
+// parses and handles one
 // DECCARA on an 80x24 terminal already filled with text. The terminal is built
 // fresh in untimed setup for every iteration, so the attribute change is never
 // a no-op against already-changed cells, and it is returned so it is dropped
@@ -1016,21 +1037,31 @@ fn bench_handle_deccara(c: &mut Criterion) {
     let fill: Vec<u8> = (0..80 * 24)
         .map(|i| b'a' + u8::try_from(i % 26).unwrap())
         .collect();
+    let mixed_fill = mixed_tag_fill();
     let cases = [
-        ("full_screen_one_attribute", b"\x1b[1;1;24;80;41$r".to_vec()),
-        ("max_params", deccara_max_params_payload()),
+        (
+            "full_screen_one_attribute",
+            b"\x1b[1;1;24;80;41$r".to_vec(),
+            &fill,
+        ),
+        ("max_params", deccara_max_params_payload(), &fill),
+        (
+            "max_params_mixed_tags",
+            deccara_max_params_payload(),
+            &mixed_fill,
+        ),
     ];
 
     let mut group = c.benchmark_group("bench_handle_deccara");
 
-    for (name, payload) in &cases {
-        group.throughput(Throughput::Bytes(payload.len() as u64));
+    for (name, payload, fill) in &cases {
+        group.throughput(Throughput::Bytes(u64::try_from(payload.len()).unwrap()));
         group.bench_function(*name, |b| {
             b.iter_batched(
                 || {
                     let mut state = TerminalState::default();
                     state.set_win_size(80, 24, 8, 16);
-                    state.handle_incoming_data(&fill);
+                    state.handle_incoming_data(fill);
                     state
                 },
                 |mut state| {

@@ -33,24 +33,51 @@ struct ResolvedRect {
 
 /// The change function with a one-entry memo of its last result.
 ///
-/// The change is a pure function of the tag, so a cell whose tag equals the
-/// last input takes the last output without calling it again; a run of equal
-/// tags costs one call.
+/// The change is a pure function of a tag's rendition, so a cell whose
+/// rendition equals the last input takes the last output without calling it
+/// again; a run of equal tags costs one call. The tag's `start` and `end` are
+/// not part of the key: they are positional, and a stored blank carries the
+/// default span where a written cell carries an open one. A memo hit writes
+/// the memoised rendition and keeps the cell's own `start` and `end`.
 struct MemoisedChange<'a, F: Fn(&mut FormatTag)> {
     change: &'a F,
     last: Option<(FormatTag, FormatTag)>,
+}
+
+/// Whether two tags carry the same rendition, whatever their span.
+///
+/// `a` is destructured without `..`, so a field added to `FormatTag` fails to
+/// compile here until it is either compared or named as positional.
+fn same_rendition(a: &FormatTag, b: &FormatTag) -> bool {
+    let FormatTag {
+        start: _,
+        end: _,
+        colors,
+        font_weight,
+        font_decorations,
+        url,
+        blink,
+    } = a;
+    *colors == b.colors
+        && *font_weight == b.font_weight
+        && *font_decorations == b.font_decorations
+        && *url == b.url
+        && *blink == b.blink
 }
 
 impl<F: Fn(&mut FormatTag)> MemoisedChange<'_, F> {
     /// Apply the change to `tag`; `true` when the tag is different afterwards.
     fn apply(&mut self, tag: &mut FormatTag) -> bool {
         if let Some((input, output)) = &self.last
-            && *tag == *input
+            && same_rendition(tag, input)
         {
-            if *tag == *output {
+            if same_rendition(tag, output) {
                 return false;
             }
+            let (start, end) = (tag.start, tag.end);
             tag.clone_from(output);
+            tag.start = start;
+            tag.end = end;
             return true;
         }
         let input = tag.clone();
@@ -78,9 +105,10 @@ impl Buffer {
     /// `area` holds the 1-based corners as sent (`None` or 0 is the default:
     /// the first row and column of the origin area, and its last). Without
     /// DECOM the origin area is the screen. With DECOM it is the scroll region:
-    /// its rows, and its columns when DECLRMM is enabled (VT510 DECCARA).
-    /// Values past the origin area are clamped to it (xterm
-    /// `limitedParseRow` / `limitedParseCol`). A rectangle whose top is below
+    /// its rows, and its columns when DECLRMM is enabled. Values past the
+    /// origin area are clamped to it: that follows xterm (`limitedParseRow` /
+    /// `limitedParseCol`, through `getMinRow` / `getMaxCol`), not the VT510,
+    /// which says DECCARA ignores the page margins. A rectangle whose top is below
     /// its bottom, or whose left is right of its right, changes nothing in
     /// either extent (VT510 DECCARA: Pl must not exceed Pr; xterm `validRect`).
     ///
@@ -106,9 +134,11 @@ impl Buffer {
     /// changed or a blank was stored, so the rows that did not change keep their
     /// flattened form and their epoch.
     ///
-    /// `change` must be a pure function of the tag it is given: the results
-    /// are remembered, and a cell whose tag equals the previous one takes the
-    /// previous result without a call.
+    /// `change` must be a pure function of the tag's rendition (colours,
+    /// weight, decorations, URL, blink), and must neither read nor change the
+    /// tag's `start` or `end`, which SGR application never does: the results
+    /// are remembered, and a cell whose rendition equals the previous one's
+    /// takes the previous result without a call, keeping its own span.
     pub fn change_attributes(
         &mut self,
         area: RectangleParams,

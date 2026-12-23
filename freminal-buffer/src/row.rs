@@ -2073,21 +2073,21 @@ impl Row {
     /// across the block's columns on this row; other cells of a block are not
     /// changed on their own.
     ///
-    /// Returns `true`, and marks the row dirty, when a tag changed or a blank
-    /// was stored.
+    /// Marks the row dirty when a tag changed or a blank was stored, and only
+    /// then.
     pub(crate) fn change_tags(
         &mut self,
         cols: RangeInclusive<usize>,
         undrawn: UndrawnColumns,
         change: &mut impl FnMut(&mut FormatTag) -> bool,
-    ) -> bool {
+    ) {
         let first = *cols.start();
         let Some(last_column) = self.width.checked_sub(1) else {
-            return false;
+            return;
         };
         let last = (*cols.end()).min(last_column);
         if first > last {
-            return false;
+            return;
         }
 
         let mut changed = false;
@@ -2128,7 +2128,6 @@ impl Row {
         if changed {
             self.dirty = true;
         }
-        changed
     }
 
     /// Set the cell at `col` to a blank carrying `tag`.
@@ -4884,7 +4883,7 @@ mod change_tags_tests {
     #[test]
     fn skip_changes_only_the_stored_columns_in_the_range() {
         let mut row = row_with("abcd", 10);
-        assert!(row.change_tags(2..=7, UndrawnColumns::Skip, &mut blue));
+        row.change_tags(2..=7, UndrawnColumns::Skip, &mut blue);
         assert_eq!(shape(&row, 10), "..BB______");
         assert!(row.dirty);
     }
@@ -4892,7 +4891,8 @@ mod change_tags_tests {
     #[test]
     fn store_blanks_stores_up_to_the_range_end_and_changes_them() {
         let mut row = row_with("ab", 10);
-        assert!(row.change_tags(1..=5, UndrawnColumns::StoreBlanks, &mut blue));
+        row.change_tags(1..=5, UndrawnColumns::StoreBlanks, &mut blue);
+        assert!(row.dirty);
         assert_eq!(shape(&row, 10), ".BBBBB____");
         assert_eq!(row.cells().len(), 6);
     }
@@ -4900,7 +4900,8 @@ mod change_tags_tests {
     #[test]
     fn store_blanks_never_stores_past_the_row_width() {
         let mut row = Row::new(4);
-        assert!(row.change_tags(0..=usize::MAX, UndrawnColumns::StoreBlanks, &mut blue));
+        row.change_tags(0..=usize::MAX, UndrawnColumns::StoreBlanks, &mut blue);
+        assert!(row.dirty);
         assert_eq!(shape(&row, 6), "BBBB__");
         assert_eq!(row.cells().len(), 4);
     }
@@ -4908,11 +4909,11 @@ mod change_tags_tests {
     #[test]
     fn a_range_that_changes_nothing_leaves_the_row_clean() {
         let mut row = row_with("abc", 10);
-        assert!(!row.change_tags(0..=9, UndrawnColumns::Skip, &mut |_| false));
+        row.change_tags(0..=9, UndrawnColumns::Skip, &mut |_| false);
         assert!(!row.dirty);
         let mut empty = Row::new(10);
         empty.mark_clean();
-        assert!(!empty.change_tags(0..=9, UndrawnColumns::Skip, &mut blue));
+        empty.change_tags(0..=9, UndrawnColumns::Skip, &mut blue);
         assert!(!empty.dirty);
         assert_eq!(empty.cells(), &[] as &[Cell]);
     }
@@ -4920,21 +4921,24 @@ mod change_tags_tests {
     #[test]
     fn a_range_starting_past_the_row_changes_nothing() {
         let mut row = row_with("abc", 4);
-        assert!(!row.change_tags(4..=9, UndrawnColumns::StoreBlanks, &mut blue));
+        row.change_tags(4..=9, UndrawnColumns::StoreBlanks, &mut blue);
+        assert!(!row.dirty);
         assert_eq!(shape(&row, 4), "..._");
     }
 
     #[test]
     fn a_wide_head_in_the_range_takes_its_continuation_along() {
         let mut row = row_with("a中b", 10);
-        assert!(row.change_tags(1..=1, UndrawnColumns::Skip, &mut blue));
+        row.change_tags(1..=1, UndrawnColumns::Skip, &mut blue);
+        assert!(row.dirty);
         assert_eq!(shape(&row, 5), ".BB._");
     }
 
     #[test]
     fn a_continuation_alone_in_the_range_changes_nothing() {
         let mut row = row_with("a中b", 10);
-        assert!(!row.change_tags(2..=2, UndrawnColumns::Skip, &mut blue));
+        row.change_tags(2..=2, UndrawnColumns::Skip, &mut blue);
+        assert!(!row.dirty);
         assert_eq!(shape(&row, 5), "...._");
     }
 
@@ -4949,7 +4953,7 @@ mod change_tags_tests {
                 Cell::wide_continuation(),
             ],
         );
-        assert!(row.change_tags(0..=1, UndrawnColumns::Skip, &mut blue));
+        row.change_tags(0..=1, UndrawnColumns::Skip, &mut blue);
         assert!(is_blue(&row.cells()[0]));
         assert!(!is_blue(&row.cells()[1]));
     }
@@ -4982,14 +4986,14 @@ mod change_tags_tests {
     #[test]
     fn a_block_changes_whole_when_its_leftmost_cell_is_in_the_range() {
         let mut row = block_row(3);
-        assert!(row.change_tags(2..=2, UndrawnColumns::Skip, &mut blue));
+        row.change_tags(2..=2, UndrawnColumns::Skip, &mut blue);
         assert_eq!(shape(&row, 6), "..BBB.");
     }
 
     #[test]
     fn a_block_does_not_change_when_only_its_other_cells_are_in_the_range() {
         let mut row = block_row(3);
-        assert!(!row.change_tags(3..=4, UndrawnColumns::Skip, &mut blue));
+        row.change_tags(3..=4, UndrawnColumns::Skip, &mut blue);
         assert_eq!(shape(&row, 6), "......");
     }
 }

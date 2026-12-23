@@ -1475,7 +1475,8 @@ extension to every SGR.
   XTSAVE.
 - **DECRQSS `* x`.** `DCS 1 $ r 0 * x ST` (stream) or `DCS 1 $ r 2 * x ST` (rectangle), in the
   VT510's encoding. The setting is stored as an enum, which cannot tell 0 from 1 (both select the
-  stream), so after `CSI 1 * x` freminal reports 0 where xterm echoes 1.
+  stream), so freminal reports 0 for every value other than 2, where xterm echoes whatever value
+  it was sent (for example 1 or 3).
 - **DA1.** Feature 28 (rectangular editing) is not advertised: it means the whole VT420
   rectangle set (DECCRA, DECERA, DECFRA, DECSERA, DECRARA), of which freminal implements
   DECCARA and DECSACE only. kitty does not advertise it either.
@@ -1497,8 +1498,10 @@ Following xterm and the VT510, freminal differs from kitty here:
   encoding (xterm).
 - **Parameter cap.** kitty ignores a CSI with more than 256 parameters entirely; freminal reads
   the first 256 and applies them.
-- **Attributes.** freminal accepts every SGR, as kitty does; xterm and the VT510 accept only
-  bold, underline, blink, inverse, invisible and their resets.
+- **Attributes.** freminal accepts every SGR, as kitty does; the VT510 accepts only bold,
+  underline, blink, inverse and their resets, and xterm adds invisible (SGR 8 and 28).
+- **Multi-row stream with `Pl > Pr`.** kitty still runs it (the first row from `Pl` to the end,
+  the last row up to `Pr`); freminal changes nothing (xterm `validRect`, VT510).
 
 Known differences from xterm:
 
@@ -1506,7 +1509,16 @@ Known differences from xterm:
   offsets a default value through DECOM a second time.
 - The cap is 256 values where xterm keeps 30, and freminal does not fold later digits into the
   last kept value as xterm's parser does.
-- After `CSI 1 * x`, DECRQSS `* x` reports 0 where xterm echoes 1.
+- DECRQSS `* x` reports 0 for every value other than 2, where xterm echoes whatever value it was
+  sent (for example 1 or 3).
+- With no attribute (and for `CSI $ r` alone) xterm changes no attribute and only marks undrawn
+  cells as drawn in rectangle mode; freminal applies SGR 0 (VT510, kitty).
+- xterm's SGR 8 and 28 conceal and reveal text; they do nothing here, as for `CSI m`.
+- Rectangle mode stores default blanks from the row's current end up to the rectangle's right
+  edge, so blanks left of the rectangle on a short row also count as drawn; xterm marks only the
+  cells inside the rectangle.
+- On a double-width or double-height row the columns are storage columns, as in xterm's
+  `ScrnMarkRectangle`, not the visible half-width columns.
 - xterm's SGR 0 in DECCARA clears only bold, underline, blink, inverse and invisible and leaves
   colours; freminal's SGR 0 is `CSI m`'s, resetting colours too (keeping the hyperlink), as kitty.
 - A stored blank that came from padding (a write after a cursor jump) counts as drawn in stream

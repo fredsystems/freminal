@@ -29,11 +29,23 @@ The cursor, the current rendition and the text are unchanged. At most 256 parame
 later ones are dropped and the rest are still applied.
 
 Differences from xterm: xterm accepts only SGR 0, 1, 4, 5, 7, 8 and their resets, and its SGR 0
-clears only those, leaving colours; a default corner under origin mode is the corner of the scroll
-region, as in the VT510, where xterm offsets a default value twice; and digits past the parameter
-limit are dropped, where xterm folds them into its last value. Differences from kitty: kitty changes every cell
-in stream mode, ignores left and right margins, does not clamp to the bottom margin under origin mode,
-and ignores a sequence with more than 256 parameters entirely.
+clears only those, leaving colours. With no attribute, and for `CSI $ r` alone, xterm changes no
+attribute (it only marks cells not yet drawn as drawn when the extent is a rectangle), where
+freminal applies SGR 0, as the VT510 and kitty do. xterm's SGR 8 and 28 conceal and reveal text;
+they have no effect here, as for `CSI m`. A default corner under origin mode is the corner of the
+scroll region, as in the VT510, where xterm offsets a default value twice. Digits past the
+parameter limit are dropped, where xterm folds them into its last value. On a double-width or
+double-height row the columns are storage columns, as in xterm, not the visible half-width
+columns. In rectangle mode freminal stores blank cells from the row's current end up to the
+rectangle's right edge, so blanks left of the rectangle on a short row also count as drawn from
+then on; xterm marks only the cells inside the rectangle. Padding that text writes after a cursor
+jump counts as drawn too, where xterm counts it as not drawn.
+
+Differences from kitty: kitty changes every cell in stream mode, ignores left and right margins,
+does not clamp to the bottom margin under origin mode, and ignores a sequence with more than 256
+parameters entirely. When a multi-row stream has its left column right of its right column, kitty
+still runs it (the first row from the left column to the end, the last row up to the right column);
+freminal changes nothing, as xterm (`validRect`) and the VT510 do.
 """
 internal_notes = """
 Implemented in `freminal-terminal-emulator/src/ansi_components/csi_commands/deccara.rs` (parser;
@@ -46,7 +58,8 @@ result) over `Row::change_tags` in `row.rs` (`UndrawnColumns::{Skip, StoreBlanks
 stores default blanks only up to the rectangle's right edge on visible rows, so a row never grows
 past the screen width. A stored blank written as padding after a cursor jump counts as drawn, where
 xterm counts it as not drawn. The extent is the handler field `attribute_change_extent` (RIS resets
-it, DECSTR keeps it). Damage is row-bounded through the row epochs. DA1 does not advertise feature
+it, DECSTR keeps it). The VT510 says DECCARA is not affected by the page margins; clamping to
+the margins under DECOM follows xterm (`limitedParseRow` / `limitedParseCol`) instead. Damage is row-bounded through the row epochs. DA1 does not advertise feature
 28: it announces the whole VT420 rectangular set, of which only DECCARA and DECSACE exist.
 """
 

@@ -32,8 +32,12 @@ pub const MAX_DECCARA_PARAMS: usize = 256;
 /// mean SGR 0 (VT510, kitty), so `CSI $ r` resets the whole screen's
 /// rendition.
 ///
-/// A rectangle value that is not a number (a `:` sub-parameter, or a number
-/// too large for `usize`) rejects the whole sequence: [`TerminalOutput::Invalid`] is emitted and nothing changes.
+/// A rectangle value that is not a number (a `:` sub-parameter or any other
+/// non-digit) rejects the whole sequence: [`TerminalOutput::Invalid`] is
+/// emitted and nothing changes. A value of digits too large for `usize`
+/// is read as `usize::MAX`, which the buffer clamps to the screen's edge
+/// (VT510: a value past the page is the page edge; xterm clamps to 65535, then
+/// to the page).
 ///
 /// At most [`MAX_DECCARA_PARAMS`] values are read. The parameter bytes are cut
 /// just before the separator that would start the next value, so nothing
@@ -49,13 +53,18 @@ pub fn ansi_parser_inner_csi_finished_deccara(
     let mut corners = [None; 4];
     for corner in &mut corners {
         let raw = pieces.next().unwrap_or_default();
-        let Ok(value) = parse_param_as::<usize>(raw) else {
-            warn!(
-                "Invalid DECCARA command (CSI $ r); raw params: \"{}\"",
-                lossy_sequence_for_log_bounded(params)
-            );
-            output.push(TerminalOutput::Invalid);
-            return ParserOutcome::Finished;
+        let value = match parse_param_as::<usize>(raw) {
+            Ok(value) => value,
+            // Digits too large for `usize`: the screen's edge, after clamping.
+            Err(_) if is_digits(raw) => Some(usize::MAX),
+            Err(_) => {
+                warn!(
+                    "Invalid DECCARA command (CSI $ r); raw params: \"{}\"",
+                    lossy_sequence_for_log_bounded(params)
+                );
+                output.push(TerminalOutput::Invalid);
+                return ParserOutcome::Finished;
+            }
         };
         *corner = value.filter(|v| *v != 0);
     }
@@ -76,6 +85,11 @@ pub fn ansi_parser_inner_csi_finished_deccara(
     });
 
     ParserOutcome::Finished
+}
+
+/// Whether `raw` is one or more ASCII digits.
+fn is_digits(raw: &[u8]) -> bool {
+    !raw.is_empty() && raw.iter().all(u8::is_ascii_digit)
 }
 
 /// The SGR values of `rest`, in order. Only real attributes are kept: a value
@@ -242,14 +256,27 @@ mod tests {
 
     #[test]
     fn deccara_ignores_a_rectangle_value_that_is_not_a_number() {
-        for body in [
-            &b"1:2;1;5;5;1$r"[..],
-            b"1;1;5:5;1$r",
-            b"1;99999999999999999999;5;5;1$r",
-            b"99999999999999999999;1;5;5;1$r",
-        ] {
+        for body in [&b"1:2;1;5;5;1$r"[..], b"1;1;5:5;1$r", b"1;1;5;5:1;1$r"] {
             assert_eq!(parse(body), vec![TerminalOutput::Invalid], "body {body:?}");
         }
+    }
+
+    #[test]
+    fn deccara_clamps_a_rectangle_value_too_large_for_usize() {
+        assert_eq!(
+            parse(b"1;99999999999999999999;5;5;1$r"),
+            change(Some(1), Some(usize::MAX), Some(5), Some(5), vec![Sgr::Bold])
+        );
+        assert_eq!(
+            parse(b"99999999999999999999;1;5;5;1$r"),
+            change(Some(usize::MAX), Some(1), Some(5), Some(5), vec![Sgr::Bold])
+        );
+    }
+
+    #[test]
+    fn deccara_with_every_attribute_rejected_has_an_empty_list() {
+        let output = parse(b"1;1;2;2;99999999999999999999$r");
+        assert_eq!(attributes_of(&output), &[] as &[Sgr]);
     }
 
     #[test]

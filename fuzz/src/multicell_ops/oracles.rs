@@ -128,8 +128,8 @@ pub enum OracleFailure {
     AttributeChangeText { row: usize },
     /// An attribute change changed the tag of a cell outside its extent.
     AttributeChangeOutsideExtent { row: usize, column: usize },
-    /// An attribute change left the two halves of a wide glyph with different
-    /// tags.
+    /// An attribute change altered a wide glyph's continuation although its
+    /// head neither changed nor lay in the extent.
     AttributeChangeSplitGlyph { row: usize, column: usize },
     /// The scrollback extent disagrees with the retained rows: it must start
     /// at the first row's number and end at the first visible row's number,

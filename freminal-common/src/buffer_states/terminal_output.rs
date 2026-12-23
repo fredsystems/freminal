@@ -340,7 +340,10 @@ pub enum TerminalOutput {
     MultiCursor(MultiCursorCommand),
     /// DECCARA (`CSI Pt ; Pl ; Pb ; Pr ; Ps... $ r`): change the attributes of
     /// the cells in `area` by applying `attributes` (SGR values, in order)
-    /// to each. An empty list means SGR 0.
+    /// to each. The parser sends `[Reset]` when the sequence carries no
+    /// attribute values at all. An empty list (every value was rejected) changes
+    /// no attribute; the rectangle extent still stores default blanks where
+    /// nothing is drawn, as xterm still marks those cells drawn.
     ChangeAttributesInRectangle {
         area: RectangleParams,
         attributes: Vec<SelectGraphicRendition>,

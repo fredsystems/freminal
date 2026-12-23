@@ -73,10 +73,13 @@ const fn moves_rows(op: &Op) -> bool {
 fn apply_choice(choice: AttributeChoice, tag: &mut FormatTag) {
     match choice {
         AttributeChoice::Reset => {
-            // SGR 0 resets every field but keeps the hyperlink.
-            let url = tag.url.take();
-            *tag = FormatTag::default();
-            tag.url = url;
+            // SGR 0 resets every field but keeps the hyperlink and the span.
+            *tag = FormatTag {
+                start: tag.start,
+                end: tag.end,
+                url: tag.url.take(),
+                ..FormatTag::default()
+            };
         }
         AttributeChoice::Bold => tag.font_weight = FontWeight::Bold,
         AttributeChoice::Background(color) => tag.colors.set_background_color(color),

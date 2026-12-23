@@ -817,3 +817,99 @@ fn the_memo_gives_the_same_result_as_calling_the_change_for_every_cell() {
     // default, red, default, red: one call per run.
     assert_eq!(calls.get(), 4);
 }
+
+#[test]
+fn a_memo_hit_across_the_two_default_forms_keeps_each_cells_own_span() {
+    let mut buf = Buffer::new(WIDTH, HEIGHT).with_scrollback_limit(100);
+    let spanned = FormatTag {
+        start: 5,
+        end: 7,
+        ..FormatTag::default()
+    };
+    buf.set_format(spanned);
+    buf.insert_text(&text("01"));
+    buf.set_format(FormatTag::default());
+    buf.set_cursor_pos(Some(0), Some(0));
+
+    let calls = Counter::new(0usize);
+    buf.change_attributes(area(1, 1, 1, 4), Rectangle, &|tag| {
+        calls.set(calls.get() + 1);
+        blue(tag);
+    });
+
+    // The two written cells carry the span, the two stored blanks the default.
+    // Their renditions are equal, so the change ran once.
+    assert_eq!(calls.get(), 1);
+    let stored = buf.rows()[0].cells();
+    assert_eq!(stored.len(), 4);
+    for (index, cell) in stored.iter().enumerate() {
+        assert!(is_blue(cell), "cell {index}");
+        let expected = if index < 2 {
+            (5, 7)
+        } else {
+            (FormatTag::default().start, FormatTag::default().end)
+        };
+        assert_eq!((cell.tag().start, cell.tag().end), expected, "cell {index}");
+    }
+}
+
+#[test]
+fn a_change_that_alters_nothing_leaves_every_row_clean_across_memo_hits() {
+    let mut buf = Buffer::new(WIDTH, HEIGHT).with_scrollback_limit(100);
+    let red = FormatTag {
+        colors: StateColors::default().with_background_color(TerminalColor::Red),
+        ..FormatTag::default()
+    };
+    for y in 0..HEIGHT {
+        buf.set_cursor_pos(Some(0), Some(y));
+        buf.insert_text(&text("01234"));
+        buf.set_format(red.clone());
+        buf.insert_text(&text("56789"));
+        buf.set_format(FormatTag::default());
+    }
+    let _ = buf.visible_as_tchars_and_tags(0);
+    assert!(buf.rows().iter().all(|row| !row.dirty), "flatten cleans");
+
+    for extent in [Rectangle, Stream] {
+        buf.change_attributes(RectangleParams::default(), extent, &|_| {});
+        for (index, row) in buf.rows().iter().enumerate() {
+            assert!(!row.dirty, "row {index} stays clean ({extent:?})");
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Double-width rows
+// ---------------------------------------------------------------------------
+
+#[test]
+fn a_rectangle_over_a_double_width_row_stays_well_formed() {
+    use crate::row::LineWidth;
+
+    let mut buf = filled();
+    buf.set_cursor_pos(Some(0), Some(1));
+    buf.set_cursor_line_width(LineWidth::DoubleWidth);
+    buf.set_cursor_pos(Some(0), Some(0));
+
+    paint(&mut buf, RectangleParams::default(), Rectangle);
+
+    let start = buf.visible_window_start(0);
+    let row = &buf.rows()[start + 1];
+    assert!(row.cells().len() <= WIDTH, "no more than the width stored");
+    // The columns are storage columns: the visible half changes.
+    for col in 0..WIDTH / 2 {
+        assert!(is_blue(&row.cells()[col]), "visible column {col}");
+    }
+    assert_eq!(shapes(&buf)[1], "BBBBBBBBBB");
+
+    let (chars, tags, _, _) = buf.visible_as_tchars_and_tags(0);
+    assert_ne!(chars.len(), 0);
+    assert_ne!(tags.len(), 0);
+
+    for width in [6, 14, WIDTH] {
+        let _ = buf.set_size(width, HEIGHT, 0);
+        let (chars, tags, _, _) = buf.visible_as_tchars_and_tags(0);
+        assert_ne!(chars.len(), 0, "width {width}");
+        assert_ne!(tags.len(), 0, "width {width}");
+    }
+}

@@ -10,8 +10,8 @@ Supports `m` (SGR), `r` (DECSTBM), `SP q` (DECSCUSR), `" p` (DECSCL) and `* x` (
 unrecognized setting gets `DCS 0 $ r ST`. The SGR reply reports an indexed colour as
 `38;5;n` / `48;5;n` / `58;5;n` rather than converting it to RGB. The `* x` reply is
 `DCS 1 $ r 0 * x ST` for the stream and `DCS 1 $ r 2 * x ST` for the rectangle, in the VT510's
-encoding (xterm echoes the value it was sent, 1 after `CSI 1 * x`; kitty reports 1 for the
-rectangle).
+encoding (xterm echoes whatever value it was sent, for example 1 or 3, where freminal reports 0 for
+every value other than 2; kitty reports 1 for the rectangle).
 """
 internal_notes = """
 COVERAGE: "Supports `m` (SGR), `r` (DECSTBM), `SP q` (DECSCUSR); unknown → error response. The

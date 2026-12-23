@@ -84,6 +84,53 @@ fn a_background_over_a_rectangle_changes_only_its_cells() {
 }
 
 #[test]
+fn a_rectangle_value_too_large_for_usize_is_the_screen_edge() {
+    let (mut state, _rx) = filled_state();
+    state.handle_incoming_data(b"\x1b[2*x\x1b[1;1;2;99999999999999999999;44$r");
+
+    // The right edge is the last column; the rectangle stores blanks up to it.
+    assert_eq!(
+        shapes(&state),
+        [
+            "BBBBBBBBBBBBBBBBBBBB",
+            "BBBBBBBBBBBBBBBBBBBB",
+            "....................",
+            "....................",
+            "....................",
+        ]
+    );
+}
+
+#[test]
+fn a_colon_in_a_rectangle_value_changes_nothing() {
+    let (mut state, _rx) = filled_state();
+    state.handle_incoming_data(b"\x1b[2*x\x1b[1;1;2;5:5;44$r");
+    assert_eq!(shapes(&state), ["...................."; ROWS]);
+}
+
+#[test]
+fn a_deccara_whose_attributes_are_all_rejected_changes_no_tag() {
+    let (mut state, _rx) = filled_state();
+    state.handle_incoming_data(b"\x1b[2*x\x1b[2;2;3;4;44;1$r");
+    let before = shapes(&state);
+    let tags_before: Vec<_> = (0..ROWS)
+        .flat_map(|row| (0..COLS).map(move |col| (row, col)))
+        .map(|(row, col)| buffer(&state).rows()[row].resolve_cell(col).tag().clone())
+        .collect();
+    assert!(before.iter().any(|row| row.contains('B')));
+
+    // Every Pm value is too large for the SGR parser: no SGR, not SGR 0.
+    state.handle_incoming_data(b"\x1b[1;1;5;20;99999999999999999999$r");
+
+    let tags_after: Vec<_> = (0..ROWS)
+        .flat_map(|row| (0..COLS).map(move |col| (row, col)))
+        .map(|(row, col)| buffer(&state).rows()[row].resolve_cell(col).tag().clone())
+        .collect();
+    assert_eq!(tags_after, tags_before);
+    assert_eq!(shapes(&state), before);
+}
+
+#[test]
 fn a_background_over_a_stream_runs_across_the_rows() {
     let (mut state, _rx) = filled_state();
     // DECSACE was never sent: the default is the stream.

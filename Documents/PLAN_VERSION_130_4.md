@@ -875,6 +875,28 @@ win every disagreement with kitty; each kitty difference is listed as a known di
 - **Handler.** A `attribute_change_extent` field (reset table: RIS only), the DECRQSS arm, and
   a DECCARA attribute function that is `apply_sgr` except that SGR 0 keeps `url`.
 - **Damage.** Row-bounded through the existing row epochs (BOUNDABLE-NOW; no new trigger).
+- **Work per input byte (`freminal-trust-boundary`, orchestrator request in 143.7).** The
+  adversarial review measured 16.6 ms for one 256-value DECCARA (`1;22` alternating) on a
+  300×100 screen with a distinct tag in every cell. Compared with callgrind Ir (release build,
+  `TerminalState::handle_incoming_data` on that screen, the operation only; CPU pressure ruled
+  out timed runs, 2026-12-22):
+
+  | Operation                           | Bytes   | Ir          | Ir per byte |
+  | ----------------------------------- | ------- | ----------- | ----------- |
+  | DECALN (`ESC # 8`)                  | 3       | 3,000,170   | 1,000,057   |
+  | DECCARA rectangle, one attribute    | 23      | 6,346,258   | 275,924     |
+  | DECCARA rectangle, 252 `1;22`       | 650     | 146,702,129 | 225,696     |
+  | ED 2 with a background (`44m 2J`)   | 9       | 837,324     | 93,036      |
+  | DECCARA rectangle, bench mix (256)  | 739     | 52,917,245  | 71,607      |
+  | Text plus SGR per cell, full screen | 347,104 | 138,001,189 | 398         |
+
+  DECCARA's worst cost per byte is 2.4× ED 2 and a quarter of DECALN, so it is within the
+  order of magnitude of the whole-screen operations a program can already send, and not a new
+  worst case: a stream of DECALNs costs more per byte. The per-cell walk dominates, not the
+  parameter count (the one-attribute form costs more per byte than the 256-value one).
+  Writing the same effect as text is ~570× cheaper per byte, as any plain write is. No change
+  made; deduplicating the attribute list up front stays an option if a cheaper DECCARA is
+  wanted later.
 
 ### Subtasks (Task 143)
 
@@ -975,6 +997,17 @@ echoes 1.
   R143.6, R143.8) and its roadmap row; `docs/kitty-protocols.md`; a `changelog.d/` fragment.
 
 #### 143.7 — Reviews and gates
+
+**Done (2026-12-22).** Spec-conformance and adversarial reviews; no blocking finding. Fixed:
+an overflowing rectangle value is clamped to the screen (was `Invalid`); the empty-attribute
+doc (no change, rectangle still stores blanks, as xterm); a test that a no-op change leaves
+rows clean; the memo keys on the rendition, not the span (exhaustive destructure);
+`Row::change_tags` returns nothing; a double-width-row test (storage columns, as xterm); the
+fuzz oracle's wide-glyph rule (a continuation may change when its head changed or its head is
+in the extent), block, and DECOM column checks, and the driver's Reset; `bench_handle_deccara/
+max_params_mixed_tags`; docs (absent `Pm`, SGR 8/28, kitty's multi-row `Pl > Pr`, stored blanks
+left of the rectangle, DECRQSS echo, the user example, margin citation). Work per input byte
+recorded under Design. Gates all pass, `nix build .#freminal`, `fuzz-replay`.
 
 - A spec-conformance review and an adversarial review; every finding fixed or numbered.
 - The full gate list.
