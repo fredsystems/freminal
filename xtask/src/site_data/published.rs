@@ -117,7 +117,11 @@ mod tests {
                         description: "Large.".to_owned(),
                     }],
                     deprecated: false,
+                    settings: Vec::new(),
+                    home_manager: None,
+                    since: "0.1.0".to_owned(),
                 }],
+                home_manager: None,
             }],
         }
     }

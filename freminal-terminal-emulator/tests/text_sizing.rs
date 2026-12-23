@@ -1980,14 +1980,35 @@ fn su_in_a_partial_region_erases_a_block_crossing_its_bottom_edge() {
 }
 
 #[test]
-fn su_in_a_partial_region_erases_a_block_it_would_scroll_partly_out() {
-    let mut state = with_tall_block_at(1, 9, "\x1b[1;4r");
+fn su_in_a_region_below_the_first_row_erases_a_block_it_would_scroll_partly_out() {
+    // The lines that leave the top of such a region are discarded, so a block
+    // that reaches them is erased whole.
+    let mut state = with_tall_block_at(2, 9, "\x1b[2;5r");
     feed(&mut state, "\x1b[S");
     assert_eq!(
         screen_block_cells(&state),
         0,
         "one row would leave, one stay"
     );
+}
+
+#[test]
+fn su_in_a_top_anchored_region_keeps_a_block_whole_with_its_top_row_in_the_scrollback() {
+    // The region's top margin is the first row, so the line that leaves goes
+    // into the scrollback and the block is not torn.
+    let mut state = with_tall_block_at(1, 9, "\x1b[1;4r");
+    feed(&mut state, "\x1b[S");
+    assert_eq!(
+        block_cells_scrolled_back(&state, 1, 0),
+        2,
+        "the block's top row is the newest scrollback line"
+    );
+    assert_eq!(
+        block_cell_count(&state, 0),
+        2,
+        "its lower row is on the first screen row"
+    );
+    assert_eq!(block_cell_count(&state, 1), 0);
 }
 
 #[test]
@@ -2021,7 +2042,23 @@ fn a_wrap_at_the_bottom_of_a_partial_region_erases_a_block_crossing_its_edge() {
 }
 
 #[test]
-fn a_block_drawn_at_the_bottom_of_a_partial_region_scrolls_only_that_region() {
+fn a_block_drawn_at_the_bottom_of_a_region_below_the_first_row_scrolls_out_the_older_block() {
+    let (mut state, _rx) = make_state(20, 6);
+    feed(&mut state, "\x1b[2;5r\x1b[2;1H");
+    feed(&mut state, &osc66("s=2", "a"));
+    feed(&mut state, "\x1b[5;9H");
+    feed(&mut state, &osc66("s=2", "b"));
+    assert_eq!(block_cell_count(&state, 3), 2, "the new block's top row");
+    assert_eq!(block_cell_count(&state, 4), 2);
+    assert_eq!(
+        block_cell_count(&state, 1) + block_cell_count(&state, 2),
+        0,
+        "the older block was torn by the discarded line and erased"
+    );
+}
+
+#[test]
+fn a_block_drawn_at_the_bottom_of_a_top_anchored_region_saves_the_older_block_whole() {
     let (mut state, _rx) = make_state(20, 6);
     feed(&mut state, "\x1b[1;4r\x1b[1;1H");
     feed(&mut state, &osc66("s=2", "a"));
@@ -2030,9 +2067,14 @@ fn a_block_drawn_at_the_bottom_of_a_partial_region_scrolls_only_that_region() {
     assert_eq!(block_cell_count(&state, 2), 2, "the new block's top row");
     assert_eq!(block_cell_count(&state, 3), 2);
     assert_eq!(
+        block_cells_scrolled_back(&state, 1, 0),
+        2,
+        "the older block's top row is in the scrollback"
+    );
+    assert_eq!(
         block_cell_count(&state, 0),
-        0,
-        "the older block scrolled out"
+        2,
+        "its lower row is on the first screen row"
     );
 }
 

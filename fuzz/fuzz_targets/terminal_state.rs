@@ -105,9 +105,22 @@
 //! markers. The legacy path checks them too: the check only reads the
 //! snapshot, so it changes nothing that path does.
 //!
-//! Invariants asserted: every reply passes `check_reply_bytes`, every
-//! snapshot's command blocks pass `check_command_blocks`, and the target does
-//! not panic, hang or run out of memory.
+//! Every reply whose body starts with `21;` (kitty colour control, OSC 21; 7-
+//! or 8-bit framing) also passes `freminal_fuzz::color_control::
+//! check_color_control_reply`: printable ASCII only, and every field after
+//! `21` is `key=value` with a slot name, a decimal palette index (leading zeros allowed) or
+//! `unknown` as the key, and an empty value, an `rgb:rr/gg/bb` colour or
+//! (for `unknown`) a non-empty unpadded base64 string as the value, and the
+//! body is no longer than any sequence within the OSC 21 cap can draw. Every
+//! colour-stack report (`CSI ? used ; last # Q`, 7- or 8-bit) also passes
+//! `check_color_stack_report`: `used <= last <= COLOR_STACK_DEPTH`. Both
+//! oracles read the reply only. The legacy path checks them too.
+//!
+//! Invariants asserted: every reply passes `check_reply_bytes`, every OSC 21
+//! reply passes `check_color_control_reply`, every colour-stack report passes
+//! `check_color_stack_report`, every snapshot's command blocks pass
+//! `check_command_blocks`, and the target does not panic, hang or run out of
+//! memory.
 
 #![no_main]
 
@@ -119,6 +132,10 @@ use freminal_common::host_capabilities::{
     Osc99IconSupport, Osc99SoundNames, Osc99Support, Osc99UrgencySupport, PrimarySelection,
 };
 use freminal_common::pty_write::PtyWrite;
+use freminal_fuzz::color_control::{
+    check_color_control_reply, check_color_stack_report, is_color_control_reply,
+    is_color_stack_report,
+};
 use freminal_fuzz::command_blocks::check_command_blocks;
 use freminal_fuzz::{
     check_reply_bytes, grid_size, legacy_grid_size, snapshot_spacing, split_chunks,
@@ -198,6 +215,20 @@ fn check_replies(writes: impl Iterator<Item = PtyWrite>) {
                 Ok(()),
                 "reply violates the reply rules: {reply:?}"
             );
+            if is_color_control_reply(&reply) {
+                assert_eq!(
+                    check_color_control_reply(&reply),
+                    Ok(()),
+                    "OSC 21 reply violates its format: {reply:?}"
+                );
+            }
+            if is_color_stack_report(&reply) {
+                assert_eq!(
+                    check_color_stack_report(&reply),
+                    Ok(()),
+                    "colour-stack report violates its format: {reply:?}"
+                );
+            }
         }
     }
 }
