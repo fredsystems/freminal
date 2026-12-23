@@ -1113,6 +1113,9 @@ share one loop (clippy `too_many_lines`).
 
 #### 225.1 — Types and the alpha parser (freminal-common)
 
+**Done (2026-12-22).** As specified. A NaN opacity follows the window, and a zero opacity is
+stored as `+0.0` so a reply never prints `-0.0000`.
+
 - **Scope:** a new `freminal-common/src/colors/transparent.rs`, `colors/mod.rs`, `colors/spec.rs`.
 - **What:**
   - `TransparentColorIndex` (1–7), `TransparentOpacity { Window, Fixed(f32) }` (`Fixed` in
