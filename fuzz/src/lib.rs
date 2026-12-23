@@ -11,6 +11,7 @@ pub mod file_transfer_session;
 pub mod frec_blocks;
 pub mod host_media;
 pub mod kitty_clipboard_session;
+mod log_spellings;
 pub mod multicell_ops;
 pub mod string_caps;
 #[cfg(test)]

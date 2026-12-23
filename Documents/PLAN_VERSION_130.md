@@ -75,7 +75,7 @@ re-decomposed at activation.
 | 141 | Misc Protocol Extensions                    | v0.13.3   | M     | Complete    | 128, 131                           |
 | 142 | Unscroll (`CSI Ps + T`)                     | v0.13.4   | M     | Complete    | 128                                |
 | 143 | DECCARA / DECSACE                           | v0.13.4   | M     | Complete    | 128, 140                           |
-| 144 | Color Control (OSC 21) & Colour Stack       | v0.13.4   | L     | In progress | 128, 129, 130, 132                 |
+| 144 | Color Control (OSC 21) & Colour Stack       | v0.13.4   | L     | Complete    | 128, 129, 130, 132                 |
 | 145 | Kitty Shell-Integration Compatibility       | v0.13.4   | M     | Complete    | 129; R145.1, R145.2 ruled          |
 | 160 | Freminal-Owned Clipboard                    | v0.13.2   | L     | Complete    | 156                                |
 | 161 | PRIMARY Selection                           | v0.13.2   | M     | Complete    | 160                                |
@@ -124,6 +124,7 @@ re-decomposed at activation.
 | 219 | Bash Reads the System Startup Files         | v0.13.4   | M     | Stub        | 218; Lane E, after 181             |
 | 220 | Line-Size Controls With L/R Margins         | v0.13.4   | M     | Stub        | 194; Lane A after 193              |
 | 221 | Triple-Click Selects the Logical Line       | v0.13.4   | M     | Stub        | 203; Lane D, after 203             |
+| 241 | Clipboard Fuzz Oracle False Positive        | v0.13.4   | S     | In progress | 195; Lane F                        |
 | 225 | Transparent Background Colours              | v0.13.4   | M     | Stub        | 144; Lane C, after 144             |
 | 234 | Finish Recordings on Fatal Exits            | v0.13.4   | S     | Stub        | 210                                |
 | 242 | Typos Gate Clean on main                    | v0.13.4   | S     | Complete    | None; Lane F                       |
