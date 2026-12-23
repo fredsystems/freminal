@@ -216,7 +216,7 @@ achievable and verifiable.
 | Misc protocol extensions                | v0.13.3   | 141                                                   | Filled in; conformant (three sections, see below)     |
 | Unscroll (`CSI Ps + T`)                 | v0.13.2   | 142                                                   | Not covered                                           |
 | DECCARA / DECSACE                       | v0.13.2   | 143                                                   | Not covered                                           |
-| Color control (OSC 21) and colour stack | v0.13.4   | 144                                                   | Filled in; conformant except transparent colors       |
+| Color control (OSC 21) and colour stack | v0.13.4   | 144                                                   | Filled in; conformant                                 |
 | Shell integration compatibility         | v0.13.2   | 145                                                   | Not covered                                           |
 | File transfer over TTY (OSC 5113)       | v0.13.3   | 102                                                   | Filled in; conformant, with the differences listed    |
 | Text sizing (OSC 66)                    | v0.13.3   | 104                                                   | Filled in; visual check passed (2026-12-21)           |
@@ -2281,11 +2281,12 @@ The placement model as built:
   moving, resizing, clipping or deleting a placement repaints exactly the old and
   new rows. Images in the snapshot are shared `Arc<InlineImage>` values, so a
   snapshot keeps the exact image it was built from without copying its frames.
-- **Opacity.** Below full window opacity, only cells whose effective background
-  is the pane's default background are translucent; every other background is
-  opaque, under DECSCNM and under an OSC 11 override too (kitty's rule;
-  `transparent_background_colors` is not drawn yet; see "Color control (OSC 21)
-  and the colour stack"). See `DESIGN_DECISIONS.md`, "Why instanced rendering".
+- **Opacity.** Below full window opacity, cells whose effective background is
+  the pane's default background are translucent, and so are cells whose
+  background is exactly a listed `transparent_background_colors` colour (at that
+  colour's opacity; see "Color control (OSC 21) and the colour stack"); every
+  other background is opaque, under DECSCNM and under an OSC 11 override too.
+  See `DESIGN_DECISIONS.md`, "Why instanced rendering".
 - **Where it is implemented.** The key and reply types and the feature-query
   reply are in `freminal-common/src/buffer_states/kitty_graphics.rs`
   (`KittyControlData`, `KittyGraphicsError`, `KittyResponseId`,
@@ -2452,11 +2453,12 @@ Placement model:
   is always drawn below text and ignores a virtual placement's crop and offset. The
   reply is a function of the action, not of the combination of keys sent, so it
   stays a table.
-- **Opacity: below full window opacity only default-background cells are
-  translucent.** Every other background is opaque, under DECSCNM and under an
-  OSC 11 override too. This is kitty's rule; kitty's
-  `transparent_background_colors` list (settable by OSC 21) is not drawn: see
-  "Color control (OSC 21) and the colour stack" for the keys, which answer as unknown.
+- **Opacity: below full window opacity only default-background cells and cells
+  matching a listed `transparent_background_colors` colour are translucent.**
+  Every other background is opaque, under DECSCNM and under an OSC 11 override
+  too. This is kitty's rule; the list is settable by OSC 21 and by the
+  `[ui] transparent_background_colors` option: see "Color control (OSC 21) and
+  the colour stack".
 - **Sixel and iTerm2 images live in the placement store under per-protocol
   policies.** Text or an erase touching any cell of one deletes the whole placement
   and frees its data; `IL` and `DL` move one that lies wholly inside the shifted
@@ -3838,8 +3840,9 @@ value that does not parse as a color drops only its own field.
 | `key=` (empty value) | Make the key dynamic (see "Dynamic values")                          |
 | `?`                  | Query the key                                                        |
 
-A trailing `@alpha` on a color spec is accepted and discarded: it has meaning only for the
-`transparent_background_colorN` keys, which freminal does not draw yet.
+A trailing `@alpha` on a color spec is accepted on every key and has meaning only for the
+`transparent_background_colorN` keys (see "Transparent background colors"); on any other
+key it is discarded.
 
 ### Keys
 
@@ -3853,7 +3856,7 @@ A trailing `@alpha` on a color spec is accepted and discarded: it has meaning on
 | `cursor`                           | The block cursor's color                      | The color of the text under the cursor |
 | `cursor_text`                      | The color of the text under the cursor        | The cell's background                  |
 | `visual_bell`                      | The color of the visual-bell flash            | The usual flash (same as the default)  |
-| `transparent_background_color1..7` | A color drawn at its own opacity              | Not supported: answered as unknown     |
+| `transparent_background_color1..7` | A color drawn at its own opacity              | Unsets the slot (differs from kitty)   |
 
 A palette key is a decimal of at most three significant digits, and may carry leading
 zeros (`007` is entry 7). Any other key, including kitty's own `url_color`, the scrollbar
@@ -3952,11 +3955,10 @@ screens keeps its saved colors), ten entries deep.
    dynamic is not allowed.
 2. **kitty-only keys answer `unknown=`.** `url_color`, the scrollbar colors and the tab-bar
    colors are not in the specification.
-3. **`transparent_background_color1..7` are answered as unknown and not drawn.** Drawing a
-   color at its own opacity, including below the window's opacity, needs a blend mode the
-   renderer does not have yet. The spec table says 1..7, and kitty master accepts the
-   same seven. Because nothing draws them, freminal does not store them, and the stack
-   does not save them.
+3. **`transparent_background_colorN=` (empty) unsets the slot.** kitty ignores an empty
+   value. Freminal clears the slot instead, which also hides a colour configured in
+   `[ui] transparent_background_colors`; a bare key restores the configured colour.
+   See "Transparent background colors" below.
 4. **OSC 12 on a dynamic cursor** answers the color shown on the cursor cell, and OSC 17
    or OSC 19 on a dynamic selection answers the theme color. xterm's reply format has no
    empty form. kitty answers black in both cases.
@@ -4001,7 +4003,7 @@ integer arithmetic (`rgb:0ff/0/0` is `10/00/00`; `f` and `ff` are both full inte
 0 to 1; `inf`, `nan`, hexadecimal floats and an empty channel are rejected. The colour name
 `debianred` is `215/7/81`. These apply to OSC 4 and OSC 10 to 19 as well.
 
-### freminal current-state: color control — conformant except transparent colors (Task 144, v0.13.4)
+### freminal current-state: color control — conformant (Task 144, v0.13.4)
 
 - **Parsing** (`freminal-terminal-emulator/src/ansi_components/osc_color_control.rs`,
   `freminal-common/src/buffer_states/osc_color_control.rs`): the field split, the key and
@@ -4027,9 +4029,38 @@ integer arithmetic (`rgb:0ff/0/0` is `10/00/00`; `f` and `ff` are both full inte
   a stack-depth oracle (`fuzz/src/color_control.rs`).
 - **Capabilities:** no terminfo or XTGETTCAP capability describes OSC 21 or the stack, and DA1
   does not change.
-- **Not yet done:** drawing `transparent_background_color1..7` (the question of replacing
-  rather than blending over the theme fill under a translucent window is left to a later
-  task).
+- **Transparent background colors:** see the next subsection.
+
+### Transparent background colors
+
+The seven keys `transparent_background_color1..7` name colours drawn at their own opacity.
+The set is also configured by `[ui] transparent_background_colors` (an array of
+`color@opacity`, at most 7; a later duplicate colour replaces the earlier entry; an invalid
+entry is skipped with a warning).
+
+- **Set:** `key=colour[@alpha]`. The alpha is clamped to -1..1; a negative, absent or
+  non-numeric alpha means "follow `background_opacity`".
+- **Query:** `key=?` answers empty while the slot is unset, otherwise
+  `rgb:rr/gg/bb@x.xxxx`; a window-following opacity is reported at the current
+  `background_opacity`.
+- **Unset and reset:** `key=` unsets the slot (hiding a configured colour); a bare `key`
+  resets it to the configured colour. An index that is not a single digit 1 to 7 is
+  answered as unknown.
+- **Stack and resets:** the colour stack saves and restores the slots; RIS clears them,
+  DECSTR keeps them.
+- **Drawing:** a cell whose effective background RGB matches a listed colour is drawn at
+  that colour's opacity, only while `background_opacity` is below 1 (at 1 everything is
+  opaque). A colour listed twice multiplies its opacities. Reverse-video (SGR 7) cells stay
+  opaque; faint cells are drawn at half the listed opacity. With a background image (or an
+  image placed below the background) listed cells blend over it; without one they show
+  exactly their opacity.
+- **Listed default background:** the whole pane background takes the listed opacity alone.
+  kitty also multiplies it by the window opacity (a deliberate difference).
+- **Panes that changed their background:** below full opacity, a pane whose background was
+  changed by OSC 11 or DECSCNM shows exactly that colour at the configured opacity; the
+  theme background no longer shows through.
+- **Differences from kitty:** an empty value unsets the slot (kitty ignores it), and a listed
+  default background uses the listed opacity alone.
 
 ---
 

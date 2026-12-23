@@ -1,17 +1,19 @@
 family = "osc"
 name = "Kitty Color Control"
 syntax = "OSC 21 ; key = value ; … ST"
-status = "partial"
-summary = "Sets, resets and queries named colors and palette entries in one sequence; the transparent background colors are not supported yet."
+status = "done"
+summary = "Sets, resets and queries named colors and palette entries in one sequence, including the transparent background colors."
 concepts = ["osc-parsing"]
 description = '''
 Kitty's color-control protocol: one sequence carries any number of
 `key=value` fields, applied in order. A key is a palette index from 0 to 255
 or one of `foreground`, `background`, `selection_background`,
-`selection_foreground`, `cursor`, `cursor_text` and `visual_bell`.
+`selection_foreground`, `cursor`, `cursor_text`, `visual_bell` and
+`transparent_background_color1` to `transparent_background_color7`.
 
 - `key=<color>` sets the color. Any color spec the other color sequences take
-  works, and a trailing `@alpha` is accepted and ignored.
+  works. A trailing `@alpha` is accepted on every key and has an effect only on
+  the transparent background keys (see below).
 - A bare `key`, with no `=`, restores the default.
 - An empty `key=` makes the slot dynamic. It is ignored for `foreground`,
   `background` and palette entries, which have no dynamic form.
@@ -35,12 +37,27 @@ as it is.
 
 A sequence that holds at least one query or unknown key gets one reply,
 `OSC 21 ; key=value ; … ST`, with the fields in request order. Colors are
-reported as 8-bit `rgb:rr/gg/bb`. A slot with no single color (dynamic, or
+reported as 8-bit `rgb:rr/gg/bb`; a transparent background color that has its
+own opacity is reported as `rgb:rr/gg/bb@x.xxxx`. A slot with no single color (dynamic, or
 `cursor_text` and `visual_bell` at their defaults) is reported as `key=` with
 nothing after it. A key freminal does not know is reported as
 `unknown=<name in unpadded base64>`, never echoed back as typed. That includes
-`transparent_background_color1` to `transparent_background_color7`, which
-freminal does not support yet, and kitty's own window-chrome keys.
+kitty's own window-chrome keys and a transparent key whose index is not a single
+digit from 1 to 7.
+
+The transparent background keys name up to seven colors that are drawn at their
+own opacity. `key=colour@alpha` sets one; an alpha is clamped to the range -1 to
+1, and a negative, absent or non-numeric alpha makes the color follow
+`background_opacity`. `key=?` answers an empty value while the slot is unset.
+Unlike kitty, `key=` with an empty value unsets the slot, which also hides a
+configured color, and a bare `key` restores the configured color. A cell whose
+background is exactly a listed color is drawn at that color's opacity, but only
+while `background_opacity` is below 1. A color listed twice multiplies its
+opacities, reverse-video cells stay opaque, and faint cells are drawn at half
+the listed opacity. If the listed color is the default background, the whole
+pane background uses the listed opacity alone, where kitty also multiplies it by
+the window opacity. The color stack saves and restores the slots; a full reset
+clears them and a soft reset keeps them.
 
 A sequence is limited to 16 KiB and 512 fields; the rest is dropped. A request
 that carries neither a query nor an unknown key sends no reply. The colors
@@ -51,10 +68,11 @@ Parsing: `ansi_components/osc_color_control.rs` (field split, key and value
 parse, `MAX_COLOR_CONTROL_FIELDS`), producing `AnsiOscType::ColorControl`
 (`freminal-common/src/buffer_states/osc_color_control.rs`; a palette key keeps
 its count of leading zeros in `PaletteKey` so the reply can echo it); the 16 KiB cap is
-`OscLimit::ColorControl`. `transparent_background_colorN` parses as an unknown
-key until the opacity rendering exists. A palette key set to the empty value is
+`OscLimit::ColorControl`. `transparent_background_colorN` parses to a
+transparent-background item whose `@alpha` is clamped and stored beside the
+colour. A palette key set to the empty value is
 dropped by the parser (kitty resets 0-15 and stores a null for 16-255). The
-alpha suffix goes through `parse_color_spec_ignoring_alpha`; the shared
+alpha suffix goes through `parse_color_spec_ignoring_alpha` for every other key; the shared
 `parse_color_spec` still rejects `@` for OSC 4 and 10-19.
 
 Handling: `terminal_handler/color_control.rs` (`handle_osc_color_control`,
@@ -76,7 +94,9 @@ Cursor-text recolour conditions are `main_cursor_text_recolour` in
 `freminal/src/gui/terminal/frame_dirty.rs`. A dynamic `visual_bell` is the same
 as the default (`bell_overlay_color`).
 
-Differences from kitty: the empty palette value is ignored; a dynamic
+Differences from kitty: `transparent_background_colorN=` (empty) unsets the
+slot where kitty ignores it; a listed default background uses the listed opacity
+alone where kitty multiplies it by the window opacity; the empty palette value is ignored; a dynamic
 `visual_bell` keeps the usual flash where kitty chooses a colour from the
 screen colours; `url_color`,
 scrollbar and tab-bar keys answer `unknown=`; OSC 12 on a dynamic cursor
@@ -89,7 +109,3 @@ applicable". Full list in `Documents/KITTY_PROTOCOL_REFERENCE.md`.
 [[reference]]
 source = "kitty-color-stack"
 anchor = "setting-and-querying-colors"
-
-[gap]
-importance = "low"
-planned = "v0.13.4"

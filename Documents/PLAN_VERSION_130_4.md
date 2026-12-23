@@ -1241,6 +1241,12 @@ Seeds for the transparent keys in `ansi_parser`, `terminal_state` (reply oracle 
 
 #### 225.8 — Docs and changelog
 
+**Done (2026-12-22).** Three fragments (two `added`, one `fixed` for R225.10), the unreleased
+`kitty-color-control` fragment's "not supported yet" sentence removed, `osc-21.toml` to `done`
+(COVERAGE/GAPS regenerated), `KITTY_PROTOCOL_REFERENCE.md`, `DESIGN_DECISIONS.md`,
+`docs/kitty-protocols.md`. `fuzz/README.md`'s target table re-aligned (MD060 after 225.7's edit;
+the hook disables MD060, `lint-markdown` does not).
+
 `osc-21.toml` (to `done` but for 225.6 if held), `KITTY_PROTOCOL_REFERENCE.md`, `DESIGN_DECISIONS.md`
 ("Why instanced rendering", "OSC 11 draws a pane base fill"), `docs/kitty-protocols.md`, a
 changelog fragment. The fragment carries a separate `fixed` line for R225.10: a translucent pane
@@ -1258,7 +1264,17 @@ A spec-conformance review and an adversarial review; every finding fixed or a `2
 
 ### Cleanup entries (Task 225)
 
-None yet.
+- **225.C1 — `freminal-bench-table` lacks the new IDs.** Surface: the skill's catalog (agents may
+  not edit skills). Impact: a later change to the listed-colour path would not be pointed at its
+  bench. Fix: add rows naming `instanced_bg_indexed/build_bg_instances_transparent_colours`
+  (`freminal/benches/render_loop_bench.rs`; the listed-colour instance path, gate on) and
+  `bench_parse_osc_heavy/transparent_colours` (`freminal-terminal-emulator/benches/buffer_benches.rs`;
+  OSC 21 transparent keys, parser only). Proposed text: "Transparent background colours (OSC 21
+  `transparent_background_colorN`, `[ui] transparent_background_colors`): `render_loop_bench`
+  `instanced_bg_indexed/build_bg_instances_transparent_colours/{80x24,200x50}`; parser:
+  `buffer_benches` `bench_parse_osc_heavy/transparent_colours`." Verification: the skill names
+  both IDs. Scheduled: the orchestrator applies it when merging Task 225 (skill edits are the
+  maintainer's/orchestrator's).
 
 ## Task 145 — Kitty Shell-Integration Compatibility (activated 2026-12-21, v0.13.4)
 

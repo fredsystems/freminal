@@ -1,0 +1,7 @@
+kind = "fixed"
+area = "rendering"
+summary = "Below full opacity, a pane whose background was changed by OSC 11 or reverse video now shows that color at the configured opacity."
+details = """
+The theme background used to show through it, which made the pane look more opaque and slightly
+tinted.
+"""
