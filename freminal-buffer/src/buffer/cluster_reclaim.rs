@@ -12,7 +12,11 @@
 //! - a row of the active screen's [`RowStore`], as a `Live` cell or in a
 //!   `Compact` row's stored characters;
 //! - a compressed block of the active screen, which records the ids of its
-//!   rows (so a block is marked without decompressing it);
+//!   rows (so a block is marked without decompressing it). The record covers
+//!   the whole block: when some of its rows are evicted from the scrollback
+//!   the block stays stored, with its record unchanged, until its last row
+//!   goes, so the ids of the evicted rows stay alive that long. The excess is
+//!   bounded by the size of one block;
 //! - a row or compressed block of a parked screen, the primary while the
 //!   alternate is up and the alternate while the primary is up;
 //! - the caller's own holders outside the buffer (the emulator keeps the

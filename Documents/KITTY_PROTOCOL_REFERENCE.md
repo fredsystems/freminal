@@ -2883,7 +2883,8 @@ listed under "Documented differences from kitty (text cells)" below.
   screen or in scrollback holds are freed by a sweep on the PTY thread's idle tick
   under pressure, and after a refusal; an id is never reissued, and a stale id
   resolves to nothing. The table refuses new entries past either of two caps: 1 MiB
-  of cluster text, or 65,536 entries, counted over live entries. While the caps are
+  of cluster text, or 65,536 entries, counted over storage slots including retired
+  ones (a slot is retired only after about 8,000 reuses). While the caps are
   full of text still in use, every new long cluster in that pane is stored as
   U+FFFD, until a sweep frees room. The text cap alone would allow about 69,900 entries
   of the 15-byte minimum, so the entry cap binds for clusters of 15 or 16 bytes and

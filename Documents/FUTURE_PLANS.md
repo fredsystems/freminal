@@ -785,6 +785,26 @@ mode stores blanks out to the rectangle's right edge, so it makes this easier to
 **Verification:** the reproduction keeps its block through the narrowing. **Scope:** Small to
 medium (`freminal-buffer` reflow).
 
+### B.57 — Recover a Cluster Table Whose Slots Are All Retired
+
+**Severity: Low** | **Reference: Task 193 (ruling R193.7)**
+
+Each slot of a pane's cluster table can be reused 8,191 times; after that it is retired so a
+raw id is never issued twice. A hostile stream that interns and frees every slot repeatedly
+(about 8.6 GB of output) retires them all. From then on that pane shows long grapheme clusters
+as U+FFFD and refuses long text-sizing block text, through the ordinary refusal path. Nothing
+crashes or leaks, other panes are unaffected, and a new pane recovers. RIS does not, because it
+keeps the table.
+
+**Approach:** rebuild the table once no published view can name an old id. For example, when
+every slot is retired and no `ClusterTableView` but the table's own is alive (an `Arc` count
+check on the PTY thread), re-intern the live entries into a fresh table, rewrite the ids in
+rows and block summaries (decompressing blocks that hold clusters), and start generations
+again. Alternatively widen the generation by taking bits from the width field, if a layout
+change is cheaper. **Trigger:** a maintainer decision, or a report of a pane that stopped
+drawing long clusters. **Scope:** Medium (`freminal-common` cluster table, `freminal-buffer`
+id rewrite, fuzzing).
+
 ---
 
 ### A.2 — Split Panes

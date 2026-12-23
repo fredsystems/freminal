@@ -80,6 +80,11 @@ fn a_redrawing_clock_with_idle_ticks_keeps_the_table_small() {
     let mut sweeps = 0_usize;
     for tick in 1..=REDRAWS {
         state.handle_incoming_data(&clock_redraw(tick));
+        assert_eq!(
+            top_row_cell_text(&state, 0),
+            clock_text(tick),
+            "redraw {tick} was drawn"
+        );
         if state
             .handler
             .reclaim_clusters_if_due(ReclaimTrigger::IdleTick)
@@ -101,6 +106,11 @@ fn a_redrawing_clock_with_idle_ticks_keeps_the_table_small() {
 /// With no idle tick at all, the check at the end of each output call still
 /// recovers room once the table has refused an entry, so the last redraw is
 /// drawn.
+///
+/// One redraw in roughly 13,000 is refused by design: the table turns away the
+/// entry that finds it full, and that refusal is what triggers the backstop
+/// sweep at the end of the call. So the test checks the last redraw, not every
+/// one.
 #[test]
 fn a_redrawing_clock_without_idle_ticks_still_draws_its_last_text() {
     const REDRAWS: usize = 20_000;

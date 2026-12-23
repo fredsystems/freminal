@@ -2026,8 +2026,10 @@ Holders, by kind:
 - **Sweep: mark and free, on the PTY thread.**
   - The sweep runs in one call, with nothing else running, so a cell copy cannot move an id
     out of the scanned region.
-  - It marks every id in the roots above into a reusable 65,536-bit set (8 KiB), then frees
-    every occupied slot whose exact id is unmarked. Freeing removes the dedup map entry,
+  - It marks the slot of every id in the roots above into a reusable 65,536-bit set (8 KiB),
+    then frees every occupied slot that is unmarked. Marks are per slot, which is
+    conservative: a stale id in a root keeps its slot's current entry alive until the next
+    sweep. Freeing removes the dedup map entry,
     subtracts the slot's bytes from the budget it was counted in (cluster or block text),
     bumps the generation and puts the slot on a FIFO free list.
   - Interning takes a slot from the free list before it appends one. That is the cluster
@@ -2036,10 +2038,11 @@ Holders, by kind:
     it holds (`None` when it holds none, which is nearly every block). The sweep reads the
     summary and never decompresses. A block's rows cannot change while it is compressed:
     touching a block decompresses it and removes it.
-- **When the sweep runs (R193.2).** On the idle tick, after compaction and
-  compression, when the table is under pressure and has grown since the last sweep. A
-  per-batch backstop covers a flood that never lets the idle tick fire: a constant-time
-  check of a "refused since last sweep" mark after each PTY batch.
+- **When the sweep runs (R193.2, amended by R193.6).** On the idle tick, after compaction and
+  compression, when one budget is under pressure and has grown since the last sweep, or when
+  anything was refused since the last sweep. A per-call backstop covers a flood that never
+  lets the idle tick fire: a constant-time check of the refusal count against a backoff
+  threshold, after each `handle_incoming_data` call and after resumed deferred output.
 
 #### Rulings (Task 193)
 
@@ -2064,10 +2067,15 @@ Holders, by kind:
 - **R193.2 (orchestrator, 2026-12-22): pressure-triggered, with the post-batch backstop.** The
   backstop is a constant-time check per batch, never per cell, and it is covered by the
   write-path benchmarks (`bench_cluster_text`, `bench_flood_pipeline`).
-  - The trigger: at least half of any budget (entries, cluster bytes, block-text bytes) in
-    use, and growth since the last sweep of at least 1/16 of that budget, or a refusal since
-    the last sweep. The idle tick sweeps when that holds; the per-batch backstop sweeps only
-    when an intern was refused and something was interned or written since.
+  - The trigger, as amended by R193.6:
+    - **Pressure:** for one budget (entries, cluster bytes or block-text bytes), at least half
+      of that budget in use and growth since the last sweep of at least 1/16 of that same
+      budget.
+    - **Idle tick:** sweeps on pressure, or on any refusal since the last sweep.
+    - **Backstop:** sweeps only when the refusals since the last sweep reach the backoff
+      threshold.
+    - **Threshold:** a sweep that frees at least 1/16 of the capacity of a budget that was
+      refusing resets it to 1. Any other sweep doubles it, up to the entry cap.
   - Eager (a sweep every idle tick) is the alternative. It scans the whole scrollback (about
     1.2 M `TChar`s at 10k × 124) every 100 ms of idleness for no gain.
 - **R193.3 (pending with the maintainer; visible): exhausted block text.** Not implemented
@@ -2081,10 +2089,47 @@ Holders, by kind:
 - **R193.4 (orchestrator, 2026-12-22): B.45 is absorbed here as 193.7.** Its trigger, "the
   next task that adds `multicell_ops` operations", fires in 193.5. `FUTURE_PLANS.md` B.45 and
   Task 220's stub are marked accordingly.
+- **R193.6 (orchestrator, 2026-12-22): the backoff recovers and cannot be forced.** From the
+  193.10 reviews:
+  - **Recovery failure:** fruitless sweeps doubled the threshold while the table was full of
+    live text. After a clear, ED 3 or RIS, new long clusters stayed U+FFFD until that many
+    refusals had piled up.
+  - **Forced sweeps:** a 32-byte call could make the end-of-call sweep free exactly one entry
+    and reset the threshold, every call.
+  - **Ruled:**
+    - (1) the idle tick sweeps on any refusal since the last sweep;
+    - (2) a sweep is fruitful only if it frees at least 1/16 of the capacity of a budget that
+      was refusing;
+    - the marks set becomes a reusable field.
+  - Regression tests come from both reproductions. Sweeps are asserted as a counter.
+- **R193.7 (orchestrator, 2026-12-22; flagged to the maintainer for confirmation):
+  generation exhaustion is an accepted limit.** See "Trust boundary (Task 193)" below and
+  `FUTURE_PLANS.md` B.57.
 - **R193.5 (orchestrator, 2026-12-22): a splice and an image straddling the region follow
   kitty.** An image straddling the region's boundary stays at its screen rows. One wholly
   inside the region moves, is clipped at the region's edge, and is dropped only when nothing is
   left. Fixed in Task 142; see 193.C4.
+
+#### Trust boundary (Task 193)
+
+- **Sweep cost under hostile output (R193.6).** One sweep per call at most. A sweep costs
+  O(stored cells + block summaries + slots) and never decompresses. Because a sweep counts as
+  fruitful only after freeing 1/16 of a refusing budget, refusal-triggered sweeps are amortised
+  O(1) per intern, and a forced-sweep stream gets a doubling threshold. Pinned by a counter
+  test.
+- **Generation exhaustion (R193.7; accepted limit, flagged to the maintainer for
+  confirmation).**
+  - **How:** each slot can be reused 8,191 times before it is retired. A hostile stream that
+    interns and frees every slot repeatedly retires them all after about 8.6 GB of output.
+  - **Effect:** from then on, long clusters in that pane show as U+FFFD and long text-sizing
+    block text is refused, through the same constant-time refusal path a full table uses. No
+    sweep storm follows.
+  - **Not affected:** no crash, no leak, no effect on other panes. RIS keeps the table, so it
+    does not recover; a new pane does.
+  - **Why accepted:** a legitimate workload never gets close (a once-a-second clock would need
+    centuries). Reusing a retired slot would break raw-id uniqueness while a published
+    snapshot can still name the id.
+  - **Fix:** scheduled as `FUTURE_PLANS.md` B.57.
 
 #### Subtasks (Task 193)
 
@@ -2139,7 +2184,9 @@ Each subtask gets its own benchmark gate where it touches a benchmarked crate.
     - `sweep_plain/10000` (10k compacted and compressed rows, no clusters);
     - `sweep_clusters/10000` (a cluster every row, half of them compressed);
     - `due_check` (the not-due idle cost).
-  - Done (`33e92dcf`). Each sweep allocates its 8 KiB `ClusterMarks` rather than keeping a
+  - Done (`33e92dcf`). Also touched, outside the scope as written: `freminal-buffer/src/row.rs`
+    (`Row::mark_clusters`) and `freminal-buffer/src/compact_row.rs` (`CompactRow::chars`).
+    Each sweep allocates its 8 KiB `ClusterMarks` rather than keeping a
     scratch field (accepted: sweeps are rare).
 - **193.4 — Emulator and PTY wiring.**
   - Scope: `freminal-terminal-emulator/src/{terminal_handler/mod.rs,interface.rs}` and

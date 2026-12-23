@@ -16,11 +16,13 @@
 //!
 //! # Reclaiming entries
 //!
-//! The table does not only grow. Its owner can sweep it: it marks every id a
-//! holder still uses in a [`ClusterMarks`](crate::buffer_states::cluster_table::ClusterMarks) and calls
+//! The table does not only grow. Its owner can sweep it: it marks the slot of
+//! every id a holder still uses in a [`ClusterMarks`](crate::buffer_states::cluster_table::ClusterMarks) and calls
 //! [`ClusterTable::reclaim`](crate::buffer_states::cluster_table::ClusterTable::reclaim),
-//! which frees every entry nobody marked and returns the bytes to the budget the
-//! entry was counted against. A freed storage slot is reused by a later entry,
+//! which frees every entry whose slot nobody marked and returns the bytes to
+//! the budget the entry was counted against. Marks are per slot, not per id, so
+//! a holder of an older id of a slot keeps its current entry alive until a
+//! later sweep. A freed storage slot is reused by a later entry,
 //! but an id is never reissued:
 //!
 //! - an id carries the slot's *generation*, which is bumped when the slot is
@@ -98,7 +100,8 @@ pub const RECLAIM_PRESSURE_DIVISOR: usize = 2;
 /// The growth a sweep needs to be due by pressure: a sixteenth of a cap.
 ///
 /// A sweep is due by pressure only once at least `1 / RECLAIM_GROWTH_DIVISOR`
-/// of a cap has been interned since the last sweep. Without it a table that
+/// of a cap has been interned since the last sweep, counted against the same
+/// cap that is half used. Without it a table that
 /// stays above half full, with every entry in use, would sweep again and again
 /// to free nothing.
 pub const RECLAIM_GROWTH_DIVISOR: usize = 16;
@@ -613,28 +616,31 @@ impl ClusterTable {
     ///
     /// [`ReclaimDue::Refusal`] once the table has refused as many entries since
     /// the last sweep as the current backoff allows. Otherwise
-    /// [`ReclaimDue::Pressure`] when some cap is at least
-    /// 1 / [`RECLAIM_PRESSURE_DIVISOR`] used *and* at least
-    /// 1 / [`RECLAIM_GROWTH_DIVISOR`] of a cap has been interned since
-    /// the last sweep. Refusals caused by a text's own length (too long, or
-    /// empty) are not counted: a sweep cannot fix them.
+    /// [`ReclaimDue::Pressure`] when, for some one budget (entries, cluster
+    /// bytes or block-text bytes), that budget is at least
+    /// 1 / [`RECLAIM_PRESSURE_DIVISOR`] used *and* the same budget has grown by
+    /// at least 1 / [`RECLAIM_GROWTH_DIVISOR`] of its cap since the last sweep.
+    /// Two different budgets cannot satisfy the two halves between them.
+    /// Refusals caused by a text's own length (too long, or empty) are not
+    /// counted: a sweep cannot fix them.
     #[must_use]
     pub const fn reclaim_due(&self) -> ReclaimDue {
         let pressure = &self.pressure;
         if pressure.refusals >= pressure.refusal_threshold {
             return ReclaimDue::Refusal;
         }
-        let full = self.occupied.saturating_mul(RECLAIM_PRESSURE_DIVISOR)
+        let entries = self.occupied.saturating_mul(RECLAIM_PRESSURE_DIVISOR)
             >= MAX_CLUSTER_TABLE_ENTRIES
-            || self.bytes.saturating_mul(RECLAIM_PRESSURE_DIVISOR) >= MAX_CLUSTER_TABLE_BYTES
-            || self
-                .multicell_bytes
-                .saturating_mul(RECLAIM_PRESSURE_DIVISOR)
-                >= MAX_MULTICELL_TABLE_BYTES;
-        let grown = pressure.entries >= MAX_CLUSTER_TABLE_ENTRIES / RECLAIM_GROWTH_DIVISOR
-            || pressure.cluster_bytes >= MAX_CLUSTER_TABLE_BYTES / RECLAIM_GROWTH_DIVISOR
-            || pressure.block_bytes >= MAX_MULTICELL_TABLE_BYTES / RECLAIM_GROWTH_DIVISOR;
-        if full && grown {
+            && pressure.entries >= MAX_CLUSTER_TABLE_ENTRIES / RECLAIM_GROWTH_DIVISOR;
+        let cluster_bytes = self.bytes.saturating_mul(RECLAIM_PRESSURE_DIVISOR)
+            >= MAX_CLUSTER_TABLE_BYTES
+            && pressure.cluster_bytes >= MAX_CLUSTER_TABLE_BYTES / RECLAIM_GROWTH_DIVISOR;
+        let block_bytes = self
+            .multicell_bytes
+            .saturating_mul(RECLAIM_PRESSURE_DIVISOR)
+            >= MAX_MULTICELL_TABLE_BYTES
+            && pressure.block_bytes >= MAX_MULTICELL_TABLE_BYTES / RECLAIM_GROWTH_DIVISOR;
+        if entries || cluster_bytes || block_bytes {
             ReclaimDue::Pressure
         } else {
             ReclaimDue::NotDue
@@ -1391,6 +1397,31 @@ mod tests {
         );
         fill_block_text(&mut t, 1, 200);
         assert_eq!(t.reclaim_due(), ReclaimDue::Pressure, "exactly a sixteenth");
+    }
+
+    #[test]
+    fn pressure_needs_one_budget_to_be_both_full_and_grown() {
+        let mut t = ClusterTable::new();
+        // The block-text budget is exactly half used, and a sweep resets the
+        // growth counters, so it has not grown.
+        let mut live = fill_block_text(&mut t, 32, 0);
+        t.reclaim(&marks_of(&live));
+        // The cluster-bytes budget grows by exactly a sixteenth of its cap but
+        // is nowhere near half used.
+        let clusters = MAX_CLUSTER_TABLE_BYTES / RECLAIM_GROWTH_DIVISOR / MAX_CLUSTER_BYTES;
+        for n in 0..clusters {
+            live.push(t.intern(&distinct(n, MAX_CLUSTER_BYTES)).unwrap());
+        }
+        assert_eq!(
+            t.byte_len(),
+            MAX_CLUSTER_TABLE_BYTES / RECLAIM_GROWTH_DIVISOR
+        );
+        assert_eq!(t.multicell_byte_len() * 2, MAX_MULTICELL_TABLE_BYTES);
+        assert_eq!(
+            t.reclaim_due(),
+            ReclaimDue::NotDue,
+            "one budget is full and another has grown, but no budget is both"
+        );
     }
 
     #[test]

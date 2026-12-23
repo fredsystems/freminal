@@ -828,6 +828,11 @@ impl TerminalState {
         self.handler.record_scroll_reflow_remap();
         self.window_commands
             .extend(self.handler.take_window_commands());
+        // Held output can turn entries away like a fresh read can, and the
+        // pump that resumes it is not a read, so it needs the same
+        // constant-time backstop `handle_incoming_data` ends with.
+        self.handler
+            .reclaim_clusters_if_due(ReclaimTrigger::AfterOutput);
         self.deferred.note_resumed();
     }
 
