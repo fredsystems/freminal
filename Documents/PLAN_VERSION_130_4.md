@@ -2229,9 +2229,37 @@ Each subtask gets its own benchmark gate where it touches a benchmarked crate.
     files. Ops: a scale-6 block on a 3-row screen, `LineFeed`, `CarriageReturn`,
     `ReclaimClusters`, `Unscroll(5)`. It fails with `BlockPastBottom { row: 1, rows: 3 }` after
     the unscroll.
-  - **Impact:** to be triaged: a product bug in unscroll (Task 142) or an oracle false
-    positive.
-  - **Status:** under triage in Task 193, before 193.7.
+  - **Triage:** an oracle false positive. `unscroll_n` restores what history holds, as
+    documented.
+    - Minimal input: a scale-3 block on a 4-row screen, 4 LF, `CompactIdle`, `CompressIdle`, CUP
+      1;1, EL 1, `Unscroll(5)`.
+    - The EL tears the block whose top row is in history, and the oracle excuses it as
+      `StraddlesHistory`. Its memory of the remnant was rebuilt from each scan, and a scan skips
+      packed rows, so the memory was lost once the top row was packed. The unscroll then brought
+      the lone top row back to the last screen row as if it were a fresh block.
+    - The same torn state is reachable by real sequences (OSC 66, LF ×4, CUP, EL 1, `CSI 5 + T`),
+      with or without compression. It is not on `main`, which has neither unscroll nor the
+      compress op in the fuzz target.
+  - **Scope of fix:** `fuzz/src/multicell_ops/oracles.rs`, harness only.
+  - **Approach:** while any retained row is packed, `check_rows` keeps the remembered partial
+    signatures alongside the ones just met (`PackedRows`). No new signature is excused, and the
+    memory is dropped once no row is packed.
+  - **Verification:** regression
+    `fuzz/regressions/multicell_ops/block_remnant_restored_from_packed_scrollback`; a session
+    test and three unit tests, all failing with the branch disabled in a scratch copy;
+    `fuzz-replay`; a 60 s smoke (450 exec/s, cov 12,851, ft 63,232) with no finding.
+  - **Status:** fixed in its own commit after 193.6.
+- **193.C3 — does a lone top block row on the last screen row draw past the bottom?**
+  - **Surface:** a side question from the 193.C2 triage. It is the state that triage reaches
+    by real sequences.
+  - **Impact:** none. `freminal/src/gui/renderer/vertex/block_glyphs.rs` draws each block row's
+    own slice, clipped to that row's cell rectangle, so a remnant row never draws outside its
+    row.
+  - **Scope of fix, approach:** none needed.
+  - **Verification:** read of the module docs and `push_clipped`; the per-row clip is pinned
+    there by the existing test
+    `a_colour_emoji_is_fitted_to_the_block_never_enlarged_and_clipped_per_row`.
+  - **Status:** closed, no defect (2026-12-22).
 
 ---
 

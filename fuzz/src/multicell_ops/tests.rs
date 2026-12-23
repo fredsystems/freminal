@@ -182,6 +182,42 @@ fn an_attribute_change_over_packed_scrollback_is_compared_without_reading_the_pa
     assert_eq!(run_bytes(&bytes), Ok(()));
 }
 
+/// A block torn across the history boundary whose top row is packed, then
+/// restored on its own by an unscroll: the remnant is excused although the
+/// packed row hid it from the checks between.
+#[test]
+fn a_block_remnant_restored_from_packed_scrollback_is_excused() {
+    let bytes = crate::corpus_files::read(
+        &corpus_dir("regressions").join("block_remnant_restored_from_packed_scrollback"),
+    );
+    let input = decode_input(&bytes);
+    let families: Vec<String> = input.ops.iter().map(family).collect();
+    assert_eq!(
+        families,
+        [
+            "Block",
+            "LineFeed",
+            "LineFeed",
+            "LineFeed",
+            "LineFeed",
+            "CompactIdle",
+            "CompressIdle",
+            "CursorPosition",
+            "EraseLine",
+            "Unscroll"
+        ]
+    );
+    let mut session = Session::new(input.header);
+    for op in &input.ops[..input.ops.len() - 1] {
+        session.apply(op);
+    }
+    assert!(
+        compressed_rows(&session) > 0,
+        "the block's top row is packed before the unscroll"
+    );
+    assert_eq!(run_bytes(&bytes), Ok(()));
+}
+
 /// The retained rows of `session` that sit in a compressed block.
 fn compressed_rows(session: &Session) -> usize {
     session

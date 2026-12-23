@@ -31,6 +31,11 @@
 //!   scrollback and partly on the screen (edits reach only the rows on the
 //!   screen, never history, so such a block can be torn), and a block that
 //!   was in that state earlier and has since scrolled wholly into history.
+//!   While any retained row is packed into a compressed block, the partial
+//!   blocks remembered from earlier checks are kept even when no cell of them
+//!   is seen: a block whose top row is packed is invisible to the scan, an edit
+//!   can erase its lower rows, and an unscroll can restore the top row on its
+//!   own. The memory is dropped again once no row is packed.
 //! - **Row marks cover the cells**: a row's block mark is at least what its
 //!   cells need.
 //! - **Wide glyphs are whole**: every filler cell directly follows a head,

@@ -183,6 +183,16 @@ enum Exemption {
     AlreadyPartial,
 }
 
+/// Whether a check was over rows some of which are packed into compressed
+/// blocks and so were not read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PackedRows {
+    /// At least one retained row is packed.
+    Present,
+    /// Every retained row was read.
+    Absent,
+}
+
 /// Whether a block is held to being whole.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Standing {
@@ -474,12 +484,37 @@ impl Oracles {
                 }
             }
         }
-        // Every check scans every row a remnant can be on, so a signature not
-        // met above has no remnant left, and a fresh block like it is held to
-        // being whole again.
-        self.partial
-            .insert(self.screen, std::mem::take(&mut self.observed));
+        let packed = if rows.iter().any(Row::is_evicted) {
+            PackedRows::Present
+        } else {
+            PackedRows::Absent
+        };
+        self.remember_partials(packed);
         Ok(())
+    }
+
+    /// Replace the memory of partial blocks with the ones this check met.
+    ///
+    /// With no packed row, every check scans every row a remnant can be on, so
+    /// a signature not met has no remnant left, and a fresh block like it is
+    /// held to being whole again.
+    ///
+    /// A packed row cannot be read without decompressing it, so a block whose
+    /// top row is packed is invisible to the scan. An edit can tear such a
+    /// block (its lower rows, on the screen, are erased while the top row sits
+    /// in history), and an unscroll can later restore the top row on its own.
+    /// While any row is packed, the signatures remembered from earlier checks
+    /// are therefore kept alongside the ones just met: no new signature is
+    /// excused, and the memory is dropped again as soon as no row is packed,
+    /// when the scan is authoritative once more.
+    fn remember_partials(&mut self, packed: PackedRows) {
+        let mut kept = std::mem::take(&mut self.observed);
+        if packed == PackedRows::Present
+            && let Some(earlier) = self.partial.get(&self.screen)
+        {
+            kept.extend(earlier.iter().copied());
+        }
+        self.partial.insert(self.screen, kept);
     }
 
     /// Whether the block `signature` of which a cell at index `row` is the
@@ -1535,5 +1570,54 @@ mod tests {
         after[1] = (cells(b'c'), LineWidth::Normal);
         assert_eq!(first_changed_row(&before, &after), Some(1));
         assert_eq!(first_changed_row(&before, &after[..1]), Some(1));
+    }
+
+    fn signature() -> BlockSignature {
+        BlockSignature {
+            geometry_bits: 3,
+            text: TChar::Ascii(b'a'),
+            column: 0,
+        }
+    }
+
+    fn remembers(oracles: &Oracles) -> bool {
+        oracles
+            .partial
+            .get(&oracles.screen)
+            .is_some_and(|set| set.contains(&signature()))
+    }
+
+    #[test]
+    fn a_remembered_partial_block_is_dropped_when_no_row_is_packed() {
+        let mut oracles = Oracles::new();
+        oracles
+            .partial
+            .insert(oracles.screen, HashSet::from([signature()]));
+        oracles.remember_partials(PackedRows::Absent);
+        assert!(!remembers(&oracles));
+    }
+
+    #[test]
+    fn a_remembered_partial_block_outlives_checks_while_a_row_is_packed() {
+        let mut oracles = Oracles::new();
+        oracles
+            .partial
+            .insert(oracles.screen, HashSet::from([signature()]));
+        // Its lower rows were erased, so this check met nothing of it, but a
+        // packed row may hold its top row.
+        oracles.remember_partials(PackedRows::Present);
+        assert!(remembers(&oracles));
+        oracles.remember_partials(PackedRows::Present);
+        assert!(remembers(&oracles));
+        // Once nothing is packed the scan is authoritative again.
+        oracles.remember_partials(PackedRows::Absent);
+        assert!(!remembers(&oracles));
+    }
+
+    #[test]
+    fn packed_rows_excuse_no_signature_that_was_never_remembered() {
+        let mut oracles = Oracles::new();
+        oracles.remember_partials(PackedRows::Present);
+        assert!(!remembers(&oracles));
     }
 }
