@@ -6005,8 +6005,9 @@ carries `no-changelog`). Added and activated on 2026-12-22 by the orchestrator; 
 misspellings in test names (the possessives "repository's" and "pass's" written without the
 apostrophe), a false positive in a clipboard test whose claimed name runs the SGR sequence
 `\x1b[31m` into "app", the DECID mnemonic in snake_case names (lower case, which the existing
-`DECID` identifier pattern did not match), and words run together with escape sequences in
-the escaped text-sizing exerciser script (for example `\x1b[H` followed by "WHICH").
+`DECID` identifier pattern did not match), and, in the escaped text-sizing exerciser
+script, cursor-position sequences such as `\x1b[8;2H` running into the mnemonics `ICH`, `EL`
+and `ED`, so that typos reads the final `H` as the first letter of a word.
 
 **Why nothing caught it.** The pre-commit hook bundle runs `codespell`, not `typos`; there is
 no `typos` hook. CI's lint job runs `pre-commit run --all-files` plus `changelog check`,
@@ -6029,6 +6030,12 @@ doc comment claimed "typos / codespell (separate hook)", which was wrong.
   deciding what the hooks cover. Fix: say that codespell is the hook and typos runs only in
   `lint` / `lint-typos`, and so in `ci`. Verification: review; `cargo xtask lint` (rustdoc).
   **Done** (2026-12-22), with 242.1.
+- **242.C2 — A regex instead of the exerciser exclusion (declined).** Found by the final
+  review: `extend-ignore-re` with `\\x1b\[[0-9;?]*[A-Za-z]` passes the tree with the
+  exclusion removed, keeps the exerciser's prose checked, and would also make the `hthe` word
+  allow unnecessary. Impact: none today; the exclusion hides only that one escaped test
+  script. Declined: the orchestrator directed a file exclusion for this file, and removing
+  `hthe` is outside this task. The orchestrator may overturn this and schedule the swap.
 
 **Recommendation (maintainer decision; workflow and hook changes need approval).** Add a
 guard so this cannot recur silently: either a `typos` line in CI's lint job, inside the

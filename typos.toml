@@ -8,8 +8,8 @@ extend-exclude = [
   "freminal-common/data/",  # vendored Unicode Character Database files
   "fuzz/seeds/",  # fuzz corpus inputs
   "fuzz/regressions/",
-  # Text-sizing exerciser script stored escaped: sequences such as `\x1b[H`
-  # run straight into the following word (`HICH`, `HEL`, `HED`).
+  # Text-sizing exerciser script stored escaped: cursor positions such as
+  # `\x1b[8;2H` run into a mnemonic (`ICH`, `EL`, `ED`), read as `HICH` etc.
   "freminal/src/gui/terminal/widget/text_sizing_exerciser.escaped.txt"
 ]
 ignore-hidden = false
