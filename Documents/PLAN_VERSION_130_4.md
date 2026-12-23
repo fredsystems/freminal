@@ -6039,7 +6039,8 @@ worktree.
       - `write_mixed_small/10k`: 10,000 small keyboard, PTY input, mouse and resize events.
       - `emit_accepted/4KiB`: batches of 512 `emit` calls into a fresh recording, below the
         channel capacity, so every send is accepted. This is the PTY thread's per-event cost,
-        measured deterministically.
+        measured deterministically: Criterion's time is per batch of 512, and its throughput
+        is events per second.
       - `emit_under_load/4KiB` (formerly `emit_only`): one `emit` while the writer
         drains concurrently. The writer is slower than the emitter, so most emits take the
         full-channel (drop) path. Read it as the concurrent-load cost.
@@ -6153,6 +6154,24 @@ fixes. All are fixed in the PR #704 review commit unless marked declined.
         steps.
       - `finish_recordings` must then not report `AllFinished`. With the old order the test
         fails with `AllFinished`.
+- **210.C16 — macOS Cmd+Q skipped the recording finish (PR #704 follow-up).**
+  - *Found:* CodeRabbit, on `main.rs`.
+  - *Cause:* winit 0.30's default macOS menu maps Cmd+Q to `terminate:`. Cocoa calls `exit()`
+    once `applicationWillTerminate:` returns, so `gui::run` never returns and the finish after
+    it never runs. Before Task 210 no recording was finished at quit at all, so this is a gap in
+    the new exit path, not a regression.
+  - *Checked in the winit 0.30.13 source:* the delegate's `applicationWillTerminate:`
+    (`platform_impl/macos/app_state.rs`, `will_terminate`) calls `internal_exit`, which sends
+    `Event::LoopExiting`. That reaches `ApplicationHandler::exiting` before `exit()` is
+    called. freminal-windowing implements `exiting` but forwarded nothing to the app.
+  - *Fix:* freminal-windowing's `exiting` calls a new `App` hook. freminal's implementation
+    runs the same bounded finish as `main.rs`, through one helper that runs at most once per
+    process. The call after `gui::run` stays as the backstop for paths that never reach
+    `exiting`.
+  - *Verification:* off-macOS tests of the hook forwarding and of the run-once helper;
+    `cargo xtask check-macos`. A real Cmd+Q run is added to the maintainer's macOS session in
+    Task 212.
+  - *Status:* fixed in the 210.C16 commit; the macOS run is scheduled with Task 212.
 
 ---
 
@@ -6217,6 +6236,10 @@ only verify by reading the source and by the macOS CI compile: OSC 9 and the Set
 Notification" button show a system notification; an OSC 99 notification with a title, body and
 a transmitted icon (`p=icon`) shows it; and a standard icon name shows its glyph tile. The known
 platform limits (no activation or close reports on macOS) are in `docs/kitty-protocols.md`.
+
+Also in the same session (210.C16): start freminal with `--recording-path`, quit with Cmd+Q, and
+check that `sequence_decoder.py --summary` reports a complete file (a footer, no truncation).
+Then do the same with a recording started from the toggle.
 
 **Ruling needed (137.C17).** Keep the shipped behaviour (documented), or keep Alt for the kitty
 encodings when the policy names that Option side, leaving legacy unchanged. Changing it changes

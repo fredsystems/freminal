@@ -21,9 +21,10 @@
 //!   input, mouse move, mouse button and pane resize.
 //! - `emit_accepted/4KiB`: the cost of one `emit` of a 4096-byte PTY-output event
 //!   that the channel accepts, which is what the producing PTY thread pays. Each
-//!   iteration emits a batch smaller than the channel capacity into a fresh
-//!   recording, so every send is accepted whatever the writer is doing; the
-//!   figure is per event.
+//!   iteration emits a batch of 512 events, smaller than the channel capacity, into
+//!   a fresh recording, so every send is accepted whatever the writer is doing.
+//!   The throughput is set in events, so Criterion's `thrpt` is events per second
+//!   while `time` is for one iteration, the whole batch of 512 emits.
 //! - `emit_under_load/4KiB`: the concurrent-load bench. One recording on a channel
 //!   of the production capacity is emitted into continuously while the writer
 //!   drains it. The writer (compression and disk) is slower than the emitter, so
@@ -251,6 +252,9 @@ fn bench_write(
 /// so the timed routine is the `emit` calls and nothing else. The handle is
 /// returned so its drop (which lets the writer finalise) is not timed; the next
 /// setup waits for that writer, so two writers never share the output file.
+///
+/// The throughput is `Elements(ACCEPTED_BATCH)`: Criterion's `thrpt` is events per
+/// second, and `time` is per iteration, one batch of `ACCEPTED_BATCH` emits.
 fn bench_emit_accepted(
     group: &mut criterion::BenchmarkGroup<'_, criterion::measurement::WallTime>,
     chunk: &[u8],

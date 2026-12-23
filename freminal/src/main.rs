@@ -45,22 +45,16 @@ use tracing_subscriber::{
 // (`lib.rs`). Declaring them again here with `mod` would compile the whole GUI
 // module tree a second time into the binary and run its unit tests twice.
 use anyhow::Result;
-use freminal::{fd_passing_probe, gui, shell_integration};
+use freminal::{fd_passing_probe, gui, recording_exit, shell_integration};
 use freminal_common::{
     args::Args,
     config,
     config::{ConfigFiles, load_config_layers},
 };
 use freminal_terminal_emulator::recording::{
-    FinishOutcome, RecordingMetadata, RecordingSwap, TopologySnapshot, chain_flush_on_panic,
-    empty_recording_swap, finish_recordings, start_recording,
+    RecordingMetadata, RecordingSwap, TopologySnapshot, chain_flush_on_panic, empty_recording_swap,
+    start_recording,
 };
-
-/// Longest wait at exit for recordings to write their index and footer.
-///
-/// Bounded so a writer that is stuck (a full disk, a slow network mount) cannot
-/// keep the application from quitting.
-const RECORDING_EXIT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// Longest wait inside the panic hook for recordings to write their open block.
 ///
@@ -135,18 +129,9 @@ fn normal_run(
         recording_swap,
     );
 
-    // Detached PTY threads keep clones of the swap, so a writer only sees its
-    // channel close once the handle is removed from it; `finish_recordings` does
-    // that and waits for the footers, which the process exit would otherwise cut off.
-    match finish_recordings(&exit_swap, RECORDING_EXIT_TIMEOUT) {
-        FinishOutcome::AllFinished => {}
-        FinishOutcome::TimedOut => {
-            warn!("A recording did not finish before exit; it may lack its index and footer");
-        }
-        FinishOutcome::WriterFailed => {
-            warn!("A recording could not be written completely; the file may be damaged");
-        }
-    }
+    // The backstop for exits that never reach the event loop's exit notification
+    // (which finishes the recordings first); a no-op when that already ran.
+    recording_exit::finish_recordings_once(&exit_swap);
 
     result
 }
