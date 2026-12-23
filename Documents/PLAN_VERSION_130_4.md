@@ -5492,7 +5492,8 @@ backend (241.C9).
 
 #### 241.5 — More projections of raw bytes (241.C4–C6)
 
-**Done (2026-12-22, in the `241.5` commit).** The helper is now `break_shown_spellings`.
+**Done (2026-12-22, `10fbb74a`; re-review nits R8–R10 in the following commit).** The helper is
+now `break_shown_spellings`.
 
 The review of 241.1 proved more false positives of the same kind. The shared helper also
 judges the raw bytes with C0 and DEL removed (an OSC body drops them, so a needle reassembles in
@@ -5542,7 +5543,9 @@ paths.
   unknown capability's decoded name through `selector_for_log`, so the uppercase hex of a marker
   (not a needle spelling) is logged as the marker, and the hex of a hex needle as that needle.
   Correct in production (the name is the program's own). Fix: the helper breaks each needle's
-  hex encoding in the raw bytes. Verified by both cases. Status: fixed in this task (241.5).
+  hex encoding, in either case, in the bytes with controls removed (which hold every raw run
+  without controls; a separate raw pass was dead code, review R8). Verified by both cases.
+  Status: fixed in this task (241.5).
 - **241.C6 — Up to five characters can precede a raw feed in the trace (review R4).** The trace
   is not cleared before a raw feed: a mode set leaves `5522h` or `5522l`, and RIS leaves
   `x1bc`. No fixed needle starts with those, but a random issued password could. Fix: the
@@ -5564,7 +5567,10 @@ paths.
   fixed in 241.5 by a test per target. R6 (`pub fn` in a private module): kept, because
   `clippy::redundant_pub_crate` rejects `pub(crate)` there. R7 (no test for the untracked
   backend's id log): `freminal-notify` has no log capture and does not depend on the emulator,
-  so the existing tests cover it as 241.4 allows. Status: closed.
+  so the existing tests cover it as 241.4 allows. Re-review of 241.5: R8 (the raw-shape pass was
+  dead code, since the controls-removed shape holds every raw run) removed; R9 (the one-scan
+  proof leaned on the shape order unstated) and R10 (241.C5's text) fixed in the docs.
+  Status: closed.
 
 ---
 

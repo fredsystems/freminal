@@ -122,14 +122,6 @@ impl Shape {
         shape
     }
 
-    /// The bytes as they are.
-    fn raw(bytes: &[u8]) -> Self {
-        Self {
-            shown: bytes.to_vec(),
-            owner: (0..bytes.len()).map(Some).collect(),
-        }
-    }
-
     /// Replace one raw byte of every match with `filler`. `at_start` is tried
     /// instead of `anywhere` at the first position.
     fn break_matches(
@@ -165,13 +157,15 @@ impl Shape {
 ///
 /// The shapes are the log trace's rendering, the bytes with C0 and DEL
 /// removed, and the hex-decoded name (the lowercase hex encoding of a needle,
-/// in either case, in the raw bytes or the bytes with controls removed). Each is
+/// in either case, judged in the bytes with controls removed, which hold every
+/// run of the raw bytes without controls unchanged). Each is
 /// scanned left to right; while a needle matches at a position, one raw byte
 /// inside the match that the shape shows as itself is replaced by a printable
 /// byte that is neither `\` nor `"` and occurs in no needle and in no hex
 /// digit set. That byte is in no needle in any shape, so a replacement removes
 /// a match and creates none in any shape, no byte is replaced twice, and one
-/// scan per shape is enough. A needle that could match with no such byte would
+/// scan per shape is enough: the shapes are scanned in turn, and a byte a later
+/// scan replaces cannot form a match in a shape already scanned. A needle that could match with no such byte would
 /// have to fit inside one `\xNN` escape, so every needle must have at least
 /// four characters; the targets assert it.
 ///
@@ -209,9 +203,6 @@ pub fn break_shown_spellings(mut bytes: Vec<u8>, needles: &[&str]) -> Vec<u8> {
 
     let everywhere: Vec<&Needle> = plain.iter().chain(&hexed).collect();
     Shape::without_controls(&bytes).break_matches(&mut bytes, &everywhere, &everywhere, filler);
-
-    let hex_refs: Vec<&Needle> = hexed.iter().collect();
-    Shape::raw(&bytes).break_matches(&mut bytes, &hex_refs, &hex_refs, filler);
     bytes
 }
 
