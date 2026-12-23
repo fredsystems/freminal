@@ -3173,13 +3173,13 @@ SGR 4 and 9 only. `fuzz/dict/ansi.dict` has 53 and 55 but not 51, 52, 54, 60–6
   text-sizing default `h=0`, so a superscript sits against the character before it (orchestrator,
   2026-12-22, Q200.12 (a)).
 
-- **Q200.13 Framed and encircled text inside a multi-row text-sizing block (open).** Decorations
-  draw per row at the row's cell metrics (the existing underline behaviour for OSC 66 blocks),
-  so 200.5 gives a `s=2` framed block a top and bottom line on each of its rows (a line through
-  the middle) and an encircled block one ring per row over the block's columns. Options: (a)
-  keep per-row drawing, as underline does; (b) frame/encircle the block's whole box (one
-  rectangle across all its rows, one ring per block character at the block's size). Recommended:
-  (b) for 51/52 only, since a line through a scaled character reads as a strikethrough.
+- **R200.13 Framing and stress inside a multi-row text-sizing block: drawn at the block's
+  size** (orchestrator, 2026-12-23, Q200.13 (b)). SGR 51 draws one rectangle around the block's
+  whole box (no line between its rows); SGR 52 one ellipse per character at the block's size;
+  SGR 64 one dot per character above the block's top row, at the block's scale. Underline,
+  overline, strikethrough and the ideogram lines keep the per-row drawing at the row's cell
+  metrics. (The per-row behaviour this replaces: 200.5 drew a `s=2` framed block with a top and
+  bottom line on each row and an encircled block with one ring per row.)
 
 ### Subtasks (Task 200)
 
@@ -3275,9 +3275,13 @@ gates run against the previous subtask's commit.
   moves). Callgrind timed region against 200.4: `instanced_bg_decorated` +0.80 %,
   `instanced_bg/` +1.41 % (+72 Ir on a 5,114 Ir region; the extra `line` argument at the call
   site, no decoration code runs there; a per-row flag cost more), `instanced_fg` -0.04 %,
-  `render_sgr_decorations` +0.54 % (`push_ellipse`). Text-sizing blocks: Q200.13, 200.C3.
+  `render_sgr_decorations` +0.54 % (`push_ellipse`). Text-sizing blocks: R200.13, 200.C3.
 - **200.6 Stress marking.** Per R200.9.
 - **200.7 Terminfo.** `Smol` in `res/freminal.ti`, the XTGETTCAP arm, `cargo xtask terminfo`.
+  **Done (2026-12-23).** `Smol=\E[53m` in the user-defined section with a header note, the
+  `lookup_termcap` arm and `xtgettcap_known_capability_smol`; the table-of-truth test covers it
+  with no exception entry; tree and tar regenerated (`infocmp -x` shows `Smol=\E[53m`). The
+  `docs/vt` XTGETTCAP and SGR 53/55 entries are updated in 200.9.
 - **200.8 Fuzzing.** Dictionary tokens and seeds; the packed-word oracle.
 - **200.9 Documentation.** `docs/vt/sequences/sgr/` entries 51–55, 60–65, 73–75 to `done`,
   concept page if the geometry needs one, `DESIGN_DECISIONS.md` entry, changelog fragment.
@@ -3298,10 +3302,12 @@ gates run against the previous subtask's commit.
   that superscript ink lies in the top half of its cell, subscript ink in the bottom half, and
   overline, frame and stress ink where R200.6-R200.9 put it. Verify in `.#gl-pixel`. Scheduled:
   this task, after 200.6 and before 200.10.
-- **200.C3 Framing inside text-sizing blocks follows Q200.13.** Found reviewing 200.5: see
-  Q200.13 for the current behaviour. Fix: implement the ruling in `push_run_framing` with tests
-  on `s=2` and `n:d` blocks, or record (a) as intended with a test pinning it. Scheduled: this
-  task, once Q200.13 is ruled, before 200.10.
+- **200.C3 Framing and stress inside text-sizing blocks per R200.13.** Found reviewing 200.5:
+  51/52 (and 64 from 200.6) draw per row inside multi-row blocks. Fix: implement R200.13 for 51,
+  52 and 64 only, with tests: a 2-row framed block has no line through its middle, a 2-row
+  encircled block draws a single ellipse per character, a stressed block has one dot per
+  character above its top row; `n:d` blocks too. Scheduled: this task, after 200.6, before
+  200.10.
 
 ---
 
