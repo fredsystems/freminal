@@ -3346,6 +3346,16 @@ gates run against the previous subtask's commit.
   Callgrind against the committed decorations state: `instanced_bg/` +1.31 % (+68 Ir on a
   5,254 Ir region, the per-row framing test; no decoration code runs there),
   `instanced_bg_decorated` -0.07 %, `instanced_fg` -0.00 %, `render_sgr_decorations` +0.01 %.
+  **R200.14 (2026-12-23).** `ShapedGlyph::characters: GlyphCharacters` (`One`, or
+  `Ligature(LigatureWidths)`, a `NonZeroU8` with a marker bit and one wide bit per character for
+  the first seven), set in `placement.rs` wherever `cell_width` is computed; `ShapedGlyph` stays
+  40 bytes and `GlyphCharacters` is 1. Encircled, stress and `BlockDecorationGeometry`
+  iterate `character_widths()`. The test font merges no ligature, so the render tests build the
+  ligature glyph by hand; `placement.rs` tests record `->`, `a中b` and a mark inside a ligature
+  through the real path, and tell a two-character ligature from a wide character with a mark.
+  Callgrind against the round-1 state: `shaping_ligatures` +0.08 %, `shaping_crossframe` +0.61 %,
+  `shaping_full_redraw` +0.17 %, `shape_placeholder_line` -0.79 %, `instanced_fg` -0.22 %,
+  `render_sgr_decorations` +0.07 %, `instanced_bg*` and `bench_build_snapshot` +0.00 %.
 
 ### Cleanup entries (Task 200)
 

@@ -379,20 +379,22 @@ impl BlockDecorationGeometry {
         }
     }
 
-    /// The horizontal extent `(left, right)` of the character `glyph` shows, or
-    /// `None` for a mark that advances nothing and shares its base's extent.
-    pub(in crate::gui::renderer) fn character_span(
+    /// The horizontal extent `(left, right)` of each character `glyph` shows,
+    /// in order: one for an ordinary glyph, one per character for a ligature,
+    /// none for a mark that advances nothing and shares its base's extent.
+    pub(in crate::gui::renderer) fn character_spans(
         &self,
         glyph: &ShapedGlyph,
-    ) -> Option<(f32, f32)> {
-        if glyph.cell_width == 0 {
-            return None;
-        }
+    ) -> impl Iterator<Item = (f32, f32)> + use<> {
         let layout = &self.layout;
-        let pen = (glyph.x_px - layout.left).mul_add(layout.shrink, layout.area_left);
-        let advance =
-            gl_f32(glyph.cell_width) * self.cell_width * layout.line_height / self.cell_height;
-        Some((pen, pen + advance))
+        let mut left = (glyph.x_px - layout.left).mul_add(layout.shrink, layout.area_left);
+        let column = self.cell_width * layout.line_height / self.cell_height;
+        glyph.character_widths().map(move |width| {
+            let right = gl_f32(width).mul_add(column, left);
+            let span = (left, right);
+            left = right;
+            span
+        })
     }
 }
 

@@ -5994,7 +5994,12 @@ encoding gains one byte per format run in memory only.
   cells, wide for a wide character, built from per-pixel-row spans merged into quads and mirrored
   in whole pixels. **Stress mark:** one dot centred above each character, diameter
   `max(2 * stroke, 2)` clamped to a quarter of the box and of the character width, a square under
-  3 px, one stroke below the box top or just below a double overline.
+  3 px, one pixel below any overline (single or double) and otherwise one stroke below the box
+  top. **Over a ligature** both the circle and the dot are per character, each over that
+  character's own cells (Task 200 ruling R200.14): `ShapedGlyph` carries a one-byte
+  `GlyphCharacters` record of its characters' widths, in padding the glyph already had (40 bytes
+  before and after). It tracks the first seven characters of a ligature; a wide character after
+  the seventh would be drawn one column wide, which no font ligature reaches.
 - **Superscript and subscript** are half size, top- or bottom-aligned and left-aligned in the
   cell (kitty's text-sizing default `h=0`, so a superscript sits against the character before
   it). Decorations keep the cell's metrics.

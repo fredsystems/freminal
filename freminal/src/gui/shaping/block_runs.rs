@@ -426,6 +426,7 @@ fn cell_char_widths(text: &str, sizing: TextSizing) -> Vec<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::gui::shaping::GlyphCharacters;
     use freminal_common::buffer_states::text_sizing::{FractionalScale, TextScale};
 
     fn sizing(scale: u8, fraction: Option<(u8, u8)>) -> TextSizing {
@@ -613,6 +614,7 @@ mod tests {
             is_color: false,
             cell_width,
             source_char: 'a',
+            characters: GlyphCharacters::One,
         }
     }
 

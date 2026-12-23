@@ -120,6 +120,96 @@ pub struct ShapedGlyph {
     /// renderer. `'\0'` when the source char is unavailable (e.g.
     /// ligature clusters spanning multiple chars, or placeholder glyphs).
     pub source_char: char,
+    /// The characters this glyph shows, for what is drawn per character
+    /// rather than per glyph (see [`GlyphCharacters`]).
+    pub characters: GlyphCharacters,
+}
+
+/// The characters a [`ShapedGlyph`] shows.
+///
+/// A character here is a cell: its first code point and the marks that follow
+/// it.  A glyph shows one character, except a ligature, which shows several
+/// whose columns together make up its `cell_width`.
+///
+/// One byte, in the padding the glyph already has: `ShapedGlyph` is copied
+/// for every glyph of every shaped run, so its size matters.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum GlyphCharacters {
+    /// One character, whose columns are the glyph's `cell_width`.
+    #[default]
+    One,
+    /// A ligature over several characters.
+    Ligature(LigatureWidths),
+}
+
+/// Which characters of a ligature are two columns wide: the other characters
+/// are one.  Tracks the first seven characters (no font ligature is longer);
+/// any further character counts as one column.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LigatureWidths(std::num::NonZeroU8);
+
+impl LigatureWidths {
+    /// The marker bit that keeps the value non-zero, so a ligature takes no
+    /// more room than "one character" does.
+    const MARKER: u8 = 0x80;
+
+    /// The ligature whose characters have the given column widths; a width
+    /// above 1 is wide.
+    fn new(widths: impl Iterator<Item = usize>) -> Self {
+        let mut bits = Self::MARKER;
+        for (index, width) in widths.take(7).enumerate() {
+            if width > 1 {
+                bits |= 1 << index;
+            }
+        }
+        Self(std::num::NonZeroU8::new(bits).unwrap_or(std::num::NonZeroU8::MIN))
+    }
+
+    /// Whether character `index` is two columns wide.
+    const fn is_wide(self, index: u32) -> bool {
+        index < 7 && (self.0.get() >> index) & 1 == 1
+    }
+}
+
+impl ShapedGlyph {
+    /// The columns of each character the glyph shows, in order.  They sum to
+    /// `cell_width`; a glyph that advances nothing (a mark) shows none.
+    pub fn character_widths(&self) -> impl Iterator<Item = usize> + use<> {
+        let characters = self.characters;
+        let total = self.cell_width;
+        let mut covered = 0;
+        let mut index = 0_u32;
+        std::iter::from_fn(move || {
+            if covered >= total {
+                return None;
+            }
+            let natural = match characters {
+                GlyphCharacters::One if index == 0 => total,
+                GlyphCharacters::One => 1,
+                GlyphCharacters::Ligature(widths) => 1 + usize::from(widths.is_wide(index)),
+            };
+            let width = natural.min(total - covered);
+            covered += width;
+            index += 1;
+            Some(width)
+        })
+    }
+}
+
+impl GlyphCharacters {
+    /// The characters of a glyph covering cells of the given widths (the
+    /// run's `char_widths` from the glyph's first cell up to the next glyph's;
+    /// a width of 0 is a mark, which belongs to the cell before it).
+    #[must_use]
+    pub fn of_cells(widths: &[usize]) -> Self {
+        let mut cells = widths.iter().copied().filter(|&width| width != 0);
+        let (Some(_), Some(_)) = (cells.next(), cells.next()) else {
+            return Self::One;
+        };
+        Self::Ligature(LigatureWidths::new(
+            widths.iter().copied().filter(|&width| width != 0),
+        ))
+    }
 }
 
 /// All shaped glyphs for a single [`TextRun`].

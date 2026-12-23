@@ -2345,6 +2345,7 @@ pub(super) fn extract_atlas_rect(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::gui::shaping::GlyphCharacters;
     use freminal_common::buffer_states::cluster_table::ClusterTableView;
     use freminal_common::buffer_states::cursor::CursorPos;
     use freminal_common::buffer_states::fonts::FontDecorationFlags;
@@ -2397,6 +2398,7 @@ mod tests {
                 is_color: false,
                 cell_width: 1,
                 source_char: '\0',
+                characters: GlyphCharacters::One,
             })
             .collect();
         Arc::new(ShapedLine {
@@ -3057,6 +3059,7 @@ mod tests {
                         is_color: false,
                         cell_width: 1,
                         source_char: '\0',
+                        characters: GlyphCharacters::One,
                     })
                     .collect(),
                 col_start,
@@ -3242,6 +3245,7 @@ mod tests {
                         is_color: false,
                         cell_width: 1,
                         source_char: '\0',
+                        characters: GlyphCharacters::One,
                     }],
                     col_start: 0,
                     style: crate::gui::font_manager::GlyphStyle::new(false, false),
@@ -3261,6 +3265,7 @@ mod tests {
                         is_color: false,
                         cell_width: 1,
                         source_char: '\0',
+                        characters: GlyphCharacters::One,
                     }],
                     col_start: 1,
                     style: crate::gui::font_manager::GlyphStyle::new(false, false),
@@ -3313,6 +3318,7 @@ mod tests {
                         is_color: false,
                         cell_width: 1,
                         source_char: '\0',
+                        characters: GlyphCharacters::One,
                     }],
                     col_start: 0,
                     style: crate::gui::font_manager::GlyphStyle::new(false, false),
@@ -3332,6 +3338,7 @@ mod tests {
                         is_color: false,
                         cell_width: 1,
                         source_char: '\0',
+                        characters: GlyphCharacters::One,
                     }],
                     col_start: 1,
                     style: crate::gui::font_manager::GlyphStyle::new(false, false),
@@ -3475,6 +3482,7 @@ mod tests {
                     is_color: false,
                     cell_width: 1,
                     source_char: '\0',
+                    characters: GlyphCharacters::One,
                 }],
                 col_start: 0,
                 style: crate::gui::font_manager::GlyphStyle::new(false, false),
@@ -6813,6 +6821,7 @@ mod tests {
                 is_color: false,
                 cell_width: 1,
                 source_char: '\0',
+                characters: GlyphCharacters::One,
             })
             .collect();
         Arc::new(ShapedLine {

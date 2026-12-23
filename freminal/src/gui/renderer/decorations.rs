@@ -20,7 +20,7 @@ use freminal_terminal_emulator::LineWidth;
 
 use super::super::{
     colors::internal_color_to_gl,
-    shaping::{ShapedLine, ShapedRun},
+    shaping::{ShapedGlyph, ShapedLine, ShapedRun},
 };
 use super::vertex::{
     BackgroundFrame, BlockDecorationGeometry, QUAD_FLOATS, QuadBounds, effective_fg, gl_f32,
@@ -324,15 +324,15 @@ fn push_run_stress(
 
     let start = deco.len();
     let mut col = run.col_start;
-    for glyph in run.glyphs.iter().filter(|glyph| glyph.cell_width > 0) {
+    for width in run.glyphs.iter().flat_map(ShapedGlyph::character_widths) {
         let dot = StressDot {
-            x: (x_of(col), x_of(col + glyph.cell_width)),
+            x: (x_of(col), x_of(col + width)),
             top,
             height,
             base_width: base * scale,
         };
         push_stress_dot(deco, &dot, color);
-        col += glyph.cell_width;
+        col += width;
     }
     if let Some([row_top, row_bottom]) = layout.clip {
         clip_quads_to_rows(deco, start, row_top, row_bottom);
@@ -463,7 +463,7 @@ fn push_block_row_marks(
     let characters = || {
         run.glyphs
             .iter()
-            .filter_map(|glyph| geometry.character_span(glyph))
+            .flat_map(|glyph| geometry.character_spans(glyph))
             .map(|(left, right)| (left * scale, right * scale))
     };
     if flags.framing() == Framing::Encircled {
@@ -571,8 +571,8 @@ pub(super) fn push_run_framing(
         }
         Framing::Encircled => {
             let mut col = run.col_start;
-            for glyph in run.glyphs.iter().filter(|glyph| glyph.cell_width > 0) {
-                let end = col + glyph.cell_width;
+            for width in run.glyphs.iter().flat_map(ShapedGlyph::character_widths) {
+                let end = col + width;
                 push_ellipse(deco, &metrics, (x_of(col), x_of(end)), color);
                 col = end;
             }
@@ -988,7 +988,7 @@ fn push_dashed_underline(deco: &mut Vec<f32>, p: &UnderlineParams, y: f32, thick
 mod decoration_geometry {
     use std::sync::Arc;
 
-    use crate::gui::shaping::{BlockPlacement, ShapedBlock};
+    use crate::gui::shaping::{BlockPlacement, GlyphCharacters, ShapedBlock};
     use freminal_common::buffer_states::cursor::StateColors;
     use freminal_common::buffer_states::fonts::{
         BlinkState, FontDecorationFlags, FontWeight, IdeogramStress,
@@ -1131,6 +1131,7 @@ mod decoration_geometry {
                     is_color: false,
                     cell_width: 1,
                     source_char: '\0',
+                    characters: GlyphCharacters::One,
                 })
                 .collect();
             out.push(ShapedRun {
@@ -1605,6 +1606,7 @@ mod decoration_geometry {
                     is_color: false,
                     cell_width,
                     source_char: '\0',
+                    characters: GlyphCharacters::One,
                 };
                 col += cell_width;
                 glyph
@@ -3265,6 +3267,122 @@ mod decoration_geometry {
                 q.x1 <= edge + EPS || q.x0 >= edge - EPS,
                 "{q:?} crosses into the next character"
             );
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    //  Ligatures: ellipses and dots are per character
+    // -----------------------------------------------------------------------
+
+    /// One row of one glyph that covers characters of the given widths (a
+    /// ligature, or one wide character), as the shaper records them.
+    fn ligature_line(characters: &[usize], flags: FontDecorationFlags) -> Arc<ShapedLine> {
+        let line = make_wide_line(&[characters.iter().sum()], flags, LineWidth::Normal);
+        let mut line = (*line).clone();
+        line.runs[0].glyphs[0].characters = GlyphCharacters::of_cells(characters);
+        Arc::new(line)
+    }
+
+    fn ring() -> FontDecorationFlags {
+        framing(Framing::Encircled)
+    }
+
+    fn row_pixels(line: Arc<ShapedLine>) -> Pixels {
+        pixels(&row_one_quads(line, NORMAL))
+    }
+
+    #[test]
+    fn a_ligature_under_encircle_is_one_ellipse_per_character() {
+        let per_character = row_pixels(make_wide_line(&[1, 1], ring(), LineWidth::Normal));
+        let ligature = row_pixels(ligature_line(&[1, 1], ring()));
+        assert_eq!(ligature, per_character);
+        // Neither ellipse crosses into the other's cell.
+        assert!(ligature.iter().any(|p| p.0 < 8) && ligature.iter().any(|p| p.0 >= 8));
+        let left: Pixels = ligature.iter().copied().filter(|p| p.0 < 8).collect();
+        assert_eq!(
+            left,
+            row_pixels(make_wide_line(&[1], ring(), LineWidth::Normal))
+        );
+        // A single wide character is not split.
+        let wide = row_pixels(make_wide_line(&[2], ring(), LineWidth::Normal));
+        assert_ne!(wide, per_character);
+        assert_eq!(row_pixels(ligature_line(&[2], ring())), wide);
+    }
+
+    #[test]
+    fn a_ligature_under_stress_is_one_dot_per_character_centred_on_its_cell() {
+        let ligature = row_pixels(ligature_line(&[1, 1], stressed()));
+        assert_eq!(
+            ligature,
+            rect_pixels((3, 5), (17, 19))
+                .union(&rect_pixels((11, 13), (17, 19)))
+                .copied()
+                .collect()
+        );
+        assert_eq!(
+            ligature,
+            row_pixels(make_wide_line(&[1, 1], stressed(), LineWidth::Normal))
+        );
+        // A wide character, with or without a mark after it, is one dot over
+        // both its cells.
+        let wide = row_pixels(make_wide_line(&[2], stressed(), LineWidth::Normal));
+        assert_eq!(wide, rect_pixels((7, 9), (17, 19)));
+        for flags in [ring(), stressed()] {
+            let plain = row_pixels(make_wide_line(&[2], flags, LineWidth::Normal));
+            let marked = row_pixels(make_wide_line(&[2, 0], flags, LineWidth::Normal));
+            assert_eq!(marked, plain, "{flags:?}");
+        }
+    }
+
+    #[test]
+    fn a_ligature_with_a_wide_character_marks_each_character_over_its_own_cells() {
+        for flags in [ring(), stressed()] {
+            assert_eq!(
+                row_pixels(ligature_line(&[1, 2], flags)),
+                row_pixels(make_wide_line(&[1, 2], flags, LineWidth::Normal)),
+                "{flags:?}"
+            );
+        }
+    }
+
+    /// Two rows (16 px cells) of an `s = 2` block whose one glyph covers the
+    /// given characters, with an optional zero-advance mark after it.
+    fn s2_block_of_one_glyph(
+        flags: FontDecorationFlags,
+        characters: &[usize],
+        mark: bool,
+    ) -> Pixels {
+        let sizing = block_sizing(2, None);
+        let total: usize = characters.iter().sum();
+        let rows = (0..2)
+            .map(|dy| {
+                let mut glyphs = vec![(0.0, total)];
+                if mark {
+                    glyphs.push((0.0, 0));
+                }
+                let mut run = block_run(flags, sizing, (dy, 4), &glyphs, (0, 0, total));
+                run.glyphs[0].characters = GlyphCharacters::of_cells(characters);
+                vec![run]
+            })
+            .collect();
+        pixels(&deco_for(&block_rows(rows), NORMAL))
+    }
+
+    #[test]
+    fn a_ligature_in_a_block_is_marked_per_character_at_the_blocks_scale() {
+        for flags in [ring(), stressed()] {
+            let (first, second) = s2_block(flags);
+            let want: Pixels = first.union(&second).copied().collect();
+            assert_eq!(
+                s2_block_of_one_glyph(flags, &[1, 1], false),
+                want,
+                "{flags:?}"
+            );
+            // One wide character is one mark across both its cells, and a
+            // mark after it adds none.
+            let wide = s2_block_of_one_glyph(flags, &[2], false);
+            assert_ne!(wide, want, "{flags:?}");
+            assert_eq!(s2_block_of_one_glyph(flags, &[2], true), wide, "{flags:?}");
         }
     }
 

@@ -14,6 +14,7 @@ Every decoration here is drawn in the foreground color. SGR 58 (underline color)
 
 - Framed (SGR 51) draws one rectangle around each run of framed cells. A side edge is drawn only where the neighboring cell is not framed, so the result is the same however the row was split into runs.
 - Encircled (SGR 52) draws one ellipse inscribed in each character's cells; a double-width character gets a wide ellipse.
+- A ligature (one glyph the font draws for several characters, such as `->`) still counts as its characters: each gets its own ellipse and its own stress dot over its own cells.
 - SGR 51 and 52 share one state: the last one wins, and SGR 54 clears it.
 
 ## Stress marking
