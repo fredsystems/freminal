@@ -4587,7 +4587,9 @@ real bash and zsh at a prompt (needs the desktop).
   not on `PointerInput`; four fail with `Key` classified as keeping the view (scratch copy).
 - **215.6 — Documentation.** `DESIGN_DECISIONS.md` (the Task 177 bullet that says output resets
   the view, and a Task 215 entry), a `changelog.d/` fragment, and the plan's done notes. No page
-  under `docs/` describes scrolling behaviour.
+  under `docs/` describes scrolling behaviour. **Done 2026-12-22:** "A Scrolled-Back View Keeps Its
+  Place (Task 215)" in `DESIGN_DECISIONS.md`, the Task 177 bullet updated, fragment
+  `changelog.d/scrolled-back-view-stays.toml`.
 
 **Cleanup entries.**
 
