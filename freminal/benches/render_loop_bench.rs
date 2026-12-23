@@ -3181,6 +3181,188 @@ fn bench_window_command_drain(group: &mut BenchmarkGroup<'_, WallTime>) {
 }
 
 // ---------------------------------------------------------------
+// render_sgr_decorations — emulator bytes to instances, decoration SGR
+// ---------------------------------------------------------------
+
+/// Columns of the decoration screens.
+const SGR_SCREEN_COLS: usize = 80;
+/// Rows of the decoration screens.
+const SGR_SCREEN_ROWS: usize = 24;
+/// Characters printed under each SGR run.
+const SGR_SCREEN_RUN_LEN: usize = 8;
+
+/// Runs of the decorated screen: each decoration SGR paired with the
+/// sequence that switches it off.
+const DECORATED_SCREEN_RUNS: [(&str, &str); 14] = [
+    ("4:1", "24"),
+    ("4:2", "24"),
+    ("4:3", "24"),
+    ("4:4", "24"),
+    ("4:5", "24"),
+    ("9", "29"),
+    ("21", "24"),
+    ("53", "55"),
+    ("51", "54"),
+    ("52", "54"),
+    ("60", "65"),
+    ("61;62", "65"),
+    ("63", "65"),
+    ("64;4:3;9", "0"),
+];
+
+/// Runs of the super/subscript screen: 73/74/75 interleaved with plain text.
+const SUPER_SUBSCRIPT_SCREEN_RUNS: [(&str, &str); 4] =
+    [("73", "75"), ("", ""), ("74", "75"), ("", "")];
+
+/// One screen of text whose runs cycle through `runs`, built only from
+/// escape-sequence bytes. An empty `on` leaves the run plain.
+fn sgr_screen_payload(runs: &[(&str, &str)]) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut seg = 0usize;
+    for row in 1..=SGR_SCREEN_ROWS {
+        out.extend_from_slice(format!("\x1b[{row};1H").as_bytes());
+        let mut col = 0;
+        while col < SGR_SCREEN_COLS {
+            let (on, off) = runs[seg % runs.len()];
+            if !on.is_empty() {
+                out.extend_from_slice(format!("\x1b[{on}m").as_bytes());
+            }
+            for _ in 0..SGR_SCREEN_RUN_LEN.min(SGR_SCREEN_COLS - col) {
+                out.push(b'a' + u8::try_from(col % 26).unwrap_or(0));
+                col += 1;
+            }
+            if !off.is_empty() {
+                out.extend_from_slice(format!("\x1b[{off}m").as_bytes());
+            }
+            seg += 1;
+        }
+    }
+    out
+}
+
+/// Per-frame CPU work from an emulator snapshot to render instances, for
+/// screens built from decoration SGR codes.
+///
+/// * `decorated_80x24`: underline styles `4:1`-`4:5`, `9`, `21`, frame,
+///   encircle and overline (`51`-`53`) and ideogram lines (`60`-`64`).
+///   Isolates the cost of decoration-heavy cells: run splitting in shaping
+///   and the decoration instances.
+/// * `super_subscript_80x24`: `73`/`74`/`75` mixed with plain text. Isolates
+///   the cost of baseline-shifted and scaled runs in shaping and the
+///   foreground instances.
+///
+/// The codes are fed to the emulator as bytes, never as attribute values, so
+/// this source compiles unchanged when the attribute storage behind the
+/// snapshot changes. The snapshot is built outside the timed region; shaping
+/// (cold cache), `build_background_instances` and
+/// `build_foreground_instances` are timed together.
+fn bench_render_sgr_decorations(c: &mut Criterion) {
+    let colors = mocha_colors();
+    let mut group = c.benchmark_group("render_sgr_decorations");
+    group.throughput(Throughput::Elements(
+        u64::try_from(SGR_SCREEN_COLS * SGR_SCREEN_ROWS).unwrap_or(0),
+    ));
+
+    let screens: [(&str, &[(&str, &str)]); 2] = [
+        ("decorated_80x24", &DECORATED_SCREEN_RUNS),
+        ("super_subscript_80x24", &SUPER_SUBSCRIPT_SCREEN_RUNS),
+    ];
+
+    for (id, runs) in screens {
+        let mut terminal = make_terminal();
+        terminal
+            .internal
+            .set_win_size(SGR_SCREEN_COLS, SGR_SCREEN_ROWS, 8, 16);
+        terminal
+            .internal
+            .handle_incoming_data(&sgr_screen_payload(runs));
+        let snap = terminal.build_snapshot();
+
+        let mut fm = FontManager::new(&Config::default(), 1.0).unwrap();
+        let cell_width = fm.cell_width();
+        let cell_height = fm.cell_height();
+        let ascent = fm.ascent();
+        let underline_offset = fm.underline_offset();
+        let strikeout_offset = fm.strikeout_offset();
+        let stroke_size = fm.stroke_size();
+        let shaping_cell_width = f32::from(u16::try_from(cell_width).unwrap_or(0));
+
+        let cursor = CursorDrawParams {
+            appearance: CursorAppearance::Solid(CursorVisualStyle::BlockCursorSteady),
+            col: 0.0,
+            row: 0.0,
+            color: [1.0; 4],
+            x_scale: 1.0,
+            blink_on: CursorBlinkPhase::On,
+            block: None,
+            extras: Vec::new(),
+        };
+        let opts = FgRenderOptions::all_visible(None);
+
+        group.bench_function(id, |b| {
+            b.iter_batched(
+                || (ShapingCache::new(), GlyphAtlas::default()),
+                |(mut cache, mut atlas)| {
+                    let lines = cache.shape_visible(
+                        &VisibleContent {
+                            chars: &snap.visible_chars,
+                            widths: &snap.visible_widths,
+                            tags: &snap.visible_tags,
+                            clusters: &snap.clusters,
+                            term_width: SGR_SCREEN_COLS,
+                            line_widths: &[],
+                            row_keys: VisibleRowKeys::none(),
+                        },
+                        &mut fm,
+                        shaping_cell_width,
+                        LigatureShaping::Disabled,
+                    );
+                    let mut bg = Vec::new();
+                    let mut deco = Vec::new();
+                    let _cursor_range = build_background_instances(
+                        &BackgroundFrame {
+                            shaped_lines: &lines,
+                            cell_width,
+                            cell_height,
+                            ascent,
+                            underline_offset,
+                            strikeout_offset,
+                            stroke_size,
+                            cursor: &cursor,
+                            selection: None,
+                            selection_shape: SelectionShape::Linear,
+                            selected_blocks: &[],
+                            match_highlights: &[],
+                            command_block_hover_rows: None,
+                            term_width_cols: 0,
+                            colors: &colors,
+                            screen_inversion: ScreenInversion::Normal,
+                        },
+                        &mut bg,
+                        &mut deco,
+                    );
+                    let mut fg = Vec::new();
+                    build_foreground_instances(
+                        &lines,
+                        &mut atlas,
+                        &fm,
+                        cell_height,
+                        ascent,
+                        &opts,
+                        &colors,
+                        &mut fg,
+                    );
+                    std::hint::black_box((bg.len(), deco.len(), fg.len()));
+                },
+                BatchSize::SmallInput,
+            );
+        });
+    }
+
+    group.finish();
+}
+
+// ---------------------------------------------------------------
 // Criterion bootstrap
 // ---------------------------------------------------------------
 criterion_group!(
@@ -3211,6 +3393,7 @@ criterion_group!(
         bench_build_image_verts,
         bench_chrome_frame_record,
         bench_damage_decision,
+        bench_render_sgr_decorations,
 );
 
 criterion_main!(benches);

@@ -415,6 +415,98 @@ fn bench_parse_sgr_indexed(c: &mut Criterion) {
 }
 
 // ---------------------------------------------------------------
+// bench_parse_sgr_decorations
+// ---------------------------------------------------------------
+
+/// Columns of the decoration screen.
+const SGR_DECO_COLS: usize = 80;
+/// Rows of the decoration screen.
+const SGR_DECO_ROWS: usize = 24;
+/// Characters printed under each SGR run.
+const SGR_DECO_RUN_LEN: usize = 8;
+
+/// Each decoration SGR the screen cycles through, paired with the sequence
+/// that switches it off again. Codes are fed as bytes only, so the same
+/// source runs against any attribute-storage layout behind the parser.
+const SGR_DECO_RUNS: [(&str, &str); 24] = [
+    ("1", "22"),
+    ("2", "22"),
+    ("3", "23"),
+    ("4:1", "24"),
+    ("4:2", "24"),
+    ("4:3", "24"),
+    ("4:4", "24"),
+    ("4:5", "24"),
+    ("5", "25"),
+    ("9", "29"),
+    ("21", "24"),
+    ("51", "54"),
+    ("52", "54"),
+    ("53", "55"),
+    ("60", "65"),
+    ("61", "65"),
+    ("62", "65"),
+    ("63", "65"),
+    ("64", "65"),
+    ("73", "75"),
+    ("74", "75"),
+    ("75", "0"),
+    ("1;3;4:3;9", "0"),
+    ("53;62;74", "0"),
+];
+
+/// One 80x24 screen, a few KB, whose runs cycle through the decoration SGR
+/// codes and their resets, with an occasional `SGR 0`.
+fn sgr_decorations_payload() -> Vec<u8> {
+    let mut out = Vec::with_capacity(8192);
+    let mut seg = 0usize;
+    for row in 1..=SGR_DECO_ROWS {
+        out.extend_from_slice(format!("\x1b[{row};1H").as_bytes());
+        let mut col = 0;
+        while col < SGR_DECO_COLS {
+            let (on, off) = SGR_DECO_RUNS[seg % SGR_DECO_RUNS.len()];
+            out.extend_from_slice(format!("\x1b[{on}m").as_bytes());
+            for _ in 0..SGR_DECO_RUN_LEN.min(SGR_DECO_COLS - col) {
+                out.push(b'a' + u8::try_from(col % 26).unwrap_or(0));
+                col += 1;
+            }
+            out.extend_from_slice(format!("\x1b[{off}m").as_bytes());
+            if seg.is_multiple_of(7) {
+                out.extend_from_slice(b"\x1b[0m");
+            }
+            seg += 1;
+        }
+    }
+    out
+}
+
+/// Parse and handle a screen of decoration SGR runs (bold through
+/// ideogram and super/subscript codes) through `handle_incoming_data`.
+fn bench_parse_sgr_decorations(c: &mut Criterion) {
+    let payload = sgr_decorations_payload();
+
+    let mut group = c.benchmark_group("bench_parse_sgr_decorations");
+    group.throughput(Throughput::Bytes(
+        conv2::ConvUtil::value_as::<u64>(payload.len()).unwrap(),
+    ));
+
+    group.bench_function(
+        BenchmarkId::new("handle_incoming_data", payload.len()),
+        |b| {
+            b.iter_batched(
+                TerminalState::default,
+                |mut state| {
+                    state.handle_incoming_data(&payload);
+                },
+                BatchSize::SmallInput,
+            );
+        },
+    );
+
+    group.finish();
+}
+
+// ---------------------------------------------------------------
 // bench_parse_osc9
 // ---------------------------------------------------------------
 fn bench_parse_osc9(c: &mut Criterion) {
@@ -2670,6 +2762,7 @@ criterion_group!(
         bench_parse_plain_text,
         bench_parse_sgr_heavy,
         bench_parse_sgr_indexed,
+        bench_parse_sgr_decorations,
         bench_parse_osc9,
         bench_parse_kitty_apc_chunks,
         bench_parse_osc_heavy,
