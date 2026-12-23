@@ -11850,7 +11850,7 @@ mod show_frame_tests {
             .input_rx
             .try_iter()
             .filter_map(|event| match event {
-                InputEvent::Key(bytes) => Some(bytes),
+                InputEvent::Key(bytes) | InputEvent::KeyReport(bytes) => Some(bytes),
                 _ => None,
             })
             .collect()

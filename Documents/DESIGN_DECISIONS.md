@@ -5879,20 +5879,29 @@ skill.
 - **Where the row cannot be kept.** An evicted top row leaves the view at the oldest row retained,
   and the history moves under it (kitty caps its scroll position at the history size; xterm's
   Scroll Lock stops holding past `saveLines`). Entering or leaving the alternate screen, ED 3, RIS
-  (and Reset Terminal) and Clear Scrollback return to the bottom, as in kitty. A fold extension of
-  the flatten window is kept while the view stays back and dropped with it.
+  (and Reset Terminal) and Clear Scrollback return to the bottom, as in kitty, even when output
+  follows in the same read. Row numbers alone cannot tell that apart from eviction (the noted row
+  falls below `row_base` either way), so the buffer keeps a `HistoryEpoch` that advances when the
+  history is erased or swapped away (never on eviction, scrolling or reflow); a noted view or a
+  queued request from another epoch goes to the bottom. A fold extension of the flatten window is
+  kept while the view stays back and dropped with it.
 - **GUI requests name a row.** With output no longer resetting the view, a request sent as a
   distance from the bottom landed rows away whenever output arrived before the PTY thread applied
   it; during a flood the view could not be scrolled back at all. `InputEvent::ScrollView` carries
-  `ScrollTarget::LiveBottom` or `TopRow { row, numbered_in }`, built from the snapshot the request
-  was computed from and followed through the reflow log on arrival.
-- **Typing returns to the bottom (R215.9).** A `Key` (typed keys, pastes, dropped paths, history
-  inserts, broadcast copies) returns the view before its bytes are written, so the echo lands at the
-  bottom; this keeps what the echo used to do, so there is no option. kitty does the same for keys
-  but not for pastes. Mouse reports and the alternate screen's wheel-to-arrow bytes travel as
-  `InputEvent::PointerInput` and keep the view, as do focus reports, GUI replies and consent
-  answers. The PTY thread classifies every `InputEvent` without a wildcard, and a typed key that
-  moved the view republishes the snapshot (with the echo off nothing else would).
+  `ScrollTarget::LiveBottom` or `TopRow { row, numbered_in, history }`, built from the snapshot the
+  request was computed from and followed through the reflow log on arrival.
+- **Typing returns to the bottom (R215.9).** A `Key` (a press or repeat of a typing key, pastes,
+  dropped paths, history inserts, broadcast copies) returns the view before its bytes are written,
+  so the echo lands at the bottom; this keeps what the echo used to do, so there is no option. A
+  paste sent as a kitty paste event (`GuiReply::KittyPasteEvent`) returns it too. Key releases and
+  modifier or lock keys on their own, which the kitty keyboard protocol can report as bytes, travel
+  as `InputEvent::KeyReport` and keep the view, as kitty's press-only, non-modifier rule does
+  (kitty counts Caps Lock, Scroll Lock and Num Lock as modifiers); kitty does not return on a
+  paste. Mouse reports and the alternate screen's wheel-to-arrow bytes travel as
+  `InputEvent::PointerInput`; they, focus reports, the other GUI replies and consent answers keep
+  the view. The PTY thread classifies every `InputEvent` and every `GuiReply` kind without a
+  wildcard, and a typed key that moved the view republishes the snapshot (with the echo off nothing
+  else would).
 - **Nothing marks new output while scrolled back (R215.10).** The scrollbar is shown while scrolled
   back, and its thumb moves as the history grows. A held view during output produces no pane
   damage (the merge cache is keyed by the window's first `RowNumber` and row epochs carry over), so

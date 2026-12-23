@@ -241,6 +241,7 @@ enum InputOutcome {
 const fn input_event_needs_repaint(event: &InputEvent) -> bool {
     match event {
         InputEvent::Key(_)
+        | InputEvent::KeyReport(_)
         | InputEvent::PointerInput(_)
         | InputEvent::FocusChange(_)
         | InputEvent::HostCapabilitiesChange(_)
@@ -278,21 +279,26 @@ enum InputViewEffect {
 /// How an input event treats a scrolled-back view.
 ///
 /// Only typed keys and pasted or inserted text ([`InputEvent::Key`]) return the
-/// view to the live bottom. Everything else keeps it: pointer-produced bytes,
-/// focus reports and terminal-generated replies are not typing, and the events
-/// that move the view do so by their own effect (`ClearScrollback` and
-/// `ResetTerminal` end at the live bottom already; `ScrollView` is the view
-/// request itself).
+/// view to the live bottom, and so does a paste reported to a program as a
+/// paste event (a [`GuiReply::KittyPasteEvent`] reply, which stands in for the
+/// text a plain paste would have sent). Everything else keeps it:
+/// pointer-produced bytes, key releases and modifier keys on their own
+/// ([`InputEvent::KeyReport`]), focus reports and terminal-generated replies
+/// are not typing, and the events that move the view do so by their own effect
+/// (`ClearScrollback` and `ResetTerminal` end at the live bottom already;
+/// `ScrollView` is the view request itself).
 ///
 /// A broadcast key is an `InputEvent::Key` on every receiving pane's own
 /// input channel, so each pane's thread applies this to itself.
 ///
-/// Total (no wildcard arm), so a future `InputEvent` variant forces an
-/// explicit decision here.
+/// Total (no wildcard arm over `InputEvent` or `GuiReply`), so a future
+/// variant of either forces an explicit decision here.
 const fn input_event_view_effect(event: &InputEvent) -> InputViewEffect {
     match event {
         InputEvent::Key(_) => InputViewEffect::ReturnToBottom,
-        InputEvent::PointerInput(_)
+        InputEvent::Reply(reply) => gui_reply_view_effect(reply),
+        InputEvent::KeyReport(_)
+        | InputEvent::PointerInput(_)
         | InputEvent::Resize(..)
         | InputEvent::FocusChange(_)
         | InputEvent::ScrollView { .. }
@@ -300,7 +306,6 @@ const fn input_event_view_effect(event: &InputEvent) -> InputViewEffect {
         | InputEvent::CursorConfigChange(_)
         | InputEvent::HostCapabilitiesChange(_)
         | InputEvent::FileTransferBypassChange(_)
-        | InputEvent::Reply(_)
         | InputEvent::AutoDetectUrls(_)
         | InputEvent::ColorSchemeUpdate(_)
         | InputEvent::ExtractSelection { .. }
@@ -309,6 +314,31 @@ const fn input_event_view_effect(event: &InputEvent) -> InputViewEffect {
         | InputEvent::RequestSearchBuffer
         | InputEvent::ClearScrollback
         | InputEvent::ResetTerminal => InputViewEffect::Keep,
+    }
+}
+
+/// How a GUI reply treats a scrolled-back view.
+///
+/// A paste reported as a paste event is the user's paste, so it returns the
+/// view like the text it replaces. Every other reply answers a query or reports
+/// a GUI state change: the user did not type it.
+///
+/// Total (no wildcard arm), so a new reply kind must be classified here.
+const fn gui_reply_view_effect(reply: &GuiReply) -> InputViewEffect {
+    match reply {
+        GuiReply::KittyPasteEvent { .. } => InputViewEffect::ReturnToBottom,
+        GuiReply::WindowState(_)
+        | GuiReply::WindowPosition { .. }
+        | GuiReply::WindowSizePixels { .. }
+        | GuiReply::ScreenSizePixels { .. }
+        | GuiReply::IconLabel(_)
+        | GuiReply::WindowTitle(_)
+        | GuiReply::Clipboard { .. }
+        | GuiReply::Osc99Activation { .. }
+        | GuiReply::Osc99Closed { .. }
+        | GuiReply::Osc99Alive { .. }
+        | GuiReply::KittyClipboardWrite { .. }
+        | GuiReply::KittyClipboardData { .. } => InputViewEffect::Keep,
     }
 }
 
@@ -1107,6 +1137,7 @@ enum ScrollbackTouch {
 const fn input_event_scrollback_touch(event: &InputEvent) -> ScrollbackTouch {
     match event {
         InputEvent::Key(_)
+        | InputEvent::KeyReport(_)
         | InputEvent::PointerInput(_)
         | InputEvent::FocusChange(_)
         | InputEvent::HostCapabilitiesChange(_)
@@ -2588,6 +2619,7 @@ fn spawn_pty_consumer_thread(
                         // so one that still arrives is dropped without a PTY
                         // write or an error.
                         InputEvent::Key(_)
+                        | InputEvent::KeyReport(_)
                         | InputEvent::PointerInput(_)
                         | InputEvent::Reply(_)
                         | InputEvent::FocusChange(_)
@@ -2605,7 +2637,9 @@ fn spawn_pty_consumer_thread(
                             }
                             emulator.handle_resize_event(w, h, pw, ph);
                         }
-                        InputEvent::Key(bytes) | InputEvent::PointerInput(bytes) => {
+                        InputEvent::Key(bytes)
+                        | InputEvent::KeyReport(bytes)
+                        | InputEvent::PointerInput(bytes) => {
                             // Pure child-fd write: `write_raw_bytes` only enqueues
                             // a `PtyWrite::Write` to the writer thread and mutates
                             // no emulator state. The visible change (the echo)
@@ -3544,6 +3578,7 @@ mod tests {
 
         let events = vec![
             InputEvent::Key(b"a".to_vec()),
+            InputEvent::KeyReport(b"\x1b[97;1:3u".to_vec()),
             InputEvent::PointerInput(b"\x1b[<0;1;1M".to_vec()),
             InputEvent::Resize(20, 4, 8, 16),
             InputEvent::FocusChange(true),
@@ -3578,6 +3613,7 @@ mod tests {
         for event in &events {
             match event {
                 InputEvent::Key(_)
+                | InputEvent::KeyReport(_)
                 | InputEvent::PointerInput(_)
                 | InputEvent::Resize(..)
                 | InputEvent::FocusChange(_)
@@ -3600,8 +3636,144 @@ mod tests {
         events
     }
 
+    /// The reply that reports the user's paste as a paste event.
+    fn paste_event_reply() -> GuiReply {
+        GuiReply::KittyPasteEvent {
+            location: freminal_common::buffer_states::kitty_clipboard::ClipboardLocation::Clipboard,
+            listing: freminal_terminal_emulator::io::KittyMimeListing::new(vec![
+                "text/plain".to_owned(),
+            ]),
+        }
+    }
+
+    /// Every `GuiReply` kind, one each. The match is exhaustive (no wildcard),
+    /// so adding a kind fails to compile here until it is listed.
+    fn every_gui_reply() -> Vec<GuiReply> {
+        use freminal_common::buffer_states::kitty_clipboard::RequestTag;
+        use freminal_terminal_emulator::io::Osc99CloseTracking;
+
+        let replies = vec![
+            GuiReply::WindowState(WindowStateReport::Normal),
+            GuiReply::WindowPosition { x: 1, y: 2 },
+            GuiReply::WindowSizePixels {
+                height: 3,
+                width: 4,
+            },
+            GuiReply::ScreenSizePixels {
+                height: 5,
+                width: 6,
+            },
+            GuiReply::IconLabel("icon".to_owned()),
+            GuiReply::WindowTitle("title".to_owned()),
+            GuiReply::Clipboard {
+                selection: "c".to_owned(),
+                base64_payload: String::new(),
+            },
+            GuiReply::Osc99Activation {
+                id: None,
+                button: None,
+            },
+            GuiReply::Osc99Closed {
+                id: None,
+                tracking: Osc99CloseTracking::Tracked,
+            },
+            GuiReply::Osc99Alive {
+                request_id: None,
+                live_ids: Vec::new(),
+            },
+            GuiReply::KittyClipboardWrite {
+                tag: RequestTag::sanitise(b"w"),
+                status: KittyClipboardStatus::Done,
+            },
+            GuiReply::KittyClipboardData {
+                tag: RequestTag::sanitise(b"r"),
+                outcome: KittyClipboardReadOutcome::List(Vec::new()),
+            },
+            paste_event_reply(),
+        ];
+        for reply in &replies {
+            match reply {
+                GuiReply::WindowState(_)
+                | GuiReply::WindowPosition { .. }
+                | GuiReply::WindowSizePixels { .. }
+                | GuiReply::ScreenSizePixels { .. }
+                | GuiReply::IconLabel(_)
+                | GuiReply::WindowTitle(_)
+                | GuiReply::Clipboard { .. }
+                | GuiReply::Osc99Activation { .. }
+                | GuiReply::Osc99Closed { .. }
+                | GuiReply::Osc99Alive { .. }
+                | GuiReply::KittyClipboardWrite { .. }
+                | GuiReply::KittyClipboardData { .. }
+                | GuiReply::KittyPasteEvent { .. } => {}
+            }
+        }
+        replies
+    }
+
+    /// A paste reported as a paste event returns the view like pasted text
+    /// would; every other reply keeps it.
+    #[test]
+    fn only_the_paste_event_reply_returns_a_scrolled_back_view() {
+        for reply in every_gui_reply() {
+            let expected = if matches!(reply, GuiReply::KittyPasteEvent { .. }) {
+                InputViewEffect::ReturnToBottom
+            } else {
+                InputViewEffect::Keep
+            };
+            let event = InputEvent::Reply(reply);
+            assert_eq!(input_event_view_effect(&event), expected, "{event:?}");
+        }
+    }
+
+    #[test]
+    fn a_paste_event_returns_a_scrolled_back_view_and_requests_a_repaint() {
+        let (mut emu, _write_rx) = scrolled_back_emulator(10);
+
+        let outcome = input_outcome(
+            &mut emu,
+            &InputEvent::Reply(paste_event_reply()),
+            ChildLife::Running,
+        );
+
+        assert!(matches!(outcome, InputOutcome::Repaint));
+        assert_eq!(emu.build_snapshot().scroll_offset, 0);
+    }
+
+    #[test]
+    fn every_other_reply_leaves_a_scrolled_back_view_alone() {
+        for reply in every_gui_reply() {
+            if matches!(reply, GuiReply::KittyPasteEvent { .. }) {
+                continue;
+            }
+            let (mut emu, _write_rx) = scrolled_back_emulator(10);
+            let event = InputEvent::Reply(reply);
+
+            let outcome = input_outcome(&mut emu, &event, ChildLife::Running);
+
+            assert!(matches!(outcome, InputOutcome::NoRepaint), "{event:?}");
+            assert_eq!(emu.build_snapshot().scroll_offset, 10, "{event:?}");
+        }
+    }
+
+    /// Releasing a key, or pressing a modifier on its own, is reported to the
+    /// program but is not typing: the view stays where the user left it.
+    #[test]
+    fn a_key_report_leaves_a_scrolled_back_view_alone() {
+        let (mut emu, _write_rx) = scrolled_back_emulator(10);
+
+        let outcome = input_outcome(
+            &mut emu,
+            &InputEvent::KeyReport(b"\x1b[57441;1:3u".to_vec()),
+            ChildLife::Running,
+        );
+
+        assert!(matches!(outcome, InputOutcome::NoRepaint));
+        assert_eq!(emu.build_snapshot().scroll_offset, 10);
+    }
+
     /// Only typed keys and pasted or inserted text return a scrolled-back view
-    /// to the live bottom; every other event, pointer bytes and
+    /// to the live bottom; every other event, pointer bytes, key reports and
     /// terminal-generated replies included, keeps it.
     #[test]
     fn input_event_view_effect_classification() {

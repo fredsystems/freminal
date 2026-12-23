@@ -142,6 +142,14 @@ pub enum InputEvent {
     /// Written to the child like [`InputEvent::Key`], but they are not typing,
     /// so they leave a scrolled-back view where it is.
     PointerInput(Vec<u8>),
+    /// Key bytes that are not typing: a key release, or a modifier key pressed,
+    /// repeated or released on its own, which the kitty keyboard protocol
+    /// reports.
+    ///
+    /// Written to the child like [`InputEvent::Key`], but releasing Shift after
+    /// scrolling back is not an act of typing, so they leave a scrolled-back
+    /// view where it is.
+    KeyReport(Vec<u8>),
     /// New terminal dimensions in character cells and font pixel size.
     ///
     /// Fields: `(width_chars, height_chars, font_pixel_width, font_pixel_height)`.

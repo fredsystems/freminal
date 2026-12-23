@@ -4611,10 +4611,14 @@ real bash and zsh at a prompt (needs the desktop).
 - **215.C4 — A visit to the alternate screen inside one chunk (adversarial review).** Entering and
   leaving in one read kept the view; split over two reads it returned. Fixed by 215.C3's epoch.
 - **215.C5 — Key releases and modifier-only keys returned the view (both reviews, blocking).** With
-  kitty keyboard flags 2 or 8 these encode to bytes and travelled as `InputEvent::Key`. Scheduled
-  to the round-B review commit of this task.
+  kitty keyboard flags 2 or 8 these encode to bytes and travelled as `InputEvent::Key`. Fixed in
+  the round-B review commit: `InputEvent::KeyReport` carries releases and modifier or lock keys
+  alone (kitty's `is_modifier_key` counts Caps Lock, Scroll Lock and Num Lock), own pane and
+  broadcast alike.
 - **215.C6 — A kitty paste event kept the view (spec review).** With OSC 5522 paste events on, a
-  paste travels as `GuiReply::KittyPasteEvent`. Scheduled to the round-B review commit.
+  paste travels as `GuiReply::KittyPasteEvent`. Fixed in the round-B review commit: the view
+  effect matches every `GuiReply` kind without a wildcard and returns the view for the paste
+  event.
 - **215.C7 — Test gaps (both reviews).** The Clear Scrollback test reset the offset itself; no test
   covered a query answered while scrolled back; the consumer-thread test did not prove that
   pointer bytes keep the view. Fixed in the round-A review commit (rewritten test, a

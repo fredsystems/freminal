@@ -1074,8 +1074,8 @@ impl TerminalEmulator {
     /// Write raw bytes directly to the PTY write channel.
     ///
     /// Used by the PTY consumer thread to forward input bytes that arrived via
-    /// `InputEvent::Key` or `InputEvent::PointerInput`, already encoded by the
-    /// GUI.
+    /// `InputEvent::Key`, `InputEvent::KeyReport` or `InputEvent::PointerInput`,
+    /// already encoded by the GUI.
     ///
     /// # Errors
     /// Returns an error if the send to the PTY write channel fails.

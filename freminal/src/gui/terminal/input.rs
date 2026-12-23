@@ -1393,7 +1393,8 @@ pub(super) fn acknowledge_typing(view_state: &mut ViewState, snap: &TerminalSnap
 /// ## Input routing
 ///
 /// Each egui `Event` is classified and sent as a single
-/// `InputEvent::Key(Vec<u8>)` (typing) or `InputEvent::PointerInput(Vec<u8>)`
+/// `InputEvent::Key(Vec<u8>)` (typing), `InputEvent::KeyReport(Vec<u8>)` (key
+/// releases and modifier keys on their own) or `InputEvent::PointerInput(Vec<u8>)`
 /// (mouse reports, the alternate screen's wheel arrows) via `input_tx`.
 /// Sending all bytes in a single
 /// message is critical for multi-byte sequences (mouse reports,
@@ -3305,7 +3306,7 @@ mod raw_key_tests {
         assert!(pending.is_empty(), "the drain empties the queue");
         rx.try_iter()
             .filter_map(|event| match event {
-                InputEvent::Key(bytes) => Some(bytes),
+                InputEvent::Key(bytes) | InputEvent::KeyReport(bytes) => Some(bytes),
                 _ => None,
             })
             .collect()
@@ -3325,7 +3326,7 @@ mod raw_key_tests {
             .input_rx
             .try_iter()
             .filter_map(|event| match event {
-                InputEvent::Key(bytes) => Some(bytes),
+                InputEvent::Key(bytes) | InputEvent::KeyReport(bytes) => Some(bytes),
                 _ => None,
             })
             .collect()
@@ -3566,7 +3567,7 @@ mod raw_key_tests {
         let sent = |rx: &crossbeam_channel::Receiver<InputEvent>| -> Vec<Vec<u8>> {
             rx.try_iter()
                 .filter_map(|event| match event {
-                    InputEvent::Key(bytes) => Some(bytes),
+                    InputEvent::Key(bytes) | InputEvent::KeyReport(bytes) => Some(bytes),
                     _ => None,
                 })
                 .collect()
@@ -3673,7 +3674,7 @@ mod application_keypad_tests {
             &mut PaneLife::Running,
         );
         let mut sent = Vec::new();
-        while let Ok(InputEvent::Key(bytes)) = rx.try_recv() {
+        while let Ok(InputEvent::Key(bytes) | InputEvent::KeyReport(bytes)) = rx.try_recv() {
             sent.extend(bytes);
         }
         sent
@@ -4856,7 +4857,7 @@ mod alt_text_tests {
         let sent = input_rx
             .try_iter()
             .filter_map(|event| match event {
-                InputEvent::Key(bytes) => Some(bytes),
+                InputEvent::Key(bytes) | InputEvent::KeyReport(bytes) => Some(bytes),
                 _ => None,
             })
             .collect();
@@ -6174,7 +6175,7 @@ mod super_hold_state_tests {
         input_rx
             .try_iter()
             .filter_map(|event| match event {
-                InputEvent::Key(bytes) => Some(bytes),
+                InputEvent::Key(bytes) | InputEvent::KeyReport(bytes) => Some(bytes),
                 _ => None,
             })
             .collect()
@@ -7436,7 +7437,7 @@ mod held_pane_input_tests {
     fn key_bytes(sent: &[InputEvent]) -> Vec<Vec<u8>> {
         sent.iter()
             .filter_map(|event| match event {
-                InputEvent::Key(bytes) => Some(bytes.clone()),
+                InputEvent::Key(bytes) | InputEvent::KeyReport(bytes) => Some(bytes.clone()),
                 _ => None,
             })
             .collect()
