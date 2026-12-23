@@ -323,7 +323,7 @@ into v0.14.0–v0.16.0 and v0.20.0) and remaining Category C housekeeping (Task 
 | 217 | Nightly Fuzz Keeps Crash Details            | `PLAN_VERSION_130_4.md` (Task 217)            | Stub        | Tasks 165, 195                |
 | 218 | Shell Tests Isolated From the Host's /etc   | `PLAN_VERSION_130_4.md` (Task 218)            | Complete    | Task 145                      |
 | 219 | Bash Reads the System Startup Files         | `PLAN_VERSION_130_4.md` (Task 219)            | Stub        | Tasks 181, 218                |
-| 220 | Line-Size Controls With L/R Margins         | `PLAN_VERSION_130_4.md` (Task 220)            | Stub        | Task 194                      |
+| 220 | Line-Size Controls With L/R Margins         | `PLAN_VERSION_130_4.md` (Task 220)            | In progress | Task 194                      |
 | 206 | Spawn Error Details                         | See `DESIGN_DECISIONS.md`                     | Complete    | Task 198                      |
 | 146 | Kitty Clipboard (OSC 5522)                  | See `DESIGN_DECISIONS.md`                     | Complete    | Tasks 102.1-102.4, 133        |
 | 204 | Chunked Graphics Frame Hold                 | See `DESIGN_DECISIONS.md`                     | Complete    | Tasks 136, 187                |
@@ -1018,6 +1018,7 @@ Update this section as tasks complete:
 | 142  | 2026-12-22 |            | R142.1-R142.6 ruled; 142.0-142.10, C1-C4 (C1/C3 to 215, C2 B.44, C4 B.45); 213.C4 fixed; PR pending       |
 | 143  | 2026-12-22 |            | Activated 2026-12-22; R143.1-R143.12 ruled; C1 B.54, C2 B.55; PR pending                                  |
 | 193  | 2026-12-22 |            | 193.0-193.7, 193.9-193.10, C1-C6 (C4 in 142, C5/C6 orchestrator); 193.8 awaits R193.3; PR pending         |
+| 220  | 2026-12-22 |            | Activated 2026-12-22; R220.1-R220.7 ruled; C1-C2 in this task; PR pending                                 |
 
 ---
 

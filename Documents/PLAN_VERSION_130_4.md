@@ -5963,7 +5963,7 @@ Decomposed at activation.
 
 ---
 
-## Task 220 — Line-Size Controls With Left/Right Margins (stub, v0.13.4)
+## Task 220 — Line-Size Controls With Left/Right Margins (v0.13.4; activated 2026-12-22)
 
 **Goal.** `ESC#3`, `ESC#4`, `ESC#5` and `ESC#6` do nothing while left/right margin mode
 (DECLRMM, `?69`) is set, as in xterm. Added on 2026-12-22 by maintainer ruling R194.9, from
@@ -5990,7 +5990,163 @@ splices). It was absorbed into Task 193 as 193.7 (R193.4, 2026-12-22).
 **Verification.** A test per control under DECLRMM, each failing first; the existing
 double-size tests that set the size before DECLRMM unchanged.
 
-Decomposed at activation.
+### Task 220 — activation findings (2026-12-22, against `13852bda`)
+
+Sources read: the VT510 manual pages for DECLRMM, DECDWL, DECDHL, DECSWL, DECALN and DECCOLM
+(vt100.net); xterm patch 415 (2026-12-22): `doublechr.c` (`repaint_line`, `xterm_DECDHL`,
+`xterm_DECSWL`, `xterm_DECDWL`, `xterm_ResetDouble`), `charproc.c` (`CASE_DECALN`,
+`set_left_right_margin_mode`, `set_column_mode`, `resetMargins`, `resetRendition`, the
+`srm_DECLRMM` arms of `dpmodes`, `savemodes` and `restoremodes`); `ctlseqs.txt`, which says
+nothing about line size under DECLRMM.
+
+- **The stub's premise is half right.** `repaint_line` does nothing under DECLRMM, for all four
+  controls. But the VT510 DECLRMM page is explicit about more: "When DECLRMM is set, ... All
+  line attributes currently in page memory for the session are set to single width, single
+  height. The terminal ignores any sequences to change the line attributes to double width or
+  double height (DECDWL or DECDHL)." xterm does both: `set_left_right_margin_mode` (on every
+  `CSI ? 69 h`) and `restoremodes` (XTRESTORE restoring it set) call `xterm_ResetDouble`. So a
+  line made double before DECLRMM is set does **not** stay double. The stub said to keep it
+  reachable unless xterm says otherwise; xterm and the manual both say otherwise.
+- **Still reachable: the parked screen.** `xterm_ResetDouble` walks the current screen only, so
+  a double line on the other screen (parked by `?47`, kept by freminal's parked-screen model)
+  comes back under DECLRMM. The double-width-with-margins path ported from `dotext` (213.C6,
+  194.5) and the margin guard of 194.12 stay live through it.
+- **DECSWL under DECLRMM.** The manual names only DECDWL and DECDHL; `repaint_line` ignores
+  DECSWL too. Observable only on a line that is double under DECLRMM (the parked screen).
+- **xterm's reset skips the bottom row.** `xterm_ResetDouble` loops `row < screen->max_row`,
+  and `max_row` is the last row's index, so the bottom row keeps its size. The manual says
+  "all line attributes".
+- **DECALN** calls `xterm_ResetDouble` (citing DEC STD 070 pp D-19 to D-20), `resetMargins`
+  (top/bottom **and** left/right), clears origin mode and the wrap flag, and `resetRendition`
+  (clears bold, blink, underline, inverse, faint, italic, strikeout, double underline, invisible
+  and the direct-colour flags). The VT510 page: "DECALN sets the margins to the extremes of the
+  page, and moves the cursor to the home position." freminal's `screen_alignment_test` resets
+  top/bottom only, keeps line sizes (`Row::clear` leaves `line_width`), keeps DECOM and the SGR
+  state (220.C1).
+- **DECCOLM** (`set_column_mode`) calls `xterm_ResetDouble` and `resetMargins`. freminal's
+  `Buffer::set_column_mode` resets top/bottom and DECOM but keeps line sizes and left/right
+  margins (220.C2).
+- **Where the rule goes.** `Buffer::set_cursor_line_width` and `Buffer::set_declrmm` are called
+  by about 150 buffer-level tests and by the `multicell_ops` driver, many of which build a double
+  line with margins set. Every such state is reachable from the byte stream through the parked
+  screen, so the primitives stay as they are and the handler applies the controls' rules
+  (R220.4). This keeps every existing buffer-level double-size test unchanged.
+- **Tests, goldens and seeds that change meaning.** No vttest golden combines `?69` with a
+  line-size control or DECALN. Terminal-level tests: `pending_wrap_xterm.rs`
+  `text_right_of_the_margins_on_a_double_width_line_keeps_running_to_the_edge` makes the line
+  double after `?69h` (now ignored; rewritten through the parked screen) and
+  `with_margins_a_double_width_line_does_not_move_the_cursor` (its comment says the line still
+  changes size). Seeds (`terminal_state`): `decdwl_bottom_row_with_margins` (all its `ESC # 3/4/6`
+  come after `?69h`) and `pending_wrap_at_declrmm_right_margin` (`ESC # 8`, `ESC # 6`, `ESC # 5`
+  while `?69` is set). No seed or regression of any other target is affected.
+- **`multicell_ops` needs no oracle rule.** Its `LineWidth` op drives the raw primitive, and a
+  double line under DECLRMM is reachable from the byte stream (above), so no state it builds is
+  one the terminal cannot reach; its invariants hold for every line width. Its
+  `LeftRightMarginMode(Enabled)` op does call the reset, as the handler does (R220.5), so the
+  reset runs under the buffer oracle. Op decoding is unchanged, so `decoded_corpus.golden` is
+  unchanged.
+- **Performance.** The line-size arms gain one mode compare; `?69h`, DECALN and DECCOLM gain a
+  walk over the screen rows. `Buffer::set_cursor_line_width` and the print path are unchanged.
+  No benchmark covers mode sets; the 213 callgrind driver's `decdwl` mode covers the line-size
+  path.
+
+### Rulings (Task 220; orchestrator's delegation, spec rule: the DEC manual, then xterm's code)
+
+- **R220.1 — the four line-size controls do nothing while DECLRMM is set.** DECDWL and DECDHL:
+  the VT510 DECLRMM page. DECSWL: `repaint_line` (the manual is silent; xterm breaks the tie).
+- **R220.2 — setting DECLRMM makes every row of the active screen single width, single
+  height.** Every `CSI ? 69 h`, set or already set, and an XTRESTORE that restores it set. All
+  screen rows, including the bottom one: the manual says "all", and xterm's `row < max_row`
+  loop is a code slip against it (the manual wins; recorded). Scrollback rows keep their size
+  (not page memory; xterm walks screen rows only). The parked screen keeps its rows (xterm resets
+  the current screen only; the VT510 has no alternate screen). The cursor and its wrap state are
+  untouched (`xterm_ResetDouble` touches neither `cur_col` nor `do_wrap`). Resetting DECLRMM
+  changes no row.
+- **R220.3 — DECALN makes every screen row single width, single height** (`CASE_DECALN`).
+- **R220.4 — the raw buffer primitives keep their meaning.** `set_cursor_line_width` and
+  `set_declrmm` are unchanged; a new `Buffer::reset_line_sizes` resets the active screen's rows;
+  the handler gates the four controls and pairs `?69h` with the reset; DECALN and DECCOLM call
+  the reset inside their buffer operations.
+- **R220.5 — fuzzing.** `multicell_ops`: no oracle rule; the margin-mode op calls
+  `reset_line_sizes` after enabling, as the handler does; decoding unchanged. `terminal_state`:
+  the two seeds above are rewritten so each segment still does what its name says (the
+  double-width segments reach the line through the parked screen), plus seeds for the reset by
+  `?69h` and by DECALN.
+- **R220.6 — DECALN's other resets follow xterm** (220.C1): left and right margins (the VT510
+  page: "the margins to the extremes of the page"), origin mode, and the SGR rendition. For the
+  rendition, every attribute `resetRendition` clears is cleared (bold, faint, italic, every
+  underline style, blink, inverse, invisible, strikethrough) and the colours are kept. xterm
+  also clears its direct-colour flags while keeping the colour value, which turns a 24-bit
+  colour into an index into the palette. That is a side effect of how xterm stores colours, not
+  a rule, so it is not copied (recorded).
+- **R220.7 — DECCOLM resets line sizes and left/right margins** (220.C2; `set_column_mode`).
+
+### Subtasks (Task 220)
+
+#### 220.1 — Line-size controls under DECLRMM, and the reset on setting it (R220.1, R220.2, R220.4, R220.5)
+
+- **Scope:** `freminal-buffer/src/buffer/` (new `reset_line_sizes`, next to
+  `set_cursor_line_width` in `cursor.rs`, with its unit tests); `freminal-terminal-emulator/src/terminal_handler/mod.rs`
+  (the four line-size arms and the `Declrmm::Enabled` arm) and `saved_modes.rs` if XTRESTORE does
+  not go through that arm; `freminal-terminal-emulator/tests/pending_wrap_xterm.rs` (the two
+  tests above) and a new test file for the controls under DECLRMM; `fuzz/src/multicell_ops/driver.rs`;
+  `fuzz/seeds/terminal_state/` (the two seeds, two new ones); the `esc-decdwl`,
+  `esc-decdhl-top`, `esc-decdhl-bottom`, `esc-decswl` (194.C7) and `dec-mode-69` entries and the
+  generated coverage files; one changelog fragment.
+- **Tests, each failing first:** `ESC # 3`, `ESC # 4`, `ESC # 6` under DECLRMM leave a single
+  line single (one test each); `ESC # 5` under DECLRMM leaves a double line (reached through the
+  parked screen) double; `?69h` resets every screen row including the bottom one, leaves a
+  scrollback row and a parked-screen row double, leaves the cursor and a pending wrap alone;
+  `?69h` while already set resets again; XTRESTORE restoring `?69` set resets; `?69l` changes
+  nothing. Guards: the controls without DECLRMM behave as before.
+- **Done when:** the per-control tests fail on the base and pass; every existing buffer-level
+  double-size test is unchanged; `cargo xtask test`, clippy, `vt check`, `changelog check`,
+  `fuzz-replay` green.
+
+#### 220.2 — DECALN resets line sizes, margins, origin mode and rendition (R220.3, R220.6, 220.C1)
+
+- **Scope:** `Buffer::screen_alignment_test` (`freminal-buffer/src/buffer/lines.rs`) and, if the
+  SGR state lives in the handler, the `ScreenAlignmentTest` arm; tests; the `esc-decaln` entry;
+  the changelog fragment.
+- **Tests, each failing first:** after DECALN every screen row is single width; with DECLRMM and
+  DECSLRM margins set, DECALN leaves the margins at the screen edges (text then wraps at the
+  right edge); DECALN clears DECOM (CUP 1;1 goes to the screen's top left); text after DECALN
+  carries none of the attributes set before it and keeps the colours.
+- **Done when:** as 220.1; vttest goldens unchanged or each change explained.
+
+#### 220.3 — DECCOLM resets line sizes and left/right margins (R220.7, 220.C2)
+
+- **Scope:** `Buffer::set_column_mode` (`freminal-buffer/src/buffer/resize_and_alt.rs`); tests;
+  the `dec-mode-3` entry; the changelog fragment.
+- **Tests, each failing first:** `?40h`, a double line, `?3h`: every row single; with DECLRMM
+  margins set, `?3h` leaves them at the screen edges.
+
+#### 220.4 — Reviews and gates
+
+A spec-conformance review and an adversarial review of the branch; every finding fixed or
+recorded as 220.Cn; the full gate list.
+
+### Cleanup entries (Task 220)
+
+Carried in: 194.C7 (220.1).
+
+- **220.C1 — DECALN keeps the left/right margins, origin mode, line sizes and SGR state.**
+  - **Surface:** activation, checking DECALN against xterm (`CASE_DECALN`) and the VT510 page.
+  - **Impact:** after `ESC # 8` with DECLRMM margins set, text still wraps at the old right
+    margin and CUP is still relative to the old origin; a double line stays double; text keeps
+    the attributes set before.
+  - **Scope of fix:** `screen_alignment_test` and its caller.
+  - **Approach:** R220.3 and R220.6.
+  - **Verification:** the 220.2 tests.
+  - **Status:** scheduled to 220.2.
+- **220.C2 — DECCOLM keeps line sizes and left/right margins.**
+  - **Surface:** activation, checking `set_column_mode` in xterm.
+  - **Impact:** after a column switch the cleared screen can keep double rows (new text is drawn
+    double) and DECSLRM margins.
+  - **Scope of fix:** `Buffer::set_column_mode`.
+  - **Approach:** R220.7.
+  - **Verification:** the 220.3 tests.
+  - **Status:** scheduled to 220.3.
 
 ---
 
