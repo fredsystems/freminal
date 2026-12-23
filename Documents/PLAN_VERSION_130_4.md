@@ -6116,6 +6116,28 @@ fixes. All are fixed in the PR #704 review commit unless marked declined.
 - **210.C14 — A stray doc paragraph on `RecordingJoinHandle` (pre-existing at `e9b13402`).**
   Fixed. It was a stale copy of `start_recording`'s doc ahead of the handle's own doc, and is
   removed.
+- **210.C15 — A writer that failed long before quit was reported as finished (PR #704
+  follow-up).**
+  - *Found:* CodeRabbit's follow-up on 210.C8, confirmed by the orchestrator and the task lead.
+  - *Impact:* a writer that failed or panicked early (a header write error, say) deregistered
+    through its drop guard. `finish_recordings` never saw it and returned `AllFinished`. The
+    210.C8 snapshot only covered failures after it was taken.
+  - *Fix:* a process-wide failed-writer count, set by the drop guard on `Failed` (a panic
+    included) and never reset in production. `finish_recordings` reports `WriterFailed` while
+    it is non-zero. A failed recording later replaced by a successful one still reports at
+    quit, because the earlier file is still broken. Deregistration stays unconditional.
+  - *Verification:* a writer whose header write fails is fully exited before
+    `finish_recordings`, and must give `WriterFailed`; this test fails on the 210.C8 code. A
+    failed writer followed by a good one also gives `WriterFailed`. The counter is reset inside
+    the test serial guard, so plain `cargo test` sees no leakage.
+  - *What the user sees today:*
+    - A file that cannot be created gets an error toast.
+    - A writer failure after that (a header, block or footer write) is only an `error!` log
+      line: the toggle still shows recording on, and the "started" toast has already shown.
+    - The quit-time `WriterFailed` is a log line too.
+    - Showing a notice needs GUI files outside this task's scope, so it is added to Task 234,
+      which already covers how recordings end in the GUI.
+  - *Status:* the counter fix is in the 210.C15 commit; the UI notice is scheduled to Task 234.
 
 ---
 
@@ -7555,6 +7577,15 @@ On those paths the file has no footer and loses up to about two seconds of event
 so `normal_run`'s finish runs, or call one shared helper before `exit` that calls
 `finish_recordings` (it clears the swap itself), or at least `flush_active_recordings`,
 with a short bound. List every `process::exit` in the GUI first.
+
+**Also: tell the user when a recording fails (210.C15).** When a recording writer fails after
+the file was created (a header, block or footer write error), freminal only logs it. The
+recording toggle still shows recording on, and nothing appears on screen.
+
+- Surface the failure through the recording toast category (`freminal-toast-options`) and turn
+  the toggle off.
+- Decide at activation how the GUI learns of the failure: a GUI-side poll of the writer's
+  outcome, or a message from the writer.
 
 **Depends on.** Task 210 (`finish_recordings`, `flush_active_recordings`). Small, and a
 user-visible fix, so it needs a changelog fragment.

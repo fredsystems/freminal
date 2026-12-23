@@ -1232,8 +1232,9 @@ pub enum FinishOutcome {
     /// At least one writer was still running when the time limit passed, typically
     /// because a [`RecordingHandle`] clone is still alive.
     TimedOut,
-    /// Every registered writer exited in time, but at least one of them did not
-    /// write a complete file: a write failed or the writer thread panicked.
+    /// Every registered writer exited in time, but a writer (one of them, or one
+    /// that ended earlier in the process) did not write a complete file: a write
+    /// failed or the writer thread panicked.
     WriterFailed,
 }
 
@@ -1251,6 +1252,15 @@ static ACTIVE_WRITERS: std::sync::Mutex<Vec<ActiveWriter>> = std::sync::Mutex::n
 
 /// Source of unique [`ActiveWriter::id`] values.
 static NEXT_WRITER_ID: AtomicU64 = AtomicU64::new(0);
+
+/// Writers that have ended in [`WriterExit::Failed`] (a failed write or a panic) since
+/// the process started.
+///
+/// A failed writer deregisters as it exits, so a later [`finish_recordings`] cannot
+/// find it in the registry; this count is how that failure survives until shutdown.
+/// It is never reset outside tests: a recording that failed and was replaced by a
+/// good one is still a broken file.
+static FAILED_WRITERS: AtomicU64 = AtomicU64::new(0);
 
 /// Remove a writer from the registry (poison-tolerant).
 fn deregister_writer(id: u64) {
@@ -1376,11 +1386,21 @@ fn wait_for_writers(
 ///
 /// A [`RecordingHandle`] clone held elsewhere keeps its writer open: that writer
 /// is reported as [`FinishOutcome::TimedOut`].
+///
+/// A writer that failed or panicked earlier in the process, and so is no longer
+/// running, is reported too: [`FinishOutcome::WriterFailed`] is sticky for the rest
+/// of the process, even if a later recording finishes cleanly, because the earlier
+/// file is still broken.
 #[must_use]
 pub fn finish_recordings(swap: &RecordingSwap, timeout: std::time::Duration) -> FinishOutcome {
     let done = running_writers();
     swap.store(None);
-    wait_for_writers(&done, timeout)
+    match wait_for_writers(&done, timeout) {
+        FinishOutcome::AllFinished if FAILED_WRITERS.load(Ordering::Relaxed) > 0 => {
+            FinishOutcome::WriterFailed
+        }
+        outcome => outcome,
+    }
 }
 
 /// A panic hook, as accepted by [`std::panic::set_hook`].
@@ -1472,6 +1492,9 @@ impl Drop for WriterRegistration {
     fn drop(&mut self) {
         // Deregister first: once a waiter sees the signal the entry is already gone.
         deregister_writer(self.id);
+        if self.exit == WriterExit::Failed {
+            FAILED_WRITERS.fetch_add(1, Ordering::Relaxed);
+        }
         let _ = self.done.send(self.exit);
     }
 }
@@ -2226,10 +2249,14 @@ mod tests {
     /// other's recordings when run on parallel threads.
     static PROCESS_STATE: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
+    /// Take the process-wide test lock and clear the failed-writer count, so every
+    /// registry test starts from "no writer has failed".
     fn serial() -> std::sync::MutexGuard<'static, ()> {
-        PROCESS_STATE
+        let guard = PROCESS_STATE
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        FAILED_WRITERS.store(0, Ordering::Relaxed);
+        guard
     }
 
     /// An idle-close interval no test waits out: blocks close only when the test
@@ -4002,10 +4029,10 @@ mod tests {
         );
         assert!(!is_registered(id));
         drop(tx);
-        // Nothing is left to wait for.
+        // Nothing is left to wait for, but the panic is remembered.
         assert_eq!(
             finish_recordings(&empty_recording_swap(), std::time::Duration::from_secs(5)),
-            FinishOutcome::AllFinished
+            FinishOutcome::WriterFailed
         );
     }
 
@@ -4259,5 +4286,68 @@ mod tests {
         let outcome = finish_recordings(&swap, std::time::Duration::from_secs(5));
         handle.join().unwrap();
         assert_eq!(outcome, FinishOutcome::WriterFailed);
+    }
+
+    /// A writer on a sink that refuses every write, run to its exit: it fails on its
+    /// header, registers nothing for a later wait to find, and is joined.
+    fn run_header_failing_writer() -> u64 {
+        let (tx, rx) = crossbeam_channel::bounded::<RecordingEvent>(4);
+        let sink = LimitedSink {
+            written: Vec::new(),
+            limit: 0,
+        };
+        let writer = BlockWriter::new(sink, Arc::new(AtomicU64::new(0)));
+        let (id, handle) = spawn_writer_thread(writer, test_metadata(), rx, NEVER_IDLE).unwrap();
+        drop(tx);
+        handle.join().unwrap();
+        id
+    }
+
+    #[test]
+    fn a_writer_that_failed_long_before_the_finish_is_still_reported() {
+        let _serial = serial();
+        let id = run_header_failing_writer();
+        assert!(!is_registered(id));
+        assert!(running_writers().is_empty());
+
+        assert_eq!(
+            finish_recordings(&empty_recording_swap(), std::time::Duration::from_secs(5)),
+            FinishOutcome::WriterFailed
+        );
+    }
+
+    #[test]
+    fn a_failed_writer_is_still_reported_after_a_later_recording_finishes() {
+        let _serial = serial();
+        run_header_failing_writer();
+
+        let dir = freminal_common::test_temp::tempdir().unwrap();
+        let path = dir.path().join("later.frec");
+        let swap = empty_recording_swap();
+        let (handle, _join) = start_recording(&path, test_metadata(), 64).unwrap();
+        handle.send(short_event(5));
+        swap.store(Some(Arc::new(handle)));
+
+        assert_eq!(
+            finish_recordings(&swap, std::time::Duration::from_secs(10)),
+            FinishOutcome::WriterFailed
+        );
+        // The later recording itself is complete.
+        assert_eq!(read_frec_file(&path).total_events, 1);
+    }
+
+    #[test]
+    fn a_timeout_outranks_an_earlier_failure() {
+        let _serial = serial();
+        run_header_failing_writer();
+        let (running_id, running_tx) = register_stand_in();
+
+        let outcome = finish_recordings(
+            &empty_recording_swap(),
+            std::time::Duration::from_millis(50),
+        );
+        deregister_writer(running_id);
+        drop(running_tx);
+        assert_eq!(outcome, FinishOutcome::TimedOut);
     }
 }
