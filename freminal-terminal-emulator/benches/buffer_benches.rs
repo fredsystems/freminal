@@ -984,6 +984,69 @@ fn bench_handle_sgr_indexed(c: &mut Criterion) {
 }
 
 // ---------------------------------------------------------------
+// bench_handle_deccara — parse + handle of a rectangular attribute change
+// ---------------------------------------------------------------
+
+/// A DECCARA carrying 256 values: the four rectangle parameters followed by 252
+/// attribute values, repeating `1`, `38;5;n` and `48;2;r;g;b` (1 + 3 + 5 = 9
+/// values per cycle, 28 cycles).
+fn deccara_max_params_payload() -> Vec<u8> {
+    let mut values: Vec<String> = ["1", "1", "24", "80"].map(String::from).to_vec();
+    for i in 0..28usize {
+        values.push("1".to_owned());
+        values.extend(["38".to_owned(), "5".to_owned(), (i * 9 % 256).to_string()]);
+        values.extend([
+            "48".to_owned(),
+            "2".to_owned(),
+            (i * 7 % 256).to_string(),
+            (i * 11 % 256).to_string(),
+            (i * 13 % 256).to_string(),
+        ]);
+    }
+    assert_eq!(values.len(), 256, "payload must carry exactly 256 values");
+    format!("\x1b[{}$r", values.join(";")).into_bytes()
+}
+
+// IDs: full_screen_one_attribute | max_params. Each parses and handles one
+// DECCARA on an 80x24 terminal already filled with text. The terminal is built
+// fresh in untimed setup for every iteration, so the attribute change is never
+// a no-op against already-changed cells, and it is returned so it is dropped
+// outside the timed span.
+fn bench_handle_deccara(c: &mut Criterion) {
+    let fill: Vec<u8> = (0..80 * 24)
+        .map(|i| b'a' + u8::try_from(i % 26).unwrap())
+        .collect();
+    let cases = [
+        ("full_screen_one_attribute", b"\x1b[1;1;24;80;41$r".to_vec()),
+        ("max_params", deccara_max_params_payload()),
+    ];
+
+    let mut group = c.benchmark_group("bench_handle_deccara");
+
+    for (name, payload) in &cases {
+        group.throughput(Throughput::Bytes(payload.len() as u64));
+        group.bench_function(*name, |b| {
+            b.iter_batched(
+                || {
+                    let mut state = TerminalState::default();
+                    state.set_win_size(80, 24, 8, 16);
+                    state.handle_incoming_data(&fill);
+                    state
+                },
+                |mut state| {
+                    let parsed = state.parser.push(payload);
+                    state.handler.process_outputs(&parsed);
+                    state
+                },
+                BatchSize::SmallInput,
+            );
+        });
+    }
+
+    group.finish();
+}
+
+// ---------------------------------------------------------------
 // bench_data_and_format_for_gui — flatten cost on pre-populated handler
 // ---------------------------------------------------------------
 fn bench_data_and_format_for_gui(c: &mut Criterion) {
@@ -2480,6 +2543,7 @@ criterion_group!(
         bench_parse_cursor_back,
         bench_handle_incoming_data,
         bench_handle_sgr_indexed,
+        bench_handle_deccara,
         bench_data_and_format_for_gui,
         bench_build_snapshot,
         bench_build_snapshot_with_scrollback,

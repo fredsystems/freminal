@@ -947,6 +947,13 @@ renumbers no rows.
 
 #### 143.5 — Benchmarks
 
+**Done (2026-12-22).** `bench_change_attributes/{rectangle_full_screen,
+rectangle_full_screen_mixed_tags, stream_full_screen, one_row}` (`buffer_row_bench.rs`) and
+`bench_handle_deccara/{full_screen_one_attribute, max_params}` (`buffer_benches.rs`; the
+256-value case is mostly parse cost, so it sits with the emulator benches rather than the
+buffer group). Existing regression IDs `bench_parse_sgr_heavy` and `bench_parse_cup_writes`
+unchanged. Callgrind Ir against `main` is run by the orchestrator.
+
 - New IDs in a `bench_change_attributes` group (`buffer_row_bench.rs`): rectangle full screen,
   stream full screen, one row, and 256 attributes. Parser IDs `bench_parse_sgr_heavy` and
   `bench_parse_cup_writes` (new dispatch arms). Callgrind Ir for the maintainer to run against
