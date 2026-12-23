@@ -1475,6 +1475,19 @@ fn build_foreground_pass(
                 continue;
             }
 
+            // Superscript and subscript runs draw half-size glyphs placed in a
+            // half box of the cell, out of line.
+            if run.font_decorations.has_vertical_scaling() {
+                block_glyphs::emit_scaled_run(
+                    instances,
+                    run,
+                    (&mut *atlas, font_manager, &row_params),
+                    (row_idx, row_text),
+                    (opts, colors),
+                );
+                continue;
+            }
+
             // Effective foreground composes per-cell SGR-7
             // (already resolved in `colors.color()`) with whole-screen
             // DECSCNM by XOR via `effective_fg`.

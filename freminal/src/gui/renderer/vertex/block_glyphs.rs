@@ -13,6 +13,10 @@
 //! rebuild, or a block whose top row has scrolled away) draws exactly the pixels
 //! that row owns, and damage by row epoch is complete.
 //!
+//! Superscript and subscript (SGR 73 and 74) draw through the same frame: a
+//! glyph of such a run is half-size text in a one-row block of its own cells
+//! (see [`emit_scaled_run`]), which is why they live here.
+//!
 //! # Geometry
 //!
 //! All lengths here are pixels before the row's own scaling (double width and
@@ -50,7 +54,9 @@
 //!   line box with independent per-axis ratios, as in a single cell.
 
 use conv2::{ApproxFrom, RoundToNearest, RoundToZero};
-use freminal_common::buffer_states::text_sizing::{HorizontalAlign, TextSizing, VerticalAlign};
+use freminal_common::buffer_states::text_sizing::{
+    ExplicitWidth, FractionalScale, HorizontalAlign, TextScale, TextSizing, VerticalAlign,
+};
 
 use super::{
     ExtraCursorTextColor, ExtraCursorTextRun, FgRenderOptions, RowGlyphParams,
@@ -61,7 +67,8 @@ use crate::gui::atlas::{AtlasEntry, GlyphAtlas, GlyphKey};
 use crate::gui::colors::selection_text_f;
 use crate::gui::font_manager::FontManager;
 use crate::gui::shaping::{
-    ShapedBlock, ShapedGlyph, ShapedLine, ShapedRun, fit_shrink, scale_factor,
+    BlockPlacement, ShapedBlock, ShapedGlyph, ShapedLine, ShapedRun, fit_shrink, scale_factor,
+    scaled_size_px,
 };
 use freminal_common::buffer_states::fonts::BlinkState;
 use freminal_common::colors::ResolvedColors;
@@ -269,11 +276,7 @@ pub(super) fn emit_block_pass(
     left_out: &mut Vec<usize>,
 ) {
     let (atlas, font_manager) = surroundings;
-    let viewport_right = if opts.term_width_cols == 0 {
-        f32::MAX
-    } else {
-        gl_f32(opts.term_width_cols) * gl_f32_u32(font_manager.cell_width())
-    };
+    let viewport_right = viewport_right(opts, font_manager);
     for (row_idx, line) in shaped_lines.iter().enumerate() {
         let row_params =
             RowGlyphParams::new(line.line_width, gl_f32_u32(cell_height), row_idx, ascent);
@@ -305,6 +308,15 @@ pub(super) fn emit_block_pass(
     }
 }
 
+/// The right edge of the pane in pixels, or `f32::MAX` when its width is not known.
+fn viewport_right(opts: &FgRenderOptions<'_>, font_manager: &FontManager) -> f32 {
+    if opts.term_width_cols == 0 {
+        f32::MAX
+    } else {
+        gl_f32(opts.term_width_cols) * gl_f32_u32(font_manager.cell_width())
+    }
+}
+
 /// How the text of a block run on one row is coloured.
 pub(super) struct BlockStyle<'a> {
     /// The row being drawn.
@@ -331,21 +343,42 @@ fn emit_block_row(
     surroundings: (&mut GlyphAtlas, &FontManager, &RowGlyphParams),
     style: &BlockStyle<'_>,
 ) {
-    let run_visible = match run.blink {
-        BlinkState::None => true,
-        BlinkState::Slow => style.opts.text_blink_slow_visible,
-        BlinkState::Fast => style.opts.text_blink_fast_visible,
-    };
-    if !run_visible {
+    if !run_is_visible(run, style.opts) {
         return;
     }
+    let fg_at = text_colour_at(run, style);
+    emit_block_run(
+        instances,
+        run,
+        block,
+        surroundings,
+        (&fg_at, style.viewport_right),
+    );
+}
+
+/// Whether the run's text shows at this moment: blinking text is hidden half
+/// the time.
+const fn run_is_visible(run: &ShapedRun, opts: &FgRenderOptions<'_>) -> bool {
+    match run.blink {
+        BlinkState::None => true,
+        BlinkState::Slow => opts.text_blink_slow_visible,
+        BlinkState::Fast => opts.text_blink_fast_visible,
+    }
+}
+
+/// The text colour of one column of `run`'s row: an extra cursor's text colour
+/// first, then the selection's, then the run's own.
+fn text_colour_at<'a>(
+    run: &'a ShapedRun,
+    style: &'a BlockStyle<'a>,
+) -> impl Fn(usize) -> [f32; 4] + 'a {
     let normal_fg = cell_effective_fg(
         &run.colors,
         run.font_decorations,
         style.opts.screen_inversion,
         style.colors,
     );
-    let fg_at = |col: usize| match text_override_in(style.row_text, col, 1) {
+    move |col| match text_override_in(style.row_text, col, 1) {
         Some(ExtraCursorTextColor::Color(rgba)) => rgba,
         Some(ExtraCursorTextColor::CellBackground) => {
             cell_effective_bg_undimmed(&run.colors, style.opts.screen_inversion, style.colors)
@@ -363,14 +396,107 @@ fn emit_block_row(
             })
         }
         None => normal_fg,
+    }
+}
+
+/// The sizing of a superscript or subscript glyph: half the cell's size, at the
+/// left of its cell, in the top, bottom or middle half of the cell's height.
+fn script_sizing(vertical: VerticalAlign) -> TextSizing {
+    TextSizing {
+        scale: TextScale::clamped(1),
+        width: ExplicitWidth::NATURAL,
+        fractional: FractionalScale::new(1, 2),
+        vertical,
+        horizontal: HorizontalAlign::Left,
+    }
+}
+
+/// Emit one row's text of a run drawn as superscript, subscript or both: each
+/// glyph at half size in a half-height box of its own cell, `vertical` of the
+/// cell's height down, its pen at the cell's left edge.
+///
+/// A glyph is placed exactly as a one-row block of half-size text is, so every
+/// kind of glyph (ordinary, fallback, colour, procedural) lands in the half box
+/// the same way and rasterises at the half size: the glyph key carries it and
+/// the atlas never mixes sizes. The row's own scaling (double width and height
+/// lines) applies on top, and the clip is the glyph's cells and the row.
+///
+/// Kept out of line and cold: the ordinary loop only tests the run's flags
+/// once and must not grow around this.
+#[cold]
+#[inline(never)]
+pub(super) fn emit_scaled_run(
+    instances: &mut Vec<f32>,
+    run: &ShapedRun,
+    surroundings: (&mut GlyphAtlas, &FontManager, &RowGlyphParams),
+    (row_idx, row_text): (usize, &[ExtraCursorTextRun]),
+    (opts, colors): (&FgRenderOptions<'_>, &ResolvedColors),
+) {
+    let Some(vertical) = run.font_decorations.script_alignment() else {
+        return;
     };
-    emit_block_run(
-        instances,
-        run,
-        block,
-        surroundings,
-        (&fg_at, style.viewport_right),
-    );
+    if !run_is_visible(run, opts) {
+        return;
+    }
+    let (atlas, font_manager, row_params) = surroundings;
+    let style = BlockStyle {
+        row_idx,
+        row_text,
+        opts,
+        colors,
+        viewport_right: viewport_right(opts, font_manager),
+    };
+    let fg_at = text_colour_at(run, &style);
+    let [cell_top, cell_bottom] = row_params.cell_y_range;
+    let sizing = script_sizing(vertical);
+    let factor = scale_factor(sizing);
+    let base = BlockInputs {
+        block: ShapedBlock {
+            placement: BlockPlacement {
+                sizing,
+                columns: 1,
+                dy: 0,
+                offset_columns: 0,
+                trailing_columns: 0,
+            },
+            size_px: scaled_size_px(font_manager.rasterization_ppem(), sizing),
+            natural_columns: 0,
+        },
+        col_start: run.col_start,
+        cell_width: gl_f32_u32(font_manager.cell_width()),
+        cell_height: cell_bottom - cell_top,
+        ascent: row_params.baseline_y - cell_top,
+        base_ppem: font_manager.rasterization_ppem(),
+        viewport_right: style.viewport_right,
+    };
+
+    let mut col = run.col_start;
+    for glyph in &run.glyphs {
+        // The glyph's own cells are its box; a mark that advances nothing
+        // shares the cells of the glyph before it.
+        let columns = glyph.cell_width.max(1);
+        let mut inputs = base;
+        inputs.col_start = col;
+        inputs.block.placement.columns = u8::try_from(columns).unwrap_or(u8::MAX);
+        let frame = BlockFrame::new(&inputs);
+
+        // The shaper's offsets are at the full size: the glyph's distance from
+        // its cell's left edge and its raise both scale with it.
+        let cell_left = frame.left;
+        let pen = (glyph.x_px - cell_left).mul_add(factor, cell_left);
+        let mut scaled = glyph.clone();
+        scaled.y_offset *= factor;
+        if let Some(quad) = glyph_quad(&frame, &scaled, pen, atlas, font_manager) {
+            push_clipped(
+                instances,
+                &quad,
+                &|column| fg_at(col + column),
+                &frame,
+                row_params,
+            );
+        }
+        col += glyph.cell_width;
+    }
 }
 
 /// Emit one row's slice of a block run: one instance per glyph that reaches
@@ -1931,6 +2057,367 @@ mod tests {
             assert_eq!(before.rows[1], after.rows[1], "the same slice is drawn");
             assert_eq!(before.rows[0], after.rows[0]);
             assert_ne!(after.rows[1], Vec::<[f32; 13]>::new());
+        }
+    }
+    /// Superscript and subscript: half-size glyphs in a half box of their cell.
+    mod scripts {
+        use super::super::super::{
+            FG_INSTANCE_FLOATS, FgRenderOptions, build_foreground_instances,
+        };
+        use crate::gui::atlas::GlyphAtlas;
+        use crate::gui::font_manager::{FaceId, FontManager};
+        use crate::gui::ligature_shaping::LigatureShaping;
+        use crate::gui::shaping::{ShapingCache, VisibleContent, VisibleRowKeys};
+        use freminal_common::buffer_states::{
+            cluster_table::ClusterTableView,
+            fonts::{BlinkState, FontDecorationFlags, FontWeight, Subscript, Superscript},
+            format_tag::FormatTag,
+            multicell_span::MulticellSpan,
+            row_number::RowNumber,
+            tchar::TChar,
+            text_attributes::TextAttributes,
+            text_sizing::{ExplicitWidth, TextScale, TextSizing},
+        };
+        use freminal_common::colors::{ColorPalette, DynamicColorOverrides, ResolvedColors};
+        use freminal_common::config::Config;
+        use freminal_common::themes;
+        use freminal_terminal_emulator::LineWidth;
+
+        /// One cell of input: its character, columns and decorations.
+        type Cell = (TChar, u8, FontDecorationFlags);
+
+        /// The instances of a drawn line, and the metrics they were drawn with.
+        struct Drawn {
+            cell_w: f32,
+            cell_h: f32,
+            atlas_size: f32,
+            instances: Vec<[f32; 13]>,
+        }
+
+        fn flags(sup: Superscript, sub: Subscript) -> FontDecorationFlags {
+            let mut f = FontDecorationFlags::empty();
+            f.set_superscript(sup);
+            f.set_subscript(sub);
+            f
+        }
+
+        fn sup() -> FontDecorationFlags {
+            flags(Superscript::On, Subscript::Off)
+        }
+
+        fn sub() -> FontDecorationFlags {
+            flags(Superscript::Off, Subscript::On)
+        }
+
+        fn both() -> FontDecorationFlags {
+            flags(Superscript::On, Subscript::On)
+        }
+
+        fn plain() -> FontDecorationFlags {
+            FontDecorationFlags::empty()
+        }
+
+        fn ch(c: char, width: u8, f: FontDecorationFlags) -> Cell {
+            (TChar::from(c), width, f)
+        }
+
+        fn draw(cells: &[Cell], line: LineWidth, face: Option<FaceId>) -> Drawn {
+            draw_with(cells, line, face, &[])
+        }
+
+        fn draw_with(
+            cells: &[Cell],
+            line: LineWidth,
+            face: Option<FaceId>,
+            spans: &[MulticellSpan],
+        ) -> Drawn {
+            let mut fm = FontManager::new_for_tests(&Config::default(), 1.0).unwrap();
+            let mut atlas = GlyphAtlas::new(512, 1024);
+            let chars: Vec<TChar> = cells.iter().map(|c| c.0).collect();
+            let widths: Vec<u8> = cells.iter().map(|c| c.1).collect();
+            let tags: Vec<FormatTag> = cells
+                .iter()
+                .enumerate()
+                .map(|(i, c)| FormatTag {
+                    start: i,
+                    end: i + 1,
+                    attributes: TextAttributes::new(FontWeight::Normal, c.2, BlinkState::None),
+                    ..FormatTag::default()
+                })
+                .collect();
+            let rows = chars.iter().filter(|c| **c == TChar::NewLine).count() + 1;
+            let epochs = vec![1; rows];
+            let line_widths = vec![line; rows];
+            let cell_w: f32 = f32::from(u16::try_from(fm.cell_width()).unwrap());
+            let cell_h: f32 = f32::from(u16::try_from(fm.cell_height()).unwrap());
+            let lines = ShapingCache::new().shape_visible(
+                &VisibleContent {
+                    chars: &chars,
+                    widths: &widths,
+                    tags: &tags,
+                    clusters: &ClusterTableView::default(),
+                    term_width: 80,
+                    line_widths: &line_widths,
+                    row_keys: VisibleRowKeys::new(RowNumber::ZERO, &epochs).with_multicells(spans),
+                },
+                &mut fm,
+                cell_w,
+                LigatureShaping::Disabled,
+            );
+            let lines: Vec<_> = match face {
+                None => lines,
+                Some(face) => lines
+                    .iter()
+                    .map(|line| {
+                        let mut line = (**line).clone();
+                        for run in &mut line.runs {
+                            for glyph in &mut run.glyphs {
+                                glyph.face_id = face;
+                                glyph.is_color = false;
+                            }
+                        }
+                        std::sync::Arc::new(line)
+                    })
+                    .collect(),
+            };
+            let colors = ResolvedColors::resolve(
+                &themes::CATPPUCCIN_MOCHA,
+                &ColorPalette::default(),
+                &DynamicColorOverrides::default(),
+            );
+            let mut out = Vec::new();
+            build_foreground_instances(
+                &lines,
+                &mut atlas,
+                &fm,
+                fm.cell_height(),
+                fm.ascent(),
+                &FgRenderOptions::all_visible(None),
+                &colors,
+                &mut out,
+            );
+            Drawn {
+                cell_w,
+                cell_h,
+                atlas_size: f32::from(u16::try_from(atlas.size()).unwrap()),
+                instances: out.as_chunks::<FG_INSTANCE_FLOATS>().0.to_vec(),
+            }
+        }
+
+        fn one(c: char, f: FontDecorationFlags) -> Drawn {
+            draw(&[ch(c, 1, f)], LineWidth::Normal, None)
+        }
+
+        fn bottom(i: &[f32; 13]) -> f32 {
+            i[1] + i[3]
+        }
+
+        fn right(i: &[f32; 13]) -> f32 {
+            i[0] + i[2]
+        }
+
+        #[test]
+        fn a_superscript_glyph_is_in_the_top_half_of_its_cell() {
+            let d = draw(
+                &[ch('H', 1, sup()), ch('H', 1, sup())],
+                LineWidth::Normal,
+                None,
+            );
+            assert_eq!(d.instances.len(), 2);
+            for (col, i) in d.instances.iter().enumerate() {
+                let left = f32::from(u8::try_from(col).unwrap()) * d.cell_w;
+                assert!(i[1] >= -1e-3 && bottom(i) <= d.cell_h / 2.0 + 1.0, "{i:?}");
+                assert!(
+                    i[0] >= left - 1e-3 && right(i) <= left + d.cell_w / 2.0 + 1.0,
+                    "{i:?}"
+                );
+            }
+        }
+
+        #[test]
+        fn a_subscript_glyph_is_in_the_bottom_half_of_its_cell() {
+            let d = one('H', sub());
+            let i = d.instances[0];
+            assert!(i[1] >= d.cell_h / 2.0 - 1.0 && bottom(&i) <= d.cell_h + 1e-3);
+            assert!(right(&i) <= d.cell_w / 2.0 + 1.0);
+        }
+
+        #[test]
+        fn both_flags_centre_the_glyph_in_the_cell() {
+            let d = one('H', both());
+            let i = d.instances[0];
+            assert!(
+                i[1] >= d.cell_h / 4.0 - 1.0 && bottom(&i) <= 3.0 * d.cell_h / 4.0 + 1.0,
+                "{i:?}"
+            );
+            let top = one('H', sup()).instances[0];
+            let low = one('H', sub()).instances[0];
+            assert!(
+                (i[1] - top[1] - (low[1] - i[1])).abs() < 1.0,
+                "midway between the other two"
+            );
+        }
+
+        #[test]
+        fn the_glyph_is_half_size_and_rasterised_at_half_size() {
+            let full = one('H', plain());
+            let half = one('H', sup());
+            let (f, h) = (full.instances[0], half.instances[0]);
+            assert!(((f[3] / 2.0) - h[3]).abs() <= 1.5, "{} vs {}", f[3], h[3]);
+            // The bitmap itself is half the size, not a full-size one squeezed.
+            let rows = |i: &[f32; 13], atlas: f32| (i[7] - i[5]).abs() * atlas;
+            assert!(
+                (rows(&f, full.atlas_size) / 2.0 - rows(&h, half.atlas_size)).abs() <= 1.5,
+                "bitmap rows"
+            );
+        }
+
+        #[test]
+        fn the_half_size_glyph_starts_where_the_full_size_pen_does() {
+            let d = draw(
+                &[ch('H', 1, plain()), ch('H', 1, plain()), ch('H', 1, sup())],
+                LineWidth::Normal,
+                None,
+            );
+            let (full, half) = (d.instances[1], d.instances[2]);
+            // The same column of a plain line: left edge at the cell's, not
+            // moved by centring, only by the smaller bearing.
+            let col2 = 2.0 * d.cell_w;
+            assert!(half[0] >= col2 - 1e-3);
+            assert!(half[0] <= full[0] + d.cell_w, "inside its own cell");
+            assert!(half[0] - col2 <= full[0] - d.cell_w + 1e-3);
+        }
+
+        #[test]
+        fn a_colour_glyph_is_fitted_inside_the_half_box() {
+            let d = draw(&[ch('\u{1F680}', 2, sup())], LineWidth::Normal, None);
+            assert_eq!(d.instances.len(), 1);
+            let i = d.instances[0];
+            assert!((i[12] - 1.0).abs() < 1e-6, "still a colour glyph");
+            assert!(
+                i[1] >= -1e-3 && bottom(&i) <= d.cell_h / 2.0 + 1e-2,
+                "{i:?}"
+            );
+            assert!(i[0] >= -1e-3 && right(&i) <= d.cell_w + 1e-2, "{i:?}");
+            let low = draw(&[ch('\u{1F680}', 2, sub())], LineWidth::Normal, None).instances[0];
+            assert!(low[1] >= d.cell_h / 2.0 - 1e-2 && bottom(&low) <= d.cell_h + 1e-2);
+        }
+
+        #[test]
+        fn a_fallback_face_glyph_is_inside_the_half_box() {
+            let fm = FontManager::new_for_tests(&Config::default(), 1.0).unwrap();
+            assert!(
+                fm.fallback_cell_metrics(FaceId::Emoji).is_some(),
+                "the face is a fallback one"
+            );
+            let d = draw(&[ch('H', 1, sup())], LineWidth::Normal, Some(FaceId::Emoji));
+            assert_eq!(d.instances.len(), 1);
+            let i = d.instances[0];
+            assert!(i[1] >= -1e-3 && bottom(&i) <= d.cell_h / 2.0 + 1.5, "{i:?}");
+            assert!(right(&i) <= d.cell_w / 2.0 + 1.5, "{i:?}");
+            let low =
+                draw(&[ch('H', 1, sub())], LineWidth::Normal, Some(FaceId::Emoji)).instances[0];
+            assert!(low[1] >= d.cell_h / 2.0 - 1.5 && bottom(&low) <= d.cell_h + 1e-3);
+        }
+
+        #[test]
+        fn a_procedural_glyph_is_drawn_into_the_half_box_at_half_width() {
+            let near = super::near;
+            let top = one('\u{2588}', sup()).instances[0];
+            let d = one('\u{2588}', sub());
+            let low = d.instances[0];
+            let mid = one('\u{2588}', both()).instances[0];
+            for i in [top, low, mid] {
+                assert!(near(i[0], 0.0), "left aligned: {i:?}");
+                assert!(near(i[2], d.cell_w / 2.0), "half width: {i:?}");
+                assert!(near(i[3], d.cell_h / 2.0), "half height: {i:?}");
+            }
+            assert!(near(top[1], 0.0));
+            assert!(near(low[1], d.cell_h / 2.0));
+            assert!(near(mid[1], d.cell_h / 4.0));
+        }
+
+        #[test]
+        fn a_double_width_line_doubles_the_half_size_glyph_horizontally() {
+            let normal = one('H', sup());
+            let wide = draw(&[ch('H', 1, sup())], LineWidth::DoubleWidth, None);
+            let (n, w) = (normal.instances[0], wide.instances[0]);
+            assert!(super::near(w[0], 2.0 * n[0]));
+            assert!(super::near(w[2], 2.0 * n[2]));
+            assert!(super::near(w[1], n[1]) && super::near(w[3], n[3]));
+        }
+
+        #[test]
+        fn double_height_halves_split_the_half_size_glyph_between_them() {
+            let top_row = |c| draw(&[ch('H', 1, c)], LineWidth::DoubleHeightTop, None);
+            let bottom_row = |c| draw(&[ch('H', 1, c)], LineWidth::DoubleHeightBottom, None);
+            let normal = one('H', sup()).instances[0];
+
+            // The 2x cell is two rows tall: a superscript fills the top row's
+            // whole height with its (doubled) half box, a subscript the bottom's.
+            let t = top_row(sup());
+            assert_eq!(t.instances.len(), 1);
+            let i = t.instances[0];
+            assert!(i[1] >= -1e-3 && bottom(&i) <= t.cell_h + 1e-3, "{i:?}");
+            let doubled = 2.0 * normal[3];
+            assert!((i[3] - doubled).abs() < 1e-2, "doubled: {i:?}");
+            assert!(top_row(sub()).instances.is_empty(), "lies in the lower row");
+
+            let b = bottom_row(sub());
+            assert_eq!(b.instances.len(), 1);
+            let j = b.instances[0];
+            assert!(j[1] >= -1e-3 && bottom(&j) <= b.cell_h + 1e-3, "{j:?}");
+            assert!(
+                bottom_row(sup()).instances.is_empty(),
+                "lies in the upper row"
+            );
+        }
+
+        #[test]
+        fn neighbouring_runs_without_the_flags_are_drawn_as_ever() {
+            let cells = |f| [ch('H', 1, plain()), ch('H', 1, f), ch('H', 1, plain())];
+            let before = draw(&cells(plain()), LineWidth::Normal, None).instances;
+            let after = draw(&cells(sup()), LineWidth::Normal, None).instances;
+            assert_eq!((before.len(), after.len()), (3, 3));
+            assert_eq!(before[0], after[0]);
+            assert_eq!(before[2], after[2]);
+            assert_ne!(before[1], after[1]);
+        }
+
+        #[test]
+        fn a_text_sizing_block_ignores_the_flags() {
+            let sizing = TextSizing {
+                scale: TextScale::clamped(2),
+                width: ExplicitWidth::clamped(1),
+                ..TextSizing::default()
+            };
+            let text = TChar::from('X');
+            let spans: Vec<MulticellSpan> = [0u8, 1]
+                .map(|dy| MulticellSpan {
+                    row: RowNumber::new(u64::from(dy)),
+                    col: 1,
+                    columns: 2,
+                    dy,
+                    sizing,
+                    text,
+                })
+                .to_vec();
+            let cells = |f: FontDecorationFlags| {
+                vec![
+                    ch('a', 1, plain()),
+                    (text, 2, f),
+                    ch('b', 1, plain()),
+                    (TChar::NewLine, 0, plain()),
+                    ch('a', 1, plain()),
+                    (TChar::Space, 2, f),
+                    ch('b', 1, plain()),
+                ]
+            };
+            let draw_block = |f| draw_with(&cells(f), LineWidth::Normal, None, &spans).instances;
+            let unflagged = draw_block(plain());
+            assert_ne!(unflagged.len(), 0);
+            assert_eq!(unflagged, draw_block(sup()));
+            assert_eq!(unflagged, draw_block(both()));
         }
     }
 }

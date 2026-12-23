@@ -5,6 +5,8 @@
 
 use core::fmt;
 
+use crate::buffer_states::text_sizing::VerticalAlign;
+
 #[derive(Debug, Clone, Copy, Eq, PartialEq, Default, Hash)]
 pub enum FontWeight {
     #[default]
@@ -457,6 +459,28 @@ impl FontDecorationFlags {
         }
     }
 
+    /// Whether superscript or subscript is set: one mask test, for callers
+    /// that only need to know a run is drawn at reduced size.
+    #[inline]
+    #[must_use]
+    pub const fn has_vertical_scaling(self) -> bool {
+        self.0 & (Self::SUPERSCRIPT | Self::SUBSCRIPT) != 0
+    }
+
+    /// Where the half-size glyphs of superscript and subscript sit in their
+    /// cell: the top half for superscript alone, the bottom half for subscript
+    /// alone, the middle for both set, and `None` when neither is.
+    #[inline]
+    #[must_use]
+    pub const fn script_alignment(self) -> Option<VerticalAlign> {
+        match (self.superscript(), self.subscript()) {
+            (Superscript::On, Subscript::Off) => Some(VerticalAlign::Top),
+            (Superscript::Off, Subscript::On) => Some(VerticalAlign::Bottom),
+            (Superscript::On, Subscript::On) => Some(VerticalAlign::Centre),
+            (Superscript::Off, Subscript::Off) => None,
+        }
+    }
+
     /// Return the superscript state.
     #[inline]
     #[must_use]
@@ -718,6 +742,36 @@ mod tests {
         assert!(flags.contains(FontDecorations::Faint));
         assert!(flags.contains(FontDecorations::Strikethrough));
         assert_eq!(flags.underline_style(), UnderlineStyle::Dotted);
+    }
+
+    #[test]
+    fn script_alignment_maps_the_two_flags_to_a_half_of_the_cell() {
+        let with = |sup: Superscript, sub: Subscript| {
+            let mut flags = FontDecorationFlags::empty();
+            flags.set_superscript(sup);
+            flags.set_subscript(sub);
+            (flags.script_alignment(), flags.has_vertical_scaling())
+        };
+        assert_eq!(with(Superscript::Off, Subscript::Off), (None, false));
+        assert_eq!(
+            with(Superscript::On, Subscript::Off),
+            (Some(VerticalAlign::Top), true)
+        );
+        assert_eq!(
+            with(Superscript::Off, Subscript::On),
+            (Some(VerticalAlign::Bottom), true)
+        );
+        assert_eq!(
+            with(Superscript::On, Subscript::On),
+            (Some(VerticalAlign::Centre), true)
+        );
+
+        // No other attribute reads as scaling.
+        let mut other = FontDecorationFlags::empty();
+        other.insert(FontDecorations::Italic);
+        other.set_ideogram_stress(IdeogramStress::Marked);
+        assert!(!other.has_vertical_scaling());
+        assert_eq!(other.script_alignment(), None);
     }
 
     #[test]

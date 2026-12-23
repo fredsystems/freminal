@@ -3248,6 +3248,15 @@ gates run against the previous subtask's commit.
 - **200.4 Superscript and subscript.** Half-size glyphs, top, bottom or centre aligned (R200.2,
   R200.3), reusing Task 104's fractional-scale drawing; not applied in block cells. The glyph
   key carries the size so the atlas does not mix sizes.
+  **Done (2026-12-22).** `has_vertical_scaling` (one mask test per run in the ordinary loop)
+  routes the run to a cold `emit_scaled_run` in `vertex/block_glyphs.rs`, which places each
+  glyph as a one-row block of `n=1:d=2` text in its own cells (Top/Bottom/Centre, `h=0`) through
+  `BlockFrame`, so ordinary, fallback, colour and procedural glyphs share the block geometry and
+  `GlyphKey.size_px` carries the half size. Lives with the block code rather than a new module
+  because a new module would widen `glyph_quad` and `push_clipped`. Damage: no new trigger.
+  Callgrind timed region against 200.3: `instanced_fg` -0.16 %, `instanced_bg_decorated`
+  +0.00 %, `render_sgr_decorations` +46.47 % (the new half-size glyphs: `emit_scaled_run` and
+  rasterisation). No pixel test: 200.C2.
 - **200.5 Framed and encircled.** Per R200.7 and R200.8, with the run-split test.
 - **200.6 Stress marking.** Per R200.9.
 - **200.7 Terminfo.** `Smol` in `res/freminal.ti`, the XTGETTCAP arm, `cargo xtask terminfo`.
@@ -3263,6 +3272,14 @@ gates run against the previous subtask's commit.
   (`freminal-terminal-emulator/src/terminal_handler/sgr.rs`) never reports SGR 5/6. Found in
   the activation survey. Fix: report 5 or 6 from the tag's blink state, with a test. Fixed in
   200.2.
+- **200.C2 No pixel test for the new decorations.** Found in 200.4: the headless harness
+  (`freminal/src/gui/renderer/headless.rs`, `SyntheticFrame`) cannot put decoration attributes
+  on a cell, so superscript/subscript placement and the 200.3/200.5/200.6 decorations are pinned
+  only by instance-geometry tests. Impact: a GL-side regression (shader, clip) would not be
+  caught. Fix: let `SyntheticFrame` carry `FontDecorationFlags` per cell and add gl-pixel tests
+  that superscript ink lies in the top half of its cell, subscript ink in the bottom half, and
+  overline, frame and stress ink where R200.6-R200.9 put it. Verify in `.#gl-pixel`. Scheduled:
+  this task, after 200.6 and before 200.10.
 
 ---
 
