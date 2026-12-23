@@ -897,6 +897,25 @@ conformance pass. **Scope:** Small.
 
 ---
 
+### B.69 — Seeded Random Source for the Clipboard Fuzz Harness
+
+**Severity: Low** | **Reference: Task 241 (cleanup entry 241.C8)**
+
+The `kitty_clipboard_session` harness gets its paste passwords from the OS random source
+(`freminal-terminal-emulator/src/terminal_handler/kitty_paste_event.rs`), so an input with a
+paste event does not replay byte-identically: the issued-password needles and the replies
+differ per run. A nightly finding that involves a paste event may then not reproduce, and a
+replay that does not crash cannot show that the bug is fixed.
+
+**Approach:** give the harness a seeded random source, so a finding replays identically. Doing
+it behind the `test-utils` feature is a production API change (the emulator's paste-password
+source becomes injectable), so it needs the maintainer's ruling at activation. **Trigger:** the
+next nightly finding that involves a paste event, or the next change to the harness.
+**Scope:** Small (the paste-password source, the harness, and a test that the same input
+replays to the same written bytes).
+
+---
+
 ### B.59 — Notification Backend Errors Logged by Kind
 
 **Severity: Low** | **Reference: Task 241 (cleanup entry 241.C3)**
@@ -907,11 +926,15 @@ conformance pass. **Scope:** Small.
 description string, so a daemon that echoed a notification's title or body in an error would
 put notification text in a freminal log line. No daemon is known to do this, and the daemon
 is a local service rather than a program in the terminal, but the payload-free-logs rule
-(`freminal-trust-boundary`) holds at every level.
+(`freminal-trust-boundary`) holds at every level. The D-Bus error _name_ is not safe either:
+the daemon chooses it (for example `org.example.Error.SecretTitle`), and the D-Bus
+specification only restricts its syntax.
 
-**Approach:** log the error's variant (and a D-Bus error's name, which is a fixed identifier)
-rather than its `Display`, through one helper in `freminal-notify`, and keep the description
-behind a length. **Trigger:** the next change to the notification backends, or a report of a
+**Approach:** log the error's variant rather than its `Display`, through one helper in
+`freminal-notify`. Log a D-Bus error name only when it is on an allowlist of well-known names
+(`org.freedesktop.DBus.Error.*`, plus any `org.freedesktop.Notifications.*` names the Desktop
+Notifications specification defines, checked at activation); log a fixed fallback for any
+other name, and keep the description behind a length. **Trigger:** the next change to the notification backends, or a report of a
 daemon whose errors echo content. **Scope:** Small (the backends' error log calls; a unit test
 per helper arm). The trade-off is diagnostic value: a daemon's description is often the only
 clue to why a notification failed, which is why this was not changed in Task 241.

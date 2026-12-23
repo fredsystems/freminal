@@ -8101,12 +8101,7 @@ logs and the replay of new findings.
 
 - Whether the replay step runs in the nightly job, or as a job triggered by its findings.
 
-**Also in scope (241.C8, 2026-12-22).** The `kitty_clipboard_session` harness gets its paste
-passwords from the OS random source (`terminal_handler/kitty_paste_event.rs`), so an input with
-a paste event does not replay byte-identically: the issued-password needles and the replies
-differ per run. A replay that does not crash could then be a different execution rather than a
-fixed bug. Give the harness a seeded random source (behind `test-utils`, which is a production
-API change and needs the maintainer's ruling at activation) so a finding replays identically.
+**Moved (241.C8, 2026-12-23).** The seeded random source for the clipboard fuzz harness is `FUTURE_PLANS.md` B.69.
 
 **Verification.** A deliberately crashing test target, run with the nightly's flags in CI or
 locally, produces an issue body containing the panic message and a backtrace. A finding whose
@@ -8848,9 +8843,10 @@ paths.
   failing tests in a scratch copy with the old helper fail every time. Status: closed, no
   defect.
 - **241.C8 — Paste passwords are random, so such inputs do not replay identically (review
-  R3).** The issued paste password comes from the OS random source. Status: scheduled to Task
-  217 (its replay of new findings needs identical replays); a seeded source behind `test-utils`
-  is a production API change for the maintainer to rule on there.
+  R3).** The issued paste password comes from the OS random source. Status: scheduled to
+  `FUTURE_PLANS.md` B.69 (first routed to Task 217, which completed without it; moved after the
+  PR #707 review); a seeded source behind `test-utils` is a production API change that needs the
+  maintainer's ruling at activation.
 - **241.C9 — Review nits.** R5 (nothing enforces that every needle can hold a verbatim byte):
   fixed in 241.5 by a test per target. R6 (`pub fn` in a private module): kept, because
   `clippy::redundant_pub_crate` rejects `pub(crate)` there. R7 (no test for the untracked
@@ -8865,6 +8861,19 @@ paths.
   241.1 (`raw-control-byte-digit-completes-a-hex-marker-in-the-log`, same SHA-1; libFuzzer names
   crash files by content hash), so no new file is added. The nightly keeps finding it until
   this branch merges. Status: closed, covered by 241.1.
+- **241.C11 — B.59 called a D-Bus error name a fixed identifier (PR #707 review).** The daemon
+  chooses the name (for example `org.example.Error.SecretTitle`); the D-Bus specification only
+  restricts its syntax. Fix: B.59's approach logs a name only from an allowlist of well-known
+  names and a fixed fallback otherwise. Status: fixed in the docs (`FUTURE_PLANS.md` B.59).
+- **241.C12 — 241.C8 was routed to a task that completed without it (PR #707 review).** Task
+  217 merged before this branch, so the seeded random source had no open owner. Fix: moved to
+  `FUTURE_PLANS.md` B.69 with the maintainer-ruling requirement and a trigger; the Task 217
+  paragraph, 241.C8 and the Completion Tracking row point there. Status: fixed in the docs.
+- **241.C13 — Generic type names in `fuzz/src/log_spellings.rs` (PR #707 review).** `Case`,
+  `Needle` and `Shape` read as generic, and `Needle` collides by name with the clipboard
+  oracle's own `Needle`. Fix: renamed to `LogSpellingCase`, `LogSpellingNeedle` and
+  `LogSpellingShape`. Verified by the fuzz crate's tests, clippy and `fuzz-replay`. Status:
+  fixed.
 
 ---
 

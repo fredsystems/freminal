@@ -38,21 +38,21 @@ const PREFERRED_FILLERS: [u8; 4] = *b"~`|^";
 
 /// Whether a needle matches letters of either case.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Case {
+enum LogSpellingCase {
     Exact,
     Insensitive,
 }
 
-struct Needle {
+struct LogSpellingNeedle {
     text: Vec<u8>,
-    case: Case,
+    case: LogSpellingCase,
 }
 
-impl Needle {
+impl LogSpellingNeedle {
     fn exact(text: &[u8]) -> Self {
         Self {
             text: text.to_vec(),
-            case: Case::Exact,
+            case: LogSpellingCase::Exact,
         }
     }
 
@@ -67,15 +67,15 @@ impl Needle {
             .collect();
         Self {
             text: digits,
-            case: Case::Insensitive,
+            case: LogSpellingCase::Insensitive,
         }
     }
 
     fn end_at(&self, haystack: &[u8], start: usize) -> Option<usize> {
         let window = haystack.get(start..)?.get(..self.text.len())?;
         let same = match self.case {
-            Case::Exact => window == self.text.as_slice(),
-            Case::Insensitive => window.eq_ignore_ascii_case(&self.text),
+            LogSpellingCase::Exact => window == self.text.as_slice(),
+            LogSpellingCase::Insensitive => window.eq_ignore_ascii_case(&self.text),
         };
         same.then_some(start + self.text.len())
     }
@@ -83,12 +83,12 @@ impl Needle {
 
 /// Bytes as one shape shows them, and for each the raw byte it stands for when
 /// that byte may be replaced without changing the shape's length.
-struct Shape {
+struct LogSpellingShape {
     shown: Vec<u8>,
     owner: Vec<Option<usize>>,
 }
 
-impl Shape {
+impl LogSpellingShape {
     /// The log trace's rendering: only a byte that renders as itself is
     /// replaceable.
     fn rendering(bytes: &[u8]) -> Self {
@@ -127,8 +127,8 @@ impl Shape {
     fn break_matches(
         &self,
         bytes: &mut [u8],
-        anywhere: &[&Needle],
-        at_start: &[&Needle],
+        anywhere: &[&LogSpellingNeedle],
+        at_start: &[&LogSpellingNeedle],
         filler: u8,
     ) {
         let mut shown = self.shown.clone();
@@ -176,38 +176,46 @@ impl Shape {
 /// Empty needles are ignored.
 #[must_use]
 pub fn break_shown_spellings(mut bytes: Vec<u8>, needles: &[&str]) -> Vec<u8> {
-    let plain: Vec<Needle> = needles
+    let plain: Vec<LogSpellingNeedle> = needles
         .iter()
         .filter(|needle| !needle.is_empty())
-        .map(|needle| Needle::exact(needle.as_bytes()))
+        .map(|needle| LogSpellingNeedle::exact(needle.as_bytes()))
         .collect();
-    let hexed: Vec<Needle> = plain.iter().map(|n| Needle::hex_of(&n.text)).collect();
-    let mut suffixes: Vec<Needle> = Vec::new();
+    let hexed: Vec<LogSpellingNeedle> = plain
+        .iter()
+        .map(|n| LogSpellingNeedle::hex_of(&n.text))
+        .collect();
+    let mut suffixes: Vec<LogSpellingNeedle> = Vec::new();
     for needle in &plain {
         for dropped in 1..=MAX_SUPPLIED_PREFIX {
             if let Some(suffix) = needle.text.get(dropped..)
                 && suffix.len() >= MIN_ANCHORED_LEN
             {
-                suffixes.push(Needle::exact(suffix));
+                suffixes.push(LogSpellingNeedle::exact(suffix));
             }
         }
     }
-    let forbidden: Vec<&Needle> = plain.iter().chain(&hexed).collect();
+    let forbidden: Vec<&LogSpellingNeedle> = plain.iter().chain(&hexed).collect();
     let Some(filler) = filler_byte(&forbidden) else {
         return bytes;
     };
 
-    let plain_refs: Vec<&Needle> = plain.iter().collect();
-    let anchored: Vec<&Needle> = plain.iter().chain(&suffixes).collect();
-    Shape::rendering(&bytes).break_matches(&mut bytes, &plain_refs, &anchored, filler);
+    let plain_refs: Vec<&LogSpellingNeedle> = plain.iter().collect();
+    let anchored: Vec<&LogSpellingNeedle> = plain.iter().chain(&suffixes).collect();
+    LogSpellingShape::rendering(&bytes).break_matches(&mut bytes, &plain_refs, &anchored, filler);
 
-    let everywhere: Vec<&Needle> = plain.iter().chain(&hexed).collect();
-    Shape::without_controls(&bytes).break_matches(&mut bytes, &everywhere, &everywhere, filler);
+    let everywhere: Vec<&LogSpellingNeedle> = plain.iter().chain(&hexed).collect();
+    LogSpellingShape::without_controls(&bytes).break_matches(
+        &mut bytes,
+        &everywhere,
+        &everywhere,
+        filler,
+    );
     bytes
 }
 
 /// A printable byte, not `\` or `"`, that no needle holds in either case.
-fn filler_byte(needles: &[&Needle]) -> Option<u8> {
+fn filler_byte(needles: &[&LogSpellingNeedle]) -> Option<u8> {
     PREFERRED_FILLERS
         .into_iter()
         .chain(0x20..=0x7e)

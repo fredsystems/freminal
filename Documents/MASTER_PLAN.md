@@ -1030,7 +1030,7 @@ Update this section as tasks complete:
 | 210  | 2026-12-22 | 2026-12-23 | 210.1-210.9, R210.1-6, C1-C16 (C2 maintainer, C3 to 234, C4/C6 declined); PR #704 (`35b87a92`)            |
 | 143  | 2026-12-22 | 2026-12-23 | R143.1-12; 143.0-143.7, C1-C9 (C1 B.54, C2 B.55, C6 declined, C9 B.68); PR #705 (`c85681b7`)              |
 | 144  | 2026-12-22 | 2026-12-23 | 144.1-144.11, C1-C15 (C10/C11 declined); merged via PR #706 (`b2aa86c8`)                                  |
-| 241  | 2026-12-22 |            | 241.1-241.5, C1-C10 (C3 to B.59, C8 to 217); PR pending                                                   |
+| 241  | 2026-12-22 |            | 241.1-241.5, C1-C13 (C3 to B.59, C8 to B.69); PR pending                                                  |
 
 ---
 
