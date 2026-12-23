@@ -5464,6 +5464,10 @@ after verification, no commit.
 - **219.6** — 219.C4–C9 and C13 fixed, each with a test failing without it. Lead decision:
   `inherit_errexit` is reset unconditionally on the login launch, because an imported
   `BASHOPTS` reads back as the live state and a user's own request cannot be told apart.
+- **219.7** — Unix half of R219.4 (219.C10): `resolve_shell_program` asks a copy of the builder,
+  with the pane's `SHELL`, for `get_shell()`; Windows unchanged behind `TODO(219.C11)` (must
+  go before merge). 219.C14 and the `POSIXLY_CORRECT` note documented (nested shells do import
+  the functions, checked with fixtures).
 
 #### 219 — Cleanup entries
 

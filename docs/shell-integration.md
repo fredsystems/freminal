@@ -46,7 +46,12 @@ For zsh your usual files run after the script, `~/.zshenv` and the rest, and for
 
 The scripts are only loaded for a shell that freminal starts itself. They are not loaded when the pane runs a command instead of a shell (for example `freminal -- htop`), when the shell is anything other than bash, zsh or fish, or over `ssh` on a remote machine.
 
-Freminal looks at the shell the pane runs: a [layout](layouts.md) pane's own `shell`, else `--shell` or `[shell] path`, else your `$SHELL`.
+Freminal looks at the shell the pane runs: a [layout](layouts.md) pane's own `shell`, else `--shell` or `[shell] path`, else your default shell. Your default shell is the program named by `SHELL` (a pane's `env` can set it), or your account's login shell when `SHELL` is unset or does not name an executable file.
+
+Two limits come from starting your default bash in posix mode:
+
+- Exported functions whose names are not valid identifiers (for example `my-func`) are not available in that bash. Bash does not import them in posix mode. Shells you start from it do get them.
+- If `POSIXLY_CORRECT`, or `SHELLOPTS` containing `posix`, is exported into freminal's environment, a bash you named explicitly starts in posix mode and does not load the integration script. It still reads the same startup files as it does without shell integration.
 
 ## Where the scripts are kept
 

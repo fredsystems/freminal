@@ -900,6 +900,50 @@ fn detect_shell(program: &str) -> Option<Shell> {
     }
 }
 
+/// The shell program that will actually run, for deciding which integration to
+/// inject.
+///
+/// An explicit shell (`--shell`, `[shell] path`, a layout override) is the
+/// program as given.  A default-program builder runs whatever
+/// [`CommandBuilder::get_shell`] resolves: the builder's `SHELL` if it is
+/// executable, otherwise the account's login shell.  The pane's `env` is
+/// applied to the builder only after the integration is injected, so its
+/// `SHELL` is folded into a copy of the builder here; the answer then matches
+/// what `portable_pty` runs.
+#[cfg(unix)]
+fn resolve_shell_program(
+    cmd: &CommandBuilder,
+    explicit: Option<&str>,
+    pane_env: Option<&HashMap<String, String>>,
+) -> String {
+    if let Some(program) = explicit {
+        return program.to_owned();
+    }
+    let mut probe = cmd.clone();
+    if let Some(shell) = pane_env.and_then(|env| env.get("SHELL")) {
+        probe.env("SHELL", shell);
+    }
+    probe.get_shell()
+}
+
+/// Windows keeps using freminal's own `$SHELL` for a default-program builder;
+/// the result is empty (no recognised shell) when it is unset.
+// TODO(219.C11): the maintainer is deciding whether integration applies only to
+// a shell the user named on Windows, since the default program there is
+// `cmd.exe`.
+#[cfg(not(unix))]
+fn resolve_shell_program(
+    cmd: &CommandBuilder,
+    explicit: Option<&str>,
+    pane_env: Option<&HashMap<String, String>>,
+) -> String {
+    let _ = (cmd, pane_env);
+    explicit
+        .map(str::to_owned)
+        .or_else(|| std::env::var("SHELL").ok())
+        .unwrap_or_default()
+}
+
 /// Apply shell-integration env injection to `cmd` for `shell`, using
 /// `resources` as the shell-integration resources directory.  Called
 /// from [`run_terminal`] when (a) no explicit positional command was
@@ -1167,22 +1211,19 @@ pub fn run_terminal(
     // Shell-integration env injection is only valid in that case — running an
     // explicit program (e.g. `freminal -- htop`) must not have its env mutated.
     let spawning_shell = command.is_none();
-    // Resolve the shell program path used for `detect_shell` later.  When
-    // `shell` was `None` we fall back to `$SHELL`; if that's also unset we
-    // can't detect anything and skip injection.
-    let shell_program: Option<String> = if spawning_shell {
-        shell.clone().or_else(|| std::env::var("SHELL").ok())
-    } else {
-        None
-    };
     let mut cmd = if let Some((prog, args)) = command {
         let mut c = CommandBuilder::new(prog);
         c.args(args)
             .map_err(|e| PtyInitError::Spawn(e.to_string()))?;
         c
     } else {
-        shell.map_or_else(CommandBuilder::new_default_prog, CommandBuilder::new)
+        shell
+            .as_deref()
+            .map_or_else(CommandBuilder::new_default_prog, CommandBuilder::new)
     };
+    // The program `detect_shell` looks at: the one `portable_pty` will run.
+    let shell_program: Option<String> =
+        spawning_shell.then(|| resolve_shell_program(&cmd, shell.as_deref(), extra_env));
 
     // TERMINFO is searched before `~/.terminfo` and is not exclusive: ncurses
     // falls through to the remaining locations when the entry is not in it (see
@@ -2476,6 +2517,8 @@ mod child_term_real_pty_tests {
 
 #[cfg(test)]
 mod shell_integration_injection_tests {
+    #[cfg(unix)]
+    use super::resolve_shell_program;
     use super::{
         BashLaunch, BashLogin, Shell, SudoTerminfo, TermPlatform, apply_extra_env,
         apply_spawn_shell_features, detect_shell, escape_env_path, inject_shell_integration_env,
@@ -2536,6 +2579,119 @@ mod shell_integration_injection_tests {
         assert_eq!(detect_shell("/usr/bin/fish"), Some(Shell::Fish));
         assert_eq!(detect_shell("/bin/sh"), None);
         assert_eq!(detect_shell("/usr/bin/nu"), None);
+    }
+
+    /// An executable file named `name` in `dir`; detection is by basename, so
+    /// the content does not matter.
+    #[cfg(unix)]
+    fn fixture_shell(dir: &Path, name: &str) -> String {
+        use std::os::unix::fs::PermissionsExt;
+        let path = dir.join(name);
+        std::fs::write(&path, "#!/bin/sh\n").expect("write fixture");
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
+            .expect("chmod fixture");
+        path.to_string_lossy().into_owned()
+    }
+
+    /// What `run_terminal` does for a default-program builder whose `SHELL` is
+    /// `builder_shell`: resolve the program, detect the kind, inject.  Returns
+    /// the resolved program, the detected shell and the resulting argv.
+    #[cfg(unix)]
+    fn plan_default_prog(
+        builder_shell: &str,
+        pane_env: Option<&HashMap<String, String>>,
+    ) -> (String, Option<Shell>, Vec<String>) {
+        let mut cmd = CommandBuilder::new_default_prog();
+        cmd.env("SHELL", builder_shell);
+        let program = resolve_shell_program(&cmd, None, pane_env);
+        let shell = detect_shell(&program);
+        if let Some(shell) = shell {
+            inject_shell_integration_env(&mut cmd, shell, Path::new(RESOURCES), &program);
+        }
+        (program, shell, argv_of(&cmd))
+    }
+
+    /// The builder's `SHELL`, not freminal's own, decides the shell kind and is
+    /// the bash that is run (as the login argv).
+    #[cfg(unix)]
+    #[test]
+    fn default_prog_detects_the_builders_shell() {
+        let dir = freminal_common::test_temp::tempdir().expect("tempdir");
+        let bash = fixture_shell(dir.path(), "bash");
+        let (program, shell, argv) = plan_default_prog(&bash, None);
+        assert_eq!(program, bash);
+        assert_eq!(shell, Some(Shell::Bash));
+        assert_eq!(argv, [bash.as_str(), "--posix", "--login"]);
+
+        for (name, kind) in [("zsh", Shell::Zsh), ("fish", Shell::Fish)] {
+            let path = fixture_shell(dir.path(), name);
+            let (program, shell, _) = plan_default_prog(&path, None);
+            assert_eq!(program, path);
+            assert_eq!(shell, Some(kind));
+        }
+    }
+
+    /// A pane `env` `SHELL` overrides the builder's.
+    #[cfg(unix)]
+    #[test]
+    fn default_prog_pane_shell_overrides_the_builders() {
+        let dir = freminal_common::test_temp::tempdir().expect("tempdir");
+        let dash = fixture_shell(dir.path(), "dash");
+        let fish = fixture_shell(dir.path(), "fish");
+        let pane = HashMap::from([("SHELL".to_owned(), fish.clone())]);
+        let (program, shell, _) = plan_default_prog(&dash, Some(&pane));
+        assert_eq!(program, fish);
+        assert_eq!(shell, Some(Shell::Fish));
+
+        let bash = fixture_shell(dir.path(), "bash");
+        let pane = HashMap::from([("SHELL".to_owned(), dash.clone())]);
+        let (program, shell, argv) = plan_default_prog(&bash, Some(&pane));
+        assert_eq!(program, dash);
+        assert_eq!(shell, None);
+        assert!(argv.is_empty(), "no injection into a default-prog builder");
+    }
+
+    /// A builder `SHELL` naming another shell gets no injection, whatever
+    /// freminal's own `SHELL` is.
+    #[cfg(unix)]
+    #[test]
+    fn default_prog_other_shell_is_not_injected() {
+        let dir = freminal_common::test_temp::tempdir().expect("tempdir");
+        let dash = fixture_shell(dir.path(), "dash");
+        let (program, shell, argv) = plan_default_prog(&dash, None);
+        assert_eq!(program, dash);
+        assert_eq!(shell, None);
+        assert_eq!(argv, Vec::<String>::new(), "no injection");
+    }
+
+    /// A `SHELL` that is not executable is not the program, as with
+    /// `CommandBuilder::get_shell`; the account's login shell (host-specific)
+    /// stands in.
+    #[cfg(unix)]
+    #[test]
+    fn default_prog_non_executable_shell_is_not_chosen() {
+        let dir = freminal_common::test_temp::tempdir().expect("tempdir");
+        let path = dir.path().join("bash");
+        std::fs::write(&path, "").expect("write fixture");
+        std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o644))
+            .expect("chmod fixture");
+        let chosen = plan_default_prog(&path.to_string_lossy(), None).0;
+        assert_ne!(chosen, path.to_string_lossy());
+    }
+
+    /// An explicit shell is used as given, not replaced by the builder's `SHELL`.
+    #[cfg(unix)]
+    #[test]
+    fn explicit_shell_is_used_as_given() {
+        let dir = freminal_common::test_temp::tempdir().expect("tempdir");
+        let zsh = fixture_shell(dir.path(), "zsh");
+        let mut cmd = CommandBuilder::new("/usr/bin/fish");
+        cmd.env("SHELL", &zsh);
+        let pane = HashMap::from([("SHELL".to_owned(), zsh)]);
+        assert_eq!(
+            resolve_shell_program(&cmd, Some("/usr/bin/fish"), Some(&pane)),
+            "/usr/bin/fish"
+        );
     }
 
     /// Regression test for the blank-window-on-bash bug.
