@@ -15,6 +15,8 @@
 
 use std::sync::Arc;
 
+use conv2::ValueFrom;
+
 use freminal_common::buffer_states::{
     cell_width::WidthSource,
     ftcs::MarkerKey,
@@ -747,7 +749,11 @@ fn marks_blocks_and_placements_stay_on_their_text() {
     let block = buf.command_blocks().front().expect("the block is kept");
     assert_eq!(block.prompt_start_row, top);
     assert_eq!(block.end_row, Some(status.offset(2)));
-    assert_eq!(placement_row(&buf, 1), Some(8));
+    assert_eq!(
+        placement_row(&buf, 1),
+        None,
+        "the placement on the top line left through the region top and is deleted"
+    );
     assert_eq!(placement_row(&buf, 2), Some(14));
 }
 
@@ -786,4 +792,173 @@ fn a_tall_block_in_the_top_lines_goes_to_the_scrollback_whole() {
         4,
         "both rows of the block are in the scrollback"
     );
+}
+
+// ----- placements follow the screen --------------------------------------------------------
+
+/// Record a kitty placement `rows` cells tall with its origin on row index `row`.
+fn put_tall(buf: &mut Buffer, instance: u64, row: usize, rows: usize) {
+    let id = next_image_id();
+    buf.insert_image(image(id));
+    buf.place_image_at(
+        id,
+        row,
+        0,
+        native_size(1, rows),
+        ImageProtocol::Kitty,
+        None,
+        None,
+        0,
+        None,
+        instance,
+        None,
+    );
+}
+
+/// The first and last screen rows a placement still shows (negative when they
+/// are in the scrollback), and the rows cut from its top and bottom.
+fn shown_screen_rows(buf: &Buffer, instance: u64) -> ((i64, i64), (u32, u32)) {
+    let placement = buf
+        .placements()
+        .get(PlacementInstance::from_raw(instance))
+        .expect("the placement is there");
+    let PlacementAnchor::Absolute { origin_row, .. } = placement.anchor else {
+        panic!("expected an absolute anchor");
+    };
+    let window = buf.rows.number_of(buf.rows().len() - HEIGHT);
+    let origin = i64::value_from(origin_row.get()).expect("a small row number")
+        - i64::value_from(window.get()).expect("a small row number");
+    let first = origin + i64::from(placement.clip.top);
+    let last = origin + i64::from(placement.size.rows) - 1 - i64::from(placement.clip.bottom);
+    ((first, last), (placement.clip.top, placement.clip.bottom))
+}
+
+#[test]
+fn a_placement_across_the_region_bottom_keeps_its_screen_rows_through_a_save() {
+    // The image's first row is the region's last row and its second is the
+    // status row.
+    let mut lf = with_status_line();
+    put_tall(&mut lf, 1, 11, 2);
+    assert_eq!(shown_screen_rows(&lf, 1), ((3, 4), (0, 0)));
+    at_region_bottom(&mut lf);
+    lf.handle_lf();
+    assert_eq!(shown_screen_rows(&lf, 1), ((3, 4), (0, 0)), "line feed");
+
+    let mut su = with_status_line();
+    put_tall(&mut su, 1, 11, 2);
+    su.scroll_region_up_n(2);
+    assert_eq!(shown_screen_rows(&su, 1), ((3, 4), (0, 0)), "SU 2");
+}
+
+#[test]
+fn a_placement_across_the_windows_top_keeps_its_screen_rows_through_a_save() {
+    let mut buf = with_status_line();
+    put_tall(&mut buf, 1, 7, 2);
+    assert_eq!(shown_screen_rows(&buf, 1), ((-1, 0), (0, 0)));
+
+    at_region_bottom(&mut buf);
+    buf.handle_lf();
+
+    assert_eq!(shown_screen_rows(&buf, 1), ((-1, 0), (0, 0)));
+}
+
+#[test]
+fn a_placement_inside_the_region_is_clipped_as_its_rows_leave_through_the_top() {
+    let mut buf = with_status_line();
+    put_tall(&mut buf, 1, 8, 2);
+    assert_eq!(shown_screen_rows(&buf, 1), ((0, 1), (0, 0)));
+
+    at_region_bottom(&mut buf);
+    buf.handle_lf();
+
+    assert_eq!(
+        placement_row(&buf, 1),
+        Some(8),
+        "its rows keep their numbers"
+    );
+    assert_eq!(
+        shown_screen_rows(&buf, 1),
+        ((0, 0), (1, 0)),
+        "the row that left is cut and the other moved up with its text"
+    );
+    assert_eq!(
+        row_text(&buf, 8),
+        "line 08",
+        "the cut row's text is scrollback"
+    );
+}
+
+#[test]
+fn a_placement_inside_the_region_is_deleted_once_all_its_rows_left() {
+    let mut buf = with_status_line();
+    let id = next_image_id();
+    buf.insert_image(image(id));
+    buf.place_image_at(
+        id,
+        8,
+        0,
+        native_size(1, 2),
+        ImageProtocol::Kitty,
+        None,
+        None,
+        0,
+        None,
+        1,
+        None,
+    );
+
+    at_region_bottom(&mut buf);
+    buf.handle_lf();
+    assert!(buf.image_store.get(id).is_some(), "a row is left");
+    buf.handle_lf();
+
+    assert_eq!(placement_row(&buf, 1), None);
+    assert!(buf.image_store.get(id).is_none(), "no placement is left");
+    assert_eq!(row_text(&buf, 8), "line 08");
+    assert_eq!(
+        row_text(&buf, 9),
+        "line 09",
+        "the text is in the scrollback"
+    );
+}
+
+#[test]
+fn su_clips_and_deletes_a_placement_inside_the_region_the_same_way() {
+    let mut one = with_status_line();
+    put_tall(&mut one, 1, 8, 2);
+    one.scroll_region_up_n(1);
+    assert_eq!(shown_screen_rows(&one, 1), ((0, 0), (1, 0)));
+
+    let mut two = with_status_line();
+    put_tall(&mut two, 1, 8, 2);
+    two.scroll_region_up_n(2);
+    assert_eq!(placement_row(&two, 1), None);
+    assert_eq!(row_text(&two, 8), "line 08");
+    assert_eq!(row_text(&two, 9), "line 09");
+}
+
+#[test]
+fn a_full_screen_save_leaves_a_placement_whole_on_its_text() {
+    // No margins: the region is the whole screen, so this is a pure append and
+    // every placement follows its text into the scrollback.
+    let mut buf = written(12);
+    put_tall(&mut buf, 1, 8, 2);
+    assert_eq!(shown_screen_rows(&buf, 1), ((0, 1), (0, 0)));
+
+    buf.set_cursor_pos(Some(0), Some(HEIGHT - 1));
+    buf.handle_lf();
+
+    assert_eq!(shown_screen_rows(&buf, 1), ((-1, 0), (0, 0)));
+}
+
+#[test]
+fn a_placement_below_the_region_keeps_its_screen_rows_through_a_save() {
+    let mut buf = with_status_line();
+    put_tall(&mut buf, 1, 12, 1);
+
+    at_region_bottom(&mut buf);
+    buf.handle_lf();
+    buf.handle_lf();
+
+    assert_eq!(shown_screen_rows(&buf, 1), ((4, 4), (0, 0)));
 }

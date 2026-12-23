@@ -12,6 +12,8 @@
 
 use std::sync::Arc;
 
+use conv2::ValueFrom;
+
 use freminal_common::buffer_states::{
     cell_width::WidthSource,
     ftcs::MarkerKey,
@@ -710,4 +712,193 @@ fn a_tall_block_reaching_above_the_restored_rows_is_erased_on_every_row() {
             "no stub of the block is left in the scrollback (compress: {compress})"
         );
     }
+}
+
+// ----- placements follow the screen -----------------------------------------------------
+
+/// Record a kitty placement `rows` cells tall with its origin on row index `row`.
+fn put_tall(buf: &mut Buffer, instance: u64, row: usize, rows: usize) -> u64 {
+    let id = next_image_id();
+    buf.insert_image(image(id));
+    buf.place_image_at(
+        id,
+        row,
+        0,
+        native_size(1, rows),
+        ImageProtocol::Kitty,
+        None,
+        None,
+        0,
+        None,
+        instance,
+        None,
+    );
+    id
+}
+
+/// The first and last screen rows a placement still shows (negative or past
+/// the last row when they are off the screen), or `None` when it is gone.
+fn shown_screen_rows(buf: &Buffer, instance: u64) -> Option<(i64, i64)> {
+    let placement = buf
+        .placements()
+        .get(PlacementInstance::from_raw(instance))?;
+    let PlacementAnchor::Absolute { origin_row, .. } = placement.anchor else {
+        panic!("expected an absolute anchor");
+    };
+    let window = buf.rows.number_of(buf.rows().len() - HEIGHT);
+    let origin = i64::value_from(origin_row.get()).expect("a small row number")
+        - i64::value_from(window.get()).expect("a small row number");
+    let first = origin + i64::from(placement.clip.top);
+    let last = origin + i64::from(placement.size.rows) - 1 - i64::from(placement.clip.bottom);
+    Some((first, last))
+}
+
+/// The rows cut from the top and bottom of a placement.
+fn clip_of(buf: &Buffer, instance: u64) -> (u32, u32) {
+    let placement = buf
+        .placements()
+        .get(PlacementInstance::from_raw(instance))
+        .expect("the placement is there");
+    (placement.clip.top, placement.clip.bottom)
+}
+
+#[test]
+fn a_placement_straddling_the_regions_bottom_edge_keeps_its_screen_rows() {
+    // The region is screen rows 0 to 3 and `STATUS` is row 4: the image has
+    // its first row on the region's last row and its second on the status row.
+    let mut buf = with_status_line();
+    let id = put_tall(&mut buf, 1, 11, 2);
+    assert_eq!(shown_screen_rows(&buf, 1), Some((3, 4)));
+
+    buf.unscroll_n(2);
+
+    assert_eq!(
+        shown_screen_rows(&buf, 1),
+        Some((3, 4)),
+        "it stays where it is on the screen, like the status line"
+    );
+    assert_eq!(clip_of(&buf, 1), (0, 0), "it is not clipped");
+    assert!(buf.image_store.get(id).is_some(), "and not freed");
+}
+
+#[test]
+fn a_placement_straddling_the_windows_top_stays_on_the_screen() {
+    let mut buf = with_status_line();
+    let _ = put_tall(&mut buf, 1, 7, 2);
+    assert_eq!(shown_screen_rows(&buf, 1), Some((-1, 0)));
+
+    buf.unscroll_n(2);
+
+    assert_eq!(shown_screen_rows(&buf, 1), Some((-1, 0)));
+    assert_eq!(clip_of(&buf, 1), (0, 0));
+}
+
+#[test]
+fn a_placement_straddling_the_top_edge_of_a_lower_region_does_not_move() {
+    // A region that starts below the first row is plain SD, which moves only
+    // the placements wholly inside it: this one is half above the region.
+    let mut buf = written(12);
+    buf.set_scroll_region(2, HEIGHT);
+    let _ = put_tall(&mut buf, 1, 8, 2);
+    assert_eq!(shown_screen_rows(&buf, 1), Some((0, 1)));
+
+    buf.unscroll_n(1);
+
+    assert_eq!(shown_screen_rows(&buf, 1), Some((0, 1)));
+    assert_eq!(clip_of(&buf, 1), (0, 0));
+}
+
+#[test]
+fn a_placement_inside_the_region_is_clipped_where_it_leaves_through_the_bottom() {
+    let mut buf = with_status_line();
+    let _ = put_tall(&mut buf, 1, 8, 3);
+    assert_eq!(shown_screen_rows(&buf, 1), Some((0, 2)));
+
+    buf.unscroll_n(2);
+
+    assert_eq!(
+        clip_of(&buf, 1),
+        (0, 1),
+        "the row on the removed band is cut"
+    );
+    assert_eq!(
+        shown_screen_rows(&buf, 1),
+        Some((2, 3)),
+        "the rest moved down two rows with its text"
+    );
+}
+
+#[test]
+fn a_placement_pushed_wholly_out_of_the_region_is_removed_and_its_image_freed() {
+    let mut buf = with_status_line();
+    let id = put_tall(&mut buf, 1, 10, 2);
+    let kept = put_tall(&mut buf, 2, 8, 1);
+
+    buf.unscroll_n(2);
+
+    assert_eq!(shown_screen_rows(&buf, 1), None);
+    assert!(buf.image_store.get(id).is_none(), "no placement is left");
+    assert_eq!(shown_screen_rows(&buf, 2), Some((2, 2)));
+    assert!(buf.image_store.get(kept).is_some());
+}
+
+#[test]
+fn with_no_margins_a_placement_moves_with_the_text_and_is_never_clipped() {
+    let mut buf = written(12);
+    let _ = put_tall(&mut buf, 1, 9, 1);
+    let _ = put_tall(&mut buf, 2, 11, 2);
+    assert_eq!(shown_screen_rows(&buf, 1), Some((1, 1)));
+    assert_eq!(shown_screen_rows(&buf, 2), Some((3, 4)));
+
+    buf.unscroll_n(2);
+
+    assert_eq!(
+        shown_screen_rows(&buf, 1),
+        Some((3, 3)),
+        "down with its text"
+    );
+    assert_eq!(clip_of(&buf, 1), (0, 0));
+    assert_eq!(
+        shown_screen_rows(&buf, 2),
+        Some((5, 6)),
+        "pushed past the bottom, kept and not clipped"
+    );
+    assert_eq!(clip_of(&buf, 2), (0, 0));
+
+    // Output that numbers those rows again shows the placement over them.
+    buf.set_cursor_pos(Some(0), Some(HEIGHT - 1));
+    buf.handle_lf();
+    assert_eq!(
+        shown_screen_rows(&buf, 2),
+        Some((4, 5)),
+        "its first row is back on the last screen row"
+    );
+}
+
+#[test]
+fn a_placement_below_the_region_keeps_its_screen_rows() {
+    let mut buf = with_status_line();
+    let _ = put_tall(&mut buf, 1, 12, 1);
+    assert_eq!(shown_screen_rows(&buf, 1), Some((4, 4)));
+
+    buf.unscroll_n(2);
+
+    assert_eq!(shown_screen_rows(&buf, 1), Some((4, 4)));
+    assert_eq!(clip_of(&buf, 1), (0, 0));
+}
+
+#[test]
+fn a_placement_in_the_restored_rows_follows_its_text_onto_the_screen() {
+    let mut buf = with_status_line();
+    let _ = put_tall(&mut buf, 1, 6, 2);
+    assert_eq!(shown_screen_rows(&buf, 1), Some((-2, -1)));
+
+    buf.unscroll_n(2);
+
+    assert_eq!(
+        shown_screen_rows(&buf, 1),
+        Some((0, 1)),
+        "its rows come back onto the first two screen rows with their text"
+    );
+    assert_eq!(clip_of(&buf, 1), (0, 0));
 }
