@@ -716,6 +716,27 @@ inside the margins; `lf_full_m` starts outside them, does not scroll, and is onl
 
 ---
 
+### B.59 — Notification Backend Errors Logged by Kind
+
+**Severity: Low** | **Reference: Task 241 (cleanup entry 241.C3)**
+
+`freminal-notify` logs the `Display` of errors from `notify-rust` and `zbus`
+(`untracked.rs`, `plain_worker.rs`, `linux/plain.rs`, `linux/mod.rs`, for example
+`Notify failed: {e}`). A D-Bus method error carries the notification daemon's own
+description string, so a daemon that echoed a notification's title or body in an error would
+put notification text in a freminal log line. No daemon is known to do this, and the daemon
+is a local service rather than a program in the terminal, but the payload-free-logs rule
+(`freminal-trust-boundary`) holds at every level.
+
+**Approach:** log the error's variant (and a D-Bus error's name, which is a fixed identifier)
+rather than its `Display`, through one helper in `freminal-notify`, and keep the description
+behind a length. **Trigger:** the next change to the notification backends, or a report of a
+daemon whose errors echo content. **Scope:** Small (the backends' error log calls; a unit test
+per helper arm). The trade-off is diagnostic value: a daemon's description is often the only
+clue to why a notification failed, which is why this was not changed in Task 241.
+
+---
+
 ### A.2 — Split Panes
 
 **Status: Subsumed by Task 58 (Built-in Multiplexer) in v0.5.0.**

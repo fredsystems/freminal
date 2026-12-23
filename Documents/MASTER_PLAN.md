@@ -325,6 +325,7 @@ into v0.14.0–v0.16.0 and v0.20.0) and remaining Category C housekeeping (Task 
 | 219 | Bash Reads the System Startup Files         | `PLAN_VERSION_130_4.md` (Task 219)            | Stub        | Tasks 181, 218                |
 | 220 | Line-Size Controls With L/R Margins         | `PLAN_VERSION_130_4.md` (Task 220)            | Stub        | Task 194                      |
 | 221 | Triple-Click Selects the Logical Line       | `PLAN_VERSION_130_4.md` (Task 221)            | Stub        | Task 203                      |
+| 241 | Clipboard Fuzz Oracle False Positive        | `PLAN_VERSION_130_4.md` (Task 241)            | In progress | Task 195                      |
 | 206 | Spawn Error Details                         | See `DESIGN_DECISIONS.md`                     | Complete    | Task 198                      |
 | 146 | Kitty Clipboard (OSC 5522)                  | See `DESIGN_DECISIONS.md`                     | Complete    | Tasks 102.1-102.4, 133        |
 | 204 | Chunked Graphics Frame Hold                 | See `DESIGN_DECISIONS.md`                     | Complete    | Tasks 136, 187                |
@@ -1018,6 +1019,7 @@ Update this section as tasks complete:
 | 194  | 2026-12-22 | 2026-12-22 | 194.1-194.13, C1-C7 (C5 to 220); 213 merged in; merged via PR #696 (`682b6996`)                           |
 | 203  | 2026-12-22 | 2026-12-22 | 203.2-203.9, C1-C4; R203.1-R203.4 ruled (Task 221 stubbed); merged via PR #697 (`42a40761`)               |
 | 181  | 2026-12-22 |            | R181.1-R181.9; 181.1-181.3, 181.5-181.6, C1 (181.4 withdrawn, R181.8); PR pending                         |
+| 241  | 2026-12-22 |            | 241.1-241.3 (fuzz oracle false positive; sibling log audit); PR pending                                   |
 
 ---
 

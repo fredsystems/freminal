@@ -35,7 +35,8 @@ website), after the v0.13.3 release showed v0.13.3's entries as unreleased, and 
 (nightly fuzz keeps crash details), after issue #690's two crashes on `main` left no backtrace. Task 218 (shell tests isolated from the host's `/etc`) was added and
 activated on 2026-12-22, after the nix-darwin package build failed a bash marker test; its
 activation found that the injected bash reads no system startup file, and Task 219 was added
-the same day (R218.1).
+the same day (R218.1). Task 241 (a clipboard fuzz oracle false positive from a nightly run) was
+added and activated by the orchestrator on 2026-12-22.
 Every task is an enriched stub, decomposed at activation.
 
 ## Scope (maintainer, 2026-12-21)
@@ -60,7 +61,7 @@ code as it then exists.
 | C    | Parser and render  | 196 → 144 → 200                         | 200 waits for Lane A's 194                         |
 | D    | GUI and policy     | 203 → 221 → 202 → 201 → 214 → 215 → 180 | 180 last: it rewrites the strip                    |
 | E    | Shell integration  | 145 → 181 → 219 → 211                   | One editor for the shell scripts                   |
-| F    | Infrastructure     | 217, 218, 208, 209, 210, 216            | 209 before Lane D reaches 202; 208 with maintainer |
+| F    | Infrastructure     | 217, 218, 208, 209, 210, 216, 241       | 209 before Lane D reaches 202; 208 with maintainer |
 | —    | Maintainer         | 212                                     | macOS run by the maintainer; no lane               |
 | —    | Blocked            | 105, 189                                | Windowing stack; see the stubs                     |
 
@@ -140,6 +141,7 @@ Why each lane is ordered as it is:
 | 219 | Bash Reads the System Startup Files       | v0.13.4   | M     | Stub        | 218; Lane E, after 181             |
 | 220 | Line-Size Controls With L/R Margins       | v0.13.4   | M     | Stub        | 194; Lane A after 193              |
 | 221 | Triple-Click Selects the Logical Line     | v0.13.4   | M     | Stub        | 203; Lane D, after 203             |
+| 241 | Clipboard Fuzz Oracle False Positive      | v0.13.4   | S     | In progress | 195; Lane F                        |
 
 ---
 
@@ -5370,6 +5372,139 @@ variants) both extend over soft-wrapped rows.
 
 **Decide at activation.** The enum's name and where it lives; how off-window rows are
 reached; the blank-trim rule; the `build_snapshot` benchmark impact (`freminal-bench-table`).
+
+---
+
+## Task 241 — Clipboard Fuzz Oracle False Positive (v0.13.4; activated 2026-12-22)
+
+**Goal.** The nightly fuzz run 51213903527 (a comment on issue #690) failed the
+`kitty_clipboard_session` target with input `crash-c3d697c3561d2efc548116289bc12c8c429c8a10`:
+`PayloadInLog { line: 8, needle: Data }`. The input reproduces on `main` (`ee713f8f`). Lane F.
+Added and activated on 2026-12-22 by the orchestrator as "Kitty Clipboard Logs a Payload" and
+renamed the same day after the root cause showed an oracle false positive. The orchestrator
+accepted the analysis and ruled both questions: fix the oracle here, and audit the sibling log
+calls as 241.2.
+
+### 241 — Findings (2026-12-22, against `ee713f8f`)
+
+- **Line 8 is the parser's recent-bytes trace**, the `debug!` "Invalid ANSI sequence: Invalid
+  intermediate byte; recent=…" line in `freminal-terminal-emulator/src/ansi.rs`. The trace
+  renders bytes with `escape_sequence_for_log` (`ansi_components/tracer.rs`): printable ASCII
+  verbatim, every other byte as `\xNN`.
+- **The bytes are the fuzzer's own.** Operation 0, the first of the run, is `Op::Raw`. No OSC
+  5522 request had been sent, so no clipboard data existed. The raw bytes hold `0x14` followed by
+  `6555a5a2d444154412d37663361`: the hex spelling of the data marker `FUZZ-DATA-7f3a`
+  (`46555a5a2d444154412d37663361`) without its first digit. `break_spellings` looks for whole
+  spellings in the raw bytes, so it left them alone.
+- **The trace completes the spelling.** `0x14` is rendered `\x14`; its last digit `4` joins the
+  verbatim text that follows and spells the whole marker. The oracle's own contract ("a log
+  line that echoes the fuzzer's own bytes holds no payload even when it spells a marker",
+  `break_spellings`) exempts this case; the helper does not model the escape boundary.
+- **The emulator is correct.** The trace echoes bytes outside string sequences and redacts
+  string sequences, OSC 5522 included, as designed (`freminal-trust-boundary`). No product
+  change and no advisory: no clipboard data, MIME name, password or `name` reached any log.
+- **The other log-capturing target has its own copy.** `file_transfer_session`
+  (`fuzz/src/file_transfer_session/oracles.rs`) has a second `break_spellings` with the same
+  gap, and it stops after 16 passes (241.C1). No other target captures logs
+  (`terminal_state_host_media` has no payload-in-log oracle).
+
+### 241 — Subtasks
+
+#### 241.1 — Break needle spellings as the trace renders the raw bytes
+
+- **Scope.** `fuzz/src/` only: a new shared module for the helper, both targets'
+  `break_spellings`, their unit tests, and `fuzz/regressions/kitty_clipboard_session/`.
+- **Change.** One shared helper, used by both targets, judges raw fuzzer bytes as
+  `escape_sequence_for_log` renders them (called from `freminal_terminal_emulator`, never
+  re-implemented): while the rendering holds a needle, replace one verbatim-rendered raw byte
+  inside the match with a printable byte that is in no needle (and is not `\` or `"`), so every
+  replacement removes a match and creates none, and the loop ends after at most one pass per
+  byte. A needle may also be completed by up to three characters from what precedes the raw
+  feed in the trace (an escape's digits, or `1bc` from RIS), so a needle suffix that drops
+  one to three leading characters and keeps at least four is broken where it starts the
+  rendering.
+- **Tests.** An oracle unit test built from this case (`0x14` followed by the data marker's hex
+  without its first digit) that fails on the old helper; one each for the start-anchored
+  suffix and for a needle run longer than 16 copies in `file_transfer_session`; the existing
+  `break_spellings` tests still pass. The input goes into
+  `fuzz/regressions/kitty_clipboard_session/` in the same commit, and `repro/` is deleted.
+- **No changelog fragment** (harness only; the PR carries `no-changelog`).
+- **Verification.** `cargo xtask fuzz-replay`, the crate's tests, clippy, and a 300 s run of
+  `kitty_clipboard_session`.
+
+#### 241.2 — Audit: every log call on the OSC 5522, 5113, 52 and 99 paths (READ-ONLY)
+
+Every log call (every level) and every `Debug`/`Display` they format, including what the
+`{error}` and `{step}` types in `file_transfer/` print. Anything that can format a payload,
+path, MIME name, password or `name` becomes a 241.Cn entry, fixed here if small, otherwise
+brought to the orchestrator. Findings are recorded below.
+
+**Findings (2026-12-22, against `ee713f8f`).** No log call on the four paths formats clipboard
+data, a MIME name, a `name`, a `pw`, an issued paste password, a path, a symlink target, a URL
+or notification text. What was checked:
+
+- **OSC 5522** (about 40 sites, emulator, GUI and `freminal-clipboard`): fixed strings and
+  counts. `?outcome` and `?listing` use hand-written redacting `Debug` (`<N types, M bytes>`);
+  `%error` is `ClipboardError`, whose variants carry no free text, or an `io::Error` /
+  `io::ErrorKind` from a pipe or thread spawn.
+- **OSC 5113** (about 70 sites): every `{step}` is a `&'static str`; `{error:?}` is the
+  fieldless `FtError` or `ConsentRefused`; `{error}` is `RsyncError` (fixed strings plus
+  `io::ErrorKind`), `HostFileError` or `SingleLinkError`, whose `io::Error` comes from an OS
+  call and prints no path; every other print is `error.kind()`. Paths are wrapped in
+  `RedactedPath` / `RedactedName` / `RedactedBytes`.
+- **OSC 52** (about 14 sites): lengths, policy enums, `ClipboardError`, and the fieldless
+  `Osc52WriteIgnored`.
+- **OSC 99** (about 60 sites): lengths, `Osc99ParseError` (sizes and counts), `selector_for_log`
+  for keys, `&'static str` reject kinds, freminal-generated icon temp paths, and the fieldless
+  `StandardIcon`, except the program's `i=` id (241.C2) and backend error text (241.C3).
+- **Parser:** `ansi.rs` redacts every non-structural OSC (52, 99, 5113 and 5522 included) in
+  the recent-bytes trace; no log on these paths calls `escape_sequence_for_log_bounded` or
+  `lossy_sequence_for_log_bounded` on payload; the one `#[tracing::instrument]` uses
+  `skip_all`.
+- **Aside:** `freminal-windowing/src/event_loop.rs` traces unhandled viewport commands with
+  `{cmd:?}`, but `ViewportCommand::Title` is handled before that arm, so a program's title never
+  reaches it.
+
+#### 241.4 — OSC 99 ids are logged as a length (241.C2)
+
+- **Scope.** `freminal/src/gui/notifications.rs`, `freminal/src/gui/osc99/registry.rs`,
+  `freminal-notify/src/untracked.rs`: the log calls that format an OSC 99 notification's `i=`
+  id, and their tests.
+- **Change.** Each such call logs the id's byte length, or that there is none, instead of the
+  id. Nothing else in those calls changes.
+- **Tests.** Where the crate captures logs in tests, one test per changed call that the line
+  holds no id text; otherwise the existing tests stay green. No changelog fragment.
+
+#### 241.3 — Gates and review
+
+`cargo xtask test`, clippy `-D warnings`, fmt, machete, deny, `check-docs`, `check-windows`,
+`check-macos`, `lint-markdown`, `changelog check`, `fuzz-replay`, a 300 s
+`kitty_clipboard_session` run, and one adversarial review focused on other payload-in-log
+paths.
+
+### 241 — Cleanup entries
+
+- **241.C1 — `file_transfer_session`'s `break_spellings` stops after 16 passes.** Found in
+  241.1's survey (`fuzz/src/file_transfer_session/oracles.rs`). Impact: a raw feed holding
+  more than 16 copies of a needle keeps one, and an echo of it would be a false positive like
+  this task's. Fix: the shared helper of 241.1, which runs until no match is left. Verified by
+  a test with a longer run. Status: fixed in 241.1.
+- **241.C2 — The OSC 99 `i=` id is logged whole.** Found in 241.2:
+  `freminal/src/gui/notifications.rs` (`debug!` when `osc99_filters` drops a notification,
+  `trace!` when one is registered), `freminal/src/gui/osc99/registry.rs` and
+  `freminal-notify/src/untracked.rs` log `id = ?…` (`Option<String>`). `sanitise_id` limits it
+  to `[A-Za-z0-9_+.-]` and 512 bytes, so it cannot inject anything, but it is up to 512 bytes of
+  program-chosen text; the emulator side already logs keys through `selector_for_log`, which
+  these crates cannot reach. Fix: log the id's length (or its absence) instead. Verified by the
+  crates' tests (none asserts the id in a log line) and a test that the logged fields hold no id
+  text where a capture is practical. No changelog fragment: the id is an identifier, not
+  notification text, and appears only with debug or trace logging on. Status: fixed in this task
+  (241.4).
+- **241.C3 — Notification backend errors print the daemon's description.** Found in 241.2:
+  `freminal-notify` logs `{e}` from `notify-rust` and `zbus`; a D-Bus method error carries the
+  daemon's own description, which a daemon could in principle fill with notification text.
+  Impact: low (a local daemon, not a program in the terminal). Fixing it trades away diagnostic
+  value, so it is a separate decision. Status: scheduled to `FUTURE_PLANS.md` B.59.
 
 ---
 
