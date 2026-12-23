@@ -5367,11 +5367,31 @@ integration off.
   approach below (the login tests point the script's one `/etc/profile` reference at the fake
   file; no test-only setting in the product script), and the matrix in 219.2.
 
-**zsh and fish need no change (parity).** zsh is started as a login shell and `ZDOTDIR` moves
-only the user's files: the global `zshenv`, `zprofile`, `zshrc` and `zlogin` are read as without
-freminal. fish is started as a login shell; prepending to `XDG_DATA_DIRS` adds a
-`vendor_conf.d` directory and keeps the existing ones, and fish's system `config.fish` comes from
-its sysconf directory, not `XDG_DATA_DIRS`. Confirmed by the spec review (219.5).
+**zsh and fish: largely at parity; the gaps are Task 237.** zsh is started as a login shell and
+`ZDOTDIR` moves only the user's files: the global `zshenv`, `zprofile`, `zshrc` and `zlogin` are
+read as without freminal. fish is started as a login shell; prepending to `XDG_DATA_DIRS` adds a
+`vendor_conf.d` directory and keeps the existing ones (fish 4.9.3 with `XDG_DATA_DIRS` unset
+uses the same directories as freminal's fallback), and fish's system `config.fish` comes from
+its sysconf directory. The spec review (219.5) found four gaps: a `ZDOTDIR` set by
+`/etc/zshenv`, a pane `env` setting `ZDOTDIR` or `XDG_DATA_DIRS`, saved values read from
+freminal's own environment, and fish leaving its directory in `XDG_DATA_DIRS`. They are Task
+237 (orchestrator ruling, 2026-12-22). zsh's silenced `.zshenv` errors are fixed here (219.C9).
+
+- **R219.4 — The shell kind is decided from the program portable-pty will run (orchestrator,
+  2026-12-22).** *Unix: fix here (219.C10).* Today `detect_shell` reads freminal's own `$SHELL`,
+  while a default-program builder runs `get_shell()` (the builder's `SHELL`, including a pane
+  `env` `SHELL`, or the password database). *Windows: pending the maintainer (219.C11).* With no
+  shell configured, integration off runs `ComSpec` (`cmd.exe`) and integration on runs the bash
+  named by freminal's `$SHELL`; whether integration applies only to a shell the user named is
+  the maintainer's call. Windows behaviour is unchanged until then.
+- **Exported functions with non-identifier names (orchestrator, 2026-12-22): accepted and
+  documented (219.C14).** The login bash starts in POSIX mode, which does not import them; the
+  integration started bash with `--posix` before this task too, so it is not a regression.
+- **Justified, not fixed (orchestrator accepted):** the non-login tests source the script from a
+  generated rcfile instead of running `--rcfile <script>`, because the host's system bashrc runs
+  first and must be neutralised; a `POSIXLY_CORRECT` or `SHELLOPTS=posix` exported into
+  freminal's environment makes a non-login bash ignore `--rcfile` (documented in
+  `docs/shell-integration.md`).
 
 #### 219 — Subtasks
 
@@ -5415,6 +5435,14 @@ after verification, no commit.
   zsh/fish parity claim above) and an adversarial review (startup files that `exit`, set
   `PROMPT_COMMAND`/`PS0`/DEBUG traps or `set -u`, `--norc`, sudo, nested shells, an integration
   already loaded, bash-preexec now that non-login bash is not in POSIX mode at startup).
+- **219.6 — Review fixes.** 219.C4–C9 and C13: POSIX-startup defaults reset on the login
+  launch, `BASH_ARGV0`, file choice outside the `.` (top-level `break`/`continue` in a user
+  file), `~` paths, an unexported recursion guard, a `nounset`-safe PS0 fragment, the `ENV`
+  path escaped for bash's expansion, zsh's `.zshenv` errors shown, comments and docs.
+- **219.7 — R219.4, Unix half (219.C10), and 219.C14 docs.** *Scope:* `pty.rs` (shell
+  detection for a default-program builder from `get_shell()` after the pane env), its tests,
+  `docs/shell-integration.md` and `DESIGN_DECISIONS.md` (the non-identifier function names).
+  The Windows half (219.C11) waits for the maintainer.
 
 #### 219 — Done
 
@@ -5452,6 +5480,60 @@ after verification, no commit.
   *Fix:* the startup files are read before the guard, which now gates only the integration.
   *Verification:* a login and a non-login test with another `TERM_PROGRAM`. *Scheduled:* this
   task (219.2 review round).
+- **219.C4 — `set -u` in a startup file stops every command (product, since Task 145).**
+  *Surface:* adversarial review (A-R2). The PS0 fragment's `${#FUNCNAME[@]}` is unbound at top
+  level under `nounset`, so each submitted line errors in PS0 and never runs. *Fix:* a
+  `nounset`-safe depth test. *Verification:* a marker test with `set -u` in a startup file.
+  *Scheduled:* this task, 219.6.
+- **219.C5 — The login bash keeps POSIX-mode startup defaults (product).** *Surface:* spec
+  review S-R1 (blocking), adversarial A-R1. `--posix` at startup makes bash choose
+  `HISTFILE=~/.sh_history`, `MAILCHECK=600` and `inherit_errexit` on; `set +o posix` undoes none
+  of them, so history goes to another file and freminal's history palette reads nothing. It also
+  skips importing exported functions whose names are not identifiers (see 219.C14). *Fix:* on
+  the login launch only, reset each to bash's normal default unless it came from the
+  environment. *Verification:* tests per default. *Scheduled:* this task, 219.6.
+- **219.C6 — Sourcing the script by hand recurses (product).** *Surface:* A-R4. With startup
+  files read before the `TERM_PROGRAM` guard, a `~/.bashrc` that sources the script crashes bash
+  in any terminal (under freminal it already did). *Fix:* an unexported in-progress guard
+  around the startup-file step. *Verification:* a test with such a `~/.bashrc`. *Scheduled:*
+  this task, 219.6.
+- **219.C7 — `$0` is the shell's path, not `-bash`, in the login shell (product).** *Surface:*
+  S-R2, A-R5. Dot files testing `$0` for a leading `-`, the default prompt's `\s` and error
+  prefixes differ. *Fix:* `BASH_ARGV0="-${0##*/}"` on the login launch (bash 5.0+; a plain
+  variable before). `ps` still shows the path, and an unset `HOME` is not filled from the
+  password database as bash does for `-bash` (the script's `~` expansion finds the files
+  anyway): accepted, recorded in the script comment. *Scheduled:* this task, 219.6.
+- **219.C8 — The injected `ENV` path is expanded by bash (product, since `ENV` injection).**
+  *Surface:* S-R12. bash expands `$ENV` (parameter, command and arithmetic expansion) before
+  opening it, so a resources path holding `$`, `` ` `` or `\` names another file. *Fix:* escape
+  them for a double-quoted context in `BashLogin`. *Verification:* a unit test and a real bash
+  test with such a path. *Scheduled:* this task, 219.6.
+- **219.C9 — zsh hides errors from the user's `.zshenv` (product).** *Surface:* S-R5; R219.3
+  applies to every startup file. *Fix:* drop the `2>/dev/null`. *Verification:* a zsh test.
+  *Scheduled:* this task, 219.6.
+- **219.C10 — The shell kind comes from freminal's `$SHELL`, not the program run (product,
+  Unix).** *Surface:* S-R3, A-R11; R219.4. *Fix:* for a default-program builder, detect from
+  `cmd.get_shell()` after the pane env is known (a pane `env` `SHELL` counts). *Verification:*
+  tests with a builder or pane `SHELL` naming bash, zsh, fish and another shell while freminal's
+  own `$SHELL` differs. *Scheduled:* this task, 219.7.
+- **219.C11 — Windows: integration replaces `cmd.exe` with bash (product).** *Surface:* S-R3,
+  A-R11; R219.4. *Scheduled:* this task once the maintainer rules (219.7 or a follow-up
+  subtask); no Windows change until then.
+- **219.C12 — zsh/fish parity gaps.** *Surface:* S-R4, S-R6, S-R13. *Scheduled:* Task 237.
+- **219.C13 — Stale and imprecise comments and docs.** *Surface:* S-R7, S-R8, S-R10, A-R7,
+  A-R8, A-R10. *Fix:* 219.6.
+- **219.C14 — Exported functions with non-identifier names are not imported by the login
+  bash.** *Surface:* S-R1. *Disposition:* documented in `docs/shell-integration.md` and
+  `DESIGN_DECISIONS.md` (219.7).
+- **219.C15 — The `freminal-shell-integration` skill names the old argv.** *Surface:* A-R7.
+  `.opencode/skills/freminal-shell-integration/SKILL.md`, "Spawn-time injection", the second
+  bullet. *Replacement text (for the maintainer, who applies skill edits):* "- Bash injection
+  starts the same kind of shell as without integration. A login bash (the Unix default program)
+  is `replace_default_prog([shell, "--posix", "--login"])` with `ENV` set to the script, which
+  restores the user's `ENV` and reads the login files itself; any other bash gets
+  `--rcfile <script>` and no `ENV`. Keep the shell as `args[0]`: pushing a flag as the first
+  argument of a default-program builder makes bash unspawnable." *Scheduled:* the maintainer's
+  hand-over list (orchestrator).
 
 ---
 
@@ -5514,6 +5596,40 @@ variants) both extend over soft-wrapped rows.
 
 **Decide at activation.** The enum's name and where it lives; how off-window rows are
 reached; the blank-trim rule; the `build_snapshot` benchmark impact (`freminal-bench-table`).
+
+---
+
+## Task 237 — zsh and fish Integration Parity (stub, v0.13.4)
+
+**Goal.** With shell integration on, zsh and fish start the same kind of shell, reading the same
+files, as with it off: the principle Task 219 applied to bash. Added on 2026-12-22 by the
+orchestrator (ruling on Task 219's spec review). Depends on Task 219. Lane E, after 219.
+
+**Findings (Task 219 spec review, fixture experiments).**
+
+- **`/etc/zshenv` setting `ZDOTDIR`.** With `: ${ZDOTDIR:=$HOME/.config/zsh}` in the global
+  zshenv, zsh without integration reads `~/.config/zsh/.zshenv`; with integration, `ZDOTDIR` is
+  still freminal's when the global file runs, so the default is not applied and the shipped
+  `.zshenv` then unsets it and reads `~/.zshenv`. An unconditional `export ZDOTDIR=…` there
+  turns the integration off without a message.
+- **A pane `env` setting `ZDOTDIR` or `XDG_DATA_DIRS`** replaces the injection, because the
+  pane env is applied after it (`run_terminal`), turning zsh or fish integration off (bash's
+  equivalent was 219.C2).
+- **Saved values come from freminal's own environment** (`std::env::var` for `ZDOTDIR` and
+  `XDG_DATA_DIRS`), not the spawned one, and a non-UTF-8 value counts as unset.
+- **fish leaves freminal's directory in `XDG_DATA_DIRS`** for every child process; bash now
+  restores `ENV` (219.C1) and zsh restores `ZDOTDIR`.
+
+**Scope.** `inject_shell_integration_env` and `run_terminal` in
+`freminal-terminal-emulator/src/io/pty.rs`; `shell-integration/zsh/.zshenv`, the fish script;
+tests with fixture system files only (Task 218's `HostStartup`); `docs/shell-integration.md`; a
+changelog fragment; version marker bump (`freminal-shell-integration`).
+
+**Open at activation.** How zsh can honour a global `ZDOTDIR` choice (for example, the shipped
+`.zshenv` re-reads it after the global file, or the injection stops using `ZDOTDIR`); whether
+fish removes its entry from `XDG_DATA_DIRS` after loading or restores the original.
+
+Decomposed at activation.
 
 ---
 
