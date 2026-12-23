@@ -758,6 +758,29 @@ fn login_without_bashopts_has_inherit_errexit_and_shift_verbose_off() {
     assert_eq!(tagged(&output, "SV:"), "off", "{output:?}");
 }
 
+/// A name in an exported `BASHOPTS` that looks like a `shopt` flag (`-p`) is an
+/// unknown name, skipped silently as bash itself skips it: the real options are
+/// still applied and no option list is printed at startup.
+#[test]
+fn login_skips_a_flag_like_name_in_exported_bashopts() {
+    if !login_bash_available() {
+        return;
+    }
+    let fixture = Fixture::new();
+    fixture.home_file(".bash_profile", "");
+    let output = run(
+        fixture.login_command_with_bashopts("-p:shift_verbose"),
+        &print_option_state("SV", "shift_verbose"),
+    );
+    assert_eq!(tagged(&output, "SV:"), "on", "{output:?}");
+    // `cmdhist` is on by default, so `shopt -s -p` would list it; the typed
+    // input never names it.
+    assert!(
+        !output.contains("cmdhist"),
+        "an option list was printed at startup: {output:?}"
+    );
+}
+
 /// An exported `BASHOPTS` is the user's: its options are on in the login shell
 /// before the startup files run, as in a bash started without freminal (which
 /// reads `BASHOPTS` at startup).  Names this bash does not know are ignored.

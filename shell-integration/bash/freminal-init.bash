@@ -88,9 +88,10 @@ __freminal_var_is_exported() {
 # Succeeds when this bash has the `shopt` option $1.  `shopt -p` prints the
 # option's `shopt -s|-u` line when it exists, whether it is on or off (its
 # status says which, so it cannot be the test), and prints nothing for a name it
-# does not know.
+# does not know.  `--` ends shopt's options, so an inherited name such as `-p`
+# is looked up as a name (and skipped) rather than taken as a flag.
 __freminal_has_shopt() {
-	case "$(shopt -p "$1" 2>/dev/null)" in
+	case "$(shopt -p -- "$1" 2>/dev/null)" in
 	"shopt -"*) return 0 ;;
 	esac
 	return 1
@@ -125,7 +126,7 @@ if [ -n "${__freminal_posix_launch}" ]; then
 		fi
 		if [ -n "${__freminal_opt}" ] && __freminal_has_shopt "${__freminal_opt}"; then
 			# Read-only entries such as `login_shell` refuse; that is fine.
-			shopt -s "${__freminal_opt}" 2>/dev/null
+			shopt -s -- "${__freminal_opt}" 2>/dev/null
 		fi
 	done
 	unset __freminal_opts __freminal_opt __FREMINAL_BASH_OPTS

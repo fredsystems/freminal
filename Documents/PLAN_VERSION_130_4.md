@@ -10114,6 +10114,17 @@ after verification, no commit.
   integration), stays in POSIX mode and loads no integration. The `--rcfile` launch (an
   explicitly configured `/bin/bash`) works: the non-login tests pass on the runner. **Ruled
   R219.5 (b).** *Fix:* 219.11. Option (c) is `FUTURE_PLANS.md` B.70.
+- **219.C22 — A flag-like name in an inherited `BASHOPTS` reaches `shopt` as a flag (PR #713,
+  thread 5039899362).** With `BASHOPTS=-p:shift_verbose`, the script's option check ran
+  `shopt -p -p` (prints the option list, so `-p` passed as known) and then `shopt -s -p`, which
+  printed the enabled options at startup; bash's own `BASHOPTS` parser skips the unknown name.
+  *Fix:* `shopt -p -- "$1"` and `shopt -s -- "$opt"`. `--` ends options in `internal_getopt`
+  (`builtins/bashgetopt.c`, the same in GNU 3.2.57 and Apple's `bash-144`) and `shopt` parses
+  with it, so it is safe on every bash; checked on bash 5.3 (`shopt -p -- -p` prints nothing,
+  status 1). Validating names against an identifier pattern was not needed: with `--` bash
+  itself decides what is a known option. *Verification:*
+  `login_skips_a_flag_like_name_in_exported_bashopts` (`shift_verbose` on, no option list;
+  fails on the old script in a scratch copy). The script is v7, unreleased: no marker bump.
 
 ---
 
