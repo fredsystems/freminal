@@ -12,6 +12,9 @@ is `auto`). The DEC status queries (printer, user-defined keys, keyboard,
 locator, macro space, memory checksum, data integrity, multiple sessions) get
 fixed answers describing a terminal with none of those features. Every other
 value, and a bare `CSI ? n`, get no reply.
+
+The report names the cursor's own column, never one past it: the last column of the line after
+text fills it, or an inner column when a back tab left the wrap pending there.
 """
 internal_notes = """
 Ps=15 printer -> CSI ? 13 n (no printer); Ps=25 user-defined key status ->

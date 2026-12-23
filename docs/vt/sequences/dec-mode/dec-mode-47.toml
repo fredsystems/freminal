@@ -6,7 +6,8 @@ status = "done"
 summary = "Switches to the alternate screen buffer."
 description = """
 Switches to the alternate screen and nothing else: no cursor save, no clear (matching xterm and
-Ghostty). `?47 l` switches back without restoring a cursor.
+Ghostty). `?47 l` switches back without restoring a cursor. A pending wrap is kept in both
+directions, because nothing is cleared.
 """
 internal_notes = """
 The cursor position and attributes are kept across the switch, and the alternate screen's

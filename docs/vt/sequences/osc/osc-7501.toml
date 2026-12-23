@@ -31,7 +31,9 @@ The most urgent record across every pane of a tab is shown as a badge on the tab
 (error, then blocked, then working, then done), with a tooltip holding the app,
 title and message as plain text. The icon of a blocked badge follows its `kind`: a
 question mark, a shield, a padlock, or a hand when there is none. A `done` or `error`
-badge goes away when you switch to the tab, move focus to that pane, or type in it.
+record stops showing when you move focus to its pane or type in it. Switching to a tab
+counts only for that tab's active pane, so a `done` or `error` in a split next to it keeps
+showing until you focus that pane or type in it.
 
 A pane that becomes blocked, done or failed while you are not looking at it can also
 raise a notification, which obeys the `[notifications]` settings

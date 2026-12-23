@@ -7,6 +7,9 @@ summary = "Moves the cursor to column Ps in the current row."
 description = '''
 With DECOM and DECLRMM both set, column Ps is relative to the left margin
 and is clamped to the right margin.
+
+Clears a pending wrap: the next printed character is written where the cursor is, with no wrap
+first.
 '''
 example = 'printf "\e[10G"'
 internal_notes = '''
@@ -14,6 +17,8 @@ COVERAGE: "Move cursor to column n; with DECOM and DECLRMM on, column n is
 relative to the left margin and clamps to the right margin (xterm
 `CursorSet`)". Shares a handler with HPA (`CSI Ps` backtick`); see that
 entry. `csi_commands/cha.rs`.
+
+xterm `CursorSet` (`cursor.c`) calls `ResetWrap`.
 '''
 
 [[reference]]

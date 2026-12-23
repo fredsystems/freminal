@@ -14,6 +14,7 @@
 //! width, so the column is absolute.
 
 use crossbeam_channel::Receiver;
+use freminal_buffer::buffer::WrapState;
 use freminal_common::pty_write::PtyWrite;
 use freminal_terminal_emulator::state::internal::TerminalState;
 
@@ -294,8 +295,11 @@ fn decrc_restores_a_pending_wrap_saved_right_of_the_margins_after_a_vt52_round_t
     state.handle_incoming_data(b"\x1b[1;1H");
     state.handle_incoming_data(DECRC);
     assert_eq!(
-        state.handler.buffer().cursor().pos.x,
-        COLS,
+        (
+            state.handler.buffer().cursor().pos.x,
+            state.handler.buffer().wrap_state()
+        ),
+        (COLS - 1, WrapState::Pending),
         "the wrap is still pending"
     );
 

@@ -23,6 +23,7 @@
 
 mod vttest_common;
 
+use freminal_buffer::buffer::WrapState;
 use vttest_common::VtTestHelper;
 
 // ─── ICH — Insert Characters (CSI Ps @) ─────────────────────────────────────
@@ -1040,13 +1041,13 @@ fn irm_wide_character_left_of_the_left_margin_overwrites_without_shifting() {
 #[test]
 fn irm_right_of_the_right_margin_overwrites_without_shifting() {
     let mut h = irm_with_margins();
-    // Column 11 is two columns right of the margin; the column just after the
-    // margin is where a pending wrap waits, which is a different case.
+    // Column 11 is two columns right of the margin.
     h.feed(b"\x1b[1;12H");
     h.feed_str("X");
     h.assert_row(0, "ABCDEFGHIJKX");
-    // The write filled the last column, so the cursor waits to wrap.
-    h.assert_cursor_pos(12, 0);
+    // The write filled the last column, so the cursor waits on it to wrap.
+    h.assert_cursor_pos(11, 0);
+    assert_eq!(h.state.handler.buffer().wrap_state(), WrapState::Pending);
 }
 
 #[test]

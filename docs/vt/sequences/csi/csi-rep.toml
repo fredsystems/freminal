@@ -7,6 +7,9 @@ summary = "Repeats the preceding graphic character Ps times with the same SGR at
 description = '''
 The count is clamped to 65535, xterm's `MAX_I_PARAM`, so one sequence
 cannot allocate unbounded memory.
+
+The repeated characters are printed like ordinary text, so a pending wrap is set and consumed as
+for any print.
 '''
 example = 'printf "a\e[9b"'
 internal_notes = '''

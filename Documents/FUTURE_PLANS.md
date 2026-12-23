@@ -714,6 +714,231 @@ verified by the existing confinement tests, the `bench_region_scroll_declrmm` gr
 callgrind modes `su_m`, `sd_m`, `il_m`, `dl_m` and `lf_full_mi`, the line feed with the cursor
 inside the margins; `lf_full_m` starts outside them, does not scroll, and is only a control).
 
+### B.41 — Take Runs of Plain Body Bytes in APC and DCS Strings
+
+**Severity: Low** | **Reference: Task 196 (cleanup entry 196.C1)**
+
+Task 196 made the OSC string state take runs of plain body bytes in one step (about 40
+instructions per byte of a long OSC body, down from about 220). The APC parser (kitty graphics)
+and the DCS parser (sixel, DECRQSS, XTGETTCAP, `DCS tmux;`) still handle every body byte through
+the whole per-byte machine. Measured on `e9b13402` / Task 196's branch: `bench_parse_kitty_apc_chunks`
+(16 chunks of 4096 bytes) is about 105 instructions per byte (callgrind 6.6 M for 65,904 bytes)
+and about 318 µs per run, about 200 MiB/s.
+
+**Approach:** the same as Task 196's: a run-length query on each string parser (stopping at every
+byte that ends, cancels or is ignored in that string, and at the cap), a bulk append, the trace
+advanced with `SequenceTracer::push_slice`, the UTF-8 tracker cleared under S8C1T, and the
+`StringScan::PerByte` reference extended to them so `ansi_parser`'s differential oracle covers
+them. DCS needs its own rule for `DCS tmux;`, where `ESC ESC` is data, and the sixel decoder may
+want the body in one piece anyway. **Trigger:** a profile of kitty graphics or sixel output with
+parsing in it, or the next pass over the string parsers. **Scope:** Medium (`apc.rs`, `dcs.rs`,
+`ansi.rs`; no behaviour change, verified by differential tests and the fuzz oracle; benches
+`bench_parse_kitty_apc_chunks`, `bench_parse_sixel`).
+
+---
+
+### B.42 — Base64 Decoding in the File-Transfer Path
+
+**Severity: Low** | **Reference: Task 196 (cleanup entry 196.C3)**
+
+After Task 196 the OSC parser is no longer the main cost of receiving a kitty file transfer:
+`freminal_common::base64::decode` is. Callgrind of `bench_file_transfer` on Task 196's branch:
+for `send_plain/4MiB`, `base64::decode` is 862 M of the 1,332 M instructions in
+`TerminalState::handle_incoming_data` (65%), against about 344 M (26%) for the parser outside
+dispatch; for `chunk_parse/4096`, 523 M of 792 M (66%). Before Task 196 it was about 7% of the
+send benchmark, behind about 60% in the OSC per-byte path (Task 102's measurement, recorded with
+cleanup entry 102.C35 in Task 196's stub).
+
+**Approach:** measure first which part of `decode_symbols` costs (the per-symbol table lookup
+and quantum bookkeeping, or the output pushes), then decode whole quanta four symbols at a time
+into a pre-sized buffer, keeping the error offsets and the lenient/strict padding rules exactly.
+The `base64` fuzz target and the existing tests pin the behaviour. **Trigger:** file-transfer or
+clipboard throughput becoming a user-visible limit, or the next pass over `base64.rs`.
+**Scope:** Small (`freminal-common/src/base64.rs`; benches `bench_file_transfer`
+`send_plain/4MiB` and `chunk_parse/4096`).
+
+---
+
+### B.44 — Should DL at the Top of the Screen Save to the Scrollback (xterm)
+
+**Severity: Low** | **Reference: Task 142 (cleanup entry 142.C2)**
+
+xterm's `DeleteLine` (`util.c`) saves the deleted lines to the scrollback when the cursor is on
+the top row of a full-width scroll region whose top margin is the first row, on the main screen,
+and its `canSave` argument allows it. kitty's `screen_delete_lines` never saves, and freminal
+follows kitty: DL rotates the region and discards. Task 142 aligned SU, LF, IND, NEL and the
+autowrap with both terminals (they agree there); DL is where they differ.
+
+**Open question:** which terminal to follow. First confirm from xterm's `charproc.c` whether
+`CSI Ps M` reaches `DeleteLine` with `canSave` set, since an internal caller may be the only
+one that does. **Approach if xterm wins:** DL with the cursor on row 0 of a region that adjoins
+the scrollback becomes a save splice (`splice_below_region`) of the deleted count, as SU is.
+**Trigger:** a maintainer decision, or an application found to rely on either behaviour.
+**Scope:** Small (`delete_lines` in `freminal-buffer/src/buffer/lines.rs`, its tests, the
+`csi-dl` entry and a changelog fragment).
+
+### B.45 — Fuzz Command Blocks and Placements Through Row Splices
+
+**Severity: Low** | **Reference: Task 142 (cleanup entry 142.C4)**
+
+The `multicell_ops` target's differential oracle follows row content and prompt marks through
+every remap a scroll splice records, but it has no operation that creates a command block or an
+image placement, so the splice's remap of those two is pinned only by the deterministic
+equivalence test (`freminal-buffer/src/buffer/splice_remap_tests.rs`), not fuzzed.
+
+**Approach:** append extended operations (the 245 escape) that open and close a command block
+at the cursor and place a small image, and extend the oracle to check that each survivor sits
+on the content it was on. **Trigger:** the next task that adds `multicell_ops` operations
+(Tasks 193 and 220 are expected to), or a remap bug in either. **Scope:** Small (`fuzz/` only;
+seeds add golden lines, existing lines unchanged).
+
+### B.54 — The VT420 Rectangle Set, and DA1 Feature 28
+
+**Severity: Low** | **Reference: Task 143 (cleanup entry 143.C1)**
+
+DA1 feature 28 ("rectangular editing" in xterm's control sequences) means the whole VT420
+rectangle set: DECCRA (`CSI … $ v`), DECERA (`$ z`), DECFRA (`$ x`), DECSERA (`$ {`), DECCARA,
+DECRARA (`$ t`) and DECSACE. freminal implements DECCARA and DECSACE only, and DECRARA is not
+planned, so 28 is not advertised; a capability answer must be truthful.
+
+**Approach:** reuse DECCARA's rectangle resolution (origin mode, margins, clamping) and its
+extent walker. DECFRA and DECERA follow xterm's `ScrnFillRectangle` / `ScrnWipeRectangle`,
+including the wide-glyph repair at the rectangle's edges; DECSERA honours DECSCA. Then add 28
+to the DA1 reply and its pinned tests. **Trigger:** a maintainer decision to implement the set
+(DECRARA would need to be scoped in). **Scope:** Medium (buffer, parser, docs, fuzzing).
+
+### B.55 — Narrowing Erases a Text-Sizing Block Whose Row Stores Blanks to the Edge
+
+**Severity: Low** | **Reference: Task 143 (cleanup entry 143.C2)**
+
+Reproduction, with no DECCARA involved: a 10×5 screen; row 0 is `ab`, a 2×2 text-sizing block
+(scale 2, width 1) at columns 2–3, then `cd`; row 1 is `ef` plus the block's lower row. Set a
+red background, move the cursor to column 6 of row 0 and send ECH 4, so row 0 stores 10 cells.
+Resize to 8 columns: the block's cells go blank. Without the erase, the block survives.
+
+**Cause:** row 0 is wider than the new width, so the reflow splits it and inserts a
+continuation row, which lands between the block's two rows. The resize rule then blanks the
+block because it is no longer kept whole (documented at the top of `multicell/resize.rs`).
+
+**Approach:** in `multicell/resize.rs`, or in how trailing coloured blanks are rewrapped
+(whether blanks past the new width may be dropped, or carried without splitting a block's
+rows); check kitty's rewrap of trailing coloured blanks for behaviour. DECCARA's rectangle
+mode stores blanks out to the rectangle's right edge, so it makes this easier to hit.
+**Verification:** the reproduction keeps its block through the narrowing. **Scope:** Small to
+medium (`freminal-buffer` reflow).
+
+### B.60 — Erase the Scrollback Rows of a Text-Sizing Block a Scroll Tears
+
+**Severity: Low** | **Reference: Task 142 (cleanup entry 142.C5)**
+
+When a scroll (SD, RI, or unscroll's plain-SD fallback) tears a multi-line text-sizing block
+that straddles the top of the visible window, freminal erases the block only on the screen's
+rows (`blank_tall_block` in `freminal-buffer/src/buffer/multicell/mod.rs` starts at
+`visible_window_start(0)`), so its rows in the scrollback stay as a remnant. kitty deletes a
+character a scroll would tear. Unscroll's splice already erases met blocks whole, scrollback
+rows included, through `blank_tall_block_from` after decompressing them.
+
+**Approach:** erase the scrollback rows too, by passing the block's top row as the first editable
+row (decompressing it first), and update `KITTY_PROTOCOL_REFERENCE.md`'s text-sizing scrolling
+notes. **Trigger:** a maintainer decision on the tear policy, or a user report of a stub.
+**Scope:** Small (`erase_blocks_torn_by_scroll`, a test, docs).
+
+### B.65 — Marks and Blocks Follow Text Through a Rotating Scroll
+
+**Severity: Low** | **Reference: Task 142 (cleanup entry 142.C7)**
+
+SD, RI at the top margin, IL, DL, and a line feed or IND in a region that does not adjoin the
+scrollback rotate the region's rows in place (`freminal-buffer/src/buffer/scroll.rs`,
+`lines.rs`) and record no `ReflowRemap`. Prompt marks and command blocks are held by row number,
+so after such a scroll they name whatever text rotated under them, and the GUI's anchors are not
+told either. Task 142's splices (the scrollback save and unscroll's restore) record their
+renumbering; unscroll's blank-line tail is plain SD and shares this deficiency.
+
+**Approach:** record a rotation as splice stages (remove the rows leaving at one edge, insert the
+blank rows at the other) through the existing remap path, so marks, blocks and GUI anchors follow
+the text; check the cost against `bench_region_scroll` and the callgrind region modes.
+**Trigger:** a report of a misplaced prompt mark or command block after a region scroll, or the
+next pass over the scroll primitives. **Scope:** Medium (the rotating paths, remap recording,
+tests per scroll kind).
+
+### B.66 — Translate a Stale Search Corpus Through the Reflow Log
+
+**Severity: Low** | **Reference: Task 142 (cleanup entry 142.C8)**
+
+A search corpus reply carries the reflow generation it was cut at, and the GUI drops a reply
+older than the pane's applied generation (`step_corpus`, `freminal/src/gui/view_state.rs`), so
+stale row numbers never reach the matches. Output that renumbers rows every batch, such as a
+status-line application streaming under a scroll region whose top margin is the first row, can
+overtake each reply, and search then refreshes only when the output pauses. Correct, but less
+fresh than it could be.
+
+**Approach:** translate a stale reply's row numbers through `reflow_since(reply.reflow)` when
+every stage is a splice (rows shift; removed rows drop out), and drop it only on a reflow or a
+gap. **Trigger:** search that visibly lags during a status-line application's streaming output.
+**Scope:** Small (the corpus reply path and its tests).
+
+### B.68 — SGR: an Unknown 38/48 Colour Type Consumes Like xterm Instead of Stopping
+
+**Severity: Low** | **Reference: Task 143 (cleanup entry 143.C9)**
+
+freminal's `CSI m` stops at an unknown extended colour type: `CSI 1;38;9;4 m` applies bold and
+drops the trailing underline (`handle_semicolon_color` / `handle_colon_color` return
+`SgrFlow::Stop`, `freminal-terminal-emulator/src/ansi_components/csi_commands/sgr.rs`). xterm
+415 consumes only the `38`/`48` and its type value and carries on: in `parse_extended_colors`
+(`charproc.c`), an unknown type gives `need = 0`, so `next` is the type's own index, and the
+SGR loop's `++item` resumes after it; the colon form consumes the code's sub-parameters.
+
+**Approach:** switch `CSI m` to the skip mode DECCARA already uses: the SGR parser takes a
+named mode for an unknown colour type (stop the sequence, or skip only the colour), so the
+change is one line at `CSI m`'s call plus its tests (`sgr_unknown_color_type_drops_rest_of_sequence`,
+`csi_unknown_colour_type_emits_nothing_and_drops_rest` invert), the `sgr` VT entry and a
+changelog fragment. **Trigger:** an application relying on xterm's behaviour, or the next SGR
+conformance pass. **Scope:** Small.
+
+---
+
+### B.69 — Seeded Random Source for the Clipboard Fuzz Harness
+
+**Severity: Low** | **Reference: Task 241 (cleanup entry 241.C8)**
+
+The `kitty_clipboard_session` harness gets its paste passwords from the OS random source
+(`freminal-terminal-emulator/src/terminal_handler/kitty_paste_event.rs`), so an input with a
+paste event does not replay byte-identically: the issued-password needles and the replies
+differ per run. A nightly finding that involves a paste event may then not reproduce, and a
+replay that does not crash cannot show that the bug is fixed.
+
+**Approach:** give the harness a seeded random source, so a finding replays identically. Doing
+it behind the `test-utils` feature is a production API change (the emulator's paste-password
+source becomes injectable), so it needs the maintainer's ruling at activation. **Trigger:** the
+next nightly finding that involves a paste event, or the next change to the harness.
+**Scope:** Small (the paste-password source, the harness, and a test that the same input
+replays to the same written bytes).
+
+---
+
+### B.59 — Notification Backend Errors Logged by Kind
+
+**Severity: Low** | **Reference: Task 241 (cleanup entry 241.C3)**
+
+`freminal-notify` logs the `Display` of errors from `notify-rust` and `zbus`
+(`untracked.rs`, `plain_worker.rs`, `linux/plain.rs`, `linux/mod.rs`, for example
+`Notify failed: {e}`). A D-Bus method error carries the notification daemon's own
+description string, so a daemon that echoed a notification's title or body in an error would
+put notification text in a freminal log line. No daemon is known to do this, and the daemon
+is a local service rather than a program in the terminal, but the payload-free-logs rule
+(`freminal-trust-boundary`) holds at every level. The D-Bus error _name_ is not safe either:
+the daemon chooses it (for example `org.example.Error.SecretTitle`), and the D-Bus
+specification only restricts its syntax.
+
+**Approach:** log the error's variant rather than its `Display`, through one helper in
+`freminal-notify`. Log a D-Bus error name only when it is on an allowlist of well-known names
+(`org.freedesktop.DBus.Error.*`, plus any `org.freedesktop.Notifications.*` names the Desktop
+Notifications specification defines, checked at activation); log a fixed fallback for any
+other name, and keep the description behind a length. **Trigger:** the next change to the notification backends, or a report of a
+daemon whose errors echo content. **Scope:** Small (the backends' error log calls; a unit test
+per helper arm). The trade-off is diagnostic value: a daemon's description is often the only
+clue to why a notification failed, which is why this was not changed in Task 241.
+
 ---
 
 ### B.48 — Program-Status Notifications: Click to Focus and Withdrawal
@@ -752,6 +977,35 @@ still carry a long stack of combining marks, which draws over the lines around i
 notifications. Ask the maintainer whether the location line should come first in the body,
 since R201.7 ruled it last. **Trigger:** a report of a misleading or garbled program-status
 notification, or B.48. **Scope:** Small (the sanitiser, its tests and the notice body).
+
+---
+
+### B.56 — Double-Click Word Class
+
+**Severity: Low** | **Reference: Task 221 (cleanup entry 221.C1)**
+
+freminal's double-click word is a run of `TChar::is_selection_word_char` cells
+(`freminal-common/src/buffer_states/tchar.rs`): ASCII letters, digits and `_`, and any
+non-ASCII grapheme. Everything else, whitespace and punctuation alike, is a word of one cell.
+Since Task 221 the same predicate decides words on both the GUI and the PTY side, including
+words continued over a soft wrap. Both references select more:
+
+- **xterm** (`button.c`, `ComputeSelect` `Select_WORD`, `CClassOf` / `CClassSelects`) selects
+  the run of cells in the clicked cell's _character class_. Whitespace is a class of its own,
+  so a double-click on a gap selects the whole run of spaces; the classes come from the
+  `charClass` resource.
+- **kitty** (`screen.c`, `is_opt_word_char` and the word arm of `screen_update_selection`)
+  treats alphanumerics plus the characters of its `select_by_word_characters` option as word
+  characters (default `@-./_~?&=%+#`, from `kitty/options/definition.py`, so a path or most of
+  a URL selects whole; `:` is not in the default, so `https://` breaks the word), with a
+  separate `select_by_word_characters_forward` list for extending forward.
+
+**Open decision (maintainer):** which behaviour freminal follows (xterm's classes, kitty's word
+characters, or a mix), and whether it becomes a configuration option (a `[selection]` key,
+wired per `freminal-config-options`). **Trigger:** a user report, or the next selection task.
+**Scope:** Small to medium: the predicate, possibly a config key and its Settings entry,
+handler tests per class on both sides (`freminal/src/gui/selection_unit.rs`,
+`freminal-buffer/src/buffer/selection_unit.rs`).
 
 ---
 

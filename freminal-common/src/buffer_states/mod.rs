@@ -9,6 +9,8 @@
 //! character format, cursor, colors, SGR, DEC modes, OSC handlers, and output
 //! command enums.
 
+/// DECSACE's selection of which cells a rectangular attribute change touches.
+pub mod attribute_change_extent;
 /// Which of the two terminal buffers is currently active.
 pub mod buffer_type;
 /// `CellWidth` and `WidthSource` — the column span of a cell and where it came from.
@@ -16,6 +18,8 @@ pub mod cell_width;
 pub mod charset;
 /// `ClusterTable` — the per-pane store of grapheme clusters too long to hold inline.
 pub mod cluster_table;
+/// Colour-stack slot selectors (`XTPUSHCOLORS` / `XTPOPCOLORS`).
+pub mod color_stack;
 /// `CommandBlock` — a single shell command's full lifecycle from OSC 133 markers.
 pub mod command_block;
 /// Protocol consent request types (what a program asks, caps, the user's answer).
@@ -49,6 +53,7 @@ pub mod osc;
 pub mod osc99_notification;
 /// OSC 4 / 104 / 10-19 / 110-119 colour-control request types.
 pub mod osc_color;
+pub mod osc_color_control;
 pub mod osc_notify_99;
 pub mod pointer_shape;
 pub mod program_status;
@@ -72,6 +77,8 @@ pub mod unicode_placeholder;
 pub mod url;
 /// `WindowManipulation` — window-level commands (resize, title, report queries).
 pub mod window_manipulation;
+/// `wrap_gap_joins` — whether columns left unwritten before a soft wrap belong to the line.
+pub mod wrap_gap;
 /// XTSAVE / XTRESTORE (`CSI ? Pm s` / `CSI ? Pm r`) mode selection types.
 pub mod xtsave;
 /// XTSMGRAPHICS (`CSI ? Pi ; Pa ; Pv S`) item and action types.

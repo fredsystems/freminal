@@ -22,4 +22,5 @@ extern crate tracing;
 
 pub mod fd_passing_probe;
 pub mod gui;
+pub mod recording_exit;
 pub mod shell_integration;

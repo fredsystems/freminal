@@ -71,7 +71,8 @@ impl TerminalHandler {
         self.buffer.handle_lf();
     }
 
-    /// Handle CR (Carriage Return) — move cursor to column 0 of the current row.
+    /// Handle CR (Carriage Return): move the cursor to column 0 of the current
+    /// row, or to the left margin when origin mode is on.
     pub const fn handle_carriage_return(&mut self) {
         self.buffer.handle_cr();
     }
@@ -131,6 +132,15 @@ impl TerminalHandler {
     /// Content moves down; blank lines appear at the top of the region.
     pub fn handle_scroll_down(&mut self, n: usize) {
         self.buffer.scroll_region_down_n(n);
+    }
+
+    /// Handle unscroll (kitty `CSI Ps + T`) — scroll down `n` lines within the
+    /// scroll region, pulling the newest scrollback lines back onto the top.
+    /// Where the buffer cannot restore scrollback (alternate screen, a region
+    /// not starting at the first row, partial left/right margins) it is
+    /// exactly SD.
+    pub fn handle_unscroll(&mut self, n: usize) {
+        self.buffer.unscroll_n(n);
     }
 
     /// Handle an alternate-screen mode transition.

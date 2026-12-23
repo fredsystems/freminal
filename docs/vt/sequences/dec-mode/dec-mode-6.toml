@@ -5,12 +5,18 @@ name = "Origin Mode"
 syntax = "CSI ? 6 h"
 status = "done"
 summary = "Makes cursor addressing relative to the scroll margins instead of the whole screen."
+description = '''
+Setting or resetting origin mode homes the cursor, which clears a pending wrap. With origin mode
+on, a carriage return goes to the left margin.
+'''
 internal_notes = """
 Mode stored and applied; CUP/HVP/CHA/HPA are relative to the top margin and, with DECLRMM on,
 the left margin; DECOM home and DECSLRM home go to the left margin. With DECOM and DECLRMM both
 on, CUP, HVP, CHA, HPA, the DECOM home and the DECSLRM home clamp to the right margin, and CPR
 reports the column relative to the left margin, as xterm's `CursorSet` and cursor position
 report do (Task 175.C3).
+
+xterm homes the cursor with `CursorSet` when DECOM changes, which calls `ResetWrap`.
 """
 
 [[reference]]

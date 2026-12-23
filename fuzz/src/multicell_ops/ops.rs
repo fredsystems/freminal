@@ -13,11 +13,17 @@
 
 use freminal_buffer::row::LineWidth;
 use freminal_common::buffer_states::{
-    modes::{decawm::Decawm, declrmm::Declrmm, irm::Irm},
+    attribute_change_extent::AttributeChangeExtent,
+    modes::{
+        decawm::Decawm, declrmm::Declrmm, decom::Decom, irm::Irm,
+        reverse_wrap_around::ReverseWrapAround, xt_rev_wrap2::XtRevWrap2,
+    },
+    terminal_output::RectangleParams,
     text_sizing::{
         ExplicitWidth, FractionalScale, HorizontalAlign, TextScale, TextSizing, VerticalAlign,
     },
 };
+use freminal_common::colors::TerminalColor;
 
 use crate::grid_size;
 
@@ -123,6 +129,26 @@ pub enum AlternateEntry {
     SavingAndCleared,
 }
 
+/// The attribute change a DECCARA carries: a few SGR effects that differ in
+/// what they touch (a colour, the weight, everything).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AttributeChoice {
+    /// SGR 0: every field back to its default, the hyperlink kept.
+    Reset,
+    /// SGR 1.
+    Bold,
+    /// SGR 41 to 44: a background colour.
+    Background(TerminalColor),
+}
+
+/// The background colours a byte selects.
+const BACKGROUNDS: [TerminalColor; 4] = [
+    TerminalColor::Red,
+    TerminalColor::Green,
+    TerminalColor::Yellow,
+    TerminalColor::Blue,
+];
+
 /// One thing the fuzzer asks of the buffer.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Op {
@@ -185,6 +211,38 @@ pub enum Op {
     CompactIdle(usize),
     /// RIS.
     FullReset,
+    /// HT.
+    TabForwardOne,
+    /// CHT, with a count.
+    TabForward(usize),
+    /// CBT, with a count.
+    TabBackward(usize),
+    /// HTS: a tab stop at the cursor column.
+    TabSet,
+    /// TBC 0: clear the tab stop at the cursor column.
+    TabClear,
+    /// TBC 3: clear every tab stop.
+    TabClearAll,
+    /// CUB, and BS as a count of one, under the reverse-wrap modes set so far.
+    CursorBack(usize),
+    /// `?45`.
+    ReverseWrap(ReverseWrapAround),
+    /// `?1045`.
+    ExtendedReverseWrap(XtRevWrap2),
+    /// DECOM.
+    OriginMode(Decom),
+    /// Unscroll (`CSI Ps + T`): SD that fills the new top lines from the
+    /// scrollback when the region adjoins it.
+    Unscroll(usize),
+    /// A prompt mark on the cursor's row (OSC 133 `A`).
+    PromptMark,
+    /// DECCARA over the extent DECSACE selects. The corners are the raw
+    /// 1-based parameters: absent, 0, inside the screen and past it.
+    ChangeAttributes {
+        area: RectangleParams,
+        extent: AttributeChangeExtent,
+        change: AttributeChoice,
+    },
 }
 
 /// A decoded input.
@@ -196,8 +254,55 @@ pub struct Input {
     pub ops: Vec<Op>,
 }
 
-/// The number of operation tags; a tag byte is reduced modulo this.
-const OP_FAMILIES: u8 = 31;
+/// The number of operation tags.
+const OP_FAMILIES: u8 = 41;
+
+/// The tags the first generation of operations has. A tag byte below
+/// [`NEW_OPS_START`] is reduced modulo this, as it always was.
+const FIRST_OP_FAMILIES: u8 = 31;
+
+/// The first tag byte that selects one of the operations added after the
+/// first [`FIRST_OP_FAMILIES`]: the last `OP_FAMILIES - FIRST_OP_FAMILIES`
+/// byte values, one each, in tag order.
+///
+/// Growing the modulus would change what every tag byte at or above the old
+/// count decodes to, and with it the meaning of every saved input. A reserved
+/// block at the top of the byte range leaves every other byte alone. A later
+/// generation of operations takes the block below this one and moves nothing
+/// that is already there; `decoded_corpus.golden` pins what the committed
+/// inputs decode to.
+const NEW_OPS_START: u8 = u8::MAX - (OP_FAMILIES - FIRST_OP_FAMILIES) + 1;
+
+/// The number of extended operations: `Unscroll` (selector 0), `PromptMark`
+/// (selector 1) and `ChangeAttributes` (selector 2).
+const EXTENDED_FAMILIES: u8 = 3;
+
+/// The tag byte that introduces an extended operation: the byte after it
+/// selects the operation.
+///
+/// Every byte of the main tag space is taken, so operations added after it
+/// went full live behind this prefix. Bytes below it still decode as they
+/// always did. The extended space is open-ended: operations are appended and
+/// never renumbered, which keeps the meaning of every saved input. An
+/// extended byte past the last operation wraps modulo the number of extended
+/// operations, so every byte decodes. A prefix that ends the input is followed
+/// by a missing byte, which reads as zero like any other missing operand, so
+/// it decodes to extended operation 0.
+///
+/// A committed seed or regression must use an in-range selector: an
+/// out-of-range one decodes to whichever operation the wrap lands on today and
+/// to another once an operation is appended. A test fails for any committed
+/// input that breaks this.
+const EXTENDED_PREFIX: u8 = NEW_OPS_START - 1;
+
+/// The operation tag a tag byte selects.
+const fn tag_of(byte: u8) -> u8 {
+    if byte >= NEW_OPS_START {
+        FIRST_OP_FAMILIES + (byte - NEW_OPS_START)
+    } else {
+        byte % FIRST_OP_FAMILIES
+    }
+}
 
 struct Reader<'a> {
     rest: &'a [u8],
@@ -254,6 +359,24 @@ impl Reader<'_> {
         }
     }
 
+    /// One corner parameter: absent, 0, or a value from 1 to 29 (past most
+    /// screens' edges, so clamping is reached).
+    fn corner(&mut self) -> Option<usize> {
+        match self.byte() % 32 {
+            30 | 31 => None,
+            value => Some(usize::from(value)),
+        }
+    }
+
+    fn rectangle(&mut self) -> RectangleParams {
+        RectangleParams {
+            top: self.corner(),
+            left: self.corner(),
+            bottom: self.corner(),
+            right: self.corner(),
+        }
+    }
+
     fn signed(&mut self) -> i32 {
         i32::from(i8::from_ne_bytes([self.byte()]) % 13)
     }
@@ -265,8 +388,45 @@ fn pick<T: Copy, const N: usize>(table: &[T; N], byte: u8) -> T {
     table[usize::from(byte) % N]
 }
 
-fn decode_op(reader: &mut Reader<'_>, rows: usize) -> Op {
-    let tag = reader.byte() % OP_FAMILIES;
+/// The extended operation the byte after [`EXTENDED_PREFIX`] selects.
+fn decode_extended_op(reader: &mut Reader<'_>) -> Op {
+    match reader.byte() % EXTENDED_FAMILIES {
+        0 => Op::Unscroll(reader.count()),
+        1 => Op::PromptMark,
+        _ => {
+            let area = reader.rectangle();
+            let extent = if reader.byte() & 1 == 1 {
+                AttributeChangeExtent::Rectangle
+            } else {
+                AttributeChangeExtent::Stream
+            };
+            let change = match reader.byte() % 6 {
+                0 => AttributeChoice::Reset,
+                1 => AttributeChoice::Bold,
+                value => AttributeChoice::Background(pick(&BACKGROUNDS, value)),
+            };
+            Op::ChangeAttributes {
+                area,
+                extent,
+                change,
+            }
+        }
+    }
+}
+
+/// The next operation: an extended one behind its prefix, or one of the main
+/// tag space.
+fn decode_next(reader: &mut Reader<'_>, rows: usize) -> Op {
+    let first = reader.byte();
+    if first == EXTENDED_PREFIX {
+        decode_extended_op(reader)
+    } else {
+        decode_op(first, reader, rows)
+    }
+}
+
+fn decode_op(first: u8, reader: &mut Reader<'_>, rows: usize) -> Op {
+    let tag = tag_of(first);
     match tag {
         0 => {
             let sizing = reader.sizing();
@@ -357,7 +517,7 @@ fn decode_op(reader: &mut Reader<'_>, rows: usize) -> Op {
             },
             text: reader.text(),
         },
-        _ => Op::Block {
+        30 => Op::Block {
             // An explicit width, one row tall.
             sizing: TextSizing {
                 width: ExplicitWidth::clamped(u32::from(reader.byte() % 7) + 1),
@@ -365,6 +525,36 @@ fn decode_op(reader: &mut Reader<'_>, rows: usize) -> Op {
             },
             text: reader.text(),
         },
+        _ => decode_cursor_mode_op(tag, reader),
+    }
+}
+
+/// Tags 31 and up: tabs and tab stops, cursor back, and the modes that steer
+/// them. Split from [`decode_op`] only to keep each function short.
+fn decode_cursor_mode_op(tag: u8, reader: &mut Reader<'_>) -> Op {
+    match tag {
+        31 => Op::TabForwardOne,
+        32 => Op::TabForward(reader.count()),
+        33 => Op::TabBackward(reader.count()),
+        34 => Op::TabSet,
+        35 => Op::TabClear,
+        36 => Op::TabClearAll,
+        37 => Op::CursorBack(reader.count()),
+        38 => Op::ReverseWrap(if reader.byte() & 1 == 1 {
+            ReverseWrapAround::WrapAround
+        } else {
+            ReverseWrapAround::DontWrap
+        }),
+        39 => Op::ExtendedReverseWrap(if reader.byte() & 1 == 1 {
+            XtRevWrap2::Enabled
+        } else {
+            XtRevWrap2::Disabled
+        }),
+        _ => Op::OriginMode(if reader.byte() & 1 == 1 {
+            Decom::OriginMode
+        } else {
+            Decom::NormalCursor
+        }),
     }
 }
 
@@ -381,7 +571,7 @@ pub fn decode_input(data: &[u8]) -> Input {
     };
     let mut ops = Vec::new();
     while !reader.is_empty() && ops.len() < MAX_OPS {
-        ops.push(decode_op(&mut reader, header.rows));
+        ops.push(decode_next(&mut reader, header.rows));
     }
     Input { header, ops }
 }
@@ -442,18 +632,132 @@ mod tests {
     }
 
     #[test]
+    fn an_extended_prefix_selects_its_operation_and_wraps_past_the_last_extended_operation() {
+        // Count byte 5 is COUNTS[5] = 3.
+        for selector in [0, 3, 9, 255] {
+            let input = decode_input(&[0, 0, 0, 0, EXTENDED_PREFIX, selector, 5]);
+            assert_eq!(input.ops, [Op::Unscroll(3)], "selector {selector}");
+        }
+        for selector in [1, 4, 7, 253] {
+            let input = decode_input(&[0, 0, 0, 0, EXTENDED_PREFIX, selector, 5]);
+            assert_eq!(
+                input.ops,
+                [Op::PromptMark, Op::EraseLine(EraseLine::ToEnd)],
+                "selector {selector}: the byte after it is the next operation's tag"
+            );
+        }
+        // A prefix that ends the input reads missing bytes as zero.
+        assert_eq!(
+            decode_input(&[0, 0, 0, 0, EXTENDED_PREFIX]).ops,
+            [Op::Unscroll(1)]
+        );
+        // The byte below the prefix still decodes as it always did.
+        assert_eq!(
+            decode_input(&[0, 0, 0, 0, EXTENDED_PREFIX - 1]).ops,
+            [Op::CompactIdle(1)],
+            "244 % 31 is 27"
+        );
+        assert_eq!(
+            decode_input(&[0, 0, 0, 0, NEW_OPS_START]).ops,
+            [Op::TabForwardOne]
+        );
+    }
+
+    #[test]
+    fn extended_operation_two_decodes_the_corners_the_extent_and_the_change() {
+        // Corners 1, 0, 30 (absent) and 40 (40 % 32 is 8); extent byte 1 is
+        // the rectangle; change byte 2 selects `BACKGROUNDS[2 % 4]`, yellow.
+        let input = decode_input(&[0, 0, 0, 0, EXTENDED_PREFIX, 2, 1, 0, 30, 40, 1, 2]);
+        assert_eq!(
+            input.ops,
+            [Op::ChangeAttributes {
+                area: RectangleParams {
+                    top: Some(1),
+                    left: Some(0),
+                    bottom: None,
+                    right: Some(8),
+                },
+                extent: AttributeChangeExtent::Rectangle,
+                change: AttributeChoice::Background(TerminalColor::Yellow),
+            }]
+        );
+        // Missing operands read as zero: the stream, SGR 0, corner 0.
+        assert_eq!(
+            decode_input(&[0, 0, 0, 0, EXTENDED_PREFIX, 2]).ops,
+            [Op::ChangeAttributes {
+                area: RectangleParams {
+                    top: Some(0),
+                    left: Some(0),
+                    bottom: Some(0),
+                    right: Some(0),
+                },
+                extent: AttributeChangeExtent::Stream,
+                change: AttributeChoice::Reset,
+            }]
+        );
+    }
+
+    /// A committed input with an out-of-range extended selector decodes to
+    /// whatever the wrap lands on, and to something else once an operation is
+    /// appended, so none may use one.
+    #[test]
+    fn no_committed_input_uses_an_out_of_range_extended_selector() {
+        for kind in ["seeds", "regressions"] {
+            let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join(kind)
+                .join("multicell_ops");
+            for entry in crate::corpus_files::entries(&dir) {
+                let data = crate::corpus_files::read(&entry.path());
+                let mut reader = Reader { rest: &data };
+                let (_, rows) = grid_size(reader.byte(), reader.byte());
+                let _ = (reader.byte(), reader.byte());
+                let mut decoded = 0;
+                while !reader.is_empty() && decoded < MAX_OPS {
+                    if reader.rest.first() == Some(&EXTENDED_PREFIX) {
+                        let selector = reader.rest.get(1).copied().unwrap_or(0);
+                        assert!(
+                            selector < EXTENDED_FAMILIES,
+                            "{kind}/{:?} uses extended selector {selector}",
+                            entry.file_name()
+                        );
+                    }
+                    let _ = decode_next(&mut reader, rows);
+                    decoded += 1;
+                }
+            }
+        }
+    }
+
+    #[test]
     fn every_operation_tag_decodes_to_a_distinct_family() {
         let mut families = std::collections::BTreeSet::new();
         for tag in 0..OP_FAMILIES {
-            let input = decode_input(&[0, 0, 0, 0, tag]);
+            let byte = if tag < FIRST_OP_FAMILIES {
+                tag
+            } else {
+                NEW_OPS_START + (tag - FIRST_OP_FAMILIES)
+            };
+            let input = decode_input(&[0, 0, 0, 0, byte]);
             let [op] = input.ops.as_slice() else {
                 panic!("tag {tag} gave {:?}", input.ops);
             };
             let name = format!("{op:?}");
             families.insert(name.split([' ', '(', '{']).next().unwrap_or("").to_owned());
         }
+        for selector in 0..EXTENDED_FAMILIES {
+            let input = decode_input(&[0, 0, 0, 0, EXTENDED_PREFIX, selector]);
+            let [op] = input.ops.as_slice() else {
+                panic!("extended {selector} gave {:?}", input.ops);
+            };
+            let name = format!("{op:?}");
+            families.insert(name.split([' ', '(', '{']).next().unwrap_or("").to_owned());
+        }
         // `Block` is three tags (a general sizing, a tall one and an explicit
-        // width), so the 31 tags make 29 families.
-        assert_eq!(families.len(), usize::from(OP_FAMILIES) - 2);
+        // width), so the 41 tags make 39 families, and each extended
+        // operation adds one.
+        assert_eq!(
+            families.len(),
+            usize::from(OP_FAMILIES) - 2 + usize::from(EXTENDED_FAMILIES)
+        );
     }
 }

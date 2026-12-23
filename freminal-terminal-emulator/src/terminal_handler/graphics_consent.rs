@@ -37,7 +37,7 @@ use freminal_common::{
         },
         file_transfer::MAX_FT_PATH_BYTES,
         kitty_graphics::{
-            KittyAction, KittyGraphicsCommand, KittyGraphicsError, KittyResponseId,
+            KittyAction, KittyFormat, KittyGraphicsCommand, KittyGraphicsError, KittyResponseId,
             KittyTransmission,
         },
         window_manipulation::{ImageRefusalNotice, WindowManipulation},
@@ -45,7 +45,7 @@ use freminal_common::{
     host_capabilities::KittyFileTransmission,
 };
 
-use super::graphics_kitty::kitty_medium;
+use super::graphics_kitty::{frame_rect_oversize, kitty_medium, raw_dimensions};
 use super::{InputHold, ProtocolOwner, TerminalHandler};
 
 /// How long a waiting image request waits for an answer before it is refused.
@@ -95,6 +95,21 @@ const HOST_PLATFORM: HostPlatform = if cfg!(target_os = "openbsd") {
 /// the program (`t=s`) always fail to open on OpenBSD.
 const fn platform_cannot_read(platform: HostPlatform, medium: ImageFileMedium) -> bool {
     matches!(platform, HostPlatform::OpenBsd) && matches!(medium, ImageFileMedium::SharedMemory)
+}
+
+/// Whether the dimensions `cmd` declares already fail its decode, by the same
+/// checks the decode applies: a raw format needs a usable `s` and `v`, and an
+/// animation frame's rectangle may not pass the size limit or, in a raw
+/// format, be zero. A PNG carries its own size, so it is checked once read.
+fn dimensions_cannot_decode(cmd: &KittyGraphicsCommand, entry: ImageEntry) -> bool {
+    let raw = cmd.control.format.unwrap_or(KittyFormat::Rgba) != KittyFormat::Png;
+    match entry {
+        ImageEntry::Single(_) => raw && raw_dimensions(&cmd.control).is_err(),
+        ImageEntry::AnimationFrame => {
+            frame_rect_oversize(&cmd.control)
+                || (raw && (cmd.control.src_width == Some(0) || cmd.control.src_height == Some(0)))
+        }
+    }
 }
 
 /// Which handler entry runs a held command again once it is allowed.
@@ -171,6 +186,9 @@ pub(super) enum ImageRefusal {
     PathTooLong,
     /// The path or name is not text, so no read of it can succeed.
     NotText,
+    /// The declared dimensions already fail the decode, so the read would
+    /// never run and the user's answer could not change the result.
+    BadDimensions,
 }
 
 impl ImageRefusal {
@@ -187,27 +205,30 @@ impl ImageRefusal {
             Self::Probe => "a query may not read a host medium without a grant",
             Self::PathTooLong => "the path or name is too long to read or to show",
             Self::NotText => "the path or name is not text",
+            Self::BadDimensions => "the declared image dimensions cannot be decoded",
         }
     }
 }
 
 impl ImageRefusal {
     /// What the user is told, or `None` for a refusal the user did not cause
-    /// and cannot act on: a query is a capability check, an over-long path or
-    /// one that is not text is a malformed request, a request nobody could be asked about would be
+    /// and cannot act on: a query is a capability check, an over-long path,
+    /// one that is not text, or dimensions that cannot decode is a malformed request, a request nobody could be asked about would be
     /// answered by a notice that points at a policy the user may already have
     /// set to `ask`, a refusal after the program has ended was nobody's
     /// denial, and the platform limit is not a setting the user can change.
     const fn notice(self) -> Option<ImageRefusalNotice> {
         match self {
-            Self::Policy | Self::UserDenied | Self::PaneDenied => Some(ImageRefusalNotice::Blocked),
+            Self::Policy => Some(ImageRefusalNotice::Blocked),
+            Self::UserDenied | Self::PaneDenied => Some(ImageRefusalNotice::UserDenied),
             Self::TimedOut => Some(ImageRefusalNotice::TimedOut),
             Self::NotAsked
             | Self::ProgramEnded
             | Self::Platform
             | Self::Probe
             | Self::PathTooLong
-            | Self::NotText => None,
+            | Self::NotText
+            | Self::BadDimensions => None,
         }
     }
 }
@@ -388,6 +409,12 @@ impl TerminalHandler {
             self.refuse_image_file(reply_id, cmd.control.quiet, ImageRefusal::NotText);
             return ImageGate::Refused;
         }
+        // Dimensions that already fail the decode would hold the pane for an
+        // answer that cannot change the result: the read never runs.
+        if dimensions_cannot_decode(cmd, entry) {
+            self.refuse_image_file(reply_id, cmd.control.quiet, ImageRefusal::BadDimensions);
+            return ImageGate::Refused;
+        }
         if self.host_media_read_permitted() {
             return ImageGate::Proceed;
         }
@@ -487,14 +514,35 @@ impl TerminalHandler {
     /// Allow runs the kept command, for itself alone. "Allow for this pane"
     /// grants every later host medium too, and runs it. Deny refuses it and
     /// every later one, until the pane closes or the policy changes. A request
-    /// nobody was asked about is refused for this command only. Either way the
-    /// hold ends here, and the output behind the command is applied by the
+    /// nobody was asked about is refused for this command only, and so is a
+    /// request answered after its time was up. Either way the hold ends here, and the output behind the command is applied by the
     /// pump that follows.
     pub(super) fn settle_image_consent(&mut self, id: ConsentId, answer: ConsentAnswer) {
+        self.settle_image_consent_at(id, answer, Instant::now());
+    }
+
+    /// [`Self::settle_image_consent`] as of `now`.
+    ///
+    /// An answer that arrives once the request's time is up is too late
+    /// whatever it says: the consumer may take the answer before it takes the
+    /// idle tick that would have expired the request, so the deadline is
+    /// checked here too. The request is refused as the timeout refuses it, and
+    /// the pane's grant stays as it was.
+    pub(super) fn settle_image_consent_at(
+        &mut self,
+        id: ConsentId,
+        answer: ConsentAnswer,
+        now: Instant,
+    ) {
         let Some(pending) = self.image_consent.pending.take_if(|p| p.id == id) else {
             tracing::debug!("image consent answer matches no waiting request; ignored");
             return;
         };
+        if now >= pending.deadline {
+            tracing::debug!("image consent answer arrived after the request's time; refused");
+            self.refuse_kept_image_command(&pending, ImageRefusal::TimedOut);
+            return;
+        }
         match answer {
             ConsentAnswer::Decided(ConsentDecision::Allowed) => {
                 self.run_kept_image_command(&pending, ResumeGrant::ThisCommand);
@@ -648,6 +696,116 @@ mod tests {
         assert!(text.contains("payload_len: 16"), "{text}");
     }
 
+    /// A handler asking about one raw-pixel file, and the file's path. The
+    /// request waits, so its deadline is known.
+    fn handler_waiting_on_a_file() -> (
+        TerminalHandler,
+        crossbeam_channel::Receiver<freminal_common::pty_write::PtyWrite>,
+        tempfile::TempDir,
+        ConsentId,
+        Instant,
+    ) {
+        use freminal_common::buffer_states::kitty_graphics::KittyControlData;
+        use freminal_common::host_capabilities::HostCapabilities;
+
+        let dir = tempfile::tempdir().unwrap_or_else(|error| panic!("temp dir: {error}"));
+        let path = dir.path().join("pixel.rgba");
+        std::fs::write(&path, [255, 0, 0, 255]).unwrap_or_else(|error| panic!("{error}"));
+        let mut handler = TerminalHandler::new(80, 24);
+        let (tx, rx) = crossbeam_channel::unbounded();
+        handler.set_write_tx(tx);
+        handler.set_host_capabilities(HostCapabilities {
+            kitty_file_transmission: KittyFileTransmission::Ask,
+            ..HostCapabilities::default()
+        });
+        handler.handle_kitty_graphics(KittyGraphicsCommand {
+            control: KittyControlData {
+                action: Some(KittyAction::TransmitAndDisplay),
+                format: Some(KittyFormat::Rgba),
+                transmission: Some(KittyTransmission::File),
+                src_width: Some(1),
+                src_height: Some(1),
+                image_id: Some(7),
+                ..KittyControlData::default()
+            },
+            payload: path.to_string_lossy().into_owned().into_bytes(),
+        });
+        let Some(pending) = handler.image_consent.pending.as_ref() else {
+            panic!("the command did not wait");
+        };
+        let (id, deadline) = (pending.id, pending.deadline);
+        (handler, rx, dir, id, deadline)
+    }
+
+    #[test]
+    fn an_allow_that_arrives_after_the_deadline_is_refused_and_reads_nothing() {
+        let (mut handler, rx, _dir, id, deadline) = handler_waiting_on_a_file();
+        let _ = handler.take_window_commands();
+
+        handler.settle_image_consent_at(
+            id,
+            ConsentAnswer::Decided(ConsentDecision::Allowed),
+            deadline,
+        );
+
+        assert!(handler.image_consent.pending.is_none());
+        assert!(handler.buffer().image_store().get(7).is_none(), "not read");
+        assert_eq!(
+            handler.image_consent.grant,
+            PaneImageGrant::Unasked,
+            "the pane's grant stays as it was"
+        );
+        let replies: Vec<_> = rx.try_iter().collect();
+        assert_eq!(replies.len(), 1, "{replies:?}");
+        assert_eq!(
+            handler.take_window_commands(),
+            vec![WindowManipulation::KittyFileImagesRefused(
+                ImageRefusalNotice::TimedOut
+            )]
+        );
+    }
+
+    #[test]
+    fn an_allow_for_the_pane_that_arrives_after_the_deadline_grants_nothing() {
+        let (mut handler, _rx, _dir, id, deadline) = handler_waiting_on_a_file();
+
+        handler.settle_image_consent_at(
+            id,
+            ConsentAnswer::Decided(ConsentDecision::AllowedForSession),
+            deadline + Duration::from_secs(5),
+        );
+
+        assert_eq!(handler.image_consent.grant, PaneImageGrant::Unasked);
+        assert!(handler.buffer().image_store().get(7).is_none());
+    }
+
+    #[test]
+    fn a_deny_that_arrives_after_the_deadline_denies_nothing() {
+        let (mut handler, _rx, _dir, id, deadline) = handler_waiting_on_a_file();
+
+        handler.settle_image_consent_at(
+            id,
+            ConsentAnswer::Decided(ConsentDecision::Denied),
+            deadline,
+        );
+
+        assert_eq!(handler.image_consent.grant, PaneImageGrant::Unasked);
+    }
+
+    #[test]
+    fn an_allow_that_arrives_before_the_deadline_still_reads() {
+        let (mut handler, _rx, _dir, id, _deadline) = handler_waiting_on_a_file();
+
+        handler.settle_image_consent_at(
+            id,
+            ConsentAnswer::Decided(ConsentDecision::Allowed),
+            // The request's time is 30 seconds away from when it was asked.
+            Instant::now(),
+        );
+
+        assert!(handler.buffer().image_store().get(7).is_some(), "read");
+    }
+
     #[test]
     fn no_refusal_reason_describes_itself_with_a_path() {
         for reason in [
@@ -661,6 +819,7 @@ mod tests {
             ImageRefusal::Probe,
             ImageRefusal::PathTooLong,
             ImageRefusal::NotText,
+            ImageRefusal::BadDimensions,
         ] {
             assert_ne!(reason.describe(), "");
             assert!(!reason.describe().contains('/'), "{reason:?}");
