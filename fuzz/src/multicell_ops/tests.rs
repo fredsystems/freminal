@@ -53,6 +53,9 @@ const SEED_FAMILIES: &[(&str, &str)] = &[
     ("line_feed", "LineFeed"),
     ("line_width", "LineWidth"),
     ("prompt_marks_follow_region_save_and_unscroll", "PromptMark"),
+    ("reclaim_after_compress", "CompressIdle"),
+    ("reclaim_alternate_screen", "LongClusters"),
+    ("reclaim_block_text_superseded", "ReclaimClusters"),
     ("reflow_while_alternate", "EnterAlternate"),
     ("resize", "Resize"),
     ("reverse_index", "ReverseIndex"),
@@ -136,6 +139,105 @@ fn the_refused_block_seed_wraps_a_tall_block_inside_margins_above_a_double_width
     );
 }
 
+/// The retained rows of `session` that sit in a compressed block.
+fn compressed_rows(session: &Session) -> usize {
+    session
+        .buffer()
+        .rows()
+        .iter()
+        .filter(|row| row.is_evicted())
+        .count()
+}
+
+/// Run the operations of the seed `name` up to and including the `nth`
+/// (zero-based) operation of the family `wanted`, and return the session.
+fn run_through(name: &str, wanted: &str, nth: usize) -> Session {
+    let bytes = crate::corpus_files::read(&corpus_dir("seeds").join(name));
+    let input = decode_input(&bytes);
+    let at = input
+        .ops
+        .iter()
+        .enumerate()
+        .filter(|(_, op)| family(op) == wanted)
+        .map(|(index, _)| index)
+        .nth(nth)
+        .unwrap_or_else(|| panic!("{name} has no {wanted} number {nth}"));
+    let mut session = Session::new(input.header);
+    assert_eq!(
+        session.run(&input.ops[..=at], input.header.snapshot_spacing),
+        Ok(())
+    );
+    session
+}
+
+#[test]
+fn the_compress_seed_really_packs_scrollback_into_blocks_before_its_first_sweep() {
+    let session = run_through("reclaim_after_compress", "CompressIdle", 0);
+    assert!(
+        compressed_rows(&session) > 0,
+        "the seed's compression found nothing to compress"
+    );
+    // The sweep runs on those blocks, and still frees the superseded text.
+    let before = run_through("reclaim_after_compress", "ReclaimClusters", 0);
+    let compressed_at_sweep = compressed_rows(&before);
+    assert!(compressed_at_sweep > 0, "the sweep ran with blocks present");
+    let bytes = crate::corpus_files::read(&corpus_dir("seeds").join("reclaim_after_compress"));
+    let input = decode_input(&bytes);
+    let sweep = input
+        .ops
+        .iter()
+        .position(|op| family(op) == "ReclaimClusters")
+        .expect("a sweep");
+    let mut unswept = Session::new(input.header);
+    for op in &input.ops[..sweep] {
+        unswept.apply(op);
+    }
+    assert!(
+        before.buffer().clusters().len() < unswept.buffer().clusters().len(),
+        "the first sweep frees entries: {} then {}",
+        unswept.buffer().clusters().len(),
+        before.buffer().clusters().len()
+    );
+}
+
+#[test]
+fn the_block_text_seed_frees_superseded_block_text_at_each_sweep() {
+    let bytes =
+        crate::corpus_files::read(&corpus_dir("seeds").join("reclaim_block_text_superseded"));
+    let input = decode_input(&bytes);
+    let mut session = Session::new(input.header);
+    let mut after_sweeps = Vec::new();
+    for op in &input.ops {
+        session.apply(op);
+        if family(op) == "ReclaimClusters" {
+            after_sweeps.push(session.buffer().clusters().len());
+        }
+    }
+    assert!(after_sweeps.len() >= 5, "{after_sweeps:?}");
+    assert!(
+        after_sweeps.iter().all(|live| *live <= 1),
+        "only the block now on screen stays interned: {after_sweeps:?}"
+    );
+}
+
+#[test]
+fn the_alternate_seed_sweeps_with_clusters_on_the_screen_that_is_not_showing() {
+    let bytes = crate::corpus_files::read(&corpus_dir("seeds").join("reclaim_alternate_screen"));
+    let input = decode_input(&bytes);
+    let mut session = Session::new(input.header);
+    let mut parked_sweeps = 0;
+    for op in &input.ops {
+        session.apply(op);
+        if family(op) == "ReclaimClusters" && session.buffer().is_alternate_screen() {
+            parked_sweeps += 1;
+        }
+    }
+    assert!(
+        parked_sweeps >= 1,
+        "a sweep while the alternate screen is up"
+    );
+}
+
 #[test]
 fn the_seeds_reach_every_operation_family() {
     let mut seen = std::collections::BTreeSet::new();
@@ -143,8 +245,8 @@ fn the_seeds_reach_every_operation_family() {
         let bytes = crate::corpus_files::read(&corpus_dir("seeds").join(name));
         seen.extend(decode_input(&bytes).ops.iter().map(family));
     }
-    // 42 families: `Block` is one of them whichever of its three tags makes it.
-    assert_eq!(seen.len(), 42, "{seen:?}");
+    // 45 families: `Block` is one of them whichever of its three tags makes it.
+    assert_eq!(seen.len(), 45, "{seen:?}");
 }
 
 /// What every committed input decodes to, one line each. A change to how

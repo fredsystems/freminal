@@ -27,9 +27,22 @@ use freminal_common::buffer_states::{
 
 use super::{
     attribute_change::{AttributeSnapshot, apply_choice},
-    ops::{AlternateEntry, EraseDisplay, EraseLine, Header, Op},
+    cluster_identity::ClusterHistory,
+    ops::{AlternateEntry, EraseDisplay, EraseLine, Header, MAX_OPS, Op},
     oracles::{OracleFailure, Oracles},
+    reclaim_text::{first_text_difference, read_both_screens},
 };
+
+/// How many sweeps of the cluster table per input are compared against
+/// replays of the operations before and after them.
+///
+/// Each comparison replays the operations up to the sweep twice and reads
+/// every screen of both replays, so an input of `n` operations with `r`
+/// sweeps costs about `2 * r * n / 2` operation applications on top of its
+/// own: quadratic in the length at worst, bounded by [`MAX_OPS`] operations.
+/// This caps the count so the cost per input stays bounded; the sweeps past
+/// it still run, under the identity oracle on the rows the run reads.
+pub const TWIN_COMPARISONS_PER_INPUT: usize = MAX_OPS;
 
 /// An oracle failure and the operation it followed.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -43,11 +56,14 @@ pub struct RunFailure {
 
 /// A buffer, its insert mode and its oracles.
 pub struct Session {
+    header: Header,
     buffer: Buffer,
     insert_mode: Irm,
     reverse_wrap: ReverseWrapAround,
     xt_rev_wrap2: XtRevWrap2,
     oracles: Oracles,
+    history: ClusterHistory,
+    twin_comparisons: usize,
 }
 
 /// Operations that move whole rows without rewriting them, which the
@@ -71,12 +87,15 @@ impl Session {
     #[must_use]
     pub fn new(header: Header) -> Self {
         Self {
+            header,
             buffer: Buffer::new(header.columns, header.rows)
                 .with_scrollback_limit(header.scrollback_limit),
             insert_mode: Irm::Replace,
             reverse_wrap: ReverseWrapAround::DontWrap,
             xt_rev_wrap2: XtRevWrap2::Disabled,
             oracles: Oracles::new(),
+            history: ClusterHistory::new(),
+            twin_comparisons: 0,
         }
     }
 
@@ -141,6 +160,10 @@ impl Session {
                 Oracles::check_rows_unchanged(&before, &self.buffer).map_err(fail)?;
             }
             self.oracles.check_structure(&self.buffer).map_err(fail)?;
+            self.history.observe_rows(&self.buffer).map_err(fail)?;
+            if matches!(op, Op::ReclaimClusters) {
+                self.check_reclaim(ops, index).map_err(fail)?;
+            }
             if (index + 1) % spacing == 0 {
                 self.oracles
                     .check_snapshot(&mut self.buffer)
@@ -153,6 +176,71 @@ impl Session {
                 op_index: ops.len(),
                 failure,
             })
+    }
+
+    /// A session that has applied `ops` and nothing else: no oracles, no
+    /// snapshots. The operations are deterministic, so it holds the state the
+    /// run had at that point, and reading it as freely as a reader wants
+    /// leaves the run's own buffer alone.
+    fn replay(header: Header, ops: &[Op]) -> Self {
+        let mut twin = Self::new(header);
+        for op in ops {
+            twin.apply(op);
+        }
+        twin
+    }
+
+    /// The sweep at `ops[index]` changed no cell's text, and every id it left
+    /// in a cell still names what it did.
+    ///
+    /// Two replays are built: one of the operations before the sweep, one of
+    /// them and the sweep. Each is read in full, both screens, compressed
+    /// rows decompressed. The text must be equal, and the ids the second
+    /// holds go through the identity oracle, which is how the compressed rows
+    /// and the screen not showing are covered. The run's buffer is only
+    /// compared (table counters and the visible rows) with the second replay,
+    /// to catch a replay that is not the run.
+    fn check_reclaim(&mut self, ops: &[Op], index: usize) -> Result<(), OracleFailure> {
+        if self.twin_comparisons >= TWIN_COMPARISONS_PER_INPUT {
+            return Ok(());
+        }
+        self.twin_comparisons += 1;
+        let mut before = Self::replay(self.header, &ops[..index]);
+        let mut after = Self::replay(self.header, &ops[..=index]);
+        if !self.matches_run(&after.buffer) {
+            return Err(OracleFailure::ReplayDiverged);
+        }
+        let was = read_both_screens(&mut before.buffer);
+        let now = read_both_screens(&mut after.buffer);
+        if let Some(failure) = first_text_difference(&was, &now) {
+            return Err(failure);
+        }
+        for read in &now {
+            self.history
+                .observe(read.chars.iter().copied(), after.buffer.clusters())?;
+        }
+        Ok(())
+    }
+
+    /// Whether `twin` holds what the run's buffer holds, as far as is cheap
+    /// to see: the screen, the retained rows, the cluster table's counters and
+    /// the cells of the screen's rows.
+    fn matches_run(&self, twin: &Buffer) -> bool {
+        let run = &self.buffer;
+        let (run_table, twin_table) = (run.clusters(), twin.clusters());
+        run.kind() == twin.kind()
+            && run.rows().len() == twin.rows().len()
+            && run_table.len() == twin_table.len()
+            && run_table.byte_len() == twin_table.byte_len()
+            && run_table.multicell_byte_len() == twin_table.multicell_byte_len()
+            && run
+                .visible_rows(0)
+                .iter()
+                .map(|row| (row.cells(), row.line_width))
+                .eq(twin
+                    .visible_rows(0)
+                    .iter()
+                    .map(|row| (row.cells(), row.line_width)))
     }
 
     /// Whether an unscroll of `n` lines rotates the screen after restoring
@@ -179,7 +267,7 @@ impl Session {
     pub fn apply(&mut self, op: &Op) {
         match op {
             Op::Block { sizing, text } => self.place_block(*sizing, text),
-            Op::Text(text) => self.write_text(text),
+            Op::Text(text) | Op::LongClusters(text) => self.write_text(text),
             Op::InsertChars(n) => self.buffer.insert_spaces(*n),
             Op::DeleteChars(n) => self.buffer.delete_chars(*n),
             Op::EraseChars(n) => self.buffer.erase_chars(*n),
@@ -234,6 +322,12 @@ impl Session {
             }
             Op::CompactIdle(budget) => {
                 let _ = self.buffer.compact_idle_scrollback(*budget);
+            }
+            Op::CompressIdle(budget) => {
+                let _ = self.buffer.compress_idle_scrollback(*budget);
+            }
+            Op::ReclaimClusters => {
+                let _ = self.buffer.reclaim_clusters(&[]);
             }
             Op::FullReset => {
                 self.buffer.full_reset();
@@ -408,5 +502,101 @@ impl Session {
         } else {
             self.buffer.insert_clusters(clusters);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use freminal_common::buffer_states::tchar::TChar;
+
+    use super::*;
+
+    fn header() -> Header {
+        Header {
+            columns: 10,
+            rows: 4,
+            scrollback_limit: 10,
+            snapshot_spacing: 1,
+        }
+    }
+
+    fn long_cluster() -> String {
+        "a\u{301}\u{302}\u{303}\u{304}\u{305}\u{306}\u{307}".to_owned()
+    }
+
+    /// The raw id of the first cluster cell the retained rows hold.
+    fn first_cluster_raw(session: &Session) -> Option<u32> {
+        session
+            .buffer
+            .rows()
+            .iter()
+            .flat_map(|row| row.cells().iter())
+            .find_map(|cell| match cell.tchar() {
+                TChar::Cluster(id) => Some(id.raw()),
+                _ => None,
+            })
+    }
+
+    #[test]
+    fn a_cell_whose_id_was_seen_naming_other_text_fails_the_run() {
+        let mut session = Session::new(header());
+        session.apply(&Op::LongClusters(long_cluster()));
+        let raw = first_cluster_raw(&session).expect("a cluster cell");
+        session.history.pretend_seen(raw, "some other text");
+        assert_eq!(
+            session.run(&[Op::CarriageReturn], 1),
+            Err(RunFailure {
+                op_index: 0,
+                failure: OracleFailure::ClusterIdReissued { raw }
+            })
+        );
+    }
+
+    #[test]
+    fn a_cell_whose_entry_was_freed_while_it_held_the_id_fails_the_run() {
+        let mut session = Session::new(header());
+        session.apply(&Op::LongClusters(long_cluster()));
+        let raw = first_cluster_raw(&session).expect("a cluster cell");
+        // A sweep that marks nothing: what a sweep that forgot a holder does.
+        let _ = session
+            .buffer
+            .clusters_mut()
+            .reclaim(&freminal_common::buffer_states::cluster_table::ClusterMarks::new());
+        assert_eq!(
+            session.run(&[Op::CarriageReturn], 1),
+            Err(RunFailure {
+                op_index: 0,
+                failure: OracleFailure::ClusterIdDangling { raw }
+            })
+        );
+    }
+
+    #[test]
+    fn a_replay_that_is_not_the_run_is_reported_as_a_harness_fault() {
+        let mut session = Session::new(header());
+        // Applied behind the run's back, so the replay of the operations the
+        // run is given cannot reach the state the buffer is in.
+        session.apply(&Op::LongClusters(long_cluster()));
+        assert_eq!(
+            session.run(&[Op::ReclaimClusters], 1),
+            Err(RunFailure {
+                op_index: 0,
+                failure: OracleFailure::ReplayDiverged
+            })
+        );
+    }
+
+    #[test]
+    fn a_sweep_that_frees_text_no_cell_holds_passes_the_replay_comparison() {
+        let mut session = Session::new(header());
+        let ops = [
+            Op::LongClusters(long_cluster()),
+            Op::EraseDisplay(EraseDisplay::All),
+            Op::ReclaimClusters,
+            Op::LongClusters(long_cluster()),
+            Op::ReclaimClusters,
+        ];
+        assert_eq!(session.run(&ops, 1), Ok(()));
+        assert_eq!(session.twin_comparisons, 2);
     }
 }

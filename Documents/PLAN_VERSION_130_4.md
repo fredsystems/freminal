@@ -2099,6 +2099,8 @@ Each subtask gets its own benchmark gate where it touches a benchmarked crate.
       fixed CUP.
   - Plus a probe that prints the table's entries and bytes after the 20,000-redraw clock
     scenario. This is the memory report.
+  - Done (`7ea1e0c2`). Probe on the old code: 13,107 entries, 262,140 block-text bytes, the
+    last redraw not drawn.
 - **193.1 — Table: generation ids, slots, free list, reclaim API.**
   - Scope: `freminal-common/src/buffer_states/{tchar.rs,cluster_table.rs}`.
   - New layout: `ClusterId` (width, generation, index), and a slot vector shared by the
@@ -2113,12 +2115,14 @@ Each subtask gets its own benchmark gate where it touches a benchmarked crate.
     - retirement at generation exhaustion;
     - interning the same text after a free gives a new id;
     - every existing test keeps passing.
+  - Done (`7665f2e5`).
 - **193.2 — Compressed block id summary.**
   - Scope: `freminal-buffer/src/{compressed_block.rs,buffer/compression.rs}`.
   - The summary is built from the compact rows' `chars` when the block is made, and dropped
     with the block.
   - Tests: an empty summary for a block of plain rows; an exact set for a block with
     clusters and block text; the summary matches a decompression.
+  - Done (`184125ac`).
 - **193.3 — `Buffer::reclaim_clusters`.**
   - Scope: `freminal-buffer/src/buffer/` (a new module `cluster_reclaim.rs`, plus the
     `mod.rs` registration) and the bench file.
@@ -2131,6 +2135,8 @@ Each subtask gets its own benchmark gate where it touches a benchmarked crate.
     - `sweep_plain/10000` (10k compacted and compressed rows, no clusters);
     - `sweep_clusters/10000` (a cluster every row, half of them compressed);
     - `due_check` (the not-due idle cost).
+  - Done (`33e92dcf`). Each sweep allocates its 8 KiB `ClusterMarks` rather than keeping a
+    scratch field (accepted: sweeps are rare).
 - **193.4 — Emulator and PTY wiring.**
   - Scope: `freminal-terminal-emulator/src/{terminal_handler/mod.rs,interface.rs}` and
     `freminal/src/gui/pty.rs`.
@@ -2141,6 +2147,8 @@ Each subtask gets its own benchmark gate where it touches a benchmarked crate.
     - REP after a reclaim repeats the right text;
     - a snapshot held across a reclaim, and the next snapshot, resolve every cell;
     - the clock scenario never runs out (20,000 redraws: the block is drawn every time).
+  - Done (`554933c7`). The backstop is in `TerminalState::handle_incoming_data`. Probe after:
+    341 entries, 6,820 block-text bytes, the last redraw drawn, 3 sweeps.
 - **193.5 — Fuzz: reclaim in `multicell_ops`.**
   - Scope: `fuzz/src/multicell_ops/`, the target, seeds and dictionary.
   - New operations: `CompressIdle`, `ReclaimClusters` (forced, ignoring pressure), and a long
@@ -2150,6 +2158,23 @@ Each subtask gets its own benchmark gate where it touches a benchmarked crate.
     - a reclaim changes no cell's resolved text;
     - the table's accounting equals the sum over occupied slots.
   - A hand-made violation test for each oracle; seeds; `fuzz-replay`; a 300 s run.
+  - Done. New operations are extended selectors 3–5 (`CompressIdle`, `ReclaimClusters`,
+    `LongClusters`).
+    - Identity oracle: runs after every op on the active screen's uncompressed rows.
+    - Rule 2: `Buffer` is not `Clone`, so it uses replay twins. At each sweep the ops before it
+      and the ops through it are replayed and both screens are read in full, decompressed. The
+      after-sweep twin's ids also go through the identity oracle. That covers compressed rows
+      and the parked screen. `ReplayDiverged` guards the replay.
+    - Accounting: a `debug_assert!` at the end of `ClusterTable::reclaim`.
+    - Seeds: `reclaim_after_compress`, `reclaim_block_text_superseded`,
+      `reclaim_alternate_screen`.
+    - Break-check: with `mark_blocks` removed, `reclaim_after_compress` fails with
+      `ReclaimChangedText`.
+    - Throughput (orchestrator condition), 60 s with an empty corpus: HEAD 473 exec/s (cov
+      11,082, ft 45,902); after 501 exec/s (cov 12,751, ft 61,029), with the three new seeds
+      added. No drop, so the twin comparison is not bounded. `TWIN_COMPARISONS_PER_INPUT` is
+      `MAX_OPS`. Nightly minutes are unchanged.
+    - The 300 s run is in 193.10.
 - **193.6 — 213.C10: the refused-block oracle.** Scope: `fuzz/src/multicell_ops/`. As in the
   213.C10 entry: it applies to a block discarded at its first fit. Break-check on the 213.C9
   seed with the fix reverted, in a scratch copy.

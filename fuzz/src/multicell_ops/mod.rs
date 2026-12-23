@@ -9,7 +9,9 @@
 //! straight to a small `Buffer`, skipping the parser: text sizing blocks of
 //! every sizing, text with combining marks and selectors, every editing
 //! control, scrolling regions and margins, line attributes, resizes and
-//! reflows, both alternate-screen entries, idle compaction and a full reset.
+//! reflows, both alternate-screen entries, idle compaction and compression,
+//! sweeps of the cluster table over text made of long grapheme clusters, and a
+//! full reset.
 //! The driver ([`Session`]) does what the terminal handler does around each
 //! call, so a block or a mark reaches the buffer the way it does from a real
 //! sequence. Reaching a state like "a 3-row block, cut by ICH, then
@@ -45,6 +47,32 @@
 //!   is default blanks within the screen's width (see `attribute_change`).
 //! - **Compaction is lossless**: after an idle compaction every retained row
 //!   holds exactly what it held before.
+//! - **A cluster id never changes meaning** (`cluster_identity`): the first time
+//!   a raw cluster id is seen in a cell, the text it names is recorded; every
+//!   later sighting must name the same text, and a cell's id must resolve at
+//!   all. A freed slot's id is handed out again only with a new raw value, so
+//!   this catches an entry freed while a holder could still name it, and new
+//!   text taking its place. It reads the rows the buffer holds as cells after
+//!   every operation: the active screen's live and compact rows. Rows packed
+//!   into compressed blocks and the screen that is not showing are not read
+//!   there, because reading them would decompress them; they are covered at
+//!   each sweep, below.
+//! - **A sweep changes no cell's text** (`reclaim_text`): at an
+//!   `Op::ReclaimClusters` the operations before it are replayed on a fresh
+//!   buffer, and so are they and the sweep. Replays are disposable, so each is
+//!   read in full (scrollback decompressed, then the screen, then the other
+//!   screen after switching to it) without disturbing the run's own storage,
+//!   and the two readings must hold the same text, character for character.
+//!   The ids in the second reading go through the identity oracle, which is
+//!   what covers compressed rows and the parked screen. The run's buffer is
+//!   compared with the second replay (cluster table counters, retained row
+//!   count, visible cells) so a replay that is not the run is reported as a
+//!   harness fault, not a finding. A replay costs the operations before the
+//!   sweep, twice, so an input of `n` operations costs up to `n` squared in
+//!   operation applications; [`MAX_OPS`] keeps that small, and
+//!   `TWIN_COMPARISONS_PER_INPUT` caps how many sweeps per input are compared.
+//! - The cluster table's own accounting (counters against slots, lookup map,
+//!   free list) is asserted by a debug assertion at the end of every sweep.
 //!
 //! After every snapshot (the flatten runs every few operations, as often as
 //! every one):
@@ -64,9 +92,11 @@
 //! Spec: <https://sw.kovidgoyal.net/kitty/text-sizing-protocol/>.
 
 mod attribute_change;
+mod cluster_identity;
 mod driver;
 mod ops;
 mod oracles;
+mod reclaim_text;
 #[cfg(test)]
 mod test_support;
 #[cfg(test)]

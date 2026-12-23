@@ -549,6 +549,10 @@ impl ClusterTable {
                 }
             }
         }
+        debug_assert!(
+            self.accounting_is_consistent(),
+            "the cluster table's counters, lookup map and free list disagree with its slots"
+        );
         let threshold = self.pressure.refusal_threshold;
         self.pressure = ReclaimPressure {
             refusal_threshold: if outcome.freed == 0 {
@@ -559,6 +563,49 @@ impl ClusterTable {
             ..ReclaimPressure::default()
         };
         outcome
+    }
+
+    /// Whether the table's bookkeeping agrees with its slots: the entry and
+    /// byte counters equal what the occupied slots add up to (each against the
+    /// budget the slot recorded), the lookup map holds exactly the occupied
+    /// texts, each mapped to the id of its slot's current generation, and the
+    /// free list names exactly the free slots.
+    ///
+    /// Walks every slot, so it is for debug assertions after a sweep, never a
+    /// hot path.
+    fn accounting_is_consistent(&self) -> bool {
+        let (mut occupied, mut free, mut bytes, mut multicell_bytes) = (0usize, 0usize, 0, 0);
+        for (index, slot) in self.slots.iter().enumerate() {
+            match &slot.state {
+                SlotState::Occupied { text, budget } => {
+                    occupied += 1;
+                    match budget {
+                        ClusterBudget::Cluster => bytes += text.len(),
+                        ClusterBudget::BlockText => multicell_bytes += text.len(),
+                    }
+                    let mapped = self.ids.get(&**text).is_some_and(|id| {
+                        id.index() == index && id.generation() == slot.generation
+                    });
+                    if !mapped {
+                        return false;
+                    }
+                }
+                SlotState::Free => free += 1,
+                SlotState::Retired => {}
+            }
+        }
+        let queued_slots_are_free = self.free.iter().all(|index| {
+            usize::try_from(*index)
+                .ok()
+                .and_then(|index| self.slots.get(index))
+                .is_some_and(|slot| matches!(slot.state, SlotState::Free))
+        });
+        occupied == self.occupied
+            && self.ids.len() == occupied
+            && bytes == self.bytes
+            && multicell_bytes == self.multicell_bytes
+            && free == self.free.len()
+            && queued_slots_are_free
     }
 
     /// Whether a sweep is worth its cost now. Constant time.
@@ -1234,6 +1281,68 @@ mod tests {
         let stale = ClusterId::new(0, id.generation() + 1, CellWidth::Single).unwrap();
         assert_eq!(t.reclaim(&marks_of(&[stale])).freed, 0);
         assert_eq!(t.get(id), Some(distinct(1, 20).as_str()));
+    }
+
+    #[test]
+    fn the_accounting_check_holds_through_interning_sweeps_and_reuse() {
+        let mut t = ClusterTable::new();
+        assert!(t.accounting_is_consistent(), "empty");
+        let ids: Vec<ClusterId> = (0..6)
+            .map(|n| {
+                if n % 2 == 0 {
+                    t.intern(&distinct(n, 20)).unwrap()
+                } else {
+                    t.intern_multicell(&distinct(n, 300)).unwrap()
+                }
+            })
+            .collect();
+        assert!(t.accounting_is_consistent(), "after interning");
+        t.reclaim(&marks_of(&[ids[0], ids[3]]));
+        assert!(t.accounting_is_consistent(), "after a sweep");
+        t.intern(&distinct(10, 20)).unwrap();
+        t.intern_multicell(&distinct(11, 400)).unwrap();
+        assert!(t.accounting_is_consistent(), "after reusing freed slots");
+        t.reclaim(&ClusterMarks::new());
+        assert!(t.accounting_is_consistent(), "after freeing everything");
+    }
+
+    #[test]
+    fn the_accounting_check_notices_each_kind_of_disagreement() {
+        let mut t = ClusterTable::new();
+        let a = t.intern(&distinct(1, 20)).unwrap();
+        t.intern_multicell(&distinct(2, 300)).unwrap();
+        t.reclaim(&marks_of(&[a]));
+        assert!(t.accounting_is_consistent());
+
+        let mut skewed = t.clone();
+        skewed.occupied += 1;
+        assert!(!skewed.accounting_is_consistent(), "entry count");
+
+        let mut skewed = t.clone();
+        skewed.bytes += 1;
+        assert!(!skewed.accounting_is_consistent(), "cluster bytes");
+
+        let mut skewed = t.clone();
+        skewed.multicell_bytes += 1;
+        assert!(!skewed.accounting_is_consistent(), "block-text bytes");
+
+        let mut skewed = t.clone();
+        skewed.ids.clear();
+        assert!(!skewed.accounting_is_consistent(), "lookup map");
+
+        let mut skewed = t.clone();
+        skewed.free.push_back(0);
+        assert!(
+            !skewed.accounting_is_consistent(),
+            "a free list naming an occupied slot"
+        );
+
+        let mut skewed = t.clone();
+        skewed.free.clear();
+        assert!(
+            !skewed.accounting_is_consistent(),
+            "a free slot nobody queued"
+        );
     }
 
     // ---- when a reclaim is due ----

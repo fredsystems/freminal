@@ -101,6 +101,25 @@ pub enum OracleFailure {
     FlattenDiffers(FlattenVector),
     /// Compaction changed what a row holds.
     CompactionChangedRow { row: usize },
+    /// A cell holds a cluster id that now names other text than it did when
+    /// it was first seen: a freed slot's id was handed out again while a
+    /// holder could still name it.
+    ClusterIdReissued { raw: u32 },
+    /// A cell holds a cluster id that names no text: the entry was freed
+    /// while the cell still held it.
+    ClusterIdDangling { raw: u32 },
+    /// A sweep of the cluster table changed the text of a cell: the text of a
+    /// screen read just before the sweep differs from the text read just
+    /// after it, first at this character of the flattened screen.
+    ReclaimChangedText {
+        screen: BufferType,
+        first_difference: usize,
+    },
+    /// The replay of the operations so far does not match the buffer the run
+    /// has, so the reclaim oracle cannot be trusted. A fault in the harness
+    /// or a non-deterministic buffer operation, not a finding about the
+    /// cluster table.
+    ReplayDiverged,
     /// The visible window is not the last `height` retained rows (all of them
     /// while the store holds fewer than that).
     VisibleWindowWrongSize { visible: usize, expected: usize },
