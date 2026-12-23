@@ -21,8 +21,8 @@ attribute and colour in the area but keeps an OSC 8 hyperlink. SGR 8 and 28 have
 DECSACE (`CSI Ps * x`) chooses the extent. In rectangle mode every cell of the rectangle
 changes, blank cells included, so a background colour is visible across the whole rectangle. In
 stream mode (the default) the area runs from the left column on the first row to the right column on
-the last row, wrapping at the screen edge; columns on a row beyond the last character drawn stay
-unchanged. Only the visible screen is changed, never the scrollback. A wide character, or a row of a
+the last row, wrapping at the screen edge; columns on a row past the last cell written stay
+unchanged, while written blanks (such as an erase with a background colour leaves) change. Only the visible screen is changed, never the scrollback. A wide character, or a row of a
 text-sizing block, changes when its first (leftmost) cell is inside the area.
 
 The cursor, the current rendition and the text are unchanged. At most 256 parameter values are read;

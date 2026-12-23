@@ -120,9 +120,18 @@ pub enum OracleFailure {
     /// by the remap the operation recorded, or a surviving mark's row holds
     /// other content than its old row did.
     PromptMarksDiffer,
-    /// An attribute change altered the number of rows, grew a row past the
-    /// screen's width, or stored cells where it may not.
+    /// An attribute change made a different number of rows than the extent
+    /// names: a stream makes none, a rectangle only the screen rows down to its
+    /// bottom that did not exist.
     AttributeChangeRowCount,
+    /// An attribute change left a row storing a different number of cells than
+    /// the extent gives it: a rectangle pads each row of its band to its right
+    /// column, and nothing else stores or drops a cell.
+    AttributeChangeStoredExtent {
+        row: usize,
+        stored: usize,
+        expected: usize,
+    },
     /// An attribute change altered the text, role, width or block geometry of
     /// a cell, a line width, or stored something other than a default blank.
     AttributeChangeText { row: usize },

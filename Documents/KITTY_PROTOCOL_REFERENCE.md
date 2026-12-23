@@ -1466,8 +1466,8 @@ extension to every SGR.
   nothing was drawn are first stored as default blanks, so the change shows; blanks are stored
   only up to the rectangle's right edge, on visible rows. Stream (the default): the first row
   from `Pl` to the last column, middle rows whole, the last row from column 1 to `Pr`; margins
-  do not limit the wrap, and columns past the last drawn character of a row are unchanged
-  (DEC STD 070). Only the visible screen of the active buffer changes, never scrollback.
+  do not limit the wrap, and columns past the last written cell of a row are unchanged
+  (DEC STD 070); written blanks, such as erased cells, count as written. Only the visible screen of the active buffer changes, never scrollback.
 - **Attributes.** Every SGR that `CSI m` accepts, with the same meaning, applied in order. Absent
   `Pm`, and `CSI $ r`, mean SGR 0 (VT510; kitty agrees, xterm applies nothing). SGR 0 resets every
   SGR-controlled field and keeps an OSC 8 hyperlink (xterm and kitty agree). SGR 8 and 28 do
@@ -1502,7 +1502,7 @@ extension to every SGR.
 Following xterm and the VT510, freminal differs from kitty here:
 
 - **Stream mode.** kitty changes every cell of a stream, drawn or not; freminal leaves columns
-  past the last drawn character of a row unchanged (DEC STD 070).
+  past the last written cell of a row unchanged (DEC STD 070).
 - **Margins.** kitty ignores DECLRMM and does not clamp the rows to the bottom margin under
   DECOM; freminal clamps to all four margins under DECOM (xterm; the VT510 says DECCARA
   ignores the page margins).

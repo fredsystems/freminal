@@ -972,6 +972,45 @@ win every disagreement with kitty; each kitty difference is listed as a known di
   - **Verification:** the repro keeps its block through the narrowing.
   - **Status:** scheduled to `FUTURE_PLANS.md` B.55 (orchestrator, 2026-12-22).
 
+- **143.C3 — the kitty-protocols summary said "Works" for DECCARA.** PR #705 review. The
+  legend reserves "Works" for following the kitty specification, and the section lists
+  differences from kitty. **Fix:** "Works with limits". **Status:** fixed (PR #705 round).
+- **143.C4 — "empty cells after the last character" overstated what a stream skips.** PR #705
+  review. A stream skips columns past the last written cell; written blanks (an erase with a
+  background colour) change. **Fix:** wording in `docs/kitty-protocols.md`, `csi-deccara.toml`
+  and `KITTY_PROTOCOL_REFERENCE.md`. **Status:** fixed (PR #705 round).
+- **143.C5 — `assert_block(&buf, true, false)` positional bools in `attributes_tests.rs`.** PR
+  #705 review (`state-representation`). **Fix:** a named expectation struct at every call site.
+  **Status:** fixed (PR #705 round).
+- **143.C6 — return structured damage from `change_attributes` / `change_tags`.** PR #705
+  review. **Declined:** the neighbouring `Buffer` mutators report damage through the row dirty
+  flags and row epochs and return `()`: `erase_chars` and `erase_display` (`erase.rs`),
+  `screen_alignment_test` (DECALN) and `insert_lines` / `delete_chars` (`lines.rs`),
+  `scroll_region_up_n` (`scroll.rs`). `change_attributes` follows that convention, and its
+  rows are re-flattened through the same dirty/epoch path. **Status:** declined (consistent
+  with the existing convention).
+- **143.C7 — an unknown colour type inside DECCARA dropped the rest of the attributes.** PR #705
+  review: `CSI 1;1;2;2;1;38;9;4$r` applied Bold only, against the parser's own contract
+  ("the rest still apply"). R143.4 adopts `CSI m`'s attributes but never ruled on its stop
+  rule; xterm breaks the tie: its `CSI m` consumes only the `38`/`48` and the type value for an
+  unknown type and continues (`parse_extended_colors`), and its DECCARA treats every value
+  independently. **Fix:** a named mode on the shared SGR parser; DECCARA skips only the
+  rejected colour (semicolon form: the code and its type; colon form: the segment), `CSI m`
+  keeps stopping. Regression tests for `1;38;9;4`, `48`, colon form. A skipped colour logs at
+  debug level, since one DECCARA can carry over a hundred (`CSI m` warns once and stops).
+  **Status:** fixed (PR #705 round).
+- **143.C9 — freminal's `CSI m` stops at an unknown 38/48 colour type; xterm carries on.**
+  Found while ruling 143.C7. `CSI 1;38;9;4 m` drops the underline; xterm 415's
+  `parse_extended_colors` (`charproc.c`) consumes only the code and the type value for an
+  unknown type (`need = 0`, `next = item`) and the SGR loop continues. Pre-existing, outside
+  this task. **Approach:** pass the skip mode 143.C7 added to the SGR parser at `CSI m`'s call
+  (a one-line change) and invert its tests. **Status:** scheduled to `FUTURE_PLANS.md` B.68
+  (orchestrator, 2026-12-23).
+- **143.C8 — the fuzz oracle did not check the stored extent.** PR #705 review: a rectangle
+  result missing its padding or rows, or a stream result storing undrawn blanks, passed.
+  **Fix:** exact stored-length and row-count checks, with negative tests each way.
+  **Status:** fixed (PR #705 round).
+
 ### Design (Task 143)
 
 - **Types.** `AttributeChangeExtent { Stream, Rectangle }` in

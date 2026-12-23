@@ -877,6 +877,24 @@ every stage is a splice (rows shift; removed rows drop out), and drop it only on
 gap. **Trigger:** search that visibly lags during a status-line application's streaming output.
 **Scope:** Small (the corpus reply path and its tests).
 
+### B.68 — SGR: an Unknown 38/48 Colour Type Consumes Like xterm Instead of Stopping
+
+**Severity: Low** | **Reference: Task 143 (cleanup entry 143.C9)**
+
+freminal's `CSI m` stops at an unknown extended colour type: `CSI 1;38;9;4 m` applies bold and
+drops the trailing underline (`handle_semicolon_color` / `handle_colon_color` return
+`SgrFlow::Stop`, `freminal-terminal-emulator/src/ansi_components/csi_commands/sgr.rs`). xterm
+415 consumes only the `38`/`48` and its type value and carries on: in `parse_extended_colors`
+(`charproc.c`), an unknown type gives `need = 0`, so `next` is the type's own index, and the
+SGR loop's `++item` resumes after it; the colon form consumes the code's sub-parameters.
+
+**Approach:** switch `CSI m` to the skip mode DECCARA already uses: the SGR parser takes a
+named mode for an unknown colour type (stop the sequence, or skip only the colour), so the
+change is one line at `CSI m`'s call plus its tests (`sgr_unknown_color_type_drops_rest_of_sequence`,
+`csi_unknown_colour_type_emits_nothing_and_drops_rest` invert), the `sgr` VT entry and a
+changelog fragment. **Trigger:** an application relying on xterm's behaviour, or the next SGR
+conformance pass. **Scope:** Small.
+
 ---
 
 ### A.2 — Split Panes
