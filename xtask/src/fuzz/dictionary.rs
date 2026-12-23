@@ -25,7 +25,10 @@ const DICT_DIR: [&str; 2] = ["fuzz", "dict"];
 /// have a dictionary of their own keys; `terminal_state_host_media` builds its
 /// escape sequences itself, and the structured `kitty_clipboard_session`,
 /// `multicell_ops` and `file_transfer_session` targets decode their input into
-/// operations, so a dictionary would never reach any of them.
+/// operations, so a dictionary would never reach any of them. The two recording
+/// targets share `frec.dict`: `frec_parse` takes the bytes of a file, and
+/// `frec_blocks` builds the file around its input, where the variant names and
+/// zlib headers still land inside a block's raw bytes.
 pub(super) fn dictionary_file_name(target: &str) -> Option<&'static str> {
     match target {
         "ansi_parser" | "terminal_state" => Some("ansi.dict"),
@@ -36,6 +39,7 @@ pub(super) fn dictionary_file_name(target: &str) -> Option<&'static str> {
         "sixel_parse" => Some("sixel.dict"),
         "config_toml" => Some("config_toml.dict"),
         "layout_toml" => Some("layout_toml.dict"),
+        "frec_parse" | "frec_blocks" => Some("frec.dict"),
         _ => None,
     }
 }
@@ -67,6 +71,13 @@ mod tests {
     }
 
     #[test]
+    fn recording_targets_share_one_dictionary() {
+        for target in ["frec_parse", "frec_blocks"] {
+            assert_eq!(dictionary_file_name(target), Some("frec.dict"), "{target}");
+        }
+    }
+
+    #[test]
     fn parser_and_toml_targets_have_a_dictionary_of_their_own() {
         for (target, file) in [
             ("kitty_graphics_parse", "kitty_graphics.dict"),
@@ -84,7 +95,6 @@ mod tests {
     #[test]
     fn other_targets_have_no_dictionary() {
         for target in [
-            "frec_parse",
             "base64",
             "compact_row",
             "gui_reply",
@@ -112,7 +122,7 @@ mod tests {
             dictionary_for_target(root.path(), "terminal_state"),
             Some(expected)
         );
-        assert_eq!(dictionary_for_target(root.path(), "frec_parse"), None);
+        assert_eq!(dictionary_for_target(root.path(), "gui_reply"), None);
     }
 
     #[test]
@@ -136,6 +146,7 @@ mod tests {
             ("sixel_parse", 20),
             ("config_toml", 100),
             ("layout_toml", 30),
+            ("frec_parse", 10),
         ] {
             let path = dictionary_for_target(&root, target)
                 .unwrap_or_else(|| panic!("no committed dictionary for {target}"));

@@ -276,6 +276,13 @@ const _: () = assert!(size_of::<InputEvent>() <= 56);
 pub struct SearchCorpus {
     /// The buffer rows this corpus covers.
     pub extent: BufferExtent,
+    /// The newest reflow generation at the moment the corpus was cut.
+    ///
+    /// Row numbers in the corpus are those of the buffer after that reflow
+    /// (or a splice that renumbered rows). A consumer that has already applied
+    /// a newer generation holds anchors numbered from after a renumbering this
+    /// corpus predates, and must not accept it.
+    pub reflow: ReflowGeneration,
     /// Scrollback followed by the visible window, rows separated by
     /// [`TChar::NewLine`].
     pub chars: Vec<TChar>,

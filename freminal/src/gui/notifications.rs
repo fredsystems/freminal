@@ -639,7 +639,10 @@ impl NotificationRouter {
         // kitty. A dropped notification is displayed nowhere, registered
         // nowhere and answered with nothing.
         if registry.filter_verdict(&data) == Osc99FilterVerdict::Drop {
-            tracing::debug!(id = ?data.id, "OSC 99 notification dropped by osc99_filters");
+            tracing::debug!(
+                id_len = ?data.id.as_deref().map(str::len),
+                "OSC 99 notification dropped by osc99_filters"
+            );
             return Vec::new();
         }
 
@@ -666,7 +669,11 @@ impl NotificationRouter {
         // Every displayed notification is registered, whether or not it
         // carries an `i=` id and whichever leg showed it.
         if !legs.is_empty() {
-            tracing::trace!(id = ?data.id, legs = ?legs, "registering OSC 99 notification");
+            tracing::trace!(
+                id_len = ?data.id.as_deref().map(str::len),
+                legs = ?legs,
+                "registering OSC 99 notification"
+            );
             return registry.register(origin, reply_tx, data, &legs, ctx.now);
         }
         Vec::new()
@@ -2327,6 +2334,91 @@ mod tests {
             panic!("p=alive answers with exactly one alive reply: {alive:?}");
         };
         assert!(live_ids.is_empty(), "a filtered notification is not alive");
+    }
+
+    #[test]
+    fn route_osc99_filter_drop_logs_the_id_length_never_the_id() {
+        let config = enabled_config(0.0);
+        let mut icon_cache = Osc99IconCache::default();
+        let mut registry = Osc99Registry::default();
+        set_filter(&mut registry, &["title:^Spam"]);
+        let data = Notification99Data {
+            id: Some("secret-id-7f3a".to_owned()),
+            title: "Spam offer".to_owned(),
+            ..default_n99()
+        };
+
+        let logged = freminal_terminal_emulator::log_capture::capture(|| {
+            let _ = NotificationRouter::route_osc99(
+                osc99_request(&data),
+                &config,
+                focused_ctx(),
+                &mut icon_cache,
+                &mut registry,
+            );
+        });
+
+        let dropped: Vec<_> = logged
+            .iter()
+            .filter(|(_, text)| text.contains("dropped by osc99_filters"))
+            .collect();
+        assert!(!dropped.is_empty(), "the drop is logged: {logged:?}");
+        for (level, text) in &logged {
+            assert!(
+                !text.contains("secret-id-7f3a"),
+                "the id leaked into a {level} log line: {text}"
+            );
+        }
+        assert!(
+            dropped
+                .iter()
+                .all(|(_, text)| text.contains("id_len=Some(14)")),
+            "the id's byte length is logged: {dropped:?}"
+        );
+    }
+
+    #[test]
+    fn route_osc99_registration_logs_the_id_length_never_the_id() {
+        let config = enabled_config(0.0);
+        let mut toasts = ToastStack::default();
+        let mut icon_cache = Osc99IconCache::default();
+        let mut registry = Osc99Registry::default();
+        let data = Notification99Data {
+            id: Some("secret-id-7f3a".to_owned()),
+            ..default_n99()
+        };
+
+        let logged = freminal_terminal_emulator::log_capture::capture(|| {
+            route_osc99_into(
+                &osc99_request(&data),
+                &config,
+                focused_ctx(),
+                &mut toasts,
+                &mut icon_cache,
+                &mut registry,
+            );
+        });
+
+        let registering: Vec<_> = logged
+            .iter()
+            .filter(|(_, text)| text.contains("registering OSC 99 notification"))
+            .collect();
+        assert!(
+            !registering.is_empty(),
+            "registration is logged: {logged:?}"
+        );
+        for (level, text) in &logged {
+            assert!(
+                !text.contains("secret-id-7f3a"),
+                "the id leaked into a {level} log line: {text}"
+            );
+        }
+        assert!(
+            registering
+                .iter()
+                .all(|(_, text)| text.contains("id_len=Some(14)")),
+            "the id's byte length is logged: {registering:?}"
+        );
     }
 
     #[test]

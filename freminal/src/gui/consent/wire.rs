@@ -48,6 +48,12 @@ pub(in crate::gui) const fn image_refusal_toast_text(
             "Images sent as files were blocked in this pane.",
             Some("To show them, set [security] allow_kitty_file_transfer to \"ask\" or \"allow\"."),
         ),
+        ImageRefusalNotice::UserDenied => (
+            "Images sent as files were blocked in this pane because you chose Deny.",
+            Some(
+                "They are allowed again in a new pane, or after changing [security] allow_kitty_file_transfer.",
+            ),
+        ),
         ImageRefusalNotice::TimedOut => (
             "An image request in this pane went unanswered and was blocked.",
             None,
@@ -728,7 +734,7 @@ mod tests {
     use crate::gui::toast::{ToastKind, ToastPlacement};
 
     #[test]
-    fn the_refusal_text_names_the_setting_for_a_block_and_says_nothing_more_for_a_timeout() {
+    fn each_refusal_notice_has_its_exact_wording() {
         assert_eq!(
             image_refusal_toast_text(ImageRefusalNotice::Blocked),
             (
@@ -737,6 +743,11 @@ mod tests {
                     "To show them, set [security] allow_kitty_file_transfer to \"ask\" or \"allow\"."
                 )
             )
+        );
+        let (title, detail) = image_refusal_toast_text(ImageRefusalNotice::UserDenied);
+        assert_eq!(
+            format!("{title} {}", detail.unwrap_or_default()),
+            "Images sent as files were blocked in this pane because you chose Deny. They are allowed again in a new pane, or after changing [security] allow_kitty_file_transfer."
         );
         assert_eq!(
             image_refusal_toast_text(ImageRefusalNotice::TimedOut),
@@ -783,13 +794,15 @@ mod tests {
             Some(ToastPlacement::pane_centered(window(1), PaneId::first())),
             "anchored to the pane that was refused"
         );
-        let (count, _, placement) =
-            route_one_notice(&Config::default(), ImageRefusalNotice::TimedOut);
-        assert_eq!(count, 1);
-        assert_eq!(
-            placement,
-            Some(ToastPlacement::pane_centered(window(1), PaneId::first()))
-        );
+        for notice in [ImageRefusalNotice::TimedOut, ImageRefusalNotice::UserDenied] {
+            let (count, _, placement) = route_one_notice(&Config::default(), notice);
+            assert_eq!(count, 1, "{notice:?}");
+            assert_eq!(
+                placement,
+                Some(ToastPlacement::pane_centered(window(1), PaneId::first())),
+                "{notice:?}"
+            );
+        }
     }
 
     #[test]

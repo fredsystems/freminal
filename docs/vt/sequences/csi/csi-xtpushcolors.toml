@@ -1,19 +1,41 @@
 family = "csi"
 mnemonic = "XTPUSHCOLORS"
 name = "Push Colours Onto Stack"
-syntax = "CSI Ps # P"
-status = "missing"
-summary = "Not supported; freminal does not recognise this sequence."
-description = "In xterm and kitty, this pushes the current dynamic and ANSI palette colours onto a stack."
-internal_notes = """
-Status confirmed per the 183.10 audit (R183.10: unrouted CSI is `missing`).
-`dispatch_csi`'s group match has no `(CsiPrefix::None, CsiIntermediate::Hash)`
-arm, so it falls to the outer `_ => None` (csi_dispatch.rs:99), and
-`warn_unhandled` logs and drops it (csi_dispatch.rs:102-105). No arm is
-specific to this sequence, so `stub` does not apply. Before the dispatch
-table existed, the plain form (`CSI # P`) collided with DCH and deleted
-characters instead.
-"""
+syntax = "CSI Ps ; … # P"
+status = "done"
+summary = "Saves the current colours on the colour stack, or in a numbered slot."
+description = '''
+Pushes the palette and the dynamic colour overrides (default foreground and
+background, selection, cursor, the text under the cursor and the visual bell)
+onto a stack of ten. With no parameter or 0 it pushes onto the top of the stack.
+With a parameter from 1 to 10 it stores into that slot without pushing: the stack
+pointer stays where it is, so a later pop without a parameter still restores
+the entry that was on top. Several parameters are applied one after another, an empty
+parameter counts as 0, a parameter over 10 is ignored, and at most 16 parameters
+are examined. A parameter that is not a plain number makes the whole sequence
+ignored. A push onto a full stack is ignored. What is saved
+is the overrides, so a colour at its default follows the theme in effect when it
+is restored. The stack is shared by the main and alternate screens of a pane and
+is cleared by a full reset (RIS); a soft reset (DECSTR) keeps it.
+'''
+internal_notes = '''
+Routed by the `(CsiPrefix::None, CsiIntermediate::Hash)` arm of `dispatch_csi`
+(`ansi_components/csi_dispatch.rs`) into `ansi_components/csi_commands/xtcolors.rs`,
+which emits one `TerminalOutput::PushColors(ColorStackIndex)` per parameter
+(capped at 16 parameters; a non-numeric parameter makes the whole sequence
+`TerminalOutput::Invalid`). Handled in `terminal_handler/color_stack.rs`
+(`COLOR_STACK_DEPTH` = 10). Differs from kitty, which drops the oldest entry
+when the stack is full; xterm ignores the push, as freminal does.
+Known divergence from xterm's code: `xtermPushColors` sets the stack pointer to
+the slot number on an indexed push (`s->used = value`). freminal follows
+xterm's documentation ("without pushing") and leaves the pointer alone, which
+`XTREPORTCOLORS` reports.
+Explicit `CSI 0 # P` is treated as a parameterless push, as ctlseqs says ("since
+the default 0 will push"). xterm's code differs: it passes the literal 0 through
+`GetParam` and stores at `used` then sets `s->used = value`, so the pointer goes
+to 0 and `last` is unchanged. After `CSI 0 # P` then `CSI # R`, freminal replies
+`?1;1#Q` where xterm replies `?0;0#Q`.
+'''
 
 [[reference]]
 source = "xterm-ctlseqs"
@@ -22,7 +44,3 @@ anchor = "h4-Functions-using-CSI-_-ordered-by-the-final-character-lparen-s-rpare
 [[reference]]
 source = "kitty-color-stack"
 anchor = "saving-and-restoring-colors"
-
-[gap]
-importance = "low"
-planned = "v0.13.4"

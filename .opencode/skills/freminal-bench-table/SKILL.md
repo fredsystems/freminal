@@ -100,6 +100,7 @@ mismatches here).
 | ANSI parser — SGR-heavy                                                                                                                                                              | `bench_parse_sgr_heavy`                                                                                                                                         |
 | ANSI parser — kitty graphics APC (chunked transmission)                                                                                                                              | `bench_parse_kitty_apc_chunks`                                                                                                                                  |
 | ANSI parser — OSC-heavy output (OSC 8 hyperlinks; prompts with OSC 133/2/7)                                                                                                          | `bench_parse_osc_heavy` (IDs `hyperlinks`, `prompts`)                                                                                                           |
+| ANSI parser — long OSC bodies: 1 MiB OSC 52 (`osc52_1mib`, `osc52_1mib_reads_4096` in 4 KiB reads), 64 OSC 5113 packets, UTF-8 titles, S8C1T, 4 MiB over cap                         | `bench_parse_osc_bulk` (also `osc5113_packets`, `osc2_utf8_titles`, `osc2_utf8_titles_s8c1t`, `osc52_s8c1t`, `osc_oversize_4mib`)                               |
 | ANSI parser — Sixel decode (`parse_sixel`, 400x300)                                                                                                                                  | `bench_parse_sixel`                                                                                                                                             |
 | ANSI parser + handler — CUP writes (TUI redraw)                                                                                                                                      | `bench_parse_cup_writes`                                                                                                                                        |
 | ANSI parser + handler — bursty PTY chunking                                                                                                                                          | `bench_parse_bursty`                                                                                                                                            |
@@ -334,30 +335,6 @@ no wire form for a Windows path):
 | `rsync_delta_apply/4MiB`    | Streaming a delta (a few blocks differ) in and committing the new file                          |
 | `rsync_delta_generate/4MiB` | A receive session fed the client's signature producing the delta of the local file              |
 | `chunk_parse/4096`          | One 4096-byte data packet parsed and written to a live session (per-iteration setup is untimed) |
-
-## freminal-terminal-emulator/benches/pty_read_channel_benches.rs
-
-The channel that carries a pane's `PtyRead`s from the reader thread to the consumer thread, built
-by the production constructor `pty_read_channel` (bounded to `PTY_READ_QUEUE_CAPACITY`). A producer
-thread stands in for the reader and sends 4096-byte reads; the consuming side drains them as the GUI
-consumer does (one blocking receive, then up to 64 `try_recv`s per batch) with no parsing, so the
-number is the cost of moving the reads, which the parse benchmarks leave out. Run this for any
-change to the read channel, its capacity or the reader's `send`. Run it with
-`cargo bench -p freminal-terminal-emulator --bench pty_read_channel_benches`. A base that predates
-the bound needs one edit to compile it: build the channel with `crossbeam_channel::unbounded()`.
-
-| Group ID                 | ID                 | What it isolates                                                                                                                                                                                                                                                                                                                            |
-| ------------------------ | ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `bench_pty_read_channel` | `drain_batch64_4k` | 2048 reads of 4096 bytes (8 MiB) through the channel, drained in batches of up to 65, a producer thread waiting for room. It measures the channel handoff alone (the consumer never parses), so a bounded channel looks slower and noisier here than the unbounded one it replaced (about 2x at a bound of 64); it is not a regression gate |
-
-The gate for the PTY read channel (its capacity and the reader's `send`) is the end-to-end flood in
-`freminal/src/gui/pty.rs`: two `#[ignore]`d tests that run a real PTY child through the real
-reader thread and the production consumer (`spawn_pty_tab`, no window) and print the wall time until
-the pane ends, with all the output parsed. Build the head and a base tree in release, then run
-`cargo test --release -p freminal -- --ignored --nocapture --exact gui::pty::tests::flood_seq`
-(`seq 1 3000000`) and `gui::pty::tests::flood_zeros` (64 MiB of one letter) from each test binary,
-alternating base and head, five times each, on a quiet machine. The gate is the medians within 5%.
-A base that predates the bound compiles the same tests unchanged.
 
 ## filedescriptor/benches/pipe_io.rs
 

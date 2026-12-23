@@ -220,6 +220,12 @@ impl Cell {
         &self.format
     }
 
+    /// Mutable access to the format tag, for changing a cell's attributes in
+    /// place without touching its text, role or width.
+    pub(crate) const fn tag_mut(&mut self) -> &mut FormatTag {
+        &mut self.format
+    }
+
     /// Converts the cell's character value to a UTF-8 `String`, resolving a
     /// `Cluster` through `clusters`.
     #[must_use]

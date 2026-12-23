@@ -330,7 +330,10 @@ pub fn synthetic_cursor(frame: &SyntheticFrame) -> CursorDrawParams {
         appearance,
         col: f32::from(col_centi) / 100.0,
         row: f32::from(row_centi) / 100.0,
-        color: cursor_f(&CATPPUCCIN_MOCHA, None),
+        color: cursor_f(
+            &CATPPUCCIN_MOCHA,
+            freminal_common::colors::ColorSetting::Default,
+        ),
         x_scale: 1.0,
         blink_on: CursorBlinkPhase::On,
         block: None,
@@ -369,7 +372,10 @@ fn synthetic_extra_look(frame: &SyntheticFrame) -> ExtraCursorCellLook {
         ExtraCursorCover::of(&CursorAppearance::Solid(
             CursorVisualStyle::BlockCursorSteady,
         )),
-        cursor_f(&CATPPUCCIN_MOCHA, None),
+        cursor_f(
+            &CATPPUCCIN_MOCHA,
+            freminal_common::colors::ColorSetting::Default,
+        ),
         || {
             cell_effective_fg(
                 &StateColors::default(),

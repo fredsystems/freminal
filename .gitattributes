@@ -53,3 +53,13 @@ xtask/src/vt/fixtures/** text eol=lf
 # Force LF on checkout regardless of a client's `core.autocrlf`, so a Windows
 # working copy produces the same bundle as a Linux one.
 /docs/*.md text eol=lf
+
+# The site-data shape files are frozen per schema version and pinned by the
+# SHA-256 of their bytes, so they must be identical on every platform. Force LF
+# on checkout regardless of a client's `core.autocrlf`.
+xtask/src/site_data/shape_v*.txt text eol=lf
+
+# Read with `include_str!` by the site-data export, which reads the module's
+# statements line by line. Force LF on checkout so a Windows working copy reads
+# the same text as a Linux one.
+nix/home-manager-module.nix text eol=lf

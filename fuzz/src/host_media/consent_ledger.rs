@@ -50,11 +50,14 @@ pub enum Licence {
     Once(OnceFor),
 }
 
-/// The command a one-time allow was given to, when it is known.
+/// The commands a one-time allow was given to, when they are known.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OnceFor {
-    /// The request was attributed to this command.
-    Command(Allowed),
+    /// The request was attributed to the commands that would have shown what it
+    /// showed (the ledger keeps them): more than one when several commands name
+    /// the same path and medium and the harness cannot tell which of them asked
+    /// (one that was refused without a prompt leaves no trace under `q=2`).
+    Matching(ConsentId),
     /// The request could not be attributed, so only the number of reads in the
     /// operation is judged.
     Unknown,
@@ -88,6 +91,27 @@ pub struct Asker {
     pub command: Allowed,
     /// What its request would show.
     pub protocol: ConsentProtocol,
+}
+
+/// What an operation can refuse with a refusal notice, worked out from the
+/// pane's state before the operation runs.
+///
+/// A notice comes from a refusal the user is told about: the user's denial, a
+/// request left unanswered for too long, or a policy that refuses. Anything
+/// that settles a request by allowing it, or refuses without telling the user,
+/// raises none.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Refusals {
+    /// Nothing the operation does refuses with a notice.
+    #[default]
+    None,
+    /// The operation refuses the request that waits: a denial, a lapse past
+    /// the wait, or a policy that refuses.
+    WaitingRequest,
+    /// The operation sends commands, and the pane refuses any that ask: the
+    /// policy refuses, or the user denied an earlier request and nothing has
+    /// cleared the denial since.
+    SentCommands,
 }
 
 /// Whether the ledger has a request waiting.
@@ -185,8 +209,16 @@ pub enum Failure {
     ReplyWithoutLicence(String),
     /// A second refusal notice.
     SecondNotice,
-    /// A refusal notice before any transmission was sent.
+    /// A refusal notice from an operation that sent commands the pane would
+    /// refuse, none of which asks (only queries).
     NoticeForAQuery,
+    /// A refusal notice from an operation that refuses nothing the user is
+    /// told about: a request allowed, one that is still waiting, commands the
+    /// pane allows or holds.
+    NoticeWithoutRefusal,
+    /// A prompt that shows a path or medium no command sent: the user would be
+    /// asked to allow something the program never asked for.
+    UnrequestedPrompt(ConsentId),
     /// An answer to a request that was not waiting changed something.
     StaleAnswerActed,
     /// Output the program wrote is still held back after its end.
@@ -207,13 +239,17 @@ pub struct Ledger {
     waiting: Vec<ConsentId>,
     settled: Vec<ConsentId>,
     issued: HashMap<u32, Issued>,
-    transmissions: usize,
     notices: usize,
+    /// What the operation under way can refuse with a notice.
+    refusals: Refusals,
+    /// How many commands in `askers` were already held when the operation
+    /// began; the ones after them were sent by it.
+    askers_held: usize,
     /// Commands that may ask, in the order they reached the terminal and not
     /// yet matched to a request.
     askers: Vec<Asker>,
     /// The command each request was attributed to.
-    asked: HashMap<ConsentId, Allowed>,
+    asked: HashMap<ConsentId, Vec<Allowed>>,
     /// Text that must not appear in any `Debug` string: the path, the name,
     /// and their base64.
     needles: Vec<String>,
@@ -231,9 +267,6 @@ impl Ledger {
 
     /// Record that command `id` was sent, with quiet level `quiet`.
     pub fn issue(&mut self, id: u32, quiet: u8, sent: Sent) {
-        if sent == Sent::Transmission {
-            self.transmissions += 1;
-        }
         self.issued.insert(id, Issued { quiet, sent });
     }
 
@@ -241,6 +274,14 @@ impl Ledger {
     /// cannot ask (a query, an inline image) are not recorded.
     pub fn expect_ask(&mut self, asker: Asker) {
         self.askers.push(asker);
+    }
+
+    /// An operation is about to run, and can refuse what `refusals` says. A
+    /// refusal notice it raises must come from that: the request that waits,
+    /// or a command it sends that asks.
+    pub const fn begin_operation(&mut self, refusals: Refusals) {
+        self.refusals = refusals;
+        self.askers_held = self.askers.len();
     }
 
     /// An operation is over. A command from it that is not held behind a
@@ -251,13 +292,13 @@ impl Ledger {
         }
     }
 
-    /// The command the waiting request was attributed to, for the licence of
+    /// The commands the waiting request was attributed to, for the licence of
     /// an allow-once delivered now.
     #[must_use]
     pub fn once_for_waiting(&self) -> OnceFor {
         self.waiting()
-            .and_then(|id| self.asked.get(&id).copied())
-            .map_or(OnceFor::Unknown, OnceFor::Command)
+            .filter(|id| self.asked.contains_key(id))
+            .map_or(OnceFor::Unknown, OnceFor::Matching)
     }
 
     /// The request that waits, if any.
@@ -311,15 +352,22 @@ impl Ledger {
                     self.waiting.push(*id);
                     // The commands before the one that asked were dealt with
                     // without asking; the ones after it are held behind it.
-                    if let Some(index) = self
+                    let Some(index) = self
                         .askers
                         .iter()
                         .position(|asker| asker.protocol == *protocol)
-                    {
-                        let asker = self.askers.remove(index);
-                        self.askers.drain(..index);
-                        self.asked.insert(*id, asker.command);
-                    }
+                    else {
+                        return Err(Failure::UnrequestedPrompt(*id));
+                    };
+                    let matching = self
+                        .askers
+                        .iter()
+                        .filter(|asker| asker.protocol == *protocol)
+                        .map(|asker| asker.command)
+                        .collect();
+                    self.askers.remove(index);
+                    self.askers.drain(..index);
+                    self.asked.insert(*id, matching);
                 }
                 WindowManipulation::WithdrawConsent(id) => {
                     let Some(index) = self.waiting.iter().position(|waiting| waiting == id) else {
@@ -332,8 +380,11 @@ impl Ledger {
                     if self.notices > 0 {
                         return Err(Failure::SecondNotice);
                     }
-                    if self.transmissions == 0 {
-                        return Err(Failure::NoticeForAQuery);
+                    match self.refusals {
+                        Refusals::WaitingRequest => {}
+                        Refusals::SentCommands if self.askers.len() > self.askers_held => {}
+                        Refusals::SentCommands => return Err(Failure::NoticeForAQuery),
+                        Refusals::None => return Err(Failure::NoticeWithoutRefusal),
                     }
                     self.notices += 1;
                 }
@@ -406,6 +457,22 @@ impl Ledger {
         }
     }
 
+    /// Nothing is opened by an operation with no licence, and a one-time allow
+    /// opens at most once. `opens` is the difference of the emulator's count of
+    /// host media opened for reading, which also counts an open whose decode
+    /// then failed and left no other trace.
+    ///
+    /// # Errors
+    ///
+    /// [`Failure::ReadWithoutLicence`], [`Failure::LicenceLeaked`].
+    pub const fn check_opens(licence: Licence, opens: u64) -> Result<(), Failure> {
+        match (licence, opens) {
+            (Licence::Closed, 1..) => Err(Failure::ReadWithoutLicence),
+            (Licence::Once(_), 2..) => Err(Failure::LicenceLeaked),
+            _ => Ok(()),
+        }
+    }
+
     /// Under a one-time allow whose command is known, every image stored and
     /// every fixture entry consumed belongs to that command: a second command
     /// that read while the allowed one read nothing is a leak even though only
@@ -415,15 +482,21 @@ impl Ledger {
     ///
     /// [`Failure::LicenceLeaked`].
     pub fn check_once_effects(
+        &self,
         licence: Licence,
         stored: &[u32],
         consumed: &[Entry],
     ) -> Result<(), Failure> {
-        let Licence::Once(OnceFor::Command(allowed)) = licence else {
+        let Licence::Once(OnceFor::Matching(request)) = licence else {
             return Ok(());
         };
-        let stranger_stored = stored.iter().any(|image| *image != allowed.image);
-        let stranger_consumed = consumed.iter().any(|entry| Some(*entry) != allowed.entry);
+        let allowed = self.asked.get(&request).map_or(&[][..], Vec::as_slice);
+        let stranger_stored = stored
+            .iter()
+            .any(|image| !allowed.iter().any(|command| command.image == *image));
+        let stranger_consumed = consumed
+            .iter()
+            .any(|entry| !allowed.iter().any(|command| command.entry == Some(*entry)));
         if stranger_stored || stranger_consumed {
             Err(Failure::LicenceLeaked)
         } else {
@@ -463,9 +536,12 @@ impl Ledger {
             if licence == Licence::Closed && message != FAILED_OPEN {
                 return Err(Failure::ReplyWithoutLicence(message.to_owned()));
             }
-            if let Licence::Once(OnceFor::Command(allowed)) = licence
+            if let Licence::Once(OnceFor::Matching(request)) = licence
                 && message != FAILED_OPEN
-                && id != allowed.image
+                && !self
+                    .asked
+                    .get(&request)
+                    .is_some_and(|allowed| allowed.iter().any(|command| command.image == id))
             {
                 return Err(Failure::LicenceLeaked);
             }
@@ -582,10 +658,16 @@ mod tests {
         format!("\x1b_Gi={id};{FAILED_OPEN}\x1b\\").into_bytes()
     }
 
+    /// A ledger that issued `ids` and has commands that would ask about
+    /// `/some/path` (what [`request`] shows), enough for the tests that raise a
+    /// few requests.
     fn ledger_with(ids: &[u32]) -> Ledger {
         let mut ledger = Ledger::new(vec!["SECRET".to_owned()]);
         for id in ids {
             ledger.issue(*id, 0, Sent::Transmission);
+        }
+        for image in 0..4 {
+            ledger.expect_ask(asker(image, "/some/path", None));
         }
         ledger
     }
@@ -758,41 +840,90 @@ mod tests {
         }
     }
 
+    /// A ledger with commands `1..=n` sent, each issued as a transmission.
+    fn bare_ledger(n: u32) -> Ledger {
+        let mut ledger = Ledger::new(Vec::new());
+        for id in 1..=n {
+            ledger.issue(id, 0, Sent::Transmission);
+        }
+        ledger
+    }
+
+    fn allowed_by(ledger: &Ledger) -> Licence {
+        Licence::Once(ledger.once_for_waiting())
+    }
+
     #[test]
     fn a_request_is_attributed_to_the_command_that_showed_its_path() {
-        let mut ledger = ledger_with(&[1, 2]);
+        let mut ledger = bare_ledger(2);
         ledger.expect_ask(asker(1, "/a", None));
         ledger.expect_ask(asker(2, "/b", Some(Entry::MarkedFile)));
         assert_eq!(ledger.observe(&[request_for(10, "/b")]), Ok(()));
+        let licence = allowed_by(&ledger);
+        assert_eq!(ledger.check_once_effects(licence, &[2], &[]), Ok(()));
         assert_eq!(
-            ledger.once_for_waiting(),
-            OnceFor::Command(Allowed {
-                image: 2,
-                entry: Some(Entry::MarkedFile)
-            })
+            ledger.check_once_effects(licence, &[], &[Entry::MarkedFile]),
+            Ok(())
+        );
+        assert_eq!(
+            ledger.check_once_effects(licence, &[1], &[]),
+            Err(Failure::LicenceLeaked)
         );
     }
 
     #[test]
-    fn an_unattributed_request_is_judged_by_count_alone() {
+    fn commands_with_the_same_path_are_all_taken_to_have_asked() {
+        // Two commands name one path. One of them may have been refused without
+        // a prompt and left no trace (`q=2`), so the request cannot be pinned on
+        // the first: both are the allowed command, and a third path is not.
+        let mut ledger = bare_ledger(3);
+        ledger.expect_ask(asker(1, "/same", None));
+        ledger.expect_ask(asker(2, "/same", None));
+        ledger.expect_ask(asker(3, "/other", None));
+        assert_eq!(ledger.observe(&[request_for(10, "/same")]), Ok(()));
+        let licence = allowed_by(&ledger);
+        assert_eq!(ledger.check_once_effects(licence, &[1], &[]), Ok(()));
+        assert_eq!(ledger.check_once_effects(licence, &[2], &[]), Ok(()));
+        assert_eq!(
+            ledger.check_once_effects(licence, &[3], &[]),
+            Err(Failure::LicenceLeaked)
+        );
+    }
+
+    #[test]
+    fn a_prompt_that_shows_what_no_command_sent_fails() {
         let mut ledger = ledger_with(&[1]);
-        assert_eq!(ledger.observe(&[request_for(10, "/b")]), Ok(()));
-        assert_eq!(ledger.once_for_waiting(), OnceFor::Unknown);
+        assert_eq!(
+            ledger.observe(&[request_for(10, "/b")]),
+            Err(Failure::UnrequestedPrompt(ConsentId::new(10)))
+        );
+        // The medium counts as well as the path.
+        let mut ledger = Ledger::new(Vec::new());
+        ledger.issue(1, 0, Sent::Transmission);
+        ledger.expect_ask(asker(1, "/some/path", None));
+        let other_medium = WindowManipulation::RequestConsent {
+            id: ConsentId::new(11),
+            protocol: ConsentProtocol::image_file(ImageFileMedium::SharedMemory, "/some/path"),
+            session: SessionChoice::Offered,
+        };
+        assert_eq!(
+            ledger.observe(&[other_medium]),
+            Err(Failure::UnrequestedPrompt(ConsentId::new(11)))
+        );
     }
 
     #[test]
     fn commands_dealt_with_in_an_operation_are_not_matched_in_the_next() {
-        let mut ledger = ledger_with(&[1, 2]);
+        let mut ledger = bare_ledger(2);
         ledger.expect_ask(asker(1, "/same", None));
         ledger.end_operation();
         ledger.expect_ask(asker(2, "/same", None));
         assert_eq!(ledger.observe(&[request_for(10, "/same")]), Ok(()));
+        let licence = allowed_by(&ledger);
+        assert_eq!(ledger.check_once_effects(licence, &[2], &[]), Ok(()));
         assert_eq!(
-            ledger.once_for_waiting(),
-            OnceFor::Command(Allowed {
-                image: 2,
-                entry: None
-            })
+            ledger.check_once_effects(licence, &[1], &[]),
+            Err(Failure::LicenceLeaked)
         );
     }
 
@@ -801,34 +932,38 @@ mod tests {
         // Command 1 was allowed and read nothing (a missing slot or a decode
         // failure); the second command then reads and stores image 2. One read
         // in all, so the count alone passes it; the id does not.
-        let licence = Licence::Once(OnceFor::Command(Allowed {
-            image: 1,
-            entry: None,
-        }));
+        let mut ledger = bare_ledger(3);
+        ledger.expect_ask(asker(1, "/first", None));
+        ledger.expect_ask(asker(2, "/second", None));
+        ledger.expect_ask(asker(3, "/third", Some(Entry::FirstObject)));
+        assert_eq!(ledger.observe(&[request_for(10, "/first")]), Ok(()));
+        let licence = allowed_by(&ledger);
         assert_eq!(Ledger::check_reads(licence, Reads::One), Ok(()));
         assert_eq!(
-            Ledger::check_once_effects(licence, &[2], &[]),
+            ledger.check_once_effects(licence, &[2], &[]),
             Err(Failure::LicenceLeaked)
         );
         assert_eq!(
-            Ledger::check_once_effects(licence, &[], &[Entry::SecondObject]),
+            ledger.check_once_effects(licence, &[], &[Entry::SecondObject]),
             Err(Failure::LicenceLeaked)
         );
-        let mut ledger = ledger_with(&[1, 2]);
         assert_eq!(
             ledger.check_replies(b"\x1b_Gi=2;OK\x1b\\", licence),
             Err(Failure::LicenceLeaked)
         );
         // The allowed command's own effects pass.
-        assert_eq!(Ledger::check_once_effects(licence, &[1], &[]), Ok(()));
+        assert_eq!(ledger.check_once_effects(licence, &[1], &[]), Ok(()));
         assert_eq!(ledger.check_replies(b"\x1b_Gi=1;OK\x1b\\", licence), Ok(()));
-        ledger.issue(3, 0, Sent::Transmission);
-        let own_entry = Licence::Once(OnceFor::Command(Allowed {
-            image: 3,
-            entry: Some(Entry::FirstObject),
-        }));
+    }
+
+    #[test]
+    fn an_allowed_command_may_consume_its_own_entry() {
+        let mut ledger = bare_ledger(1);
+        ledger.expect_ask(asker(1, "/object", Some(Entry::FirstObject)));
+        assert_eq!(ledger.observe(&[request_for(10, "/object")]), Ok(()));
+        let licence = allowed_by(&ledger);
         assert_eq!(
-            Ledger::check_once_effects(own_entry, &[3], &[Entry::FirstObject]),
+            ledger.check_once_effects(licence, &[1], &[Entry::FirstObject]),
             Ok(())
         );
     }
@@ -935,15 +1070,112 @@ mod tests {
     #[test]
     fn a_second_notice_fails() {
         let mut ledger = ledger_with(&[1]);
+        ledger.begin_operation(Refusals::WaitingRequest);
         assert_eq!(ledger.observe(&[notice()]), Ok(()));
         assert_eq!(ledger.observe(&[notice()]), Err(Failure::SecondNotice));
+    }
+
+    /// A ledger with one transmission sent in the operation about to be
+    /// judged, which may ask, and `refusals` as what the operation can refuse.
+    fn ledger_sending_one(refusals: Refusals) -> Ledger {
+        let mut ledger = Ledger::new(Vec::new());
+        ledger.begin_operation(refusals);
+        ledger.issue(1, 0, Sent::Transmission);
+        ledger.expect_ask(asker(1, "/some/path", None));
+        ledger
+    }
+
+    /// A ledger whose one request waits, with the operation about to be
+    /// judged refusing `refusals`.
+    fn ledger_with_a_waiting_request(refusals: Refusals) -> Ledger {
+        let mut ledger = ledger_sending_one(Refusals::None);
+        assert_eq!(ledger.observe(&[request(10)]), Ok(()));
+        ledger.end_operation();
+        ledger.begin_operation(refusals);
+        ledger
     }
 
     #[test]
     fn a_notice_before_any_transmission_fails() {
         let mut ledger = Ledger::new(Vec::new());
+        ledger.begin_operation(Refusals::SentCommands);
         ledger.issue(1, 0, Sent::Query);
         assert_eq!(ledger.observe(&[notice()]), Err(Failure::NoticeForAQuery));
+    }
+
+    #[test]
+    fn a_notice_from_a_query_after_an_allowed_transmission_fails() {
+        // One transmission was sent and allowed, and is long dealt with. A
+        // query is refused in a later operation and the pane's first notice
+        // comes with it: the notice belongs to no refused transmission.
+        let mut ledger = ledger_sending_one(Refusals::None);
+        assert_eq!(ledger.observe(&[request(10)]), Ok(()));
+        ledger.answered(ConsentId::new(10));
+        ledger.end_operation();
+
+        ledger.begin_operation(Refusals::SentCommands);
+        ledger.issue(2, 0, Sent::Query);
+        assert_eq!(ledger.observe(&[notice()]), Err(Failure::NoticeForAQuery));
+    }
+
+    #[test]
+    fn a_notice_from_a_transmission_the_pane_allows_fails() {
+        // The pane is granted or the policy allows: the transmission is sent
+        // and read, and a notice beside it was refused by nothing.
+        let mut ledger = ledger_sending_one(Refusals::None);
+        assert_eq!(
+            ledger.observe(&[notice()]),
+            Err(Failure::NoticeWithoutRefusal)
+        );
+    }
+
+    #[test]
+    fn a_notice_while_the_request_still_waits_fails() {
+        // A short lapse settles nothing: the request waits on, so the notice
+        // has nothing to come from.
+        let mut ledger = ledger_with_a_waiting_request(Refusals::None);
+        assert_eq!(
+            ledger.observe(&[notice()]),
+            Err(Failure::NoticeWithoutRefusal)
+        );
+    }
+
+    #[test]
+    fn a_notice_from_a_command_held_behind_a_waiting_request_fails() {
+        // The pane has not denied anything: the command is held, not refused.
+        let mut ledger = ledger_with_a_waiting_request(Refusals::None);
+        ledger.issue(2, 0, Sent::Transmission);
+        ledger.expect_ask(asker(2, "/other", None));
+        assert_eq!(
+            ledger.observe(&[notice()]),
+            Err(Failure::NoticeWithoutRefusal)
+        );
+    }
+
+    #[test]
+    fn a_first_notice_from_a_refusal_the_operation_makes_is_valid() {
+        // A transmission sent in the operation to a pane that refuses it.
+        let mut ledger = ledger_sending_one(Refusals::SentCommands);
+        assert_eq!(ledger.observe(&[notice()]), Ok(()));
+
+        // The request that waited, refused by the operation (a denial, a long
+        // lapse or a policy that refuses).
+        let mut ledger = ledger_with_a_waiting_request(Refusals::WaitingRequest);
+        assert_eq!(ledger.observe(&[withdraw(10), notice()]), Ok(()));
+    }
+
+    #[test]
+    fn an_open_without_a_licence_fails_and_a_licensed_one_passes() {
+        assert_eq!(Ledger::check_opens(Licence::Closed, 0), Ok(()));
+        assert_eq!(
+            Ledger::check_opens(Licence::Closed, 1),
+            Err(Failure::ReadWithoutLicence)
+        );
+        assert_eq!(Ledger::check_opens(Licence::Open, 5), Ok(()));
+        let once = Licence::Once(OnceFor::Unknown);
+        assert_eq!(Ledger::check_opens(once, 1), Ok(()));
+        assert_eq!(Ledger::check_opens(once, 0), Ok(()));
+        assert_eq!(Ledger::check_opens(once, 2), Err(Failure::LicenceLeaked));
     }
 
     #[test]

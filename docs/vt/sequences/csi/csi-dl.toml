@@ -16,6 +16,9 @@ first column when no margins are set). On the bottom row of the scroll region
 there is nothing to shift, so the row is cleared (just the cells between the
 margins when they are narrower than the screen), as xterm does; sixel and
 iTerm2 images over the cleared cells are removed.
+
+Clears a pending wrap: the next printed character is written where the cursor is, with no wrap
+first. The cursor also moves to the left margin.
 '''
 example = 'printf "\e[2M"'
 internal_notes = '''
@@ -42,6 +45,14 @@ walks the rows `amount` lines away from every row of the region, the source
 rows plus up to `amount` rows outside it, so a row that only receives cells can
 keep a split character; freminal clears straddlers on every row of the region
 and on no row outside it.
+
+xterm `DeleteLine` (`util.c`) calls `ResetWrap` and moves the cursor to the left margin.
+
+Scrollback: freminal never saves lines deleted by DL, which is what kitty does. xterm's
+`DeleteLine` has a `canSave` path that saves the deleted lines to the scrollback when the cursor
+is on the top row of a full-width, top-anchored region on the main screen; whether `CSI M`
+itself sets `canSave` has not been confirmed. Whether freminal should follow xterm here is an
+open decision tracked in FUTURE_PLANS B.44.
 '''
 
 [[reference]]
