@@ -11,7 +11,10 @@ only the cells between them move, nothing enters the scrollback, and a wide
 character crossing a margin is cleared, both halves, on every line it touches;
 otherwise whole lines scroll. A cursor outside the margins only moves
 down and nothing scrolls, as in xterm. The 8-bit form (`0x85`) acts only when S8C1T
-is active, in ANSI mode, and at a UTF-8 character boundary."""
+is active, in ANSI mode, and at a UTF-8 character boundary.
+
+Clears a pending wrap: the next printed character is written where the cursor is, with no wrap
+first."""
 internal_notes = """`TerminalOutput::NextLine`; 7-bit dispatch
 `standard.rs:302`, 8-bit dispatch `ansi.rs:569`. Below-margin rule:
 Task 148.C3.
@@ -29,7 +32,10 @@ A margin-confined scroll goes through `blank_margin_straddlers`, which blanks
 a glyph crossing a margin on every row of the region and on no row outside it.
 xterm's `scrollInMargins` repair loop (util.c) walks the rows `amount` lines
 away from every row of the region, the source rows plus up to `amount` rows
-outside it, so a row that only receives cells can keep a split character."""
+outside it, so a row that only receives cells can keep a split character.
+
+xterm runs `xtermIndex` (through `CursorDown`) and `CarriageReturn` (`cursor.c`), both of which
+call `ResetWrap`."""
 
 [[reference]]
 source = "ecma-48"

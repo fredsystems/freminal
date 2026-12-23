@@ -442,7 +442,7 @@ fn vs16_in_the_last_column_overwrites_the_last_two_columns_with_autowrap_off() {
             ("\u{2764}\u{FE0F}", WideHead),
             (" ", WideContinuation),
         ]],
-        (5, 0),
+        (4, 0),
     );
 }
 
@@ -461,7 +461,7 @@ fn vs16_in_the_last_column_of_the_last_row_at_full_scrollback_keeps_the_scrollba
         "the scrollback is full"
     );
     let last = max_rows - 1;
-    assert_eq!(cursor(&state), (5, last), "pending wrap on the last row");
+    assert_eq!(cursor(&state), (4, last), "pending wrap on the last row");
 
     state.handle_incoming_data("\u{FE0F}".as_bytes());
 
@@ -629,30 +629,29 @@ fn rep_after_a_late_mark_on_a_placeholder_repeats_the_placeholder_with_its_marks
 }
 
 #[test]
-fn rep_after_a_text_only_widen_repeats_a_narrow_cell() {
-    // The heart sits in the column after the right margin, which belongs to the
-    // margin line (it is the pending-wrap column), so VS16 cannot widen it past
-    // the margin and can only store its text; the cell stays one column and REP
-    // must repeat it as one column.
+fn rep_after_a_widen_right_of_the_right_margin_repeats_a_wide_cell() {
+    // The heart sits in the column after the right margin, an ordinary column
+    // whose line runs to the screen edge (xterm `dotext`), so VS16 widens it
+    // into the last column. That fills the line, leaving a pending wrap, so
+    // REP wraps (to the left margin) and repeats the cell as two columns.
     let (mut state, _rx) = make_state(10);
     state.handle_incoming_data(b"\x1b[1;9H\xe2\x9d\xa4\x1b[?69h\x1b[3;8s\x1b[1;10H");
     state.handle_incoming_data("\u{FE0F}".as_bytes());
     assert_eq!(
-        row_cells(&state, 0)[8],
-        ("\u{2764}\u{FE0F}".to_string(), Narrow),
-        "the text is stored, the width is not"
+        (row_cells(&state, 0)[8].clone(), row_cells(&state, 0)[9].1),
+        (("\u{2764}\u{FE0F}".to_string(), WideHead), WideContinuation),
+        "the heart widened into the last column"
     );
+    assert_eq!(cursor(&state), (9, 0));
     state.handle_incoming_data(b"\x1b[1b");
 
-    // The cursor is right of the right margin, which has no effect until the
-    // text wraps (xterm `dotext`), so REP writes the narrow cell in the last
-    // column of the same row.
+    let row = row_cells(&state, 1);
     assert_eq!(
-        row_cells(&state, 0)[9],
-        ("\u{2764}\u{FE0F}".to_string(), Narrow),
-        "REP wrote one narrow cell"
+        (row[2].clone(), row[3].1),
+        (("\u{2764}\u{FE0F}".to_string(), WideHead), WideContinuation),
+        "REP wrote the wide cell at the left margin of the next row"
     );
-    assert_eq!(cursor(&state), (10, 0));
+    assert_eq!(cursor(&state), (4, 1));
 }
 
 #[test]
@@ -760,4 +759,54 @@ fn every_split_of_a_piece_sequence_matches_the_whole_text() {
             }
         }
     }
+}
+
+/// Text written from right of the right margin runs to the screen edge, wraps
+/// to the left margin of the next row, and a mark that arrives there in a later
+/// write lands on the cell the one-write form attaches it to.
+///
+/// 12 columns, margins on columns 3 to 8, the cursor on column 10: `ab` and
+/// `target` fill columns 10 to 12, `d` wraps to the left margin of the next row.
+fn assert_mark_after_a_line_that_ran_to_the_screen_edge(target: &str, mark: &str) {
+    let setup = "\x1b[?69h\x1b[3;8s\x1b[1;10H";
+
+    let (mut whole, _rx) = make_state(12);
+    whole.handle_incoming_data(format!("{setup}ab{target}{mark}d").as_bytes());
+
+    let (mut split, _rx) = make_state(12);
+    split.handle_incoming_data(format!("{setup}ab{target}d\x1b[2;3H").as_bytes());
+    assert_eq!(cursor(&split), (2, 1), "the cursor is at the left margin");
+    split.handle_incoming_data(mark.as_bytes());
+
+    // Only the first row is compared: a mark that widens its cell wraps the
+    // cell onto the next row, over the `d` the two-write form already put there.
+    assert_eq!(
+        row_cells(&split, 0),
+        row_cells(&whole, 0),
+        "the mark that arrives later attaches as in one write"
+    );
+}
+
+#[test]
+fn a_combining_mark_at_the_left_margin_after_a_line_run_to_the_screen_edge_attaches_to_its_last_cell()
+ {
+    assert_mark_after_a_line_that_ran_to_the_screen_edge("c", "\u{301}");
+
+    let (mut state, _rx) = make_state(12);
+    state.handle_incoming_data(b"\x1b[?69h\x1b[3;8s\x1b[1;10Habcd\x1b[2;3H");
+    state.handle_incoming_data("\u{301}".as_bytes());
+    assert_eq!(
+        row_cells(&state, 0).last(),
+        Some(&("c\u{301}".to_string(), Narrow))
+    );
+}
+
+#[test]
+fn a_sara_am_at_the_left_margin_after_a_line_run_to_the_screen_edge_attaches_to_its_last_cell() {
+    assert_mark_after_a_line_that_ran_to_the_screen_edge("\u{0E01}", "\u{0E33}");
+}
+
+#[test]
+fn a_vs16_at_the_left_margin_after_a_line_run_to_the_screen_edge_attaches_to_its_last_cell() {
+    assert_mark_after_a_line_that_ran_to_the_screen_edge("\u{2764}", "\u{FE0F}");
 }
