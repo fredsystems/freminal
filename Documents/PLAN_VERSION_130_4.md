@@ -6138,6 +6138,21 @@ fixes. All are fixed in the PR #704 review commit unless marked declined.
     - Showing a notice needs GUI files outside this task's scope, so it is added to Task 234,
       which already covers how recordings end in the GUI.
   - *Status:* the counter fix is in the 210.C15 commit; the UI notice is scheduled to Task 234.
+  - **Amendment (CodeRabbit follow-up): ordering.**
+    - *The race:* the exit guard deregistered before it incremented the count, so a
+      `finish_recordings` could snapshot the registry and read the count between those two
+      steps, and report `AllFinished`.
+    - *The fix:* the guard now increments (Release) before it deregisters, and
+      `finish_recordings` reads the count (Acquire) only after waiting on every writer it
+      snapshotted.
+    - *Why every failure is seen:* a writer is either in the snapshot, and its `Failed` arrives
+      on its done channel, or it deregistered before the snapshot and so had already counted.
+      The argument is written in comments at both sites.
+    - *Test:* `a_writer_caught_midway_through_exiting_is_not_reported_as_finished`.
+      - A `#[cfg(test)]` hook, compiled out of production, parks the guard between its two
+        steps.
+      - `finish_recordings` must then not report `AllFinished`. With the old order the test
+        fails with `AllFinished`.
 
 ---
 

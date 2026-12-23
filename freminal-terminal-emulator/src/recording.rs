@@ -1395,8 +1395,10 @@ fn wait_for_writers(
 pub fn finish_recordings(swap: &RecordingSwap, timeout: std::time::Duration) -> FinishOutcome {
     let done = running_writers();
     swap.store(None);
+    // The count is read only after every snapshotted writer has been waited for (see
+    // `WriterRegistration::drop` for why no failure can then be missed).
     match wait_for_writers(&done, timeout) {
-        FinishOutcome::AllFinished if FAILED_WRITERS.load(Ordering::Relaxed) > 0 => {
+        FinishOutcome::AllFinished if FAILED_WRITERS.load(Ordering::Acquire) > 0 => {
             FinishOutcome::WriterFailed
         }
         outcome => outcome,
@@ -1488,13 +1490,50 @@ impl WriterRegistration {
     }
 }
 
+/// Test hook: stops the guard of one writer between its two exit steps, so a test can
+/// observe the registry and the failure count in the middle of the exit. Compiled out
+/// of every non-test build.
+#[cfg(test)]
+struct GuardPause {
+    writer: u64,
+    reached: crossbeam_channel::Sender<()>,
+    release: crossbeam_channel::Receiver<()>,
+}
+
+#[cfg(test)]
+static GUARD_PAUSE: std::sync::Mutex<Option<GuardPause>> = std::sync::Mutex::new(None);
+
+#[cfg(test)]
+fn pause_guard_midway(writer: u64) {
+    let pause = GUARD_PAUSE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .as_ref()
+        .filter(|pause| pause.writer == writer)
+        .map(|pause| (pause.reached.clone(), pause.release.clone()));
+    if let Some((reached, release)) = pause {
+        let _ = reached.send(());
+        let _ = release.recv();
+    }
+}
+
 impl Drop for WriterRegistration {
     fn drop(&mut self) {
-        // Deregister first: once a waiter sees the signal the entry is already gone.
-        deregister_writer(self.id);
+        // The order matters to `finish_recordings`, which snapshots the registry and
+        // later reads `FAILED_WRITERS`. A writer is either in that snapshot, and then
+        // its `Failed` reaches the waiter on `done`, which is sent last; or it left the
+        // registry before the snapshot took the registry lock. The increment is
+        // sequenced before the deregistration, and the registry mutex orders the
+        // deregistration before the snapshot, so the increment happens-before the
+        // waiter's load; the Release/Acquire pair states that without relying on the
+        // mutex. Deregistering first would let the snapshot miss the writer and the
+        // load miss the increment.
         if self.exit == WriterExit::Failed {
-            FAILED_WRITERS.fetch_add(1, Ordering::Relaxed);
+            FAILED_WRITERS.fetch_add(1, Ordering::Release);
         }
+        #[cfg(test)]
+        pause_guard_midway(self.id);
+        deregister_writer(self.id);
         let _ = self.done.send(self.exit);
     }
 }
@@ -4348,6 +4387,44 @@ mod tests {
         );
         deregister_writer(running_id);
         drop(running_tx);
+        assert_eq!(outcome, FinishOutcome::TimedOut);
+    }
+
+    #[test]
+    fn a_writer_caught_midway_through_exiting_is_not_reported_as_finished() {
+        let _serial = serial();
+        let (tx, rx) = crossbeam_channel::bounded::<RecordingEvent>(4);
+        let (gate_tx, gate_rx) = crossbeam_channel::bounded(1);
+        let sink = GatedSink {
+            gate: gate_rx,
+            action: GateAction::Fail,
+        };
+        let writer = BlockWriter::new(sink, Arc::new(AtomicU64::new(0)));
+        let (id, handle) = spawn_writer_thread(writer, test_metadata(), rx, NEVER_IDLE).unwrap();
+
+        // Stop the writer's guard after the first of its two exit steps.
+        let (reached_tx, reached_rx) = crossbeam_channel::bounded(1);
+        let (release_tx, release_rx) = crossbeam_channel::bounded(1);
+        *GUARD_PAUSE.lock().unwrap() = Some(GuardPause {
+            writer: id,
+            reached: reached_tx,
+            release: release_rx,
+        });
+        gate_tx.send(()).unwrap();
+        reached_rx.recv().unwrap();
+
+        // With the failure counted first, the writer is still registered and not
+        // finished. With the registry entry removed first the snapshot would be empty
+        // and the count still zero: `AllFinished`.
+        let outcome = finish_recordings(
+            &empty_recording_swap(),
+            std::time::Duration::from_millis(50),
+        );
+        *GUARD_PAUSE.lock().unwrap() = None;
+        release_tx.send(()).unwrap();
+        handle.join().unwrap();
+        drop(tx);
+        assert_ne!(outcome, FinishOutcome::AllFinished);
         assert_eq!(outcome, FinishOutcome::TimedOut);
     }
 }
