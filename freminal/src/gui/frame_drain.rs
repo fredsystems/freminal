@@ -95,6 +95,32 @@ impl WindowFocus {
     }
 }
 
+/// Whether to withdraw the window's request for the user's attention this
+/// frame.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum AttentionOnFocus {
+    /// The window just gained focus: send the reset request.
+    Clear,
+    /// Focus did not move from unfocused to focused: send nothing.
+    Keep,
+}
+
+impl AttentionOnFocus {
+    /// Decide from the previous and current frame's focus.
+    ///
+    /// winit's `Window::request_user_attention` documents that on X11 a
+    /// request "must be manually cleared"; clearing on every focus gain,
+    /// whatever raised the request, covers it. Clearing is harmless when
+    /// nothing is pending: macOS cancels a pending request, Windows stops
+    /// flashing, and Wayland does nothing.
+    pub(super) const fn on_focus_change(previous: WindowFocus, current: WindowFocus) -> Self {
+        match (previous, current) {
+            (WindowFocus::Unfocused, WindowFocus::Focused) => Self::Clear,
+            _ => Self::Keep,
+        }
+    }
+}
+
 /// Outcome of [`process_dead_panes`]'s PTY-death poll for one frame.
 ///
 /// Named per `freminal-state-representation`: `process_dead_panes` has no
@@ -745,6 +771,28 @@ mod tests {
     // is covered at the `TabManager` level by `tabs.rs`'s
     // `close_tab_before_active_shifts_left` and
     // `close_tab_at_active_selects_successor`.
+
+    #[test]
+    fn attention_clears_only_when_focus_is_gained() {
+        use super::AttentionOnFocus::{Clear, Keep};
+        use WindowFocus::{Focused, Unfocused};
+        assert_eq!(
+            super::AttentionOnFocus::on_focus_change(Unfocused, Focused),
+            Clear
+        );
+        assert_eq!(
+            super::AttentionOnFocus::on_focus_change(Focused, Focused),
+            Keep
+        );
+        assert_eq!(
+            super::AttentionOnFocus::on_focus_change(Focused, Unfocused),
+            Keep
+        );
+        assert_eq!(
+            super::AttentionOnFocus::on_focus_change(Unfocused, Unfocused),
+            Keep
+        );
+    }
 
     #[test]
     fn window_focus_round_trips_through_bool() {

@@ -3000,8 +3000,9 @@ The specification leaves presentation to the terminal.
   program-status pass runs without waiting for a frame, which Wayland withholds there.
   winit documents the platform effects: on macOS the dock icon bounces once, on
   Windows the taskbar button flashes until the window is focused, on X11 the
-  request has to be cleared explicitly, and on Wayland it needs `xdg_activation_v1`
-  and how it shows is up to the compositor.
+  request has to be cleared explicitly, which freminal does on every focus gain,
+  and on Wayland it needs `xdg_activation_v1` and how it shows is up to the
+  compositor.
 - Not implemented: clicking a notification does nothing, and a notification is not
   withdrawn when its record clears.
 - `OSC 9 ; 4` stays a separate progress display and is not mapped onto the root

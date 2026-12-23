@@ -2305,6 +2305,19 @@ each, exactly as written above. Click to focus and withdrawal (R201.9, R201.10) 
   the `update()` call itself (no full-frame harness); it differs from the frameless call only
   in how the hint is sent.
 
+Cleanup entries:
+
+- **201.C1 (fixed in this task).**
+  - **Where:** found while writing 201.5's platform note.
+  - **What:** winit 0.30's `request_user_attention` documentation says an X11 request must be
+    cleared by hand. freminal never cleared one: nothing sent `UserAttentionType::Reset`. So on
+    X11 the urgency hint raised by a BEL, a consent prompt or now program status stayed after
+    the user focused the window. The stub requires that the hint clears on focus.
+  - **Fix:** every focus gain in `update()` sends `RequestUserAttention(Reset)`. On macOS this
+    cancels a pending request, on Windows it stops the flash, and on Wayland it does nothing.
+  - **Test:** a pure decision helper over the previous and current `WindowFocus`, tested for
+    all four combinations.
+
 **Fuzzing decision (confirmed at 201.4).** No parser, emulator or snapshot change. The tracker
 is GUI-only and reads already-capped snapshot data, and no fuzz target reaches the GUI, so
 there is no target change. The tracker gets exhaustive hermetic unit tests instead.
