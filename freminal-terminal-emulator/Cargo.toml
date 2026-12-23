@@ -22,6 +22,14 @@ name = "buffer_benches"
 harness = false
 name = "file_transfer_benches"
 
+[[bench]]
+harness = false
+name = "pty_read_channel_benches"
+
+[[bench]]
+harness = false
+name = "recording_benches"
+
 [dependencies]
 arc-swap.workspace = true
 conv2.workspace = true
@@ -80,8 +88,11 @@ default = []
 # ratchet), which the integration tests here and the GUI crate's unit tests run,
 # and `TerminalEmulator::backdate_time_driven_clocks`, which ages the `?2026`
 # and OSC 9;4 clocks so wake-path tests need not sleep, and `log_capture`, the
-# helper tests use to assert what a path writes to the log. Production builds
-# never enable it, and it adds no dependency.
+# helper tests use to assert what a path writes to the log. It also exposes
+# `ansi::StringScan`, `FreminalAnsiParser::with_string_scan` and
+# `FreminalAnsiParser::same_state_as`: the per-byte reference scan the
+# differential tests and the `ansi_parser` fuzz oracle compare the bulk scan
+# against. Production builds never enable it, and it adds no dependency.
 test-utils = []
 
 [lints]

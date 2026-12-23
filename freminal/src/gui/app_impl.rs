@@ -42,6 +42,9 @@ use super::pointer_motion::{
     animation_in_flight_composed, pointer_motion_needs_repaint_decision,
     resolve_pane_under_pointer,
 };
+use super::program_status_watch::{
+    WindowSight, drain_program_status_attention, refresh_program_status,
+};
 use super::published_frame_state::PanePointerPublication;
 use super::renderer::{WindowPostRenderer, gl_facade::Gl};
 use super::rendering;
@@ -189,7 +192,7 @@ const fn cursor_blink_wants_repaint(appearance: &CursorAppearance, focus: Cursor
     is_blink_style && matches!(focus, CursorFocus::Focused)
 }
 
-/// Whether the OS asks for a dark theme, as reported to egui by the windowing
+/// The colour scheme the OS asks for, as reported to egui by the windowing
 /// layer.
 ///
 /// This reads egui's theme resolution (`RawInput::system_theme`, falling back
@@ -197,9 +200,12 @@ const fn cursor_blink_wants_repaint(appearance: &CursorAppearance, focus: Cursor
 /// `Visuals::dark_mode`: freminal overwrites the active visuals every frame
 /// with a `dark_mode` derived from the palette background, so reading that back
 /// would report the palette's lightness as an OS preference and flip
-/// `os_dark_mode` whenever a dark-on-light or light-on-dark theme is chosen.
-fn os_prefers_dark(ctx: &egui::Context) -> bool {
-    ctx.theme() == egui::Theme::Dark
+/// `os_color_scheme` whenever a dark-on-light or light-on-dark theme is chosen.
+fn os_color_scheme(ctx: &egui::Context) -> ColorScheme {
+    match ctx.theme() {
+        egui::Theme::Dark => ColorScheme::Dark,
+        egui::Theme::Light => ColorScheme::Light,
+    }
 }
 
 /// Whether the cursor described by `inputs` needs the periodic blink wake.
@@ -1132,14 +1138,14 @@ impl freminal_windowing::App for FreminalGui {
             // always, which broke the owning-window-close guard (the
             // guard compares `settings_owner` against a real
             // terminal window id, which could then never match) and the
-            // "Test Paste" routing / os_dark_mode lookup, both of which key
+            // "Test Paste" routing / os_color_scheme lookup, both of which key
             // off `settings_owner` to find the owning terminal window.
             // Don't create a PerWindowState — the settings window renders
             // only the settings UI via show_standalone().
             return;
         }
 
-        let os_dark_mode = os_prefers_dark(ctx);
+        let os_scheme = os_color_scheme(ctx);
 
         if let Some(initial) = self.initial_state.take() {
             // Start the periodic session auto-save timer, bound to the first
@@ -1158,7 +1164,7 @@ impl freminal_windowing::App for FreminalGui {
                     ctx,
                     handle,
                     inner_size,
-                    os_dark_mode,
+                    os_scheme,
                     initial.repaint_handle,
                     initial.window_post,
                 );
@@ -1168,7 +1174,7 @@ impl freminal_windowing::App for FreminalGui {
                     ctx,
                     handle,
                     inner_size,
-                    os_dark_mode,
+                    os_scheme,
                     initial.repaint_handle,
                     initial.window_post,
                 );
@@ -1188,7 +1194,7 @@ impl freminal_windowing::App for FreminalGui {
                     ctx,
                     Some(handle.event_loop_proxy()),
                     inner_size,
-                    os_dark_mode,
+                    os_scheme,
                     None,
                 ) {
                     self.inject_layout_commands(&cmds);
@@ -1197,9 +1203,8 @@ impl freminal_windowing::App for FreminalGui {
             }
 
             // Subsequent window — spawn a new PTY tab.
-            let theme =
-                freminal_common::themes::by_slug(self.config.theme.active_slug(os_dark_mode))
-                    .unwrap_or(&freminal_common::themes::CATPPUCCIN_MOCHA);
+            let theme = freminal_common::themes::by_slug(self.config.theme.active_slug(os_scheme))
+                .unwrap_or(&freminal_common::themes::CATPPUCCIN_MOCHA);
             rendering::set_egui_options(
                 ctx,
                 theme,
@@ -1254,11 +1259,7 @@ impl freminal_windowing::App for FreminalGui {
                         .security
                         .kitty_file_transfer_password
                         .clone(),
-                    color_scheme: self.config.theme.mode.color_scheme(if os_dark_mode {
-                        ColorScheme::Dark
-                    } else {
-                        ColorScheme::Light
-                    }),
+                    color_scheme: self.config.theme.mode.color_scheme(os_scheme),
                 },
                 &repaint_handle,
                 initial_size,
@@ -1316,7 +1317,7 @@ impl freminal_windowing::App for FreminalGui {
                     let win = Self::new_per_window_state(
                         tab,
                         terminal_widget,
-                        os_dark_mode,
+                        os_scheme,
                         window_post,
                         repaint_handle,
                     );
@@ -1586,6 +1587,12 @@ impl freminal_windowing::App for FreminalGui {
         }
     }
 
+    /// Finish the recordings: on macOS Cmd+Q the process ends in `exit()` after this
+    /// notification, so nothing after the event loop's `run` would get to.
+    fn on_exiting(&mut self) {
+        crate::recording_exit::finish_recordings_once(&self.recording_swap);
+    }
+
     /// Override the GL framebuffer clear color.
     ///
     /// When `background_opacity < 1.0` the viewport was created with
@@ -1607,9 +1614,12 @@ impl freminal_windowing::App for FreminalGui {
             // Fully opaque: use the terminal background color from the theme.
             // Honor the live preview override so the window background tracks a
             // theme being previewed in Settings, not just the committed config.
-            let os_dark_mode = self.windows.get(&window_id).is_some_and(|w| w.os_dark_mode);
+            let os_color_scheme = self
+                .windows
+                .get(&window_id)
+                .map_or(ColorScheme::Light, |w| w.os_color_scheme);
             let theme = self.preview_theme.unwrap_or_else(|| {
-                freminal_common::themes::by_slug(self.config.theme.active_slug(os_dark_mode))
+                freminal_common::themes::by_slug(self.config.theme.active_slug(os_color_scheme))
                     .unwrap_or(&freminal_common::themes::CATPPUCCIN_MOCHA)
             });
             let (r, g, b) = theme.background;
@@ -1894,14 +1904,14 @@ impl freminal_windowing::App for FreminalGui {
         if self.settings_window_id == Some(window_id) {
             // OS dark/light preference (used to pick the auto-mode theme slug).
             // The settings window has no `PerWindowState`, so source it from
-            // the owning terminal window's stable `os_dark_mode`. We must NOT
+            // the owning terminal window's stable `os_color_scheme`. We must NOT
             // read it back from `ctx.global_style().visuals.dark_mode`, because
             // we overwrite the visuals below with a palette-derived `dark_mode`
             // — reading that back next frame would be self-referential.
-            let os_dark = self
+            let os_scheme = self
                 .settings_owner
                 .and_then(|owner| self.windows.get(&owner))
-                .map_or_else(|| os_prefers_dark(ctx), |w| w.os_dark_mode);
+                .map_or_else(|| os_color_scheme(ctx), |w| w.os_color_scheme);
 
             // Apply the centralized themed chrome `Visuals` to the settings
             // window's own egui context. The settings window is a separate OS
@@ -1913,7 +1923,7 @@ impl freminal_windowing::App for FreminalGui {
             // Style from the *draft* (unsaved) theme so selecting a new theme
             // in the picker repaints the settings window live, instead of
             // staying on the committed theme until Apply + re-open.
-            let active_slug = self.settings_modal.draft_active_theme_slug(os_dark);
+            let active_slug = self.settings_modal.draft_active_theme_slug(os_scheme);
             let theme = freminal_common::themes::by_slug(&active_slug)
                 .unwrap_or(&freminal_common::themes::CATPPUCCIN_MOCHA);
             let visuals = crate::gui::chrome_style::build_visuals(
@@ -1930,7 +1940,7 @@ impl freminal_windowing::App for FreminalGui {
             // Sync discovered layout list into the modal each frame so the
             // Startup tab always shows fresh data.
             self.settings_modal.discovered_layouts = self.discovered_layouts.clone();
-            let settings_action = self.settings_modal.show_standalone(ctx, os_dark);
+            let settings_action = self.settings_modal.show_standalone(ctx, os_scheme);
             self.handle_settings_action(&settings_action, handle, window_id);
 
             // Check whether a stashed debounced-preview value -- font,
@@ -2180,12 +2190,12 @@ impl freminal_windowing::App for FreminalGui {
             .flush_egui_fonts_if_dirty(ctx, &self.config);
 
         // ── Detect OS dark/light preference changes ───────────────────────────
-        let current_os_dark = os_prefers_dark(ctx);
-        if current_os_dark != win.os_dark_mode {
-            win.os_dark_mode = current_os_dark;
+        let current_os_scheme = os_color_scheme(ctx);
+        if current_os_scheme != win.os_color_scheme {
+            win.os_color_scheme = current_os_scheme;
 
             if self.config.theme.mode == ThemeMode::Auto {
-                let slug = self.config.theme.active_slug(win.os_dark_mode);
+                let slug = self.config.theme.active_slug(win.os_color_scheme);
                 if let Some(theme) = freminal_common::themes::by_slug(slug) {
                     // Notify every pane in every tab so all PTY threads get the new palette.
                     win.send_palette(theme);
@@ -2351,10 +2361,11 @@ impl freminal_windowing::App for FreminalGui {
             (snap, active_pane_ref.view_state.scroll_offset)
         };
 
-        // Sync the GUI's scroll offset from the snapshot.  When new PTY output
-        // arrives the PTY thread resets its offset to 0, so the snapshot will
-        // carry scroll_offset = 0 even if the GUI previously sent a non-zero
-        // value.  Adopting the snapshot's value keeps ViewState in sync.
+        // Sync the GUI's scroll offset from the snapshot.  The PTY thread owns
+        // the offset: output keeps a scrolled-back view on its rows (so the
+        // offset grows as lines are added), and it drops to 0 when the view
+        // returns to the live bottom (typing, the alternate screen, a cleared
+        // scrollback).  Adopting the snapshot's value keeps ViewState in sync.
         if pane_scroll_offset != snap.scroll_offset
             && let Some(p) = win.tabs.active_tab_mut().active_pane_mut()
         {
@@ -2432,6 +2443,15 @@ impl freminal_windowing::App for FreminalGui {
         // `Open` on the frame they close, so they need no sample.
         let picker_cover = self.picker_cover(&win);
 
+        // Every pane's program-status records, loaded once for the frame. The
+        // tab bar's badges, the chrome sample and the attention drain below all
+        // read these and load nothing themselves, so they agree with each other
+        // and the frame pays one snapshot load per pane. A pane that publishes
+        // after this point is read on the next frame, which its publish wakes
+        // as any publish does; a tab the menu or tab bar adds this frame has no
+        // records until then.
+        let status_look = refresh_program_status(&mut win.tabs);
+
         // Menu bar at the top of the window.
         let menu_bar_hidden = self.menu_bar_visibility() == MenuBarVisibility::Hidden;
         let any_menu_open = if menu_bar_hidden {
@@ -2468,6 +2488,7 @@ impl freminal_windowing::App for FreminalGui {
             self.config.tab_title.policy,
             &self.config.tab_title.separator,
             chrome_damage::PasswordIndicator::from_config(self.config.security.password_indicator),
+            &status_look,
         );
 
         // Tab bar: shown when multiple tabs are open, or when the
@@ -2484,8 +2505,9 @@ impl freminal_windowing::App for FreminalGui {
                 freminal_common::config::TabBarPosition::Top => Panel::top("tab_bar"),
                 freminal_common::config::TabBarPosition::Bottom => Panel::bottom("tab_bar"),
             };
-            let tab_response =
-                panel.show(&mut chrome_root_ui, |ui| self.show_tab_bar(&mut win, ui));
+            let tab_response = panel.show(&mut chrome_root_ui, |ui| {
+                self.show_tab_bar(&mut win, ui, &status_look)
+            });
             head_rects.push(tab_response.response.rect);
             let tab_bar = tab_response.inner;
             drawn_tab_bar_popup = tab_bar.popup;
@@ -2520,7 +2542,7 @@ impl freminal_windowing::App for FreminalGui {
                 self.settings_modal.open_to_tab(
                     &self.config,
                     families,
-                    win.os_dark_mode,
+                    win.os_color_scheme,
                     crate::gui::settings::SettingsTab::Keybindings,
                 );
                 self.settings_owner = Some(window_id);
@@ -2673,6 +2695,7 @@ impl freminal_windowing::App for FreminalGui {
             // whatever tab is active.
             self.queue_consent_events(
                 &mut win,
+                window_id,
                 std::mem::take(&mut window_manipulation_events.consent),
             );
             self.route_window_manipulation_events(
@@ -2681,6 +2704,44 @@ impl freminal_windowing::App for FreminalGui {
                 || self.live_system_sink(),
             );
             self.wake_for_osc99_pending_work(&mut win.follow_up);
+
+            // Program-status changes of every pane, watched or not. The
+            // attention hint goes out as a viewport command, as the bell's
+            // does, because a frame is running and the context is at hand.
+            let program_status_attention = drain_program_status_attention(
+                &mut win.tabs,
+                &status_look,
+                WindowSight {
+                    focus: WindowFocus::from_bool(window_focused),
+                    minimized: win
+                        .last_viewport_facts
+                        .as_ref()
+                        .map_or(WindowMinimized::Restored, |facts| facts.minimized),
+                },
+                &self.config.notifications,
+                std::time::Instant::now(),
+                &self.toasts,
+                || self.live_system_sink(),
+            );
+            // The reset of a focus gain goes out first, then any request.
+            // The tracker also sees the focus the frameless pass read, so a
+            // hint raised while frames were withheld is withdrawn here.
+            let attention = win.attention_focus.step(
+                WindowFocus::from_bool(window_focused),
+                program_status_attention,
+            );
+            if attention.reset == super::frame_drain::AttentionOnFocus::Clear {
+                ui.ctx()
+                    .send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(
+                        egui::UserAttentionType::Reset,
+                    ));
+            }
+            if attention.request == super::frame_drain::AttentionRequest::Informational {
+                ui.ctx()
+                    .send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(
+                        egui::UserAttentionType::Informational,
+                    ));
+            }
 
             // The drain writes OSC 0/2 titles and background-tab bells after
             // the tab bar drew them; the next frame draws the new labels.
@@ -2691,6 +2752,7 @@ impl freminal_windowing::App for FreminalGui {
                 chrome_damage::PasswordIndicator::from_config(
                     self.config.security.password_indicator,
                 ),
+                &status_look,
             ) {
                 win.follow_up.request();
             }
@@ -4016,7 +4078,7 @@ impl freminal_windowing::App for FreminalGui {
                     )
                 } else {
                     let theme = freminal_common::themes::by_slug(
-                        self.config.theme.active_slug(win.os_dark_mode),
+                        self.config.theme.active_slug(win.os_color_scheme),
                     )
                     .unwrap_or(&freminal_common::themes::CATPPUCCIN_MOCHA);
                     let (br, bg, bb) = theme.ansi[12];
@@ -5257,9 +5319,13 @@ impl FreminalGui {
     ///    layer's live facts), falling back to the window's last frame where
     ///    the platform cannot tell;
     /// 2. the command-finished drain, routed with that focus;
-    /// 3. the dead-pane poll; a [`DeadPaneOutcome::CloseWindow`] ends the pass
+    /// 3. the program-status drain: every pane of the window is shown its
+    ///    records, none counts as watched unless it is the active pane of the
+    ///    active tab of a focused, restored window, and a notice that asks for
+    ///    the user's attention is applied through `host` at once;
+    /// 4. the dead-pane poll; a [`DeadPaneOutcome::CloseWindow`] ends the pass
     ///    and is returned for the caller to request the window's close;
-    /// 4. the window-command drain, once the window has had a frame to read
+    /// 5. the window-command drain, once the window has had a frame to read
     ///    facts from: replies and GUI-state writes happen now (replies through
     ///    the pane's own reply sender, as in a frame), and the drain answers
     ///    from the last frame's viewport facts. The egui effects it caused are
@@ -5272,7 +5338,7 @@ impl FreminalGui {
     ///    to answer from (a reply would invent a window size), so its commands
     ///    stay queued for that frame, as they were before frameless passes
     ///    existed. The events the drain collected are routed;
-    /// 5. the release of hidden-pane resizes that finished or timed out, so a
+    /// 6. the release of hidden-pane resizes that finished or timed out, so a
     ///    window that is not drawn does not hold slots of the batch every
     ///    window shares.
     ///
@@ -5330,6 +5396,38 @@ impl FreminalGui {
             || system_notifications(self),
         );
 
+        // Every pane's program-status records are loaded once, here; the
+        // drain and the tab-bar check below read what this loaded.
+        let status_look = refresh_program_status(&mut win.tabs);
+
+        // A hidden window's panes report too; the user may be on another
+        // workspace. The hint is applied at once, as for a bell: a window
+        // that is not shown cannot wait for its next frame.
+        let program_status_attention = drain_program_status_attention(
+            &mut win.tabs,
+            &status_look,
+            WindowSight {
+                focus: window_focus,
+                minimized: window_minimized,
+            },
+            &self.config.notifications,
+            now,
+            &self.toasts,
+            || system_notifications(self),
+        );
+        // The focus gain must be seen by whichever pass sees it first: a hint
+        // raised while frames were withheld has to be withdrawn when the
+        // window comes back, and the next frame would see no change.
+        let attention = win
+            .attention_focus
+            .step(window_focus, program_status_attention);
+        if attention.reset == super::frame_drain::AttentionOnFocus::Clear {
+            host.request_user_attention(window_id, egui::UserAttentionType::Reset);
+        }
+        if attention.request == super::frame_drain::AttentionRequest::Informational {
+            host.request_user_attention(window_id, egui::UserAttentionType::Informational);
+        }
+
         let outcome = close_dead_panes_and_record_visibility(&mut win, &self.recording_swap);
         if outcome == DeadPaneOutcome::Continue {
             if let Some(facts) = win.last_viewport_facts.as_mut() {
@@ -5361,7 +5459,7 @@ impl FreminalGui {
                 // Queued, not answered: the prompt waits for a window that
                 // shows it, and the drain already asked the OS for attention
                 // if the window lacks focus.
-                self.queue_consent_events(&mut win, std::mem::take(&mut events.consent));
+                self.queue_consent_events(&mut win, window_id, std::mem::take(&mut events.consent));
                 self.route_window_manipulation_events(window_focus, events, || {
                     system_notifications(self)
                 });
@@ -5377,6 +5475,7 @@ impl FreminalGui {
                 chrome_damage::PasswordIndicator::from_config(
                     self.config.security.password_indicator,
                 ),
+                &status_look,
             ) {
                 win.follow_up.request();
             }
@@ -5425,15 +5524,16 @@ impl FreminalGui {
         ctx: &egui::Context,
         handle: &freminal_windowing::WindowHandle<'_>,
         inner_size: (u32, u32),
-        os_dark_mode: bool,
+        os_color_scheme: ColorScheme,
         repaint_handle: Arc<std::sync::OnceLock<(freminal_windowing::RepaintProxy, WindowId)>>,
         window_post: Arc<Mutex<WindowPostRenderer>>,
     ) {
         let proxy = handle.event_loop_proxy();
         let _ = repaint_handle.set((proxy, window_id));
 
-        let theme = freminal_common::themes::by_slug(self.config.theme.active_slug(os_dark_mode))
-            .unwrap_or(&freminal_common::themes::CATPPUCCIN_MOCHA);
+        let theme =
+            freminal_common::themes::by_slug(self.config.theme.active_slug(os_color_scheme))
+                .unwrap_or(&freminal_common::themes::CATPPUCCIN_MOCHA);
         rendering::set_egui_options(
             ctx,
             theme,
@@ -5473,11 +5573,7 @@ impl FreminalGui {
                     self.clipboard_backend.get(),
                 ),
                 file_transfer_password: self.config.security.kitty_file_transfer_password.clone(),
-                color_scheme: self.config.theme.mode.color_scheme(if os_dark_mode {
-                    ColorScheme::Dark
-                } else {
-                    ColorScheme::Light
-                }),
+                color_scheme: self.config.theme.mode.color_scheme(os_color_scheme),
             },
             &repaint_handle,
             initial_size,
@@ -5534,7 +5630,7 @@ impl FreminalGui {
         let win = Self::new_per_window_state(
             tab,
             terminal_widget,
-            os_dark_mode,
+            os_color_scheme,
             window_post,
             repaint_handle,
         );
@@ -5597,14 +5693,14 @@ impl FreminalGui {
     pub(super) fn new_per_window_state(
         tab: Tab,
         terminal_widget: FreminalTerminalWidget,
-        os_dark_mode: bool,
+        os_color_scheme: ColorScheme,
         window_post: Arc<Mutex<WindowPostRenderer>>,
         repaint_handle: Arc<std::sync::OnceLock<(freminal_windowing::RepaintProxy, WindowId)>>,
     ) -> PerWindowState {
         Self::new_per_window_state_with_tabs(
             TabManager::new(tab),
             terminal_widget,
-            os_dark_mode,
+            os_color_scheme,
             window_post,
             repaint_handle,
         )
@@ -5615,7 +5711,7 @@ impl FreminalGui {
     pub(super) fn new_per_window_state_with_tabs(
         tabs: TabManager,
         terminal_widget: FreminalTerminalWidget,
-        os_dark_mode: bool,
+        os_color_scheme: ColorScheme,
         window_post: Arc<Mutex<WindowPostRenderer>>,
         repaint_handle: Arc<std::sync::OnceLock<(freminal_windowing::RepaintProxy, WindowId)>>,
     ) -> PerWindowState {
@@ -5623,7 +5719,7 @@ impl FreminalGui {
             tabs,
             terminal_widget,
             last_window_title: String::from("Freminal"),
-            os_dark_mode,
+            os_color_scheme,
             style_cache: None,
             pending_close_pane: false,
             pending_focus_direction: None,
@@ -5665,6 +5761,7 @@ impl FreminalGui {
             prev_chrome_tab_snapshot: chrome_damage::ChromeTabSnapshot::default(),
             chrome_snapshot_spare: chrome_damage::ChromeTabSnapshot::default(),
             prev_window_focused: false,
+            attention_focus: super::frame_drain::AttentionFocusTracker::new(),
             chrome_frames_rendered: 0,
             pending_terminal_requested_delay: None,
             follow_up: FollowUpFrame::default(),
@@ -5692,7 +5789,7 @@ impl FreminalGui {
         ctx: &egui::Context,
         handle: &freminal_windowing::WindowHandle<'_>,
         inner_size: (u32, u32),
-        os_dark_mode: bool,
+        os_color_scheme: ColorScheme,
         repaint_handle: Arc<std::sync::OnceLock<(freminal_windowing::RepaintProxy, WindowId)>>,
         window_post: Arc<Mutex<WindowPostRenderer>>,
     ) {
@@ -5704,7 +5801,7 @@ impl FreminalGui {
                 ctx,
                 handle,
                 inner_size,
-                os_dark_mode,
+                os_color_scheme,
                 repaint_handle,
                 window_post,
             );
@@ -5732,7 +5829,7 @@ impl FreminalGui {
             ctx,
             Some(handle.event_loop_proxy()),
             inner_size,
-            os_dark_mode,
+            os_color_scheme,
             Some((repaint_handle, window_post)),
         );
 
@@ -5998,7 +6095,7 @@ fn shader_hot_reload_poll_delay(
 mod tests {
     use super::{
         SHADER_HOT_RELOAD_RETRY_POLL, SettingsOwnerCloseDecision, WindowShaderState,
-        cursor_blink_wants_repaint, cursor_wants_blink_wake, os_prefers_dark,
+        cursor_blink_wants_repaint, cursor_wants_blink_wake, os_color_scheme,
         pointer_forces_full_present, settings_owner_close_decision, shader_hot_reload_poll_delay,
     };
     use super::{ShaderHandOff, hand_shader_to_window};
@@ -6011,6 +6108,7 @@ mod tests {
     };
     use crate::gui::test_support::gui_with_windows;
     use freminal_common::args::Args;
+    use freminal_common::buffer_states::modes::theme::ColorScheme;
     use freminal_common::config::{Config, UnfocusedCursorStyle};
     use freminal_common::cursor::CursorVisualStyle;
     use freminal_terminal_emulator::io::PaneProgram;
@@ -6075,24 +6173,24 @@ mod tests {
         run_pass(&ctx, Some(egui::Theme::Light), true);
         // The palette wrote `dark_mode = true`; the OS still says light.
         assert!(ctx.global_style().visuals.dark_mode);
-        assert!(!os_prefers_dark(&ctx));
+        assert_eq!(os_color_scheme(&ctx), ColorScheme::Light);
 
         // Stable across frames even though the palette keeps writing dark.
         run_pass(&ctx, Some(egui::Theme::Light), true);
-        assert!(!os_prefers_dark(&ctx));
+        assert_eq!(os_color_scheme(&ctx), ColorScheme::Light);
     }
 
     #[test]
     fn os_theme_change_registers() {
         let ctx = egui::Context::default();
         run_pass(&ctx, Some(egui::Theme::Dark), false);
-        assert!(os_prefers_dark(&ctx));
+        assert_eq!(os_color_scheme(&ctx), ColorScheme::Dark);
 
         run_pass(&ctx, Some(egui::Theme::Light), false);
-        assert!(!os_prefers_dark(&ctx));
+        assert_eq!(os_color_scheme(&ctx), ColorScheme::Light);
 
         run_pass(&ctx, Some(egui::Theme::Dark), false);
-        assert!(os_prefers_dark(&ctx));
+        assert_eq!(os_color_scheme(&ctx), ColorScheme::Dark);
     }
 
     fn shader_config(
@@ -7082,6 +7180,7 @@ mod tab_label_damage_tests {
     use super::{ChromeSignalInputs, stage_chrome_signals};
     use crate::gui::chrome_damage::{self, ChromeLayoutSample, TabBarSample, TabBellDot};
     use crate::gui::frame_damage::compose_with_chrome_damage;
+    use crate::gui::program_status_watch::refresh_program_status;
     use crate::gui::test_support::gui_with_windows;
     use crate::gui::window::PerWindowState;
     use freminal_common::config::{Config, TabTitlePolicy};
@@ -7110,12 +7209,16 @@ mod tab_label_damage_tests {
         }
     }
 
-    fn sample(win: &PerWindowState) -> TabBarSample {
+    /// What the tab bar would show now, after a frame's refresh of the
+    /// program-status records.
+    fn sample(win: &mut PerWindowState) -> TabBarSample {
+        let look = refresh_program_status(&mut win.tabs);
         TabBarSample::sample(
             &win.tabs,
             TabTitlePolicy::Prefix,
             SEPARATOR,
             chrome_damage::PasswordIndicator::Enabled,
+            &look,
         )
     }
 
@@ -7245,12 +7348,14 @@ mod tab_label_damage_tests {
         win: &mut PerWindowState,
         pane_layout: &[(crate::gui::panes::PaneId, egui::Rect)],
     ) {
+        let look = refresh_program_status(&mut win.tabs);
         let mut snapshot = win.take_chrome_snapshot_buffers();
         snapshot.tab_bar.refill(
             &win.tabs,
             TabTitlePolicy::Prefix,
             SEPARATOR,
             chrome_damage::PasswordIndicator::Enabled,
+            &look,
         );
         snapshot.layout.refill(
             None,
@@ -7332,10 +7437,10 @@ mod tab_label_damage_tests {
         stage_frame_as_drawn(&mut win);
 
         // Frame N: the bar draws "T0", then the drain applies OSC 0/2 "T1".
-        let drawn = sample(&win);
+        let drawn = sample(&mut win);
         set_title(&mut win, 0, "T1");
         assert_ne!(
-            sample(&win),
+            sample(&mut win),
             drawn,
             "the drain changed what the bar shows, so a follow-up frame is owed"
         );
@@ -7351,8 +7456,12 @@ mod tab_label_damage_tests {
         );
 
         // Frame N+1: the bar draws "T1"; no further drain change.
-        let drawn = sample(&win);
-        assert_eq!(sample(&win), drawn, "no follow-up is owed once it is drawn");
+        let drawn = sample(&mut win);
+        assert_eq!(
+            sample(&mut win),
+            drawn,
+            "no follow-up is owed once it is drawn"
+        );
         let signals = stage_frame(&mut win, drawn);
         assert!(signals.tab_title_changed, "the first frame drawing \"T1\"");
         let chrome = chrome_damage::decide_chrome_damage(&signals, false, false);
@@ -7383,7 +7492,7 @@ mod tab_label_damage_tests {
 
         // Frame N: the bar draws no dot on background tab 1, then its bell
         // rings in the drain.
-        let drawn = sample(&win);
+        let drawn = sample(&mut win);
         if let Some(pane) = win
             .tabs
             .iter_mut()
@@ -7392,7 +7501,7 @@ mod tab_label_damage_tests {
         {
             pane.bell_active = true;
         }
-        let after_drain = sample(&win);
+        let after_drain = sample(&mut win);
         assert_ne!(after_drain, drawn, "a follow-up frame is owed");
         assert_eq!(after_drain.tab_badges[1].bell_dot, TabBellDot::Shown);
         assert!(!stage_frame(&mut win, drawn).tab_title_changed);
@@ -7419,7 +7528,7 @@ mod tab_label_damage_tests {
     #[test]
     fn a_layout_only_change_presents_the_whole_frame_once() {
         let mut win = window(1);
-        let drawn = sample(&win);
+        let drawn = sample(&mut win);
         stage_frame_laid_out(&mut win, drawn.clone(), laid_out(28.0));
 
         // The frame the bar moved: nothing else changed.
@@ -7452,7 +7561,7 @@ mod tab_label_damage_tests {
         stage_frame_as_drawn(&mut win);
 
         // Frame N: the bar draws no lock, then the PTY thread drops echo.
-        let drawn = sample(&win);
+        let drawn = sample(&mut win);
         let pane = win
             .tabs
             .active_tab()
@@ -7460,7 +7569,7 @@ mod tab_label_damage_tests {
             .expect("the active tab has a pane");
         pane.echo_off
             .store(true, std::sync::atomic::Ordering::Relaxed);
-        assert_ne!(sample(&win), drawn, "a follow-up frame is owed");
+        assert_ne!(sample(&mut win), drawn, "a follow-up frame is owed");
         assert!(!stage_frame(&mut win, drawn).tab_title_changed);
 
         // Frame N+1 draws the lock and presents it.
@@ -7491,7 +7600,7 @@ mod tab_label_damage_tests {
             pane.bell_active = true;
         }
         assert!(
-            sample(&win)
+            sample(&mut win)
                 .tab_badges
                 .iter()
                 .all(|badges| badges.bell_dot == TabBellDot::Hidden)
@@ -7528,6 +7637,7 @@ mod popup_and_geometry_damage_tests {
     };
     use crate::gui::frame_damage::compose_with_chrome_damage;
     use crate::gui::panes::PaneId;
+    use crate::gui::program_status_watch::refresh_program_status;
     use crate::gui::test_support::gui_with_windows;
     use crate::gui::view_state::ViewState;
     use crate::gui::window::PerWindowState;
@@ -7586,6 +7696,7 @@ mod popup_and_geometry_damage_tests {
             },
             &gui.toasts,
         );
+        let look = refresh_program_status(&mut win.tabs);
         let (snapshot, signals) = stage_chrome_signals(
             win,
             TabBarSample::sample(
@@ -7593,6 +7704,7 @@ mod popup_and_geometry_damage_tests {
                 TabTitlePolicy::Prefix,
                 ": ",
                 chrome_damage::PasswordIndicator::Enabled,
+                &look,
             ),
             ChromeLayoutSample::of(None, rect((0.0, 0.0), (800.0, 600.0)), &frame.layout),
             &frame.layout,
@@ -7984,6 +8096,7 @@ mod chrome_snapshot_shortcut_tests {
         PasswordIndicator, RecordingDot, TabBarDragState, TabBarPopup, TabBarSample, TabBarTooltip,
     };
     use crate::gui::panes::{PaneId, PaneIdGenerator};
+    use crate::gui::program_status_watch::refresh_program_status;
     use crate::gui::test_support::gui_with_windows;
     use crate::gui::window::PerWindowState;
     use freminal_common::config::{Config, TabTitlePolicy};
@@ -8063,6 +8176,7 @@ mod chrome_snapshot_shortcut_tests {
 
         /// One frame, as `update()` stages it, next to the reference.
         fn frame(&mut self) -> Run {
+            let look = refresh_program_status(&mut self.win.tabs);
             let ctx = egui::Context::default();
             let active = self.win.tabs.active_tab().active_pane;
             let (_decided, observed) = stage_frame_damage(
@@ -8098,7 +8212,13 @@ mod chrome_snapshot_shortcut_tests {
 
             let (_snapshot, reference) = stage_chrome_signals(
                 &self.win,
-                TabBarSample::sample(&self.win.tabs, self.policy, &self.separator, self.indicator),
+                TabBarSample::sample(
+                    &self.win.tabs,
+                    self.policy,
+                    &self.separator,
+                    self.indicator,
+                    &look,
+                ),
                 ChromeLayoutSample::of(
                     self.win.published.chrome_head_rects(),
                     self.central,
@@ -8112,7 +8232,7 @@ mod chrome_snapshot_shortcut_tests {
 
             let start =
                 self.win
-                    .begin_chrome_snapshot(self.policy, &self.separator, self.indicator);
+                    .begin_chrome_snapshot(self.policy, &self.separator, self.indicator, &look);
             let staging = if matches!(start, ChromeSnapshotStart::TabBarUnchanged)
                 && chrome_snapshot_unchanged(
                     &self.win,
@@ -8710,7 +8830,8 @@ mod held_pane_pointer_tests {
     fn motion_is_reported_to_a_running_pane() {
         let sent = motion_over_pane(PaneLife::Running);
         assert!(
-            sent.iter().any(|e| matches!(e, InputEvent::Key(_))),
+            sent.iter()
+                .any(|e| matches!(e, InputEvent::PointerInput(_))),
             "the motion is reported: {sent:?}"
         );
     }
@@ -8873,7 +8994,7 @@ mod mouse_leave_tests {
             let bytes = |rx: &Receiver<InputEvent>| {
                 rx.try_iter()
                     .map(|event| match event {
-                        InputEvent::Key(bytes) => bytes,
+                        InputEvent::PointerInput(bytes) => bytes,
                         other => panic!("expected only mouse reports, got {other:?}"),
                     })
                     .collect::<Vec<_>>()
@@ -9186,7 +9307,7 @@ mod press_origin_tests {
     fn mouse_reports(sent: &[InputEvent]) -> Vec<&[u8]> {
         sent.iter()
             .map(|event| match event {
-                InputEvent::Key(bytes) => bytes.as_slice(),
+                InputEvent::PointerInput(bytes) => bytes.as_slice(),
                 other => panic!("expected only mouse reports, got {other:?}"),
             })
             .collect()
@@ -9291,6 +9412,7 @@ mod frameless_pass_tests {
     use crate::gui::osc99::WindowMinimized;
     use crate::gui::pane_visibility::{self, PaneVisibility};
     use crate::gui::panes::{PaneId, PaneLife};
+    use crate::gui::program_status_watch::refresh_program_status;
     use crate::gui::pty::CommandFinishedEvent;
     use crate::gui::test_support::{
         RecordingSink, WindowCommandFeed, feed_command_events, feed_window_commands,
@@ -9830,6 +9952,155 @@ mod frameless_pass_tests {
         assert_eq!(system, []);
     }
 
+    /// A `blocked` program-status record from `cargo`.
+    fn blocked_record() -> freminal_terminal_emulator::snapshot::ProgramStatusEntry {
+        use freminal_common::buffer_states::program_status::{
+            ProgramStatusApp, Progress, ReportedState,
+        };
+        let mut record = crate::gui::test_support::status_entry(
+            ReportedState::Blocked {
+                kind: None,
+                progress: Progress::Indeterminate,
+            },
+            1,
+        );
+        record.app = ProgramStatusApp::parse(b"cargo");
+        record
+    }
+
+    /// An app with `tab_counts` tabs whose notifications are enabled at their
+    /// default routing, and the ids of the panes of window 1.
+    fn program_status_app(tab_counts: &[u64]) -> (FreminalGui, Vec<PaneId>) {
+        let config = Config {
+            notifications: NotificationsConfig {
+                enabled: true,
+                ..NotificationsConfig::default()
+            },
+            ..Config::default()
+        };
+        let (mut gui, mut panes) = gui_with_windows(&config, tab_counts);
+        let ids = panes.remove(0).into_iter().map(|(id, _rx)| id).collect();
+        let Some(win) = gui.windows.get_mut(&window_id(WINDOW)) else {
+            panic!("window {WINDOW} exists");
+        };
+        win.prev_window_focused = true;
+        // The last frame's attention commands saw it focused too.
+        win.attention_focus.step(
+            WindowFocus::Focused,
+            crate::gui::program_status_watch::ProgramStatusAttentionRequest::NotNeeded,
+        );
+        (gui, ids)
+    }
+
+    #[test]
+    fn a_frameless_pass_withdraws_the_hint_it_raised_when_focus_returns() {
+        let (mut gui, ids) = program_status_app(&[1]);
+        crate::gui::test_support::publish_program_status(
+            pane_mut(&mut gui, window_id(WINDOW), ids[0]),
+            vec![blocked_record()],
+        );
+        let host = RecordingSink::default();
+        let unfocused = WindowGeometry {
+            focus: WindowFocusState::Unfocused,
+            ..WindowGeometry::default()
+        };
+
+        pass_recording_notifications(&mut gui, Some(unfocused), &host);
+
+        assert_eq!(
+            host.attention_requests(),
+            vec![(window_id(WINDOW), egui::UserAttentionType::Informational)]
+        );
+        let Some(win) = gui.windows.get(&window_id(WINDOW)) else {
+            panic!("window {WINDOW} exists");
+        };
+        assert_eq!(
+            win.attention_focus.last(),
+            WindowFocus::Unfocused,
+            "the loss the pass saw is recorded"
+        );
+
+        let focused = WindowGeometry {
+            focus: WindowFocusState::Focused,
+            ..WindowGeometry::default()
+        };
+        pass_recording_notifications(&mut gui, Some(focused), &host);
+
+        assert_eq!(
+            host.attention_requests(),
+            vec![
+                (window_id(WINDOW), egui::UserAttentionType::Informational),
+                (window_id(WINDOW), egui::UserAttentionType::Reset),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_withheld_window_notifies_and_asks_for_attention_about_a_blocked_program() {
+        let (mut gui, ids) = program_status_app(&[1]);
+        crate::gui::test_support::publish_program_status(
+            pane_mut(&mut gui, window_id(WINDOW), ids[0]),
+            vec![blocked_record()],
+        );
+        let unfocused = WindowGeometry {
+            focus: WindowFocusState::Unfocused,
+            ..WindowGeometry::default()
+        };
+        let host = RecordingSink::default();
+
+        let system = pass_recording_notifications(&mut gui, Some(unfocused), &host);
+
+        assert_eq!(system.len(), 1);
+        assert_eq!(system[0].summary, "cargo: waiting for you");
+        assert_eq!(system[0].body, "In tab 1, pane 1");
+        assert_eq!(
+            host.attention_requests(),
+            vec![(window_id(WINDOW), egui::UserAttentionType::Informational)]
+        );
+    }
+
+    #[test]
+    fn a_background_tab_of_a_focused_window_toasts_without_asking_for_attention() {
+        // The fixture leaves the last tab added active, so the first tab's pane
+        // is the one in the background.
+        let (mut gui, ids) = program_status_app(&[2]);
+        crate::gui::test_support::publish_program_status(
+            pane_mut(&mut gui, window_id(WINDOW), ids[0]),
+            vec![blocked_record()],
+        );
+        let focused = WindowGeometry {
+            focus: WindowFocusState::Focused,
+            ..WindowGeometry::default()
+        };
+        let host = RecordingSink::default();
+
+        let system = pass_recording_notifications(&mut gui, Some(focused), &host);
+
+        assert_eq!(system, []);
+        assert_eq!(toast_count(&gui), 1);
+        assert_eq!(host.attention_requests(), vec![]);
+    }
+
+    #[test]
+    fn the_focused_pane_of_a_focused_window_is_left_alone() {
+        let (mut gui, ids) = program_status_app(&[1]);
+        crate::gui::test_support::publish_program_status(
+            pane_mut(&mut gui, window_id(WINDOW), ids[0]),
+            vec![blocked_record()],
+        );
+        let focused = WindowGeometry {
+            focus: WindowFocusState::Focused,
+            ..WindowGeometry::default()
+        };
+        let host = RecordingSink::default();
+
+        let system = pass_recording_notifications(&mut gui, Some(focused), &host);
+
+        assert_eq!(system, []);
+        assert_eq!(toast_count(&gui), 0);
+        assert_eq!(host.attention_requests(), vec![]);
+    }
+
     #[test]
     fn the_settings_window_has_nothing_to_do_when_its_frame_is_withheld() {
         let (mut gui, input_rx, feed) = one_pane(&Config::default());
@@ -9926,11 +10197,13 @@ mod frameless_pass_tests {
         let Some(win) = gui.windows.get_mut(&window_id(WINDOW)) else {
             panic!("window {WINDOW} exists");
         };
+        let look = refresh_program_status(&mut win.tabs);
         win.prev_chrome_tab_snapshot.tab_bar = TabBarSample::sample(
             &win.tabs,
             policy,
             &separator,
             crate::gui::chrome_damage::PasswordIndicator::Enabled,
+            &look,
         );
     }
 

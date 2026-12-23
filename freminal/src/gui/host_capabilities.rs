@@ -11,7 +11,8 @@
 //! they change. Later facets are added here.
 
 use freminal_common::config::{
-    Config, FileTransferPassword, KittyFileTransferPolicy, NotificationRouting, NotificationsConfig,
+    Config, FileTransferPassword, KittyFileTransferPolicy, KittyFileTransmissionPolicy,
+    NotificationRouting, NotificationsConfig,
 };
 use freminal_common::host_capabilities::{
     ClipboardMimeSupport, ClipboardRead, CommandEndModeReset, FileTransferPolicy, HostCapabilities,
@@ -155,13 +156,15 @@ fn osc99_support(config: &Config, daemon: LinuxDaemon) -> Osc99Support {
 }
 
 /// The kitty file-transmission facet of [`host_capabilities`]:
-/// [`KittyFileTransmission::Allowed`] only when `[security]
-/// allow_kitty_file_transfer` is on.
+/// `[security] allow_kitty_file_transfer` maps `"allow"` to
+/// [`KittyFileTransmission::Allowed`], `"ask"` to
+/// [`KittyFileTransmission::Ask`] and `"deny"` to
+/// [`KittyFileTransmission::Refused`].
 const fn kitty_file_transmission(config: &Config) -> KittyFileTransmission {
-    if config.security.allow_kitty_file_transfer {
-        KittyFileTransmission::Allowed
-    } else {
-        KittyFileTransmission::Refused
+    match config.security.allow_kitty_file_transfer {
+        KittyFileTransmissionPolicy::Allow => KittyFileTransmission::Allowed,
+        KittyFileTransmissionPolicy::Ask => KittyFileTransmission::Ask,
+        KittyFileTransmissionPolicy::Deny => KittyFileTransmission::Refused,
     }
 }
 
@@ -231,7 +234,10 @@ pub(super) const fn plain_notifications_may_use_system_leg(
             config.enabled
                 && (routing_has_system_leg(config.routing_osc_text)
                     || routing_has_system_leg(config.routing_command_finished)
-                    || routing_has_system_leg(config.routing_error))
+                    || routing_has_system_leg(config.routing_error)
+                    || routing_has_system_leg(config.routing_program_blocked)
+                    || routing_has_system_leg(config.routing_program_done)
+                    || routing_has_system_leg(config.routing_program_error))
         }
         PlainNotifyEntry::SettingsTest => routing_has_system_leg(config.routing_osc_text),
     }
@@ -968,11 +974,13 @@ mod tests {
     /// The capabilities a default config resolves to, with `osc99` replaced.
     ///
     /// Not `HostCapabilities::default()`: that is the conservative answer, and
-    /// the config default turns the command-end mode reset on.
+    /// the config default turns the command-end mode reset on and asks before
+    /// file-backed image transmission.
     fn default_config_capabilities_with(osc99: Osc99Support) -> HostCapabilities {
         HostCapabilities {
             osc99,
             command_end_mode_reset: CommandEndModeReset::Enabled,
+            kitty_file_transmission: KittyFileTransmission::Ask,
             kitty_clipboard: KittyClipboardSupport {
                 read_policy: KittyClipboardReadPolicy::Ask,
                 ..KittyClipboardSupport::default()
@@ -1020,8 +1028,8 @@ mod tests {
     #[test]
     fn host_capabilities_default_config_is_unsupported() {
         // `notifications.enabled` defaults to false (opt-in); the command-end
-        // mode reset defaults to on, so it is the one capability that differs
-        // from the conservative `HostCapabilities::default()`.
+        // mode reset defaults to on and file media default to "ask", so those
+        // differ from the conservative `HostCapabilities::default()`.
         assert_eq!(
             host_capabilities(&Config::default(), LinuxDaemon::assumed()),
             default_config_capabilities_with(Osc99Support::Unsupported)
@@ -1029,10 +1037,10 @@ mod tests {
     }
 
     #[test]
-    fn kitty_file_transmission_is_refused_by_default() {
+    fn kitty_file_transmission_asks_by_default() {
         assert_eq!(
             host_capabilities(&Config::default(), LinuxDaemon::assumed()).kitty_file_transmission,
-            KittyFileTransmission::Refused
+            KittyFileTransmission::Ask
         );
     }
 
@@ -1040,18 +1048,24 @@ mod tests {
     fn kitty_file_transmission_follows_the_security_toggle_both_ways() {
         for daemon in all_daemons() {
             let mut config = Config::default();
-            config.security.allow_kitty_file_transfer = true;
-            assert_eq!(
-                host_capabilities(&config, daemon).kitty_file_transmission,
-                KittyFileTransmission::Allowed,
-                "{daemon:?}"
-            );
-            config.security.allow_kitty_file_transfer = false;
-            assert_eq!(
-                host_capabilities(&config, daemon).kitty_file_transmission,
-                KittyFileTransmission::Refused,
-                "{daemon:?}"
-            );
+            for (policy, expected) in [
+                (
+                    KittyFileTransmissionPolicy::Allow,
+                    KittyFileTransmission::Allowed,
+                ),
+                (KittyFileTransmissionPolicy::Ask, KittyFileTransmission::Ask),
+                (
+                    KittyFileTransmissionPolicy::Deny,
+                    KittyFileTransmission::Refused,
+                ),
+            ] {
+                config.security.allow_kitty_file_transfer = policy;
+                assert_eq!(
+                    host_capabilities(&config, daemon).kitty_file_transmission,
+                    expected,
+                    "{daemon:?} {policy:?}"
+                );
+            }
         }
     }
 
@@ -1059,7 +1073,7 @@ mod tests {
     fn kitty_file_transmission_is_independent_of_the_notification_switches() {
         for routing in ALL_ROUTINGS {
             let mut config = config_with(routing);
-            config.security.allow_kitty_file_transfer = true;
+            config.security.allow_kitty_file_transfer = KittyFileTransmissionPolicy::Allow;
             assert_eq!(
                 host_capabilities(&config, LinuxDaemon::assumed()).kitty_file_transmission,
                 KittyFileTransmission::Allowed
@@ -1076,7 +1090,7 @@ mod tests {
         // `apply_new_config` rebroadcasts exactly when the resolved value
         // differs, so the toggle must change it.
         let mut on = Config::default();
-        on.security.allow_kitty_file_transfer = true;
+        on.security.allow_kitty_file_transfer = KittyFileTransmissionPolicy::Allow;
         let daemon = LinuxDaemon::assumed();
         assert_ne!(
             host_capabilities(&on, daemon),
@@ -1120,7 +1134,7 @@ mod tests {
             let caps = host_capabilities(&config, LinuxDaemon::assumed());
             assert_eq!(caps.osc99, Osc99Support::Unsupported);
             assert_eq!(caps.clipboard_read, ClipboardRead::Allowed);
-            assert_eq!(caps.kitty_file_transmission, KittyFileTransmission::Refused);
+            assert_eq!(caps.kitty_file_transmission, KittyFileTransmission::Ask);
         }
     }
 
@@ -1173,7 +1187,7 @@ mod tests {
         for routing in ALL_ROUTINGS {
             let mut config = config_with(routing);
             config.security.allow_clipboard_read = true;
-            config.security.allow_kitty_file_transfer = true;
+            config.security.allow_kitty_file_transfer = KittyFileTransmissionPolicy::Allow;
             config.shell_integration.reset_input_modes_on_command_end = false;
             let caps = host_capabilities(&config, LinuxDaemon::assumed());
             assert_eq!(caps.command_end_mode_reset, CommandEndModeReset::Disabled);
@@ -2014,7 +2028,42 @@ mod tests {
             routing_osc_text: NotificationRouting::Toast,
             routing_command_finished: NotificationRouting::Toast,
             routing_error: NotificationRouting::Toast,
+            routing_program_blocked: NotificationRouting::Toast,
+            routing_program_done: NotificationRouting::Toast,
+            routing_program_error: NotificationRouting::Toast,
             ..NotificationsConfig::default()
+        }
+    }
+
+    #[test]
+    fn a_program_status_routing_alone_starts_the_service_when_enabled() {
+        type Setter = fn(&mut NotificationsConfig, NotificationRouting);
+        let setters: [Setter; 3] = [
+            |config, routing| config.routing_program_blocked = routing,
+            |config, routing| config.routing_program_done = routing,
+            |config, routing| config.routing_program_error = routing,
+        ];
+        for set in setters {
+            let mut config = all_toast_config();
+            assert!(!notification_service_wanted(&config));
+            set(&mut config.notifications, NotificationRouting::System);
+            assert!(plain_notifications_may_use_system_leg(
+                &config.notifications,
+                PlainNotifyEntry::Routed
+            ));
+            assert!(notification_service_wanted(&config));
+            // The test button's sample is OSC text and reads none of them.
+            assert!(!plain_notifications_may_use_system_leg(
+                &config.notifications,
+                PlainNotifyEntry::SettingsTest
+            ));
+
+            config.notifications.enabled = false;
+            assert!(!plain_notifications_may_use_system_leg(
+                &config.notifications,
+                PlainNotifyEntry::Routed
+            ));
+            assert!(!notification_service_wanted(&config));
         }
     }
 
@@ -2026,12 +2075,15 @@ mod tests {
         ));
         for routing in ALL_ROUTINGS {
             let expected = routing_has_system_leg(routing);
-            for category in 0..3 {
+            for category in 0..6 {
                 let mut config = toast_only_notifications();
                 match category {
                     0 => config.routing_osc_text = routing,
                     1 => config.routing_command_finished = routing,
-                    _ => config.routing_error = routing,
+                    2 => config.routing_error = routing,
+                    3 => config.routing_program_blocked = routing,
+                    4 => config.routing_program_done = routing,
+                    _ => config.routing_program_error = routing,
                 }
                 assert_eq!(
                     plain_notifications_may_use_system_leg(&config, PlainNotifyEntry::Routed),
@@ -2392,7 +2444,7 @@ mod tests {
         let mut osc_99_off = on.clone();
         osc_99_off.notifications.osc_99 = false;
         let mut file_transfer = on.clone();
-        file_transfer.security.allow_kitty_file_transfer = true;
+        file_transfer.security.allow_kitty_file_transfer = KittyFileTransmissionPolicy::Allow;
         for changed in [master_off, osc_99_off, file_transfer] {
             assert_eq!(
                 config_change(&on, &changed, daemon),
@@ -2493,10 +2545,10 @@ mod tests {
         ask_only.security.kitty_file_transfer = KittyFileTransferPolicy::Ask;
         let caps = host_capabilities(&ask_only, daemon);
         assert_eq!(caps.file_transfer, FileTransferPolicy::Ask);
-        assert_eq!(caps.kitty_file_transmission, KittyFileTransmission::Refused);
+        assert_eq!(caps.kitty_file_transmission, KittyFileTransmission::Ask);
 
         let mut media_only = Config::default();
-        media_only.security.allow_kitty_file_transfer = true;
+        media_only.security.allow_kitty_file_transfer = KittyFileTransmissionPolicy::Allow;
         let caps = host_capabilities(&media_only, daemon);
         assert_eq!(caps.file_transfer, FileTransferPolicy::Refused);
         assert_eq!(caps.kitty_file_transmission, KittyFileTransmission::Allowed);

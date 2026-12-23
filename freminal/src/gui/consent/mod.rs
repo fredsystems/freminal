@@ -29,6 +29,7 @@
 
 mod arming;
 mod broadcast;
+mod claim;
 mod close;
 mod outcome;
 mod paste;
@@ -186,6 +187,14 @@ impl ConsentRequest {
         match self {
             Self::Broadcast(_) | Self::Close(_) | Self::Paste(_) => "Cancel",
             Self::Protocol(_) => protocol::CANCEL_LABEL,
+        }
+    }
+
+    /// The hover text of the cancel button, when the prompt has one.
+    const fn cancel_hover(&self) -> Option<&'static str> {
+        match self {
+            Self::Broadcast(_) | Self::Close(_) | Self::Paste(_) => None,
+            Self::Protocol(prompt) => prompt.cancel_hover(),
         }
     }
 
@@ -632,7 +641,11 @@ impl ConsentQueue {
                 head.request.body(ui);
                 ui.add_space(gap);
                 ui.horizontal(|ui| {
-                    if ui.button(cancel_label).clicked() {
+                    let mut cancel = ui.button(cancel_label);
+                    if let Some(hover) = head.request.cancel_hover() {
+                        cancel = cancel.on_hover_text(hover);
+                    }
+                    if cancel.clicked() {
                         button = Some(Decision::Cancel);
                     }
                     let confirm = egui::Button::new(confirm_label);
@@ -1283,6 +1296,24 @@ mod tests {
         std::sync::Arc<crossbeam_channel::Sender<freminal_terminal_emulator::io::InputEvent>>,
         crossbeam_channel::Receiver<freminal_terminal_emulator::io::InputEvent>,
     ) {
+        protocol_prompt_asking(
+            origin,
+            session,
+            id,
+            freminal_common::buffer_states::consent::ConsentProtocol::file_send(),
+        )
+    }
+
+    fn protocol_prompt_asking(
+        origin: ConsentOrigin,
+        session: freminal_common::buffer_states::consent::SessionChoice,
+        id: u64,
+        protocol: freminal_common::buffer_states::consent::ConsentProtocol,
+    ) -> (
+        ProtocolPrompt,
+        std::sync::Arc<crossbeam_channel::Sender<freminal_terminal_emulator::io::InputEvent>>,
+        crossbeam_channel::Receiver<freminal_terminal_emulator::io::InputEvent>,
+    ) {
         use freminal_common::buffer_states::consent::ClaimedText;
         let (tx, rx) = crossbeam_channel::unbounded();
         let tx = std::sync::Arc::new(tx);
@@ -1290,7 +1321,7 @@ mod tests {
             origin,
             reply: ReplyPath::new(&tx),
             id: ConsentId::new(id),
-            protocol: freminal_common::buffer_states::consent::ConsentProtocol::file_send(),
+            protocol,
             session,
         };
         let prompt = ProtocolPrompt::new(
@@ -1656,6 +1687,61 @@ mod tests {
         assert!(
             !without_text.contains("Allow for this session"),
             "{without_text}"
+        );
+    }
+
+    /// A prompt asking to read an image file, offering the session choice.
+    fn image_file_prompt() -> (
+        ProtocolPrompt,
+        std::sync::Arc<crossbeam_channel::Sender<freminal_terminal_emulator::io::InputEvent>>,
+        crossbeam_channel::Receiver<freminal_terminal_emulator::io::InputEvent>,
+    ) {
+        use freminal_common::buffer_states::consent::{ConsentProtocol, ImageFileMedium};
+        protocol_prompt_asking(
+            ConsentOrigin::first_for_test(),
+            offered(),
+            1,
+            ConsentProtocol::image_file(ImageFileMedium::File, "/a.png"),
+        )
+    }
+
+    #[test]
+    fn an_image_file_prompt_draws_pane_wording_and_other_prompts_keep_session() {
+        let (image, _tx1, _rx1) = image_file_prompt();
+        let mut queue = ConsentQueue::default();
+        queue.open_protocol(image);
+        let text = drawn_text(&mut queue);
+        assert!(text.contains("Image File Request"), "{text}");
+        assert!(text.contains("Allow for this pane"), "{text}");
+        assert!(!text.contains("Allow for this session"), "{text}");
+        assert!(text.contains("Deny"), "{text}");
+
+        let (other, _tx2, _rx2) = protocol_prompt(offered(), 2);
+        let mut other_queue = ConsentQueue::default();
+        other_queue.open_protocol(other);
+        let other_text = drawn_text(&mut other_queue);
+        assert!(
+            other_text.contains("Allow for this session"),
+            "{other_text}"
+        );
+        assert!(!other_text.contains("Allow for this pane"), "{other_text}");
+    }
+
+    #[test]
+    fn plain_enter_does_nothing_to_an_image_file_prompt_and_escape_denies() {
+        let (prompt, _tx, _rx) = image_file_prompt();
+        let mut queue = ConsentQueue::default();
+        queue.open_protocol(prompt.clone());
+
+        let ctx = egui::Context::default();
+        assert_eq!(
+            frame(&mut queue, &ctx, vec![key(egui::Key::Enter)]),
+            ConsentOutcome::Idle
+        );
+        assert!(queue.is_open());
+        assert_eq!(
+            frame(&mut queue, &ctx, vec![key(egui::Key::Escape)]),
+            ConsentOutcome::Cancelled(ConsentRequest::Protocol(prompt))
         );
     }
 

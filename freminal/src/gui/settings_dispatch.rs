@@ -218,10 +218,10 @@ impl FreminalGui {
 
         // Apply theme change to all windows.
         for win in with_current(self.windows.values_mut(), current.as_deref_mut()) {
-            if new_cfg.theme.active_slug(win.os_dark_mode)
-                != self.config.theme.active_slug(win.os_dark_mode)
+            if new_cfg.theme.active_slug(win.os_color_scheme)
+                != self.config.theme.active_slug(win.os_color_scheme)
                 && let Some(theme) =
-                    freminal_common::themes::by_slug(new_cfg.theme.active_slug(win.os_dark_mode))
+                    freminal_common::themes::by_slug(new_cfg.theme.active_slug(win.os_color_scheme))
             {
                 for tab in &win.tabs {
                     match tab.pane_tree.iter_panes() {
@@ -374,7 +374,7 @@ impl FreminalGui {
         // when a config changes without going through that flow at all --
         // e.g. "Reload Config", which also calls this function.
         self.applied_preview =
-            VisualPreview::from_config(&self.config, self.settings_modal.os_dark_mode());
+            VisualPreview::from_config(&self.config, self.settings_modal.os_color_scheme());
 
         // Discard any pending font-preview debounce stash and re-baseline it
         // to the just-committed font. `font_manager`
@@ -1403,6 +1403,7 @@ impl FreminalGui {
 mod tests {
     use std::cell::RefCell;
 
+    use freminal_common::buffer_states::modes::theme::ColorScheme;
     use freminal_common::buffer_states::osc99_notification::{
         Notification99Data, NotificationOccasion, NotificationUrgency, Osc99ActivationFocus,
         Osc99ActivationReporting, Osc99CloseReporting, Osc99Expiry, Osc99Sound,
@@ -1633,7 +1634,7 @@ mod tests {
 
     use crate::gui::host_capabilities::host_capabilities;
     use crate::gui::test_support::gui_with_windows;
-    use freminal_common::config::Config;
+    use freminal_common::config::{Config, KittyFileTransmissionPolicy};
     use freminal_common::host_capabilities::HostCapabilities;
     use freminal_terminal_emulator::io::InputEvent;
     use freminal_windowing::WindowId;
@@ -1643,7 +1644,7 @@ mod tests {
     /// notification service is never wanted, and never started, here).
     fn file_transfer_allowed() -> Config {
         let mut config = Config::default();
-        config.security.allow_kitty_file_transfer = true;
+        config.security.allow_kitty_file_transfer = KittyFileTransmissionPolicy::Allow;
         config
     }
 
@@ -1675,8 +1676,9 @@ mod tests {
 
         gui.apply_config_state(new, None);
 
-        assert!(
+        assert_eq!(
             gui.config.security.allow_kitty_file_transfer,
+            KittyFileTransmissionPolicy::Allow,
             "the new config is the one in effect"
         );
         for (pane, rx) in windows.iter().flatten() {
@@ -1806,7 +1808,7 @@ mod tests {
         gui.toggle_menu_bar();
 
         let mut modal = SettingsModal::new(None);
-        modal.open(&gui.config, Vec::new(), false);
+        modal.open(&gui.config, Vec::new(), ColorScheme::Light);
         assert!(
             !modal.applied_config().ui.hide_menu_bar,
             "the draft, which Apply saves, carries the configured value"

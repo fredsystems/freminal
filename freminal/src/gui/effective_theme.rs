@@ -25,9 +25,8 @@ pub(super) struct EffectiveTheme {
 impl EffectiveTheme {
     /// Resolve `theme` under the operating system's `os_preference`.
     pub(super) fn resolve(theme: &ThemeConfig, os_preference: ColorScheme) -> Self {
-        let os_is_dark = os_preference == ColorScheme::Dark;
         Self {
-            palette: themes::by_slug(theme.active_slug(os_is_dark))
+            palette: themes::by_slug(theme.active_slug(os_preference))
                 .unwrap_or(&themes::CATPPUCCIN_MOCHA),
             color_scheme: theme.mode.color_scheme(os_preference),
         }

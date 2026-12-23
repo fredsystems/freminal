@@ -45,15 +45,22 @@ use tracing_subscriber::{
 // (`lib.rs`). Declaring them again here with `mod` would compile the whole GUI
 // module tree a second time into the binary and run its unit tests twice.
 use anyhow::Result;
-use freminal::{fd_passing_probe, gui, shell_integration};
+use freminal::{fd_passing_probe, gui, recording_exit, shell_integration};
 use freminal_common::{
     args::Args,
     config,
     config::{ConfigFiles, load_config_layers},
 };
 use freminal_terminal_emulator::recording::{
-    RecordingMetadata, RecordingSwap, TopologySnapshot, empty_recording_swap, start_recording,
+    RecordingMetadata, RecordingSwap, TopologySnapshot, chain_flush_on_panic, empty_recording_swap,
+    start_recording,
 };
+
+/// Longest wait inside the panic hook for recordings to write their open block.
+///
+/// Short, because the process is already failing and the hook runs on the
+/// panicking thread.
+const RECORDING_PANIC_FLUSH_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(500);
 
 /// Run the PTY-backed terminal path.
 ///
@@ -83,7 +90,9 @@ fn normal_run(
             scrollback_limit: cfg.scrollback.limit.try_into().unwrap_or(u32::MAX),
         };
         match start_recording(path, metadata, 4096) {
-            Ok((handle, _join)) => {
+            // The writer registers itself for `finish_recordings`, so the
+            // join handle is not needed; dropping it detaches the thread.
+            Ok((handle, _writer_join)) => {
                 info!("Recording to {}", path.display());
                 recording_swap.store(Some(std::sync::Arc::new(handle)));
             }
@@ -109,7 +118,8 @@ fn normal_run(
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .wake_window_on_retire(Arc::clone(&repaint_handle));
 
-    gui::run(
+    let exit_swap = Arc::clone(&recording_swap);
+    let result = gui::run(
         cfg,
         args,
         config_files,
@@ -117,7 +127,13 @@ fn normal_run(
         repaint_handle,
         window_post,
         recording_swap,
-    )
+    );
+
+    // The backstop for exits that never reach the event loop's exit notification
+    // (which finishes the recordings first); a no-op when that already ran.
+    recording_exit::finish_recordings_once(&exit_swap);
+
+    result
 }
 
 // Inherently large: application entry point that wires all subsystems (PTY reader, PTY
@@ -269,6 +285,13 @@ fn main() {
     for msg in &early_warnings {
         warn!("{msg}");
     }
+
+    // A panic on any thread writes out the open block of every recording, so the
+    // last second or so is not lost with the process.
+    std::panic::set_hook(chain_flush_on_panic(
+        std::panic::take_hook(),
+        RECORDING_PANIC_FLUSH_TIMEOUT,
+    ));
 
     info!("Starting freminal");
     if let Some(ref dir) = log_dir_path {

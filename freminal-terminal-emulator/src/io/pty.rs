@@ -1587,6 +1587,11 @@ pub fn run_terminal(
 
                 let data = buf[..amount_read].to_vec();
 
+                // `send` waits when the channel is full, which is how a held
+                // pane stalls the program: this thread stops reading, the
+                // kernel buffer fills and the program blocks in `write`. The
+                // pane's close wake cannot reach a thread parked here; the
+                // consumer dropping the receiver does, and fails the send.
                 if let Err(e) = send_tx.send(PtyRead {
                     buf: data,
                     read_amount: amount_read,
@@ -4112,5 +4117,190 @@ mod start_program_failure_tests {
         let text = error.to_string();
         assert!(text.contains(program), "{text}");
         assert!(text.contains("os error"), "{text}");
+    }
+}
+
+/// The reader thread's channel to the consumer is bounded, so a consumer that
+/// does not receive stalls the reader (and, through the kernel's buffer, the
+/// child), and a dropped receiver ends a reader that is blocked that way.
+///
+/// Every channel here comes from `pty_read_channel`, the constructor
+/// production uses. The waits are hang guards, never what a test asserts on.
+#[cfg(all(test, unix))]
+mod read_backpressure_tests {
+    use super::{PtySpawnConfig, PtyWrite, ReplyQueue, run_terminal};
+    use crate::io::{
+        ChildExitStatus, PTY_READ_QUEUE_CAPACITY, PtyRead, SudoTerminfo, TermProgramEnv,
+        pty_read_channel,
+    };
+    use crossbeam_channel::{Receiver, Sender};
+    use freminal_common::{pty_write::FreminalTerminalSize, term_name::TermName};
+    use nix::sys::signal::{Signal, kill};
+    use nix::unistd::Pid;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::time::{Duration, Instant};
+
+    /// How long a test waits for something that must happen before it calls the
+    /// run hung.
+    const HANG_GUARD: Duration = Duration::from_secs(30);
+
+    /// A child that writes `0`, `1`, `2`, ... one per line, for as long as it
+    /// can write.
+    const COUNTER: &str = "i=0; while :; do echo $i; i=$((i+1)); done";
+
+    /// Ends the flooding child when the test ends, even if an assertion failed.
+    struct KillOnDrop(Pid);
+
+    impl Drop for KillOnDrop {
+        fn drop(&mut self) {
+            let _ = kill(self.0, Signal::SIGKILL);
+        }
+    }
+
+    /// A flooding child and the ends of its pane's channels.
+    struct Flood {
+        reads: Receiver<PtyRead>,
+        close: Sender<PtyWrite>,
+        exit: Receiver<ChildExitStatus>,
+        reader_shutdown: Arc<AtomicBool>,
+        _guard: KillOnDrop,
+    }
+
+    impl Flood {
+        /// `None` when the pane cannot be started.
+        fn start() -> Option<Self> {
+            let (close, write_rx) = crossbeam_channel::unbounded::<PtyWrite>();
+            let (_reply_tx, reply_rx) = crossbeam_channel::bounded::<PtyWrite>(1);
+            let (send_tx, reads) = pty_read_channel();
+            let spawn_cfg = PtySpawnConfig {
+                command: Some((
+                    String::from("/bin/sh"),
+                    vec![String::from("-c"), String::from(COUNTER)],
+                )),
+                shell: None,
+                cwd: Some(std::path::Path::new("/")),
+                extra_env: None,
+                term: &TermName::default(),
+                term_program: TermProgramEnv::Omit,
+                sudo_terminfo: SudoTerminfo::Unchanged,
+            };
+            let result = run_terminal(
+                write_rx,
+                ReplyQueue {
+                    rx: reply_rx,
+                    queued_bytes: Arc::new(AtomicUsize::new(0)),
+                    pending_resize: Arc::new(arc_swap::ArcSwapOption::const_empty()),
+                },
+                send_tx,
+                spawn_cfg,
+                None,
+                &FreminalTerminalSize {
+                    width: 80,
+                    height: 24,
+                    pixel_width: 0,
+                    pixel_height: 0,
+                },
+                0,
+            )
+            .ok()?;
+            let raw = result.child_pid?;
+            let pid = Pid::from_raw(i32::try_from(raw).ok()?);
+            Some(Self {
+                reads,
+                close,
+                exit: result.child_exit_rx,
+                reader_shutdown: result.reader_shutdown,
+                _guard: KillOnDrop(pid),
+            })
+        }
+
+        /// Wait until the channel is full, checking after every look that it
+        /// never holds more than its bound.
+        fn wait_until_full(&self) {
+            // The bound is part of the channel itself: an unbounded one has no
+            // capacity, whatever it happens to hold when it is looked at.
+            assert_eq!(self.reads.capacity(), Some(PTY_READ_QUEUE_CAPACITY));
+            let deadline = Instant::now() + HANG_GUARD;
+            loop {
+                let queued = self.reads.len();
+                assert!(queued <= PTY_READ_QUEUE_CAPACITY, "{queued} queued");
+                if queued == PTY_READ_QUEUE_CAPACITY {
+                    return;
+                }
+                assert!(
+                    Instant::now() < deadline,
+                    "the flood never filled the channel"
+                );
+                std::thread::yield_now();
+            }
+        }
+    }
+
+    /// The whole numbers in `bytes`, in order; a partial last line is left out.
+    fn numbers(bytes: &[u8]) -> Vec<u64> {
+        let text = String::from_utf8_lossy(bytes);
+        let mut lines: Vec<&str> = text.split("\r\n").collect();
+        lines.pop();
+        lines
+            .iter()
+            .filter_map(|line| line.trim().parse::<u64>().ok())
+            .collect()
+    }
+
+    #[test]
+    fn a_consumer_that_does_not_receive_leaves_the_flood_at_the_bound_and_loses_nothing() {
+        let Some(flood) = Flood::start() else {
+            panic!("the flooding pane must start");
+        };
+        flood.wait_until_full();
+
+        // Take far more than the bound while the child keeps writing: every read
+        // arrives, in order, so the channel only made the child wait.
+        let mut bytes = Vec::new();
+        let deadline = Instant::now() + HANG_GUARD;
+        for _ in 0..4 * PTY_READ_QUEUE_CAPACITY {
+            let read = flood
+                .reads
+                .recv_deadline(deadline)
+                .expect("the flood goes on once the consumer receives again");
+            assert!(flood.reads.len() <= PTY_READ_QUEUE_CAPACITY);
+            bytes.extend_from_slice(&read.buf[..read.read_amount]);
+        }
+        let seen = numbers(&bytes);
+        assert!(seen.len() > 100, "{} numbers", seen.len());
+        for pair in seen.windows(2) {
+            assert_eq!(pair[0] + 1, pair[1], "output went missing");
+        }
+    }
+
+    #[test]
+    fn dropping_the_receiver_ends_a_reader_blocked_on_a_full_channel_and_the_pane_closes() {
+        let Some(flood) = Flood::start() else {
+            panic!("the flooding pane must start");
+        };
+        flood.wait_until_full();
+        // What the consumer does before it exits: the failed send is then an
+        // expected teardown.
+        flood.reader_shutdown.store(true, Ordering::Release);
+        let Flood {
+            reads, close, exit, ..
+        } = flood;
+
+        // The pane closes while the reader is blocked in `send` and the
+        // receiver is still alive and not receiving. The close wake cannot
+        // reach a thread parked there, so the writer thread now waits for it.
+        drop(close);
+        // The receiver's drop fails the blocked send. The reader then discards
+        // until the close wakes it, and the writer thread goes on to hang the
+        // child up: the child's end by SIGHUP is how that is seen from outside.
+        drop(reads);
+
+        let status = exit.recv_timeout(HANG_GUARD);
+        let hung_up = matches!(
+            status,
+            Ok(ChildExitStatus::Signalled(number)) if Signal::try_from(number) == Ok(Signal::SIGHUP)
+        );
+        assert!(hung_up, "the child was not hung up: {status:?}");
     }
 }

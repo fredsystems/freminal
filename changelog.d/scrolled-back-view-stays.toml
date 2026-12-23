@@ -1,0 +1,11 @@
+kind = "fixed"
+area = "scrollback"
+summary = "Scrolling back through history now stays put while output arrives, including the prompt redraw a shell does after a resize."
+details = """
+The view keeps showing the same lines as new output pushes into the history. Once those lines are
+dropped from the scrollback, the view stays at the oldest line still kept. Typing, pasting,
+dropping files onto the pane or scrolling to the end returns to the bottom, as before. So do
+switching to or from the alternate screen, clearing the scrollback and resetting the terminal.
+Mouse reports, focus changes and key releases or lone modifier keys reported to the program do not
+move the view.
+"""

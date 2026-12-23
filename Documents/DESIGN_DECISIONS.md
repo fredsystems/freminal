@@ -3504,8 +3504,8 @@ the cursor into the visible window. Row identity rules are in the `freminal-row-
   drop limit (slightly conservative). Deletes keep the unextended window.
 - **A scrolled-back view keeps its place across a resize**, translated on the PTY side: the view's top
   row is noted by `RowNumber` and followed through the reflow log. Translating the GUI's offset was
-  rejected, because it is a mirror of the snapshot. Output still resets the view to the bottom, so a
-  shell's redraw after the resize undoes it at a prompt (Task 215).
+  rejected, because it is a mirror of the snapshot. Since Task 215 output keeps the view too, so a
+  shell's redraw after the resize no longer undoes it (see "A Scrolled-Back View Keeps Its Place").
 - **An autowrap at a region bottom marks the line wrapped** when the wrap scrolls whole rows, on both
   screens, so reverse wrap, reflow and URL grouping see one line, as in xterm. Column-confined scrolls
   and one-row regions keep a new logical line (deviations; full-width region scrolling under DECLRMM
@@ -3991,16 +3991,21 @@ quad covers the whole terminal rectangle, sub-cell remainder included, drawn fir
 the resolved background differs from the theme's, so with no override no GL call is made. Known
 limit: at `background_opacity` below 1 the fill is blended over the theme panel fill, so a
 `(1 − opacity)` share of the theme background shows through. A replace blend would fix it, but
-blend state is outside the GL facade's surface; it is decided with OSC 21's per-colour opacity
-(Task 144).
+blend state is outside the GL facade's surface; it is decided with transparent background
+colours (Task 225).
 
 ### Colour-spec parser
 
 - Accepted forms: `#RGB` through `#RRRRGGGGBBBB`, `rgb:`, `rgbi:`, X11 names (the full `rgb.txt`,
-  782 entries, MIT/X11, listed in `ATTRIBUTIONS.md`; lookup ASCII-lowercase, spaces significant),
+  782 entries, plus `debianred` from the colour-stack specification's name table, 783 in all,
+  MIT/X11, listed in `ATTRIBUTIONS.md`; lookup ASCII-lowercase, spaces significant),
   `oklch()` and `lab()`. `@alpha` is not parsed; a spec with `@` is rejected.
-- `#RGB` is nibble-doubled (`#3a7` is `0x33aa77`), matching kitty's code and Ghostty rather than
-  kitty's spec prose and XParseColor.
+- `rgb:` channels of 1, 3 or 4 hex digits are scaled to 8 bits with rounding,
+  `round(v * 255 / max)`.
+- `rgbi:` accepts only the specification's float grammar: a sign, digits with an optional point,
+  and an optional exponent. `inf` and `nan` are rejected.
+- `#RGB` keeps its digits as the most significant bits (`#3a7` is `0x30a070`), following
+  XParseColor and kitty's spec prose.
 - `oklch()` and `lab()` follow CSS Color 4, not kitty, which differs in four ways: its
   achromatic shortcut feeds L straight into the sRGB transfer function; it treats `lab()` as D65
   (CSS: D50 with Bradford adaptation); its gamut mapping clips before testing, so never runs; and
@@ -4269,12 +4274,13 @@ a reproducer without its fix turns `main` red.
 Each is a `[security]` policy checked before any side effect, off or narrowest by default.
 
 - **Kitty graphics file and shared-memory transmission** (`t=f`, `t=t`, `t=s`;
-  `allow_kitty_file_transfer`, off). It reads, and for `t=t`/`t=s` deletes, a path the sender
-  chooses, and replies would let a remote party probe the disk. Off means nothing is opened,
-  read or deleted and the reply is the same failed-open `EBADF` as an unreadable file; when on,
-  every failure on a file-backed medium collapses to that one reply. A consent prompt instead
-  of the boolean is Task 202. A Windows UNC or device path is refused before any filesystem
-  call, because resolving it contacts the host and leaks an NTLMv2 challenge-response.
+  `allow_kitty_file_transfer`, `ask` by default; it was off before Task 202). It reads, and
+  for `t=t`/`t=s` deletes, a path the sender chooses, and replies would let a remote party probe
+  the disk. Refused means nothing is opened, read or deleted and the reply is the same
+  failed-open `EBADF` as an unreadable file; when allowed, every failure on a file-backed
+  medium collapses to that one reply. A Windows UNC or device path is refused before any
+  filesystem call, because resolving it contacts the host and leaks an NTLMv2
+  challenge-response.
 - **OSC 52 write** (`allow_clipboard_write`, `active_pane`). Only the active pane of the focused
   window may write; a write from a background tab, an unfocused split or an unfocused window is
   dropped with no toast, because a background program could otherwise replace what the user
@@ -4906,13 +4912,47 @@ time.
 - **Output types are separate from input types**, so a field added to an input schema is never
   published by accident; escape-sequence internal notes have no output field at all.
 - **The bundle is the contract between the repositories:** reproducible (sorted keys, fixed archive
-  order and times), with a `schema_version` bumped on breaking changes.
+  order and times), with a `schema_version` bumped on any change to a file's shape, because the
+  website validates the bundle strictly. The shape is derived from the output types, and a test
+  freezes each version's shape file by its digest.
 - **Published text carries no internal references**, checked by the same rule as the changelog; a
   violation fails the export.
 - **The configuration reference comes from the code:** a JSON schema derived on `Config` behind a
   feature only xtask enables, descriptions from doc comments, defaults from `Config::default()`. A
   test requires every option and enum value to carry a doc comment, because that comment is the
   published description. `config_example.toml` stays as the hand-written example.
+- **Each option also says where else it is set, and since when (Task 209).** For every option,
+  `config.json` carries three more fields:
+  - `settings`: the tab and heading of its control in the Settings window.
+  - `home_manager`: its Home Manager option path.
+  - `since`: the release that introduced it.
+
+  Where each comes from:
+  - The Settings location and the release are declared in one table,
+    `freminal-common/src/config_reference.rs`, next to the `SettingsTab` and `SettingsGroup`
+    enums the Settings window takes its labels from. So a tab or heading cannot be renamed in
+    the window without the reference following it.
+  - The Settings location cannot be derived from the imperative egui code.
+  - The release cannot be derived from git at export time: release jobs use shallow clones,
+    and a nightly's tag does not exist when the pull request adding the option is written. So
+    an option not yet released declares the upcoming release, and the site shows it as
+    unreleased.
+  - The Home Manager path is read from the hand-written module's `inherit` lists, and from
+    where each list is written into the generated file.
+    - The parser reads Nix strings and comments, and rejects three things: any use of the
+      settings attrset it does not recognise (including inside a string interpolation), a
+      block comment, and any section that never reaches the result.
+    - A test fails when a non-deprecated option is missing from the module.
+  - The Settings window's tab functions may not draw a heading from a string literal, so a new
+    heading has to become a `SettingsGroup`. Moving a control to another tab still needs its
+    reference row updated by hand.
+  - A test pins how many options each past release introduced, so a new option cannot be
+    copied with an old release number.
+  - There is no NixOS field: the NixOS module installs the terminfo entry and has no settings.
+
+  The website validates the bundle with strict schemas that reject unknown keys, so even these
+  added fields raised `schema_version` to 2. The order is fixed: the website accepts the new
+  version (and keeps accepting the old one for older bundles) before freminal produces it.
 - **Themes and keybindings** are exported from the code, and the site renders each theme as a
   terminal mock-up, so there are no screenshots to go stale.
 - **Escape-sequence data** is exported after the same validation as `cargo xtask vt check`; the
@@ -5452,7 +5492,8 @@ The decision is three-valued: allowed, allowed for the session, denied. Whether
 "allow for this session" is offered is the request's choice, so the button
 appears only when it can mean something. A request can be withdrawn by its
 `ConsentId`, which removes a queued or shown prompt with no answer and no toast.
-Only two protocols exist, file transfer and clipboard; adding another is a
+Three protocols exist, file transfer, clipboard and kitty graphics image files
+(whose session button reads "Allow for this pane"); adding another is a
 deliberate change to the type.
 
 ### The wire
@@ -5753,8 +5794,29 @@ digit-only payloads were once eaten by the numeric token parser.
 ### Program status (OSC 7501)
 
 The protocol rules are in `KITTY_PROTOCOL_REFERENCE.md`. OSC `9;4` progress is deliberately not
-mapped onto the root record, and a status change raises no notification, toast or sound, so
-there is nothing to rate-limit. Acknowledgement state lives on `ViewState`, because the
+mapped onto the root record. A status change can raise a notification and a window-attention
+hint, under these rules:
+
+- The user is "looking" only at the keyboard-focused pane of a focused, non-minimised window;
+  a visible split neighbour is not watched.
+- Only a transition into `blocked` (a kind change counts), `done` or `error` fires; a repeat of
+  the same state does not. A transition seen while looking is consumed and never fires later.
+- One pane fires at most once per 10 seconds, shared by the notification and the hint; a
+  transition dropped by the limit is not deferred. Several arriving in one look fire one
+  notice, chosen blocked over error over done. Only a transition that would be shown (routed
+  somewhere, or raising the hint) counts; any other is consumed without ranking or starting
+  the window, so a silent `done` under the defaults cannot swallow a later `blocked` hint.
+- Routing obeys `[notifications] enabled`; the attention hint does not, because it is the
+  cheap signal for a user who turned notifications off.
+- The check walks every pane of every tab in a pass that does not wait for a frame, because
+  Wayland withholds frames from a window on another workspace and that is exactly where the
+  user is not looking.
+- The tab badge is chosen across all panes of the tab, ties to the active pane, because a
+  blocked program in a split neighbour is the one that needs the user.
+- Clicking a notification and withdrawing one when its record clears are not done: plain
+  notifications are untracked, so there is no handle to act on.
+
+Acknowledgement state lives on `ViewState`, because the
 typing path has no `Pane`. Closing a dead background tab must not acknowledge or focus the
 tab it reveals, and a no-op tab switch acknowledges nothing. Focus stays per tab: the active
 pane of every tab is the one told it is focused.
@@ -5875,6 +5937,63 @@ covers the close, a child that exits under either exit policy, and a held pane (
 background job still writing after its child exits is discarded without an error log and does
 not block, until the pane closes and the line is hung up. The wait costs about 0.5 µs per read
 of up to 4 KiB (`pipe_io/poll_read_4x4k`).
+
+---
+
+## A Scrolled-Back View Keeps Its Place (Task 215)
+
+Output used to return a scrolled-back view to the bottom, so a shell's prompt redraw after a resize
+undid the resize's translation at once. The maintainer ruled (R215.1) that output, including that
+redraw, does not move a scrolled-back view. Row identity rules are in the `freminal-row-addressing`
+skill.
+
+- **The PTY thread keeps owning the offset.** The GUI's `ViewState::scroll_offset` still mirrors
+  the snapshot. Around each `handle_incoming_data` on a scrolled-back primary screen the row at the
+  top of the view is noted by `RowNumber` with the reflow generation, and the offset is recomputed
+  from it afterwards: the resize path's own machinery (`scrolled_view_top_row`,
+  `scroll_offset_for_top_row`), shared by both paths. A view at the bottom keeps following output at
+  the cost of one branch.
+- **Where the row cannot be kept.** An evicted top row leaves the view at the oldest row retained,
+  and the history moves under it (kitty caps its scroll position at the history size; xterm's
+  Scroll Lock stops holding past `saveLines`). Entering or leaving the alternate screen, ED 3, RIS
+  (and Reset Terminal) and Clear Scrollback return to the bottom, as in kitty, even when output
+  follows in the same read. Row numbers alone cannot tell that apart from eviction (the noted row
+  falls below `row_base` either way), so the buffer keeps a `HistoryEpoch` that advances when the
+  history is erased or swapped away (never on eviction, scrolling or reflow); a noted view or a
+  queued request from another epoch goes to the bottom. A fold extension of the flatten window is
+  kept while the view stays back and dropped with it.
+- **GUI requests name a row.** With output no longer resetting the view, a request sent as a
+  distance from the bottom landed rows away whenever output arrived before the PTY thread applied
+  it; during a flood the view could not be scrolled back at all. `InputEvent::ScrollView` carries
+  `ScrollTarget::LiveBottom` or `TopRow { row, numbered_in, history }`, built from the snapshot the
+  request was computed from and followed through the reflow log on arrival.
+- **Typing returns to the bottom (R215.9).** A `Key` (a press or repeat of a typing key, pastes,
+  dropped paths, history inserts, broadcast copies) returns the view before its bytes are written,
+  so the echo lands at the bottom; this keeps what the echo used to do, so there is no option. A
+  paste sent as a kitty paste event (`GuiReply::KittyPasteEvent`) returns it too. Key releases and
+  modifier or lock keys on their own, which the kitty keyboard protocol can report as bytes, travel
+  as `InputEvent::KeyReport` and keep the view, as kitty's press-only, non-modifier rule does
+  (kitty counts Caps Lock, Scroll Lock and Num Lock as modifiers); kitty does not return on a
+  paste. Mouse reports and the alternate screen's wheel-to-arrow bytes travel as
+  `InputEvent::PointerInput`; they, focus reports, the other GUI replies and consent answers keep
+  the view. The PTY thread classifies every `InputEvent` and every `GuiReply` kind without a
+  wildcard, and a typed key that moved the view republishes the snapshot (with the echo off nothing
+  else would).
+- **Nothing marks new output while scrolled back (R215.10).** The scrollbar is shown while scrolled
+  back, and its thumb moves as the history grows. A held view during output produces no pane
+  damage (the merge cache is keyed by the window's first `RowNumber` and row epochs carry over), so
+  the thumb, painted outside per-pane damage, adds its own damage when it moves: its old and new
+  rects, converted to framebuffer pixels as the gutter and progress-bar damage are, merged into the
+  pane's region (a full present only when a rect does not convert). The thumb appearing, vanishing
+  or changing hover alpha still presents everything (`FUTURE_PLANS.md` B.61).
+- **The emulator re-flattens a window that slid.** At capacity, a view held at the oldest row keeps
+  the same offset while eviction moves its rows; the snapshot cache, keyed on the offset, would
+  have reused the old text. `build_snapshot` also compares the window's first `RowNumber` with the
+  previous snapshot's and drops the cache when it moved (one compare at the live bottom).
+- **Held output keeps the view too.** Output held behind a consent prompt or a partly applied
+  file-transfer packet is applied later by the pump, a consent's expiry or the program's end; each
+  of those paths notes and restores the view exactly as `handle_incoming_data` does, through one
+  shared pair of helpers.
 
 ---
 

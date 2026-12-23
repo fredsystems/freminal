@@ -106,7 +106,7 @@ pub struct NoUntrackedBackend;
 impl UntrackedBackend for NoUntrackedBackend {
     fn show(&mut self, notification: &Notification99Data) {
         tracing::trace!(
-            id = ?notification.id,
+            id_len = ?notification.id.as_deref().map(str::len),
             "OSC 99: no untracked system backend; notification not shown"
         );
     }

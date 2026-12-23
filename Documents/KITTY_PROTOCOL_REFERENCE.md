@@ -1,6 +1,12 @@
 # Kitty Protocol Reference (freminal implementation notes)
 
-Last updated: 2026-12-21 — the maintainer's manual checks passed on the 0.13.3 build: the text
+Last updated: 2026-12-22 — "Program status (OSC 7501)": presentation now covers a tab badge
+across every pane of the tab with an icon per blocked kind, notifications and a window
+attention hint for a program that becomes blocked, done or failed while the user is not
+looking at its pane, and a ten-second per-pane rate limit. Difference 4 and "Where it
+lives" are updated. No other section changed.
+
+Earlier: 2026-12-21 — the maintainer's manual checks passed on the 0.13.3 build: the text
 sizing roadmap row no longer reads "visual check against kitty pending", and the note under
 the clipboard platform table records the `kitten clipboard` check (verified by the maintainer
 on 2026-12-21); the macOS and Windows rows now say what CI proves.
@@ -214,9 +220,9 @@ achievable and verifiable.
 | Program status (OSC 7501)               | v0.13.3   | 186                                                   | Filled in; conformant                                 |
 | Multiple cursors (CSI)                  | v0.13.3   | 103                                                   | Filled in; conformant                                 |
 | Misc protocol extensions                | v0.13.3   | 141                                                   | Filled in; conformant (three sections, see below)     |
-| Unscroll (`CSI Ps + T`)                 | v0.13.2   | 142                                                   | Not covered                                           |
-| DECCARA / DECSACE                       | v0.13.2   | 143                                                   | Not covered                                           |
-| Color control (OSC 21) and colour stack | v0.13.2   | 144                                                   | Not covered                                           |
+| Unscroll (`CSI Ps + T`)                 | v0.13.4   | 142                                                   | Filled in; conformant (differences listed below)      |
+| DECCARA / DECSACE                       | v0.13.4   | 143                                                   | Filled in; conformant (differences listed below)      |
+| Color control (OSC 21) and colour stack | v0.13.4   | 144                                                   | Filled in; conformant except transparent colors       |
 | Shell integration compatibility         | v0.13.2   | 145                                                   | Not covered                                           |
 | File transfer over TTY (OSC 5113)       | v0.13.3   | 102                                                   | Filled in; conformant, with the differences listed    |
 | Text sizing (OSC 66)                    | v0.13.3   | 104                                                   | Filled in; visual check passed (2026-12-21)           |
@@ -1376,6 +1382,173 @@ tracking modes), "Bidirectional text" and "Glyphs registered by programs"; the p
 
 ---
 
+## Unscroll (`CSI Ps + T`)
+
+Spec: <https://sw.kovidgoyal.net/kitty/unscroll/>
+
+```text
+ESC [ Ps + T
+```
+
+SD (`CSI Ps T`) with a trailing `+` intermediate. It scrolls the screen down `Ps`
+lines and fills the exposed top lines from the newest lines of the scrollback
+instead of leaving them blank. `Ps` missing or 0 means 1.
+
+### How freminal handles unscroll
+
+- On the primary screen, when the scroll region's top margin is the first row (any
+  bottom margin) and no partial DECLRMM margins confine the scroll, the region scrolls
+  down `Ps` lines and the new top lines are the newest scrollback lines, oldest first.
+  Restored lines keep their wrap continuation and line width. If the scrollback holds
+  fewer lines than requested, the remaining new lines are blank and sit above the
+  restored ones.
+- Everywhere else it is exactly SD: the alternate screen, an empty scrollback, a region
+  whose top margin is lower, and partial DECLRMM margins.
+- The cursor does not move on screen and a pending wrap is kept, as for SU and SD.
+- Lines pushed off the bottom of the region are discarded.
+- Selections, prompt marks and command blocks follow their text down through the
+  restored lines. When the scrollback runs out, the blank-line remainder is a plain SD
+  after the restore, and SD moves text without moving prompt marks and command blocks,
+  so they stay on their row numbers there.
+- Images follow kitty's image scroll. With a region whose bottom margin is above the last
+  row, an image wholly inside the region moves down with it, the part pushed past the
+  region's bottom is clipped, and the image is deleted only when nothing is left; an image
+  straddling the region's edge (or the top of the screen) stays on its screen rows. With a
+  full-screen region every image moves with its text and nothing is clipped; one pushed
+  past the bottom is kept and shows again when a later scroll brings its rows back.
+- The routing is `(CsiPrefix::None, CsiIntermediate::Plus)` in `csi_dispatch.rs`; the
+  buffer operation is `Buffer::unscroll_n`.
+
+### Shared scrollback-saving rule
+
+Unscroll can only restore what was saved, so freminal follows xterm's and kitty's rule
+for saving. On the primary screen, a line feed, IND, NEL, autowrap or SU at the bottom
+of a region whose top margin is the first row saves the line(s) scrolled off the top
+into the scrollback, whatever the bottom margin is (an application with a status line on
+the last row, region `1;N-1`, feeds the scrollback). Regions whose top margin is lower,
+the alternate screen and partial DECLRMM margins discard the lines. Text-sizing (OSC 66)
+blocks reaching a saved line go to the scrollback whole. Images follow kitty's image
+scroll: in a region whose bottom margin is above the last row, an image wholly inside the
+region is clipped at the region's top as its rows leave and deleted when nothing is left
+(its text is still saved), and an image straddling the region's edge stays on its screen
+rows; a full-screen scroll carries images into the scrollback on their text.
+
+### Documented differences from kitty (unscroll)
+
+- **Count cap.** The count is capped at the height of the region. kitty caps it at
+  the larger of the screen height and the history length and loses the lines that do not
+  fit the region; freminal never pulls more lines from the scrollback than the region
+  holds, so none of them are lost.
+
+### freminal current-state: unscroll — conformant (v0.13.4)
+
+Implemented with the difference above. Reference data: `docs/vt/sequences/csi/csi-unscroll.toml`.
+
+---
+
+## DECCARA and DECSACE
+
+Spec: <https://sw.kovidgoyal.net/kitty/deccara/> (kitty 0.51.1 read for behaviour only).
+
+```text
+ESC [ Pt ; Pl ; Pb ; Pr ; Pm $ r     DECCARA
+ESC [ Ps * x                         DECSACE
+```
+
+DECCARA is the VT420 "change attributes in rectangular area". kitty's page extends it
+beyond the VT510's attributes: `Pm` may be any SGR, including colours, underline styles and
+colon forms. Both are DEC sequences, so the VT510 manual, DEC STD 070 as quoted in xterm's
+`ctlseqs`, and xterm 415 decide every tie with kitty; kitty is the source only of the
+extension to every SGR.
+
+### How freminal handles DECCARA
+
+- **Coordinates.** `Pt;Pl;Pb;Pr` are 1-based; a missing value or 0 is the default (first row,
+  first column, last row, last column). Values past the screen are clamped to it. Under DECOM
+  the rows and columns are relative to the origin area and clamped to the top/bottom margins
+  and, with DECLRMM, the left/right margins (xterm). After clamping, `Pt > Pb` or `Pl > Pr`
+  changes nothing.
+- **Extent (DECSACE).** Rectangle: rows `Pt..Pb`, columns `Pl..Pr` on each, and cells where
+  nothing was drawn are first stored as default blanks, so the change shows; blanks are stored
+  only up to the rectangle's right edge, on visible rows. Stream (the default): the first row
+  from `Pl` to the last column, middle rows whole, the last row from column 1 to `Pr`; margins
+  do not limit the wrap, and columns past the last written cell of a row are unchanged
+  (DEC STD 070); written blanks, such as erased cells, count as written. Only the visible screen of the active buffer changes, never scrollback.
+- **Attributes.** Every SGR that `CSI m` accepts, with the same meaning, applied in order. Absent
+  `Pm`, and `CSI $ r`, mean SGR 0 (VT510; kitty agrees, xterm applies nothing). SGR 0 resets every
+  SGR-controlled field and keeps an OSC 8 hyperlink (xterm and kitty agree). SGR 8 and 28 do
+  nothing, as for `CSI m`.
+- **Glyphs.** A wide glyph changes, head and continuation alike, exactly when its head's column
+  is in the extent. A text-sizing block's row changes, all its cells alike, exactly when that
+  row's leftmost block cell is in the extent. No spec covers blocks; a row outside the extent
+  never changes.
+- **No side effects.** The cursor, its pending-wrap state, the current rendition, text, images
+  and placements are unchanged. The foreground colour of a kitty Unicode placeholder cell
+  encodes an image id; DECCARA changes it like any other cell, as kitty does.
+- **Parameter cap.** At most 256 values in total (rectangle and attributes, `;` and `:` counted
+  alike) are read; later ones are dropped and the sequence runs with the first 256.
+- **DECSACE.** `2` selects the rectangle; every other value, including 0, 1, an absent value and
+  one too large to read, selects the stream. One setting for the terminal, kept across screen
+  switches. RIS resets it to the stream; DECSTR keeps it (VT510 Table 5-9, xterm). Not saved by
+  XTSAVE.
+- **DECRQSS `* x`.** `DCS 1 $ r 0 * x ST` (stream) or `DCS 1 $ r 2 * x ST` (rectangle), in the
+  VT510's encoding. The setting is stored as an enum, which cannot tell 0 from 1 (both select the
+  stream), so freminal reports 0 for every value other than 2, where xterm echoes whatever value
+  it was sent (for example 1 or 3).
+- **DA1.** Feature 28 (rectangular editing) is not advertised: it means the whole VT420
+  rectangle set (DECCRA, DECERA, DECFRA, DECSERA, DECRARA), of which freminal implements
+  DECCARA and DECSACE only. kitty does not advertise it either.
+- **Damage.** Row-bounded through the row epochs; only rows whose tags changed are re-flattened.
+- The routes are `(CsiPrefix::None, CsiIntermediate::Dollar)` final `r` and
+  `(CsiPrefix::None, CsiIntermediate::Star)` final `x` in `csi_dispatch.rs`; the buffer operation
+  is `Buffer::change_attributes`.
+
+### Documented differences (DECCARA and DECSACE)
+
+Following xterm and the VT510, freminal differs from kitty here:
+
+- **Stream mode.** kitty changes every cell of a stream, drawn or not; freminal leaves columns
+  past the last written cell of a row unchanged (DEC STD 070).
+- **Margins.** kitty ignores DECLRMM and does not clamp the rows to the bottom margin under
+  DECOM; freminal clamps to all four margins under DECOM (xterm; the VT510 says DECCARA
+  ignores the page margins).
+- **DECSTR.** kitty resets DECSACE on DECSTR; freminal keeps it (VT510, xterm).
+- **DECRQSS `* x`.** kitty reports 1 for the rectangle; freminal reports 2, the VT510's
+  encoding (xterm).
+- **Parameter cap.** kitty ignores a CSI with more than 256 parameters entirely; freminal reads
+  the first 256 and applies them.
+- **Attributes.** freminal accepts every SGR, as kitty does; the VT510 accepts only bold,
+  underline, blink, inverse and their resets, and xterm adds invisible (SGR 8 and 28).
+- **Multi-row stream with `Pl > Pr`.** kitty still runs it (the first row from `Pl` to the end,
+  the last row up to `Pr`); freminal changes nothing (xterm `validRect`, VT510).
+
+Known differences from xterm:
+
+- A default corner under DECOM is the corner of the origin area (VT510: line 1, column 1); xterm
+  offsets a default value through DECOM a second time.
+- The cap is 256 values where xterm keeps 30, and freminal does not fold later digits into the
+  last kept value as xterm's parser does.
+- DECRQSS `* x` reports 0 for every value other than 2, where xterm echoes whatever value it was
+  sent (for example 1 or 3).
+- With no attribute (and for `CSI $ r` alone) xterm changes no attribute and only marks undrawn
+  cells as drawn in rectangle mode; freminal applies SGR 0 (VT510, kitty).
+- xterm's SGR 8 and 28 conceal and reveal text; they do nothing here, as for `CSI m`.
+- Rectangle mode stores default blanks from the row's current end up to the rectangle's right
+  edge, so blanks left of the rectangle on a short row also count as drawn; xterm marks only the
+  cells inside the rectangle.
+- On a double-width or double-height row the columns are storage columns, as in xterm's
+  `ScrnMarkRectangle`, not the visible half-width columns.
+- xterm's SGR 0 in DECCARA clears only bold, underline, blink, inverse and invisible and leaves
+  colours; freminal's SGR 0 is `CSI m`'s, resetting colours too (keeping the hyperlink), as kitty.
+- A stored blank that came from padding (a write after a cursor jump) counts as drawn in stream
+  mode, where xterm would count it as not drawn.
+
+### freminal current-state: DECCARA and DECSACE — conformant (v0.13.4)
+
+Implemented with the differences above. Reference data:
+`docs/vt/sequences/csi/csi-deccara.toml`, `csi-decsace.toml` and `dcs/dcs-decrqss.toml`. DECRARA
+is not planned.
+
 ## Graphics protocol completion
 
 Reference for the kitty terminal graphics protocol, refreshed against kitty
@@ -1778,10 +1951,39 @@ placements (as `d=I`) and `d=f` does nothing.
 | `t`  | Temp file: as `f`, then deleted only if the canonical path is inside a temp directory (`temp_dir()`, `/tmp`, `/dev/shm`) and contains `tty-graphics-protocol`.                                                                                                                                                                              |
 | `s`  | Shared-memory object; read `S` bytes at offset `O` (the whole object from `O` if `S` is absent or `0`). POSIX: `shm_open`, positioned reads, then `shm_unlink` and close. Windows: `OpenFileMappingW`/`MapViewOfFile`, then unmap and close (no unlink; a non-zero `S=` is required). The payload is the object name; both are implemented. |
 
-Host media (`t=f`, `t=t`, `t=s`) are **off by default** and enabled by
-`[security] allow_kitty_file_transfer`. While off, nothing is read, unlinked or
-deleted, and every such command answers the uniform `EBADF` reply below, so a
-client cannot tell "disabled" from "unreadable".
+Host media (`t=f`, `t=t`, `t=s`) follow `[security] allow_kitty_file_transfer`:
+`"ask"` (the default), `"allow"` or `"deny"`; the older `true` and `false` mean
+`"allow"` and `"deny"`. Until a read is allowed, nothing is read, unlinked or
+deleted, and every refusal answers the uniform `EBADF` reply below, so a client
+cannot tell "refused" from "unreadable".
+
+Under `"ask"` (differs from kitty, which reads host media without asking):
+
+- A transmit, transmit-and-display, put or animation frame that names a host
+  medium is kept, whole (a chunked one at its final chunk), and the user is asked
+  through the shared consent prompt, which shows the tab, the pane and the path
+  or name as the program's claim (a claim over 256 bytes is shown as `…`, its
+  last 200 bytes and its length, with a warning line when it has a `..`
+  component). The pane's later output is held until the
+  answer, so the command runs at its stream position and cursor, and replies to
+  later queries (DA1 included) stay in order. Keys still reach the program.
+- **Allow** runs that command only. **Allow for this pane** runs it and grants
+  every later host medium from the pane until it closes. **Deny** refuses it and
+  every later one from the pane, without a prompt, until it closes. Grant and
+  denial survive RIS and DECSTR; a change of the policy clears both and settles a
+  waiting command by the new policy.
+- An unanswered request is refused after 30 seconds (that request only), and its
+  prompt is withdrawn. A request nobody could be asked about (consent registry,
+  report budget or prompt queue full) is refused at once. Both answer `EBADF`,
+  never `EBUSY`. A path or name longer than 4096 bytes is refused without a
+  prompt, and so is one too long to show once its control characters are
+  escaped (the user would not see where it ends), and one that is not text.
+  When the program ends, a waiting request is dropped without a reply.
+- A query (`a=q`) of a host medium is never asked about: without a grant it is
+  refused at once, with a grant it reads as under `"allow"`.
+- The first refusal in a pane that is not a query (under `"deny"` or `"ask"`)
+  shows one freminal toast for the pane's lifetime, even under `q=2`, routed by
+  `[notifications] routing_kitty_file_images`.
 
 Reads from a file or shared-memory object:
 
@@ -1895,11 +2097,12 @@ ESC _ G i=<id>[,I=<number>][,p=<placement>][,r=<frame>] ; <OK-or-CODE:text> ESC 
   between its chunks.
 - **Host media collapse.** Every failure of `t=f`, `t=t` or `t=s` (open, path
   refusal, window, size, truncation, bad shared-memory name, decode failure, a
-  disabled policy) answers the single `EBADF:Failed to read image file`, whatever
+  refusing policy, a denied or unanswered prompt) answers the single `EBADF:Failed to read image file`, whatever
   the cause; the detail goes to the `debug!` log. A direct transmission keeps the
   detailed code.
-- A query (`a=q`) runs the whole load path, including the medium, decode and
-  limits, and stores nothing; a marked `t=t` file or a `t=s` object is consumed
+- A query (`a=q`) runs the whole load path, including the medium (subject to the
+  host-media policy above: under `"ask"` without a grant it is refused at once),
+  decode and limits, and stores nothing; a marked `t=t` file or a `t=s` object is consumed
   as for a transmit. An ordinary load query that arrives in the middle of a
   chunked transfer discards that transfer; a feature query does not.
 
@@ -1940,10 +2143,10 @@ reported), `c`/`r` (with aspect derivation, and `0` as absent), `U=1`,
 `P`/`Q`/`H`/`V`, crop, `X`/`Y`, `C=1` and `p`. The reply is per action, not per
 key combination: a `U=1` query that also sends `z` reports `z`, although
 placeholder images always draw below text (the same holds for crop and `X`/`Y`
-sent with `U=1`). Host media: while the
-`[security]` policy refuses file transmission, `t=f`, `t=t` and `t=s` are
-omitted from the reply (a value the running config always refuses is not
-supported); when it allows it they are reported. As the spec notes, a reported
+sent with `U=1`). Host media: `t=f`, `t=t` and `t=s` are reported under
+`"allow"`, and under `"ask"` only once the pane holds an "Allow for this pane"
+grant; otherwise they are omitted from the reply (a value the terminal would
+refuse without asking is not supported). As the spec notes, a reported
 value says the key is understood, not that a particular read will succeed.
 
 ### Indexed colour (`f=8`, `f=16`)
@@ -1955,22 +2158,27 @@ long). Every medium, `o=z`, `S`/`O`, the dimension limit, chunking and `a=q` wor
 as for raw formats (`a=q` with valid `f=8` data answers `OK`). The store keeps the
 indices (the quota counts 1 or 2 bytes per pixel); the GUI resolves them to RGBA
 when it uploads the texture, from the pane's **current** colours, and uploads
-again when those change (theme switch, OSC 4, 10, 11, 12, 17, 19).
+again when those change (theme switch, OSC 4, 10, 11, 12, 17, 19, 21, a color-stack pop).
 
 | Index | Colour                                                                                |
 | ----- | ------------------------------------------------------------------------------------- |
 | 0-247 | the pane's palette entry (OSC 4 overrides apply)                                      |
 | 248   | default background (always opaque, ignores window opacity)                            |
 | 249   | default foreground                                                                    |
-| 250   | selection background                                                                  |
-| 251   | selection foreground                                                                  |
-| 252   | cursor colour (OSC 12 override, else the theme's cursor)                              |
-| 253   | the theme's cursor text colour                                                        |
+| 250   | selection background (a dynamic one: the default foreground)                          |
+| 251   | selection foreground (a dynamic one: the default background)                          |
+| 252   | cursor colour (OSC 12 or 21 override, else the theme's; dynamic: default foreground)  |
+| 253   | cursor text colour (OSC 21 override, else the default background, as for dynamic)     |
 | 254   | ANSI blue, palette entry 4 (differs from kitty: it uses its hover-URL colour setting) |
 | 255   | default foreground (reserved)                                                         |
 
-freminal has no "unset" setting for the selection, cursor and cursor-text
-colours, so the spec's take-it-from-the-cell fallback never applies. A frame
+A selection, cursor or cursor-text colour that OSC 21 made dynamic means "take it
+from the cell". An image has no cell, so the spec's fallback applies: the default
+foreground for 250 and 252, the default background for 251 and 253. An unset cursor
+text colour is also the default background: unset it has no single colour (`OSC 21
+cursor_text=?` answers empty), the cell-relative reading is the default background, and
+an image has no cell, so unset and dynamic resolve alike (the theme's own cursor text
+colour is not used). A frame
 (`a=f`) cannot be added to an indexed image, nor indexed data to a direct-colour
 image, and `a=c` is refused on an indexed image; re-transmitting an id with the
 other kind of format replaces it normally.
@@ -2279,8 +2487,8 @@ The placement model as built:
 - **Opacity.** Below full window opacity, only cells whose effective background
   is the pane's default background are translucent; every other background is
   opaque, under DECSCNM and under an OSC 11 override too (kitty's rule;
-  `transparent_background_colors` is Task 144's). See
-  `DESIGN_DECISIONS.md`, "Why instanced rendering".
+  `transparent_background_colors` is not drawn yet; see "Color control (OSC 21)
+  and the colour stack"). See `DESIGN_DECISIONS.md`, "Why instanced rendering".
 - **Where it is implemented.** The key and reply types and the feature-query
   reply are in `freminal-common/src/buffer_states/kitty_graphics.rs`
   (`KittyControlData`, `KittyGraphicsError`, `KittyResponseId`,
@@ -2324,9 +2532,17 @@ results only (kitty 0.51.1 and master).
 - **Defaulted keys are omitted from a feature-query reply** even when the query
   sent them explicitly (the spec says so; kitty echoes an explicit `t=d` or
   `f=32`).
-- **Host media in a feature-query reply.** `t=f`, `t=t` and `t=s` are omitted
-  while the `[security]` policy refuses them and reported when it allows them;
-  kitty and the spec's "understood" reading report them unconditionally.
+- **Host media in a feature-query reply.** `t=f`, `t=t` and `t=s` are reported
+  under `"allow"` or a pane grant and omitted otherwise; kitty and the spec's
+  "understood" reading report them unconditionally.
+- **Host media need consent by default.** Under the default `"ask"` a host
+  medium waits for the user, holding the pane's output, and a load query (`a=q`)
+  of one is refused until the pane is granted. kitty reads host media without
+  asking. A program cannot read the user's files on a remote party's say-so,
+  and a probe never raises a prompt. While a request waits, replies to later
+  queries in the pane's output (including the DA1 of the spec's "query, then
+  DA1" support check) wait with it, up to the 30 second timeout. Their order is
+  kept, but they are not immediate.
 - **A `..` shared-memory name component is rejected.** The spec and kitty accept
   it; no legitimate name form needs one.
 - **No `t=s` on OpenBSD.** The spec allows shared memory on every POSIX system;
@@ -2450,8 +2666,8 @@ Placement model:
 - **Opacity: below full window opacity only default-background cells are
   translucent.** Every other background is opaque, under DECSCNM and under an
   OSC 11 override too. This is kitty's rule; kitty's
-  `transparent_background_colors` list (settable by OSC 21) is not implemented
-  and is part of the OSC 21 work.
+  `transparent_background_colors` list (settable by OSC 21) is not drawn: see
+  "Color control (OSC 21) and the colour stack" for the keys, which answer as unknown.
 - **Sixel and iTerm2 images live in the placement store under per-protocol
   policies.** Text or an erase touching any cell of one deletes the whole placement
   and frees its data; `IL` and `DL` move one that lies wholly inside the shifted
@@ -2908,10 +3124,13 @@ Every limit discards the whole report, before any stored record is touched.
 
 The specification leaves presentation to the terminal.
 
-- Each tab shows a badge for the most urgent record of its active pane, in the slot
-  of the bell dot, on every tab (including background tabs) and in the overflow
-  menu. The order is error, blocked, working, done; `idle` shows nothing. A working
-  badge carries its percentage when given.
+- Each tab shows a badge for the most urgent record across every pane of the tab, in
+  the slot of the bell dot, on every tab (including background tabs) and in the overflow
+  menu. At equal urgency the tab's active pane wins, then the first pane in tree order;
+  the `updated` values of different panes are never compared. The order is error,
+  blocked, working, done; `idle` shows nothing. A working badge carries its percentage
+  when given. The blocked icon follows the kind: a question mark for `question`, a
+  shield for `permission`, a padlock for `auth` and a hand when there is no kind.
 - Hovering the badge shows the state (and what a blocked program waits for), then
   the app, title and message. The text is drawn as plain text, never as markup, with
   bidirectional overrides, line and paragraph separators, the invisible Hangul
@@ -2919,10 +3138,47 @@ The specification leaves presentation to the terminal.
   The badge sits on the tab that holds the reporting pane, which says where it came from.
 - `done` and `error` stop showing when the user switches to the tab, moves focus to
   that pane (directional focus, a click, or the pane left in view after one closes
-  or dies), or types in that pane; a record reported again shows again. `working` and `blocked` always show
+  or dies), or types in that pane; a record reported again shows again. Switching to a
+  tab acknowledges only its active pane, so a `done` in a split neighbour keeps showing
+  until that pane is focused or typed in. `working` and `blocked` always show
   while they exist.
-- No desktop notification, toast or sound is produced, so there is nothing to
-  rate-limit.
+- **Notifications.** The terminal MAY produce a notification when a record changes,
+  SHOULD say which terminal it came from and SHOULD rate-limit; freminal does all
+  three. A notification is raised when a record (a pane and its `id`) enters
+  `blocked`, `done` or `error` while the user is not looking at its pane. The user
+  counts as looking only when the pane is the keyboard-focused pane of a focused,
+  non-minimised window, so a visible split neighbour is not being looked at. A change of
+  `kind` while blocked counts; a repeated report of the same state does not, even
+  with a new message. A transition seen while the user is looking is consumed and never
+  fires later, and a transition dropped by the rate limit is not replayed.
+- Notifications use the normal routing: `[notifications] routing_program_blocked`
+  (default `system_when_unfocused`), `routing_program_done` (default `disabled`) and
+  `routing_program_error` (default `system_when_unfocused`), and they obey
+  `[notifications] enabled` (default `false`).
+- **Rate limit.** At most one notification per pane every 10 seconds; extra
+  transitions are dropped. When several transitions arrive together only one
+  fires: blocked beats error, and error beats done. Only a transition that would
+  show something counts: one that is routed nowhere and raises no attention hint
+  is consumed without ranking or starting the 10-second window.
+- **Text.** The title is `<app>: waiting for permission`, `<app>: has a question`,
+  `<app>: waiting to sign in`, `<app>: waiting for you`, `<app>: done` or
+  `<app>: failed`; without an app it starts `A program`. The body is the
+  sanitised title and message joined by " — ", cut to 200 characters with "…",
+  then `In tab N, pane M` (both 1-based). An error notification asks for critical
+  urgency from a Linux or BSD notification daemon.
+- **Window attention.** `[notifications] program_status_attention` (`blocked`, the
+  default, `blocked_or_error` or `off`) asks the window manager for attention, as
+  the bell does (informational), when a notification-worthy transition fires while
+  the window is unfocused or minimised. It shares the 10-second limit and does not
+  depend on `enabled`. It also works for a window on another workspace: the
+  program-status pass runs without waiting for a frame, which Wayland withholds there.
+  winit documents the platform effects: on macOS the dock icon bounces once, on
+  Windows the taskbar button flashes until the window is focused, on X11 the
+  request has to be cleared explicitly, which freminal does on every focus gain,
+  and on Wayland it needs `xdg_activation_v1` and how it shows is up to the
+  compositor.
+- Not implemented: clicking a notification does nothing, and a notification is not
+  withdrawn when its record clears.
 - `OSC 9 ; 4` stays a separate progress display and is not mapped onto the root
   record (the specification allows either).
 
@@ -2932,10 +3188,14 @@ The specification leaves presentation to the terminal.
    bytes, the most its segment limits allow.
 2. **`idle` survives a new prompt.** kitty drops `working`, `blocked` and `idle`
    there. The specification permits either.
-3. **`done` and `error` clear on switching to the tab, focusing the pane or typing in it.**
-   kitty clears them when the window gains focus or a key is pressed in it.
-4. **Presentation is a tab badge and tooltip.** There is no title-template field,
-   no entry in a remote-control listing and no watcher hook.
+3. **`done` and `error` clear on focusing the pane or typing in it.** Switching to a
+   tab counts only for its active pane; a split neighbour's record stays until that
+   pane is focused or typed in. kitty clears them when the window gains focus or a key
+   is pressed in it.
+4. **Presentation is a tab badge and tooltip, plus notifications.** kitty shows only a
+   tab-bar field and raises no notification for OSC 7501; freminal also raises a
+   notification and a window-attention hint (the specification allows both). There is
+   no title-template field, no entry in a remote-control listing and no watcher hook.
 5. **A prompt start is any primary `OSC 133 ; A` or `N`.** kitty needs its shell
    integration for the same effect; freminal's own markers are not required, but the
    sequence still has to be emitted by something.
@@ -2959,7 +3219,13 @@ The specification leaves presentation to the terminal.
 - **GUI:** `freminal/src/gui/program_status_badge.rs` (badge choice, acknowledgement,
   sanitiser, tooltip text); `TabBadges::program_status` in
   `freminal/src/gui/chrome_damage.rs` so a badge change damages the tab bar only;
-  drawing in `freminal/src/gui/menu.rs`.
+  drawing in `freminal/src/gui/menu.rs`. The tab badge is chosen across the tab's panes
+  in `TabBarSample::program_status_of`.
+- **Notifications:** `freminal/src/gui/program_status_watch.rs` (the per-pane
+  transition watch, the rate limit, the notice text and `drain_program_status_attention`,
+  which walks every pane of a window); the routing and `NotificationKind::ProgramBlocked`,
+  `ProgramDone` and `ProgramError` in `freminal/src/gui/notifications.rs`; the config keys
+  in `NotificationsConfig`.
 
 ---
 
@@ -3456,6 +3722,10 @@ A selection, linear or rectangular, that covers any cell of a block includes the
 block: the highlight covers every row and column of it, and its text is copied once, where
 the selection first reaches the block in reading order (its top-left cell, when that is
 selected). A block whose top row has been evicted copies nothing.
+A block that did not fit and moved whole to the next line leaves the columns it skipped
+unwritten; copying the wrapped line adds no spaces for them, as for a wide character that
+wrapped, and a double-click word continues over that wrap. The same columns left by an
+erase cannot be told apart from them, so they are treated alike.
 Search and URL detection see a block's text once, at its top-left cell; a match covers
 the block's top row, and a URL inside a block is one link. The multiple-cursors extras
 stay per cell.
@@ -3796,6 +4066,235 @@ answers from that.
 The maintainer's manual check with `kitten clipboard` and paste events passed: verified by the
 maintainer on 2026-12-21 on the 0.13.3 build. The live tests also run on the hosted macOS and
 Windows CI runners on every pull request.
+
+---
+
+## Color control (OSC 21) and the colour stack
+
+Reference for Task 144. kitty's color-control page defines one escape code, OSC 21, that
+sets, resets and queries the terminal's named colors and palette entries, and the
+color stack that saves and restores them. The stack has two spellings: kitty's own
+OSC 30001 and OSC 30101, and xterm's `CSI Ps # P`, `CSI Ps # Q` and `CSI # R`
+(XTPUSHCOLORS, XTPOPCOLORS and XTREPORTCOLORS), which kitty also accepts. Both families
+work on one stack.
+
+**Baseline: <https://sw.kovidgoyal.net/kitty/color-stack/>** (the "Color control" page) for
+OSC 21, OSC 30001 and OSC 30101; xterm's `ctlseqs` for the three `CSI #` sequences.
+kitty is GPLv3 and freminal is MIT, so kitty's behaviour was read for what it does and no
+code was copied; xterm's source was read for observable behaviour only. Where the owning
+specification is silent, kitty breaks the tie for its sequences and xterm for its own.
+Each tie-break is listed in the differences below.
+
+### Envelope (OSC 21)
+
+```text
+ESC ] 21 ; key=value ; key=value ; ... ST
+```
+
+`ST` is `ESC \` or BEL. A field is `key`, `key=value`, or `key=?`, and a sequence holds any
+number of them. Fields are applied in order, and each query is answered from the state at
+that field, so `foreground=white;foreground=?` reports white. An empty key is skipped, and a
+value that does not parse as a color drops only its own field.
+
+| Value                | Meaning                                                              |
+| -------------------- | -------------------------------------------------------------------- |
+| a color spec         | Set the key. Any spec `parse_color_spec` takes: `rgb:`, `#rrggbb`    |
+| (bare key, no `=`)   | Reset the key to its default                                         |
+| `key=` (empty value) | Make the key dynamic (see "Dynamic values")                          |
+| `?`                  | Query the key                                                        |
+
+A trailing `@alpha` on a color spec is accepted and discarded: it has meaning only for the
+`transparent_background_colorN` keys, which freminal does not draw yet.
+
+### Keys
+
+| Key                                | Meaning                                       | Dynamic (empty value)                  |
+| ---------------------------------- | --------------------------------------------- | -------------------------------------- |
+| `0` to `255`                       | A palette entry                               | Not allowed; the field is ignored      |
+| `foreground`                       | The default text color                        | Not applicable; the field is ignored   |
+| `background`                       | The default background color                  | Not applicable; the field is ignored   |
+| `selection_background`             | The background of selected text               | The cell's own foreground (reverse)    |
+| `selection_foreground`             | The text color of selected text               | The cell's own background (reverse)    |
+| `cursor`                           | The block cursor's color                      | The color of the text under the cursor |
+| `cursor_text`                      | The color of the text under the cursor        | The cell's background                  |
+| `visual_bell`                      | The color of the visual-bell flash            | The usual flash (same as the default)  |
+| `transparent_background_color1..7` | A color drawn at its own opacity              | Not supported: answered as unknown     |
+
+A palette key is a decimal of at most three significant digits, and may carry leading
+zeros (`007` is entry 7). Any other key, including kitty's own `url_color`, the scrollbar
+colors and the tab-bar colors, is unknown.
+
+### Replies
+
+A query is answered with one `OSC 21 ; ... ST`, in request order, written in stream order
+so it precedes the reply to a following DA1. It is S8C1T-aware and never tmux-wrapped
+(`freminal-reply-path`).
+
+- **One reply per sequence**, sent only when the sequence carries at least one query or
+  one unknown key. A set or reset on its own is silent.
+- **Colors are 8-bit `rgb:rr/gg/bb`**, as in the specification's example. (OSC 4 and
+  OSC 10 to 19 replies stay 16-bit, as xterm's.)
+- **A key with no single color** (dynamic, or `cursor_text` and `visual_bell` at their
+  defaults) is answered `key=` with nothing after the equals sign.
+- **An unknown key** is answered `unknown=<base64>` of the raw key bytes, unpadded, one
+  field per unknown request field, in order. The key is never echoed as typed.
+- **Palette entries and the other keys** answer the color freminal currently shows.
+- **A palette key is echoed exactly as received.** The reply repeats the leading zeros the
+  key had: `007=?` is answered `007=rgb:...`, `0=?` is answered `0=...` and `000=?` is
+  answered `000=...` (a key of only zeros counts its last digit as the digit). The echo is
+  bounded by the 16 KiB sequence cap.
+
+### Limits
+
+| Limit                       | Value   | Behaviour past it                                  |
+| --------------------------- | ------- | -------------------------------------------------- |
+| OSC 21 sequence length      | 16 KiB  | The sequence is dropped                            |
+| Fields per sequence         | 512     | The rest is dropped (a `debug!` count is logged)   |
+| Color stack depth           | 10      | A push onto a full stack is ignored                |
+| Parameters of a `CSI #` seq | 16      | The rest is dropped                                |
+
+A full 256-entry palette set in long `oklch()` form is about 7 KiB, well inside the cap.
+OSC 30001 and OSC 30101 carry no body. OSC 21 text is never logged at warn level: an
+unknown key is arbitrary text.
+
+### The colour stack
+
+One stack per pane, shared by the primary and alternate screens (a program that switches
+screens keeps its saved colors), ten entries deep.
+
+- **What an entry holds** is the overrides, not the effective colors: the palette
+  overrides and every dynamic setting (default foreground and background, selection,
+  cursor, `cursor_text` and `visual_bell`). A color that was at its default when saved
+  is restored as "default", so it follows the theme in effect at the restore.
+- **Push** (`CSI # P`, OSC 30001): with no parameter or 0, onto the top. A parameter from
+  1 to 10 stores into that slot and leaves the stack pointer alone. Each parameter of one
+  sequence is applied in order, an empty parameter counts as 0, and a parameter above 10
+  is ignored. At most 16 parameters are examined, and a parameter that is not a plain
+  decimal number makes the whole sequence ignored. A push onto a full stack is ignored.
+- **Pop** (`CSI # Q`, OSC 30101): with no parameter or 0, restores the top and moves the
+  pointer down; on an empty stack it does nothing. A parameter from 1 to 10 restores that
+  slot without moving the pointer, and does nothing if it was never filled. A pop keeps
+  the stored entry, so a later indexed restore of that slot still finds it. Parameters
+  follow the same rules as for a push.
+- **Report** (`CSI # R`): replies `CSI ? used ; last # Q`, as xterm does. `used` is the
+  stack pointer, the 1-based slot of the top entry (0 when empty), so `CSI used # Q`
+  restores the top entry; `last` is the greatest pointer a push without a slot has
+  reached since the stack was last cleared, and a pop does not lower it. Parameters are
+  ignored. The reply uses the 7-bit or 8-bit CSI introducer as S8C1T says. ctlseqs
+  describes the reply as the current entry and the number of palettes stored, without the
+  `?`; the `?` form is what xterm sends.
+- **Restoring** goes through the same mutators as OSC 4 and OSC 10 to 19, so the screen
+  repaints only if a color actually changed.
+- **Reset:** RIS clears the stack and every color setting. DECSTR resets the palette and keeps the dynamic settings and the stack.
+
+### Rendering (color control)
+
+- **`cursor_text`** recolours the text under the main cursor only while it is drawn as a
+  focused, visible, solid block. A fixed color is used as set; a dynamic one uses the
+  cell's background, undimmed. With no override the text keeps its own color, so the
+  default look is unchanged. A bar or underline cursor, a hollow (unfocused) cursor, the
+  off phase of a blinking cursor, a hidden cursor, a cursor whose row is not on screen
+  (scrolled back or folded) and a cursor over a text-sizing block recolour nothing.
+- **`cursor`:** a dynamic cursor is drawn in the cell's text color (its foreground, with
+  SGR 7 and DECSCNM composed by exclusive-or, as the cell itself is drawn).
+- **Selection:** a fixed color keeps one background rectangle per row. A dynamic color
+  draws the selected cells in reverse video, which splits the rectangle per run of cells
+  with the same colors.
+- **`visual_bell`:** a fixed color tints the flash, which keeps its usual fade; the
+  default and dynamic settings keep the usual white flash. freminal does not choose a
+  color from the screen colors for a dynamic bell.
+- **Indexed images:** palette indices 250 to 253 of an indexed-color image (graphics
+  protocol `f=8`/`f=16`) follow the selection, cursor and cursor-text settings: the graphics
+  protocol falls back to the default foreground or background for a color that would be
+  taken from a cell.
+- **Damage:** a `cursor_text` change repaints only the rows of the cursor's old and new
+  cells, never the whole window (`freminal-damage-model`).
+
+### Documented differences from kitty (color control)
+
+1. **A palette key with an empty value is ignored.** kitty resets entries 0 to 15 and
+   stores a null color for 16 to 255. The specification says setting a palette entry to
+   dynamic is not allowed.
+2. **kitty-only keys answer `unknown=`.** `url_color`, the scrollbar colors and the tab-bar
+   colors are not in the specification.
+3. **`transparent_background_color1..7` are answered as unknown and not drawn.** Drawing a
+   color at its own opacity, including below the window's opacity, needs a blend mode the
+   renderer does not have yet. The spec table says 1..7, and kitty master accepts the
+   same seven. Because nothing draws them, freminal does not store them, and the stack
+   does not save them.
+4. **OSC 12 on a dynamic cursor** answers the color shown on the cursor cell, and OSC 17
+   or OSC 19 on a dynamic selection answers the theme color. xterm's reply format has no
+   empty form. kitty answers black in both cases.
+5. **A push onto a full stack is ignored.** kitty drops the oldest entry.
+6. **DECSTR keeps the stack and the dynamic color settings.** kitty's soft reset clears
+   them.
+7. **`foreground=` and `background=` (empty) are ignored**, because the specification
+   marks dynamic "Not applicable" for both.
+8. **`@alpha` on a key other than `transparent_background_colorN`** is parsed and
+   discarded, as kitty does; OSC 4 and OSC 10 to 19 still reject `@`.
+9. **A dynamic `visual_bell` keeps the usual flash.** kitty chooses a color for it from
+   the screen colors. The specification calls that effect advisory.
+
+### Documented differences from xterm (color control)
+
+1. **RIS clears the stack.** xterm keeps it. freminal clears it because RIS already
+   resets every color override here, and a stack that survived would restore state from
+   before the reset. kitty clears it too.
+2. **An indexed push or pop leaves the stack pointer alone.** ctlseqs says "without
+   pushing" and "without popping", and freminal follows it. xterm's code moves the pointer
+   on both (`s->used = value` in `xtermPushColors`, `s->used = actual` in
+   `xtermPopColors`), so `XTREPORTCOLORS` after an indexed operation reports a different
+   `used` than xterm would.
+3. **An explicit `CSI 0 # P` is a parameterless push.** ctlseqs says "since the default 0
+   will push", and freminal follows it. xterm's code passes the literal 0 through and stores
+   at `used` then sets `s->used = value`, so the pointer goes to 0 with `last` unchanged:
+   after `CSI 0 # P` then `CSI # R`, freminal replies `?1;1#Q` and xterm `?0;0#Q`.
+
+Where freminal and xterm agree: `XTREPORTCOLORS` answers `CSI ? used ; last # Q` with the
+same `used` and `last` for pushes and pops without a slot; each parameter of a push or
+pop applies in order; a parameter above 10 is ignored; and a pop keeps the stored entry.
+
+### Color value encoding
+
+`#RGB` and the other short forms treat the digits as the most significant bits, so `#3a7`
+is `30/a0/70`: the specification says a value of fewer than 16 bits is the most significant
+bits. A 6, 9 or 12 digit `#` form keeps the top byte of each channel. An `rgb:` channel of
+1, 3 or 4 hex digits is scaled to 8 bits with rounding, `round(v * 255 / (16^n - 1))` in
+integer arithmetic (`rgb:0ff/0/0` is `10/00/00`; `f` and `ff` are both full intensity); a
+2-digit channel is its own value. An `rgbi:` channel follows the floating-point grammar
+(optional sign, digits with an optional decimal point, optional exponent) and is clamped to
+0 to 1; `inf`, `nan`, hexadecimal floats and an empty channel are rejected. The colour name
+`debianred` is `215/7/81`. These apply to OSC 4 and OSC 10 to 19 as well.
+
+### freminal current-state: color control — conformant except transparent colors (Task 144, v0.13.4)
+
+- **Parsing** (`freminal-terminal-emulator/src/ansi_components/osc_color_control.rs`,
+  `freminal-common/src/buffer_states/osc_color_control.rs`): the field split, the key and
+  value forms, the 512-field cap and the 16 KiB sequence cap (`OscLimit::ColorControl`),
+  producing `AnsiOscType::ColorControl`. `CSI # P/Q/R` are routed by
+  `ansi_components/csi_commands/xtcolors.rs`; OSC 30001 and 30101 are `AnsiOscType::PushColors`
+  and `PopColors`.
+- **Handling** (`terminal_handler/color_control.rs`, `color_stack.rs`, `color_state.rs`):
+  `handle_osc_color_control` applies items in order and builds the one reply;
+  `ColorStack` is the depth-10 stack; `ColorState::set_setting` and the pop restore
+  invalidate `ResolvedColors` only on an effective change. `reset.rs` clears the stack on
+  RIS and keeps it on DECSTR.
+- **Types** (`freminal-common/src/colors/`): `ColorSetting` (`Default`, `Fixed`, `Dynamic`),
+  `DynamicColorSlot` (now with `CursorText` and `VisualBell`), `CellRelativeColor` for the
+  reverse-video selection.
+- **Rendering** (`freminal/src/gui/renderer/vertex.rs`, `image_palette.rs`,
+  `freminal/src/gui/terminal/widget.rs`): `cursor_text` and dynamic cursor in the vertex
+  builders, the selection runs, `bell_overlay_color` for the flash, and indices 250 to 253
+  of an indexed image.
+- **Tests:** the parser, handler and stack unit tests beside each module, the dispatch
+  matrix in `freminal-terminal-emulator/tests/csi_dispatch_matrix.rs`, vertex-level tests for
+  each rendering form, and the `terminal_state` fuzz target with a reply-grammar oracle and
+  a stack-depth oracle (`fuzz/src/color_control.rs`).
+- **Capabilities:** no terminfo or XTGETTCAP capability describes OSC 21 or the stack, and DA1
+  does not change.
+- **Not yet done:** drawing `transparent_background_color1..7` (the question of replacing
+  rather than blending over the theme fill under a translucent window is left to a later
+  task).
 
 ---
 

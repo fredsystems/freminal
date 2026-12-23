@@ -24,7 +24,7 @@ use freminal_common::{
         pointer_shape::PointerShape, progress::ProgressState, row_number::RowNumber, tchar::TChar,
         url::Url,
     },
-    colors::ResolvedColors,
+    colors::{ColorSetting, CursorColors, ResolvedColors},
     config::{Config, MacosOptionAsAlt, UnfocusedCursorStyle},
     selection_policy::{MiddleClickPaste, PrimaryOnSelect},
     send_or_log,
@@ -43,7 +43,6 @@ use super::password_lock;
 use super::{
     super::{
         atlas::GlyphAtlas,
-        colors::cursor_f,
         font_manager::FontManager,
         frame_drain::WindowFocus,
         ligature_shaping::LigatureShaping,
@@ -70,13 +69,14 @@ use super::{
     cursor_blink::{ActivationBlinkReset, CursorStateInputs, frame_cursor_state},
     frame_dirty::{
         BackgroundImagePresence, BackgroundImageStyle, CommandBlockOverlayStyle, CursorFrame,
-        CursorFrameInputs, CursorQuadRect, DrawnCursor, FrameDirtyContext, FrameDirtyGeometry,
-        FrameDirtyObservations, VertexRebuild, effective_cursor_blink_phase,
-        evaluate_frame_dirty_state,
+        CursorFrameInputs, CursorQuadRect, CursorTextRecolour, DrawnCursor, FrameDirtyContext,
+        FrameDirtyGeometry, FrameDirtyObservations, VertexRebuild, cursor_text_damage_rows,
+        effective_cursor_blink_phase, evaluate_frame_dirty_state,
         extra_cursors::{
             DrawnExtras, ExtraCursorBaseline, ExtraCursorFrame, ExtraCursorFrameInputs, ExtraQuads,
             build_extra_cursor_frame, extra_cursor_quads, with_extra_cursor_damage,
         },
+        main_cursor_color,
     },
     input::{
         InputCarryState, PaneFocus, WriteInputParams, scroll_overlay_passthrough,
@@ -634,6 +634,10 @@ pub(super) struct ScrollbarOutcome {
     /// pointer-motion predicate can compare it across the previous and
     /// current pointer position without recomputing scrollbar geometry.
     pub(super) hit_rect: Option<egui::Rect>,
+    /// The thumb rect actually painted this frame, or `None` when the thumb
+    /// was not rendered. Compared across frames so a thumb that moves or
+    /// resizes while the rows stay put still triggers a repaint.
+    pub(super) thumb_rect: Option<egui::Rect>,
 }
 
 impl ScrollbarOutcome {
@@ -645,6 +649,7 @@ impl ScrollbarOutcome {
             rendered: false,
             hovered: false,
             hit_rect: None,
+            thumb_rect: None,
         }
     }
 }
@@ -812,6 +817,7 @@ pub(super) fn handle_scrollbar(
         rendered: true,
         hovered: effectively_hovered,
         hit_rect: Some(hit_rect),
+        thumb_rect: Some(thumb_rect),
     }
 }
 
@@ -860,7 +866,7 @@ const fn gutter_hover_repaint_decision(
 /// parameters) both reads more clearly at the two call sites (this frame's
 /// observed state vs. the previous frame's cached state) and keeps
 /// `scrollbar_damage_decision` under clippy's bool-parameter-count limit.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) struct ScrollbarDamageState {
     /// Whether the thumb was rendered (shown) this frame.
     pub(super) rendered: bool,
@@ -869,27 +875,78 @@ pub(super) struct ScrollbarDamageState {
     /// the `interact_pos()` one-frame window-exit lag that the gutter
     /// hover also guards against.
     pub(super) effectively_hovered: bool,
+    /// The thumb rect painted this frame, `None` when not rendered.
+    pub(super) thumb: Option<egui::Rect>,
 }
 
-/// Decide whether the scrollbar's damage state changed enough to need a
-/// repaint + a forced Full present this frame, given this frame's observed
-/// [`ScrollbarDamageState`] and the previous frame's cached state.
+/// What the scrollbar thumb's change since the previous frame needs presented,
+/// decided by [`scrollbar_damage_decision`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum ScrollbarDamage {
+    /// Nothing the thumb paints changed.
+    Unchanged,
+    /// Only the thumb's own rect changed (it moved or resized while shown both
+    /// frames, with its hover state the same): the pixels that changed lie
+    /// within `old` and `new`.
+    ThumbMoved { old: egui::Rect, new: egui::Rect },
+    /// The thumb appeared, vanished or changed alpha, or a rect needed to
+    /// bound a move is missing: present everything.
+    Full,
+}
+
+/// Decide what the scrollbar's change needs presented this frame, given this
+/// frame's observed [`ScrollbarDamageState`] and the previous frame's cached
+/// state. Any change also needs a repaint scheduled, since nothing else is
+/// guaranteed to wake a frame.
 ///
-/// A rendered->not-rendered transition erases the previously-painted thumb
-/// (force Full to clear it). A hover-alpha change while rendered repaints the
-/// thumb at a new alpha (force Full — the thumb is on the plain painter,
-/// outside per-pane VBO damage). Either also needs a repaint scheduled since
-/// nothing else is guaranteed to wake a frame. Returns whether a repaint +
-/// forced Full present is needed — the single bool drives both, matching
-/// the gutter's `request_repaint` + Full pattern.
-const fn scrollbar_damage_decision(
+/// A thumb that moves or resizes while shown both frames, with the same hover
+/// state (for example a scrolled-back view that keeps its rows while output
+/// grows the scrollback), changes pixels only inside its old and its new
+/// rect: the rows and their damage are unchanged, yet the old thumb pixels
+/// must be erased and the new ones drawn. That is bounded damage
+/// (`ThumbMoved`); the caller converts both rects to framebuffer pixels with
+/// the same transform the gutter and progress-bar damage use, and falls back
+/// to `Full` when either does not convert.
+///
+/// A rendered->not-rendered transition, a not-rendered->rendered one and a
+/// hover-alpha change stay `Full`. Their extent is also the thumb's rect, but
+/// they are the pointer-exit and drag-release paths whose full clear is what
+/// keeps a ghosted thumb from being left behind, and bounding them is left to
+/// a change that can pixel-check those paths.
+fn scrollbar_damage_decision(
     current: ScrollbarDamageState,
     previous: ScrollbarDamageState,
-) -> bool {
+) -> ScrollbarDamage {
     let visibility_changed = current.rendered != previous.rendered;
     let hover_changed =
         current.rendered && (current.effectively_hovered != previous.effectively_hovered);
-    visibility_changed || hover_changed
+    if visibility_changed || hover_changed {
+        return ScrollbarDamage::Full;
+    }
+    if !current.rendered || current.thumb == previous.thumb {
+        return ScrollbarDamage::Unchanged;
+    }
+    match (previous.thumb, current.thumb) {
+        (Some(old), Some(new)) => ScrollbarDamage::ThumbMoved { old, new },
+        // Rendered, yet a frame has no rect: the extent cannot be bounded.
+        _ => ScrollbarDamage::Full,
+    }
+}
+
+/// Merge a thumb move into `damage`: the old and the new thumb rect, each
+/// converted to framebuffer pixels by `to_damage_rect`, are added to the
+/// pane's region damage. The scissored clear, the draw and the present all
+/// read the one region, so the cells under the old thumb are redrawn and the
+/// new thumb is painted over them. A rect that does not convert makes the
+/// pane `Full`, as [`merge_region_damage`] does for any unprovable bound.
+fn merge_thumb_move_damage(
+    damage: crate::gui::renderer::PaneFrameDamage,
+    old: egui::Rect,
+    new: egui::Rect,
+    to_damage_rect: impl Fn(egui::Rect) -> Option<crate::gui::renderer::PaneDamageRect>,
+) -> crate::gui::renderer::PaneFrameDamage {
+    let with_old = merge_region_damage(damage, to_damage_rect(old));
+    merge_region_damage(with_old, to_damage_rect(new))
 }
 
 /// Duration of the visual bell flash overlay.
@@ -958,7 +1015,29 @@ fn bell_flash_outcome(window_focused: bool, elapsed: Duration) -> BellFlashOutco
     BellFlashOutcome::Fading { alpha }
 }
 
-/// Paint a semi-transparent white overlay for the visual bell.
+/// The premultiplied overlay colour for one frame of the visual bell.
+///
+/// A [`ColorSetting::Fixed`] colour tints the flash; each channel is scaled
+/// by `alpha / 255` with integer division (truncating), which is exact at
+/// the alpha extremes. [`ColorSetting::Default`] and
+/// [`ColorSetting::Dynamic`] keep the white flash.
+fn bell_overlay_color(setting: ColorSetting, alpha: u8) -> Color32 {
+    match setting {
+        ColorSetting::Fixed((r, g, b)) => {
+            let scale = |channel: u8| -> u8 {
+                let scaled = u16::from(channel) * u16::from(alpha) / 255;
+                u8::try_from(scaled).unwrap_or(u8::MAX)
+            };
+            Color32::from_rgba_premultiplied(scale(r), scale(g), scale(b), alpha)
+        }
+        ColorSetting::Default | ColorSetting::Dynamic => {
+            Color32::from_rgba_premultiplied(alpha, alpha, alpha, alpha)
+        }
+    }
+}
+
+/// Paint a semi-transparent overlay for the visual bell (white unless the
+/// application set a colour, see [`bell_overlay_color`]).
 ///
 /// **Focused window:** a brief flash that fades from [`BELL_FLASH_MAX_ALPHA`]
 /// to 0 over [`BELL_FLASH_DURATION`] milliseconds. Once elapsed,
@@ -994,6 +1073,7 @@ fn paint_bell_flash(
     ui: &Ui,
     terminal_rect: Rect,
     view_state: &mut ViewState,
+    bell_color: ColorSetting,
 ) -> Option<std::time::Duration> {
     let since = view_state.bell_since?;
 
@@ -1003,11 +1083,11 @@ fn paint_bell_flash(
         BellFlashOutcome::Persistent { alpha } => {
             // No repaint request — the overlay is static and doesn't need
             // continuous redraws while the window is in the background.
-            let overlay_color = Color32::from_rgba_premultiplied(alpha, alpha, alpha, alpha);
+            let overlay_color = bell_overlay_color(bell_color, alpha);
             ui.painter().rect_filled(terminal_rect, 0.0, overlay_color);
         }
         BellFlashOutcome::Fading { alpha } => {
-            let overlay_color = Color32::from_rgba_premultiplied(alpha, alpha, alpha, alpha);
+            let overlay_color = bell_overlay_color(bell_color, alpha);
             ui.painter().rect_filled(terminal_rect, 0.0, overlay_color);
         }
         BellFlashOutcome::Cleared => {
@@ -1759,7 +1839,13 @@ pub struct PaneRenderCache {
     /// solid-to-hollow switch is a change even when the cursor did not move).
     pub(super) previous_cursor_appearance: CursorAppearance,
     /// Cursor color override from the most recently rendered frame.
-    pub(super) previous_cursor_color_override: Option<(u8, u8, u8)>,
+    pub(super) previous_cursor_colors: CursorColors,
+    /// The main cursor's text recolouring after the most recently drawn frame:
+    /// exactly what the foreground instances on screen were built with for the
+    /// cell under the cursor, `None` when no text was recoloured. Advances with
+    /// the extra cursors' baseline, so a frame that did not redraw the cursor
+    /// tail leaves it describing what is still on screen.
+    pub(super) previous_cursor_text: Option<CursorTextRecolour>,
     /// The extra cursors on screen after the most recently drawn frame: the
     /// snapshot allocation, how they were drawn, and one rect per drawn run.
     /// Advances with the other cursor baselines, only on a frame that drew.
@@ -1975,6 +2061,10 @@ pub struct PaneRenderCache {
     /// force one Full clear to erase the previously-painted thumb pixels; a
     /// hover-only latch misses the common visible-but-unhovered vanish case.
     pub(super) scrollbar_was_rendered_last_frame: bool,
+    /// The scrollbar thumb rect painted on the previous frame (`None` when it
+    /// was not rendered). A thumb that moves while the rows stay put leaves
+    /// the per-pane damage empty, so the move itself must force the repaint.
+    pub(super) scrollbar_thumb_last_frame: Option<egui::Rect>,
     /// Terminal width (columns) from the last full vertex rebuild.  When this
     /// changes (window resize), the cell-instance VBOs still contain vertices
     /// for the old column count; drawing them into a smaller viewport leaves
@@ -2020,7 +2110,7 @@ pub struct PaneRenderCache {
     /// after [`Self::invalidate_content`]).
     ///
     /// Recorded only by the full-rebuild block, never by the cursor-only path:
-    /// the cursor-only path advances `previous_cursor_color_override` every
+    /// the cursor-only path advances `previous_cursor_colors` every
     /// frame, so comparing against that would lose the difference between the
     /// colours the image texture was last uploaded under and the colours now.
     /// Compared in `evaluate_frame_dirty_state` to decide whether a visible
@@ -2163,7 +2253,8 @@ impl PaneRenderCache {
             previous_cursor_quad: None,
             previous_cursor_origin: None,
             previous_cursor_appearance: CursorAppearance::Hidden,
-            previous_cursor_color_override: None,
+            previous_cursor_colors: CursorColors::default(),
+            previous_cursor_text: None,
             previous_extra_cursors: ExtraCursorBaseline::none(),
             last_rendered_visible: None,
             last_rendered_reflow: ReflowGeneration::ZERO,
@@ -2193,6 +2284,7 @@ impl PaneRenderCache {
             pointer_in_gutter_last_frame: false,
             scrollbar_was_hovered_last_frame: false,
             scrollbar_was_rendered_last_frame: false,
+            scrollbar_thumb_last_frame: None,
             previous_term_width: 0,
             previous_term_height: 0,
             previous_fold_epoch: 0,
@@ -2940,10 +3032,11 @@ pub(super) fn cursor_only_damage_with_extras(
 /// this stays `Copy` despite the added lifetime.
 #[derive(Clone, Copy)]
 struct BoundedDamageSpans<'a> {
-    /// The screen rows whose text the extra cursors recolour differently from
-    /// what is on screen: the rows of the old and the new overrides, sorted
-    /// and deduplicated (`ExtraCursorBaseline::text_damage_rows`). Empty when
-    /// the recoloured text is unchanged.
+    /// The screen rows whose text the cursors recolour differently from what
+    /// is on screen: the rows of the old and the new extra-cursor overrides
+    /// (`ExtraCursorBaseline::text_damage_rows`) and of the main cursor's cell
+    /// when its text colour changed (`cursor_text_damage_rows`), sorted and
+    /// deduplicated. Empty when the recoloured text is unchanged.
     text_override_rows: &'a [usize],
     /// The screen rows this build drew that a settled atlas shortfall had left
     /// out: nothing else says their pixels changed. Empty unless an earlier
@@ -3007,14 +3100,22 @@ enum EmptyBoundedDamage {
     /// Fall back to `PaneFrameDamage::Full`.
     Full,
     /// Fall back to `PaneFrameDamage::Unchanged` -- correct only when
-    /// search is the sole bounded source and its own row union is empty.
+    /// search and/or the cursors' recoloured text are the only bounded
+    /// sources and their own row union is empty.
     Unchanged,
 }
 
 /// The [`EmptyBoundedDamage`] fallback for a [`FullRebuildDamage::Bounded`]
-/// frame: `Unchanged` only when search is the sole bounded source this frame
-/// (no selection, hover or row change), otherwise `Full` (see
-/// [`EmptyBoundedDamage`] for why).
+/// frame: `Unchanged` only when search and/or the cursors' recoloured text
+/// are the only bounded sources this frame (no selection, hover or row
+/// change), otherwise `Full` (see [`EmptyBoundedDamage`] for why).
+///
+/// The recoloured text qualifies for the same reason an empty search does: its
+/// rows are screen rows of cells that are on screen (a recoloured cell off
+/// screen or inside a fold is dropped when the recolouring is built), so when
+/// the union is empty no recoloured cell is visible and no pixel changed.
+/// Damage classification (`freminal-damage-model`): BOUNDABLE-NOW, never
+/// `Full`.
 ///
 /// A named decision rather than an inline condition so every combination is
 /// unit-tested.
@@ -3022,7 +3123,7 @@ const fn empty_bounded_fallback(
     observations: FrameDirtyObservations,
     changed_rows: &super::frame_dirty::ChangedRows,
 ) -> EmptyBoundedDamage {
-    if observations.search_changed
+    if (observations.search_changed || observations.text_overrides_changed)
         && !observations.selection_changed
         && !observations.hover_changed
         && !changed_rows.any()
@@ -4090,10 +4191,12 @@ impl FreminalTerminalWidget {
             // evicted row, so a reply that must equal the live extent is never
             // accepted.
             let reply = search_buffer_rx.try_iter().last();
-            match view_state
-                .search_state
-                .step_corpus(reply, snap.extent(), time)
-            {
+            match view_state.search_state.step_corpus(
+                reply,
+                snap.extent(),
+                view_state.applied_reflow,
+                time,
+            ) {
                 crate::gui::view_state::CorpusRequest::Send => {
                     if let Err(e) = input_tx.send(InputEvent::RequestSearchBuffer) {
                         error!("Failed to request search buffer from PTY: {e}");
@@ -4265,13 +4368,14 @@ impl FreminalTerminalWidget {
             // before the dirty decision because a change in the recoloured
             // text is one of its inputs. The cursor colour and the effective
             // blink phase are the ones the main cursor is drawn with.
-            let cursor_color = cursor_f(snap.theme, snap.cursor_color_override);
+            let cursor_color = main_cursor_color(snap);
+            let effective_blink = effective_cursor_blink_phase(raw_cursor_blink, cursor_focus_now);
             let extra_frame = build_extra_cursor_frame(&ExtraCursorFrameInputs {
                 snap,
                 layout: &layout,
                 appearances: &extra_appearances,
                 main_color: cursor_color,
-                blink_on: effective_cursor_blink_phase(raw_cursor_blink, cursor_focus_now),
+                blink_on: effective_blink,
             });
             let dirty = evaluate_frame_dirty_state(
                 &FrameDirtyContext {
@@ -4301,6 +4405,11 @@ impl FreminalTerminalWidget {
                     trail_duration: self.cursor_trail_duration,
                 },
             );
+            // The text under the main cursor, recoloured by `cursor_text`
+            // while the cursor is a solid block settled on its cell: the same
+            // seam as the extras' text, with a baseline of its own. Decided in
+            // `evaluate_frame_dirty_state`, after the trail glide advanced.
+            let cursor_text_now = dirty.cursor_text;
             let current_selection = dirty.current_selection;
             let screen_selection = dirty.screen_selection;
             let search_epoch = dirty.search_epoch;
@@ -4325,7 +4434,18 @@ impl FreminalTerminalWidget {
             let extra_quads = extra_cursor_quads(&extra_draws, cell_w, cell_h);
             // The rows whose recoloured text differs from what is on screen
             // (empty when it does not).
-            let extra_text_rows = cache.previous_extra_cursors.text_damage_rows(&extra_text);
+            let mut extra_text_rows = cache.previous_extra_cursors.text_damage_rows(&extra_text);
+            // The main cursor's recoloured cell, old and new, joins them.
+            extra_text_rows.extend(cursor_text_damage_rows(
+                cache.previous_cursor_text,
+                cursor_text_now,
+            ));
+            extra_text_rows.sort_unstable();
+            extra_text_rows.dedup();
+            // What the foreground pass recolours: the extras' text plus the
+            // main cursor's, which yields to an extra on the same cell.
+            let fg_text =
+                cursor_text_now.map(|text| extra_text.with_run_unless_covered(text.run()));
             let cursor_draw = CursorDrawParams {
                 appearance: cursor_appearance.clone(),
                 col: view_state.cursor_visual_col,
@@ -4488,6 +4608,7 @@ impl FreminalTerminalWidget {
                     quads: extra_quads,
                     text: extra_text,
                 });
+                cache.previous_cursor_text = cursor_text_now;
 
                 let mut rs = render_state
                     .lock()
@@ -4785,7 +4906,9 @@ impl FreminalTerminalWidget {
                         // construction above for the XOR-compose rationale.
                         screen_inversion: snap.screen_inversion,
                         // With nothing recoloured the pass is unchanged.
-                        extra_text: (!extra_text.is_empty()).then_some(&extra_text),
+                        extra_text: fg_text
+                            .as_ref()
+                            .or_else(|| (!extra_text.is_empty()).then_some(&extra_text)),
                         term_width_cols: snap.term_width,
                     };
                     let rows_left_out = build_foreground_instances(
@@ -4831,8 +4954,11 @@ impl FreminalTerminalWidget {
                     // direct-colour pane pays one small copy and compare per
                     // rebuild and nothing per frame. Replaced (and the
                     // generation bumped) only when they differ exactly.
-                    let cursor_colors =
-                        CursorImageColors::of(snap.theme, snap.cursor_color_override);
+                    let cursor_colors = CursorImageColors::of(
+                        snap.theme,
+                        &snap.resolved_colors,
+                        snap.cursor_colors,
+                    );
                     rs_ref
                         .image_palette
                         .replace_if_changed(ImagePaletteColors::new(
@@ -5072,6 +5198,7 @@ impl FreminalTerminalWidget {
                         quads: extra_quads,
                         text: extra_text,
                     });
+                    cache.previous_cursor_text = cursor_text_now;
                 }
             }
             // else: neither path applies (content unchanged, cursor
@@ -5109,7 +5236,7 @@ impl FreminalTerminalWidget {
                 focus: cursor_focus_now,
                 pos: snap.cursor_pos,
                 appearance: cursor_appearance,
-                color_override: snap.cursor_color_override,
+                colors: snap.cursor_colors,
                 quad: drawn_quad,
                 origin: drawn_quad.map(|_| cursor_draw.pixel_origin(cell_w, cell_h)),
             })
@@ -5560,27 +5687,53 @@ impl FreminalTerminalWidget {
         let current_scrollbar_state = ScrollbarDamageState {
             rendered: scrollbar_outcome.rendered,
             effectively_hovered: scrollbar_outcome.hovered,
+            thumb: scrollbar_outcome.thumb_rect,
         };
         let previous_scrollbar_state = ScrollbarDamageState {
             rendered: cache.scrollbar_was_rendered_last_frame,
             effectively_hovered: cache.scrollbar_was_hovered_last_frame,
+            thumb: cache.scrollbar_thumb_last_frame,
         };
-        if scrollbar_damage_decision(current_scrollbar_state, previous_scrollbar_state) {
+        let scrollbar_damage =
+            scrollbar_damage_decision(current_scrollbar_state, previous_scrollbar_state);
+        if scrollbar_damage != ScrollbarDamage::Unchanged {
             // 16ms, not `Duration::ZERO` — see the
             // gutter-hover comment above: scheduling is unchanged (already
             // floored at 16ms by `clamp_repaint_delay`), so this value is
             // scheduling-equivalent to zero.
             cache.request_repaint_after(std::time::Duration::from_millis(16));
-            cache.last_frame_cursor_damage = crate::gui::renderer::PaneFrameDamage::Full;
+        }
+        match scrollbar_damage {
+            ScrollbarDamage::Unchanged => {}
+            ScrollbarDamage::Full => {
+                cache.last_frame_cursor_damage = crate::gui::renderer::PaneFrameDamage::Full;
+            }
+            ScrollbarDamage::ThumbMoved { old, new } => {
+                let (vp_left_px, vp_top_px, fb_height_px) =
+                    viewport_framebuffer_geometry(ui, terminal_rect, ppp);
+                let damage = std::mem::take(&mut cache.last_frame_cursor_damage);
+                cache.last_frame_cursor_damage =
+                    merge_thumb_move_damage(damage, old, new, |rect| {
+                        rect_damage_relative_to_terminal(
+                            rect,
+                            terminal_rect,
+                            ppp,
+                            vp_left_px,
+                            vp_top_px,
+                            fb_height_px,
+                        )
+                    });
+            }
         }
         cache.scrollbar_was_rendered_last_frame = scrollbar_outcome.rendered;
         cache.scrollbar_was_hovered_last_frame = scrollbar_outcome.hovered;
+        cache.scrollbar_thumb_last_frame = scrollbar_outcome.thumb_rect;
 
         // ── Visual bell flash overlay ────────────────────────────────
         // Fold the returned delay into `cache` — see
         // `paint_bell_flash`'s doc comment for why it does not request the
         // repaint on the `Context` directly.
-        if let Some(delay) = paint_bell_flash(ui, rect, view_state) {
+        if let Some(delay) = paint_bell_flash(ui, rect, view_state, snap.visual_bell) {
             cache.request_repaint_after(delay);
         }
 
@@ -5936,10 +6089,7 @@ impl FreminalTerminalWidget {
                 let rs = render_state
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
-                pane_diagnostics::buffers_summary(
-                    &rs,
-                    cursor_f(snap.theme, snap.cursor_color_override),
-                )
+                pane_diagnostics::buffers_summary(&rs, main_cursor_color(snap))
             };
             tracing::debug!(
                 target: "freminal::pane_buffers",
@@ -6895,97 +7045,311 @@ mod gutter_hover_repaint_decision_tests {
         );
     }
 }
-
 #[cfg(test)]
 mod scrollbar_damage_decision_tests {
     //! Tests for [`scrollbar_damage_decision`], the pure decision function
-    //! behind the scrollbar thumb's hover/visibility repaint + Full-present
-    //! forcing (mirroring the gutter hover fix). Covers the
+    //! behind the scrollbar thumb's repaint and present-region forcing
+    //! (mirroring the gutter hover fix), and for [`merge_thumb_move_damage`],
+    //! which turns a thumb move into bounded pane damage. Covers the
     //! rendered<->not-rendered vanish/appear transitions, the hover-alpha
-    //! change while rendered, and the steady-state no-op cases — including
-    //! the case where hover *would* differ but the thumb isn't rendered at
-    //! all, which must be ignored (governed only by visibility).
+    //! change while rendered, the thumb moving or resizing while shown, and
+    //! the steady-state no-op cases — including the case where hover *would*
+    //! differ but the thumb isn't rendered at all, which must be ignored
+    //! (governed only by visibility).
 
-    use super::{ScrollbarDamageState, scrollbar_damage_decision};
+    use super::{
+        ScrollbarDamage, ScrollbarDamageState, handle_scrollbar, merge_thumb_move_damage,
+        rect_damage_relative_to_terminal, scrollbar_damage_decision,
+    };
+    use crate::gui::renderer::{PaneDamageRect, PaneFrameDamage};
 
-    /// Test-only shorthand for building a [`ScrollbarDamageState`].
-    const fn state(rendered: bool, effectively_hovered: bool) -> ScrollbarDamageState {
+    /// A fixed thumb rect used by states that do not care about its position.
+    fn thumb_at(top: f32) -> egui::Rect {
+        egui::Rect::from_min_max(egui::pos2(90.0, top), egui::pos2(96.0, top + 20.0))
+    }
+
+    /// Test-only shorthand for building a [`ScrollbarDamageState`]. A rendered
+    /// state gets a fixed thumb so existing cases keep the thumb constant.
+    fn state(rendered: bool, effectively_hovered: bool) -> ScrollbarDamageState {
         ScrollbarDamageState {
             rendered,
             effectively_hovered,
+            thumb: rendered.then(|| thumb_at(10.0)),
+        }
+    }
+
+    /// Test-only: a rendered, unhovered state with the thumb at `top`.
+    fn state_with_thumb(top: f32) -> ScrollbarDamageState {
+        ScrollbarDamageState {
+            rendered: true,
+            effectively_hovered: false,
+            thumb: Some(thumb_at(top)),
         }
     }
 
     #[test]
-    fn rendered_to_not_rendered_forces_damage() {
+    fn thumb_moved_with_same_visibility_and_hover_is_bounded_by_both_rects() {
+        assert_eq!(
+            scrollbar_damage_decision(state_with_thumb(40.0), state_with_thumb(10.0)),
+            ScrollbarDamage::ThumbMoved {
+                old: thumb_at(10.0),
+                new: thumb_at(40.0),
+            }
+        );
+    }
+
+    #[test]
+    fn thumb_moved_while_hovered_both_frames_is_still_bounded() {
+        let hovered = |top: f32| ScrollbarDamageState {
+            effectively_hovered: true,
+            ..state_with_thumb(top)
+        };
+        assert_eq!(
+            scrollbar_damage_decision(hovered(40.0), hovered(10.0)),
+            ScrollbarDamage::ThumbMoved {
+                old: thumb_at(10.0),
+                new: thumb_at(40.0),
+            }
+        );
+    }
+
+    #[test]
+    fn thumb_moved_while_hover_changes_is_full() {
+        let hovered = ScrollbarDamageState {
+            effectively_hovered: true,
+            ..state_with_thumb(40.0)
+        };
+        assert_eq!(
+            scrollbar_damage_decision(hovered, state_with_thumb(10.0)),
+            ScrollbarDamage::Full
+        );
+    }
+
+    #[test]
+    fn a_rendered_frame_without_a_rect_cannot_be_bounded() {
+        let missing = ScrollbarDamageState {
+            rendered: true,
+            effectively_hovered: false,
+            thumb: None,
+        };
+        assert_eq!(
+            scrollbar_damage_decision(missing, state_with_thumb(10.0)),
+            ScrollbarDamage::Full
+        );
+        assert_eq!(
+            scrollbar_damage_decision(state_with_thumb(10.0), missing),
+            ScrollbarDamage::Full
+        );
+    }
+
+    #[test]
+    fn identical_thumb_no_damage() {
+        assert_eq!(
+            scrollbar_damage_decision(state_with_thumb(10.0), state_with_thumb(10.0)),
+            ScrollbarDamage::Unchanged
+        );
+    }
+
+    #[test]
+    fn not_rendered_both_frames_ignores_thumb() {
+        let hidden_a = ScrollbarDamageState {
+            rendered: false,
+            effectively_hovered: false,
+            thumb: Some(thumb_at(10.0)),
+        };
+        let hidden_b = ScrollbarDamageState {
+            rendered: false,
+            effectively_hovered: false,
+            thumb: Some(thumb_at(70.0)),
+        };
+        assert_eq!(
+            scrollbar_damage_decision(hidden_a, hidden_b),
+            ScrollbarDamage::Unchanged
+        );
+    }
+
+    /// Run `handle_scrollbar` once in a fresh context and return the painted
+    /// thumb rect.
+    fn thumb_for(scroll_offset: usize, max_scroll_offset: usize) -> Option<egui::Rect> {
+        let ctx = egui::Context::default();
+        let mut thumb = None;
+        let output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let mut dragging = false;
+            thumb =
+                handle_scrollbar(scroll_offset, max_scroll_offset, ui, &mut dragging).thumb_rect;
+        });
+        output.drop_without_applying_deltas();
+        thumb
+    }
+
+    #[test]
+    fn growing_scrollback_at_a_held_offset_moves_the_thumb() {
+        // A view held on the same rows while output arrives: the offset and
+        // the maximum grow together, so the thumb changes though the rows
+        // do not.
+        let before = thumb_for(50, 100);
+        let after = thumb_for(60, 200);
+        assert!(before.is_some() && after.is_some());
+        assert_ne!(before, after, "thumb must differ so the repaint fires");
+    }
+
+    #[test]
+    fn rendered_to_not_rendered_is_full() {
         // Scrolled to bottom: thumb was visible last frame, gone this frame.
-        assert!(scrollbar_damage_decision(
-            state(false, false),
-            state(true, false)
-        ));
+        assert_eq!(
+            scrollbar_damage_decision(state(false, false), state(true, false)),
+            ScrollbarDamage::Full
+        );
     }
 
     #[test]
-    fn not_rendered_to_rendered_forces_damage() {
+    fn not_rendered_to_rendered_is_full() {
         // Scrolled back into history: thumb appears this frame.
-        assert!(scrollbar_damage_decision(
-            state(true, false),
-            state(false, false)
-        ));
+        assert_eq!(
+            scrollbar_damage_decision(state(true, false), state(false, false)),
+            ScrollbarDamage::Full
+        );
     }
 
     #[test]
-    fn hover_enter_while_rendered_forces_damage() {
-        assert!(scrollbar_damage_decision(
-            state(true, true),
-            state(true, false)
-        ));
+    fn hover_enter_while_rendered_is_full() {
+        assert_eq!(
+            scrollbar_damage_decision(state(true, true), state(true, false)),
+            ScrollbarDamage::Full
+        );
     }
 
     #[test]
-    fn hover_leave_while_rendered_forces_damage() {
-        assert!(scrollbar_damage_decision(
-            state(true, false),
-            state(true, true)
-        ));
+    fn hover_leave_while_rendered_is_full() {
+        assert_eq!(
+            scrollbar_damage_decision(state(true, false), state(true, true)),
+            ScrollbarDamage::Full
+        );
     }
 
     #[test]
     fn steady_visible_unhovered_no_damage() {
-        assert!(!scrollbar_damage_decision(
-            state(true, false),
-            state(true, false)
-        ));
+        assert_eq!(
+            scrollbar_damage_decision(state(true, false), state(true, false)),
+            ScrollbarDamage::Unchanged
+        );
     }
 
     #[test]
     fn steady_visible_hovered_no_damage() {
-        assert!(!scrollbar_damage_decision(
-            state(true, true),
-            state(true, true)
-        ));
+        assert_eq!(
+            scrollbar_damage_decision(state(true, true), state(true, true)),
+            ScrollbarDamage::Unchanged
+        );
     }
 
     #[test]
     fn steady_hidden_no_damage() {
-        assert!(!scrollbar_damage_decision(
-            state(false, false),
-            state(false, false)
-        ));
+        assert_eq!(
+            scrollbar_damage_decision(state(false, false), state(false, false)),
+            ScrollbarDamage::Unchanged
+        );
     }
 
     #[test]
     fn hover_change_while_not_rendered_is_ignored() {
         // Not rendered both frames, "hover" bit differs -- irrelevant since
         // visibility governs when the thumb isn't rendered at all.
-        assert!(!scrollbar_damage_decision(
-            state(false, true),
-            state(false, false)
-        ));
-        assert!(!scrollbar_damage_decision(
-            state(false, false),
-            state(false, true)
-        ));
+        assert_eq!(
+            scrollbar_damage_decision(state(false, true), state(false, false)),
+            ScrollbarDamage::Unchanged
+        );
+        assert_eq!(
+            scrollbar_damage_decision(state(false, false), state(false, true)),
+            ScrollbarDamage::Unchanged
+        );
+    }
+
+    /// The rect conversion the pane uses, for a pane whose viewport starts at
+    /// the framebuffer's top-left corner and is 200 physical pixels tall.
+    fn convert(rect: egui::Rect) -> Option<PaneDamageRect> {
+        let terminal = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(100.0, 100.0));
+        rect_damage_relative_to_terminal(rect, terminal, 2.0, 0.0, 0.0, 200)
+    }
+
+    /// Whether `outer` covers every pixel of `inner`.
+    fn covers(outer: PaneDamageRect, inner: PaneDamageRect) -> bool {
+        outer.x <= inner.x
+            && outer.y <= inner.y
+            && outer.x + outer.width >= inner.x + inner.width
+            && outer.y + outer.height >= inner.y + inner.height
+    }
+
+    #[test]
+    fn a_thumb_move_into_an_unchanged_pane_damages_both_rects() {
+        let old = convert(thumb_at(10.0)).expect("the old thumb converts");
+        let new = convert(thumb_at(60.0)).expect("the new thumb converts");
+
+        let merged = merge_thumb_move_damage(
+            PaneFrameDamage::Unchanged,
+            thumb_at(10.0),
+            thumb_at(60.0),
+            convert,
+        );
+
+        // The old rect is there so the cells and background under the old
+        // thumb are redrawn, the new one so the thumb is painted.
+        assert_eq!(merged, PaneFrameDamage::Region(vec![old, new]));
+        assert!(covers(old, old) && !covers(old, new));
+    }
+
+    #[test]
+    fn a_thumb_move_keeps_the_rects_the_pane_already_had() {
+        let existing = PaneDamageRect {
+            x: 1,
+            y: 2,
+            width: 3,
+            height: 4,
+        };
+        let old = convert(thumb_at(10.0)).expect("the old thumb converts");
+        let new = convert(thumb_at(60.0)).expect("the new thumb converts");
+
+        let merged = merge_thumb_move_damage(
+            PaneFrameDamage::Region(vec![existing]),
+            thumb_at(10.0),
+            thumb_at(60.0),
+            convert,
+        );
+
+        assert_eq!(merged, PaneFrameDamage::Region(vec![existing, old, new]));
+    }
+
+    #[test]
+    fn a_thumb_move_with_an_unconvertible_rect_is_full() {
+        let degenerate = egui::Rect::from_min_max(egui::pos2(90.0, 10.0), egui::pos2(90.0, 10.0));
+
+        let old_bad = merge_thumb_move_damage(
+            PaneFrameDamage::Unchanged,
+            degenerate,
+            thumb_at(60.0),
+            convert,
+        );
+        let new_bad = merge_thumb_move_damage(
+            PaneFrameDamage::Unchanged,
+            thumb_at(10.0),
+            degenerate,
+            convert,
+        );
+
+        assert_eq!(old_bad, PaneFrameDamage::Full);
+        assert_eq!(new_bad, PaneFrameDamage::Full);
+    }
+
+    #[test]
+    fn a_thumb_move_never_narrows_a_full_pane() {
+        let merged = merge_thumb_move_damage(
+            PaneFrameDamage::Full,
+            thumb_at(10.0),
+            thumb_at(60.0),
+            convert,
+        );
+
+        assert_eq!(merged, PaneFrameDamage::Full);
     }
 }
 
@@ -7002,9 +7366,49 @@ mod bell_flash_tests {
 
     use super::{
         BELL_FLASH_DURATION, BELL_FLASH_MAX_ALPHA, BELL_PERSISTENT_ALPHA, BellFlashOutcome,
-        bell_flash_outcome, bell_flash_repaint_delay,
+        bell_flash_outcome, bell_flash_repaint_delay, bell_overlay_color,
     };
+    use egui::Color32;
+    use freminal_common::colors::ColorSetting;
     use std::time::Duration;
+
+    #[test]
+    fn default_and_dynamic_bell_colour_is_the_white_flash() {
+        for setting in [ColorSetting::Default, ColorSetting::Dynamic] {
+            for alpha in [0u8, 128, 255] {
+                assert_eq!(
+                    bell_overlay_color(setting, alpha),
+                    Color32::from_rgba_premultiplied(alpha, alpha, alpha, alpha)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn fixed_bell_colour_is_premultiplied_by_alpha() {
+        let red = ColorSetting::Fixed((255, 0, 0));
+        assert_eq!(
+            bell_overlay_color(red, 255),
+            Color32::from_rgba_premultiplied(255, 0, 0, 255)
+        );
+        assert_eq!(
+            bell_overlay_color(red, 128),
+            Color32::from_rgba_premultiplied(128, 0, 0, 128)
+        );
+        assert_eq!(
+            bell_overlay_color(ColorSetting::Fixed((0, 0, 0)), 77),
+            Color32::from_rgba_premultiplied(0, 0, 0, 77)
+        );
+    }
+
+    #[test]
+    fn fixed_bell_colour_rounding_truncates() {
+        // 100 * 100 / 255 = 39.2 -> 39; 200 * 100 / 255 = 78.4 -> 78.
+        assert_eq!(
+            bell_overlay_color(ColorSetting::Fixed((100, 200, 255)), 100),
+            Color32::from_rgba_premultiplied(39, 78, 100, 100)
+        );
+    }
 
     #[test]
     fn focused_fresh_bell_fades_from_max_alpha() {
@@ -7142,7 +7546,10 @@ mod patch_cursor_only_deco_verts_tests {
             appearance,
             col: 2.0,
             row: 1.0,
-            color: cursor_f(&CATPPUCCIN_MOCHA, None),
+            color: cursor_f(
+                &CATPPUCCIN_MOCHA,
+                freminal_common::colors::ColorSetting::Default,
+            ),
             x_scale: 1.0,
             blink_on,
             block: None,
@@ -9453,23 +9860,27 @@ mod full_rebuild_decision_tests {
             image_pixels_changed: false,
             indexed_image_colors_changed: false,
             text_blink_changed: false,
+            text_overrides_changed: false,
         }
     }
 
-    /// Every combination of the four inputs of [`empty_bounded_fallback`]:
-    /// `Unchanged` exactly when search alone changed.
+    /// Every combination of the five inputs of [`empty_bounded_fallback`]:
+    /// `Unchanged` exactly when search and/or recoloured text changed and
+    /// nothing else did.
     #[test]
-    fn empty_bounded_fallback_is_unchanged_only_for_search_alone() {
+    fn empty_bounded_fallback_is_unchanged_only_for_search_and_text_alone() {
         use super::super::frame_dirty::ChangedRows;
-        for bits in 0u8..16 {
+        for bits in 0u8..32 {
             let search = bits & 1 != 0;
             let selection = bits & 2 != 0;
             let hover = bits & 4 != 0;
             let rows = bits & 8 != 0;
+            let text = bits & 16 != 0;
             let observations = FrameDirtyObservations {
                 search_changed: search,
                 selection_changed: selection,
                 hover_changed: hover,
+                text_overrides_changed: text,
                 ..quiet()
             };
             let changed_rows = if rows {
@@ -9477,7 +9888,7 @@ mod full_rebuild_decision_tests {
             } else {
                 ChangedRows::None
             };
-            let expected = if search && !selection && !hover && !rows {
+            let expected = if (search || text) && !selection && !hover && !rows {
                 EmptyBoundedDamage::Unchanged
             } else {
                 EmptyBoundedDamage::Full
@@ -9485,7 +9896,7 @@ mod full_rebuild_decision_tests {
             assert_eq!(
                 empty_bounded_fallback(observations, &changed_rows),
                 expected,
-                "search={search} selection={selection} hover={hover} rows={rows}"
+                "search={search} selection={selection} hover={hover} rows={rows} text={text}"
             );
         }
     }
@@ -9517,6 +9928,7 @@ mod full_rebuild_decision_tests {
             image_pixels_changed: true,
             indexed_image_colors_changed: true,
             text_blink_changed: true,
+            text_overrides_changed: true,
         };
         assert_eq!(
             decide_full_rebuild(VertexRebuild::CursorOnly, all, PriorVertexState::NeverBuilt),
@@ -11261,7 +11673,10 @@ mod pane_cursor_focus_geometry_tests {
             appearance: state.appearance,
             col: 3.0,
             row: 1.0,
-            color: cursor_f(&CATPPUCCIN_MOCHA, None),
+            color: cursor_f(
+                &CATPPUCCIN_MOCHA,
+                freminal_common::colors::ColorSetting::Default,
+            ),
             x_scale: 1.0,
             blink_on: CursorBlinkPhase::On,
             block: None,
@@ -11751,7 +12166,7 @@ mod show_frame_tests {
             .input_rx
             .try_iter()
             .filter_map(|event| match event {
-                InputEvent::Key(bytes) => Some(bytes),
+                InputEvent::Key(bytes) | InputEvent::KeyReport(bytes) => Some(bytes),
                 _ => None,
             })
             .collect()

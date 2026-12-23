@@ -106,7 +106,7 @@ fn sent_bytes(input_rx: &crossbeam_channel::Receiver<InputEvent>) -> Vec<u8> {
     input_rx
         .try_iter()
         .filter_map(|event| match event {
-            InputEvent::Key(bytes) => Some(bytes),
+            InputEvent::Key(bytes) | InputEvent::KeyReport(bytes) => Some(bytes),
             _ => None,
         })
         .flatten()

@@ -21,11 +21,11 @@ use freminal_common::buffer_states::{
 
 use crate::row::{Row, RowBlocks, RowJoin, RowOrigin};
 
-use super::command_block_log::CommandBlockLog;
+use super::command_block_log::{BlockRemap, CommandBlockLog};
 use super::cursor::SavedCursorPin;
 use super::multicell::{PlacedBlockCell, ScreenLimit, erase_unsound_blocks, placed_block_cells};
 use super::reflow_remap::{OldRowMeta, ReflowRemap};
-use super::{Buffer, ParkedScreen, RowStore, WrapState};
+use super::{Buffer, HistoryEpoch, ParkedScreen, RowStore, WrapState};
 use crate::image_store::ImageStore;
 use crate::placement_store::PlacementStore;
 
@@ -434,6 +434,8 @@ impl Buffer {
             parked_primary: None,
             parked_alternate: None,
             next_alt_base: RowNumber::ALTERNATE_BASE,
+            // Throwaway, like the epoch counter above: nothing reads it.
+            history_epoch: HistoryEpoch::default(),
             pending_reflow_remap: None,
             saved_cursor: parked.saved_cursor,
             lnm_enabled: Lnm::LineFeed,
@@ -918,7 +920,7 @@ impl Buffer {
     /// cap are preserved (this only rewrites row fields and may drop whole
     /// entries; it never reorders). Only marks in the namespace the remap
     /// renumbers are affected.
-    fn record_reflow_remap(&mut self, remap: ReflowRemap) {
+    pub(in crate::buffer) fn record_reflow_remap(&mut self, remap: ReflowRemap) {
         self.prompt_rows.retain_mut(|r| {
             remap.map_start(*r).is_some_and(|new_r| {
                 *r = new_r;
@@ -953,6 +955,96 @@ impl Buffer {
         self.chain_pending_remap(remap);
     }
 
+    /// Record a splice -- `removed` rows taken out of the primary rows at row
+    /// number `at` and `inserted` put in their place, with `old_end` the next
+    /// row number before the splice -- exactly as
+    /// `record_reflow_remap(ReflowRemap::splice(..))` would, but touching only
+    /// what the splice can reach.
+    ///
+    /// A splice leaves every row number below `at` alone, and this runs on
+    /// every line feed at the bottom of a region that adjoins the scrollback,
+    /// so its cost must not grow with the history:
+    ///
+    /// - Prompt marks are kept ascending ([`Self::mark_prompt_row`]), so the
+    ///   ones from `at` on are a suffix found by binary search.
+    /// - Command blocks keep a running maximum of the rows they name
+    ///   ([`CommandBlockLog::remap_rows_from`]), which finds the first block
+    ///   that can reach `at` the same way.
+    /// - Placements are read without allocating, and are only remapped when
+    ///   one can be affected.
+    ///
+    /// Placements here follow their first shown row through the splice. A
+    /// splice that only takes rows out or only puts rows in uses
+    /// [`Self::record_screen_splice_remap`] instead.
+    pub(in crate::buffer) fn record_splice_remap(
+        &mut self,
+        at: RowNumber,
+        removed: usize,
+        inserted: usize,
+        old_end: RowNumber,
+    ) {
+        let remap = ReflowRemap::splice(at, removed, inserted, old_end);
+        self.remap_marks_and_blocks_for_splice(&remap, at);
+
+        if !self.splice_leaves_placements(at) {
+            self.remap_placements(&remap);
+        }
+
+        self.chain_pending_remap(remap);
+    }
+
+    /// Record a splice that only takes rows out (`inserted` is 0) or only puts
+    /// rows in (`removed` is 0): [`Self::record_splice_remap`] for the marks,
+    /// blocks and the remap handed to the GUI, with the placements following
+    /// the screen instead
+    /// ([`Self::remap_placements_by_screen`]). `old_window_start` is the
+    /// number of the window's first row before the splice.
+    pub(in crate::buffer) fn record_screen_splice_remap(
+        &mut self,
+        at: RowNumber,
+        removed: usize,
+        inserted: usize,
+        old_end: RowNumber,
+        old_window_start: RowNumber,
+    ) {
+        let remap = ReflowRemap::splice(at, removed, inserted, old_end);
+        self.remap_marks_and_blocks_for_splice(&remap, at);
+        self.remap_placements_by_screen(at, removed, inserted, old_end, old_window_start);
+        self.chain_pending_remap(remap);
+    }
+
+    /// Translate the prompt marks and command blocks that a splice at `at`
+    /// can reach through `remap`, leaving every one below `at` alone.
+    fn remap_marks_and_blocks_for_splice(&mut self, remap: &ReflowRemap, at: RowNumber) {
+        // A mark below `at` maps to itself, so only the suffix is visited.
+        // The survivors are compacted in place; they stay ascending because
+        // the map is monotone.
+        let first = self.prompt_rows.partition_point(|&row| row < at);
+        let mut write = first;
+        for read in first..self.prompt_rows.len() {
+            if let Some(mapped) = remap.map_start(self.prompt_rows[read]) {
+                self.prompt_rows[write] = mapped;
+                write += 1;
+            }
+        }
+        self.prompt_rows.truncate(write);
+
+        self.command_blocks.remap_rows_from(at, |block| {
+            let Some(new_prompt) = remap.map_start(block.prompt_start_row) else {
+                return BlockRemap::Drop;
+            };
+            block.prompt_start_row = new_prompt;
+            block.command_start_row = block
+                .command_start_row
+                .and_then(|row| remap.map_start_clamped(row));
+            block.output_start_row = block
+                .output_start_row
+                .and_then(|row| remap.map_start_clamped(row));
+            block.end_row = block.end_row.and_then(|row| remap.map_end(row));
+            BlockRemap::Keep
+        });
+    }
+
     /// Remember `remap` for [`Self::take_reflow_remap`], after any already
     /// pending: each stage translates the output of the one before.
     fn chain_pending_remap(&mut self, remap: ReflowRemap) {
@@ -962,18 +1054,22 @@ impl Buffer {
         }
     }
 
-    /// Take the translation produced by every reflow, and every drop of blank
-    /// rows from the bottom of the primary screen, since the last call, or
-    /// `None` if there was none.
+    /// Take the translation produced by every reflow, every drop of blank
+    /// rows from the bottom of the primary screen, and every splice (rows
+    /// removed from or inserted into the middle of the primary rows, by a
+    /// scroll that saves its top lines into the scrollback or by an unscroll)
+    /// since the last call, or `None` if there was none.
     ///
     /// The buffer applies the remap to the row numbers it owns itself (prompt
     /// marks, command blocks, placements). A consumer that keeps row numbers
     /// elsewhere -- the emulator's reflow log, and through it the GUI's
-    /// anchors -- calls this after any operation that may resize (a resize,
-    /// DECCOLM) and translates its own numbers with [`ReflowRemap::map_start`]
-    /// or [`ReflowRemap::follow_cell`]. A number the remap cannot translate
-    /// names a row that is gone: evicted, or dropped from the bottom, whose
-    /// number the next row written takes.
+    /// anchors -- calls this once per batch of input, after the batch has been
+    /// applied (not per operation: a batch of line feeds in such a region
+    /// chains into one remap), and translates its own numbers with
+    /// [`ReflowRemap::map_start`] or [`ReflowRemap::follow_cell`]. A number the
+    /// remap cannot translate names a row that is gone: evicted, removed by a
+    /// splice, or dropped from the bottom, whose number the next row written
+    /// takes.
     pub const fn take_reflow_remap(&mut self) -> Option<ReflowRemap> {
         self.pending_reflow_remap.take()
     }
@@ -1616,6 +1712,9 @@ impl Buffer {
         });
         self.parked_primary = Some(self.swap_active_screen(incoming));
         self.kind = BufferType::Alternate;
+        // The primary history is out of sight: a view scrolled into it has
+        // nothing to show.
+        self.history_epoch.advance();
 
         // No mark names an alternate row yet (they are all dropped when the
         // alternate screen is left), so `drop_alternate_marks` can skip its
@@ -1670,6 +1769,9 @@ impl Buffer {
 
         self.parked_alternate = Some(self.swap_active_screen(incoming));
         self.kind = BufferType::Primary;
+        // A view noted before the visit must not be resumed after it: the
+        // screen the user was looking at changed in between.
+        self.history_epoch.advance();
         self.drop_alternate_marks();
 
         // As in `switch_to_alternate`: the row cache was replaced wholesale.

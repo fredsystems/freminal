@@ -35,12 +35,14 @@ use compression::BlockSlot;
 pub use cursor::WrapState;
 pub(in crate::buffer) use flatten::MergeCache;
 pub use flatten::{ArcFlattenResult, AutoUrlRange, RowCacheEntry};
+pub use history_epoch::HistoryEpoch;
 pub use images::{ImagePlacementMode, PlaceImageRequest, PlaceImageResult, PlacementCursor};
 pub use multicell::MulticellBlock;
 use multicell::WrapRule;
 pub use reflow_remap::{MappedCell, ReflowRemap};
 pub use row_restore::{CapturedRows, RestoreOutcome};
 use row_store::RowStore;
+pub use selection_unit::{UnitCell, UnitExtent, UnitText};
 
 // Named only by intra-doc links on `BlockId`, `BlockRowRef` and the block
 // fields; the code itself reaches blocks through `BlockSlot::block`.
@@ -58,6 +60,9 @@ use freminal_common::buffer_states::{
 #[cfg(test)]
 mod alt_wrap_below_margin_tests;
 mod attach;
+mod attributes;
+#[cfg(test)]
+mod attributes_tests;
 #[cfg(test)]
 mod block_url_tests;
 #[cfg(test)]
@@ -70,6 +75,7 @@ mod erase;
 mod erase_to_scrollback_tests;
 mod eviction;
 mod flatten;
+mod history_epoch;
 #[cfg(test)]
 mod image_alt_screen_tests;
 #[cfg(test)]
@@ -107,6 +113,8 @@ mod reflow_remap;
 #[cfg(test)]
 mod region_edge_join_tests;
 #[cfg(test)]
+mod region_scrollback_tests;
+#[cfg(test)]
 mod region_wrap_join_tests;
 mod resize_and_alt;
 #[cfg(test)]
@@ -134,9 +142,16 @@ mod saved_cursor_resize_tests;
 #[cfg(test)]
 mod screen_switch_tests;
 mod scroll;
+mod selection_unit;
 #[cfg(test)]
 mod sixel_overwrite_tests;
+#[cfg(test)]
+mod splice_remap_tests;
 mod tabs;
+#[cfg(test)]
+mod test_support;
+#[cfg(test)]
+mod unscroll_tests;
 #[cfg(test)]
 mod wrap_progress_tests;
 #[cfg(test)]
@@ -311,6 +326,14 @@ pub struct Buffer {
     ///      cross-check that backstops this case, and
     ///      `incremental_merge_tests` in `flatten.rs` for the regression
     ///      tests exercising it directly.
+    ///    - **Splices** (`splice_below_region`): rows are removed from or
+    ///      inserted into the middle of the store, so the numbers from the
+    ///      splice point on name different content. The cache is dropped
+    ///      unless the splice is a pure append (nothing removed, nothing
+    ///      below the band), which renumbers no row and only moves the
+    ///      window, which the fingerprint sees; keeping the cache there keeps
+    ///      the per-row epochs, so a full-screen scroll does not restamp
+    ///      every row.
     ///
     /// The `_columns` scroll variants (`scroll_slice_up_columns`/
     /// `_down_columns`, used when DECLRMM confines a scroll horizontally)
@@ -442,6 +465,11 @@ pub struct Buffer {
     /// never re-issued (a mark or placement left over from an earlier screen
     /// can never alias a row of a later one).
     pub(in crate::buffer) next_alt_base: RowNumber,
+
+    /// Which history of the primary screen is current. Advances when the
+    /// scrollback is erased, on a full reset and on every change of active
+    /// screen; see [`HistoryEpoch`]. Never reset.
+    pub(in crate::buffer) history_epoch: HistoryEpoch,
 
     /// Row translation produced by reflows, and by drops of blank rows from
     /// the bottom of the primary screen, since the last
@@ -1492,6 +1520,9 @@ impl Buffer {
     ///
     /// - full-screen primary at the region bottom: a pushed row, always
     ///   single-width;
+    /// - at the bottom of a primary-screen region that adjoins the scrollback
+    ///   but stops short of the last row: a row spliced in below the region,
+    ///   always single-width;
     /// - at the region bottom otherwise: the row is blanked by a whole-row
     ///   scroll (`scroll_slice_up` installs a fresh single-width row) **unless**
     ///   the primary screen's DECLRMM confines the scroll to columns or the
@@ -1530,6 +1561,10 @@ impl Buffer {
             // left and right margins, and that never leaves the region: the
             // wrap stays on the cursor's own row.
             WrapLanding::Existing(row_idx)
+        } else if at_region_bottom && self.region_adjoins_scrollback() {
+            // A region that adjoins the scrollback but stops short of the last
+            // row saves its top line by taking a fresh row in below it.
+            WrapLanding::Fresh
         } else if at_region_bottom {
             // The wrap-scroll (`scroll_region_up_for_wrap`) either shifts
             // whole rows, which exposes a fresh bottom row (a one-row region
@@ -1652,9 +1687,12 @@ impl Buffer {
     ///
     /// On a full-screen primary buffer whose margins do not confine the scroll
     /// the top visible row is preserved as scrollback by pushing a new row at
-    /// the bottom (the `handle_lf` fast-path strategy).  For partial DECSTBM
-    /// regions, narrower left/right margins or alternate buffers the old
-    /// `scroll_region_up_for_wrap` rotation is used.
+    /// the bottom (the `handle_lf` fast-path strategy).  A primary-screen
+    /// region whose top margin is the first row but that stops short of the
+    /// last row saves its top line the same way, by splicing a row in below
+    /// the region.  For regions whose top margin is lower, narrower left/right
+    /// margins or alternate buffers the `scroll_region_up_for_wrap` rotation
+    /// is used.
     ///
     /// When the cursor is NOT at the scroll region bottom, a new soft-wrap
     /// continuation row is either allocated or reused from the existing row
@@ -1679,6 +1717,15 @@ impl Buffer {
                 // is a plain cursor down, which stops at the bottom margin
                 // (xterm `xtermIndex`, `CursorDown`): no scroll, same row.
                 (row_idx, WrappedOff::NoRow)
+            } else if at_region_bottom && self.region_adjoins_scrollback() {
+                // The region's top line goes into the scrollback and the wrap
+                // lands on a fresh row taken in below the region's bottom row,
+                // which keeps the line that wrapped; the splice moves the
+                // cursor with the window, and the assignment below sets the
+                // same row.
+                let _ = self.scroll_region_rows();
+                self.splice_below_region(0, Some((1, RowJoin::ContinueLogicalLine)));
+                (row_idx + 1, WrappedOff::Row(row_idx))
             } else if at_region_bottom {
                 let scrolls_whole_rows = self.region_wrap_scrolls_whole_rows();
                 self.scroll_region_up_for_wrap();
@@ -1842,10 +1889,10 @@ mod basic_tests {
     #[test]
     fn primary_insert_text_does_not_auto_reset_offset() {
         // scroll_offset is now owned by ViewState; insert_text no longer resets it.
-        // `TerminalEmulator::handle_incoming_data` is what resets the scroll
-        // offset back to the live bottom when new output arrives while the user
-        // is scrolled back; the next snapshot then carries scroll_offset = 0 and
-        // the GUI's ViewState is synced from it.
+        // `TerminalEmulator::handle_incoming_data` is what keeps a scrolled-back
+        // view on the same rows when new output arrives, by recomputing the
+        // offset from the row at the top of the view; the next snapshot carries
+        // the new scroll_offset and the GUI's ViewState is synced from it.
         let mut buf = Buffer::new(10, 5);
 
         // Just verify insert_text doesn't panic and content is written correctly.
@@ -6723,7 +6770,9 @@ mod declrmm_tests {
         // row — columns 0, 1, 8, 9 must change too (no confinement).
         let mut buf = buf_full_grid_5x10();
         buf.scroll_region_up_n(1);
-        let row0 = buf.rows()[0].cells();
+        // The top row went into the scrollback, so the window's top row is
+        // the one that was second.
+        let row0 = buf.visible_rows(0)[0].cells();
         for col in 0..10 {
             assert_eq!(
                 row0.get(col).map(Cell::tchar),
@@ -6752,7 +6801,9 @@ mod declrmm_tests {
         buf.set_scroll_region(1, 4); // 0-based [0, 3]
         buf.set_cursor_pos(Some(4), Some(3));
         buf.handle_ind();
-        let row0 = buf.rows()[0].cells();
+        // The top row went into the scrollback, so the window's top row is
+        // the one that was second.
+        let row0 = buf.visible_rows(0)[0].cells();
         for col in 0..10 {
             assert_eq!(
                 row0.get(col).map(Cell::tchar),

@@ -1,0 +1,19 @@
+kind = "added"
+area = "terminal"
+summary = "Programs can set, reset and query colors with kitty's OSC 21 and save them on a color stack."
+details = """
+OSC 21 names the palette entries `0` to `255`, `foreground`, `background`, `selection_background`,
+`selection_foreground`, `cursor`, `cursor_text` and `visual_bell`, and replies to queries with
+`rgb:rr/gg/bb`. An empty value makes a color dynamic: selected text is drawn in reverse video, the
+cursor takes the color of the text under it, and the text under the cursor takes the cell's
+background.
+
+`cursor_text` now recolors the text under a focused, solid block cursor, and `visual_bell` tints the
+visual-bell flash. Both keep today's look until a program sets them, and a dynamic `visual_bell`
+keeps the usual flash.
+
+The color stack works through both kitty's `OSC 30001` and `OSC 30101` and xterm's `CSI Ps # P`,
+`CSI Ps # Q` and `CSI # R`. It holds ten entries, shared by the main and alternate screens of a
+pane. `transparent_background_color1` to `transparent_background_color7` are not supported yet
+and are answered as unknown.
+"""

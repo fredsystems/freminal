@@ -26,6 +26,12 @@
 //! a selector byte, `S` (`u32` little endian), `O` (`u32`), width (`u16`),
 //! height (`u16`) and a suffix byte. Whatever follows (at most
 //! [`MAX_FIXTURE_BYTES`]) is the content of every fixture file and object.
+//!
+//! A first byte with its top bit set selects the session layout instead, which
+//! runs under any policy against a fake GUI: see `consent_session`.
+
+mod consent_ledger;
+mod consent_session;
 
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
@@ -402,11 +408,24 @@ pub fn run_commands(
     Some(replies)
 }
 
-/// Decode `input` (see the module documentation) and run it with host media
-/// allowed, against a private fixture.
+/// Decode `input` (see the module documentation) and run it against a private
+/// fixture: with host media allowed, or, for the session layout, under the
+/// policy it picks.
 ///
 /// Does nothing when the fixture or emulator cannot be set up.
+///
+/// # Panics
+///
+/// When a session-layout input breaks an oracle (see `consent_ledger`): that is
+/// the finding.
 pub fn run_input(input: &[u8]) {
+    if input
+        .first()
+        .is_some_and(|byte| consent_session::selects_session(*byte))
+    {
+        assert_eq!(consent_session::run(input), Ok(()));
+        return;
+    }
     let mut reader = Reader::new(input);
     let [count] = reader.take::<1>();
     let commands: Vec<Command> = (0..=usize::from(count) % MAX_COMMANDS)

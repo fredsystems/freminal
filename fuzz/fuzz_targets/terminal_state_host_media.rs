@@ -21,7 +21,21 @@
 //! symlink and interior-`..` name handling are not fuzzed here; those are
 //! covered by unit tests, and by `terminal_state` for the refusal path.
 //!
-//! Invariant asserted: none beyond "does not panic, hang or run out of memory".
+//! An input whose first byte has its top bit set is a session instead: it picks
+//! the policy (`ask` for half the values, `deny` and `allow` for the rest) and
+//! runs operations against a fake GUI that answers each consent request in the
+//! order the input chooses: allow once, allow for the pane, deny, "not asked",
+//! late, for a request that is not waiting, never (it lapses), by a policy
+//! change, a reset or the program ending. See `freminal_fuzz::host_media`.
+//!
+//! Invariants asserted after every operation of a session: nothing is read or
+//! stored before an allow; at most one request waits and the output is held
+//! exactly while it does; every request is settled once and only a waiting one
+//! is withdrawn; every refusal is the failed-open reply byte for byte, never
+//! `EBUSY`, and `q=` silences it; one refusal notice per pane and none for a
+//! query; no path in any window command's `Debug`; the program ending leaves no
+//! held output. A legacy input asserts only "does not panic, hang or run out of
+//! memory".
 
 #![no_main]
 
