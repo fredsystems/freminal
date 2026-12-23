@@ -25,7 +25,7 @@ Each section links to the generated reference for the sequence, which lists the 
 | Colour control (OSC 21)            | Not supported     |
 | Multiple cursors                   | Works             |
 | Unscroll                           | Works             |
-| DECCARA                            | Not supported     |
+| DECCARA                            | Works with limits |
 | Drag and drop (OSC 72)             | Not supported     |
 | Kitty shell integration            | Not supported     |
 
@@ -251,6 +251,18 @@ It works on the main screen when the scroll region starts at the first row, what
 
 Scrolling at the bottom of a region that starts at the first row, whether by a line feed, wrapping text or [SU](/docs/vt/csi-su/), saves the lines that leave the top to the scrollback, even when the region stops above the last row, as under a status line.
 
+## DECCARA
+
+`CSI Pt ; Pl ; Pb ; Pr ; Pm $ r` changes the colours and attributes of a rectangular area of the screen without changing its text. Kitty's version accepts any text style or colour, not only the few the original VT420 sequence lists:
+
+```sh
+printf '\e[2*x\e[2;5;4;20;48;2;40;40;90$r\e[*x'
+```
+
+`CSI Ps * x` (DECSACE) chooses what the area means: `2` is an exact rectangle, and anything else is a stream of cells from the start position to the end position, wrapping at the screen edge. A stream leaves alone the part of a row past the last cell anything was written to, so a background colour shows only where the row holds something; blank cells that were written, such as those an erase with a background colour leaves, change too. A rectangle changes every cell in it, including the never-written ones. Only the visible screen changes, never the scrollback, and the cursor and the current colours stay as they were. With no attribute, or `CSI $ r` alone, the area is reset to the default style, except for links. While origin mode is on, rows and columns count from the scroll region and are limited by its margins, including left and right margins.
+
+Where kitty and the original terminals differ, freminal follows the original terminals. For example, kitty changes every cell of a stream, ignores left and right margins, runs a multi-row stream whose left column is right of its right column (freminal changes nothing), and resets DECSACE on a soft reset, which freminal does not. A program can ask which extent is set with `DCS $ q * x ST`; freminal answers 2 for the rectangle where kitty answers 1. At most 256 values are read from one sequence, where kitty ignores a sequence with more than 256; later values are ignored here and the rest still apply. DECRARA, which toggles attributes in a rectangle, is not supported. See [DECCARA](/docs/vt/csi-deccara/) and [DECSACE](/docs/vt/csi-decsace/).
+
 ## Clipboard
 
 Programs can read and write the clipboard in any data type, not only text, with kitty's clipboard protocol (`OSC 5522`), for example `kitten clipboard`. A program can copy text, an image and an HTML version of the same selection in one go, and another program can ask what the clipboard holds and read the type it wants. Where the system has a PRIMARY selection (Linux), a program can use it instead of the clipboard. A program detects the protocol by asking whether private mode 5522 exists; see [OSC 5522](/docs/vt/osc-5522/) and [mode 5522](/docs/vt/dec-mode-5522/).
@@ -303,10 +315,6 @@ For each protocol below, freminal does not act on the sequence: it is consumed, 
 ### Colour control (OSC 21) and the colour stack
 
 Setting or querying named colours with OSC 21 has no effect, and neither does kitty's colour stack ([OSC 30001](/docs/vt/osc-30001/), [OSC 30101](/docs/vt/osc-30101/) and [XTPUSHCOLORS](/docs/vt/csi-xtpushcolors/)). The ordinary xterm colour sequences, such as [OSC 4](/docs/vt/osc-4/) and [OSC 10](/docs/vt/osc-10/), work. See [OSC 21](/docs/vt/osc-21/).
-
-### DECCARA
-
-The sequence is not recognised, so rectangular attribute changes do nothing. See [DECCARA](/docs/vt/csi-deccara/).
 
 ### Drag and drop (OSC 72)
 

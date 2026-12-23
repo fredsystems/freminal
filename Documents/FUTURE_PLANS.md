@@ -792,6 +792,41 @@ on the content it was on. **Trigger:** the next task that adds `multicell_ops` o
 (Tasks 193 and 220 are expected to), or a remap bug in either. **Scope:** Small (`fuzz/` only;
 seeds add golden lines, existing lines unchanged).
 
+### B.54 — The VT420 Rectangle Set, and DA1 Feature 28
+
+**Severity: Low** | **Reference: Task 143 (cleanup entry 143.C1)**
+
+DA1 feature 28 ("rectangular editing" in xterm's control sequences) means the whole VT420
+rectangle set: DECCRA (`CSI … $ v`), DECERA (`$ z`), DECFRA (`$ x`), DECSERA (`$ {`), DECCARA,
+DECRARA (`$ t`) and DECSACE. freminal implements DECCARA and DECSACE only, and DECRARA is not
+planned, so 28 is not advertised; a capability answer must be truthful.
+
+**Approach:** reuse DECCARA's rectangle resolution (origin mode, margins, clamping) and its
+extent walker. DECFRA and DECERA follow xterm's `ScrnFillRectangle` / `ScrnWipeRectangle`,
+including the wide-glyph repair at the rectangle's edges; DECSERA honours DECSCA. Then add 28
+to the DA1 reply and its pinned tests. **Trigger:** a maintainer decision to implement the set
+(DECRARA would need to be scoped in). **Scope:** Medium (buffer, parser, docs, fuzzing).
+
+### B.55 — Narrowing Erases a Text-Sizing Block Whose Row Stores Blanks to the Edge
+
+**Severity: Low** | **Reference: Task 143 (cleanup entry 143.C2)**
+
+Reproduction, with no DECCARA involved: a 10×5 screen; row 0 is `ab`, a 2×2 text-sizing block
+(scale 2, width 1) at columns 2–3, then `cd`; row 1 is `ef` plus the block's lower row. Set a
+red background, move the cursor to column 6 of row 0 and send ECH 4, so row 0 stores 10 cells.
+Resize to 8 columns: the block's cells go blank. Without the erase, the block survives.
+
+**Cause:** row 0 is wider than the new width, so the reflow splits it and inserts a
+continuation row, which lands between the block's two rows. The resize rule then blanks the
+block because it is no longer kept whole (documented at the top of `multicell/resize.rs`).
+
+**Approach:** in `multicell/resize.rs`, or in how trailing coloured blanks are rewrapped
+(whether blanks past the new width may be dropped, or carried without splitting a block's
+rows); check kitty's rewrap of trailing coloured blanks for behaviour. DECCARA's rectangle
+mode stores blanks out to the rectangle's right edge, so it makes this easier to hit.
+**Verification:** the reproduction keeps its block through the narrowing. **Scope:** Small to
+medium (`freminal-buffer` reflow).
+
 ### B.60 — Erase the Scrollback Rows of a Text-Sizing Block a Scroll Tears
 
 **Severity: Low** | **Reference: Task 142 (cleanup entry 142.C5)**
@@ -841,6 +876,24 @@ fresh than it could be.
 every stage is a splice (rows shift; removed rows drop out), and drop it only on a reflow or a
 gap. **Trigger:** search that visibly lags during a status-line application's streaming output.
 **Scope:** Small (the corpus reply path and its tests).
+
+### B.68 — SGR: an Unknown 38/48 Colour Type Consumes Like xterm Instead of Stopping
+
+**Severity: Low** | **Reference: Task 143 (cleanup entry 143.C9)**
+
+freminal's `CSI m` stops at an unknown extended colour type: `CSI 1;38;9;4 m` applies bold and
+drops the trailing underline (`handle_semicolon_color` / `handle_colon_color` return
+`SgrFlow::Stop`, `freminal-terminal-emulator/src/ansi_components/csi_commands/sgr.rs`). xterm
+415 consumes only the `38`/`48` and its type value and carries on: in `parse_extended_colors`
+(`charproc.c`), an unknown type gives `need = 0`, so `next` is the type's own index, and the
+SGR loop's `++item` resumes after it; the colon form consumes the code's sub-parameters.
+
+**Approach:** switch `CSI m` to the skip mode DECCARA already uses: the SGR parser takes a
+named mode for an unknown colour type (stop the sequence, or skip only the colour), so the
+change is one line at `CSI m`'s call plus its tests (`sgr_unknown_color_type_drops_rest_of_sequence`,
+`csi_unknown_colour_type_emits_nothing_and_drops_rest` invert), the `sgr` VT entry and a
+changelog fragment. **Trigger:** an application relying on xterm's behaviour, or the next SGR
+conformance pass. **Scope:** Small.
 
 ---
 

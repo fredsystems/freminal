@@ -13,14 +13,17 @@
 
 use freminal_buffer::row::LineWidth;
 use freminal_common::buffer_states::{
+    attribute_change_extent::AttributeChangeExtent,
     modes::{
         decawm::Decawm, declrmm::Declrmm, decom::Decom, irm::Irm,
         reverse_wrap_around::ReverseWrapAround, xt_rev_wrap2::XtRevWrap2,
     },
+    terminal_output::RectangleParams,
     text_sizing::{
         ExplicitWidth, FractionalScale, HorizontalAlign, TextScale, TextSizing, VerticalAlign,
     },
 };
+use freminal_common::colors::TerminalColor;
 
 use crate::grid_size;
 
@@ -126,6 +129,26 @@ pub enum AlternateEntry {
     SavingAndCleared,
 }
 
+/// The attribute change a DECCARA carries: a few SGR effects that differ in
+/// what they touch (a colour, the weight, everything).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AttributeChoice {
+    /// SGR 0: every field back to its default, the hyperlink kept.
+    Reset,
+    /// SGR 1.
+    Bold,
+    /// SGR 41 to 44: a background colour.
+    Background(TerminalColor),
+}
+
+/// The background colours a byte selects.
+const BACKGROUNDS: [TerminalColor; 4] = [
+    TerminalColor::Red,
+    TerminalColor::Green,
+    TerminalColor::Yellow,
+    TerminalColor::Blue,
+];
+
 /// One thing the fuzzer asks of the buffer.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Op {
@@ -213,6 +236,13 @@ pub enum Op {
     Unscroll(usize),
     /// A prompt mark on the cursor's row (OSC 133 `A`).
     PromptMark,
+    /// DECCARA over the extent DECSACE selects. The corners are the raw
+    /// 1-based parameters: absent, 0, inside the screen and past it.
+    ChangeAttributes {
+        area: RectangleParams,
+        extent: AttributeChangeExtent,
+        change: AttributeChoice,
+    },
 }
 
 /// A decoded input.
@@ -243,9 +273,9 @@ const FIRST_OP_FAMILIES: u8 = 31;
 /// inputs decode to.
 const NEW_OPS_START: u8 = u8::MAX - (OP_FAMILIES - FIRST_OP_FAMILIES) + 1;
 
-/// The number of extended operations: `Unscroll` (selector 0) and
-/// `PromptMark` (selector 1).
-const EXTENDED_FAMILIES: u8 = 2;
+/// The number of extended operations: `Unscroll` (selector 0), `PromptMark`
+/// (selector 1) and `ChangeAttributes` (selector 2).
+const EXTENDED_FAMILIES: u8 = 3;
 
 /// The tag byte that introduces an extended operation: the byte after it
 /// selects the operation.
@@ -329,6 +359,24 @@ impl Reader<'_> {
         }
     }
 
+    /// One corner parameter: absent, 0, or a value from 1 to 29 (past most
+    /// screens' edges, so clamping is reached).
+    fn corner(&mut self) -> Option<usize> {
+        match self.byte() % 32 {
+            30 | 31 => None,
+            value => Some(usize::from(value)),
+        }
+    }
+
+    fn rectangle(&mut self) -> RectangleParams {
+        RectangleParams {
+            top: self.corner(),
+            left: self.corner(),
+            bottom: self.corner(),
+            right: self.corner(),
+        }
+    }
+
     fn signed(&mut self) -> i32 {
         i32::from(i8::from_ne_bytes([self.byte()]) % 13)
     }
@@ -344,7 +392,25 @@ fn pick<T: Copy, const N: usize>(table: &[T; N], byte: u8) -> T {
 fn decode_extended_op(reader: &mut Reader<'_>) -> Op {
     match reader.byte() % EXTENDED_FAMILIES {
         0 => Op::Unscroll(reader.count()),
-        _ => Op::PromptMark,
+        1 => Op::PromptMark,
+        _ => {
+            let area = reader.rectangle();
+            let extent = if reader.byte() & 1 == 1 {
+                AttributeChangeExtent::Rectangle
+            } else {
+                AttributeChangeExtent::Stream
+            };
+            let change = match reader.byte() % 6 {
+                0 => AttributeChoice::Reset,
+                1 => AttributeChoice::Bold,
+                value => AttributeChoice::Background(pick(&BACKGROUNDS, value)),
+            };
+            Op::ChangeAttributes {
+                area,
+                extent,
+                change,
+            }
+        }
     }
 }
 
@@ -568,11 +634,11 @@ mod tests {
     #[test]
     fn an_extended_prefix_selects_its_operation_and_wraps_past_the_last_extended_operation() {
         // Count byte 5 is COUNTS[5] = 3.
-        for selector in [0, 2, 8, 254] {
+        for selector in [0, 3, 9, 255] {
             let input = decode_input(&[0, 0, 0, 0, EXTENDED_PREFIX, selector, 5]);
             assert_eq!(input.ops, [Op::Unscroll(3)], "selector {selector}");
         }
-        for selector in [1, 3, 7, 255] {
+        for selector in [1, 4, 7, 253] {
             let input = decode_input(&[0, 0, 0, 0, EXTENDED_PREFIX, selector, 5]);
             assert_eq!(
                 input.ops,
@@ -594,6 +660,40 @@ mod tests {
         assert_eq!(
             decode_input(&[0, 0, 0, 0, NEW_OPS_START]).ops,
             [Op::TabForwardOne]
+        );
+    }
+
+    #[test]
+    fn extended_operation_two_decodes_the_corners_the_extent_and_the_change() {
+        // Corners 1, 0, 30 (absent) and 40 (40 % 32 is 8); extent byte 1 is
+        // the rectangle; change byte 2 selects `BACKGROUNDS[2 % 4]`, yellow.
+        let input = decode_input(&[0, 0, 0, 0, EXTENDED_PREFIX, 2, 1, 0, 30, 40, 1, 2]);
+        assert_eq!(
+            input.ops,
+            [Op::ChangeAttributes {
+                area: RectangleParams {
+                    top: Some(1),
+                    left: Some(0),
+                    bottom: None,
+                    right: Some(8),
+                },
+                extent: AttributeChangeExtent::Rectangle,
+                change: AttributeChoice::Background(TerminalColor::Yellow),
+            }]
+        );
+        // Missing operands read as zero: the stream, SGR 0, corner 0.
+        assert_eq!(
+            decode_input(&[0, 0, 0, 0, EXTENDED_PREFIX, 2]).ops,
+            [Op::ChangeAttributes {
+                area: RectangleParams {
+                    top: Some(0),
+                    left: Some(0),
+                    bottom: Some(0),
+                    right: Some(0),
+                },
+                extent: AttributeChangeExtent::Stream,
+                change: AttributeChoice::Reset,
+            }]
         );
     }
 

@@ -263,7 +263,7 @@ into v0.14.0–v0.16.0 and v0.20.0) and remaining Category C housekeeping (Task 
 | 140 | Underline & SGR Parity                      | See `DESIGN_DECISIONS.md`                     | Complete    | None                          |
 | 141 | Misc Protocol Extensions                    | See `DESIGN_DECISIONS.md`                     | Complete    | Tasks 128, 131                |
 | 142 | Unscroll (CSI + T)                          | `PLAN_VERSION_130_4.md` (Task 142)            | Complete    | Task 128                      |
-| 143 | DECCARA / DECSACE                           | `PLAN_VERSION_130_4.md` (Task 143)            | Planned     | Tasks 128, 140                |
+| 143 | DECCARA / DECSACE                           | `PLAN_VERSION_130_4.md` (Task 143)            | In progress | Tasks 128, 140                |
 | 144 | Color Control (OSC 21) & Colour Stack       | `PLAN_VERSION_130_4.md` (Task 144)            | Planned     | Tasks 128–130, 132            |
 | 145 | Kitty Shell-Integration Compatibility       | `PLAN_VERSION_130_4.md` (Task 145)            | Complete    | Task 129                      |
 | 160 | Freminal-Owned Clipboard                    | See `DESIGN_DECISIONS.md`                     | Complete    | Task 156 (hybrid clipboard)   |
@@ -313,7 +313,7 @@ into v0.14.0–v0.16.0 and v0.20.0) and remaining Category C housekeeping (Task 
 | 207 | Wide-Glyph Integrity Across Buffer Ops      | `PLAN_VERSION_130_4.md` (Task 207)            | Complete    | Tasks 104, 195                |
 | 208 | Nix Binary Cache (Cachix)                   | `PLAN_VERSION_130_4.md` (Task 208)            | Stub        | None                          |
 | 209 | Website Config Reference (freminal side)    | `PLAN_VERSION_130_4.md` (Task 209)            | Complete    | Task 19                       |
-| 210 | FREC Compression                            | `PLAN_VERSION_130_4.md` (Task 210)            | In progress | Task 59                       |
+| 210 | FREC Compression                            | `PLAN_VERSION_130_4.md` (Task 210)            | Complete    | Task 59                       |
 | 211 | Click to Move the Cursor at a Prompt        | `PLAN_VERSION_130_4.md` (Task 211)            | Stub        | Task 145                      |
 | 212 | macOS Option-as-Alt Check (137.C17)         | `PLAN_VERSION_130_4.md` (Task 212)            | Stub        | Tasks 137, 152; macOS run     |
 | 213 | DECLRMM Full-Width Region Scroll            | `PLAN_VERSION_130_4.md` (Task 213)            | Complete    | Tasks 117, 177                |
@@ -325,7 +325,7 @@ into v0.14.0–v0.16.0 and v0.20.0) and remaining Category C housekeeping (Task 
 | 219 | Bash Reads the System Startup Files         | `PLAN_VERSION_130_4.md` (Task 219)            | Stub        | Tasks 181, 218                |
 | 220 | Line-Size Controls With L/R Margins         | `PLAN_VERSION_130_4.md` (Task 220)            | Stub        | Task 194                      |
 | 221 | Triple-Click Selects the Logical Line       | `PLAN_VERSION_130_4.md` (Task 221)            | Stub        | Task 203                      |
-| 242 | Typos Gate Clean on main                    | `PLAN_VERSION_130_4.md` (Task 242)            | In progress | None                          |
+| 242 | Typos Gate Clean on main                    | `PLAN_VERSION_130_4.md` (Task 242)            | Complete    | None                          |
 | 234 | Finish Recordings on Fatal Exits            | `PLAN_VERSION_130_4.md` (Task 234)            | Stub        | Task 210                      |
 | 206 | Spawn Error Details                         | See `DESIGN_DECISIONS.md`                     | Complete    | Task 198                      |
 | 146 | Kitty Clipboard (OSC 5522)                  | See `DESIGN_DECISIONS.md`                     | Complete    | Tasks 102.1-102.4, 133        |
@@ -1024,8 +1024,9 @@ Update this section as tasks complete:
 | 217  | 2026-12-22 | 2026-12-23 | 217.1-217.6, R217.1-R217.2, C1-C7 (C1 fixed as C7); 196.C2 fixed in 217.6; merged via PR #700 (`9ba5dec9`)|
 | 209  | 2026-12-22 | 2026-12-23 | 209.1-209.9, C1-C6 (website PR #11 `f7642f3f`); merged via PR #701 (`bfacc286`)                           |
 | 142  | 2026-12-22 | 2026-12-23 | R142.1-6, R193.5; 142.0-142.12, C1-C8 (C1 to 215, C3/C6 fixed, C7 B.65, C8 B.66); PR #702 (`ccf71849`)    |
-| 242  | 2026-12-22 |            | 242.1, 242.2, C1 (C2 declined); typos clean, narrow allowances, typos in CI; PR pending                   |
-| 210  | 2026-12-22 |            | 210.1-210.9, C1-C3 (C2 to maintainer, C3 to 234); R210.1-R210.6 ruled; PR pending                         |
+| 242  | 2026-12-22 | 2026-12-23 | 242.1, 242.2, C1 (C2 declined); typos clean, narrow allowances, typos in CI; PR #703 (`d6c5d095`)         |
+| 210  | 2026-12-22 | 2026-12-23 | 210.1-210.9, R210.1-6, C1-C16 (C2 maintainer, C3 to 234, C4/C6 declined); PR #704 (`35b87a92`)            |
+| 143  | 2026-12-22 |            | Activated 2026-12-22; R143.1-R143.12 ruled; C1 B.54, C2 B.55; PR pending                                  |
 
 ---
 

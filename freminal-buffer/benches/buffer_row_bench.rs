@@ -20,6 +20,7 @@ use freminal_buffer::image_store::{
 };
 use freminal_buffer::placement_store::PlacementSize;
 use freminal_buffer::row::Row;
+use freminal_common::buffer_states::attribute_change_extent::AttributeChangeExtent;
 use freminal_common::buffer_states::ftcs::MarkerKey;
 use freminal_common::buffer_states::kitty_graphics::ImageUsageHint;
 use freminal_common::buffer_states::{
@@ -29,6 +30,7 @@ use freminal_common::buffer_states::{
     format_tag::FormatTag,
     modes::declrmm::Declrmm,
     tchar::TChar,
+    terminal_output::RectangleParams,
 };
 use freminal_common::colors::TerminalColor;
 
@@ -2534,6 +2536,113 @@ fn bench_wide_line_edits(c: &mut Criterion) {
 }
 
 // ---------------------------------------------------------------
+// Benchmark: rectangular attribute change (DECCARA) on an 80x24 screen
+// ---------------------------------------------------------------
+
+/// Characters per run of one colour in the mixed-tag screen.
+const ATTRIBUTE_RUN_LEN: usize = 8;
+
+/// An 80x24 buffer full of text. With `mixed_tags` the foreground colour
+/// changes every `ATTRIBUTE_RUN_LEN` characters, so each row holds ten tags and
+/// the change's memo (which reuses the previous result for an equal tag) is
+/// not hit on every cell; otherwise the whole screen carries one tag.
+fn build_attribute_screen(mixed_tags: bool) -> Buffer {
+    let colors = [
+        TerminalColor::Custom(255, 0, 0),
+        TerminalColor::Custom(0, 255, 0),
+        TerminalColor::Custom(0, 0, 255),
+    ];
+    let letters = lowercase_tchars();
+    let mut buf = Buffer::new(80, 24);
+    for i in 0..(80 * 24 / ATTRIBUTE_RUN_LEN) {
+        if mixed_tags {
+            buf.set_format(FormatTag {
+                colors: StateColors::default().with_color(colors[i % colors.len()]),
+                ..FormatTag::default()
+            });
+        }
+        let run: Vec<TChar> = (0..ATTRIBUTE_RUN_LEN)
+            .map(|j| letters[(i * ATTRIBUTE_RUN_LEN + j) % 26])
+            .collect();
+        buf.insert_text(&run);
+    }
+    buf
+}
+
+// IDs: rectangle_full_screen | rectangle_full_screen_mixed_tags |
+// stream_full_screen | one_row. Each applies a background-colour change.
+//
+// The measured work is real on every iteration: `iter_batched` builds a fresh
+// buffer in untimed setup, so the background is never already the target
+// colour, and the buffer is returned so it is dropped outside the timed span.
+fn bench_change_attributes(c: &mut Criterion) {
+    let set_background = |tag: &mut FormatTag| {
+        tag.colors.set_background_color(TerminalColor::Blue);
+    };
+    let full_screen = RectangleParams {
+        top: Some(1),
+        left: Some(1),
+        bottom: Some(24),
+        right: Some(80),
+    };
+    let one_row = RectangleParams {
+        top: Some(12),
+        left: Some(1),
+        bottom: Some(12),
+        right: Some(80),
+    };
+
+    let mut group = c.benchmark_group("bench_change_attributes");
+
+    let cases = [
+        (
+            "rectangle_full_screen",
+            full_screen,
+            AttributeChangeExtent::Rectangle,
+            false,
+            80 * 24,
+        ),
+        (
+            "rectangle_full_screen_mixed_tags",
+            full_screen,
+            AttributeChangeExtent::Rectangle,
+            true,
+            80 * 24,
+        ),
+        (
+            "stream_full_screen",
+            full_screen,
+            AttributeChangeExtent::Stream,
+            false,
+            80 * 24,
+        ),
+        (
+            "one_row",
+            one_row,
+            AttributeChangeExtent::Rectangle,
+            false,
+            80,
+        ),
+    ];
+
+    for (name, area, extent, mixed_tags, cells) in cases {
+        group.throughput(Throughput::Elements(cells));
+        group.bench_function(name, |b| {
+            b.iter_batched(
+                || build_attribute_screen(mixed_tags),
+                |mut buf| {
+                    buf.change_attributes(area, extent, &set_background);
+                    buf
+                },
+                BatchSize::SmallInput,
+            );
+        });
+    }
+
+    group.finish();
+}
+
+// ---------------------------------------------------------------
 // Criterion bootstrap
 // ---------------------------------------------------------------
 criterion_group!(
@@ -2563,6 +2672,7 @@ criterion_group!(
         bench_erase_display_full,
         bench_lf_heavy_bce,
         bench_erase_display_bce,
+        bench_change_attributes,
         bench_erase_display_to_scrollback,
         bench_command_block_record,
         bench_image_store_insert_at_quota,
