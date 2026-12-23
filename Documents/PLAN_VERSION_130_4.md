@@ -2202,7 +2202,7 @@ each, exactly as written above. Click to focus and withdrawal (R201.9, R201.10) 
 | 201.2 | Badges: icon per `kind` (`ChromeIcon::Shield`), most urgent over every pane, width probe  | Done    |
 | 201.3 | `ProgramStatusWatch`: per-pane transition tracker, rate limit, notice text (pure, tested) | Done    |
 | 201.4 | Trigger: drain over every pane in the frame and the frameless pass, routing, urgency hint | Done    |
-| 201.5 | Docs: kitty reference, `docs/`, `docs/vt`, changelog, design decisions, test script       | Pending |
+| 201.5 | Docs: kitty reference, `docs/`, `docs/vt`, changelog, design decisions, test script       | Done    |
 
 - **201.1** — Scope: `freminal-common/src/config.rs`, `freminal/src/gui/settings.rs`,
   `freminal/src/gui/settings_dispatch.rs` (only if a row needs an action),
@@ -2297,6 +2297,8 @@ each, exactly as written above. Click to focus and withdrawal (R201.9, R201.10) 
   `ArcSwap` load per pane. The overflow-menu probe measures the new icons, and its width range
   did not change.
 - 201.3 (`a80a35ef`): `ProgramStatusWatch` on `ViewState`, with 17 unit tests.
+- 201.5 (`c3abde17`): kitty reference, design decisions, user docs, vt entry, changelog
+  fragment and `test-scripts/program_status.sh`. Review fixes in `c69aa9e8`.
 - 201.4 (`4f5b14d2`): `drain_program_status_attention` runs in `update()` after the
   window-command drain, and in `run_frameless_pass` after the command-finished drain. The hint
   goes out through a viewport command in a frame and through `host.request_user_attention`
@@ -2383,6 +2385,14 @@ Findings from the spec-conformance review (S) and the adversarial review (A) of 
 - **201.C14 (S-R9; no change, justified).** The fallback summaries "Program waiting/done/failed"
   cannot appear today, because the drain always sets a title. They exist because the match over
   `NotificationKind` is exhaustive, and they are tested.
+- **201.C15 (scheduled: the orchestrator applies it, since lanes do not edit skills).** The
+  `freminal-bench-table` skill has no row for the program-status watch. Proposed row after the
+  `DrainFixture` row (line 174):
+  `| Program-status attention drain over 4x4 panes (steady, one change) and one pane of 256
+  records (one state change, shifted by an eviction) via the window_bench seam |
+  damage_decision (IDs program_status_watch_steady, program_status_watch_one_change,
+  program_status_watch_flood_256, program_status_watch_flood_evict_256) |
+  bench_damage_decision |`. The badge across panes is covered by the existing `tab_bar` IDs.
 
 **Fuzzing decision (confirmed at 201.4).** No parser, emulator or snapshot change. The tracker
 is GUI-only and reads already-capped snapshot data, and no fuzz target reaches the GUI, so
