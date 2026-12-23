@@ -762,6 +762,26 @@ including the wide-glyph repair at the rectangle's edges; DECSERA honours DECSCA
 to the DA1 reply and its pinned tests. **Trigger:** a maintainer decision to implement the set
 (DECRARA would need to be scoped in). **Scope:** Medium (buffer, parser, docs, fuzzing).
 
+### B.55 — Narrowing Erases a Text-Sizing Block Whose Row Stores Blanks to the Edge
+
+**Severity: Low** | **Reference: Task 143 (cleanup entry 143.C2)**
+
+Reproduction, with no DECCARA involved: a 10×5 screen; row 0 is `ab`, a 2×2 text-sizing block
+(scale 2, width 1) at columns 2–3, then `cd`; row 1 is `ef` plus the block's lower row. Set a
+red background, move the cursor to column 6 of row 0 and send ECH 4, so row 0 stores 10 cells.
+Resize to 8 columns: the block's cells go blank. Without the erase, the block survives.
+
+**Cause:** row 0 is wider than the new width, so the reflow splits it and inserts a
+continuation row, which lands between the block's two rows. The resize rule then blanks the
+block because it is no longer kept whole (documented at the top of `multicell/resize.rs`).
+
+**Approach:** in `multicell/resize.rs`, or in how trailing coloured blanks are rewrapped
+(whether blanks past the new width may be dropped, or carried without splitting a block's
+rows); check kitty's rewrap of trailing coloured blanks for behaviour. DECCARA's rectangle
+mode stores blanks out to the rectangle's right edge, so it makes this easier to hit.
+**Verification:** the reproduction keeps its block through the narrowing. **Scope:** Small to
+medium (`freminal-buffer` reflow).
+
 ---
 
 ### A.2 — Split Panes

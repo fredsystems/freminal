@@ -858,7 +858,7 @@ win every disagreement with kitty; each kitty difference is listed as a known di
     without splitting a block's rows) on rewrap; check kitty's rewrap of trailing coloured
     blanks for behaviour.
   - **Verification:** the repro keeps its block through the narrowing.
-  - **Status:** home requested from the orchestrator.
+  - **Status:** scheduled to `FUTURE_PLANS.md` B.55 (orchestrator, 2026-12-22).
 
 ### Design (Task 143)
 
@@ -910,6 +910,13 @@ Rectangle mode on a young screen adds only the rows it needs. 143.C2 found here.
   as no memo.
 
 #### 143.3 — Emulator: parse, dispatch, handler, DECRQSS, reset
+
+**Done (2026-12-22).** `csi_commands/deccara.rs` (`MAX_DECCARA_PARAMS`, cut before the 257th
+value; attributes through the SGR parser, rejected values dropped; a non-numeric rectangle
+value emits `Invalid`), `csi_commands/decsace.rs` (an overflowing all-digit value selects the
+stream, as xterm clamps it to 65535), `$ r` and `* x` routes, the handler field (RIS only),
+`apply_deccara_sgr` (SGR 0 keeps the hyperlink), DECRQSS `*x`, `tests/deccara.rs`. Break-check
+of the cap in a scratch copy: both off-by-one directions fail the 256/257 tests.
 
 - **Scope:** new `csi_commands/deccara.rs` and `csi_commands/decsace.rs`, `csi_commands/mod.rs`,
   `csi_dispatch.rs` (routes and doc table), `terminal_handler/mod.rs` (field and output arms),

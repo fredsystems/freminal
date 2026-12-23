@@ -53,6 +53,8 @@
 //! | none   | none         | `t`           | DECSLPP / XTWINOPS           | `decslpp`           |
 //! | none   | none         | `x`           | DECREQTPARM                  | `decreqtparm`       |
 //! | none   | `$`          | `p`           | DECRQM (ANSI mode)           | `decrqm`            |
+//! | none   | `$`          | `r`           | DECCARA                      | `deccara`           |
+//! | none   | `*`          | `x`           | DECSACE                      | `decsace`           |
 //! | none   | `!`          | `p`           | DECSTR                       | `decstr`            |
 //! | none   | SP           | `q`           | DECSCUSR                     | `decscusr`          |
 //! | `?`    | none         | `h` / `l`     | DECSET / DECRST              | `dec_modes`         |
@@ -84,8 +86,10 @@ pub mod cuu;
 pub mod da;
 pub mod dch;
 pub mod dec_modes;
+pub mod deccara;
 pub mod decreqtparm;
 pub mod decrqm;
+pub mod decsace;
 pub mod decscusr;
 pub mod decslpp;
 pub mod decslrm;

@@ -13,6 +13,7 @@ use crossbeam_channel::Sender;
 use cursor_ops::SavedDecscState;
 use freminal_common::{
     buffer_states::{
+        attribute_change_extent::AttributeChangeExtent,
         buffer_type::BufferType,
         cell_width::CellWidth,
         charset::CharsetState,
@@ -550,6 +551,12 @@ pub struct TerminalHandler {
     /// cell to the right.  When `Replace` (the default), the character
     /// overwrites the cell at the cursor.
     insert_mode: Irm,
+    /// Which cells DECCARA changes (DECSACE, `CSI Ps * x`): the stream of
+    /// positions or the exact rectangle.
+    ///
+    /// One value per terminal, not [`ScreenScoped`]: a screen switch keeps it.
+    /// RIS returns it to the stream; DECSTR keeps it.
+    attribute_change_extent: AttributeChangeExtent,
     /// The persistent Sixel palette used when `private_color_registers` is
     /// `false` (shared mode, `?1070 l`).  Palette changes in one image carry
     /// over to the next.  `None` when private mode is active; populated the
@@ -740,6 +747,7 @@ impl TerminalHandler {
             xt_rev_wrap2: XtRevWrap2::Disabled,
             vt52_mode: Decanm::Ansi,
             insert_mode: Irm::Replace,
+            attribute_change_extent: AttributeChangeExtent::Stream,
             sixel_shared_palette: None,
             s8c1t_mode: S8c1t::SevenBit,
             kitty_keyboard_stack: ScreenScoped::default(),
@@ -1840,6 +1848,19 @@ impl TerminalHandler {
             }
             TerminalOutput::Unscroll(n) => {
                 self.handle_unscroll(*n);
+            }
+            TerminalOutput::SelectAttributeChangeExtent(extent) => {
+                self.attribute_change_extent = *extent;
+            }
+            // Neither the cursor nor `current_format` is touched: the change
+            // lands on cells already drawn.
+            TerminalOutput::ChangeAttributesInRectangle { area, attributes } => {
+                self.buffer
+                    .change_attributes(*area, self.attribute_change_extent, &|tag| {
+                        for sgr in attributes {
+                            sgr::apply_deccara_sgr(tag, sgr);
+                        }
+                    });
             }
             TerminalOutput::Delete(n) => {
                 self.handle_delete_chars(*n);
