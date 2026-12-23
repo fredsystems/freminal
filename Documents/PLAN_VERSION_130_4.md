@@ -2441,6 +2441,11 @@ Cleanup entries (from the spec-conformance and security reviews of the branch):
 
 From the final whole-branch review:
 
+- **Not a gate flake (no entry).** One `cargo xtask changelog check` run during 202.C14 exited 2.
+  The cause was the invoking loop, not the check: zsh does not word-split `$c`, so xtask got the
+  single argument `changelog check` and clap rejected it as an unknown subcommand (its usage
+  exit, 2; the check itself exits only 0 or 1). No build or other cargo command was running.
+  Run with separate arguments, the check passed.
 - **202.C14 (fixed, R202.13).** After the user's Deny under `ask`, the "blocked"
   toast (R202.8 wording) told them to set the option to "ask" or "allow"; setting "ask" again is
   not a change, so the pane stays denied and the advice did nothing (pinned by
