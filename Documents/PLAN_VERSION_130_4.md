@@ -2194,10 +2194,10 @@ each, exactly as written above. Click to focus and withdrawal (R201.9, R201.10) 
 
 | #     | Subtask                                                                                   | Status  |
 | ----- | ----------------------------------------------------------------------------------------- | ------- |
-| 201.1 | Config: four keys through the full `freminal-config-options` checklist                    | Pending |
-| 201.2 | Badges: icon per `kind` (`ChromeIcon::Shield`), most urgent over every pane, width probe  | Pending |
-| 201.3 | `ProgramStatusWatch`: per-pane transition tracker, rate limit, notice text (pure, tested) | Pending |
-| 201.4 | Trigger: drain over every pane in the frame and the frameless pass, routing, urgency hint | Pending |
+| 201.1 | Config: four keys through the full `freminal-config-options` checklist                    | Done    |
+| 201.2 | Badges: icon per `kind` (`ChromeIcon::Shield`), most urgent over every pane, width probe  | Done    |
+| 201.3 | `ProgramStatusWatch`: per-pane transition tracker, rate limit, notice text (pure, tested) | Done    |
+| 201.4 | Trigger: drain over every pane in the frame and the frameless pass, routing, urgency hint | Done    |
 | 201.5 | Docs: kitty reference, `docs/`, `docs/vt`, changelog, design decisions, test script       | Pending |
 
 - **201.1** — Scope: `freminal-common/src/config.rs`, `freminal/src/gui/settings.rs`,
@@ -2282,7 +2282,30 @@ each, exactly as written above. Click to focus and withdrawal (R201.9, R201.10) 
   OSC 7501 exerciser if none exists, or the existing one extended). Deliverable:
   `lint-markdown`, `vt check`, `changelog check` and `site-data` pass.
 
-**Fuzzing decision (to confirm at 201.4).** No parser, emulator or snapshot change. The tracker
+**Done notes.**
+
+- 201.1 (`f90f4e7f`): the four keys and `ProgramStatusUrgency`, with Settings rows, home-manager
+  options, `config_example.toml` and the fuzz dictionary. `show_notifications_tab` had grown
+  past the line limit, so two helpers were extracted from it without changing behaviour.
+- 201.2 (`c91505a1`): `ChromeIcon::Shield` and the icon for each kind. The tab badge and tooltip
+  take the most urgent record across all of the tab's panes. A new `PaneTree::try_for_each_pane`
+  walks the panes without allocating, so a steady frame allocates nothing and does one
+  `ArcSwap` load per pane. The overflow-menu probe measures the new icons, and its width range
+  did not change.
+- 201.3 (`a80a35ef`): `ProgramStatusWatch` on `ViewState`, with 17 unit tests.
+- 201.4 (`4f5b14d2`): `drain_program_status_attention` runs in `update()` after the
+  window-command drain, and in `run_frameless_pass` after the command-finished drain. The hint
+  goes out through a viewport command in a frame and through `host.request_user_attention`
+  outside one. `NotificationKind` gains three program kinds. On a frame where no pane's records
+  changed, a non-allocating pre-check (one load and one pointer comparison per pane) returns
+  before anything else. One gap went beyond the contract: the Linux/BSD notification service
+  started only for the older kinds. `plain_notifications_may_use_system_leg` now also counts
+  the three program routings, and the cross-check test covers every routed kind. The bench ID
+  `damage_decision/program_status_watch_steady` covers the steady 4x4 case. There is no test of
+  the `update()` call itself (no full-frame harness); it differs from the frameless call only
+  in how the hint is sent.
+
+**Fuzzing decision (confirmed at 201.4).** No parser, emulator or snapshot change. The tracker
 is GUI-only and reads already-capped snapshot data, and no fuzz target reaches the GUI, so
 there is no target change. The tracker gets exhaustive hermetic unit tests instead.
 
