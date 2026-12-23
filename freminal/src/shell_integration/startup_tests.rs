@@ -719,7 +719,10 @@ fn login_applies_exported_bashopts_before_the_startup_files() {
     if !bash_available() {
         return;
     }
-    let has_inherit_errexit = bash_version() >= (4, 4);
+    // The `inherit_errexit` part needs bash 4.4 or later (querying the option
+    // on an older bash prints "invalid shell option name"); the rest runs on
+    // every bash.
+    let has_inherit_errexit = bash_has_inherit_errexit();
     let fixture = Fixture::new();
     fixture.home_file(
         ".bash_profile",
@@ -733,7 +736,11 @@ fn login_applies_exported_bashopts_before_the_startup_files() {
     let input = format!(
         "{}{}{}",
         print_option_state("SV", "shift_verbose"),
-        print_option_state("IE", "inherit_errexit"),
+        if has_inherit_errexit {
+            print_option_state("IE", "inherit_errexit")
+        } else {
+            String::new()
+        },
         // The sentinel is gone from the session and from its children.
         print_tagged(
             "SENT",

@@ -10065,7 +10065,13 @@ after verification, no commit.
 - **219.C18 — The `inherit_errexit` tests fail on bash older than 4.4 (PR #713, thread
   5039229817).** The macOS `test` job runs `cargo xtask test` outside the dev shell, so the
   `bash` on `PATH` can be Apple's 3.2. That job failed on `b027b449`, through the echo defect
-  (219.C17); on a 3.2 bash this test would fail on its own as well. *Fix:* 219.10 skips those assertions (`SKIP:`) when the
+  (219.C17); on a 3.2 bash this test would fail on its own as well. *Follow-up (CodeRabbit, same
+  thread):* `login_applies_exported_bashopts_before_the_startup_files` still typed the
+  `inherit_errexit` query on every bash, and on bash before 4.4 its "invalid shell option
+  name" fails the test's no-error assertion. The query is now typed only on 4.4 and later
+  (`SKIP:` otherwise), and the `shift_verbose`, unknown-name and sentinel checks run on every
+  bash. An audit of `startup_tests.rs` and `marker_tests.rs` found no other ungated use of a
+  4.4+ feature (`BASH_ARGV0` is gated on 5.0, `PS0` and `${PS0@P}` on 4.4). *Fix:* 219.10 skips those assertions (`SKIP:`) when the
   bash's own `BASH_VERSINFO` is below 4.4; other tests stay active.
 - **219.C19 — The `inherit_errexit` reset errors on bash older than 4.4 (PR #713, thread
   5039229827a).** *Fix:* 219.10 resets it only when the option exists (feature test).
