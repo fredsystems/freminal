@@ -2643,6 +2643,106 @@ fn bench_change_attributes(c: &mut Criterion) {
 }
 
 // ---------------------------------------------------------------
+// Benchmarks: the cluster-table sweep.
+//
+// `reclaim_clusters` marks every id the rows and compressed blocks of both
+// screens hold and frees the rest. It reads only: compact rows are walked
+// through their stored characters and compressed blocks through the id list
+// recorded when they were built. Each fixture is a 124x31 buffer holding
+// 10,000 rows of scrollback, built once outside the timed region; every sweep
+// frees nothing (the steady state), so repeated calls on one buffer measure
+// the same work.
+//
+// - `sweep_plain/10000`: plain coloured scrollback, compacted and compressed
+//   through the idle entry points.
+// - `sweep_clusters/10000`: the same shape, but every row holds a cluster of
+//   its own; about half the scrollback is compressed and the rest compacted.
+// - `due_check`: `cluster_reclaim_due` on the cluster-heavy buffer, the
+//   constant-time test the idle tick runs on every pass.
+// ---------------------------------------------------------------
+const RECLAIM_WIDTH: usize = 124;
+const RECLAIM_HEIGHT: usize = 31;
+const RECLAIM_SCROLLBACK: usize = 10_000;
+
+/// What the scrollback rows of a sweep fixture hold.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ReclaimRows {
+    /// Plain text only.
+    Plain,
+    /// Plain text and a distinct long cluster on every row.
+    WithClusters,
+}
+
+/// A buffer holding `RECLAIM_SCROLLBACK` rows of scrollback, whose rows hold
+/// what `rows` says.
+fn build_reclaim_buffer(rows: ReclaimRows) -> Buffer {
+    let mut buf =
+        Buffer::new(RECLAIM_WIDTH, RECLAIM_HEIGHT).with_scrollback_limit(RECLAIM_SCROLLBACK + 100);
+    let red = FormatTag {
+        colors: StateColors::default().with_color(TerminalColor::Red),
+        ..FormatTag::default()
+    };
+    for i in 0..RECLAIM_SCROLLBACK + RECLAIM_HEIGHT {
+        if i % 2 == 0 {
+            buf.set_format(red.clone());
+        } else {
+            buf.set_format(FormatTag::default());
+        }
+        let mut line: Vec<TChar> = format!("scrollback line {i:06} of shell output")
+            .bytes()
+            .map(TChar::Ascii)
+            .collect();
+        if rows == ReclaimRows::WithClusters {
+            let text = format!("{i:06}\u{0301}\u{0302}\u{0303}\u{0304}\u{0305}\u{0306}");
+            line.push(TChar::from_cluster(&text, buf.clusters_mut()));
+        }
+        line.push(TChar::NewLine);
+        buf.insert_text(&line);
+    }
+    buf.set_format(FormatTag::default());
+    // Compact everything, then compress about half of it.
+    let _ = buf.compact_idle_scrollback(usize::MAX);
+    let _ = buf.compress_idle_scrollback(if rows == ReclaimRows::WithClusters {
+        RECLAIM_SCROLLBACK / 2
+    } else {
+        usize::MAX
+    });
+    buf
+}
+
+fn bench_cluster_reclaim(c: &mut Criterion) {
+    let mut group = c.benchmark_group("bench_cluster_reclaim");
+
+    let mut plain = build_reclaim_buffer(ReclaimRows::Plain);
+    let plain_outcome = plain.reclaim_clusters(&[]);
+    assert_eq!(
+        plain_outcome.freed, 0,
+        "setup: a plain buffer frees nothing"
+    );
+    group.bench_function(BenchmarkId::new("sweep_plain", RECLAIM_SCROLLBACK), |b| {
+        b.iter(|| std::hint::black_box(plain.reclaim_clusters(&[])));
+    });
+
+    let mut clusters = build_reclaim_buffer(ReclaimRows::WithClusters);
+    let held = clusters.clusters().len();
+    assert!(held >= RECLAIM_SCROLLBACK, "setup: a cluster on every row");
+    let first = clusters.reclaim_clusters(&[]);
+    assert_eq!(first.freed, 0, "setup: every cluster is held by a row");
+    group.bench_function(
+        BenchmarkId::new("sweep_clusters", RECLAIM_SCROLLBACK),
+        |b| {
+            b.iter(|| std::hint::black_box(clusters.reclaim_clusters(&[])));
+        },
+    );
+
+    group.bench_function("due_check", |b| {
+        b.iter(|| std::hint::black_box(clusters.cluster_reclaim_due()));
+    });
+
+    group.finish();
+}
+
+// ---------------------------------------------------------------
 // Criterion bootstrap
 // ---------------------------------------------------------------
 criterion_group!(
@@ -2686,6 +2786,7 @@ criterion_group!(
         bench_lf_eviction_long_run,
         bench_reflow_full_depth,
         bench_reflow_full_depth_100k,
+        bench_cluster_reclaim,
 );
 
 criterion_main!(benches);

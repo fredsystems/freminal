@@ -62,6 +62,9 @@ mod attributes;
 mod attributes_tests;
 #[cfg(test)]
 mod block_url_tests;
+mod cluster_reclaim;
+#[cfg(test)]
+mod cluster_reclaim_tests;
 #[cfg(test)]
 mod cluster_table_tests;
 mod command_block_log;
@@ -590,11 +593,18 @@ pub struct Buffer {
     /// that moves between screens (or into compacted scrollback and back)
     /// keeps its id, and the id stays valid.
     ///
-    /// It is append-only and is deliberately *not* reset by
-    /// [`Buffer::full_reset`]: ids are also held outside the rows (the
-    /// snapshot-level flatten caches, published snapshots), which a reset
-    /// could not reach, and a reused index would then resolve to the wrong
-    /// text. The table is capped, so it cannot grow without bound.
+    /// Entries nobody holds are freed by [`Buffer::reclaim_clusters`], which
+    /// marks every id the rows of both screens and every compressed block
+    /// still hold. A freed slot is reused, but a raw id is never reissued (an
+    /// id carries the slot's generation), so an id held outside the rows (the
+    /// snapshot-level flatten caches, published snapshots) can never resolve
+    /// to other text.
+    ///
+    /// It is deliberately *not* reset by [`Buffer::full_reset`]: a reset
+    /// could not reach those outside holders. Keeping the table is safe for
+    /// the same reason a sweep is: the next sweep frees what the discarded
+    /// rows held, and no id is ever handed out twice. The table is capped, so
+    /// it cannot grow without bound between sweeps.
     pub(in crate::buffer) clusters: ClusterTable,
 }
 
