@@ -3003,6 +3003,8 @@ fn bench_dirty_and_window_decisions(mut group: BenchmarkGroup<'_, WallTime>, row
 ///   pays.
 /// * `drain_window_commands_reports`: one size report queued on each of the 16
 ///   panes, each released from its budget and answered on its reply channel.
+/// * `program_status_watch_steady`: the program-status drain over the same
+///   panes with no record changed.
 ///
 /// Only the drain call is timed (`iter_custom` sums the durations the fixture
 /// measures); queueing the commands, the surrounding egui pass and reading the
@@ -3025,6 +3027,12 @@ fn bench_window_command_drain(group: &mut BenchmarkGroup<'_, WallTime>) {
                 .map(|_| fixture.drain_frame(window_id, std::hint::black_box(1)))
                 .sum()
         });
+    });
+
+    // The program-status drain over the same 16 panes with no record
+    // changed: one snapshot load and one pointer comparison per pane.
+    group.bench_function("program_status_watch_steady", |b| {
+        b.iter_custom(|iters| (0..iters).map(|_| fixture.program_status_frame()).sum());
     });
 }
 

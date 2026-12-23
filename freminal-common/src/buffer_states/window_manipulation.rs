@@ -23,6 +23,13 @@ pub enum NotificationKind {
     CommandFinished,
     /// An error-category notification.
     Error,
+    /// A program reported that it cannot continue until the user acts
+    /// (a permission, a question, a sign-in).
+    ProgramBlocked,
+    /// A program reported that it finished.
+    ProgramDone,
+    /// A program reported that it failed.
+    ProgramError,
 }
 
 /// Which window labels a title-stack save or restore (`CSI 22 ; Ps t` /

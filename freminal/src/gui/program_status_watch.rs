@@ -18,15 +18,24 @@
 //! so it is sanitised before it is stored in a notice and cut to a bounded
 //! length.
 
+use std::cell::RefCell;
+use std::ops::ControlFlow;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use freminal_common::buffer_states::program_status::{BlockedKind, ProgramStatusId, ReportedState};
 use freminal_common::buffer_states::unicode_cells::graphemes;
-use freminal_common::config::ProgramStatusUrgency;
+use freminal_common::buffer_states::window_manipulation::NotificationKind;
+use freminal_common::config::{NotificationsConfig, ProgramStatusUrgency};
+use freminal_notify::PlainSink;
 use freminal_terminal_emulator::snapshot::ProgramStatusEntry;
 
+use crate::gui::frame_drain::{WindowFocus, osc99_pane_state};
+use crate::gui::notifications::{NotificationRequest, NotificationRouter};
+use crate::gui::osc99::{PaneKeyboardFocus, TabActivity, WindowMinimized};
 use crate::gui::program_status_badge::sanitize_for_display;
+use crate::gui::tabs::TabManager;
+use crate::gui::toast::ToastStack;
 
 /// The shortest time between two notices from one pane.
 pub const PROGRAM_STATUS_NOTIFY_INTERVAL: Duration = Duration::from_secs(10);
@@ -192,6 +201,15 @@ pub struct ProgramStatusWatch {
 }
 
 impl ProgramStatusWatch {
+    /// Whether `entries` is the very list the last [`Self::observe`] saw, so a
+    /// look at it would find nothing new.
+    #[must_use]
+    pub fn has_seen(&self, entries: &Arc<[ProgramStatusEntry]>) -> bool {
+        self.last
+            .as_ref()
+            .is_some_and(|last| Arc::ptr_eq(last, entries))
+    }
+
     /// Look at the pane's current records.
     ///
     /// Returns the notice to raise, if any. Transitions seen while the pane is
@@ -203,11 +221,7 @@ impl ProgramStatusWatch {
         attention: PaneAttention,
         now: Instant,
     ) -> Option<ProgramStatusNotice> {
-        if self
-            .last
-            .as_ref()
-            .is_some_and(|last| Arc::ptr_eq(last, entries))
-        {
+        if self.has_seen(entries) {
             return None;
         }
         self.last = Some(Arc::clone(entries));
@@ -257,6 +271,150 @@ impl ProgramStatusWatch {
         };
         self.last_fire = Some(now);
         Some(ProgramStatusNotice::new(state, entry))
+    }
+}
+
+/// Whether the drain asks the window manager for the user's attention.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ProgramStatusAttentionRequest {
+    /// A notice fired that the user asked to be nudged about, and the window
+    /// is out of the user's sight.
+    Requested,
+    /// No attention request is due.
+    NotNeeded,
+}
+
+/// Whether any pane's records changed since its watch last looked. Visits
+/// every pane without allocating, so a frame where nothing changed pays one
+/// snapshot load and one pointer comparison per pane.
+fn any_pane_changed(tabs: &TabManager) -> bool {
+    tabs.iter().any(|tab| {
+        matches!(
+            tab.pane_tree.try_for_each_pane(|pane| {
+                let snap = pane.arc_swap.load();
+                if pane
+                    .view_state
+                    .program_status_watch
+                    .has_seen(&snap.program_status)
+                {
+                    ControlFlow::Continue(())
+                } else {
+                    ControlFlow::Break(())
+                }
+            }),
+            Ok(ControlFlow::Break(()))
+        )
+    })
+}
+
+/// Show every pane's program-status records to its watch and route the
+/// notices that result, as one pass over every tab and pane of a window.
+///
+/// The user counts as looking at a pane only when it is the active pane of the
+/// active tab of a focused, non-minimised window; every other pane, a visible
+/// split neighbour included, is unwatched. A notice goes through
+/// [`NotificationRouter::route`], so `[notifications] enabled` and the
+/// `routing_program_*` keys decide what is shown. The attention hint does not
+/// depend on `enabled`: it is [`ProgramStatusAttentionRequest::Requested`]
+/// when a notice fired that `config.program_status_attention` wants a hint
+/// for, and the window is unfocused or minimised.
+///
+/// Positions in a notice's body are 1-based: the tab's index in the window and
+/// the pane's place in the tab's tree order.
+///
+/// `system_notifications` is called at most once, and only when there is a
+/// notification to route. Routing runs after the walk, so the toast stack is
+/// never borrowed while the tabs are.
+pub(super) fn drain_program_status_attention(
+    tabs: &mut TabManager,
+    window_focus: WindowFocus,
+    window_minimized: WindowMinimized,
+    config: &NotificationsConfig,
+    now: Instant,
+    toasts: &RefCell<ToastStack>,
+    system_notifications: impl FnOnce() -> PlainSink,
+) -> ProgramStatusAttentionRequest {
+    if !any_pane_changed(tabs) {
+        return ProgramStatusAttentionRequest::NotNeeded;
+    }
+
+    let active_tab = tabs.active_index();
+    let mut requests: Vec<NotificationRequest> = Vec::new();
+    let mut wants_attention = false;
+
+    for (tab_index, tab) in tabs.iter_mut().enumerate() {
+        let tab_activity = if tab_index == active_tab {
+            TabActivity::Active
+        } else {
+            TabActivity::Background
+        };
+        let tab_active_pane = tab.active_pane;
+        let tab_zoomed_pane = tab.zoomed_pane;
+        let Ok(panes) = tab.pane_tree.iter_panes_mut() else {
+            continue;
+        };
+        for (pane_index, pane) in panes.into_iter().enumerate() {
+            let state = osc99_pane_state(
+                window_focus,
+                window_minimized,
+                tab_activity,
+                tab_active_pane,
+                tab_zoomed_pane,
+                pane.id,
+            );
+            let attention = if state.focus == PaneKeyboardFocus::Focused
+                && window_minimized == WindowMinimized::Restored
+            {
+                PaneAttention::Watched
+            } else {
+                PaneAttention::Unwatched
+            };
+            let snap = pane.arc_swap.load();
+            let Some(notice) =
+                pane.view_state
+                    .program_status_watch
+                    .observe(&snap.program_status, attention, now)
+            else {
+                continue;
+            };
+            if notice.wants_attention(config.program_status_attention) {
+                wants_attention = true;
+            }
+            let kind = match notice.state {
+                NoticeState::Blocked(_) => NotificationKind::ProgramBlocked,
+                NoticeState::Done => NotificationKind::ProgramDone,
+                NoticeState::Error => NotificationKind::ProgramError,
+            };
+            requests.push(NotificationRequest {
+                kind,
+                source: None,
+                title: Some(notice.summary()),
+                body: notice.body(tab_index.saturating_add(1), pane_index.saturating_add(1)),
+            });
+        }
+    }
+
+    if !requests.is_empty()
+        && let Ok(mut toasts) = toasts.try_borrow_mut()
+    {
+        let system = system_notifications();
+        for request in &requests {
+            NotificationRouter::route(
+                request,
+                config,
+                window_focus.is_focused(),
+                &mut toasts,
+                &system,
+            );
+        }
+    }
+
+    let out_of_sight =
+        window_focus == WindowFocus::Unfocused || window_minimized == WindowMinimized::Minimized;
+    if wants_attention && out_of_sight {
+        ProgramStatusAttentionRequest::Requested
+    } else {
+        ProgramStatusAttentionRequest::NotNeeded
     }
 }
 
@@ -692,6 +850,331 @@ mod tests {
         let cut = truncate_text(&over);
         assert_eq!(cut.chars().count(), NOTICE_TEXT_MAX_CHARS);
         assert!(cut.ends_with('…'));
+    }
+
+    // ── the drain ───────────────────────────────────────────
+
+    use crate::gui::app_impl::window_bench::detached_pane;
+    use crate::gui::panes::{PaneId, PaneIdGenerator, SplitDirection};
+    use crate::gui::tabs::{Tab, TabId};
+    use crate::gui::test_support::publish_program_status;
+    use freminal_common::config::NotificationRouting;
+    use freminal_notify::PlainNotification;
+
+    /// A window of one tab per entry of `panes_per_tab`, each holding that many
+    /// panes. The first tab is active and the first pane of every tab is its
+    /// active pane. Returns the pane ids in tab order, then tree order.
+    fn window(panes_per_tab: &[usize]) -> (TabManager, Vec<Vec<PaneId>>) {
+        let mut ids = PaneIdGenerator::new(0);
+        let mut tabs: Option<TabManager> = None;
+        let mut all = Vec::new();
+        for (index, &count) in panes_per_tab.iter().enumerate() {
+            let tab_id = TabId::offset(u64::try_from(index).unwrap_or(0));
+            let first = ids.next_id();
+            let mut tab = Tab::new(tab_id, detached_pane(first).0);
+            let mut pane_ids = vec![first];
+            for _ in 1..count {
+                let next = ids.next_id();
+                let last = *pane_ids.last().unwrap_or(&first);
+                tab.pane_tree
+                    .split_with_id(last, SplitDirection::Horizontal, detached_pane(next).0)
+                    .expect("split");
+                pane_ids.push(next);
+            }
+            tab.active_pane = first;
+            all.push(pane_ids);
+            match tabs.as_mut() {
+                None => tabs = Some(TabManager::new(tab)),
+                Some(existing) => existing.add_tab(tab),
+            }
+        }
+        let mut tabs = tabs.expect("at least one tab");
+        tabs.switch_to(0).expect("the first tab exists");
+        (tabs, all)
+    }
+
+    fn publish(tabs: &mut TabManager, tab: usize, pane: PaneId, list: Vec<ProgramStatusEntry>) {
+        let target = tabs
+            .iter_mut()
+            .nth(tab)
+            .and_then(|t| t.pane_tree.find_mut(pane))
+            .expect("pane exists");
+        publish_program_status(target, list);
+    }
+
+    fn enabled() -> NotificationsConfig {
+        NotificationsConfig {
+            enabled: true,
+            ..NotificationsConfig::default()
+        }
+    }
+
+    struct Outcome {
+        request: ProgramStatusAttentionRequest,
+        system: Vec<PlainNotification>,
+        toasts: usize,
+        sink_made: bool,
+    }
+
+    fn run(
+        tabs: &mut TabManager,
+        focus: WindowFocus,
+        minimized: WindowMinimized,
+        config: &NotificationsConfig,
+        now: Instant,
+    ) -> Outcome {
+        let toasts = RefCell::new(ToastStack::default());
+        let (sink, recorder) = PlainSink::recording();
+        let made = std::cell::Cell::new(0_u32);
+        let request =
+            drain_program_status_attention(tabs, focus, minimized, config, now, &toasts, || {
+                made.set(made.get() + 1);
+                sink.clone()
+            });
+        Outcome {
+            request,
+            system: recorder.taken(),
+            toasts: toasts.borrow().len(),
+            sink_made: made.get() > 0,
+        }
+    }
+
+    fn unfocused(tabs: &mut TabManager, config: &NotificationsConfig, now: Instant) -> Outcome {
+        run(
+            tabs,
+            WindowFocus::Unfocused,
+            WindowMinimized::Restored,
+            config,
+            now,
+        )
+    }
+
+    #[test]
+    fn a_blocked_pane_of_an_unfocused_window_notifies_and_requests_attention() {
+        let (mut tabs, ids) = window(&[1]);
+        let mut record = entry(None, blocked(Some(BlockedKind::Question)), 1);
+        record.title = Some("Build".to_owned());
+        record.msg = Some("ok?".to_owned());
+        publish(&mut tabs, 0, ids[0][0], vec![record]);
+
+        let out = unfocused(&mut tabs, &enabled(), Instant::now());
+
+        assert_eq!(out.request, ProgramStatusAttentionRequest::Requested);
+        assert_eq!(out.system.len(), 1);
+        assert_eq!(out.system[0].summary, "cargo: has a question");
+        assert_eq!(out.system[0].body, "Build — ok?\nIn tab 1, pane 1");
+        assert_eq!(out.toasts, 0, "system_when_unfocused is system only");
+    }
+
+    #[test]
+    fn a_split_neighbour_in_a_focused_window_is_unwatched() {
+        let (mut tabs, ids) = window(&[2]);
+        publish(&mut tabs, 0, ids[0][1], vec![entry(None, blocked(None), 1)]);
+
+        let out = run(
+            &mut tabs,
+            WindowFocus::Focused,
+            WindowMinimized::Restored,
+            &enabled(),
+            Instant::now(),
+        );
+
+        assert_eq!(out.toasts, 1, "the focused window shows the toast leg");
+        assert_eq!(out.system.len(), 0);
+        assert_eq!(out.request, ProgramStatusAttentionRequest::NotNeeded);
+    }
+
+    #[test]
+    fn the_focused_pane_of_a_focused_window_does_not_fire() {
+        let (mut tabs, ids) = window(&[2]);
+        publish(&mut tabs, 0, ids[0][0], vec![entry(None, blocked(None), 1)]);
+
+        let out = run(
+            &mut tabs,
+            WindowFocus::Focused,
+            WindowMinimized::Restored,
+            &enabled(),
+            Instant::now(),
+        );
+
+        assert_eq!(out.toasts, 0);
+        assert_eq!(out.system.len(), 0);
+        assert_eq!(out.request, ProgramStatusAttentionRequest::NotNeeded);
+    }
+
+    #[test]
+    fn a_minimised_window_does_not_count_as_looking() {
+        let (mut tabs, ids) = window(&[1]);
+        publish(&mut tabs, 0, ids[0][0], vec![entry(None, blocked(None), 1)]);
+
+        let out = run(
+            &mut tabs,
+            WindowFocus::Focused,
+            WindowMinimized::Minimized,
+            &enabled(),
+            Instant::now(),
+        );
+
+        assert_eq!(out.toasts, 1);
+        assert_eq!(out.request, ProgramStatusAttentionRequest::Requested);
+    }
+
+    #[test]
+    fn a_pane_of_a_background_tab_is_unwatched() {
+        let (mut tabs, ids) = window(&[1, 1]);
+        publish(&mut tabs, 1, ids[1][0], vec![entry(None, blocked(None), 1)]);
+
+        let out = run(
+            &mut tabs,
+            WindowFocus::Focused,
+            WindowMinimized::Restored,
+            &enabled(),
+            Instant::now(),
+        );
+
+        assert_eq!(out.toasts, 1);
+    }
+
+    #[test]
+    fn a_repeat_report_of_the_same_state_does_not_notify_again() {
+        let (mut tabs, ids) = window(&[1]);
+        let base = Instant::now();
+        publish(&mut tabs, 0, ids[0][0], vec![entry(None, blocked(None), 1)]);
+        assert_eq!(unfocused(&mut tabs, &enabled(), base).system.len(), 1);
+
+        publish(&mut tabs, 0, ids[0][0], vec![entry(None, blocked(None), 9)]);
+        let out = unfocused(&mut tabs, &enabled(), at(base, 60));
+
+        assert_eq!(out.system.len(), 0);
+        assert_eq!(out.request, ProgramStatusAttentionRequest::NotNeeded);
+    }
+
+    #[test]
+    fn blocked_replaces_a_dropped_error_in_one_look() {
+        let (mut tabs, ids) = window(&[1]);
+        publish(
+            &mut tabs,
+            0,
+            ids[0][0],
+            vec![
+                entry(Some("e"), ReportedState::Error, 9),
+                entry(Some("b"), blocked(None), 1),
+            ],
+        );
+
+        let out = unfocused(&mut tabs, &enabled(), Instant::now());
+
+        assert_eq!(out.system.len(), 1);
+        assert_eq!(out.system[0].summary, "cargo: waiting for you");
+    }
+
+    #[test]
+    fn disabled_notifications_route_nothing_but_still_request_attention() {
+        let (mut tabs, ids) = window(&[1]);
+        publish(&mut tabs, 0, ids[0][0], vec![entry(None, blocked(None), 1)]);
+
+        let out = unfocused(
+            &mut tabs,
+            &NotificationsConfig {
+                enabled: false,
+                ..NotificationsConfig::default()
+            },
+            Instant::now(),
+        );
+
+        assert_eq!(out.system.len(), 0);
+        assert_eq!(out.toasts, 0);
+        assert_eq!(out.request, ProgramStatusAttentionRequest::Requested);
+    }
+
+    #[test]
+    fn attention_off_requests_nothing_but_still_notifies() {
+        let (mut tabs, ids) = window(&[1]);
+        publish(&mut tabs, 0, ids[0][0], vec![entry(None, blocked(None), 1)]);
+        let config = NotificationsConfig {
+            program_status_attention: ProgramStatusUrgency::Off,
+            ..enabled()
+        };
+
+        let out = unfocused(&mut tabs, &config, Instant::now());
+
+        assert_eq!(out.request, ProgramStatusAttentionRequest::NotNeeded);
+        assert_eq!(out.system.len(), 1);
+    }
+
+    #[test]
+    fn the_rate_limit_is_shared_with_the_attention_hint() {
+        let (mut tabs, ids) = window(&[1]);
+        let base = Instant::now();
+        publish(
+            &mut tabs,
+            0,
+            ids[0][0],
+            vec![entry(Some("a"), blocked(None), 1)],
+        );
+        let first = unfocused(&mut tabs, &enabled(), base);
+        assert_eq!(first.request, ProgramStatusAttentionRequest::Requested);
+
+        publish(
+            &mut tabs,
+            0,
+            ids[0][0],
+            vec![
+                entry(Some("a"), blocked(None), 1),
+                entry(Some("b"), blocked(None), 2),
+            ],
+        );
+        let second = unfocused(&mut tabs, &enabled(), at(base, 5));
+
+        assert_eq!(second.system.len(), 0);
+        assert_eq!(second.request, ProgramStatusAttentionRequest::NotNeeded);
+    }
+
+    #[test]
+    fn a_done_transition_routes_nothing_by_default() {
+        let (mut tabs, ids) = window(&[1]);
+        publish(
+            &mut tabs,
+            0,
+            ids[0][0],
+            vec![entry(None, ReportedState::Done, 1)],
+        );
+        assert_eq!(
+            enabled().routing_program_done,
+            NotificationRouting::Disabled
+        );
+
+        let out = unfocused(&mut tabs, &enabled(), Instant::now());
+
+        assert_eq!(out.system.len(), 0);
+        assert_eq!(out.toasts, 0);
+        assert_eq!(out.request, ProgramStatusAttentionRequest::NotNeeded);
+    }
+
+    #[test]
+    fn positions_are_one_based_in_tab_and_tree_order() {
+        let (mut tabs, ids) = window(&[1, 2]);
+        publish(&mut tabs, 1, ids[1][1], vec![entry(None, blocked(None), 1)]);
+
+        let out = unfocused(&mut tabs, &enabled(), Instant::now());
+
+        assert_eq!(out.system.len(), 1);
+        assert_eq!(out.system[0].body, "In tab 2, pane 2");
+    }
+
+    #[test]
+    fn nothing_changed_makes_no_sink_and_no_request() {
+        let (mut tabs, ids) = window(&[2]);
+        publish(&mut tabs, 0, ids[0][0], vec![entry(None, WORKING, 1)]);
+        let base = Instant::now();
+        let first = unfocused(&mut tabs, &enabled(), base);
+        assert!(!first.sink_made);
+
+        let again = unfocused(&mut tabs, &enabled(), at(base, 60));
+
+        assert!(!again.sink_made);
+        assert_eq!(again.request, ProgramStatusAttentionRequest::NotNeeded);
+        assert!(!any_pane_changed(&tabs));
     }
 
     #[test]

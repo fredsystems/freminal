@@ -400,7 +400,7 @@ pub(super) struct WindowManipulationEvents {
 /// Pure: every input is already resolved by the caller. `tab_active_pane` is
 /// the tab's *own* active pane (not the window's), and a zoomed pane other
 /// than `pane_id` occludes it.
-fn osc99_pane_state(
+pub(super) fn osc99_pane_state(
     window_focus: WindowFocus,
     window_minimized: WindowMinimized,
     tab_activity: TabActivity,

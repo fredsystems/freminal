@@ -80,6 +80,10 @@
 //!   egui pass itself, the queueing and the reading of the replies are outside
 //!   the timed span.
 //!
+//! * [`DrainFixture::program_status_frame`] times one call of the program-status
+//!   drain over the same panes with no record changed: the cost every frame
+//!   pays for watching every pane.
+//!
 //! The timed span is "one frame's drain of all panes", the function the frame
 //! loop itself calls. When its signature changes, the seam's call changes with
 //! it, and the measured span must stay exactly that.
@@ -114,8 +118,9 @@ use arc_swap::ArcSwap;
 use crossbeam_channel::{Receiver, Sender};
 use freminal_common::buffer_states::pointer_shape::PointerShape;
 use freminal_common::buffer_states::window_manipulation::WindowManipulation;
-use freminal_common::config::Config;
+use freminal_common::config::{Config, NotificationsConfig};
 use freminal_common::geometry::{Rect, point};
+use freminal_notify::PlainSink;
 use freminal_terminal_emulator::io::{GuiReply, InputEvent, WindowCommand};
 use freminal_terminal_emulator::snapshot::TerminalSnapshot;
 use freminal_windowing::WindowId;
@@ -130,6 +135,7 @@ use crate::gui::frame_drain::{
 use crate::gui::geometry_interop;
 use crate::gui::hidden_resize::SETTLE_DELAY;
 use crate::gui::hidden_sizing::{CellSizes, FontSizes, HiddenGeometry, HiddenSizing};
+use crate::gui::osc99::WindowMinimized;
 use crate::gui::pane_grid::{PaneGridMetrics, pane_content_rect, pane_grid, tab_pane_layout};
 use crate::gui::pane_visibility::PaneVisibilityHandle;
 use crate::gui::panes::reflow_anchors::follow_reflows_in_tabs;
@@ -138,12 +144,14 @@ use crate::gui::pointer_motion::{
     self, PaneHoverTargets, PointerMotionInputs, animation_in_flight_composed,
     pointer_motion_needs_repaint_decision,
 };
+use crate::gui::program_status_watch::drain_program_status_attention;
 use crate::gui::pty::{CommandAdmission, WindowCommandBudget};
 use crate::gui::published_frame_state::PanePointerReportInputs;
 use crate::gui::renderer::{PaneFrameDamage, WindowPostRenderer};
 use crate::gui::tabs::{Tab, TabId, TabManager};
 use crate::gui::terminal::{FreminalTerminalWidget, PaneRenderCache, new_render_state};
 use crate::gui::title_stack::{DEFAULT_WINDOW_LABEL, TitleStack};
+use crate::gui::toast::ToastStack;
 use crate::gui::view_state::ViewState;
 use crate::gui::viewport_effects::{PendingViewportEffects, ViewportFacts};
 use crate::gui::window::PerWindowState;
@@ -983,6 +991,31 @@ impl DrainFixture {
     /// with; the drain needs one and the seam cannot make one.
     pub fn drain_frame(&mut self, window_id: WindowId, queued_per_pane: usize) -> Duration {
         self.run_frame(window_id, queued_per_pane).0
+    }
+
+    /// Run one frame's program-status drain over every pane and return how
+    /// long it took.
+    ///
+    /// No pane's records change between calls, so after the first call this
+    /// is the cost every frame pays: one snapshot load and one pointer
+    /// comparison per pane. The window is unfocused, so a notice would reach
+    /// the full routing path; none is due.
+    pub fn program_status_frame(&mut self) -> Duration {
+        let toasts = std::cell::RefCell::new(ToastStack::default());
+        let config = NotificationsConfig::default();
+        let start = Instant::now();
+        let request = drain_program_status_attention(
+            &mut self.tabs,
+            WindowFocus::Unfocused,
+            WindowMinimized::Restored,
+            &config,
+            start,
+            &toasts,
+            PlainSink::nowhere,
+        );
+        let elapsed = start.elapsed();
+        std::hint::black_box(request);
+        elapsed
     }
 
     /// [`Self::drain_frame`], also returning the replies the drain produced.

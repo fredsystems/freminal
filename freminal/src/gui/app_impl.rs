@@ -42,6 +42,7 @@ use super::pointer_motion::{
     animation_in_flight_composed, pointer_motion_needs_repaint_decision,
     resolve_pane_under_pointer,
 };
+use super::program_status_watch::{ProgramStatusAttentionRequest, drain_program_status_attention};
 use super::published_frame_state::PanePointerPublication;
 use super::renderer::{WindowPostRenderer, gl_facade::Gl};
 use super::rendering;
@@ -2683,6 +2684,27 @@ impl freminal_windowing::App for FreminalGui {
             );
             self.wake_for_osc99_pending_work(&mut win.follow_up);
 
+            // Program-status changes of every pane, watched or not. The
+            // attention hint goes out as a viewport command, as the bell's
+            // does, because a frame is running and the context is at hand.
+            let program_status_attention = drain_program_status_attention(
+                &mut win.tabs,
+                WindowFocus::from_bool(window_focused),
+                win.last_viewport_facts
+                    .as_ref()
+                    .map_or(WindowMinimized::Restored, |facts| facts.minimized),
+                &self.config.notifications,
+                std::time::Instant::now(),
+                &self.toasts,
+                || self.live_system_sink(),
+            );
+            if program_status_attention == ProgramStatusAttentionRequest::Requested {
+                ui.ctx()
+                    .send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(
+                        egui::UserAttentionType::Informational,
+                    ));
+            }
+
             // The drain writes OSC 0/2 titles and background-tab bells after
             // the tab bar drew them; the next frame draws the new labels.
             if !win.chrome_tab_bar_sample(chrome_snapshot).still_shows(
@@ -5258,9 +5280,13 @@ impl FreminalGui {
     ///    layer's live facts), falling back to the window's last frame where
     ///    the platform cannot tell;
     /// 2. the command-finished drain, routed with that focus;
-    /// 3. the dead-pane poll; a [`DeadPaneOutcome::CloseWindow`] ends the pass
+    /// 3. the program-status drain: every pane of the window is shown its
+    ///    records, none counts as watched unless it is the active pane of the
+    ///    active tab of a focused, restored window, and a notice that asks for
+    ///    the user's attention is applied through `host` at once;
+    /// 4. the dead-pane poll; a [`DeadPaneOutcome::CloseWindow`] ends the pass
     ///    and is returned for the caller to request the window's close;
-    /// 4. the window-command drain, once the window has had a frame to read
+    /// 5. the window-command drain, once the window has had a frame to read
     ///    facts from: replies and GUI-state writes happen now (replies through
     ///    the pane's own reply sender, as in a frame), and the drain answers
     ///    from the last frame's viewport facts. The egui effects it caused are
@@ -5273,7 +5299,7 @@ impl FreminalGui {
     ///    to answer from (a reply would invent a window size), so its commands
     ///    stay queued for that frame, as they were before frameless passes
     ///    existed. The events the drain collected are routed;
-    /// 5. the release of hidden-pane resizes that finished or timed out, so a
+    /// 6. the release of hidden-pane resizes that finished or timed out, so a
     ///    window that is not drawn does not hold slots of the batch every
     ///    window shares.
     ///
@@ -5330,6 +5356,22 @@ impl FreminalGui {
             &self.toasts,
             || system_notifications(self),
         );
+
+        // A hidden window's panes report too; the user may be on another
+        // workspace. The hint is applied at once, as for a bell: a window
+        // that is not shown cannot wait for its next frame.
+        if drain_program_status_attention(
+            &mut win.tabs,
+            window_focus,
+            window_minimized,
+            &self.config.notifications,
+            now,
+            &self.toasts,
+            || system_notifications(self),
+        ) == ProgramStatusAttentionRequest::Requested
+        {
+            host.request_user_attention(window_id, egui::UserAttentionType::Informational);
+        }
 
         let outcome = close_dead_panes_and_record_visibility(&mut win, &self.recording_swap);
         if outcome == DeadPaneOutcome::Continue {
@@ -9829,6 +9871,107 @@ mod frameless_pass_tests {
             "the last frame saw the window focused and nothing says otherwise"
         );
         assert_eq!(system, []);
+    }
+
+    /// A `blocked` program-status record from `cargo`.
+    fn blocked_record() -> freminal_terminal_emulator::snapshot::ProgramStatusEntry {
+        use freminal_common::buffer_states::program_status::{
+            ProgramStatusApp, Progress, ReportedState,
+        };
+        let mut record = crate::gui::test_support::status_entry(
+            ReportedState::Blocked {
+                kind: None,
+                progress: Progress::Indeterminate,
+            },
+            1,
+        );
+        record.app = ProgramStatusApp::parse(b"cargo");
+        record
+    }
+
+    /// An app with `tab_counts` tabs whose notifications are enabled at their
+    /// default routing, and the ids of the panes of window 1.
+    fn program_status_app(tab_counts: &[u64]) -> (FreminalGui, Vec<PaneId>) {
+        let config = Config {
+            notifications: NotificationsConfig {
+                enabled: true,
+                ..NotificationsConfig::default()
+            },
+            ..Config::default()
+        };
+        let (mut gui, mut panes) = gui_with_windows(&config, tab_counts);
+        let ids = panes.remove(0).into_iter().map(|(id, _rx)| id).collect();
+        let Some(win) = gui.windows.get_mut(&window_id(WINDOW)) else {
+            panic!("window {WINDOW} exists");
+        };
+        win.prev_window_focused = true;
+        (gui, ids)
+    }
+
+    #[test]
+    fn a_withheld_window_notifies_and_asks_for_attention_about_a_blocked_program() {
+        let (mut gui, ids) = program_status_app(&[1]);
+        crate::gui::test_support::publish_program_status(
+            pane_mut(&mut gui, window_id(WINDOW), ids[0]),
+            vec![blocked_record()],
+        );
+        let unfocused = WindowGeometry {
+            focus: WindowFocusState::Unfocused,
+            ..WindowGeometry::default()
+        };
+        let host = RecordingSink::default();
+
+        let system = pass_recording_notifications(&mut gui, Some(unfocused), &host);
+
+        assert_eq!(system.len(), 1);
+        assert_eq!(system[0].summary, "cargo: waiting for you");
+        assert_eq!(system[0].body, "In tab 1, pane 1");
+        assert_eq!(
+            host.attention_requests(),
+            vec![(window_id(WINDOW), egui::UserAttentionType::Informational)]
+        );
+    }
+
+    #[test]
+    fn a_background_tab_of_a_focused_window_toasts_without_asking_for_attention() {
+        // The fixture leaves the last tab added active, so the first tab's pane
+        // is the one in the background.
+        let (mut gui, ids) = program_status_app(&[2]);
+        crate::gui::test_support::publish_program_status(
+            pane_mut(&mut gui, window_id(WINDOW), ids[0]),
+            vec![blocked_record()],
+        );
+        let focused = WindowGeometry {
+            focus: WindowFocusState::Focused,
+            ..WindowGeometry::default()
+        };
+        let host = RecordingSink::default();
+
+        let system = pass_recording_notifications(&mut gui, Some(focused), &host);
+
+        assert_eq!(system, []);
+        assert_eq!(toast_count(&gui), 1);
+        assert_eq!(host.attention_requests(), vec![]);
+    }
+
+    #[test]
+    fn the_focused_pane_of_a_focused_window_is_left_alone() {
+        let (mut gui, ids) = program_status_app(&[1]);
+        crate::gui::test_support::publish_program_status(
+            pane_mut(&mut gui, window_id(WINDOW), ids[0]),
+            vec![blocked_record()],
+        );
+        let focused = WindowGeometry {
+            focus: WindowFocusState::Focused,
+            ..WindowGeometry::default()
+        };
+        let host = RecordingSink::default();
+
+        let system = pass_recording_notifications(&mut gui, Some(focused), &host);
+
+        assert_eq!(system, []);
+        assert_eq!(toast_count(&gui), 0);
+        assert_eq!(host.attention_requests(), vec![]);
     }
 
     #[test]

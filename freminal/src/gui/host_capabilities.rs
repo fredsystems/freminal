@@ -234,7 +234,10 @@ pub(super) const fn plain_notifications_may_use_system_leg(
             config.enabled
                 && (routing_has_system_leg(config.routing_osc_text)
                     || routing_has_system_leg(config.routing_command_finished)
-                    || routing_has_system_leg(config.routing_error))
+                    || routing_has_system_leg(config.routing_error)
+                    || routing_has_system_leg(config.routing_program_blocked)
+                    || routing_has_system_leg(config.routing_program_done)
+                    || routing_has_system_leg(config.routing_program_error))
         }
         PlainNotifyEntry::SettingsTest => routing_has_system_leg(config.routing_osc_text),
     }
@@ -2025,7 +2028,42 @@ mod tests {
             routing_osc_text: NotificationRouting::Toast,
             routing_command_finished: NotificationRouting::Toast,
             routing_error: NotificationRouting::Toast,
+            routing_program_blocked: NotificationRouting::Toast,
+            routing_program_done: NotificationRouting::Toast,
+            routing_program_error: NotificationRouting::Toast,
             ..NotificationsConfig::default()
+        }
+    }
+
+    #[test]
+    fn a_program_status_routing_alone_starts_the_service_when_enabled() {
+        type Setter = fn(&mut NotificationsConfig, NotificationRouting);
+        let setters: [Setter; 3] = [
+            |config, routing| config.routing_program_blocked = routing,
+            |config, routing| config.routing_program_done = routing,
+            |config, routing| config.routing_program_error = routing,
+        ];
+        for set in setters {
+            let mut config = all_toast_config();
+            assert!(!notification_service_wanted(&config));
+            set(&mut config.notifications, NotificationRouting::System);
+            assert!(plain_notifications_may_use_system_leg(
+                &config.notifications,
+                PlainNotifyEntry::Routed
+            ));
+            assert!(notification_service_wanted(&config));
+            // The test button's sample is OSC text and reads none of them.
+            assert!(!plain_notifications_may_use_system_leg(
+                &config.notifications,
+                PlainNotifyEntry::SettingsTest
+            ));
+
+            config.notifications.enabled = false;
+            assert!(!plain_notifications_may_use_system_leg(
+                &config.notifications,
+                PlainNotifyEntry::Routed
+            ));
+            assert!(!notification_service_wanted(&config));
         }
     }
 
@@ -2037,12 +2075,15 @@ mod tests {
         ));
         for routing in ALL_ROUTINGS {
             let expected = routing_has_system_leg(routing);
-            for category in 0..3 {
+            for category in 0..6 {
                 let mut config = toast_only_notifications();
                 match category {
                     0 => config.routing_osc_text = routing,
                     1 => config.routing_command_finished = routing,
-                    _ => config.routing_error = routing,
+                    2 => config.routing_error = routing,
+                    3 => config.routing_program_blocked = routing,
+                    4 => config.routing_program_done = routing,
+                    _ => config.routing_program_error = routing,
                 }
                 assert_eq!(
                     plain_notifications_may_use_system_leg(&config, PlainNotifyEntry::Routed),
