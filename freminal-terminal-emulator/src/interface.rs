@@ -351,6 +351,12 @@ pub struct TerminalEmulator {
     /// while the generation is unchanged the same `Arc` is handed out again
     /// and the GUI can tell "nothing new" with `Arc::ptr_eq`.
     program_status_cache: Option<(u64, Arc<[ProgramStatusEntry]>)>,
+    /// The `Arc<[RowJoin]>` handed to the last snapshot.
+    ///
+    /// Joins change rarely, so each snapshot compares the window's joins with
+    /// these without allocating and hands the same `Arc` out again when they
+    /// are equal; see [`Self::snapshot_row_joins`].
+    row_joins_cache: Option<Arc<[RowJoin]>>,
 
     /// The newest answer to a selection-unit request of each slot, published by
     /// every snapshot until a newer request of the same slot replaces it. See
@@ -488,6 +494,7 @@ impl TerminalEmulator {
             previous_visible_snap: None,
             command_blocks_cache: None,
             program_status_cache: None,
+            row_joins_cache: None,
             resolved_units: ResolvedUnits::default(),
             extra_cursors_cache: None,
             image_placements_cache: None,
@@ -533,6 +540,7 @@ impl TerminalEmulator {
             previous_visible_snap: None,
             command_blocks_cache: None,
             program_status_cache: None,
+            row_joins_cache: None,
             resolved_units: ResolvedUnits::default(),
             extra_cursors_cache: None,
             image_placements_cache: None,
@@ -658,6 +666,7 @@ impl TerminalEmulator {
             previous_visible_snap: None,
             command_blocks_cache: None,
             program_status_cache: None,
+            row_joins_cache: None,
             resolved_units: ResolvedUnits::default(),
             extra_cursors_cache: None,
             image_placements_cache: None,
@@ -1417,14 +1426,10 @@ impl TerminalEmulator {
 
         // ── Per-row soft-wrap state and the wrap at the window's edges ───────
         //
-        // Rebuilt every snapshot: a join-only change leaves a row's epoch
-        // alone, so this cannot ride the epoch-keyed reuse below.
-        let row_joins: Arc<[RowJoin]> = Arc::from(
-            self.internal
-                .handler
-                .buffer()
-                .visible_row_joins_extended(scroll_offset, extra_rows),
-        );
+        // Compared against the last snapshot's by value every time: a
+        // join-only change leaves a row's epoch alone, so this cannot ride the
+        // epoch-keyed reuse below.
+        let row_joins = self.snapshot_row_joins(scroll_offset, extra_rows);
         let join_below_window = self
             .internal
             .handler
@@ -1643,6 +1648,24 @@ impl TerminalEmulator {
             .into();
         self.program_status_cache = Some((generation, Arc::clone(&entries)));
         entries
+    }
+
+    /// The window's row joins for a snapshot, reusing the previous slice when
+    /// the joins have not changed. See [`Self::row_joins_cache`].
+    ///
+    /// Equal by value, so scrolling, a fold, a resize, a screen switch and a
+    /// change of one row's join are each seen: the length or a value differs
+    /// and a new slice is built, in one allocation.
+    fn snapshot_row_joins(&mut self, scroll_offset: usize, extra_rows: usize) -> Arc<[RowJoin]> {
+        let buffer = self.internal.handler.buffer();
+        if let Some(cached) = &self.row_joins_cache
+            && buffer.window_row_joins_equal(scroll_offset, extra_rows, cached)
+        {
+            return Arc::clone(cached);
+        }
+        let joins: Arc<[RowJoin]> = buffer.window_row_joins(scroll_offset, extra_rows).collect();
+        self.row_joins_cache = Some(Arc::clone(&joins));
+        joins
     }
 
     /// The command blocks for a snapshot, reusing the previous slice when the

@@ -1295,6 +1295,68 @@ mod wrap_tests {
         assert_eq!(snap.join_below_window, RowJoin::NewLogicalLine);
     }
 
+    #[test]
+    fn clean_snapshots_share_the_row_joins_allocation() {
+        let mut emu = wrapped_line_between_hard_lines();
+        let first = emu.build_snapshot();
+        let second = emu.build_snapshot();
+        assert!(Arc::ptr_eq(&first.row_joins, &second.row_joins));
+    }
+
+    #[test]
+    fn row_joins_follow_a_change_of_the_joins() {
+        let mut emu = wrapped_line_between_hard_lines();
+        let before = emu.build_snapshot();
+        assert!(before.row_joins.contains(&RowJoin::ContinueLogicalLine));
+
+        // Three more lines scroll the wrapped line out of the window.
+        emu.handle_incoming_data(b"\r\nA\r\nB\r\nC");
+        let after = emu.build_snapshot();
+
+        assert!(!Arc::ptr_eq(&before.row_joins, &after.row_joins));
+        let expected: Vec<RowJoin> = emu
+            .internal
+            .handler
+            .buffer()
+            .window_row_joins(after.scroll_offset, after.window_extra_rows)
+            .collect();
+        assert_eq!(&after.row_joins[..], &expected[..]);
+        assert_ne!(&after.row_joins[..], &before.row_joins[..]);
+    }
+
+    #[test]
+    fn row_joins_follow_scrolling_extra_rows_and_a_screen_switch() {
+        let mut emu = wrapped_line_between_hard_lines();
+        let live = emu.build_snapshot();
+
+        emu.set_requested_scroll_window(0, 2);
+        let extended = emu.build_snapshot();
+        assert_eq!(extended.row_joins.len(), live.row_joins.len() + 2);
+        assert_eq!(&extended.row_joins[2..], &live.row_joins[..]);
+
+        emu.set_requested_scroll_window(2, 0);
+        let back = emu.build_snapshot();
+        assert_eq!(
+            &back.row_joins[..],
+            &[
+                RowJoin::NewLogicalLine,
+                RowJoin::NewLogicalLine,
+                RowJoin::ContinueLogicalLine
+            ]
+        );
+
+        emu.set_requested_scroll_window(0, 0);
+        emu.handle_incoming_data(b"\x1b[?1049h");
+        let alternate = emu.build_snapshot();
+        assert_eq!(alternate.active_screen, BufferType::Alternate);
+        assert!(
+            alternate
+                .row_joins
+                .iter()
+                .all(|join| *join == RowJoin::NewLogicalLine)
+        );
+    }
+
     // ── The on-demand answer ────────────────────────────────────────────
 
     #[test]

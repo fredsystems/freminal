@@ -9544,6 +9544,34 @@ Final whole-branch review (F), 2026-12-22, over `42a40761..1fb198ce`. No blockin
   `select_by_word_characters` list (a maintainer decision on behaviour and configuration).
   Verification: handler tests per class. Scheduling: `FUTURE_PLANS.md` B.56 (number from the
   orchestrator, 2026-12-22), which records both references and the open decision.
+- **221.C2 — `build_snapshot` allocated the window's joins twice on every snapshot.** Surface:
+  the orchestrator's callgrind comparison against `main` (`846b31a1`) after merging it,
+  2026-12-23, Ir inside `Bencher::iter`: `build_snapshot_80x24_clean` 1,958 → 2,793 (+42.65 %),
+  `snapshot_10k_scrollback_clean` 2,094 → 2,866 (+36.87 %), `command_blocks/text_change/0`
+  11,422 → 11,958 (+4.69 %); the dirty and parse paths moved by under 0.2 %. Impact: the
+  "nothing changed" snapshot, built on every PTY batch and idle tick, cost about 40 % more.
+  Cause: `row_joins` was collected into a `Vec` and copied into a fresh `Arc<[RowJoin]>` per
+  snapshot (malloc Ir 233 → 593 on the clean path). Scope: `build_snapshot` and the buffer's
+  window-join reader. Approach: keep the previous snapshot's `row_joins`, compare the window's
+  joins against it without allocating, reuse the `Arc` when equal, and build a new one in one
+  allocation when not (epochs do not cover a join-only change, so the comparison is by value).
+  Verification: tests for a join-only change, `Arc` reuse across clean snapshots, scroll, folds
+  and a buffer switch; callgrind against the same base binary. Status: partly fixed in this
+  task; the remainder is with the maintainer. After the fix (callgrind `--test`, one iteration,
+  the same base binary for every row, Ir inside `Bencher::iter`):
+
+  | Bench | `main` | 221 before | 221 after |
+  | ----- | ------ | ---------- | --------- |
+  | `build_snapshot_80x24_clean` | 2,094 | 2,840 | 2,518 (+20.2 %) |
+  | `snapshot_10k_scrollback_clean` | 2,094 | 2,790 | 2,386 (+13.9 %) |
+  | `command_blocks/text_change/0` | 11,679 | 11,557 | 11,469 (−1.8 %) |
+  | `build_snapshot_80x24_dirty` | 996,832 | — | 1,003,445 (+0.7 %) |
+
+  The remaining ~420 Ir on the 80×24 clean path: 231 the by-value compare of 24 joins, 39
+  `join_below_window`, 58 `build_snapshot` itself (the new fields, the `Arc` clone), 88 slower
+  allocator paths for the same allocations as `main` (most likely the larger snapshot struct,
+  unconfirmed). Reaching +2 % needs an O(1) "joins changed" signal on the buffer, which every
+  writer of `Row::join` would have to maintain.
 
 ---
 

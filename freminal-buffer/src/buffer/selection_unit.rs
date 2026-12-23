@@ -211,14 +211,34 @@ impl Buffer {
     /// One entry per window row, parallel to the width and offset vectors a
     /// snapshot carries. Each entry is the row's own `join`, the authority
     /// reflow and text extraction read; the row's `origin` is not consulted.
-    #[must_use]
-    pub fn visible_row_joins_extended(
+    /// An exact-size iterator, so a caller collects it into one allocation.
+    pub fn window_row_joins(
         &self,
         scroll_offset: usize,
         extra_rows: usize,
-    ) -> Vec<RowJoin> {
+    ) -> impl ExactSizeIterator<Item = RowJoin> + '_ {
         let (start, end) = self.visible_window_bounds(scroll_offset, extra_rows);
-        self.rows[start..end].iter().map(|r| r.join).collect()
+        self.rows
+            .get(start..end)
+            .unwrap_or_default()
+            .iter()
+            .map(|row| row.join)
+    }
+
+    /// Whether the window's row joins (see [`Self::window_row_joins`]) are
+    /// exactly `joins`: the same length and the same value for every row.
+    /// Allocates nothing.
+    #[must_use]
+    pub fn window_row_joins_equal(
+        &self,
+        scroll_offset: usize,
+        extra_rows: usize,
+        joins: &[RowJoin],
+    ) -> bool {
+        let (start, end) = self.visible_window_bounds(scroll_offset, extra_rows);
+        self.rows.get(start..end).is_some_and(|rows| {
+            rows.len() == joins.len() && rows.iter().zip(joins).all(|(row, held)| row.join == *held)
+        })
     }
 
     /// The [`RowJoin`] of the retained row directly after the flatten window:
@@ -541,7 +561,7 @@ mod tests {
         let buf = long_line();
         let (start, end) = buf.visible_window_bounds(0, 0);
         let expected: Vec<RowJoin> = (start..end).map(|i| buf.rows()[i].join).collect();
-        assert_eq!(buf.visible_row_joins_extended(0, 0), expected);
+        assert_eq!(buf.window_row_joins(0, 0).collect::<Vec<_>>(), expected);
         assert!(expected.contains(&RowJoin::ContinueLogicalLine));
         assert!(expected.contains(&RowJoin::NewLogicalLine));
     }
@@ -549,13 +569,33 @@ mod tests {
     #[test]
     fn row_joins_cover_the_extra_rows_above_the_window() {
         let buf = long_line();
-        let plain = buf.visible_row_joins_extended(0, 0);
-        let extended = buf.visible_row_joins_extended(0, 2);
+        let plain: Vec<RowJoin> = buf.window_row_joins(0, 0).collect();
+        let extended: Vec<RowJoin> = buf.window_row_joins(0, 2).collect();
         assert_eq!(extended.len(), plain.len() + 2);
         assert_eq!(&extended[2..], &plain[..]);
         let (start, _) = buf.visible_window_bounds(0, 2);
         assert_eq!(extended[0], buf.rows()[start].join);
         assert_eq!(extended[1], buf.rows()[start + 1].join);
+    }
+
+    #[test]
+    fn row_joins_equal_compares_length_and_every_value() {
+        let buf = long_line();
+        let joins: Vec<RowJoin> = buf.window_row_joins(0, 0).collect();
+        assert!(buf.window_row_joins_equal(0, 0, &joins));
+
+        let mut flipped = joins.clone();
+        flipped[1] = match flipped[1] {
+            RowJoin::NewLogicalLine => RowJoin::ContinueLogicalLine,
+            RowJoin::ContinueLogicalLine => RowJoin::NewLogicalLine,
+        };
+        assert!(
+            !buf.window_row_joins_equal(0, 0, &flipped),
+            "a value differs"
+        );
+        assert!(!buf.window_row_joins_equal(0, 0, &joins[1..]), "shorter");
+        assert!(!buf.window_row_joins_equal(0, 2, &joins), "longer window");
+        assert!(!buf.window_row_joins_equal(0, 0, &[]));
     }
 
     #[test]
