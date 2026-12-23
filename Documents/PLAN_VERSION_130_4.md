@@ -1260,6 +1260,21 @@ through it.
 
 #### 225.9 — Benchmarks
 
+**Done (2026-12-22).** Timed criterion passes (PSI-gated, three interleaved base/branch passes
+against the 225.0 commit) were unusable: the base binary alone varied 2x between back-to-back
+passes, and `psi_after` reached 27. Callgrind, inclusive Ir per call of the instance build on
+`instanced_bg_indexed/.../80x24`:
+
+| Path                           | Base (225.0) | Branch before fix | Branch           |
+|--------------------------------|--------------|-------------------|------------------|
+| Default (`build_bg_instances`) | 127,634      | 135,571 (+6.2%)   | 127,675 (+0.03%) |
+| Listed (two colours, 0.5)      | n/a          | 184,090           | 188,168          |
+
+The +6.2% was `emit_bg_cells` losing its inlining once it had a second caller. The builder is now
+generic over a private policy (`NoListed` / `Listed`); the default instantiation is the old loop,
+and listed frames use their own emitter (pinned bit-identical to the opaque one by a test). The
+orchestrator's Callgrind against `main` remains the gate.
+
 Callgrind and timed runs for the IDs in 225.0 plus `instanced_bg`, `instanced_bg_partial_dirty`
 and `bench_build_snapshot`, against the base.
 

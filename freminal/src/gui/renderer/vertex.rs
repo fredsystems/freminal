@@ -900,7 +900,62 @@ pub fn build_background_instances(
     instances: &mut Vec<f32>,
     deco: &mut Vec<f32>,
 ) -> CursorVertRange {
-    build_background_instances_listed(frame, ListedBackgrounds::Opaque, instances, deco).cursor
+    build_instances(frame, &NoListed, instances, deco).cursor
+}
+
+/// How the background builder treats listed transparent colours.
+///
+/// A policy is chosen once per frame and monomorphised into the builder, so
+/// the default policy leaves no trace in the per-run loop.
+trait ListedPolicy {
+    /// Whether any run can be drawn with a listed opacity. Code gated on it is
+    /// removed for a policy that sets it to `false`.
+    const ACTIVE: bool;
+
+    /// The opacity the run is drawn with, or `None` when it is drawn opaque.
+    fn alpha(
+        &self,
+        run: &super::super::shaping::ShapedRun,
+        background: freminal_common::colors::TerminalColor,
+        rgba: [f32; 4],
+        colors: &ResolvedColors,
+    ) -> Option<f32>;
+}
+
+/// No colour is listed: every run is drawn opaque.
+struct NoListed;
+
+impl ListedPolicy for NoListed {
+    const ACTIVE: bool = false;
+
+    #[inline]
+    fn alpha(
+        &self,
+        _run: &super::super::shaping::ShapedRun,
+        _background: freminal_common::colors::TerminalColor,
+        _rgba: [f32; 4],
+        _colors: &ResolvedColors,
+    ) -> Option<f32> {
+        None
+    }
+}
+
+/// Some colours are listed: a run on one of them gets the listed opacity.
+struct Listed<'a>(ListedBackgrounds<'a>);
+
+impl ListedPolicy for Listed<'_> {
+    const ACTIVE: bool = true;
+
+    #[inline]
+    fn alpha(
+        &self,
+        run: &super::super::shaping::ShapedRun,
+        background: freminal_common::colors::TerminalColor,
+        rgba: [f32; 4],
+        colors: &ResolvedColors,
+    ) -> Option<f32> {
+        listed_run_alpha(self.0, run, background, rgba, colors)
+    }
 }
 
 /// The opacity a run's background is drawn with when its colour is listed as
@@ -932,13 +987,27 @@ fn listed_run_alpha(
 /// its alpha, and [`BackgroundBuild::listed_floats`] says how long that range
 /// is. With [`ListedBackgrounds::Opaque`] the instance buffer is exactly what
 /// [`build_background_instances`] has always produced and the range is empty.
-// All parameters are required geometric and style inputs for GPU instance data generation.
-// Inherently large: iterates all shaped lines, resolving background color for every cell.
-#[allow(clippy::too_many_lines)]
 #[must_use]
 pub fn build_background_instances_listed(
     frame: &BackgroundFrame<'_>,
     listed: ListedBackgrounds<'_>,
+    instances: &mut Vec<f32>,
+    deco: &mut Vec<f32>,
+) -> BackgroundBuild {
+    match listed {
+        ListedBackgrounds::Opaque => build_instances(frame, &NoListed, instances, deco),
+        ListedBackgrounds::Translucent { .. } => {
+            build_instances(frame, &Listed(listed), instances, deco)
+        }
+    }
+}
+
+// All parameters are required geometric and style inputs for GPU instance data generation.
+// Inherently large: iterates all shaped lines, resolving background color for every cell.
+#[allow(clippy::too_many_lines)]
+fn build_instances<P: ListedPolicy>(
+    frame: &BackgroundFrame<'_>,
+    policy: &P,
     instances: &mut Vec<f32>,
     deco: &mut Vec<f32>,
 ) -> BackgroundBuild {
@@ -1008,21 +1077,19 @@ pub fn build_background_instances_listed(
             // For double-width/height rows, each logical column is 2 physical
             // cells wide, so emit 2 adjacent instances per column.
             let col_count = run_col_count(run);
-            if let ListedBackgrounds::Translucent { .. } = listed
-                && let Some(alpha) = listed_run_alpha(listed, run, bg_color_raw, rgba, colors)
-            {
-                let [r, g, b, _] = rgba;
-                emit_bg_cells(
-                    &mut listed_instances,
-                    run.col_start,
-                    col_count,
-                    row_idx,
-                    scale,
-                    [r, g, b, alpha],
-                );
-                continue;
+            if P::ACTIVE {
+                // A listed colour goes to the scratch range, every other run
+                // to the opaque one. Neither uses `emit_bg_cells`: it keeps a
+                // single caller, the default path, so it stays inlined there.
+                let alpha = policy.alpha(run, bg_color_raw, rgba, colors);
+                let [r, g, b, a] = rgba;
+                let (dest, color) = alpha.map_or((&mut *instances, [r, g, b, a]), |alpha| {
+                    (&mut listed_instances, [r, g, b, alpha])
+                });
+                emit_listed_bg_cells(dest, (run.col_start, col_count), row_idx, scale, color);
+            } else {
+                emit_bg_cells(instances, run.col_start, col_count, row_idx, scale, rgba);
             }
-            emit_bg_cells(instances, run.col_start, col_count, row_idx, scale, rgba);
         }
 
         // --- Underline and strikethrough decoration quads ---
@@ -1036,8 +1103,12 @@ pub fn build_background_instances_listed(
     }
 
     // The listed cells follow the opaque ones, contiguously.
-    let listed_floats = listed_instances.len();
-    instances.extend_from_slice(&listed_instances);
+    let listed_floats = if P::ACTIVE {
+        instances.extend_from_slice(&listed_instances);
+        listed_instances.len()
+    } else {
+        0
+    };
 
     // --- Search match highlight quads (rendered first so selection overpaints) ---
     // Render non-current matches first, then current matches, so the focused
@@ -2080,6 +2151,47 @@ fn emit_bg_cells(
             instances.push(g);
             instances.push(b);
             instances.push(a);
+        }
+    }
+}
+
+/// [`emit_bg_cells`] for a frame with listed colours.
+///
+/// A separate function so the opaque emitter keeps a single call site and is
+/// inlined into the default path's instance loop.
+fn emit_listed_bg_cells(
+    instances: &mut Vec<f32>,
+    cells: (usize, usize),
+    row_idx: usize,
+    scale: f32,
+    color: [f32; 4],
+) {
+    let row_f = gl_f32(row_idx);
+    let [r, g, b, a] = color;
+    for_each_bg_cell(cells.0, cells.1, scale, |col| {
+        instances.push(gl_f32(col));
+        instances.push(row_f);
+        instances.push(r);
+        instances.push(g);
+        instances.push(b);
+        instances.push(a);
+    });
+}
+
+/// Call `f` with the physical column of every instance a run's background
+/// needs: one per logical column, or two per column on a double-width row.
+fn for_each_bg_cell(col_start: usize, col_count: usize, scale: f32, mut f: impl FnMut(usize)) {
+    if scale > 1.5 {
+        // Double-width: each logical column produces 2 physical instances.
+        for c in 0..col_count {
+            let base = (col_start + c) * 2;
+            for phys in 0..2_usize {
+                f(base + phys);
+            }
+        }
+    } else {
+        for c in 0..col_count {
+            f(col_start + c);
         }
     }
 }
@@ -6789,6 +6901,21 @@ mod tests {
         assert!((instances[12] - 4.0).abs() < f32::EPSILON);
         // Fourth instance: physical col = (1+1)*2 + 1 = 5
         assert!((instances[18] - 5.0).abs() < f32::EPSILON);
+    }
+
+    /// The listed-frame emitter exists only to keep the opaque one inlined;
+    /// both must write exactly the same instances, at single and double width.
+    #[test]
+    fn emit_listed_bg_cells_writes_exactly_what_emit_bg_cells_writes() {
+        let color = [0.25, 0.5, 0.75, 0.4];
+        for (col_start, col_count, row_idx, scale) in [(0, 5, 0, 1.0), (3, 4, 7, 2.0)] {
+            let mut opaque = Vec::new();
+            emit_bg_cells(&mut opaque, col_start, col_count, row_idx, scale, color);
+            let mut listed = Vec::new();
+            emit_listed_bg_cells(&mut listed, (col_start, col_count), row_idx, scale, color);
+            let bits = |v: &[f32]| v.iter().map(|f| f.to_bits()).collect::<Vec<_>>();
+            assert_eq!(bits(&listed), bits(&opaque), "scale {scale}");
+        }
     }
 
     #[test]
