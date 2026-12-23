@@ -2541,9 +2541,9 @@ Holders, by kind:
       place changes no scrollback extent, so nothing else would arm it (final review R1).
   - Eager (a sweep every idle tick) is the alternative. It scans the whole scrollback (about
     1.2 M `TChar`s at 10k × 124) every 100 ms of idleness for no gain.
-- **R193.3 (pending with the maintainer; visible): exhausted block text.** Not implemented
-  until the ruling is relayed; 193.8 runs last for that reason. This applies only when
-  live content genuinely holds the whole budget.
+- **R193.3 (maintainer, 2026-12-23): (b), exhausted block text draws U+FFFD and keeps its
+  geometry.** When live content genuinely holds the whole budget, a text-sizing block keeps
+  its size and draws U+FFFD, as a long cluster does. Implemented in 193.8. The options were:
   - (a) Keep today's behaviour: the block is discarded.
   - (b) Draw the block with U+FFFD as its text, keeping its geometry, as ordinary clusters
     already fall back.
@@ -2565,8 +2565,8 @@ Holders, by kind:
       was refusing;
     - the marks set becomes a reusable field.
   - Regression tests come from both reproductions. Sweeps are asserted as a counter.
-- **R193.7 (orchestrator, 2026-12-22; flagged to the maintainer for confirmation):
-  generation exhaustion is an accepted limit.** See "Trust boundary (Task 193)" below and
+- **R193.7 (orchestrator, 2026-12-22; confirmed by the maintainer, 2026-12-23): generation
+  exhaustion is an accepted limit.** See "Trust boundary (Task 193)" below and
   `FUTURE_PLANS.md` B.57.
 - **R193.5 (orchestrator, 2026-12-22): a splice and an image straddling the region follow
   kitty.** An image straddling the region's boundary stays at its screen rows. One wholly
@@ -2591,13 +2591,13 @@ Holders, by kind:
     cells the last sweep scanned (a named constant). Backstop sweep work is then amortised O(1)
     per input byte, whatever the stream. The idle tick is not bound by it, because it runs only
     at idle cadence. Pinned by a counter test (cells scanned ≤ k × bytes) on the 20.5 KB stream.
-- **Generation exhaustion (R193.7; accepted limit, flagged to the maintainer for
-  confirmation).**
+- **Generation exhaustion (R193.7; accepted limit, confirmed by the maintainer on
+  2026-12-23).**
   - **How:** each slot can be reused 8,191 times before it is retired. A hostile stream that
     interns and frees every slot repeatedly retires them all after about 8.6 GB of output.
-  - **Effect:** from then on, long clusters in that pane show as U+FFFD and long text-sizing
-    block text is refused, through the same constant-time refusal path a full table uses. No
-    sweep storm follows.
+  - **Effect:** from then on, long clusters in that pane show as U+FFFD, and so does long
+    text-sizing block text, with the block keeping its size (R193.3). This goes through the same
+    constant-time refusal path a full table uses. No sweep storm follows.
   - **Not affected:** no crash, no leak, no effect on other panes. RIS keeps the table, so it
     does not recover; a new pane does.
   - **Why accepted:** a legitimate workload never gets close (a once-a-second clock would need
@@ -2737,6 +2737,24 @@ Each subtask gets its own benchmark gate where it touches a benchmarked crate.
   - Scope: the text sizing path (`text_sizing.rs`, `attach.rs`) and the tests that pin
     today's discard.
   - It carries its own doc and changelog edits, and re-runs the 193.10 gates.
+  - Done (R193.3 (b)).
+    - **Code:** `insert_explicit_width_block` (`text_sizing.rs`) used to return early when the
+      table refused the text. Now `ClusterTable::try_intern_multicell` says why it refused
+      (`MulticellRefusal { Text, Room }`), and `TChar::from_block_text` turns a `Room` refusal
+      into an inline U+FFFD, so the block keeps its geometry. A `Text` refusal (over 4096
+      bytes) is still discarded, and C1, invalid UTF-8 and geometric refusals are unchanged.
+    - **Tests:** six emulator tests in `tests/cluster_reclaim.rs`, against a twin screen with
+      an empty table. Size, U+FFFD, cursor, following text and a scale-3 block all failed
+      first. The regression guard (4097 bytes, C1) passed both before and after.
+    - **Fuzz:** the target cannot hold 256 KiB of live block text, so the room fallback is
+      covered by a fuzz-crate unit test (`refused_block.rs`), and the docs say so. The
+      refused-block rule stays sound: a room refusal now draws the block.
+    - **Docs:** `docs/kitty-protocols.md`, `KITTY_PROTOCOL_REFERENCE.md`, `osc-66.toml`,
+      `DESIGN_DECISIONS.md`, the changelog fragment, and `FUTURE_PLANS.md` B.57.
+    - **Not changed:** code points joining an existing block (`block_text_after_attach`) whose
+      longer text the table refuses are dropped, and the block keeps its old text and geometry.
+      That is existing, documented behaviour, nothing is lost, and the ruling covers placing a
+      block. Flagged to the orchestrator in case U+FFFD is wanted there too.
 - **193.9 — Docs and changelog.**
   - The `cluster_table` module docs and the `intern_multicell` comment.
   - `DESIGN_DECISIONS.md`: the Task 134 and Task 104 "never shrinks" text, and a new Task
@@ -2923,7 +2941,7 @@ Each subtask gets its own benchmark gate where it touches a benchmarked crate.
     in a file the branch changes (`typos` over the branch's changed files is clean).
   - **Scope of fix:** `typos.toml` (exclusions for fixtures and VT mnemonics) and the two test
     names.
-  - **Approach:** allow the VT mnemonics (`decid`), exclude escape-sequence fixture files, and
+  - **Approach:** allow the VT mnemonics (DECID in lower case), exclude escape-sequence fixture files, and
     rename the two misspelt test names. Check whether the newer `typos` or the files'
     arrival introduced the hits.
   - **Verification:** `typos` clean at the repository root; `cargo xtask ci` green.

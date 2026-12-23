@@ -85,11 +85,15 @@ impl TerminalHandler {
     }
 
     /// Text with an explicit width: all of it is one block of that many cells.
-    /// A text the cluster table cannot hold discards the sequence.
+    ///
+    /// A text the cluster table has no room for still makes the block, with
+    /// U+FFFD as its text, so the layout the program asked for is kept. A text
+    /// that cannot be a block's at all (over the length cap) discards the
+    /// sequence.
     fn insert_explicit_width_block(&mut self, sizing: TextSizing, decoded: &str) {
-        let Some(text) = TChar::from_multicell_text(decoded, self.buffer.clusters_mut()) else {
+        let Some(text) = TChar::from_block_text(decoded, self.buffer.clusters_mut()) else {
             tracing::debug!(
-                "OSC 66 text sizing discarded: the text table is full (text length {})",
+                "OSC 66 text sizing discarded: the text cannot be a block's (text length {})",
                 decoded.len()
             );
             return;

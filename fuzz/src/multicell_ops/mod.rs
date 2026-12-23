@@ -90,7 +90,11 @@
 //!   Reads public accessors only; a row packed into a compressed block is
 //!   not decompressed. Operations that do not meet those conditions are not
 //!   checked, so a refusal that follows a tall block on screen goes unseen
-//!   until the screen is cleared.
+//!   until the screen is cleared. A block whose text the cluster table has no
+//!   room for is drawn (U+FFFD as its text, its size and place kept), so the
+//!   rule counts it as drawn. The fuzz input cannot hold the 256 KiB of live
+//!   block text that makes the table refuse, so that fallback is covered by a
+//!   unit test in `refused_block`, not by the target.
 //! - **Command blocks and placements follow the rows** (`row_holders`): after an
 //!   operation that moves rows and recorded a translation (a scroll in a region
 //!   that adjoins the scrollback, an unscroll), every command block whose prompt

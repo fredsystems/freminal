@@ -3693,8 +3693,12 @@ Where freminal differs from kitty:
   screen or in scrollback holds any more are freed on the idle tick under pressure and after a
   refusal, so a program that keeps redrawing a block with changing text, such as a clock with an
   explicit width updating every second, does not use the budget up. Only when more distinct
-  block text than the budget is held on screen and in scrollback at once are new long block
-  texts dropped, while blocks already on screen keep drawing. Kitty has no such limit.
+  block text than the budget is held on screen and in scrollback at once is a new long block
+  text refused for room. The block is then still placed: it keeps its width, rows, scale and
+  alignment, the cursor moves as for a stored block, and U+FFFD is drawn as its text, the
+  fallback an over-long grapheme cluster gets. A text refused for itself (over 4096 bytes, a C1
+  control, invalid UTF-8) is still discarded. Blocks already on screen keep drawing. Kitty has
+  no such limit.
 
 Where freminal follows kitty rather than the spec text:
 

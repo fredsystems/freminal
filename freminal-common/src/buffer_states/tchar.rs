@@ -7,7 +7,7 @@ use core::fmt;
 use core::hash::{Hash, Hasher};
 
 use crate::buffer_states::cell_width::CellWidth;
-use crate::buffer_states::cluster_table::{ClusterLookup, ClusterTable};
+use crate::buffer_states::cluster_table::{ClusterLookup, ClusterTable, MulticellRefusal};
 use crate::buffer_states::error::TCharError;
 use crate::buffer_states::unicode_cells;
 
@@ -209,22 +209,56 @@ impl TChar {
     /// it (an empty string is `Space`). Longer text is interned in `table`
     /// under the multicell caps ([`ClusterTable::intern_multicell`]).
     ///
-    /// `None` when `table` refuses the text. There is no U+FFFD substitute: a
-    /// block whose text cannot be kept is not drawn at all, and the caller
-    /// discards the sequence.
+    /// `None` when `table` refuses the text, for either reason. A caller that
+    /// must draw the block anyway when only room is lacking uses
+    /// [`Self::from_block_text`].
     #[must_use]
     pub fn from_multicell_text(s: &str, table: &mut ClusterTable) -> Option<Self> {
+        Self::try_from_multicell_text(s, table).ok()
+    }
+
+    /// Build a `TChar` for the text of a text sizing block that is being
+    /// placed.
+    ///
+    /// As [`Self::from_multicell_text`], except that when `table` refuses the
+    /// text for want of room the result is U+FFFD as an inline `Utf8`, the
+    /// substitute a long grapheme cluster gets, so the block keeps its size and
+    /// shows a replacement character. A debug event records the byte length
+    /// only.
+    ///
+    /// `None` when the text itself cannot be a block's (it is longer than
+    /// [`MAX_MULTICELL_TEXT_BYTES`](crate::buffer_states::cluster_table::MAX_MULTICELL_TEXT_BYTES)):
+    /// the caller discards the sequence, as no room would have helped.
+    #[must_use]
+    pub fn from_block_text(s: &str, table: &mut ClusterTable) -> Option<Self> {
+        match Self::try_from_multicell_text(s, table) {
+            Ok(text) => Some(text),
+            Err(MulticellRefusal::Text) => None,
+            Err(MulticellRefusal::Room) => {
+                tracing::debug!(
+                    bytes = s.len(),
+                    "block text not stored in the cluster table; substituting U+FFFD"
+                );
+                Some(Self::replacement())
+            }
+        }
+    }
+
+    fn try_from_multicell_text(
+        s: &str,
+        table: &mut ClusterTable,
+    ) -> Result<Self, MulticellRefusal> {
         let bytes = s.as_bytes();
         match bytes.len() {
-            0 => Some(Self::Space),
-            1 => Some(Self::new_from_single_char(bytes[0])),
+            0 => Ok(Self::Space),
+            1 => Ok(Self::new_from_single_char(bytes[0])),
             len if len <= TCHAR_MAX_UTF8_LEN => {
                 let mut buf = [0u8; TCHAR_MAX_UTF8_LEN];
                 buf[..len].copy_from_slice(bytes);
                 // `len` is at most `TCHAR_MAX_UTF8_LEN` (14), so `u8::try_from` always succeeds.
-                Some(Self::Utf8(buf, u8::try_from(len).unwrap_or(0)))
+                Ok(Self::Utf8(buf, u8::try_from(len).unwrap_or(0)))
             }
-            _ => table.intern_multicell(s).map(Self::Cluster),
+            _ => table.try_intern_multicell(s).map(Self::Cluster),
         }
     }
 
@@ -1101,6 +1135,54 @@ mod tests {
                 2
             ))
         );
+    }
+
+    /// A table whose block-text budget is held in full.
+    fn table_with_full_block_budget() -> ClusterTable {
+        use crate::buffer_states::cluster_table::{
+            MAX_MULTICELL_TABLE_BYTES, MAX_MULTICELL_TEXT_BYTES,
+        };
+        let mut table = ClusterTable::new();
+        for n in 0..MAX_MULTICELL_TABLE_BYTES / MAX_MULTICELL_TEXT_BYTES {
+            let mut text = format!("{n:08}");
+            text.push_str(&"y".repeat(MAX_MULTICELL_TEXT_BYTES - text.len()));
+            assert!(TChar::from_multicell_text(&text, &mut table).is_some());
+        }
+        table
+    }
+
+    #[test]
+    fn block_text_the_table_has_no_room_for_is_replaced_not_refused() {
+        let mut table = table_with_full_block_budget();
+        let replaced = TChar::from_block_text(&"z".repeat(64), &mut table).unwrap();
+        assert_eq!(replaced.as_bytes_with(&table), "\u{FFFD}".as_bytes());
+        assert!(
+            matches!(replaced, TChar::Utf8(..)),
+            "the substitute is inline, so it needs no room"
+        );
+    }
+
+    #[test]
+    fn block_text_that_the_table_refuses_for_itself_is_still_refused() {
+        use crate::buffer_states::cluster_table::MAX_MULTICELL_TEXT_BYTES;
+        let mut table = table_with_full_block_budget();
+        let past_cap = "x".repeat(MAX_MULTICELL_TEXT_BYTES + 1);
+        assert_eq!(TChar::from_block_text(&past_cap, &mut table), None);
+        let mut empty_table = ClusterTable::new();
+        assert_eq!(TChar::from_block_text(&past_cap, &mut empty_table), None);
+    }
+
+    #[test]
+    fn block_text_with_room_is_stored_exactly_as_multicell_text_is() {
+        let mut a = ClusterTable::new();
+        let mut b = ClusterTable::new();
+        for text in ["", "a", "\u{e9}", &"q".repeat(64)] {
+            assert_eq!(
+                TChar::from_block_text(text, &mut a),
+                TChar::from_multicell_text(text, &mut b),
+                "{text:?}"
+            );
+        }
     }
 
     #[test]

@@ -837,7 +837,8 @@ medium (`freminal-buffer` reflow).
 Each slot of a pane's cluster table can be reused 8,191 times; after that it is retired so a
 raw id is never issued twice. A hostile stream that interns and frees every slot repeatedly
 (about 8.6 GB of output) retires them all. From then on that pane shows long grapheme clusters
-as U+FFFD and refuses long text-sizing block text, through the ordinary refusal path. Nothing
+and long text-sizing block text as U+FFFD (the block keeps its size), through the ordinary
+refusal path. Nothing
 crashes or leaks, other panes are unaffected, and a new pane recovers. RIS does not, because it
 keeps the table.
 

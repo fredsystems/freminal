@@ -65,7 +65,9 @@ rules and every editing control are in `freminal-buffer/src/buffer/multicell/`
 cell a block covers carries `CellRole::Multicell(MulticellGeometry)` (a 4-byte
 packed value, so `Cell` stays 64 bytes); the cell at `dx == 0` holds the text
 and the rest hold spaces. Multicell text is interned under its own 256 KiB
-budget; a refused entry discards the sequence. The `w=0` text is segmented with
+budget; when the budget has no room, the block is still placed with its size and
+geometry and U+FFFD as its text, as an over-long cluster is. Text that is itself
+refused (over 4096 bytes) discards the sequence. The `w=0` text is segmented with
 no previous cell, so a leading zero-width code point is dropped (the
 specification's rule 1 would add it to the block before the cursor, and kitty
 drops it). A mark whose previous cell is a block's lower row is dropped, as in

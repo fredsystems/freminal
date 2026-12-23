@@ -517,8 +517,7 @@ impl Session {
             return;
         }
         if !sizing.width.is_natural() {
-            let Some(text) = TChar::from_multicell_text(&decoded, self.buffer.clusters_mut())
-            else {
+            let Some(text) = TChar::from_block_text(&decoded, self.buffer.clusters_mut()) else {
                 return;
             };
             let block = MulticellBlock {

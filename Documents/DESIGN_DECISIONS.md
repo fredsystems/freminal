@@ -5552,8 +5552,10 @@ ordinary path stayed within noise.
 Block text is interned under its own per-entry cap (`MAX_MULTICELL_TEXT_BYTES`, 4096) and
 its own table budget (`MAX_MULTICELL_TABLE_BYTES`, 256 KiB), counted apart from the
 ordinary cluster budget; without the split, 4096-byte entries would starve ordinary
-clusters after a few hundred distinct texts. A refused intern discards the whole sequence
-rather than drawing U+FFFD. The table first shipped append-only, because a correct sweep
+clusters after a few hundred distinct texts. A text refused for want of room does not
+discard the sequence: the block is placed with its size and geometry and U+FFFD as its text,
+as a long cluster is (Task 193, "Exhausted block text"); only a text refused for itself, over
+the per-entry cap, is discarded. The table first shipped append-only, because a correct sweep
 had to see every holder (compressed scrollback, snapshots the GUI still holds) and was an
 architectural change of its own; it is now reclaimed under "Cluster Table Reclamation
 (Task 193)", and the budget is exhausted only by text still in use.
@@ -5982,7 +5984,28 @@ The per-pane cluster table holds the text of grapheme clusters longer than a cel
 and of text sizing (OSC 66) block text. It first shipped append-only, so a long session (a clock
 redrawn with OSC 66, many distinct long clusters) ran out of room: new clusters became U+FFFD and
 new blocks were dropped. Entries no row holds are now freed. What the budgets mean when they are
-genuinely full of live text is unchanged (see "Kitty Text Sizing (Task 104)").
+genuinely full of live text changed for blocks only: see "Exhausted block text" below.
+
+### Exhausted block text keeps the block and draws U+FFFD
+
+When live content holds the whole block-text budget, a new text-sizing block with an explicit
+width keeps its size and geometry (scale, width, rows and columns, alignment) and draws U+FFFD as
+its text, the fallback a long grapheme cluster already got. The maintainer chose this over
+discarding the block because the layout a program asked for survives, the cursor moves as it
+would for a stored block, and clusters and blocks stop failing differently.
+
+- The table says why it refused (`MulticellRefusal`): `Room` (the budget or entry cap has no room;
+  the pressure counters already record exactly these) or `Text` (empty, or over the 4096-byte
+  per-entry cap). Only `Room` falls back; `Text` still discards, as do C1 controls and invalid
+  UTF-8 (refused before the table) and geometric refusals (a block taller than its region, a
+  scaled block on a DECDWL/DECDHL row).
+- The substitute is an inline `Utf8` U+FFFD, so it needs no table room and goes through the same
+  shaping path as any block text. `TChar::from_block_text` is the placement path's entry point;
+  `from_multicell_text` keeps returning `None` for any refusal, which the code that drops
+  characters joined onto an existing block relies on (it keeps the block's old text).
+- `multicell_ops` cannot hold 256 KiB of live block text on its small screen, so the room
+  fallback is covered by a unit test in the target's refused-block module and the oracle's
+  "nothing drawn" premise simply sees a drawn block.
 
 ### Raw ids are never reissued; slots are
 
