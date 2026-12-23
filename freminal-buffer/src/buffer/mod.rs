@@ -6963,6 +6963,63 @@ mod decaln_reset_tests {
 }
 
 // ---------------------------------------------------------------------------
+//  DECCOLM — what the column mode switch resets
+// ---------------------------------------------------------------------------
+
+#[cfg(test)]
+mod deccolm_reset_tests {
+    use super::*;
+
+    fn double_rows() -> Buffer {
+        let mut buf = Buffer::new(10, 3);
+        buf.handle_lf();
+        buf.handle_lf();
+        for (y, lw) in [
+            LineWidth::DoubleWidth,
+            LineWidth::DoubleHeightTop,
+            LineWidth::DoubleHeightBottom,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            buf.cursor.pos.y = y;
+            buf.cursor.pos.x = 0;
+            buf.set_cursor_line_width(lw);
+            buf.insert_text(&[TChar::Ascii(b'a')]);
+        }
+        buf
+    }
+
+    #[test]
+    fn set_column_mode_makes_every_screen_row_single_width_in_both_directions() {
+        for columns in [20, 8, 10] {
+            let mut buf = double_rows();
+            buf.set_column_mode(columns);
+            let start = buf.rows.len() - buf.height;
+            for y in 0..buf.height {
+                assert_eq!(
+                    buf.rows[start + y].line_width,
+                    LineWidth::Normal,
+                    "{columns} columns, row {y}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn set_column_mode_resets_the_margins_to_the_new_width_and_keeps_declrmm() {
+        for columns in [20, 8, 10] {
+            let mut buf = double_rows();
+            buf.set_declrmm(Declrmm::Enabled);
+            buf.set_left_right_margins(3, 6);
+            buf.set_column_mode(columns);
+            assert_eq!(buf.left_right_margins(), (0, columns - 1), "{columns}");
+            assert_eq!(buf.is_declrmm_enabled(), Declrmm::Enabled);
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
 //  DECDWL / DECDHL — set_cursor_line_width + visible_line_widths
 // ---------------------------------------------------------------------------
 

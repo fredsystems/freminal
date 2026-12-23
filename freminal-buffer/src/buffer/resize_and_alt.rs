@@ -1580,9 +1580,15 @@ impl Buffer {
     /// This performs all the side effects mandated by the DEC spec:
     /// - Reflows the buffer to the new width
     /// - Clears the screen
-    /// - Resets the scroll region to full screen
+    /// - Resets the top/bottom scroll region and the left/right margins to the
+    ///   full screen (left and right margin mode itself stays as it is)
+    /// - Makes every screen row single width, single height
     /// - Resets DECOM (Origin Mode)
     /// - Homes the cursor to (0, 0)
+    ///
+    /// xterm's `set_column_mode` (`charproc.c`) calls `xterm_ResetDouble`,
+    /// `resetMargins` and `CursorSet(0, 0)`. The line sizes and the right
+    /// margin are reset after the resize, so they apply to the new width.
     pub fn set_column_mode(&mut self, columns: usize) {
         // Reflow to the new width (height stays the same).
         // set_size returns the new scroll offset; DECCOLM always operates at
@@ -1595,6 +1601,8 @@ impl Buffer {
         // Reset scroll region to full screen.
         self.scroll_region_top = 0;
         self.scroll_region_bottom = self.height.saturating_sub(1);
+        self.reset_scroll_region_left_right();
+        self.reset_line_sizes();
 
         // Reset DECOM without the cursor-home side effect (we home below).
         self.decom_enabled = Decom::NormalCursor;

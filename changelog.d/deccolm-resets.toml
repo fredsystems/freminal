@@ -1,0 +1,8 @@
+kind = "fixed"
+area = "terminal"
+summary = "Switching between 80 and 132 columns now also resets the left and right margins and makes every line single width, as xterm does."
+details = """
+`CSI ? 3 h` and `CSI ? 3 l` (with `?40` set) already cleared the screen, reset the top and bottom
+margins and origin mode, and homed the cursor. They now also put the left and right margins back
+to the edges of the new width, and make every line on the screen single width, single height.
+"""

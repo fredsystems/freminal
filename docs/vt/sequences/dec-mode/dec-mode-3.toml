@@ -8,9 +8,18 @@ summary = "Switches the screen between 80 and 132 columns."
 description = """
 Only takes effect while `?40` (allow column-mode switching) is also set; otherwise the request
 is ignored, as xterm does.
+
+A switch clears the screen and homes the cursor. It also puts the top, bottom, left and right
+margins back to the screen edges (left and right margin mode itself stays as it is), makes every
+line on the screen single width, single height, and turns origin mode off.
 """
 internal_notes = """
 Column switching is active only when `AllowColumnModeSwitch` (`?40`) is enabled.
+
+`Buffer::set_column_mode` follows xterm's `set_column_mode` (`charproc.c`): `xterm_ResetDouble`,
+`resetMargins` (top/bottom and left/right) and `CursorSet(0, 0)`. The line sizes and the right
+margin are reset after the resize, so they apply to the new width. A resize that changes the width
+rebuilds the rows, so the line-size reset only matters when the width stays the same.
 """
 
 [[reference]]

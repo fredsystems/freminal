@@ -6172,6 +6172,15 @@ nothing about line size under DECLRMM.
   the `dec-mode-3` entry; the changelog fragment.
 - **Tests, each failing first:** `?40h`, a double line, `?3h`: every row single; with DECLRMM
   margins set, `?3h` leaves them at the screen edges.
+- **Done (2026-12-23).** `set_column_mode` calls `reset_scroll_region_left_right` and
+  `reset_line_sizes` after the resize and erase, so both apply at the new width; DECLRMM kept.
+  A switch that changes the width already lost the line sizes, because the reflow rebuilds the
+  rows (220.C4), so the line-size reset matters only when the width stays the same (`?3h` at 132
+  columns, `?3l` back to the current width, the DECCOLM restore of a full reset). Tests: 7
+  terminal-level (`tests/deccolm_resets.rs`) and 2 buffer tests. Fail-first tests checked by
+  revert: the same-width line-size cases and the margin cases. Guards: `?40l`, DECLRMM kept, and
+  the width-changing cases. New seed `deccolm_resets_line_sizes_and_margins`; `dec-mode-3` entry;
+  new fragment `deccolm-resets.toml`. 220.C2 fixed.
 
 #### 220.4 — Reviews and gates
 
@@ -6198,7 +6207,7 @@ Carried in: 194.C7 (220.1).
   - **Scope of fix:** `Buffer::set_column_mode`.
   - **Approach:** R220.7.
   - **Verification:** the 220.3 tests.
-  - **Status:** scheduled to 220.3.
+  - **Status:** fixed in 220.3.
 - **220.C3 — `set_cursor_line_width`'s DECLRMM condition is unreachable from the byte stream.**
   - **Surface:** the orchestrator's question on R220.2, 2026-12-22. 194.12 made the cursor
     clamp apply only when DECLRMM is off (`repaint_line`). After R220.1 the handler never calls
@@ -6214,6 +6223,23 @@ Carried in: 194.C7 (220.1).
     does not call it under margins (220.1).
   - **Verification:** the existing guard test; the 220.1 handler tests.
   - **Status:** ruled no change (2026-12-22). The doc-comment line is part of 220.1's review.
+- **220.C4 — a resize that changes the width makes every line single size.**
+  - **Surface:** 220.3: the DECCOLM tests that change the width passed without the new reset.
+    The reflow in `Buffer::set_size` rebuilds rows and never carries `line_width` (no reference
+    to it in the reflow path). This predates the task.
+  - **Impact:** after a window resize that changes the column count, every double-width or
+    double-height line, on screen and in the scrollback, is drawn single size. xterm does not
+    reflow, so its line attributes survive a resize.
+  - **Scope of fix:** the reflow in `freminal-buffer` (`resize_and_alt.rs` and the row rebuild
+    it uses), and possibly `ReflowRemap`.
+  - **Approach:** decide how a double-size line reflows. Either keep it unwrapped as its own
+    logical line at half the width, or keep the attribute on the first rebuilt row. kitty has no
+    double-size lines to break the tie, and xterm does not reflow, so this is a design decision,
+    not a port.
+  - **Verification:** a narrowing and a widening resize keep a double line double, on screen
+    and in scrollback.
+  - **Status:** to be scheduled to a `FUTURE_PLANS.md` entry; the number is requested from the
+    orchestrator. Not this task: the reflow rule is an open design decision.
 
 ---
 
