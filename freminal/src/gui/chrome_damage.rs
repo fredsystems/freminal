@@ -38,11 +38,14 @@
 //! Like [`super::frame_damage`], every function here is pure — no `self`,
 //! no `egui` context, no window state — so it is directly unit-testable.
 
+use std::ops::ControlFlow;
+
 use crate::gui::consent::ConsentPromptId;
 use crate::gui::panes::{Pane, PaneId, TabBarPointer};
-use crate::gui::program_status_badge::{ProgramStatusBadge, shown_badge, tooltip_for};
+use crate::gui::program_status_badge::{ProgramStatusBadge, badge_for, shown_badge, tooltip_text};
 use crate::gui::tabs::{Tab, TabId, TabManager};
 use crate::gui::terminal::cursor_appearance::EchoState;
+use freminal_terminal_emulator::snapshot::ProgramStatusEntry;
 
 /// Number of frames after window creation during which chrome is always
 /// forced `Changed`. The font atlas, layout, and
@@ -469,7 +472,7 @@ impl TabBarSample {
         self.tab_badges.clear();
         self.tab_badges
             .extend(tabs.iter().enumerate().map(|(index, tab)| {
-                Self::badges_of(tab.active_pane(), index, active_index, indicator)
+                Self::badges_of(tab, tab.active_pane(), index, active_index, indicator)
             }));
     }
 
@@ -535,7 +538,7 @@ impl TabBarSample {
                 return false;
             };
             tab.id == *id
-                && Self::badges_of(pane, index, active_index, indicator) == *badge
+                && Self::badges_of(tab, pane, index, active_index, indicator) == *badge
                 && tab
                     .display_name_for(pane, title_policy, title_separator)
                     .as_ref()
@@ -547,6 +550,7 @@ impl TabBarSample {
     /// `active_pane`, given which index is the active tab.
     #[inline]
     fn badges_of(
+        tab: &Tab,
         active_pane: Option<&Pane>,
         index: usize,
         active_index: usize,
@@ -555,36 +559,76 @@ impl TabBarSample {
         TabBadges {
             bell_dot: TabBellDot::of_pane(active_pane, Self::activity_at(index, active_index)),
             lock: Self::lock_of_pane(active_pane, indicator),
-            program_status: Self::program_status_of_pane(active_pane),
+            program_status: Self::program_status_of(tab),
         }
     }
 
-    /// The program-status badge the bar draws for `tab`. The single
-    /// definition: the bar draws from it and the sample diffs it.
+    /// The program-status badge the bar draws for `tab`: the most urgent
+    /// record across every pane of the tab, each pane's records filtered by
+    /// that pane's own acknowledgement. The single definition: the bar draws
+    /// from it and the sample diffs it.
+    ///
+    /// A higher urgency wins across panes; at equal urgency the tab's active
+    /// pane wins, then the first pane in tree order. The `updated` values of
+    /// different panes are not compared, because each is a clock of its own
+    /// terminal. A zoomed tab considers every pane too. If the tree cannot be
+    /// walked only the active pane is considered.
     #[must_use]
     pub fn program_status_of(tab: &Tab) -> Option<ProgramStatusBadge> {
-        Self::program_status_of_pane(tab.active_pane())
-    }
-
-    /// [`Self::program_status_of`] for a caller that has already resolved the
-    /// tab's active pane.
-    fn program_status_of_pane(active_pane: Option<&Pane>) -> Option<ProgramStatusBadge> {
-        let pane = active_pane?;
-        shown_badge(
-            &pane.arc_swap.load().program_status,
-            pane.view_state.program_status_ack,
-        )
+        Self::with_winning_program_status(tab, |badge, _| badge)
     }
 
     /// The tooltip text for the badge [`Self::program_status_of`] gives `tab`,
-    /// or `None` when it has none.
+    /// describing the record that wins, or `None` when it has none.
     #[must_use]
     pub fn program_status_tooltip(tab: &Tab) -> Option<String> {
-        let pane = tab.active_pane()?;
-        tooltip_for(
-            &pane.arc_swap.load().program_status,
-            pane.view_state.program_status_ack,
-        )
+        Self::with_winning_program_status(tab, |badge, entry| tooltip_text(entry, badge))
+    }
+
+    /// Run `read` on the badge and record that win across the panes of `tab`.
+    fn with_winning_program_status<R>(
+        tab: &Tab,
+        read: impl FnOnce(ProgramStatusBadge, &ProgramStatusEntry) -> R,
+    ) -> Option<R> {
+        let active = tab.active_pane();
+        // The panes in priority order: the active pane, then the rest in tree
+        // order, so that a strict comparison gives ties to the earlier.
+        // Only the winning pane's id and badge are kept across panes, never a
+        // snapshot, and nothing is allocated.
+        let mut best: Option<(PaneId, ProgramStatusBadge)> = None;
+        let mut consider = |pane: &Pane| {
+            let badge = shown_badge(
+                &pane.arc_swap.load().program_status,
+                pane.view_state.program_status_ack,
+            );
+            if let Some(badge) = badge
+                && best.is_none_or(|(_, held)| badge.outranks(held))
+            {
+                best = Some((pane.id, badge));
+            }
+        };
+        if let Some(pane) = active {
+            consider(pane);
+        }
+        // A tree that cannot be walked leaves the active pane alone.
+        let _ = tab.pane_tree.try_for_each_pane(|pane| {
+            if pane.id != tab.active_pane {
+                consider(pane);
+            }
+            ControlFlow::<()>::Continue(())
+        });
+
+        let (winner, _) = best?;
+        let pane = match active {
+            Some(pane) if pane.id == winner => pane,
+            _ => tab.pane_tree.find(winner)?,
+        };
+        // The badge is taken from this load too, so it always describes the
+        // entry handed to `read`, even if the pane published in between.
+        let snapshot = pane.arc_swap.load();
+        let (badge, entry) =
+            badge_for(&snapshot.program_status, pane.view_state.program_status_ack)?;
+        Some(read(badge, entry))
     }
 
     /// Whether the tab at `index` is the active one.
@@ -1819,6 +1863,176 @@ mod tests {
             ],
             "the active tab shows its badge too, unlike the bell"
         );
+    }
+
+    /// A tab of two panes, `(first, second)` in tree order, with `second`
+    /// active. Each pane publishes the records given for it. The input
+    /// receivers are returned so the panes' channels stay open.
+    fn two_pane_tab(
+        first_records: Vec<freminal_terminal_emulator::snapshot::ProgramStatusEntry>,
+        second_records: Vec<freminal_terminal_emulator::snapshot::ProgramStatusEntry>,
+    ) -> (
+        crate::gui::tabs::Tab,
+        PaneId,
+        PaneId,
+        Vec<crossbeam_channel::Receiver<freminal_terminal_emulator::io::InputEvent>>,
+    ) {
+        use crate::gui::panes::SplitDirection;
+        use crate::gui::test_support::{
+            pane_with_input_rx, publish_program_status, tab_with_input_rx,
+        };
+        use freminal_terminal_emulator::snapshot::TerminalSnapshot;
+
+        let mut ids = PaneIdGenerator::new(0);
+        let first_id = ids.next_id();
+        let second_id = ids.next_id();
+        let (mut tab, first_rx) = tab_with_input_rx(TabId::first(), first_id);
+        let (second, second_rx) = pane_with_input_rx(second_id, TerminalSnapshot::empty());
+        tab.pane_tree
+            .split_with_id(first_id, SplitDirection::Horizontal, second)
+            .expect("the first pane exists");
+        tab.active_pane = second_id;
+        for (id, records) in [(first_id, first_records), (second_id, second_records)] {
+            let pane = tab.pane_tree.find(id).expect("the pane is in the tree");
+            publish_program_status(pane, records);
+        }
+        (tab, first_id, second_id, vec![first_rx, second_rx])
+    }
+
+    fn blocked_entry(
+        updated: u64,
+        msg: &str,
+    ) -> freminal_terminal_emulator::snapshot::ProgramStatusEntry {
+        use crate::gui::test_support::status_entry;
+        use freminal_common::buffer_states::program_status::{Progress, ReportedState};
+        let mut entry = status_entry(
+            ReportedState::Blocked {
+                kind: None,
+                progress: Progress::Indeterminate,
+            },
+            updated,
+        );
+        entry.msg = Some(msg.to_owned());
+        entry
+    }
+
+    #[test]
+    fn a_split_neighbours_blocked_record_badges_the_tab_and_fills_the_tooltip() {
+        let (tab, _first, _second, _rx) = two_pane_tab(vec![blocked_entry(1, "neighbour")], vec![]);
+        assert_eq!(
+            TabBarSample::program_status_of(&tab),
+            Some(ProgramStatusBadge::Blocked { kind: None })
+        );
+        assert_eq!(
+            TabBarSample::program_status_tooltip(&tab).as_deref(),
+            Some("Blocked\nneighbour")
+        );
+    }
+
+    #[test]
+    fn the_active_pane_wins_a_tie_at_equal_urgency() {
+        // The first pane in tree order is a neighbour; the active pane is the
+        // second, and its record has the smaller `updated`.
+        let (tab, _first, _second, _rx) = two_pane_tab(
+            vec![blocked_entry(9, "neighbour")],
+            vec![blocked_entry(1, "active")],
+        );
+        assert_eq!(
+            TabBarSample::program_status_tooltip(&tab).as_deref(),
+            Some("Blocked\nactive")
+        );
+    }
+
+    #[test]
+    fn the_first_pane_in_tree_order_wins_a_tie_between_neighbours() {
+        let (mut tab, first, second, _rx) = two_pane_tab(
+            vec![blocked_entry(1, "first")],
+            vec![blocked_entry(9, "second")],
+        );
+        // Neither pane is active any more: a pane that is not in the tree is
+        // not found, so the active pane contributes nothing.
+        tab.active_pane = PaneIdGenerator::new(1000).next_id();
+        assert!(tab.pane_tree.find(first).is_some() && tab.pane_tree.find(second).is_some());
+        assert_eq!(
+            TabBarSample::program_status_tooltip(&tab).as_deref(),
+            Some("Blocked\nfirst")
+        );
+    }
+
+    #[test]
+    fn a_more_urgent_neighbour_beats_a_less_urgent_active_pane() {
+        use crate::gui::test_support::status_entry;
+        use freminal_common::buffer_states::program_status::ReportedState;
+        let (tab, _first, _second, _rx) = two_pane_tab(
+            vec![status_entry(ReportedState::Error, 1)],
+            vec![blocked_entry(5, "active")],
+        );
+        assert_eq!(
+            TabBarSample::program_status_of(&tab),
+            Some(ProgramStatusBadge::Error)
+        );
+        assert_eq!(
+            TabBarSample::program_status_tooltip(&tab).as_deref(),
+            Some("Error")
+        );
+    }
+
+    #[test]
+    fn a_neighbours_done_record_shows_until_that_neighbour_is_acknowledged() {
+        use crate::gui::test_support::status_entry;
+        use freminal_common::buffer_states::program_status::ReportedState;
+        let (mut tab, first, second, _rx) =
+            two_pane_tab(vec![status_entry(ReportedState::Done, 3)], vec![]);
+        assert_eq!(
+            TabBarSample::program_status_of(&tab),
+            Some(ProgramStatusBadge::Done)
+        );
+
+        // Acknowledging the active pane leaves the neighbour's record shown.
+        tab.pane_tree
+            .find_mut(second)
+            .expect("the active pane exists")
+            .mark_seen();
+        assert_eq!(
+            TabBarSample::program_status_of(&tab),
+            Some(ProgramStatusBadge::Done)
+        );
+
+        tab.pane_tree
+            .find_mut(first)
+            .expect("the neighbour exists")
+            .mark_seen();
+        assert_eq!(TabBarSample::program_status_of(&tab), None);
+        assert_eq!(TabBarSample::program_status_tooltip(&tab), None);
+    }
+
+    #[test]
+    fn a_neighbours_status_change_alone_changes_the_sample() {
+        use crate::gui::tabs::TabManager;
+        use freminal_common::config::TabTitlePolicy;
+
+        let (tab, first, _second, _rx) = two_pane_tab(vec![], vec![]);
+        let tabs = TabManager::new(tab);
+        let policy = TabTitlePolicy::Prefix;
+        let before = TabBarSample::sample(&tabs, policy, ": ", PasswordIndicator::Enabled);
+        assert_eq!(program_statuses(&before), [None]);
+
+        let neighbour = tabs
+            .active_tab()
+            .pane_tree
+            .find(first)
+            .expect("the neighbour exists");
+        crate::gui::test_support::publish_program_status(
+            neighbour,
+            vec![blocked_entry(1, "waiting")],
+        );
+        let after = TabBarSample::sample(&tabs, policy, ": ", PasswordIndicator::Enabled);
+        assert_eq!(
+            program_statuses(&after),
+            [Some(ProgramStatusBadge::Blocked { kind: None })]
+        );
+        assert!(!before.still_shows(&tabs, policy, ": ", PasswordIndicator::Enabled));
+        assert!(after.still_shows(&tabs, policy, ": ", PasswordIndicator::Enabled));
     }
 
     #[test]

@@ -766,6 +766,21 @@ impl PaneNode {
         }
     }
 
+    /// Call `visit` with each leaf pane in the order [`Self::collect_panes`]
+    /// lists them, stopping at the first break. Nothing is allocated here.
+    fn try_for_each_pane<B>(
+        &self,
+        visit: &mut impl FnMut(&Pane) -> ControlFlow<B>,
+    ) -> ControlFlow<B> {
+        match self {
+            Self::Leaf(pane) => visit(pane),
+            Self::Split { first, second, .. } => {
+                first.try_for_each_pane(visit)?;
+                second.try_for_each_pane(visit)
+            }
+        }
+    }
+
     /// Collect all mutable leaf pane references into `out`.
     fn collect_panes_mut<'a>(&'a mut self, out: &mut Vec<&'a mut Pane>) {
         match self {
@@ -1190,6 +1205,25 @@ impl PaneTree {
         let mut panes = Vec::with_capacity(root.pane_count());
         root.collect_panes(&mut panes);
         Ok(panes)
+    }
+
+    /// Call `visit` with each leaf pane, in the order [`PaneTree::iter_panes`]
+    /// returns them, stopping at the first [`ControlFlow::Break`], whose value
+    /// is returned.
+    ///
+    /// This is [`PaneTree::iter_panes`] without the `Vec`: it allocates
+    /// nothing, for callers that run every frame and usually only compare
+    /// what they see.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`PaneError::InvalidState`] if the tree is empty (bug).
+    pub fn try_for_each_pane<B>(
+        &self,
+        mut visit: impl FnMut(&Pane) -> ControlFlow<B>,
+    ) -> Result<ControlFlow<B>, PaneError> {
+        let root = self.root()?;
+        Ok(root.try_for_each_pane(&mut visit))
     }
 
     /// Collect mutable references to all leaf panes (depth-first order).
@@ -2522,6 +2556,47 @@ mod tests {
             })
             .unwrap();
         assert_eq!(flow, ControlFlow::Break(PaneId(2)));
+        assert_eq!(seen, 2, "the third pane was not visited");
+    }
+
+    #[test]
+    fn try_for_each_pane_visits_what_iter_panes_returns_and_stops_at_a_break() {
+        let mut tree = PaneTree::new(make_dummy(PaneId(0)));
+        let mut id_gen = PaneIdGenerator::new(1);
+        tree.split(
+            PaneId(0),
+            SplitDirection::Horizontal,
+            &mut id_gen,
+            make_dummy,
+        )
+        .unwrap();
+        tree.split(PaneId(0), SplitDirection::Vertical, &mut id_gen, make_dummy)
+            .unwrap();
+
+        let mut visited = Vec::new();
+        let flow = tree
+            .try_for_each_pane(|pane| {
+                visited.push(pane.id);
+                ControlFlow::<()>::Continue(())
+            })
+            .unwrap();
+        assert_eq!(flow, ControlFlow::Continue(()));
+        let listed: Vec<PaneId> = tree.iter_panes().unwrap().iter().map(|p| p.id).collect();
+        assert_eq!(visited, listed);
+        assert_eq!(visited.len(), 3);
+
+        let mut seen = 0;
+        let flow = tree
+            .try_for_each_pane(|pane| {
+                seen += 1;
+                if seen == 2 {
+                    ControlFlow::Break(pane.id)
+                } else {
+                    ControlFlow::Continue(())
+                }
+            })
+            .unwrap();
+        assert_eq!(flow, ControlFlow::Break(listed[1]));
         assert_eq!(seen, 2, "the third pane was not visited");
     }
 

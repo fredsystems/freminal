@@ -200,7 +200,7 @@ mod tests {
     use crate::gui::fonts::{FontConfig, setup_font_files};
     use crate::gui::icons::ChromeIcon;
     use crate::gui::program_status_badge::ProgramStatusBadge;
-    use freminal_common::buffer_states::program_status::Progress;
+    use freminal_common::buffer_states::program_status::{BlockedKind, Progress};
     use freminal_common::gui_theme::StyleProfile;
 
     const MIN: f32 = 100.0;
@@ -570,6 +570,15 @@ mod tests {
                     progress: Progress::Indeterminate,
                 },
                 ProgramStatusBadge::Blocked { kind: None },
+                ProgramStatusBadge::Blocked {
+                    kind: Some(BlockedKind::Question),
+                },
+                ProgramStatusBadge::Blocked {
+                    kind: Some(BlockedKind::Permission),
+                },
+                ProgramStatusBadge::Blocked {
+                    kind: Some(BlockedKind::Auth),
+                },
                 ProgramStatusBadge::Done,
                 ProgramStatusBadge::Error,
             ]
