@@ -278,6 +278,20 @@ kitty's behaviour, read for behaviour only (clean room):
   `wrap_region`, `ri_region` benchmarks).
 - **R142.4 (orchestrator): (b).** Keeping a scrolled-back view on its content across an
   unscroll is 142.C1, scheduled to Task 215.
+- **R193.5 (orchestrator, from Task 193's fuzzing, 193.C4): (c), follow kitty for unscroll's
+  placements.** kitty's image scroll gets the region and a has-margins flag. With margins, only a
+  placement wholly inside the region moves; a part pushed past the region's edge is clipped and
+  the placement deleted only when nothing is left; a placement straddling the boundary stays on
+  its screen rows (no clip, no delete). With no margins every placement moves, dropped only past
+  the history limit. In row numbers: a straddler's origin is renumbered with the rows below the
+  region. Found: a 1×2 image at the region's bottom row, second row on the status line, was
+  dropped by `CSI 2 + T` (`remap_placements` followed it through its removed first row).
+  **Q193.5a (orchestrator): (b).** The same rule holds for the save splice (a line feed, IND,
+  NEL, autowrap or SU at the bottom of a top-anchored region with margins): straddlers keep their
+  screen rows, and a placement wholly inside the region is clipped at the region top as its rows
+  leave and deleted when nothing is left, as kitty and the rotation this task replaced do.
+  Accepted consequence: scrollback text saved by such a scroll keeps no image. A full-screen
+  scroll (no margins) still carries placements into the scrollback on their text.
 
 ### Cleanup entries
 
@@ -330,6 +344,23 @@ kitty's behaviour, read for behaviour only (clean room):
   - **Verification:** a scratch-copy break-check of each part of `record_splice_remap` fires.
   - **Status:** scheduled to `FUTURE_PLANS.md` B.45, triggered by the next task that adds
     `multicell_ops` operations (193 and 220 are expected to).
+
+- **142.C5 — a tall block torn at the window top by a plain scroll keeps its scrollback rows.**
+  - **Surface:** R193.5 follow-up check (ii).
+  - **Impact:** kitty deletes a multi-line character that a scroll would tear. freminal erases a
+    torn block only on rows from the window start down (`blank_tall_block` passes
+    `visible_window_start(0)`; scrollback rows are never edited), so a block straddling the
+    window top keeps its scrollback rows as a remnant. Reachable by unscroll's plain-SD fallback
+    with a region whose top is row 0 under partial DECLRMM margins, and by SD/RI generally.
+    Unscroll's splice never leaves one: it erases met blocks whole, decompressing scrollback rows
+    first. The policy is documented in `multicell/mod.rs` (`blank_tall_block`,
+    `erase_blocks_torn_by_scroll`) and `KITTY_PROTOCOL_REFERENCE.md` (text sizing, scrolling).
+  - **Scope of fix:** `erase_blocks_torn_by_scroll` / `blank_tall_block` and their docs.
+  - **Approach:** decide whether scrollback rows of a torn block are erased (as the splice
+    does), then reuse `blank_tall_block_from`.
+  - **Verification:** a test that SD under a block straddling the window top leaves no stub.
+  - **Status:** scheduled to `FUTURE_PLANS.md` B.60 (a decision on main's tear policy; not
+    changed in this task).
 
 ### Design after the rulings (orchestrator, 2026-12-22)
 
@@ -681,6 +712,22 @@ numbered:
 - The fuzz decision.
 - Every finding is fixed or numbered `142.C<n>` with a home.
 - Then the full gate list.
+
+#### 142.11 — Placements on splices follow kitty (R193.5, Q193.5a)
+
+**Done (2026-12-23, `609769e1`).** Added after Task 193's fuzzing found 193.C4. Pure removal and
+pure insert splices with rows below the region route placements through
+`remap_placements_by_screen`; a full-screen splice (nothing below the region) leaves them on
+their text, and mixed splices keep `record_splice_remap`. Straddlers (the region's bottom edge
+or the window top) and placements wholly below keep their screen rows; a placement wholly inside
+the region is clipped at the edge its rows leave through (the bottom on unscroll, the top on a
+save) and deleted with its image when nothing is left; placements wholly in the scrollback follow
+their text. 15 tests; the straddle, clip and delete tests fail on the previous code (scratch-copy
+break-check). Check (i): `scroll_placements` (SU, SD, IND, RI within margins) already follows
+kitty, so no cleanup entry. Check (ii): unscroll's splice erases met tall blocks whole, scrollback
+rows included; the plain-SD fallback can leave a scrollback remnant, recorded as 142.C5 (B.60).
+`KITTY_PROTOCOL_REFERENCE.md` states the image rules; the changelog fragments do not mention
+images and needed no change.
 
 ## Task 143 — DECCARA / DECSACE (stub, v0.13.4)
 

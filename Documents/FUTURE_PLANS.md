@@ -747,6 +747,22 @@ on the content it was on. **Trigger:** the next task that adds `multicell_ops` o
 (Tasks 193 and 220 are expected to), or a remap bug in either. **Scope:** Small (`fuzz/` only;
 seeds add golden lines, existing lines unchanged).
 
+### B.60 — Erase the Scrollback Rows of a Text-Sizing Block a Scroll Tears
+
+**Severity: Low** | **Reference: Task 142 (cleanup entry 142.C5)**
+
+When a scroll (SD, RI, or unscroll's plain-SD fallback) tears a multi-line text-sizing block
+that straddles the top of the visible window, freminal erases the block only on the screen's
+rows (`blank_tall_block` in `freminal-buffer/src/buffer/multicell/mod.rs` starts at
+`visible_window_start(0)`), so its rows in the scrollback stay as a remnant. kitty deletes a
+character a scroll would tear. Unscroll's splice already erases met blocks whole, scrollback
+rows included, through `blank_tall_block_from` after decompressing them.
+
+**Approach:** erase the scrollback rows too, by passing the block's top row as the first editable
+row (decompressing it first), and update `KITTY_PROTOCOL_REFERENCE.md`'s text-sizing scrolling
+notes. **Trigger:** a maintainer decision on the tear policy, or a user report of a stub.
+**Scope:** Small (`erase_blocks_torn_by_scroll`, a test, docs).
+
 ---
 
 ### A.2 — Split Panes
