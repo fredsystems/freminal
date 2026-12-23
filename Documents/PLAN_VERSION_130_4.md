@@ -5252,10 +5252,12 @@ From PR #708 (Windows CI and the CodeRabbit review):
   same operation (or the waiting request it settles), not merely after some earlier
   transmission. A query held behind a waiting request is not told apart from the command held
   with it.
-- **202.C39 (approved; in progress).** The no-read-before-grant oracle saw reads only through
-  deleted fixtures and stored images, so a read whose decode failed left no trace. A count of
-  host-medium opens behind the `test-utils` feature, at the one place a medium is opened, gives
-  the oracle a direct observation.
+- **202.C39 (fixed).** The no-read-before-grant oracle saw reads only through deleted fixtures
+  and stored images, so a read whose decode failed left no trace. A per-thread count of
+  host-medium opens, compiled only under `test` / `test-utils` and incremented at the one place
+  a medium is opened (`resolve_kitty_transmission`), gives the oracle a direct observation: no
+  open without a licence, at most one under a one-time allow. A 120 s run (59,104 executions)
+  found nothing.
 - **202.C40 (fixed).** `test-scripts/kitty_graphics.py`'s shared-memory step waits through the
   consent window (35 s, returning at the first whole reply) before unlinking the object.
 - **202.C41 (fixed).** The schema test checker requires exactly one match for `oneOf`.
