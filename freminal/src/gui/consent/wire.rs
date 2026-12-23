@@ -327,6 +327,13 @@ mod tests {
         let (mut gui, panes) = app(&[1]);
         panes[0][0].feed.send(file_request(1));
         let host = RecordingSink::default();
+        // The window was already focused, so no focus gain is withdrawn.
+        if let Some(win) = gui.windows.get_mut(&window(1)) {
+            win.attention_focus.step(
+                crate::gui::frame_drain::WindowFocus::Focused,
+                crate::gui::program_status_watch::ProgramStatusAttentionRequest::NotNeeded,
+            );
+        }
         let focused = WindowGeometry {
             focus: WindowFocusState::Focused,
             ..WindowGeometry::default()

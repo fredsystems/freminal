@@ -5175,6 +5175,43 @@ Findings from the final whole-branch review (F) of `765bcc82..27ccbff6`, all fix
     it now stores what it loaded. A frame now loads each pane's snapshot once instead of
     twice.
 
+Findings from CodeRabbit on PR #710 (`4e92d654`):
+
+- **201.C22 (fixed).** `osc-7501.toml` and difference 3 in the kitty reference said that
+  switching to a tab clears a `done` or `error` badge. A switch acknowledges only the tab's
+  active pane, so a split neighbour's record keeps the badge. Both now use the user guide's
+  wording.
+- **201.C23 (fixed).** The focus gain that withdraws the attention request was seen only by
+  the frame, through the chrome baseline `prev_window_focused`. A frameless pass reads focus
+  from live geometry. It could request attention while seeing the window unfocused, without
+  recording the focus loss. Sequence: a focused frame, then the window is minimised while
+  focused (frames withheld), then a frameless request, then the window comes back focused.
+  The frame then saw no focus gain, so on X11 the hint stayed set.
+  - **Fix:** a separate attention-focus tracker on `PerWindowState`, a `WindowFocus` that both
+    passes step. Whichever pass sees the gain first sends the reset; the frameless pass
+    sends it through the host. The chrome baseline is unchanged.
+  - **Test:** a focused frame, then an unfocused frameless request, then a focused frame
+    resets.
+- **201.C24 (declined, with reasons).** The finding asks that `last_fire` start only after
+  delivery is confirmed. No confirmation exists. `PlainSink::show` is fire-and-forget by
+  design (`freminal-notify` `plain_sink.rs`: "a desktop notification is best effort"). The
+  D-Bus service and the macOS/Windows worker deliver on their own threads, and a daemon
+  failure is never reported back.
+  - The only signal available when the notice is routed is which destination the sink
+    resolved to. With a system routing configured, `DesktopNotifier::plain_sink` starts the
+    service on demand (`resolve_plain_sink`), so a routed notice always reaches it. `Nowhere`
+    is returned only when the configuration routes nothing to the system, or the handle cell
+    is momentarily busy. Every later failure happens inside the daemon, and nothing reports it
+    back.
+  - What 201.C2 settled: "shown" means the notice is routed somewhere by the configuration
+    (`enabled`, routing not `"disabled"`) or raises the hint. A toast leg is always
+    delivered. The finding's "backend recovers three seconds later" has no observable
+    counterpart in freminal.
+  - Tracking real delivery would need a reply channel from the daemon through
+    `freminal-notify`, a new production API. That was not started without approval. The
+    notification registry the click and withdrawal work needs (`FUTURE_PLANS.md` B.48)
+    would provide such a channel, and could revisit this then.
+
 **Fuzzing decision (confirmed at 201.4).** No parser, emulator or snapshot change. The tracker
 is GUI-only and reads already-capped snapshot data, and no fuzz target reaches the GUI, so
 there is no target change. The tracker gets exhaustive hermetic unit tests instead.

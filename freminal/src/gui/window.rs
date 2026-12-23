@@ -710,6 +710,12 @@ pub(super) struct PerWindowState {
     /// detect focus in/out. `false` before the first frame.
     pub(super) prev_window_focused: bool,
 
+    /// The focus the attention commands last saw, whichever pass saw it. It
+    /// is separate from [`Self::prev_window_focused`], which only the frame
+    /// updates, so a focus change seen by a frameless pass is not lost to
+    /// the next frame.
+    pub(super) attention_focus: super::frame_drain::AttentionFocusTracker,
+
     /// Frames rendered since this window was created, saturating at
     /// [`super::chrome_damage::WARMUP_FRAMES`]. While
     /// below that count, `ChromeSignals::warming_up` is `true`,

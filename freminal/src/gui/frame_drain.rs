@@ -165,6 +165,43 @@ impl FrameAttention {
     }
 }
 
+/// The focus the attention commands of a window last saw.
+///
+/// Both the frame and the frameless pass step it, so a focus change is seen
+/// once, by whichever pass sees it first, and the reset of a gain is not
+/// skipped because the other pass already recorded the loss.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct AttentionFocusTracker {
+    last: WindowFocus,
+}
+
+impl AttentionFocusTracker {
+    /// A tracker that has seen the window unfocused, as before any frame.
+    pub(super) const fn new() -> Self {
+        Self {
+            last: WindowFocus::Unfocused,
+        }
+    }
+
+    /// The focus last recorded.
+    #[cfg(test)]
+    pub(super) const fn last(self) -> WindowFocus {
+        self.last
+    }
+
+    /// Decide the commands for `current` against the recorded focus, then
+    /// record `current`.
+    pub(super) const fn step(
+        &mut self,
+        current: WindowFocus,
+        program_status: ProgramStatusAttentionRequest,
+    ) -> FrameAttention {
+        let attention = FrameAttention::decide(self.last, current, program_status);
+        self.last = current;
+        attention
+    }
+}
+
 /// Outcome of [`process_dead_panes`]'s PTY-death poll for one frame.
 ///
 /// Named per `freminal-state-representation`: `process_dead_panes` has no
@@ -862,6 +899,53 @@ mod tests {
                 "{previous:?} -> {current:?}, drain {drain:?}"
             );
         }
+    }
+
+    #[test]
+    fn tracker_withdraws_a_hint_raised_by_a_pass_that_saw_the_loss() {
+        use super::AttentionFocusTracker;
+        use super::AttentionOnFocus::{Clear, Keep};
+        use super::AttentionRequest::{Informational, Nothing};
+        use super::ProgramStatusAttentionRequest::{NotNeeded, Requested};
+        use WindowFocus::{Focused, Unfocused};
+
+        let mut tracker = AttentionFocusTracker::new();
+        // A focused frame, then the window is minimised and a frameless pass
+        // sees it unfocused and asks for attention, then it comes back.
+        tracker.step(Focused, NotNeeded);
+        let away = tracker.step(Unfocused, Requested);
+        assert_eq!((away.reset, away.request), (Keep, Informational));
+        let back = tracker.step(Focused, NotNeeded);
+        assert_eq!((back.reset, back.request), (Clear, Nothing));
+        assert_eq!(tracker.last(), Focused);
+    }
+
+    #[test]
+    fn tracker_steady_focus_never_resets() {
+        use super::AttentionFocusTracker;
+        use super::AttentionOnFocus::Keep;
+        use super::ProgramStatusAttentionRequest::NotNeeded;
+
+        let mut tracker = AttentionFocusTracker::new();
+        tracker.step(WindowFocus::Focused, NotNeeded);
+        for _ in 0..3 {
+            assert_eq!(tracker.step(WindowFocus::Focused, NotNeeded).reset, Keep);
+        }
+    }
+
+    #[test]
+    fn tracker_regain_seen_by_the_first_pass_is_not_repeated() {
+        use super::AttentionFocusTracker;
+        use super::AttentionOnFocus::{Clear, Keep};
+        use super::ProgramStatusAttentionRequest::NotNeeded;
+        use WindowFocus::{Focused, Unfocused};
+
+        let mut tracker = AttentionFocusTracker::new();
+        tracker.step(Unfocused, NotNeeded);
+        // The frameless pass sees the regain and resets there.
+        assert_eq!(tracker.step(Focused, NotNeeded).reset, Clear);
+        // The frame that follows does not reset again.
+        assert_eq!(tracker.step(Focused, NotNeeded).reset, Keep);
     }
 
     #[test]

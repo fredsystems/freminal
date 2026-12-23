@@ -43,8 +43,7 @@ use super::pointer_motion::{
     resolve_pane_under_pointer,
 };
 use super::program_status_watch::{
-    ProgramStatusAttentionRequest, WindowSight, drain_program_status_attention,
-    refresh_program_status,
+    WindowSight, drain_program_status_attention, refresh_program_status,
 };
 use super::published_frame_state::PanePointerPublication;
 use super::renderer::{WindowPostRenderer, gl_facade::Gl};
@@ -2661,7 +2660,6 @@ impl freminal_windowing::App for FreminalGui {
             let window_focused = ui.input(|i| i.focused);
             // "Window focus change" chrome signal.
             let chrome_focus_changed = window_focused != win.prev_window_focused;
-            let previous_focus = WindowFocus::from_bool(win.prev_window_focused);
             win.prev_window_focused = window_focused;
 
             // Drain window commands for ALL tabs and ALL panes within each
@@ -2724,8 +2722,9 @@ impl freminal_windowing::App for FreminalGui {
                 || self.live_system_sink(),
             );
             // The reset of a focus gain goes out first, then any request.
-            let attention = super::frame_drain::FrameAttention::decide(
-                previous_focus,
+            // The tracker also sees the focus the frameless pass read, so a
+            // hint raised while frames were withheld is withdrawn here.
+            let attention = win.attention_focus.step(
                 WindowFocus::from_bool(window_focused),
                 program_status_attention,
             );
@@ -5402,7 +5401,7 @@ impl FreminalGui {
         // A hidden window's panes report too; the user may be on another
         // workspace. The hint is applied at once, as for a bell: a window
         // that is not shown cannot wait for its next frame.
-        if drain_program_status_attention(
+        let program_status_attention = drain_program_status_attention(
             &mut win.tabs,
             &status_look,
             WindowSight {
@@ -5413,8 +5412,17 @@ impl FreminalGui {
             now,
             &self.toasts,
             || system_notifications(self),
-        ) == ProgramStatusAttentionRequest::Requested
-        {
+        );
+        // The focus gain must be seen by whichever pass sees it first: a hint
+        // raised while frames were withheld has to be withdrawn when the
+        // window comes back, and the next frame would see no change.
+        let attention = win
+            .attention_focus
+            .step(window_focus, program_status_attention);
+        if attention.reset == super::frame_drain::AttentionOnFocus::Clear {
+            host.request_user_attention(window_id, egui::UserAttentionType::Reset);
+        }
+        if attention.request == super::frame_drain::AttentionRequest::Informational {
             host.request_user_attention(window_id, egui::UserAttentionType::Informational);
         }
 
@@ -5754,6 +5762,7 @@ impl FreminalGui {
             prev_chrome_tab_snapshot: chrome_damage::ChromeTabSnapshot::default(),
             chrome_snapshot_spare: chrome_damage::ChromeTabSnapshot::default(),
             prev_window_focused: false,
+            attention_focus: super::frame_drain::AttentionFocusTracker::new(),
             chrome_frames_rendered: 0,
             pending_terminal_requested_delay: None,
             follow_up: FollowUpFrame::default(),
@@ -9974,7 +9983,55 @@ mod frameless_pass_tests {
             panic!("window {WINDOW} exists");
         };
         win.prev_window_focused = true;
+        // The last frame's attention commands saw it focused too.
+        win.attention_focus.step(
+            WindowFocus::Focused,
+            crate::gui::program_status_watch::ProgramStatusAttentionRequest::NotNeeded,
+        );
         (gui, ids)
+    }
+
+    #[test]
+    fn a_frameless_pass_withdraws_the_hint_it_raised_when_focus_returns() {
+        let (mut gui, ids) = program_status_app(&[1]);
+        crate::gui::test_support::publish_program_status(
+            pane_mut(&mut gui, window_id(WINDOW), ids[0]),
+            vec![blocked_record()],
+        );
+        let host = RecordingSink::default();
+        let unfocused = WindowGeometry {
+            focus: WindowFocusState::Unfocused,
+            ..WindowGeometry::default()
+        };
+
+        pass_recording_notifications(&mut gui, Some(unfocused), &host);
+
+        assert_eq!(
+            host.attention_requests(),
+            vec![(window_id(WINDOW), egui::UserAttentionType::Informational)]
+        );
+        let Some(win) = gui.windows.get(&window_id(WINDOW)) else {
+            panic!("window {WINDOW} exists");
+        };
+        assert_eq!(
+            win.attention_focus.last(),
+            WindowFocus::Unfocused,
+            "the loss the pass saw is recorded"
+        );
+
+        let focused = WindowGeometry {
+            focus: WindowFocusState::Focused,
+            ..WindowGeometry::default()
+        };
+        pass_recording_notifications(&mut gui, Some(focused), &host);
+
+        assert_eq!(
+            host.attention_requests(),
+            vec![
+                (window_id(WINDOW), egui::UserAttentionType::Informational),
+                (window_id(WINDOW), egui::UserAttentionType::Reset),
+            ]
+        );
     }
 
     #[test]

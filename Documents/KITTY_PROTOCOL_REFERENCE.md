@@ -3188,8 +3188,10 @@ The specification leaves presentation to the terminal.
    bytes, the most its segment limits allow.
 2. **`idle` survives a new prompt.** kitty drops `working`, `blocked` and `idle`
    there. The specification permits either.
-3. **`done` and `error` clear on switching to the tab, focusing the pane or typing in it.**
-   kitty clears them when the window gains focus or a key is pressed in it.
+3. **`done` and `error` clear on focusing the pane or typing in it.** Switching to a
+   tab counts only for its active pane; a split neighbour's record stays until that
+   pane is focused or typed in. kitty clears them when the window gains focus or a key
+   is pressed in it.
 4. **Presentation is a tab badge and tooltip, plus notifications.** kitty shows only a
    tab-bar field and raises no notification for OSC 7501; freminal also raises a
    notification and a window-attention hint (the specification allows both). There is
