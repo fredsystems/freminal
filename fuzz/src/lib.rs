@@ -8,6 +8,7 @@ pub mod command_blocks;
 pub mod file_transfer_session;
 pub mod host_media;
 pub mod kitty_clipboard_session;
+mod log_spellings;
 pub mod multicell_ops;
 
 /// Reading the seed and regression directories in tests: an unreadable

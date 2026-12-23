@@ -9,6 +9,7 @@ use super::fixture::{FIXTURE_PREFIX, Snapshot, differences};
 use super::ops::{
     DATA_MARKER, ID_PREFIX, LINK_MARKER, NAME_MARKER, PASSWORD, PROBE_ID, WRONG_PASSWORD,
 };
+use crate::log_spellings::break_rendered_spellings;
 use freminal_common::base64;
 use freminal_common::buffer_states::file_transfer::MAX_FT_DATA_BYTES;
 use freminal_terminal_emulator::terminal_handler::{
@@ -336,42 +337,19 @@ fn needles() -> Vec<(String, NeedleKind)> {
     list
 }
 
-/// Change the first byte of every spelling of a needle in `bytes`, until none
-/// is left, staying printable (a control byte is logged as an escape whose
-/// digits could spell a needle again).
+/// Break every spelling of a needle in `bytes` as the log trace renders them,
+/// replacing printable bytes (a control byte is logged as an escape whose
+/// digits could spell a needle).
 ///
 /// Raw fuzzer bytes the terminal could not parse are echoed in its logs, and
 /// coverage feedback finds the needles' spellings by itself, so a log line
 /// that holds one then holds what the fuzzer typed, not what the terminal took
 /// from a request the harness built.
 #[must_use]
-pub fn break_spellings(mut bytes: Vec<u8>) -> Vec<u8> {
+pub fn break_spellings(bytes: Vec<u8>) -> Vec<u8> {
     let texts: Vec<String> = needles().into_iter().map(|(text, _)| text).collect();
-    for _ in 0..16 {
-        let mut changed = false;
-        for text in &texts {
-            let wanted = text.as_bytes();
-            if wanted.is_empty() {
-                continue;
-            }
-            if let Some(at) = bytes
-                .windows(wanted.len())
-                .position(|window| window == wanted)
-                && let Some(byte) = bytes.get_mut(at)
-            {
-                *byte = if *byte == b'~' {
-                    b'}'
-                } else {
-                    byte.saturating_add(1)
-                };
-                changed = true;
-            }
-        }
-        if !changed {
-            break;
-        }
-    }
-    bytes
+    let texts: Vec<&str> = texts.iter().map(String::as_str).collect();
+    break_rendered_spellings(bytes, &texts)
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -1072,6 +1050,44 @@ mod tests {
         let text = String::from_utf8_lossy(&broken).into_owned();
         assert_eq!(leak(&text, &needles()), None);
         assert!(broken.iter().all(u8::is_ascii));
+    }
+
+    fn rendered(bytes: &[u8]) -> String {
+        freminal_terminal_emulator::ansi_components::tracer::escape_sequence_for_log(bytes)
+    }
+
+    #[test]
+    fn a_needle_the_trace_completes_at_the_start_of_the_rendering_is_broken() {
+        // The trace can supply up to three leading characters of a needle (an
+        // escape's digits); the raw bytes then hold the rest.
+        let spelled = hex(DATA_MARKER.as_bytes());
+        for dropped in 1..=3 {
+            let raw = spelled.get(dropped..).unwrap_or_default().as_bytes();
+            let broken = break_spellings(raw.to_vec());
+            assert_ne!(broken, raw, "{dropped} dropped");
+            assert_eq!(broken.len(), raw.len());
+            let suffix = spelled.get(dropped..).unwrap_or_default();
+            assert!(
+                !rendered(&broken).starts_with(suffix),
+                "{dropped} dropped: the suffix survives"
+            );
+        }
+        // Mid-line it needs the missing characters, which the trace does not
+        // supply there.
+        let mid = [
+            b"x ".as_slice(),
+            spelled.get(2..).unwrap_or_default().as_bytes(),
+        ]
+        .concat();
+        assert_eq!(break_spellings(mid.clone()), mid);
+    }
+
+    #[test]
+    fn a_run_of_more_than_sixteen_copies_of_a_needle_is_broken_to_the_last() {
+        let raw = DATA_MARKER.repeat(40).into_bytes();
+        let broken = break_spellings(raw.clone());
+        assert_eq!(broken.len(), raw.len());
+        assert_eq!(leak(&rendered(&broken), &needles()), None);
     }
 
     #[test]
