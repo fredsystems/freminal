@@ -34,6 +34,7 @@ pub use command_block_log::CommandBlocksGeneration;
 use compression::BlockSlot;
 pub(in crate::buffer) use flatten::MergeCache;
 pub use flatten::{ArcFlattenResult, AutoUrlRange, RowCacheEntry};
+pub use history_epoch::HistoryEpoch;
 pub use images::{ImagePlacementMode, PlaceImageRequest, PlaceImageResult, PlacementCursor};
 pub use multicell::MulticellBlock;
 use multicell::WrapRule;
@@ -68,6 +69,7 @@ mod erase;
 mod erase_to_scrollback_tests;
 mod eviction;
 mod flatten;
+mod history_epoch;
 #[cfg(test)]
 mod image_alt_screen_tests;
 #[cfg(test)]
@@ -416,6 +418,11 @@ pub struct Buffer {
     /// never re-issued (a mark or placement left over from an earlier screen
     /// can never alias a row of a later one).
     pub(in crate::buffer) next_alt_base: RowNumber,
+
+    /// Which history of the primary screen is current. Advances when the
+    /// scrollback is erased, on a full reset and on every change of active
+    /// screen; see [`HistoryEpoch`]. Never reset.
+    pub(in crate::buffer) history_epoch: HistoryEpoch,
 
     /// Row translation produced by reflows, and by drops of blank rows from
     /// the bottom of the primary screen, since the last

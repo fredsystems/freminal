@@ -142,7 +142,7 @@ use crate::snapshot::{ProgramStatusEntry, TerminalSnapshot};
 use crate::state::{ResumedOutput, TerminalSections, internal::TerminalState};
 use crate::terminal_handler::{ConsentReceipt, PacedProgress, PtyResizeSend, PumpTrigger};
 use crossbeam_channel::{Receiver, unbounded};
-use freminal_buffer::buffer::{CommandBlocksGeneration, MappedCell};
+use freminal_buffer::buffer::{CommandBlocksGeneration, HistoryEpoch, MappedCell};
 use freminal_buffer::image_store::InlineImage;
 use freminal_buffer::placement_store::{PlaceholderRun, PlacementsGeneration, ResolvedPlacement};
 
@@ -334,6 +334,10 @@ struct ScrolledViewTop {
     /// The reflow generation `row` was numbered in; reflows after it are
     /// followed to find where the row's text went.
     numbered_in: ReflowGeneration,
+    /// The history `row` was taken from. When the buffer's history has since
+    /// been erased or swapped away, the row names nothing and the view goes to
+    /// the live bottom instead of being treated as evicted.
+    history: HistoryEpoch,
 }
 
 pub struct TerminalEmulator {
@@ -867,15 +871,19 @@ impl TerminalEmulator {
             .map(|row| ScrolledViewTop {
                 row,
                 numbered_in: self.internal.handler.reflow_log().latest(),
+                history: self.internal.handler.buffer().history_epoch(),
             })
     }
 
     /// The scroll offset that puts the noted row back at the top of the view
     /// in the buffer as it is now. Also the answer when the screen has become
-    /// the alternate one, which has no scrollback to be scrolled into: the
-    /// view goes to the live bottom.
+    /// the alternate one, which has no scrollback to be scrolled into, and
+    /// when the history the row came from has been erased or swapped away
+    /// (even if the screen is primary again by now): the view goes to the live
+    /// bottom.
     fn scroll_offset_below(&self, top: ScrolledViewTop) -> usize {
-        if self.internal.handler.buffer().is_alternate_screen() {
+        let buffer = self.internal.handler.buffer();
+        if buffer.is_alternate_screen() || buffer.history_epoch() != top.history {
             return 0;
         }
         self.internal
@@ -1025,9 +1033,15 @@ impl TerminalEmulator {
     pub fn set_requested_scroll_target(&mut self, target: ScrollTarget, extra_rows: usize) {
         let offset = match target {
             ScrollTarget::LiveBottom => 0,
-            ScrollTarget::TopRow { row, numbered_in } => {
-                self.scroll_offset_below(ScrolledViewTop { row, numbered_in })
-            }
+            ScrollTarget::TopRow {
+                row,
+                numbered_in,
+                history,
+            } => self.scroll_offset_below(ScrolledViewTop {
+                row,
+                numbered_in,
+                history,
+            }),
         };
         self.set_requested_scroll_window(offset, extra_rows);
     }
@@ -1608,6 +1622,7 @@ impl TerminalEmulator {
             visible_line_widths,
             reflow_latest,
             reflow_log,
+            history_epoch: self.internal.handler.buffer().history_epoch(),
             cursor_color_override: self.internal.handler.cursor_color_override(),
             pointer_shape: self.internal.handler.pointer_shape(),
             progress: self.internal.handler.progress(),
@@ -2381,7 +2396,48 @@ mod tests {
         ScrollTarget::TopRow {
             row: snap.row_base.saturating_add(top_index),
             numbered_in: snap.reflow_latest,
+            history: snap.history_epoch,
         }
+    }
+
+    #[test]
+    fn scroll_target_built_before_the_scrollback_was_erased_goes_to_the_bottom() {
+        let mut emu = scrollable_emulator(None, 40);
+        let target = target_for(&emu.build_snapshot(), 10);
+
+        emu.handle_incoming_data(b"\x1b[H\x1b[2J\x1b[3J");
+        for i in 0..20 {
+            emu.handle_incoming_data(format!("new{i}\r\n").as_bytes());
+        }
+        emu.set_requested_scroll_target(target, 0);
+
+        assert_eq!(emu.requested_scroll_offset, 0);
+        assert_eq!(emu.build_snapshot().scroll_offset, 0);
+    }
+
+    #[test]
+    fn scroll_target_built_before_a_reset_goes_to_the_bottom() {
+        let mut emu = scrollable_emulator(None, 40);
+        let target = target_for(&emu.build_snapshot(), 10);
+
+        emu.handle_incoming_data(b"\x1bc");
+        for i in 0..20 {
+            emu.handle_incoming_data(format!("new{i}\r\n").as_bytes());
+        }
+        emu.set_requested_scroll_target(target, 0);
+
+        assert_eq!(emu.requested_scroll_offset, 0);
+    }
+
+    #[test]
+    fn scroll_target_built_before_a_visit_to_the_alternate_screen_goes_to_the_bottom() {
+        let mut emu = scrollable_emulator(None, 40);
+        let target = target_for(&emu.build_snapshot(), 10);
+
+        emu.handle_incoming_data(b"\x1b[?1049hhello\x1b[?1049l");
+        emu.set_requested_scroll_target(target, 0);
+
+        assert_eq!(emu.requested_scroll_offset, 0);
     }
 
     #[test]
@@ -2530,14 +2586,120 @@ mod tests {
     }
 
     #[test]
+    fn handle_incoming_data_ed3_then_output_in_one_chunk_returns_to_the_bottom() {
+        let mut emu = scrollable_emulator(None, 40);
+        emu.set_requested_scroll_offset(10);
+
+        let mut chunk = b"\x1b[H\x1b[2J\x1b[3J".to_vec();
+        for i in 0..20 {
+            chunk.extend_from_slice(format!("new{i}\r\n").as_bytes());
+        }
+        emu.handle_incoming_data(&chunk);
+
+        assert_eq!(emu.requested_scroll_offset, 0);
+        assert_eq!(emu.build_snapshot().scroll_offset, 0);
+    }
+
+    #[test]
+    fn handle_incoming_data_ris_then_output_in_one_chunk_returns_to_the_bottom() {
+        let mut emu = scrollable_emulator(None, 40);
+        emu.set_requested_scroll_offset(10);
+
+        let mut chunk = b"\x1bc".to_vec();
+        for i in 0..20 {
+            chunk.extend_from_slice(format!("new{i}\r\n").as_bytes());
+        }
+        emu.handle_incoming_data(&chunk);
+
+        assert_eq!(emu.requested_scroll_offset, 0);
+        assert_eq!(emu.build_snapshot().scroll_offset, 0);
+    }
+
+    #[test]
+    fn handle_incoming_data_a_visit_to_the_alternate_screen_in_one_chunk_returns_to_the_bottom() {
+        for (enter, leave) in [
+            (&b"\x1b[?1049h"[..], &b"\x1b[?1049l"[..]),
+            (&b"\x1b[?47h"[..], &b"\x1b[?47l"[..]),
+            (&b"\x1b[?1047h"[..], &b"\x1b[?1047l"[..]),
+        ] {
+            let mut emu = scrollable_emulator(None, 40);
+            emu.set_requested_scroll_offset(10);
+
+            let mut chunk = enter.to_vec();
+            chunk.extend_from_slice(b"hello");
+            chunk.extend_from_slice(leave);
+            emu.handle_incoming_data(&chunk);
+
+            assert_eq!(
+                emu.requested_scroll_offset,
+                0,
+                "{}",
+                String::from_utf8_lossy(enter).escape_debug()
+            );
+        }
+    }
+
+    #[test]
+    fn eviction_does_not_advance_the_history_epoch() {
+        let mut emu = scrollable_emulator(Some(10), 6);
+        let before = emu.internal.handler.buffer().history_epoch();
+
+        for i in 0..40 {
+            emu.handle_incoming_data(format!("new{i}\r\n").as_bytes());
+        }
+
+        assert!(emu.build_snapshot().row_base > RowNumber::ZERO, "evicted");
+        assert_eq!(emu.internal.handler.buffer().history_epoch(), before);
+    }
+
+    #[test]
+    fn handle_incoming_data_ed22_keeps_a_scrolled_back_view() {
+        // ED 22 pushes the screen into the scrollback; the history stays, so
+        // the view stays on its row.
+        let mut emu = scrollable_emulator(None, 40);
+        emu.set_requested_scroll_offset(10);
+        let before = top_of_view(&mut emu);
+
+        emu.handle_incoming_data(b"\x1b[22J");
+
+        assert!(emu.requested_scroll_offset > 0);
+        assert_eq!(top_of_view(&mut emu), before);
+    }
+
+    #[test]
+    fn handle_incoming_data_a_query_keeps_the_view_and_is_answered() {
+        let (mut emu, rx) = TerminalEmulator::new_headless(None);
+        let _ = emu.set_win_size(20, 5, 8, 16);
+        for i in 0..40 {
+            emu.handle_incoming_data(format!("row{i}\r\n").as_bytes());
+        }
+        emu.set_requested_scroll_offset(10);
+        let before = top_of_view(&mut emu);
+        while rx.try_recv().is_ok() {}
+
+        // Device attributes, then a cursor position report: neither adds a
+        // row, so the view must not move.
+        for query in [&b"\x1b[c"[..], &b"\x1b[6n"[..]] {
+            emu.handle_incoming_data(query);
+
+            assert_eq!(emu.requested_scroll_offset, 10);
+            assert_eq!(top_of_view(&mut emu), before);
+            assert!(
+                matches!(rx.try_recv(), Ok(PtyWrite::Write(_))),
+                "the query was answered"
+            );
+        }
+    }
+
+    #[test]
     fn clearing_the_scrollback_leaves_nothing_to_stay_scrolled_into() {
         let mut emu = scrollable_emulator(None, 40);
         emu.set_requested_scroll_offset(10);
 
         emu.internal.handler.buffer_mut().erase_scrollback();
-        emu.set_requested_scroll_offset(0);
         emu.handle_incoming_data(b"x");
 
+        assert_eq!(emu.requested_scroll_offset, 0);
         assert_eq!(emu.build_snapshot().scroll_offset, 0);
         assert_eq!(emu.build_snapshot().max_scroll_offset, 0);
     }

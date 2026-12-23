@@ -4493,9 +4493,9 @@ real bash and zsh at a prompt (needs the desktop).
 - **R215.4 (lead, settled by kitty).** Entering or leaving the alternate screen returns the view
   to the live bottom. The alternate screen has no scrollback, and `build_snapshot` already forces
   offset 0 there.
-- **R215.5 (lead, follows from the row-number space).** ED 3, RIS (including Reset Terminal) and
-  Clear Scrollback return the view to the live bottom: the top row is below `row_base`
-  afterwards and no scrollback remains, so `scroll_offset_for_top_row` yields 0.
+- **R215.5 (lead).** ED 3, RIS (including Reset Terminal) and Clear Scrollback return the view to
+  the live bottom, even when output follows in the same read: the history the view was in is gone
+  (215.C3's `HistoryEpoch`; the Clear Scrollback handler also sets 0 itself).
 - **R215.6 (lead).** A scroll request from the GUI is resolved against the snapshot it was
   computed from. Kept as a distance from the bottom, a request computed before a burst of output
   and applied after it lands the view rows away from where the user scrolled. The request carries
@@ -4601,6 +4601,36 @@ real bash and zsh at a prompt (needs the desktop).
 - **215.C2 — Catalogue the new benchmark.** Surface: 215.1. `freminal-bench-table` (a skill) needs
   a row for `bench_scrolled_back_output`; skill edits are outside the lane. Home: the
   orchestrator, as for 201.C15.
+- **215.C3 — ED 3 or RIS and then output in one chunk (adversarial review, blocking).** The noted top
+  row fell below the new `row_base` and was treated like an eviction, so the view landed on the
+  oldest row of the new history instead of the bottom. Fixed in the round-A review commit:
+  `HistoryEpoch` (`freminal-buffer/src/buffer/history_epoch.rs`) advances on `erase_scrollback`,
+  a full reset and every screen switch, never on eviction, scrolling or reflow; a view or a queued
+  `ScrollTarget::TopRow` whose epoch changed goes to the live bottom. RIS already reached the
+  bottom through the reflow log's gap; the bump makes it explicit.
+- **215.C4 — A visit to the alternate screen inside one chunk (adversarial review).** Entering and
+  leaving in one read kept the view; split over two reads it returned. Fixed by 215.C3's epoch.
+- **215.C5 — Key releases and modifier-only keys returned the view (both reviews, blocking).** With
+  kitty keyboard flags 2 or 8 these encode to bytes and travelled as `InputEvent::Key`. Scheduled
+  to the round-B review commit of this task.
+- **215.C6 — A kitty paste event kept the view (spec review).** With OSC 5522 paste events on, a
+  paste travels as `GuiReply::KittyPasteEvent`. Scheduled to the round-B review commit.
+- **215.C7 — Test gaps (both reviews).** The Clear Scrollback test reset the offset itself; no test
+  covered a query answered while scrolled back; the consumer-thread test did not prove that
+  pointer bytes keep the view. Fixed in the round-A review commit (rewritten test, a
+  `ClearScrollback` consumer-thread test, DA1/DSR test, a snapshot awaited after the pointer bytes).
+- **215.C8 — A request with nothing to scroll into (spec review).** `scroll_event` named the live top
+  row when the clamped offset was 0, which output arriving first turned into a scrolled view. It
+  now sends `LiveBottom`. Fixed in the round-A review commit.
+- **215.C9 — Stale comments and doc claims (both reviews).** `app_impl.rs` still said output resets
+  the offset; `scroll_offset_for_top_row` did not mention a log gap from output; R215.5 claimed
+  Clear Scrollback reaches 0 through `scroll_offset_for_top_row` (its handler sets 0 directly; the
+  epoch now also covers it). Fixed in the round-A review commit and this plan text.
+- **215.C10 — Folds while the view is pinned at the oldest row (adversarial review, nit).** Once
+  eviction pins the view, the window's text slides but the GUI does not recompute the fold
+  `extra_rows` (it resends them only on fold and scroll actions). The effective count clamps to 0
+  at the top, so nothing draws wrong, but a fold sliding into view can leave blank rows at the
+  bottom until the next scroll. Home: pending a number from the orchestrator.
 
 ---
 

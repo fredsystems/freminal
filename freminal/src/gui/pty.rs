@@ -3702,27 +3702,67 @@ mod tests {
 
         let back = crate::gui::terminal::input::scroll_event(&live, &HashSet::new(), 5);
         h.input_tx.send(back).unwrap();
-        wait_for_snapshot(&h, |snap| snap.scroll_offset > 0);
+        let scrolled = wait_for_snapshot(&h, |snap| snap.scroll_offset > 0).scroll_offset;
+
+        let mut written = Vec::new();
+        let next_write = |h: &ExitHarness| loop {
+            match h.write_rx.recv_timeout(EXIT_WAIT) {
+                Ok(PtyWrite::Write(bytes)) => break bytes,
+                Ok(_) => {}
+                Err(e) => panic!("the bytes never reached the child: {e:?}"),
+            }
+        };
 
         h.input_tx
             .send(InputEvent::PointerInput(b"\x1b[<0;1;1M".to_vec()))
             .unwrap();
+        // The pointer bytes reaching the child means the thread has handled
+        // the event. One more line of output then publishes a snapshot that
+        // can only still be scrolled back (one row further) if the pointer
+        // event left the view alone: at the live bottom it would stay at 0.
+        written.push(next_write(&h));
+        h.pty_read_tx.send(pty_read("one more\r\n")).unwrap();
+        wait_for_snapshot(&h, |snap| snap.scroll_offset == scrolled + 1);
+
         h.input_tx.send(InputEvent::Key(b"k".to_vec())).unwrap();
         wait_for_snapshot(&h, |snap| snap.scroll_offset == 0);
+        written.push(next_write(&h));
 
-        let mut written = Vec::new();
-        while written.len() < 2 {
-            match h.write_rx.recv_timeout(EXIT_WAIT) {
-                Ok(PtyWrite::Write(bytes)) => written.push(bytes),
-                Ok(_) => {}
-                Err(e) => panic!("the bytes never reached the child: {e:?}"),
-            }
-        }
         assert_eq!(
             written,
             vec![b"\x1b[<0;1;1M".to_vec(), b"k".to_vec()],
             "both reach the child, in order"
         );
+    }
+
+    /// Through the real consumer thread: clearing the scrollback returns the
+    /// view to the live bottom, and a scroll request the GUI built from an
+    /// earlier snapshot, arriving after the clear and later output, cannot
+    /// put the view back into history that no longer exists.
+    #[test]
+    fn the_consumer_thread_returns_to_the_bottom_when_the_scrollback_is_cleared() {
+        let h = exit_harness(PaneExitPolicy::Close);
+        h.input_tx.send(resize(20)).unwrap();
+        let output = "line\r\n".repeat(80);
+        h.pty_read_tx.send(pty_read(&output)).unwrap();
+        let live = wait_for_snapshot(&h, |snap| snap.max_scroll_offset > 10);
+
+        let back = crate::gui::terminal::input::scroll_event(&live, &HashSet::new(), 5);
+        h.input_tx.send(back.clone()).unwrap();
+        wait_for_snapshot(&h, |snap| snap.scroll_offset > 0);
+
+        h.input_tx.send(InputEvent::ClearScrollback).unwrap();
+        let cleared = wait_for_snapshot(&h, |snap| snap.max_scroll_offset == 0);
+        assert_eq!(cleared.scroll_offset, 0);
+
+        // The request built before the clear, behind new output.
+        h.pty_read_tx.send(pty_read(&output)).unwrap();
+        wait_for_snapshot(&h, |snap| snap.max_scroll_offset > 10);
+        h.input_tx.send(back).unwrap();
+        // A later event the thread handles after the stale request.
+        h.input_tx.send(resize(21)).unwrap();
+        let after = wait_for_snapshot(&h, |snap| snap.term_width == 21);
+        assert_eq!(after.scroll_offset, 0, "the stale request names nothing");
     }
 
     /// The DECRPM status digit (`1` set, `2` reset) the emulator reports for

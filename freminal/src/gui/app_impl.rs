@@ -2353,10 +2353,11 @@ impl freminal_windowing::App for FreminalGui {
             (snap, active_pane_ref.view_state.scroll_offset)
         };
 
-        // Sync the GUI's scroll offset from the snapshot.  When new PTY output
-        // arrives the PTY thread resets its offset to 0, so the snapshot will
-        // carry scroll_offset = 0 even if the GUI previously sent a non-zero
-        // value.  Adopting the snapshot's value keeps ViewState in sync.
+        // Sync the GUI's scroll offset from the snapshot.  The PTY thread owns
+        // the offset: output keeps a scrolled-back view on its rows (so the
+        // offset grows as lines are added), and it drops to 0 when the view
+        // returns to the live bottom (typing, the alternate screen, a cleared
+        // scrollback).  Adopting the snapshot's value keeps ViewState in sync.
         if pane_scroll_offset != snap.scroll_offset
             && let Some(p) = win.tabs.active_tab_mut().active_pane_mut()
         {

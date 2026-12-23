@@ -82,13 +82,19 @@ pub fn scroll_event(
         let win_start = visible_window_start_for(snap, offset);
         compute_extra_rows(&ranges, win_start, snap.term_height)
     };
-    let target = if offset == 0 {
+    // A request past what the snapshot can scroll clamps to it; when nothing
+    // can scroll (no scrollback, or the alternate screen) that is the live
+    // bottom, and naming the live top row instead would pin a view that has
+    // nowhere to be.
+    let clamped = offset.min(snap.max_scroll_offset);
+    let target = if clamped == 0 {
         ScrollTarget::LiveBottom
     } else {
-        let top_index = visible_window_start_for(snap, offset.min(snap.max_scroll_offset));
+        let top_index = visible_window_start_for(snap, clamped);
         ScrollTarget::TopRow {
             row: snap.row_base.saturating_add(top_index),
             numbered_in: snap.reflow_latest,
+            history: snap.history_epoch,
         }
     };
     InputEvent::ScrollView { target, extra_rows }
@@ -2777,6 +2783,7 @@ mod scroll_window_tests {
                     ScrollTarget::TopRow {
                         row: rn(56),
                         numbered_in: snap.reflow_latest,
+                        history: snap.history_epoch,
                     }
                 );
                 assert_eq!(extra_rows, 8);
@@ -2798,6 +2805,7 @@ mod scroll_window_tests {
                 ScrollTarget::TopRow {
                     row: RowNumber::new(1056),
                     numbered_in: ReflowGeneration::ZERO.next(),
+                    history: snap.history_epoch,
                 }
             ),
             other => panic!("expected ScrollView, got {other:?}"),
@@ -2814,9 +2822,43 @@ mod scroll_window_tests {
                 ScrollTarget::TopRow {
                     row: RowNumber::new(1000),
                     numbered_in: snap.reflow_latest,
+                    history: snap.history_epoch,
                 }
             ),
             other => panic!("expected ScrollView, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn scroll_event_asks_for_the_live_bottom_when_nothing_can_scroll() {
+        // Fewer rows than the window: the offset clamps to 0, so the request
+        // is the live bottom and not a view pinned on the live top row.
+        let mut snap = snap_geo(10, 24, 0, vec![]);
+        snap.row_base = RowNumber::new(1000);
+        assert_eq!(snap.max_scroll_offset, 0, "fixture: nothing to scroll");
+        match scroll_event(&snap, &HashSet::new(), 5) {
+            InputEvent::ScrollView { target, .. } => {
+                assert_eq!(target, ScrollTarget::LiveBottom);
+            }
+            other => panic!("expected ScrollView, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn scroll_event_carries_the_snapshots_history() {
+        let mut snap = snap_geo(100, 24, 0, vec![]);
+        let before = snap.history_epoch;
+        let (mut emu, _write_rx) =
+            freminal_terminal_emulator::interface::TerminalEmulator::new_headless(None);
+        emu.handle_incoming_data(b"\x1b[3J");
+        snap.history_epoch = emu.build_snapshot().history_epoch;
+        assert_ne!(snap.history_epoch, before, "fixture: a different history");
+        match scroll_event(&snap, &HashSet::new(), 20) {
+            InputEvent::ScrollView {
+                target: ScrollTarget::TopRow { history, .. },
+                ..
+            } => assert_eq!(history, snap.history_epoch),
+            other => panic!("expected a TopRow ScrollView, got {other:?}"),
         }
     }
 

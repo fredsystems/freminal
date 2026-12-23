@@ -28,6 +28,7 @@ pub use term_program_env::TermProgramEnv;
 // can use the same definitions without creating a circular dependency.
 pub use freminal_common::pty_write::{FreminalTerminalSize, PtyWrite};
 
+use freminal_buffer::buffer::HistoryEpoch;
 use freminal_common::buffer_states::modes::theme::ColorScheme;
 use freminal_common::buffer_states::{row_number::RowNumber, tchar::TChar};
 use freminal_common::themes::ThemePalette;
@@ -117,6 +118,10 @@ pub enum ScrollTarget {
         /// The reflow generation `row` was numbered in. The PTY thread follows
         /// the row through every reflow after it to find where the text went.
         numbered_in: ReflowGeneration,
+        /// The history `row` was taken from. If the scrollback was erased, the
+        /// terminal reset or the screen switched since, the row names nothing
+        /// and the PTY thread puts the view at the live bottom.
+        history: HistoryEpoch,
     },
 }
 

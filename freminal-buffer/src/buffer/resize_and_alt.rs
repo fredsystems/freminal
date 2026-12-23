@@ -25,7 +25,7 @@ use super::command_block_log::CommandBlockLog;
 use super::cursor::SavedCursorPin;
 use super::multicell::{PlacedBlockCell, ScreenLimit, erase_unsound_blocks, placed_block_cells};
 use super::reflow_remap::{OldRowMeta, ReflowRemap};
-use super::{Buffer, ParkedScreen, RowStore};
+use super::{Buffer, HistoryEpoch, ParkedScreen, RowStore};
 use crate::image_store::ImageStore;
 use crate::placement_store::PlacementStore;
 
@@ -425,6 +425,8 @@ impl Buffer {
             parked_primary: None,
             parked_alternate: None,
             next_alt_base: RowNumber::ALTERNATE_BASE,
+            // Throwaway, like the epoch counter above: nothing reads it.
+            history_epoch: HistoryEpoch::default(),
             pending_reflow_remap: None,
             saved_cursor: parked.saved_cursor,
             lnm_enabled: Lnm::LineFeed,
@@ -1575,6 +1577,9 @@ impl Buffer {
         });
         self.parked_primary = Some(self.swap_active_screen(incoming));
         self.kind = BufferType::Alternate;
+        // The primary history is out of sight: a view scrolled into it has
+        // nothing to show.
+        self.history_epoch.advance();
 
         // No mark names an alternate row yet (they are all dropped when the
         // alternate screen is left), so `drop_alternate_marks` can skip its
@@ -1629,6 +1634,9 @@ impl Buffer {
 
         self.parked_alternate = Some(self.swap_active_screen(incoming));
         self.kind = BufferType::Primary;
+        // A view noted before the visit must not be resumed after it: the
+        // screen the user was looking at changed in between.
+        self.history_epoch.advance();
         self.drop_alternate_marks();
 
         // As in `switch_to_alternate`: the row cache was replaced wholesale.

@@ -20,6 +20,7 @@ use std::{
 
 use crate::reflow_log::{ReflowGeneration, ReflowLog, ReflowSince};
 use freminal_buffer::{
+    buffer::HistoryEpoch,
     image_store::InlineImage,
     placement_store::{PlaceholderRun, ResolvedPlacement},
 };
@@ -659,6 +660,16 @@ pub struct TerminalSnapshot {
     /// in between holds the same allocation. When `None`, a snapshot carries
     /// no allocation and no reference count at all.
     pub reflow_log: Option<Arc<ReflowLog>>,
+
+    /// Which history of the primary screen the rows of this snapshot belong
+    /// to. Changes when the scrollback is erased, on a reset and whenever the
+    /// active screen changes; not on eviction, scrolling or reflow.
+    ///
+    /// A scroll request that names a row carries this value, so the emulator
+    /// can tell a row that was evicted (the view goes to the oldest retained
+    /// row) from one whose history is gone (the view goes to the live
+    /// bottom).
+    pub history_epoch: HistoryEpoch,
 }
 
 impl TerminalSnapshot {
@@ -809,6 +820,7 @@ impl TerminalSnapshot {
             visible_line_widths: Arc::new(Vec::new()),
             reflow_latest: ReflowGeneration::ZERO,
             reflow_log: None,
+            history_epoch: HistoryEpoch::default(),
             cursor_color_override: None,
             pointer_shape: PointerShape::Default,
             progress: ProgressReport::default(),

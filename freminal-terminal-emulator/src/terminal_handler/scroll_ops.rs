@@ -291,6 +291,13 @@ impl TerminalHandler {
     /// - A log with a gap ([`ReflowSince::Gap`]) says nothing about where the
     ///   row went, so the view goes to the live bottom. It cannot occur within
     ///   one resize, which adds at most two entries to a log that holds many.
+    ///   Output can cause one: a chunk that reflows more often than the log
+    ///   holds entries (many DECCOLM switches in one chunk, say) pushes the
+    ///   noted generation out of the log.
+    ///
+    /// A row whose history was erased or swapped away is not answered here:
+    /// the caller compares [`freminal_buffer::buffer::HistoryEpoch`]s first,
+    /// because after such a change the row's number looks like an eviction.
     ///
     /// A top row too near the bottom for a full window below it clamps to the
     /// live bottom.
