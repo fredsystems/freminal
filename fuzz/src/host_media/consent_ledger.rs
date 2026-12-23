@@ -93,25 +93,25 @@ pub struct Asker {
     pub protocol: ConsentProtocol,
 }
 
-/// Whether an operation can settle the request that was waiting when it began
-/// by refusing it (an answer, a lapse of the clock, a change of policy).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Settling {
-    /// It can.
-    Possible,
-    /// It cannot.
-    Impossible,
-}
-
-/// Where a refusal notice may come from beyond a command sent in this
-/// operation.
+/// What an operation can refuse with a refusal notice, worked out from the
+/// pane's state before the operation runs.
+///
+/// A notice comes from a refusal the user is told about: the user's denial, a
+/// request left unanswered for too long, or a policy that refuses. Anything
+/// that settles a request by allowing it, or refuses without telling the user,
+/// raises none.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-enum NoticeSource {
-    /// A request that was waiting when the operation began, refused by it.
-    WaitingRequest,
-    /// Nothing else.
+pub enum Refusals {
+    /// Nothing the operation does refuses with a notice.
     #[default]
-    NoOther,
+    None,
+    /// The operation refuses the request that waits: a denial, a lapse past
+    /// the wait, or a policy that refuses.
+    WaitingRequest,
+    /// The operation sends commands, and the pane refuses any that ask: the
+    /// policy refuses, or the user denied an earlier request and nothing has
+    /// cleared the denial since.
+    SentCommands,
 }
 
 /// Whether the ledger has a request waiting.
@@ -209,9 +209,13 @@ pub enum Failure {
     ReplyWithoutLicence(String),
     /// A second refusal notice.
     SecondNotice,
-    /// A refusal notice that no refused transmission accounts for: the
-    /// operation sent only queries, or settled no waiting request.
+    /// A refusal notice from an operation that sent commands the pane would
+    /// refuse, none of which asks (only queries).
     NoticeForAQuery,
+    /// A refusal notice from an operation that refuses nothing the user is
+    /// told about: a request allowed, one that is still waiting, commands the
+    /// pane allows or holds.
+    NoticeWithoutRefusal,
     /// A prompt that shows a path or medium no command sent: the user would be
     /// asked to allow something the program never asked for.
     UnrequestedPrompt(ConsentId),
@@ -236,9 +240,11 @@ pub struct Ledger {
     settled: Vec<ConsentId>,
     issued: HashMap<u32, Issued>,
     notices: usize,
-    /// Whether a refusal notice raised in the operation under way has a
-    /// refused transmission to come from beyond the commands in `askers`.
-    notice_source: NoticeSource,
+    /// What the operation under way can refuse with a notice.
+    refusals: Refusals,
+    /// How many commands in `askers` were already held when the operation
+    /// began; the ones after them were sent by it.
+    askers_held: usize,
     /// Commands that may ask, in the order they reached the terminal and not
     /// yet matched to a request.
     askers: Vec<Asker>,
@@ -270,15 +276,12 @@ impl Ledger {
         self.askers.push(asker);
     }
 
-    /// An operation is about to run. A refusal notice it raises must come from
-    /// a transmission it sends, one held back earlier that it releases, or the
-    /// request that waits now if the operation can settle it.
-    pub fn begin_operation(&mut self, settling: Settling) {
-        self.notice_source = if self.is_waiting() && settling == Settling::Possible {
-            NoticeSource::WaitingRequest
-        } else {
-            NoticeSource::NoOther
-        };
+    /// An operation is about to run, and can refuse what `refusals` says. A
+    /// refusal notice it raises must come from that: the request that waits,
+    /// or a command it sends that asks.
+    pub const fn begin_operation(&mut self, refusals: Refusals) {
+        self.refusals = refusals;
+        self.askers_held = self.askers.len();
     }
 
     /// An operation is over. A command from it that is not held behind a
@@ -377,8 +380,11 @@ impl Ledger {
                     if self.notices > 0 {
                         return Err(Failure::SecondNotice);
                     }
-                    if self.askers.is_empty() && self.notice_source == NoticeSource::NoOther {
-                        return Err(Failure::NoticeForAQuery);
+                    match self.refusals {
+                        Refusals::WaitingRequest => {}
+                        Refusals::SentCommands if self.askers.len() > self.askers_held => {}
+                        Refusals::SentCommands => return Err(Failure::NoticeForAQuery),
+                        Refusals::None => return Err(Failure::NoticeWithoutRefusal),
                     }
                     self.notices += 1;
                 }
@@ -1064,15 +1070,36 @@ mod tests {
     #[test]
     fn a_second_notice_fails() {
         let mut ledger = ledger_with(&[1]);
+        ledger.begin_operation(Refusals::WaitingRequest);
         assert_eq!(ledger.observe(&[notice()]), Ok(()));
         assert_eq!(ledger.observe(&[notice()]), Err(Failure::SecondNotice));
+    }
+
+    /// A ledger with one transmission sent in the operation about to be
+    /// judged, which may ask, and `refusals` as what the operation can refuse.
+    fn ledger_sending_one(refusals: Refusals) -> Ledger {
+        let mut ledger = Ledger::new(Vec::new());
+        ledger.begin_operation(refusals);
+        ledger.issue(1, 0, Sent::Transmission);
+        ledger.expect_ask(asker(1, "/some/path", None));
+        ledger
+    }
+
+    /// A ledger whose one request waits, with the operation about to be
+    /// judged refusing `refusals`.
+    fn ledger_with_a_waiting_request(refusals: Refusals) -> Ledger {
+        let mut ledger = ledger_sending_one(Refusals::None);
+        assert_eq!(ledger.observe(&[request(10)]), Ok(()));
+        ledger.end_operation();
+        ledger.begin_operation(refusals);
+        ledger
     }
 
     #[test]
     fn a_notice_before_any_transmission_fails() {
         let mut ledger = Ledger::new(Vec::new());
+        ledger.begin_operation(Refusals::SentCommands);
         ledger.issue(1, 0, Sent::Query);
-        ledger.begin_operation(Settling::Impossible);
         assert_eq!(ledger.observe(&[notice()]), Err(Failure::NoticeForAQuery));
     }
 
@@ -1081,50 +1108,60 @@ mod tests {
         // One transmission was sent and allowed, and is long dealt with. A
         // query is refused in a later operation and the pane's first notice
         // comes with it: the notice belongs to no refused transmission.
-        let mut ledger = Ledger::new(Vec::new());
-        ledger.issue(1, 0, Sent::Transmission);
-        ledger.expect_ask(asker(1, "/some/path", None));
-        ledger.begin_operation(Settling::Impossible);
+        let mut ledger = ledger_sending_one(Refusals::None);
         assert_eq!(ledger.observe(&[request(10)]), Ok(()));
         ledger.answered(ConsentId::new(10));
         ledger.end_operation();
 
+        ledger.begin_operation(Refusals::SentCommands);
         ledger.issue(2, 0, Sent::Query);
-        ledger.begin_operation(Settling::Impossible);
         assert_eq!(ledger.observe(&[notice()]), Err(Failure::NoticeForAQuery));
     }
 
     #[test]
-    fn a_first_notice_from_a_refused_transmission_or_a_settled_request_is_valid() {
-        // A transmission sent in this operation, refused.
-        let mut ledger = Ledger::new(Vec::new());
-        ledger.issue(1, 0, Sent::Transmission);
-        ledger.expect_ask(asker(1, "/some/path", None));
-        ledger.begin_operation(Settling::Impossible);
+    fn a_notice_from_a_transmission_the_pane_allows_fails() {
+        // The pane is granted or the policy allows: the transmission is sent
+        // and read, and a notice beside it was refused by nothing.
+        let mut ledger = ledger_sending_one(Refusals::None);
+        assert_eq!(
+            ledger.observe(&[notice()]),
+            Err(Failure::NoticeWithoutRefusal)
+        );
+    }
+
+    #[test]
+    fn a_notice_while_the_request_still_waits_fails() {
+        // A short lapse settles nothing: the request waits on, so the notice
+        // has nothing to come from.
+        let mut ledger = ledger_with_a_waiting_request(Refusals::None);
+        assert_eq!(
+            ledger.observe(&[notice()]),
+            Err(Failure::NoticeWithoutRefusal)
+        );
+    }
+
+    #[test]
+    fn a_notice_from_a_command_held_behind_a_waiting_request_fails() {
+        // The pane has not denied anything: the command is held, not refused.
+        let mut ledger = ledger_with_a_waiting_request(Refusals::None);
+        ledger.issue(2, 0, Sent::Transmission);
+        ledger.expect_ask(asker(2, "/other", None));
+        assert_eq!(
+            ledger.observe(&[notice()]),
+            Err(Failure::NoticeWithoutRefusal)
+        );
+    }
+
+    #[test]
+    fn a_first_notice_from_a_refusal_the_operation_makes_is_valid() {
+        // A transmission sent in the operation to a pane that refuses it.
+        let mut ledger = ledger_sending_one(Refusals::SentCommands);
         assert_eq!(ledger.observe(&[notice()]), Ok(()));
 
-        // The request that waited is refused by an operation that settles it.
-        let mut ledger = Ledger::new(Vec::new());
-        ledger.issue(1, 0, Sent::Transmission);
-        ledger.expect_ask(asker(1, "/some/path", None));
-        ledger.begin_operation(Settling::Impossible);
-        assert_eq!(ledger.observe(&[request(10)]), Ok(()));
-        ledger.end_operation();
-        ledger.begin_operation(Settling::Possible);
+        // The request that waited, refused by the operation (a denial, a long
+        // lapse or a policy that refuses).
+        let mut ledger = ledger_with_a_waiting_request(Refusals::WaitingRequest);
         assert_eq!(ledger.observe(&[withdraw(10), notice()]), Ok(()));
-    }
-
-    #[test]
-    fn a_notice_from_an_operation_that_cannot_settle_the_waiting_request_fails() {
-        let mut ledger = Ledger::new(Vec::new());
-        ledger.issue(1, 0, Sent::Transmission);
-        ledger.expect_ask(asker(1, "/some/path", None));
-        ledger.begin_operation(Settling::Impossible);
-        assert_eq!(ledger.observe(&[request(10)]), Ok(()));
-        ledger.end_operation();
-        ledger.issue(2, 0, Sent::Query);
-        ledger.begin_operation(Settling::Impossible);
-        assert_eq!(ledger.observe(&[notice()]), Err(Failure::NoticeForAQuery));
     }
 
     #[test]
