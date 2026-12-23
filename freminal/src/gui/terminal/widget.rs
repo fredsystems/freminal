@@ -879,36 +879,74 @@ pub(super) struct ScrollbarDamageState {
     pub(super) thumb: Option<egui::Rect>,
 }
 
-/// Decide whether the scrollbar's damage state changed enough to need a
-/// repaint + a forced Full present this frame, given this frame's observed
-/// [`ScrollbarDamageState`] and the previous frame's cached state.
+/// What the scrollbar thumb's change since the previous frame needs presented,
+/// decided by [`scrollbar_damage_decision`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum ScrollbarDamage {
+    /// Nothing the thumb paints changed.
+    Unchanged,
+    /// Only the thumb's own rect changed (it moved or resized while shown both
+    /// frames, with its hover state the same): the pixels that changed lie
+    /// within `old` and `new`.
+    ThumbMoved { old: egui::Rect, new: egui::Rect },
+    /// The thumb appeared, vanished or changed alpha, or a rect needed to
+    /// bound a move is missing: present everything.
+    Full,
+}
+
+/// Decide what the scrollbar's change needs presented this frame, given this
+/// frame's observed [`ScrollbarDamageState`] and the previous frame's cached
+/// state. Any change also needs a repaint scheduled, since nothing else is
+/// guaranteed to wake a frame.
 ///
-/// A rendered->not-rendered transition erases the previously-painted thumb
-/// (force Full to clear it). A hover-alpha change while rendered repaints the
-/// thumb at a new alpha (force Full — the thumb is on the plain painter,
-/// outside per-pane VBO damage). Either also needs a repaint scheduled since
-/// nothing else is guaranteed to wake a frame. Returns whether a repaint +
-/// forced Full present is needed — the single bool drives both, matching
-/// the gutter's `request_repaint` + Full pattern.
+/// A thumb that moves or resizes while shown both frames, with the same hover
+/// state (for example a scrolled-back view that keeps its rows while output
+/// grows the scrollback), changes pixels only inside its old and its new
+/// rect: the rows and their damage are unchanged, yet the old thumb pixels
+/// must be erased and the new ones drawn. That is bounded damage
+/// (`ThumbMoved`); the caller converts both rects to framebuffer pixels with
+/// the same transform the gutter and progress-bar damage use, and falls back
+/// to `Full` when either does not convert.
 ///
-/// A thumb that moves or resizes while rendered (for example a scrolled-back
-/// view that keeps its rows while output grows the scrollback) also needs the
-/// repaint: the rows and their damage are unchanged, yet the old thumb pixels
-/// must be erased and the new ones drawn. Classification: boundable with work.
-/// Both rects are knowable, but the thumb lives on the egui painter outside
-/// per-pane damage, and a bounded present would need the old and new thumb
-/// rects converted to framebuffer pixels, which no existing transform does for
-/// a non-cell rect. Until then the thumb move forces `Full`, as a hover change
-/// does.
+/// A rendered->not-rendered transition, a not-rendered->rendered one and a
+/// hover-alpha change stay `Full`. Their extent is also the thumb's rect, but
+/// they are the pointer-exit and drag-release paths whose full clear is what
+/// keeps a ghosted thumb from being left behind, and bounding them is left to
+/// a change that can pixel-check those paths.
 fn scrollbar_damage_decision(
     current: ScrollbarDamageState,
     previous: ScrollbarDamageState,
-) -> bool {
+) -> ScrollbarDamage {
     let visibility_changed = current.rendered != previous.rendered;
     let hover_changed =
         current.rendered && (current.effectively_hovered != previous.effectively_hovered);
-    let thumb_moved = current.rendered && current.thumb != previous.thumb;
-    visibility_changed || hover_changed || thumb_moved
+    if visibility_changed || hover_changed {
+        return ScrollbarDamage::Full;
+    }
+    if !current.rendered || current.thumb == previous.thumb {
+        return ScrollbarDamage::Unchanged;
+    }
+    match (previous.thumb, current.thumb) {
+        (Some(old), Some(new)) => ScrollbarDamage::ThumbMoved { old, new },
+        // Rendered, yet a frame has no rect: the extent cannot be bounded.
+        _ => ScrollbarDamage::Full,
+    }
+}
+
+/// Merge a thumb move into `damage`: the old and the new thumb rect, each
+/// converted to framebuffer pixels by `to_damage_rect`, are added to the
+/// pane's region damage. The scissored clear, the draw and the present all
+/// read the one region, so the cells under the old thumb are redrawn and the
+/// new thumb is painted over them. A rect that does not convert makes the
+/// pane `Full`, as [`merge_region_damage`] does for any unprovable bound.
+fn merge_thumb_move_damage(
+    damage: crate::gui::renderer::PaneFrameDamage,
+    old: egui::Rect,
+    new: egui::Rect,
+    to_damage_rect: impl Fn(egui::Rect) -> Option<crate::gui::renderer::PaneDamageRect>,
+) -> crate::gui::renderer::PaneFrameDamage {
+    let with_old = merge_region_damage(damage, to_damage_rect(old));
+    merge_region_damage(with_old, to_damage_rect(new))
 }
 
 /// Duration of the visual bell flash overlay.
@@ -5656,13 +5694,36 @@ impl FreminalTerminalWidget {
             effectively_hovered: cache.scrollbar_was_hovered_last_frame,
             thumb: cache.scrollbar_thumb_last_frame,
         };
-        if scrollbar_damage_decision(current_scrollbar_state, previous_scrollbar_state) {
+        let scrollbar_damage =
+            scrollbar_damage_decision(current_scrollbar_state, previous_scrollbar_state);
+        if scrollbar_damage != ScrollbarDamage::Unchanged {
             // 16ms, not `Duration::ZERO` — see the
             // gutter-hover comment above: scheduling is unchanged (already
             // floored at 16ms by `clamp_repaint_delay`), so this value is
             // scheduling-equivalent to zero.
             cache.request_repaint_after(std::time::Duration::from_millis(16));
-            cache.last_frame_cursor_damage = crate::gui::renderer::PaneFrameDamage::Full;
+        }
+        match scrollbar_damage {
+            ScrollbarDamage::Unchanged => {}
+            ScrollbarDamage::Full => {
+                cache.last_frame_cursor_damage = crate::gui::renderer::PaneFrameDamage::Full;
+            }
+            ScrollbarDamage::ThumbMoved { old, new } => {
+                let (vp_left_px, vp_top_px, fb_height_px) =
+                    viewport_framebuffer_geometry(ui, terminal_rect, ppp);
+                let damage = std::mem::take(&mut cache.last_frame_cursor_damage);
+                cache.last_frame_cursor_damage =
+                    merge_thumb_move_damage(damage, old, new, |rect| {
+                        rect_damage_relative_to_terminal(
+                            rect,
+                            terminal_rect,
+                            ppp,
+                            vp_left_px,
+                            vp_top_px,
+                            fb_height_px,
+                        )
+                    });
+            }
         }
         cache.scrollbar_was_rendered_last_frame = scrollbar_outcome.rendered;
         cache.scrollbar_was_hovered_last_frame = scrollbar_outcome.hovered;
@@ -6984,18 +7045,23 @@ mod gutter_hover_repaint_decision_tests {
         );
     }
 }
-
 #[cfg(test)]
 mod scrollbar_damage_decision_tests {
     //! Tests for [`scrollbar_damage_decision`], the pure decision function
-    //! behind the scrollbar thumb's hover/visibility repaint + Full-present
-    //! forcing (mirroring the gutter hover fix). Covers the
+    //! behind the scrollbar thumb's repaint and present-region forcing
+    //! (mirroring the gutter hover fix), and for [`merge_thumb_move_damage`],
+    //! which turns a thumb move into bounded pane damage. Covers the
     //! rendered<->not-rendered vanish/appear transitions, the hover-alpha
-    //! change while rendered, and the steady-state no-op cases — including
-    //! the case where hover *would* differ but the thumb isn't rendered at
-    //! all, which must be ignored (governed only by visibility).
+    //! change while rendered, the thumb moving or resizing while shown, and
+    //! the steady-state no-op cases — including the case where hover *would*
+    //! differ but the thumb isn't rendered at all, which must be ignored
+    //! (governed only by visibility).
 
-    use super::{ScrollbarDamageState, handle_scrollbar, scrollbar_damage_decision};
+    use super::{
+        ScrollbarDamage, ScrollbarDamageState, handle_scrollbar, merge_thumb_move_damage,
+        rect_damage_relative_to_terminal, scrollbar_damage_decision,
+    };
+    use crate::gui::renderer::{PaneDamageRect, PaneFrameDamage};
 
     /// A fixed thumb rect used by states that do not care about its position.
     fn thumb_at(top: f32) -> egui::Rect {
@@ -7022,19 +7088,66 @@ mod scrollbar_damage_decision_tests {
     }
 
     #[test]
-    fn thumb_moved_with_same_visibility_and_hover_forces_damage() {
-        assert!(scrollbar_damage_decision(
-            state_with_thumb(40.0),
-            state_with_thumb(10.0)
-        ));
+    fn thumb_moved_with_same_visibility_and_hover_is_bounded_by_both_rects() {
+        assert_eq!(
+            scrollbar_damage_decision(state_with_thumb(40.0), state_with_thumb(10.0)),
+            ScrollbarDamage::ThumbMoved {
+                old: thumb_at(10.0),
+                new: thumb_at(40.0),
+            }
+        );
+    }
+
+    #[test]
+    fn thumb_moved_while_hovered_both_frames_is_still_bounded() {
+        let hovered = |top: f32| ScrollbarDamageState {
+            effectively_hovered: true,
+            ..state_with_thumb(top)
+        };
+        assert_eq!(
+            scrollbar_damage_decision(hovered(40.0), hovered(10.0)),
+            ScrollbarDamage::ThumbMoved {
+                old: thumb_at(10.0),
+                new: thumb_at(40.0),
+            }
+        );
+    }
+
+    #[test]
+    fn thumb_moved_while_hover_changes_is_full() {
+        let hovered = ScrollbarDamageState {
+            effectively_hovered: true,
+            ..state_with_thumb(40.0)
+        };
+        assert_eq!(
+            scrollbar_damage_decision(hovered, state_with_thumb(10.0)),
+            ScrollbarDamage::Full
+        );
+    }
+
+    #[test]
+    fn a_rendered_frame_without_a_rect_cannot_be_bounded() {
+        let missing = ScrollbarDamageState {
+            rendered: true,
+            effectively_hovered: false,
+            thumb: None,
+        };
+        assert_eq!(
+            scrollbar_damage_decision(missing, state_with_thumb(10.0)),
+            ScrollbarDamage::Full
+        );
+        assert_eq!(
+            scrollbar_damage_decision(state_with_thumb(10.0), missing),
+            ScrollbarDamage::Full
+        );
     }
 
     #[test]
     fn identical_thumb_no_damage() {
-        assert!(!scrollbar_damage_decision(
-            state_with_thumb(10.0),
-            state_with_thumb(10.0)
-        ));
+        assert_eq!(
+            scrollbar_damage_decision(state_with_thumb(10.0), state_with_thumb(10.0)),
+            ScrollbarDamage::Unchanged
+        );
     }
 
     #[test]
@@ -7049,7 +7162,10 @@ mod scrollbar_damage_decision_tests {
             effectively_hovered: false,
             thumb: Some(thumb_at(70.0)),
         };
-        assert!(!scrollbar_damage_decision(hidden_a, hidden_b));
+        assert_eq!(
+            scrollbar_damage_decision(hidden_a, hidden_b),
+            ScrollbarDamage::Unchanged
+        );
     }
 
     /// Run `handle_scrollbar` once in a fresh context and return the painted
@@ -7078,75 +7194,162 @@ mod scrollbar_damage_decision_tests {
     }
 
     #[test]
-    fn rendered_to_not_rendered_forces_damage() {
+    fn rendered_to_not_rendered_is_full() {
         // Scrolled to bottom: thumb was visible last frame, gone this frame.
-        assert!(scrollbar_damage_decision(
-            state(false, false),
-            state(true, false)
-        ));
+        assert_eq!(
+            scrollbar_damage_decision(state(false, false), state(true, false)),
+            ScrollbarDamage::Full
+        );
     }
 
     #[test]
-    fn not_rendered_to_rendered_forces_damage() {
+    fn not_rendered_to_rendered_is_full() {
         // Scrolled back into history: thumb appears this frame.
-        assert!(scrollbar_damage_decision(
-            state(true, false),
-            state(false, false)
-        ));
+        assert_eq!(
+            scrollbar_damage_decision(state(true, false), state(false, false)),
+            ScrollbarDamage::Full
+        );
     }
 
     #[test]
-    fn hover_enter_while_rendered_forces_damage() {
-        assert!(scrollbar_damage_decision(
-            state(true, true),
-            state(true, false)
-        ));
+    fn hover_enter_while_rendered_is_full() {
+        assert_eq!(
+            scrollbar_damage_decision(state(true, true), state(true, false)),
+            ScrollbarDamage::Full
+        );
     }
 
     #[test]
-    fn hover_leave_while_rendered_forces_damage() {
-        assert!(scrollbar_damage_decision(
-            state(true, false),
-            state(true, true)
-        ));
+    fn hover_leave_while_rendered_is_full() {
+        assert_eq!(
+            scrollbar_damage_decision(state(true, false), state(true, true)),
+            ScrollbarDamage::Full
+        );
     }
 
     #[test]
     fn steady_visible_unhovered_no_damage() {
-        assert!(!scrollbar_damage_decision(
-            state(true, false),
-            state(true, false)
-        ));
+        assert_eq!(
+            scrollbar_damage_decision(state(true, false), state(true, false)),
+            ScrollbarDamage::Unchanged
+        );
     }
 
     #[test]
     fn steady_visible_hovered_no_damage() {
-        assert!(!scrollbar_damage_decision(
-            state(true, true),
-            state(true, true)
-        ));
+        assert_eq!(
+            scrollbar_damage_decision(state(true, true), state(true, true)),
+            ScrollbarDamage::Unchanged
+        );
     }
 
     #[test]
     fn steady_hidden_no_damage() {
-        assert!(!scrollbar_damage_decision(
-            state(false, false),
-            state(false, false)
-        ));
+        assert_eq!(
+            scrollbar_damage_decision(state(false, false), state(false, false)),
+            ScrollbarDamage::Unchanged
+        );
     }
 
     #[test]
     fn hover_change_while_not_rendered_is_ignored() {
         // Not rendered both frames, "hover" bit differs -- irrelevant since
         // visibility governs when the thumb isn't rendered at all.
-        assert!(!scrollbar_damage_decision(
-            state(false, true),
-            state(false, false)
-        ));
-        assert!(!scrollbar_damage_decision(
-            state(false, false),
-            state(false, true)
-        ));
+        assert_eq!(
+            scrollbar_damage_decision(state(false, true), state(false, false)),
+            ScrollbarDamage::Unchanged
+        );
+        assert_eq!(
+            scrollbar_damage_decision(state(false, false), state(false, true)),
+            ScrollbarDamage::Unchanged
+        );
+    }
+
+    /// The rect conversion the pane uses, for a pane whose viewport starts at
+    /// the framebuffer's top-left corner and is 200 physical pixels tall.
+    fn convert(rect: egui::Rect) -> Option<PaneDamageRect> {
+        let terminal = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(100.0, 100.0));
+        rect_damage_relative_to_terminal(rect, terminal, 2.0, 0.0, 0.0, 200)
+    }
+
+    /// Whether `outer` covers every pixel of `inner`.
+    fn covers(outer: PaneDamageRect, inner: PaneDamageRect) -> bool {
+        outer.x <= inner.x
+            && outer.y <= inner.y
+            && outer.x + outer.width >= inner.x + inner.width
+            && outer.y + outer.height >= inner.y + inner.height
+    }
+
+    #[test]
+    fn a_thumb_move_into_an_unchanged_pane_damages_both_rects() {
+        let old = convert(thumb_at(10.0)).expect("the old thumb converts");
+        let new = convert(thumb_at(60.0)).expect("the new thumb converts");
+
+        let merged = merge_thumb_move_damage(
+            PaneFrameDamage::Unchanged,
+            thumb_at(10.0),
+            thumb_at(60.0),
+            convert,
+        );
+
+        // The old rect is there so the cells and background under the old
+        // thumb are redrawn, the new one so the thumb is painted.
+        assert_eq!(merged, PaneFrameDamage::Region(vec![old, new]));
+        assert!(covers(old, old) && !covers(old, new));
+    }
+
+    #[test]
+    fn a_thumb_move_keeps_the_rects_the_pane_already_had() {
+        let existing = PaneDamageRect {
+            x: 1,
+            y: 2,
+            width: 3,
+            height: 4,
+        };
+        let old = convert(thumb_at(10.0)).expect("the old thumb converts");
+        let new = convert(thumb_at(60.0)).expect("the new thumb converts");
+
+        let merged = merge_thumb_move_damage(
+            PaneFrameDamage::Region(vec![existing]),
+            thumb_at(10.0),
+            thumb_at(60.0),
+            convert,
+        );
+
+        assert_eq!(merged, PaneFrameDamage::Region(vec![existing, old, new]));
+    }
+
+    #[test]
+    fn a_thumb_move_with_an_unconvertible_rect_is_full() {
+        let degenerate = egui::Rect::from_min_max(egui::pos2(90.0, 10.0), egui::pos2(90.0, 10.0));
+
+        let old_bad = merge_thumb_move_damage(
+            PaneFrameDamage::Unchanged,
+            degenerate,
+            thumb_at(60.0),
+            convert,
+        );
+        let new_bad = merge_thumb_move_damage(
+            PaneFrameDamage::Unchanged,
+            thumb_at(10.0),
+            degenerate,
+            convert,
+        );
+
+        assert_eq!(old_bad, PaneFrameDamage::Full);
+        assert_eq!(new_bad, PaneFrameDamage::Full);
+    }
+
+    #[test]
+    fn a_thumb_move_never_narrows_a_full_pane() {
+        let merged = merge_thumb_move_damage(
+            PaneFrameDamage::Full,
+            thumb_at(10.0),
+            thumb_at(60.0),
+            convert,
+        );
+
+        assert_eq!(merged, PaneFrameDamage::Full);
     }
 }
 

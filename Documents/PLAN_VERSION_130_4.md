@@ -9132,7 +9132,8 @@ real bash and zsh at a prompt (needs the desktop).
   during output every frame that moves the thumb is a full present, which is what live output
   costs today, so no regression against `main`. Scope: report the union of the old and new thumb
   rects as a bounded region instead of `Full`. Verification: damage-decision unit test and the
-  pixel harness. Home: `FUTURE_PLANS.md` B.61.
+  pixel harness. Home: `FUTURE_PLANS.md` B.61; the thumb move itself was bounded in 215.C15, and
+  B.61 now holds the hover and visibility cases.
 - **215.C2 — Catalogue the new benchmark.** Surface: 215.1. `freminal-bench-table` (a skill) needs
   a row for `bench_scrolled_back_output`; skill edits are outside the lane. Home: the
   orchestrator, as for 201.C15.
@@ -9179,6 +9180,27 @@ real bash and zsh at a prompt (needs the desktop).
   from a replaced history lands on the bottom; 60 s run and `fuzz-replay` clean); the accessor
   lived in `cursor.rs`; two doc comments were inaccurate; no test pinned that a view held at the
   oldest row clears a selection as the text slides. Fixed in the round-C review commit.
+- **215.C12 — Held output moved a scrolled-back view (PR review, CodeRabbit).** Output held behind
+  a consent prompt or a partly applied file-transfer packet and applied later by the pump, a
+  consent's expiry or the program's end skipped the note and recompute, so the view moved by the
+  rows added and kept a stale offset after a held ED 3 or screen switch. Fixed in the PR-review
+  commit: `note_view_before_output` and `settle_view_after_output`, shared by
+  `handle_incoming_data` and `resume_keeping_view` (every resume path; the idle pump is unchanged).
+  Tests run each of the four resume paths with held lines, a held ED 3 and a held screen switch.
+- **215.C13 — Stale text in a view held at the oldest row (PR review, CodeRabbit, major).** At
+  capacity the offset stays at the maximum while eviction moves the window's rows; after the rows
+  had been rendered once, the snapshot cache (keyed on the offset) was reused and showed evicted
+  text. Fixed in the PR-review commit: `build_snapshot` drops the cache when the window's first
+  `RowNumber` moved (one compare at the live bottom). Test compares the held view with a fresh
+  emulator line by line.
+- **215.C14 — The eviction test for a queued scroll target never evicted (PR review, CodeRabbit).**
+  Rewritten in the PR-review commit to fill to capacity first and assert `row_base` advanced and
+  the named row is still retained and shown.
+- **215.C15 — The thumb move presented everything (PR review, CodeRabbit).** The comment claimed
+  no transform for a non-cell rect existed; `rect_damage_relative_to_terminal` does. Fixed in the
+  PR-review commit: `ScrollbarDamage::ThumbMoved` merges the old and new rects into the pane's
+  region, `Full` only when one does not convert. Hover and visibility stay `Full`
+  (`FUTURE_PLANS.md` B.61). The pixel harness was not run for it.
 
 ---
 

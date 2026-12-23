@@ -980,23 +980,22 @@ notification, or B.48. **Scope:** Small (the sanitiser, its tests and the notice
 
 ---
 
-### B.61 — Bound the Scrollbar Thumb's Damage
+### B.61 — Bound the Scrollbar's Hover and Visibility Damage
 
-**Severity: Low** | **Reference: Task 215 (cleanup entry 215.C1)**
+**Severity: Low** | **Reference: Task 215 (cleanup entries 215.C1, 215.C15)**
 
-While a view is scrolled back and output arrives, the view keeps its rows but the scrollback
-grows, so the scrollbar thumb moves on every snapshot. The thumb is painted on the egui painter,
-outside per-pane damage, and `scrollbar_damage_decision` (`freminal/src/gui/terminal/widget.rs`)
-answers a move with a full present, as it does a hover change. Live output at the bottom already
-costs a full present, so this is no regression; it is a present that could be a few pixels wide.
+A thumb that moves while shown (a scrolled-back view keeping its rows while output grows the
+scrollback) is bounded damage since Task 215: `scrollbar_damage_decision`
+(`freminal/src/gui/terminal/widget.rs`) returns `ThumbMoved`, and the old and new rects are merged
+into the pane's region through `rect_damage_relative_to_terminal`. The thumb appearing, vanishing
+or changing its hover alpha still forces a full present. Those are the pointer-exit and
+drag-release paths, where the full clear is what keeps a ghosted thumb from being left behind.
 
-**Approach:** report the union of the old and new thumb rects, in physical framebuffer pixels
-with the bottom-left origin the damage model uses, as a bounded region instead of `Full`. That
-needs a transform for a non-cell rect alongside `PaneDamageRect::from_cursor_cells`, and it must
-cover the hover-alpha and visibility cases too (`freminal-damage-model`: old and new extents, one
-region for clip, clear, draw and present). **Trigger:** a profile of a scrolled-back pane during
-output showing present cost, or the next damage-model task. **Scope:** Small (the decision, a rect
-transform, a damage-decision test and a pixel-harness check).
+**Approach:** bound those cases by the thumb's rect the same way, after a pixel-harness check
+(`gl-pixel`) that a scissored clear of only that rect leaves no ghost on pointer exit or drag
+release (`freminal-damage-model`: old and new extents, one region for clip, clear, draw and
+present). **Trigger:** a profile showing present cost on scrollbar hover, or the next damage-model
+task. **Scope:** Small (the decision, two damage tests and the pixel check).
 
 ---
 

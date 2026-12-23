@@ -5944,8 +5944,18 @@ skill.
 - **Nothing marks new output while scrolled back (R215.10).** The scrollbar is shown while scrolled
   back, and its thumb moves as the history grows. A held view during output produces no pane
   damage (the merge cache is keyed by the window's first `RowNumber` and row epochs carry over), so
-  the thumb, painted outside per-pane damage, forces its own full present when it moves. Bounding
-  that present is `FUTURE_PLANS.md` B.61.
+  the thumb, painted outside per-pane damage, adds its own damage when it moves: its old and new
+  rects, converted to framebuffer pixels as the gutter and progress-bar damage are, merged into the
+  pane's region (a full present only when a rect does not convert). The thumb appearing, vanishing
+  or changing hover alpha still presents everything (`FUTURE_PLANS.md` B.61).
+- **The emulator re-flattens a window that slid.** At capacity, a view held at the oldest row keeps
+  the same offset while eviction moves its rows; the snapshot cache, keyed on the offset, would
+  have reused the old text. `build_snapshot` also compares the window's first `RowNumber` with the
+  previous snapshot's and drops the cache when it moved (one compare at the live bottom).
+- **Held output keeps the view too.** Output held behind a consent prompt or a partly applied
+  file-transfer packet is applied later by the pump, a consent's expiry or the program's end; each
+  of those paths notes and restores the view exactly as `handle_incoming_data` does, through one
+  shared pair of helpers.
 
 ---
 
