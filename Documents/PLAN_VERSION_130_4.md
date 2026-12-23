@@ -1455,7 +1455,7 @@ Each is run as `cd /home/fred/GitHub/freminal-180 && nix develop . --command …
 | 180.0  | Bench baseline and bar-height measurement under both profiles                   | Done        |
 | 180.1  | Types: `TabGroupColor`, `TabGroupId`, `TabGroup`, `GroupCollapse`, `Tab::group` | Done        |
 | 180.2  | Group operations on `TabManager`, pure helpers, property tests                  | Done        |
-| 180.3  | Colour resolver and the every-theme contrast test                               | Not started |
+| 180.3  | Colour resolver and the every-theme contrast test                               | Done        |
 | 180.4  | `TabBarSample` samples membership and groups                                    | Not started |
 | 180.5  | `layout_tab_strip` over chips and tabs                                          | Not started |
 | 180.6  | Chips and colour lines drawn with today's tab shapes; collapsed chips           | Not started |
@@ -1595,6 +1595,20 @@ Each is run as `cd /home/fred/GitHub/freminal-180 && nix develop . --command …
       test names, so a theme added later cannot slip by.
     - `on_fill` against `fill` ≥ 4.5:1 for every theme and colour, or the best available is
       chosen and the test records the theme.
+  - **Done (2026-12-23).** `ThemePalette::tab_group_colors` returns `TabGroupColors { fill, on_fill }`.
+    `oklab_midpoint` lives in `colors/wide_gamut.rs` and is re-exported `pub(crate)`.
+  - The every-theme test is strict and passes for 27 themes × 8 colours: fill against surface is
+    at least 3:1, and text against fill at least 4.5:1.
+  - **The bright slot won** for Grey on 13 dark themes, whose `ansi[8]` sits too close to their
+    base. It also won for gruvbox-dark Red, gruvbox-light Green/Yellow/Cyan, solarized-light
+    Green/Yellow and xterm Blue.
+  - **The third rung (pushed toward black)** was needed only on light themes, where yellow,
+    green and cyan cannot reach 3:1 against a near-white surface:
+    - ayu-light: Green, Yellow, Blue, Cyan;
+    - catppuccin-latte: Green, Yellow, Magenta;
+    - everforest-light: Green, Yellow, Magenta, Cyan, Grey, Orange;
+    - rose-pine-dawn: Yellow, Cyan, Orange;
+    - solarized-light: Cyan.
 - **180.4 — Damage sampling.**
   - Scope: `freminal/src/gui/chrome_damage.rs`, and its `refill` callers in `window.rs`.
   - `TabBarSample` gains:

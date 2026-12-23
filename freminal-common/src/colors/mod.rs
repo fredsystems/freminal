@@ -23,6 +23,7 @@ pub use dynamic::{DynamicColorOverrides, DynamicColorSlot};
 pub use palette::{ColorPalette, PALETTE_SIZE, default_palette_rgb};
 pub use resolved::ResolvedColors;
 pub use spec::{ColorSpecError, parse_color_spec};
+pub(crate) use wide_gamut::oklab_midpoint;
 
 use crate::themes::ThemePalette;
 use std::fmt;

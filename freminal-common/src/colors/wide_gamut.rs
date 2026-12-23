@@ -571,11 +571,70 @@ fn finish(srgb: Vec3) -> Result<(u8, u8, u8), ColorSpecError> {
     Ok((channel(srgb[0])?, channel(srgb[1])?, channel(srgb[2])?))
 }
 
+/// The midpoint of two 8-bit sRGB colours, taken in `OKLab`.
+///
+/// Mixing in a perceptual space keeps the result's lightness and hue between
+/// the inputs, which a gamma-space average does not. The result is clamped
+/// into the sRGB gamut.
+pub fn oklab_midpoint(a: (u8, u8, u8), b: (u8, u8, u8)) -> (u8, u8, u8) {
+    let to_lab = |c: (u8, u8, u8)| {
+        srgb_to_oklab([
+            f64::from(c.0) / 255.0,
+            f64::from(c.1) / 255.0,
+            f64::from(c.2) / 255.0,
+        ])
+    };
+    let lab_a = to_lab(a);
+    let lab_b = to_lab(b);
+    let mid = [
+        f64::midpoint(lab_a[0], lab_b[0]),
+        f64::midpoint(lab_a[1], lab_b[1]),
+        f64::midpoint(lab_a[2], lab_b[2]),
+    ];
+    let srgb = oklab_to_srgb(mid);
+    // Clamped to [0, 255] first, so the conversion cannot fail; the fallback
+    // only exists to keep this function total.
+    let channel = |v: f64| -> u8 {
+        (v.clamp(0.0, 1.0) * 255.0)
+            .round()
+            .approx_as_by::<u8, RoundToNearest>()
+            .unwrap_or(0)
+    };
+    (channel(srgb[0]), channel(srgb[1]), channel(srgb[2]))
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::spec::parse_color_spec;
     use super::*;
     use proptest::prelude::*;
+
+    #[test]
+    fn oklab_midpoint_of_a_colour_with_itself_is_that_colour() {
+        for c in [(0, 0, 0), (255, 255, 255), (200, 40, 90), (12, 200, 130)] {
+            assert_eq!(oklab_midpoint(c, c), c);
+        }
+    }
+
+    #[test]
+    fn oklab_midpoint_lies_between_the_inputs() {
+        let mid = oklab_midpoint((0, 0, 0), (255, 255, 255));
+        assert!(mid.0 > 0 && mid.0 < 255, "{mid:?}");
+        assert_eq!(mid.0, mid.1);
+        assert_eq!(mid.1, mid.2);
+        // OKLab lightness 0.5 is darker than the gamma-space average of 127.
+        assert!((95..=103).contains(&mid.0), "{mid:?}");
+
+        let red_yellow = oklab_midpoint((255, 0, 0), (255, 255, 0));
+        assert!(red_yellow.1 > 0 && red_yellow.1 < 255, "{red_yellow:?}");
+    }
+
+    #[test]
+    fn oklab_midpoint_is_symmetric() {
+        let a = (200, 30, 40);
+        let b = (20, 180, 220);
+        assert_eq!(oklab_midpoint(a, b), oklab_midpoint(b, a));
+    }
 
     fn rgb(spec: &str) -> Result<(u8, u8, u8), ColorSpecError> {
         parse_color_spec(spec)
