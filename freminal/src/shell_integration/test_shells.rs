@@ -152,6 +152,19 @@ impl HostStartup<'_> {
     }
 }
 
+/// Bash code that undoes what a host's system bashrc may leave behind in an
+/// interactive non-login bash (prompt hooks, `PS0`, DEBUG, ERR and RETURN traps,
+/// shell options, aliases), for an rcfile to run before the integration is
+/// sourced.  `shopt -u extdebug` also turns `functrace` off; a readonly variable
+/// cannot be reset, and a failing reset shows in the shell's merged stderr.
+pub(super) const BASH_STATE_RESET: &str = "\
+unset PROMPT_COMMAND PS0
+trap - DEBUG ERR RETURN
+set +o nounset +o errexit +o functrace +o errtrace +o posix
+shopt -u extdebug
+unalias -a
+";
+
 /// What a nix-darwin `/etc/bashrc` (through `set-environment`) does to a
 /// shell: replaces `PATH` with one that holds none of the test's fixtures.
 pub(super) const fn path_reset_snippet(shell: TestShell) -> &'static str {

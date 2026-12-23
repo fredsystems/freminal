@@ -15,8 +15,8 @@
 //!
 //! The scripts are NOT meant to be sourced by users — they are loaded
 //! automatically when Freminal spawns a child shell via shell-specific
-//! injection (bash: `--posix` + `ENV`; zsh: `ZDOTDIR`; fish:
-//! `XDG_DATA_DIRS`).  See
+//! injection (bash: `--posix --login` + `ENV` for a login shell, `--rcfile`
+//! otherwise; zsh: `ZDOTDIR`; fish: `XDG_DATA_DIRS`).  See
 //! `freminal-terminal-emulator/src/io/pty.rs::run_terminal` and
 //! `Documents/DESIGN_DECISIONS.md` for the rationale.
 //!
@@ -34,9 +34,9 @@ use std::path::Path;
 /// (e.g. payload format, marker semantics) so downstream tooling can
 /// detect mismatched on-disk copies.
 #[cfg(test)]
-const FREMINAL_SHELL_INTEGRATION_VERSION: u32 = 6;
+const FREMINAL_SHELL_INTEGRATION_VERSION: u32 = 7;
 
-/// The bundled bash init script (loaded via `ENV=`).
+/// The bundled bash init script (loaded via `ENV=` or `--rcfile`).
 pub const FREMINAL_BASH_INIT: &str =
     include_str!("../../shell-integration/bash/freminal-init.bash");
 /// The bundled zsh `.zshenv` (loaded via `ZDOTDIR=`).
@@ -145,6 +145,10 @@ pub fn sync_to_disk(dir: &Path) -> InstallResult {
 #[cfg(test)]
 #[cfg(unix)]
 mod marker_tests;
+
+#[cfg(test)]
+#[cfg(unix)]
+mod startup_tests;
 
 #[cfg(test)]
 #[cfg(unix)]

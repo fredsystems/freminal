@@ -1,13 +1,19 @@
-# freminal-shell-integration v6
+# freminal-shell-integration v7
 # shellcheck shell=bash
 #
 # Freminal bash integration — loaded automatically when Freminal spawns bash.
 #
-# Freminal launches bash with `--posix` and `ENV=<this file>` so this script
-# is sourced unconditionally regardless of how the user normally invokes
-# bash.  See `freminal-terminal-emulator/src/io/pty.rs::run_terminal` for
-# the spawn site and Documents/DESIGN_DECISIONS.md ("Shell Integration
-# Architecture") for the rationale.
+# Freminal starts bash in one of two ways, so that this script is read
+# regardless of how the user normally invokes bash:
+#   - a login bash (the default program on Unix): `bash --posix --login` with
+#     `ENV=<this file>`.  An interactive bash in POSIX mode reads only $ENV and
+#     none of its own startup files, so this script reads them itself (Step 2).
+#   - a non-login bash (an explicitly configured shell, or any bash on
+#     Windows): `bash --rcfile <this file>`.  Bash has already read its own
+#     compiled-in system bashrc, if it has one; this script reads ~/.bashrc.
+# See `freminal-terminal-emulator/src/io/pty.rs::run_terminal` for the spawn
+# site and Documents/DESIGN_DECISIONS.md ("Shell Integration Architecture")
+# for the rationale.
 #
 # Emits OSC 133 (FinalTerm/FTCS) prompt + command markers and OSC 7 cwd
 # updates so Freminal can render command blocks, exit-status gutters, and
@@ -20,12 +26,73 @@
 # `[shell_integration] set_term_program = false` in ~/.config/freminal/config.toml.
 
 # Step 1: cancel POSIX mode so the user's interactive features (history
-# expansion, aliases, etc.) work normally.  Freminal launched bash with
+# expansion, aliases, etc.) work normally.  A login bash is launched with
 # --posix only so it would honour $ENV; we don't actually want POSIX
-# semantics for the user's shell session.
+# semantics for the user's shell session.  (A non-login bash started with
+# --rcfile is not in POSIX mode and this is a no-op for it.)
 set +o posix
 
-# Guard: only run under Freminal.  Freminal sets TERM_PROGRAM=freminal at
+# Give $ENV back.  Freminal points ENV at this file only so a login bash in
+# POSIX mode reads it.  Left exported, every interactive `sh` or `bash --posix`
+# started in the session would read it too and run this integration again, and
+# the user's own ENV would be lost.  Freminal keeps the user's value in
+# __FREMINAL_BASH_ENV (set, possibly empty, when the user had an ENV) and asks
+# for the restore with __FREMINAL_BASH_RESTORE_ENV=1; neither sentinel is
+# left behind for the children.
+if [ "${__FREMINAL_BASH_RESTORE_ENV-}" = "1" ]; then
+	if [ -n "${__FREMINAL_BASH_ENV+x}" ]; then
+		export ENV="${__FREMINAL_BASH_ENV}"
+	else
+		unset ENV
+	fi
+	unset __FREMINAL_BASH_ENV __FREMINAL_BASH_RESTORE_ENV
+fi
+
+# Step 2: read the startup files bash itself would read for this kind of
+# shell (bash's own startup, shell.c `execute_profile_file` and
+# `execute_bashrc_file`).  This is the shell's own startup, not part of the
+# integration, so it runs whenever this script is the shell's startup file,
+# before the TERM_PROGRAM guard below: a pane whose environment replaces
+# TERM_PROGRAM still gets the injected launch, and without this step a
+# POSIX-mode login bash would read no startup file at all.
+#   - login shell: the system profile, then the first of ~/.bash_profile,
+#     ~/.bash_login and ~/.profile that exists
+#   - interactive non-login: ~/.bashrc (the system bashrc, a compile-time
+#     setting that differs between distributions, was read by bash itself
+#     before this script, so it is not read here)
+# "Exists" is bash's rule, which is that the open did not fail with "no such
+# file": an unreadable file or a directory still ends the search, and bash
+# prints an error for it (`.` below prints the same one), while a dangling
+# symlink does not end it.  One known difference: when a directory on the path
+# cannot be searched, `-e` is false and the search goes on, whereas bash's open
+# fails with a permission error and stops.
+#
+# Errors are not silenced: bash shows startup-file errors and prompts, and after
+# `set +o posix` a failing `.` does not abort this script, so our hook install
+# is not at risk.  A login shell's logout files are run by bash itself at exit.
+if shopt -q login_shell; then
+	__freminal_startup_file=/etc/profile
+	if [ -e "${__freminal_startup_file}" ]; then
+		# shellcheck disable=SC1090
+		. "${__freminal_startup_file}"
+	fi
+	for __freminal_startup_file in "$HOME/.bash_profile" "$HOME/.bash_login" "$HOME/.profile"; do
+		if [ -e "${__freminal_startup_file}" ]; then
+			# shellcheck disable=SC1090
+			. "${__freminal_startup_file}"
+			break
+		fi
+	done
+	unset __freminal_startup_file
+else
+	if [ -e "$HOME/.bashrc" ]; then
+		# shellcheck disable=SC1091
+		. "$HOME/.bashrc"
+	fi
+fi
+
+# Guard: only install the integration under Freminal (the startup files above
+# are the shell's own and are read either way).  Freminal sets TERM_PROGRAM=freminal at
 # spawn (when [shell_integration] set_term_program = true, which is the
 # default).  If this script is ever sourced under a different terminal
 # (ghostty, wezterm, kitty, iTerm, etc.) — for example because a user
@@ -50,29 +117,6 @@ if [ "${TERM_PROGRAM:-}" != "freminal" ]; then
 	# || branch is reachable.
 	# shellcheck disable=SC2317
 	return 0 2>/dev/null || exit 0
-fi
-
-# Step 2: chain to the user's normal bash startup.  We mimic bash's own
-# precedence:
-#   - login shell: ~/.bash_profile, then ~/.bash_login, then ~/.profile
-#   - interactive non-login: ~/.bashrc
-# Errors are silenced so a broken rc file does not abort our hook install.
-if shopt -q login_shell; then
-	if [ -f "$HOME/.bash_profile" ]; then
-		# shellcheck disable=SC1091
-		. "$HOME/.bash_profile" 2>/dev/null
-	elif [ -f "$HOME/.bash_login" ]; then
-		# shellcheck disable=SC1091
-		. "$HOME/.bash_login" 2>/dev/null
-	elif [ -f "$HOME/.profile" ]; then
-		# shellcheck disable=SC1091
-		. "$HOME/.profile" 2>/dev/null
-	fi
-else
-	if [ -f "$HOME/.bashrc" ]; then
-		# shellcheck disable=SC1091
-		. "$HOME/.bashrc" 2>/dev/null
-	fi
 fi
 
 # Guard: only install hooks once per shell session, even if this file is

@@ -1,4 +1,4 @@
-# freminal-shell-integration v6
+# freminal-shell-integration v7
 #
 # Freminal zsh `.zshenv` — loaded automatically when Freminal spawns zsh.
 #

@@ -5420,6 +5420,12 @@ after verification, no commit.
 
 - **219.1** — `BashLaunch` picks login for the Unix default program, otherwise `--rcfile`;
   `BashLogin` keeps the user's (or the pane's) `ENV` in the sentinel; Windows-separator review fix.
+- **219.2** — the script restores `ENV`, reads the system profile and the first personal login
+  file (login) or `~/.bashrc` (non-login) by bash's open rule, unsilenced, before the
+  `TERM_PROGRAM` guard (219.C3); v7; `startup_tests.rs` (11 tests, each but the non-login
+  matrix failing on the old script). Lead decision: the `-e` test differs from bash's open only
+  when a directory on the path cannot be searched (bash stops with an error, the script goes
+  on); recorded in the script's comment.
 
 #### 219 — Cleanup entries
 
@@ -5432,6 +5438,13 @@ after verification, no commit.
   The layout's per-pane `env` is applied after injection, so its `ENV` replaces the script's;
   `bash --posix` then reads only that file. *Fix:* 219.1 keeps the pane value in the sentinel.
   *Verification:* the pane-env test in 219.1. *Scheduled:* this task.
+- **219.C3 — A pane `TERM_PROGRAM` override skips every startup file (product).** *Surface:*
+  review of 219.2. The script's `TERM_PROGRAM` guard came before the startup-file step, and a
+  pane `env` is applied after `TERM_PROGRAM`, so an injected bash whose pane renames
+  `TERM_PROGRAM` read no startup file at all (a login bash in POSIX mode reads only `$ENV`).
+  *Fix:* the startup files are read before the guard, which now gates only the integration.
+  *Verification:* a login and a non-login test with another `TERM_PROGRAM`. *Scheduled:* this
+  task (219.2 review round).
 
 ---
 
