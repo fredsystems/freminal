@@ -12,9 +12,12 @@ use std::{
     io::{self, BufRead, BufReader, Read, Write},
     path::{Path, PathBuf},
     process::ExitStatus,
-    sync::mpsc::{self, RecvTimeoutError},
+    sync::{
+        mpsc::{self, RecvTimeoutError},
+        Arc, Mutex, MutexGuard, PoisonError,
+    },
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use color_eyre::{
@@ -316,8 +319,16 @@ pub(super) struct CapturedRun {
 ///
 /// libFuzzer's own `-timeout` is enforced by a watchdog inside the process, so
 /// a process that hangs where it cannot fire (or one that is stopped) would
-/// otherwise hold the caller forever. A watchdog thread kills the process once
-/// `limit` has passed and the run reports it in [`CapturedRun::killed_after`].
+/// otherwise hold the caller forever. The output is read on its own thread
+/// and this function waits for it for at most `limit`; past that the process
+/// is killed and the run reports it in [`CapturedRun::killed_after`].
+///
+/// Only the process itself is killed, not anything it started, and EOF on the
+/// output pipe needs every holder of the write end to close it. So after the
+/// kill the reader gets [`READER_GRACE`] to reach EOF, and if a grandchild
+/// still holds the pipe the run returns with the output read so far and the
+/// reader thread left detached. That thread ends when the last writer closes
+/// the pipe; there is at most one per timed-out run.
 pub(super) fn run_captured(
     sandbox: Sandbox,
     binary: &Path,
@@ -335,31 +346,41 @@ pub(super) fn run_captured(
         .split_first()
         .ok_or_else(|| eyre!("empty fuzz command line"))?;
     tracing::info!("running command: {cmdline:?}");
-    let reader = fuzz_expression(program, rest, None, &[])
-        .stderr_to_stdout()
-        .unchecked()
-        .reader()
-        .wrap_err("failed to spawn the fuzz process")?;
-    let (finished, finished_signal) = mpsc::channel::<()>();
-    let process = &reader;
-    let (read, killed_after) = thread::scope(|scope| {
-        let watchdog = scope.spawn(move || match finished_signal.recv_timeout(limit) {
-            Err(RecvTimeoutError::Timeout) => {
-                if let Err(err) = process.kill() {
-                    tracing::warn!("could not kill the overrunning process: {err}");
-                }
-                Some(limit)
-            }
-            Ok(()) | Err(RecvTimeoutError::Disconnected) => None,
-        });
-        let read = read_tail(&reader, keep);
-        // Dropping the sender wakes the watchdog without it killing anything.
-        drop(finished);
-        (read, watchdog.join().unwrap_or(None))
-    });
-    let tail = read?;
-    let status = finished_status(&reader)?;
-    let (output, dropped) = tail.finish();
+    let reader = Arc::new(
+        fuzz_expression(program, rest, None, &[])
+            .stderr_to_stdout()
+            .unchecked()
+            .reader()
+            .wrap_err("failed to spawn the fuzz process")?,
+    );
+    let tail = Arc::new(Mutex::new(TailBuffer::new(keep)));
+    let reading = spawn_tail_reader(&reader, &tail)?;
+
+    let mut killed_after = None;
+    let mut read = reading.recv_timeout(limit);
+    if matches!(read, Err(RecvTimeoutError::Timeout)) {
+        killed_after = Some(limit);
+        if let Err(err) = reader.kill() {
+            tracing::warn!("could not kill the overrunning process: {err}");
+        }
+        read = reading.recv_timeout(READER_GRACE);
+        if matches!(read, Err(RecvTimeoutError::Timeout)) {
+            tracing::warn!(
+                "the output pipe is still open after the process was killed (something it \
+                 started holds it); keeping the output read so far"
+            );
+            read = Ok(Ok(()));
+        }
+    }
+    match read {
+        Ok(Ok(())) => {}
+        Ok(Err(err)) => return Err(err).wrap_err("failed to read the fuzz process output"),
+        Err(_) => return Err(eyre!("the fuzz output reader ended without a result")),
+    }
+
+    let status = exit_status_within(&reader, READER_GRACE)?;
+    let taken = std::mem::replace(&mut *lock_ignoring_poison(&tail), TailBuffer::new(keep));
+    let (output, dropped) = taken.finish();
     Ok(CapturedRun {
         status,
         output,
@@ -368,17 +389,76 @@ pub(super) fn run_captured(
     })
 }
 
-/// Read `source` to its end, keeping the last `keep` bytes.
-fn read_tail(mut source: &duct::ReaderHandle, keep: usize) -> Result<TailBuffer> {
-    let mut tail = TailBuffer::new(keep);
+/// How long [`run_captured`] waits, after killing an overrunning process, for
+/// its output to reach EOF and for its exit to be reported.
+const READER_GRACE: Duration = Duration::from_secs(1);
+
+/// How often [`exit_status_within`] looks again for an exit.
+const STATUS_POLL: Duration = Duration::from_millis(10);
+
+/// Lock `mutex`, taking the data even if a panic poisoned it: the tail is only
+/// ever appended to, so it is valid whatever the panicking thread was doing.
+fn lock_ignoring_poison<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Start a thread that reads `reader` to EOF into `tail`.
+///
+/// The result is sent when the read ends. The thread owns its own handles, so
+/// it may outlive the caller (see [`run_captured`]).
+fn spawn_tail_reader(
+    reader: &Arc<duct::ReaderHandle>,
+    tail: &Arc<Mutex<TailBuffer>>,
+) -> Result<mpsc::Receiver<io::Result<()>>> {
+    let (done, reading) = mpsc::channel();
+    let reader = Arc::clone(reader);
+    let tail = Arc::clone(tail);
+    thread::Builder::new()
+        .name("fuzz-output".to_owned())
+        .spawn(move || {
+            // The caller may have stopped listening; there is nobody to tell.
+            let _ = done.send(read_tail(&reader, &tail));
+        })
+        .wrap_err("failed to start the fuzz output reader")?;
+    Ok(reading)
+}
+
+/// Read `source` to its end into `tail`.
+fn read_tail(mut source: &duct::ReaderHandle, tail: &Mutex<TailBuffer>) -> io::Result<()> {
     let mut chunk = [0_u8; 8192];
     loop {
         match source.read(&mut chunk) {
-            Ok(0) => return Ok(tail),
-            Ok(read) => tail.push(chunk.get(..read).unwrap_or_default()),
+            Ok(0) => return Ok(()),
+            Ok(read) => lock_ignoring_poison(tail).push(chunk.get(..read).unwrap_or_default()),
             Err(err) if err.kind() == io::ErrorKind::Interrupted => {}
-            Err(err) => return Err(err).wrap_err("failed to read the fuzz process output"),
+            Err(err) => return Err(err),
         }
+    }
+}
+
+/// The exit status of the process behind `reader`, waiting up to `grace` for
+/// it to be reported.
+///
+/// Only the process is asked, never its output pipe, so this does not depend on
+/// the pipe having reached EOF. A process that was just killed may take a
+/// moment to be reaped, which is why this polls. When the output did reach EOF
+/// the status is already there: duct's read that returns EOF waits for the
+/// process first, so a process that closed its output and exits later is waited
+/// for by that read (bounded by the caller's `limit`), not by this grace.
+fn exit_status_within(reader: &duct::ReaderHandle, grace: Duration) -> Result<ExitStatus> {
+    let deadline = Instant::now() + grace;
+    loop {
+        if let Some(output) = reader
+            .try_wait()
+            .wrap_err("failed to wait for the fuzz process")?
+        {
+            return Ok(output.status);
+        }
+        ensure!(
+            Instant::now() < deadline,
+            "the fuzz process did not exit after it was killed"
+        );
+        thread::sleep(STATUS_POLL);
     }
 }
 
@@ -797,6 +877,64 @@ mod tests {
         let env_text = String::from_utf8_lossy(&env.output).into_owned();
         assert!(env_text.contains("exitcode=77|"), "{env_text}");
         assert!(env_text.trim_end().ends_with("|unset"), "{env_text}");
+    }
+
+    /// A process whose grandchild holds the output pipe does not hold the
+    /// caller: the run returns shortly after the limit (the kill, then the
+    /// grace for EOF that never comes), marked killed, with what was written.
+    #[cfg(unix)]
+    #[test]
+    fn run_captured_returns_while_a_grandchild_holds_the_pipe() {
+        let started = std::time::Instant::now();
+        let run = run_captured(
+            Sandbox::None,
+            Path::new("/bin/sh"),
+            &os(&["-c", "echo started; sleep 30 & exec sleep 30"]),
+            1024,
+            Duration::from_secs(1),
+        )
+        .unwrap();
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "{:?}",
+            started.elapsed()
+        );
+        assert_eq!(run.killed_after, Some(Duration::from_secs(1)));
+        assert_eq!(terminating_signal(run.status), Some(9));
+        assert!(String::from_utf8_lossy(&run.output).contains("started"));
+    }
+
+    /// A process that closes its output and exits later is waited for up to
+    /// the limit, not judged by how long it takes after EOF; past the limit it
+    /// is killed. `exec >&-` closes stdout and stderr, `sleep` outlives them.
+    #[cfg(unix)]
+    #[test]
+    fn run_captured_waits_for_a_process_that_closed_its_output() {
+        let script = "echo started; exec >&- 2>&-; sleep 2; exit 3";
+        let waited = run_captured(
+            Sandbox::None,
+            Path::new("/bin/sh"),
+            &os(&["-c", script]),
+            1024,
+            Duration::from_secs(10),
+        )
+        .unwrap();
+        assert_eq!(waited.status.code(), Some(3));
+        assert_eq!(waited.killed_after, None);
+        assert!(String::from_utf8_lossy(&waited.output).contains("started"));
+
+        let started = std::time::Instant::now();
+        let cut = run_captured(
+            Sandbox::None,
+            Path::new("/bin/sh"),
+            &os(&["-c", script]),
+            1024,
+            Duration::from_secs(1),
+        )
+        .unwrap();
+        assert!(started.elapsed() < Duration::from_secs(10));
+        assert_eq!(cut.killed_after, Some(Duration::from_secs(1)));
+        assert_eq!(terminating_signal(cut.status), Some(9));
     }
 
     /// A process that does not exit is killed at the wall-clock limit, and what

@@ -472,8 +472,13 @@ jobs:
           # body and the reports of earlier runs all do), while the text also
           # quotes fuzzed output, which can contain a name inside a longer line.
           # Only names of the shape xtask accepts count; the rest are neither
-          # new nor reported.
-          valid_re='^[a-z0-9_]{1,64}/(crash|oom|timeout|leak|slow-unit)-[A-Za-z0-9_-]{1,128}$'
+          # new nor reported. The suffix bounds make the whole name at most 128
+          # bytes with at least one character after the kind prefix, as xtask
+          # requires (a unit test compares the two). The target part is any
+          # directory name; xtask also requires it to be a fuzz target, and the
+          # names come from the target directories. Keep the pattern in the
+          # subset shared by grep -E and Rust regex.
+          valid_re='^[a-z0-9_]{1,64}/(crash-[A-Za-z0-9_-]{1,122}|oom-[A-Za-z0-9_-]{1,124}|timeout-[A-Za-z0-9_-]{1,120}|leak-[A-Za-z0-9_-]{1,123}|slow-unit-[A-Za-z0-9_-]{1,118})$'
 
           # Written whole, so a failure above never leaves a partial list.
           partial="${new}.partial"
@@ -693,7 +698,7 @@ jobs:
           # counted as new: an invalid line is never listed, so counting it
           # would post a comment every night. xtask still gets every unknown
           # line and counts the invalid ones in its left-out line.
-          valid_re='^[a-z0-9_]{1,64}/(crash|oom|timeout|leak|slow-unit)-[A-Za-z0-9_-]{1,128}$'
+          valid_re='^[a-z0-9_]{1,64}/(crash-[A-Za-z0-9_-]{1,122}|oom-[A-Za-z0-9_-]{1,124}|timeout-[A-Za-z0-9_-]{1,120}|leak-[A-Za-z0-9_-]{1,123}|slow-unit-[A-Za-z0-9_-]{1,118})$'
 
           new="${RUNNER_TEMP}/findings-new-sync.txt"
           : > "${new}"

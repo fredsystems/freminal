@@ -714,25 +714,6 @@ verified by the existing confinement tests, the `bench_region_scroll_declrmm` gr
 callgrind modes `su_m`, `sd_m`, `il_m`, `dl_m` and `lf_full_mi`, the line feed with the cursor
 inside the margins; `lf_full_m` starts outside them, does not scroll, and is only a control).
 
-### B.43 — Fuzz Replay Watchdog Kills the Whole Process Tree
-
-**Severity: Low** | **Reference: Task 217 (cleanup entry 217.C1)**
-
-`cargo xtask fuzz-triage` replays each finding through `run_captured`
-(`xtask/src/fuzz/exit.rs`), whose watchdog kills the replay process after 60 s. It kills that
-process only, and the tail reader waits for end-of-file on the output pipe, so a child process
-that outlived the replay and kept the pipe open would hold the nightly's replay step until its
-15-minute timeout. The steps after it still run (`always()`), so the issue is still synced. No
-fuzz target starts a process today, which is why this is not reachable now.
-
-**Approach:** start the replay in its own process group and kill the group at the limit, and stop
-reading at the limit rather than at end-of-file; keep Ctrl-C working for interactive local runs
-(forward the interrupt to the group). **Trigger:** a fuzz target or code under fuzzing that
-starts a process, or a replay step seen running into its timeout. **Scope:** Small (`run_captured`
-and a test with a stub that leaves a background child holding the pipe).
-
----
-
 ### B.41 — Take Runs of Plain Body Bytes in APC and DCS Strings
 
 **Severity: Low** | **Reference: Task 196 (cleanup entry 196.C1)**

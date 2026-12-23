@@ -180,7 +180,7 @@ Short aliases exist: `fz`, `fs`, `fr`, `ftr`, `fib`, `fcm`, `fl`, `fau`.
 | `--on-crash keep-going`  | Fork mode (`-fork=<jobs>`, ignoring crashes, OOMs and timeouts): collects every finding as an artifact and keeps failed fork jobs' logs (see [Fork-job logs](#fork-job-logs)). `--jobs N` sets the workers; stop mode ignores it.                                                                      |
 | `fuzz-smoke`             | Builds and fuzzes every target briefly in stop mode, prints a summary table, exits non-zero if any target failed.                                                                                                                                                                                      |
 | `fuzz-replay`            | Lints and tests this crate, then runs every file in `seeds/<t>` and `regressions/<t>` once through its target, naming any file that fails. The CI gate.                                                                                                                                                |
-| `fuzz-triage --names F`  | Replays the `<t>/<name>` findings listed in `F` once each, unforked, and writes `<artifacts>/<t>/replay/<name>.log` and a markdown report `<name>.md`. `--first G` replays those listed in `G` first. The nightly run uses it.                                                                         |
+| `fuzz-triage --names F`  | Replays the `<t>/<name>` findings listed in `F` once each, unforked. Writes a report `<artifacts>/<t>/replay/<name>.md` for every listed finding and a log `<name>.log` only for those replayed. `--first G` replays those in `G` first. The nightly run uses it.                                      |
 | `fuzz-issue-body`        | Prints the nightly issue body (`--part body`) or run-summary details (`--part details`) from the findings lists and the reports above, in at most `--max-bytes` (60000) bytes. Alias `fib`.                                                                                                            |
 | `fuzz-cmin <t>`          | libFuzzer merge: rewrites `<corpus-root>/<t>` as a minimal corpus with the same coverage.                                                                                                                                                                                                              |
 | `fuzz-cmin --all`        | The same for every target; targets with no working corpus are skipped.                                                                                                                                                                                                                                 |
@@ -434,8 +434,10 @@ variable yourself, so a panic prints a backtrace. It never gets `GH_TOKEN`,
 
 `cargo xtask fuzz-triage --names <file>` replays each finding listed in the file
 (`<t>/<name>` per line, names as found in `<artifacts>/<t>/`) once, unforked,
-with the same limits as `fuzz-replay`, and writes `<artifacts>/<t>/replay/<name>.log`
-(the output, last 1 MiB) and `<name>.md`, a short report: whether the replay
+with the same limits as `fuzz-replay`, and writes `<artifacts>/<t>/replay/<name>.md`
+for every listed finding, a short report, and `<name>.log` (the output, last
+1 MiB) only for a finding it replayed (a stale log of an earlier run is removed
+for the others). The report says whether the replay
 reproduced the finding, did not reproduce it, failed, or was not run, followed
 by the panic and backtrace (or libFuzzer's error report). **"Did not reproduce"**
 means the input ran cleanly when replayed on its own, so the cause is not in
@@ -472,9 +474,13 @@ prints nothing).
    `fuzz/artifacts/<t>/` (or `$FREMINAL_FUZZ_ARTIFACTS_DIR/<t>/`) as
    `crash-*`, `oom-*` or `timeout-*`. For nightly findings, download the
    `fuzz-nightly-findings` artifact from the workflow run. Next to each input it
-   holds `replay/<name>.md` and `.log` (the replay's report and output) and, when
-   one was kept, `worker-logs/<name>.log` (the fork job's output); see
-   [Fork-job logs](#fork-job-logs).
+   holds `replay/<name>.md` (the report; there is one for every listed finding)
+   and, when it was replayed, `replay/<name>.log` (the replay's output; absent
+   for a slow unit, a finding past the replay limits, a target that did not
+   build, a missing artifact file and a replay that could not be started). It
+   also holds `worker-logs/<name>.log` (the fork job's output) when one was
+   kept; at most 64 are kept per target per run, and only on Linux, so it can be
+   absent; see [Fork-job logs](#fork-job-logs).
 2. **Reproduce** by running the built binary on the file. Replace
    `<host-triple>` with the output of `rustc -vV | sed -n 's/^host: //p'`
    (for example `x86_64-unknown-linux-gnu`):
@@ -604,7 +610,9 @@ After the fuzzing, a `Find new findings` step (only `gh`, `jq` and `grep`; best
 effort) lists the findings the issue has not been told about, and a
 `Replay findings` step runs `fuzz-triage` over the run's findings (no secrets in
 its environment) with those first, so the artifact carries each finding's
-replay report and fork-job log. The issue body is rendered by
+replay report and, where there is one, its replay log and fork-job log (a
+finding that was not replayed has a report but no replay log, and the worker
+keeps at most 64 fork-job logs per target). The issue body is rendered by
 `cargo xtask fuzz-issue-body` under a hard 60,000-byte cap and quotes the
 reports of the new findings; the rest are counted and left to the artifact. The
 sync step computes the new findings itself rather than reuse the early list, so

@@ -5629,8 +5629,8 @@ stop after verification, no commit (the task lead commits), no next subtask.
 - **217.C1 — The replay watchdog kills only the replay process (xtask).** *Surface:* review
   round B. A child process that outlived the replay and held the output pipe would keep the
   replay step running until its 15-minute timeout (the later steps still run). *Impact:* none
-  today: no fuzz target starts a process. *Approach, verification:* see `FUTURE_PLANS.md` B.43.
-  *Scheduled:* `FUTURE_PLANS.md` B.43, triggered by the first fuzzed code that starts a process.
+  today: no fuzz target starts a process. *Status:* first scheduled to `FUTURE_PLANS.md` B.43;
+  the PR review raised it again and it is fixed as 217.C7, so B.43 is withdrawn.
 - **196.C2 (from Task 196): fixed in 217.6.** Since Task 196 the `ansi_parser` target runs the
   bulk parser and the per-byte reference on every input, at about 420 to 470 inputs/s against
   about 1,150 before (Task 196's figures), and its "Plateaued" entry in `fuzz/nightly-plan.txt`
@@ -5662,6 +5662,29 @@ stop after verification, no commit (the task lead commits), no next subtask.
   fragment were built with `Path::join(..).display()`. They name files inside the uploaded
   artifact, so they now use `/` on every platform. *Verification:* the Windows CI job.
   *Status:* fixed in the commit that records this entry.
+- **217.C5 — The workflow's name check and `fuzz-triage` disagreed (workflow, xtask; PR #700
+  review).** *Cause:* the workflow's `valid_re` capped only the part after the kind prefix at
+  128 characters, while `fuzz-triage` caps the whole name at 128 and accepted a bare prefix. A
+  name the workflow counted as new but `fuzz-triage` dropped was never listed, so never deduped,
+  and was reported again every night. *Fix:* `fuzz-triage` rejects a bare kind prefix (libFuzzer
+  always appends a hash), and the workflow bounds each kind's suffix so the whole name is at most
+  128 characters. *Verification:* a test reads both `valid_re` lines from the workflow, checks
+  they are identical and agree with the list parser at every boundary; it fails on the old
+  pattern. *Status:* fixed in the commit that records this entry.
+- **217.C6 — The README implied every finding has both logs (docs; PR #700 review).** *Fix:*
+  the command table, the triage steps and the nightly section say that every listed finding gets
+  a report but only replayed ones (at most 50 within 300 s, slow units never) get a replay log,
+  and that at most 64 fork-job logs are kept per target per run, on Linux only. *Status:* fixed
+  in the commit that records this entry.
+- **217.C7 — A replay could outlast its watchdog (xtask; PR #700 review; was 217.C1).** *Cause:*
+  the watchdog killed only the replay process and the reader waited for end-of-file, so a
+  grandchild holding the output pipe kept the step waiting. *Fix:* `run_captured` stops waiting
+  at the limit: it kills the child, gives the reader a short grace to reach end-of-file, and
+  otherwise returns what was read, marked killed. No process groups: that needs `unsafe` or a
+  spawned `kill`, and would change how Ctrl-C reaches a replay. *Verification:* a Unix test whose
+  replay leaves a background child holding the pipe returns within the limit and keeps the
+  output read so far; it hangs on the old code. *Status:* fixed in the commit that records this
+  entry.
 
 ### Review findings (Task 217)
 

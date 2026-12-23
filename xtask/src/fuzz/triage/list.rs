@@ -10,6 +10,12 @@
 //! untrusted input: a line is only ever turned into a path after the target is
 //! one of the discovered fuzz targets and the name is a plain libFuzzer finding
 //! file name.
+//!
+//! The nightly workflow decides which listed names are new with a shell
+//! pattern (`valid_re` in `fuzz-nightly.yml`) that must accept exactly the
+//! names [`parse_line`] accepts: a name the shell counts but this module drops
+//! is never listed, so it would be reported again every night. A test keeps
+//! the two in step.
 
 use std::collections::BTreeSet;
 
@@ -80,6 +86,11 @@ fn parse_line(line: &str, targets: &[String]) -> Result<Finding, &'static str> {
         return Err("the name has characters other than letters, digits, `-` and `_`");
     }
     let kind = finding_kind(name).ok_or("not the name of a libFuzzer finding artifact")?;
+    // A name that is only a kind prefix has no hash after it, which libFuzzer
+    // never writes, so it is not a finding.
+    if kind.prefix() == name {
+        return Err("the name has nothing after the kind prefix");
+    }
     Ok(Finding {
         target: target.to_owned(),
         name: name.to_owned(),
@@ -240,6 +251,102 @@ mod tests {
         assert_eq!(list.findings.len(), 2);
         assert_eq!(list.findings[0].target, "terminal_state");
         assert_eq!(list.duplicates, 1);
+    }
+
+    /// `prefix` followed by `a`s up to `len` bytes in all.
+    fn name_of_len(prefix: &str, len: usize) -> String {
+        format!("{prefix}{}", "a".repeat(len - prefix.len()))
+    }
+
+    /// The file-name prefix of every kind of finding artifact.
+    fn kind_prefixes() -> impl Iterator<Item = &'static str> {
+        FindingKind::ALL.into_iter().map(FindingKind::prefix)
+    }
+
+    fn is_listed(line: &str) -> bool {
+        parse_line(line, &targets()).is_ok()
+    }
+
+    #[test]
+    fn every_kind_prefix_is_a_kind_and_none_is_a_finding_alone() {
+        for kind in FindingKind::ALL {
+            let prefix = kind.prefix();
+            assert_eq!(finding_kind(prefix), Some(kind), "{prefix}");
+            assert_eq!(
+                parse_line(&format!("terminal_state/{prefix}"), &targets()),
+                Err("the name has nothing after the kind prefix"),
+                "{prefix}"
+            );
+            assert!(is_listed(&format!("terminal_state/{prefix}a")), "{prefix}");
+        }
+    }
+
+    #[test]
+    fn a_name_of_the_longest_length_is_accepted_for_every_kind() {
+        for prefix in kind_prefixes() {
+            let at = format!("terminal_state/{}", name_of_len(prefix, MAX_NAME_LEN));
+            let over = format!("terminal_state/{}", name_of_len(prefix, MAX_NAME_LEN + 1));
+            assert!(is_listed(&at), "{prefix}");
+            assert_eq!(
+                parse_line(&over, &targets()),
+                Err("the name is too long"),
+                "{prefix}"
+            );
+        }
+    }
+
+    /// The `valid_re='...'` values in the nightly workflow.
+    fn workflow_valid_res() -> Vec<String> {
+        const MARKER: &str = "valid_re='";
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join(".github/workflows/fuzz-nightly.yml");
+        let text = std::fs::read_to_string(&path).unwrap();
+        text.lines()
+            .filter_map(|line| {
+                let rest = line.split_once(MARKER)?.1;
+                Some(rest.split_once('\'')?.0.to_owned())
+            })
+            .collect()
+    }
+
+    /// The workflow's shell pattern is a POSIX ERE (`grep -E`) that is also a
+    /// Rust regex, so it is checked here with the `regex` crate. It must stay
+    /// in the subset the two share, and it must list exactly what
+    /// `parse_line` lists.
+    #[test]
+    fn the_workflow_pattern_agrees_with_the_parser() {
+        let patterns = workflow_valid_res();
+        assert_eq!(patterns.len(), 2, "{patterns:?}");
+        assert_eq!(patterns[0], patterns[1]);
+        let pattern = &patterns[0];
+        for unportable in ["\\", "(?", "*?", "+?", "??", "}?"] {
+            assert!(
+                !pattern.contains(unportable),
+                "`{unportable}` is not in the subset shared by grep -E and Rust regex"
+            );
+        }
+        let re = regex::Regex::new(pattern).unwrap();
+
+        for prefix in kind_prefixes() {
+            let cases = [
+                (prefix.to_owned(), false),
+                (format!("{prefix}a"), true),
+                (name_of_len(prefix, MAX_NAME_LEN - 1), true),
+                (name_of_len(prefix, MAX_NAME_LEN), true),
+                (name_of_len(prefix, MAX_NAME_LEN + 1), false),
+                (format!("{prefix}a.b"), false),
+                (format!("{prefix}aé"), false),
+            ];
+            for (name, expected) in cases {
+                let line = format!("terminal_state/{name}");
+                assert_eq!(re.is_match(&line), expected, "regex: {line}");
+                assert_eq!(is_listed(&line), expected, "parse_line: {line}");
+            }
+            let upper = format!("Terminal_state/{prefix}a");
+            assert!(!re.is_match(&upper), "{upper}");
+            assert!(!is_listed(&upper), "{upper}");
+        }
     }
 
     #[test]
