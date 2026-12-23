@@ -2253,6 +2253,12 @@ migration of the old bool through the real load path (`ConfigPartial` / `apply_p
   dialog can be pushed off screen another way (a long name alone), its height is capped or the
   body scrolls with the buttons pinned. Tests: the padded `./`…`../.ssh/id_rsa` case, the
   exact 256-byte edge, and a non-ASCII path.
+- **R202.13 — Toast after a user's Deny (maintainer, 2026-12-22; amends R202.8, 202.C14).**
+  When the pane's refusal comes from the user's Deny under `ask` (that request, or a later one
+  refused by the sticky denial), the once-per-pane toast reads: "Images sent as files were
+  blocked in this pane because you chose Deny. They are allowed again in a new pane, or after
+  changing [security] allow_kitty_file_transfer." The R202.8 wording stays for the `deny`
+  policy, and the timeout wording is unchanged.
 - **R202.12 — The read-channel micro-bench (orchestrator, provisional).** With the bound,
   `bench_pty_read_channel/drain_batch64_4k` is about 2x slower and noisy (median 2.7 ms against
   1.23 ms): its consumer never parses, so it measures only the producer/consumer wake handoff.
@@ -2435,14 +2441,11 @@ Cleanup entries (from the spec-conformance and security reviews of the branch):
 
 From the final whole-branch review:
 
-- **202.C14 (awaiting maintainer ruling).** After the user's Deny under `ask`, the "blocked"
-  toast (R202.8 wording) tells them to set the option to "ask" or "allow"; setting "ask" again is
-  not a change, so the pane stays denied and the advice does nothing (pinned by
-  `a_policy_set_again_to_the_same_value_keeps_the_pane_decision`). Recommended: a third notice
-  wording for a user's Deny, for example "Images sent as files were blocked in this pane because
-  you chose Deny. They are allowed again in a new pane, or after changing [security]
-  allow_kitty_file_transfer.", keeping the ruled wording for the `deny` policy. Done in this
-  task once ruled.
+- **202.C14 (fixed, R202.13).** After the user's Deny under `ask`, the "blocked"
+  toast (R202.8 wording) told them to set the option to "ask" or "allow"; setting "ask" again is
+  not a change, so the pane stays denied and the advice did nothing (pinned by
+  `a_policy_set_again_to_the_same_value_keeps_the_pane_decision`). Fix per R202.13: a third
+  notice wording for a user's Deny.
 - **202.C15 (fixed).** The op tag moved from `tag % 10` to `tag % 14`, so raw tag bytes of 10 and
   more changed meaning; the seed `consent_lapse_then_next_asks` lost its lapse. Re-encoded; the
   other seeds checked; the doc comment says what kept its meaning.
