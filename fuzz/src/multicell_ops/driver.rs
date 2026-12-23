@@ -31,6 +31,7 @@ use super::{
     ops::{AlternateEntry, EraseDisplay, EraseLine, Header, MAX_OPS, Op},
     oracles::{OracleFailure, Oracles},
     reclaim_text::{first_text_difference, read_both_screens},
+    refused_block::{BlockAttempt, Examined},
 };
 
 /// How many sweeps of the cluster table per input are compared against
@@ -64,6 +65,7 @@ pub struct Session {
     oracles: Oracles,
     history: ClusterHistory,
     twin_comparisons: usize,
+    refused_blocks_examined: usize,
 }
 
 /// Operations that move whole rows without rewriting them, which the
@@ -96,6 +98,7 @@ impl Session {
             oracles: Oracles::new(),
             history: ClusterHistory::new(),
             twin_comparisons: 0,
+            refused_blocks_examined: 0,
         }
     }
 
@@ -103,6 +106,13 @@ impl Session {
     #[must_use]
     pub const fn buffer(&self) -> &Buffer {
         &self.buffer
+    }
+
+    /// How many tall block operations the refused-block rule has compared so
+    /// far: those that drew nothing, on a screen the rule applies to.
+    #[must_use]
+    pub const fn refused_blocks_examined(&self) -> usize {
+        self.refused_blocks_examined
     }
 
     /// Apply `ops`, running the structure oracles after each and the snapshot
@@ -145,7 +155,16 @@ impl Session {
                 }
                 _ => false,
             };
+            let attempt = match op {
+                Op::Block { sizing, .. } => BlockAttempt::capture(&self.buffer, *sizing),
+                _ => None,
+            };
             self.apply(op);
+            if let Some(attempt) = attempt
+                && attempt.check(&self.buffer).map_err(fail)? == Examined::NothingDrawn
+            {
+                self.refused_blocks_examined += 1;
+            }
             if let Some(numbered) = numbered {
                 let remap = self.buffer.take_reflow_remap();
                 if !rotates_after_restore {

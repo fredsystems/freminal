@@ -2178,6 +2178,17 @@ Each subtask gets its own benchmark gate where it touches a benchmarked crate.
 - **193.6 — 213.C10: the refused-block oracle.** Scope: `fuzz/src/multicell_ops/`. As in the
   213.C10 entry: it applies to a block discarded at its first fit. Break-check on the 213.C9
   seed with the fix reverted, in a scratch copy.
+  - Done. New rule `RefusedBlockChangedScreen`, in `refused_block.rs`. After a tall block (scale
+    above 1) that draws nothing, on a screen showing no lower block row before the op, these
+    equal what they were before: every retained row (cells, width, origin, join), the row count
+    and first row number, the cursor and the pending wrap.
+    - Why the narrowing: with no lower block row on the screen, the block cannot skip past
+      another one, so any refusal is a first-fit refusal.
+    - Excluded: one-row blocks (a width discard legitimately takes a wrap); a screen already
+      showing a tall block; compressed rows.
+    - Break-check: with 213.C9's pre-wrap verdict removed, the 213.C9 seed and noise seed 24
+      fail with `RefusedBlockChangedScreen`.
+    - Also carries the 193.C1 fix. The smoke run found 193.C2.
 - **193.7 — B.45 (R193.4).** Command-block and placement operations, with
   survivor oracles through splices.
 - **193.8 — Exhausted block text (last; only if R193.3 rules (b)).**
@@ -2200,7 +2211,27 @@ Each subtask gets its own benchmark gate where it touches a benchmarked crate.
 
 #### Cleanup entries (Task 193)
 
-None yet.
+- **193.C1 — the DECCARA oracle read compressed scrollback rows.**
+  - **Surface:** 193.6's 60 s smoke. `AttributeSnapshot::capture`
+    (`fuzz/src/multicell_ops/attribute_change.rs`) called `cells()` on every retained row.
+    193.5's `CompressIdle` op made packed scrollback rows reachable, and reading one panics by
+    design.
+  - **Impact:** a harness panic, not a product bug. Only scrollback rows were packed (checked
+    on the reproducer: rows 0 and 1, window start 4).
+  - **Scope of fix:** `attribute_change.rs`.
+  - **Approach:** a packed row is captured as `None` and skipped only when it is outside the
+    visible window. An on-screen row is never skipped.
+  - **Verification:** regression `fuzz/regressions/multicell_ops/attribute_change_over_packed_scrollback`
+    and a test that fails without the guard; `fuzz-replay`.
+  - **Status:** fixed in 193.6's commit.
+- **193.C2 — `BlockPastBottom` after `Unscroll` with a block taller than the screen.**
+  - **Surface:** 193.6's 60 s smoke. The input reproduces at the 193.5 commit, without 193.6's
+    files. Ops: a scale-6 block on a 3-row screen, `LineFeed`, `CarriageReturn`,
+    `ReclaimClusters`, `Unscroll(5)`. It fails with `BlockPastBottom { row: 1, rows: 3 }` after
+    the unscroll.
+  - **Impact:** to be triaged: a product bug in unscroll (Task 142) or an oracle false
+    positive.
+  - **Status:** under triage in Task 193, before 193.7.
 
 ---
 

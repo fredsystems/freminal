@@ -16,6 +16,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
+use super::refused_block::RefusedBlockChange;
 use freminal_buffer::{
     buffer::{Buffer, MappedCell, ReflowRemap},
     cell::Cell,
@@ -157,6 +158,9 @@ pub enum OracleFailure {
     /// at the first row's number and end at the first visible row's number,
     /// and the alternate screen has none.
     ScrollbackExtentWrong,
+    /// A tall block that drew nothing changed the screen it was refused on:
+    /// a refusal must come before any wrap, scroll or cursor motion.
+    RefusedBlockChangedScreen { what: RefusedBlockChange },
 }
 
 /// Why a block is not held to being whole.

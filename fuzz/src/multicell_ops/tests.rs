@@ -139,6 +139,49 @@ fn the_refused_block_seed_wraps_a_tall_block_inside_margins_above_a_double_width
     );
 }
 
+#[test]
+fn the_refused_block_seed_is_compared_by_the_refused_block_rule_and_passes() {
+    let bytes =
+        crate::corpus_files::read(&corpus_dir("seeds").join("block_refused_after_confined_wrap"));
+    let input = decode_input(&bytes);
+    let mut session = Session::new(input.header);
+    assert_eq!(
+        session.run(&input.ops, input.header.snapshot_spacing),
+        Ok(())
+    );
+    assert_eq!(
+        session.refused_blocks_examined(),
+        1,
+        "the seed's block was refused and the rule compared the screen"
+    );
+}
+
+/// An attribute change on a screen whose scrollback is packed into compressed
+/// blocks: the comparison reads the screen's rows and leaves the packed ones
+/// packed, instead of reading them.
+#[test]
+fn an_attribute_change_over_packed_scrollback_is_compared_without_reading_the_packed_rows() {
+    let bytes = crate::corpus_files::read(
+        &corpus_dir("regressions").join("attribute_change_over_packed_scrollback"),
+    );
+    let input = decode_input(&bytes);
+    let families: Vec<String> = input.ops.iter().map(family).collect();
+    assert_eq!(
+        families.last().map(String::as_str),
+        Some("ChangeAttributes")
+    );
+    assert!(families.iter().any(|name| name == "CompressIdle"));
+    let mut session = Session::new(input.header);
+    for op in &input.ops[..input.ops.len() - 1] {
+        session.apply(op);
+    }
+    assert!(
+        compressed_rows(&session) > 0,
+        "the change meets packed scrollback rows"
+    );
+    assert_eq!(run_bytes(&bytes), Ok(()));
+}
+
 /// The retained rows of `session` that sit in a compressed block.
 fn compressed_rows(session: &Session) -> usize {
     session

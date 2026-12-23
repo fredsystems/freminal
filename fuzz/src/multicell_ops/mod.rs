@@ -71,6 +71,20 @@
 //!   sweep, twice, so an input of `n` operations costs up to `n` squared in
 //!   operation applications; [`MAX_OPS`] keeps that small, and
 //!   `TWIN_COMPARISONS_PER_INPUT` caps how many sweeps per input are compared.
+//! - **A refused tall block changes nothing** (`refused_block`): when a block
+//!   more than one row tall draws nothing, the retained rows (cells, line
+//!   widths, origin and join), their count and first number, the cursor and
+//!   the pending wrap equal what they were before it; the buffer must refuse
+//!   a block before it wraps, scrolls or moves the cursor. Held only where
+//!   that is sound: the screen held no lower-row cell of a block beforehand
+//!   (a block that meets one is moved past it first, which moves the cursor
+//!   legitimately, and cannot be told from a first-fit refusal from outside),
+//!   and holds none afterwards (so nothing was drawn). Blocks one row tall
+//!   are not covered, since a discard for width may take a wrap on purpose.
+//!   Reads public accessors only; a row packed into a compressed block is
+//!   not decompressed. Operations that do not meet those conditions are not
+//!   checked, so a refusal that follows a tall block on screen goes unseen
+//!   until the screen is cleared.
 //! - The cluster table's own accounting (counters against slots, lookup map,
 //!   free list) is asserted by a debug assertion at the end of every sweep.
 //!
@@ -97,6 +111,7 @@ mod driver;
 mod ops;
 mod oracles;
 mod reclaim_text;
+mod refused_block;
 #[cfg(test)]
 mod test_support;
 #[cfg(test)]
@@ -108,3 +123,4 @@ pub use ops::{
     SCROLLBACK_LIMITS, SNAPSHOT_SPACINGS, decode_input,
 };
 pub use oracles::{FlattenVector, OracleFailure};
+pub use refused_block::RefusedBlockChange;
