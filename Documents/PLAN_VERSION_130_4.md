@@ -334,7 +334,8 @@ kitty's behaviour, read for behaviour only (clean room):
     translate (or discard) a reply through `reflow_since` on arrival.
   - **Verification:** a GUI test that issues a request, scrolls a top-anchored region, then
     delivers the old reply and checks the match rows.
-  - **Status:** scheduled to Task 215, which reworks how GUI row anchors follow output.
+  - **Status:** fixed in Task 142 after PR #702's review (CodeRabbit), commit `100fac16` (142.12); it was
+    scheduled to Task 215, which no longer owes it.
 
 - **142.C4 — command blocks and placements are not fuzzed through splices.**
   - **Surface:** 142.10 adversarial review (R5) and the oracle work that answered it.
@@ -362,6 +363,32 @@ kitty's behaviour, read for behaviour only (clean room):
   - **Verification:** a test that SD under a block straddling the window top leaves no stub.
   - **Status:** scheduled to `FUTURE_PLANS.md` B.60 (a decision on main's tear policy; not
     changed in this task).
+
+- **142.C6 — the unscroll docs promised that images, marks and blocks always follow their text.**
+  - **Surface:** PR #702 review (CodeRabbit, `csi-unscroll.toml`).
+  - **Impact:** the reference text contradicted R193.5 (straddling images keep their screen rows,
+    images wholly inside the region are clipped) and the short-scrollback tail (plain SD, which
+    keeps marks and blocks on their row numbers).
+  - **Scope of fix:** `csi-unscroll.toml`, `KITTY_PROTOCOL_REFERENCE.md`, the user docs and
+    changelog fragment where they repeat it.
+  - **Verification:** `vt check`, `site-data`, `lint-markdown`, `changelog check`.
+  - **Status:** fixed in `100fac16` (142.12).
+
+- **142.C7 — SD moves text under prompt marks and command blocks.**
+  - **Surface:** PR #702 review (CodeRabbit, `unscroll_n`'s short-scrollback tail).
+  - **Impact:** freminal's SD (and RI at the top margin, IL, DL, and LF/IND in a region that does
+    not adjoin the scrollback) rotates rows in place and records no remap, so a mark or block on a
+    moved row keeps its row number and names whatever text rotates under it. Pre-existing on
+    `main`; unscroll's tail (the blank lines past the scrollback) is plain SD and behaves the same.
+    Declined as a tail-only fix: it would make unscroll's blank-line part differ from the
+    identical SD while SD keeps the deficiency.
+  - **Scope of fix:** the rotating scroll paths in `scroll.rs` / `lines.rs`; marks, blocks (and the
+    GUI's anchors through the reflow log).
+  - **Approach:** express a region rotation as splice stages (remove at one edge, insert blanks at
+    the other) and record them, as the save and unscroll splices do; measure the region-scroll
+    benchmarks.
+  - **Verification:** tests that a mark on a rotated row follows its text through SD, RI, IL, DL.
+  - **Status:** scheduled to `FUTURE_PLANS.md` B.65.
 
 ### Design after the rulings (orchestrator, 2026-12-22)
 
@@ -729,6 +756,25 @@ kitty, so no cleanup entry. Check (ii): unscroll's splice erases met tall blocks
 rows included; the plain-SD fallback can leave a scrollback remnant, recorded as 142.C5 (B.60).
 `KITTY_PROTOCOL_REFERENCE.md` states the image rules; the changelog fragments do not mention
 images and needed no change.
+
+#### 142.12 — PR #702 review (CodeRabbit)
+
+**Done (2026-12-23, `100fac16`).** Three findings, each checked against the code:
+
+1. `csi-unscroll.toml` overclaimed (images, marks and blocks always follow text): fixed, with
+   `KITTY_PROTOCOL_REFERENCE.md` qualified the same way (142.C6).
+2. The short-scrollback tail runs plain SD with no remap: verified, and declined as a tail-only
+   change, because freminal's SD keeps marks and blocks on their row numbers everywhere (pre-existing
+   on `main`); the docs now say so, a test pins the tail against a plain SD twin, the fuzz skip's
+   comment states why it stays, and the SD deficiency is 142.C7 (B.65).
+3. A search corpus cut before a renumbering could be accepted (worst for a hidden pane, whose
+   corpus is stepped only when shown). The same exposure existed before this task for resize
+   reflows; splices made it frequent. `SearchCorpus` carries the reflow generation it was cut at
+   and `step_corpus` drops a reply older than the pane's applied generation, keeping the pending
+   request and the throttle so a fresh request follows. Tests with a never-drawn pane across a
+   splice and a resize; the drop tests fail without the filter (scratch-copy break-check). Closes
+   142.C3. Trade-off: under sustained renumbering output, replies can keep being overtaken, so
+   search refreshes when output pauses rather than showing stale rows.
 
 ## Task 143 — DECCARA / DECSACE (stub, v0.13.4)
 
@@ -6219,8 +6265,7 @@ resize.
 - Interaction with Task 211 and mouse reporting (a scrolled-back view with mouse reporting on).
 - 142.C1: an unscroll (`CSI Ps + T`) and a save from a top-anchored region renumber rows and
   move the window start; the anchored view follows them through the same `ReflowRemap`.
-- 142.C3: a search corpus reply requested before a reflow or splice arrives with the old row
-  numbers; tag requests with their reflow generation and translate the reply on arrival.
+- 142.C3: fixed in Task 142 (PR #702 review); no longer owed here.
 
 **Verification.** Tests that a scrolled-back view stays on the same logical row through output,
 through eviction, and through a width-changing resize followed by output; a manual check in a

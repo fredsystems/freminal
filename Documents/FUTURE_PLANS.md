@@ -808,6 +808,24 @@ row (decompressing it first), and update `KITTY_PROTOCOL_REFERENCE.md`'s text-si
 notes. **Trigger:** a maintainer decision on the tear policy, or a user report of a stub.
 **Scope:** Small (`erase_blocks_torn_by_scroll`, a test, docs).
 
+### B.65 — Marks and Blocks Follow Text Through a Rotating Scroll
+
+**Severity: Low** | **Reference: Task 142 (cleanup entry 142.C7)**
+
+SD, RI at the top margin, IL, DL, and a line feed or IND in a region that does not adjoin the
+scrollback rotate the region's rows in place (`freminal-buffer/src/buffer/scroll.rs`,
+`lines.rs`) and record no `ReflowRemap`. Prompt marks and command blocks are held by row number,
+so after such a scroll they name whatever text rotated under them, and the GUI's anchors are not
+told either. Task 142's splices (the scrollback save and unscroll's restore) record their
+renumbering; unscroll's blank-line tail is plain SD and shares this deficiency.
+
+**Approach:** record a rotation as splice stages (remove the rows leaving at one edge, insert the
+blank rows at the other) through the existing remap path, so marks, blocks and GUI anchors follow
+the text; check the cost against `bench_region_scroll` and the callgrind region modes.
+**Trigger:** a report of a misplaced prompt mark or command block after a region scroll, or the
+next pass over the scroll primitives. **Scope:** Medium (the rotating paths, remap recording,
+tests per scroll kind).
+
 ---
 
 ### A.2 — Split Panes
