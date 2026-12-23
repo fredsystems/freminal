@@ -14,6 +14,11 @@
 //! [`PROGRAM_STATUS_NOTIFY_INTERVAL`]. A transition that is not announced is
 //! dropped, never deferred.
 //!
+//! Only a notice that would show something counts: the caller says which
+//! states are [`Liveness::Live`] on this look, and a transition into a
+//! [`Liveness::Silent`] state is consumed without ranking against the others
+//! or using up the rate limit.
+//!
 //! The text of a record is written by whatever program runs in the terminal,
 //! so it is sanitised before it is stored in a notice and cut to a bounded
 //! length.
@@ -26,7 +31,7 @@ use std::time::{Duration, Instant};
 use freminal_common::buffer_states::program_status::{BlockedKind, ProgramStatusId, ReportedState};
 use freminal_common::buffer_states::unicode_cells::graphemes;
 use freminal_common::buffer_states::window_manipulation::NotificationKind;
-use freminal_common::config::{NotificationsConfig, ProgramStatusUrgency};
+use freminal_common::config::{NotificationRouting, NotificationsConfig, ProgramStatusUrgency};
 use freminal_notify::PlainSink;
 use freminal_terminal_emulator::snapshot::ProgramStatusEntry;
 
@@ -34,7 +39,7 @@ use crate::gui::frame_drain::{WindowFocus, osc99_pane_state};
 use crate::gui::notifications::{NotificationRequest, NotificationRouter};
 use crate::gui::osc99::{PaneKeyboardFocus, TabActivity, WindowMinimized};
 use crate::gui::program_status_badge::sanitize_for_display;
-use crate::gui::tabs::TabManager;
+use crate::gui::tabs::{Tab, TabManager};
 use crate::gui::toast::ToastStack;
 
 /// The shortest time between two notices from one pane.
@@ -96,6 +101,90 @@ pub enum NoticeState {
     Done,
     /// A program failed.
     Error,
+}
+
+impl NoticeState {
+    /// Whether a notice in this state should also ask the window manager for
+    /// attention, under the user's `setting`.
+    #[must_use]
+    pub const fn wants_attention(self, setting: ProgramStatusUrgency) -> bool {
+        match setting {
+            ProgramStatusUrgency::Off => false,
+            ProgramStatusUrgency::Blocked => matches!(self, Self::Blocked(_)),
+            ProgramStatusUrgency::BlockedOrError => {
+                matches!(self, Self::Blocked(_) | Self::Error)
+            }
+        }
+    }
+}
+
+/// Whether a notice in some state would show the user anything on this look.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Liveness {
+    /// A notice would be routed or would ask for attention.
+    Live,
+    /// A notice would do neither, so a transition into the state is not
+    /// worth announcing.
+    Silent,
+}
+
+/// Which notice states are [`Liveness::Live`] on one look at a pane.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LiveStates {
+    /// Transitions into `blocked`, of any kind.
+    pub blocked: Liveness,
+    /// Transitions into `done`.
+    pub done: Liveness,
+    /// Transitions into `error`.
+    pub error: Liveness,
+}
+
+impl LiveStates {
+    /// Whether a transition into `class` is live. A class that never
+    /// announces is silent.
+    const fn of(self, class: StateClass) -> Liveness {
+        match class {
+            StateClass::Blocked(_) => self.blocked,
+            StateClass::Done => self.done,
+            StateClass::Error => self.error,
+            StateClass::Other => Liveness::Silent,
+        }
+    }
+
+    /// The live states for a window in the given focus and minimised state
+    /// under `config`.
+    ///
+    /// A state is live when its notice would be routed somewhere (the
+    /// notification system is enabled and the state's routing is not
+    /// disabled), or when it asks for the user's attention under
+    /// `config.program_status_attention` and the window is out of sight.
+    pub(super) fn for_window(
+        config: &NotificationsConfig,
+        window_focus: WindowFocus,
+        window_minimized: WindowMinimized,
+    ) -> Self {
+        let out_of_sight = window_out_of_sight(window_focus, window_minimized);
+        let live = |routing: NotificationRouting, state: NoticeState| {
+            let routed = config.enabled && routing != NotificationRouting::Disabled;
+            let nudges = out_of_sight && state.wants_attention(config.program_status_attention);
+            if routed || nudges {
+                Liveness::Live
+            } else {
+                Liveness::Silent
+            }
+        };
+        Self {
+            blocked: live(config.routing_program_blocked, NoticeState::Blocked(None)),
+            done: live(config.routing_program_done, NoticeState::Done),
+            error: live(config.routing_program_error, NoticeState::Error),
+        }
+    }
+}
+
+/// Whether the user cannot see the window: it is unfocused or minimised.
+const fn window_out_of_sight(window_focus: WindowFocus, window_minimized: WindowMinimized) -> bool {
+    matches!(window_focus, WindowFocus::Unfocused)
+        || matches!(window_minimized, WindowMinimized::Minimized)
 }
 
 /// What to tell the user about one transition.
@@ -181,13 +270,7 @@ impl ProgramStatusNotice {
     /// under the user's `setting`.
     #[must_use]
     pub const fn wants_attention(&self, setting: ProgramStatusUrgency) -> bool {
-        match setting {
-            ProgramStatusUrgency::Off => false,
-            ProgramStatusUrgency::Blocked => matches!(self.state, NoticeState::Blocked(_)),
-            ProgramStatusUrgency::BlockedOrError => {
-                matches!(self.state, NoticeState::Blocked(_) | NoticeState::Error)
-            }
-        }
+        self.state.wants_attention(setting)
     }
 }
 
@@ -210,15 +293,64 @@ impl ProgramStatusWatch {
             .is_some_and(|last| Arc::ptr_eq(last, entries))
     }
 
+    /// The class the record `id` had at the last look.
+    ///
+    /// Records keep their order, so the record after the one just matched is
+    /// expected at `cursor`, the next slot of the last look. Only when it is
+    /// not there is `seen` searched, and a hit moves `cursor` to just past it,
+    /// so a record inserted, removed or evicted shifts every later record
+    /// without making each of them search. A record that was not there at the
+    /// last look leaves `cursor` where it was.
+    fn previous_class(
+        &self,
+        cursor: &mut usize,
+        id: Option<&ProgramStatusId>,
+    ) -> Option<StateClass> {
+        if let Some((seen_id, class)) = self.seen.get(*cursor)
+            && seen_id.as_ref() == id
+        {
+            *cursor = cursor.saturating_add(1);
+            return Some(*class);
+        }
+        let found = self
+            .seen
+            .iter()
+            .position(|(seen_id, _)| seen_id.as_ref() == id)?;
+        *cursor = found.saturating_add(1);
+        self.seen.get(found).map(|(_, class)| *class)
+    }
+
+    /// Record `entries` as what the last look saw, reusing the buffer and
+    /// cloning an id only where it differs from the one already held.
+    fn remember(&mut self, entries: &[ProgramStatusEntry]) {
+        self.seen.truncate(entries.len());
+        for (index, entry) in entries.iter().enumerate() {
+            let class = StateClass::of(entry.state);
+            match self.seen.get_mut(index) {
+                Some(slot) => {
+                    if slot.0 != entry.id {
+                        slot.0.clone_from(&entry.id);
+                    }
+                    slot.1 = class;
+                }
+                None => self.seen.push((entry.id.clone(), class)),
+            }
+        }
+    }
+
     /// Look at the pane's current records.
     ///
-    /// Returns the notice to raise, if any. Transitions seen while the pane is
-    /// `Watched` are consumed without a notice, and a transition dropped by the
-    /// rate limit is not replayed.
+    /// Returns the notice to raise, if any. Only a transition into a state
+    /// `live` calls [`Liveness::Live`] ranks, can fire or uses up the rate
+    /// limit; a transition into a [`Liveness::Silent`] state is consumed and
+    /// never replayed. Transitions seen while the pane is `Watched` are
+    /// consumed without a notice, and a transition dropped by the rate limit
+    /// is not replayed.
     pub fn observe(
         &mut self,
         entries: &Arc<[ProgramStatusEntry]>,
         attention: PaneAttention,
+        live: LiveStates,
         now: Instant,
     ) -> Option<ProgramStatusNotice> {
         if self.has_seen(entries) {
@@ -226,21 +358,16 @@ impl ProgramStatusWatch {
         }
         self.last = Some(Arc::clone(entries));
 
-        let current: Vec<(Option<ProgramStatusId>, StateClass)> = entries
-            .iter()
-            .map(|entry| (entry.id.clone(), StateClass::of(entry.state)))
-            .collect();
-
         // The best transition: highest rank, then the newest report.
         let mut best: Option<(u8, u64, &ProgramStatusEntry)> = None;
-        for (entry, (id, class)) in entries.iter().zip(&current) {
+        let mut cursor = 0_usize;
+        for entry in entries.iter() {
+            let class = StateClass::of(entry.state);
+            // Looked up for every record, announcing or not, so the cursor
+            // follows the list.
+            let previous = self.previous_class(&mut cursor, entry.id.as_ref());
             let Some(rank) = class.rank() else { continue };
-            let previous = self
-                .seen
-                .iter()
-                .find(|(seen_id, _)| seen_id == id)
-                .map(|(_, seen_class)| *seen_class);
-            if previous == Some(*class) {
+            if live.of(class) == Liveness::Silent || previous == Some(class) {
                 continue;
             }
             let better = best.is_none_or(|(best_rank, best_updated, _)| {
@@ -251,7 +378,7 @@ impl ProgramStatusWatch {
             }
         }
 
-        self.seen = current;
+        self.remember(entries);
 
         if attention == PaneAttention::Watched {
             return None;
@@ -284,27 +411,30 @@ pub(super) enum ProgramStatusAttentionRequest {
     NotNeeded,
 }
 
-/// Whether any pane's records changed since its watch last looked. Visits
-/// every pane without allocating, so a frame where nothing changed pays one
-/// snapshot load and one pointer comparison per pane.
+/// Whether any pane of `tab` has records its watch has not looked at yet.
+/// Visits every pane without allocating, so a tab where nothing changed pays
+/// one snapshot load and one pointer comparison per pane.
+fn tab_changed(tab: &Tab) -> bool {
+    matches!(
+        tab.pane_tree.try_for_each_pane(|pane| {
+            let snap = pane.arc_swap.load();
+            if pane
+                .view_state
+                .program_status_watch
+                .has_seen(&snap.program_status)
+            {
+                ControlFlow::Continue(())
+            } else {
+                ControlFlow::Break(())
+            }
+        }),
+        Ok(ControlFlow::Break(()))
+    )
+}
+
+/// Whether any pane's records changed since its watch last looked.
 fn any_pane_changed(tabs: &TabManager) -> bool {
-    tabs.iter().any(|tab| {
-        matches!(
-            tab.pane_tree.try_for_each_pane(|pane| {
-                let snap = pane.arc_swap.load();
-                if pane
-                    .view_state
-                    .program_status_watch
-                    .has_seen(&snap.program_status)
-                {
-                    ControlFlow::Continue(())
-                } else {
-                    ControlFlow::Break(())
-                }
-            }),
-            Ok(ControlFlow::Break(()))
-        )
-    })
+    tabs.iter().any(tab_changed)
 }
 
 /// Show every pane's program-status records to its watch and route the
@@ -322,9 +452,16 @@ fn any_pane_changed(tabs: &TabManager) -> bool {
 /// Positions in a notice's body are 1-based: the tab's index in the window and
 /// the pane's place in the tab's tree order.
 ///
+/// Only a notice that would show something counts (see [`LiveStates`]): a
+/// transition into a state that neither routes anywhere nor asks for attention
+/// is consumed without using up the rate limit.
+///
 /// `system_notifications` is called at most once, and only when there is a
-/// notification to route. Routing runs after the walk, so the toast stack is
-/// never borrowed while the tabs are.
+/// notification to route. The toast stack is borrowed before any record is
+/// looked at: if it is busy, nothing is observed this pass, so the same
+/// transitions are seen on the next one. The tabs are separate objects, so
+/// holding the borrow across the walk is harmless; routing runs after it.
+/// Only tabs with a changed pane are walked with a collected pane list.
 pub(super) fn drain_program_status_attention(
     tabs: &mut TabManager,
     window_focus: WindowFocus,
@@ -338,11 +475,20 @@ pub(super) fn drain_program_status_attention(
         return ProgramStatusAttentionRequest::NotNeeded;
     }
 
+    let Ok(mut toasts) = toasts.try_borrow_mut() else {
+        tracing::debug!("program-status pass skipped: the toast stack is busy");
+        return ProgramStatusAttentionRequest::NotNeeded;
+    };
+
+    let live = LiveStates::for_window(config, window_focus, window_minimized);
     let active_tab = tabs.active_index();
     let mut requests: Vec<NotificationRequest> = Vec::new();
     let mut wants_attention = false;
 
     for (tab_index, tab) in tabs.iter_mut().enumerate() {
+        if !tab_changed(tab) {
+            continue;
+        }
         let tab_activity = if tab_index == active_tab {
             TabActivity::Active
         } else {
@@ -370,11 +516,12 @@ pub(super) fn drain_program_status_attention(
                 PaneAttention::Unwatched
             };
             let snap = pane.arc_swap.load();
-            let Some(notice) =
-                pane.view_state
-                    .program_status_watch
-                    .observe(&snap.program_status, attention, now)
-            else {
+            let Some(notice) = pane.view_state.program_status_watch.observe(
+                &snap.program_status,
+                attention,
+                live,
+                now,
+            ) else {
                 continue;
             };
             if notice.wants_attention(config.program_status_attention) {
@@ -394,9 +541,7 @@ pub(super) fn drain_program_status_attention(
         }
     }
 
-    if !requests.is_empty()
-        && let Ok(mut toasts) = toasts.try_borrow_mut()
-    {
+    if !requests.is_empty() {
         let system = system_notifications();
         for request in &requests {
             NotificationRouter::route(
@@ -409,9 +554,7 @@ pub(super) fn drain_program_status_attention(
         }
     }
 
-    let out_of_sight =
-        window_focus == WindowFocus::Unfocused || window_minimized == WindowMinimized::Minimized;
-    if wants_attention && out_of_sight {
+    if wants_attention && window_out_of_sight(window_focus, window_minimized) {
         ProgramStatusAttentionRequest::Requested
     } else {
         ProgramStatusAttentionRequest::NotNeeded
@@ -453,6 +596,230 @@ mod tests {
         base + Duration::from_secs(secs)
     }
 
+    const ALL_LIVE: LiveStates = LiveStates {
+        blocked: Liveness::Live,
+        done: Liveness::Live,
+        error: Liveness::Live,
+    };
+
+    #[test]
+    fn a_silent_done_does_not_use_up_the_rate_limit_for_a_live_blocked() {
+        let base = Instant::now();
+        let mut watch = ProgramStatusWatch::default();
+        let only_blocked = LiveStates {
+            done: Liveness::Silent,
+            ..ALL_LIVE
+        };
+        assert!(
+            watch
+                .observe(
+                    &records(vec![entry(Some("d"), ReportedState::Done, 1)]),
+                    PaneAttention::Unwatched,
+                    only_blocked,
+                    base,
+                )
+                .is_none()
+        );
+        let notice = watch.observe(
+            &records(vec![
+                entry(Some("d"), ReportedState::Done, 1),
+                entry(Some("b"), blocked(None), 2),
+            ]),
+            PaneAttention::Unwatched,
+            only_blocked,
+            at(base, 3),
+        );
+        assert_eq!(notice.map(|n| n.state), Some(NoticeState::Blocked(None)));
+    }
+
+    #[test]
+    fn a_live_error_beats_a_silent_blocked_in_one_look() {
+        let mut watch = ProgramStatusWatch::default();
+        let notice = watch.observe(
+            &records(vec![
+                entry(Some("b"), blocked(None), 9),
+                entry(Some("e"), ReportedState::Error, 1),
+            ]),
+            PaneAttention::Unwatched,
+            LiveStates {
+                blocked: Liveness::Silent,
+                ..ALL_LIVE
+            },
+            Instant::now(),
+        );
+        assert_eq!(notice.map(|n| n.state), Some(NoticeState::Error));
+    }
+
+    #[test]
+    fn only_silent_transitions_return_nothing_and_leave_the_rate_limit_alone() {
+        let base = Instant::now();
+        let mut watch = ProgramStatusWatch::default();
+        let none_live = LiveStates {
+            blocked: Liveness::Silent,
+            done: Liveness::Silent,
+            error: Liveness::Silent,
+        };
+        assert!(
+            watch
+                .observe(
+                    &records(vec![entry(None, blocked(None), 1)]),
+                    PaneAttention::Unwatched,
+                    none_live,
+                    base,
+                )
+                .is_none()
+        );
+        assert_eq!(watch.last_fire, None);
+    }
+
+    #[test]
+    fn a_silent_transition_is_consumed_and_never_replayed() {
+        let base = Instant::now();
+        let mut watch = ProgramStatusWatch::default();
+        let silent_blocked = LiveStates {
+            blocked: Liveness::Silent,
+            ..ALL_LIVE
+        };
+        let _ = watch.observe(
+            &records(vec![entry(None, blocked(None), 1)]),
+            PaneAttention::Unwatched,
+            silent_blocked,
+            base,
+        );
+        // The same state again, now live: it is not a transition any more.
+        assert!(
+            watch
+                .observe(
+                    &records(vec![entry(None, blocked(None), 2)]),
+                    PaneAttention::Unwatched,
+                    ALL_LIVE,
+                    at(base, 60),
+                )
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn records_are_matched_by_id_after_one_in_the_middle_is_removed() {
+        let base = Instant::now();
+        let mut watch = ProgramStatusWatch::default();
+        let _ = watch.observe(
+            &records(vec![
+                entry(Some("a"), blocked(None), 1),
+                entry(Some("b"), blocked(None), 2),
+                entry(Some("c"), blocked(None), 3),
+            ]),
+            PaneAttention::Unwatched,
+            ALL_LIVE,
+            base,
+        );
+        // `b` is gone, so `c` moved to index 1: it is still the same record.
+        assert!(
+            watch
+                .observe(
+                    &records(vec![
+                        entry(Some("a"), blocked(None), 1),
+                        entry(Some("c"), blocked(None), 3),
+                    ]),
+                    PaneAttention::Unwatched,
+                    ALL_LIVE,
+                    at(base, 60),
+                )
+                .is_none()
+        );
+        assert_eq!(watch.seen.len(), 2);
+    }
+
+    /// A watch that has looked at `first`, then looks at `second` and says
+    /// what it would announce.
+    fn second_look(
+        first: Vec<ProgramStatusEntry>,
+        second: Vec<ProgramStatusEntry>,
+    ) -> Option<NoticeState> {
+        let base = Instant::now();
+        let mut watch = ProgramStatusWatch::default();
+        let _ = watch.observe(&records(first), PaneAttention::Unwatched, ALL_LIVE, base);
+        watch
+            .observe(
+                &records(second),
+                PaneAttention::Unwatched,
+                ALL_LIVE,
+                at(base, 60),
+            )
+            .map(|notice| notice.state)
+    }
+
+    fn done(id: &str) -> ProgramStatusEntry {
+        entry(Some(id), ReportedState::Done, 1)
+    }
+
+    #[test]
+    fn a_front_eviction_and_a_push_shift_every_record_without_false_transitions() {
+        let first = vec![done("a"), entry(Some("b"), WORKING, 1), done("c")];
+        // `a` is evicted and `d` pushed: `b` and `c` moved up one place.
+        let unchanged = vec![
+            entry(Some("b"), WORKING, 2),
+            done("c"),
+            entry(Some("d"), WORKING, 3),
+        ];
+        assert_eq!(second_look(first.clone(), unchanged), None);
+
+        let transition = vec![
+            entry(Some("b"), blocked(None), 2),
+            done("c"),
+            entry(Some("d"), WORKING, 3),
+        ];
+        assert_eq!(
+            second_look(first, transition),
+            Some(NoticeState::Blocked(None))
+        );
+    }
+
+    #[test]
+    fn a_middle_removal_keeps_the_records_after_it_matched() {
+        let first = vec![done("a"), entry(Some("b"), WORKING, 1), done("c")];
+        assert_eq!(second_look(first.clone(), vec![done("a"), done("c")]), None);
+        assert_eq!(
+            second_look(first, vec![done("a"), entry(Some("c"), blocked(None), 2)]),
+            Some(NoticeState::Blocked(None))
+        );
+    }
+
+    #[test]
+    fn an_insertion_at_the_end_or_in_the_middle_announces_only_the_new_record() {
+        let first = vec![done("a"), done("c")];
+        assert_eq!(
+            second_look(first.clone(), vec![done("a"), done("c"), done("n")]),
+            Some(NoticeState::Done),
+            "the new record is a transition, the others are not"
+        );
+        assert_eq!(
+            second_look(
+                first.clone(),
+                vec![done("a"), done("c"), entry(Some("n"), WORKING, 2)]
+            ),
+            None
+        );
+        assert_eq!(
+            second_look(
+                first,
+                vec![done("a"), entry(Some("x"), WORKING, 2), done("c")]
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn the_seen_buffer_is_reused_across_changes() {
+        let base = Instant::now();
+        let mut watch = ProgramStatusWatch::default();
+        let list = |updated| records(vec![entry(Some("a"), WORKING, updated)]);
+        let _ = watch.observe(&list(1), PaneAttention::Unwatched, ALL_LIVE, base);
+        let held = watch.seen.as_ptr();
+        let _ = watch.observe(&list(2), PaneAttention::Unwatched, ALL_LIVE, at(base, 1));
+        assert_eq!(watch.seen.as_ptr(), held);
+    }
+
     #[test]
     fn first_look_with_blocked_record_fires() {
         let base = Instant::now();
@@ -460,6 +827,7 @@ mod tests {
         let notice = watch.observe(
             &records(vec![entry(None, blocked(None), 1)]),
             PaneAttention::Unwatched,
+            ALL_LIVE,
             base,
         );
         assert_eq!(notice.map(|n| n.state), Some(NoticeState::Blocked(None)));
@@ -475,6 +843,7 @@ mod tests {
                 .observe(
                     &records(vec![entry(None, blocked(kind), 1)]),
                     PaneAttention::Unwatched,
+                    ALL_LIVE,
                     base,
                 )
                 .is_some()
@@ -486,6 +855,7 @@ mod tests {
                 .observe(
                     &records(vec![again]),
                     PaneAttention::Unwatched,
+                    ALL_LIVE,
                     at(base, 60)
                 )
                 .is_none()
@@ -499,11 +869,13 @@ mod tests {
         let _ = watch.observe(
             &records(vec![entry(None, blocked(Some(BlockedKind::Question)), 1)]),
             PaneAttention::Unwatched,
+            ALL_LIVE,
             base,
         );
         let notice = watch.observe(
             &records(vec![entry(None, blocked(Some(BlockedKind::Permission)), 2)]),
             PaneAttention::Unwatched,
+            ALL_LIVE,
             at(base, 30),
         );
         assert_eq!(
@@ -521,6 +893,7 @@ mod tests {
                 .observe(
                     &records(vec![entry(None, WORKING, 1)]),
                     PaneAttention::Unwatched,
+                    ALL_LIVE,
                     base,
                 )
                 .is_none()
@@ -530,6 +903,7 @@ mod tests {
                 .observe(
                     &records(vec![entry(None, blocked(None), 2)]),
                     PaneAttention::Unwatched,
+                    ALL_LIVE,
                     at(base, 1),
                 )
                 .is_some()
@@ -539,6 +913,7 @@ mod tests {
                 .observe(
                     &records(vec![entry(None, WORKING, 3)]),
                     PaneAttention::Unwatched,
+                    ALL_LIVE,
                     at(base, 20),
                 )
                 .is_none()
@@ -548,6 +923,7 @@ mod tests {
                 .observe(
                     &records(vec![entry(None, blocked(None), 4)]),
                     PaneAttention::Unwatched,
+                    ALL_LIVE,
                     at(base, 40),
                 )
                 .is_some()
@@ -565,6 +941,7 @@ mod tests {
             let notice = absent.observe(
                 &records(vec![entry(None, state, 1)]),
                 PaneAttention::Unwatched,
+                ALL_LIVE,
                 base,
             );
             assert_eq!(notice.map(|n| n.state), Some(expected));
@@ -573,11 +950,13 @@ mod tests {
             let _ = working.observe(
                 &records(vec![entry(None, WORKING, 1)]),
                 PaneAttention::Unwatched,
+                ALL_LIVE,
                 base,
             );
             let notice = working.observe(
                 &records(vec![entry(None, state, 2)]),
                 PaneAttention::Unwatched,
+                ALL_LIVE,
                 at(base, 1),
             );
             assert_eq!(notice.map(|n| n.state), Some(expected));
@@ -593,13 +972,19 @@ mod tests {
                 .observe(
                     &records(vec![entry(None, ReportedState::Done, 1)]),
                     PaneAttention::Unwatched,
+                    ALL_LIVE,
                     base,
                 )
                 .is_some()
         );
         assert!(
             watch
-                .observe(&records(vec![]), PaneAttention::Unwatched, at(base, 20))
+                .observe(
+                    &records(vec![]),
+                    PaneAttention::Unwatched,
+                    ALL_LIVE,
+                    at(base, 20)
+                )
                 .is_none()
         );
         assert!(
@@ -607,6 +992,7 @@ mod tests {
                 .observe(
                     &records(vec![entry(None, ReportedState::Done, 2)]),
                     PaneAttention::Unwatched,
+                    ALL_LIVE,
                     at(base, 40),
                 )
                 .is_some()
@@ -618,11 +1004,15 @@ mod tests {
         let base = Instant::now();
         let mut watch = ProgramStatusWatch::default();
         let same = records(vec![entry(None, blocked(None), 1)]);
-        assert!(watch.observe(&same, PaneAttention::Watched, base).is_none());
+        assert!(
+            watch
+                .observe(&same, PaneAttention::Watched, ALL_LIVE, base)
+                .is_none()
+        );
         let copy = records(vec![entry(None, blocked(None), 1)]);
         assert!(
             watch
-                .observe(&copy, PaneAttention::Unwatched, at(base, 60))
+                .observe(&copy, PaneAttention::Unwatched, ALL_LIVE, at(base, 60))
                 .is_none()
         );
     }
@@ -632,11 +1022,15 @@ mod tests {
         let base = Instant::now();
         let mut watch = ProgramStatusWatch::default();
         let list = records(vec![entry(None, blocked(None), 1)]);
-        assert!(watch.observe(&list, PaneAttention::Watched, base).is_none());
+        assert!(
+            watch
+                .observe(&list, PaneAttention::Watched, ALL_LIVE, base)
+                .is_none()
+        );
         // Even if the pane is now unwatched, the same Arc is not looked at.
         assert!(
             watch
-                .observe(&list, PaneAttention::Unwatched, at(base, 60))
+                .observe(&list, PaneAttention::Unwatched, ALL_LIVE, at(base, 60))
                 .is_none()
         );
     }
@@ -650,6 +1044,7 @@ mod tests {
                 .observe(
                     &records(vec![entry(Some("a"), blocked(None), 1)]),
                     PaneAttention::Unwatched,
+                    ALL_LIVE,
                     base,
                 )
                 .is_some()
@@ -666,6 +1061,7 @@ mod tests {
                         entry(Some("b"), blocked(None), 2),
                     ]),
                     PaneAttention::Unwatched,
+                    ALL_LIVE,
                     just_before,
                 )
                 .is_none()
@@ -680,6 +1076,7 @@ mod tests {
                         entry(Some("c"), blocked(None), 3),
                     ]),
                     PaneAttention::Unwatched,
+                    ALL_LIVE,
                     exactly,
                 )
                 .is_some()
@@ -693,6 +1090,7 @@ mod tests {
         let _ = watch.observe(
             &records(vec![entry(Some("a"), blocked(None), 1)]),
             PaneAttention::Unwatched,
+            ALL_LIVE,
             base,
         );
         let both = || {
@@ -703,12 +1101,12 @@ mod tests {
         };
         assert!(
             watch
-                .observe(&both(), PaneAttention::Unwatched, at(base, 1))
+                .observe(&both(), PaneAttention::Unwatched, ALL_LIVE, at(base, 1))
                 .is_none()
         );
         assert!(
             watch
-                .observe(&both(), PaneAttention::Unwatched, at(base, 60))
+                .observe(&both(), PaneAttention::Unwatched, ALL_LIVE, at(base, 60))
                 .is_none()
         );
     }
@@ -725,6 +1123,7 @@ mod tests {
                 entry(Some("b"), blocked(None), 1),
             ]),
             PaneAttention::Unwatched,
+            ALL_LIVE,
             base,
         );
         assert_eq!(notice.map(|n| n.state), Some(NoticeState::Blocked(None)));
@@ -736,6 +1135,7 @@ mod tests {
                 entry(Some("e"), ReportedState::Error, 1),
             ]),
             PaneAttention::Unwatched,
+            ALL_LIVE,
             base,
         );
         assert_eq!(notice.map(|n| n.state), Some(NoticeState::Error));
@@ -748,6 +1148,7 @@ mod tests {
                 entry(Some("z"), blocked(Some(BlockedKind::Permission)), 3),
             ]),
             PaneAttention::Unwatched,
+            ALL_LIVE,
             base,
         );
         assert_eq!(
@@ -1175,6 +1576,130 @@ mod tests {
         assert!(!again.sink_made);
         assert_eq!(again.request, ProgramStatusAttentionRequest::NotNeeded);
         assert!(!any_pane_changed(&tabs));
+    }
+
+    #[test]
+    fn a_silent_done_does_not_delay_a_blocked_record_under_the_default_config() {
+        let (mut tabs, ids) = window(&[1]);
+        let base = Instant::now();
+        let config = NotificationsConfig::default();
+        assert!(!config.enabled, "the shipped default routes nothing");
+
+        publish(
+            &mut tabs,
+            0,
+            ids[0][0],
+            vec![entry(Some("d"), ReportedState::Done, 1)],
+        );
+        let first = unfocused(&mut tabs, &config, base);
+        assert_eq!(first.request, ProgramStatusAttentionRequest::NotNeeded);
+
+        publish(
+            &mut tabs,
+            0,
+            ids[0][0],
+            vec![
+                entry(Some("d"), ReportedState::Done, 1),
+                entry(Some("b"), blocked(None), 2),
+            ],
+        );
+        let second = unfocused(&mut tabs, &config, at(base, 3));
+
+        assert_eq!(second.request, ProgramStatusAttentionRequest::Requested);
+    }
+
+    #[test]
+    fn a_busy_toast_stack_observes_nothing_and_the_next_pass_still_fires() {
+        let (mut tabs, ids) = window(&[1]);
+        publish(&mut tabs, 0, ids[0][0], vec![entry(None, blocked(None), 1)]);
+        let toasts = RefCell::new(ToastStack::default());
+        let (sink, recorder) = PlainSink::recording();
+        let base = Instant::now();
+        let config = enabled();
+        let pass = |tabs: &mut TabManager, when: Instant| {
+            drain_program_status_attention(
+                tabs,
+                WindowFocus::Unfocused,
+                WindowMinimized::Restored,
+                &config,
+                when,
+                &toasts,
+                || sink.clone(),
+            )
+        };
+
+        let held = toasts.borrow_mut();
+        assert_eq!(
+            pass(&mut tabs, base),
+            ProgramStatusAttentionRequest::NotNeeded
+        );
+        drop(held);
+        assert!(any_pane_changed(&tabs), "the records were not looked at");
+        assert_eq!(recorder.taken().len(), 0);
+
+        assert_eq!(
+            pass(&mut tabs, at(base, 1)),
+            ProgramStatusAttentionRequest::Requested
+        );
+        assert_eq!(recorder.taken().len(), 1);
+    }
+
+    #[test]
+    fn only_a_tab_with_a_changed_pane_is_looked_at() {
+        let (mut tabs, ids) = window(&[1, 1]);
+        // A pane that has never been looked at counts as changed.
+        let _ = unfocused(&mut tabs, &enabled(), Instant::now());
+        publish(&mut tabs, 1, ids[1][0], vec![entry(None, blocked(None), 1)]);
+        let tab_changed_flags: Vec<bool> = tabs.iter().map(tab_changed).collect();
+        assert_eq!(tab_changed_flags, [false, true]);
+    }
+
+    #[test]
+    fn a_focus_gain_in_the_frame_a_blocked_record_arrives_only_resets() {
+        use crate::gui::frame_drain::{AttentionOnFocus, AttentionRequest, FrameAttention};
+
+        let (mut tabs, ids) = window(&[2]);
+        publish(&mut tabs, 0, ids[0][1], vec![entry(None, blocked(None), 1)]);
+
+        // The frame sees the focus first; the drain runs with it.
+        let out = run(
+            &mut tabs,
+            WindowFocus::Focused,
+            WindowMinimized::Restored,
+            &enabled(),
+            Instant::now(),
+        );
+        assert_eq!(
+            out.request,
+            ProgramStatusAttentionRequest::NotNeeded,
+            "a focused, restored window is never asked for attention"
+        );
+
+        assert_eq!(
+            FrameAttention::decide(WindowFocus::Unfocused, WindowFocus::Focused, out.request),
+            FrameAttention {
+                reset: AttentionOnFocus::Clear,
+                request: AttentionRequest::Nothing,
+            }
+        );
+    }
+
+    #[test]
+    fn a_blocked_record_while_unfocused_requests_without_a_reset() {
+        use crate::gui::frame_drain::{AttentionOnFocus, AttentionRequest, FrameAttention};
+
+        let (mut tabs, ids) = window(&[1]);
+        publish(&mut tabs, 0, ids[0][0], vec![entry(None, blocked(None), 1)]);
+
+        let out = unfocused(&mut tabs, &enabled(), Instant::now());
+
+        assert_eq!(
+            FrameAttention::decide(WindowFocus::Unfocused, WindowFocus::Unfocused, out.request),
+            FrameAttention {
+                reset: AttentionOnFocus::Keep,
+                request: AttentionRequest::Informational,
+            }
+        );
     }
 
     #[test]

@@ -27,9 +27,10 @@
 # Usage:
 #   test-scripts/program_status.sh [--countdown SECONDS] [--interval SECONDS]
 #
-# The protocol is documented at
-# https://sw.kovidgoyal.net/kitty/misc-protocol/#reporting-the-status-of-a-program
-# and the behaviour freminal follows is recorded in
+# The protocol is specified at
+# https://www.superlogical.com/rex/docs/build/program-status (kitty's page,
+# https://sw.kovidgoyal.net/kitty/misc-protocol/#reporting-the-status-of-a-program,
+# describes kitty's support), and the behaviour freminal follows is recorded in
 # Documents/KITTY_PROTOCOL_REFERENCE.md.
 
 set -euo pipefail
@@ -64,11 +65,12 @@ b64() {
     printf '%s' "$1" | base64 | tr -d '\n'
 }
 
-# report STATE [KEY=VALUE ...]: send one report for the exerciser's record.
+# report STATE [KEY=VALUE ...]: send one report for the exerciser's record, or
+# for the record named by REPORT_ID when it is set.
 report() {
     local state="$1"
     shift
-    local body="state=${state}:app=${APP}:id=${ID}"
+    local body="state=${state}:app=${APP}:id=${REPORT_ID:-$ID}"
     local pair
     for pair in "$@"; do
         body="${body}:${pair}"
@@ -132,9 +134,9 @@ step 'error again, new message (a repeat: no notification expected)'
 report error "msg=$(b64 'Build failed, a second report')"
 wait_between
 
-step 'blocked, then error at once (only blocked is expected: it ranks higher)'
-report blocked kind=question "msg=$(b64 'Blocked and failed together')"
-report error "msg=$(b64 'Blocked and failed together')"
+step 'two child records at once, one blocked and one failed (only blocked is expected: it ranks higher)'
+REPORT_ID="${ID}/a" report blocked kind=question "msg=$(b64 'Blocked and failed together')"
+REPORT_ID="${ID}/b" report error "msg=$(b64 'Blocked and failed together')"
 wait_between
 
 step 'clear'

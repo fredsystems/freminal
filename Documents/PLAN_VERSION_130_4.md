@@ -2189,6 +2189,10 @@ each, exactly as written above. Click to focus and withdrawal (R201.9, R201.10) 
   passes), only one may fire. The order is `blocked` > `error` > `done`, then the newest
   `updated`. Every other transition in that look is dropped. A transition inside a pane's 10 s
   window is dropped whatever its state. A dropped transition is never replayed.
+  Amended by 201.C2: only a transition that would show something on that look counts and can
+  start the window. Showing something means it is routed (`enabled`, and its routing is not
+  `"disabled"`) or it raises the hint (it matches `program_status_attention` and the window is
+  out of sight). Any other transition is consumed without effect.
 
 **Subtasks.**
 
@@ -2313,10 +2317,72 @@ Cleanup entries:
     cleared by hand. freminal never cleared one: nothing sent `UserAttentionType::Reset`. So on
     X11 the urgency hint raised by a BEL, a consent prompt or now program status stayed after
     the user focused the window. The stub requires that the hint clears on focus.
-  - **Fix:** every focus gain in `update()` sends `RequestUserAttention(Reset)`. On macOS this
-    cancels a pending request, on Windows it stops the flash, and on Wayland it does nothing.
+  - **Fix:** every focus gain in `update()` sends `RequestUserAttention(Reset)`. On Windows it
+    stops the flash. winit says a reset has no effect on macOS or Wayland, so it is harmless
+    there (corrected by 201.C8).
   - **Test:** a pure decision helper over the previous and current `WindowFocus`, tested for
     all four combinations.
+
+Findings from the spec-conformance review (S) and the adversarial review (A) of `765bcc82..6dd106e8`:
+
+- **201.C2 (S-R1, A-R1; fix in this task).** A notice that showed nothing still started the
+  pane's 10 s window. Under the defaults (`enabled = false`, `done` disabled), a child `done`
+  then swallowed the hint for a `blocked` 3 s later. The in-look priority had the same flaw.
+  Fix: `observe` takes the states that would be routed or would raise the hint on this look.
+  Only those rank and start the window; the others are consumed silently. This is the literal
+  reading of R201.5 ("at most one notification"). The "made precise" paragraph above is
+  amended to match. Test: under the default config, a `done` and then a `blocked` 3 s later
+  raises the hint.
+- **201.C3 (A-R2, A-R9; fix).** `observe` scanned `seen` linearly for every record and cloned
+  every id into a new `Vec` on each change. With 256 records and long ids, a flooding program
+  could make that tens of thousands of string comparisons per frame. Change frames also
+  allocated a `Vec` for every tab.
+  Fix:
+  - match by index first, since records keep their order, and search only on a mismatch;
+  - reuse the `seen` buffer;
+  - skip tabs whose panes have all been seen before calling `iter_panes_mut`;
+  - after a mismatch, carry the offset where the id was found, so a list shifted by one
+    record costs O(n). A full collection evicts its oldest record (usually the front) for
+    every new id, so a flood of new ids shifts the whole list every frame;
+  - add bench IDs `damage_decision/program_status_watch_one_change`,
+    `program_status_watch_flood_256` and `program_status_watch_flood_evict_256`.
+  Residual, accepted: a look where many records are new still searches once per new id
+  (at most 256 x 256 id comparisons, bounded by the emulator's caps).
+- **201.C4 (A-R3; fix).** The `update()` glue was untested. Fix: a pure function from the
+  previous focus, current focus, minimised state and drain result to the commands to send
+  (`Reset` and/or `Informational`). Test it for every case, including focus gained in the same
+  frame that a `blocked` arrives.
+- **201.C5 (A-R4; fix).** The badge read the winning pane's snapshot twice, so a publish in
+  between could show a lower badge or none. Fix: keep the winner's loaded snapshot (one `Arc`,
+  taken only when a pane takes the lead).
+- **201.C6 (S-R5, A-R5; fix).** A busy toast stack dropped the system leg too, after the
+  window had been started. Fix: take the toast borrow before observing; if it is busy, log at
+  `debug!` and observe nothing, so the transitions wait for the next pass.
+- **201.C7 (A-R6; scheduled to `FUTURE_PLANS.md` B.49).** A 200-character `msg` can wrap so
+  that its end looks like the location line, and stacked combining marks can draw over it. The
+  location-last order is R201.7's ruled wording, so any change to it is the maintainer's. Capping
+  combining marks also applies to the existing tooltip.
+- **201.C8 (S-R2, S-R8; fix).** The focus-gain comment, the 201.C1 note, the user docs and the
+  changelog fragment claimed that a reset cancels a request on macOS. winit 0.30 says `None` has
+  no effect on macOS or Wayland. Fix the wording everywhere.
+- **201.C9 (S-R3, S-R7; fix).** The exerciser's "blocked and error together" step reused one
+  record, so nothing fired. It now uses two child ids, and the script cites the specification
+  first.
+- **201.C10 (S-R4; fix).** `osc-7501.toml` named `TabBadges::program_status_of` instead of
+  `TabBarSample::program_status_of`.
+- **201.C11 (S-R6, A-R7; scheduled to `FUTURE_PLANS.md` B.48).** With several windows,
+  "In tab N, pane M" does not say which window, and the toast stack is app-wide. This is R201.7's
+  ruled wording. Naming the window belongs with B.48's tracked notifications.
+- **201.C12 (A-R10; fix).** A comment says why the blocked toast uses `push_positioned` at
+  `TOP_RIGHT`: there is no warning helper (`freminal-toast-options`), and `TOP_RIGHT` is where
+  every routed notification goes.
+- **201.C13 (A-R11; no change, justified).** `NotificationKind` (freminal-common) already holds
+  GUI-derived kinds (`CommandFinished`, `Error`), and it is the one category enum the router
+  matches on. Splitting off the GUI-only kinds would rewrite about 50 match arms for no change in
+  behaviour.
+- **201.C14 (S-R9; no change, justified).** The fallback summaries "Program waiting/done/failed"
+  cannot appear today, because the drain always sets a title. They exist because the match over
+  `NotificationKind` is exhaustive, and they are tested.
 
 **Fuzzing decision (confirmed at 201.4).** No parser, emulator or snapshot change. The tracker
 is GUI-only and reads already-capped snapshot data, and no fuzz target reaches the GUI, so

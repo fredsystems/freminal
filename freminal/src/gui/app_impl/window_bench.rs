@@ -84,6 +84,15 @@
 //!   drain over the same panes with no record changed: the cost every frame
 //!   pays for watching every pane.
 //!
+//! * [`DrainFixture::program_status_one_change_frame`] times the same drain
+//!   when one pane's records were replaced since the last look, alternating
+//!   between two prebuilt lists so every call is a real change. Routing is off
+//!   and attention is `off`, so the span is the watch, not a notification sink.
+//!
+//! * [`ProgramStatusFloodFixture::frame`] times it for one pane holding the
+//!   most records a terminal stores, with long ids that share a prefix,
+//!   one record's state differing between the two lists.
+//!
 //! The timed span is "one frame's drain of all panes", the function the frame
 //! loop itself calls. When its signature changes, the seam's call changes with
 //! it, and the measured span must stay exactly that.
@@ -117,12 +126,15 @@ use std::time::{Duration, Instant};
 use arc_swap::ArcSwap;
 use crossbeam_channel::{Receiver, Sender};
 use freminal_common::buffer_states::pointer_shape::PointerShape;
+use freminal_common::buffer_states::program_status::{
+    MAX_PROGRAM_STATUS_RECORDS, ProgramStatusId, Progress, ReportedState,
+};
 use freminal_common::buffer_states::window_manipulation::WindowManipulation;
-use freminal_common::config::{Config, NotificationsConfig};
+use freminal_common::config::{Config, NotificationsConfig, ProgramStatusUrgency};
 use freminal_common::geometry::{Rect, point};
 use freminal_notify::PlainSink;
 use freminal_terminal_emulator::io::{GuiReply, InputEvent, WindowCommand};
-use freminal_terminal_emulator::snapshot::TerminalSnapshot;
+use freminal_terminal_emulator::snapshot::{ProgramStatusEntry, TerminalSnapshot};
 use freminal_windowing::WindowId;
 
 use super::{ChromeSignalInputs, classify_selecting_panes, resolve_pointer_observations};
@@ -951,6 +963,108 @@ pub struct DrainFixture {
     /// facts, and the (here always empty) effects a frameless pass queued.
     last_facts: Option<ViewportFacts>,
     pending: PendingViewportEffects,
+    /// The two record lists [`Self::program_status_one_change_frame`]
+    /// publishes in turn.
+    changes: AlternatingRecords,
+}
+
+/// Which of two lists comes next.
+#[derive(Debug, Clone, Copy)]
+enum ListTurn {
+    First,
+    Second,
+}
+
+impl ListTurn {
+    const fn other(self) -> Self {
+        match self {
+            Self::First => Self::Second,
+            Self::Second => Self::First,
+        }
+    }
+}
+
+/// Two prebuilt record lists handed out alternately, so each hand-out is a
+/// different `Arc` from the one before and therefore a real change.
+struct AlternatingRecords {
+    first: Arc<[ProgramStatusEntry]>,
+    second: Arc<[ProgramStatusEntry]>,
+    next: ListTurn,
+}
+
+impl AlternatingRecords {
+    const fn new(first: Arc<[ProgramStatusEntry]>, second: Arc<[ProgramStatusEntry]>) -> Self {
+        Self {
+            first,
+            second,
+            next: ListTurn::First,
+        }
+    }
+
+    fn take_next(&mut self) -> Arc<[ProgramStatusEntry]> {
+        let list = match self.next {
+            ListTurn::First => Arc::clone(&self.first),
+            ListTurn::Second => Arc::clone(&self.second),
+        };
+        self.next = self.next.other();
+        list
+    }
+}
+
+/// A program-status record with no text, last reported at `updated`.
+const fn status_record(
+    id: Option<ProgramStatusId>,
+    state: ReportedState,
+    updated: u64,
+) -> ProgramStatusEntry {
+    ProgramStatusEntry {
+        id,
+        state,
+        app: None,
+        title: None,
+        msg: None,
+        updated,
+    }
+}
+
+/// A state that never announces.
+const WORKING: ReportedState = ReportedState::Working {
+    progress: Progress::Indeterminate,
+};
+
+/// Make `records` what `pane` publishes, leaving the rest of its snapshot.
+fn publish_records(pane: &Pane, records: &Arc<[ProgramStatusEntry]>) {
+    let mut snapshot = TerminalSnapshot::clone(&pane.arc_swap.load());
+    snapshot.program_status = Arc::clone(records);
+    pane.arc_swap.store(Arc::new(snapshot));
+}
+
+/// The notification settings under which no state routes anywhere and none
+/// asks for attention, so a pass measures the watch and not a sink.
+fn silent_notifications() -> NotificationsConfig {
+    NotificationsConfig {
+        enabled: false,
+        program_status_attention: ProgramStatusUrgency::Off,
+        ..NotificationsConfig::default()
+    }
+}
+
+/// Time one program-status drain of `tabs` in an unfocused window.
+fn timed_program_status_drain(tabs: &mut TabManager, config: &NotificationsConfig) -> Duration {
+    let toasts = std::cell::RefCell::new(ToastStack::default());
+    let start = Instant::now();
+    let request = drain_program_status_attention(
+        tabs,
+        WindowFocus::Unfocused,
+        WindowMinimized::Restored,
+        config,
+        start,
+        &toasts,
+        PlainSink::nowhere,
+    );
+    let elapsed = start.elapsed();
+    std::hint::black_box(request);
+    elapsed
 }
 
 impl DrainFixture {
@@ -977,6 +1091,18 @@ impl DrainFixture {
             ctx: egui::Context::default(),
             last_facts: None,
             pending: PendingViewportEffects::default(),
+            changes: AlternatingRecords::new(
+                Arc::from(vec![status_record(
+                    ProgramStatusId::parse(b"job"),
+                    WORKING,
+                    1,
+                )]),
+                Arc::from(vec![status_record(
+                    ProgramStatusId::parse(b"job"),
+                    ReportedState::Done,
+                    2,
+                )]),
+            ),
         })
     }
 
@@ -1001,21 +1127,28 @@ impl DrainFixture {
     /// comparison per pane. The window is unfocused, so a notice would reach
     /// the full routing path; none is due.
     pub fn program_status_frame(&mut self) -> Duration {
-        let toasts = std::cell::RefCell::new(ToastStack::default());
-        let config = NotificationsConfig::default();
-        let start = Instant::now();
-        let request = drain_program_status_attention(
-            &mut self.tabs,
-            WindowFocus::Unfocused,
-            WindowMinimized::Restored,
-            &config,
-            start,
-            &toasts,
-            PlainSink::nowhere,
-        );
-        let elapsed = start.elapsed();
-        std::hint::black_box(request);
-        elapsed
+        timed_program_status_drain(&mut self.tabs, &NotificationsConfig::default())
+    }
+
+    /// Replace the first pane's records with the other of two prebuilt lists
+    /// (untimed), then run one frame's program-status drain over every pane and
+    /// return how long it took.
+    ///
+    /// Every call is a real change for that one pane, and no notice is due:
+    /// routing is off and attention is `off`, so the span is the watch's own
+    /// work on a change frame.
+    pub fn program_status_one_change_frame(&mut self) -> Duration {
+        let records = self.changes.take_next();
+        if let Some(pane) = self
+            .tabs
+            .iter()
+            .next()
+            .and_then(|tab| tab.pane_tree.iter_panes().ok())
+            .and_then(|panes| panes.into_iter().next())
+        {
+            publish_records(pane, &records);
+        }
+        timed_program_status_drain(&mut self.tabs, &silent_notifications())
     }
 
     /// [`Self::drain_frame`], also returning the replies the drain produced.
@@ -1084,6 +1217,108 @@ impl DrainFixture {
             })
             .collect();
         (elapsed, replies)
+    }
+}
+
+/// The bytes of one segment of a flood record's id.
+const FLOOD_SEGMENT_BYTES: usize = 15;
+/// The segments of a flood record's id; the last one tells the records apart.
+const FLOOD_SEGMENTS: usize = 8;
+/// The record whose state differs between the two flood lists.
+const FLOOD_CHANGING_RECORD: usize = MAX_PROGRAM_STATUS_RECORDS / 2;
+
+/// The id of the `index`th flood record: seven segments every record shares,
+/// then one of its own, so ids differ only at their very end.
+fn flood_id(index: usize) -> Option<ProgramStatusId> {
+    let shared = "a".repeat(FLOOD_SEGMENT_BYTES);
+    let own = format!("{index:0FLOOD_SEGMENT_BYTES$}");
+    let mut id = String::new();
+    for _ in 1..FLOOD_SEGMENTS {
+        id.push_str(&shared);
+        id.push('/');
+    }
+    id.push_str(&own);
+    ProgramStatusId::parse(id.as_bytes())
+}
+
+/// A full set of records, all working but for the changing one, which is in
+/// `changing`.
+fn flood_records(changing: ReportedState) -> Arc<[ProgramStatusEntry]> {
+    flood_window(0, changing)
+}
+
+/// A full set of records numbered from `first`, all working but for the
+/// changing one, which is in `changing`. A window starting one later than
+/// another is that other with its first record evicted and one pushed.
+fn flood_window(first: usize, changing: ReportedState) -> Arc<[ProgramStatusEntry]> {
+    (0..MAX_PROGRAM_STATUS_RECORDS)
+        .map(|position| {
+            let index = first.saturating_add(position);
+            let state = if position == FLOOD_CHANGING_RECORD {
+                changing
+            } else {
+                WORKING
+            };
+            status_record(flood_id(index), state, u64::try_from(index).unwrap_or(0))
+        })
+        .collect()
+}
+
+/// One pane holding the most records a terminal stores, whose records the
+/// fixture replaces by one of two prebuilt lists before each timed drain.
+pub struct ProgramStatusFloodFixture {
+    tabs: TabManager,
+    changes: AlternatingRecords,
+}
+
+impl ProgramStatusFloodFixture {
+    /// Build the window of one tab holding one pane.
+    ///
+    /// `None` if the window cannot be built, which no benchmark can recover
+    /// from.
+    #[must_use]
+    pub fn new() -> Option<Self> {
+        Some(Self {
+            tabs: tab_manager_of(1, 1, |id| detached_pane(id).0)?,
+            changes: AlternatingRecords::new(
+                flood_records(WORKING),
+                flood_records(ReportedState::Done),
+            ),
+        })
+    }
+
+    /// Build the same window, whose two lists differ the way a full
+    /// collection does when a report with a new id arrives: the second is the
+    /// first with its front record dropped and a new one pushed, so every
+    /// record after the front is one place earlier. No record changes state.
+    ///
+    /// `None` if the window cannot be built.
+    #[must_use]
+    pub fn evicting() -> Option<Self> {
+        Some(Self {
+            tabs: tab_manager_of(1, 1, |id| detached_pane(id).0)?,
+            changes: AlternatingRecords::new(flood_window(0, WORKING), flood_window(1, WORKING)),
+        })
+    }
+
+    /// Publish the other of the two lists (untimed), then run the
+    /// program-status drain and return how long it took.
+    ///
+    /// The ids of the 256 records are 127 bytes long and share all but their
+    /// last 15, and one record's state differs between the lists. Routing is
+    /// off and attention is `off`, so the span is the watch's own work.
+    pub fn frame(&mut self) -> Duration {
+        let records = self.changes.take_next();
+        if let Some(pane) = self
+            .tabs
+            .iter()
+            .next()
+            .and_then(|tab| tab.pane_tree.iter_panes().ok())
+            .and_then(|panes| panes.into_iter().next())
+        {
+            publish_records(pane, &records);
+        }
+        timed_program_status_drain(&mut self.tabs, &silent_notifications())
     }
 }
 
@@ -1184,6 +1419,104 @@ mod tests {
             &quiet_inputs(),
         );
         signals
+    }
+
+    /// The first pane's published records and whether its watch has looked at
+    /// exactly that list.
+    fn first_pane_records(tabs: &TabManager) -> (Arc<[ProgramStatusEntry]>, bool) {
+        let panes = tabs
+            .iter()
+            .next()
+            .expect("a tab")
+            .pane_tree
+            .iter_panes()
+            .expect("the tree has panes");
+        let pane = panes[0];
+        let list = Arc::clone(&pane.arc_swap.load().program_status);
+        let looked = pane.view_state.program_status_watch.has_seen(&list);
+        (list, looked)
+    }
+
+    /// Every timed call publishes a list the pane's watch has not seen and
+    /// then looks at it, so the span is always a real change.
+    #[test]
+    fn each_changing_program_status_frame_is_a_real_change_that_is_looked_at() {
+        let mut fixture = DrainFixture::new(4, 4).expect("the window builds");
+        let mut lists = Vec::new();
+        for _ in 0..3 {
+            let _ = fixture.program_status_one_change_frame();
+            let (list, looked) = first_pane_records(&fixture.tabs);
+            assert!(looked, "the drain looked at the list it was handed");
+            lists.push(list);
+        }
+        assert!(!Arc::ptr_eq(&lists[0], &lists[1]));
+        assert!(!Arc::ptr_eq(&lists[1], &lists[2]));
+    }
+
+    /// The flood lists hold the most records a terminal stores, with valid
+    /// ids of 127 bytes that differ only in their last segment, and they
+    /// differ in one record's state.
+    #[test]
+    fn the_flood_lists_are_full_with_long_ids_sharing_a_prefix() {
+        let working = flood_records(WORKING);
+        let done = flood_records(ReportedState::Done);
+        assert_eq!(working.len(), MAX_PROGRAM_STATUS_RECORDS);
+        assert_eq!(done.len(), MAX_PROGRAM_STATUS_RECORDS);
+
+        let ids: Vec<&str> = working
+            .iter()
+            .map(|entry| entry.id.as_ref().expect("every id parses").as_str())
+            .collect();
+        assert!(ids.iter().all(|id| id.len() == 127));
+        let prefix_len = 127 - FLOOD_SEGMENT_BYTES;
+        assert!(
+            ids.iter()
+                .all(|id| id[..prefix_len] == ids[0][..prefix_len])
+        );
+
+        let differing = working
+            .iter()
+            .zip(done.iter())
+            .filter(|(a, b)| a.state != b.state)
+            .count();
+        assert_eq!(differing, 1);
+    }
+
+    /// The evicting lists are the same collection one eviction apart: the
+    /// second holds the first's records from its second on, then one new id.
+    #[test]
+    fn the_evicting_lists_are_shifted_by_one() {
+        let first = flood_window(0, WORKING);
+        let second = flood_window(1, WORKING);
+        assert_eq!(first.len(), MAX_PROGRAM_STATUS_RECORDS);
+        assert_eq!(second.len(), MAX_PROGRAM_STATUS_RECORDS);
+        assert!(
+            first
+                .iter()
+                .skip(1)
+                .zip(second.iter())
+                .all(|(a, b)| a.id == b.id)
+        );
+        assert_ne!(first[0].id, second[0].id);
+        assert!(first.iter().all(|a| a.id != second[255].id));
+
+        let mut fixture = ProgramStatusFloodFixture::evicting().expect("the window builds");
+        for _ in 0..3 {
+            let _ = fixture.frame();
+            let (_, looked) = first_pane_records(&fixture.tabs);
+            assert!(looked);
+        }
+    }
+
+    #[test]
+    fn the_flood_fixture_looks_at_each_list_it_publishes() {
+        let mut fixture = ProgramStatusFloodFixture::new().expect("the window builds");
+        for _ in 0..3 {
+            let _ = fixture.frame();
+            let (list, looked) = first_pane_records(&fixture.tabs);
+            assert!(looked);
+            assert_eq!(list.len(), MAX_PROGRAM_STATUS_RECORDS);
+        }
     }
 
     const HIDDEN_SHAPE: HiddenSizingShape = HiddenSizingShape {

@@ -364,6 +364,11 @@ impl NotificationRouter {
             NotificationKind::Error | NotificationKind::ProgramError => {
                 toasts.error(req.summary().to_owned(), detail);
             }
+            // `ToastStack` has no warning helper by design: its `info` and
+            // `error` helpers fix the anchor, and `push_positioned` is the one
+            // way to pick a severity. `TOP_RIGHT` is the anchor those helpers
+            // use, so a blocked program's toast stacks with the other routed
+            // notifications.
             NotificationKind::ProgramBlocked => toasts.push_positioned(
                 ToastKind::Warning,
                 req.summary().to_owned(),

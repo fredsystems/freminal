@@ -2641,16 +2641,7 @@ impl freminal_windowing::App for FreminalGui {
             let window_focused = ui.input(|i| i.focused);
             // "Window focus change" chrome signal.
             let chrome_focus_changed = window_focused != win.prev_window_focused;
-            if super::frame_drain::AttentionOnFocus::on_focus_change(
-                WindowFocus::from_bool(win.prev_window_focused),
-                WindowFocus::from_bool(window_focused),
-            ) == super::frame_drain::AttentionOnFocus::Clear
-            {
-                ui.ctx()
-                    .send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(
-                        egui::UserAttentionType::Reset,
-                    ));
-            }
+            let previous_focus = WindowFocus::from_bool(win.prev_window_focused);
             win.prev_window_focused = window_focused;
 
             // Drain window commands for ALL tabs and ALL panes within each
@@ -2708,7 +2699,19 @@ impl freminal_windowing::App for FreminalGui {
                 &self.toasts,
                 || self.live_system_sink(),
             );
-            if program_status_attention == ProgramStatusAttentionRequest::Requested {
+            // The reset of a focus gain goes out first, then any request.
+            let attention = super::frame_drain::FrameAttention::decide(
+                previous_focus,
+                WindowFocus::from_bool(window_focused),
+                program_status_attention,
+            );
+            if attention.reset == super::frame_drain::AttentionOnFocus::Clear {
+                ui.ctx()
+                    .send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(
+                        egui::UserAttentionType::Reset,
+                    ));
+            }
+            if attention.request == super::frame_drain::AttentionRequest::Informational {
                 ui.ctx()
                     .send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(
                         egui::UserAttentionType::Informational,

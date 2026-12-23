@@ -56,7 +56,7 @@ bytes, not kitty's 263. `OSC 9 ; 4` is not mapped onto the root record.
 Notifications and the attention hint come from `freminal/src/gui/program_status_watch.rs`
 (a transition watch per pane, the 10 second limit, and one pass over every pane of a
 window); kitty raises none for this sequence. The tab badge is chosen across the tab's
-panes in `TabBadges::program_status_of`.
+panes in `TabBarSample::program_status_of`.
 '''
 
 [[reference]]

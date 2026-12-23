@@ -4,5 +4,5 @@ summary = "On X11, a window flagged for attention by a bell or a permission prom
 details = """
 Freminal now withdraws its request for attention every time the window gains focus. X11 keeps the
 urgency hint until the program clears it, so it used to stay set after a bell or a permission
-prompt in an unfocused window had been seen. Other systems already cleared it on focus.
+prompt in an unfocused window had been seen.
 """

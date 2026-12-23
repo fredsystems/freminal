@@ -55,6 +55,7 @@ use super::osc99::{
     WindowMinimized, ZoomOcclusion,
 };
 use super::panes::{self, PaneId};
+use super::program_status_watch::ProgramStatusAttentionRequest;
 use super::tabs::TabManager;
 use super::viewport_effects::{PendingViewportEffects, ViewportEffect, ViewportFacts};
 use super::window::PerWindowState;
@@ -111,12 +112,54 @@ impl AttentionOnFocus {
     /// winit's `Window::request_user_attention` documents that on X11 a
     /// request "must be manually cleared"; clearing on every focus gain,
     /// whatever raised the request, covers it. Clearing is harmless when
-    /// nothing is pending: macOS cancels a pending request, Windows stops
-    /// flashing, and Wayland does nothing.
+    /// nothing is pending: Windows stops flashing, and macOS and Wayland
+    /// ignore the reset (winit documents it as having no effect there).
     pub(super) const fn on_focus_change(previous: WindowFocus, current: WindowFocus) -> Self {
         match (previous, current) {
             (WindowFocus::Unfocused, WindowFocus::Focused) => Self::Clear,
             _ => Self::Keep,
+        }
+    }
+}
+
+/// Whether the frame asks the window manager for the user's attention.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum AttentionRequest {
+    /// Ask, at the informational level.
+    Informational,
+    /// Ask for nothing.
+    Nothing,
+}
+
+/// The attention commands one frame sends, in the order it sends them: the
+/// reset first, then the request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct FrameAttention {
+    /// Whether to withdraw the pending request first.
+    pub(super) reset: AttentionOnFocus,
+    /// Whether to raise a new one afterwards.
+    pub(super) request: AttentionRequest,
+}
+
+impl FrameAttention {
+    /// Decide from the focus of the previous and current frame and what the
+    /// program-status drain asked for this frame.
+    ///
+    /// The drain only asks while the window is out of the user's sight, so a
+    /// frame that gains focus never both resets and requests: the drain runs
+    /// after the focus is known and answers `NotNeeded` for a focused,
+    /// restored window.
+    pub(super) const fn decide(
+        previous: WindowFocus,
+        current: WindowFocus,
+        program_status: ProgramStatusAttentionRequest,
+    ) -> Self {
+        Self {
+            reset: AttentionOnFocus::on_focus_change(previous, current),
+            request: match program_status {
+                ProgramStatusAttentionRequest::Requested => AttentionRequest::Informational,
+                ProgramStatusAttentionRequest::NotNeeded => AttentionRequest::Nothing,
+            },
         }
     }
 }
@@ -792,6 +835,32 @@ mod tests {
             super::AttentionOnFocus::on_focus_change(Unfocused, Unfocused),
             Keep
         );
+    }
+
+    #[test]
+    fn frame_attention_covers_every_combination() {
+        use super::AttentionOnFocus::{Clear, Keep};
+        use super::AttentionRequest::{Informational, Nothing};
+        use super::ProgramStatusAttentionRequest::{NotNeeded, Requested};
+        use WindowFocus::{Focused, Unfocused};
+
+        let cases = [
+            (Unfocused, Focused, Requested, Clear, Informational),
+            (Unfocused, Focused, NotNeeded, Clear, Nothing),
+            (Focused, Focused, Requested, Keep, Informational),
+            (Focused, Focused, NotNeeded, Keep, Nothing),
+            (Focused, Unfocused, Requested, Keep, Informational),
+            (Focused, Unfocused, NotNeeded, Keep, Nothing),
+            (Unfocused, Unfocused, Requested, Keep, Informational),
+            (Unfocused, Unfocused, NotNeeded, Keep, Nothing),
+        ];
+        for (previous, current, drain, reset, request) in cases {
+            assert_eq!(
+                super::FrameAttention::decide(previous, current, drain),
+                super::FrameAttention { reset, request },
+                "{previous:?} -> {current:?}, drain {drain:?}"
+            );
+        }
     }
 
     #[test]

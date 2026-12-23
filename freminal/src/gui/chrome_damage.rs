@@ -39,13 +39,16 @@
 //! no `egui` context, no window state — so it is directly unit-testable.
 
 use std::ops::ControlFlow;
+use std::sync::Arc;
 
 use crate::gui::consent::ConsentPromptId;
 use crate::gui::panes::{Pane, PaneId, TabBarPointer};
-use crate::gui::program_status_badge::{ProgramStatusBadge, badge_for, shown_badge, tooltip_text};
+use crate::gui::program_status_badge::{
+    ProgramStatusAck, ProgramStatusBadge, badge_for, shown_badge, tooltip_text,
+};
 use crate::gui::tabs::{Tab, TabId, TabManager};
 use crate::gui::terminal::cursor_appearance::EchoState;
-use freminal_terminal_emulator::snapshot::ProgramStatusEntry;
+use freminal_terminal_emulator::snapshot::{ProgramStatusEntry, TerminalSnapshot};
 
 /// Number of frames after window creation during which chrome is always
 /// forced `Changed`. The font atlas, layout, and
@@ -593,18 +596,20 @@ impl TabBarSample {
         let active = tab.active_pane();
         // The panes in priority order: the active pane, then the rest in tree
         // order, so that a strict comparison gives ties to the earlier.
-        // Only the winning pane's id and badge are kept across panes, never a
-        // snapshot, and nothing is allocated.
-        let mut best: Option<(PaneId, ProgramStatusBadge)> = None;
+        // The snapshot a pane's badge was decided from is kept only while the
+        // pane leads, so the entry handed to `read` comes from the very
+        // snapshot that decided the winner. A pane that does not lead costs
+        // one guarded load and nothing is allocated for it.
+        let mut best: Option<(ProgramStatusBadge, ProgramStatusAck, Arc<TerminalSnapshot>)> = None;
         let mut consider = |pane: &Pane| {
-            let badge = shown_badge(
-                &pane.arc_swap.load().program_status,
-                pane.view_state.program_status_ack,
-            );
-            if let Some(badge) = badge
-                && best.is_none_or(|(_, held)| badge.outranks(held))
+            let ack = pane.view_state.program_status_ack;
+            let snapshot = pane.arc_swap.load();
+            if let Some(badge) = shown_badge(&snapshot.program_status, ack)
+                && best
+                    .as_ref()
+                    .is_none_or(|(held, _, _)| badge.outranks(*held))
             {
-                best = Some((pane.id, badge));
+                best = Some((badge, ack, arc_swap::Guard::into_inner(snapshot)));
             }
         };
         if let Some(pane) = active {
@@ -618,16 +623,10 @@ impl TabBarSample {
             ControlFlow::<()>::Continue(())
         });
 
-        let (winner, _) = best?;
-        let pane = match active {
-            Some(pane) if pane.id == winner => pane,
-            _ => tab.pane_tree.find(winner)?,
-        };
-        // The badge is taken from this load too, so it always describes the
-        // entry handed to `read`, even if the pane published in between.
-        let snapshot = pane.arc_swap.load();
-        let (badge, entry) =
-            badge_for(&snapshot.program_status, pane.view_state.program_status_ack)?;
+        let (_, ack, snapshot) = best?;
+        // The badge is taken from the held snapshot, so it always describes
+        // the entry handed to `read`, even if the pane published since.
+        let (badge, entry) = badge_for(&snapshot.program_status, ack)?;
         Some(read(badge, entry))
     }
 
@@ -1940,6 +1939,40 @@ mod tests {
         assert_eq!(
             TabBarSample::program_status_tooltip(&tab).as_deref(),
             Some("Blocked\nactive")
+        );
+    }
+
+    #[test]
+    fn the_entry_read_comes_from_the_snapshot_that_decided_the_winner() {
+        use crate::gui::test_support::publish_program_status;
+
+        let (tab, first, second, _rx) = two_pane_tab(
+            vec![blocked_entry(1, "neighbour")],
+            vec![blocked_entry(1, "active")],
+        );
+        let neighbour = tab.pane_tree.find(first).expect("the neighbour exists");
+        let winner = tab.pane_tree.find(second).expect("the active pane exists");
+        // One reference here, one in the pane's own swap.
+        let held_here = neighbour.arc_swap.load_full();
+
+        let (badge, msg, neighbour_holders) =
+            TabBarSample::with_winning_program_status(&tab, |badge, entry| {
+                // The winner publishes after the decision: the entry still
+                // describes the snapshot the decision was made from.
+                publish_program_status(winner, vec![]);
+                (
+                    badge,
+                    entry.msg.clone(),
+                    std::sync::Arc::strong_count(&held_here),
+                )
+            })
+            .expect("a blocked record wins");
+
+        assert_eq!(badge, ProgramStatusBadge::Blocked { kind: None });
+        assert_eq!(msg.as_deref(), Some("active"));
+        assert_eq!(
+            neighbour_holders, 2,
+            "the snapshot of a pane that does not lead is not held"
         );
     }
 

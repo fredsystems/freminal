@@ -730,9 +730,28 @@ Linux/BSD D-Bus leg).
 registry does. A click focuses the window, tab and pane. The notification is withdrawn when the
 record leaves the state that raised it, or when the user acknowledges it under R186.3's model,
 on every platform whose backend can close a notification. Toasts gain the same click and
-withdrawal. **Trigger:** a user asking to jump to the waiting program, or the next notification
-task. **Scope:** Medium (the notification backends' close and activation paths, a registry in
-the GUI, tests per backend).
+withdrawal. With more than one window open, "In tab N, pane M" does not say which window, and
+the toast stack is shared by every window. The tracked notification should name the window, and
+its toast should show in it (cleanup entry 201.C11). **Trigger:** a user asking to jump to the
+waiting program, or the next notification task. **Scope:** Medium (the notification backends'
+close and activation paths, a registry in the GUI, tests per backend).
+
+---
+
+### B.49 — Program Text Shown Outside the Grid: Combining Marks and Layout
+
+**Severity: Low** | **Reference: Task 201 (cleanup entry 201.C7)**
+
+Program-status `title` and `msg` text is sanitised before freminal shows it in the tab tooltip
+or a notification: control, format and invisible characters are removed. But a grapheme can
+still carry a long stack of combining marks, which draws over the lines around it. And a
+200-character message can wrap so that its end looks like the notification's own
+`In tab N, pane M` line.
+
+**Approach:** cap combining marks per grapheme in `sanitize_for_display`, for the tooltip and for
+notifications. Ask the maintainer whether the location line should come first in the body,
+since R201.7 ruled it last. **Trigger:** a report of a misleading or garbled program-status
+notification, or B.48. **Scope:** Small (the sanitiser, its tests and the notice body).
 
 ---
 

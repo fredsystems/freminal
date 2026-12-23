@@ -106,7 +106,7 @@ off the pause and the clearing.
 Walks through program-status attention (OSC 7501): after a countdown that lets
 you leave the pane, it reports `blocked` for each kind (permission, question,
 auth and none), then `done`, `error`, a repeated `error`, a `blocked` and an
-`error` sent together, and `clear`, waiting past the 10 second per-pane limit
+`error` sent together by two child records, and `clear`, waiting past the 10 second per-pane limit
 between steps.
 
 Run it inside a freminal window with `[notifications] enabled = true`, and
