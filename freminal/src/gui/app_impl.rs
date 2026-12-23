@@ -1586,6 +1586,12 @@ impl freminal_windowing::App for FreminalGui {
         }
     }
 
+    /// Finish the recordings: on macOS Cmd+Q the process ends in `exit()` after this
+    /// notification, so nothing after the event loop's `run` would get to.
+    fn on_exiting(&mut self) {
+        crate::recording_exit::finish_recordings_once(&self.recording_swap);
+    }
+
     /// Override the GL framebuffer clear color.
     ///
     /// When `background_opacity < 1.0` the viewport was created with
@@ -2673,6 +2679,7 @@ impl freminal_windowing::App for FreminalGui {
             // whatever tab is active.
             self.queue_consent_events(
                 &mut win,
+                window_id,
                 std::mem::take(&mut window_manipulation_events.consent),
             );
             self.route_window_manipulation_events(
@@ -5361,7 +5368,7 @@ impl FreminalGui {
                 // Queued, not answered: the prompt waits for a window that
                 // shows it, and the drain already asked the OS for attention
                 // if the window lacks focus.
-                self.queue_consent_events(&mut win, std::mem::take(&mut events.consent));
+                self.queue_consent_events(&mut win, window_id, std::mem::take(&mut events.consent));
                 self.route_window_manipulation_events(window_focus, events, || {
                     system_notifications(self)
                 });

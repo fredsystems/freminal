@@ -463,8 +463,17 @@ impl Buffer {
                             self.push_row(RowOrigin::HardBreak, RowJoin::NewLogicalLine);
                         }
                     } else if !outside_margins {
-                        // At bottom margin → scroll region UP
-                        self.scroll_region_up_primary();
+                        // At bottom margin → scroll region UP. A region that
+                        // adjoins the scrollback saves its top line there
+                        // (xterm `xtermScroll`, `scroll_all_lines`) by taking
+                        // a new row in below the region; the cursor keeps its
+                        // screen row.
+                        if self.region_adjoins_scrollback() {
+                            let _ = self.scroll_region_rows();
+                            self.splice_below_region(0, Some((1, RowJoin::NewLogicalLine)));
+                        } else {
+                            self.scroll_region_up_primary();
+                        }
                         // cursor stays in place
                     }
                 } else if self.is_cursor_on_last_screen_row() {
@@ -2013,7 +2022,8 @@ mod declrmm_confinement_tests {
 
     /// What the one row holds after a scroll of the row: cleared whole with
     /// default attributes, or only columns 3 to 5 (1-based) with the erase tag.
-    fn cleared_one_row(buf: &Buffer, margins: Option<Margins>) {
+    /// `saved_lines` is how many lines the scroll put into the scrollback.
+    fn cleared_one_row(buf: &Buffer, margins: Option<Margins>, saved_lines: usize) {
         let idx = buf.rows().len() - 1;
         let (text, fill) = if matches!(margins, Some(Margins::Partial)) {
             ("ab   fghij", TerminalColor::Red)
@@ -2029,8 +2039,8 @@ mod declrmm_confinement_tests {
                 .background_color(),
             fill
         );
-        assert_eq!(buf.rows().len(), 1, "no row was pushed");
-        assert_eq!(buf.max_scroll_offset(), 0);
+        assert_eq!(buf.rows().len(), 1 + saved_lines);
+        assert_eq!(buf.max_scroll_offset(), saved_lines);
     }
 
     const ONE_ROW_FORMS: [Option<Margins>; 4] = [
@@ -2046,11 +2056,16 @@ mod declrmm_confinement_tests {
             for margins in ONE_ROW_FORMS {
                 let mut buf = one_row_grid(screen, margins);
                 buf.scroll_region_up_n(1);
-                cleared_one_row(&buf, margins);
+                // SU saves the line on the primary screen unless partial
+                // margins confine the scroll to columns.
+                let saved = usize::from(
+                    matches!(screen, Screen::Primary) && !matches!(margins, Some(Margins::Partial)),
+                );
+                cleared_one_row(&buf, margins, saved);
 
                 let mut buf = one_row_grid(screen, margins);
                 buf.scroll_region_down_n(1);
-                cleared_one_row(&buf, margins);
+                cleared_one_row(&buf, margins, 0);
             }
         }
     }
@@ -2061,7 +2076,7 @@ mod declrmm_confinement_tests {
             for margins in ONE_ROW_FORMS {
                 let mut buf = one_row_grid(screen, margins);
                 buf.handle_ri();
-                cleared_one_row(&buf, margins);
+                cleared_one_row(&buf, margins, 0);
             }
         }
     }
@@ -2075,7 +2090,7 @@ mod declrmm_confinement_tests {
         ] {
             let mut buf = one_row_grid(screen, margins);
             buf.handle_ind();
-            cleared_one_row(&buf, margins);
+            cleared_one_row(&buf, margins, 0);
         }
     }
 

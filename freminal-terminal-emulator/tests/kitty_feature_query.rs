@@ -168,6 +168,20 @@ fn host_media_are_omitted_while_refused_and_reported_while_allowed() {
 }
 
 #[test]
+fn host_media_are_withheld_while_the_user_is_asked() {
+    for target in ["t", "T", "q", "f"] {
+        for medium in ["f", "t", "s"] {
+            let (mut asking, rx) = make_state(KittyFileTransmission::Ask);
+            assert_eq!(
+                answer(&mut asking, &rx, &format!("a=q,i=31,e={target},t={medium}")),
+                reply(&format!("i=31,e={target};OK")),
+                "t={medium} for e={target} with the user asked"
+            );
+        }
+    }
+}
+
+#[test]
 fn default_valued_keys_are_omitted_even_when_sent() {
     let (mut state, rx) = make_state(KittyFileTransmission::Allowed);
     assert_eq!(

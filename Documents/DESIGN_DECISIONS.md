@@ -3953,16 +3953,21 @@ quad covers the whole terminal rectangle, sub-cell remainder included, drawn fir
 the resolved background differs from the theme's, so with no override no GL call is made. Known
 limit: at `background_opacity` below 1 the fill is blended over the theme panel fill, so a
 `(1 − opacity)` share of the theme background shows through. A replace blend would fix it, but
-blend state is outside the GL facade's surface; it is decided with OSC 21's per-colour opacity
-(Task 144).
+blend state is outside the GL facade's surface; it is decided with transparent background
+colours (Task 225).
 
 ### Colour-spec parser
 
 - Accepted forms: `#RGB` through `#RRRRGGGGBBBB`, `rgb:`, `rgbi:`, X11 names (the full `rgb.txt`,
-  782 entries, MIT/X11, listed in `ATTRIBUTIONS.md`; lookup ASCII-lowercase, spaces significant),
+  782 entries, plus `debianred` from the colour-stack specification's name table, 783 in all,
+  MIT/X11, listed in `ATTRIBUTIONS.md`; lookup ASCII-lowercase, spaces significant),
   `oklch()` and `lab()`. `@alpha` is not parsed; a spec with `@` is rejected.
-- `#RGB` is nibble-doubled (`#3a7` is `0x33aa77`), matching kitty's code and Ghostty rather than
-  kitty's spec prose and XParseColor.
+- `rgb:` channels of 1, 3 or 4 hex digits are scaled to 8 bits with rounding,
+  `round(v * 255 / max)`.
+- `rgbi:` accepts only the specification's float grammar: a sign, digits with an optional point,
+  and an optional exponent. `inf` and `nan` are rejected.
+- `#RGB` keeps its digits as the most significant bits (`#3a7` is `0x30a070`), following
+  XParseColor and kitty's spec prose.
 - `oklch()` and `lab()` follow CSS Color 4, not kitty, which differs in four ways: its
   achromatic shortcut feeds L straight into the sRGB transfer function; it treats `lab()` as D65
   (CSS: D50 with Bradford adaptation); its gamut mapping clips before testing, so never runs; and
@@ -4231,12 +4236,13 @@ a reproducer without its fix turns `main` red.
 Each is a `[security]` policy checked before any side effect, off or narrowest by default.
 
 - **Kitty graphics file and shared-memory transmission** (`t=f`, `t=t`, `t=s`;
-  `allow_kitty_file_transfer`, off). It reads, and for `t=t`/`t=s` deletes, a path the sender
-  chooses, and replies would let a remote party probe the disk. Off means nothing is opened,
-  read or deleted and the reply is the same failed-open `EBADF` as an unreadable file; when on,
-  every failure on a file-backed medium collapses to that one reply. A consent prompt instead
-  of the boolean is Task 202. A Windows UNC or device path is refused before any filesystem
-  call, because resolving it contacts the host and leaks an NTLMv2 challenge-response.
+  `allow_kitty_file_transfer`, `ask` by default; it was off before Task 202). It reads, and
+  for `t=t`/`t=s` deletes, a path the sender chooses, and replies would let a remote party probe
+  the disk. Refused means nothing is opened, read or deleted and the reply is the same
+  failed-open `EBADF` as an unreadable file; when allowed, every failure on a file-backed
+  medium collapses to that one reply. A Windows UNC or device path is refused before any
+  filesystem call, because resolving it contacts the host and leaks an NTLMv2
+  challenge-response.
 - **OSC 52 write** (`allow_clipboard_write`, `active_pane`). Only the active pane of the focused
   window may write; a write from a background tab, an unfocused split or an unfocused window is
   dropped with no toast, because a background program could otherwise replace what the user
@@ -4868,13 +4874,47 @@ time.
 - **Output types are separate from input types**, so a field added to an input schema is never
   published by accident; escape-sequence internal notes have no output field at all.
 - **The bundle is the contract between the repositories:** reproducible (sorted keys, fixed archive
-  order and times), with a `schema_version` bumped on breaking changes.
+  order and times), with a `schema_version` bumped on any change to a file's shape, because the
+  website validates the bundle strictly. The shape is derived from the output types, and a test
+  freezes each version's shape file by its digest.
 - **Published text carries no internal references**, checked by the same rule as the changelog; a
   violation fails the export.
 - **The configuration reference comes from the code:** a JSON schema derived on `Config` behind a
   feature only xtask enables, descriptions from doc comments, defaults from `Config::default()`. A
   test requires every option and enum value to carry a doc comment, because that comment is the
   published description. `config_example.toml` stays as the hand-written example.
+- **Each option also says where else it is set, and since when (Task 209).** For every option,
+  `config.json` carries three more fields:
+  - `settings`: the tab and heading of its control in the Settings window.
+  - `home_manager`: its Home Manager option path.
+  - `since`: the release that introduced it.
+
+  Where each comes from:
+  - The Settings location and the release are declared in one table,
+    `freminal-common/src/config_reference.rs`, next to the `SettingsTab` and `SettingsGroup`
+    enums the Settings window takes its labels from. So a tab or heading cannot be renamed in
+    the window without the reference following it.
+  - The Settings location cannot be derived from the imperative egui code.
+  - The release cannot be derived from git at export time: release jobs use shallow clones,
+    and a nightly's tag does not exist when the pull request adding the option is written. So
+    an option not yet released declares the upcoming release, and the site shows it as
+    unreleased.
+  - The Home Manager path is read from the hand-written module's `inherit` lists, and from
+    where each list is written into the generated file.
+    - The parser reads Nix strings and comments, and rejects three things: any use of the
+      settings attrset it does not recognise (including inside a string interpolation), a
+      block comment, and any section that never reaches the result.
+    - A test fails when a non-deprecated option is missing from the module.
+  - The Settings window's tab functions may not draw a heading from a string literal, so a new
+    heading has to become a `SettingsGroup`. Moving a control to another tab still needs its
+    reference row updated by hand.
+  - A test pins how many options each past release introduced, so a new option cannot be
+    copied with an old release number.
+  - There is no NixOS field: the NixOS module installs the terminfo entry and has no settings.
+
+  The website validates the bundle with strict schemas that reject unknown keys, so even these
+  added fields raised `schema_version` to 2. The order is fixed: the website accepts the new
+  version (and keeps accepting the old one for older bundles) before freminal produces it.
 - **Themes and keybindings** are exported from the code, and the site renders each theme as a
   terminal mock-up, so there are no screenshots to go stale.
 - **Escape-sequence data** is exported after the same validation as `cargo xtask vt check`; the
@@ -5414,7 +5454,8 @@ The decision is three-valued: allowed, allowed for the session, denied. Whether
 "allow for this session" is offered is the request's choice, so the button
 appears only when it can mean something. A request can be withdrawn by its
 `ConsentId`, which removes a queued or shown prompt with no answer and no toast.
-Only two protocols exist, file transfer and clipboard; adding another is a
+Three protocols exist, file transfer, clipboard and kitty graphics image files
+(whose session button reads "Allow for this pane"); adding another is a
 deliberate change to the type.
 
 ### The wire

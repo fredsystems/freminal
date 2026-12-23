@@ -20,6 +20,7 @@ use freminal_buffer::image_store::{
 };
 use freminal_buffer::placement_store::PlacementSize;
 use freminal_buffer::row::Row;
+use freminal_common::buffer_states::attribute_change_extent::AttributeChangeExtent;
 use freminal_common::buffer_states::ftcs::MarkerKey;
 use freminal_common::buffer_states::kitty_graphics::ImageUsageHint;
 use freminal_common::buffer_states::{
@@ -29,6 +30,7 @@ use freminal_common::buffer_states::{
     format_tag::FormatTag,
     modes::declrmm::Declrmm,
     tchar::TChar,
+    terminal_output::RectangleParams,
 };
 use freminal_common::colors::TerminalColor;
 
@@ -2133,6 +2135,121 @@ fn region_buffer(screen: RegionScreen) -> Buffer {
     buf
 }
 
+/// Lines pushed into the scrollback before an unscroll benchmark: more than
+/// `REGION_OPS`, so every unscroll restores a real line.
+const UNSCROLL_HISTORY: usize = 200;
+
+/// An 80x24 primary-screen buffer holding `UNSCROLL_HISTORY` lines of
+/// scrollback, with the region set to the 1-based `region` rows when given
+/// (the full screen otherwise). Built untimed.
+fn unscroll_buffer(region: Option<(usize, usize)>) -> Buffer {
+    let mut buf = Buffer::new(80, 24);
+    let line = gen_ascii_tchars(20);
+    for _ in 0..(UNSCROLL_HISTORY + 24) {
+        buf.insert_text(&line);
+        buf.handle_cr();
+        buf.handle_lf();
+    }
+    if let Some((top, bottom)) = region {
+        buf.set_scroll_region(top, bottom);
+    }
+    buf.set_cursor_pos(Some(0), Some(0));
+    buf
+}
+
+/// The scrollback-saving SU and unscroll IDs of `bench_region_scroll`.
+fn bench_saving_and_unscroll(group: &mut BenchmarkGroup<'_, WallTime>) {
+    // SU under a status line: the region starts at the first row, so the
+    // lines scrolled off the top are saved to the scrollback.
+    group.bench_function("su_saving_region", |b| {
+        b.iter_batched(
+            || unscroll_buffer(Some((1, 23))),
+            |mut buf| {
+                for _ in 0..REGION_OPS {
+                    buf.scroll_region_up_n(1);
+                }
+                buf
+            },
+            BatchSize::SmallInput,
+        );
+    });
+
+    // Unscroll restores scrollback lines when the region starts at the first
+    // row, and is plain SD when it starts lower.
+    for (id, region) in [
+        ("unscroll_full_screen", None),
+        ("unscroll_top_anchored_region", Some((1, 23))),
+        (
+            "unscroll_lower_top_region",
+            Some((REGION_TOP, REGION_BOTTOM)),
+        ),
+    ] {
+        group.bench_function(id, |b| {
+            b.iter_batched(
+                || unscroll_buffer(region),
+                |mut buf| {
+                    for _ in 0..REGION_OPS {
+                        buf.unscroll_n(1);
+                    }
+                    buf
+                },
+                BatchSize::SmallInput,
+            );
+        });
+    }
+}
+
+/// Prompt marks the marked-scrollback line-feed IDs hold.
+const MARKED_HISTORY: usize = 10_000;
+
+/// An 80x24 primary-screen buffer whose scrollback holds `MARKED_HISTORY`
+/// prompt marks, one per line, with the region set to the 1-based `region`
+/// rows when given (the full screen otherwise) and the cursor on the region's
+/// bottom row. Built untimed.
+fn marked_scrollback_buffer(region: Option<(usize, usize)>) -> Buffer {
+    let mut buf = Buffer::new(80, 24).with_scrollback_limit(MARKED_HISTORY * 2);
+    let line = gen_ascii_tchars(20);
+    for _ in 0..(MARKED_HISTORY + 24) {
+        buf.mark_prompt_row();
+        buf.insert_text(&line);
+        buf.handle_cr();
+        buf.handle_lf();
+    }
+    let bottom = match region {
+        Some((top, bottom)) => {
+            buf.set_scroll_region(top, bottom);
+            bottom - 1
+        }
+        None => 23,
+    };
+    buf.set_cursor_pos(Some(0), Some(bottom));
+    buf
+}
+
+/// Line feeds at the bottom of the scroll region with 10,000 prompt marks in
+/// the scrollback. A region that starts on the first row takes the splice
+/// path, which renumbers the rows below the region; the cost of that must not
+/// depend on how many marks lie above it.
+fn bench_marked_scrollback_lf(group: &mut BenchmarkGroup<'_, WallTime>) {
+    for (id, region) in [
+        ("lf_region_1_23_10k_marks", Some((1, 23))),
+        ("lf_full_screen_10k_marks", None),
+    ] {
+        group.bench_function(id, |b| {
+            b.iter_batched(
+                || marked_scrollback_buffer(region),
+                |mut buf| {
+                    for _ in 0..REGION_OPS {
+                        buf.handle_lf();
+                    }
+                    buf
+                },
+                BatchSize::SmallInput,
+            );
+        });
+    }
+}
+
 fn bench_region_scroll(c: &mut Criterion) {
     // Scrolls that stay inside a partial region take the whole-row shift of
     // the region's rows (`scroll_slice_up` / `scroll_slice_down`), not the
@@ -2203,6 +2320,9 @@ fn bench_region_scroll(c: &mut Criterion) {
             BatchSize::SmallInput,
         );
     });
+
+    bench_saving_and_unscroll(&mut group);
+    bench_marked_scrollback_lf(&mut group);
 
     // IL and DL at the region's top row move every row of the region.
     group.bench_function("il", |b| {
@@ -2416,6 +2536,113 @@ fn bench_wide_line_edits(c: &mut Criterion) {
 }
 
 // ---------------------------------------------------------------
+// Benchmark: rectangular attribute change (DECCARA) on an 80x24 screen
+// ---------------------------------------------------------------
+
+/// Characters per run of one colour in the mixed-tag screen.
+const ATTRIBUTE_RUN_LEN: usize = 8;
+
+/// An 80x24 buffer full of text. With `mixed_tags` the foreground colour
+/// changes every `ATTRIBUTE_RUN_LEN` characters, so each row holds ten tags and
+/// the change's memo (which reuses the previous result for an equal tag) is
+/// not hit on every cell; otherwise the whole screen carries one tag.
+fn build_attribute_screen(mixed_tags: bool) -> Buffer {
+    let colors = [
+        TerminalColor::Custom(255, 0, 0),
+        TerminalColor::Custom(0, 255, 0),
+        TerminalColor::Custom(0, 0, 255),
+    ];
+    let letters = lowercase_tchars();
+    let mut buf = Buffer::new(80, 24);
+    for i in 0..(80 * 24 / ATTRIBUTE_RUN_LEN) {
+        if mixed_tags {
+            buf.set_format(FormatTag {
+                colors: StateColors::default().with_color(colors[i % colors.len()]),
+                ..FormatTag::default()
+            });
+        }
+        let run: Vec<TChar> = (0..ATTRIBUTE_RUN_LEN)
+            .map(|j| letters[(i * ATTRIBUTE_RUN_LEN + j) % 26])
+            .collect();
+        buf.insert_text(&run);
+    }
+    buf
+}
+
+// IDs: rectangle_full_screen | rectangle_full_screen_mixed_tags |
+// stream_full_screen | one_row. Each applies a background-colour change.
+//
+// The measured work is real on every iteration: `iter_batched` builds a fresh
+// buffer in untimed setup, so the background is never already the target
+// colour, and the buffer is returned so it is dropped outside the timed span.
+fn bench_change_attributes(c: &mut Criterion) {
+    let set_background = |tag: &mut FormatTag| {
+        tag.colors.set_background_color(TerminalColor::Blue);
+    };
+    let full_screen = RectangleParams {
+        top: Some(1),
+        left: Some(1),
+        bottom: Some(24),
+        right: Some(80),
+    };
+    let one_row = RectangleParams {
+        top: Some(12),
+        left: Some(1),
+        bottom: Some(12),
+        right: Some(80),
+    };
+
+    let mut group = c.benchmark_group("bench_change_attributes");
+
+    let cases = [
+        (
+            "rectangle_full_screen",
+            full_screen,
+            AttributeChangeExtent::Rectangle,
+            false,
+            80 * 24,
+        ),
+        (
+            "rectangle_full_screen_mixed_tags",
+            full_screen,
+            AttributeChangeExtent::Rectangle,
+            true,
+            80 * 24,
+        ),
+        (
+            "stream_full_screen",
+            full_screen,
+            AttributeChangeExtent::Stream,
+            false,
+            80 * 24,
+        ),
+        (
+            "one_row",
+            one_row,
+            AttributeChangeExtent::Rectangle,
+            false,
+            80,
+        ),
+    ];
+
+    for (name, area, extent, mixed_tags, cells) in cases {
+        group.throughput(Throughput::Elements(cells));
+        group.bench_function(name, |b| {
+            b.iter_batched(
+                || build_attribute_screen(mixed_tags),
+                |mut buf| {
+                    buf.change_attributes(area, extent, &set_background);
+                    buf
+                },
+                BatchSize::SmallInput,
+            );
+        });
+    }
+
+    group.finish();
+}
+
+// ---------------------------------------------------------------
 // Criterion bootstrap
 // ---------------------------------------------------------------
 criterion_group!(
@@ -2445,6 +2672,7 @@ criterion_group!(
         bench_erase_display_full,
         bench_lf_heavy_bce,
         bench_erase_display_bce,
+        bench_change_attributes,
         bench_erase_display_to_scrollback,
         bench_command_block_record,
         bench_image_store_insert_at_quota,

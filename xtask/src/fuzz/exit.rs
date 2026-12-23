@@ -9,9 +9,15 @@
 
 use std::{
     ffi::{OsStr, OsString},
-    io::{self, BufRead, BufReader, Write},
+    io::{self, BufRead, BufReader, Read, Write},
     path::{Path, PathBuf},
     process::ExitStatus,
+    sync::{
+        mpsc::{self, RecvTimeoutError},
+        Arc, Mutex, MutexGuard, PoisonError,
+    },
+    thread,
+    time::{Duration, Instant},
 };
 
 use color_eyre::{
@@ -22,6 +28,7 @@ use duct::cmd;
 
 use super::{
     sandbox::{sandboxed_argv, Sandbox},
+    worker::WorkerSetup,
     CrashPolicy,
 };
 
@@ -32,7 +39,7 @@ use super::{
 pub(super) const LIBFUZZER_TIMEOUT_EXIT: i32 = 70;
 /// libFuzzer's `OOMExitCode` (`FuzzerOptions.h`): a child exceeded
 /// `-rss_limit_mb` or `-malloc_limit_mb`. Not configurable by a flag.
-const LIBFUZZER_OOM_EXIT: i32 = 71;
+pub(super) const LIBFUZZER_OOM_EXIT: i32 = 71;
 /// libFuzzer's `InterruptExitCode` (`FuzzerOptions.h`): the process was
 /// interrupted (SIGINT). That is an operator action, not a finding.
 const LIBFUZZER_INTERRUPT_EXIT: i32 = 72;
@@ -68,9 +75,27 @@ fn asan_options(existing: Option<&OsStr>) -> OsString {
     }
 }
 
+/// Credentials a fuzz process must never see: the corpus token is for the git
+/// credential helper only, and the GitHub tokens are what a workflow step might
+/// hold. The fuzz binary may run unsandboxed (CI) with network access.
+const SCRUBBED_ENV: [&str; 3] = ["GH_TOKEN", "GITHUB_TOKEN", super::corpus_repo::TOKEN_ENV];
+
+/// The `RUST_BACKTRACE` value to give a fuzz process, if any.
+///
+/// A panic in a fuzz target prints only its message unless a backtrace is
+/// requested, and the backtrace is what identifies the crash. A value the
+/// caller already set is theirs and is inherited unchanged, so this returns
+/// `None` for it.
+const fn backtrace_setting(existing: Option<&OsStr>) -> Option<&'static str> {
+    match existing {
+        Some(_) => None,
+        None => Some("1"),
+    }
+}
+
 /// How a finished fuzz process ended, as judged by [`classify_exit`].
 #[derive(Debug, PartialEq, Eq)]
-enum RunEnd {
+pub(super) enum RunEnd {
     /// Exit code 0: nothing was found.
     Clean,
     /// The (last) process reported a crash, OOM or timeout with this exit
@@ -90,7 +115,7 @@ enum RunEnd {
 /// infrastructure failure. The crash policy is deliberately not an input: the
 /// call site decides what a [`RunEnd::Findings`] means per [`CrashPolicy`]
 /// (see [`run_fuzz_binary`]).
-fn classify_exit(code: Option<i32>) -> RunEnd {
+pub(super) fn classify_exit(code: Option<i32>) -> RunEnd {
     match code {
         Some(0) => RunEnd::Clean,
         Some(code @ (LIBFUZZER_TIMEOUT_EXIT | LIBFUZZER_OOM_EXIT | LIBFUZZER_ERROR_EXIT)) => {
@@ -108,7 +133,7 @@ fn classify_exit(code: Option<i32>) -> RunEnd {
 }
 
 /// What a libFuzzer finding exit code means, for messages.
-const fn finding_description(code: i32) -> &'static str {
+pub(super) const fn finding_description(code: i32) -> &'static str {
     match code {
         LIBFUZZER_TIMEOUT_EXIT => "timeout",
         LIBFUZZER_OOM_EXIT => "out-of-memory",
@@ -169,15 +194,13 @@ struct ProcessEnd {
 /// duct's `ReaderHandle` has no blocking `wait`: reading EOF already waits for
 /// the child (see its `Read` impl), after which `try_wait` is documented to
 /// return the exit status.
-fn run_streaming(program: &OsString, rest: &[OsString]) -> Result<ProcessEnd> {
-    let reader = cmd(program.clone(), rest.iter().cloned())
-        .env(
-            "ASAN_OPTIONS",
-            asan_options(std::env::var_os("ASAN_OPTIONS").as_deref()),
-        )
-        // The fuzz binary may run unsandboxed (CI) with network access; the
-        // corpus token is for the git credential helper only.
-        .env_remove(super::corpus_repo::TOKEN_ENV)
+fn run_streaming(
+    program: &OsString,
+    rest: &[OsString],
+    arg0: Option<&Path>,
+    extra_env: &[(&str, OsString)],
+) -> Result<ProcessEnd> {
+    let reader = fuzz_expression(program, rest, arg0, extra_env)
         .stderr_to_stdout()
         .unchecked()
         .reader()
@@ -200,22 +223,293 @@ fn run_streaming(program: &OsString, rest: &[OsString]) -> Result<ProcessEnd> {
             last_input = Some(path.to_owned());
         }
     }
+    let status = finished_status(&reader)?;
+    Ok(ProcessEnd { status, last_input })
+}
+
+/// The exit status of the process behind `reader`, once its output has reached
+/// EOF (see [`run_streaming`] for why that is enough to wait).
+fn finished_status(reader: &duct::ReaderHandle) -> Result<ExitStatus> {
     let output = reader
         .try_wait()
         .wrap_err("failed to wait for the fuzz process")?
         .ok_or_else(|| {
             eyre!("duct returned no exit status after the output pipe reached EOF (a duct bug)")
         })?;
-    Ok(ProcessEnd {
-        status: output.status,
-        last_input,
+    Ok(output.status)
+}
+
+/// The signal that ended a process, or `None` when it exited on its own (or the
+/// platform has no signals).
+#[cfg(unix)]
+pub(super) fn terminating_signal(status: ExitStatus) -> Option<i32> {
+    use std::os::unix::process::ExitStatusExt;
+    status.signal()
+}
+
+/// The signal that ended a process; there are none to report here.
+#[cfg(not(unix))]
+pub(super) const fn terminating_signal(_status: ExitStatus) -> Option<i32> {
+    None
+}
+
+/// The last `keep` bytes of a stream, and how many bytes came before them.
+///
+/// Memory stays under twice `keep` however much the process writes.
+struct TailBuffer {
+    /// How many trailing bytes to keep.
+    keep: usize,
+    /// The newest bytes, at most about twice `keep` until [`Self::finish`].
+    bytes: Vec<u8>,
+    /// How many older bytes were discarded.
+    dropped: u64,
+}
+
+impl TailBuffer {
+    const fn new(keep: usize) -> Self {
+        Self {
+            keep,
+            bytes: Vec::new(),
+            dropped: 0,
+        }
+    }
+
+    fn push(&mut self, chunk: &[u8]) {
+        self.bytes.extend_from_slice(chunk);
+        if self.bytes.len() > self.keep.saturating_mul(2) {
+            self.trim();
+        }
+    }
+
+    fn trim(&mut self) {
+        let excess = self.bytes.len().saturating_sub(self.keep);
+        if excess > 0 {
+            self.bytes.drain(..excess);
+            self.dropped = self
+                .dropped
+                .saturating_add(u64::try_from(excess).unwrap_or(u64::MAX));
+        }
+    }
+
+    fn finish(mut self) -> (Vec<u8>, u64) {
+        self.trim();
+        (self.bytes, self.dropped)
+    }
+}
+
+/// A finished fuzz process whose combined output was captured.
+pub(super) struct CapturedRun {
+    /// The exit status.
+    pub(super) status: ExitStatus,
+    /// The last bytes of the combined stdout and stderr.
+    pub(super) output: Vec<u8>,
+    /// How many earlier bytes of output were discarded to stay within the limit.
+    pub(super) dropped: u64,
+    /// The wall-clock limit the process was killed for exceeding, if it was.
+    pub(super) killed_after: Option<Duration>,
+}
+
+/// Run `binary` with `args` under `sandbox` and capture its combined output,
+/// keeping only the last `keep` bytes. Nothing is written to our stderr.
+///
+/// The process gets the same environment as [`run_fuzz_binary`] gives it. No
+/// directory is writable inside the sandbox, which is all a replay of
+/// individual files needs. Whatever the exit status, the run is `Ok`: judging it
+/// is the caller's job.
+///
+/// libFuzzer's own `-timeout` is enforced by a watchdog inside the process, so
+/// a process that hangs where it cannot fire (or one that is stopped) would
+/// otherwise hold the caller forever. The output is read on its own thread
+/// and this function waits for it for at most `limit`; past that the process
+/// is killed and the run reports it in [`CapturedRun::killed_after`].
+///
+/// Only the process itself is killed, not anything it started, and EOF on the
+/// output pipe needs every holder of the write end to close it. So after the
+/// kill the reader gets [`READER_GRACE`] to reach EOF, and if a grandchild
+/// still holds the pipe the run returns with the output read so far and the
+/// reader thread left detached. That thread ends when the last writer closes
+/// the pipe; there is at most one per timed-out run.
+pub(super) fn run_captured(
+    sandbox: Sandbox,
+    binary: &Path,
+    args: &[OsString],
+    keep: usize,
+    limit: Duration,
+) -> Result<CapturedRun> {
+    ensure!(
+        binary.is_file(),
+        "fuzz binary not found: {} (did `cargo fuzz build` succeed?)",
+        binary.display()
+    );
+    let cmdline = sandboxed_argv(sandbox, binary, args, &[], None)?;
+    let (program, rest) = cmdline
+        .split_first()
+        .ok_or_else(|| eyre!("empty fuzz command line"))?;
+    tracing::info!("running command: {cmdline:?}");
+    let reader = Arc::new(
+        fuzz_expression(program, rest, None, &[])
+            .stderr_to_stdout()
+            .unchecked()
+            .reader()
+            .wrap_err("failed to spawn the fuzz process")?,
+    );
+    let tail = Arc::new(Mutex::new(TailBuffer::new(keep)));
+    let reading = spawn_tail_reader(&reader, &tail)?;
+
+    let mut killed_after = None;
+    let mut read = reading.recv_timeout(limit);
+    if matches!(read, Err(RecvTimeoutError::Timeout)) {
+        killed_after = Some(limit);
+        if let Err(err) = reader.kill() {
+            tracing::warn!("could not kill the overrunning process: {err}");
+        }
+        read = reading.recv_timeout(READER_GRACE);
+        if matches!(read, Err(RecvTimeoutError::Timeout)) {
+            tracing::warn!(
+                "the output pipe is still open after the process was killed (something it \
+                 started holds it); keeping the output read so far"
+            );
+            read = Ok(Ok(()));
+        }
+    }
+    match read {
+        Ok(Ok(())) => {}
+        Ok(Err(err)) => return Err(err).wrap_err("failed to read the fuzz process output"),
+        Err(_) => return Err(eyre!("the fuzz output reader ended without a result")),
+    }
+
+    let status = exit_status_within(&reader, READER_GRACE)?;
+    let taken = std::mem::replace(&mut *lock_ignoring_poison(&tail), TailBuffer::new(keep));
+    let (output, dropped) = taken.finish();
+    Ok(CapturedRun {
+        status,
+        output,
+        dropped,
+        killed_after,
     })
+}
+
+/// How long [`run_captured`] waits, after killing an overrunning process, for
+/// its output to reach EOF and for its exit to be reported.
+const READER_GRACE: Duration = Duration::from_secs(1);
+
+/// How often [`exit_status_within`] looks again for an exit.
+const STATUS_POLL: Duration = Duration::from_millis(10);
+
+/// Lock `mutex`, taking the data even if a panic poisoned it: the tail is only
+/// ever appended to, so it is valid whatever the panicking thread was doing.
+fn lock_ignoring_poison<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Start a thread that reads `reader` to EOF into `tail`.
+///
+/// The result is sent when the read ends. The thread owns its own handles, so
+/// it may outlive the caller (see [`run_captured`]).
+fn spawn_tail_reader(
+    reader: &Arc<duct::ReaderHandle>,
+    tail: &Arc<Mutex<TailBuffer>>,
+) -> Result<mpsc::Receiver<io::Result<()>>> {
+    let (done, reading) = mpsc::channel();
+    let reader = Arc::clone(reader);
+    let tail = Arc::clone(tail);
+    thread::Builder::new()
+        .name("fuzz-output".to_owned())
+        .spawn(move || {
+            // The caller may have stopped listening; there is nobody to tell.
+            let _ = done.send(read_tail(&reader, &tail));
+        })
+        .wrap_err("failed to start the fuzz output reader")?;
+    Ok(reading)
+}
+
+/// Read `source` to its end into `tail`.
+fn read_tail(mut source: &duct::ReaderHandle, tail: &Mutex<TailBuffer>) -> io::Result<()> {
+    let mut chunk = [0_u8; 8192];
+    loop {
+        match source.read(&mut chunk) {
+            Ok(0) => return Ok(()),
+            Ok(read) => lock_ignoring_poison(tail).push(chunk.get(..read).unwrap_or_default()),
+            Err(err) if err.kind() == io::ErrorKind::Interrupted => {}
+            Err(err) => return Err(err),
+        }
+    }
+}
+
+/// The exit status of the process behind `reader`, waiting up to `grace` for
+/// it to be reported.
+///
+/// Only the process is asked, never its output pipe, so this does not depend on
+/// the pipe having reached EOF. A process that was just killed may take a
+/// moment to be reaped, which is why this polls. When the output did reach EOF
+/// the status is already there: duct's read that returns EOF waits for the
+/// process first, so a process that closed its output and exits later is waited
+/// for by that read (bounded by the caller's `limit`), not by this grace.
+fn exit_status_within(reader: &duct::ReaderHandle, grace: Duration) -> Result<ExitStatus> {
+    let deadline = Instant::now() + grace;
+    loop {
+        if let Some(output) = reader
+            .try_wait()
+            .wrap_err("failed to wait for the fuzz process")?
+        {
+            return Ok(output.status);
+        }
+        ensure!(
+            Instant::now() < deadline,
+            "the fuzz process did not exit after it was killed"
+        );
+        thread::sleep(STATUS_POLL);
+    }
+}
+
+/// The command for `program` with `rest`, with the environment every fuzz
+/// process gets: `ASAN_OPTIONS`, `RUST_BACKTRACE` unless the caller set one,
+/// the credentials in [`SCRUBBED_ENV`] removed, then `extra_env`, and `arg0` as
+/// its `argv[0]` when given.
+fn fuzz_expression(
+    program: &OsString,
+    rest: &[OsString],
+    arg0: Option<&Path>,
+    extra_env: &[(&str, OsString)],
+) -> duct::Expression {
+    let mut expression = cmd(program.clone(), rest.iter().cloned()).env(
+        "ASAN_OPTIONS",
+        asan_options(std::env::var_os("ASAN_OPTIONS").as_deref()),
+    );
+    if let Some(value) = backtrace_setting(std::env::var_os("RUST_BACKTRACE").as_deref()) {
+        expression = expression.env("RUST_BACKTRACE", value);
+    }
+    for name in SCRUBBED_ENV {
+        expression = expression.env_remove(name);
+    }
+    for (name, value) in extra_env {
+        expression = expression.env(name, value);
+    }
+    #[cfg(unix)]
+    if let Some(arg0) = arg0 {
+        use std::os::unix::process::CommandExt;
+        let arg0 = arg0.to_owned();
+        expression = expression.before_spawn(move |command| {
+            command.arg0(&arg0);
+            Ok(())
+        });
+    }
+    #[cfg(not(unix))]
+    let _ = arg0;
+    expression
 }
 
 /// Run `binary` with `args` under `sandbox` and judge how it ended.
 ///
-/// `ASAN_OPTIONS` is always set (see [`asan_options`]); bubblewrap inherits
-/// the environment (`bwrap_argv` never passes `--clearenv`). The exit code is
+/// `ASAN_OPTIONS` is always set (see [`asan_options`]), `RUST_BACKTRACE` is set
+/// unless the caller has one ([`backtrace_setting`]) and the credentials in
+/// [`SCRUBBED_ENV`] are removed; bubblewrap inherits the environment
+/// (`bwrap_argv` never passes `--clearenv`).
+///
+/// With a `worker` the process is started with the worker's executable as its
+/// `argv[0]` (see the `worker` module), so libFuzzer's fork-mode jobs run
+/// through the worker; the worker's environment is added to the process. The
+/// exit code is
 /// classified by [`classify_exit`]:
 ///
 /// * clean exit: `Ok`;
@@ -232,18 +526,26 @@ pub(super) fn run_fuzz_binary(
     args: &[OsString],
     writable: &[PathBuf],
     findings: FindingsLocation<'_>,
+    worker: Option<&WorkerSetup>,
 ) -> Result<()> {
     ensure!(
         binary.is_file(),
         "fuzz binary not found: {} (did `cargo fuzz build` succeed?)",
         binary.display()
     );
-    let cmdline = sandboxed_argv(sandbox, binary, args, writable)?;
+    let worker_exe = worker.map(|setup| setup.exe.as_path());
+    let cmdline = sandboxed_argv(sandbox, binary, args, writable, worker_exe)?;
     let (program, rest) = cmdline
         .split_first()
         .ok_or_else(|| eyre!("empty fuzz command line"))?;
     tracing::info!("running command: {cmdline:?}");
-    let end = run_streaming(program, rest)?;
+    // Bubblewrap takes `--argv0` itself; otherwise the process is spawned with it.
+    let spawn_arg0 = match sandbox {
+        Sandbox::None => worker_exe,
+        Sandbox::Bwrap => None,
+    };
+    let worker_env = worker.map(|setup| setup.env(binary)).unwrap_or_default();
+    let end = run_streaming(program, rest, spawn_arg0, &worker_env)?;
     let while_running = end
         .last_input
         .as_deref()
@@ -316,6 +618,20 @@ mod tests {
     }
 
     #[test]
+    fn a_caller_backtrace_setting_is_respected() {
+        assert_eq!(backtrace_setting(None), Some("1"));
+        assert_eq!(backtrace_setting(Some(OsStr::new("full"))), None);
+        assert_eq!(backtrace_setting(Some(OsStr::new("0"))), None);
+    }
+
+    #[test]
+    fn credentials_are_scrubbed_from_the_fuzz_environment() {
+        for name in ["GH_TOKEN", "GITHUB_TOKEN", "FREMINAL_FUZZ_CORPUS_TOKEN"] {
+            assert!(SCRUBBED_ENV.contains(&name), "{name}");
+        }
+    }
+
+    #[test]
     fn classify_exit_zero_is_clean() {
         assert_eq!(classify_exit(Some(0)), RunEnd::Clean);
     }
@@ -350,6 +666,29 @@ mod tests {
     }
 
     #[test]
+    fn tail_buffer_keeps_the_last_bytes_and_counts_the_rest() {
+        let mut tail = TailBuffer::new(4);
+        for chunk in [&b"abc"[..], b"defgh", b"ij"] {
+            tail.push(chunk);
+        }
+        assert_eq!(tail.finish(), (b"ghij".to_vec(), 6));
+
+        let mut small = TailBuffer::new(100);
+        small.push(b"short");
+        assert_eq!(small.finish(), (b"short".to_vec(), 0));
+
+        // Memory stays bounded while the stream is much longer than the limit.
+        let mut long = TailBuffer::new(8);
+        for _ in 0..1000 {
+            long.push(b"0123456789");
+            assert!(long.bytes.len() <= 2 * 8 + 10);
+        }
+        let (kept, dropped) = long.finish();
+        assert_eq!(kept.len(), 8);
+        assert_eq!(dropped, 10_000 - 8);
+    }
+
+    #[test]
     fn finding_description_names_each_code() {
         assert_eq!(finding_description(70), "timeout");
         assert_eq!(finding_description(71), "out-of-memory");
@@ -376,6 +715,7 @@ mod tests {
             &[],
             &[],
             FindingsLocation::ReplayedInput,
+            None,
         )
     }
 
@@ -452,12 +792,182 @@ mod tests {
             &args,
             &os(&["-runs=1"]),
             &[],
-            FindingsLocation::ReplayedInput
+            FindingsLocation::ReplayedInput,
+            None
         )
         .is_ok());
+
+        // The process sees a backtrace request and none of the credentials.
+        let env = stub(
+            d,
+            "env",
+            "[ -n \"$RUST_BACKTRACE\" ] && [ -z \"${GH_TOKEN+x}\" ] && [ -z \"${GITHUB_TOKEN+x}\" ] \
+             && [ -z \"${FREMINAL_FUZZ_CORPUS_TOKEN+x}\" ] || exit 5",
+        );
+        assert!(run_stub(&env, Stop).is_ok());
+
+        // A worker sets the process's argv[0] and environment. `sh -c` shows
+        // its argv[0] as `$0`, which a script stub cannot.
+        let shell = Path::new("/bin/sh");
+        let show = d.join("shown");
+        let setup = WorkerSetup {
+            exe: PathBuf::from("/custom/argv0"),
+            log_dir: d.join("worker-logs"),
+        };
+        let script = format!(
+            "printf '%s\\n%s\\n%s\\n' \"$0\" \"$FREMINAL_FUZZ_WORKER_BINARY\" \
+             \"$FREMINAL_FUZZ_WORKER_LOG_DIR\" > {}",
+            show.display()
+        );
+        run_fuzz_binary(
+            Sandbox::None,
+            Stop,
+            shell,
+            &os(&["-c", &script]),
+            &[],
+            FindingsLocation::ReplayedInput,
+            Some(&setup),
+        )
+        .unwrap();
+        assert_eq!(
+            fs::read_to_string(&show).unwrap(),
+            format!("/custom/argv0\n/bin/sh\n{}\n", setup.log_dir.display())
+        );
 
         // A missing binary is reported before anything is spawned.
         let err = run_stub(&d.join("missing"), Stop).unwrap_err().to_string();
         assert!(err.contains("not found"), "{err}");
+    }
+
+    /// A captured run reports the status whatever it is, keeps both output
+    /// streams and, over the limit, only the tail. It runs `/bin/sh` itself, so
+    /// no freshly written script is executed.
+    #[cfg(unix)]
+    #[test]
+    fn run_captured_keeps_the_tail_and_the_status() {
+        let shell = Path::new("/bin/sh");
+        let sh = |script: &str, keep: usize| {
+            run_captured(
+                Sandbox::None,
+                shell,
+                &os(&["-c", script]),
+                keep,
+                Duration::from_secs(60),
+            )
+            .unwrap()
+        };
+
+        let captured = sh("echo out; echo err >&2; exit 3", 1024);
+        assert_eq!(captured.status.code(), Some(3));
+        let text = String::from_utf8_lossy(&captured.output).into_owned();
+        assert!(text.contains("out") && text.contains("err"), "{text}");
+        assert_eq!(captured.dropped, 0);
+
+        let limited = sh("printf 0123456789", 4);
+        assert_eq!(limited.output, b"6789");
+        assert_eq!(limited.dropped, 6);
+
+        let killed = sh("kill -9 $$", 64);
+        assert_eq!(terminating_signal(killed.status), Some(9));
+
+        // The process gets the same environment as `run_fuzz_binary` gives it:
+        // our `exitcode`, a backtrace request unless the caller has one, and
+        // no GitHub token.
+        let env = sh("echo \"$ASAN_OPTIONS|${GH_TOKEN-unset}\"", 256);
+        let env_text = String::from_utf8_lossy(&env.output).into_owned();
+        assert!(env_text.contains("exitcode=77|"), "{env_text}");
+        assert!(env_text.trim_end().ends_with("|unset"), "{env_text}");
+    }
+
+    /// A process whose grandchild holds the output pipe does not hold the
+    /// caller: the run returns shortly after the limit (the kill, then the
+    /// grace for EOF that never comes), marked killed, with what was written.
+    #[cfg(unix)]
+    #[test]
+    fn run_captured_returns_while_a_grandchild_holds_the_pipe() {
+        let started = std::time::Instant::now();
+        let run = run_captured(
+            Sandbox::None,
+            Path::new("/bin/sh"),
+            &os(&["-c", "echo started; sleep 30 & exec sleep 30"]),
+            1024,
+            Duration::from_secs(1),
+        )
+        .unwrap();
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "{:?}",
+            started.elapsed()
+        );
+        assert_eq!(run.killed_after, Some(Duration::from_secs(1)));
+        assert_eq!(terminating_signal(run.status), Some(9));
+        assert!(String::from_utf8_lossy(&run.output).contains("started"));
+    }
+
+    /// A process that closes its output and exits later is waited for up to
+    /// the limit, not judged by how long it takes after EOF; past the limit it
+    /// is killed. `exec >&-` closes stdout and stderr, `sleep` outlives them.
+    #[cfg(unix)]
+    #[test]
+    fn run_captured_waits_for_a_process_that_closed_its_output() {
+        let script = "echo started; exec >&- 2>&-; sleep 2; exit 3";
+        let waited = run_captured(
+            Sandbox::None,
+            Path::new("/bin/sh"),
+            &os(&["-c", script]),
+            1024,
+            Duration::from_secs(10),
+        )
+        .unwrap();
+        assert_eq!(waited.status.code(), Some(3));
+        assert_eq!(waited.killed_after, None);
+        assert!(String::from_utf8_lossy(&waited.output).contains("started"));
+
+        let started = std::time::Instant::now();
+        let cut = run_captured(
+            Sandbox::None,
+            Path::new("/bin/sh"),
+            &os(&["-c", script]),
+            1024,
+            Duration::from_secs(1),
+        )
+        .unwrap();
+        assert!(started.elapsed() < Duration::from_secs(10));
+        assert_eq!(cut.killed_after, Some(Duration::from_secs(1)));
+        assert_eq!(terminating_signal(cut.status), Some(9));
+    }
+
+    /// A process that does not exit is killed at the wall-clock limit, and what
+    /// it wrote before is kept. `exec` makes `sleep` the process itself, so no
+    /// child is left holding the output pipe open.
+    #[cfg(unix)]
+    #[test]
+    fn run_captured_kills_a_process_that_overruns_the_limit() {
+        let started = std::time::Instant::now();
+        let run = run_captured(
+            Sandbox::None,
+            Path::new("/bin/sh"),
+            &os(&["-c", "echo started; exec sleep 30"]),
+            1024,
+            Duration::from_millis(500),
+        )
+        .unwrap();
+        assert!(started.elapsed() < Duration::from_secs(20));
+        assert_eq!(run.killed_after, Some(Duration::from_millis(500)));
+        assert_eq!(terminating_signal(run.status), Some(9));
+        assert_eq!(String::from_utf8_lossy(&run.output), "started\n");
+
+        // A run that finishes in time is not marked, and the watchdog does not
+        // outlive it.
+        let done = run_captured(
+            Sandbox::None,
+            Path::new("/bin/sh"),
+            &os(&["-c", "exit 0"]),
+            1024,
+            Duration::from_secs(60),
+        )
+        .unwrap();
+        assert_eq!(done.killed_after, None);
+        assert_eq!(done.status.code(), Some(0));
     }
 }

@@ -2,16 +2,31 @@ family = "csi"
 mnemonic = "XTREPORTCOLORS"
 name = "Report Colour Stack"
 syntax = "CSI # R"
-status = "missing"
-summary = "Not supported; freminal does not recognise this sequence."
-description = "In xterm and kitty, this reports the current entry on the colour-palette stack and how many entries it holds."
-internal_notes = """
-Status confirmed per the 183.10 audit (R183.10: unrouted CSI is `missing`).
-`dispatch_csi`'s group match has no `(CsiPrefix::None, CsiIntermediate::Hash)`
-arm, so it falls to the outer `_ => None` (csi_dispatch.rs:99), and
-`warn_unhandled` logs and drops it (csi_dispatch.rs:102-105). No arm is
-specific to this sequence, so `stub` does not apply.
-"""
+status = "done"
+summary = "Reports the colour stack pointer and the deepest it has been pushed."
+description = '''
+Replies `CSI ? used ; last # Q`. `used` is the stack pointer: the slot number of
+the entry on top of the stack (1 for the first push), or 0 when the stack is
+empty, so `CSI used # Q` restores the top entry. `last` is the greatest pointer
+a push without a slot number has reached since the stack was last cleared by a
+full reset (RIS); popping does not lower it. Both are at most 10. This is the
+reply xterm sends. xterm's documentation describes it as the current entry and
+the number of palettes stored, without the `?`; freminal follows xterm's code.
+Pushes and pops that name a slot leave both numbers alone. Parameters are
+ignored.
+'''
+internal_notes = '''
+Routed through the `Hash` arm of `dispatch_csi` into
+`ansi_components/csi_commands/xtcolors.rs` (`TerminalOutput::ReportColorStack`)
+and answered by `terminal_handler/color_stack.rs` through `write_csi_response`,
+so the reply follows S8C1T and keeps stream order before a following DA1.
+`used` and `last` are xterm's `used` and `last` (`xtermReportColors`,
+`xtermPushColors` in xterm's `misc.c`): `last` is raised only by a push without
+a slot. Known divergence: xterm's code moves the pointer on an indexed push
+(`s->used = value`) and an indexed pop (`s->used = actual`); freminal follows
+the documentation ("without pushing", "without popping") and leaves it, so after
+an indexed operation the reported `used` differs from xterm's.
+'''
 
 [[reference]]
 source = "xterm-ctlseqs"
@@ -20,7 +35,3 @@ anchor = "h4-Functions-using-CSI-_-ordered-by-the-final-character-lparen-s-rpare
 [[reference]]
 source = "kitty-color-stack"
 anchor = "saving-and-restoring-colors"
-
-[gap]
-importance = "low"
-planned = "v0.13.4"

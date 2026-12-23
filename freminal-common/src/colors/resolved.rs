@@ -6,8 +6,62 @@
 //! [`ResolvedColors`]: the theme, the OSC 4 palette overrides and the
 //! OSC 10/11/17/19 dynamic overrides folded into plain RGB values.
 
-use super::{ColorPalette, DynamicColorOverrides, DynamicColorSlot, PALETTE_SIZE, TerminalColor};
+use super::{
+    CellRelativeColor, ColorPalette, ColorSetting, DynamicColorOverrides, DynamicColorSlot,
+    PALETTE_SIZE, TerminalColor,
+};
 use crate::themes::ThemePalette;
+
+/// The four colours of [`ResolvedColors`] that come from the dynamic-colour
+/// settings rather than from the palette.
+///
+/// Computing these is cheap (no palette walk), so callers that only need to
+/// know whether they changed can compare two values of this type.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DynamicContent {
+    /// Default foreground colour.
+    pub foreground: (u8, u8, u8),
+    /// Default background colour.
+    pub background: (u8, u8, u8),
+    /// Selection background colour.
+    pub selection_background: CellRelativeColor,
+    /// Selection foreground colour.
+    pub selection_foreground: CellRelativeColor,
+}
+
+impl DynamicContent {
+    /// Fold `theme` and the `dynamic` settings into the four colours.
+    ///
+    /// For foreground and background a fixed setting wins; otherwise the
+    /// theme value is used. For the selection colours a fixed setting wins,
+    /// an unset one uses the theme value, and a dynamic one takes the cell's
+    /// opposite colour (selection background from the cell foreground,
+    /// selection foreground from the cell background), which is reverse
+    /// video.
+    #[must_use]
+    pub const fn resolve(theme: &ThemePalette, dynamic: &DynamicColorOverrides) -> Self {
+        Self {
+            foreground: match dynamic.fixed(DynamicColorSlot::Foreground) {
+                Some(rgb) => rgb,
+                None => theme.foreground,
+            },
+            background: match dynamic.fixed(DynamicColorSlot::Background) {
+                Some(rgb) => rgb,
+                None => theme.background,
+            },
+            selection_background: match dynamic.get(DynamicColorSlot::SelectionBackground) {
+                ColorSetting::Fixed(rgb) => CellRelativeColor::Fixed(rgb),
+                ColorSetting::Default => CellRelativeColor::Fixed(theme.selection_bg),
+                ColorSetting::Dynamic => CellRelativeColor::CellForeground,
+            },
+            selection_foreground: match dynamic.get(DynamicColorSlot::SelectionForeground) {
+                ColorSetting::Fixed(rgb) => CellRelativeColor::Fixed(rgb),
+                ColorSetting::Default => CellRelativeColor::Fixed(theme.selection_fg),
+                ColorSetting::Dynamic => CellRelativeColor::CellBackground,
+            },
+        }
+    }
+}
 
 /// Every colour a pane's terminal content needs, fully resolved to RGB.
 ///
@@ -23,18 +77,17 @@ pub struct ResolvedColors {
     pub foreground: (u8, u8, u8),
     /// Default background colour.
     pub background: (u8, u8, u8),
-    /// Selection background colour.
-    pub selection_background: (u8, u8, u8),
-    /// Selection foreground colour.
-    pub selection_foreground: (u8, u8, u8),
+    /// Selection background colour; may depend on the selected cell.
+    pub selection_background: CellRelativeColor,
+    /// Selection foreground colour; may depend on the selected cell.
+    pub selection_foreground: CellRelativeColor,
 }
 
 impl ResolvedColors {
     /// Resolve `theme`, the OSC 4 `palette` overrides and the `dynamic`
     /// overrides into concrete RGB values.
     ///
-    /// For each of foreground, background and the two selection colours, the
-    /// dynamic override wins when set; otherwise the theme value is used.
+    /// The dynamic-derived fields follow [`DynamicContent::resolve`].
     #[must_use]
     pub fn resolve(
         theme: &ThemePalette,
@@ -46,20 +99,13 @@ impl ResolvedColors {
             *entry = palette.rgb(index, theme);
         }
 
+        let content = DynamicContent::resolve(theme, dynamic);
         Self {
             palette: table,
-            foreground: dynamic
-                .get(DynamicColorSlot::Foreground)
-                .unwrap_or(theme.foreground),
-            background: dynamic
-                .get(DynamicColorSlot::Background)
-                .unwrap_or(theme.background),
-            selection_background: dynamic
-                .get(DynamicColorSlot::SelectionBackground)
-                .unwrap_or(theme.selection_bg),
-            selection_foreground: dynamic
-                .get(DynamicColorSlot::SelectionForeground)
-                .unwrap_or(theme.selection_fg),
+            foreground: content.foreground,
+            background: content.background,
+            selection_background: content.selection_background,
+            selection_foreground: content.selection_foreground,
         }
     }
 
@@ -126,8 +172,14 @@ mod tests {
         let r = plain();
         assert_eq!(r.foreground, THEME.foreground);
         assert_eq!(r.background, THEME.background);
-        assert_eq!(r.selection_background, THEME.selection_bg);
-        assert_eq!(r.selection_foreground, THEME.selection_fg);
+        assert_eq!(
+            r.selection_background,
+            CellRelativeColor::Fixed(THEME.selection_bg)
+        );
+        assert_eq!(
+            r.selection_foreground,
+            CellRelativeColor::Fixed(THEME.selection_fg)
+        );
         for index in 0..=u8::MAX {
             assert_eq!(
                 r.palette[usize::from(index)],
@@ -149,7 +201,7 @@ mod tests {
             DynamicColorSlot::SelectionForeground,
         ] {
             let mut dynamic = DynamicColorOverrides::default();
-            dynamic.set(slot, marker);
+            dynamic.set(slot, ColorSetting::Fixed(marker));
             let r = resolved(&ColorPalette::default(), &dynamic);
 
             let expected = ResolvedColors {
@@ -164,12 +216,12 @@ mod tests {
                     base.background
                 },
                 selection_background: if slot == DynamicColorSlot::SelectionBackground {
-                    marker
+                    CellRelativeColor::Fixed(marker)
                 } else {
                     base.selection_background
                 },
                 selection_foreground: if slot == DynamicColorSlot::SelectionForeground {
-                    marker
+                    CellRelativeColor::Fixed(marker)
                 } else {
                     base.selection_foreground
                 },
@@ -177,6 +229,32 @@ mod tests {
             };
             assert_eq!(r, expected, "override of {slot:?}");
         }
+    }
+
+    #[test]
+    fn dynamic_selection_is_reverse_video() {
+        let mut dynamic = DynamicColorOverrides::default();
+        dynamic.set(DynamicColorSlot::SelectionBackground, ColorSetting::Dynamic);
+        dynamic.set(DynamicColorSlot::SelectionForeground, ColorSetting::Dynamic);
+        let r = resolved(&ColorPalette::default(), &dynamic);
+        assert_eq!(r.selection_background, CellRelativeColor::CellForeground);
+        assert_eq!(r.selection_foreground, CellRelativeColor::CellBackground);
+    }
+
+    #[test]
+    fn dynamic_foreground_and_background_use_the_theme() {
+        let mut dynamic = DynamicColorOverrides::default();
+        dynamic.set(DynamicColorSlot::Foreground, ColorSetting::Dynamic);
+        dynamic.set(DynamicColorSlot::Background, ColorSetting::Dynamic);
+        assert_eq!(resolved(&ColorPalette::default(), &dynamic), plain());
+    }
+
+    #[test]
+    fn cursor_text_and_visual_bell_change_nothing() {
+        let mut dynamic = DynamicColorOverrides::default();
+        dynamic.set(DynamicColorSlot::CursorText, ColorSetting::Fixed((1, 2, 3)));
+        dynamic.set(DynamicColorSlot::VisualBell, ColorSetting::Dynamic);
+        assert_eq!(resolved(&ColorPalette::default(), &dynamic), plain());
     }
 
     #[test]
@@ -193,7 +271,10 @@ mod tests {
     #[test]
     fn cursor_override_changes_nothing() {
         let mut dynamic = DynamicColorOverrides::default();
-        dynamic.set(DynamicColorSlot::Cursor, (200, 100, 50));
+        dynamic.set(
+            DynamicColorSlot::Cursor,
+            ColorSetting::Fixed((200, 100, 50)),
+        );
         assert_eq!(resolved(&ColorPalette::default(), &dynamic), plain());
     }
 
@@ -263,7 +344,7 @@ mod tests {
     #[test]
     fn default_follows_foreground_override() {
         let mut dynamic = DynamicColorOverrides::default();
-        dynamic.set(DynamicColorSlot::Foreground, (5, 6, 7));
+        dynamic.set(DynamicColorSlot::Foreground, ColorSetting::Fixed((5, 6, 7)));
         let r = resolved(&ColorPalette::default(), &dynamic);
         assert_eq!(r.rgb(TerminalColor::Default), (5, 6, 7));
         assert_eq!(r.rgb(TerminalColor::DefaultUnderlineColor), (5, 6, 7));
@@ -271,13 +352,33 @@ mod tests {
     }
 
     #[test]
-    fn size_is_palette_plus_four_colours() {
-        // `(u8, u8, u8)` has alignment 1, so the struct is exactly a 256-entry
-        // palette plus the four content colours with no padding. The
+    fn cell_relative_color_is_four_bytes_with_alignment_one() {
+        // The layout assertion below relies on this.
+        assert_eq!(std::mem::size_of::<CellRelativeColor>(), 4);
+        assert_eq!(std::mem::align_of::<CellRelativeColor>(), 1);
+    }
+
+    #[test]
+    fn size_is_palette_plus_two_colours_and_two_cell_relative_colours() {
+        // Every member has alignment 1, so the struct has no padding. The
         // assertion exists to catch an accidentally added field.
         assert_eq!(
             std::mem::size_of::<ResolvedColors>(),
-            std::mem::size_of::<[(u8, u8, u8); 256 + 4]>()
+            std::mem::size_of::<[(u8, u8, u8); 256 + 2]>()
+                + 2 * std::mem::size_of::<CellRelativeColor>()
         );
+    }
+
+    #[test]
+    fn dynamic_content_matches_resolve() {
+        let mut dynamic = DynamicColorOverrides::default();
+        dynamic.set(DynamicColorSlot::Foreground, ColorSetting::Fixed((1, 2, 3)));
+        dynamic.set(DynamicColorSlot::SelectionBackground, ColorSetting::Dynamic);
+        let content = DynamicContent::resolve(THEME, &dynamic);
+        let r = resolved(&ColorPalette::default(), &dynamic);
+        assert_eq!(content.foreground, r.foreground);
+        assert_eq!(content.background, r.background);
+        assert_eq!(content.selection_background, r.selection_background);
+        assert_eq!(content.selection_foreground, r.selection_foreground);
     }
 }

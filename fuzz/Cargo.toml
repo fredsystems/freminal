@@ -12,7 +12,9 @@ flate2 = "1.1.11"
 freminal-buffer = { path = "../freminal-buffer" }
 freminal-common = { path = "../freminal-common" }
 # `test-utils` exposes the pure rsync core to `rsync_delta` and `log_capture`
-# to `kitty_clipboard_session`.
+# to `kitty_clipboard_session`, and the per-byte reference scan
+# (`ansi::StringScan`, `FreminalAnsiParser::with_string_scan` and
+# `same_state_as`) to the `ansi_parser` oracle.
 freminal-terminal-emulator = { path = "../freminal-terminal-emulator", features = ["test-utils"] }
 libfuzzer-sys = "0.4.13"
 # The bypass password's hash, which `file_transfer_session` builds as a client does.
@@ -75,6 +77,13 @@ bench = false
 [[bin]]
 name = "frec_parse"
 path = "fuzz_targets/frec_parse.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "frec_blocks"
+path = "fuzz_targets/frec_blocks.rs"
 test = false
 doc = false
 bench = false

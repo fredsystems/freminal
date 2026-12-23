@@ -145,7 +145,9 @@ use crate::snapshot::{
     ProgramStatusEntry, ResolvedSelectionUnit, ResolvedUnits, TerminalSnapshot, UnitResolution,
 };
 use crate::state::{ResumedOutput, TerminalSections, internal::TerminalState};
-use crate::terminal_handler::{ConsentReceipt, PacedProgress, PtyResizeSend, PumpTrigger};
+use crate::terminal_handler::{
+    ConsentReceipt, PacedProgress, PromptRestore, PtyResizeSend, PumpTrigger,
+};
 use crossbeam_channel::{Receiver, unbounded};
 use freminal_buffer::buffer::{CommandBlocksGeneration, MappedCell};
 use freminal_buffer::image_store::InlineImage;
@@ -595,7 +597,9 @@ impl TerminalEmulator {
         // and the PTY writer thread (takes), so repeated column-mode toggles
         // cannot grow the unbounded `write_tx` channel.
         let pending_resize = Arc::new(arc_swap::ArcSwapOption::const_empty());
-        let (pty_tx, pty_rx) = unbounded();
+        // Bounded: a held pane stalls the reader on this channel and so, through
+        // the kernel's buffer, the program (see `PTY_READ_QUEUE_CAPACITY`).
+        let (pty_tx, pty_rx) = crate::io::pty_read_channel();
 
         // A command runs only when the caller's `program` is one; the shell
         // chain (pane override, then `--shell`) applies otherwise.  The
@@ -815,6 +819,30 @@ impl TerminalEmulator {
         if self.requested_scroll_offset > 0 || self.extra_flatten_rows > 0 {
             self.reset_scroll_offset();
         }
+    }
+
+    /// Copy out the shell prompt that is open, to keep across a full reset.
+    ///
+    /// Returns `None` while output is held behind a partly applied
+    /// file-transfer packet. See
+    /// [`TerminalHandler::capture_prompt_for_reset`](crate::terminal_handler::TerminalHandler::capture_prompt_for_reset).
+    #[must_use]
+    pub fn capture_prompt_for_reset(&self) -> Option<PromptRestore> {
+        // Bytes fed while output is held are kept unparsed, so a reset fed now
+        // would take effect after the restore instead of before it.
+        if self.internal.defers_new_input() {
+            return None;
+        }
+        self.internal.handler.capture_prompt_for_reset()
+    }
+
+    /// Put a captured prompt back after a full reset.
+    ///
+    /// The rows it writes are marked dirty in the buffer, which is what the
+    /// next [`Self::build_snapshot`] reads, so no other signal needs setting.
+    /// See [`TerminalHandler::restore_prompt_after_reset`](crate::terminal_handler::TerminalHandler::restore_prompt_after_reset).
+    pub fn restore_prompt_after_reset(&mut self, restore: PromptRestore) {
+        self.internal.handler.restore_prompt_after_reset(restore);
     }
 
     pub const fn win_size(&mut self) -> (usize, usize) {
@@ -1042,6 +1070,42 @@ impl TerminalEmulator {
     /// before the pane is closed or held.
     pub fn finish_deferred_output(&mut self) {
         self.internal.finish_deferred_work();
+        if self.internal.handler.has_window_commands() {
+            self.move_handler_window_commands();
+        }
+    }
+
+    /// Time until the image request waiting for the user, if any, is refused
+    /// for want of an answer, so the PTY consumer can arm its idle deadline for
+    /// exactly that instant.
+    ///
+    /// `None` when no request waits; `Some(Duration::ZERO)` once its time is
+    /// up and [`Self::expire_image_consent`] has not run yet.
+    #[must_use]
+    pub fn time_until_image_consent_expires(&self) -> Option<Duration> {
+        self.internal
+            .handler
+            .time_until_image_consent_expires_at(Instant::now())
+    }
+
+    /// Refuse the waiting image request if its time is up: its prompt is taken
+    /// back, the program is answered as for any refusal, and the output that
+    /// waited behind it is applied. Does nothing otherwise.
+    pub fn expire_image_consent(&mut self) {
+        self.settle_expired_image_consent(Instant::now());
+    }
+
+    /// [`Self::expire_image_consent`] as of `now`, so a test can age a request
+    /// without waiting. Compiled only for this crate's tests and the
+    /// `test-utils` feature.
+    #[cfg(any(test, feature = "test-utils"))]
+    pub fn expire_image_consent_at(&mut self, now: Instant) {
+        self.settle_expired_image_consent(now);
+    }
+
+    fn settle_expired_image_consent(&mut self, now: Instant) {
+        self.internal.handler.expire_image_consent_at(now);
+        self.internal.resume_deferred_outputs();
         if self.internal.handler.has_window_commands() {
             self.move_handler_window_commands();
         }
@@ -1499,7 +1563,8 @@ impl TerminalEmulator {
             resolved_units: self.resolved_units,
             reflow_latest,
             reflow_log,
-            cursor_color_override: self.internal.handler.cursor_color_override(),
+            cursor_colors: self.internal.handler.cursor_colors(),
+            visual_bell: self.internal.handler.visual_bell_color(),
             pointer_shape: self.internal.handler.pointer_shape(),
             progress: self.internal.handler.progress(),
             program_status,
@@ -3473,6 +3538,108 @@ mod tests {
             (132, 43),
             "the first snapshot must carry the spawn grid, not the default one"
         );
+    }
+
+    // ── PTY read backpressure ────────────────────────────────────────────────
+
+    /// A held image-file request stalls a flooding child: with the consumer not
+    /// receiving, the read channel stops at its bound instead of growing, and
+    /// once the request is allowed the flood goes on, in order.
+    #[cfg(unix)]
+    #[test]
+    fn a_held_image_request_leaves_a_flooding_child_at_the_read_bound() {
+        use crate::io::PTY_READ_QUEUE_CAPACITY;
+        use crate::terminal_handler::InputHold;
+        use freminal_common::base64;
+        use freminal_common::buffer_states::consent::{ConsentAnswer, ConsentDecision};
+        use freminal_common::buffer_states::window_manipulation::WindowManipulation;
+        use freminal_common::host_capabilities::{HostCapabilities, KittyFileTransmission};
+        use std::path::Path;
+        use std::time::{Duration, Instant};
+
+        const HANG_GUARD: Duration = Duration::from_secs(30);
+
+        // Dropped, and so removed, even when an assertion fails.
+        let dir = tempfile::tempdir().expect("create a temp dir");
+        let image = dir.path().join("held-flood.rgba");
+        std::fs::write(&image, [255, 0, 0, 255]).expect("write the pixel file");
+        let apc = format!(
+            "\x1b_Ga=T,t=f,f=32,s=1,v=1,i=7;{}\x1b\\",
+            base64::encode(image.to_string_lossy().as_bytes())
+        );
+        // The request first, then a flood of numbered lines.
+        let command = [
+            String::from("/bin/sh"),
+            String::from("-c"),
+            String::from("printf '%s' \"$1\"; i=0; while :; do echo $i; i=$((i+1)); done"),
+            String::from("sh"),
+            apc,
+        ];
+        let term = freminal_common::term_name::TermName::default();
+        let spawn_env = PaneSpawnEnv {
+            program: crate::io::PaneProgram::Command(&command),
+            cwd: Some(Path::new("/")),
+            extra_env: None,
+            shell_override: None,
+            term_program: crate::io::TermProgramEnv::Omit,
+            sudo_terminfo: crate::io::SudoTerminfo::Unchanged,
+            term: &term,
+        };
+        let initial_size = FreminalTerminalSize {
+            width: 80,
+            height: 24,
+            pixel_width: 0,
+            pixel_height: 0,
+        };
+        let (mut emu, rx) =
+            TerminalEmulator::new(&Args::default(), None, initial_size, 0, spawn_env)
+                .expect("spawn a PTY child");
+        emu.internal
+            .handler
+            .set_host_capabilities(HostCapabilities {
+                kitty_file_transmission: KittyFileTransmission::Ask,
+                ..HostCapabilities::default()
+            });
+
+        // Receive as the consumer does, until the request holds the output.
+        let deadline = Instant::now() + HANG_GUARD;
+        while emu.internal.handler.input_hold() != InputHold::Held {
+            let read = rx.recv_deadline(deadline).expect("the request arrives");
+            emu.handle_incoming_data(&read.buf[..read.read_amount]);
+        }
+
+        assert_eq!(rx.capacity(), Some(PTY_READ_QUEUE_CAPACITY));
+        // Not receiving now: the flood fills the channel and stops there.
+        while rx.len() < PTY_READ_QUEUE_CAPACITY {
+            assert!(
+                Instant::now() < deadline,
+                "the flood never filled the channel"
+            );
+            std::thread::yield_now();
+        }
+        assert_eq!(rx.len(), PTY_READ_QUEUE_CAPACITY);
+
+        // Allow it: the consumer receives again and the flood goes on.
+        let mut commands = std::mem::take(&mut emu.internal.window_commands);
+        commands.extend(emu.internal.handler.take_window_commands());
+        let id = commands
+            .into_iter()
+            .find_map(|command| match command {
+                WindowManipulation::RequestConsent { id, .. } => Some(id),
+                _ => None,
+            })
+            .expect("the held request was put to the user");
+        let _ = emu.receive_consent_answer(id, ConsentAnswer::Decided(ConsentDecision::Allowed));
+        assert_eq!(emu.internal.handler.input_hold(), InputHold::Flowing);
+        for _ in 0..2 * PTY_READ_QUEUE_CAPACITY {
+            let read = rx.recv_deadline(deadline).expect("the flood goes on");
+            assert!(rx.len() <= PTY_READ_QUEUE_CAPACITY);
+            emu.handle_incoming_data(&read.buf[..read.read_amount]);
+        }
+
+        // The pane ends: the child is hung up once the receiver is gone.
+        drop(rx);
+        drop(emu);
     }
 
     // ── scrollback limit ─────────────────────────────────────────────────────

@@ -497,8 +497,13 @@ fn primary_declrmm_full_margin_scroll_lands_on_a_blank_single_width_row() {
         let mut buf = primary_declrmm_dwl_region_bottom(margins);
         buf.insert_text(&[narrow('a'), wide()]);
 
-        assert_eq!(glyph_at(&buf, 1, 0), wide(), "margins: {margins:?}");
-        assert_eq!(buf.cursor().pos.y, 1);
+        // The region's top line went into the scrollback and the window
+        // slid, so the landing row is read by screen row: the region's bottom
+        // row, screen row 1.
+        let landing = buf.visible_rows(0)[1].cells();
+        assert_eq!(*landing[0].tchar(), wide(), "margins: {margins:?}");
+        assert_eq!(buf.visible_rows(0)[1].line_width, LineWidth::Normal);
+        assert_eq!(buf.cursor_screen_pos().y, 1);
     }
 }
 

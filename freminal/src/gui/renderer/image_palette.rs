@@ -20,20 +20,41 @@
 //! | 0-247   | the pane's 256-colour palette entry (OSC 4 applies)     |
 //! | 248     | the default background                                  |
 //! | 249     | the default foreground                                  |
-//! | 250     | the selection background                                |
-//! | 251     | the selection foreground                                |
-//! | 252     | the cursor colour (OSC 12 override, else the theme's)   |
-//! | 253     | the theme's cursor text colour                          |
+//! | 250     | the selection background (see below)                    |
+//! | 251     | the selection foreground (see below)                    |
+//! | 252     | the cursor colour (see below)                           |
+//! | 253     | the cursor text colour (see below)                      |
 //! | 254     | ANSI blue, `palette[4]`                                 |
 //! | 255     | the default foreground (reserved)                       |
 //!
 //! Index 254 is the colour the spec calls the URL hover highlight. Freminal
 //! has no such colour, so it uses ANSI blue, the colour its chrome already
-//! gives hyperlinks. Freminal has no "none" setting for the selection or
-//! cursor colours, so the spec's take-the-colour-from-the-cell fallback never
-//! applies.
+//! gives hyperlinks.
+//!
+//! Indices 250-253 are the colours of settings that may mean "take the colour
+//! from the cell it is drawn over". An image has no such cell, and the spec
+//! says what to use then: the default foreground for 250 and 252, the default
+//! background for 251 and 253 (the pane's resolved ones, OSC 10 and 11
+//! included). Otherwise each is the setting's explicit colour, or, unset, the
+//! theme's cursor colour for 252 and the default background for 253:
+//!
+//! | Index | Explicit colour           | Cell-relative setting | Unset              |
+//! | ----- | ------------------------- | --------------------- | ------------------ |
+//! | 250   | selection background      | default foreground    | (never unset)      |
+//! | 251   | selection foreground      | default background    | (never unset)      |
+//! | 252   | cursor (OSC 12, 21)       | default foreground    | the theme's cursor |
+//! | 253   | cursor text (OSC 21)      | default background    | default background |
+//!
+//! Index 253 is the default background whether the cursor text setting is
+//! unset or dynamic. This is deliberate: an unset cursor text is not a single
+//! colour (`OSC 21 cursor_text=?` answers empty), the cell-relative reading is
+//! the default background, and an image has no cell, so the two settings
+//! resolve alike. The theme's own cursor text colour is not used.
+//!
+//! The selection settings are never unset: an unset one is already resolved to
+//! the theme's colour in [`ResolvedColors`].
 
-use freminal_common::colors::ResolvedColors;
+use freminal_common::colors::{CellRelativeColor, ColorSetting, CursorColors, ResolvedColors};
 use freminal_common::themes::ThemePalette;
 use freminal_terminal_emulator::ImagePixelFormat;
 
@@ -68,24 +89,34 @@ const LINK_PALETTE_ENTRY: usize = 4;
 /// [`Self::of`], so they cannot disagree about what "the cursor colours" are.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct CursorImageColors {
-    /// Index 252: the OSC 12 override when set, else the theme's cursor
-    /// colour (the same choice the drawn cursor makes).
+    /// Index 252: the cursor's explicit colour, the default foreground when
+    /// it is dynamic, else the theme's cursor colour.
     pub cursor: (u8, u8, u8),
-    /// Index 253: the theme's cursor text colour.
+    /// Index 253: the cursor text's explicit colour, else the default
+    /// background (unset and dynamic alike).
     pub cursor_text: (u8, u8, u8),
 }
 
 impl CursorImageColors {
-    /// The cursor colours a pane draws with: `cursor_color_override` (OSC 12)
-    /// or else `theme`'s cursor, and `theme`'s cursor text colour.
+    /// The cursor colours a pane draws indexed images with.
+    ///
+    /// An explicit colour is used as is. An unset cursor is `theme`'s. A
+    /// dynamic one (the cell's own colour, which an image has no cell for)
+    /// is the default foreground for the cursor and the default background for
+    /// the cursor text, as `resolved` has them. An unset cursor text is the
+    /// default background too, exactly as a dynamic one is.
     #[must_use]
-    pub const fn of(theme: &ThemePalette, cursor_color_override: Option<(u8, u8, u8)>) -> Self {
+    pub const fn of(theme: &ThemePalette, resolved: &ResolvedColors, colors: CursorColors) -> Self {
         Self {
-            cursor: match cursor_color_override {
-                Some(rgb) => rgb,
-                None => theme.cursor,
+            cursor: match colors.cursor {
+                ColorSetting::Fixed(rgb) => rgb,
+                ColorSetting::Default => theme.cursor,
+                ColorSetting::Dynamic => resolved.foreground,
             },
-            cursor_text: theme.cursor_text,
+            cursor_text: match colors.text {
+                ColorSetting::Fixed(rgb) => rgb,
+                ColorSetting::Default | ColorSetting::Dynamic => resolved.background,
+            },
         }
     }
 }
@@ -127,8 +158,18 @@ impl ImagePaletteColors {
             0..DIRECT_PALETTE_LEN => self.resolved.palette[usize::from(index)],
             INDEX_BACKGROUND => self.resolved.background,
             INDEX_FOREGROUND | INDEX_RESERVED => self.resolved.foreground,
-            INDEX_SELECTION_BACKGROUND => self.resolved.selection_background,
-            INDEX_SELECTION_FOREGROUND => self.resolved.selection_foreground,
+            INDEX_SELECTION_BACKGROUND => match self.resolved.selection_background {
+                CellRelativeColor::Fixed(rgb) => rgb,
+                CellRelativeColor::CellForeground | CellRelativeColor::CellBackground => {
+                    self.resolved.foreground
+                }
+            },
+            INDEX_SELECTION_FOREGROUND => match self.resolved.selection_foreground {
+                CellRelativeColor::Fixed(rgb) => rgb,
+                CellRelativeColor::CellForeground | CellRelativeColor::CellBackground => {
+                    self.resolved.background
+                }
+            },
             INDEX_CURSOR => self.cursor.cursor,
             INDEX_CURSOR_TEXT => self.cursor.cursor_text,
             INDEX_LINK => self.resolved.palette[LINK_PALETTE_ENTRY],
@@ -206,8 +247,8 @@ impl Default for ImagePaletteColors {
                 palette: [black; 256],
                 foreground: black,
                 background: black,
-                selection_background: black,
-                selection_foreground: black,
+                selection_background: CellRelativeColor::Fixed(black),
+                selection_foreground: CellRelativeColor::Fixed(black),
             },
             CursorImageColors::default(),
         )
@@ -272,8 +313,8 @@ mod tests {
             palette,
             foreground: (201, 1, 1),
             background: (202, 2, 2),
-            selection_background: (203, 3, 3),
-            selection_foreground: (204, 4, 4),
+            selection_background: CellRelativeColor::Fixed((203, 3, 3)),
+            selection_foreground: CellRelativeColor::Fixed((204, 4, 4)),
         }
     }
 
@@ -371,37 +412,137 @@ mod tests {
         assert_eq!(after.rgb(12), before.rgb(12), "other entries unchanged");
     }
 
+    fn fixed_cursor(rgb: (u8, u8, u8)) -> CursorColors {
+        CursorColors {
+            cursor: ColorSetting::Fixed(rgb),
+            text: ColorSetting::Default,
+        }
+    }
+
     #[test]
     fn indices_252_and_253_come_from_the_cursor_colours() {
         let theme = &CATPPUCCIN_MOCHA;
         let resolved = marker_colors();
+        let of = |colors: CursorColors| {
+            ImagePaletteColors::new(&resolved, CursorImageColors::of(theme, &resolved, colors))
+        };
 
-        let themed = ImagePaletteColors::new(&resolved, CursorImageColors::of(theme, None));
+        let themed = of(CursorColors::default());
         assert_eq!(themed.rgb(252), theme.cursor);
-        assert_eq!(themed.rgb(253), theme.cursor_text);
+        assert_eq!(themed.rgb(253), resolved.background);
 
-        let overridden =
-            ImagePaletteColors::new(&resolved, CursorImageColors::of(theme, Some((11, 22, 33))));
+        let overridden = of(fixed_cursor((11, 22, 33)));
         assert_eq!(overridden.rgb(252), (11, 22, 33), "OSC 12 wins for 252");
         assert_eq!(
             overridden.rgb(253),
-            theme.cursor_text,
+            resolved.background,
             "the override does not touch the cursor text colour"
         );
+    }
+
+    /// Under the default cursor text, index 253 is the resolved default
+    /// background (as for a dynamic setting), and follows an OSC 11 override.
+    /// The matching `OSC 21 cursor_text=?` reply is empty under the default;
+    /// the emulator's own tests pin that.
+    #[test]
+    fn index_253_under_the_default_cursor_text_is_the_resolved_background() {
+        let theme = &CATPPUCCIN_MOCHA;
+        let mut resolved = marker_colors();
+        let default = CursorColors::default();
+        assert_eq!(default.text, ColorSetting::Default);
+        let rgb_253 = |resolved: &ResolvedColors| {
+            let colors = CursorImageColors::of(theme, resolved, default);
+            ImagePaletteColors::new(resolved, colors).rgb(253)
+        };
+        assert_eq!(rgb_253(&resolved), resolved.background);
+        assert_ne!(rgb_253(&resolved), theme.cursor_text);
+
+        resolved.background = (9, 9, 9);
+        assert_eq!(rgb_253(&resolved), (9, 9, 9), "follows an OSC 11 override");
+
+        let dynamic = CursorImageColors::of(
+            theme,
+            &resolved,
+            CursorColors {
+                cursor: ColorSetting::Default,
+                text: ColorSetting::Dynamic,
+            },
+        );
+        assert_eq!(dynamic.cursor_text, rgb_253(&resolved));
+    }
+
+    /// Every setting of the cursor and its text: an explicit colour is used,
+    /// an unset cursor is the theme's, an unset cursor text is the default
+    /// background, and a cell-relative one is the default foreground (252) or
+    /// background (253), OSC 10 and 11 included.
+    #[test]
+    fn indices_252_and_253_follow_every_setting() {
+        let theme = &CATPPUCCIN_MOCHA;
+        let resolved = marker_colors();
+        let at = |cursor: ColorSetting, text: ColorSetting| {
+            let colors = CursorImageColors::of(theme, &resolved, CursorColors { cursor, text });
+            ImagePaletteColors::new(&resolved, colors)
+        };
+        let fixed = ColorSetting::Fixed((7, 8, 9));
+
+        let image = at(ColorSetting::Default, ColorSetting::Default);
+        assert_eq!(image.rgb(252), theme.cursor);
+        assert_eq!(image.rgb(253), resolved.background);
+
+        let image = at(fixed, fixed);
+        assert_eq!(image.rgb(252), (7, 8, 9));
+        assert_eq!(image.rgb(253), (7, 8, 9));
+
+        let image = at(ColorSetting::Dynamic, ColorSetting::Dynamic);
+        assert_eq!(image.rgb(252), resolved.foreground, "dynamic cursor");
+        assert_eq!(image.rgb(253), resolved.background, "dynamic text");
+        assert_ne!(resolved.foreground, theme.cursor);
+        assert_ne!(resolved.background, theme.cursor_text);
+    }
+
+    /// Indices 250 and 251 for every selection setting: an explicit colour,
+    /// else the default foreground (250) or default background (251).
+    #[test]
+    fn indices_250_and_251_follow_every_setting() {
+        let mut resolved = marker_colors();
+        let colors = |resolved: &ResolvedColors| {
+            ImagePaletteColors::new(
+                resolved,
+                CursorImageColors::of(&CATPPUCCIN_MOCHA, resolved, CursorColors::default()),
+            )
+        };
+
+        resolved.selection_background = CellRelativeColor::Fixed((1, 2, 3));
+        resolved.selection_foreground = CellRelativeColor::Fixed((4, 5, 6));
+        let image = colors(&resolved);
+        assert_eq!(image.rgb(250), (1, 2, 3));
+        assert_eq!(image.rgb(251), (4, 5, 6));
+
+        for relative in [
+            CellRelativeColor::CellForeground,
+            CellRelativeColor::CellBackground,
+        ] {
+            resolved.selection_background = relative;
+            resolved.selection_foreground = relative;
+            let image = colors(&resolved);
+            assert_eq!(image.rgb(250), resolved.foreground, "{relative:?}");
+            assert_eq!(image.rgb(251), resolved.background, "{relative:?}");
+        }
     }
 
     #[test]
     fn cursor_image_colors_of_matches_the_drawn_cursor_choice() {
         let theme = &CATPPUCCIN_MOCHA;
+        let resolved = marker_colors();
         assert_eq!(
-            CursorImageColors::of(theme, None),
+            CursorImageColors::of(theme, &resolved, CursorColors::default()),
             CursorImageColors {
                 cursor: theme.cursor,
-                cursor_text: theme.cursor_text,
+                cursor_text: resolved.background,
             }
         );
         assert_eq!(
-            CursorImageColors::of(theme, Some((1, 2, 3))).cursor,
+            CursorImageColors::of(theme, &resolved, fixed_cursor((1, 2, 3))).cursor,
             (1, 2, 3)
         );
     }
@@ -450,10 +591,10 @@ mod tests {
         variant("foreground", &|r| r.foreground = (0, 0, 0));
         variant("background", &|r| r.background = (0, 0, 0));
         variant("selection_background", &|r| {
-            r.selection_background = (0, 0, 0);
+            r.selection_background = CellRelativeColor::Fixed((0, 0, 0));
         });
         variant("selection_foreground", &|r| {
-            r.selection_foreground = (0, 0, 0);
+            r.selection_foreground = CellRelativeColor::Fixed((0, 0, 0));
         });
         for (name, changed) in differing {
             assert_ne!(changed, colors(), "{name} must break equality");

@@ -58,7 +58,7 @@ use freminal_common::{
         row_number::RowNumber,
         tchar::TChar,
     },
-    colors::{ColorPalette, DynamicColorOverrides, ResolvedColors},
+    colors::{ColorPalette, ColorSetting, CursorColors, DynamicColorOverrides, ResolvedColors},
     cursor::CursorVisualStyle,
     themes::ThemePalette,
 };
@@ -583,14 +583,18 @@ pub struct TerminalSnapshot {
     /// The `Arc` is shared between snapshots until a content colour actually
     /// changes, so the GUI detects a change with `Arc::ptr_eq`. The cursor
     /// colour (OSC 12) is not part of this value; it travels separately in
-    /// [`Self::cursor_color_override`].
+    /// [`Self::cursor_colors`].
     pub resolved_colors: Arc<ResolvedColors>,
 
-    /// Dynamic cursor color override (set via OSC 12; reset via OSC 112).
+    /// The main cursor's colour (OSC 12 / OSC 21 `cursor`) and the colour of
+    /// the text under it (OSC 21 `cursor_text`), as settings.
+    pub cursor_colors: CursorColors,
+
+    /// The visual-bell flash colour (OSC 21 `visual_bell`).
     ///
-    /// When `Some`, the cursor should be rendered in this color instead of
-    /// the theme's `cursor` field.
-    pub cursor_color_override: Option<(u8, u8, u8)>,
+    /// [`ColorSetting::Default`] and [`ColorSetting::Dynamic`] both mean the
+    /// automatic flash.
+    pub visual_bell: ColorSetting,
 
     /// Pointer (mouse cursor) shape requested by the application via OSC 22:
     /// the top entry of the active screen's pointer-shape stack.
@@ -901,7 +905,8 @@ impl TerminalSnapshot {
             resolved_units: ResolvedUnits::default(),
             reflow_latest: ReflowGeneration::ZERO,
             reflow_log: None,
-            cursor_color_override: None,
+            cursor_colors: CursorColors::default(),
+            visual_bell: ColorSetting::Default,
             pointer_shape: PointerShape::Default,
             progress: ProgressReport::default(),
             program_status: Arc::from([]),
@@ -1037,8 +1042,10 @@ mod tests {
     }
 
     #[test]
-    fn empty_cursor_color_override_is_none() {
-        assert!(TerminalSnapshot::empty().cursor_color_override.is_none());
+    fn empty_cursor_colors_and_visual_bell_are_default() {
+        let snap = TerminalSnapshot::empty();
+        assert_eq!(snap.cursor_colors, CursorColors::default());
+        assert_eq!(snap.visual_bell, ColorSetting::Default);
     }
 
     #[test]

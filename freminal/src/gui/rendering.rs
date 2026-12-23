@@ -264,6 +264,7 @@ const fn is_mutating_window_op(op: &WindowManipulation) -> bool {
         | WindowManipulation::Osc99Control { .. }
         | WindowManipulation::Osc99CacheIcon { .. }
         | WindowManipulation::RequestConsent { .. }
+        | WindowManipulation::KittyFileImagesRefused(_)
         | WindowManipulation::WithdrawConsent(_) => false,
     }
 }
@@ -1123,6 +1124,15 @@ pub(super) fn handle_window_manipulation(
                 consent_events.push(ConsentWireEvent::Withdraw {
                     origin: flags.consent_origin,
                     id,
+                });
+            }
+            // The pane refused image files and has not yet said so. Collected
+            // with the consent events, which already carry the pane, and turned
+            // into a toast after the drain.
+            WindowManipulation::KittyFileImagesRefused(notice) => {
+                consent_events.push(ConsentWireEvent::ImageFilesRefused {
+                    origin: flags.consent_origin,
+                    notice,
                 });
             }
         }
@@ -2507,6 +2517,12 @@ mod window_manipulation_reply_tests {
                 false,
             ),
             (WindowManipulation::ClipboardReadDenied, false),
+            (
+                WindowManipulation::KittyFileImagesRefused(
+                    freminal_common::buffer_states::window_manipulation::ImageRefusalNotice::Blocked,
+                ),
+                false,
+            ),
             (WindowManipulation::Bell, false),
             (
                 WindowManipulation::Notification {

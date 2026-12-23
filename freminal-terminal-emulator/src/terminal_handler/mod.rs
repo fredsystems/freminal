@@ -13,6 +13,7 @@ use crossbeam_channel::Sender;
 use cursor_ops::SavedDecscState;
 use freminal_common::{
     buffer_states::{
+        attribute_change_extent::AttributeChangeExtent,
         buffer_type::BufferType,
         cell_width::CellWidth,
         charset::CharsetState,
@@ -34,6 +35,7 @@ use freminal_common::{
         modes::decnrcm::Decnrcm,
         modes::decom::Decom,
         modes::decsclm::Decsclm,
+        modes::decscnm::ScreenInversion,
         modes::decsdm::Decsdm,
         modes::dectcem::Dectcem,
         modes::grapheme::GraphemeClustering,
@@ -61,7 +63,7 @@ use freminal_common::{
         unicode_cells::{self, Cluster},
         window_manipulation::WindowManipulation,
     },
-    colors::{ColorPalette, DynamicColorSlot, ResolvedColors},
+    colors::{ColorPalette, ColorSetting, CursorColors, DynamicColorSlot, ResolvedColors},
     config::FileTransferPassword,
     cursor::CursorVisualStyle,
     host_capabilities::{FileTransferPolicy, HostCapabilities, Osc99Support},
@@ -86,6 +88,9 @@ mod batch_attention;
 pub use batch_attention::BatchAttention;
 mod chunk_assembler;
 use chunk_assembler::BoundedChunkAssembler;
+mod color_control;
+mod color_stack;
+use color_stack::ColorStack;
 mod color_state;
 use color_state::ColorState;
 mod consent_requests;
@@ -99,6 +104,7 @@ pub use file_transfer::{InputHold, MAX_FT_RECEIVE_SPECS, MAX_FT_SESSIONS_PER_DIR
 // The rsync core is pure; the fuzz harness drives it directly.
 #[cfg(any(test, feature = "test-utils"))]
 pub use file_transfer::rsync;
+mod graphics_consent;
 mod graphics_iterm2;
 mod graphics_kitty;
 mod graphics_sixel;
@@ -142,6 +148,8 @@ mod placement_rescale;
 mod pointer_shape_stack;
 mod program_status;
 pub use program_status::{ProgramStatusRecord, ProgramStatusRecords};
+mod prompt_restore;
+pub use prompt_restore::{PromptPhase, PromptRestore};
 mod protocol_owner;
 pub use protocol_owner::{ProtocolOwner, RequestKey, SessionKey};
 mod pty_writer;
@@ -391,6 +399,9 @@ pub struct TerminalHandler {
     /// The theme, the OSC 4 palette overrides, the OSC 10/11/12/17/19 dynamic
     /// overrides and the cached [`ResolvedColors`] derived from them.
     color_state: ColorState,
+    /// The saved colour overrides (`XTPUSHCOLORS`, `OSC 30001`), shared by the
+    /// primary and the alternate screen.
+    color_stack: ColorStack,
     /// Whether DECCOLM (132-column mode switching) is allowed.
     /// Controlled by `CSI?40h` / `CSI?40l` (`AllowColumnModeSwitch`).
     allow_column_mode_switch: AllowColumnModeSwitch,
@@ -550,6 +561,12 @@ pub struct TerminalHandler {
     /// cell to the right.  When `Replace` (the default), the character
     /// overwrites the cell at the cursor.
     insert_mode: Irm,
+    /// Which cells DECCARA changes (DECSACE, `CSI Ps * x`): the stream of
+    /// positions or the exact rectangle.
+    ///
+    /// One value per terminal, not [`ScreenScoped`]: a screen switch keeps it.
+    /// RIS returns it to the stream; DECSTR keeps it.
+    attribute_change_extent: AttributeChangeExtent,
     /// The persistent Sixel palette used when `private_color_registers` is
     /// `false` (shared mode, `?1070 l`).  Palette changes in one image carry
     /// over to the next.  `None` when private mode is active; populated the
@@ -622,6 +639,15 @@ pub struct TerminalHandler {
     /// they leave the consent request and paced stream it rests on, and the
     /// allow-list is never cleared by a reset or persisted.
     kitty_clipboard_reads: KittyClipboardReads,
+    /// What the user decided about kitty graphics commands that read a host
+    /// file or shared-memory object, and the one such command waiting for an
+    /// answer, if any.
+    ///
+    /// Terminal-scoped and not reset: the pane's grant or denial survives RIS
+    /// and DECSTR, and so does a waiting request (a reset in the output cannot
+    /// run while one waits, because that output is held behind it; one the
+    /// user asks for from the GUI leaves the prompt up).
+    image_consent: graphics_consent::ImageConsent,
 }
 
 impl TerminalHandler {
@@ -673,6 +699,14 @@ impl TerminalHandler {
                 owner: ProtocolOwner::KittyClipboard(key),
                 reason,
             } => self.settle_kitty_clipboard_consent(key, ConsentAnswer::NotAsked(reason)),
+            ConsentReceipt::Delivered {
+                owner: ProtocolOwner::KittyGraphicsFile,
+                decision,
+            } => self.settle_image_consent(id, ConsentAnswer::Decided(decision)),
+            ConsentReceipt::NotAsked {
+                owner: ProtocolOwner::KittyGraphicsFile,
+                reason,
+            } => self.settle_image_consent(id, ConsentAnswer::NotAsked(reason)),
             ConsentReceipt::Delivered { .. }
             | ConsentReceipt::NotAsked { .. }
             | ConsentReceipt::Ignored => {}
@@ -711,6 +745,7 @@ impl TerminalHandler {
             ftcs_state: FtcsState::default(),
             last_exit_code: None,
             color_state: ColorState::new(&freminal_common::themes::CATPPUCCIN_MOCHA),
+            color_stack: ColorStack::default(),
             allow_column_mode_switch: AllowColumnModeSwitch::AllowColumnModeSwitch,
             allow_alt_screen: AllowAltScreen::Allow,
             pre_deccolm_width: None,
@@ -740,6 +775,7 @@ impl TerminalHandler {
             xt_rev_wrap2: XtRevWrap2::Disabled,
             vt52_mode: Decanm::Ansi,
             insert_mode: Irm::Replace,
+            attribute_change_extent: AttributeChangeExtent::Stream,
             sixel_shared_palette: None,
             s8c1t_mode: S8c1t::SevenBit,
             kitty_keyboard_stack: ScreenScoped::default(),
@@ -751,6 +787,7 @@ impl TerminalHandler {
             file_transfers: FileTransfers::default(),
             kitty_clipboard_write: KittyClipboardWrite::default(),
             kitty_clipboard_reads: KittyClipboardReads::default(),
+            image_consent: graphics_consent::ImageConsent::default(),
         }
     }
 
@@ -817,12 +854,16 @@ impl TerminalHandler {
         if matches!(host_capabilities.osc99, Osc99Support::Unsupported) {
             self.pending_osc99.clear();
         }
+        let image_policy_was = self.host_capabilities.kitty_file_transmission;
         self.host_capabilities = host_capabilities;
         // Turning the policy off ends transfers already running, not only
         // those not yet started.
         if matches!(host_capabilities.file_transfer, FileTransferPolicy::Refused) {
             self.end_file_transfers_disabled();
         }
+        // A change of the image-file policy clears the pane's grant and denial
+        // and settles a request that is waiting.
+        self.image_consent_policy_changed(image_policy_was);
     }
 
     /// Set the file-transfer bypass password (`None` clears it).
@@ -866,12 +907,29 @@ impl TerminalHandler {
         self.s8c1t_mode = mode;
     }
 
-    /// Get the dynamic cursor color override (set via OSC 12).
-    ///
-    /// Returns `None` when the theme default should be used.
+    /// The main cursor's colour (OSC 12, OSC 21 `cursor`) and the colour of
+    /// the text under it (OSC 21 `cursor_text`).
     #[must_use]
-    pub const fn cursor_color_override(&self) -> Option<(u8, u8, u8)> {
-        self.color_state.dynamic(DynamicColorSlot::Cursor)
+    pub const fn cursor_colors(&self) -> CursorColors {
+        CursorColors {
+            cursor: self.color_state.setting(DynamicColorSlot::Cursor),
+            text: self.color_state.setting(DynamicColorSlot::CursorText),
+        }
+    }
+
+    /// The visual-bell flash colour (OSC 21 `visual_bell`).
+    #[must_use]
+    pub const fn visual_bell_color(&self) -> ColorSetting {
+        self.color_state.setting(DynamicColorSlot::VisualBell)
+    }
+
+    /// Record the current DECSCNM state, as of the OSC output about to be
+    /// processed, so a colour query that depends on what is drawn can answer.
+    ///
+    /// `TerminalState` owns the mode; the handler keeps this copy only for
+    /// those queries.
+    pub(crate) const fn set_screen_inversion(&mut self, inversion: ScreenInversion) {
+        self.color_state.set_screen_inversion(inversion);
     }
 
     /// The fully resolved content colours (theme + OSC 4 + OSC 10/11/17/19).
@@ -1597,6 +1655,7 @@ impl TerminalHandler {
                 row_base: self.buffer.row_base(),
                 total_rows: self.buffer.rows().len(),
             },
+            reflow: self.reflow_log.latest(),
             chars: corpus,
             widths,
             clusters: self.buffer.clusters().view(),
@@ -1696,9 +1755,34 @@ impl TerminalHandler {
     /// that may do either (a resize, DECCOLM): left alone, the remaps of
     /// successive resizes would accumulate in the buffer. Does nothing when
     /// the operation neither reflowed nor dropped rows.
+    ///
+    /// Each resize is its own generation, so the entries stay one per resize.
+    /// Scroll splices the buffer had not yet handed over (a resize inside a
+    /// batch, before its end) are part of the same remap, ahead of the
+    /// resize's own stages; that entry is not splice-only, so the log never
+    /// folds it. A remap too large for one entry invalidates the log (see
+    /// [`ReflowLog::push`]).
     fn record_reflow_remap(&mut self) {
         if let Some(remap) = self.buffer.take_reflow_remap() {
             Arc::make_mut(&mut self.reflow_log).push(remap);
+        }
+    }
+
+    /// Move the translation left by scrolling into the reflow log.
+    ///
+    /// The buffer leaves a translation behind when rows are renumbered in
+    /// the middle of the store (unscroll, a scroll at the bottom of a region
+    /// that starts on the first row). The emulator takes it once after each
+    /// batch of output. It is chained onto the newest entry while that entry
+    /// has not reached a snapshot, so a batch that scrolled many times costs
+    /// one entry however many lines moved, as long as the entry stays within
+    /// [`crate::reflow_log::MAX_REFLOW_ENTRY_STAGES`]; past that it starts a
+    /// new generation (or invalidates the log, if this batch alone is past
+    /// it; see [`ReflowLog::record`]). Does nothing when the buffer has no
+    /// translation pending.
+    pub(crate) fn record_scroll_reflow_remap(&mut self) {
+        if let Some(remap) = self.buffer.take_reflow_remap() {
+            Arc::make_mut(&mut self.reflow_log).record(remap);
         }
     }
 
@@ -1714,9 +1798,13 @@ impl TerminalHandler {
     ///
     /// With no entries there is nothing to translate through, so no `Arc` is
     /// cloned: a snapshot built in steady state pays no reference-count
-    /// traffic for the log.
+    /// traffic for the log. Handing the generation out marks it published
+    /// (through the log's own interior mark, which keeps the log shared), so
+    /// a later translation starts a new generation rather than rewriting one
+    /// a consumer may have applied.
     #[must_use]
     pub fn reflow_snapshot(&self) -> (ReflowGeneration, Option<Arc<ReflowLog>>) {
+        self.reflow_log.mark_published();
         let log = if self.reflow_log.is_empty() {
             None
         } else {
@@ -1808,6 +1896,22 @@ impl TerminalHandler {
             }
             TerminalOutput::ScrollDown(n) => {
                 self.handle_scroll_down(*n);
+            }
+            TerminalOutput::Unscroll(n) => {
+                self.handle_unscroll(*n);
+            }
+            TerminalOutput::SelectAttributeChangeExtent(extent) => {
+                self.attribute_change_extent = *extent;
+            }
+            // Neither the cursor nor `current_format` is touched: the change
+            // lands on cells already drawn.
+            TerminalOutput::ChangeAttributesInRectangle { area, attributes } => {
+                self.buffer
+                    .change_attributes(*area, self.attribute_change_extent, &|tag| {
+                        for sgr in attributes {
+                            sgr::apply_deccara_sgr(tag, sgr);
+                        }
+                    });
             }
             TerminalOutput::Delete(n) => {
                 self.handle_delete_chars(*n);
@@ -2504,6 +2608,9 @@ impl TerminalHandler {
             TerminalOutput::ModifyOtherKeys(level) => {
                 self.modify_other_keys_level = *level;
             }
+            TerminalOutput::PushColors(index) => self.push_colors(*index),
+            TerminalOutput::PopColors(index) => self.pop_colors(*index),
+            TerminalOutput::ReportColorStack => self.report_color_stack(),
             TerminalOutput::Enq => {
                 // ENQ — transmit answerback message.
                 // Most modern terminals send an empty string; we do the same.
@@ -5481,9 +5588,10 @@ mod tests {
     }
 
     #[test]
-    fn cursor_color_override_accessor() {
+    fn cursor_colors_and_visual_bell_accessors_default() {
         let handler = TerminalHandler::new(80, 24);
-        assert!(handler.cursor_color_override().is_none());
+        assert_eq!(handler.cursor_colors(), CursorColors::default());
+        assert_eq!(handler.visual_bell_color(), ColorSetting::Default);
     }
 
     #[test]

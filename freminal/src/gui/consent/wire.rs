@@ -6,6 +6,9 @@
 //! the events into queued prompts (or removals) once the borrow has ended.
 
 use freminal_common::buffer_states::consent::{ClaimedText, ConsentId};
+use freminal_common::buffer_states::window_manipulation::ImageRefusalNotice;
+use freminal_common::config::FreminalToastCategory;
+use freminal_windowing::WindowId;
 
 use super::{ConsentArrival, ConsentOrigin, PromptNames, ProtocolPrompt};
 use crate::gui::FreminalGui;
@@ -25,6 +28,37 @@ pub(in crate::gui) enum ConsentWireEvent {
         /// The request to withdraw.
         id: ConsentId,
     },
+    /// The pane refused image files for the first time.
+    ImageFilesRefused {
+        /// The pane that was refused.
+        origin: ConsentOrigin,
+        /// Why the user is told.
+        notice: ImageRefusalNotice,
+    },
+}
+
+/// The title and detail of the toast that says a pane refused image files.
+///
+/// Pure, so the wording is tested without a window.
+pub(in crate::gui) const fn image_refusal_toast_text(
+    notice: ImageRefusalNotice,
+) -> (&'static str, Option<&'static str>) {
+    match notice {
+        ImageRefusalNotice::Blocked => (
+            "Images sent as files were blocked in this pane.",
+            Some("To show them, set [security] allow_kitty_file_transfer to \"ask\" or \"allow\"."),
+        ),
+        ImageRefusalNotice::UserDenied => (
+            "Images sent as files were blocked in this pane because you chose Deny.",
+            Some(
+                "They are allowed again in a new pane, or after changing [security] allow_kitty_file_transfer.",
+            ),
+        ),
+        ImageRefusalNotice::TimedOut => (
+            "An image request in this pane went unanswered and was blocked.",
+            None,
+        ),
+    }
 }
 
 impl FreminalGui {
@@ -37,6 +71,7 @@ impl FreminalGui {
     pub(in crate::gui) fn queue_consent_events(
         &self,
         win: &mut PerWindowState,
+        window_id: WindowId,
         events: Vec<ConsentWireEvent>,
     ) {
         for event in events {
@@ -48,6 +83,16 @@ impl FreminalGui {
                 }
                 ConsentWireEvent::Withdraw { origin, id } => {
                     win.consent.withdraw_protocol(origin.pane_id, id);
+                }
+                ConsentWireEvent::ImageFilesRefused { origin, notice } => {
+                    let (title, detail) = image_refusal_toast_text(notice);
+                    self.route_freminal_toast(
+                        FreminalToastCategory::KittyFileImages,
+                        crate::gui::toast::ToastKind::Warning,
+                        title,
+                        detail.map(str::to_owned),
+                        crate::gui::toast::ToastPlacement::pane_centered(window_id, origin.pane_id),
+                    );
                 }
             }
         }
@@ -678,5 +723,101 @@ mod tests {
 
         assert_eq!(queued(&gui, 1), 0);
         assert_eq!(decisions(&panes[0][1].input), vec![]);
+    }
+
+    // ── The "image files refused" toast ─────────────────────────────────
+
+    use freminal_common::buffer_states::window_manipulation::ImageRefusalNotice;
+    use freminal_common::config::FreminalToastRouting;
+
+    use super::{ConsentWireEvent, image_refusal_toast_text};
+    use crate::gui::toast::{ToastKind, ToastPlacement};
+
+    #[test]
+    fn each_refusal_notice_has_its_exact_wording() {
+        assert_eq!(
+            image_refusal_toast_text(ImageRefusalNotice::Blocked),
+            (
+                "Images sent as files were blocked in this pane.",
+                Some(
+                    "To show them, set [security] allow_kitty_file_transfer to \"ask\" or \"allow\"."
+                )
+            )
+        );
+        let (title, detail) = image_refusal_toast_text(ImageRefusalNotice::UserDenied);
+        assert_eq!(
+            format!("{title} {}", detail.unwrap_or_default()),
+            "Images sent as files were blocked in this pane because you chose Deny. They are allowed again in a new pane, or after changing [security] allow_kitty_file_transfer."
+        );
+        assert_eq!(
+            image_refusal_toast_text(ImageRefusalNotice::TimedOut),
+            (
+                "An image request in this pane went unanswered and was blocked.",
+                None
+            )
+        );
+    }
+
+    /// Route one notice for pane 1 of window 1 through a window built from
+    /// `config`, and return the toast stack's length and last kind.
+    fn route_one_notice(
+        config: &Config,
+        notice: ImageRefusalNotice,
+    ) -> (usize, Option<ToastKind>, Option<ToastPlacement>) {
+        let (mut gui, windows) = gui_with_windows(config, &[1]);
+        let pane = windows[0][0].0;
+        // The window is owned by the app; take it out the way the frame does.
+        let mut owned = gui
+            .windows
+            .remove(&window(1))
+            .unwrap_or_else(|| panic!("window 1 exists"));
+        gui.queue_consent_events(
+            &mut owned,
+            window(1),
+            vec![ConsentWireEvent::ImageFilesRefused {
+                origin: crate::gui::consent::ConsentOrigin { pane_id: pane },
+                notice,
+            }],
+        );
+        let stack = gui.toasts.borrow();
+        (stack.len(), stack.last_kind(), stack.last_placement())
+    }
+
+    #[test]
+    fn a_refusal_notice_is_a_warning_toast_under_the_default_routing() {
+        let (count, kind, placement) =
+            route_one_notice(&Config::default(), ImageRefusalNotice::Blocked);
+        assert_eq!(count, 1);
+        assert_eq!(kind, Some(ToastKind::Warning));
+        assert_eq!(
+            placement,
+            Some(ToastPlacement::pane_centered(window(1), PaneId::first())),
+            "anchored to the pane that was refused"
+        );
+        for notice in [ImageRefusalNotice::TimedOut, ImageRefusalNotice::UserDenied] {
+            let (count, _, placement) = route_one_notice(&Config::default(), notice);
+            assert_eq!(count, 1, "{notice:?}");
+            assert_eq!(
+                placement,
+                Some(ToastPlacement::pane_centered(window(1), PaneId::first())),
+                "{notice:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_refusal_notice_is_not_gated_on_the_notifications_master_switch() {
+        let mut config = Config::default();
+        config.notifications.enabled = false;
+        let (count, _, _) = route_one_notice(&config, ImageRefusalNotice::Blocked);
+        assert_eq!(count, 1);
+    }
+
+    #[test]
+    fn disabled_routing_shows_no_refusal_toast() {
+        let mut config = Config::default();
+        config.notifications.routing_kitty_file_images = FreminalToastRouting::Disabled;
+        let (count, _, _) = route_one_notice(&config, ImageRefusalNotice::Blocked);
+        assert_eq!(count, 0);
     }
 }

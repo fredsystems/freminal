@@ -26,6 +26,7 @@ use freminal_common::buffer_states::{
 };
 
 use super::{
+    attribute_change::{AttributeSnapshot, apply_choice},
     ops::{AlternateEntry, EraseDisplay, EraseLine, Header, Op},
     oracles::{OracleFailure, Oracles},
 };
@@ -47,6 +48,22 @@ pub struct Session {
     reverse_wrap: ReverseWrapAround,
     xt_rev_wrap2: XtRevWrap2,
     oracles: Oracles,
+}
+
+/// Operations that move whole rows without rewriting them, which the
+/// differential row oracle follows. Text is left out: it writes into the rows
+/// it passes over, so which old rows it edits depends on the text.
+const fn moves_rows(op: &Op) -> bool {
+    matches!(
+        op,
+        Op::LineFeed
+            | Op::ReverseIndex
+            | Op::ScrollUp(_)
+            | Op::ScrollDown(_)
+            | Op::Unscroll(_)
+            | Op::InsertLines(_)
+            | Op::DeleteLines(_)
+    )
 }
 
 impl Session {
@@ -81,9 +98,45 @@ impl Session {
                 op_index: index,
                 failure,
             };
+            let attributes = match op {
+                Op::ChangeAttributes {
+                    area,
+                    extent,
+                    change,
+                } => Some(AttributeSnapshot::capture(
+                    &self.buffer,
+                    *area,
+                    *extent,
+                    *change,
+                )),
+                _ => None,
+            };
             let compacting = matches!(op, Op::CompactIdle(_));
             let before = compacting.then(|| Oracles::capture_rows(&self.buffer));
+            let numbered = moves_rows(op).then(|| {
+                // Drop what earlier operations recorded, so the translation
+                // read afterwards is this operation's alone.
+                let _ = self.buffer.take_reflow_remap();
+                Oracles::capture_numbered(&self.buffer)
+            });
+            // Read before the operation, from the state it will act on.
+            let rotates_after_restore = match (op, numbered.as_ref()) {
+                (Op::Unscroll(n), Some(numbered)) => {
+                    self.unscroll_rotates_after_restore(*n, numbered.scrollback_rows())
+                }
+                _ => false,
+            };
             self.apply(op);
+            if let Some(numbered) = numbered {
+                let remap = self.buffer.take_reflow_remap();
+                if !rotates_after_restore {
+                    Oracles::check_moved_rows(&numbered, remap.as_ref(), &self.buffer)
+                        .map_err(fail)?;
+                }
+            }
+            if let Some(snapshot) = attributes {
+                snapshot.check(&self.buffer).map_err(fail)?;
+            }
             if let Some(before) = before {
                 Oracles::check_rows_unchanged(&before, &self.buffer).map_err(fail)?;
             }
@@ -100,6 +153,29 @@ impl Session {
                 op_index: ops.len(),
                 failure,
             })
+    }
+
+    /// Whether an unscroll of `n` lines rotates the screen after restoring
+    /// scrollback, given `scrollback_rows` lines of it.
+    ///
+    /// The buffer restores `min(n, region height)` lines when the region
+    /// adjoins the scrollback (primary screen, top margin on the first row,
+    /// no partial left/right margins), at most as many as the scrollback
+    /// holds, and scrolls the screen down for what is left, which rewrites
+    /// screen rows in place while the restore's translation is pending. Rows
+    /// are then not expected to hold their content at the translation's
+    /// number. The oracle skip stays because the tail is plain SD: it rotates
+    /// rows without recording a remap, so the content under a row number
+    /// changes with no translation the oracle could follow.
+    /// Any other unscroll is a plain scroll down, which is checked.
+    fn unscroll_rotates_after_restore(&self, n: usize, scrollback_rows: usize) -> bool {
+        let (top, bottom) = self.buffer.scroll_region();
+        let (left, right) = self.buffer.left_right_margins();
+        let partial_margins = self.buffer.is_declrmm_enabled() == Declrmm::Enabled
+            && !(left == 0 && right + 1 >= self.buffer.terminal_width());
+        let adjoins_scrollback = !self.buffer.is_alternate_screen() && top == 0 && !partial_margins;
+        let wanted = n.min(bottom.saturating_sub(top) + 1);
+        adjoins_scrollback && wanted > wanted.min(scrollback_rows)
     }
 
     /// Apply one operation.
@@ -182,6 +258,17 @@ impl Session {
             Op::ReverseWrap(mode) => self.reverse_wrap = *mode,
             Op::ExtendedReverseWrap(mode) => self.xt_rev_wrap2 = *mode,
             Op::OriginMode(mode) => self.buffer.set_decom(*mode),
+            Op::Unscroll(n) => self.buffer.unscroll_n(*n),
+            Op::PromptMark => self.buffer.mark_prompt_row(),
+            Op::ChangeAttributes {
+                area,
+                extent,
+                change,
+            } => {
+                let change = *change;
+                self.buffer
+                    .change_attributes(*area, *extent, &|tag| apply_choice(change, tag));
+            }
         }
     }
 

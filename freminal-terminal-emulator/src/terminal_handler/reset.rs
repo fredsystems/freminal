@@ -19,6 +19,7 @@ use std::time::Instant;
 
 use freminal_buffer::buffer::Buffer;
 use freminal_common::buffer_states::{
+    attribute_change_extent::AttributeChangeExtent,
     charset::CharsetState,
     format_tag::FormatTag,
     ftcs::{FtcsState, MarkerKey, ShellIntegrationPresence},
@@ -37,7 +38,8 @@ use freminal_common::buffer_states::{
 use super::{
     KittyClipboardReads, KittyClipboardWrite, KittyKeyboardStack, KittyTransfer,
     MultipartImageState, PointerShapeStack, ScreenScoped, TerminalHandler, Vt52SavedModes,
-    cursor_ops::SavedDecscState, notify_99::PendingOsc99,
+    color_stack::ColorStack, color_state::ColorState, cursor_ops::SavedDecscState,
+    notify_99::PendingOsc99,
 };
 
 /// Which reset [`TerminalHandler::reset`] performs.
@@ -82,14 +84,20 @@ fn reset_sixel(
 /// RIS discards the transfers and accumulators the OSC and APC protocols were
 /// holding: the iTerm2 multipart transfer, the Kitty transfer and the OSC 99
 /// accumulators.
+///
+/// A kitty clipboard write being collected is dropped unanswered too: the
+/// packets that would complete it were sent to a terminal that no longer holds
+/// the state they continue. DECSTR keeps it.
 fn reset_in_flight_transfers(
     multipart_state: &mut Option<MultipartImageState>,
     kitty_transfer: &mut KittyTransfer,
     pending_osc99: &mut PendingOsc99,
+    kitty_clipboard_write: &mut KittyClipboardWrite,
 ) {
     *multipart_state = None;
     *kitty_transfer = KittyTransfer::Idle;
     pending_osc99.clear();
+    *kitty_clipboard_write = KittyClipboardWrite::Idle;
 }
 
 /// RIS re-enables column-mode switching and forgets the width saved before a
@@ -207,6 +215,38 @@ fn clear_saved_cursors(saved_decsc: &mut ScreenScoped<Option<SavedDecscState>>) 
     }
 }
 
+/// Reset the colour overrides.
+///
+/// Both kinds clear the palette overrides. RIS also clears the foreground,
+/// background, cursor and selection overrides, and the saved colour stack: a
+/// stack that survived would restore the colours from before the reset (xterm
+/// keeps its stack across RIS; kitty clears it). DECSTR keeps the stack, as
+/// xterm's soft reset does. The theme inside `color_state` is configuration:
+/// it survives both.
+fn reset_colors(color_state: &mut ColorState, color_stack: &mut ColorStack, kind: ResetKind) {
+    color_state.reset_palette_all();
+    match kind {
+        ResetKind::Hard => {
+            color_state.reset_dynamic_all();
+            color_stack.clear();
+        }
+        ResetKind::Soft => {}
+    }
+}
+
+/// RIS resets the buffers, forgets the cursors saved on either screen, and
+/// returns DECSACE to the stream (xterm clears it only in `ReallyReset`'s RIS
+/// branch).
+fn reset_screen_state(
+    buffer: &mut Buffer,
+    saved_decsc: &mut ScreenScoped<Option<SavedDecscState>>,
+    attribute_change_extent: &mut AttributeChangeExtent,
+) {
+    buffer.full_reset();
+    clear_saved_cursors(saved_decsc);
+    *attribute_change_extent = AttributeChangeExtent::Stream;
+}
+
 /// Turn paste events off, and forget the one-time passwords an outstanding
 /// paste event issued: they go with the mode that sent them.
 fn reset_paste_events(paste_events: &mut PasteEvents, reads: &mut KittyClipboardReads) {
@@ -249,6 +289,7 @@ impl TerminalHandler {
             ftcs_state,
             last_exit_code,
             color_state,
+            color_stack,
             allow_column_mode_switch,
             allow_alt_screen: _, // xterm does not reset it: survives both
             pre_deccolm_width,
@@ -259,8 +300,8 @@ impl TerminalHandler {
             pointer_shape_stack,
             progress,
             progress_updated_at,
-            multipart_state,
-            kitty_transfer,
+            multipart_state: multipart,
+            kitty_transfer: transfer,
             kitty_transfer_counter: _, // an identity source, not protocol state: survives both
             cell_pixel_width: _,       // font metrics, not terminal state: survives both
             cell_pixel_height: _,      // font metrics, not terminal state: survives both
@@ -278,17 +319,19 @@ impl TerminalHandler {
             xt_rev_wrap2,
             vt52_mode,
             insert_mode,
+            attribute_change_extent,
             sixel_shared_palette: shared_palette,
             s8c1t_mode,
             kitty_keyboard_stack,
-            pending_osc99,
+            pending_osc99: osc99,
             program_status,
             multi_cursor,
             consent_requests: _, // not screen state; a reset must not orphan a shown prompt: survives both
             paced_replies: _, // a transfer is not screen state; a reset must not truncate one: survives both
             file_transfers: _, // a transfer is not screen state; a reset must not abort one: survives both
-            kitty_clipboard_write,
+            kitty_clipboard_write: clip_write,
             kitty_clipboard_reads, // a read in flight and its allow-list survive both; paste passwords do not
+            image_consent: _,      // grant, denial, waiting request and refusal notice survive both
         } = self;
 
         // ── Reset by both kinds ──────────────────────────────────────────
@@ -296,8 +339,7 @@ impl TerminalHandler {
         *cursor_visual_style = configured_cursor_visual_style.clone();
         *charset = CharsetState::default();
         *current_format = FormatTag::default();
-        // The theme inside `color_state` is configuration: it survives both.
-        color_state.reset_palette_all();
+        reset_colors(color_state, color_stack, kind);
         clear_stacks(pointer_shape_stack, kitty_keyboard_stack);
         reset_progress(progress, progress_updated_at);
         *modify_other_keys_level = 0;
@@ -312,19 +354,11 @@ impl TerminalHandler {
         // ── Reset per kind ───────────────────────────────────────────────
         match kind {
             ResetKind::Hard => {
-                buffer.full_reset();
-                clear_saved_cursors(saved_decsc);
+                reset_screen_state(buffer, saved_decsc, attribute_change_extent);
                 *last_graphic_char = None;
                 reset_shell_state(ftcs_state, last_exit_code, running_command, presence);
                 reset_column_mode(allow_column_mode_switch, pre_deccolm_width);
-                // Foreground, background, cursor and selection overrides.
-                color_state.reset_dynamic_all();
-                reset_in_flight_transfers(multipart_state, kitty_transfer, pending_osc99);
-                // A kitty clipboard write being collected is dropped
-                // unanswered, like the other in-flight transfers: the packets
-                // that would complete it were sent to a terminal that no
-                // longer holds the state they continue. DECSTR keeps it.
-                *kitty_clipboard_write = KittyClipboardWrite::Idle;
+                reset_in_flight_transfers(multipart, transfer, osc99, clip_write);
                 // Program Status Protocol, "Records and ids": RIS removes every record.
                 program_status.clear_all(); // placements are emptied by `buffer.full_reset()`
                 reset_report_toggles(application_escape_key, in_band_resize_enabled);
@@ -333,7 +367,8 @@ impl TerminalHandler {
             }
             // Soft keeps (today's behaviour, no table row): the REP
             // character, FTCS state, the running command and the shell-integration
-            // latch (the command is still running), the colour overrides, ?40, the
+            // latch (the command is still running), the colour overrides, the
+            // saved colour stack (xterm's soft reset leaves it alone), ?40, the
             // sixel and S8C1T/DECANM state (and with it the pre-VT52
             // charset and modes, which leaving VT52 mode restores; DECSTR
             // is a CSI sequence, which VT52 mode never dispatches, so no
@@ -343,6 +378,9 @@ impl TerminalHandler {
             // Status Protocol's "Records and ids" section says RIS removes them
             // and DECSTR does not, because the records describe programs
             // the terminal is hosting, not modes DECSTR resets.
+            // It keeps the DECSACE selection too: VT510 Table 5-9 does not
+            // list it, and xterm clears it only for RIS (kitty also clears it
+            // on DECSTR).
             ResetKind::Soft => soft_reset_buffer(buffer, saved_decsc),
         }
     }
@@ -374,6 +412,37 @@ mod tests {
         assert!(
             handler.sixel_shared_palette.is_none(),
             "RIS must discard the persistent sixel palette (xterm ReallyReset)"
+        );
+    }
+
+    #[test]
+    fn ris_returns_the_attribute_change_extent_to_the_stream() {
+        use freminal_common::buffer_states::attribute_change_extent::AttributeChangeExtent;
+
+        let mut handler = TerminalHandler::new(80, 24);
+        handler.attribute_change_extent = AttributeChangeExtent::Rectangle;
+
+        handler.reset(ResetKind::Hard);
+
+        assert_eq!(
+            handler.attribute_change_extent,
+            AttributeChangeExtent::Stream
+        );
+    }
+
+    #[test]
+    fn decstr_keeps_the_attribute_change_extent() {
+        use freminal_common::buffer_states::attribute_change_extent::AttributeChangeExtent;
+
+        let mut handler = TerminalHandler::new(80, 24);
+        handler.attribute_change_extent = AttributeChangeExtent::Rectangle;
+
+        handler.reset(ResetKind::Soft);
+
+        assert_eq!(
+            handler.attribute_change_extent,
+            AttributeChangeExtent::Rectangle,
+            "VT510 Table 5-9 has no DECSACE row; xterm clears it only for RIS"
         );
     }
 

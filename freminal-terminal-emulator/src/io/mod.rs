@@ -40,6 +40,51 @@ pub struct PtyRead {
     pub read_amount: usize,
 }
 
+/// How many [`PtyRead`]s the channel from a pane's reader thread to its
+/// consumer holds: 256 reads.
+///
+/// That is at most 1 MiB, since each read fills up to the reader's 4096-byte
+/// buffer. The capacity counts reads, not bytes, so line-at-a-time output fills
+/// it with a few kilobytes.
+///
+/// The channel is bounded so that a consumer that stops receiving stops the
+/// program too. While the pane's output is held (a file-transfer packet that is
+/// partly applied, or an image-file request waiting for the user) the consumer
+/// does not receive, and the reader, blocked in `send` on the full channel,
+/// stops reading the terminal; its kernel buffer then fills and the program
+/// blocks in `write`. Queued without a bound, `cat /dev/zero` after a held
+/// command would grow memory for as long as the hold lasts.
+///
+/// The number is just under four of the GUI consumer's batches: a batch is the
+/// read the consumer waits for plus up to 64 more it takes without waiting, 65
+/// in all. The reader can therefore queue several whole batches ahead while the
+/// consumer parses one. It is not one batch: the consumer takes reads one at a
+/// time and frees a slot as it goes, and with a queue of 64 reads (one less than
+/// a batch) the reader and the consumer wait on each other more often. A `seq`
+/// flood ran 5.5% slower at the median than with the unbounded channel at 64,
+/// with one sample four times slower, and 2.8% slower at 256. A held pane costs
+/// 1 MiB at most, and the kernel's terminal buffering (a few kilobytes in the
+/// line discipline, more in the flip buffers) is what fills next, so the program
+/// blocks soon after the channel is full. In a flood the old unbounded channel
+/// kept growing, since parsing is slower than reading; the bound moves that
+/// excess out of freminal's memory and into the program's `write`.
+///
+/// A reader blocked in `send` cannot see the pane's close wake (the wake is a
+/// readiness wait before each read); it ends because the receiver is dropped,
+/// which fails the send. Every owner of the receiver must therefore drop it
+/// when the pane ends, and none may hold it while waiting for the reader.
+pub const PTY_READ_QUEUE_CAPACITY: usize = 256;
+
+/// The channel a pane's reader thread sends its reads on and its consumer
+/// receives them from, bounded to [`PTY_READ_QUEUE_CAPACITY`].
+#[must_use]
+pub fn pty_read_channel() -> (
+    crossbeam_channel::Sender<PtyRead>,
+    crossbeam_channel::Receiver<PtyRead>,
+) {
+    crossbeam_channel::bounded(PTY_READ_QUEUE_CAPACITY)
+}
+
 /// The geometry of a text selection.
 ///
 /// Carried on the input channel with [`InputEvent::ExtractSelection`] so the
@@ -301,6 +346,13 @@ const _: () = assert!(size_of::<InputEvent>() <= 56);
 pub struct SearchCorpus {
     /// The buffer rows this corpus covers.
     pub extent: BufferExtent,
+    /// The newest reflow generation at the moment the corpus was cut.
+    ///
+    /// Row numbers in the corpus are those of the buffer after that reflow
+    /// (or a splice that renumbered rows). A consumer that has already applied
+    /// a newer generation holds anchors numbered from after a renumbering this
+    /// corpus predates, and must not accept it.
+    pub reflow: ReflowGeneration,
     /// Scrollback followed by the visible window, rows separated by
     /// [`TChar::NewLine`].
     pub chars: Vec<TChar>,
