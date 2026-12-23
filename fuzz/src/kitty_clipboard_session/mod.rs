@@ -51,10 +51,12 @@
 //! provoke never echoes a harness `id`. Each raw feed ends with CAN (which
 //! aborts a half-fed string) and `ESC <` (which leaves VT52 mode), so the
 //! parser is back in ANSI ground state for the next structured operation.
-//! Every spelling of a marker is broken in the raw bytes too, as the log trace
-//! renders them (a control byte's hex digits count): the terminal logs bytes it
-//! could not parse, and a log line echoing what the fuzzer typed holds no
-//! payload even when it happens to spell a marker.
+//! Every spelling of a marker is broken in the raw bytes too, in every shape
+//! the terminal shows them in: the log trace's rendering (a control byte's hex
+//! digits count), the bytes with controls removed (a string body drops them),
+//! and hex-decoded names. The terminal logs and carries bytes it could not
+//! parse, and a line or command echoing what the fuzzer typed holds no payload
+//! even when it happens to spell a marker.
 //! A raw feed can still end, replace or abort a write the harness left open,
 //! so those writes are exempt (`Exemption::RawInput`), and untagged replies
 //! are then only bounded from below.

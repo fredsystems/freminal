@@ -5083,6 +5083,13 @@ logs and the replay of new findings.
 
 - Whether the replay step runs in the nightly job, or as a job triggered by its findings.
 
+**Also in scope (241.C8, 2026-12-22).** The `kitty_clipboard_session` harness gets its paste
+passwords from the OS random source (`terminal_handler/kitty_paste_event.rs`), so an input with
+a paste event does not replay byte-identically: the issued-password needles and the replies
+differ per run. A replay that does not crash could then be a different execution rather than a
+fixed bug. Give the harness a seeded random source (behind `test-utils`, which is a production
+API change and needs the maintainer's ruling at activation) so a finding replays identically.
+
 **Verification.** A deliberately crashing test target, run with the nightly's flags in CI or
 locally, produces an issue body containing the panic message and a backtrace. A finding whose
 replay does not crash is reported as not reproducing.
@@ -5412,6 +5419,9 @@ calls as 241.2.
 
 #### 241.1 — Break needle spellings as the trace renders the raw bytes
 
+**Done (2026-12-22, `1c2cb5a3`).** `fuzz/src/log_spellings.rs`, used by both session targets;
+the four new fuzz-crate tests fail on the old helpers in a scratch copy.
+
 - **Scope.** `fuzz/src/` only: a new shared module for the helper, both targets'
   `break_spellings`, their unit tests, and `fuzz/regressions/kitty_clipboard_session/`.
 - **Change.** One shared helper, used by both targets, judges raw fuzzer bytes as
@@ -5421,7 +5431,7 @@ calls as 241.2.
   replacement removes a match and creates none, and the loop ends after at most one pass per
   byte. A needle may also be completed by up to three characters from what precedes the raw
   feed in the trace (an escape's digits, or `1bc` from RIS), so a needle suffix that drops
-  one to three leading characters and keeps at least four is broken where it starts the
+  one to three (five since 241.5) leading characters and keeps at least four is broken where it starts the
   rendering.
 - **Tests.** An oracle unit test built from this case (`0x14` followed by the data marker's hex
   without its first digit) that fails on the old helper; one each for the start-anchored
@@ -5433,6 +5443,8 @@ calls as 241.2.
   `kitty_clipboard_session`.
 
 #### 241.2 — Audit: every log call on the OSC 5522, 5113, 52 and 99 paths (READ-ONLY)
+
+**Done (2026-12-22, `320d738b`).** Findings below; 241.C2 and 241.C3 recorded.
 
 Every log call (every level) and every `Debug`/`Display` they format, including what the
 `{error}` and `{step}` types in `file_transfer/` print. Anything that can format a payload,
@@ -5467,6 +5479,9 @@ or notification text. What was checked:
 
 #### 241.4 — OSC 99 ids are logged as a length (241.C2)
 
+**Done (2026-12-22, `78809fa4`).** Three captured-log tests in `freminal`; none for the untracked
+backend (241.C9).
+
 - **Scope.** `freminal/src/gui/notifications.rs`, `freminal/src/gui/osc99/registry.rs`,
   `freminal-notify/src/untracked.rs`: the log calls that format an OSC 99 notification's `i=`
   id, and their tests.
@@ -5474,6 +5489,17 @@ or notification text. What was checked:
   id. Nothing else in those calls changes.
 - **Tests.** Where the crate captures logs in tests, one test per changed call that the line
   holds no id text; otherwise the existing tests stay green. No changelog fragment.
+
+#### 241.5 — More projections of raw bytes (241.C4–C6)
+
+**Done (2026-12-22, in the `241.5` commit).** The helper is now `break_shown_spellings`.
+
+The review of 241.1 proved more false positives of the same kind. The shared helper also
+judges the raw bytes with C0 and DEL removed (an OSC body drops them, so a needle reassembles in
+a title or notification and fails `PayloadInCommand`), breaks each needle's hex encoding (an
+XTGETTCAP name is hex-decoded and logged), and allows five leading characters from what precedes
+a raw feed. Each case has a test through `break_spellings` and a whole-session check, and a test
+per target pins that every needle is long enough to hold a verbatim byte.
 
 #### 241.3 — Gates and review
 
@@ -5505,6 +5531,40 @@ paths.
   daemon's own description, which a daemon could in principle fill with notification text.
   Impact: low (a local daemon, not a program in the terminal). Fixing it trades away diagnostic
   value, so it is a separate decision. Status: scheduled to `FUTURE_PLANS.md` B.59.
+- **241.C4 — Controls dropped from a string body reassemble a needle (review R1).** The OSC
+  parser drops C0 and DEL inside a body (`ansi_components/osc.rs`), so raw
+  `ESC]2;4655\x015a5a…` gives a title holding the data marker's hex and fails
+  `PayloadInCommand`; `ESC]777;notify;FUZZ-DA\x01TA-7f3a;b` does the same through a
+  notification. Both targets check window commands. Fix: the helper also judges the raw bytes
+  with controls removed. Verified by both cases through `break_spellings` and a whole session.
+  Status: fixed in this task (241.5).
+- **241.C5 — XTGETTCAP logs a hex-decoded name (review R2).** `terminal_handler/dcs.rs` logs an
+  unknown capability's decoded name through `selector_for_log`, so the uppercase hex of a marker
+  (not a needle spelling) is logged as the marker, and the hex of a hex needle as that needle.
+  Correct in production (the name is the program's own). Fix: the helper breaks each needle's
+  hex encoding in the raw bytes. Verified by both cases. Status: fixed in this task (241.5).
+- **241.C6 — Up to five characters can precede a raw feed in the trace (review R4).** The trace
+  is not cleared before a raw feed: a mode set leaves `5522h` or `5522l`, and RIS leaves
+  `x1bc`. No fixed needle starts with those, but a random issued password could. Fix: the
+  anchored suffix drops up to five characters, and the helper's doc lists what can precede.
+  Status: fixed in this task (241.5).
+- **241.C7 — One unexplained failure of `every_regression_input_passes_every_oracle` (review
+  R3).** Seen once by the 241.1 implementer during development, right after `cargo fmt`
+  rewrote files mid-run. Root cause: the run tested a stale build with the old helper. The
+  failure was exactly the old helper's (`PayloadInLog { line: 8, needle: Data }`), and the input
+  has no paste event, timer or other nondeterministic operation. Afterwards it passed 30 runs
+  of the library test and 20 runs of the fuzz binary (lead), 30 more (reviewer), and the
+  failing tests in a scratch copy with the old helper fail every time. Status: closed, no
+  defect.
+- **241.C8 — Paste passwords are random, so such inputs do not replay identically (review
+  R3).** The issued paste password comes from the OS random source. Status: scheduled to Task
+  217 (its replay of new findings needs identical replays); a seeded source behind `test-utils`
+  is a production API change for the maintainer to rule on there.
+- **241.C9 — Review nits.** R5 (nothing enforces that every needle can hold a verbatim byte):
+  fixed in 241.5 by a test per target. R6 (`pub fn` in a private module): kept, because
+  `clippy::redundant_pub_crate` rejects `pub(crate)` there. R7 (no test for the untracked
+  backend's id log): `freminal-notify` has no log capture and does not depend on the emulator,
+  so the existing tests cover it as 241.4 allows. Status: closed.
 
 ---
 

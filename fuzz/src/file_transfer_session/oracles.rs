@@ -9,7 +9,7 @@ use super::fixture::{FIXTURE_PREFIX, Snapshot, differences};
 use super::ops::{
     DATA_MARKER, ID_PREFIX, LINK_MARKER, NAME_MARKER, PASSWORD, PROBE_ID, WRONG_PASSWORD,
 };
-use crate::log_spellings::break_rendered_spellings;
+use crate::log_spellings::break_shown_spellings;
 use freminal_common::base64;
 use freminal_common::buffer_states::file_transfer::MAX_FT_DATA_BYTES;
 use freminal_terminal_emulator::terminal_handler::{
@@ -337,9 +337,10 @@ fn needles() -> Vec<(String, NeedleKind)> {
     list
 }
 
-/// Break every spelling of a needle in `bytes` as the log trace renders them,
-/// replacing printable bytes (a control byte is logged as an escape whose
-/// digits could spell a needle).
+/// Break every spelling of a needle in `bytes` in every shape the terminal
+/// shows raw bytes in: the log trace's rendering (a control byte is logged as an
+/// escape whose digits could spell a needle), the bytes with controls removed
+/// (a string body), and hex-decoded names. Only printable bytes are replaced.
 ///
 /// Raw fuzzer bytes the terminal could not parse are echoed in its logs, and
 /// coverage feedback finds the needles' spellings by itself, so a log line
@@ -349,7 +350,7 @@ fn needles() -> Vec<(String, NeedleKind)> {
 pub fn break_spellings(bytes: Vec<u8>) -> Vec<u8> {
     let texts: Vec<String> = needles().into_iter().map(|(text, _)| text).collect();
     let texts: Vec<&str> = texts.iter().map(String::as_str).collect();
-    break_rendered_spellings(bytes, &texts)
+    break_shown_spellings(bytes, &texts)
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -1058,10 +1059,11 @@ mod tests {
 
     #[test]
     fn a_needle_the_trace_completes_at_the_start_of_the_rendering_is_broken() {
-        // The trace can supply up to three leading characters of a needle (an
-        // escape's digits); the raw bytes then hold the rest.
+        // The trace can supply up to five leading characters of a needle (an
+        // escape's digits, the `x1bc` of RIS, `5522h`); the raw bytes then hold
+        // the rest.
         let spelled = hex(DATA_MARKER.as_bytes());
-        for dropped in 1..=3 {
+        for dropped in 1..=5 {
             let raw = spelled.get(dropped..).unwrap_or_default().as_bytes();
             let broken = break_spellings(raw.to_vec());
             assert_ne!(broken, raw, "{dropped} dropped");
@@ -1080,6 +1082,45 @@ mod tests {
         ]
         .concat();
         assert_eq!(break_spellings(mid.clone()), mid);
+    }
+
+    #[test]
+    fn every_needle_is_long_enough_to_hold_a_byte_the_rendering_shows_as_itself() {
+        // An escape adds at most three characters that are not `\\`: `xNN`.
+        for (needle, kind) in needles() {
+            assert!(needle.len() >= 4, "{kind:?} needle {needle:?} is too short");
+            assert!(!needle.contains('\\'), "{kind:?} needle holds a backslash");
+        }
+    }
+
+    #[test]
+    fn controls_between_the_parts_of_a_needle_do_not_survive_in_a_string_body() {
+        let spelled = DATA_MARKER.as_bytes();
+        let (head, tail) = spelled.split_at(3);
+        let raw = [b"\x1b]2;".as_slice(), head, b"\x01", tail, b"\x07"].concat();
+        let broken = break_spellings(raw.clone());
+        assert_eq!(broken.len(), raw.len());
+        let body: Vec<u8> = broken
+            .iter()
+            .copied()
+            .filter(|b| *b >= 0x20 && *b != 0x7f)
+            .collect();
+        assert_eq!(leak(&String::from_utf8_lossy(&body), &needles()), None);
+        assert_ne!(broken, raw);
+    }
+
+    #[test]
+    fn a_hex_encoded_needle_in_either_case_does_not_survive() {
+        for spelled in [
+            hex(DATA_MARKER.as_bytes()),
+            hex(DATA_MARKER.as_bytes()).to_ascii_uppercase(),
+        ] {
+            let raw = [b"\x1bP+q".as_slice(), spelled.as_bytes(), b"\x1b\\"].concat();
+            let broken = break_spellings(raw.clone());
+            assert_ne!(broken, raw, "{spelled}");
+            let text = String::from_utf8_lossy(&broken).to_ascii_lowercase();
+            assert!(!text.contains(&hex(DATA_MARKER.as_bytes())), "{spelled}");
+        }
     }
 
     #[test]
