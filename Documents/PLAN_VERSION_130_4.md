@@ -1972,6 +1972,192 @@ the skip-past-a-block caveat and verification in the 213.C10 entry (Task 213).
   the budget is exhausted.
 - Benchmarks: the idle compaction and compression ticks (`freminal-bench-table`) gate the sweep.
 
+### Activation (Task 193, 2026-12-22)
+
+Branch `task-193/table-reclamation`, cut from Task 143's branch (`5589ce09`). The sections
+below supersede the stub where they differ.
+
+#### Where a cluster id lives (survey, 2026-12-22)
+
+Owner: one `ClusterTable` per `Buffer` (`buffer/mod.rs`, `clusters()` / `clusters_mut()`).
+Both screens share it, and RIS keeps it. Ids are `ClusterId(u32)`: the low 29 bits are the
+index and the top 3 bits are the natural width. The entry cap is 65,536, so only 16 index bits
+are ever used. A block's text is a `TChar::Cluster` in the `dx == 0` cell of each of its rows.
+Holders, by kind:
+
+- **Roots, which the sweep must scan:**
+  - the live rows: `Live` cells, and `CompactRow::chars`, which is in memory as a
+    `Vec<TChar>`;
+  - compressed blocks (`Buffer.blocks`), which have no id summary today;
+  - the parked screens (`parked_primary` / `parked_alternate`: rows and blocks);
+  - `TerminalHandler::last_graphic_char`, which is REP's character, survives every cell, and
+    lives in the emulator, not the buffer.
+  - Not roots: `SavedCursor`, marks, command blocks, placements, the image store and the
+    reflow log carry no `TChar`. Unscroll moves `Row`s and keeps no store of its own.
+- **Caches that keep ids across snapshots and compare them as raw values:**
+  - `previous_visible_snap`, `stashed_visible_snap_other_buffer`, `merge_cache`,
+    `multicells_cache` and the per-row `RowCacheEntry`;
+  - row-epoch bumps (`TChar ==` on raw ids);
+  - the GUI's `last_rendered_visible`, compared `!=` with each new snapshot's `visible_chars`
+    (`frame_dirty.rs`). A hidden pane may keep it for hours.
+- **Paired holders, which resolve through their own view:**
+  - published snapshots (`TerminalSnapshot.clusters`);
+  - the search corpus (`cached_full_buffer` and its `clusters`).
+  - The shaping caches hash the text, not the id.
+- **The threat.** The views are copy-on-write, so a held snapshot keeps resolving its own
+  cells whatever the table does later. The danger is raw-id equality across time: a reused
+  raw id compares equal to an older holder's id and hides a change.
+
+#### Proposed design (R193.1 pending)
+
+- **Raw ids are never reissued; storage slots are.**
+  - `ClusterId` becomes 3 width bits, 13 generation bits and 16 index bits. Every id of a
+    65,536-entry table fits.
+  - Freeing a slot bumps its generation. A reused slot therefore issues a raw id that no
+    holder has ever seen.
+  - A slot whose generation is exhausted (after 8,191 reuses) is retired and never reused.
+    That takes about 5 × 10⁸ reuses per table before the entry cap could bind again.
+  - Resolution checks the generation. A stale id resolves to `None` (shown as U+FFFD), never
+    to another entry's text.
+- **No snapshot epoch.** Copy-on-write already keeps every published view correct, and raw-id
+  uniqueness keeps every raw comparison (epochs, the snapshot caches,
+  `last_rendered_visible`) exact. The GUI needs no change and no acknowledgement path.
+- **Sweep: mark and free, on the PTY thread.**
+  - The sweep runs in one call, with nothing else running, so a cell copy cannot move an id
+    out of the scanned region.
+  - It marks every id in the roots above into a reusable 65,536-bit set (8 KiB), then frees
+    every occupied slot whose exact id is unmarked. Freeing removes the dedup map entry,
+    subtracts the slot's bytes from the budget it was counted in (cluster or block text),
+    bumps the generation and puts the slot on a FIFO free list.
+  - Interning takes a slot from the free list before it appends one. That is the cluster
+    intern path only, never a per-cell cost.
+  - Compressed blocks: at compression time each block records the sorted, deduplicated ids
+    it holds (`None` when it holds none, which is nearly every block). The sweep reads the
+    summary and never decompresses. A block's rows cannot change while it is compressed:
+    touching a block decompresses it and removes it.
+- **When the sweep runs (R193.2 pending).** On the idle tick, after compaction and
+  compression, when the table is under pressure and has grown since the last sweep. A
+  per-batch backstop covers a flood that never lets the idle tick fire: a constant-time
+  check of a "refused since last sweep" mark after each PTY batch.
+
+#### Rulings (Task 193)
+
+- **R193.1 (pending): the id-reuse model.** Recommended: generation bits in the id (above).
+  - Alternative: a snapshot epoch with a GUI acknowledgement, like `ReflowApplied`, holding
+    freed slots in quarantine until every pane acknowledges. Hidden panes and withheld
+    frames stall it, and it adds an `InputEvent` and GUI state.
+  - Alternative: quarantine on view liveness (`Weak` of the entries vector). The GUI's
+    `last_rendered_visible` carries no view, and a hidden pane holds one indefinitely.
+- **R193.2 (pending): eager or near-full.** Recommended: pressure-triggered.
+  - The trigger: at least half of any budget (entries, cluster bytes, block-text bytes) in
+    use, and growth since the last sweep of at least 1/16 of that budget, or a refusal since
+    the last sweep. The idle tick sweeps when that holds; the per-batch backstop sweeps only
+    when an intern was refused and something was interned or written since.
+  - Eager (a sweep every idle tick) is the alternative. It scans the whole scrollback (about
+    1.2 M `TChar`s at 10k × 124) every 100 ms of idleness for no gain.
+- **R193.3 (pending, maintainer: visible): exhausted block text.** This applies only when
+  live content genuinely holds the whole budget.
+  - (a) Keep today's behaviour: the block is discarded.
+  - (b) Draw the block with U+FFFD as its text, keeping its geometry, as ordinary clusters
+    already fall back.
+  - Recommended: (b). The screen layout a program asked for is kept, and the two kinds stop
+    failing differently.
+- **R193.4 (pending): B.45.** Its trigger, "the next task that adds `multicell_ops`
+  operations", fires in 193.5. Recommended: do B.45 here as 193.7 (fuzz only, small). The
+  alternative is to leave it to Task 220.
+
+#### Subtasks (Task 193)
+
+Order: 193.0 → 193.1 → 193.2 → 193.3 → 193.4 → 193.5 → 193.6 → (193.7) → (193.8) → 193.9 →
+193.10. Each gets its own benchmark gate where it touches a benchmarked crate.
+
+- **193.0 — Benchmarks first.**
+  - Scope: `freminal-terminal-emulator/benches/buffer_benches.rs` and
+    `freminal-buffer/benches/buffer_row_bench.rs`, public API only, so both compile on
+    `main`.
+  - New group `bench_cluster_text`, through `handle_incoming_data`, with these IDs:
+    - `distinct_clusters_4096`: 4096 distinct 20-byte clusters;
+    - `repeated_cluster_4096`;
+    - `text_sizing_clock_1000`: one OSC 66 `w=2` 20-byte clock redrawn 1,000 times at a
+      fixed CUP.
+  - Plus a probe that prints the table's entries and bytes after the 20,000-redraw clock
+    scenario. This is the memory report.
+- **193.1 — Table: generation ids, slots, free list, reclaim API.**
+  - Scope: `freminal-common/src/buffer_states/{tchar.rs,cluster_table.rs}`.
+  - New layout: `ClusterId` (width, generation, index), and a slot vector shared by the
+    views. Each slot holds its text, its generation and its budget kind, as a named enum.
+  - New types: `ClusterMarks` (the bitset) and `ClusterTable::reclaim(&ClusterMarks) ->
+    ReclaimOutcome`. Plus pressure state and a `reclaim_due()` query; FIFO reuse; retirement.
+  - Tests:
+    - a view taken before a reclaim resolves its old ids;
+    - a stale generation resolves to `None`;
+    - a reused slot issues a new raw id;
+    - every budget's accounting is restored;
+    - retirement at generation exhaustion;
+    - interning the same text after a free gives a new id;
+    - every existing test keeps passing.
+- **193.2 — Compressed block id summary.**
+  - Scope: `freminal-buffer/src/{compressed_block.rs,buffer/compression.rs}`.
+  - The summary is built from the compact rows' `chars` when the block is made, and dropped
+    with the block.
+  - Tests: an empty summary for a block of plain rows; an exact set for a block with
+    clusters and block text; the summary matches a decompression.
+- **193.3 — `Buffer::reclaim_clusters`.**
+  - Scope: `freminal-buffer/src/buffer/` (a new module `cluster_reclaim.rs`, plus the
+    `mod.rs` registration) and the bench file.
+  - The call is `reclaim_clusters(extra_roots)`. It marks live rows, compact rows, block
+    summaries and both parked screens, then calls `ClusterTable::reclaim`.
+  - Tests: survivors keep their text across a reclaim at every storage tier, on the
+    alternate screen, in a parked primary, after a reflow, after unscroll and after RIS. Freed
+    ids stay unresolvable.
+  - Benches in group `bench_cluster_reclaim`:
+    - `sweep_plain/10000` (10k compacted and compressed rows, no clusters);
+    - `sweep_clusters/10000` (a cluster every row, half of them compressed);
+    - `due_check` (the not-due idle cost).
+- **193.4 — Emulator and PTY wiring.**
+  - Scope: `freminal-terminal-emulator/src/{terminal_handler/mod.rs,interface.rs}` and
+    `freminal/src/gui/pty.rs`.
+  - `TerminalEmulator::reclaim_clusters_if_due(ReclaimTrigger)` passes `last_graphic_char` as
+    a root. The idle arm calls it after compression, and the data arm runs the per-batch
+    backstop. Neither posts a snapshot: the content is unchanged.
+  - Tests:
+    - REP after a reclaim repeats the right text;
+    - a snapshot held across a reclaim, and the next snapshot, resolve every cell;
+    - the clock scenario never runs out (20,000 redraws: the block is drawn every time).
+- **193.5 — Fuzz: reclaim in `multicell_ops`.**
+  - Scope: `fuzz/src/multicell_ops/`, the target, seeds and dictionary.
+  - New operations: `CompressIdle`, `ReclaimClusters` (forced, ignoring pressure), and a long
+    or distinct cluster text.
+  - Oracles:
+    - every raw id the run has ever seen resolves to the same text, or to nothing, forever;
+    - a reclaim changes no cell's resolved text;
+    - the table's accounting equals the sum over occupied slots.
+  - A hand-made violation test for each oracle; seeds; `fuzz-replay`; a 300 s run.
+- **193.6 — 213.C10: the refused-block oracle.** Scope: `fuzz/src/multicell_ops/`. As in the
+  213.C10 entry: it applies to a block discarded at its first fit. Break-check on the 213.C9
+  seed with the fix reverted, in a scratch copy.
+- **193.7 — B.45 (if R193.4 rules it in).** Command-block and placement operations, with
+  survivor oracles through splices.
+- **193.8 — Exhausted block text (if R193.3 rules (b)).** Scope: the text sizing path
+  (`text_sizing.rs`, `attach.rs`) and the tests that pin today's discard.
+- **193.9 — Docs and changelog.**
+  - The `cluster_table` module docs and the `intern_multicell` comment.
+  - `DESIGN_DECISIONS.md`: the Task 134 and Task 104 "never shrinks" text, and a new Task
+    193 entry.
+  - `KITTY_PROTOCOL_REFERENCE.md` (the text-sizing differences list) and
+    `docs/kitty-protocols.md`.
+  - A `changelog.d` fragment.
+- **193.10 — Gates, reviews and the memory report.**
+  - Gates: write-path Ir against `main` for `bench_cluster_text`, `bench_parse_plain_text`,
+    `buffer_insert_*`, `bench_flood_pipeline`, `bench_visible_flatten`,
+    `bench_build_snapshot` and both idle ticks; sweep cost.
+  - The RSS and table size before and after for the clock scenario.
+  - A conformance review and an adversarial review; the full gate list.
+
+#### Cleanup entries (Task 193)
+
+None yet.
+
 ---
 
 ## Task 194 — Pending-Wrap Cursor State (v0.13.4; activated 2026-12-22)
