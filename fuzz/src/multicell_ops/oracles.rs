@@ -254,11 +254,7 @@ fn cells_render_alike(a: &Cell, b: &Cell) -> bool {
 }
 
 fn tags_alike(a: &FormatTag, b: &FormatTag) -> bool {
-    a.colors == b.colors
-        && a.font_weight == b.font_weight
-        && a.font_decorations == b.font_decorations
-        && a.url == b.url
-        && a.blink == b.blink
+    a.colors == b.colors && a.attributes == b.attributes && a.url == b.url
 }
 
 /// The cells of `row` the flatten draws: all but the fillers.

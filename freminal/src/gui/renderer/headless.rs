@@ -157,24 +157,24 @@ fn make_faint(tags: &mut Vec<FormatTag>, index: usize) {
     let mut faint = FontDecorationFlags::empty();
     faint.insert(FontDecorations::Faint);
     let pieces = [
-        (whole.start, index, whole.font_decorations),
+        (whole.start, index, whole.attributes.decorations()),
         (index, index + 1, faint),
-        (index + 1, whole.end, whole.font_decorations),
+        (index + 1, whole.end, whole.attributes.decorations()),
     ];
     for (offset, (start, end, font_decorations)) in pieces
         .into_iter()
         .filter(|(start, end, _)| start < end)
         .enumerate()
     {
-        tags.insert(
-            at + offset,
-            FormatTag {
+        tags.insert(at + offset, {
+            let mut piece = FormatTag {
                 start,
                 end,
-                font_decorations,
                 ..whole.clone()
-            },
-        );
+            };
+            piece.attributes.set_decorations(font_decorations);
+            piece
+        });
     }
 }
 

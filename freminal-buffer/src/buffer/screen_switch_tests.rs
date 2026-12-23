@@ -24,6 +24,7 @@ use freminal_common::{
         modes::{declrmm::Declrmm, decom::Decom},
         row_number::RowNumber,
         tchar::TChar,
+        text_attributes::TextAttributes,
         url::Url,
     },
     colors::TerminalColor,
@@ -302,7 +303,11 @@ fn a_cleared_first_entry_applies_the_current_background() {
             let tag = cell.tag();
             assert_eq!(tag.colors.background_color, TerminalColor::Blue);
             assert_eq!(tag.colors.color, TerminalColor::Default, "no foreground");
-            assert_eq!(tag.font_weight, FontWeight::Normal, "no weight");
+            assert_eq!(
+                tag.attributes.font_weight(),
+                FontWeight::Normal,
+                "no weight"
+            );
             assert!(tag.url.is_none(), "no hyperlink");
         }
     }
@@ -352,11 +357,13 @@ fn clear_alternate_screen_drops_alternate_marks_but_not_primary_ones() {
 /// A blue-background, red-foreground, bold format that also carries a
 /// hyperlink: everything BCE must *not* copy except the background.
 fn loud_tag() -> FormatTag {
+    let mut attributes = TextAttributes::default();
+    attributes.set_font_weight(FontWeight::Bold);
     FormatTag {
         colors: StateColors::default()
             .with_color(TerminalColor::Red)
             .with_background_color(TerminalColor::Blue),
-        font_weight: FontWeight::Bold,
+        attributes,
         url: Some(Arc::new(Url {
             id: None,
             url: "https://example.com".to_owned(),
@@ -380,7 +387,11 @@ fn clear_alternate_screen_applies_the_current_background_and_nothing_else() {
             let tag = cell.tag();
             assert_eq!(tag.colors.background_color, TerminalColor::Blue);
             assert_eq!(tag.colors.color, TerminalColor::Default, "no foreground");
-            assert_eq!(tag.font_weight, FontWeight::Normal, "no weight");
+            assert_eq!(
+                tag.attributes.font_weight(),
+                FontWeight::Normal,
+                "no weight"
+            );
             assert!(tag.url.is_none(), "no hyperlink");
             assert_eq!(cell.into_utf8(buf.clusters()), " ");
         }

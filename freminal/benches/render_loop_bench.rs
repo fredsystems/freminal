@@ -57,6 +57,7 @@ use freminal_common::buffer_states::format_tag::FormatTag;
 use freminal_common::buffer_states::modes::decscnm::ScreenInversion;
 use freminal_common::buffer_states::row_number::RowNumber;
 use freminal_common::buffer_states::tchar::TChar;
+use freminal_common::buffer_states::text_attributes::TextAttributes;
 use freminal_common::colors::{
     CellRelativeColor, ColorPalette, ColorSetting, DynamicColorOverrides, ResolvedColors,
     TerminalColor, TransparentBackgroundColor, TransparentBackgroundColors, TransparentColorIndex,
@@ -1558,7 +1559,11 @@ fn build_shaped_lines_for_decorated_size(
         start,
         end,
         colors: StateColors::default().with_color(cell.foreground),
-        font_decorations: cell.decorations,
+        attributes: {
+            let mut attributes = TextAttributes::default();
+            attributes.set_decorations(cell.decorations);
+            attributes
+        },
         ..FormatTag::default()
     };
 

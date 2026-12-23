@@ -56,7 +56,7 @@ impl UnderlineStyle {
     }
 
     /// Encode as a 3-bit value for storage in [`FontDecorationFlags`].
-    const fn to_bits(self) -> u8 {
+    const fn to_bits(self) -> u16 {
         match self {
             Self::None => 0,
             Self::Single => 1,
@@ -68,7 +68,7 @@ impl UnderlineStyle {
     }
 
     /// Decode from a 3-bit value stored in [`FontDecorationFlags`].
-    const fn from_bits(bits: u8) -> Self {
+    const fn from_bits(bits: u16) -> Self {
         match bits {
             1 => Self::Single,
             2 => Self::Double,
@@ -95,27 +95,43 @@ impl UnderlineStyle {
 /// Bits 1–3: Underline style (3-bit field, 0=none, 1–5=styles)
 /// Bit 4:   Faint
 /// Bit 5:   Strikethrough
+/// Bits 6–15: reserved (preserved, never interpreted)
 /// ```
 ///
 /// Underline styles are mutually exclusive (only one can be active), so they
 /// share a 3-bit field rather than separate bits.
 #[derive(Clone, Copy, Eq, PartialEq, Default, Hash)]
-pub struct FontDecorationFlags(u8);
+pub struct FontDecorationFlags(u16);
 
 impl FontDecorationFlags {
-    const ITALIC: u8 = 0b0000_0001;
-    const UNDERLINE_MASK: u8 = 0b0000_1110;
-    const UNDERLINE_SHIFT: u8 = 1;
-    const FAINT: u8 = 0b0001_0000;
-    const STRIKETHROUGH: u8 = 0b0010_0000;
+    const ITALIC: u16 = 0b0000_0001;
+    const UNDERLINE_MASK: u16 = 0b0000_1110;
+    const UNDERLINE_SHIFT: u16 = 1;
+    const FAINT: u16 = 0b0001_0000;
+    const STRIKETHROUGH: u16 = 0b0010_0000;
+
+    /// The raw 16-bit representation, used to pack the flags into
+    /// [`TextAttributes`](crate::buffer_states::text_attributes::TextAttributes).
+    #[inline]
+    pub(crate) const fn bits(self) -> u16 {
+        self.0
+    }
+
+    /// Rebuild from the raw 16-bit representation produced by [`bits`](Self::bits).
+    #[inline]
+    pub(crate) const fn from_raw_bits(bits: u16) -> Self {
+        Self(bits)
+    }
 
     /// An empty decoration set (no decorations active).
+    #[inline]
     #[must_use]
     pub const fn empty() -> Self {
         Self(0)
     }
 
     /// Returns `true` if no decorations are active.
+    #[inline]
     #[must_use]
     pub const fn is_empty(self) -> bool {
         self.0 == 0
@@ -125,6 +141,7 @@ impl FontDecorationFlags {
     ///
     /// For `FontDecorations::Underline`, returns `true` if *any* underline
     /// style is set (single, double, curly, dotted, or dashed).
+    #[inline]
     #[must_use]
     pub const fn contains(self, dec: FontDecorations) -> bool {
         match dec {
@@ -137,6 +154,7 @@ impl FontDecorationFlags {
     ///
     /// For `FontDecorations::Underline`, sets the style to `Single`.
     /// To set a specific underline style, use [`set_underline_style`](Self::set_underline_style).
+    #[inline]
     pub const fn insert(&mut self, dec: FontDecorations) {
         match dec {
             FontDecorations::Underline => {
@@ -151,6 +169,7 @@ impl FontDecorationFlags {
     /// Remove a decoration from the set (idempotent).
     ///
     /// For `FontDecorations::Underline`, clears all underline styles.
+    #[inline]
     pub const fn remove(&mut self, dec: FontDecorations) {
         match dec {
             FontDecorations::Underline => {
@@ -163,7 +182,8 @@ impl FontDecorationFlags {
     }
 
     /// Bit mask for non-underline decorations.
-    const fn simple_bit(dec: FontDecorations) -> u8 {
+    #[inline]
+    const fn simple_bit(dec: FontDecorations) -> u16 {
         match dec {
             FontDecorations::Italic => Self::ITALIC,
             FontDecorations::Faint => Self::FAINT,
@@ -179,17 +199,20 @@ impl FontDecorationFlags {
     ///
     /// `UnderlineStyle::None` clears the underline; any other value activates
     /// the corresponding style.
+    #[inline]
     pub const fn set_underline_style(&mut self, style: UnderlineStyle) {
         self.0 = (self.0 & !Self::UNDERLINE_MASK) | (style.to_bits() << Self::UNDERLINE_SHIFT);
     }
 
     /// Return the current underline style.
+    #[inline]
     #[must_use]
     pub const fn underline_style(self) -> UnderlineStyle {
         UnderlineStyle::from_bits((self.0 & Self::UNDERLINE_MASK) >> Self::UNDERLINE_SHIFT)
     }
 
     /// Iterate over all active decorations.
+    #[inline]
     #[must_use]
     pub const fn iter(self) -> FontDecorationFlagsIter {
         FontDecorationFlagsIter {

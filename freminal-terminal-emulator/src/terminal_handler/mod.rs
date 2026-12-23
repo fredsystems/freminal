@@ -2631,7 +2631,7 @@ mod tests {
             TerminalOutput::Sgr(SelectGraphicRendition::SlowBlink),
             TerminalOutput::Data(b"Hello".to_vec()),
         ]);
-        assert_eq!(handler.current_format.blink, BlinkState::Slow);
+        assert_eq!(handler.current_format.attributes.blink(), BlinkState::Slow);
     }
 
     #[test]
@@ -2642,8 +2642,11 @@ mod tests {
             TerminalOutput::Sgr(SelectGraphicRendition::SlowBlink),
             TerminalOutput::Data(b"BoldBlink".to_vec()),
         ]);
-        assert_eq!(handler.current_format.font_weight, FontWeight::Bold);
-        assert_eq!(handler.current_format.blink, BlinkState::Slow);
+        assert_eq!(
+            handler.current_format.attributes.font_weight(),
+            FontWeight::Bold
+        );
+        assert_eq!(handler.current_format.attributes.blink(), BlinkState::Slow);
     }
 
     #[test]
@@ -2654,7 +2657,10 @@ mod tests {
             TerminalOutput::Data(b"A".to_vec()),
         ]);
         // After writing, current format should still be bold
-        assert_eq!(handler.current_format.font_weight, FontWeight::Bold);
+        assert_eq!(
+            handler.current_format.attributes.font_weight(),
+            FontWeight::Bold
+        );
     }
 
     #[test]
@@ -5231,7 +5237,10 @@ mod tests {
         assert_eq!(handler.buffer().is_decom_enabled(), Decom::OriginMode);
         assert_eq!(handler.insert_mode, Irm::Insert);
         assert_eq!(handler.buffer().is_lnm_enabled(), Lnm::NewLine);
-        assert_eq!(handler.current_format.font_weight, FontWeight::Bold);
+        assert_eq!(
+            handler.current_format.attributes.font_weight(),
+            FontWeight::Bold
+        );
         assert_eq!(handler.buffer().cursor_screen_pos(), cursor);
     }
 
@@ -5249,11 +5258,17 @@ mod tests {
 
         handler.process_outputs(&[TerminalOutput::Mode(Mode::Decanm(Decanm::Vt52))]);
         assert_eq!(handler.current_format.url, url);
-        assert_eq!(handler.current_format.font_weight, FontWeight::Normal);
+        assert_eq!(
+            handler.current_format.attributes.font_weight(),
+            FontWeight::Normal
+        );
 
         handler.process_outputs(&[TerminalOutput::Mode(Mode::Decanm(Decanm::Ansi))]);
         assert_eq!(handler.current_format.url, url);
-        assert_eq!(handler.current_format.font_weight, FontWeight::Bold);
+        assert_eq!(
+            handler.current_format.attributes.font_weight(),
+            FontWeight::Bold
+        );
     }
 
     #[test]

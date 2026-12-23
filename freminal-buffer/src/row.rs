@@ -3941,7 +3941,8 @@ mod tests {
             .set_color(freminal_common::colors::TerminalColor::Green);
         tag.colors
             .set_background_color(freminal_common::colors::TerminalColor::Red);
-        tag.font_weight = freminal_common::buffer_states::fonts::FontWeight::Bold;
+        tag.attributes
+            .set_font_weight(freminal_common::buffer_states::fonts::FontWeight::Bold);
         tag.url = Some(std::sync::Arc::new(
             freminal_common::buffer_states::url::Url {
                 id: Some("link".to_string()),

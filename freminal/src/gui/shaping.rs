@@ -22,6 +22,7 @@ use freminal_common::buffer_states::{
     format_tag::FormatTag,
     multicell_span::MulticellSpan,
     tchar::TChar,
+    text_attributes::TextAttributes,
     text_sizing::TextSizing,
     unicode_cells::{CodepointWidth, codepoint_width},
     unicode_placeholder::is_placeholder,
@@ -932,10 +933,8 @@ fn hash_line(
         tag.start.hash(&mut hasher);
         tag.end.hash(&mut hasher);
         tag.colors.hash(&mut hasher);
-        tag.font_weight.hash(&mut hasher);
-        tag.font_decorations.hash(&mut hasher);
+        tag.attributes.hash(&mut hasher);
         tag.url.hash(&mut hasher);
-        tag.blink.hash(&mut hasher);
     }
 
     hasher.finish()
@@ -1018,10 +1017,12 @@ static DEFAULT_TAG: FormatTag = FormatTag {
         underline_color: freminal_common::colors::TerminalColor::DefaultUnderlineColor,
         reverse_video: freminal_common::buffer_states::cursor::ReverseVideo::Off,
     },
-    font_weight: FontWeight::Normal,
-    font_decorations: FontDecorationFlags::empty(),
+    attributes: TextAttributes::new(
+        FontWeight::Normal,
+        FontDecorationFlags::empty(),
+        freminal_common::buffer_states::fonts::BlinkState::None,
+    ),
     url: None,
-    blink: freminal_common::buffer_states::fonts::BlinkState::None,
 };
 
 /// Index of the first tag whose `end` is greater than `pos`.
@@ -1035,11 +1036,7 @@ fn first_tag_ending_after(tags: &[FormatTag], pos: usize) -> usize {
 /// Check if two tags have the same visual format (ignoring position).
 #[inline]
 fn same_format(a: &FormatTag, b: &FormatTag) -> bool {
-    a.font_weight == b.font_weight
-        && a.font_decorations == b.font_decorations
-        && a.colors == b.colors
-        && a.url == b.url
-        && a.blink == b.blink
+    a.attributes == b.attributes && a.colors == b.colors && a.url == b.url
 }
 
 /// Segment a single line into `TextRun`s based on format and face boundaries.
@@ -1079,7 +1076,10 @@ fn segment_line(
     let first_char = tchar_to_char(&line_chars[0], clusters);
     let mut tag_cursor = TagCursor::seek(tags, global_offset);
     let first_tag = tag_cursor.tag_at(global_offset);
-    let first_style = GlyphStyle::from_format(&first_tag.font_weight, first_tag.font_decorations);
+    let first_style = GlyphStyle::from_format(
+        &first_tag.attributes.font_weight(),
+        first_tag.attributes.decorations(),
+    );
     let (first_face, _) = font_manager.resolve_glyph(first_char, first_style);
     let first_width = span_at(0);
 
@@ -1101,7 +1101,8 @@ fn segment_line(
         let ch = tchar_to_char(tch, clusters);
         let gpos = global_offset + i;
         let tag = tag_cursor.tag_at(gpos);
-        let style = GlyphStyle::from_format(&tag.font_weight, tag.font_decorations);
+        let style =
+            GlyphStyle::from_format(&tag.attributes.font_weight(), tag.attributes.decorations());
         let (face, _) = font_manager.resolve_glyph(ch, style);
         let width = span_at(i);
 
@@ -1115,13 +1116,13 @@ fn segment_line(
                 col_count: run_col_count,
                 face_id: current_face,
                 style: current_style,
-                font_weight: current_tag.font_weight,
-                font_decorations: current_tag.font_decorations,
+                font_weight: current_tag.attributes.font_weight(),
+                font_decorations: current_tag.attributes.decorations(),
                 colors: current_tag.colors,
                 url: current_tag.url.clone(),
                 text: run_text.clone(),
                 char_widths: run_char_widths.clone(),
-                blink: current_tag.blink,
+                blink: current_tag.attributes.blink(),
                 block: None,
             });
 
@@ -1150,13 +1151,13 @@ fn segment_line(
             col_count: run_col_count,
             face_id: current_face,
             style: current_style,
-            font_weight: current_tag.font_weight,
-            font_decorations: current_tag.font_decorations,
+            font_weight: current_tag.attributes.font_weight(),
+            font_decorations: current_tag.attributes.decorations(),
             colors: current_tag.colors,
             url: current_tag.url.clone(),
             text: run_text,
             char_widths: run_char_widths,
-            blink: current_tag.blink,
+            blink: current_tag.attributes.blink(),
             block: None,
         });
     }
@@ -1561,7 +1562,11 @@ mod tests {
         FormatTag {
             start,
             end,
-            font_weight: FontWeight::Bold,
+            attributes: TextAttributes::new(
+                FontWeight::Bold,
+                FontDecorationFlags::empty(),
+                BlinkState::None,
+            ),
             ..FormatTag::default()
         }
     }
@@ -4095,13 +4100,13 @@ mod tests {
         let tags = [make_tag(0, 4), make_bold_tag(4, 10)];
         assert_eq!(
             hash_line(&chars, &widths, &tags, &table, 0),
-            6_189_504_119_589_881_388,
+            118_608_728_224_095_383,
             "the line hash key changed"
         );
         // A line that starts partway through the tags.
         assert_eq!(
             hash_line(&chars[4..], &widths[4..], &tags, &table, 4),
-            10_129_453_472_597_456_344,
+            16_849_087_469_419_126_945,
             "the offset line hash key changed"
         );
     }
@@ -5126,7 +5131,8 @@ mod tag_cursor {
                 ..FormatTag::default()
             };
             if index % 2 == 1 {
-                tag.font_weight = freminal_common::buffer_states::fonts::FontWeight::Bold;
+                tag.attributes
+                    .set_font_weight(freminal_common::buffer_states::fonts::FontWeight::Bold);
             }
             tags.push(tag);
             cursor = end;
@@ -5203,7 +5209,11 @@ mod tag_cursor {
             FormatTag {
                 start: 0,
                 end: 3,
-                font_weight: freminal_common::buffer_states::fonts::FontWeight::Bold,
+                attributes: freminal_common::buffer_states::text_attributes::TextAttributes::new(
+                    freminal_common::buffer_states::fonts::FontWeight::Bold,
+                    freminal_common::buffer_states::fonts::FontDecorationFlags::empty(),
+                    freminal_common::buffer_states::fonts::BlinkState::None,
+                ),
                 ..FormatTag::default()
             },
             FormatTag {
@@ -5215,7 +5225,7 @@ mod tag_cursor {
         let mut cursor = TagCursor::seek(&tags, 4);
         assert_eq!(cursor.tag_at(4).end, 5);
         assert_eq!(
-            cursor.tag_at(9).font_weight,
+            cursor.tag_at(9).attributes.font_weight(),
             freminal_common::buffer_states::fonts::FontWeight::Bold
         );
     }

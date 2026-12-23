@@ -1341,6 +1341,13 @@ mod placement_paths_tests {
     use crate::gui::ligature_shaping::LigatureShaping;
     use crate::gui::shaping::{VisibleContent, VisibleRowKeys};
     use crate::gui::test_support::{natural_widths, test_font_manager, text_run};
+
+    fn bold_attributes() -> freminal_common::buffer_states::text_attributes::TextAttributes {
+        let mut attributes =
+            freminal_common::buffer_states::text_attributes::TextAttributes::default();
+        attributes.set_font_weight(freminal_common::buffer_states::fonts::FontWeight::Bold);
+        attributes
+    }
     use freminal_common::buffer_states::{
         cluster_table::ClusterTable,
         fonts::{FontDecorationFlags, FontWeight},
@@ -1650,7 +1657,7 @@ mod placement_paths_tests {
             FormatTag {
                 start: split,
                 end: chars.len(),
-                font_weight: FontWeight::Bold,
+                attributes: bold_attributes(),
                 ..FormatTag::default()
             },
         ];

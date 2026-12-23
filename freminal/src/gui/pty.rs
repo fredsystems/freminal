@@ -4616,9 +4616,13 @@ mod tests {
                 .find(|t| t.start <= index && index < t.end)
                 .expect("every cell has a tag");
             assert_eq!(tag.colors, StateColors::default(), "cell {index}");
-            assert_eq!(tag.font_weight, FontWeight::Normal, "cell {index}");
-            assert_eq!(tag.font_decorations, dim, "cell {index}: only dim");
-            assert_eq!(tag.blink, BlinkState::None, "cell {index}");
+            assert_eq!(
+                tag.attributes.font_weight(),
+                FontWeight::Normal,
+                "cell {index}"
+            );
+            assert_eq!(tag.attributes.decorations(), dim, "cell {index}: only dim");
+            assert_eq!(tag.attributes.blink(), BlinkState::None, "cell {index}");
         }
     }
 

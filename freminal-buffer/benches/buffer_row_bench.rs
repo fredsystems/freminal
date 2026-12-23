@@ -23,12 +23,8 @@ use freminal_buffer::row::Row;
 use freminal_common::buffer_states::ftcs::MarkerKey;
 use freminal_common::buffer_states::kitty_graphics::ImageUsageHint;
 use freminal_common::buffer_states::{
-    cluster_table::ClusterTable,
-    cursor::StateColors,
-    fonts::{FontDecorationFlags, FontWeight},
-    format_tag::FormatTag,
-    modes::declrmm::Declrmm,
-    tchar::TChar,
+    cluster_table::ClusterTable, cursor::StateColors, format_tag::FormatTag,
+    modes::declrmm::Declrmm, tchar::TChar, text_attributes::TextAttributes,
 };
 use freminal_common::colors::TerminalColor;
 
@@ -790,10 +786,8 @@ fn bench_insert_with_color_changes(c: &mut Criterion) {
                                 color,
                                 ..StateColors::default()
                             },
-                            font_weight: FontWeight::Normal,
-                            font_decorations: FontDecorationFlags::empty(),
+                            attributes: TextAttributes::default(),
                             url: None,
-                            blink: freminal_common::buffer_states::fonts::BlinkState::None,
                         };
                         let chars: Vec<TChar> = (0..SEGMENT)
                             .map(|j| TChar::Ascii(b'a' + u8::try_from(j).unwrap()))

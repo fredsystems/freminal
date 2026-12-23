@@ -3183,6 +3183,9 @@ gates run against the previous subtask's commit.
   decoration and foreground instances (IDs for a decorated screen and a superscript/subscript
   screen). Bench-table rows in `freminal-bench-table` are proposed as a cleanup entry (no skill
   edits).
+  **Done (2026-12-22, `11314afe`).** `bench_parse_sgr_decorations` and
+  `render_sgr_decorations/{decorated_80x24,super_subscript_80x24}`; the diff applied to a
+  `git archive` of `main` compiles both bench binaries.
 - **200.1 Packed attribute storage (no behaviour change).** New `TextAttributes` (3 bytes,
   `[u8; 3]`, align 1) in `freminal-common/src/buffer_states/` replaces `FormatTag`'s three
   fields. Bits 0–15 hold `FontDecorationFlags`, now `u16` (layout otherwise unchanged); bit 16
@@ -3190,6 +3193,19 @@ gates run against the previous subtask's commit.
   `set_font_weight`, `blink`/`set_blink`, `decorations`/`set_decorations` and
   `modify_decorations`. Every user migrates, including the compact-row encoding (decorations
   become two bytes). Size tests: `FormatTag` 40, `Cell` 64, `Row` 128.
+  **Done (2026-12-22).** `TextAttributes` with hand-written `PartialEq` (16-bit word, then the
+  weight/blink byte) and `Hash`, and `#[inline]` accessors. Callgrind, one criterion `--test` pass,
+  summed `bench_function` Ir, base `11314afe`: `bench_build_snapshot` -0.36 %,
+  `bench_flood_pipeline` +0.04 %, `bench_parse_sgr_heavy` +0.58 %, `bench_parse_sgr_decorations`
+  +0.35 %, `bench_compressed_block_round_trip` +0.32 %, `bench_idle_compaction_tick` -0.25 %,
+  `bench_idle_compression_tick` +0.01 %, `bench_scrollback_flatten` -3.22 %,
+  `bench_visible_flatten` -2.13 %, `instanced_bg` -1.27 %, `instanced_bg_decorated` +1.18 %
+  (`ResolvedColors::rgb` outlined by LLVM, 19.5 Ir per call, no `TextAttributes` code on that
+  path), `instanced_fg` +0.21 %, `render_sgr_decorations` -0.76 %. The first pass had
+  `FormatTag::default` out of line (+4.04 % on the snapshot bench) and the derived `[u8; 3]`
+  compare in `CompactRow::from_row` (+4.1 %); both fixed. `scrollback_memory_realworld` output
+  is byte-identical: the extra decoration byte exists only in serialised (LZ4) blocks, which
+  that bench does not reach.
 - **200.2 Attribute model and SGR handling.** Named enums `Overline`, `Framing { None, Framed,
   Encircled }`, `IdeogramUnderline { None, Single, Double }`, `IdeogramOverline { None,
   Single, Double }`, `IdeogramStress`, `Superscript`, `Subscript` in `fonts.rs`, packed into

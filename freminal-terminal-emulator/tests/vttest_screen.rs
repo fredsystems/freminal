@@ -337,7 +337,7 @@ fn sgr_bold_sets_font_weight_bold() {
     let mut h = VtTestHelper::new_default();
     h.feed(b"\x1b[1m"); // SGR bold
     assert_eq!(
-        h.state.handler.current_format().font_weight,
+        h.state.handler.current_format().attributes.font_weight(),
         FontWeight::Bold,
         "SGR 1 must set font_weight to Bold"
     );
@@ -352,7 +352,8 @@ fn sgr_underline_adds_decoration() {
         h.state
             .handler
             .current_format()
-            .font_decorations
+            .attributes
+            .decorations()
             .contains(FontDecorations::Underline),
         "SGR 4 must add Underline to font_decorations"
     );
@@ -367,7 +368,8 @@ fn sgr_italic_adds_decoration() {
         h.state
             .handler
             .current_format()
-            .font_decorations
+            .attributes
+            .decorations()
             .contains(FontDecorations::Italic),
         "SGR 3 must add Italic to font_decorations"
     );
@@ -382,7 +384,8 @@ fn sgr_strikethrough_adds_decoration() {
         h.state
             .handler
             .current_format()
-            .font_decorations
+            .attributes
+            .decorations()
             .contains(FontDecorations::Strikethrough),
         "SGR 9 must add Strikethrough to font_decorations"
     );
@@ -410,14 +413,14 @@ fn sgr_reset_clears_all_attributes() {
     h.feed(b"\x1b[0m");
     let fmt = h.state.handler.current_format();
     assert_eq!(
-        fmt.font_weight,
+        fmt.attributes.font_weight(),
         FontWeight::Normal,
         "SGR 0 must reset font_weight to Normal"
     );
     assert!(
-        fmt.font_decorations.is_empty(),
+        fmt.attributes.decorations().is_empty(),
         "SGR 0 must clear all font_decorations, got: {:?}",
-        fmt.font_decorations
+        fmt.attributes.decorations()
     );
     assert_eq!(
         fmt.colors.reverse_video,
@@ -457,7 +460,7 @@ fn sgr_combined_bold_red_fg_green_bg() {
     h.feed(b"\x1b[1;31;42m"); // bold + red fg + green bg
     let fmt = h.state.handler.current_format();
     assert_eq!(
-        fmt.font_weight,
+        fmt.attributes.font_weight(),
         FontWeight::Bold,
         "combined SGR must include Bold"
     );
@@ -479,7 +482,7 @@ fn sgr_slow_blink_sets_blink_state() {
     let mut h = VtTestHelper::new_default();
     h.feed(b"\x1b[5m"); // SGR slow blink
     assert_eq!(
-        h.state.handler.current_format().blink,
+        h.state.handler.current_format().attributes.blink(),
         BlinkState::Slow,
         "SGR 5 must set blink to Slow"
     );
@@ -496,7 +499,7 @@ fn sgr_bold_text_visible_in_format_tags() {
     let bold_tag = tags
         .visible
         .iter()
-        .any(|t| t.font_weight == FontWeight::Bold);
+        .any(|t| t.attributes.font_weight() == FontWeight::Bold);
     assert!(
         bold_tag,
         "expected at least one Bold format tag after writing bold text"
@@ -548,14 +551,18 @@ fn decsc_decrc_restores_sgr_attributes() {
     h.feed(b"\x1b[0m");
     // Verify reset took effect.
     assert_eq!(
-        h.state.handler.current_format().font_weight,
+        h.state.handler.current_format().attributes.font_weight(),
         FontWeight::Normal,
         "attributes should be reset before restore"
     );
     // Restore.
     h.feed(b"\x1b8"); // DECRC
     let fmt = h.state.handler.current_format();
-    assert_eq!(fmt.font_weight, FontWeight::Bold, "DECRC restores bold");
+    assert_eq!(
+        fmt.attributes.font_weight(),
+        FontWeight::Bold,
+        "DECRC restores bold"
+    );
     assert_ne!(
         fmt.colors.color,
         TerminalColor::Default,
@@ -674,7 +681,7 @@ fn sgr_attributes_survive_scroll() {
     }
     // Current format should still be bold after scrolling.
     assert_eq!(
-        h.state.handler.current_format().font_weight,
+        h.state.handler.current_format().attributes.font_weight(),
         FontWeight::Bold,
         "bold attribute must survive a scroll"
     );

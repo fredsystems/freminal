@@ -4285,7 +4285,11 @@ mod tests {
             colors: freminal_common::buffer_states::cursor::StateColors::default()
                 .with_color(fg)
                 .with_background_color(bg),
-            font_decorations: decorations,
+            attributes: freminal_common::buffer_states::text_attributes::TextAttributes::new(
+                freminal_common::buffer_states::fonts::FontWeight::Normal,
+                decorations,
+                freminal_common::buffer_states::fonts::BlinkState::None,
+            ),
             ..freminal_common::buffer_states::format_tag::FormatTag::default()
         }
     }

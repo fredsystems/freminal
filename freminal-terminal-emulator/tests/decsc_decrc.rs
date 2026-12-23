@@ -54,7 +54,7 @@ fn decrc_restores_the_saved_sgr_rendition() {
 
     let cell = cell_at(&h, 0, 0);
     assert_eq!(cell.into_utf8(h.buffer().clusters()), "X");
-    assert_eq!(cell.tag().font_weight, FontWeight::Bold);
+    assert_eq!(cell.tag().attributes.font_weight(), FontWeight::Bold);
     assert_eq!(cell.tag().colors.color, TerminalColor::Red);
 }
 
@@ -66,7 +66,7 @@ fn decrc_writes_over_earlier_text_with_the_restored_rendition() {
     let plain = cell_at(&h, 0, 0);
     assert_eq!(plain.into_utf8(h.buffer().clusters()), "B");
     assert_eq!(
-        plain.tag().font_weight,
+        plain.tag().attributes.font_weight(),
         FontWeight::Bold,
         "B overwrote A at the restored position with the restored rendition"
     );
@@ -124,7 +124,7 @@ fn decrc_with_nothing_saved_homes_and_resets_sgr_and_charset() {
         "q",
         "the charset is reset, not DEC line"
     );
-    assert_eq!(cell.tag().font_weight, FontWeight::Normal);
+    assert_eq!(cell.tag().attributes.font_weight(), FontWeight::Normal);
     assert_eq!(cell.tag().colors.color, TerminalColor::Default);
 }
 
@@ -155,7 +155,10 @@ fn decrc_on_a_fresh_alternate_screen_homes_even_though_the_primary_saved() {
     // The primary slot is untouched.
     feed(&mut h, "\x1b[?47l\x1b8");
     assert_eq!(pos(&h), (3, 2));
-    assert_eq!(h.current_format().font_weight, FontWeight::Bold);
+    assert_eq!(
+        h.current_format().attributes.font_weight(),
+        FontWeight::Bold
+    );
 }
 
 #[test]
@@ -166,7 +169,7 @@ fn mode_1049_round_trip_restores_the_sgr_saved_at_entry() {
     assert!(!h.is_alternate_screen());
     let cell = cell_at(&h, 0, 0);
     assert_eq!(cell.into_utf8(h.buffer().clusters()), "Y");
-    assert_eq!(cell.tag().font_weight, FontWeight::Bold);
+    assert_eq!(cell.tag().attributes.font_weight(), FontWeight::Bold);
 }
 
 #[test]

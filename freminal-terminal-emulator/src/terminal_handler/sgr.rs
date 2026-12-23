@@ -50,23 +50,25 @@ impl TerminalHandler {
         let mut parts: Vec<String> = vec!["0".to_string()];
 
         // Font weight
-        if fmt.font_weight == FontWeight::Bold {
+        if fmt.attributes.font_weight() == FontWeight::Bold {
             parts.push("1".to_string());
         }
 
         // Font decorations
-        for dec in fmt.font_decorations.iter() {
+        for dec in fmt.attributes.decorations().iter() {
             match dec {
                 FontDecorations::Faint => parts.push("2".to_string()),
                 FontDecorations::Italic => parts.push("3".to_string()),
-                FontDecorations::Underline => match fmt.font_decorations.underline_style() {
-                    UnderlineStyle::None => {}
-                    UnderlineStyle::Single => parts.push("4".to_string()),
-                    UnderlineStyle::Double => parts.push("4:2".to_string()),
-                    UnderlineStyle::Curly => parts.push("4:3".to_string()),
-                    UnderlineStyle::Dotted => parts.push("4:4".to_string()),
-                    UnderlineStyle::Dashed => parts.push("4:5".to_string()),
-                },
+                FontDecorations::Underline => {
+                    match fmt.attributes.decorations().underline_style() {
+                        UnderlineStyle::None => {}
+                        UnderlineStyle::Single => parts.push("4".to_string()),
+                        UnderlineStyle::Double => parts.push("4:2".to_string()),
+                        UnderlineStyle::Curly => parts.push("4:3".to_string()),
+                        UnderlineStyle::Dotted => parts.push("4:4".to_string()),
+                        UnderlineStyle::Dashed => parts.push("4:5".to_string()),
+                    }
+                }
                 FontDecorations::Strikethrough => parts.push("9".to_string()),
             }
         }
@@ -169,50 +171,60 @@ pub(super) fn apply_sgr(tag: &mut FormatTag, sgr: &SelectGraphicRendition) {
 
         // Font weight
         SelectGraphicRendition::Bold => {
-            tag.font_weight = FontWeight::Bold;
+            tag.attributes.set_font_weight(FontWeight::Bold);
         }
         SelectGraphicRendition::ResetBold => {
-            tag.font_weight = FontWeight::Normal;
+            tag.attributes.set_font_weight(FontWeight::Normal);
         }
         SelectGraphicRendition::ResetFaint => {
-            tag.font_decorations.remove(FontDecorations::Faint);
+            tag.attributes
+                .modify_decorations(|d| d.remove(FontDecorations::Faint));
         }
         // NormalIntensity resets both bold AND faint
         SelectGraphicRendition::NormalIntensity => {
-            tag.font_weight = FontWeight::Normal;
-            tag.font_decorations.remove(FontDecorations::Faint);
+            tag.attributes.set_font_weight(FontWeight::Normal);
+            tag.attributes
+                .modify_decorations(|d| d.remove(FontDecorations::Faint));
         }
 
         // Italic
         SelectGraphicRendition::Italic => {
-            tag.font_decorations.insert(FontDecorations::Italic);
+            tag.attributes
+                .modify_decorations(|d| d.insert(FontDecorations::Italic));
         }
         SelectGraphicRendition::NotItalic => {
-            tag.font_decorations.remove(FontDecorations::Italic);
+            tag.attributes
+                .modify_decorations(|d| d.remove(FontDecorations::Italic));
         }
 
         // Faint
         SelectGraphicRendition::Faint => {
-            tag.font_decorations.insert(FontDecorations::Faint);
+            tag.attributes
+                .modify_decorations(|d| d.insert(FontDecorations::Faint));
         }
 
         // Underline
         SelectGraphicRendition::Underline => {
-            tag.font_decorations.insert(FontDecorations::Underline);
+            tag.attributes
+                .modify_decorations(|d| d.insert(FontDecorations::Underline));
         }
         SelectGraphicRendition::UnderlineWithStyle(style) => {
-            tag.font_decorations.set_underline_style(*style);
+            tag.attributes
+                .modify_decorations(|d| d.set_underline_style(*style));
         }
         SelectGraphicRendition::NotUnderlined => {
-            tag.font_decorations.remove(FontDecorations::Underline);
+            tag.attributes
+                .modify_decorations(|d| d.remove(FontDecorations::Underline));
         }
 
         // Strikethrough
         SelectGraphicRendition::Strikethrough => {
-            tag.font_decorations.insert(FontDecorations::Strikethrough);
+            tag.attributes
+                .modify_decorations(|d| d.insert(FontDecorations::Strikethrough));
         }
         SelectGraphicRendition::NotStrikethrough => {
-            tag.font_decorations.remove(FontDecorations::Strikethrough);
+            tag.attributes
+                .modify_decorations(|d| d.remove(FontDecorations::Strikethrough));
         }
 
         // Reverse video
@@ -236,13 +248,13 @@ pub(super) fn apply_sgr(tag: &mut FormatTag, sgr: &SelectGraphicRendition) {
 
         // Blink
         SelectGraphicRendition::SlowBlink => {
-            tag.blink = BlinkState::Slow;
+            tag.attributes.set_blink(BlinkState::Slow);
         }
         SelectGraphicRendition::FastBlink => {
-            tag.blink = BlinkState::Fast;
+            tag.attributes.set_blink(BlinkState::Fast);
         }
         SelectGraphicRendition::NotBlinking => {
-            tag.blink = BlinkState::None;
+            tag.attributes.set_blink(BlinkState::None);
         }
 
         // Intentionally ignored attributes and unknown codes — these have no FormatTag
@@ -313,7 +325,7 @@ mod tests {
     fn sgr_bold_sets_font_weight() {
         let mut tag = FormatTag::default();
         apply_sgr(&mut tag, &SelectGraphicRendition::Bold);
-        assert_eq!(tag.font_weight, FontWeight::Bold);
+        assert_eq!(tag.attributes.font_weight(), FontWeight::Bold);
     }
 
     #[test]
@@ -321,7 +333,7 @@ mod tests {
         let mut tag = FormatTag::default();
         apply_sgr(&mut tag, &SelectGraphicRendition::Bold);
         apply_sgr(&mut tag, &SelectGraphicRendition::ResetBold);
-        assert_eq!(tag.font_weight, FontWeight::Normal);
+        assert_eq!(tag.attributes.font_weight(), FontWeight::Normal);
     }
 
     #[test]
@@ -330,8 +342,12 @@ mod tests {
         apply_sgr(&mut tag, &SelectGraphicRendition::Bold);
         apply_sgr(&mut tag, &SelectGraphicRendition::Faint);
         apply_sgr(&mut tag, &SelectGraphicRendition::NormalIntensity);
-        assert_eq!(tag.font_weight, FontWeight::Normal);
-        assert!(!tag.font_decorations.contains(FontDecorations::Faint));
+        assert_eq!(tag.attributes.font_weight(), FontWeight::Normal);
+        assert!(
+            !tag.attributes
+                .decorations()
+                .contains(FontDecorations::Faint)
+        );
     }
 
     /// Apply the SGR a bare `CSI <n> m` produces.
@@ -344,10 +360,14 @@ mod tests {
         let mut tag = FormatTag::default();
         apply_number(&mut tag, 1);
         apply_number(&mut tag, 21);
-        assert_eq!(tag.font_weight, FontWeight::Bold);
-        assert!(tag.font_decorations.contains(FontDecorations::Underline));
+        assert_eq!(tag.attributes.font_weight(), FontWeight::Bold);
+        assert!(
+            tag.attributes
+                .decorations()
+                .contains(FontDecorations::Underline)
+        );
         assert_eq!(
-            tag.font_decorations.underline_style(),
+            tag.attributes.decorations().underline_style(),
             UnderlineStyle::Double
         );
     }
@@ -357,8 +377,15 @@ mod tests {
         let mut tag = FormatTag::default();
         apply_number(&mut tag, 21);
         apply_number(&mut tag, 24);
-        assert!(!tag.font_decorations.contains(FontDecorations::Underline));
-        assert_eq!(tag.font_decorations.underline_style(), UnderlineStyle::None);
+        assert!(
+            !tag.attributes
+                .decorations()
+                .contains(FontDecorations::Underline)
+        );
+        assert_eq!(
+            tag.attributes.decorations().underline_style(),
+            UnderlineStyle::None
+        );
     }
 
     #[test]
@@ -367,8 +394,12 @@ mod tests {
         apply_number(&mut tag, 1);
         apply_number(&mut tag, 2);
         apply_number(&mut tag, 221);
-        assert_eq!(tag.font_weight, FontWeight::Normal);
-        assert!(tag.font_decorations.contains(FontDecorations::Faint));
+        assert_eq!(tag.attributes.font_weight(), FontWeight::Normal);
+        assert!(
+            tag.attributes
+                .decorations()
+                .contains(FontDecorations::Faint)
+        );
     }
 
     #[test]
@@ -377,17 +408,29 @@ mod tests {
         apply_number(&mut tag, 1);
         apply_number(&mut tag, 2);
         apply_number(&mut tag, 222);
-        assert_eq!(tag.font_weight, FontWeight::Bold);
-        assert!(!tag.font_decorations.contains(FontDecorations::Faint));
+        assert_eq!(tag.attributes.font_weight(), FontWeight::Bold);
+        assert!(
+            !tag.attributes
+                .decorations()
+                .contains(FontDecorations::Faint)
+        );
     }
 
     #[test]
     fn sgr_italic_toggle() {
         let mut tag = FormatTag::default();
         apply_sgr(&mut tag, &SelectGraphicRendition::Italic);
-        assert!(tag.font_decorations.contains(FontDecorations::Italic));
+        assert!(
+            tag.attributes
+                .decorations()
+                .contains(FontDecorations::Italic)
+        );
         apply_sgr(&mut tag, &SelectGraphicRendition::NotItalic);
-        assert!(!tag.font_decorations.contains(FontDecorations::Italic));
+        assert!(
+            !tag.attributes
+                .decorations()
+                .contains(FontDecorations::Italic)
+        );
     }
 
     #[test]
@@ -396,7 +439,8 @@ mod tests {
         apply_sgr(&mut tag, &SelectGraphicRendition::Italic);
         apply_sgr(&mut tag, &SelectGraphicRendition::Italic);
         assert_eq!(
-            tag.font_decorations
+            tag.attributes
+                .decorations()
                 .iter()
                 .filter(|d| *d == FontDecorations::Italic)
                 .count(),
@@ -408,9 +452,17 @@ mod tests {
     fn sgr_underline_toggle() {
         let mut tag = FormatTag::default();
         apply_sgr(&mut tag, &SelectGraphicRendition::Underline);
-        assert!(tag.font_decorations.contains(FontDecorations::Underline));
+        assert!(
+            tag.attributes
+                .decorations()
+                .contains(FontDecorations::Underline)
+        );
         apply_sgr(&mut tag, &SelectGraphicRendition::NotUnderlined);
-        assert!(!tag.font_decorations.contains(FontDecorations::Underline));
+        assert!(
+            !tag.attributes
+                .decorations()
+                .contains(FontDecorations::Underline)
+        );
     }
 
     #[test]
@@ -418,12 +470,14 @@ mod tests {
         let mut tag = FormatTag::default();
         apply_sgr(&mut tag, &SelectGraphicRendition::Strikethrough);
         assert!(
-            tag.font_decorations
+            tag.attributes
+                .decorations()
                 .contains(FontDecorations::Strikethrough)
         );
         apply_sgr(&mut tag, &SelectGraphicRendition::NotStrikethrough);
         assert!(
-            !tag.font_decorations
+            !tag.attributes
+                .decorations()
                 .contains(FontDecorations::Strikethrough)
         );
     }
@@ -432,7 +486,11 @@ mod tests {
     fn sgr_faint_adds_decoration() {
         let mut tag = FormatTag::default();
         apply_sgr(&mut tag, &SelectGraphicRendition::Faint);
-        assert!(tag.font_decorations.contains(FontDecorations::Faint));
+        assert!(
+            tag.attributes
+                .decorations()
+                .contains(FontDecorations::Faint)
+        );
     }
 
     #[test]
@@ -506,8 +564,12 @@ mod tests {
             &mut tag,
             &SelectGraphicRendition::Foreground(TerminalColor::Red),
         );
-        assert_eq!(tag.font_weight, FontWeight::Bold);
-        assert!(tag.font_decorations.contains(FontDecorations::Underline));
+        assert_eq!(tag.attributes.font_weight(), FontWeight::Bold);
+        assert!(
+            tag.attributes
+                .decorations()
+                .contains(FontDecorations::Underline)
+        );
         assert_eq!(tag.colors.color, TerminalColor::Red);
     }
 
@@ -522,32 +584,32 @@ mod tests {
     fn sgr_slow_blink_sets_blink_state() {
         let mut tag = FormatTag::default();
         apply_sgr(&mut tag, &SelectGraphicRendition::SlowBlink);
-        assert_eq!(tag.blink, BlinkState::Slow);
+        assert_eq!(tag.attributes.blink(), BlinkState::Slow);
     }
 
     #[test]
     fn sgr_fast_blink_sets_blink_state() {
         let mut tag = FormatTag::default();
         apply_sgr(&mut tag, &SelectGraphicRendition::FastBlink);
-        assert_eq!(tag.blink, BlinkState::Fast);
+        assert_eq!(tag.attributes.blink(), BlinkState::Fast);
     }
 
     #[test]
     fn sgr_not_blinking_clears_blink_state() {
         let mut tag = FormatTag::default();
         apply_sgr(&mut tag, &SelectGraphicRendition::SlowBlink);
-        assert_eq!(tag.blink, BlinkState::Slow);
+        assert_eq!(tag.attributes.blink(), BlinkState::Slow);
         apply_sgr(&mut tag, &SelectGraphicRendition::NotBlinking);
-        assert_eq!(tag.blink, BlinkState::None);
+        assert_eq!(tag.attributes.blink(), BlinkState::None);
     }
 
     #[test]
     fn sgr_reset_clears_blink_state() {
         let mut tag = FormatTag::default();
         apply_sgr(&mut tag, &SelectGraphicRendition::FastBlink);
-        assert_eq!(tag.blink, BlinkState::Fast);
+        assert_eq!(tag.attributes.blink(), BlinkState::Fast);
         apply_sgr(&mut tag, &SelectGraphicRendition::Reset);
-        assert_eq!(tag.blink, BlinkState::None);
+        assert_eq!(tag.attributes.blink(), BlinkState::None);
     }
 
     #[test]
@@ -555,8 +617,8 @@ mod tests {
         let mut tag = FormatTag::default();
         apply_sgr(&mut tag, &SelectGraphicRendition::Bold);
         apply_sgr(&mut tag, &SelectGraphicRendition::SlowBlink);
-        assert_eq!(tag.font_weight, FontWeight::Bold);
-        assert_eq!(tag.blink, BlinkState::Slow);
+        assert_eq!(tag.attributes.font_weight(), FontWeight::Bold);
+        assert_eq!(tag.attributes.blink(), BlinkState::Slow);
     }
 
     // ------------------------------------------------------------------
@@ -567,7 +629,10 @@ mod tests {
     fn handle_sgr_bold_propagates_to_buffer_format() {
         let mut handler = TerminalHandler::new(80, 24);
         handler.handle_sgr(&SelectGraphicRendition::Bold);
-        assert_eq!(handler.current_format.font_weight, FontWeight::Bold);
+        assert_eq!(
+            handler.current_format.attributes.font_weight(),
+            FontWeight::Bold
+        );
     }
 
     #[test]
@@ -582,14 +647,14 @@ mod tests {
     fn handle_sgr_slow_blink_propagates_to_current_format() {
         let mut handler = TerminalHandler::new(80, 24);
         handler.handle_sgr(&SelectGraphicRendition::SlowBlink);
-        assert_eq!(handler.current_format.blink, BlinkState::Slow);
+        assert_eq!(handler.current_format.attributes.blink(), BlinkState::Slow);
     }
 
     #[test]
     fn handle_sgr_fast_blink_propagates_to_current_format() {
         let mut handler = TerminalHandler::new(80, 24);
         handler.handle_sgr(&SelectGraphicRendition::FastBlink);
-        assert_eq!(handler.current_format.blink, BlinkState::Fast);
+        assert_eq!(handler.current_format.attributes.blink(), BlinkState::Fast);
     }
 
     #[test]
@@ -660,9 +725,13 @@ mod tests {
             &mut tag,
             &SelectGraphicRendition::UnderlineWithStyle(UnderlineStyle::Curly),
         );
-        assert!(tag.font_decorations.contains(FontDecorations::Underline));
+        assert!(
+            tag.attributes
+                .decorations()
+                .contains(FontDecorations::Underline)
+        );
         assert_eq!(
-            tag.font_decorations.underline_style(),
+            tag.attributes.decorations().underline_style(),
             UnderlineStyle::Curly
         );
     }
@@ -677,7 +746,7 @@ mod tests {
             &SelectGraphicRendition::UnderlineWithStyle(UnderlineStyle::Double),
         );
         assert_eq!(
-            tag.font_decorations.underline_style(),
+            tag.attributes.decorations().underline_style(),
             UnderlineStyle::Double
         );
     }
@@ -691,11 +760,22 @@ mod tests {
             &mut tag,
             &SelectGraphicRendition::UnderlineWithStyle(UnderlineStyle::Curly),
         );
-        assert!(tag.font_decorations.contains(FontDecorations::Underline));
+        assert!(
+            tag.attributes
+                .decorations()
+                .contains(FontDecorations::Underline)
+        );
 
         apply_sgr(&mut tag, &SelectGraphicRendition::NotUnderlined);
-        assert!(!tag.font_decorations.contains(FontDecorations::Underline));
-        assert_eq!(tag.font_decorations.underline_style(), UnderlineStyle::None);
+        assert!(
+            !tag.attributes
+                .decorations()
+                .contains(FontDecorations::Underline)
+        );
+        assert_eq!(
+            tag.attributes.decorations().underline_style(),
+            UnderlineStyle::None
+        );
     }
 
     // ------------------------------------------------------------------

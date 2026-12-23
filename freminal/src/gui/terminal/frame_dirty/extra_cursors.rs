@@ -214,7 +214,7 @@ impl<'a> RowCellColors<'a> {
             .or_else(|| tags.first())
             .map_or_else(
                 || (StateColors::default(), FontDecorationFlags::empty()),
-                |tag| (tag.colors, tag.font_decorations),
+                |tag| (tag.colors, tag.attributes.decorations()),
             )
     }
 
@@ -651,7 +651,12 @@ mod tests {
             start,
             end,
             colors,
-            font_decorations: decorations,
+            attributes: {
+                let mut attributes =
+                    freminal_common::buffer_states::text_attributes::TextAttributes::default();
+                attributes.set_decorations(decorations);
+                attributes
+            },
             ..FormatTag::default()
         }
     }
