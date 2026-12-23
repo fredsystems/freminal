@@ -6,10 +6,10 @@ summary = "Draws a dot above each following character."
 codes = "64"
 concepts = ["sgr-decorations"]
 description = '''
-A small filled dot centred above each character (centred across a double-width one), inside the top of the cell and in the foreground color. Its diameter follows the font's stroke thickness and is a square on very small cells. If an overline is also drawn, the dot sits just below it, with a one-pixel gap. SGR 65 and SGR 0 clear it. Inside a text-sizing block taller than one row there is one dot per character above the block's top row, at the block's scale.
+A small filled dot centred above each character (centred across a double-width one), inside the top of the cell and in the foreground color. Its diameter follows the font's stroke thickness and is a square on very small cells. If an overline is also drawn, the dot sits just below it, with a one-pixel gap. SGR 65 and SGR 0 clear it. Inside a text-sizing block taller than one row there is one dot per character above the block's top row, at the block's scale. A ligature (one glyph the font draws for several characters) still gets one dot per character.
 '''
 internal_notes = '''
-`IdeogramStress::Marked`. Drawn by `push_run_stress` and `push_stress_dot` in `renderer/decorations.rs`: diameter `max(2 * stroke, 2)` clamped to a quarter of the box and of the character width; a square under 3 px, otherwise a disc built from the ellipse span builder. Reported by DECRQSS as 64.
+`IdeogramStress::Marked`. Drawn by `push_run_stress` and `push_stress_dot` in `renderer/decorations.rs`: diameter `max(2 * stroke, 2)`, height at most a quarter of the box and width at most the height and the character's width, so it stays round; a square under 3 px, otherwise a disc built from the ellipse span builder. Reported by DECRQSS as 64.
 '''
 
 [[reference]]

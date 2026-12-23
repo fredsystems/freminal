@@ -914,7 +914,7 @@ const FONT_DECO_SUPERSCRIPT_BIT: u8 = 0b0100_0000;
 const FONT_DECO_SUBSCRIPT_BIT: u8 = 0b1000_0000;
 
 /// Encode via `FontDecorationFlags`'s public API (`contains`/
-/// `underline_style`) rather than reaching into its private inner `u8` —
+/// `underline_style`) rather than reaching into its private inner bits —
 /// that bitfield is a `freminal-common` implementation detail, not a
 /// stable wire format, and the two happen to already look similar only by
 /// coincidence.

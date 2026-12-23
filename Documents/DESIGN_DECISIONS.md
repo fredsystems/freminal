@@ -5981,7 +5981,8 @@ encoding gains one byte per format run in memory only.
   characters vertically centred. WezTerm keeps a single vertical-align state; the independent
   form is the one that can express mintty's documented "small characters at normal position".
 - **Colour:** SGR 58 colours only SGR 4 and 21; every new decoration uses the effective
-  foreground, so reverse video and the cursor treat them like text.
+  foreground, so reverse video and faint treat them like text (a block cursor covers them, as it
+  covers an underline).
 
 ### Geometry
 
@@ -5992,9 +5993,9 @@ encoding gains one byte per format run in memory only.
   neighbouring cell rather than from the run, so splitting the same row into runs differently
   draws the same pixels (pinned by a test). **Circle:** an ellipse inscribed in each character's
   cells, wide for a wide character, built from per-pixel-row spans merged into quads and mirrored
-  in whole pixels. **Stress mark:** one dot centred above each character, diameter
-  `max(2 * stroke, 2)` clamped to a quarter of the box and of the character width, a square under
-  3 px, one pixel below any overline (single or double) and otherwise one stroke below the box
+  in whole pixels. **Stress mark:** one dot centred above each character, round,
+  diameter `max(2 * stroke, 2)`, at most a quarter of the box high and never wider than it is
+  high or than the character, a square under 3 px, one pixel below any overline (single or double) and otherwise one stroke below the box
   top. **Over a ligature** both the circle and the dot are per character, each over that
   character's own cells (Task 200 ruling R200.14): `ShapedGlyph` carries a one-byte
   `GlyphCharacters` record of its characters' widths, in padding the glyph already had (40 bytes

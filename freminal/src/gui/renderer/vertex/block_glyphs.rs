@@ -2278,7 +2278,7 @@ mod tests {
                 line,
                 (face, spans),
                 &ClusterTableView::default(),
-                &|_| (),
+                (&|_| (), &FgRenderOptions::all_visible(None)),
             )
         }
 
@@ -2289,7 +2289,10 @@ mod tests {
             line: LineWidth,
             (face, spans): (Option<FaceId>, &[MulticellSpan]),
             clusters: &ClusterTableView,
-            edit: &dyn Fn(&mut crate::gui::shaping::ShapedLine),
+            (edit, opts): (
+                &dyn Fn(&mut crate::gui::shaping::ShapedLine),
+                &FgRenderOptions<'_>,
+            ),
         ) -> Drawn {
             let mut fm = FontManager::new_for_tests(&Config::default(), 1.0).unwrap();
             let mut atlas = GlyphAtlas::new(512, 1024);
@@ -2352,7 +2355,7 @@ mod tests {
                 &fm,
                 fm.cell_height(),
                 fm.ascent(),
-                &FgRenderOptions::all_visible(None),
+                opts,
                 &colors,
                 &mut out,
             );
@@ -2430,7 +2433,7 @@ mod tests {
                     LineWidth::Normal,
                     (None, &[]),
                     &ClusterTableView::default(),
-                    &add_mark,
+                    (&add_mark, &FgRenderOptions::all_visible(None)),
                 );
                 let plain_marks = draw(&cells, LineWidth::Normal, None);
                 assert_eq!(
@@ -2455,8 +2458,15 @@ mod tests {
             let marked = TChar::from_cluster("x\u{301}", &mut table);
             let view = table.view();
             let cells = |f| [(marked, 1, f), ch('y', 1, f)];
-            let draw_cells =
-                |f| draw_edited(&cells(f), LineWidth::Normal, (None, &[]), &view, &|_| ());
+            let draw_cells = |f| {
+                draw_edited(
+                    &cells(f),
+                    LineWidth::Normal,
+                    (None, &[]),
+                    &view,
+                    (&|_| (), &FgRenderOptions::all_visible(None)),
+                )
+            };
             let plain_count = draw_cells(plain()).instances.len();
             for (name, f) in [("73", sup()), ("74", sub()), ("both", both())] {
                 let d = draw_cells(f);
@@ -2470,6 +2480,66 @@ mod tests {
                 for i in &first {
                     assert!(right(i) <= d.cell_w / 2.0 + 1.0, "{name}: {i:?}");
                 }
+            }
+        }
+
+        /// The colour of an instance.
+        fn colour(i: &[f32; 13]) -> [f32; 4] {
+            [i[8], i[9], i[10], i[11]]
+        }
+
+        /// Two cells of `f`, drawn with `opts`: the colours of their instances.
+        fn colours_with(f: FontDecorationFlags, opts: &FgRenderOptions<'_>) -> Vec<[f32; 4]> {
+            draw_edited(
+                &[ch('H', 1, f), ch('H', 1, f)],
+                LineWidth::Normal,
+                (None, &[]),
+                &ClusterTableView::default(),
+                (&|_| (), opts),
+            )
+            .instances
+            .iter()
+            .map(colour)
+            .collect()
+        }
+
+        #[test]
+        fn a_selected_script_cell_takes_the_selection_text_colour() {
+            for (name, f) in [("73", sup()), ("74", sub()), ("both", both())] {
+                // Column 0 of row 0 is selected.
+                let selected = FgRenderOptions::all_visible(Some((0, 0, 0, 0)));
+                let unselected = FgRenderOptions::all_visible(None);
+                let got = colours_with(f, &selected);
+                let normal = colours_with(f, &unselected);
+                assert_eq!(got.len(), 2, "{name}");
+                assert_ne!(got[0], normal[0], "{name}: the selected cell is recoloured");
+                assert_eq!(got[1], normal[1], "{name}: its neighbour is not");
+                // As a selected cell of ordinary text is.
+                let ordinary = colours_with(plain(), &selected);
+                assert_eq!(got[0], ordinary[0], "{name}: the ordinary selection colour");
+            }
+        }
+
+        #[test]
+        fn an_extra_cursor_recolours_the_text_of_a_script_cell() {
+            use super::super::super::{
+                ExtraCursorTextColor, ExtraCursorTextOverrides, ExtraCursorTextRun,
+            };
+            let red = [1.0, 0.0, 0.0, 1.0];
+            let overrides = ExtraCursorTextOverrides::new(vec![ExtraCursorTextRun {
+                row: 0,
+                left: 0,
+                right: 0,
+                color: ExtraCursorTextColor::Color(red),
+            }]);
+            let mut opts = FgRenderOptions::all_visible(None);
+            opts.extra_text = Some(&overrides);
+            for (name, f) in [("73", sup()), ("74", sub()), ("both", both())] {
+                let got = colours_with(f, &opts);
+                let normal = colours_with(f, &FgRenderOptions::all_visible(None));
+                assert_eq!(got.len(), 2, "{name}");
+                assert_eq!(got[0], red, "{name}");
+                assert_eq!(got[1], normal[1], "{name}: the next cell is not recoloured");
             }
         }
 

@@ -270,7 +270,8 @@ fn frame_metrics(
 ///
 /// The dot is a filled disc (a square under three pixels across) of diameter
 /// `max(2 * stroke, 2)`, scaled with the row like the glyphs, limited to a
-/// quarter of the cell height and to the character's width.  It is centred on
+/// quarter of the cell height and to the character's width, and no wider than
+/// it is tall (the dot stays round when the height is limited).  It is centred on
 /// the character's cells, on whole pixels so it is symmetric.  Its top is one
 /// stroke below the top of the cell box, and wherever an overline is drawn
 /// (SGR 53, 62 or 63) one pixel below its lowest line; it stays inside the
@@ -297,22 +298,12 @@ fn push_run_stress(
     let height = stress_dot_height(base * layout.y_scale, &m);
     let bottom = m.box_top + m.box_height;
     let mut top = m.box_top + m.ty;
-    let flags = run.font_decorations;
-    let ideogram = flags.ideogram_overline();
-    if ideogram != IdeogramOverline::None || flags.overline() == Overline::On {
-        // The overline's lowest line, and one pixel of clearance below it.
-        let (_, thick) = clamp_to_cell(
-            m.box_top,
-            m.box_height,
-            m.box_top,
-            frame.stroke_size * layout.y_scale,
-        );
-        let lowest = if ideogram == IdeogramOverline::Double {
-            double_line_tops(m.box_top, m.box_height, m.box_top, thick).1
-        } else {
-            m.box_top
-        };
-        top = top.max(lowest + thick + 1.0);
+    if let Some(clear) = overline_clearance(
+        run.font_decorations,
+        (m.box_top, m.box_height),
+        frame.stroke_size * layout.y_scale,
+    ) {
+        top = top.max(clear);
     }
     let top = top.min(bottom - height).max(m.box_top);
     let color = internal_color_to_gl(
@@ -329,7 +320,7 @@ fn push_run_stress(
             x: (x_of(col), x_of(col + width)),
             top,
             height,
-            base_width: base * scale,
+            base_width: base.min(height / layout.y_scale) * scale,
         };
         push_stress_dot(deco, &dot, color);
         col += width;
@@ -337,6 +328,28 @@ fn push_run_stress(
     if let Some([row_top, row_bottom]) = layout.clip {
         clip_quads_to_rows(deco, start, row_top, row_bottom);
     }
+}
+
+/// The top of the lowest pixel row a stress dot may use below the overline the
+/// flags draw (SGR 53, 62 or 63): one pixel below its lowest line, in the row
+/// box `(top, height)` whose overline is `stroke` thick.  `None` when no
+/// overline is drawn.
+fn overline_clearance(
+    flags: FontDecorationFlags,
+    (top, height): (f32, f32),
+    stroke: f32,
+) -> Option<f32> {
+    let ideogram = flags.ideogram_overline();
+    if ideogram == IdeogramOverline::None && flags.overline() == Overline::Off {
+        return None;
+    }
+    let (_, thick) = clamp_to_cell(top, height, top, stroke);
+    let lowest = if ideogram == IdeogramOverline::Double {
+        double_line_tops(top, height, top, thick).1
+    } else {
+        top
+    };
+    Some(lowest + thick + 1.0)
 }
 
 /// The height of a stress dot of nominal `size` in the box of `m`: at most a
@@ -486,12 +499,23 @@ fn push_block_row_marks(
             tx: m.tx,
         };
         let height = stress_dot_height(base * y_scale, &area);
+        // The overlines are drawn per row at the row's top, so the dot, which
+        // only the block's top row shows, clears the ones on that row.
+        let mut top = block_top + m.ty;
+        if let Some(clear) = overline_clearance(
+            flags,
+            (block_top, m.box_height),
+            frame.stroke_size * y_scale,
+        ) {
+            top = top.max(clear);
+        }
+        let top = top.min(block_top + block_height - height).max(block_top);
         for x in characters() {
             let dot = StressDot {
                 x,
-                top: block_top + m.ty,
+                top,
                 height,
-                base_width: base * scale,
+                base_width: base.min(height / y_scale) * scale,
             };
             push_stress_dot(deco, &dot, color);
         }
@@ -3128,6 +3152,11 @@ mod decoration_geometry {
     /// The pixels of each of the two rows (16 px cells) of a two-row block of
     /// two characters, `s = 2`, four columns, 16 px per character.
     fn s2_block(flags: FontDecorationFlags) -> (Pixels, Pixels) {
+        s2_block_with(flags, NORMAL)
+    }
+
+    /// [`s2_block`] drawn with the metrics `m`.
+    fn s2_block_with(flags: FontDecorationFlags, m: Metrics) -> (Pixels, Pixels) {
         let sizing = block_sizing(2, None);
         let rows = (0..2)
             .map(|dy| {
@@ -3140,7 +3169,7 @@ mod decoration_geometry {
                 )]
             })
             .collect();
-        let quads = deco_for(&block_rows(rows), NORMAL);
+        let quads = deco_for(&block_rows(rows), m);
         let all = pixels(&quads);
         let first = all.iter().copied().filter(|p| p.1 < 16).collect();
         let second = all.iter().copied().filter(|p| p.1 >= 16).collect();
@@ -3345,19 +3374,26 @@ mod decoration_geometry {
         }
     }
 
+    /// What follows the one glyph of [`s2_block_of_one_glyph`].
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum TrailingMark {
+        Nothing,
+        ZeroAdvance,
+    }
+
     /// Two rows (16 px cells) of an `s = 2` block whose one glyph covers the
     /// given characters, with an optional zero-advance mark after it.
     fn s2_block_of_one_glyph(
         flags: FontDecorationFlags,
         characters: &[usize],
-        mark: bool,
+        trailing: TrailingMark,
     ) -> Pixels {
         let sizing = block_sizing(2, None);
         let total: usize = characters.iter().sum();
         let rows = (0..2)
             .map(|dy| {
                 let mut glyphs = vec![(0.0, total)];
-                if mark {
+                if trailing == TrailingMark::ZeroAdvance {
                     glyphs.push((0.0, 0));
                 }
                 let mut run = block_run(flags, sizing, (dy, 4), &glyphs, (0, 0, total));
@@ -3374,16 +3410,93 @@ mod decoration_geometry {
             let (first, second) = s2_block(flags);
             let want: Pixels = first.union(&second).copied().collect();
             assert_eq!(
-                s2_block_of_one_glyph(flags, &[1, 1], false),
+                s2_block_of_one_glyph(flags, &[1, 1], TrailingMark::Nothing),
                 want,
                 "{flags:?}"
             );
             // One wide character is one mark across both its cells, and a
             // mark after it adds none.
-            let wide = s2_block_of_one_glyph(flags, &[2], false);
+            let wide = s2_block_of_one_glyph(flags, &[2], TrailingMark::Nothing);
             assert_ne!(wide, want, "{flags:?}");
-            assert_eq!(s2_block_of_one_glyph(flags, &[2], true), wide, "{flags:?}");
+            assert_eq!(
+                s2_block_of_one_glyph(flags, &[2], TrailingMark::ZeroAdvance),
+                wide,
+                "{flags:?}"
+            );
         }
+    }
+
+    #[test]
+    fn a_blocks_stress_dot_clears_the_overline_of_its_top_row() {
+        let double = ideogram_overline(IdeogramOverline::Double);
+        let cases = [
+            ("53", overline()),
+            ("62", ideogram_overline(IdeogramOverline::Single)),
+            ("63", double),
+        ];
+        for stroke in [1.0, 2.0, 3.0] {
+            let m = Metrics {
+                stroke_size: stroke,
+                ..NORMAL
+            };
+            for (name, over_flags) in cases {
+                let mut both = stressed();
+                both.set_overline(over_flags.overline());
+                both.set_ideogram_overline(over_flags.ideogram_overline());
+                let (over_first, over_second) = s2_block_with(over_flags, m);
+                let (first, second) = s2_block_with(both, m);
+                let what = format!("{name} / stroke {stroke}");
+                let lowest = over_first.iter().map(|p| p.1).max().unwrap_or(0);
+                let dot_top = first
+                    .iter()
+                    .filter(|p| !over_first.contains(p))
+                    .map(|p| p.1)
+                    .min()
+                    .unwrap_or(0);
+                assert!(!over_first.is_empty(), "{what}");
+                assert_eq!(dot_top, lowest + 2, "{what}: one empty row");
+                assert!(first.iter().all(|p| p.1 != lowest + 1), "{what}");
+                // The overline is unchanged and the dot is only on the top row.
+                assert!(over_first.is_subset(&first), "{what}");
+                assert_eq!(second, over_second, "{what}: nothing but the overline");
+            }
+        }
+    }
+
+    /// The bounding box `(width, height)` of the pixels of one dot.
+    fn extent(dot: &Pixels) -> (i32, i32) {
+        let span = |f: fn(&(i32, i32)) -> i32| {
+            dot.iter().map(f).max().unwrap_or(0) - dot.iter().map(f).min().unwrap_or(0) + 1
+        };
+        (span(|p| p.0), span(|p| p.1))
+    }
+
+    #[test]
+    fn a_stress_dot_stays_round_when_the_height_is_limited() {
+        // A stroke of 40 asks for a dot of 80 px; a 16 px cell limits the
+        // height to a quarter, 4 px, and the dot is 4 px wide as well.
+        let m = Metrics {
+            stroke_size: 40.0,
+            ..NORMAL
+        };
+        let dot = pixels(&stress_quads(&[1], m));
+        let (w, h) = extent(&dot);
+        assert_eq!((w, h), (4, 4));
+        let (x0, y0) = (
+            dot.iter().map(|p| p.0).min().unwrap_or(0),
+            dot.iter().map(|p| p.1).min().unwrap_or(0),
+        );
+        assert!(!dot.contains(&(x0, y0)), "a disc, not a square");
+        // Over a wide character the dot is still round, and centred.
+        let wide = pixels(&stress_quads(&[2], m));
+        assert_eq!(extent(&wide), (4, 4));
+        assert_eq!(wide.iter().map(|p| p.0).min(), Some(6));
+
+        // In an `s = 2` block the limit is the block's quarter, 8 px.
+        let (first, second) = s2_block_with(stressed(), m);
+        assert!(second.is_empty());
+        let left: Pixels = first.iter().copied().filter(|p| p.0 < 16).collect();
+        assert_eq!(extent(&left), (8, 8));
     }
 
     #[test]

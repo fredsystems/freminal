@@ -6,7 +6,7 @@ summary = "Draws an ellipse around each following character."
 codes = "52"
 concepts = ["sgr-decorations"]
 description = '''
-Each character gets its own ellipse inscribed in the cells it occupies; a double-width character gets a wide ellipse. The ring uses the foreground color. SGR 51 replaces it (the two share one state, the last one wins); SGR 54 and SGR 0 clear it. Inside a text-sizing block taller than one row each character gets one ellipse at the block's size, spanning its rows.
+Each character gets its own ellipse inscribed in the cells it occupies; a double-width character gets a wide ellipse. The ring uses the foreground color. SGR 51 replaces it (the two share one state, the last one wins); SGR 54 and SGR 0 clear it. Inside a text-sizing block taller than one row each character gets one ellipse at the block's size, spanning its rows. A ligature (one glyph the font draws for several characters) still gets one ellipse per character.
 '''
 internal_notes = '''
 `Framing::Encircled`. Drawn by `push_ellipse` (per-pixel-row spans merged into quads, mirrored in whole pixels) in `renderer/decorations.rs`. Multi-row blocks draw one ellipse per character at the block's size. Reported by DECRQSS as 52.
