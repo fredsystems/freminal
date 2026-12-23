@@ -39,8 +39,8 @@ use std::process::{Command, Stdio};
 
 use super::sync_to_disk;
 use super::test_shells::{
-    BASH_STATE_RESET, HostStartup, TestShell, collapse_redraws, isolate_shell_env, osc133_payloads,
-    quote, reported_pid,
+    BASH_NO_LINE_EDITING, BASH_STATE_RESET, HostStartup, TestShell, collapse_redraws,
+    isolate_shell_env, osc133_payloads, quote, reported_pid,
 };
 
 /// Temporary directory holding a fake home, the synced scripts, the fake system
@@ -129,13 +129,23 @@ impl Fixture {
         // The shared isolation removes `ENV`, so it comes first.
         self.common_env(&mut command);
         command
-            .args(["--posix", "--login", "-i"])
+            .args(["--posix", "--login", BASH_NO_LINE_EDITING, "-i"])
             .env("ENV", script)
             .env("__FREMINAL_BASH_RESTORE_ENV", "1");
         match saved_env {
             Some(value) => command.env("__FREMINAL_BASH_ENV", value),
             None => command.env_remove("__FREMINAL_BASH_ENV"),
         };
+        command
+    }
+
+    /// A login launch whose environment exports `BASHOPTS`, as freminal passes
+    /// it: the value itself, and a copy in the sentinel the script reads.
+    fn login_command_with_bashopts(&self, bashopts: &str) -> Command {
+        let mut command = self.login_command(None);
+        command
+            .env("BASHOPTS", bashopts)
+            .env("__FREMINAL_BASH_OPTS", bashopts);
         command
     }
 
@@ -159,6 +169,7 @@ impl Fixture {
         command
             .arg("--rcfile")
             .arg(&rcfile)
+            .arg(BASH_NO_LINE_EDITING)
             .arg("-i")
             .env_remove("__FREMINAL_BASH_ENV")
             .env_remove("__FREMINAL_BASH_RESTORE_ENV");
@@ -171,6 +182,8 @@ impl Fixture {
             .env("HOME", &self.home)
             .env("LC_ALL", "C")
             .env("TERM_PROGRAM", "freminal")
+            .env_remove("BASHOPTS")
+            .env_remove("__FREMINAL_BASH_OPTS")
             .env_remove("HISTFILE")
             .env_remove("MAILCHECK")
             .env_remove("PROMPT_COMMAND")
@@ -212,13 +225,35 @@ fn run(mut command: Command, input: &str) -> String {
     String::from_utf8_lossy(&bytes).into_owned()
 }
 
-/// The text after `tag` up to the end of its line.
+/// The text after the last `tag` up to the end of its line.
+///
+/// A tag must reach the output only as the shell prints it: the commands the
+/// tests type are built so that their own text never contains the tag (see
+/// [`print_tagged`]), because a shell that echoes its input would otherwise
+/// satisfy the check without running the command.
 fn tagged<'a>(output: &'a str, tag: &str) -> &'a str {
     let rest = output
-        .split_once(tag)
+        .rsplit_once(tag)
         .unwrap_or_else(|| panic!("no {tag} in {output:?}"))
         .1;
     rest.lines().next().unwrap_or_default()
+}
+
+/// A typed command line that prints `<name>:<value>`, where `value` is a
+/// shell word.  The name's first character is passed as a separate `printf`
+/// argument, so `<name>:` exists only in the output, never in the typed text.
+fn print_tagged(name: &str, value: &str) -> String {
+    let (head, tail) = name.split_at(1);
+    format!("printf '{head}%s{tail}:%s\\n' '' {value}\n")
+}
+
+/// A typed command line that prints `<name>:on` or `<name>:off` for the
+/// `shopt` option `option`, built like [`print_tagged`].
+fn print_option_state(name: &str, option: &str) -> String {
+    format!(
+        "if shopt -q {option}; then __state=on; else __state=off; fi\n{}",
+        print_tagged(name, "\"$__state\"")
+    )
 }
 
 /// One typed `false` gives the normal marker sequence with one aid, the shell's.
@@ -511,13 +546,18 @@ fn login_restores_or_unsets_env_and_drops_both_sentinels() {
         (None, ""),
         (Some(""), "set:"),
     ];
-    let input = "printf 'T1:%s\\n' \"${ENV+set:}${ENV}\"\n\
-                 bash -c 'printf \"T2:%s\\n\" \"${ENV+set:}${ENV}\"'\n\
-                 printf 'T3:%s\\n' \"${__FREMINAL_BASH_ENV+set}${__FREMINAL_BASH_RESTORE_ENV+set}\"\n\
-                 bash -c 'printf \"T4:%s\\n\" \"${__FREMINAL_BASH_ENV+set}${__FREMINAL_BASH_RESTORE_ENV+set}\"'\n";
+    let input = format!(
+        "{}bash -c 'printf \"T%s2:%s\\n\" \"\" \"${{ENV+set:}}${{ENV}}\"'\n{}\
+         bash -c 'printf \"T%s4:%s\\n\" \"\" \"${{__FREMINAL_BASH_ENV+set}}${{__FREMINAL_BASH_RESTORE_ENV+set}}\"'\n",
+        print_tagged("T1", "\"${ENV+set:}${ENV}\""),
+        print_tagged(
+            "T3",
+            "\"${__FREMINAL_BASH_ENV+set}${__FREMINAL_BASH_RESTORE_ENV+set}\""
+        ),
+    );
     for (saved, seen) in cases {
         let fixture = Fixture::new();
-        let output = run(fixture.login_command(saved), input);
+        let output = run(fixture.login_command(saved), &input);
         assert_eq!(tagged(&output, "T1:"), seen, "saved {saved:?}: {output:?}");
         assert_eq!(
             tagged(&output, "T2:"),
@@ -556,10 +596,12 @@ fn nested_posix_shells_do_not_run_the_integration_again() {
     let fixture = Fixture::new();
     let output = run(
         fixture.login_command(None),
-        "printf 'echo NESTED_SH\\n' | sh -i\n\
-         printf 'echo NESTED_BASH\\n' | bash --posix -i\n",
+        // The nested shell computes the sentinel (`$((1+1))` is 2), so
+        // `NESTED_2SH` is in the output only if that shell ran its line.
+        "printf 'echo NESTED_$((1+1))SH\\n' | sh -i\n\
+         printf 'echo NESTED_$((1+1))BASH\\n' | bash --posix --noediting -i\n",
     );
-    for nested in ["NESTED_SH", "NESTED_BASH"] {
+    for nested in ["NESTED_2SH", "NESTED_2BASH"] {
         assert!(
             output.contains(nested),
             "the nested shell did not run: {output:?}"
@@ -580,21 +622,50 @@ fn nested_posix_shells_do_not_run_the_integration_again() {
     }
 }
 
+/// The major and minor version of the bash under test, from its own
+/// `BASH_VERSINFO` ((0, 0) when it cannot be read).
+fn bash_version() -> (u32, u32) {
+    let mut probe = Command::new(TestShell::Bash.program());
+    probe.args([
+        "-c",
+        r#"printf '%s %s' "${BASH_VERSINFO[0]}" "${BASH_VERSINFO[1]}""#,
+    ]);
+    isolate_shell_env(&mut probe);
+    let output = probe.output().ok();
+    let text = output
+        .map(|out| String::from_utf8_lossy(&out.stdout).into_owned())
+        .unwrap_or_default();
+    let mut parts = text.split_whitespace().map(str::parse::<u32>);
+    match (parts.next(), parts.next()) {
+        (Some(Ok(major)), Some(Ok(minor))) => (major, minor),
+        _ => (0, 0),
+    }
+}
+
 /// The major version of the bash under test (0 when it cannot be read).
 fn bash_major_version() -> u32 {
-    let mut probe = Command::new(TestShell::Bash.program());
-    probe.args(["-c", r#"printf '%s' "${BASH_VERSINFO[0]}""#]);
-    isolate_shell_env(&mut probe);
-    probe
-        .output()
-        .ok()
-        .and_then(|out| String::from_utf8_lossy(&out.stdout).trim().parse().ok())
-        .unwrap_or(0)
+    bash_version().0
+}
+
+/// Whether the bash under test has the `inherit_errexit` option (bash 4.4 and
+/// later); when it does not, prints a skip message and returns `false`.
+fn bash_has_inherit_errexit() -> bool {
+    if bash_version() >= (4, 4) {
+        true
+    } else {
+        eprintln!("SKIP: bash older than 4.4 has no inherit_errexit");
+        false
+    }
 }
 
 /// The shell prints `HISTFILE` and `MAILCHECK` after startup.
-const PRINT_HISTORY_AND_MAIL: &str =
-    "printf 'HF:%s\\n' \"$HISTFILE\"\nprintf 'MC:%s\\n' \"$MAILCHECK\"\n";
+fn print_history_and_mail() -> String {
+    format!(
+        "{}{}",
+        print_tagged("HF", "\"$HISTFILE\""),
+        print_tagged("MC", "\"$MAILCHECK\"")
+    )
+}
 
 /// Starting in POSIX mode makes bash pick `~/.sh_history` and a mail check of
 /// 600 seconds, and leaving POSIX mode does not undo either.  The login shell
@@ -606,21 +677,91 @@ fn login_has_the_normal_history_file_and_mail_check() {
     }
     let fixture = Fixture::new();
     fixture.home_file(".bash_profile", "");
-    let output = run(fixture.login_command(None), PRINT_HISTORY_AND_MAIL);
+    let output = run(fixture.login_command(None), &print_history_and_mail());
     assert_eq!(
         tagged(&output, "HF:"),
         fixture.home.join(".bash_history").display().to_string(),
         "{output:?}"
     );
     assert_eq!(tagged(&output, "MC:"), "60", "{output:?}");
-    let output = run(
-        fixture.login_command(None),
-        "shopt -q inherit_errexit && echo 'IE:on' || echo 'IE:off'\n",
+}
+
+/// POSIX-mode startup also turns `inherit_errexit` on and `set +o posix` does
+/// not undo it; with no `BASHOPTS` in the environment the login shell has it
+/// off, as a login bash without freminal does.  `shift_verbose` (off in a
+/// normal shell) is off too.
+#[test]
+fn login_without_bashopts_has_inherit_errexit_and_shift_verbose_off() {
+    if !bash_available() || !bash_has_inherit_errexit() {
+        return;
+    }
+    let fixture = Fixture::new();
+    fixture.home_file(".bash_profile", "");
+    let input = format!(
+        "{}{}",
+        print_option_state("IE", "inherit_errexit"),
+        print_option_state("SV", "shift_verbose")
     );
+    let output = run(fixture.login_command(None), &input);
     assert_eq!(
         tagged(&output, "IE:"),
         "off",
         "POSIX-mode startup left inherit_errexit on: {output:?}"
+    );
+    assert_eq!(tagged(&output, "SV:"), "off", "{output:?}");
+}
+
+/// An exported `BASHOPTS` is the user's: its options are on in the login shell
+/// before the startup files run, as in a bash started without freminal (which
+/// reads `BASHOPTS` at startup).  Names this bash does not know are ignored.
+#[test]
+fn login_applies_exported_bashopts_before_the_startup_files() {
+    if !bash_available() {
+        return;
+    }
+    let has_inherit_errexit = bash_version() >= (4, 4);
+    let fixture = Fixture::new();
+    fixture.home_file(
+        ".bash_profile",
+        &print_option_state("SVIN", "shift_verbose"),
+    );
+    let bashopts = if has_inherit_errexit {
+        "inherit_errexit:no_such_option:shift_verbose"
+    } else {
+        "no_such_option:shift_verbose"
+    };
+    let input = format!(
+        "{}{}{}",
+        print_option_state("SV", "shift_verbose"),
+        print_option_state("IE", "inherit_errexit"),
+        // The sentinel is gone from the session and from its children.
+        print_tagged(
+            "SENT",
+            "\"${__FREMINAL_BASH_OPTS+set}$(env | grep -c __FREMINAL_BASH_OPTS)\""
+        ),
+    );
+    let output = run(fixture.login_command_with_bashopts(bashopts), &input);
+    assert_eq!(
+        tagged(&output, "SVIN:"),
+        "on",
+        "a startup file runs before the options are applied: {output:?}"
+    );
+    assert_eq!(tagged(&output, "SV:"), "on", "{output:?}");
+    if has_inherit_errexit {
+        assert_eq!(
+            tagged(&output, "IE:"),
+            "on",
+            "exported inherit_errexit was overridden: {output:?}"
+        );
+    }
+    assert_eq!(
+        tagged(&output, "SENT:"),
+        "0",
+        "the BASHOPTS sentinel is left in the session or exported: {output:?}"
+    );
+    assert!(
+        !output.contains("invalid shell option"),
+        "an unknown option name was not skipped silently: {output:?}"
     );
 }
 
@@ -628,14 +769,14 @@ fn login_has_the_normal_history_file_and_mail_check() {
 /// as it finds it: one the system bashrc turned on stays on.
 #[test]
 fn non_login_leaves_inherit_errexit_as_bash_sets_it() {
-    if !bash_available() {
+    if !bash_available() || !bash_has_inherit_errexit() {
         return;
     }
     let fixture = Fixture::new();
     fixture.home_file(".bashrc", "");
     let output = run(
         fixture.non_login_command(Some("shopt -s inherit_errexit\n")),
-        "shopt -q inherit_errexit && echo 'IE:on' || echo 'IE:off'\n",
+        &print_option_state("IE", "inherit_errexit"),
     );
     assert_eq!(tagged(&output, "IE:"), "on", "{output:?}");
 }
@@ -655,7 +796,7 @@ fn login_keeps_exported_and_startup_file_history_and_mail_values() {
     command
         .env("HISTFILE", sh_history(&fixture))
         .env("MAILCHECK", "600");
-    let output = run(command, PRINT_HISTORY_AND_MAIL);
+    let output = run(command, &print_history_and_mail());
     assert_eq!(
         tagged(&output, "HF:"),
         sh_history(&fixture),
@@ -672,7 +813,7 @@ fn login_keeps_exported_and_startup_file_history_and_mail_values() {
         ".bash_profile",
         "HISTFILE=\"$HOME/.sh_history\"\nMAILCHECK=600",
     );
-    let output = run(fixture.login_command(None), PRINT_HISTORY_AND_MAIL);
+    let output = run(fixture.login_command(None), &print_history_and_mail());
     assert_eq!(
         tagged(&output, "HF:"),
         sh_history(&fixture),
@@ -697,7 +838,7 @@ fn non_login_history_and_mail_values_are_left_alone() {
     fixture.home_file(".bashrc", "");
     let output = run(
         fixture.non_login_command(Some("HISTFILE=\"$HOME/.sh_history\"\nMAILCHECK=600\n")),
-        PRINT_HISTORY_AND_MAIL,
+        &print_history_and_mail(),
     );
     assert_eq!(
         tagged(&output, "HF:"),
@@ -881,7 +1022,7 @@ fn the_recursion_flag_is_unexported_and_gone_after_startup() {
     );
     let output = run(
         fixture.login_command(None),
-        "printf 'AFTER:%s\\n' \"${__freminal_reading_startup+set}\"\n",
+        &print_tagged("AFTER", "\"${__freminal_reading_startup+set}\""),
     );
     assert_eq!(tagged(&output, "IN:"), "set", "{output:?}");
     assert_eq!(tagged(&output, "CHILD:"), "", "{output:?}");

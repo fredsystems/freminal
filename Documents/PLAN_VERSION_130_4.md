@@ -9915,6 +9915,14 @@ after verification, no commit.
   **Done:** one `resolve_shell_program` applies the pane `env` to a copy of the builder with
   `apply_extra_env` and asks `get_shell()` (`ComSpec` on Windows); `TODO(219.C11)` removed;
   two `cfg(windows)` tests (default program gets no injection, explicit bash gets `--rcfile`).
+- **219.10 — PR #713 review fixes, 219.C17–C20.** *Scope:* the bash script, `pty.rs` (the
+  `BASHOPTS` sentinel), `startup_tests.rs`, and docs/changelog where they describe it.
+  **Done:** `__FREMINAL_BASH_OPTS` (login only, from the builder after the pane env) re-applied
+  by the script after the resets, then unset; `inherit_errexit` reset behind a feature test;
+  `--noediting` and run-time tags in the tests, `tagged` reads the last match; `BASH_VERSINFO`
+  skip below 4.4. The CI failure reproduced locally with a readline-enabled bash (nixpkgs'
+  plain `bash` has no readline, which is why the lead's check did not echo); the fixed tests
+  pass under it with and without `--noediting`.
 
 #### 219 — Done
 
@@ -10038,6 +10046,38 @@ after verification, no commit.
   `--rcfile <script>` and no `ENV`. Keep the shell as `args[0]`: pushing a flag as the first
   argument of a default-program builder makes bash unspawnable." *Scheduled:* the maintainer's
   hand-over list (orchestrator).
+- **219.C16 — Invocation table padding (PR #713, thread 5039229749).** *Declined:* the table in
+  "What bash reads" is already aligned; all six rows, header and separator included, are 126
+  ASCII characters, and `cargo xtask lint-markdown` (MD060 enabled) passes.
+- **219.C17 — Test tags and nested-shell sentinels could match echoed input (PR #713, threads
+  5039229761, 5039229801).** **CI failure on `b027b449`** (Test on ubuntu-latest,
+  ubuntu-26.04-arm and macos-latest, and Coverage): on the runners bash 5.3 runs readline on the
+  piped stdin and echoes each typed line, with redraw noise, after the `133;B` marker (readline
+  sets `_rl_echoing_p` when `tcgetattr` fails with `ENOTTY`, `rltty.c` `rl_prep_terminal`), so
+  `tagged` read the command text (`%s\n' "$HISTFILE"`) and four or more startup tests failed.
+  The lead's local run did not echo, so that check did not show the tests were safe. A nested
+  shell that never ran could also have passed on the echoed sentinel. *Fix:* 219.10 starts the
+  test shells with `--noediting` (no test checks readline; the markers come from PS0,
+  `PROMPT_COMMAND` and the DEBUG trap, which run either way) and builds every parsed tag and
+  sentinel at run time, so only command output holds the expanded text. *Verification:* the
+  failure reproduced locally (or an injected echo), then passing; a scratch copy with the
+  nested shell replaced by `true` fails.
+- **219.C18 — The `inherit_errexit` tests fail on bash older than 4.4 (PR #713, thread
+  5039229817).** The macOS `test` job runs `cargo xtask test` outside the dev shell, so the
+  `bash` on `PATH` can be Apple's 3.2. That job failed on `b027b449`, through the echo defect
+  (219.C17); on a 3.2 bash this test would fail on its own as well. *Fix:* 219.10 skips those assertions (`SKIP:`) when the
+  bash's own `BASH_VERSINFO` is below 4.4; other tests stay active.
+- **219.C19 — The `inherit_errexit` reset errors on bash older than 4.4 (PR #713, thread
+  5039229827a).** *Fix:* 219.10 resets it only when the option exists (feature test).
+- **219.C20 — An exported `BASHOPTS` is not honoured by the login launch (PR #713, thread
+  5039229827b).** bash 5.3 runs `posix_initialize(1)` before `initialize_bashopts`, which only
+  turns listed options on; after startup `$BASHOPTS` is the live state. Plain bash with
+  `BASHOPTS=inherit_errexit` exported keeps it on (checked); the 219.6 reset turned it off, and
+  bash's own `set +o posix` also clears an exported `shift_verbose`. This reverses the 219.6
+  lead decision. *Fix:* 219.10: freminal passes the inherited `BASHOPTS` in a login-only
+  sentinel; the script re-applies the options it names after the POSIX-mode resets and unsets
+  the sentinel. *Verification:* a login test with `inherit_errexit:shift_verbose` exported, and
+  unit tests for the sentinel.
 
 ---
 

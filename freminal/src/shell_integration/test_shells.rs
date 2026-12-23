@@ -44,6 +44,15 @@ impl TestShell {
     }
 }
 
+/// The bash option that turns line editing off for the tests' interactive
+/// shells.  The tests feed a shell its input through a pipe and none checks
+/// readline; where bash is built with readline (most distributions), readline
+/// echoes each piped line after the prompt and redraws it, so the typed text
+/// would land in the merged output next to the real output.  The integration's
+/// markers come from PS0, `PROMPT_COMMAND` and the DEBUG trap, which bash runs
+/// with or without line editing.
+pub(super) const BASH_NO_LINE_EDITING: &str = "--noediting";
+
 pub(super) fn quote(arg: &str) -> String {
     format!("'{}'", arg.replace('\'', "'\\''"))
 }

@@ -69,7 +69,8 @@ fi
 #     history file after the $ENV file has run, so the reset below is the file
 #     it loads at startup.
 #   - MAILCHECK is 600 instead of 60.
-#   - `inherit_errexit` is on.
+#   - `inherit_errexit` is on (bash 4.4 and later), and `shift_verbose` is
+#     turned off by `set +o posix` even when the user's environment asked for it.
 # A HISTFILE or MAILCHECK that came from the environment (exported) is the
 # user's own and is kept.  Exported functions whose names are not identifiers
 # cannot be restored from here: bash does not import them in POSIX mode and they
@@ -84,6 +85,16 @@ __freminal_var_is_exported() {
 	esac
 	return 1
 }
+# Succeeds when this bash has the `shopt` option $1.  `shopt -p` prints the
+# option's `shopt -s|-u` line when it exists, whether it is on or off (its
+# status says which, so it cannot be the test), and prints nothing for a name it
+# does not know.
+__freminal_has_shopt() {
+	case "$(shopt -p "$1" 2>/dev/null)" in
+	"shopt -"*) return 0 ;;
+	esac
+	return 1
+}
 if [ -n "${__freminal_posix_launch}" ]; then
 	__freminal_home=~
 	if [ "${HISTFILE-}" = "${__freminal_home}/.sh_history" ] && ! __freminal_var_is_exported HISTFILE; then
@@ -93,11 +104,31 @@ if [ -n "${__freminal_posix_launch}" ]; then
 		MAILCHECK=60
 	fi
 	unset __freminal_home
-	# `inherit_errexit` is the third default POSIX-mode startup turns on.  An
-	# imported BASHOPTS reads back as the live state, so a user's own exported
-	# BASHOPTS asking for it cannot be told apart from the POSIX default and is
-	# overridden (rare; keeping it would need another sentinel from the spawn).
-	shopt -u inherit_errexit
+	# `inherit_errexit` is the third default POSIX-mode startup turns on, and
+	# it exists only in bash 4.4 and later, so it is reset only where the option
+	# is known.  The BASHOPTS the shell was given reads back as the live state
+	# once bash is up, which hides the user's own options from this script;
+	# freminal passes that value in __FREMINAL_BASH_OPTS.  Every option it names
+	# is turned on again, which is what bash does with an exported BASHOPTS at
+	# startup (a name this bash does not know is skipped, silently, as bash
+	# skips it).  The sentinel is removed so no child sees it.
+	if __freminal_has_shopt inherit_errexit; then
+		shopt -u inherit_errexit
+	fi
+	__freminal_opts="${__FREMINAL_BASH_OPTS-}"
+	while [ -n "${__freminal_opts}" ]; do
+		__freminal_opt="${__freminal_opts%%:*}"
+		if [ "${__freminal_opt}" = "${__freminal_opts}" ]; then
+			__freminal_opts=""
+		else
+			__freminal_opts="${__freminal_opts#*:}"
+		fi
+		if [ -n "${__freminal_opt}" ] && __freminal_has_shopt "${__freminal_opt}"; then
+			# Read-only entries such as `login_shell` refuse; that is fine.
+			shopt -s "${__freminal_opt}" 2>/dev/null
+		fi
+	done
+	unset __freminal_opts __freminal_opt __FREMINAL_BASH_OPTS
 	# The login shell's `$0` is `-bash` (bash sets it from the leading dash of
 	# argv[0]), and startup files and the default prompt (`\s`) look at it.
 	# Freminal starts this launch as `bash --posix --login`, so `$0` is the
@@ -107,7 +138,7 @@ if [ -n "${__freminal_posix_launch}" ]; then
 	# would be for `-bash`; the `~` below finds the files either way.
 	BASH_ARGV0="-${0##*/}"
 fi
-unset -f __freminal_var_is_exported
+unset -f __freminal_var_is_exported __freminal_has_shopt
 unset __freminal_posix_launch
 
 # Step 2: read the startup files bash itself would read for this kind of

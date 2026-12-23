@@ -19,8 +19,8 @@ use std::process::Command;
 
 use super::sync_to_disk;
 use super::test_shells::{
-    BASH_STATE_RESET, HostStartup, TestShell, collapse_redraws, isolate_shell_env, osc133_payloads,
-    quote, reported_pid,
+    BASH_NO_LINE_EDITING, BASH_STATE_RESET, HostStartup, TestShell, collapse_redraws,
+    isolate_shell_env, osc133_payloads, quote, reported_pid,
 };
 
 /// A hostile host file for an interactive bash: a nix-darwin `/etc/bashrc`
@@ -182,6 +182,7 @@ fn run_interactive_bash_with_host(
     command
         .arg("--rcfile")
         .arg(&rcfile)
+        .arg(BASH_NO_LINE_EDITING)
         .arg("-i")
         .env("HOME", &home)
         .env("PATH", path)

@@ -985,10 +985,11 @@ fn plan_shell_integration(
 ///   reads only `$ENV`, so the script is the way in; it leaves POSIX mode and
 ///   reads the login files itself.  The user's own `ENV` is kept in
 ///   `__FREMINAL_BASH_ENV` and `__FREMINAL_BASH_RESTORE_ENV=1` tells the
-///   script to put it back.
+///   script to put it back.  An exported `BASHOPTS` is copied to
+///   `__FREMINAL_BASH_OPTS` so the script can re-apply it.
 /// - **Non-login** (an explicit shell; on Windows the only bash there is, since
 ///   the default program is `cmd.exe`): the script is
-///   passed as `--rcfile`.  `ENV` is untouched and both sentinels are removed,
+///   passed as `--rcfile`.  `ENV` is untouched and all sentinels are removed,
 ///   so bash reads its own system bashrc and then the script.
 ///
 /// The returned [`BashInjection`] lets the caller re-assert the bash
@@ -1063,6 +1064,9 @@ fn inject_shell_integration_env(
 const BASH_SAVED_ENV: &str = "__FREMINAL_BASH_ENV";
 /// Env var telling the integration script to restore `ENV` from [`BASH_SAVED_ENV`].
 const BASH_RESTORE_ENV: &str = "__FREMINAL_BASH_RESTORE_ENV";
+/// Env var carrying the `BASHOPTS` the login shell would have started with, for
+/// the integration script to re-apply after POSIX-mode startup.
+const BASH_INHERITED_OPTS: &str = "__FREMINAL_BASH_OPTS";
 
 /// Which kind of bash the integration starts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1105,6 +1109,7 @@ impl BashInjection {
             Self::NonLogin => {
                 cmd.env_remove(BASH_SAVED_ENV);
                 cmd.env_remove(BASH_RESTORE_ENV);
+                cmd.env_remove(BASH_INHERITED_OPTS);
             }
         }
     }
@@ -1133,6 +1138,15 @@ impl BashLogin {
         }
         cmd.env(BASH_RESTORE_ENV, "1");
         cmd.env("ENV", escape_env_path(&self.script));
+        // Starting in POSIX mode makes bash read `BASHOPTS` before the POSIX
+        // defaults are applied and read it back as live state afterwards, so the
+        // script cannot tell the user's options from those defaults.  The value
+        // the child will get (the pane's, after the pane env) travels alongside.
+        let inherited = cmd.get_env("BASHOPTS").map(OsStr::to_os_string);
+        match inherited {
+            Some(value) => cmd.env(BASH_INHERITED_OPTS, value),
+            None => cmd.env_remove(BASH_INHERITED_OPTS),
+        }
     }
 }
 
@@ -3039,6 +3053,84 @@ mod shell_integration_injection_tests {
         injection.apply(&mut cmd, Some(&pane));
         assert_eq!(env_of(&cmd, "__FREMINAL_BASH_ENV"), None);
         assert_eq!(env_of(&cmd, "__FREMINAL_BASH_RESTORE_ENV"), None);
+    }
+
+    /// The login launch carries the `BASHOPTS` the child will get: the
+    /// builder's, replaced by the pane's when the pane sets one, and removed
+    /// (even a stale sentinel) when there is none.
+    #[test]
+    fn bash_login_carries_the_inherited_bashopts() {
+        let login = BashLogin {
+            script: script_path(),
+            user_env: None,
+        };
+
+        let mut cmd = CommandBuilder::new_default_prog();
+        cmd.env("BASHOPTS", "cmdhist:inherit_errexit");
+        cmd.env("__FREMINAL_BASH_OPTS", "stale");
+        login.apply(&mut cmd, None);
+        assert_eq!(
+            env_of(&cmd, "__FREMINAL_BASH_OPTS").as_deref(),
+            Some("cmdhist:inherit_errexit")
+        );
+
+        let pane = HashMap::from([
+            ("BASHOPTS".to_owned(), "shift_verbose".to_owned()),
+            ("__FREMINAL_BASH_OPTS".to_owned(), "evil".to_owned()),
+        ]);
+        apply_extra_env(&mut cmd, &pane);
+        login.apply(&mut cmd, Some(&pane));
+        assert_eq!(
+            env_of(&cmd, "__FREMINAL_BASH_OPTS").as_deref(),
+            Some("shift_verbose"),
+            "the pane's BASHOPTS is the one the child gets"
+        );
+
+        let mut cmd = CommandBuilder::new_default_prog();
+        cmd.env_remove("BASHOPTS");
+        cmd.env("__FREMINAL_BASH_OPTS", "stale");
+        login.apply(&mut cmd, None);
+        assert_eq!(env_of(&cmd, "__FREMINAL_BASH_OPTS"), None);
+
+        // A pane env that sets only the sentinel cannot invent options.
+        let pane = HashMap::from([("__FREMINAL_BASH_OPTS".to_owned(), "evil".to_owned())]);
+        apply_extra_env(&mut cmd, &pane);
+        login.apply(&mut cmd, Some(&pane));
+        assert_eq!(env_of(&cmd, "__FREMINAL_BASH_OPTS"), None);
+    }
+
+    /// The login injection sets the sentinel at spawn from the builder's
+    /// `BASHOPTS`; a non-login launch never carries it, whether a stale value
+    /// was on the builder or the pane env names it.
+    #[cfg(unix)]
+    #[test]
+    fn bash_inherited_bashopts_sentinel_follows_the_launch_kind() {
+        let mut cmd = CommandBuilder::new_default_prog();
+        cmd.env("BASHOPTS", "extglob");
+        assert!(matches!(
+            inject_bash(&mut cmd),
+            Some(BashInjection::Login(_))
+        ));
+        assert_eq!(
+            env_of(&cmd, "__FREMINAL_BASH_OPTS").as_deref(),
+            Some("extglob")
+        );
+
+        let mut cmd = CommandBuilder::new("/usr/bin/bash");
+        cmd.env("BASHOPTS", "extglob");
+        cmd.env("__FREMINAL_BASH_OPTS", "stale");
+        let injection = inject_bash(&mut cmd).expect("bash injection");
+        assert_eq!(env_of(&cmd, "__FREMINAL_BASH_OPTS"), None);
+        let pane = HashMap::from([("__FREMINAL_BASH_OPTS".to_owned(), "evil".to_owned())]);
+        apply_extra_env(&mut cmd, &pane);
+        assert_eq!(
+            env_of(&cmd, "__FREMINAL_BASH_OPTS").as_deref(),
+            Some("evil"),
+            "the pane env does set it before the re-assertion"
+        );
+        injection.apply(&mut cmd, Some(&pane));
+        assert_eq!(env_of(&cmd, "__FREMINAL_BASH_OPTS"), None);
+        assert_eq!(env_of(&cmd, "BASHOPTS").as_deref(), Some("extglob"));
     }
 
     /// Bash expands `$ENV` like the inside of double quotes, so `\`, `$` and a
