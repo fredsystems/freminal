@@ -58,7 +58,7 @@ code as it then exists.
 | A    | Buffer correctness | 207 → 213 → 194 → 142 → 143 → 193 → 220 | Strictly sequential                                |
 | B    | PTY                | 199                                     | Also closes 197.C3 and 102.C42                     |
 | C    | Parser and render  | 196 → 144 → 200                         | 200 waits for Lane A's 194                         |
-| D    | GUI and policy     | 203 → 202 → 201 → 214 → 215 → 180       | 180 last: it rewrites the strip                    |
+| D    | GUI and policy     | 203 → 221 → 202 → 201 → 214 → 215 → 180 | 180 last: it rewrites the strip                    |
 | E    | Shell integration  | 145 → 181 → 219 → 211                   | One editor for the shell scripts                   |
 | F    | Infrastructure     | 217, 218, 208, 209, 210, 216            | 209 before Lane D reaches 202; 208 with maintainer |
 | —    | Maintainer         | 212                                     | macOS run by the maintainer; no lane               |
@@ -106,28 +106,28 @@ Why each lane is ordered as it is:
 
 | #   | Task                                      | Milestone | Scope | Status      | Depends on                         |
 | --- | ----------------------------------------- | --------- | ----- | ----------- | ---------------------------------- |
-| 142 | Unscroll (`CSI Ps + T`)                   | v0.13.4   | M     | In progress | 128                                |
+| 142 | Unscroll (`CSI Ps + T`)                   | v0.13.4   | M     | Complete    | 128                                |
 | 143 | DECCARA / DECSACE                         | v0.13.4   | M     | In progress | 128, 140                           |
 | 144 | Color Control (OSC 21) & Colour Stack     | v0.13.4   | L     | Planned     | 128, 129, 130, 132                 |
 | 145 | Kitty Shell-Integration Compatibility     | v0.13.4   | M     | Complete    | 129; R145.1, R145.2 ruled          |
 | 180 | Tab Groups and Tab Bar Revamp             | v0.13.4   | L     | Stub        | 97                                 |
-| 181 | Shell Prompt After Reset Terminal         | v0.13.4   | S     | Stub        | 170                                |
+| 181 | Shell Prompt After Reset Terminal         | v0.13.4   | S     | Complete    | 170                                |
 | 105 | Kitty Drag & Drop (OSC 72)                | v0.13.4   | XL    | Planned     | 102, 133; windowing DnD capability |
 | 189 | Kitty Keyboard: Lock-State Bits           | v0.13.4   | S     | Stub        | 137; winit lock state              |
 | 199 | Wakeable PTY Reader                       | v0.13.4   | M     | Complete    | 197                                |
 | 200 | SGR Decoration Completion                 | v0.13.4   | L     | Stub        | 104, 140                           |
 | 201 | Program-Status Attention                  | v0.13.4   | M     | Stub        | 76, 186                            |
 | 202 | Kitty File Transmission Consent           | v0.13.4   | M     | Stub        | 133, 146, 148, 187                 |
-| 203 | Triple-Click Line Selection on Wide Words | v0.13.4   | S     | Stub        | 104                                |
+| 203 | Triple-Click Line Selection on Wide Words | v0.13.4   | S     | Complete    | 104                                |
 | 207 | Wide-Glyph Integrity Across Buffer Ops    | v0.13.4   | L     | Complete    | 104, 195                           |
 | 190 | Kitty 1.0 Input Protocols                 | v0.13.4   | L     | Tentative   | kitty 1.0; 128–130, 141            |
 | 191 | Kitty 1.0 Text and Rendering              | v0.13.4   | XL    | Tentative   | kitty 1.0; 104                     |
 | 192 | Kitty 1.0 Small Additions                 | v0.13.4   | M     | Tentative   | kitty 1.0; 105, 135                |
 | 193 | Cluster and Block-Text Reclamation        | v0.13.4   | L     | Stub        | 104                                |
-| 194 | Pending-Wrap Cursor State                 | v0.13.4   | M     | In progress | 104                                |
-| 196 | OSC Parser Bulk Terminator Scan           | v0.13.4   | M     | Stub        | 102                                |
+| 194 | Pending-Wrap Cursor State                 | v0.13.4   | M     | Complete    | 104                                |
+| 196 | OSC Parser Bulk Terminator Scan           | v0.13.4   | M     | Complete    | 102                                |
 | 208 | Nix Binary Cache (Cachix)                 | v0.13.4   | S     | Stub        | None                               |
-| 209 | Website Config Reference (freminal side)  | v0.13.4   | M     | Stub        | 19                                 |
+| 209 | Website Config Reference (freminal side)  | v0.13.4   | M     | Complete    | 19                                 |
 | 210 | FREC Compression                          | v0.13.4   | M     | Stub        | 59                                 |
 | 211 | Click to Move the Cursor at a Prompt      | v0.13.4   | M     | Stub        | 145                                |
 | 212 | macOS Option-as-Alt Check (137.C17)       | v0.13.4   | S     | Stub        | 137, 152; maintainer macOS run     |
@@ -135,10 +135,11 @@ Why each lane is ordered as it is:
 | 214 | OS Dark-Mode Preference as an Enum        | v0.13.4   | S     | Stub        | 52, 183                            |
 | 215 | Keep a Scrolled-Back View Through Output  | v0.13.4   | M     | Stub        | 159, 177; R215.1 ruled             |
 | 216 | Website: Hide a Stale Nightly             | v0.13.4   | S     | Complete    | 19; Lane F, after 208–210          |
-| 217 | Nightly Fuzz Keeps Crash Details          | v0.13.4   | S     | Stub        | 165, 195; Lane F, first            |
+| 217 | Nightly Fuzz Keeps Crash Details          | v0.13.4   | S     | Complete    | 165, 195; Lane F, first            |
 | 218 | Shell Tests Isolated From the Host's /etc | v0.13.4   | S     | Complete    | 145; Lane F, after 217             |
 | 219 | Bash Reads the System Startup Files       | v0.13.4   | M     | Stub        | 218; Lane E, after 181             |
 | 220 | Line-Size Controls With L/R Margins       | v0.13.4   | M     | Stub        | 194; Lane A after 193              |
+| 221 | Triple-Click Selects the Logical Line     | v0.13.4   | M     | Stub        | 203; Lane D, after 203             |
 
 ---
 
@@ -278,6 +279,20 @@ kitty's behaviour, read for behaviour only (clean room):
   `wrap_region`, `ri_region` benchmarks).
 - **R142.4 (orchestrator): (b).** Keeping a scrolled-back view on its content across an
   unscroll is 142.C1, scheduled to Task 215.
+- **R193.5 (orchestrator, from Task 193's fuzzing, 193.C4): (c), follow kitty for unscroll's
+  placements.** kitty's image scroll gets the region and a has-margins flag. With margins, only a
+  placement wholly inside the region moves; a part pushed past the region's edge is clipped and
+  the placement deleted only when nothing is left; a placement straddling the boundary stays on
+  its screen rows (no clip, no delete). With no margins every placement moves, dropped only past
+  the history limit. In row numbers: a straddler's origin is renumbered with the rows below the
+  region. Found: a 1×2 image at the region's bottom row, second row on the status line, was
+  dropped by `CSI 2 + T` (`remap_placements` followed it through its removed first row).
+  **Q193.5a (orchestrator): (b).** The same rule holds for the save splice (a line feed, IND,
+  NEL, autowrap or SU at the bottom of a top-anchored region with margins): straddlers keep their
+  screen rows, and a placement wholly inside the region is clipped at the region top as its rows
+  leave and deleted when nothing is left, as kitty and the rotation this task replaced do.
+  Accepted consequence: scrollback text saved by such a scroll keeps no image. A full-screen
+  scroll (no margins) still carries placements into the scrollback on their text.
 
 ### Cleanup entries
 
@@ -319,7 +334,8 @@ kitty's behaviour, read for behaviour only (clean room):
     translate (or discard) a reply through `reflow_since` on arrival.
   - **Verification:** a GUI test that issues a request, scrolls a top-anchored region, then
     delivers the old reply and checks the match rows.
-  - **Status:** scheduled to Task 215, which reworks how GUI row anchors follow output.
+  - **Status:** fixed in Task 142 after PR #702's review (CodeRabbit), commit `100fac16` (142.12); it was
+    scheduled to Task 215, which no longer owes it.
 
 - **142.C4 — command blocks and placements are not fuzzed through splices.**
   - **Surface:** 142.10 adversarial review (R5) and the oracle work that answered it.
@@ -330,6 +346,63 @@ kitty's behaviour, read for behaviour only (clean room):
   - **Verification:** a scratch-copy break-check of each part of `record_splice_remap` fires.
   - **Status:** scheduled to `FUTURE_PLANS.md` B.45, triggered by the next task that adds
     `multicell_ops` operations (193 and 220 are expected to).
+
+- **142.C5 — a tall block torn at the window top by a plain scroll keeps its scrollback rows.**
+  - **Surface:** R193.5 follow-up check (ii).
+  - **Impact:** kitty deletes a multi-line character that a scroll would tear. freminal erases a
+    torn block only on rows from the window start down (`blank_tall_block` passes
+    `visible_window_start(0)`; scrollback rows are never edited), so a block straddling the
+    window top keeps its scrollback rows as a remnant. Reachable by unscroll's plain-SD fallback
+    with a region whose top is row 0 under partial DECLRMM margins, and by SD/RI generally.
+    Unscroll's splice never leaves one: it erases met blocks whole, decompressing scrollback rows
+    first. The policy is documented in `multicell/mod.rs` (`blank_tall_block`,
+    `erase_blocks_torn_by_scroll`) and `KITTY_PROTOCOL_REFERENCE.md` (text sizing, scrolling).
+  - **Scope of fix:** `erase_blocks_torn_by_scroll` / `blank_tall_block` and their docs.
+  - **Approach:** decide whether scrollback rows of a torn block are erased (as the splice
+    does), then reuse `blank_tall_block_from`.
+  - **Verification:** a test that SD under a block straddling the window top leaves no stub.
+  - **Status:** scheduled to `FUTURE_PLANS.md` B.60 (a decision on main's tear policy; not
+    changed in this task).
+
+- **142.C6 — the unscroll docs promised that images, marks and blocks always follow their text.**
+  - **Surface:** PR #702 review (CodeRabbit, `csi-unscroll.toml`).
+  - **Impact:** the reference text contradicted R193.5 (straddling images keep their screen rows,
+    images wholly inside the region are clipped) and the short-scrollback tail (plain SD, which
+    keeps marks and blocks on their row numbers).
+  - **Scope of fix:** `csi-unscroll.toml`, `KITTY_PROTOCOL_REFERENCE.md`, the user docs and
+    changelog fragment where they repeat it.
+  - **Verification:** `vt check`, `site-data`, `lint-markdown`, `changelog check`.
+  - **Status:** fixed in `100fac16` (142.12).
+
+- **142.C7 — SD moves text under prompt marks and command blocks.**
+  - **Surface:** PR #702 review (CodeRabbit, `unscroll_n`'s short-scrollback tail).
+  - **Impact:** freminal's SD (and RI at the top margin, IL, DL, and LF/IND in a region that does
+    not adjoin the scrollback) rotates rows in place and records no remap, so a mark or block on a
+    moved row keeps its row number and names whatever text rotates under it. Pre-existing on
+    `main`; unscroll's tail (the blank lines past the scrollback) is plain SD and behaves the same.
+    Declined as a tail-only fix: it would make unscroll's blank-line part differ from the
+    identical SD while SD keeps the deficiency.
+  - **Scope of fix:** the rotating scroll paths in `scroll.rs` / `lines.rs`; marks, blocks (and the
+    GUI's anchors through the reflow log).
+  - **Approach:** express a region rotation as splice stages (remove at one edge, insert blanks at
+    the other) and record them, as the save and unscroll splices do; measure the region-scroll
+    benchmarks.
+  - **Verification:** tests that a mark on a rotated row follows its text through SD, RI, IL, DL.
+  - **Status:** scheduled to `FUTURE_PLANS.md` B.65.
+
+- **142.C8 — a dropped stale search corpus can delay search under streaming output.**
+  - **Surface:** 142.12's fix for the stale corpus (PR #702 review).
+  - **Impact:** `step_corpus` drops a corpus reply cut before the pane's applied reflow
+    generation. Output that renumbers rows every batch (a status-line application streaming
+    under a top-anchored region) can overtake each reply, so search refreshes only when the
+    output pauses, rather than showing stale rows. Correct, less fresh (orchestrator: correct
+    beats fresh).
+  - **Scope of fix:** the GUI corpus reply path (`view_state.rs`, `reflow_anchors.rs`).
+  - **Approach:** translate a stale reply's row numbers through `reflow_since(reply.reflow)`
+    (splice-only stages shift rows; a reflow or gap still drops it) instead of dropping it.
+  - **Verification:** a test that streams region scrolls with search open and checks a corpus is
+    accepted and its matches name the right rows during the stream.
+  - **Status:** scheduled to `FUTURE_PLANS.md` B.66.
 
 ### Design after the rulings (orchestrator, 2026-12-22)
 
@@ -681,6 +754,41 @@ numbered:
 - The fuzz decision.
 - Every finding is fixed or numbered `142.C<n>` with a home.
 - Then the full gate list.
+
+#### 142.11 — Placements on splices follow kitty (R193.5, Q193.5a)
+
+**Done (2026-12-23, `609769e1`).** Added after Task 193's fuzzing found 193.C4. Pure removal and
+pure insert splices with rows below the region route placements through
+`remap_placements_by_screen`; a full-screen splice (nothing below the region) leaves them on
+their text, and mixed splices keep `record_splice_remap`. Straddlers (the region's bottom edge
+or the window top) and placements wholly below keep their screen rows; a placement wholly inside
+the region is clipped at the edge its rows leave through (the bottom on unscroll, the top on a
+save) and deleted with its image when nothing is left; placements wholly in the scrollback follow
+their text. 15 tests; the straddle, clip and delete tests fail on the previous code (scratch-copy
+break-check). Check (i): `scroll_placements` (SU, SD, IND, RI within margins) already follows
+kitty, so no cleanup entry. Check (ii): unscroll's splice erases met tall blocks whole, scrollback
+rows included; the plain-SD fallback can leave a scrollback remnant, recorded as 142.C5 (B.60).
+`KITTY_PROTOCOL_REFERENCE.md` states the image rules; the changelog fragments do not mention
+images and needed no change.
+
+#### 142.12 — PR #702 review (CodeRabbit)
+
+**Done (2026-12-23, `100fac16`).** Three findings, each checked against the code:
+
+1. `csi-unscroll.toml` overclaimed (images, marks and blocks always follow text): fixed, with
+   `KITTY_PROTOCOL_REFERENCE.md` qualified the same way (142.C6).
+2. The short-scrollback tail runs plain SD with no remap: verified, and declined as a tail-only
+   change, because freminal's SD keeps marks and blocks on their row numbers everywhere (pre-existing
+   on `main`); the docs now say so, a test pins the tail against a plain SD twin, the fuzz skip's
+   comment states why it stays, and the SD deficiency is 142.C7 (B.65).
+3. A search corpus cut before a renumbering could be accepted (worst for a hidden pane, whose
+   corpus is stepped only when shown). The same exposure existed before this task for resize
+   reflows; splices made it frequent. `SearchCorpus` carries the reflow generation it was cut at
+   and `step_corpus` drops a reply older than the pane's applied generation, keeping the pending
+   request and the throttle so a fresh request follows. Tests with a never-drawn pane across a
+   splice and a resize; the drop tests fail without the filter (scratch-copy break-check). Closes
+   142.C3. Trade-off: under sustained renumbering output, replies can keep being overtaken, so
+   search refreshes when output pauses rather than showing stale rows (142.C8, B.66).
 
 ## Task 143 — DECCARA / DECSACE (v0.13.4; activated 2026-12-22)
 
@@ -1771,8 +1879,10 @@ scripts' new form must be accepted end to end before the scripts emit it. Then 1
   backed out: bash 3.2.57's readline does not treat raw `\001`/`\002` in PS1 as zero-width (a
   pty run with a 40-character line scrolls early), so the raw form needs a version gate whose
   cut-off (where `\[` starts printing literally with `promptvars` off) is between 4.4.18 and
-  5.3.20 and has not been tested. *Scheduled:* Task 181 (Lane E, shell scripts), as a subtask
-  added at its activation: find the cut-off and gate the raw wrap on it.
+  5.3.20 and has not been tested. *Closed as not a bug* (R181.8, 2026-12-22): the cause is a
+  bash built without readline (nixpkgs' plain `bash`, used by the dev shell), not bash 5.3;
+  unpatched 5.3.0, 5.3 with all 20 official patches and `bashInteractive` 5.3p20 decode the
+  brackets. See Task 181.4.
 - **145.C14 — Parent-aid strip tests failed when the shell's pid began with `111`.** *Surface:*
   one unexplained `zsh_strip_removes_old_and_new_wrap_only` failure in the PR #692 fix round.
   `assert_one_current_wrap` asserted that the prompt does not contain `freminal-111` (the
@@ -1865,25 +1975,373 @@ branch: it is activated in its own session, against the code as it then exists.
 
 ---
 
-## Task 181 — Shell prompt after Reset Terminal (stub, v0.13.4)
+## Task 181 — Shell prompt after Reset Terminal (activated 2026-12-22, v0.13.4)
 
-**Goal.** After "Reset Terminal" (Task 170.4), the shell redraws its prompt at once. Added on
-2026-12-13 (maintainer request) from the manual check of Task 170: today the action is a
-plain RIS, so the screen is cleared with the cursor at the top left and the shell does not
-know; the prompt only reappears after the next command finishes. WezTerm's
-`ResetTerminal` behaves the same way.
+**Goal.** After "Reset Terminal" (Task 170.4), the shell's prompt is back on screen at once.
+Added on 2026-12-13 (maintainer request) from the manual check of Task 170: today the action is
+a plain RIS, so the screen is cleared with the cursor at the top left and the shell does not
+know; the prompt only reappears after the next command finishes. WezTerm's `ResetTerminal`
+behaves the same way.
 
 **Sequencing (2026-12-21).** Lane E, after Task 145: its mechanism may be a shell-integration
 hook, and running it after 145 keeps the shell scripts with one editor.
 
-**Scope (decide details at activation).**
+**Stub scope (kept).** Research how kitty and Ghostty bring the prompt back after their reset
+actions, describing behaviour only (clean room). Choose the mechanism; it must not inject input
+the user did not type, and must keep the reset itself a plain RIS in stream order. Tests for
+whatever the PTY or shell-integration side does, and the docs.
 
-- Research how kitty and Ghostty bring the prompt back after their reset actions (for
-  example a window-size notification to the child after the reset, or a shell-integration
-  hook), describing behaviour only (clean room).
-- Choose the mechanism; it must not inject input the user did not type, and must keep the
-  reset itself a plain RIS in stream order.
-- Tests for whatever the PTY or shell-integration side does, and the docs.
+**Added at activation (orchestrator, 2026-12-22).** 145.C13: bash 5.3 with `promptvars` off
+prints the prompt wrap's `\[`/`\]` literally (see 145's cleanup entries). It is a bash script
+change, so it rides with this task's script edits.
+
+### 181 — Activation (2026-12-22)
+
+Branch `task-181/prompt-after-reset` from `main` at `a7fccad7` (Task 145 merged).
+
+#### 181 — What the other terminals do (read 2026-12-22)
+
+- **kitty** (`clear_terminal reset active`, default `ctrl+shift+delete`; documentation, then
+  its window code read for behaviour only, as tie-breaker): the reset clears the screen and
+  scrollback, then restores the pty's termios to the state it had when the child was spawned.
+  Nothing is sent to the child and no signal is raised, so kitty does not bring the prompt
+  back either.
+- **Ghostty** (`reset` action, documentation): "If you do this while in a shell, you may have
+  to press enter after to get a new prompt." No redraw mechanism.
+- **WezTerm** (`ResetTerminal`): as the stub says, the same as freminal today.
+
+So no peer restores the prompt; freminal needs its own mechanism.
+
+#### 181 — Mechanisms tried (2026-12-22, real shells under a pty)
+
+Each shell was started interactively, `abc` typed at its prompt, then the probe run. bash 5.3.20,
+zsh 5.9, fish 4.9.3 from the dev shell; bash 3.2.57 built locally.
+
+| Probe                                         | bash 5.3   | bash 3.2 | zsh       | fish      |
+| --------------------------------------------- | ---------- | -------- | --------- | --------- |
+| Same-size `SIGWINCH` to the foreground group  | nothing    | redraws  | nothing   | nothing   |
+| Real size change (one row or one column less) | nothing    | —        | redraws   | nothing   |
+| Shell hook on `SIGWINCH` (integration-owned)  | deferred † | —        | redraws ‡ | redraws ‡ |
+
+† A bash `trap … WINCH` runs only after the line is submitted, so bash cannot redraw from a
+signal while readline waits. ‡ zsh `TRAPWINCH` with `zle reset-prompt`; fish a
+`--on-signal WINCH` function with `commandline -f repaint`.
+
+A size change is a resize the user did not make (the child redraws for a size the pane does
+not have, and two quick changes can coalesce into none), and no signal reaches bash 5's line
+editor, so **no signal-based mechanism covers the default shell**. Injecting a key (Ctrl-L, or
+a private sequence bound with `bind -x`) is input the user did not type, which the stub rules
+out.
+
+**kitty's termios restore was tested too and must not be copied:** setting the pty back to its
+spawn-time (canonical, echoing) mode while bash, zsh or fish waits at its prompt makes the tty
+echo keys itself and hold them until Enter; the line editor stops working (Tab does not
+complete) until the next prompt. That is exactly the situation this task is about.
+
+#### 181 — The proposed mechanism: freminal puts the prompt back
+
+The terminal already knows where the prompt is when shell integration (freminal's or another
+emitter's OSC 133) has opened a prompt block that has not reached `C`. Reset Terminal then:
+
+1. captures the rows from the open block's prompt-start row through the last row of the
+   cursor's logical line, and the cursor's offset into them, provided the prompt-start row is
+   on the visible screen;
+2. feeds the reset bytes exactly as today (a plain RIS in stream order);
+3. writes the captured rows back at the top of the cleared screen, puts the cursor at the same
+   offset, and re-opens the prompt block with its key and phase, as if its `A` (and `B`) had
+   just arrived there.
+
+Nothing is written to the child and no signal is sent. The shell's line editor positions the
+cursor with relative moves from where it believes the cursor is, and the cursor is at the same
+place relative to the prompt text, so editing continues. With no open prompt block (no shell
+integration, or a program running) the reset is exactly today's.
+
+#### 181 — Premises checked against `main` (`a7fccad7`)
+
+- **Reset Terminal is a plain RIS fed through the parser.** `reset_terminal` in
+  `freminal/src/gui/pty.rs` feeds `RESET_TERMINAL_BYTES` (`CAN CAN ESC < ESC c`) to
+  `TerminalEmulator::handle_incoming_data` on the PTY thread; a held pane is skipped. Holds.
+- **RIS clears the OSC 133 state and the latch.** `TerminalHandler::full_reset` runs the
+  `ResetKind::Hard` table; `full_reset_clears_ftcs_state` pins it, and
+  `docs/shell-integration.md` and `docs/vt/concepts/osc-133-freminal.md` say a full reset (RIS
+  or Reset Terminal) forgets that freminal's integration was seen. Holds; the restore must
+  re-open the block itself.
+- **Prompt phase is visible.** `FtcsState::{InPrompt, InCommand}` and the open block
+  (`CommandBlock::is_open`, Task 145) give the phase and the prompt-start row. Holds.
+- **145.C13 cut-off.** Built and GPG-checked bash 5.0, 5.1 and 5.2 (signatures from the bash
+  maintainer's key in the GNU keyring). With `shopt -u promptvars`, 4.4.18, 5.0, 5.1 and 5.2.0
+  decode `\[`/`\]`; 5.3.20 prints them. `${x@P}` agrees: on 5.3 it keeps `\[` with
+  `promptvars` on or off, on 5.2.0 and earlier it strips it. The raw `\001`/`\002` form was
+  shown zero-width on 4.4.18 and 5.3.20 and not on 3.2.57 in the 145 fix round. bash's
+  `CHANGES` has no entry for the 5.3 change.
+- **Hot paths.** The capture and restore run only on the user's Reset Terminal action; no
+  parser, handler or buffer path that output reaches changes. No callgrind gate (the
+  orchestrator's base `a7fccad7` is not needed); 181.6 confirms the diff stays off those
+  paths.
+
+#### 181 — Rulings (2026-12-22)
+
+- **R181.1 — Q181.1: (a), freminal restores the open prompt's rows itself after Reset Terminal.**
+  Maintainer ruling.
+- **R181.2 — Q181.2: no termios reset.** Orchestrator ruling under the maintainer's delegation,
+  as recommended.
+- **R181.3 — Q181.3: no guessing without an open prompt block.** Orchestrator, as recommended.
+- **R181.4 — Q181.4: from the prompt start through the cursor's wrapped line, only if the
+  prompt start is on screen; cells only, no images.** Orchestrator, as recommended.
+- **R181.5 — Q181.5: re-open the block with the same key and phase, no event.** Orchestrator, as
+  recommended.
+- **R181.6 — Q181.6: modes stay reset; documented.** Orchestrator, as recommended.
+- **R181.7 — Q181.7: gate 145.C13 on `BASH_VERSINFO` 5.3 or later with `promptvars` off, after
+  confirming unpatched 5.3.0 behaves as 5.3.20.** Orchestrator, as recommended.
+- **R181.8 — Q181.8: withdraw 181.4; close 145.C13 as not a bug.** Orchestrator ruling,
+  2026-12-22. The literal `\[`/`\]` comes from a bash built without readline, which is no
+  interactive bash: unpatched 5.3.0, upstream 5.3 with all 20 official patches, and nixpkgs'
+  `bashInteractive` 5.3p20 all decode them. R181.7's gate is therefore not implemented.
+- **R181.9 — rows captured (amends R181.4).** Orchestrator ruling, 2026-12-22, on the 181.6
+  adversarial review's finding that a multi-line command with the cursor moved back to its first
+  line, or fish's completion pager, lost its lower rows (the shells redraw only lines they think
+  changed). Capture from the prompt start through the furthest of: the end of the cursor's
+  wrapped line, the `B` row, and the last non-blank row below the cursor, capped at the screen
+  bottom. While no `C` has been seen, rows below the prompt start were drawn after `A` or were
+  already visible; restoring rows the user could see beats dropping lines the shell will not
+  redraw. The re-opened block's command-start row lies inside the restored rows (asserted by
+  tests, not clamped). The pty premise check is extended to those two cases; a shell that still
+  misbehaves is a stop, not a shell-specific workaround.
+
+#### 181 — Premise check for R181.1 (2026-12-22)
+
+Before implementation: bash 5.3.20, zsh 5.9 and fish 4.9.3 under a real pty, with `pyte`
+modelling the screen. In each run the shell printed some output, a command was partly typed,
+the screen was reset, the prompt rows were written back at the top with the cursor at the same
+offset, editing continued, and the screen was compared with a run that had no reset. Cases:
+editing in the middle of the line (left arrows, insert, Ctrl-A, right arrows), a 100-character
+line wrapped over two rows then deleted back across the wrap, Tab completion, and a two-line
+prompt (bash and zsh). All 11 matched the run without a reset. Negative controls: the cursor
+one column off differed in 5 of 8 cases, and not restoring the rows differed in all 11. The
+harness is `/tmp/opencode/t181/restore_premise.py` (scratch, not in the repo).
+
+**Re-run for R181.9 (2026-12-22).** The first run's `bash` was the dev shell's readline-less
+build, so its bash rows proved nothing about line editing; the re-run uses nixpkgs'
+`bashInteractive` 5.3p20 with zsh 5.9 and fish 4.9.3, and captures per R181.9. Added cases: a
+multi-line `for`/`do`/`done` command with the cursor moved back to its first line before the
+reset, then edited and submitted; and fish with its completion pager open below the prompt, then
+Tab, Tab, Enter, Enter. All 15 cases match the run without a reset at every step. With R181.4's
+rows instead, the multi-line case differs on bash and zsh and the pager case on fish (the lower
+rows stay blank). Harness: `/tmp/opencode/t181/restore_premise2.py` (scratch).
+
+#### 181 — Questions
+
+- **Q181.1 — Mechanism. MAINTAINER.** The stub says "the shell redraws its prompt"; the
+  evidence above shows no shell-side mechanism reaches bash 5 without injecting input.
+  - (a) freminal puts the prompt back (above): every shell with OSC 133, no child interaction.
+  - (b) shell hooks on `SIGWINCH` (zsh, fish) plus nothing for bash 5: partial, and a signal to
+    whatever runs in the foreground.
+  - (c) leave it, document "press Enter" (kitty, Ghostty).
+
+  *Recommendation:* (a). It is the only option that works for bash, it needs no script change
+  and no signal, and it degrades to today's behaviour without shell integration.
+- **Q181.2 — Restore the spawn-time termios as kitty does?** *Recommendation: no* (tested
+  above: it breaks the line editor at a prompt). Not a maintainer choice.
+- **Q181.3 — Without an open prompt block (no integration, or a command running), guess the
+  prompt from the cursor row?** *Recommendation: no.* freminal does not guess what is on screen;
+  the reset stays exactly today's, and the docs say the prompt comes back with shell
+  integration.
+- **Q181.4 — Which rows.** *Recommendation:* from the open block's prompt-start row through the
+  last row of the logical line holding the cursor (wrapped continuation rows included), only if
+  the prompt-start row is on the visible screen; otherwise nothing is restored. Cells are copied
+  as they are (text, colours, wide glyphs, hyperlinks); images and kitty placements are not.
+- **Q181.5 — The block after the restore.** *Recommendation:* re-open it at the restored
+  prompt-start row with the same key and phase (`InPrompt` or `InCommand`), without emitting a
+  prompt event. A `freminal-` key latches the pane as a received `A` would; Reset Terminal still
+  forgets the latch for any other key, which only matters until the shell's next marker. This
+  replays the existing rules rather than changing them (`freminal-shell-integration`'s stop
+  condition on the latch is not reached).
+- **Q181.6 — Modes the shell had set (bracketed paste, focus reporting, the kitty keyboard
+  flags fish pushes).** RIS clears them and the shell sets them again at its next prompt.
+  *Recommendation:* leave that to RIS, and say in the docs that until the next prompt a paste is
+  not bracketed. Restoring modes would make Reset Terminal not a reset.
+- **Q181.7 — 145.C13 gate.** *Recommendation:* the raw `\001`…`\002` wrap when `promptvars` is
+  off and `BASH_VERSINFO` is 5.3 or later; the `\[…\]` form otherwise. A version gate rather than
+  an `@P` probe: the probe tests a related but different behaviour. 181.4 confirms 5.3.0 behaves
+  as 5.3.20.
+
+- **Q181.8 — 181.4 after the C13 finding.** *Recommendation:* withdraw 181.4 and close 145.C13
+  with the finding: no interactive bash with a line editor shows the problem, and a raw
+  `\001`/`\002` wrap in a readline-less bash would print those bytes itself. The version gate
+  of R181.7 would also have been wrong (it keys on 5.3, and the cause is the build).
+  Orchestrator's call, since it changes R181.7.
+
+#### 181 — Subtasks
+
+Order: 181.1 → 181.2 → 181.3 → 181.5 → 181.6 (181.4 withdrawn, R181.8). If Q181.1 is (b) or (c), 181.1–181.3 are withdrawn and
+re-planned, keeping their numbers.
+
+##### 181.1 — Buffer: copy visible rows out and back in
+
+- **Scope:** `freminal-buffer/src/buffer/row_restore.rs` (new module, declared in
+  `freminal-buffer/src/buffer/mod.rs`), its tests in `row_restore_tests.rs`.
+- **What:**
+  - `pub struct CapturedRows` (rows of cells with their wrap flags, owned, no row numbers).
+  - `Buffer::capture_visible_rows(&self, first: usize, last: usize) -> Option<CapturedRows>`
+    (screen rows, inclusive; `None` when out of range).
+  - `Buffer::restore_rows_at_top(&mut self, rows: &CapturedRows)` (writes them at screen rows
+    `0..len`, clipped to the screen height, with the wrap flags; leaves the rest blank).
+  - Width changes are out of scope: a capture is restored on the same buffer straight after
+    RIS, which keeps the width unless DECCOLM restored a different one; then nothing is
+    restored (`restore_rows_at_top` returns `RestoreOutcome::WidthChanged` without writing).
+- **Tests (fail first):** plain text; SGR colours; a wide glyph and its continuation; a wrapped
+  logical line over two rows keeps its wrap flag; a capture taller than the screen is clipped;
+  a width mismatch writes nothing. The Task 207 wide-glyph check passes on every restored row.
+- **Verification:** `cargo xtask test`; workspace clippy `-D warnings`.
+- **Prohibitions:** no change to existing buffer operations; no `bool` parameters
+  (`freminal-state-representation`); `conv2` for conversions.
+- **Stop:** the buffer has no way to write a row's wrap flag without a new invariant (report).
+- **Done** in `67d44f6f`. `full_reset` keeps the cluster table, so re-interning matters only for a
+  restore into another buffer; it is tested that way. A text sizing block cut by the range or the
+  screen height is blanked whole.
+
+##### 181.2 — Handler: capture and re-open the prompt
+
+- **Scope:** `freminal-terminal-emulator/src/terminal_handler/prompt_restore.rs` (new) and its
+  tests; `freminal-terminal-emulator/src/terminal_handler/mod.rs` (module declaration);
+  `TerminalEmulator` pass-throughs in `freminal-terminal-emulator/src/interface.rs` if
+  `freminal` needs them.
+- **What:**
+  - `pub struct PromptRestore { rows: CapturedRows, cursor: (usize, usize), key: MarkerKey,
+    phase: PromptPhase }`, `enum PromptPhase { Prompt, Command }`.
+  - `TerminalHandler::capture_prompt_for_reset(&self) -> Option<PromptRestore>`: `Some` only
+    when the innermost open block is in `InPrompt` or `InCommand`, its prompt-start row is on
+    the visible screen, and the cursor is at or below it; rows per Q181.4.
+  - `TerminalHandler::restore_prompt_after_reset(&mut self, restore: PromptRestore)`: restores
+    the rows (181.1), moves the cursor, re-opens the block per Q181.5 without emitting events.
+- **Tests (fail first):** no integration → `None`; a running command (`C` seen) → `None`; a
+  prompt with typed text → rows, cursor and phase captured; a prompt whose start scrolled off
+  → `None`; after RIS plus restore, a following `C`/`D` with the key closes the re-opened block
+  with its status; a `freminal-` key re-latches, a foreign key does not.
+- **Verification:** `cargo xtask test`; clippy; `nix develop .#fuzz --command cargo xtask
+  fuzz-replay`.
+- **Prohibitions:** no change to `full_reset` or to the OSC 133 marker handling; no new channel.
+- **Stop:** re-opening a block needs a change to `CommandBlockLog`'s invariants (report).
+- **Done** (commit below). The phase comes from the innermost open block, not `FtcsState`
+  (one terminal-wide value with no row); the re-open reuses `mark_prompt_row`,
+  `start_command_block` and `mark_command_start_row`. A pending-wrap cursor comes back on the
+  last column: 181.C1, fixed after Task 194 merged.
+
+##### 181.3 — Reset Terminal uses it
+
+- **Scope:** `freminal/src/gui/pty.rs` (`reset_terminal` and its tests).
+- **What:** `reset_terminal` captures before feeding `RESET_TERMINAL_BYTES` and restores after;
+  a held pane is untouched as today; the doc comment says what is restored and why nothing is
+  written to the child.
+- **Tests (fail first):** a pane with A, B and typed `abc`, then Reset Terminal: row 0 shows the
+  prompt and `abc`, the cursor is after `abc`, every input-reporting mode is at its default (the
+  existing test still passes), and a following `C`, output, `D;0` make one block. With no
+  integration the screen is blank with the cursor at the top left, as today.
+- **Verification:** `cargo xtask test`; clippy; `cargo xtask check-windows`.
+- **Prohibitions:** the reset bytes and their order do not change.
+- **Stop:** the capture or restore needs the GUI thread (it must stay on the PTY thread).
+- **Done** (commit below). `reset_terminal` gains the capture before and the restore after the
+  reset bytes, through two thin `TerminalEmulator` pass-throughs; no other snapshot or damage
+  signal needed setting (the restored rows are marked dirty), and a test builds a snapshot to
+  prove it.
+
+##### 181.4 — bash 5.3: the prompt wrap with `promptvars` off (145.C13) — withdrawn (R181.8)
+
+- **Scope:** `shell-integration/bash/freminal-init.bash`; `freminal/src/shell_integration.rs`
+  (version constant); `freminal/src/shell_integration/marker_tests.rs`.
+- **What:** per Q181.7. When `promptvars` is off and bash is 5.3 or later, the A/B wrap is the
+  raw form (real `\001`, ESC, `]133;<A|B>;aid=freminal-<pid>`, BEL, `\002`); otherwise today's
+  `\[…\]` form. The strip removes both forms for any `freminal-<digits>` aid, so switching
+  `promptvars` between prompts never leaves two wraps. Version marker v6 → v7 in the script and
+  the constant. zsh and fish are exempt (bash-only behaviour).
+- **Tests (fail first):** with `promptvars` off on 5.3, no `\[` or `\]` text from freminal in
+  the output and the markers arrive; off → on → off leaves one wrap; a user prompt's own text is
+  kept; bash 3.2.57, 4.4.18, 5.2 and 5.3 all pass the marker tests.
+- **Manual check:** a pty run on 5.2 and 5.3 with a 40-character typed line: no early scroll.
+  Build bash 5.3.0 (unpatched, GPG-checked) and confirm it behaves as 5.3.20.
+- **Verification:** `cargo xtask test`; clippy; shellcheck; the marker tests under each bash.
+- **Stop:** 5.3.0 differs from 5.3.20, or the raw form is not zero-width on 5.3 (report).
+- **Held (2026-12-22): the stop fired, and the premise is wrong.** Unpatched 5.3.0 decodes
+  `\[`/`\]` with `promptvars` off, and so does upstream 5.3 with all 20 official patches built
+  from source (every patch GPG-checked). The literal brackets come from nixpkgs' plain `bash`
+  5.3p20, which is built **without readline**; nixpkgs' `bashInteractive` 5.3p20 (with
+  readline) decodes them like every other version. So 145.C13 is not a bash 5.3 change: it shows
+  only in a bash with no line editor and `promptvars` off. The dev shell's `bash` is that
+  readline-less build. See Q181.8.
+
+##### 181.5 — Docs and changelog
+
+- **Scope:** `docs/shell-integration.md`; `config_example.toml` (the `reset_terminal` binding
+  comment); `changelog.d/` (one `added`/`changed` fragment for the prompt, one `fixed` for
+  145.C13).
+- **What:** Reset Terminal keeps the prompt and what you typed when shell integration is
+  active; without it, press Enter. Until the next prompt a paste is not bracketed (Q181.6).
+- **Verification:** `cargo xtask lint-markdown`; `cargo xtask changelog check`.
+- **Done** (commit below). One `changed` fragment only (no 145.C13 fragment, R181.8); the
+  latch sentences in `docs/shell-integration.md` and `docs/vt/concepts/osc-133-freminal.md` now
+  say Reset Terminal with freminal's own prompt open keeps the pane latched.
+
+##### 181.6 — Final gates and reviews
+
+- Full gates per the lane brief; a spec-conformance review (RIS stays RIS in stream order;
+  nothing written to the child) and an adversarial review of the branch; every finding fixed
+  or a numbered `181.CN` entry. Fuzz decision (revised in review): the trigger is a user action,
+  but everything the restore copies is shaped by output bytes, so `terminal_state` runs the
+  Reset Terminal sequence (capture, reset bytes, restore) on seeds whose seed byte selects it,
+  with its existing snapshot and command-block checks as the oracle; the new seed
+  `osc133_open_prompt_then_reset_terminal` is shown to reach the restore. The selector (low two
+  bits of the seed byte at 2 or 3) is set by no other committed seed or regression, so existing
+  inputs keep their behaviour. 300 s run: 50,785 executions (cov 29913, ft 139078), no finding.
+
+#### 181 — Cross-lane notes
+
+- `freminal/src/gui/pty.rs` (181.3) is also near Task 199's teardown work (Lane B); expect a
+  textual conflict at most.
+- 181.1 adds a module to `freminal-buffer` while Lane A edits buffer operations; it touches no
+  existing operation.
+- Task 211 (Lane E, next) builds on the same prompt-block lookups as 181.2.
+
+#### 181 — Cleanup entries
+
+- **181.C1 — Pending-wrap cursor after the restore.** *Found:* 181.2 review. A prompt line that
+  exactly fills the row leaves the cursor in the pending-wrap position (one past the last
+  column); the restore puts it on the last column, because the buffer's cursor setters clamp to
+  `width - 1` and nothing outside the buffer can set the pending-wrap state. *Impact:* rare
+  (readline avoids that state at the right edge); the next printed character lands one column
+  early. *Fix:* restore the pending-wrap state with the cursor. *Approach:* capture and restore
+  it through the explicit pending-wrap cursor state Task 194 introduces. *Verification:* a
+  `prompt_restore` test with a line that exactly fills the row. *Scheduled:* Task 181, after
+  `main` (with Task 194's pending-wrap state) is merged into this branch; until then documented
+  on `restore_prompt_after_reset`. (Orchestrator ruling 2026-12-22: 194 merges before 181, so it
+  cannot fix code only this branch has.)
+  **Fixed** (2026-12-22, after `main` with Task 194 was merged in at `366952a0`). In 194's model
+  the cursor stays on the last column with `WrapState::Pending`; the capture now records the
+  wrap state and the restore puts it back after placing the cursor, so the next character wraps
+  as it would have. Tests: a full row (normal and double-width) comes back `Pending` and the next
+  character starts a continuation row; a short line comes back `Settled`. Review note kept, not
+  changed: the auto-wrap mode after the restore is the reset's (on), documented on
+  `restore_prompt_after_reset`.
+- **181.C2 — `capture_visible_rows` sized its copy before checking the range.** *Found:* PR #698
+  review (CodeRabbit). Both vectors were allocated from `last - first + 1` before any row was
+  checked against the screen, so `(0, usize::MAX)` overflowed (a panic in debug, a wrap in
+  release) and `(0, usize::MAX / 2)` asked for a huge allocation before returning `None`.
+  *Impact:* public buffer API only; the handler's capture passes rows that exist on screen.
+  *Fix:* reject `last >= height` with `first > last`, before allocating. *Verification:*
+  `an_oversized_range_captures_nothing_without_allocating` (panicked with overflow before the
+  fix), `a_range_ending_on_the_last_screen_row_still_captures`. **Fixed** (commit below).
+- **181.C3 — `restore_rows_at_top` could tear a text sizing block already on screen.** *Found:*
+  PR #698 review (CodeRabbit). Only the incoming rows' blocks were reconciled, so a block taller
+  than the replaced rows kept its lower rows with no origin ("a block is stored whole or not at
+  all"). *Impact:* public buffer API only: Reset Terminal restores into the single fresh row RIS
+  leaves, and the `terminal_state` fuzz target does the same, so neither reaches it; the
+  `multicell_ops` oracle checks whole blocks but never calls the restore, and
+  `debug_assert_invariants` does not check it. *Fix:* erase every tall block touching the
+  replaced rows first, with the helper ED 2 uses (`erase_blocks_in_screen_rows`). *Verification:*
+  `restoring_over_the_top_of_a_block_erases_the_rest_of_it` (failed before the fix),
+  `a_block_wholly_below_the_restored_rows_is_untouched`,
+  `a_block_wholly_inside_the_restored_rows_is_replaced`. No fuzz change: the paths that can
+  reach the method in production are fuzzed; the API contract is pinned by these tests.
+  **Fixed** (commit below).
 
 ---
 
@@ -3590,7 +4048,7 @@ and "since" version from the start.
 
 ---
 
-## Task 203 — Triple-Click Line Selection on Wide Words (stub, v0.13.4)
+## Task 203 — Triple-Click Line Selection on Wide Words (v0.13.4; activated 2026-12-22)
 
 **Goal.** A triple-click selects the line on a word more than one column wide, as it does on a
 single-column word. Scheduled on 2026-12-20 (maintainer). Depends on Task 104, whose pinning
@@ -3616,6 +4074,286 @@ lands, and the press handler clears an existing selection before it counts click
 
 **Expected merge conflict.** Task 211 (Lane E) also edits `freminal/src/gui/terminal/input.rs`.
 The conflict is in the file, not in the logic; whichever lands second resolves it.
+
+### Task 203 — activation findings (2026-12-22, against `e9b13402`)
+
+- **The cause is confirmed, and it is not about width.** The primary-press arm of
+  `write_input_to_terminal` (`freminal/src/gui/terminal/input.rs`, the `if
+  view_state.selection.has_selection()` block before `register_click`) clears any existing
+  selection, sets `click_count = 0` and `continue`s before the click is counted. The second
+  click's word selection is a real selection (`anchor != end`) whenever the word covers more
+  than one column, so the third press always lands in that branch. Only a one-column word
+  (a single narrow character, or a delimiter) has `anchor == end`; its release collapses it
+  (`finalize_selection_drag`), and the third press then reaches `register_click` and counts 3.
+  So triple-click fails on every word of two or more columns: `hello` as much as `中文`, an
+  emoji, or an OSC 66 block. The stub's "wide words" title is the symptom the Task 104
+  implementer saw first, not the boundary of the bug.
+- **Why the suite never saw it.** The view-state tests `triple_click_sets_line_selection` and
+  `triple_click_release_without_move_keeps_line` (`freminal/src/gui/view_state.rs`) call
+  `register_click` three times and then set the selection by hand. They never run the press
+  handler, so the dismiss branch is outside them. The only test that drives the real handler
+  through three presses is the Task 104 pinning test, which pins the defect.
+- **Tasks 207 and 213 do not touch this path.** Word and line boundaries come from
+  `word_boundaries` / `line_boundaries` over `snap.visible_chars` and `snap.visible_widths`
+  (`view_state.rs`); a wide glyph and an OSC 66 block are one entry with a span, so the
+  boundaries are already width-correct (Task 104's
+  `a_double_click_on_a_block_selects_all_of_it_and_copies` covers the block). Task 194
+  (pending wrap) changes the cursor, not selection; no dependency.
+- **What "line" means today.** `line_boundaries` returns column 0 to the last stored cell of
+  the one visual row clicked; a drag after a triple click snaps each row the same way. The
+  snapshot carries no soft-wrap flag per row, so the GUI cannot see that a row continues.
+- **Reference behaviour (cited from the sources, for the questions below).**
+  - xterm (`button.c`, `EvalSelectUnit` and `ComputeSelect`): the unit cycles through the
+    configured `onNClicks` map, `selectMap[numberOfClicks % maxClicks]`; with the default
+    map (char, word, line) a fourth click is a character click again. `Select_LINE` starts at
+    column 0, extends both ways over soft-wrapped rows (`LineTstWrapped`, `isPrevWrapped`)
+    and trims trailing blanks on the last row (`trimLastLine`).
+  - kitty (`kitty/options/definition.py`, `mouse.c`, `screen.c`): `left triplepress` maps to
+    `mouse_selection line`. After a third press the click queue is emptied, so a fourth
+    press is a fresh single press. A line selection runs from the first to the last
+    non-blank cell, extended over continued (soft-wrapped) rows, into scrollback above and
+    below the viewport (`continue_line_upwards`, `continue_line_downwards`, and their
+    scrollback variants).
+  - Both start a new selection on a single press over an old one; freminal's single press
+    only dismisses (a deliberate existing rule, kept).
+- **A second, pre-existing defect in the same drag arm (203.C1).** The double-click drag looks
+  up word boundaries with the pointer's screen row `y`; the triple-click drag and both press
+  branches use the snapshot row `snap_y`, which adds `window_extra_rows`. With a folded
+  command block in view the two differ, so a word drag snaps to the word on the wrong row.
+- **Performance.** The press handler and the boundary helpers run once per click or per drag
+  motion; no benchmark in `freminal/benches/` reaches them, and `freminal-bench-table` lists
+  none for selection. No before/after capture is needed; recorded here so the review does
+  not re-ask.
+- **Fuzzing.** Mouse clicks are the user's own input, not bytes a program can send; no fuzz
+  target reaches `write_input_to_terminal`, and none is needed for this change.
+
+### Rulings (orchestrator, 2026-12-22)
+
+Sources: xterm `button.c` (`EvalSelectUnit`, `ComputeSelect` / `Select_LINE`); kitty
+`kitty/options/definition.py` (`select_line left triplepress`), `kitty/mouse.c`
+(`multi_click_count`, `add_press`) and `kitty/screen.c` (`screen_selection_range_for_line_`,
+`continue_line_upwards` / `continue_line_downwards` and their scrollback variants).
+
+- **R203.1: (a).** The click is counted first. A press that continues a multi-click sequence
+  replaces the selection with the word or line; a press that starts a new sequence on an
+  existing selection only dismisses it and does not count towards a sequence.
+- **R203.2: (a).** After three the count cycles back to one, so a fourth quick click is a
+  single click and dismisses the line, as in xterm (`selectMap[numberOfClicks % maxClicks]`)
+  and kitty (the click queue is emptied after a third press).
+- **R203.3: (a).** Task 203 keeps the visual row. The soft-wrapped logical line, into
+  scrollback, is Task 221 (stub below, Lane D after 203). Task 203's wrapped-line test is
+  named so that Task 221 reverses it deliberately.
+- **R203.4:** no change in Task 203; the blank-trim rule is decided in Task 221.
+
+### Questions for the maintainer (Task 203)
+
+- **R203.1 — What a press that continues a multi-click sequence does to the selection.**
+  Options: (a) count the click first; a press that continues a sequence (count 2 or 3)
+  replaces the selection with the word or line, and only a press that starts a new sequence
+  dismisses an existing selection; a dismissing press does not seed a sequence (today's
+  behaviour for the click after a dismissal is kept). (b) Leave the dismiss rule and special
+  case "the selection is the word the last click made". Recommendation: (a). It is the
+  approach 104.C33 recorded, it is how xterm and kitty treat the second and third press, and
+  (b) would need the handler to remember which selection it made.
+- **R203.2 — The fourth rapid click.** Options: (a) the count cycles after three, as in xterm
+  and kitty, so a fourth click is a single click again, which in freminal dismisses the line;
+  (b) the count stays at 3 (today's cap in `register_click`), so a fourth click re-selects
+  the line. Recommendation: (a), matching both references; it changes `register_click`'s cap
+  to a cycle.
+- **R203.3 — Does a triple click select the visual row or the whole soft-wrapped line?** xterm
+  and kitty agree: the whole logical line across soft wraps (kitty into scrollback too).
+  freminal selects the one visual row clicked. Options: (a) keep the visual row in Task 203
+  (the stub's scope) and schedule the logical line as a new task; (b) do it here. Doing it
+  here means publishing a per-row soft-wrap flag in `TerminalSnapshot`
+  (`freminal-terminal-emulator`) and carrying it through the drag snapping, which is a
+  snapshot-boundary change and well beyond the stub. Recommendation: (a), with a new task in
+  v0.13.4 Lane D, and Task 203's tests pin the visual-row behaviour on a wrapped line so the
+  later task flips them deliberately.
+- **R203.4 — Blank cells at the line's ends.** xterm starts at column 0 and trims trailing
+  blanks; kitty trims both ends; freminal starts at column 0 and ends at the last stored
+  cell. Recommendation: no change in Task 203 (the copied text is what the extraction makes
+  of the range either way); fold the choice into R203.3's new task, where the line extent is
+  being redefined anyway.
+
+### Execution model (Task 203)
+
+Sequential, one implementer at a time, in this worktree (R203.1–R203.4 ruled). Lane D has
+no other task running. Task 211 (Lane E) edits the same file:
+expect a textual conflict only.
+
+### Subtasks (Task 203)
+
+#### 203.1 — Audit (READ-ONLY)
+
+Done at activation: the findings above.
+
+#### 203.2 — Count the click before dismissing (104.C33)
+
+Done (`bdc7ee53`): the press counts first; the count cycles 3 → 1; 13 handler tests.
+
+Scope: `freminal/src/gui/terminal/input.rs` (the primary-press arm of
+`write_input_to_terminal` and its tests), `freminal/src/gui/view_state.rs` (`register_click`
+and its tests).
+
+What: per R203.1 and R203.2. Call `register_click` before the dismiss
+check; if the count is 1 and a selection exists, clear it, reset `click_count` to 0 and
+`last_click_time` / `last_click_pos` to `None`, and `continue` (the dismissal neither starts
+a selection nor seeds a sequence); otherwise run the existing count 1 / 2 / 3 branches.
+`register_click` cycles 3 → 1 instead of capping. Rename and reverse the Task 104 pinning
+test to `a_third_click_on_a_block_selects_its_line`.
+
+Deliverable: the fix and handler-level tests driven through `write_input_to_terminal`
+(`drive` / `drive_on`), each shown to fail on `e9b13402`:
+
+- triple-click on an ASCII word, a CJK word, a wide emoji, a word with combining marks, and
+  an OSC 66 block (top row and lower row) selects the row (`line_boundaries`), and the
+  release keeps it and publishes one extraction;
+- a triple-click on a row in scrollback (scrolled back, `scroll_offset > 0`) selects that
+  row by its stable row number;
+- a triple-click with a fold's extra rows in the window (`window_extra_rows > 0`) selects
+  the clicked row;
+- a fourth rapid click behaves per R203.2;
+- a click after the timeout on an existing selection still only dismisses it, and the next
+  click starts a fresh single click (not a double);
+- `register_click` unit tests for the cycle.
+
+Verification: `cargo xtask test`; `cargo clippy --workspace --all-targets --all-features --
+-D warnings`; the implementer reports each new test failing before the fix.
+
+Prohibitions: no change to word or line boundary rules, the drag arm, the release path or
+the selection model; no snapshot change.
+
+Stop: report files changed, the before/after test runs and the verification output.
+
+#### 203.3 — A wrapped line pins the visual-row rule (R203.3)
+
+Done (`c1676be1`).
+
+Scope: `freminal/src/gui/terminal/input.rs` tests.
+
+What: a handler-level test on a snapshot whose text runs on across two rows (as a soft wrap
+flattens): a triple-click on either row selects only that row. Named
+`a_triple_click_on_a_wrapped_row_selects_only_that_row`, with a comment that Task 221
+reverses it when the logical line lands.
+
+Verification and prohibitions as 203.2; test-only.
+
+#### 203.4 — The double-click drag uses the snapshot row (203.C1)
+
+Done (`98e684a5`).
+
+Scope: `freminal/src/gui/terminal/input.rs` (the `click_count == 2` branch of the
+`PointerMoved` selection update, and a test).
+
+What: compute `snap_y` as the triple-click branch does and pass it, not `y`, to
+`word_boundaries`. Test: with `window_extra_rows > 0`, a double-click then a drag onto a word
+on another row snaps to that row's word; fails on `e9b13402`.
+
+Verification and prohibitions as 203.2.
+
+#### 203.5 — Changelog fragment
+
+Done: `changelog.d/triple-click-line-selection.toml`.
+
+Scope: `changelog.d/`. A `fixed` fragment: triple-click selects the line on a word of more
+than one character. Verification: `cargo xtask changelog check`.
+
+#### 203.6 — Reviews and full gates
+
+Reviews done 2026-12-22 (findings and dispositions under "Review findings (Task 203)"); the
+fixes are 203.7.
+
+A spec/behaviour review and an adversarial review (reviewer sub-agents) over the branch
+diff; every finding fixed or recorded as `203.C<n>`. Gates: `cargo xtask test`, clippy, fmt,
+machete, `cargo deny check`, `check-windows`, `check-macos`, `check-docs`, `lint-markdown`,
+`changelog check`, `vt check`, `nix build .#freminal`.
+
+#### 203.7 — Review fixes
+
+Done (`8341d8e2`).
+
+Scope: `freminal/src/gui/terminal/input.rs`, `freminal/src/gui/view_state.rs`,
+`changelog.d/triple-click-line-selection.toml`. What: a single-click drag that keeps a
+selection ends the click sequence (`finalize_selection_drag`), so a quick click near the
+drag's start dismisses it as before; word and line presses set the shape to linear (203.C2);
+accurate cycle documentation; one click per drive in the multi-click tests; real-fold tests;
+the handler re-implementations in `view_state.rs` replaced by handler-level tests (203.C3);
+the changelog says "wider than one cell". Each new behaviour test failed with its fix
+reverted.
+
+#### 203.8 — A wobble is still a click
+
+Done (`610ad747`). A verification review of `8341d8e2` (V) found that ending the sequence after any
+kept single-click drag lost a double click whose first press wobbled across a cell edge (a
+regression from `e9b13402`). The sequence now ends only when the drag's end left the
+double-click radius; the block-shape tests drive an Alt wobble through the handler; the
+reference claims name xterm's `EvalSelectUnit` and kitty's `add_press`.
+
+#### 203.9 — A word or line drag keeps the clicked unit whole (203.C4)
+
+Done (`0de33de4`).
+
+From the PR #697 review. Scope: `freminal/src/gui/view_state.rs` (`SelectionUnit`, the
+`SelectionState::unit` field), `freminal/src/gui/terminal/input.rs` (press branches, the drag
+arm, tests), `freminal/src/gui/panes/reflow_anchors.rs` (the unit is translated with the
+selection). A double or triple click records the word or line it selected; a drag sets both
+endpoints so that unit stays whole on whichever side the pointer is, as xterm
+(`ComputeSelect`) and kitty (the selection's `initial_extent`) do.
+
+### Review findings (Task 203)
+
+Spec/behaviour review (S) and adversarial review (A), 2026-12-22, over `e9b13402..1b2015e0`:
+
+- **A-R1 / S-R3 — a quick click after a short drag replaced it with a word.** Fixed in 203.7:
+  a kept single-click drag ends the sequence (xterm counts from the release and would select
+  the word; freminal keeps its own dismiss rule here, as on `e9b13402`).
+- **A-R2 / S-R4 — Block shape carried into word and line selections.** Fixed in 203.7 (203.C2).
+- **A-R3 — other actions between clicks do not break a sequence.** Accepted as xterm does;
+  documented in the press handler (203.7).
+- **A-R4 — sequences in one drive relied on the wall clock.** Fixed in 203.7.
+- **A-R5 / S-R9 — the fourth-click test fails on `e9b13402` at its fixture.** Accepted: the
+  defect prevents reaching the state; the cycle is pinned by the `register_click` tests.
+- **S-R1 — fifth and sixth quick clicks differ from xterm and kitty.** Within R203.2 (which
+  rules the fourth); the shift by one follows from R203.1's dismissal. Documented on
+  `register_click` (203.7).
+- **S-R2 — stale "capped" doc on `click_count`.** Fixed in 203.7.
+- **S-R5 — view-state tests re-implement the handler.** Fixed in 203.7 (203.C3).
+- **S-R6 — fold tests had no real fold.** Fixed in 203.7.
+- **S-R7 — wrapped-row test checked twice.** Fixed in 203.7.
+- **S-R8 — changelog understated the fix.** Fixed in 203.7.
+- **S-R10 — the dismissal's `click_count = 0` and the drag arm.** Commented in 203.7.
+- **V-R1 — a wobbling first click lost the double click.** Fixed in 203.8 (`610ad747`).
+- **V-R2 — block-shape fixture not reachable through the handler.** Fixed in 203.8: driven
+  through an Alt wobble.
+- **V-R3 — the `click_count = 0` comment and field doc.** Fixed in 203.8.
+- **V-R4 — unsourced reference claims in comments.** Fixed in 203.8.
+- **V-R5 — the fold fixture's row count.** Fixed in 203.8 (32 rows).
+
+### Cleanup entries (Task 203)
+
+- **203.C1 — The double-click drag reads the wrong row with a fold in view.** Surface: Task
+  203 activation. Impact: with a folded command block in the window, dragging after a
+  double-click snaps to a word on another row. Scope: the `click_count == 2` branch of the
+  `PointerMoved` selection update in `input.rs`. Approach: use `snap_y`. Verification: a
+  handler test with `window_extra_rows > 0`. Scheduling: this task, subtask 203.4. Fixed in
+  `98e684a5`.
+- **203.C2 — A block selection's shape survives into a word or line selection.** Surface: both
+  Task 203 reviews. Impact: after an Alt+drag, a double or triple click selected a rectangle.
+  Pre-existing; reachable once the third click is counted. Scope: the count 2 and 3 press
+  branches in `input.rs`. Approach: set the shape to linear there. Verification: two handler
+  tests that fail without it. Scheduling: this task, 203.7; fixed in `8341d8e2`.
+- **203.C3 — View-state tests re-implement the press handler.** Surface: Task 203 spec review.
+  Impact: they set the selection by hand and hid 104.C33. Scope: `view_state.rs` tests.
+  Approach: delete them and the `release_end_col` mirror; add handler-level replacements for
+  word selection, word and line release, and upward word and line drags. Verification: the
+  replacements pass through `write_input_to_terminal`. Scheduling: this task, 203.7; fixed in `8341d8e2`.
+- **203.C4 — A word or line drag drops part of the clicked unit when it goes backwards.**
+  Surface: PR #697 review (CodeRabbit). Impact: double-click `qux` and drag up, and `ux` is
+  not selected; triple-click a row and drag up, and all of that row but its first column is
+  lost. Pre-existing: the drag arm only ever moved the far endpoint, and the deleted
+  view-state test `triple_click_drag_upward_preserves_anchor_line` pinned the same range.
+  xterm and kitty both keep the whole unit. Scope, approach and verification: subtask
+  203.9. Scheduling: this task, 203.9; fixed in `0de33de4`.
 
 ---
 
@@ -4285,7 +5023,7 @@ Three cleanup entries came out of them: 207.C1 goes to Task 194, 207.C2 is fixed
 
 ---
 
-## Task 196 — OSC Parser Bulk Terminator Scan (stub, v0.13.4)
+## Task 196 — OSC Parser Bulk Terminator Scan (v0.13.4; activated 2026-12-22)
 
 **Goal.** Make long OSC payloads cheap to parse. Added on 2026-12-20 from cleanup entry
 102.C35 (from v0.13.3, Task 102, "Transfer benchmark"): the parser does per-byte
@@ -4314,6 +5052,361 @@ needs work is measured after the parser change, not assumed.
   and `bench_parse_kitty_apc_chunks` as a control (kitty graphics is APC, so check at
   activation whether it shares the path). Plain-text and flood benches must not regress past
   the gate.
+
+### Task 196 — activation findings (2026-12-22, against `e9b13402`)
+
+The stub's premise holds. Every OSC body byte goes through the whole per-byte machine:
+
+- **Top-level loop** (`FreminalAnsiParser::push_to_limit`, `freminal-terminal-emulator/src/ansi.rs`):
+  per byte, `seq_trace.push(b)`, the `ParserInner::Osc` arm, `Utf8Tracker::is_c1_st` (which
+  calls `continues` only under S8C1T: `&&` short-circuits under S7C1T), then the
+  `string_utf8` reset check and the mode-change scan over `output[emitted_from..]`.
+- **Sub-parser** (`AnsiOscParser::ansiparser_inner_osc` -> `push`, `ansi_components/osc.rs`):
+  per byte, the finished-state guard, `osc_byte_class`, the stored-ESC check, `params.push`,
+  `is_osc_terminator` over the buffer's tail, and the cap comparison. `push` and
+  `ansiparser_inner_osc` both carry `#[tracing::instrument(level = "trace")]`, so every byte
+  also passes two span call-site checks.
+- **What a run must preserve.** For a byte that is `Body`, not BEL, not ESC, not CAN/SUB, not
+  ignored C0 or DEL, and (under S8C1T) not an 8-bit C1 ST, with no stored ESC before it, the
+  only effects are: the byte appended to `params`; the trace ring advanced by one; under S8C1T
+  the UTF-8 tracker fed. Nothing is emitted. The cap check fires only once
+  `params.len() + dropped` exceeds `limit.max_bytes()`. So a maximal run of such bytes, cut
+  so the length stays within the cap, can be appended in one `extend_from_slice` with the
+  trace advanced by `SequenceTracer::push_slice` (which already exists and is tested
+  byte-equivalent to per-byte pushes).
+- **Caps are crossed one byte at a time already.** `OscLimit::Unclassified` caps at
+  `MAX_OSC_PROGRAM_STATUS_BYTES` (4092); the byte that crosses it runs
+  `overflow_if_over_cap`, which classifies the number and raises the cap. `OscLimit::Pending`
+  has a zero cap, so every byte of an unfinished long number goes through
+  `advance_selector`. A run therefore stops at the current cap and the crossing byte takes
+  the per-byte path; `Pending` never takes a run.
+- **Overflowed sequences** (`AnsiOscParserState::Overflow { total, prev }`) keep only a count
+  and whether the last byte was ESC; a run there is `total += n` and `prev = Other`, when the
+  previous byte was not ESC.
+- **S8C1T.** `0x9C` ends the string unless it continues a well-formed UTF-8 character, which
+  needs the tracker fed with every byte. An ASCII byte is never a continuation and always
+  leaves the tracker empty, so an ASCII-only run under S8C1T is equivalent to feeding it, and
+  leaves the tracker at `NONE`. Under S7C1T the tracker is never fed, and bytes `0x80`–`0xFF`
+  are plain body.
+- **APC and DCS** (`ApcParser`, `DcsParser`) have their own per-byte loops and do not share
+  the OSC path, so `bench_parse_kitty_apc_chunks` is a pure control here. The same technique
+  would apply to them; see Q196.4.
+- **No bulk-OSC parser benchmark exists.** `bench_parse_osc_heavy` is short sequences (OSC 8,
+  133, 2, 7); `bench_file_transfer` reaches the path only through the whole emulator. 196.2
+  adds one first.
+- **Fuzzing today.** `ansi_parser` drives `FreminalAnsiParser::push` over seed-chosen chunks
+  and asserts only no panic; `string_caps` drives the caps (including the OSC overflow path)
+  through a short spec; `terminal_state` reaches it end to end. None can tell a run that
+  differs from the per-byte machine, so the change needs a differential oracle (Q196.3).
+
+### Questions for the maintainer (Task 196)
+
+- **Q196.1 — runs in an overflowed sequence.** The stub names the OSC string state.
+  - *(a)* Take runs in `Params` and in `Overflow`.
+  - *(b)* `Params` only.
+  - **Recommendation: (a).** A hostile multi-megabyte OSC is the case that costs most today,
+    and `Overflow` is the simpler of the two (a count, no buffer).
+- **Q196.2 — what a run may contain.**
+  - *(a)* Under S7C1T: every byte `0x20`–`0x7E` and `0x80`–`0xFF`. Under S8C1T: `0x20`–`0x7E`
+    only; non-ASCII bytes keep the per-byte path so the UTF-8 tracker sees them. C0 (including
+    the ignored ones), DEL, BEL, ESC, CAN and SUB always end a run.
+  - *(b)* Also fold ignored C0 bytes and DEL into the run, dropping them from the copy.
+  - **Recommendation: (a).** Base64, URLs and UTF-8 titles are all inside it; (b) turns one
+    copy into a filter for bytes no real payload carries.
+- **Q196.3 — the differential oracle.** A run must be indistinguishable from the per-byte
+  machine; the only reliable check is to run both.
+  - *(a)* Keep the per-byte path selectable behind the existing `test-utils` feature
+    (`FreminalAnsiParser::with_string_scan(StringScan::PerByte)`; the field and enum exist
+    only under `cfg(any(test, feature = "test-utils"))`, as `dcs_cap` does for tests), and
+    make `ansi_parser` assert that both parsers give identical outputs and end in the same
+    state for every chunking.
+  - *(b)* No switch; compare whole-input against one-byte-per-push feeding.
+  - **Recommendation: (a).** (b) still runs one-byte runs through the new code, so it cannot
+    see a run that is wrong in a way a one-byte run shares, and the parser emits `Data`
+    differently per chunking. The switch adds no production code (the feature is off in every
+    shipped build) and the fuzz crate already enables `test-utils`.
+- **Q196.4 — APC and DCS.** Kitty graphics (APC) and sixel (DCS) pay the same per-byte cost.
+  - *(a)* Out of scope: record 196.C1 for a later task, with numbers from the control bench.
+  - *(b)* Widen this task.
+  - **Recommendation: (a).** The stub is OSC only and the APC/DCS parsers have their own
+    terminator rules (`DCS tmux;` treats `ESC ESC` as data). Schedule it once 196's numbers
+    show the gain.
+- **Q196.5 — base64.** The stub says base64 is measured after the parser change, not assumed.
+  - **Recommendation:** measure it in 196.6 (callgrind share on `chunk_parse/4096` and
+    `send_plain/4MiB`) and record the result. Any decode work becomes a numbered cleanup entry
+    for a later task, not part of 196.
+
+### Rulings (orchestrator, 2026-12-22; Task 196)
+
+- **R196.1:** Q196.1 (a). Runs in `Params` and in `Overflow`: a hostile multi-megabyte OSC is
+  the case that costs most today, and `Overflow` is the simpler of the two.
+- **R196.2:** Q196.2 (a). Base64, URLs and UTF-8 titles are all inside it; folding ignored
+  bytes in would turn one copy into a filter for bytes no real payload carries.
+- **R196.3:** Q196.3 (a). Only running both paths can show a run is indistinguishable from the
+  per-byte machine. The switch must stay out of every shipped build: `cargo machete` and the
+  release build stay clean, checked with `nix build .#freminal`.
+- **R196.4:** Q196.4 (a). APC and DCS are out of scope, recorded as 196.C1 with the
+  control-bench numbers and a home in `FUTURE_PLANS.md` or a named later task.
+- **R196.5:** Q196.5. Base64 decoding is measured only (196.6); any decode work becomes a
+  numbered cleanup entry.
+
+### Execution model (Task 196)
+
+Strictly sequential, one implementer at a time, in `/home/fred/GitHub/freminal-196` on
+`task-196/osc-bulk-terminator-scan`. Each subtask is committed with the suite green before the
+next starts.
+
+**Benchmark base.** `/tmp/opencode/base-e9b1`, an archive of `e9b13402`.
+
+- **Callgrind:** a driver at `/tmp/opencode/irdrv196` with a `base` crate on `base-e9b1` and a
+  `new` crate on this worktree, one mode per workload (the 196.2 corpora, plus `ascii`,
+  `sgr`, `osc_heavy_hyperlinks`, `osc_prompts`, `kitty_apc`). Driver-only, never committed.
+- **Gate:** over +2% Ir on any non-target mode is explained in the Done note; over +5% is a
+  stop for the maintainer. Target modes are reported.
+- **Timed runs:** `bench_parse_osc_bulk` (new), `bench_parse_osc_heavy`,
+  `bench_parse_kitty_apc_chunks` (control), `bench_parse_plain_text`, `bench_parse_sgr_heavy`,
+  `bench_handle_incoming_data`, `bench_flood_pipeline` and `bench_file_transfer`
+  (`send_plain/4MiB`, `send_zlib/4MiB`, `chunk_parse/4096`), interleaved base/HEAD, pinned
+  with `taskset` and `setarch -R`, CPU PSI `some avg10` below 2. Gate 5% on non-target rows.
+
+**Fuzzing decision (provisional, final in 196.5).** `ansi_parser` gets the differential oracle
+(Q196.3) and seeds for long bodies, a run cut by the cap, `Pending` numbers, S8C1T with UTF-8
+and `0x9C`, CAN/SUB and every terminator split across reads. `fuzz-replay` and a 300 s
+`ansi_parser` run; `string_caps` replay covers the caps.
+
+### Subtasks (Task 196)
+
+#### 196.1 — Audit (READ-ONLY)
+
+**Done (2026-12-22, at activation).** See "activation findings" above.
+
+#### 196.2 — Bulk-OSC parser benchmark and base numbers
+
+**Done (2026-12-22).** `bench_parse_osc_bulk` with the six IDs, catalog row added (a seventh, `osc2_utf8_titles_s8c1t`, came with the 196.8 review fixes; it has no base number because it measures the per-byte path both before and after, about 2.7 ms on HEAD). Base Ir
+(callgrind driver, `e9b13402`, measured region only): `osc52_1mib` 233.7 M (about 222 Ir per
+byte), `osc5113_packets` 79.1 M, `osc52_reads_4096` (the bench's `osc52_1mib_reads_4096`) 233.7 M, `osc2_utf8_titles` 88.9 M,
+`osc52_s8c1t` 272.5 M, `osc_oversize_4mib` 759.2 M; controls `osc_hyperlinks` 33.0 M,
+`osc_prompts` 22.2 M, `kitty_apc` 6.9 M, `ascii` 25.3 M, `sgr` 116.5 M; end to end
+(`TerminalState::handle_incoming_data`) `e2e_ascii` 47.5 M, `e2e_osc5113` 79.5 M, `e2e_osc52`
+234.6 M, `e2e_prompts` 31.5 M. HEAD equals base on every mode (0.00%). A first timed run gives
+`osc52_1mib` 7.40 ms (135 MiB/s), `osc5113_packets` 2.51 ms, `osc2_utf8_titles` 3.17 ms,
+`osc52_s8c1t` 8.32 ms, `osc_oversize_4mib` 34.9 ms, `osc52_1mib_reads_4096` 7.41 ms. The bench
+file is copied into the base archive so interleaved timed runs compare the same corpora.
+
+- **Scope:** `freminal-terminal-emulator/benches/buffer_benches.rs`,
+  `.opencode/skills/freminal-bench-table/SKILL.md` (one catalog row); the callgrind driver
+  under `/tmp/opencode/irdrv196` (not committed).
+- **What:** a group `bench_parse_osc_bulk` driving `FreminalAnsiParser::push`, throughput in
+  bytes, IDs:
+  - `osc52_1mib`: one OSC 52 write of 1 MiB of base64, `ESC \`-terminated;
+  - `osc5113_packets`: 64 OSC 5113 data packets of 5464 bytes of base64 each;
+  - `osc52_1mib_reads_4096`: the `osc52_1mib` stream fed in 4096-byte pushes;
+  - `osc2_utf8_titles`: 2000 OSC 2 titles of 200 bytes of UTF-8, BEL-terminated;
+  - `osc52_s8c1t`: `osc52_1mib` under S8C1T (`ESC SP G` first), 8-bit OSC and ST;
+  - `osc_oversize_4mib`: a 4 MiB OSC 2 body (over `MAX_OSC_BYTES`, dropped).
+- **Deliverable:** the group, the catalog row, base Ir and timed numbers recorded in this
+  subtask's Done note.
+- **Verification:** `cargo bench -p freminal-terminal-emulator --bench buffer_benches --no-run`,
+  clippy, `cargo xtask lint-markdown`.
+- **Prohibitions:** no production code.
+
+#### 196.3 — Selectable per-byte reference and the differential test helper
+
+**Done (2026-12-22).** `StringScan` / `with_string_scan` / `same_state_as` under
+`cfg(any(test, feature = "test-utils"))`; 27 differential tests (44 in the module after the 196.8
+review fixes) in `osc_bulk_tests.rs` (each
+run whole, byte by byte and at 1, 2, 3, 7, 64, 4093 and 4096 bytes per read). Deviation:
+`with_string_scan` is a plain `fn`, not `const fn` (struct update over `Self::new()` drops a
+value with a destructor, E0493). Release build and no-feature clippy compile without the
+switch.
+
+- **Scope:** `freminal-terminal-emulator/src/ansi.rs`, a new test module
+  `freminal-terminal-emulator/src/ansi_components/osc_bulk_tests.rs` (declared from
+  `ansi_components/mod.rs` under `#[cfg(test)]`).
+- **What:** `pub enum StringScan { Bulk, PerByte }` and
+  `FreminalAnsiParser::with_string_scan(StringScan) -> Self`, both
+  `#[cfg(any(test, feature = "test-utils"))]`, with a matching field (default `Bulk`). No
+  behaviour yet reads it. A helper `assert_matches_per_byte(input, chunkings)` that feeds the
+  same chunks to a `Bulk` and a `PerByte` parser and asserts equal outputs and equal end
+  state (`inner`, `vt52_mode`, `s8c1t_mode`, the trace bytes). Edge-case tests through the
+  helper: every terminator (BEL, `ESC \`, 8-bit ST, bare ESC), CAN and SUB, ignored C0 and
+  DEL mid-body, a split `ESC` / `\`, bodies at the cap, one over, and crossing the 4092 byte
+  classification point, a long unfinished number (`Pending`), S8C1T with `C5 9C` and a bare
+  `9C`, and an overflowed body ended by each terminator.
+- **Deliverable:** the switch and the tests (they pass trivially before 196.4 and guard it).
+- **Prohibitions:** do not change parsing; do not touch `osc.rs`.
+
+#### 196.4 — Bulk runs in the OSC string state
+
+**Done (2026-12-22).** `AnsiOscParser::body_run_len` / `push_body_run` (`osc.rs`) and
+`FreminalAnsiParser::take_osc_run` (`ansi.rs`); 12 new tests (run boundaries per byte class and
+mode, the cut at the cap, no run after ESC, in `Pending` or after the end, cap dispatch and drop
+through runs for OSC 2, 5113 and 5522, trace redaction length), and the 27 differential tests
+now compare two different paths. Review rounds: a run attempt at the top of every iteration
+cost every state a call per byte (`ascii` +7.2%, `kitty_apc` +8.6%); it moved into the OSC
+arm's `Continue` branch, after the byte that keeps the sequence open. Driving the per-byte
+iterator by hand and computing an absolute index per byte each cost about 3 Ir per byte of
+plain text; the loop is now a `for` over a segment inside an outer `'segments` loop, and the
+absolute position is computed only where a run or a tmux stop needs it. Callgrind against
+`e9b13402` (measured region): `osc52_1mib` −81.7%, `osc5113_packets` −82.2%,
+`osc52_reads_4096` −81.6%, `osc2_utf8_titles` −83.4%, `osc52_s8c1t` −84.3%,
+`osc_oversize_4mib` −94.3%, `osc_hyperlinks` −41.3%, `osc_prompts` −26.2%, `e2e_osc5113`
+−81.8%, `e2e_osc52` −81.4%, `e2e_prompts` −18.5%; non-target `kitty_apc` −4.75%, `ascii`
+−2.18%, `sgr` −1.01%, `e2e_ascii` −1.16% (none over the +2% line).
+
+Timed (interleaved base/HEAD, `taskset -c 10`, `setarch -R`, PSI `some avg10` below 2, median
+of three rounds): `bench_parse_osc_bulk` `osc52_1mib` −92.7%, `osc5113_packets` −84.7%,
+`osc2_utf8_titles` −91.7%, `osc52_s8c1t` −58.8%, `osc_oversize_4mib` −94.8%,
+`osc52_1mib_reads_4096` −66.4%; `bench_parse_osc_heavy` `hyperlinks` −36.8%, `prompts` −28.4%;
+`bench_file_transfer` `send_plain/4MiB` 55.3 -> 18.4 ms (−66.8%), `send_zlib/4MiB` −54.5%,
+`chunk_parse/4096` 45.2 -> 10.9 µs (−75.9%); `bench_parse_kitty_apc_chunks` −4.8%;
+`bench_parse_plain_text` −6.9% to +1.0%; `bench_handle_incoming_data` −4.1% to +2.7%;
+`flood_pipeline` `seq_batch64` −1.4%, `seq_batch1` +0.2% (five rounds). The base rounds of the
+OSC rows were noisy (first-round outliers); every HEAD round is below every base round.
+
+Every timed number above measures the bench build, which has `test-utils` on (the crate's self
+dev-dependency), so its parser carries the `string_scan` field and the `Bulk`/`PerByte` check
+that release builds do not; the callgrind driver builds without it.
+
+**`bench_parse_sgr_heavy` and `bench_parse_sgr_indexed` read +17.7% and +19.3% under
+`setarch -R`, and that is address layout, not the change.** Five alternated rounds were stable
+(base 45 µs, HEAD 53.5 µs), but: callgrind on the bench's exact payload (fresh parser, 4 KiB of
+truecolor SGR, 200 times) is −1.08% Ir; `perf stat` on the release driver gives HEAD about 13%
+fewer cycles than base on that workload; and with ASLR on, both binaries land in both clusters
+(ten quiet alternated rounds: base 46.2–56.7 µs, median about 53.1; HEAD 44.5–55.4 µs, median
+about 51.3; one outlier each over 100 µs). `setarch -R` pins each binary to one layout, so a
+fixed-address comparison measures which cluster each binary's layout falls in.
+
+**Gate status: breached, explanation for the maintainer to accept.** The task's 5% timed gate on
+non-target rows is breached under `setarch -R` for these two rows; it is not waived here. Review
+asked for counters on the bench binary itself, so a second check was run on the regressing
+binaries (base and HEAD bench builds, `--bench '^bench_parse_sgr_heavy'`, `taskset -c 10`, a 6 s
+minus a 2 s `--profile-time` run so only the routine counts, three rounds each, pinned and with
+ASLR on): pinned IPC base 3.82–3.89, HEAD 3.76–3.84; front-end stalls per cycle base
+0.145–0.163, HEAD 0.140–0.144; branch misses per 1,000 instructions base 0.68–0.72, HEAD
+0.73–0.76. With ASLR on the spread swamps the difference (IPC base 3.72–4.08, HEAD 3.49–4.51).
+Callgrind on the same bench binaries, collecting inside `push_to_limit` only: 192,563 Ir per
+call on base and 170,037 on HEAD (−11.7%, 11,812 calls each). HEAD runs fewer instructions at
+an IPC within about 2% of base and no more front-end stalls, so no counter shows a cost from the
+new loop shape; the slower fixed-address time is not reproduced by any count. Accepting this
+explanation is the maintainer's call at review; the PR body says so.
+
+- **Scope:** `freminal-terminal-emulator/src/ansi.rs` (`push_to_limit`'s loop and the `Osc`
+  arm), `freminal-terminal-emulator/src/ansi_components/osc.rs`, the 196.3 test module.
+- **What:**
+  - `AnsiOscParser::body_run_len(&self, bytes: &[u8], s8c1t: S8c1t) -> usize`: zero unless the
+    state is `Params` with `limit != Pending` and no stored trailing ESC, or `Overflow` with
+    `prev == Other`; otherwise the length of the leading run of run bytes (Q196.2 (a)), cut
+    in `Params` to `limit.max_bytes() - (params.len() + dropped)` (saturating).
+  - `AnsiOscParser::push_body_run(&mut self, run: &[u8])`: `params.extend_from_slice` in
+    `Params`; `total += run.len()` in `Overflow` (`prev` stays `Other`).
+  - *(Superseded in review; see the Done note.)* ~~In `push_to_limit`, the loop iterates with an
+    explicit iterator; at the top of an iteration in `ParserInner::Osc` it asks for a run over
+    `incoming[index..]` of two or more bytes.~~ **As built:** in the OSC arm's
+    `ParserOutcome::Continue` branch, after the byte that keeps the sequence open,
+    `FreminalAnsiParser::take_osc_run` asks for a run over the bytes after it; a run of one or
+    more bytes is pushed to the trace with `push_slice`, appended with `push_body_run`,
+    `string_utf8` is set to `NONE` under S8C1T, and the per-byte `for` loop resumes after it
+    through an outer `'segments` loop. Anything else takes the existing per-byte path.
+  - Unit tests: the cut at the cap (a body exactly at each cap dispatched, one byte over
+    dropped, through runs); a run never crosses a terminator; the trace redaction counts the
+    true length; and the 196.3 helper over the same corpus.
+- **Deliverable:** the change, the tests, callgrind and timed numbers against base.
+- **Prohibitions:** no change to what ends, cancels or caps a sequence; no change to APC/DCS.
+
+#### 196.5 — Fuzzing: differential oracle and seeds
+
+**Done (2026-12-22).** The oracle is `freminal_fuzz::ansi_parser::run` (`fuzz/src/ansi_parser.rs`,
+six unit tests, one of them a hand-made mismatch that must fire); `Mismatch` names a push index
+or the end state only, never bytes. Seven seeds: a long OSC 52 with `ESC \`, a long body under
+each terminator at 1-byte chunks, CAN/SUB and ignored bytes mid-body, OSC 7501 at its cap and one
+over, a 4200-digit unfinished number, S8C1T with `C5 9C`, `E0 9C` and 8-bit ST, and an OSC 5113
+over its cap. **Fuzzing decision:** `ansi_parser` reaches every changed line (no capability gate
+applies to the parser); `string_caps` and `terminal_state` replay the caps and the whole
+emulator. 300 s run on HEAD: 126,884 runs, 421 exec/s, `cov` 7150, `ft` 32,802, no finding.
+The old target ran about 1,150 exec/s on the same seeds-only start (30 s on `e9b13402`); the
+oracle runs two parsers, so about half is expected. `fuzz-replay`: every target `ok`, fuzz crate
+188 tests. Nightly minutes unchanged; see 196.C2.
+
+- **Scope:** `fuzz/fuzz_targets/ansi_parser.rs`, `fuzz/seeds/ansi_parser/` (new seeds),
+  `fuzz/README.md` only if it describes the target's oracle.
+- **What:** the target runs a `Bulk` and a `PerByte` parser over the same chunks and asserts
+  equal outputs per push and equal end state; seeds as in the execution model.
+- **Deliverable:** the target, seeds, `fuzz-replay` and a 300 s `ansi_parser` run (exec/s,
+  `cov`, `ft`, findings) recorded in the Done note.
+
+#### 196.6 — Base64 share after the change (measure only)
+
+**Done (2026-12-22).** Callgrind of the file-transfer bench binary on HEAD (`--profile-time 2`):
+`send_plain/4MiB`: `TerminalState::handle_incoming_data` 1,332 M, of which `base64::decode`
+862 M (65%) and the parser outside OSC dispatch about 344 M (26%); `chunk_parse/4096`:
+`handle_incoming_data` 792 M, `base64::decode` 523 M (66%). Base64 is now the main cost of a
+transfer; per R196.5 that is 196.C3, not part of this task.
+
+- **Scope:** none in the repository; the Done note here.
+- **What:** callgrind of `chunk_parse/4096` and `send_plain/4MiB` on HEAD: the share in the OSC
+  path and in `freminal_common::base64::decode`. Record; Q196.5 decides what follows.
+
+#### 196.7 — Changelog fragment and closing gates
+
+**Done (2026-12-22).** Fragment `changelog.d/osc-long-body-parsing.toml` (`performance`, `terminal`). Every gate in the contract passed on `09b8a069` plus the fragment: test, clippy, fmt, machete, deny, check-windows/-macos/-docs, lint-markdown, changelog check, vt check, site-data, `nix build .#freminal`, release build, fuzz-replay.
+
+- **Scope:** `changelog.d/` (one fragment, `freminal-changelog`).
+- **What:** the fragment; then the full gate list (tests, clippy, fmt, machete, deny,
+  `check-windows`, `check-macos`, `check-docs`, `lint-markdown`, `changelog check`,
+  `vt check`, `site-data`, `nix build .#freminal`, `fuzz-replay`). No `docs/vt/` change: what
+  terminates an OSC does not change.
+
+#### 196.8 — Reviews
+
+**Review round 1 (2026-12-22).** Spec-conformance review: no deviation; nits R1 (debug assertion) and R2 (tmux path not compared) fixed. Adversarial review: nothing blocking; fixed: changelog wording (the OSC 52 figure for 4096-byte reads, iTerm2 images), tmux `consumed` differential tests, the 196.4 contract text, the SGR gate recorded as breached with bench-binary counters, exhaustive `same_state_as`, the debug assertion, Cargo.toml comments, the test-utils note, test counts, the catalog row, a UTF-8-under-S8C1T bench ID and test, the callgrind mode name and B.42's source.
+
+**Final review (2026-12-22).** Nothing blocking. Fixed: a test that the bulk path is taken and
+the per-byte reference takes no run (it fails under either mutation); the fuzz oracle's chunk
+scale now comes from bit 0 of the seed, so some inputs push up to 64 KiB and reach long runs and
+the cap cut (30 s: cov 7157, ft 33,146, 471 exec/s, no finding); 196.C2 carried into Task 217's
+section; the cleanup block moved after 196.8; the catalog row spells every ID; the 196.2, 196.3
+and 196.4 notes corrected. The full gate list was re-run on the final commit (below). Status
+`Pending merge` is left to the orchestrator.
+
+A spec-conformance review (ECMA-48 and xterm OSC termination: BEL, ST, `ESC \`, CAN/SUB, 8-bit
+ST) and an adversarial review of the whole branch, both by reviewer sub-agents. Each finding is
+fixed or recorded as `196.C<n>` with a home.
+
+### Cleanup entries (Task 196)
+
+- **196.C1 — APC and DCS bodies still go through the per-byte machine.**
+  - **Surface:** activation (Q196.4); control bench `bench_parse_kitty_apc_chunks`.
+  - **Impact:** kitty graphics (APC) and sixel/DCS bodies cost about 105 instructions per byte
+    (callgrind 6.6 M for 65,904 bytes of APC chunks; about 318 µs per run, about 200 MiB/s),
+    against about 40 for an OSC body after 196.4.
+  - **Scope of fix:** `apc.rs`, `dcs.rs`, `ansi.rs`, and the `StringScan` reference.
+  - **Approach:** 196.4's technique per string parser; DCS keeps `DCS tmux;`'s `ESC ESC` rule.
+  - **Verification:** differential tests, the `ansi_parser` oracle extended to APC/DCS, the APC
+    and sixel benches.
+  - **Scheduling:** `FUTURE_PLANS.md` B.41 (R196.4: out of scope here).
+- **196.C2 — `ansi_parser` nightly minutes now that it has an oracle.**
+  - **Surface:** 196.5. `fuzz/nightly-plan.txt` gives `ansi_parser` one minute under the comment
+    "Plateaued: no new coverage over seven nightly runs".
+  - **Impact:** the comment is no longer true of the target (it now asserts the differential
+    oracle and runs at about 420 exec/s against about 1,150), and one minute is about 25,000
+    executions.
+  - **Scope of fix:** the `ansi_parser` line and its comment in `fuzz/nightly-plan.txt`.
+  - **Approach:** after a few nightly runs with the oracle, read its coverage growth and give it
+    the minutes that plateau needs, taken from a plateaued target; rewrite the comment.
+  - **Verification:** `cargo xtask fuzz-list` / the nightly plan check passes; the next nightly
+    run shows the new minutes.
+  - **Scheduling:** Task 217 (Nightly Fuzz Keeps Crash Details, Lane F), which already edits the
+    nightly fuzz job; it needs nightly data this branch does not have. **Fixed in 217.6.**
+- **196.C3 — Base64 decoding is now the main cost of a file transfer.**
+  - **Surface:** 196.6.
+  - **Impact:** `base64::decode` is 65–66% of `handle_incoming_data` in `send_plain/4MiB` and
+    `chunk_parse/4096`.
+  - **Scope of fix:** `freminal-common/src/base64.rs`.
+  - **Approach:** profile `decode_symbols`, then decode four symbols at a time into a pre-sized
+    buffer with the same errors and padding rules.
+  - **Verification:** the base64 tests and fuzz target; `bench_file_transfer`.
+  - **Scheduling:** `FUTURE_PLANS.md` B.42 (R196.5: measured only in this task).
 
 ---
 
@@ -4358,7 +5451,7 @@ Decomposed at activation, in the session with the maintainer.
 
 ---
 
-## Task 209 — Website Configuration Reference, freminal Side (stub, v0.13.4)
+## Task 209 — Website Configuration Reference, freminal Side (v0.13.4)
 
 **Goal.** The website's configuration reference tells a user, for every option, where to set
 it in the Settings window, what the Home Manager and NixOS modules call it, and in which version
@@ -4377,8 +5470,8 @@ values (`freminal-site-data`).
 - The Settings window location of each option (tab and group), or that it has none.
 - The Home Manager and NixOS module equivalents of each option (`nix/home-manager-module.nix`,
   `nix/nixos-module.nix`).
-- A "since" version: the first nightly that carried a pre-release option, and the release for
-  one that has shipped.
+- A "since" version: the release that first carried the option. An option that has not shipped
+  yet declares the upcoming release, and the site shows it as unreleased (R209.3).
 - The `freminal-config-options` and `freminal-site-data` skills updated so a new option carries
   the new data from the start.
 
@@ -4386,7 +5479,8 @@ values (`freminal-site-data`).
 
 - Rendering the reference is website-repository work, outside this repository's scope.
 - Exported types stay separate from internal ones, and internal fields are never exported
-  (`freminal-site-data`); new fields bump the bundle's schema version.
+  (`freminal-site-data`). The new fields bump the bundle's schema version to 2, because the
+  website validates the bundle strictly and rejects any key it does not know (R209.1).
 
 **Open questions (decide at activation).**
 
@@ -4396,7 +5490,347 @@ values (`freminal-site-data`).
   the Settings UI code.
 - How the "since" version is derived (changelog fragments, git history, or a declared field).
 
-Decomposed at activation.
+### Activation (2026-12-22)
+
+Branch `task-209/website-config-reference`, cut from `main` at `e9b13402`.
+
+**Reconciliation against the code.**
+
+- `config.json` exports 84 options in 24 sections (`keybindings` has none of its own). Every
+  option comes from `Config`'s JSON schema; `version` and `managed_by` are left out
+  (`NOT_SECTIONS` in `xtask/src/site_data/config.rs`).
+- **Settings window.** `freminal/src/gui/settings.rs` has 14 tabs (`SettingsTab`). Grouping
+  inside a tab is ad hoc. Font, Cursor, Theme, Shell, Scrollback, Logging, Bell and Keybindings
+  have no headings. UI and Tabs use separators and plain labels. Shell Integration,
+  Notifications, Security and Startup use `ui.heading` or titled `ui.group`s. Several tabs show
+  more than one section: UI shows `ui`, `chrome`, `selection` and `shader`; Security shows
+  `security`, `paste_guard` and `close_guard`. One option, `bell.on_command_finished`, appears
+  on two tabs. Three options have no control: `theme.name`, `logging.write_to_file` and
+  `onboarding.first_run_complete`, all deprecated.
+- **Home Manager.** `nix/home-manager-module.nix` is hand-written. Every option is
+  `programs.freminal.settings.<section>.<key>`, declared as an `mkOption` and passed through an
+  `inherit (s.<section>) …;` list. The exception is keybindings, a single `attrsOf str` at
+  `programs.freminal.settings.keybindings`. Every option is mirrored except
+  `logging.write_to_file`, which is deprecated.
+- **NixOS module.** `nix/nixos-module.nix` installs the terminfo entry and carries no settings,
+  so no option has a NixOS equivalent.
+- **"Since".** Release jobs check out a shallow clone, so the export cannot read git history.
+  Nightlies are tagged `nightly-YYYYMMDD` only after the commit merges, so a pull request cannot
+  name the first nightly that carries its option.
+- **Contradiction.** The durable decision above says new fields bump the schema version. The
+  `freminal-site-data` skill says adding a field is not breaking. R209.1 settled it: the version
+  bumps, and the skill's wording is 209.C1.
+
+**Ruled (orchestrator, 2026-12-22).**
+
+- **R209.1.** The shape below is accepted, and `schema_version` goes to **2**. The website's
+  schemas are `z.strictObject` and its sync accepts only `schema_version` 1, so an added field
+  breaks that consumer. The website lands first, accepting versions 1 and 2, and freminal's bump
+  follows. The skill's "adding a field is not breaking" wording is 209.C1.
+- **R209.2: (b).** `freminal-common` gains no egui or GUI dependency; only plain enums and
+  labels move. A test fails when a non-deprecated option has no table entry; an option with
+  no control is marked so deliberately.
+- **R209.3: (a).** A declared release version, backfilled from the tags. A new option declares
+  the workspace version without its pre-release suffix.
+- **R209.4: (a).** The module stays hand-written. The export parses its `inherit` lists and
+  fails on any shape it does not know. A test fails when a non-deprecated option is missing
+  from the module.
+
+**Rulings as they were put (options and recommendation).**
+
+- **R209.1 — Schema shape and version.** Recommended: per option, add three fields:
+  - `settings`: a list of `{tab, group}`, empty when the option has no control. It is a list
+    because one option appears on two tabs. `group` is `null` when the control sits under no
+    heading.
+  - `home_manager`: the option path as a string, or `null`.
+  - `since`: a release version such as `0.9.0`.
+
+  Per section, add `home_manager` (for `keybindings`, the only way to state its path). Add no
+  NixOS field, because no option has one. Recommended: **no schema-version bump**, because the
+  change only adds fields (the skill's rule). Correct the durable decision's wording. If the
+  website's Zod schemas reject unknown keys (`.strict()`), bump to 2 and land the website first.
+- **R209.2 — Where the Settings location is declared.** Options:
+  - (a) Next to each field in `config.rs`, as a schemars extension. Tab names are free strings
+    there, so they can drift from the UI.
+  - (b) A data table in a new `freminal-common` module, together with the `SettingsTab` and
+    group-heading types the GUI then uses for its labels. Tab and heading names cannot drift.
+    A key moved between tabs still has to be updated by hand.
+  - (c) Derived by parsing `settings.rs`. Rejected: the UI is imperative egui code.
+
+  Recommended: (b), exporting tab and group only, not the widget label.
+- **R209.3 — How "since" is derived.** Options:
+  - (a) A declared release version per option, backfilled once from the release tags. A new
+    option declares the workspace version without its pre-release suffix. The site shows an
+    option whose version is not yet in `changelog.json`'s released list as unreleased, in
+    nightlies.
+  - (b) Git history at export time. Rejected: release jobs use shallow clones, and renames
+    defeat it.
+  - (c) Changelog fragments. Rejected: they do not reliably name keys, and history before
+    v0.13.2 has no fragments.
+
+  Recommended: (a). A first-nightly identifier cannot be declared before the merge. If the site
+  wants one, it can derive it from its own synced history.
+- **R209.4 — Home Manager.** Options:
+  - (a) Keep the module hand-written. The export derives each option's path by strictly parsing
+    the module's `inherit (s.<section>)` lists, and fails on any shape it does not know. A test
+    fails when a non-deprecated option is missing from the module.
+  - (b) Declare the path in the R209.2 table. Redundant and able to drift.
+  - (c) Generate the module from the schema. That is `FUTURE_PLANS.md` B.34 and too large here.
+
+  Recommended: (a).
+
+**Subtasks.** These are written against the recommended rulings, and none starts until R209.1
+to R209.4 are ruled.
+
+- **209.1 — Audit: the first release of each option (READ-ONLY).**
+  - Scope: release tags `v0.1.0` to `v0.13.3` (`git show <tag>:<path>` of the config source,
+    which lived in other files before), plus `changelog/*.toml`.
+  - Deliverable: a `section.key` → first-release table for all 84 options, written to this
+    section. Each row notes the evidence: the tag and the file.
+  - Prohibitions: no edits other than this section; no commits by the auditor.
+  - Stop condition: the table covers every exported option, and ambiguous rows (renames) are
+    flagged.
+  - **Done (2026-12-22).** Every config type lived in `freminal-common/src/config.rs` at every
+    tag. No current key was renamed or moved. `notifications.routing_info` became
+    `routing_osc_text` in 0.12.0; only the current spelling is exported.
+  - There are no v0.11.0 or v0.11.1 tags, so `notifications.osc_99` is 0.11.2 (v0.10.2 lacks
+    it).
+  - `ConfigPartial` carries each section from that section's first release on (checked at
+    v0.7.0 to v0.13.2).
+  - First releases, as `section.key`:
+
+    - **0.1.0:** `font.family`, `font.size`, `font.ligatures`, `cursor.shape`, `cursor.blink`, `theme.name`, `shell.path`, `logging.write_to_file`, `logging.level`, `scrollback.limit`.
+    - **0.1.1:** `ui.hide_menu_bar`.
+    - **0.2.0:** `ui.background_opacity`.
+    - **0.3.0:** `cursor.trail`, `cursor.trail_duration_ms`, `tabs.show_single_tab`, `tabs.position`, `bell.mode`, `security.allow_clipboard_read`.
+    - **0.4.0:** `theme.dark_name`, `theme.light_name`, `theme.mode`, `security.password_indicator`.
+    - **0.5.0:** `ui.background_image`, `ui.background_image_mode`, `ui.background_image_opacity`, `shader.path`, `shader.hot_reload`.
+    - **0.7.0:** `startup.layout`, `startup.restore_last_session`.
+    - **0.8.0:** `ui.auto_detect_urls`, `onboarding.first_run_complete`.
+    - **0.9.0:** `tabs.confirm_broadcast`, `tabs.focus_follows_mouse`, all of `tab_title`, `paste_guard`, `close_guard` and `command_blocks`, `bell.on_command_finished`, `shell_integration.set_term_program`, and the `notifications`
+      options listed below.
+    - **0.10.0:** `chrome.profile`.
+    - **0.11.2:** `notifications.osc_99`.
+    - **0.12.0:** `font.line_height`, `progress.enabled`, `notifications.show_resize_overlay`, and `notifications.routing_*` for `osc_text`, `osc99`,
+      `clipboard_copy`, `clipboard_remote`, `layout`, `recording`, `paste_blocked` and
+      `config_reload`.
+    - **0.13.0:** `cursor.unfocused_style`, `shell.term`, `security.allow_clipboard_write`, `security.allow_kitty_file_transfer`, `security.allow_window_ops`, `shell_integration.sudo_preserve_terminfo`, `notifications.osc99_filters`.
+    - **0.13.1:** `keyboard.macos_option_as_alt`.
+    - **0.13.2:** `shell_integration.reset_input_modes_on_command_end`, `selection.primary_on_select`, `selection.middle_click_paste`.
+    - **0.13.3:** `security.kitty_clipboard_read`, `security.kitty_file_transfer`, `security.kitty_file_transfer_password`.
+
+    The 0.9.0 `notifications` options are `enabled`, `osc_9`, `osc_777`, `on_command_finished`,
+    `command_finished_threshold_secs`, `routing_error`, `routing_command_finished` and
+    `command_finished_template`.
+- **209.2 — `freminal-common` reference data and the GUI's use of it (IMPLEMENTATION).**
+  - Scope: a new `freminal-common/src/config_reference.rs` and its `lib.rs` export,
+    `freminal/src/gui/settings.rs` (tab and heading labels only).
+  - Contract:
+    - Move `SettingsTab` (variants, `ALL`, `label`) into the new module, with a `SettingsGroup`
+      enum for every heading the window uses today.
+    - Add one `OptionReference { key, settings: &[SettingsLocation], since }` per exported
+      option, keyed by dotted `section.key`, with the 209.1 versions.
+    - The GUI renders tab labels and headings from these types, with no behaviour change.
+    - Tests: keys are unique, every `since` parses as a version, and every group belongs to
+      its tab.
+  - Prohibitions: no other GUI change; no new `bool`s (`freminal-state-representation`).
+  - Stop condition: `cargo xtask test` and clippy are green.
+  - **Done (2026-12-22).** `SettingsControl::NotShown` is the deliberate mark for no control.
+    Every row was checked against `settings.rs`. Review fixes: the rows name their release in
+    full, and a count-only test was dropped in favour of 209.3's schema check.
+- **209.3 — Export the new fields (IMPLEMENTATION).**
+  - Scope: `xtask/src/site_data/{config.rs,output.rs,mod.rs}` and, if needed, a new
+    `xtask/src/site_data/home_manager.rs`.
+  - Contract:
+    - New `Serialize`-only output types for `settings`, `home_manager` and `since` per option,
+      and `home_manager` per section, filled field by field from the reference data.
+    - A strict Home Manager parser.
+    - `SCHEMA_VERSION` raised to 2 (R209.1).
+  - Tests, against the real data:
+    - Every exported option has exactly one reference row, and no row names a missing option.
+    - Every non-deprecated option has a Home Manager path.
+    - Every `since` is a released changelog version or the workspace version's release core.
+    - An unknown module shape fails.
+    - The output is deterministic.
+    - No internal field reaches `config.json` (no source paths, no Rust identifiers).
+  - Stop condition: tests, clippy and `site-data --out target/sd` are green.
+  - **Done (2026-12-22).**
+    - The module is read with `include_str!`, so bundle tests that build from temporary roots
+      need no `nix/` directory.
+    - The export fails on an option with no row, on a row with no option, and on a module key
+      the configuration does not have.
+    - The `since` check runs as a test against the real changelog, not at export time, because
+      temporary roots have no changelog.
+    - The scope grew by test-only struct literals in `published.rs`.
+- **209.4 — Durable documents (IMPLEMENTATION, docs only).**
+  - Scope: the Task 19 section of `DESIGN_DECISIONS.md`.
+  - Contract: record where the reference data lives, and why the schema version moved to 2.
+  - Skills are maintainer-owned (orchestrator, with the 2026-12-22 rulings). So the skill
+    updates this task's goal names are 209.C2, written as proposed text rather than edited
+    here.
+  - Stop condition: `cargo xtask lint-markdown` is green.
+  - **Done (2026-12-22).** The Task 19 section of `DESIGN_DECISIONS.md` gains the reference-data
+    paragraph.
+
+**Changelog.** No freminal behaviour changes, so the PR takes `no-changelog` (ruled).
+
+**Reviews (2026-12-22).** Two reviews ran: a correctness review (C) and an adversarial review
+(A). Neither found a blocking defect. Each finding and its disposition:
+
+- **A1 — Pin the release counts.** A new option copied with an old `since` passed every check.
+  - Fixed: a test pins how many options each past release introduced.
+- **A2, A3 and C9 — Wrong Settings locations or a leak could pass the tests.**
+  - A2: a new literal heading, or a moved control, published a wrong location silently.
+  - A3: the leak test could not catch Debug-formatted values.
+  - C9: the leak test's `.rs` and `::` patterns were fragile.
+  - Fixed:
+    - A test fails on a literal heading in `settings.rs`.
+    - A structural test requires every tab, group, Home Manager path and `since` value to
+      take its known form.
+    - The leak patterns are precise.
+    - A moved control still needs its row updated by hand. R209.2 accepted that, and 209.C2's
+      proposed skill text says so.
+- **A4 and C7 — Merge order.** The website must accept schema version 2 before this merges.
+  - Fixed: `DESIGN_DECISIONS.md` now states the order as a rule.
+  - The merge order itself is the orchestrator's.
+- **A5 — Nested-table keys.** Three checks contradicted each other on `section.a.b` keys.
+  - Fixed: the key test allows nested keys. The parser rejects `inherit (s.a.b)` loudly, and
+    its doc says nested tables need parser work.
+- **A6 — Home Manager wiring.** A section's `inherit` list was not tied to what the module
+  writes.
+  - Fixed: each binding must be written into the result.
+- **A7 and C2 — Comments the parser misread.** `/* */` comments, and `#` inside strings.
+  - Fixed: one scanner reads comments and strings together.
+- **A8 and C5 — Unused public API.**
+  - Fixed: `option_reference` was removed.
+  - `SettingsGroup::ALL` is now used by the structural test.
+- **A9 — Contradiction in `DESIGN_DECISIONS.md`.**
+  - Fixed: the schema version is bumped on any shape change.
+- **A10 — Nothing forced a schema-version bump.**
+  - Fixed: a test pins each file's shape to `SCHEMA_VERSION`.
+- **A11 — `since` was checked only in tests.**
+  - Fixed: the export now rejects a `since` later than the workspace version.
+  - The changelog-membership check stays a test, because test roots have no changelog and CI
+    gates `main`.
+- **C1 — The branch conflicts with `main` in `MASTER_PLAN.md`.** The Completion Tracking rows
+  for 213 and 194 changed on `main` after the cut.
+  - The orchestrator resolves it at merge, keeping both sides. A task lead never merges.
+- **C3 — An `inherit` with no keys was accepted.**
+  - Fixed: it is now an error.
+- **C4 — Shapes the parser let through.** `with s;`, a bare `s`, `s . x`, and `cfg.settings`
+  outside its binding.
+  - Fixed: each is an error, and `DESIGN_DECISIONS.md` no longer overstates the parser.
+- **C6 — A wrong citation in the plan.**
+  - Fixed.
+- **C8 — The skill is stale.**
+  - Already 209.C1 and 209.C2, which carry the proposed text.
+
+**Third review (2026-12-22), of the fix commit `9b1f83da`.** Every item above was confirmed
+fixed, except A2, A6, A7, A10 and A11, which had gaps. The gaps were these, all fixed:
+
+- **R1 (blocking).** The shape file was derived from today's data, so the first fragment
+  carrying issues or PRs would have failed it.
+  - The declared shape now comes from the output types, and a separate test checks the
+    bundle's data against it.
+- **R2.** The shape file could be edited in place without bumping the schema version.
+  - Each published shape file is now frozen by a pinned digest.
+- **R3.** A field that became nullable, or a key missing from some items, could slip
+  through.
+  - Covered by deriving the shape from the types.
+- **R4.** A `${…}` inside a string could hide uses of the settings attrset.
+  - It is now an error.
+- **R5.** Ways round `cfg.settings` were not caught.
+  - They are rejected.
+- **R6.** The scanner's module doc described the old behaviour.
+  - Updated.
+- **R7.** The wiring check matched text that is not the result.
+  - It is anchored, and must lie inside the result.
+- **R8.** The heading check missed raw strings, longer method chains, `ui.strong`,
+  `CollapsingHeader` and `.heading()`.
+  - All covered.
+- **R9, R12 and R13.** Scanner tests that could not fail, and Nix escape and name edge cases.
+  - Fixed, with tests that fail without the fixes.
+- **R10.** A version bump alone failed the pinned counts.
+  - Only released versions are counted. The release step is 209.C3.
+- **R11.** Nothing tested that the export runs the `since` check.
+  - Now tested.
+- **R14 to R17.** Nits: the test-module split marker, a duplicated helper, a regex comment,
+  and regexes rebuilt in loops.
+  - Fixed.
+
+**Cleanup entries.**
+
+- **209.C1 — Skill wording on schema-version bumps.**
+  - Found at activation (R209.1).
+  - Impact: `freminal-site-data` says adding a field or file is not breaking, so needs no
+    `SCHEMA_VERSION` bump. The website validates with `z.strictObject` and accepts only the
+    versions it knows, so any added key breaks its build.
+  - Scope: the skill's "Adding a new exported kind" step 5 and its "When to stop and ask"
+    section.
+  - Approach: the skill should say that any shape change bumps the version, and that the
+    website lands first, accepting both versions.
+  - Verification: the maintainer reviews the skill edit.
+  - Status: skills are maintainer-owned. The orchestrator brings this to the maintainer, and
+    the edit is not made in this task.
+- **209.C2 — Skills do not yet name the reference data.**
+  - Found at activation: the task's goal includes updating the skills, which R209.1 says are
+    maintainer-owned.
+  - Impact: until the skills change, an agent adding an option learns the reference row only
+    from the failing test.
+  - Scope:
+    - `freminal-config-options`: a checklist step to add an `OptionReference` row with its
+      Settings location and `since`, and to keep the Home Manager `inherit` list. Also a note
+      that moving a control to another tab or heading updates its row.
+    - `freminal-site-data`: the new `config.json` fields in the table, and schema version 2.
+  - Approach: the task's final report gives the proposed text.
+  - Verification: the maintainer reviews it.
+  - Status: the orchestrator takes it to the maintainer with 209.C1.
+- **209.C3 — A release adds its option count to the pinned table.**
+  - Found by the third review (R10).
+  - Impact: the test pinning how many options each release introduced counts only released
+    versions. When a release is cut, its options start counting, and the test fails until the
+    new count is added.
+  - Scope: the `freminal-release` skill's release procedure.
+  - Approach: add a step next to the changelog fold: add the release's row count to the
+    pinned table in `xtask/src/site_data/config.rs`. The test's failure message already says
+    so.
+  - Verification: the maintainer reviews the skill edit.
+  - Status: skills are maintainer-owned. The orchestrator takes it to the maintainer with
+    209.C1 and 209.C2.
+- **209.C4 — CRLF checkouts break three tests on Windows.**
+  - Found by PR #701's `Test windows-latest`.
+  - Impact: the repository's `* text=auto` checks text out with CRLF on Windows. That breaks
+    three tests:
+    - The frozen shape file no longer equals the derived shape.
+    - Its digest no longer matches.
+    - The Settings heading test's `include_str!` of `settings.rs` no longer contains its LF
+      split marker, so it sees the marker 0 times instead of once.
+  - Fix:
+    - `.gitattributes` forces LF on `xtask/src/site_data/shape_v*.txt` and
+      `nix/home-manager-module.nix`, in the existing style.
+    - The shape tests, the Home Manager reading and the heading test also normalise `\r\n`
+      before comparing, hashing or splitting.
+    - Tests run each of them on CRLF text.
+  - Status: fixed (commit below).
+- **209.C5 — A binding name could match inside a longer name.**
+  - Found by the PR #701 review.
+  - Impact: `other-fontSection = { inherit (s.font) size; }` was recorded under
+    `fontSection`, which gave a false `font.size` path.
+  - Fix: a binding is recognised only as a whole statement at the start of a line. Anything
+    else using the settings attrset fails loudly. Regression tests cover the inherit and the
+    direct forms.
+  - Status: fixed (commit below).
+- **209.C6 — Wiring was read from the whole module, not from `result`.**
+  - Found by the PR #701 review.
+  - Impact: an assignment outside the result, such as `unused = { font = x; }`, counted as
+    written.
+  - Fix: writes are read only from the `result` expression. Its accepted grammar is a top
+    attrset plus `// lib.optionalAttrs (…) { … }` terms, with `<section> = <binding>;` entries
+    directly inside them, and anything else is an error.
+  - A stricter grammar that fails loudly was chosen over widening the matcher. The module is
+    hand-written in one regular shape, and a matcher that accepts more is how false paths were
+    published.
+  - Status: fixed (commit below).
 
 ---
 
@@ -5158,8 +6592,7 @@ resize.
 - Interaction with Task 211 and mouse reporting (a scrolled-back view with mouse reporting on).
 - 142.C1: an unscroll (`CSI Ps + T`) and a save from a top-anchored region renumber rows and
   move the window start; the anchored view follows them through the same `ReflowRemap`.
-- 142.C3: a search corpus reply requested before a reflow or splice arrives with the old row
-  numbers; tag requests with their reflow generation and translate the reply on arrival.
+- 142.C3: fixed in Task 142 (PR #702 review); no longer owed here.
 
 **Verification.** Tests that a scrolled-back view stays on the same logical row through output,
 through eviction, and through a width-changing resize followed by output; a manual check in a
@@ -5212,7 +6645,7 @@ section and no nightly link; with `nightly-20261222` both are present.
 
 ---
 
-## Task 217 — Nightly Fuzz Keeps Crash Details (stub, v0.13.4)
+## Task 217 — Nightly Fuzz Keeps Crash Details (v0.13.4; activated 2026-12-22)
 
 **Goal.** Every crash the nightly fuzz run finds arrives with its panic message and backtrace.
 Added on 2026-12-22 (maintainer). Lane F, first.
@@ -5251,7 +6684,271 @@ logs and the replay of new findings.
 locally, produces an issue body containing the panic message and a backtrace. A finding whose
 replay does not crash is reported as not reproducing.
 
-Decomposed at activation.
+### Activation (2026-12-22, against `e9b13402`)
+
+**What fork mode does with a worker's output.** libFuzzer (`libfuzzer-sys` 0.4.13,
+`FuzzerFork.cpp`) starts each job as `<argv[0]> <flags> <job corpus> ><TMPDIR>/…/<job>.log 2>&1`
+through `popen`. With `-ignore_crashes=1` the parent copies only the job log's lines that
+contain `ERROR:` or `runtime error:` into its own output, then deletes the log (the job's
+destructor), and removes its whole temporary directory at exit. A Rust panic's message and
+backtrace contain neither string, so they are lost; that is the bare `deadly signal` line of
+issue #690. The parent also deletes logs of jobs that ended cleanly, and nothing in libFuzzer
+can be told to keep them.
+
+**Other facts the design rests on.**
+
+- No `RUST_BACKTRACE` is set anywhere (`xtask`, the workflow), so even a kept log or a replay
+  would print the panic message and `note: run with RUST_BACKTRACE=1`, not a backtrace.
+  libfuzzer-sys's panic hook calls the default hook, then aborts, so the variable is enough.
+  The ASan stack libFuzzer prints is unsymbolised on the runner (no `llvm-symbolizer`).
+- Fuzz binaries are built with debug info (`optimized + debuginfo`), so a Rust backtrace is
+  symbolised with file and line.
+- The findings list (`findings-names.txt`), the dedupe and the issue body are built in bash in
+  `.github/workflows/fuzz-nightly.yml`; the body names findings only. The artifact upload
+  takes the whole `fuzz-artifacts` directory.
+- The fuzz process already runs without the corpus token (`run_streaming` removes it); the fuzz
+  step has no other secret in its environment, and only the sync step holds `GH_TOKEN`.
+- `bwrap` 0.13.1 in the fuzz shell has `--argv0`; `actionlint` 1.7.12 is in both shells.
+- Prototype (activation, not committed): running `base64` in fork mode with `argv[0]` set to
+  a wrapper script made every fork job and fork-mode merge run through the wrapper, and the
+  wrapper kept the failing jobs' output, `ERROR:` lines and stack included. A pathological run
+  (every job failing at start) kept 374 logs in 20 s, so kept logs need a count cap.
+
+**Design.**
+
+- **Worker logs: `xtask` is the fork-mode `argv[0]`.** Under `--on-crash keep-going`, `xtask`
+  starts the fuzz binary with `argv[0]` set to its own executable (`CommandExt::arg0`, or
+  bubblewrap's `--argv0`) and two environment variables naming the real binary and a log
+  directory. libFuzzer then runs every job through `xtask`, whose worker mode (checked first in
+  `main`, before argument parsing) runs the real binary with the job's arguments and inherited
+  output, and waits. On a clean exit it exits 0. On any other end it copies the tail of its own
+  standard output (the job log libFuzzer opened, read with a positioned read, so no second copy
+  of the output is written while the job runs) into the log directory, then exits with the same
+  code (`128 + signal` for a signal, as `sh` would report). After the run, `xtask` names each
+  kept log after the artifact it records (the `Test unit written to <prefix><name>` line):
+  `<artifacts>/<target>/worker-logs/<name>.log`. Logs without such a line keep their
+  `worker-…` name. Caps: at most 64 kept logs per run and target, at most 256 KiB each (the
+  tail, where the panic is).
+- **Backtraces.** Every fuzz process `xtask` starts gets `RUST_BACKTRACE=1` unless the caller
+  set it, and none gets `GH_TOKEN`, `GITHUB_TOKEN` or the corpus token.
+- **Replay: `cargo xtask fuzz-triage`.** For each `<target>/<name>` line of a findings list it
+  replays the artifact once, unforked (`replay_args`, the same limits as `fuzz-replay`), and
+  writes the full output (capped) to `<artifacts>/<target>/replay/<name>.log` and a markdown
+  fragment to `<artifacts>/<target>/replay/<name>.md`. The fragment states the outcome:
+  reproduced (crash, timeout, out-of-memory, with the exit code); **did not reproduce** (the
+  input ran cleanly unforked); replay failed (killed by a signal, unexpected exit, missing
+  file); or not replayed (`slow-unit-*`, which cannot fail a replay; or the time budget ran
+  out). It then quotes an excerpt: the panic message and Rust backtrace, else the libFuzzer
+  `ERROR:` block, else the last lines; from the worker log when the replay did not reproduce
+  and one exists. Excerpts are capped in lines and bytes, stripped of control characters and
+  fenced with a backtick run longer than any in the text. One finding's failure never stops the
+  others; the command fails only on infrastructure errors (unreadable list, failed build).
+  Caps: 50 findings and 300 s per invocation.
+- **Workflow.** A `Replay findings` step after `Fuzz all targets` (`if: always()` and not
+  skipped; `timeout-minutes: 15`; no secrets; `TMPDIR` on the runner's tmpfs) runs
+  `fuzz-triage --sandbox none` over the run's `findings-names.txt`. The sync step appends, for
+  each newly reported finding, its fragment while the body stays under 60,000 characters
+  (GitHub's limit is 65,536), and says how many were left out and that the artifact has them.
+  The run summary gets the same fragments under the same cap. The overhead allowances grow by
+  10 minutes (window step 35 → 45, budget check 25 → 35).
+
+**Open question: settled (recommendation, for the orchestrator).** The replay runs **in the
+nightly job**, as a step. The built binaries and the artifacts are already on the runner, so a
+second job would need an artifact round trip and might land on another runner with a cold
+build. Running before the upload puts the replay logs in the same artifact, and before the sync
+step lets the issue quote them. The cost is a bounded slice of the job's 300 minutes (the 300 s
+cap, the step timeout, and the larger overhead allowance).
+
+**Rulings.**
+
+- **R217.1 (orchestrator, 2026-12-22).** The replay runs as a step inside the nightly job, as
+  recommended: `cargo xtask fuzz-triage`, capped at 50 findings and 300 s per run, a 15-minute
+  step timeout, and the overhead allowance raised by 10 minutes.
+- **R217.2 (maintainer, 2026-12-22).** The `argv[0]` worker mode is approved with the proposed
+  limits (the last 256 KiB per failed job, at most 64 logs per target, each kept log renamed
+  after its finding). Conditions:
+  - **Breakage detector.** libFuzzer re-running `argv[0]` for fork jobs is not documented, so
+    a libFuzzer that stops doing it must be reported, not silently keep no logs. Every worker
+    invocation (clean or not) appends one byte to `<artifacts>/<target>/worker-logs/.jobs`
+    (`O_APPEND`). After a keep-going run `xtask` writes the count to
+    `<artifacts>/<target>/fork-worker-jobs` and, when it is 0, warns. The workflow collects
+    the targets whose count is 0 and shows a warning (`::warning::`, the run summary, and the
+    findings issue: in the body when findings are posted, otherwise as its own comment unless
+    the open issue already carries the same warning line). Covered by tests.
+  - **Safe fallback.** If the substitution cannot be set up (no executable path, for example),
+    `xtask` runs the binary as before and the count is 0. If the worker mode fails before it
+    has started the real binary, it replaces itself with it (`exec`), so the job runs exactly
+    as it would without the worker. Fuzzing and replay behave as today whenever the trick does
+    not take.
+
+### Subtasks (Task 217)
+
+Each implementation subtask: action class IMPLEMENTATION, in `/home/fred/GitHub/freminal-217`;
+scope limited to the files named; verification `cargo xtask test`, `cargo clippy --workspace
+--all-targets --all-features -- -D warnings`, `cargo fmt --all -- --check`, `cargo machete`;
+stop after verification, no commit (the task lead commits), no next subtask.
+
+- **217.1 — Worker logs and backtraces.** *Scope:* `xtask/src/main.rs` (the worker-mode check
+  only), new `xtask/src/fuzz/worker.rs`, `xtask/src/fuzz/exit.rs`, `xtask/src/fuzz/sandbox.rs`,
+  `xtask/src/fuzz/mod.rs`, `xtask/src/fuzz/artifacts.rs`. *Change:* the worker mode, the
+  `argv[0]` substitution for keep-going runs (both sandboxes), the post-run naming of kept logs,
+  the caps, `RUST_BACKTRACE`, the token scrubbing, and R217.2's job counter, count file and
+  fallbacks. Stop-mode runs, replay and merge are unchanged apart from the environment.
+  *Tests:* worker mode against stub binaries (clean exit leaves no log but counts the job; a
+  failing exit keeps the tail and mirrors the code; the count and size caps; a signal exit; a
+  failure before the spawn falls back to running the binary); the `--argv0` placement in the
+  bubblewrap command line; the naming of kept logs from `Test unit written to` (several kinds,
+  no line, a duplicate name); the count file and the warning when it is 0; the environment the
+  fuzz process sees. *Deliverable:* the diff and verification output.
+- **217.2 — `cargo xtask fuzz-triage`.** *Scope:* new `xtask/src/fuzz/triage.rs` (and a
+  `triage/` submodule directory if it needs one), `xtask/src/fuzz/mod.rs`,
+  `xtask/src/fuzz/exit.rs` (a capturing variant of the run), `xtask/src/main.rs` (the
+  subcommand). *Change:* the subcommand as in "Design". *Tests:* findings-list parsing and
+  validation (bad lines, path traversal, unknown targets, the 50 cap); outcome classification
+  for each exit; excerpt extraction (panic plus backtrace, libFuzzer `ERROR:` block, fallback),
+  truncation, control-character stripping and fence choice; fragment rendering for every
+  outcome, including the worker-log fallback; one end-to-end run over stub binaries in which a
+  crashing, a clean and a signal-killed replay all produce fragments. *Deliverable:* the diff
+  and verification output.
+- **217.3 — Workflow.** *Scope:* `.github/workflows/fuzz-nightly.yml`. *Change:* the replay
+  step, the issue-body details section with its size cap, the run-summary details, R217.2's
+  worker-detector warning (summary, annotation, issue), the overhead numbers and the header
+  comments, as in "Design"; every run step through the fuzz dev shell;
+  no new `uses:`. *Verification:* `actionlint`; the sync step's bash run locally against a
+  fixture artifacts directory, with the body checked under the cap. *Deliverable:* the diff
+  and the local run.
+- **217.4 — Documentation.** *Scope:* `fuzz/README.md`. *Change:* the nightly section says where
+  worker logs and replay results land, what "did not reproduce" means, and how to read them
+  from the artifact. *Verification:* `cargo xtask lint-markdown`.
+- **217.5 — End-to-end check (task lead).** A temporary crashing target (not committed), fuzzed
+  with the nightly's exact flags (`--on-crash keep-going --jobs 8 --sandbox none`, `TMPDIR` set
+  as the workflow does), then `fuzz-triage` and the sync step's rendering: the body carries the
+  panic message and a Rust backtrace, the worker log is under `worker-logs/`, and a finding
+  whose input no longer crashes is reported as not reproducing. The detector reports a non-zero
+  job count on that run, and a run with the substitution disabled reports 0 and still fuzzes.
+  Recorded in a Done note.
+
+### Done (Task 217)
+
+- **217.1** in `838e6eeb`. The end-to-end run (217.5) found that no log was kept: libFuzzer's
+  `>LOG` redirect is write-only, so reading the job log through a duplicate of the descriptor
+  failed with `EBADF`. Fixed in `9e3e2b57` by reopening the descriptor's path read-only
+  (`/proc/self/fd/<fd>`; pipes and terminals are never reopened), with a test that fails on the
+  old dup. Review fixes in `477f5069`: the worker never changes a job's exit code (diagnostics
+  cannot panic, log keeping runs under `catch_unwind`); the count file is written only for a
+  completed run (`WorkerRun`); logs are named at keep time, duplicates take no slot, and the
+  64-log cap counts this run's logs (`.kept`).
+- **217.2** in `cc7a0845`; review fixes in `2f4ff814`: replay selection (`--first` new findings,
+  round-robin across targets, slow units take no slot), a 60 s replay watchdog, runner paths
+  redacted to `<repo>` and `~`, every Unicode format character stripped, and
+  `cargo xtask fuzz-issue-body`, which renders the issue body and the summary details under a
+  hard 60,000-byte cap with the closing text reserved (worst-case test: 5,000 new names, 200
+  listed at maximum length, 19 detector targets, every fragment at maximum size).
+- **217.3** in `600a408d`; review fixes in `2f4ff814` (a `Find new findings` step before the
+  replay, `!cancelled()` on the replay, the body and summary rendered by xtask without the token,
+  a minimal fallback body that keeps the dedupe list, the whole warning line matched).
+- **217.4** in `d70acaac`, updated in `2f4ff814`.
+- **217.5 (end to end).** A temporary target (not committed) crashing on inputs starting `CR!`
+  and on the 30,000th input of a process, fuzzed for 60 s with `--on-crash keep-going --jobs 8
+  --sandbox none` and `TMPDIR` set. First run (at `9e3e2b57`): 5,111 fork jobs through the
+  worker, 2,780 findings; the `CR!` findings reproduced with the panic message and a symbolised
+  `stack backtrace:`, and the counter findings were reported as not reproducing and quoted the
+  worker log, which carries the panic and backtrace. A run with the xtask binary under `/tmp`
+  and `--sandbox bwrap` (substitution refused) wrote a count of 0, warned, and still found 639
+  crashes; the detector-only path commented once and stayed quiet when the issue already
+  carried the warning line. The final review found that the body figures then quoted were
+  rendered from fragments written before the review fixes, so the check was repeated at
+  `59ad887c`, running the workflow's own step scripts with a fake `gh` whose issue already
+  listed 300 of the findings: 3,373 jobs through the worker, 64 logs kept (the cap), 569
+  findings, 269 new; all 50 replays were new findings and reproduced with backtraces; the issue
+  comment is 59,891 bytes (and characters) with 200 listed names and 18 backtraces, the summary
+  60,038 bytes; neither, nor any replay fragment, contains a `/home`, `/tmp` or `/nix/store`
+  path (registry frames read `~/.cargo/...`), and the fake token appears nowhere. That run
+  found no counter crash, so a non-reproducing finding was planted (a harmless input beside a
+  real kept log renamed after it): it was reported as not reproducing, quoting the log's panic
+  and backtrace, with no absolute path. `fuzz-replay` and `fuzz-smoke` pass on all 19 targets.
+
+### Cleanup entries (Task 217)
+
+- **217.C1 — The replay watchdog kills only the replay process (xtask).** *Surface:* review
+  round B. A child process that outlived the replay and held the output pipe would keep the
+  replay step running until its 15-minute timeout (the later steps still run). *Impact:* none
+  today: no fuzz target starts a process. *Status:* first scheduled to `FUTURE_PLANS.md` B.43;
+  the PR review raised it again and it is fixed as 217.C7, so B.43 is withdrawn.
+- **196.C2 (from Task 196): fixed in 217.6.** Since Task 196 the `ansi_parser` target runs the
+  bulk parser and the per-byte reference on every input, at about 420 to 470 inputs/s against
+  about 1,150 before (Task 196's figures), and its "Plateaued" entry in `fuzz/nightly-plan.txt`
+  was wrong. **217.6:** `ansi_parser` gets 4 minutes instead of 1: the old minute ran about
+  69,000 inputs, the same count now takes about 2.7 minutes, and the bulk path has had no
+  nightly time. The minutes are added (total 90 to 93; no other entry was plateaued with minutes
+  to spare), and 93 plus the 35-minute overhead allowance stays inside the 290-minute limit.
+  The stale comment is replaced with the reason; `fuzz/README.md` gives the new total.
+- **217.C2 — Fork-job logs could not be read on macOS (xtask; CI, PR #700).** *Surface:*
+  `Test macos-latest`: the write-only tail test failed with `EACCES` and the worker scenario
+  kept no log. *Cause:* off Linux the worker reopened its job log through `/dev/fd/N`, which on
+  macOS (and the BSDs) duplicates the descriptor, keeping the write-only mode of libFuzzer's
+  `>LOG` redirect; only Linux's `/proc/self/fd/N` opens the file anew. Reading the path back
+  needs `F_GETPATH` (`libc`, `unsafe`), and piping every job through the worker would change
+  the job's own I/O. *Fix:* fork-job logs are kept on Linux only (the nightly's platform). On
+  other platforms the worker is not engaged: the binary runs as before, and neither a count
+  file nor the "no fork job" warning is produced (Windows used to warn on every keep-going run
+  as well). The log-reading tests are gated to Linux with that reason; the platform decision is
+  a pure function tested for each OS. *Verification:* `cargo xtask check-macos`, the Linux
+  suite, and the macOS CI job. *Status:* fixed in the commit that records this entry.
+- **217.C3 — Path redaction did nothing on Windows (xtask; CI, PR #700).** *Surface:*
+  `Test windows-latest`, eight redaction tests. *Cause:* a directory was registered only when
+  `Path::is_absolute()`, which is false on Windows for a `/`-rooted path without a drive, so no
+  prefix was ever replaced. *Fix:* prefixes are treated as text; a directory with a root is
+  accepted, and `/` alone and relative paths are still ignored. *Verification:* the Windows CI
+  job. *Status:* fixed in the commit that records this entry.
+- **217.C4 — Report paths used `\` on Windows (xtask; CI, PR #700).** *Surface:*
+  `Test windows-latest`, two render tests. *Cause:* the replay and worker-log paths in a
+  fragment were built with `Path::join(..).display()`. They name files inside the uploaded
+  artifact, so they now use `/` on every platform. *Verification:* the Windows CI job.
+  *Status:* fixed in the commit that records this entry.
+- **217.C5 — The workflow's name check and `fuzz-triage` disagreed (workflow, xtask; PR #700
+  review).** *Cause:* the workflow's `valid_re` capped only the part after the kind prefix at
+  128 characters, while `fuzz-triage` caps the whole name at 128 and accepted a bare prefix. A
+  name the workflow counted as new but `fuzz-triage` dropped was never listed, so never deduped,
+  and was reported again every night. *Fix:* `fuzz-triage` rejects a bare kind prefix (libFuzzer
+  always appends a hash), and the workflow bounds each kind's suffix so the whole name is at most
+  128 characters. *Verification:* a test reads both `valid_re` lines from the workflow, checks
+  they are identical and agree with the list parser at every boundary; it fails on the old
+  pattern. *Status:* fixed in the commit that records this entry.
+- **217.C6 — The README implied every finding has both logs (docs; PR #700 review).** *Fix:*
+  the command table, the triage steps and the nightly section say that every listed finding gets
+  a report but only replayed ones (at most 50 within 300 s, slow units never) get a replay log,
+  and that at most 64 fork-job logs are kept per target per run, on Linux only. *Status:* fixed
+  in the commit that records this entry.
+- **217.C7 — A replay could outlast its watchdog (xtask; PR #700 review; was 217.C1).** *Cause:*
+  the watchdog killed only the replay process and the reader waited for end-of-file, so a
+  grandchild holding the output pipe kept the step waiting. *Fix:* `run_captured` stops waiting
+  at the limit: it kills the child, gives the reader a short grace to reach end-of-file, and
+  otherwise returns what was read, marked killed. No process groups: that needs `unsafe` or a
+  spawned `kill`, and would change how Ctrl-C reaches a replay. *Verification:* a Unix test whose
+  replay leaves a background child holding the pipe returns within the limit and keeps the
+  output read so far; it hangs on the old code. *Status:* fixed in the commit that records this
+  entry.
+
+### Review findings (Task 217)
+
+- **Issue-body cap (orchestrator).** The 217.3 body measured 60,300 bytes: the closing lines were
+  appended after the cap check. Fixed in `2f4ff814` (`fuzz-issue-body`, worst-case tests).
+- **Correctness review.** R1 (50 replays spent on old findings or one target) and R2 (a run that
+  never started wrote a count of 0) fixed in `2f4ff814` and `477f5069`; R3 (no replay time limit)
+  fixed in `2f4ff814`, remainder 217.C1; R4 (old logs fill the cap locally) fixed in `477f5069`;
+  R5 (prefix-only warning match), R6 (`always()` replay), R7 (overhead comment), R8 (unused id),
+  R9 (bool in a tuple) fixed in `2f4ff814`.
+- **Adversarial review.** R1 (noisy target takes every replay) and R2 (a worker `eprintln!` on a
+  full tmpfs turns the run red) fixed in `2f4ff814` and `477f5069`; R3 (cap counted old logs and
+  duplicates) fixed in `477f5069`; R4 (runner paths in the public issue), R5 (format characters)
+  and R6 (rebuilding xtask during a run, documented in `fuzz/README.md`) fixed in `2f4ff814`.
+- **Final review (whole branch, `3e0e64f8`).** R1 (runner temp, artifacts and cargo paths not
+  redacted) fixed in `96312cfc`; R2 (the 217.5 body figures came from pre-fix fragments) fixed by
+  repeating the check at HEAD (above); R3 (dedupe matched substrings of quoted output, now
+  whole lines), R4 (invalid names counted as new every night), R5 (always-true check), R6 (the
+  stderr test did not guard `note`), R7 (prefix replaced mid-name; a fragment offered one byte
+  too many) fixed in `96312cfc`.
 
 ---
 
@@ -5502,6 +7199,40 @@ line-width op under `?69`) that make a line double under DECLRMM.
 double-size tests that set the size before DECLRMM unchanged.
 
 Decomposed at activation.
+
+---
+
+## Task 221 — Triple-Click Selects the Logical Line (stub, v0.13.4)
+
+**Goal.** A triple-click selects the whole logical line: every row joined to the clicked one
+by a soft wrap, above and below, including rows in scrollback and below the viewport, as
+xterm and kitty do. Added on 2026-12-22 by the orchestrator (ruling R203.3). Depends on Task
+203. Lane D, after 203.
+
+**Background.** Task 203 fixed triple-click reaching line selection, and kept freminal's
+visual-row line: `line_boundaries` (`freminal/src/gui/view_state.rs`) selects column 0 to the
+last stored cell of the one row clicked, and the triple-click drag snaps per row. The GUI
+cannot do better today because `TerminalSnapshot` carries no per-row soft-wrap state. xterm
+(`button.c`, `Select_LINE`: `LineTstWrapped`, `isPrevWrapped`, `trimLastLine`) and kitty
+(`screen.c`: `continue_line_upwards` / `continue_line_downwards` and their scrollback
+variants) both extend over soft-wrapped rows.
+
+**Scope.**
+
+- Publish a per-row soft-wrap state in `TerminalSnapshot`, as a named domain enum (not a
+  `bool`), per `freminal-architecture` and `freminal-state-representation`; it crosses the
+  snapshot boundary. Rows outside the flattened window (scrollback above, rows below a
+  scrolled-back viewport) need a way to be reached; decide at activation whether the
+  snapshot carries enough rows or the selection end is resolved on the PTY side.
+- Extend the triple-click press and the triple-click drag to the logical line's first and
+  last rows.
+- Decide the blank-trim rule (R203.4): xterm starts at column 0 and trims trailing blanks;
+  kitty trims leading and trailing blanks; freminal today runs from column 0 to the last
+  stored cell.
+- Reverse Task 203's `a_triple_click_on_a_wrapped_row_selects_only_that_row`.
+
+**Decide at activation.** The enum's name and where it lives; how off-window rows are
+reached; the blank-trim rule; the `build_snapshot` benchmark impact (`freminal-bench-table`).
 
 ---
 

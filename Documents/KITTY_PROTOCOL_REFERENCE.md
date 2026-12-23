@@ -1400,8 +1400,16 @@ instead of leaving them blank. `Ps` missing or 0 means 1.
   whose top margin is lower, and partial DECLRMM margins.
 - The cursor does not move on screen and a pending wrap is kept, as for SU and SD.
 - Lines pushed off the bottom of the region are discarded.
-- Selections, prompt marks, command blocks and images on the lines that stay on screen
-  follow their text down.
+- Selections, prompt marks and command blocks follow their text down through the
+  restored lines. When the scrollback runs out, the blank-line remainder is a plain SD
+  after the restore, and SD moves text without moving prompt marks and command blocks,
+  so they stay on their row numbers there.
+- Images follow kitty's image scroll. With a region whose bottom margin is above the last
+  row, an image wholly inside the region moves down with it, the part pushed past the
+  region's bottom is clipped, and the image is deleted only when nothing is left; an image
+  straddling the region's edge (or the top of the screen) stays on its screen rows. With a
+  full-screen region every image moves with its text and nothing is clipped; one pushed
+  past the bottom is kept and shows again when a later scroll brings its rows back.
 - The routing is `(CsiPrefix::None, CsiIntermediate::Plus)` in `csi_dispatch.rs`; the
   buffer operation is `Buffer::unscroll_n`.
 
@@ -1413,7 +1421,11 @@ of a region whose top margin is the first row saves the line(s) scrolled off the
 into the scrollback, whatever the bottom margin is (an application with a status line on
 the last row, region `1;N-1`, feeds the scrollback). Regions whose top margin is lower,
 the alternate screen and partial DECLRMM margins discard the lines. Text-sizing (OSC 66)
-blocks reaching a saved line go to the scrollback whole.
+blocks reaching a saved line go to the scrollback whole. Images follow kitty's image
+scroll: in a region whose bottom margin is above the last row, an image wholly inside the
+region is clipped at the region's top as its rows leave and deleted when nothing is left
+(its text is still saved), and an image straddling the region's edge stays on its screen
+rows; a full-screen scroll carries images into the scrollback on their text.
 
 ### Documented differences from kitty (unscroll)
 

@@ -11,7 +11,8 @@ use crate::gui::{
         motion_position_changed, motion_track_wants_report,
     },
     view_state::{
-        LogicalCell, PasteAudience, PasteGuardMode, PasteOrigin, PendingPaste, ViewState,
+        LogicalCell, PasteAudience, PasteGuardMode, PasteOrigin, PendingPaste, SelectionUnit,
+        ViewState,
     },
 };
 
@@ -1183,6 +1184,73 @@ pub(super) struct WriteInputResult {
     pub(super) deferred_actions: Vec<KeyAction>,
 }
 
+/// Which kind of unit a double or triple click selected.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DragUnitKind {
+    /// A double click selected a word.
+    Word,
+    /// A triple click selected a line.
+    Line,
+}
+
+/// The selection endpoints `(anchor, end)` for a pointer over `(end_row, x)`
+/// while dragging after a double or triple click that selected `unit`.
+///
+/// The selection keeps the whole original unit and moves the edge on the
+/// pointer's side, as xterm (`ComputeSelect`) and kitty (`initial_extent`)
+/// do: the anchor is the unit's far edge, so dragging back across the unit
+/// restores it. `snap_y` is the pointer's row as an index into the
+/// snapshot's `visible_chars`.
+fn unit_drag_endpoints(
+    unit: SelectionUnit,
+    kind: DragUnitKind,
+    snap: &TerminalSnapshot,
+    snap_y: usize,
+    end_row: RowNumber,
+    x: usize,
+) -> (LogicalCell, LogicalCell) {
+    let cell = |col: usize| LogicalCell { col, row: end_row };
+    match kind {
+        DragUnitKind::Line => {
+            let (line_start, line_end) = crate::gui::view_state::line_boundaries(
+                &snap.visible_chars,
+                &snap.visible_widths,
+                snap_y,
+            );
+            if end_row < unit.start.row {
+                (unit.end, cell(line_start))
+            } else if end_row > unit.end.row {
+                (unit.start, cell(line_end))
+            } else {
+                (unit.start, unit.end)
+            }
+        }
+        DragUnitKind::Word => {
+            let (word_start, word_end) = crate::gui::view_state::word_boundaries(
+                &snap.visible_chars,
+                &snap.visible_widths,
+                snap_y,
+                x,
+            );
+            if (end_row, word_start) < (unit.start.row, unit.start.col) {
+                (unit.end, cell(word_start))
+            } else if (end_row, word_end) > (unit.end.row, unit.end.col) {
+                (unit.start, cell(word_end))
+            } else {
+                (unit.start, unit.end)
+            }
+        }
+    }
+}
+
+/// Whether `to` is farther than a double click tolerates from `from`, on
+/// either axis. Cells in different row namespaces have no distance and count
+/// as outside.
+fn left_double_click_radius(from: LogicalCell, to: LogicalCell) -> bool {
+    let max = crate::gui::view_state::DOUBLE_CLICK_MAX_CELL_DISTANCE;
+    from.col.abs_diff(to.col) > max || from.row_distance(to).is_none_or(|d| d > max)
+}
+
 /// Finalizes an in-progress text-selection drag on primary-button release.
 ///
 /// Shared by both the in-rect release path and the out-of-rect
@@ -1243,6 +1311,22 @@ fn finalize_selection_drag(
     if view_state.selection.anchor == Some(end_coord) {
         view_state.selection.clear();
     } else {
+        // A drag is not a click: the press that started it recorded a click
+        // position, and a quick click near the drag's start must not read as
+        // the second click of a double click that would replace the dragged
+        // selection with a word. A wobble across a cell edge within the
+        // double-click radius is still a click, so only a single-click drag
+        // whose end left that radius ends the sequence. A kept word or line
+        // selection (count 2 or 3) is the very selection the next click of
+        // its sequence replaces.
+        if view_state.click_count <= 1
+            && view_state
+                .last_click_pos
+                .is_some_and(|start| left_double_click_radius(start, end_coord))
+        {
+            view_state.last_click_time = None;
+            view_state.last_click_pos = None;
+        }
         // A non-empty selection was just finalized
         // on this release. Mark the per-frame edge
         // flag so the content-changed auto-clear in
@@ -1785,46 +1869,68 @@ pub(super) fn write_input_to_terminal(params: WriteInputParams<'_, '_>) -> Write
                     // anchor evicted since the last frame still orders
                     // correctly (it is simply earlier).
                     let end_row = snap.row_number_at(abs_row);
-                    let end_col = if view_state.click_count >= 3 {
-                        // Triple-click drag — snap end to line boundaries.
-                        let anchor_row = view_state.selection.anchor.map_or(end_row, |a| a.row);
-                        let snap_y = abs_row.saturating_sub(
-                            visible_window_start(snap).saturating_sub(snap.window_extra_rows),
-                        );
-                        let (line_start, line_end) = crate::gui::view_state::line_boundaries(
-                            &snap.visible_chars,
-                            &snap.visible_widths,
-                            snap_y,
-                        );
-                        if end_row >= anchor_row {
-                            line_end
-                        } else {
-                            line_start
-                        }
-                    } else if view_state.click_count == 2 {
-                        // Double-click drag — snap end to word boundaries.
-                        let anchor_row = view_state.selection.anchor.map_or(end_row, |a| a.row);
-                        let anchor_col = view_state.selection.anchor.map_or(x, |a| a.col);
-                        let (word_start, word_end) = crate::gui::view_state::word_boundaries(
-                            &snap.visible_chars,
-                            &snap.visible_widths,
-                            y,
-                            x,
-                        );
-                        if end_row > anchor_row || (end_row == anchor_row && word_end >= anchor_col)
-                        {
-                            word_end
-                        } else {
-                            word_start
-                        }
+                    // Snapshot-row index for `visible_chars` lookups (word and
+                    // line boundaries), accounting for the extra-row fold
+                    // window; the screen row `y` is not an index into it.
+                    let snap_y = abs_row.saturating_sub(
+                        visible_window_start(snap).saturating_sub(snap.window_extra_rows),
+                    );
+                    let unit = if view_state.click_count >= 2 {
+                        view_state.selection.unit
                     } else {
-                        // Single-click drag — track exact cell.
-                        x
+                        None
                     };
-                    view_state.selection.end = Some(LogicalCell {
-                        col: end_col,
-                        row: end_row,
-                    });
+                    if let Some(unit) = unit {
+                        let kind = if view_state.click_count >= 3 {
+                            DragUnitKind::Line
+                        } else {
+                            DragUnitKind::Word
+                        };
+                        let (anchor, end) =
+                            unit_drag_endpoints(unit, kind, snap, snap_y, end_row, x);
+                        view_state.selection.anchor = Some(anchor);
+                        view_state.selection.end = Some(end);
+                    } else {
+                        // A single-click drag tracks the exact cell. A word or
+                        // line selection that lost its unit (a reflow that
+                        // dropped its cells) only moves the end, snapped to
+                        // the pointer's word or line.
+                        let end_col = if view_state.click_count >= 3 {
+                            let anchor_row = view_state.selection.anchor.map_or(end_row, |a| a.row);
+                            let (line_start, line_end) = crate::gui::view_state::line_boundaries(
+                                &snap.visible_chars,
+                                &snap.visible_widths,
+                                snap_y,
+                            );
+                            if end_row >= anchor_row {
+                                line_end
+                            } else {
+                                line_start
+                            }
+                        } else if view_state.click_count == 2 {
+                            let anchor_row = view_state.selection.anchor.map_or(end_row, |a| a.row);
+                            let anchor_col = view_state.selection.anchor.map_or(x, |a| a.col);
+                            let (word_start, word_end) = crate::gui::view_state::word_boundaries(
+                                &snap.visible_chars,
+                                &snap.visible_widths,
+                                snap_y,
+                                x,
+                            );
+                            if end_row > anchor_row
+                                || (end_row == anchor_row && word_end >= anchor_col)
+                            {
+                                word_end
+                            } else {
+                                word_start
+                            }
+                        } else {
+                            x
+                        };
+                        view_state.selection.end = Some(LogicalCell {
+                            col: end_col,
+                            row: end_row,
+                        });
+                    }
                     // Keep block mode in sync with the current Alt state so
                     // releasing or pressing Alt mid-drag switches mode live.
                     if view_state.click_count <= 1 {
@@ -2001,19 +2107,6 @@ pub(super) fn write_input_to_terminal(params: WriteInputParams<'_, '_>) -> Write
                         view_state.context_menu_pos = Some(*pos);
                     } else if *button == PointerButton::Primary {
                         if *pressed {
-                            // If there is an active selection, this click
-                            // should ONLY clear it — not start a new one.
-                            // The user must click a second time to begin
-                            // selecting again. This matches the behaviour
-                            // of most terminal emulators (iTerm2, kitty,
-                            // Alacritty, GNOME Terminal).
-                            if view_state.selection.has_selection() {
-                                view_state.selection.clear();
-                                view_state.click_count = 0;
-                                continue;
-                            }
-
-                            // Start a new selection at this cell.
                             // Stored by logical row number so the selection
                             // survives scroll offset changes and eviction.
                             let abs_row =
@@ -2032,6 +2125,35 @@ pub(super) fn write_input_to_terminal(params: WriteInputParams<'_, '_>) -> Write
                             let click_count =
                                 view_state.register_click(coord, std::time::Instant::now());
 
+                            // A single click on an existing selection ONLY
+                            // clears it — it does not start a new one, and
+                            // it does not seed a multi-click sequence: the
+                            // user clicks again to begin selecting, so a
+                            // stray click never starts a new selection.
+                            // The click is counted first so that
+                            // the second and third clicks of a sequence,
+                            // which land while the previous click's word or
+                            // line selection is still active, replace that
+                            // selection instead of being swallowed by this
+                            // dismissal. Other actions between clicks (a
+                            // right-click copy, select-all, a key press)
+                            // do not break a quick click sequence, as in
+                            // xterm, whose click count depends only on the
+                            // time since the last button release
+                            // (`EvalSelectUnit` in xterm's button.c).
+                            if click_count == 1 && view_state.selection.has_selection() {
+                                view_state.selection.clear();
+                                // 0 means "no sequence": the next press counts
+                                // as 1, and the drag arm treats any count of
+                                // 1 or less as a single-click drag (a
+                                // dismissal never sets `is_selecting`
+                                // anyway).
+                                view_state.click_count = 0;
+                                view_state.last_click_time = None;
+                                view_state.last_click_pos = None;
+                                continue;
+                            }
+
                             if click_count >= 3 {
                                 // Triple-click — select the entire visual line.
                                 let (start_col, end_col) = crate::gui::view_state::line_boundaries(
@@ -2044,6 +2166,16 @@ pub(super) fn write_input_to_terminal(params: WriteInputParams<'_, '_>) -> Write
                                     row,
                                 });
                                 view_state.selection.end = Some(LogicalCell { col: end_col, row });
+                                view_state.selection.unit = Some(SelectionUnit {
+                                    start: LogicalCell {
+                                        col: start_col,
+                                        row,
+                                    },
+                                    end: LogicalCell { col: end_col, row },
+                                });
+                                // A line is never a rectangle, whatever shape
+                                // the selection it replaces had.
+                                view_state.selection.shape = SelectionShape::Linear;
                             } else if click_count == 2 {
                                 // Double-click — select the word under the cursor.
                                 let (start_col, end_col) = crate::gui::view_state::word_boundaries(
@@ -2057,11 +2189,22 @@ pub(super) fn write_input_to_terminal(params: WriteInputParams<'_, '_>) -> Write
                                     row,
                                 });
                                 view_state.selection.end = Some(LogicalCell { col: end_col, row });
+                                view_state.selection.unit = Some(SelectionUnit {
+                                    start: LogicalCell {
+                                        col: start_col,
+                                        row,
+                                    },
+                                    end: LogicalCell { col: end_col, row },
+                                });
+                                // A word is never a rectangle, whatever shape
+                                // the selection it replaces had.
+                                view_state.selection.shape = SelectionShape::Linear;
                             } else {
                                 // Single click — start point selection.
                                 // Alt+drag activates rectangular block selection.
                                 view_state.selection.anchor = Some(coord);
                                 view_state.selection.end = Some(coord);
+                                view_state.selection.unit = None;
                                 view_state.selection.shape = if modifiers.alt {
                                     SelectionShape::Block
                                 } else {
@@ -4247,19 +4390,49 @@ mod primary_on_release_tests {
     }
 
     #[test]
-    fn a_third_click_on_a_block_dismisses_the_word_like_it_does_for_text() {
+    fn a_third_click_on_a_block_selects_its_line() {
+        use freminal_common::buffer_states::row_number::RowNumber;
+
         let snap = block_snapshot();
         let mut vs = ViewState::new();
         let at = cell_centre(5, 4);
-        let press = || [button(true, at), button(false, at)];
-        let events: Vec<Event> = press().into_iter().chain(press()).chain(press()).collect();
-        let sent = drive_on(&snap, ENABLED, &mut vs, events);
+        // One click per drive, each continuing the previous: the handler
+        // reads the wall clock, so the previous click is pinned to now.
+        let mut sent = Vec::new();
+        for n in 0..3 {
+            if n > 0 {
+                vs.last_click_time = Some(std::time::Instant::now());
+            }
+            sent.extend(drive_on(
+                &snap,
+                ENABLED,
+                &mut vs,
+                vec![button(true, at), button(false, at)],
+            ));
+        }
 
-        // The word the second click selected is still selected when the third
-        // press lands, so that press only dismisses it: a line selection is
-        // never reached from a multi-column word.
-        assert_eq!(vs.selection.anchor, None);
-        assert_eq!(extractions(&sent), 1, "{sent:?}");
+        // The word the second click selected is replaced by the row the
+        // third click is on, from column 0 to its last column.
+        let (start_col, end_col) =
+            crate::gui::view_state::line_boundaries(&snap.visible_chars, &snap.visible_widths, 4);
+        assert_eq!((start_col, end_col), (0, 16));
+        assert_eq!(
+            vs.selection.normalised(),
+            Some((
+                crate::gui::view_state::LogicalCell {
+                    col: start_col,
+                    row: RowNumber::new(4),
+                },
+                crate::gui::view_state::LogicalCell {
+                    col: end_col,
+                    row: RowNumber::new(4),
+                },
+            ))
+        );
+        assert_eq!(painted_block(&snap, &vs), WHOLE_BLOCK);
+        // One extraction for the word the second release settled, one for
+        // the line the third release settled.
+        assert_eq!(extractions(&sent), 2, "{sent:?}");
     }
 
     #[test]
@@ -4300,6 +4473,914 @@ mod primary_on_release_tests {
         assert_eq!(extractions(&sent), 0, "{sent:?}");
         assert!(vs.selection.is_selecting, "fixture: still dragging");
         assert!(!vs.copy_request.is_in_flight());
+    }
+}
+
+/// Double and triple clicks through the real press handler: the click is
+/// counted before an existing selection is dismissed, so the third click of a
+/// sequence replaces the word the second one selected with the clicked row, for
+/// words of any width.
+#[cfg(test)]
+mod multi_click_selection_tests {
+    use super::*;
+    use crate::gui::terminal::primary_selection::PrimarySupport;
+    use crate::gui::view_state::{DOUBLE_CLICK_TIMEOUT, line_boundaries};
+    use freminal_common::buffer_states::modes::mouse::{MouseEncoding, MouseTrack};
+    use freminal_common::buffer_states::tchar::TChar;
+    use freminal_common::selection_policy::PrimaryOnSelect;
+    use std::time::{Duration, Instant};
+
+    const ENABLED: PrimarySelectionPolicy = PrimarySelectionPolicy {
+        on_select: PrimaryOnSelect::Enabled,
+        support: PrimarySupport::Available,
+    };
+
+    /// The cells of one row: each character with the columns it spans.
+    type Cells = Vec<(TChar, u8)>;
+
+    fn snapshot() -> TerminalSnapshot {
+        let mut snap = TerminalSnapshot::empty();
+        snap.mouse_tracking = MouseTrack::NoTracking;
+        snap.mouse_encoding = MouseEncoding::Sgr;
+        snap.term_width = 80;
+        snap.term_height = 24;
+        snap.total_rows = 24;
+        snap
+    }
+
+    /// One-column ASCII cells for `text`.
+    fn ascii(text: &str) -> Cells {
+        text.bytes().map(|b| (TChar::Ascii(b), 1)).collect()
+    }
+
+    /// Cells for each character of `text`, each spanning `span` columns.
+    fn spanning(text: &str, span: u8) -> Cells {
+        text.chars().map(|c| (TChar::from(c), span)).collect()
+    }
+
+    /// Set the snapshot's visible rows from `rows`, one entry per row.
+    fn with_rows(mut snap: TerminalSnapshot, rows: &[Cells]) -> TerminalSnapshot {
+        let mut chars = Vec::new();
+        let mut widths = Vec::new();
+        for row in rows {
+            for (c, w) in row {
+                chars.push(*c);
+                widths.push(*w);
+            }
+            chars.push(TChar::NewLine);
+            widths.push(1);
+        }
+        snap.visible_chars = std::sync::Arc::new(chars);
+        snap.visible_widths = std::sync::Arc::new(widths);
+        snap
+    }
+
+    /// `content` on snapshot row `at`, with empty rows above it.
+    fn with_row_at(snap: TerminalSnapshot, at: usize, content: Cells) -> TerminalSnapshot {
+        let mut rows = vec![Cells::new(); at];
+        rows.push(content);
+        with_rows(snap, &rows)
+    }
+
+    /// A snapshot whose rows 4 and 5 hold a two-row text sizing block over
+    /// columns 2 to 15, between spaces.
+    fn block_snapshot() -> TerminalSnapshot {
+        use freminal_common::buffer_states::multicell_span::MulticellSpan;
+        use freminal_common::buffer_states::text_sizing::{TextScale, TextSizing};
+
+        let mut snap = snapshot();
+        let mut chars = vec![TChar::NewLine; 4];
+        let mut widths = vec![1_u8; 4];
+        for _ in 0..2 {
+            chars.extend([TChar::Ascii(b' '), TChar::Ascii(b' '), TChar::Ascii(b'X')]);
+            chars.extend([TChar::Ascii(b' '), TChar::NewLine]);
+            widths.extend([1, 1, 14, 1, 1]);
+        }
+        snap.visible_chars = std::sync::Arc::new(chars);
+        snap.visible_widths = std::sync::Arc::new(widths);
+        let span = |row: u64, dy: u8| MulticellSpan {
+            row: RowNumber::new(row),
+            col: 2,
+            columns: 14,
+            dy,
+            sizing: TextSizing {
+                scale: TextScale::clamped(2),
+                ..TextSizing::default()
+            },
+            text: TChar::Ascii(b'X'),
+        };
+        snap.multicells = Some(std::sync::Arc::from(vec![span(4, 0), span(5, 1)]));
+        snap
+    }
+
+    /// Cell `(col, row)` at 8x16 px cells, aimed at its centre.
+    fn cell_centre(col: u16, row: u16) -> egui::Pos2 {
+        egui::pos2(
+            f32::from(col).mul_add(8.0, 4.0),
+            f32::from(row).mul_add(16.0, 8.0),
+        )
+    }
+
+    fn button(pressed: bool, pos: egui::Pos2) -> Event {
+        Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::default(),
+        }
+    }
+
+    /// A press and release at `at`.
+    fn click(at: egui::Pos2) -> Vec<Event> {
+        vec![button(true, at), button(false, at)]
+    }
+
+    fn drive_on(
+        snap: &TerminalSnapshot,
+        view_state: &mut ViewState,
+        events: Vec<Event>,
+    ) -> Vec<InputEvent> {
+        drive_with(snap, view_state, Modifiers::default(), events)
+    }
+
+    /// Like [`drive_on`], with `modifiers` held for the whole frame (the drag
+    /// arm reads the held Alt from the frame's input state).
+    fn drive_with(
+        snap: &TerminalSnapshot,
+        view_state: &mut ViewState,
+        modifiers: Modifiers,
+        events: Vec<Event>,
+    ) -> Vec<InputEvent> {
+        let (input_tx, input_rx) = crossbeam_channel::unbounded();
+        let mut input_state = InputState::default();
+        input_state.modifiers = modifiers;
+        input_state.raw.events.extend(events);
+        let binding_map = BindingMap::default();
+        let _ = write_input_to_terminal(WriteInputParams {
+            pane_life: &mut PaneLife::Running,
+            input: &input_state,
+            snap,
+            input_tx: &input_tx,
+            view_state,
+            character_size_x: 8.0,
+            character_size_y: 16.0,
+            pixels_per_point: 1.0,
+            terminal_rect: Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(800.0, 400.0)),
+            repeat_characters: Decarm::default(),
+            binding_map: &binding_map,
+            pane_focus: PaneFocus::Active,
+            recording_ctx: None,
+            placeholder_rects: &[],
+            key_broadcast_targets: &[],
+            key_identities: &KeyIdentityTable::default(),
+            macos_option_as_alt: MacosOptionAsAlt::None,
+            host_platform: HostPlatform::CURRENT,
+            primary_selection: ENABLED,
+            middle_click: MiddleClickPolicy::DISABLED,
+            carry: InputCarryState {
+                last_reported_mouse_pos: None,
+                scroll_amount: 0.0,
+                bound_keys: Vec::new(),
+            },
+        });
+        input_rx.try_iter().collect()
+    }
+
+    fn extractions(sent: &[InputEvent]) -> usize {
+        sent.iter()
+            .filter(|e| matches!(e, InputEvent::ExtractSelection { .. }))
+            .count()
+    }
+
+    fn logical(col: usize, row: u64) -> crate::gui::view_state::LogicalCell {
+        crate::gui::view_state::LogicalCell {
+            col,
+            row: RowNumber::new(row),
+        }
+    }
+
+    /// Double-click at `at`, then press and release the third click,
+    /// returning what the third click sent to the PTY.
+    fn triple_click(
+        snap: &TerminalSnapshot,
+        view_state: &mut ViewState,
+        at: egui::Pos2,
+    ) -> Vec<InputEvent> {
+        double_click(snap, view_state, at);
+        pin_previous_click_to_now(view_state);
+        drive_on(snap, view_state, click(at))
+    }
+
+    /// Two clicks at `at`, one per drive, the second continuing the first.
+    fn double_click(snap: &TerminalSnapshot, view_state: &mut ViewState, at: egui::Pos2) {
+        let _ = drive_on(snap, view_state, click(at));
+        pin_previous_click_to_now(view_state);
+        let _ = drive_on(snap, view_state, click(at));
+    }
+
+    /// The handler reads the wall clock, so a sequence split across two
+    /// drives could straddle the double-click timeout under load; this pins
+    /// the previous click to now so the next click continues the sequence.
+    fn pin_previous_click_to_now(view_state: &mut ViewState) {
+        view_state.last_click_time = Some(Instant::now());
+    }
+
+    /// Triple-click at `(col, screen_row)` on `snap` and check that the row's
+    /// extent `(0, last_col)` is selected, kept by the release, and offered
+    /// once. The row is `snap_row` in the snapshot's rows and `row` as a
+    /// logical row number.
+    fn assert_triple_click_selects_row(
+        snap: &TerminalSnapshot,
+        (col, screen_row): (u16, u16),
+        snap_row: usize,
+        row: u64,
+    ) {
+        let (start_col, end_col) =
+            line_boundaries(&snap.visible_chars, &snap.visible_widths, snap_row);
+        let mut vs = ViewState::new();
+        let sent = triple_click(snap, &mut vs, cell_centre(col, screen_row));
+
+        assert_eq!(
+            vs.selection.anchor,
+            Some(logical(start_col, row)),
+            "the row starts at column {start_col}"
+        );
+        assert_eq!(
+            vs.selection.end,
+            Some(logical(end_col, row)),
+            "the row ends at column {end_col}"
+        );
+        assert!(!vs.selection.is_selecting, "the release settled it");
+        assert_eq!(extractions(&sent), 1, "{sent:?}");
+        assert!(vs.copy_request.is_in_flight());
+    }
+
+    #[test]
+    fn a_triple_click_on_an_ascii_word_selects_the_row() {
+        let snap = with_row_at(snapshot(), 4, ascii("hello world"));
+        assert_triple_click_selects_row(&snap, (2, 4), 4, 4);
+    }
+
+    #[test]
+    fn a_triple_click_on_a_cjk_word_selects_the_row() {
+        // Three double-width characters, then a narrow word.
+        let mut row = spanning("中文字", 2);
+        row.extend(ascii(" abc"));
+        let snap = with_row_at(snapshot(), 4, row);
+        assert_triple_click_selects_row(&snap, (2, 4), 4, 4);
+    }
+
+    #[test]
+    fn a_triple_click_on_a_wide_emoji_selects_the_row() {
+        let mut row = ascii(" ");
+        row.extend(spanning("🎉🎉", 2));
+        row.extend(ascii(" x"));
+        let snap = with_row_at(snapshot(), 4, row);
+        assert_triple_click_selects_row(&snap, (2, 4), 4, 4);
+    }
+
+    #[test]
+    fn a_triple_click_on_a_word_with_combining_marks_selects_the_row() {
+        // "e" + U+0301 stored as one inline grapheme, one column.
+        let accented = TChar::from_inline_bytes("e\u{301}".as_bytes()).expect("a short grapheme");
+        let mut row = vec![(accented, 1), (TChar::Ascii(b't'), 1), (accented, 1)];
+        row.extend(ascii(" ok"));
+        let snap = with_row_at(snapshot(), 4, row);
+        assert_triple_click_selects_row(&snap, (1, 4), 4, 4);
+    }
+
+    #[test]
+    fn a_triple_click_on_a_block_top_row_selects_the_row() {
+        assert_triple_click_selects_row(&block_snapshot(), (5, 4), 4, 4);
+    }
+
+    #[test]
+    fn a_triple_click_on_a_block_lower_row_selects_that_row() {
+        assert_triple_click_selects_row(&block_snapshot(), (5, 5), 5, 5);
+    }
+
+    #[test]
+    fn a_triple_click_on_a_row_in_scrollback_selects_it_by_row_number() {
+        // 100 retained rows numbered from 50, scrolled back by 10: the window
+        // starts at index 66, so screen row 3 is retained row 69 = number 119.
+        let mut snap = snapshot();
+        snap.total_rows = 100;
+        snap.max_scroll_offset = 76;
+        snap.scroll_offset = 10;
+        snap.row_base = RowNumber::new(50);
+        let snap = with_row_at(snap, 3, ascii("hello world"));
+
+        let mut vs = ViewState::new();
+        vs.scroll_offset = 10;
+        let sent = triple_click(&snap, &mut vs, cell_centre(2, 3));
+
+        assert_eq!(vs.selection.anchor, Some(logical(0, 119)));
+        assert_eq!(vs.selection.end, Some(logical(10, 119)));
+        assert_eq!(extractions(&sent), 1, "{sent:?}");
+    }
+
+    #[test]
+    fn a_triple_click_with_fold_rows_in_the_window_selects_the_clicked_row() {
+        // The window carries 3 extra rows above the screen's first, so screen
+        // row 2 is snapshot row 5. Snapshot row 2 is a longer, different row:
+        // reading the row under the wrong index would select its extent.
+        let mut snap = snapshot();
+        snap.total_rows = 100;
+        snap.window_extra_rows = 3;
+        let mut rows = vec![Cells::new(); 6];
+        rows[2] = ascii("aa bb cc dd ee ff gg");
+        rows[5] = ascii("hello world");
+        let snap = with_rows(snap, &rows);
+
+        // Window start 76 on screen row 2 is buffer row 78.
+        assert_triple_click_selects_row(&snap, (2, 2), 5, 78);
+    }
+
+    #[test]
+    fn a_double_click_drag_with_fold_rows_snaps_to_the_word_under_the_pointer() {
+        // The window carries 3 extra rows above the screen's first, so screen
+        // row `y` is snapshot row `y + 3`. Screen row 2 is snapshot row 5 and
+        // screen row 4 is snapshot row 7. Snapshot row 4 (what screen row 4
+        // would be if it were read as a snapshot row) holds a delimiter at the
+        // pointer's column, so reading the wrong row ends the drag at column 8
+        // instead of the word's end at column 9.
+        let mut snap = snapshot();
+        snap.total_rows = 100;
+        snap.window_extra_rows = 3;
+        let mut rows = vec![Cells::new(); 8];
+        rows[4] = ascii("aa bb cc dd ee ff");
+        rows[5] = ascii("hello world");
+        rows[7] = ascii("foo barbaz");
+        let snap = with_rows(snap, &rows);
+
+        let mut vs = ViewState::new();
+        let _ = drive_on(&snap, &mut vs, click(cell_centre(2, 2)));
+        pin_previous_click_to_now(&mut vs);
+        let drop_at = cell_centre(8, 4);
+        let sent = drive_on(
+            &snap,
+            &mut vs,
+            vec![
+                button(true, cell_centre(2, 2)),
+                Event::PointerMoved(drop_at),
+                button(false, drop_at),
+            ],
+        );
+
+        // Window start 76: screen row 2 is buffer row 78, screen row 4 is 80.
+        assert_eq!(vs.selection.anchor, Some(logical(0, 78)), "the first word");
+        assert_eq!(
+            vs.selection.end,
+            Some(logical(9, 80)),
+            "the end of `barbaz` on the pointer's row"
+        );
+        assert!(!vs.selection.is_selecting, "the release settled it");
+        assert_eq!(extractions(&sent), 1, "{sent:?}");
+    }
+
+    /// A snapshot with a real fold in view: a completed block whose output
+    /// rows 81 to 89 are folded into one placeholder, in a 100-row buffer.
+    /// The fold frees 8 screen rows, so the window carries 8 extra rows and
+    /// starts at snapshot row 0 = buffer row 68. Screen rows 0 to 12 are
+    /// buffer rows 68 to 80, screen row 13 is the placeholder, and screen
+    /// row `y >= 14` is buffer row `76 + y`, snapshot row `8 + y`.
+    fn folded_snapshot(rows: &[Cells]) -> (TerminalSnapshot, ViewState) {
+        use freminal_common::buffer_states::command_block::{
+            CommandBlock, CommandBlockId, FinishVerdict,
+        };
+        use freminal_common::buffer_states::ftcs::MarkerKey;
+        use std::time::SystemTime;
+
+        let block = CommandBlock {
+            id: CommandBlockId(1),
+            key: MarkerKey::freminal("fold".to_owned()),
+            prompt_start_row: RowNumber::new(80),
+            command_start_row: Some(RowNumber::new(80)),
+            output_start_row: Some(RowNumber::new(81)),
+            end_row: Some(RowNumber::new(89)),
+            exit_code: Some(0),
+            cwd: None,
+            started_at: SystemTime::UNIX_EPOCH,
+            executed_at: Some(SystemTime::UNIX_EPOCH),
+            finished_at: Some(SystemTime::UNIX_EPOCH),
+            verdict: FinishVerdict::FromExitCode,
+        };
+        let mut snap = snapshot();
+        snap.total_rows = 100;
+        snap.window_extra_rows = 8;
+        snap.command_blocks = std::sync::Arc::from(vec![block]);
+        let mut vs = ViewState::new();
+        vs.folded_blocks.insert(CommandBlockId(1));
+        (with_rows(snap, rows), vs)
+    }
+
+    /// Rows for [`folded_snapshot`]: the rows read under a screen row taken
+    /// as a snapshot row are decoys with different words and extents.
+    fn folded_rows() -> Vec<Cells> {
+        let mut rows = vec![Cells::new(); 32];
+        rows[14] = ascii("aa bb cc dd ee ff");
+        rows[15] = ascii("aa bb cc dd ee ff gg");
+        rows[16] = ascii("aa bb cc dd ee ff");
+        rows[22] = ascii("hello world");
+        rows[23] = ascii("one two three");
+        rows[24] = ascii("foo barbaz");
+        rows
+    }
+
+    #[test]
+    fn a_triple_click_below_a_fold_selects_the_row_under_the_pointer() {
+        let (snap, mut vs) = folded_snapshot(&folded_rows());
+
+        // Screen row 15 is buffer row 91 and snapshot row 23.
+        let sent = triple_click(&snap, &mut vs, cell_centre(2, 15));
+
+        assert_eq!(vs.selection.anchor, Some(logical(0, 91)));
+        assert_eq!(vs.selection.end, Some(logical(12, 91)), "`one two three`");
+        assert_eq!(extractions(&sent), 1, "{sent:?}");
+    }
+
+    #[test]
+    fn a_double_click_drag_below_a_fold_snaps_to_the_word_under_the_pointer() {
+        let (snap, mut vs) = folded_snapshot(&folded_rows());
+
+        // Double-click `hello` on screen row 14 (buffer row 90, snapshot row
+        // 22), then drag onto screen row 16 (buffer row 92, snapshot row 24)
+        // at column 8: `barbaz` ends at column 9. Read as a snapshot row,
+        // screen row 16 has a space at column 8.
+        let _ = drive_on(&snap, &mut vs, click(cell_centre(2, 14)));
+        pin_previous_click_to_now(&mut vs);
+        let drop_at = cell_centre(8, 16);
+        let sent = drive_on(
+            &snap,
+            &mut vs,
+            vec![
+                button(true, cell_centre(2, 14)),
+                Event::PointerMoved(drop_at),
+                button(false, drop_at),
+            ],
+        );
+
+        assert_eq!(vs.selection.anchor, Some(logical(0, 90)));
+        assert_eq!(vs.selection.end, Some(logical(9, 92)));
+        assert_eq!(extractions(&sent), 1, "{sent:?}");
+    }
+
+    #[test]
+    fn a_double_click_selects_the_word_and_the_release_keeps_it() {
+        let snap = with_row_at(snapshot(), 4, ascii("hello world"));
+        let at = cell_centre(1, 4);
+        let mut vs = ViewState::new();
+        let _ = drive_on(&snap, &mut vs, click(at));
+        pin_previous_click_to_now(&mut vs);
+        let sent = drive_on(&snap, &mut vs, click(at));
+
+        // The release does not collapse the word to the raw column.
+        assert_eq!(vs.selection.anchor, Some(logical(0, 4)));
+        assert_eq!(vs.selection.end, Some(logical(4, 4)), "`hello`");
+        assert!(!vs.selection.is_selecting);
+        assert_eq!(extractions(&sent), 1, "{sent:?}");
+    }
+
+    #[test]
+    fn a_double_click_drag_upward_keeps_the_anchor_word() {
+        let rows = [
+            vec![Cells::new(); 4],
+            vec![ascii("foo bar"), ascii("baz qux")],
+        ]
+        .concat();
+        let snap = with_rows(snapshot(), &rows);
+        let mut vs = ViewState::new();
+
+        // Double-click `qux` (row 5), drag up into `foo` (row 4).
+        let _ = drive_on(&snap, &mut vs, click(cell_centre(5, 5)));
+        pin_previous_click_to_now(&mut vs);
+        let up = cell_centre(1, 4);
+        let _ = drive_on(
+            &snap,
+            &mut vs,
+            vec![
+                button(true, cell_centre(5, 5)),
+                Event::PointerMoved(up),
+                button(false, up),
+            ],
+        );
+
+        // From the start of `foo` to the end of `qux`: the whole anchor word.
+        assert_eq!(
+            vs.selection.normalised(),
+            Some((logical(0, 4), logical(6, 5)))
+        );
+        assert!(!vs.selection.is_selecting);
+    }
+
+    #[test]
+    fn a_triple_click_drag_upward_keeps_the_anchor_line() {
+        let rows = [vec![Cells::new(); 4], vec![ascii("hello"), ascii("world")]].concat();
+        let snap = with_rows(snapshot(), &rows);
+        let mut vs = ViewState::new();
+
+        // Triple-click row 5, drag up onto row 4.
+        double_click(&snap, &mut vs, cell_centre(2, 5));
+        pin_previous_click_to_now(&mut vs);
+        let up = cell_centre(3, 4);
+        let _ = drive_on(
+            &snap,
+            &mut vs,
+            vec![
+                button(true, cell_centre(2, 5)),
+                Event::PointerMoved(up),
+                button(false, up),
+            ],
+        );
+
+        // From the start of row 4 to the end of row 5: the whole anchor line.
+        assert_eq!(
+            vs.selection.normalised(),
+            Some((logical(0, 4), logical(4, 5)))
+        );
+        assert!(!vs.selection.is_selecting);
+    }
+
+    /// Frame events that move the pointer to `to`.
+    fn moved(to: egui::Pos2) -> Vec<Event> {
+        vec![Event::PointerMoved(to)]
+    }
+
+    /// One drag move: the pointer's destination, the selection's expected
+    /// `(col, row)` start and end after it, and a label for failures.
+    type DragStep<'a> = (egui::Pos2, (usize, u64), (usize, u64), &'a str);
+
+    /// Drive a multi-click drag over `snap`: the second click of a sequence at
+    /// `at` (after one click, pinned), then each move in turn, asserting the
+    /// whole normalised selection after each, then the release at the last
+    /// move. Returns what the release sent.
+    fn drag_through(
+        snap: &TerminalSnapshot,
+        vs: &mut ViewState,
+        at: egui::Pos2,
+        steps: &[DragStep],
+    ) -> Vec<InputEvent> {
+        for (n, (to, from_cell, to_cell, what)) in steps.iter().enumerate() {
+            let events = if n == 0 {
+                vec![button(true, at), Event::PointerMoved(*to)]
+            } else {
+                moved(*to)
+            };
+            let _ = drive_on(snap, vs, events);
+            assert_eq!(
+                vs.selection.normalised(),
+                Some((
+                    logical(from_cell.0, from_cell.1),
+                    logical(to_cell.0, to_cell.1)
+                )),
+                "{what}"
+            );
+            assert!(vs.selection.is_selecting, "{what}: still dragging");
+        }
+        let last = steps.last().map_or(at, |step| step.0);
+        drive_on(snap, vs, vec![button(false, last)])
+    }
+
+    #[test]
+    fn a_word_drag_that_reverses_keeps_the_whole_anchor_word() {
+        let rows = [
+            vec![Cells::new(); 4],
+            vec![
+                ascii("aa bb cc"),
+                ascii("dd ee ff"),
+                ascii("gg hh ii"),
+                ascii("jj kk ll"),
+            ],
+        ]
+        .concat();
+        let snap = with_rows(snapshot(), &rows);
+        let mut vs = ViewState::new();
+        // Double-click `ee` (row 5, columns 3 and 4).
+        let _ = drive_on(&snap, &mut vs, click(cell_centre(4, 5)));
+        pin_previous_click_to_now(&mut vs);
+
+        let sent = drag_through(
+            &snap,
+            &mut vs,
+            cell_centre(4, 5),
+            &[
+                (cell_centre(3, 6), (3, 5), (4, 6), "down onto `hh`"),
+                (
+                    cell_centre(3, 4),
+                    (3, 4),
+                    (4, 5),
+                    "up past the word onto `bb`",
+                ),
+                (cell_centre(6, 7), (3, 5), (7, 7), "down onto `ll`"),
+                (cell_centre(3, 5), (3, 5), (4, 5), "back inside the word"),
+            ],
+        );
+
+        assert!(!vs.selection.is_selecting);
+        assert_eq!(extractions(&sent), 1, "{sent:?}");
+    }
+
+    #[test]
+    fn a_line_drag_that_reverses_keeps_the_whole_anchor_line() {
+        let rows = [
+            vec![Cells::new(); 4],
+            vec![
+                ascii("above"),
+                ascii("mid row"),
+                ascii("below row!"),
+                ascii("x"),
+            ],
+        ]
+        .concat();
+        let snap = with_rows(snapshot(), &rows);
+        let mut vs = ViewState::new();
+        // Triple-click `mid row` (row 5), then drag.
+        double_click(&snap, &mut vs, cell_centre(2, 5));
+        pin_previous_click_to_now(&mut vs);
+
+        let sent = drag_through(
+            &snap,
+            &mut vs,
+            cell_centre(2, 5),
+            &[
+                (cell_centre(1, 6), (0, 5), (9, 6), "down onto `below row!`"),
+                (
+                    cell_centre(1, 4),
+                    (0, 4),
+                    (6, 5),
+                    "up past the line onto `above`",
+                ),
+                (cell_centre(0, 7), (0, 5), (0, 7), "down onto `x`"),
+                (cell_centre(5, 5), (0, 5), (6, 5), "back inside the line"),
+            ],
+        );
+
+        assert!(!vs.selection.is_selecting);
+        assert_eq!(extractions(&sent), 1, "{sent:?}");
+    }
+
+    #[test]
+    fn a_wide_word_drag_that_reverses_keeps_the_whole_anchor_word() {
+        // Each CJK character spans two columns: `中文` is columns 0 to 3.
+        let cjk = |text: &str, tail: &str| {
+            let mut row = spanning(text, 2);
+            row.extend(ascii(tail));
+            row
+        };
+        let rows = [
+            vec![Cells::new(); 4],
+            vec![cjk("字字", " q"), cjk("中文", " ab"), ascii("xx yy")],
+        ]
+        .concat();
+        let snap = with_rows(snapshot(), &rows);
+        let mut vs = ViewState::new();
+        // Double-click `文` (row 5, columns 2 and 3): the word is columns 0 to 3.
+        let _ = drive_on(&snap, &mut vs, click(cell_centre(3, 5)));
+        pin_previous_click_to_now(&mut vs);
+
+        let sent = drag_through(
+            &snap,
+            &mut vs,
+            cell_centre(3, 5),
+            &[
+                (cell_centre(3, 6), (0, 5), (4, 6), "down onto `yy`"),
+                (
+                    cell_centre(1, 4),
+                    (0, 4),
+                    (3, 5),
+                    "up onto `字字`, to the span's far edge",
+                ),
+                (cell_centre(2, 5), (0, 5), (3, 5), "back inside the word"),
+            ],
+        );
+
+        assert_eq!(extractions(&sent), 1, "{sent:?}");
+    }
+
+    #[test]
+    fn a_quick_click_at_the_start_of_a_finished_drag_only_dismisses_it() {
+        let snap = with_row_at(snapshot(), 4, ascii("hello world"));
+        let at = cell_centre(2, 4);
+        let mut vs = ViewState::new();
+        let far = cell_centre(9, 8);
+        let _ = drive_on(
+            &snap,
+            &mut vs,
+            vec![
+                button(true, at),
+                Event::PointerMoved(far),
+                button(false, far),
+            ],
+        );
+        assert!(
+            vs.selection.has_selection(),
+            "fixture: the dragged selection"
+        );
+
+        // A drag is not a click, so the press that began it does not make this
+        // one a double click, however recent it is.
+        pin_previous_click_to_now(&mut vs);
+        let sent = drive_on(&snap, &mut vs, vec![button(true, at)]);
+
+        assert_eq!(vs.selection.anchor, None, "dismissed, not a word");
+        assert_eq!(extractions(&sent), 0, "{sent:?}");
+    }
+
+    /// An Alt-held press on `(2, 4)` that wobbles one cell and releases: a
+    /// two-cell block selection, still within the double-click radius, so the
+    /// click sequence stays alive.
+    fn alt_wobble_block_selection(snap: &TerminalSnapshot) -> ViewState {
+        let alt = Modifiers {
+            alt: true,
+            ..Modifiers::default()
+        };
+        let pointer = |pressed: bool, pos: egui::Pos2| Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: alt,
+        };
+        let (at, wobble) = (cell_centre(2, 4), cell_centre(3, 4));
+        let mut vs = ViewState::new();
+        let _ = drive_with(
+            snap,
+            &mut vs,
+            alt,
+            vec![
+                pointer(true, at),
+                Event::PointerMoved(wobble),
+                pointer(false, wobble),
+            ],
+        );
+        assert_eq!(vs.selection.shape, SelectionShape::Block, "fixture");
+        assert!(vs.selection.has_selection(), "fixture: two cells");
+        assert_eq!(vs.click_count, 1, "fixture: the sequence is alive");
+        vs
+    }
+
+    fn press_drag_release_across_rows(
+        snap: &TerminalSnapshot,
+        vs: &mut ViewState,
+    ) -> Vec<InputEvent> {
+        let at = cell_centre(2, 4);
+        let down = cell_centre(9, 6);
+        drive_on(
+            snap,
+            vs,
+            vec![
+                button(true, at),
+                Event::PointerMoved(down),
+                button(false, down),
+            ],
+        )
+    }
+
+    #[test]
+    fn a_double_click_after_a_block_selection_selects_a_linear_word() {
+        let snap = with_row_at(snapshot(), 4, ascii("hello world"));
+        let mut vs = alt_wobble_block_selection(&snap);
+
+        pin_previous_click_to_now(&mut vs);
+        let _ = press_drag_release_across_rows(&snap, &mut vs);
+
+        assert_eq!(vs.click_count, 2, "the second click");
+        // `hello` through the (empty) row 6 at the pointer's column.
+        assert_eq!(
+            vs.selection.normalised(),
+            Some((logical(0, 4), logical(9, 6)))
+        );
+        assert_eq!(vs.selection.shape, SelectionShape::Linear);
+    }
+
+    #[test]
+    fn a_triple_click_after_a_block_selection_selects_a_linear_line() {
+        let snap = with_row_at(snapshot(), 4, ascii("hello world"));
+        let mut vs = alt_wobble_block_selection(&snap);
+
+        pin_previous_click_to_now(&mut vs);
+        let _ = drive_on(&snap, &mut vs, click(cell_centre(2, 4)));
+        pin_previous_click_to_now(&mut vs);
+        let _ = press_drag_release_across_rows(&snap, &mut vs);
+
+        assert_eq!(vs.click_count, 3, "the third click");
+        // Row 4 through the (empty) row 6.
+        assert_eq!(
+            vs.selection.normalised(),
+            Some((logical(0, 4), logical(0, 6)))
+        );
+        assert_eq!(vs.selection.shape, SelectionShape::Linear);
+    }
+
+    #[test]
+    fn a_wobble_within_a_cell_of_the_first_click_keeps_the_double_click() {
+        let snap = with_row_at(snapshot(), 4, ascii("hello world"));
+        let at = cell_centre(2, 4);
+        let wobble = cell_centre(3, 4);
+        let mut vs = ViewState::new();
+        let _ = drive_on(
+            &snap,
+            &mut vs,
+            vec![
+                button(true, at),
+                Event::PointerMoved(wobble),
+                button(false, wobble),
+            ],
+        );
+        pin_previous_click_to_now(&mut vs);
+        let _ = drive_on(&snap, &mut vs, click(at));
+
+        assert_eq!(vs.selection.anchor, Some(logical(0, 4)), "the word");
+        assert_eq!(vs.selection.end, Some(logical(4, 4)));
+    }
+
+    #[test]
+    fn a_triple_click_on_a_wrapped_row_selects_only_that_row() {
+        // Freminal selects the visual row; xterm and kitty select the whole
+        // soft-wrapped line, and this test is reversed when freminal follows
+        // them. The snapshot carries no wrap flag, so a word that fills row 4
+        // and runs on into row 5 is just two consecutive rows.
+        let mut continuation = ascii("aaaa");
+        continuation.extend(ascii(" tail"));
+        let rows = [
+            vec![Cells::new(); 4],
+            vec![ascii(&"a".repeat(80)), continuation],
+        ]
+        .concat();
+        let snap = with_rows(snapshot(), &rows);
+
+        // Row 4 spans all 80 columns; row 5 ends at its ninth column.
+        for (screen_row, row, last_col) in [(4_u16, 4_u64, 79_usize), (5, 5, 8)] {
+            let mut vs = ViewState::new();
+            let _ = triple_click(&snap, &mut vs, cell_centre(2, screen_row));
+            assert_eq!(vs.selection.anchor, Some(logical(0, row)));
+            assert_eq!(vs.selection.end, Some(logical(last_col, row)));
+        }
+    }
+
+    #[test]
+    fn a_fourth_rapid_click_cycles_to_a_single_click_that_dismisses_the_line() {
+        let snap = with_row_at(snapshot(), 4, ascii("hello world"));
+        let at = cell_centre(2, 4);
+        let mut vs = ViewState::new();
+        let _ = triple_click(&snap, &mut vs, at);
+        assert!(vs.selection.has_selection(), "fixture: the line");
+
+        pin_previous_click_to_now(&mut vs);
+        let sent = drive_on(&snap, &mut vs, click(at));
+
+        assert_eq!(vs.selection.anchor, None, "the line is dismissed");
+        assert!(!vs.selection.has_selection());
+        assert_eq!(extractions(&sent), 0, "{sent:?}");
+        assert_eq!(vs.click_count, 0, "a dismissal does not seed a sequence");
+        assert_eq!(vs.last_click_time, None);
+        assert_eq!(vs.last_click_pos, None);
+    }
+
+    #[test]
+    fn the_click_after_a_dismissal_starts_a_fresh_single_click() {
+        let snap = with_row_at(snapshot(), 4, ascii("hello world"));
+        let at = cell_centre(2, 4);
+        let mut vs = ViewState::new();
+        let _ = triple_click(&snap, &mut vs, at);
+        pin_previous_click_to_now(&mut vs);
+        let _ = drive_on(&snap, &mut vs, click(at));
+        assert_eq!(
+            vs.last_click_time, None,
+            "fixture: the dismissal cleared it"
+        );
+
+        // No refresh here: the dismissal left no previous click, so this
+        // press cannot continue a sequence whatever the clock does.
+        let _ = drive_on(&snap, &mut vs, vec![button(true, at)]);
+
+        assert_eq!(vs.click_count, 1, "not a double click");
+        assert_eq!(vs.selection.anchor, Some(logical(2, 4)));
+        assert_eq!(vs.selection.end, Some(logical(2, 4)), "a point, not a word");
+    }
+
+    #[test]
+    fn a_click_after_the_timeout_on_a_selection_only_dismisses_it() {
+        let snap = with_row_at(snapshot(), 4, ascii("hello world"));
+        let at = cell_centre(2, 4);
+        let mut vs = ViewState::new();
+        double_click(&snap, &mut vs, at);
+        assert!(vs.selection.has_selection(), "fixture: the word");
+
+        vs.last_click_time =
+            Instant::now().checked_sub(DOUBLE_CLICK_TIMEOUT + Duration::from_millis(50));
+        assert!(vs.last_click_time.is_some(), "fixture: an expired click");
+        let sent = drive_on(&snap, &mut vs, click(at));
+
+        assert_eq!(vs.selection.anchor, None, "the word is dismissed");
+        assert_eq!(extractions(&sent), 0, "{sent:?}");
+        assert_eq!(vs.click_count, 0);
+        assert_eq!(vs.last_click_time, None);
+
+        // The dismissing press did not seed a sequence, so the next press is
+        // a single click, not the second click of a double.
+        let _ = drive_on(&snap, &mut vs, vec![button(true, at)]);
+        assert_eq!(vs.click_count, 1);
+        assert_eq!(vs.selection.end, Some(logical(2, 4)), "a point, not a word");
     }
 }
 

@@ -714,6 +714,51 @@ verified by the existing confinement tests, the `bench_region_scroll_declrmm` gr
 callgrind modes `su_m`, `sd_m`, `il_m`, `dl_m` and `lf_full_mi`, the line feed with the cursor
 inside the margins; `lf_full_m` starts outside them, does not scroll, and is only a control).
 
+### B.41 — Take Runs of Plain Body Bytes in APC and DCS Strings
+
+**Severity: Low** | **Reference: Task 196 (cleanup entry 196.C1)**
+
+Task 196 made the OSC string state take runs of plain body bytes in one step (about 40
+instructions per byte of a long OSC body, down from about 220). The APC parser (kitty graphics)
+and the DCS parser (sixel, DECRQSS, XTGETTCAP, `DCS tmux;`) still handle every body byte through
+the whole per-byte machine. Measured on `e9b13402` / Task 196's branch: `bench_parse_kitty_apc_chunks`
+(16 chunks of 4096 bytes) is about 105 instructions per byte (callgrind 6.6 M for 65,904 bytes)
+and about 318 µs per run, about 200 MiB/s.
+
+**Approach:** the same as Task 196's: a run-length query on each string parser (stopping at every
+byte that ends, cancels or is ignored in that string, and at the cap), a bulk append, the trace
+advanced with `SequenceTracer::push_slice`, the UTF-8 tracker cleared under S8C1T, and the
+`StringScan::PerByte` reference extended to them so `ansi_parser`'s differential oracle covers
+them. DCS needs its own rule for `DCS tmux;`, where `ESC ESC` is data, and the sixel decoder may
+want the body in one piece anyway. **Trigger:** a profile of kitty graphics or sixel output with
+parsing in it, or the next pass over the string parsers. **Scope:** Medium (`apc.rs`, `dcs.rs`,
+`ansi.rs`; no behaviour change, verified by differential tests and the fuzz oracle; benches
+`bench_parse_kitty_apc_chunks`, `bench_parse_sixel`).
+
+---
+
+### B.42 — Base64 Decoding in the File-Transfer Path
+
+**Severity: Low** | **Reference: Task 196 (cleanup entry 196.C3)**
+
+After Task 196 the OSC parser is no longer the main cost of receiving a kitty file transfer:
+`freminal_common::base64::decode` is. Callgrind of `bench_file_transfer` on Task 196's branch:
+for `send_plain/4MiB`, `base64::decode` is 862 M of the 1,332 M instructions in
+`TerminalState::handle_incoming_data` (65%), against about 344 M (26%) for the parser outside
+dispatch; for `chunk_parse/4096`, 523 M of 792 M (66%). Before Task 196 it was about 7% of the
+send benchmark, behind about 60% in the OSC per-byte path (Task 102's measurement, recorded with
+cleanup entry 102.C35 in Task 196's stub).
+
+**Approach:** measure first which part of `decode_symbols` costs (the per-symbol table lookup
+and quantum bookkeeping, or the output pushes), then decode whole quanta four symbols at a time
+into a pre-sized buffer, keeping the error offsets and the lenient/strict padding rules exactly.
+The `base64` fuzz target and the existing tests pin the behaviour. **Trigger:** file-transfer or
+clipboard throughput becoming a user-visible limit, or the next pass over `base64.rs`.
+**Scope:** Small (`freminal-common/src/base64.rs`; benches `bench_file_transfer`
+`send_plain/4MiB` and `chunk_parse/4096`).
+
+---
+
 ### B.44 — Should DL at the Top of the Screen Save to the Scrollback (xterm)
 
 **Severity: Low** | **Reference: Task 142 (cleanup entry 142.C2)**
@@ -781,6 +826,56 @@ rows); check kitty's rewrap of trailing coloured blanks for behaviour. DECCARA's
 mode stores blanks out to the rectangle's right edge, so it makes this easier to hit.
 **Verification:** the reproduction keeps its block through the narrowing. **Scope:** Small to
 medium (`freminal-buffer` reflow).
+
+### B.60 — Erase the Scrollback Rows of a Text-Sizing Block a Scroll Tears
+
+**Severity: Low** | **Reference: Task 142 (cleanup entry 142.C5)**
+
+When a scroll (SD, RI, or unscroll's plain-SD fallback) tears a multi-line text-sizing block
+that straddles the top of the visible window, freminal erases the block only on the screen's
+rows (`blank_tall_block` in `freminal-buffer/src/buffer/multicell/mod.rs` starts at
+`visible_window_start(0)`), so its rows in the scrollback stay as a remnant. kitty deletes a
+character a scroll would tear. Unscroll's splice already erases met blocks whole, scrollback
+rows included, through `blank_tall_block_from` after decompressing them.
+
+**Approach:** erase the scrollback rows too, by passing the block's top row as the first editable
+row (decompressing it first), and update `KITTY_PROTOCOL_REFERENCE.md`'s text-sizing scrolling
+notes. **Trigger:** a maintainer decision on the tear policy, or a user report of a stub.
+**Scope:** Small (`erase_blocks_torn_by_scroll`, a test, docs).
+
+### B.65 — Marks and Blocks Follow Text Through a Rotating Scroll
+
+**Severity: Low** | **Reference: Task 142 (cleanup entry 142.C7)**
+
+SD, RI at the top margin, IL, DL, and a line feed or IND in a region that does not adjoin the
+scrollback rotate the region's rows in place (`freminal-buffer/src/buffer/scroll.rs`,
+`lines.rs`) and record no `ReflowRemap`. Prompt marks and command blocks are held by row number,
+so after such a scroll they name whatever text rotated under them, and the GUI's anchors are not
+told either. Task 142's splices (the scrollback save and unscroll's restore) record their
+renumbering; unscroll's blank-line tail is plain SD and shares this deficiency.
+
+**Approach:** record a rotation as splice stages (remove the rows leaving at one edge, insert the
+blank rows at the other) through the existing remap path, so marks, blocks and GUI anchors follow
+the text; check the cost against `bench_region_scroll` and the callgrind region modes.
+**Trigger:** a report of a misplaced prompt mark or command block after a region scroll, or the
+next pass over the scroll primitives. **Scope:** Medium (the rotating paths, remap recording,
+tests per scroll kind).
+
+### B.66 — Translate a Stale Search Corpus Through the Reflow Log
+
+**Severity: Low** | **Reference: Task 142 (cleanup entry 142.C8)**
+
+A search corpus reply carries the reflow generation it was cut at, and the GUI drops a reply
+older than the pane's applied generation (`step_corpus`, `freminal/src/gui/view_state.rs`), so
+stale row numbers never reach the matches. Output that renumbers rows every batch, such as a
+status-line application streaming under a scroll region whose top margin is the first row, can
+overtake each reply, and search then refreshes only when the output pauses. Correct, but less
+fresh than it could be.
+
+**Approach:** translate a stale reply's row numbers through `reflow_since(reply.reflow)` when
+every stage is a splice (rows shift; removed rows drop out), and drop it only on a reflow or a
+gap. **Trigger:** search that visibly lags during a status-line application's streaming output.
+**Scope:** Small (the corpus reply path and its tests).
 
 ---
 

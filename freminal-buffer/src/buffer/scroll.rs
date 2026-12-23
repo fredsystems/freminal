@@ -382,6 +382,14 @@ impl Buffer {
     /// the top go into the scrollback whole (xterm `xtermScroll` saves them
     /// whenever the top margin is the first row), and the rows below the region
     /// keep their text and screen row. Otherwise the top lines are discarded.
+    ///
+    /// Placements in a top-anchored region that has rows below it follow
+    /// kitty's scroll with margins: one wholly inside the region is clipped at
+    /// the region top as its rows leave (and removed when none is left), while
+    /// the text goes to the scrollback; one wholly below the region or
+    /// straddling its bottom edge or the window's first row keeps its screen
+    /// rows. A region that is the whole screen has no margins and every
+    /// placement follows its text into the scrollback, unclipped.
     pub fn scroll_region_up_n(&mut self, n: usize) {
         let (t, b) = self.scroll_region_rows();
         debug_assert!(t <= b, "the scroll region is never inverted");
@@ -456,7 +464,14 @@ impl Buffer {
     /// meet, or that a pure insertion would cut in two, are erased whole.
     /// The row numbers below the band change, so the change is recorded as a
     /// remap for every holder of a row number (marks, blocks, placements, and
-    /// through [`Self::take_reflow_remap`] the GUI's anchors). A pure append
+    /// through [`Self::take_reflow_remap`] the GUI's anchors). Placements
+    /// follow a splice that only removes or only inserts by the screen
+    /// ([`Self::remap_placements_by_screen`]): one wholly below the region or
+    /// straddling its edge keeps its screen rows, and one wholly inside it
+    /// moves with its text and is clipped where it leaves through the region
+    /// edge (the top, for a saved line). Any other splice follows the first
+    /// shown row
+    /// ([`Self::remap_placements`]). A pure append
     /// (nothing removed, nothing below the band) renumbers nothing and records
     /// no remap.
     pub(in crate::buffer) fn splice_below_region(
@@ -510,6 +525,7 @@ impl Buffer {
             .map_or(RowJoin::NewLogicalLine, |row| row.join);
         let old_end = self.rows.next_number();
         let at = self.rows.number_of(at_idx);
+        let old_window_start = self.rows.number_of(window_start);
 
         let blocks = &mut self.blocks;
         self.rows.remove_rows(at_idx, removed, |id, count| {
@@ -557,7 +573,17 @@ impl Buffer {
             // dropping it would restamp every row and repaint the whole pane
             // for every full-screen scroll.
             self.merge_cache = None;
-            self.record_splice_remap(at, removed, inserted_count, old_end);
+            if removed == 0 || inserted_count == 0 {
+                self.record_screen_splice_remap(
+                    at,
+                    removed,
+                    inserted_count,
+                    old_end,
+                    old_window_start,
+                );
+            } else {
+                self.record_splice_remap(at, removed, inserted_count, old_end);
+            }
         }
     }
 
@@ -574,6 +600,14 @@ impl Buffer {
     ///
     /// The cursor stays on its screen row and keeps its wrap state, as it does
     /// for SU and SD.
+    ///
+    /// Image placements follow kitty's scroll with margins: those wholly inside the region
+    /// move down with their text and are clipped where they leave through its
+    /// bottom edge, those below it or straddling one of its edges keep their
+    /// screen rows, and those in the scrollback (the restored rows included)
+    /// keep their row numbers, so they follow their text onto the screen. A
+    /// region that is the whole screen has no margins: placements move with
+    /// the text, as in SD, and none is clipped.
     pub fn unscroll_n(&mut self, n: usize) {
         if n == 0 {
             return;
@@ -594,6 +628,10 @@ impl Buffer {
             self.splice_below_region(restored, None);
         }
         if wanted > restored {
+            // The scrollback ran out. What is left is plain SD, which rotates
+            // rows in place: prompt marks and command blocks stay on their
+            // row numbers, as they do for every SD, and only the restored
+            // lines above carry them along with their text.
             self.scroll_region_down_n(wanted - restored);
         }
         self.debug_assert_invariants();

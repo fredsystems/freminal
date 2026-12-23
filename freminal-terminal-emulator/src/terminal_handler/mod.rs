@@ -143,6 +143,8 @@ mod placement_rescale;
 mod pointer_shape_stack;
 mod program_status;
 pub use program_status::{ProgramStatusRecord, ProgramStatusRecords};
+mod prompt_restore;
+pub use prompt_restore::{PromptPhase, PromptRestore};
 mod protocol_owner;
 pub use protocol_owner::{ProtocolOwner, RequestKey, SessionKey};
 mod pty_writer;
@@ -1605,6 +1607,7 @@ impl TerminalHandler {
                 row_base: self.buffer.row_base(),
                 total_rows: self.buffer.rows().len(),
             },
+            reflow: self.reflow_log.latest(),
             chars: corpus,
             widths,
             clusters: self.buffer.clusters().view(),
