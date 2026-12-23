@@ -215,7 +215,7 @@ achievable and verifiable.
 | Multiple cursors (CSI)                  | v0.13.3   | 103                                                   | Filled in; conformant                                 |
 | Misc protocol extensions                | v0.13.3   | 141                                                   | Filled in; conformant (three sections, see below)     |
 | Unscroll (`CSI Ps + T`)                 | v0.13.4   | 142                                                   | Filled in; conformant (differences listed below)      |
-| DECCARA / DECSACE                       | v0.13.2   | 143                                                   | Not covered                                           |
+| DECCARA / DECSACE                       | v0.13.4   | 143                                                   | Filled in; conformant (differences listed below)      |
 | Color control (OSC 21) and colour stack | v0.13.2   | 144                                                   | Not covered                                           |
 | Shell integration compatibility         | v0.13.2   | 145                                                   | Not covered                                           |
 | File transfer over TTY (OSC 5113)       | v0.13.3   | 102                                                   | Filled in; conformant, with the differences listed    |
@@ -1425,6 +1425,98 @@ blocks reaching a saved line go to the scrollback whole.
 ### freminal current-state: unscroll — conformant (v0.13.4)
 
 Implemented with the difference above. Reference data: `docs/vt/sequences/csi/csi-unscroll.toml`.
+
+---
+
+## DECCARA and DECSACE
+
+Spec: <https://sw.kovidgoyal.net/kitty/deccara/> (kitty 0.51.1 read for behaviour only).
+
+```text
+ESC [ Pt ; Pl ; Pb ; Pr ; Pm $ r     DECCARA
+ESC [ Ps * x                         DECSACE
+```
+
+DECCARA is the VT420 "change attributes in rectangular area". kitty's page extends it
+beyond the VT510's attributes: `Pm` may be any SGR, including colours, underline styles and
+colon forms. Both are DEC sequences, so the VT510 manual, DEC STD 070 as quoted in xterm's
+`ctlseqs`, and xterm 415 decide every tie with kitty; kitty is the source only of the
+extension to every SGR.
+
+### How freminal handles DECCARA
+
+- **Coordinates.** `Pt;Pl;Pb;Pr` are 1-based; a missing value or 0 is the default (first row,
+  first column, last row, last column). Values past the screen are clamped to it. Under DECOM
+  the rows and columns are relative to the origin area and clamped to the top/bottom margins
+  and, with DECLRMM, the left/right margins (xterm). After clamping, `Pt > Pb` or `Pl > Pr`
+  changes nothing.
+- **Extent (DECSACE).** Rectangle: rows `Pt..Pb`, columns `Pl..Pr` on each, and cells where
+  nothing was drawn are first stored as default blanks, so the change shows; blanks are stored
+  only up to the rectangle's right edge, on visible rows. Stream (the default): the first row
+  from `Pl` to the last column, middle rows whole, the last row from column 1 to `Pr`; margins
+  do not limit the wrap, and columns past the last drawn character of a row are unchanged
+  (DEC STD 070). Only the visible screen of the active buffer changes, never scrollback.
+- **Attributes.** Every SGR that `CSI m` accepts, with the same meaning, applied in order. Absent
+  `Pm`, and `CSI $ r`, mean SGR 0 (VT510; kitty agrees, xterm applies nothing). SGR 0 resets every
+  SGR-controlled field and keeps an OSC 8 hyperlink (xterm and kitty agree). SGR 8 and 28 do
+  nothing, as for `CSI m`.
+- **Glyphs.** A wide glyph changes, head and continuation alike, exactly when its head's column
+  is in the extent. A text-sizing block's row changes, all its cells alike, exactly when that
+  row's leftmost block cell is in the extent. No spec covers blocks; a row outside the extent
+  never changes.
+- **No side effects.** The cursor, its pending-wrap state, the current rendition, text, images
+  and placements are unchanged. The foreground colour of a kitty Unicode placeholder cell
+  encodes an image id; DECCARA changes it like any other cell, as kitty does.
+- **Parameter cap.** At most 256 values in total (rectangle and attributes, `;` and `:` counted
+  alike) are read; later ones are dropped and the sequence runs with the first 256.
+- **DECSACE.** `2` selects the rectangle; every other value, including 0, 1, an absent value and
+  one too large to read, selects the stream. One setting for the terminal, kept across screen
+  switches. RIS resets it to the stream; DECSTR keeps it (VT510 Table 5-9, xterm). Not saved by
+  XTSAVE.
+- **DECRQSS `* x`.** `DCS 1 $ r 0 * x ST` (stream) or `DCS 1 $ r 2 * x ST` (rectangle), in the
+  VT510's encoding. The setting is stored as an enum, which cannot tell 0 from 1 (both select the
+  stream), so after `CSI 1 * x` freminal reports 0 where xterm echoes 1.
+- **DA1.** Feature 28 (rectangular editing) is not advertised: it means the whole VT420
+  rectangle set (DECCRA, DECERA, DECFRA, DECSERA, DECRARA), of which freminal implements
+  DECCARA and DECSACE only. kitty does not advertise it either.
+- **Damage.** Row-bounded through the row epochs; only rows whose tags changed are re-flattened.
+- The routes are `(CsiPrefix::None, CsiIntermediate::Dollar)` final `r` and
+  `(CsiPrefix::None, CsiIntermediate::Star)` final `x` in `csi_dispatch.rs`; the buffer operation
+  is `Buffer::change_attributes`.
+
+### Documented differences (DECCARA and DECSACE)
+
+Following xterm and the VT510, freminal differs from kitty here:
+
+- **Stream mode.** kitty changes every cell of a stream, drawn or not; freminal leaves columns
+  past the last drawn character of a row unchanged (DEC STD 070).
+- **Margins.** kitty ignores DECLRMM and does not clamp the rows to the bottom margin under
+  DECOM; freminal clamps to all four margins under DECOM (xterm).
+- **DECSTR.** kitty resets DECSACE on DECSTR; freminal keeps it (VT510, xterm).
+- **DECRQSS `* x`.** kitty reports 1 for the rectangle; freminal reports 2, the VT510's
+  encoding (xterm).
+- **Parameter cap.** kitty ignores a CSI with more than 256 parameters entirely; freminal reads
+  the first 256 and applies them.
+- **Attributes.** freminal accepts every SGR, as kitty does; xterm and the VT510 accept only
+  bold, underline, blink, inverse, invisible and their resets.
+
+Known differences from xterm:
+
+- A default corner under DECOM is the corner of the origin area (VT510: line 1, column 1); xterm
+  offsets a default value through DECOM a second time.
+- The cap is 256 values where xterm keeps 30, and freminal does not fold later digits into the
+  last kept value as xterm's parser does.
+- After `CSI 1 * x`, DECRQSS `* x` reports 0 where xterm echoes 1.
+- xterm's SGR 0 in DECCARA clears only bold, underline, blink, inverse and invisible and leaves
+  colours; freminal's SGR 0 is `CSI m`'s, resetting colours too (keeping the hyperlink), as kitty.
+- A stored blank that came from padding (a write after a cursor jump) counts as drawn in stream
+  mode, where xterm would count it as not drawn.
+
+### freminal current-state: DECCARA and DECSACE — conformant (v0.13.4)
+
+Implemented with the differences above. Reference data:
+`docs/vt/sequences/csi/csi-deccara.toml`, `csi-decsace.toml` and `dcs/dcs-decrqss.toml`. DECRARA
+is not planned.
 
 ## Graphics protocol completion
 

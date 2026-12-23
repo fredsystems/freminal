@@ -6,9 +6,12 @@ status = "done"
 summary = "Reports the terminal's current SGR attributes, scroll margins, cursor style or conformance level for a setting the host names."
 concepts = ["dcs-apc-limits"]
 description = """
-Supports `m` (SGR), `r` (DECSTBM), `SP q` (DECSCUSR) and `" p` (DECSCL); an unrecognized setting
-gets `DCS 0 $ r ST`. The SGR reply reports an indexed colour as `38;5;n` / `48;5;n` / `58;5;n`
-rather than converting it to RGB.
+Supports `m` (SGR), `r` (DECSTBM), `SP q` (DECSCUSR), `" p` (DECSCL) and `* x` (DECSACE); an
+unrecognized setting gets `DCS 0 $ r ST`. The SGR reply reports an indexed colour as
+`38;5;n` / `48;5;n` / `58;5;n` rather than converting it to RGB. The `* x` reply is
+`DCS 1 $ r 0 * x ST` for the stream and `DCS 1 $ r 2 * x ST` for the rectangle, in the VT510's
+encoding (xterm echoes the value it was sent, 1 after `CSI 1 * x`; kitty reports 1 for the
+rectangle).
 """
 internal_notes = """
 COVERAGE: "Supports `m` (SGR), `r` (DECSTBM), `SP q` (DECSCUSR); unknown → error response. The

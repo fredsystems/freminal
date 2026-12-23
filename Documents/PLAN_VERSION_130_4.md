@@ -961,6 +961,14 @@ unchanged. Callgrind Ir against `main` is run by the orchestrator.
 
 #### 143.6 — Reference data and docs
 
+**Done (2026-12-22).** `csi-deccara` and `csi-decsace` are `done` with the xterm and kitty
+differences, `dcs-decrqss` lists `* x`, coverage and gaps regenerated, the stale DECRARA note
+updated; `KITTY_PROTOCOL_REFERENCE.md` DECCARA section and roadmap row;
+`docs/kitty-protocols.md`; `changelog.d/deccara.toml`. Review added two xterm differences found
+in xterm 415's `ScrnMarkRectangle`: xterm's DECCARA takes only SGR 0, 1, 4, 5, 7, 8 and their
+resets, and its SGR 0 leaves colours; and DECRQSS `* x` reports 0 after `CSI 1 * x`, where xterm
+echoes 1.
+
 - `csi-deccara`, `csi-decsace` to `done` (divergences in the description and internal notes),
   `dcs-decrqss` (the `*x` selector), coverage and gaps regenerated;
   `KITTY_PROTOCOL_REFERENCE.md` DECCARA section with the differences (R143.1, R143.3, R143.5,
