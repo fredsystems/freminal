@@ -2222,6 +2222,15 @@ Each subtask gets its own benchmark gate where it touches a benchmarked crate.
   - `KITTY_PROTOCOL_REFERENCE.md` (the text-sizing differences list) and
     `docs/kitty-protocols.md`.
   - A `changelog.d` fragment.
+  - Done.
+    - Stale "append-only" claims corrected in `snapshot.rs` and `interface.rs`.
+    - `DESIGN_DECISIONS.md`: the Task 134 and Task 104 entries are corrected, and a new section,
+      "Cluster Table Reclamation (Task 193)", is added.
+    - `KITTY_PROTOCOL_REFERENCE.md` and `docs/kitty-protocols.md` updated.
+    - Fragment: `changelog.d/cluster-table-reclaim.toml` (fixed).
+    - `MASTER_PLAN.md`: the 193 row is In progress, and a Completion Tracking row is added at the
+      table's end (this branch has no 196 row).
+    - The bench-table skill proposal is 193.C5.
 - **193.10 — Gates, reviews and the memory report.**
   - Gates: write-path Ir against `main` for `bench_cluster_text`, `bench_parse_plain_text`,
     `buffer_insert_*`, `bench_flood_pipeline`, `bench_visible_flatten`,
@@ -2304,6 +2313,25 @@ Each subtask gets its own benchmark gate where it touches a benchmarked crate.
     193.10. Kitty deletes torn multi-line characters on a scroll
     (`nuke_multiline_chars_torn_by_scroll` in `screen.c`), where freminal keeps remnants. 142's
     lead is recording that difference as a `FUTURE_PLANS.md` entry.
+- **193.C5 — the bench-table skill does not name the new benchmarks.**
+  - **Surface:** 193.9. `freminal-bench-table` has no row for the cluster table, so a later
+    change to `cluster_table.rs` or `cluster_reclaim.rs` would not be told which benchmarks
+    gate it.
+  - **Scope of fix:** `.opencode/skills/freminal-bench-table/SKILL.md`. Task leads make no
+    skill edits, so this is a proposal.
+  - **Approach:** add two rows:
+    - Cluster table interning and the post-call backstop (`cluster_table.rs`,
+      `TerminalState::handle_incoming_data`):
+      `freminal-terminal-emulator/benches/buffer_benches.rs`, `bench_cluster_text`
+      (`distinct_clusters_4096`, `repeated_cluster_4096`, `text_sizing_clock_1000`), plus the
+      write-path benches.
+    - The cluster sweep (`freminal-buffer/src/buffer/cluster_reclaim.rs`,
+      `ClusterTable::reclaim`): `freminal-buffer/benches/buffer_row_bench.rs`,
+      `bench_cluster_reclaim` (`sweep_plain/10000`, `sweep_clusters/10000`, `due_check`).
+    - The memory probe `cluster_clock_probe` (in `buffer_benches.rs`) prints entries, bytes and
+      RSS for the 20,000-redraw clock.
+  - **Verification:** the skill lists both groups.
+  - **Status:** scheduled to the orchestrator, to apply to the skill when Task 193 merges.
 
 ---
 

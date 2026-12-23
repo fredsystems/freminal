@@ -1402,9 +1402,10 @@ impl TerminalEmulator {
             image_placeholder_runs.as_deref().unwrap_or(&[]),
         );
 
-        // An `Arc` clone of the cluster table's entries. The table is
-        // append-only, so a fresh view resolves every id in `visible_chars`,
-        // including ids carried over unchanged from the previous snapshot.
+        // An `Arc` clone of the cluster table's entries. A sweep
+        // frees only entries no row holds, so a fresh view resolves every id in
+        // `visible_chars`, including ids carried over unchanged from the
+        // previous snapshot.
         let clusters = self.internal.handler.buffer().clusters().view();
 
         let (reflow_latest, reflow_log) = self.internal.handler.reflow_snapshot();

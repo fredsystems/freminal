@@ -299,7 +299,7 @@ into v0.14.0–v0.16.0 and v0.20.0) and remaining Category C housekeeping (Task 
 | 190 | Kitty 1.0 Input Protocols (TENTATIVE)       | `PLAN_VERSION_130_4.md` (Task 190)            | Tentative   | kitty 1.0; Tasks 128–130, 141 |
 | 191 | Kitty 1.0 Text & Rendering (TENTATIVE)      | `PLAN_VERSION_130_4.md` (Task 191)            | Tentative   | kitty 1.0; Task 104           |
 | 192 | Kitty 1.0 Small Additions (TENTATIVE)       | `PLAN_VERSION_130_4.md` (Task 192)            | Tentative   | kitty 1.0; Tasks 105, 135     |
-| 193 | Cluster and Block-Text Table Reclamation    | `PLAN_VERSION_130_4.md` (Task 193)            | Stub        | Task 104                      |
+| 193 | Cluster and Block-Text Table Reclamation    | `PLAN_VERSION_130_4.md` (Task 193)            | In progress | Task 104                      |
 | 194 | Pending-Wrap Cursor State                   | `PLAN_VERSION_130_4.md` (Task 194)            | In progress | Task 104                      |
 | 195 | v0.13.3 Fuzz Coverage                       | See `DESIGN_DECISIONS.md`                     | Complete    | Tasks 102, 104, 146           |
 | 196 | OSC Parser Bulk Terminator Scan             | `PLAN_VERSION_130_4.md` (Task 196)            | Stub        | Task 102                      |
@@ -1017,6 +1017,7 @@ Update this section as tasks complete:
 | 194  | 2026-12-22 |            | R194.1-R194.9 ruled; 194.1-194.12, C1-C5 (C5 to 220); 213 merged in; PR pending                           |
 | 142  | 2026-12-22 |            | R142.1-R142.6 ruled; 142.0-142.10, C1-C4 (C1/C3 to 215, C2 B.44, C4 B.45); 213.C4 fixed; PR pending       |
 | 143  | 2026-12-22 |            | Activated 2026-12-22; R143.1-R143.12 ruled; C1 B.54, C2 B.55; PR pending                                  |
+| 193  | 2026-12-22 |            | 193.0-193.7, C1-C4 (C4 fixed in Task 142); PR pending                                                     |
 
 ---
 

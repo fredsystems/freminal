@@ -184,9 +184,10 @@ pub struct TerminalSnapshot {
     /// Resolves the `TChar::Cluster` cells in `visible_chars` to text.
     ///
     /// A cheap `Arc` clone of the pane's cluster table taken when the snapshot
-    /// was assembled. The table is append-only, so this view resolves every
-    /// id in `visible_chars` (including ones carried over from an earlier
-    /// snapshot on the clean path) and never changes under the GUI.
+    /// was assembled. The table frees entries no row holds and never reissues
+    /// an id, and the view is copy-on-write, so it resolves every id in
+    /// `visible_chars` (including ones carried over from an earlier snapshot
+    /// on the clean path) and never changes under the GUI.
     pub clusters: ClusterTableView,
 
     /// Current scroll offset (rows from the bottom, 0 = live view).

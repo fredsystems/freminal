@@ -2282,13 +2282,14 @@ version policy is in the `freminal-unicode-tables` skill.
 ### Long clusters: a per-pane cluster table, `TChar` stays `Copy`
 
 - `TChar` is 16 bytes: tag, 14 inline bytes, length. Cell text over 14 bytes is
-  `TChar::Cluster(ClusterId)`, an id into a per-pane, append-only, deduplicated table shared by both
+  `TChar::Cluster(ClusterId)`, an id into a per-pane, deduplicated table shared by both
   screens, read by a snapshot through a cheap view. The natural width is packed into the id's top
-  three bits, so code that writes cells without the tables (REP, DECALN) needs none. The table never
-  shrinks; RIS keeps it, because snapshot-side holders of ids outlive RIS.
+  three bits, so code that writes cells without the tables (REP, DECALN) needs none. The table was
+  built append-only and a reset keeps it, because snapshot-side holders of ids outlive RIS; entries
+  no row holds are now freed by a sweep ("Cluster Table Reclamation (Task 193)").
 - Caps: 256 bytes per cell, 1 MiB of cluster text per table, 65,536 entries (the entry cap binds for
   15- and 16-byte clusters). A full table costs 5–7 MiB per pane. Past a cap, new long clusters in
-  that pane are U+FFFD until it closes. Multicell text has its own budgets (Task 104).
+  that pane are U+FFFD until a sweep frees room. Multicell text has its own budgets (Task 104).
 - Copy-on-write copies the entry list once per snapshot cycle while the table grows: O(n) per cycle,
   bounded by the cap, accepted. Paged storage is `FUTURE_PLANS.md` B.17.
 - _Rejected: `TChar::Cluster(Arc<Box<str>>)`._ It removes `Copy`, and measured 2.5–5x on hot paths
@@ -5518,10 +5519,10 @@ Block text is interned under its own per-entry cap (`MAX_MULTICELL_TEXT_BYTES`, 
 its own table budget (`MAX_MULTICELL_TABLE_BYTES`, 256 KiB), counted apart from the
 ordinary cluster budget; without the split, 4096-byte entries would starve ordinary
 clusters after a few hundred distinct texts. A refused intern discards the whole sequence
-rather than drawing U+FFFD. The table never shrinks: a correct sweep would have to
-decompress all compressed scrollback and coordinate with snapshots the GUI still holds,
-which is an architectural change of its own (scheduled separately), not part of the
-protocol.
+rather than drawing U+FFFD. The table first shipped append-only, because a correct sweep
+had to see every holder (compressed scrollback, snapshots the GUI still holds) and was an
+architectural change of its own; it is now reclaimed under "Cluster Table Reclamation
+(Task 193)", and the budget is exhausted only by text still in use.
 
 ### Damage stays row-granular
 
@@ -5938,6 +5939,82 @@ toasts and the layout "Failed to start session" panel from the typed failure: "s
 "command", or "terminal" when the failure was not starting the program, and never "shell" for
 a command. The spawn path is not fuzzed, because the program comes from the command line,
 config or a layout, never from terminal output.
+
+---
+
+## Cluster Table Reclamation (Task 193)
+
+The per-pane cluster table holds the text of grapheme clusters longer than a cell stores inline,
+and of text sizing (OSC 66) block text. It first shipped append-only, so a long session (a clock
+redrawn with OSC 66, many distinct long clusters) ran out of room: new clusters became U+FFFD and
+new blocks were dropped. Entries no row holds are now freed. What the budgets mean when they are
+genuinely full of live text is unchanged (see "Kitty Text Sizing (Task 104)").
+
+### Raw ids are never reissued; slots are
+
+- `ClusterId` is 3 width bits, 13 generation bits and 16 index bits. The entry cap is 65,536, so
+  every index fits. Freeing a slot bumps its generation, so a reused slot issues an id no holder
+  has seen. A slot whose generation is used up is retired and never reused (after 8,191 reuses; a
+  table needs about 5 × 10⁸ reuses before the entry cap could bind again). A stale id resolves to
+  nothing (U+FFFD in a cell), never to another entry's text.
+- The danger is not a view reading a freed entry: views are copy-on-write, so a published
+  snapshot keeps resolving its own cells whatever the table does later. The danger is **raw-id
+  equality across time**. Row epochs compare `TChar` by raw id, the snapshot flatten caches
+  (`previous_visible_snap`, `merge_cache`, the per-row cache entries) keep ids across snapshots,
+  and the GUI's `last_rendered_visible` is compared with each new snapshot, a hidden pane
+  keeping it for hours. A reused raw id would compare equal to an older holder's and hide a
+  change. With ids never reissued, every one of those comparisons stays exact, so none of those
+  caches is a root and none needs invalidating.
+- _Rejected: a snapshot epoch_, with a GUI acknowledgement like the reflow one, holding freed
+  slots in quarantine until every pane acknowledged. A hidden pane or a withheld frame stalls
+  it, and it adds an input event and GUI state. _Also rejected: quarantine on view liveness_
+  (a `Weak` of the slots), because `last_rendered_visible` carries no view. The GUI needed no
+  change.
+- No index is lost to the layout: both intern paths refuse once the slot count reaches 65,536,
+  so the largest index ever issued is 65,535. Raw ids never leave the process: the only
+  serialisation is a compact row's byte form, held in memory in compressed scrollback blocks
+  and read by fuzz targets, never in a recording, a layout or the site-data bundle.
+
+### The sweep and its triggers
+
+- A sweep runs on the PTY thread in one call, so no cell copy can move an id out of the scanned
+  region. It marks every id its roots hold in a 65,536-bit set, then frees each occupied slot
+  whose slot index is unmarked: the dedup entry goes, the bytes return to the budget they were
+  counted against (cluster or block text), the generation is bumped and the slot joins a FIFO
+  free list. Interning takes a free slot before it appends one, so the cost is on the intern
+  path only, never per cell. Marking is by slot, so a holder of an older generation keeps the
+  slot until the next sweep: conservative and harmless.
+- **Roots:** rows at every storage tier (live cells and compact rows' stored characters);
+  compressed scrollback blocks, which record the sorted ids they hold when they are made, so a
+  sweep never decompresses (a block's rows cannot change while it is compressed, because
+  touching one decompresses and removes it); both parked screens (the primary while the
+  alternate is up and the alternate while the primary is up); and REP's last character, which
+  survives every cell and lives in the emulator, passed as an extra root. Saved cursors, marks,
+  command blocks, placements, the image store and the reflow log hold no `TChar`.
+- **Triggers (pressure, with a backstop).** The idle tick, after compaction and compression,
+  sweeps when some budget (entries, cluster bytes, block-text bytes) is at least half used and a
+  sixteenth of it has been interned since the last sweep, or when entries were refused. A
+  constant-time check after each batch of output sweeps only on a refusal, for a flood that
+  never lets the idle tick fire. A sweep that frees nothing doubles the refusal count needed
+  to trigger the next, so a table full of live text is not swept on every refusal. Neither
+  trigger posts a snapshot: no cell's content changed. Eager sweeping on every idle tick was
+  rejected: it scans about 1.2 million cells at the default scrollback every 100 ms of
+  idleness for no gain.
+- Each sweep allocates its 8 KiB mark set instead of keeping one as a field. Accepted: sweeps are
+  rare and the field would sit in every buffer.
+- RIS keeps the table, as before, for the same reason ids are never reissued; the sweep after it
+  frees what the discarded rows held.
+
+### How it is fuzzed
+
+The `multicell_ops` target gained operations for compressing scrollback, a forced sweep that
+ignores pressure, and long distinct cluster texts. Three oracles guard the design: **identity
+over time** (every raw id the run has ever seen resolves to the same text or to nothing,
+forever); **a sweep changes no text** (replay twins, because `Buffer` is not `Clone`: the run
+up to a sweep and through it are replayed and both screens are read in full, decompressed, so
+compressed rows and the parked screen are covered); and the **accounting self-check**, a debug
+assertion at the end of every sweep that the counters, lookup map and free list agree with the
+slots. Removing the compressed-block marking makes a seed fail.
 
 ---
 

@@ -17,7 +17,8 @@
 //! # Reclaiming entries
 //!
 //! The table does not only grow. Its owner can sweep it: it marks every id a
-//! holder still uses in a [`ClusterMarks`] and calls [`ClusterTable::reclaim`],
+//! holder still uses in a [`ClusterMarks`](crate::buffer_states::cluster_table::ClusterMarks) and calls
+//! [`ClusterTable::reclaim`](crate::buffer_states::cluster_table::ClusterTable::reclaim),
 //! which frees every entry nobody marked and returns the bytes to the budget the
 //! entry was counted against. A freed storage slot is reused by a later entry,
 //! but an id is never reissued:
@@ -29,10 +30,10 @@
 //! - a slot whose generation is used up is retired and never reused again;
 //! - an id from before the free resolves to nothing (U+FFFD in a cell), never
 //!   to whatever text now sits in the slot;
-//! - a [`ClusterTableView`] resolves exactly the ids that were live when it was
+//! - a [`ClusterTableView`](crate::buffer_states::cluster_table::ClusterTableView) resolves exactly the ids that were live when it was
 //!   taken, whatever the table does afterwards.
 //!
-//! [`ClusterTable::reclaim_due`] says when a sweep is worth its cost; it is
+//! [`ClusterTable::reclaim_due`](crate::buffer_states::cluster_table::ClusterTable::reclaim_due) says when a sweep is worth its cost; it is
 //! constant time and is updated only when entries are interned or refused,
 //! never per cell.
 //!
