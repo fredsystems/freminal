@@ -20,6 +20,8 @@ Confirmed in `csi_dispatch.rs`: `b's' if params.is_empty()` pushes
 `SaveCursor`; `b's'` with any params routes to the DECSLRM handler, whose
 own empty-params branch is a defensive fallback kept unreachable by this
 dispatch guard.
+
+Saves the pending-wrap state as DECSC does.
 '''
 
 [[reference]]

@@ -14,6 +14,9 @@ primary screen and discards the contents of the alternate screen. Kept
 across the reset: the working directory reported by OSC 7 or OSC 9;9,
 already-queued window and command events, and a partially received escape
 sequence or split UTF-8 character that follows the RIS in the same read.
+
+Clears a pending wrap: the next printed character is written where the cursor is, with no wrap
+first.
 '''
 internal_notes = '''
 `standard.rs:290` dispatches to `TerminalOutput::ResetDevice`;
@@ -22,6 +25,8 @@ internal_notes = '''
 `terminal_handler/reset.rs`). Applied at its position in the byte stream
 (Task 130.1): replies to queries earlier in the same write use the old
 state, later ones the reset state.
+
+Part of the full reset; the cursor goes home and nothing is pending.
 '''
 
 [[reference]]

@@ -9,6 +9,12 @@ Pairs with `ESC # 4` for the bottom half: a genuine VT100 top/bottom split
 where both halves render correctly. The auto-wrap column is halved on a
 double-height row, and underline and strikethrough are laid out in the
 doubled glyph box and clipped to this half.
+
+The same wrap column rules as double-width lines apply (see `ESC # 6`).
+
+When the line's size changes to this one, a cursor right of half the screen width moves to that
+column, so it stays near the visible part of the line; a pending wrap stays pending there. A line
+already of this size, and a line switched back to single width, leave the cursor alone.
 '''
 internal_notes = '''
 `standard.rs:208` dispatches to `TerminalOutput::DoubleLineHeightTop`;
@@ -16,6 +22,12 @@ internal_notes = '''
 `Buffer::set_cursor_line_width`; the renderer applies 2x x-scale and 2x
 y-scale (Task 49, `vertex.rs`); `insert_text` halves the wrap column on
 double-height rows (Task 117, v0.11.1).
+
+xterm `repaint_line` (`doublechr.c`): when the size changes and left and right margins are off,
+`curcol` is clamped to `MaxCols / 2` for a double size (one past the halved last column on an even
+width) and `do_wrap` is untouched. With left and right margins on xterm ignores the control
+altogether, while freminal still changes the line and leaves the cursor where it is: a known
+difference.
 '''
 
 [[reference]]

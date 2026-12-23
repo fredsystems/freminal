@@ -6,7 +6,8 @@ status = "done"
 summary = "Switches to the alternate screen buffer, clearing it when leaving."
 description = """
 Entering is the same as `?47`. Leaving, when on the alternate screen, clears it and switches to
-the primary; leaving on the primary is a no-op.
+the primary; leaving on the primary is a no-op. Leaving clears a pending wrap, because the
+screen is cleared; entering keeps it.
 """
 internal_notes = """
 Its own mode: DECRQM `?1047` reports `?1047;Ps$y` rather than `?47` (Task 131.4, 131.6). A real
