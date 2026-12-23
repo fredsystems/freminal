@@ -1014,7 +1014,7 @@ Update this section as tasks complete:
 | 218  | 2026-12-22 | 2026-12-22 | 218.1-218.4, C1 to 219; R218.1 ruled (b), Task 219; merged via PR #694 (`04ab3c47`)                       |
 | 213  | 2026-12-22 |            | Activated 2026-12-22; 207.C3 and 213.C1 in scope                                                          |
 | 202  | 2026-12-22 |            | Activated 2026-12-22; R202.1–R202.9 ruled (default `ask`)                                                 |
-| 215  | 2026-12-22 |            | Activated 2026-12-22; R215.2–R215.8 ruled; PR pending                                                     |
+| 215  | 2026-12-22 |            | Activated 2026-12-22; R215.2–R215.10 ruled; PR pending                                                    |
 
 ---
 

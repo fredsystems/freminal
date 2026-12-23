@@ -4508,11 +4508,15 @@ real bash and zsh at a prompt (needs the desktop).
   back (`gui/terminal/pty_mouse_report.rs`, `input.rs`), so a view kept back keeps them
   suppressed. Task 211 is a stub with no code yet; its activation must account for a view that
   output no longer moves.
-
-**Open for the maintainer (through the orchestrator).** Whether typing or a paste returns the
-view to the bottom (kitty: a key press does; xterm: off by default), and whether anything shows
-that output arrived while scrolled back. Recorded as R215.9 and R215.10 once ruled; 215.5 waits
-on R215.9.
+- **R215.9 (orchestrator, 2026-12-22).** Any key press that sends bytes to the child, and any
+  paste, returns the view to the live bottom, handled on the PTY thread when it receives the typed
+  or pasted bytes. Modifier-only keys, mouse reports, focus reports and replies the terminal
+  generates (window reports, clipboard replies, OSC 99) do not count. Broadcast input counts for
+  every pane that receives it. This keeps today's behaviour (the echo used to do it), so there is
+  no option. kitty returns to the bottom on a key press but not on a paste (its paste only writes
+  the bytes); freminal does both.
+- **R215.10 (orchestrator, 2026-12-22).** Nothing shows that output arrived while scrolled back:
+  the scrollbar is visible while scrolled back and its thumb moves as the history grows.
 
 **Subtasks.**
 
@@ -4563,7 +4567,24 @@ on R215.9.
   `ScrollbarDamageState::thumb` and `PaneRenderCache::scrollbar_thumb_last_frame`; four tests,
   including one that drives `handle_scrollbar` at a held offset with a growing scrollback (the
   thumb moves) and one that fails with the old decision (scratch copy).
-- **215.5 — Return to the bottom on input (waits on R215.9).**
+- **215.5 — Return to the bottom on input (R215.9).** Mouse reports and the alternate screen's
+  wheel-to-arrow bytes move from `InputEvent::Key` to a new `InputEvent::PointerInput`, so `Key`
+  carries only typed, pasted, dropped and inserted text. The PTY thread classifies every
+  `InputEvent` (no wildcard) and returns a scrolled-back view to the bottom before writing a
+  `Key`'s bytes, republishing the snapshot when the view moved. Files: `io/mod.rs`,
+  `interface.rs`, `gui/pty.rs`, `gui/terminal/input.rs` and the tests that receive mouse reports.
+  Tests: the classification table over every variant; a scrolled-back pane returns to the bottom
+  on `Key` and keeps its view on `PointerInput`, focus reports, each child-writing `Reply`,
+  `Consent`, `ColorSchemeUpdate` and `ReflowApplied`; typing at the bottom requests no extra
+  repaint.
+  **Done 2026-12-22:** `InputEvent::PointerInput`; `TerminalEmulator::return_to_live_bottom` returns
+  `ViewMove`; `input_event_view_effect` (no wildcard) and `input_outcome` in `gui/pty.rs`, which
+  promotes a `Key` that moved the view to a repaint (typing at the bottom stays `NoRepaint`), and a
+  key for an ended child leaves the view alone. Tests: the classification over every variant (the
+  variant list is itself an exhaustive match), every non-`Key` variant run through `input_outcome`
+  on a scrolled-back emulator (one `Reply` kind: every `GuiReply` travels as `InputEvent::Reply`, so
+  the classification is per variant), and the real consumer thread returning the view on `Key` but
+  not on `PointerInput`; four fail with `Key` classified as keeping the view (scratch copy).
 - **215.6 — Documentation.** `DESIGN_DECISIONS.md` (the Task 177 bullet that says output resets
   the view, and a Task 215 entry), a `changelog.d/` fragment, and the plan's done notes. No page
   under `docs/` describes scrolling behaviour.
@@ -4574,7 +4595,7 @@ on R215.9.
   during output every frame that moves the thumb is a full present, which is what live output
   costs today, so no regression against `main`. Scope: report the union of the old and new thumb
   rects as a bounded region instead of `Full`. Verification: damage-decision unit test and the
-  pixel harness. Home: pending a `FUTURE_PLANS.md` number from the orchestrator.
+  pixel harness. Home: `FUTURE_PLANS.md` B.61.
 - **215.C2 — Catalogue the new benchmark.** Surface: 215.1. `freminal-bench-table` (a skill) needs
   a row for `bench_scrolled_back_output`; skill edits are outside the lane. Home: the
   orchestrator, as for 201.C15.
