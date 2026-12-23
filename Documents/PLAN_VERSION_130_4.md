@@ -123,7 +123,7 @@ Why each lane is ordered as it is:
 | 199 | Wakeable PTY Reader                       | v0.13.4   | M     | Complete    | 197                                |
 | 200 | SGR Decoration Completion                 | v0.13.4   | L     | Stub        | 104, 140                           |
 | 201 | Program-Status Attention                  | v0.13.4   | M     | Stub        | 76, 186                            |
-| 202 | Kitty File Transmission Consent           | v0.13.4   | M     | Stub        | 133, 146, 148, 187                 |
+| 202 | Kitty File Transmission Consent           | v0.13.4   | M     | In progress | 133, 146, 148, 187                 |
 | 203 | Triple-Click Line Selection on Wide Words | v0.13.4   | S     | Complete    | 104                                |
 | 207 | Wide-Glyph Integrity Across Buffer Ops    | v0.13.4   | L     | Complete    | 104, 195                           |
 | 190 | Kitty 1.0 Input Protocols                 | v0.13.4   | L     | Tentative   | kitty 1.0; 128–130, 141            |
@@ -4794,7 +4794,7 @@ is the tab badge.
 
 ---
 
-## Task 202 — Kitty File Transmission Consent (stub, v0.13.4)
+## Task 202 — Kitty File Transmission Consent (v0.13.4; activated 2026-12-22)
 
 **Goal.** Images sent with kitty graphics file transmission (`t=f`, `t=t`, `t=s`) work after a
 user's consent instead of failing silently, and a refusal is visible to the user. Added on
@@ -4851,6 +4851,437 @@ and "since" version from the start.
 - The existing path rules (regular files only, sensitive locations refused, uniform failure
   replies) still bound whatever `allow` permits.
 - Nothing in this task changes what a program can learn from replies.
+
+### Task 202 — activation findings (2026-12-22, against `e9b13402`)
+
+**Sequencing deviation.** Task 209 has not landed (still a stub). The maintainer approved
+starting Task 202 on 2026-12-22 regardless; R202.1 records how the new keys get their Settings
+location and "since" data.
+
+**What the code does today.**
+
+- `[security] allow_kitty_file_transfer: bool` (`freminal-common/src/config.rs`, default
+  `false`) maps to `HostCapabilities::kitty_file_transmission`
+  (`freminal-common/src/host_capabilities.rs`: `KittyFileTransmission::{Allowed, Refused}`) in
+  `freminal/src/gui/host_capabilities.rs`. The Settings window shows it as a checkbox
+  (`freminal/src/gui/settings.rs`); the home-manager module declares it as a nullable bool, so
+  a user who never set it gets the new default.
+- The consent gate is in `resolve_kitty_transmission`
+  (`freminal-terminal-emulator/src/terminal_handler/graphics_kitty.rs`): a host medium under
+  `Refused` answers `EBADF`, the same reply as a failed open, before anything is opened or
+  removed. The read runs on the PTY thread, synchronously, in the command's handler.
+- The feature query (`a=q,e=…`) advertises `t=f`/`t=t`/`t=s` only under `Allowed`
+  (`freminal-common/src/buffer_states/kitty_graphics.rs`).
+- Task 133's shared prompt (`freminal/src/gui/consent/`) carries two protocol kinds,
+  `ConsentProtocol::{FileTransfer, Clipboard}` (`freminal-common/src/buffer_states/consent.rs`);
+  adding a third is a deliberate change to that type. The emulator's `ConsentRequests` registry
+  (`terminal_handler/consent_requests.rs`) allocates ids and caps pending requests at
+  `MAX_PENDING_CONSENTS` (32); the GUI caps a pane at eight queued prompts. The decision is
+  `Allowed` / `AllowedForSession` / `Denied`, or `NotAsked` when nobody was asked. Prompts
+  have no timeout.
+- Task 102 built an output hold: while `file_transfer_hold()` is `InputHold::Held`,
+  `TerminalState` keeps every later output and raw byte in order (`deferred`), stops PTY reads
+  (throttling the child), lets keys, resize and focus through, and replays the waiting output
+  under the right parser modes when the hold ends (`freminal-terminal-emulator/src/state/internal.rs`).
+  Plain output pays one `BatchAttention` field read for this.
+- The spec requires query replies in byte order ("must reply to query actions immediately
+  without processing other input") and one identical error for every failure to read an image
+  file (kitty: `EBADF`).
+- `FreminalToastCategory` (`config.rs`) has six categories, each with a `routing_*` key in
+  `[notifications]`; the GUI raises the OSC 52 toasts from `freminal/src/gui/clipboard_reads.rs`.
+
+**Open questions (maintainer).** Each lists options; the recommendation is first.
+
+- **R202.1 — Task 209 sequencing.** (a) Proceed; Task 209 adds the Settings location and
+  "since" data to every option when it lands, including these two keys, and its stub gets a
+  note naming them. (b) Pause 202 until 209 lands.
+- **R202.2 — Default.** (a) `ask`. (b) `deny` (today's behaviour). (c) `allow` (WezTerm and
+  Ghostty).
+- **R202.3 — How a request waits under `ask`.** (a) Hold the pane's output with Task 102's
+  hold until the user answers: the command runs at exactly the stream position and cursor it
+  arrived at, query and DA1 replies stay in order, the PTY thread never blocks, keys still
+  pass, and at most one image prompt per pane can exist, because nothing after it is parsed.
+  The cost: the pane's output stops while the prompt is up. (b) Refuse the first request and
+  ask; an answer applies only to later requests. The first image is lost, and a program using
+  `q=2` never retries. (c) Run only the image command later. Rejected: it would place the image
+  at a stale cursor and reorder it against later `a=p` / `a=d` commands.
+- **R202.4 — Timeout (only with R202.3 a).** (a) 30 s, after which the request is refused as
+  if denied (this request only), the prompt is withdrawn and the refusal toast says it timed
+  out. A pane in a background tab would otherwise hold its program's output indefinitely.
+  (b) No timeout: the pane waits for an answer, like other Task 133 prompts. (c) Another
+  length.
+- **R202.5 — Scope of an answer.** The shared prompt offers Allow, Allow for session, Deny.
+  (a) Allow is this request only. "Allow for this pane" covers `t=f`, `t=t` and `t=s` from that
+  pane until it closes; it survives RIS and DECSTR, as the OSC 5522 allow-list does. Deny
+  covers this request and silences further prompts from the pane until it closes, so an editor
+  showing many images asks once. Later requests are refused, with no new toast. Changing the
+  policy in the config clears both. (b) As (a), but Deny covers this request only and the next
+  image asks again. (c) A grant per window, or per process until restart. (d) A grant limited
+  to a directory. This would need a path model, so it would be a later task.
+- **R202.6 — Probes under `ask` without a grant.** (a) A query (`a=q`) with `t=f`/`t=t`/`t=s`
+  is refused at once with `EBADF`: no prompt, no hold, no toast. The feature query advertises
+  those media only under `allow` or with a pane grant. Programs that probe then fall back to
+  `t=d`, which needs no consent, and only programs that send files without probing see a
+  prompt. (b) A query prompts and holds like a transmit.
+- **R202.7 — What the program is told.** (a) Every outcome that is not a grant (deny, the
+  user's Deny, a timeout, a sticky Deny, `NotAsked` because a queue or budget was full) answers
+  `EBADF`, the same reply as an unreadable file. This follows the spec's single-error rule and
+  Task 148. It differs from OSC 5113, which answers `EBUSY` for `NotAsked`. (b) `EBUSY` for
+  `NotAsked`, as OSC 5113 does.
+- **R202.8 — Refusal toast.** Proposed key `[notifications] routing_kitty_file_images =
+  "toast" | "disabled"` (default `"toast"`), category `KittyFileImages`, shown once per pane
+  per pane lifetime (surviving RIS), never for a refused probe (R202.6 a). Wording:
+  - for `deny`, the user's Deny and a sticky Deny: "Images sent as files were blocked in this
+    pane. To show them, set [security] allow_kitty_file_transfer to "ask" or "allow"."
+  - for a timeout: "An image request in this pane went unanswered and was blocked."
+- **R202.9 — Prompt wording.** Heading "Image File Request". Body: "A program in tab N, pane
+  M wants to read an image from this computer:", followed by the path or shared-memory name as
+  the program's claim (sanitised and capped, as Task 133 does). For `t=t` and `t=s` it adds
+  "and delete it after reading". Buttons: "Allow", "Allow for this pane", "Deny". If R202.5 (a)
+  is chosen, Deny's tooltip says it blocks further requests from the pane.
+
+**Rulings (2026-12-22).** R202.1 (a), by the orchestrator: proceed before Task 209, which adds
+its Settings location and "since" data to every option, these keys included, when it lands.
+R202.2–R202.9, by the maintainer: every recommendation (a) as written above, including the
+toast key, the once-per-pane rule and both toast wordings (R202.8), and the prompt heading,
+body, buttons and Deny tooltip (R202.9). The maintainer added that the default change is
+user-visible: it needs a changelog fragment, `config_example.toml`, the user docs, and a
+migration of the old bool through the real load path (`ConfigPartial` / `apply_partial`,
+`freminal-config-options`) with tests, so `true` and `false` keep their meaning.
+
+**Rulings after the branch reviews (2026-12-22, maintainer, relayed by the orchestrator).**
+
+- **R202.10 — Real PTY backpressure, in this task (202.C12, option a).** The PTY read channel
+  becomes bounded (about 64 reads, around 256 KiB; the exact number justified in the code), so
+  a hold stalls the child through the kernel PTY buffer instead of queueing its output. This
+  widens Task 202 to the read path in `freminal-terminal-emulator/src/io/pty.rs` and
+  `interface.rs`, and fixes Task 102's file-transfer hold too (202.C13). Required: closing the
+  pane or dropping the emulator while the reader is blocked on a full channel ends the reader
+  promptly (tested through a dropped receiver, not a timeout); a flooding child under a held
+  `t=f` keeps the channel at or below the bound, and the child is shown blocked if that is
+  observable hermetically; no path may block the GUI or the PTY consumer on that channel (every
+  sender and receiver audited, including the wake-on-close reader, recording taps and drain
+  loops). Gate: callgrind against `main` by the orchestrator; timed flood runs here only with
+  PSI below 2; over +2 % Ir explained, over 5 % a stop. Doc comments and plan text that say the
+  hold throttles the child are made true.
+- **R202.11 — Long paths in the prompt (202.C8).** Amends R202.9's body. When the shown claim
+  is longer than 256 bytes, the claim line is "…" followed by its last 200 bytes (cut forward
+  to the next grapheme boundary, never inside an escape) and " (N bytes)", N being the claim's
+  full length. When the claim has a `..` component, a line follows it: "This path contains
+  "..", so it may point outside the folder it starts with." The buttons stay on screen: if the
+  dialog can be pushed off screen another way (a long name alone), its height is capped or the
+  body scrolls with the buttons pinned. Tests: the padded `./`…`../.ssh/id_rsa` case, the
+  exact 256-byte edge, and a non-ASCII path.
+- **R202.13 — Toast after a user's Deny (maintainer, 2026-12-22; amends R202.8, 202.C14).**
+  When the pane's refusal comes from the user's Deny under `ask` (that request, or a later one
+  refused by the sticky denial), the once-per-pane toast reads: "Images sent as files were
+  blocked in this pane because you chose Deny. They are allowed again in a new pane, or after
+  changing [security] allow_kitty_file_transfer." The R202.8 wording stays for the `deny`
+  policy, and the timeout wording is unchanged.
+- **R202.12 — The read-channel micro-bench (orchestrator, provisional).** With the bound,
+  `bench_pty_read_channel/drain_batch64_4k` is about 2x slower and noisy (median 2.7 ms against
+  1.23 ms): its consumer never parses, so it measures only the producer/consumer wake handoff.
+  Accepted (option a) on condition that a real flood with a real PTY child (`seq 1 3000000`,
+  64 MiB of `a`), timed from spawn to the child's exit with the output parsed, has a median
+  within 5 % of `e9b13402` over five interleaved passes each at PSI below 2. If worse, a bound
+  of 256 is measured the same way and both sets go back to the orchestrator. The bench-table
+  row then says the micro-bench is not a regression gate. Code check: the consumer removes one
+  read at a time and parses it before the next `try_recv`, so slots free during parsing and the
+  reader refills in parallel.
+
+  **Outcome (orchestrator, 2026-12-22): bound 256.** It passes the gate as written, and 1 MiB per
+  held pane is still a hard bound where the old channel had none. Measured with the production
+  consumer (`spawn_pty_tab`, headless) and a real child, the `#[ignore]`d tests `flood_seq` and
+  `flood_zeros` in `freminal/src/gui/pty.rs`, base `e9b13402` against the branch, interleaved,
+  every pass at PSI `some avg10` below 2 (value in brackets). Times in ms; outliers kept.
+
+  | Bound | Workload        | Base                                                        | New                                                         | Medians           |
+  | ----- | --------------- | ----------------------------------------------------------- | ----------------------------------------------------------- | ----------------- |
+  | 64    | `seq 1 3000000` | 704 (1.49), 741 (1.00), 743 (0.67), 782 (0.54), 768 (0.36)  | 711 (1.49), 726 (1.00), 788 (0.67), 784 (0.44), 3102 (0.36) | 743 / 784, +5.5 % |
+  | 64    | 64 MiB of `a`   | 936 (1.22), 1003 (0.82), 899 (0.67), 905 (0.44), 894 (1.45) | 939, 888, 889, 901, 941 (same passes)                       | 905 / 901, −0.4 % |
+  | 256   | `seq 1 3000000` | 887 (1.85), 1245 (1.58), 759 (1.16), 762 (0.95), 753 (0.63) | 1756 (1.85), 913 (1.58), 760 (1.16), 783 (0.77), 720 (0.63) | 762 / 783, +2.8 % |
+  | 256   | 64 MiB of `a`   | 990 (1.94), 2312 (1.30), 910 (1.16), 891 (0.77), 899 (0.52) | 1092 (1.94), 895 (1.41), 906 (0.95), 908 (0.63), 924 (0.52) | 910 / 908, −0.2 % |
+
+  At 64 the `seq` median failed the gate on one outlier (3102 ms; without it +1.6 %), so 256 was
+  measured as the ruling required. The bench-table row now says `drain_batch64_4k` measures the
+  handoff alone and is not a regression gate, and names the two flood tests as the gate.
+
+**Subtasks (revised after the rulings).**
+
+| #     | Subtask                                                                                     | Status  |
+| ----- | ------------------------------------------------------------------------------------------- | ------- |
+| 202.1 | Config: tri-state policy, bool compatibility, wiring, Settings, home-manager, toast key     | Done    |
+| 202.2 | Host capability `Ask`; feature-query advertising per R202.6                                 | Done    |
+| 202.3 | `ConsentProtocol` image-file kind; GUI prompt text and buttons                              | Done    |
+| 202.4 | Emulator: pending image consent, output hold, grant/deny state, timeout, reset, pane exit   | Done    |
+| 202.5 | Refusal toast: once-per-pane window command, GUI routing                                    | Done    |
+| 202.6 | Fuzz: host-media harness under `ask` with a fake GUI; recorded decision                     | Done    |
+| 202.7 | Docs: kitty reference, `docs/`, `docs/vt`, changelog, `config_example.toml`, test script    | Done    |
+
+- **202.1** — Scope: `freminal-common/src/config.rs`, `freminal/src/gui/settings.rs`,
+  `freminal/src/gui/settings_dispatch.rs`, `nix/home-manager-module.nix`,
+  `config_example.toml`, `fuzz/dict/config_toml.dict`. Add the policy enum
+  `KittyFileTransmissionPolicy { Allow, Ask, Deny }` (serialised lowercase), accept the old
+  bool (`true` -> `Allow`, `false` -> `Deny`), and wire it through every step of
+  `freminal-config-options`. Add `FreminalToastCategory::KittyFileImages` and its routing key.
+  The default becomes `Ask`. Deliverable: round-trip and bool-compatibility tests, and tests
+  that load `true`, `false` and each string through `load_config`'s layered path (a later
+  layer's bool overrides an earlier string, a later layer with no `[security]` section keeps the earlier value),
+  plus the `every_config_section_survives_partial_merge` guard updated for the new type. Done
+  when the config tests and clippy pass.
+- **202.2** — Scope: `freminal-common/src/host_capabilities.rs`,
+  `freminal-common/src/buffer_states/kitty_graphics.rs` (feature reply),
+  `freminal/src/gui/host_capabilities.rs`, the fixtures that name the type (tests, fuzz,
+  `xtask/src/fuzz/audit.rs`). `KittyFileTransmission` gains `Ask`. The feature query advertises
+  host media under `Allowed`, or under `Ask` when the pane holds a grant (the grant is passed
+  in, not read from the capability). Deliverable: mapping and advertising tests.
+- **202.3** — Scope: `freminal-common/src/buffer_states/consent.rs`,
+  `freminal/src/gui/consent/`. Add `ConsentProtocol::ImageFile { medium, shown, consumes }`,
+  with the shown name as capped, sanitised claimed text and `payload_bytes` counting it. Add
+  the prompt heading, body and button labels per R202.9. Deliverable: debug-redaction, cap and
+  prompt-text tests.
+- **202.4** — Scope: `terminal_handler/graphics_kitty.rs` (plus a new
+  `terminal_handler/graphics_consent.rs` if it grows), `terminal_handler/consent_requests.rs`,
+  the hold plumbing in `state/internal.rs` and `terminal_handler/mod.rs`, and the
+  reset-classification table. Under `Ask`, a host-medium transmit with no grant and no sticky
+  deny registers a consent request, stashes the command and holds output. The answer runs or
+  refuses the command (`EBADF`) and releases the hold. A pane grant or sticky Deny is set per
+  R202.5. Add the timeout per R202.4 on the existing retry and idle arm. A pane exit, RIS or a
+  policy change settles a pending request. The plain-output path stays one field read
+  (`freminal-bench-table` parse benchmarks before and after). Deliverable: unit and
+  integration tests for each outcome, ordering against a following DA1, the cursor position
+  at placement, and that nothing is opened before a grant.
+- **202.5** — Scope: the emulator's window-command enum and its producer in
+  `graphics_kitty.rs`, plus the GUI consumer (beside `clipboard_reads.rs`'s toast). A refused
+  host-medium transmit (not a probe) raises one `KittyFileImagesRefused { reason }` per pane
+  lifetime, even under `q=2`. The GUI routes it through `route_freminal_toast`. Deliverable:
+  once-per-pane, reason and routing tests.
+- **202.6** — Scope: `fuzz/src/host_media.rs`, `fuzz/fuzz_targets/terminal_state_host_media.rs`,
+  seeds and the audit. Add an `Ask` policy with a fake GUI that answers each outcome, and an
+  oracle: no file is opened before an `Allowed` answer, and every hold is released. Record the
+  decision here.
+- **202.7** — Scope: `Documents/KITTY_PROTOCOL_REFERENCE.md` (graphics),
+  `docs/kitty-protocols.md`, `docs/vt/sequences/apc/apc-kitty-graphics.toml`,
+  `changelog.d/`, `config_example.toml`, `test-scripts/kitty_graphics.py`. Deliverable:
+  `lint-markdown`, `vt check` and `changelog check` pass.
+
+**Done notes.**
+
+- 202.1 (`a5c4b892`): `KittyFileTransmissionPolicy`, read from the old bool through the layered
+  load; `routing_kitty_file_images`; Settings combo box and toast row; home-manager accepts
+  bool or string. `ask` refused like `deny` until 202.4.
+- 202.2 (`01eafb3b`): `KittyFileTransmission::Ask`; the feature reply takes `HostMediaOffer`.
+- 202.3 (`478fcd35`): `ConsentProtocol::ImageFile { medium, shown }` (a `ShownPath`, capped and
+  escaped as receive paths are); per-protocol session label and hover texts.
+- 202.4 (`942dfbe4`): `terminal_handler/graphics_consent.rs`. The gate sits at the entry of
+  `handle_kitty_single` and `handle_kitty_animation_frame`, before decode. The kept command
+  re-runs through the same entry. `input_hold()` combines the file-transfer hold with a waiting
+  request; the paced retry still reads only the file-transfer hold, so it cannot spin. The
+  timeout is a fourth idle-wake deadline in the PTY consumer. Every refusal goes through
+  `refuse_image_file`. Two choices beyond the contract: a path or name over 4096 bytes is refused
+  without a prompt (nothing that long is kept or shown), and once the program has ended an
+  unasked pane refuses later images without a prompt. Callgrind against `e9b13402`: plain modes
+  within 0.01 %, `kitty` +0.08 %, `kitty_file` +0.50 % (the new gate).
+- 202.5 (`2b4acb6e`): `WindowManipulation::KittyFileImagesRefused(ImageRefusalNotice)`, latched
+  once per pane; probes and over-long paths raise none. It is routed as a pane-centred warning
+  toast through `route_freminal_toast` from the consent wire events.
+- 202.6 (`9b6e2a9e`): **Fuzz decision.** `terminal_state_host_media` gains a session layout (first
+  byte 0x80 and up): any policy, a fake GUI giving every answer (late and stale too), lapses on
+  an injected clock, policy changes, RIS/DECSTR and program exit. Oracles are checked after every
+  operation: nothing read before a grant, one settlement per request, the hold matches the
+  waiting state, refusals byte-identical `EBADF`, one notice per pane, and no path in any window
+  command's `Debug` string. There are 12 seeds. A 300 s run gave about 640 exec/s, `cov` 6226,
+  `ft` 21012, no findings; region coverage of `graphics_consent.rs` was 78.9 %. Nightly
+  minutes: `terminal_state` 34 -> 32, `terminal_state_host_media` 6 -> 8. Before this, no target
+  reached the `ask` path: `terminal_state` and `string_caps` keep host media `Refused`. After the
+  merge, run `cargo xtask fuzz-corpus push`.
+- 202.7 (`80e5009d`): user docs (`docs/kitty-protocols.md`, "Images from files"), the vt
+  entry, `KITTY_PROTOCOL_REFERENCE.md` (media, feature query, differences from kitty),
+  `DESIGN_DECISIONS.md` (security default, three consent protocols), changelog fragment
+  `kitty-image-files-ask.toml`, `test-scripts/kitty_graphics.py`, the trust-boundary skill.
+
+Cleanup entries (from the spec-conformance and security reviews of the branch):
+
+- **202.C1 (fixed).** After the program ended, an unasked pane became `Denied`, so a host
+  medium still in the held output raised the "blocked" toast though nobody denied anything.
+  Now the pane becomes `PaneImageGrant::Ended`: uniform `EBADF`, no notice. A user's Deny
+  before the exit keeps its notice. Tests in `tests/kitty_image_consent.rs`.
+- **202.C2 (fixed).** A request nobody could be asked about (`NotAsked`) raised the "blocked"
+  toast, whose advice names a policy that may already be `ask`. R202.8 does not list it as a
+  trigger: it now raises no notice and leaves the once-per-pane latch unused. Tests.
+- **202.C3 (fixed).** The notice is latched in the emulator, so dropping it at the full Report
+  budget silenced it for the pane's life; a program could pre-fill the budget. It is now
+  admitted past the cap like a matched withdrawal (at most one over the cap per pane), still
+  counted so release stays symmetric. Test in `freminal/src/gui/pty.rs`.
+- **202.C4 (fixed).** No test covered the hold through `DCS tmux` passthrough. Two tests: one
+  wrapped `t=f` asks and holds the DA1 behind it; two in one wrapper are held one at a time.
+- **202.C5 (fixed).** The config schema described only the three strings, rejecting the legacy
+  booleans freminal still reads. The field's schema is now `anyOf` the policy and a deprecated
+  boolean; the site-data exporter skips deprecated alternatives, so `config.json` is
+  byte-identical. An xtask test checks the schema accepts `true`, `false`, `"allow"`, `"ask"`,
+  `"deny"` and rejects others.
+- **202.C6 (fixed).** The fuzz oracle licensed a whole step for an Allow-once answer, so a
+  leak of the one-time grant to a command released by the same answer would pass. The licence
+  is now scoped to the answered command; ledger and session tests, and an integration test
+  with two `t=f` in one read.
+- **202.C7 (fixed).** The consent harness did not reach chunked transfers, `a=f` frames, two
+  commands in one tmux wrapper or the `e=` feature query. New op tags 10–13 (0–9 unchanged),
+  five seeds, and an offer oracle (`t=` listed exactly under allow or a grant). 300 s run:
+  about 510 exec/s, `cov` 6875 -> 6980, `ft` 22791 -> 25879, no findings.
+- **202.C8 (fixed, R202.11).** A padded path (`./` repeated, then `../`) pushed the real target
+  to the end of a long block and the buttons off screen. `freminal/src/gui/consent/claim.rs`
+  shows a claim over 256 bytes as `…`, its last 200 bytes (cut forward to a whole grapheme or
+  escape) and its length in bytes of the escaped text, which is never shorter than the raw
+  claim; a `..` component adds the ruled warning line. A claim whose escaped form would pass
+  the shared 4096-byte display cap is refused at the gate instead (202.C16). No height cap was needed: the claim line
+  is now at most about 260 bytes, and a test bounds the body height.
+- **202.C9 (fixed).** On OpenBSD `t=s` prompted and held, then always failed. It is now refused
+  at the gate there: uniform `EBADF`, no prompt, no hold, no notice.
+- **202.C10 (no change).** A later config layer whose `[security]` table omits
+  `allow_kitty_file_transfer` resets it to `ask`, even over an earlier `deny`. Every section but
+  `[keybindings]` layers whole, as `docs/configuration.md` says; the result is never `allow`.
+- **202.C11 (fixed).** Module docs said a kept command runs at the cursor it arrived at (a
+  resize while waiting moves it) and implied the hold throttles the child. Corrected.
+- **202.C12 (fixed, R202.10 and R202.12).** While a request waited, the consumer stopped
+  reading but the PTY reader thread kept sending 4 KiB reads into an unbounded channel
+  (`interface.rs`), so `t=f` followed by a flood grew memory without bound for up to 30 s per
+  request, repeatably. The channel now comes from `io::pty_read_channel`, bounded to
+  `PTY_READ_QUEUE_CAPACITY` (256 reads, 1 MiB): a held pane parks the reader in `send`, the
+  kernel buffer fills and the child blocks in `write`. A reader parked there ends when the
+  consumer drops the receiver, which every consumer exit path does; the consumer itself never
+  blocks on the channel (its read arm is `never()` while held, and its drains use `try_recv`).
+  Tests with a real PTY child: the flood stops at the bound and loses nothing when resumed; a
+  dropped receiver ends a parked reader and the child is hung up; a held `t=f` leaves a flooding
+  child at the bound until Allow. Each asserts the channel's capacity, so all three fail against
+  an unbounded channel.
+- **202.C13 (Task 102; fixed by 202.C12).** Task 102's file-transfer hold (OSC 5113, a partly
+  applied packet) had the same unbounded queueing behind an off-by-default policy. The bounded
+  channel of 202.C12 stalls the child for that hold too.
+
+From the final whole-branch review:
+
+- **Not a gate flake (no entry).** One `cargo xtask changelog check` run during 202.C14 exited 2.
+  The cause was the invoking loop, not the check: zsh does not word-split `$c`, so xtask got the
+  single argument `changelog check` and clap rejected it as an unknown subcommand (its usage
+  exit, 2; the check itself exits only 0 or 1). No build or other cargo command was running.
+  Run with separate arguments, the check passed.
+- **202.C14 (fixed, R202.13).** After the user's Deny under `ask`, the "blocked"
+  toast (R202.8 wording) told them to set the option to "ask" or "allow"; setting "ask" again is
+  not a change, so the pane stays denied and the advice did nothing (pinned by
+  `a_policy_set_again_to_the_same_value_keeps_the_pane_decision`). Fix per R202.13: a third
+  notice wording for a user's Deny.
+- **202.C15 (fixed).** The op tag moved from `tag % 10` to `tag % 14`, so raw tag bytes of 10 and
+  more changed meaning; the seed `consent_lapse_then_next_asks` lost its lapse. Re-encoded; the
+  other seeds checked; the doc comment says what kept its meaning.
+- **202.C16 (fixed).** A raw path under 4096 bytes could escape past the shared display cap and
+  be prompted with its end not shown. It is now refused at the gate (uniform `EBADF`, no
+  prompt, no notice), as OSC 5113 does for a path too long to show; the extra prompt line of
+  202.C8 is gone.
+- **202.C17 (fixed).** The 202.C6 oracle limited a one-time Allow by count, not by command; it
+  now checks that every read, stored image and success reply belongs to the answered request.
+- **202.C18 (fixed).** Changelog fragment `file-transfer-pause-bounded.toml` for the user-visible
+  part of 202.C13.
+- **202.C19 (fixed).** `PTY_READ_QUEUE_CAPACITY` docs: at most 1 MiB (it counts reads); the old
+  queue grew rather than filled; the one-batch measurement was at 64 reads.
+- **202.C20 (fixed).** A non-UTF-8 path was prompted and then always failed on Allow; it is
+  refused at the gate like the platform case.
+- **202.C21 (fixed).** The consumer exit-path tests in `freminal/src/gui/pty.rs` now use the
+  bounded channel, with a Hold-exit test whose sender is parked on a full channel.
+- **202.C22 (done, orchestrator).** The R202.10 callgrind gate for the bounded channel, run by
+  the orchestrator against `main` before the PR: every row under +1 % Ir, the largest
+  `sgr_indexed` at +0.77 %.
+- **202.C23 (fixed).** The platform refusal of 202.C9 takes the platform as a value, so both
+  cases are tested on every platform.
+- **202.C24 (fixed).** Bool fields and parameters in the consent fuzz harness became enums.
+- **202.C25 (fixed).** Two tests leaked a temp file on a failed assertion; they use drop guards.
+- **202.C26 (no change, explained).** 202.4 moved the kitty clipboard-write reset into
+  `reset_in_flight_transfers`. It was needed: with the reset table's new `image_consent: _`
+  line, `reset()` reaches 101 lines and fails `clippy::too_many_lines` otherwise.
+- **202.C27 (fixed).** A test compared a signal through an `as` cast; it no longer does.
+
+From PR #708 (Windows CI and the CodeRabbit review):
+
+- **202.C28 (fixed; verified by `check-windows` only, the tests cannot run here).** Three tests
+  in `tests/kitty_image_consent.rs` failed on Windows. The too-long-to-show fixture put U+0001
+  in directory names, which Windows does not allow: the refusal happens before any filesystem
+  call, so the claim is now fed on every platform and the real file exists only on Unix. The
+  two marked-temp-file tests held the file open through `NamedTempFile` (202.C25): the
+  product's delete marks it delete-pending, and it stays visible while the test's handle is
+  open. `marked_png()` now returns a `TempPath` (no open handle, still removed on drop). Not a
+  product bug: the product opens a `t=t` file with delete sharing and marks it for deletion, so
+  a client that holds its file open still gets the read, and the file goes when it closes it.
+- **202.C29 (for the maintainer; skills are maintainer-owned).** The branch had edited two
+  skills; both edits are reverted and proposed here instead:
+  - `freminal-trust-boundary`: the `[security]` defaults list says `allow_kitty_file_transfer
+    (off)`; it is now `ask` (the shared consent prompt) by default.
+  - `freminal-bench-table`: a section for `freminal-terminal-emulator/benches/
+    pty_read_channel_benches.rs`, group `bench_pty_read_channel`, ID `drain_batch64_4k` (2048
+    reads of 4096 bytes through `pty_read_channel`, drained as the consumer does, no parsing).
+    It measures the channel handoff alone and is not a regression gate (R202.12). A base that
+    predates the bound builds it after replacing the call with `crossbeam_channel::unbounded()`
+    and dropping `pty_read_channel` from the `use` line. The gate for the channel is the
+    end-to-end flood: the `#[ignore]`d `flood_seq` and `flood_zeros` tests in
+    `freminal/src/gui/pty.rs`, run with `cargo test --release -p freminal -- --ignored
+    --nocapture --exact gui::pty::tests::flood_seq` (and `flood_zeros`) against a base built
+    the same way, five interleaved passes each on a quiet machine, medians within 5 %. The full
+    proposed text is in `649b794a` and `d5fe1d8f`.
+- **202.C30 (fixed).** R202.12's 64-read table gave the 64 MiB new median as 889 ms (−1.8 %); the
+  samples' median is 901 ms (−0.4 %). Corrected; the gate outcome is unchanged.
+- **202.C31 (declined).** CodeRabbit asked to re-pad three tables (`MASTER_PLAN.md` completion
+  row, two tables here, the bench-table skill). `cargo xtask lint-markdown` (MD060) passes on all
+  of them, and the skill edit is reverted (202.C29).
+- **202.C32 (fixed).** The logging test's host-medium query now carries a base64 path; a raw
+  malformed case is kept beside it.
+- **202.C33 (fixed).** An answer could win the race against the expiry tick and run a command
+  after its 30 s. `settle_image_consent_at` refuses an answer at or after the deadline as a
+  timeout and leaves the pane's grant and denial as they were. Tests on an injected instant.
+- **202.C34 (fixed).** A host-medium command whose declared dimensions cannot decode (raw
+  format with missing, zero or oversize `s`/`v`; a frame rectangle over the limit) prompted and
+  held, then failed after Allow. The gate now refuses it first with the same uniform `EBADF`,
+  through the same checks the decode uses (`raw_dimensions`, `frame_rect_oversize`); no notice.
+- **202.C35 (fixed).** Two tests drained the window commands before checking notices; they now
+  assert on one snapshot.
+- **202.C36 (fixed).** When the last grapheme was longer than the 200-byte tail, the claim line
+  showed no path at all; it now shows that whole grapheme.
+- **202.C37 (fixed).** The fuzz ledger now fails a consent request that matches no command sent
+  (the prompt showed something the program did not send). Commands with the same path and
+  medium are attributed together. The first 120 s run caught an attribution bug of this entry
+  (not a product bug); its input is the seed `consent_twin_paths_refused_then_asks`. A second
+  120 s run (73,619 executions) found nothing.
+- **202.C38 (fixed).** A refusal notice must now come from a refused non-query command in the
+  same operation (or the waiting request it settles), not merely after some earlier
+  transmission. A query held behind a waiting request is not told apart from the command held
+  with it.
+- **202.C43 (fixed; amends 202.C38).** CodeRabbit's re-review of C38 is right. The
+  ledger still accepted a notice whenever a command that may ask was sent in the operation
+  (`consent_ledger.rs` notice arm), even when the pane's grant allowed it or it was held behind
+  a waiting request. It also accepted a notice from the waiting request on a short lapse, which
+  settles nothing (`consent_session.rs` `step`). The fix ties each notice to a refusal the
+  operation actually makes: the waiting request, refused by Deny, a lapse past the deadline or
+  a switch to `deny`; or a command sent while the `deny` policy or the pane's denial refuses it.
+  Tests for an allowed or held transmission and for a short lapse fail without it; a 120 s
+  run (57,174 executions) found nothing.
+- **202.C44 (declined, with a revisit trigger).** CodeRabbit: a short lapse taken after enough
+  real time can legitimately time out a waiting request, and the oracle (C43) would then fail
+  that timeout notice. Unreachable today: it needs about 29 s of real time
+  (`IMAGE_CONSENT_TIMEOUT` 30 s minus `SHORT_LAPSE` 1 s) inside one fuzz input, and every run
+  uses `-timeout=25` (`INPUT_TIMEOUT_SECS` in xtask, and the nightly flags), so such an input is
+  killed as a timeout first. Making it exact would need the emulator to expose its internal
+  request deadline, a production API change for a state the harness cannot reach. Revisit if
+  the per-input timeout is ever raised past 29 s.
+- **202.C39 (fixed).** The no-read-before-grant oracle saw reads only through deleted fixtures
+  and stored images, so a read whose decode failed left no trace. A per-thread count of
+  host-medium opens, compiled only under `test` / `test-utils` and incremented at the one place
+  a medium is opened (`resolve_kitty_transmission`), gives the oracle a direct observation: no
+  open without a licence, at most one under a one-time allow. A 120 s run (59,104 executions)
+  found nothing.
+- **202.C40 (fixed).** `test-scripts/kitty_graphics.py`'s shared-memory step waits through the
+  consent window (35 s, returning at the first whole reply) before unlinking the object.
+- **202.C41 (fixed).** The schema test checker requires exactly one match for `oneOf`.
+
+Spec-review findings settled by the rulings, no change: the prompt's "and delete it after
+reading" (R202.9), Escape on the prompt meaning a sticky Deny (R202.5), and the 30 s timeout
+starting at the request rather than when the prompt is shown (R202.4).
 
 ---
 

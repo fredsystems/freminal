@@ -354,17 +354,21 @@ fn object<'a>(node: &'a Value, key: &str) -> Option<&'a serde_json::Map<String, 
 }
 
 /// What `node` stands for: the definition it points at when it is a `$ref`,
-/// the single non-null alternative of an `anyOf` (an optional value), or
-/// itself.
+/// the single non-null, non-deprecated alternative of an `anyOf` (an optional
+/// value), or itself.
+///
+/// A deprecated alternative is still accepted by the config loader (a legacy
+/// spelling of the value) but is not the option's type, so it is ignored here.
 fn resolve<'a>(schema: &'a Value, node: &'a Value) -> Option<&'a Value> {
     if let Some(reference) = node.get("$ref").and_then(Value::as_str) {
         let name = reference.strip_prefix("#/$defs/")?;
         return resolve(schema, schema.get("$defs")?.get(name)?);
     }
     if let Some(alternatives) = node.get("anyOf").and_then(Value::as_array) {
-        let mut present = alternatives
-            .iter()
-            .filter(|alternative| alternative.get("type").and_then(Value::as_str) != Some("null"));
+        let mut present = alternatives.iter().filter(|alternative| {
+            alternative.get("type").and_then(Value::as_str) != Some("null")
+                && alternative.get("deprecated") != Some(&Value::Bool(true))
+        });
         let only = present.next()?;
         return if present.next().is_some() {
             None
@@ -606,6 +610,142 @@ mod tests {
             .iter()
             .find(|option| option.key == key)
             .unwrap()
+    }
+
+    #[test]
+    fn resolve_skips_a_deprecated_alternative_but_not_two_live_ones() {
+        let schema = json!({});
+        let with_legacy = json!({"anyOf": [
+            {"type": "string"},
+            {"type": "boolean", "deprecated": true}
+        ]});
+        assert_eq!(
+            resolve(&schema, &with_legacy),
+            Some(&json!({"type": "string"}))
+        );
+        let two = json!({"anyOf": [{"type": "string"}, {"type": "boolean"}]});
+        assert_eq!(resolve(&schema, &two), None);
+    }
+
+    /// Whether `instance` satisfies `node`, for the parts of JSON Schema this
+    /// crate's schemas use: `$ref` into `$defs`, `anyOf`, `oneOf`, `const` and
+    /// `type`. A node using anything else accepts nothing, so a new keyword
+    /// fails the test instead of being waved through.
+    fn accepts(
+        root: &serde_json::Value,
+        node: &serde_json::Value,
+        instance: &serde_json::Value,
+    ) -> bool {
+        use serde_json::Value;
+        if let Some(reference) = node.get("$ref").and_then(Value::as_str) {
+            let Some(target) = reference
+                .strip_prefix("#/$defs/")
+                .and_then(|name| root.get("$defs")?.get(name))
+            else {
+                return false;
+            };
+            return accepts(root, target, instance);
+        }
+        let matches = |alternatives: &[Value]| {
+            alternatives
+                .iter()
+                .filter(|alternative| accepts(root, alternative, instance))
+                .count()
+        };
+        // `anyOf` needs at least one alternative to match, `oneOf` exactly one:
+        // a schema whose alternatives overlap rejects what they both accept.
+        if let Some(alternatives) = node.get("anyOf").and_then(Value::as_array) {
+            return matches(alternatives) >= 1;
+        }
+        if let Some(alternatives) = node.get("oneOf").and_then(Value::as_array) {
+            return matches(alternatives) == 1;
+        }
+        if let Some(constant) = node.get("const") {
+            return constant == instance;
+        }
+        match node.get("type").and_then(Value::as_str) {
+            Some("string") => instance.is_string(),
+            Some("boolean") => instance.is_boolean(),
+            Some("integer") => instance.is_i64() || instance.is_u64(),
+            _ => false,
+        }
+    }
+
+    #[test]
+    fn one_of_accepts_exactly_one_matching_alternative_and_any_of_at_least_one() {
+        let root = serde_json::json!({});
+        let overlapping = serde_json::json!([
+            {"const": "ask"},
+            {"type": "string"}
+        ]);
+        let ask = serde_json::json!("ask");
+        let deny = serde_json::json!("deny");
+        let one_of = serde_json::json!({ "oneOf": overlapping });
+        let any_of = serde_json::json!({ "anyOf": overlapping });
+        // "ask" matches both alternatives: `oneOf` rejects it, `anyOf` does not.
+        assert!(!accepts(&root, &one_of, &ask));
+        assert!(accepts(&root, &any_of, &ask));
+        // "deny" matches only the string alternative.
+        assert!(accepts(&root, &one_of, &deny));
+        assert!(accepts(&root, &any_of, &deny));
+        // Nothing matching is rejected by both.
+        assert!(!accepts(&root, &one_of, &serde_json::json!(1)));
+        assert!(!accepts(&root, &any_of, &serde_json::json!(1)));
+    }
+
+    /// The schema node of `[security] allow_kitty_file_transfer`, with the root
+    /// it points into.
+    fn kitty_file_transfer_node() -> (serde_json::Value, serde_json::Value) {
+        let root = schemars::schema_for!(Config).to_value();
+        let security = root["properties"]["security"].clone();
+        let name = security["$ref"]
+            .as_str()
+            .and_then(|reference| reference.strip_prefix("#/$defs/"))
+            .unwrap_or_else(|| panic!("security is not a $ref: {security}"))
+            .to_owned();
+        let node = root["$defs"][name.as_str()]["properties"]["allow_kitty_file_transfer"].clone();
+        (root, node)
+    }
+
+    #[test]
+    fn the_file_transfer_schema_accepts_the_legacy_booleans_and_the_three_strings() {
+        let (root, node) = kitty_file_transfer_node();
+        for accepted in [
+            serde_json::json!(true),
+            serde_json::json!(false),
+            serde_json::json!("allow"),
+            serde_json::json!("ask"),
+            serde_json::json!("deny"),
+        ] {
+            assert!(accepts(&root, &node, &accepted), "{accepted} in {node}");
+        }
+        for rejected in [
+            serde_json::json!("maybe"),
+            serde_json::json!(1),
+            serde_json::json!("Allow"),
+            serde_json::json!(null),
+        ] {
+            assert!(!accepts(&root, &node, &rejected), "{rejected} in {node}");
+        }
+    }
+
+    #[test]
+    fn the_file_transfer_schema_keeps_its_description_and_default_and_marks_the_boolean() {
+        let (_, node) = kitty_file_transfer_node();
+        let description = node["description"].as_str().unwrap_or_default();
+        assert!(description.contains("image files"), "{node}");
+        assert_eq!(node["default"], serde_json::json!("ask"), "{node}");
+        let deprecated: Vec<_> = node["anyOf"]
+            .as_array()
+            .map(|alternatives| {
+                alternatives
+                    .iter()
+                    .filter(|alternative| alternative["deprecated"] == true)
+                    .collect()
+            })
+            .unwrap_or_default();
+        assert_eq!(deprecated.len(), 1, "{node}");
+        assert_eq!(deprecated[0]["type"], "boolean");
     }
 
     #[test]

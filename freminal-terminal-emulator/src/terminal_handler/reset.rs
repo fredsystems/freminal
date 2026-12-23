@@ -84,14 +84,20 @@ fn reset_sixel(
 /// RIS discards the transfers and accumulators the OSC and APC protocols were
 /// holding: the iTerm2 multipart transfer, the Kitty transfer and the OSC 99
 /// accumulators.
+///
+/// A kitty clipboard write being collected is dropped unanswered too: the
+/// packets that would complete it were sent to a terminal that no longer holds
+/// the state they continue. DECSTR keeps it.
 fn reset_in_flight_transfers(
     multipart_state: &mut Option<MultipartImageState>,
     kitty_transfer: &mut KittyTransfer,
     pending_osc99: &mut PendingOsc99,
+    kitty_clipboard_write: &mut KittyClipboardWrite,
 ) {
     *multipart_state = None;
     *kitty_transfer = KittyTransfer::Idle;
     pending_osc99.clear();
+    *kitty_clipboard_write = KittyClipboardWrite::Idle;
 }
 
 /// RIS re-enables column-mode switching and forgets the width saved before a
@@ -294,8 +300,8 @@ impl TerminalHandler {
             pointer_shape_stack,
             progress,
             progress_updated_at,
-            multipart_state,
-            kitty_transfer,
+            multipart_state: multipart,
+            kitty_transfer: transfer,
             kitty_transfer_counter: _, // an identity source, not protocol state: survives both
             cell_pixel_width: _,       // font metrics, not terminal state: survives both
             cell_pixel_height: _,      // font metrics, not terminal state: survives both
@@ -317,14 +323,15 @@ impl TerminalHandler {
             sixel_shared_palette: shared_palette,
             s8c1t_mode,
             kitty_keyboard_stack,
-            pending_osc99,
+            pending_osc99: osc99,
             program_status,
             multi_cursor,
             consent_requests: _, // not screen state; a reset must not orphan a shown prompt: survives both
             paced_replies: _, // a transfer is not screen state; a reset must not truncate one: survives both
             file_transfers: _, // a transfer is not screen state; a reset must not abort one: survives both
-            kitty_clipboard_write,
+            kitty_clipboard_write: clip_write,
             kitty_clipboard_reads, // a read in flight and its allow-list survive both; paste passwords do not
+            image_consent: _,      // grant, denial, waiting request and refusal notice survive both
         } = self;
 
         // ── Reset by both kinds ──────────────────────────────────────────
@@ -351,12 +358,7 @@ impl TerminalHandler {
                 *last_graphic_char = None;
                 reset_shell_state(ftcs_state, last_exit_code, running_command, presence);
                 reset_column_mode(allow_column_mode_switch, pre_deccolm_width);
-                reset_in_flight_transfers(multipart_state, kitty_transfer, pending_osc99);
-                // A kitty clipboard write being collected is dropped
-                // unanswered, like the other in-flight transfers: the packets
-                // that would complete it were sent to a terminal that no
-                // longer holds the state they continue. DECSTR keeps it.
-                *kitty_clipboard_write = KittyClipboardWrite::Idle;
+                reset_in_flight_transfers(multipart, transfer, osc99, clip_write);
                 // Program Status Protocol, "Records and ids": RIS removes every record.
                 program_status.clear_all(); // placements are emptied by `buffer.full_reset()`
                 reset_report_toggles(application_escape_key, in_band_resize_enabled);

@@ -1945,10 +1945,39 @@ placements (as `d=I`) and `d=f` does nothing.
 | `t`  | Temp file: as `f`, then deleted only if the canonical path is inside a temp directory (`temp_dir()`, `/tmp`, `/dev/shm`) and contains `tty-graphics-protocol`.                                                                                                                                                                              |
 | `s`  | Shared-memory object; read `S` bytes at offset `O` (the whole object from `O` if `S` is absent or `0`). POSIX: `shm_open`, positioned reads, then `shm_unlink` and close. Windows: `OpenFileMappingW`/`MapViewOfFile`, then unmap and close (no unlink; a non-zero `S=` is required). The payload is the object name; both are implemented. |
 
-Host media (`t=f`, `t=t`, `t=s`) are **off by default** and enabled by
-`[security] allow_kitty_file_transfer`. While off, nothing is read, unlinked or
-deleted, and every such command answers the uniform `EBADF` reply below, so a
-client cannot tell "disabled" from "unreadable".
+Host media (`t=f`, `t=t`, `t=s`) follow `[security] allow_kitty_file_transfer`:
+`"ask"` (the default), `"allow"` or `"deny"`; the older `true` and `false` mean
+`"allow"` and `"deny"`. Until a read is allowed, nothing is read, unlinked or
+deleted, and every refusal answers the uniform `EBADF` reply below, so a client
+cannot tell "refused" from "unreadable".
+
+Under `"ask"` (differs from kitty, which reads host media without asking):
+
+- A transmit, transmit-and-display, put or animation frame that names a host
+  medium is kept, whole (a chunked one at its final chunk), and the user is asked
+  through the shared consent prompt, which shows the tab, the pane and the path
+  or name as the program's claim (a claim over 256 bytes is shown as `…`, its
+  last 200 bytes and its length, with a warning line when it has a `..`
+  component). The pane's later output is held until the
+  answer, so the command runs at its stream position and cursor, and replies to
+  later queries (DA1 included) stay in order. Keys still reach the program.
+- **Allow** runs that command only. **Allow for this pane** runs it and grants
+  every later host medium from the pane until it closes. **Deny** refuses it and
+  every later one from the pane, without a prompt, until it closes. Grant and
+  denial survive RIS and DECSTR; a change of the policy clears both and settles a
+  waiting command by the new policy.
+- An unanswered request is refused after 30 seconds (that request only), and its
+  prompt is withdrawn. A request nobody could be asked about (consent registry,
+  report budget or prompt queue full) is refused at once. Both answer `EBADF`,
+  never `EBUSY`. A path or name longer than 4096 bytes is refused without a
+  prompt, and so is one too long to show once its control characters are
+  escaped (the user would not see where it ends), and one that is not text.
+  When the program ends, a waiting request is dropped without a reply.
+- A query (`a=q`) of a host medium is never asked about: without a grant it is
+  refused at once, with a grant it reads as under `"allow"`.
+- The first refusal in a pane that is not a query (under `"deny"` or `"ask"`)
+  shows one freminal toast for the pane's lifetime, even under `q=2`, routed by
+  `[notifications] routing_kitty_file_images`.
 
 Reads from a file or shared-memory object:
 
@@ -2062,11 +2091,12 @@ ESC _ G i=<id>[,I=<number>][,p=<placement>][,r=<frame>] ; <OK-or-CODE:text> ESC 
   between its chunks.
 - **Host media collapse.** Every failure of `t=f`, `t=t` or `t=s` (open, path
   refusal, window, size, truncation, bad shared-memory name, decode failure, a
-  disabled policy) answers the single `EBADF:Failed to read image file`, whatever
+  refusing policy, a denied or unanswered prompt) answers the single `EBADF:Failed to read image file`, whatever
   the cause; the detail goes to the `debug!` log. A direct transmission keeps the
   detailed code.
-- A query (`a=q`) runs the whole load path, including the medium, decode and
-  limits, and stores nothing; a marked `t=t` file or a `t=s` object is consumed
+- A query (`a=q`) runs the whole load path, including the medium (subject to the
+  host-media policy above: under `"ask"` without a grant it is refused at once),
+  decode and limits, and stores nothing; a marked `t=t` file or a `t=s` object is consumed
   as for a transmit. An ordinary load query that arrives in the middle of a
   chunked transfer discards that transfer; a feature query does not.
 
@@ -2107,10 +2137,10 @@ reported), `c`/`r` (with aspect derivation, and `0` as absent), `U=1`,
 `P`/`Q`/`H`/`V`, crop, `X`/`Y`, `C=1` and `p`. The reply is per action, not per
 key combination: a `U=1` query that also sends `z` reports `z`, although
 placeholder images always draw below text (the same holds for crop and `X`/`Y`
-sent with `U=1`). Host media: while the
-`[security]` policy refuses file transmission, `t=f`, `t=t` and `t=s` are
-omitted from the reply (a value the running config always refuses is not
-supported); when it allows it they are reported. As the spec notes, a reported
+sent with `U=1`). Host media: `t=f`, `t=t` and `t=s` are reported under
+`"allow"`, and under `"ask"` only once the pane holds an "Allow for this pane"
+grant; otherwise they are omitted from the reply (a value the terminal would
+refuse without asking is not supported). As the spec notes, a reported
 value says the key is understood, not that a particular read will succeed.
 
 ### Indexed colour (`f=8`, `f=16`)
@@ -2496,9 +2526,17 @@ results only (kitty 0.51.1 and master).
 - **Defaulted keys are omitted from a feature-query reply** even when the query
   sent them explicitly (the spec says so; kitty echoes an explicit `t=d` or
   `f=32`).
-- **Host media in a feature-query reply.** `t=f`, `t=t` and `t=s` are omitted
-  while the `[security]` policy refuses them and reported when it allows them;
-  kitty and the spec's "understood" reading report them unconditionally.
+- **Host media in a feature-query reply.** `t=f`, `t=t` and `t=s` are reported
+  under `"allow"` or a pane grant and omitted otherwise; kitty and the spec's
+  "understood" reading report them unconditionally.
+- **Host media need consent by default.** Under the default `"ask"` a host
+  medium waits for the user, holding the pane's output, and a load query (`a=q`)
+  of one is refused until the pane is granted. kitty reads host media without
+  asking. A program cannot read the user's files on a remote party's say-so,
+  and a probe never raises a prompt. While a request waits, replies to later
+  queries in the pane's output (including the DA1 of the spec's "query, then
+  DA1" support check) wait with it, up to the 30 second timeout. Their order is
+  kept, but they are not immediate.
 - **A `..` shared-memory name component is rejected.** The spec and kitty accept
   it; no legitimate name form needs one.
 - **No `t=s` on OpenBSD.** The spec allows shared memory on every POSIX system;

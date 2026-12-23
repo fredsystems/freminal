@@ -24,6 +24,10 @@ name = "file_transfer_benches"
 
 [[bench]]
 harness = false
+name = "pty_read_channel_benches"
+
+[[bench]]
+harness = false
 name = "recording_benches"
 
 [dependencies]

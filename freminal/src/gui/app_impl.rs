@@ -2679,6 +2679,7 @@ impl freminal_windowing::App for FreminalGui {
             // whatever tab is active.
             self.queue_consent_events(
                 &mut win,
+                window_id,
                 std::mem::take(&mut window_manipulation_events.consent),
             );
             self.route_window_manipulation_events(
@@ -5367,7 +5368,7 @@ impl FreminalGui {
                 // Queued, not answered: the prompt waits for a window that
                 // shows it, and the drain already asked the OS for attention
                 // if the window lacks focus.
-                self.queue_consent_events(&mut win, std::mem::take(&mut events.consent));
+                self.queue_consent_events(&mut win, window_id, std::mem::take(&mut events.consent));
                 self.route_window_manipulation_events(window_focus, events, || {
                     system_notifications(self)
                 });

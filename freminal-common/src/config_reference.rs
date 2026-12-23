@@ -326,6 +326,8 @@ const V0_13_1: ReleaseVersion = ReleaseVersion::new(0, 13, 1);
 const V0_13_2: ReleaseVersion = ReleaseVersion::new(0, 13, 2);
 /// Release 0.13.3.
 const V0_13_3: ReleaseVersion = ReleaseVersion::new(0, 13, 3);
+/// Release 0.13.4.
+const V0_13_4: ReleaseVersion = ReleaseVersion::new(0, 13, 4);
 
 const FONT: SettingsControl = SettingsControl::Shown(&[SettingsLocation::Tab(SettingsTab::Font)]);
 const CURSOR: SettingsControl =
@@ -472,6 +474,7 @@ pub const OPTION_REFERENCES: &[OptionReference] = &[
     row("notifications.routing_recording", TOASTS, V0_12_0),
     row("notifications.routing_paste_blocked", TOASTS, V0_12_0),
     row("notifications.routing_config_reload", TOASTS, V0_12_0),
+    row("notifications.routing_kitty_file_images", TOASTS, V0_13_4),
     row("notifications.command_finished_template", TEMPLATE, V0_9_0),
     row("notifications.osc99_filters", OSC99_FILTERS, V0_13_0),
     row("chrome.profile", UI, V0_10_0),

@@ -323,16 +323,22 @@ limit = 10000
 # Default: "ask".
 # kitty_clipboard_read = "ask"
 
-# Allow applications to make the terminal read local files and shared memory
+# Whether programs may make the terminal read image files and shared memory
 # objects via the kitty graphics protocol (t=f, t=t and t=s transmission).
-# Default: false (such transmissions are refused with the same reply as an
-# unreadable file; nothing is opened, read or deleted).
-# When true, any program writing to the terminal -- including a remote host
-# over ssh, or untrusted `cat` output -- can make the terminal read (and, for
-# t=t temporary files and t=s shared memory, remove) a path of its choosing,
-# and can probe the reply to learn whether it succeeded. Direct transmission
-# (t=d) is unaffected. On OpenBSD, t=s is always refused.
-# allow_kitty_file_transfer = false
+#   "allow" -- read them without asking
+#   "ask"   -- ask before reading one (default); you can allow one image,
+#              allow the pane until it closes, or deny the pane
+#   "deny"  -- refuse every one
+# A refused image gets the same reply as an unreadable file; nothing is
+# opened, read or deleted. With "allow", any program writing to the terminal
+# -- including a remote host over ssh, or untrusted `cat` output -- can make
+# the terminal read (and, for t=t temporary files and t=s shared memory,
+# remove) a path of its choosing, and can probe the reply to learn whether it
+# succeeded. The old values true and false are still accepted and mean "allow"
+# and "deny". Direct transmission (t=d) is never affected. On OpenBSD, t=s is
+# always refused. Separate from kitty_file_transfer (OSC 5113) below.
+# Default: "ask".
+# allow_kitty_file_transfer = "ask"
 
 # Whether programs may copy files to or from this machine with the kitty
 # file-transfer protocol (OSC 5113). This is separate from
@@ -572,6 +578,8 @@ limit = 10000
 # routing_recording = "toast"
 # routing_paste_blocked = "toast"
 # routing_config_reload = "toast"
+# Images a program sent as files or shared memory were blocked in a pane.
+# routing_kitty_file_images = "toast"
 
 # Show a transient overlay with the terminal's new size (cols×rows) while the
 # OS window is being resized (not on split-border / pane-border drags).

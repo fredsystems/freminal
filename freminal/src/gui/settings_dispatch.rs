@@ -1633,7 +1633,7 @@ mod tests {
 
     use crate::gui::host_capabilities::host_capabilities;
     use crate::gui::test_support::gui_with_windows;
-    use freminal_common::config::Config;
+    use freminal_common::config::{Config, KittyFileTransmissionPolicy};
     use freminal_common::host_capabilities::HostCapabilities;
     use freminal_terminal_emulator::io::InputEvent;
     use freminal_windowing::WindowId;
@@ -1643,7 +1643,7 @@ mod tests {
     /// notification service is never wanted, and never started, here).
     fn file_transfer_allowed() -> Config {
         let mut config = Config::default();
-        config.security.allow_kitty_file_transfer = true;
+        config.security.allow_kitty_file_transfer = KittyFileTransmissionPolicy::Allow;
         config
     }
 
@@ -1675,8 +1675,9 @@ mod tests {
 
         gui.apply_config_state(new, None);
 
-        assert!(
+        assert_eq!(
             gui.config.security.allow_kitty_file_transfer,
+            KittyFileTransmissionPolicy::Allow,
             "the new config is the one in effect"
         );
         for (pane, rx) in windows.iter().flatten() {

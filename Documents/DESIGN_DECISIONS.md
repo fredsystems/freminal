@@ -4236,12 +4236,13 @@ a reproducer without its fix turns `main` red.
 Each is a `[security]` policy checked before any side effect, off or narrowest by default.
 
 - **Kitty graphics file and shared-memory transmission** (`t=f`, `t=t`, `t=s`;
-  `allow_kitty_file_transfer`, off). It reads, and for `t=t`/`t=s` deletes, a path the sender
-  chooses, and replies would let a remote party probe the disk. Off means nothing is opened,
-  read or deleted and the reply is the same failed-open `EBADF` as an unreadable file; when on,
-  every failure on a file-backed medium collapses to that one reply. A consent prompt instead
-  of the boolean is Task 202. A Windows UNC or device path is refused before any filesystem
-  call, because resolving it contacts the host and leaks an NTLMv2 challenge-response.
+  `allow_kitty_file_transfer`, `ask` by default; it was off before Task 202). It reads, and
+  for `t=t`/`t=s` deletes, a path the sender chooses, and replies would let a remote party probe
+  the disk. Refused means nothing is opened, read or deleted and the reply is the same
+  failed-open `EBADF` as an unreadable file; when allowed, every failure on a file-backed
+  medium collapses to that one reply. A Windows UNC or device path is refused before any
+  filesystem call, because resolving it contacts the host and leaks an NTLMv2
+  challenge-response.
 - **OSC 52 write** (`allow_clipboard_write`, `active_pane`). Only the active pane of the focused
   window may write; a write from a background tab, an unfocused split or an unfocused window is
   dropped with no toast, because a background program could otherwise replace what the user
@@ -5453,7 +5454,8 @@ The decision is three-valued: allowed, allowed for the session, denied. Whether
 "allow for this session" is offered is the request's choice, so the button
 appears only when it can mean something. A request can be withdrawn by its
 `ConsentId`, which removes a queued or shown prompt with no answer and no toast.
-Only two protocols exist, file transfer and clipboard; adding another is a
+Three protocols exist, file transfer, clipboard and kitty graphics image files
+(whose session button reads "Allow for this pane"); adding another is a
 deliberate change to the type.
 
 ### The wire

@@ -24,10 +24,14 @@
 # edges on the first night with the newest code, and is the slowest per input.
 # Still the largest entry, trimmed to make room for the session targets, which
 # reach the protocols it cannot (their capabilities are closed here).
-terminal_state 34
-# The host-media paths of terminal_state, against a private fixture. Trimmed
-# for the file-transfer session target, which shares its fixture model.
-terminal_state_host_media 6
+terminal_state 32
+# The host-media paths of terminal_state, against a private fixture, and now
+# whole image-consent sessions under the `ask` policy against a fake GUI (every
+# answer, late and stale answers, lapses, policy changes, resets, the program
+# ending). A 300 s run does about 640 exec/s and still gained coverage through
+# its end (cov 6042 to 6226, ft 19630 to 21012), so it takes two minutes from
+# terminal_state, whose capabilities are closed to this path.
+terminal_state_host_media 8
 # Whole OSC 5522 sessions against a fake GUI. Runs at about 74 exec/s (every
 # input is a program of up to 256 operations through the real emulator) and
 # was still gaining coverage at the end of a 300 s run (cov 6656, ft 31850), so

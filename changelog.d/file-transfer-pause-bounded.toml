@@ -1,0 +1,10 @@
+kind = "fixed"
+area = "terminal"
+summary = "A program that keeps writing while its pane's output is paused no longer makes freminal's memory grow; it waits until the pane goes on."
+details = """
+A pane's output pauses while a kitty file transfer (OSC 5113) is partway through a packet, and
+while an image request waits for your answer. A program that kept writing during the pause had
+its output stored by freminal without limit, so a fast writer could use a lot of memory. Now
+freminal stores at most about 1 MiB for the pane and the program waits in its write until the
+pause ends. Nothing it wrote is lost.
+"""
