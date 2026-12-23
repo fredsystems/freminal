@@ -1403,6 +1403,7 @@ impl FreminalGui {
 mod tests {
     use std::cell::RefCell;
 
+    use freminal_common::buffer_states::modes::theme::ColorScheme;
     use freminal_common::buffer_states::osc99_notification::{
         Notification99Data, NotificationOccasion, NotificationUrgency, Osc99ActivationFocus,
         Osc99ActivationReporting, Osc99CloseReporting, Osc99Expiry, Osc99Sound,
@@ -1807,11 +1808,7 @@ mod tests {
         gui.toggle_menu_bar();
 
         let mut modal = SettingsModal::new(None);
-        modal.open(
-            &gui.config,
-            Vec::new(),
-            freminal_common::buffer_states::modes::theme::ColorScheme::Light,
-        );
+        modal.open(&gui.config, Vec::new(), ColorScheme::Light);
         assert!(
             !modal.applied_config().ui.hide_menu_bar,
             "the draft, which Apply saves, carries the configured value"

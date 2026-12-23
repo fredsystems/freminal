@@ -9,6 +9,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use conv2::ConvUtil;
 use egui;
 use freminal_common::args::Args;
+use freminal_common::buffer_states::modes::theme::ColorScheme;
 use freminal_common::config::Config;
 use freminal_common::terminal_size::{DEFAULT_HEIGHT, DEFAULT_WIDTH};
 use freminal_windowing::{RepaintProxy, WindowId};
@@ -755,10 +756,8 @@ impl FreminalGui {
         // `SettingsModal::new()`'s own default `os_color_scheme`. This is
         // corrected on the first `apply_new_config` / Settings preview,
         // exactly like `SettingsModal::os_color_scheme` is.
-        let applied_preview = visual_preview::VisualPreview::from_config(
-            &config,
-            freminal_common::buffer_states::modes::theme::ColorScheme::Light,
-        );
+        let applied_preview =
+            visual_preview::VisualPreview::from_config(&config, ColorScheme::Light);
         let font_preview_debounce =
             visual_preview::DebouncedPreview::new(applied_preview.font.clone());
         let background_image_preview_debounce =

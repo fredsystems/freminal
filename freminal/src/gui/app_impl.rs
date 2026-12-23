@@ -1143,7 +1143,7 @@ impl freminal_windowing::App for FreminalGui {
             return;
         }
 
-        let os_color_scheme = os_color_scheme(ctx);
+        let os_scheme = os_color_scheme(ctx);
 
         if let Some(initial) = self.initial_state.take() {
             // Start the periodic session auto-save timer, bound to the first
@@ -1162,7 +1162,7 @@ impl freminal_windowing::App for FreminalGui {
                     ctx,
                     handle,
                     inner_size,
-                    os_color_scheme,
+                    os_scheme,
                     initial.repaint_handle,
                     initial.window_post,
                 );
@@ -1172,7 +1172,7 @@ impl freminal_windowing::App for FreminalGui {
                     ctx,
                     handle,
                     inner_size,
-                    os_color_scheme,
+                    os_scheme,
                     initial.repaint_handle,
                     initial.window_post,
                 );
@@ -1192,7 +1192,7 @@ impl freminal_windowing::App for FreminalGui {
                     ctx,
                     Some(handle.event_loop_proxy()),
                     inner_size,
-                    os_color_scheme,
+                    os_scheme,
                     None,
                 ) {
                     self.inject_layout_commands(&cmds);
@@ -1201,9 +1201,8 @@ impl freminal_windowing::App for FreminalGui {
             }
 
             // Subsequent window — spawn a new PTY tab.
-            let theme =
-                freminal_common::themes::by_slug(self.config.theme.active_slug(os_color_scheme))
-                    .unwrap_or(&freminal_common::themes::CATPPUCCIN_MOCHA);
+            let theme = freminal_common::themes::by_slug(self.config.theme.active_slug(os_scheme))
+                .unwrap_or(&freminal_common::themes::CATPPUCCIN_MOCHA);
             rendering::set_egui_options(
                 ctx,
                 theme,
@@ -1258,7 +1257,7 @@ impl freminal_windowing::App for FreminalGui {
                         .security
                         .kitty_file_transfer_password
                         .clone(),
-                    color_scheme: self.config.theme.mode.color_scheme(os_color_scheme),
+                    color_scheme: self.config.theme.mode.color_scheme(os_scheme),
                 },
                 &repaint_handle,
                 initial_size,
@@ -1316,7 +1315,7 @@ impl freminal_windowing::App for FreminalGui {
                     let win = Self::new_per_window_state(
                         tab,
                         terminal_widget,
-                        os_color_scheme,
+                        os_scheme,
                         window_post,
                         repaint_handle,
                     );

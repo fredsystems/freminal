@@ -301,7 +301,8 @@ pub(super) struct PerWindowState {
     /// Last title string sent to the OS window via `ViewportCommand::Title`.
     pub(super) last_window_title: String,
 
-    /// Cached OS dark/light preference for this window.
+    /// Cached OS colour-scheme preference for this window (what
+    /// `[theme] mode = "auto"` follows).
     pub(super) os_color_scheme: ColorScheme,
 
     /// Cached egui style inputs — prevents redundant `global_style_mut` calls.

@@ -4379,7 +4379,10 @@ own default exactly as before; the conversion `egui::Theme::Dark => ColorScheme:
 
 - **214.1 — Carry the OS preference as `ColorScheme`.** One commit, because every signature
   changes together. **Done 2026-12-22:** every former `false` seed maps to `ColorScheme::Light`;
-  the suite passes with only call sites changed.
+  the suite passes with only call sites changed. The final review found no behaviour change;
+  its six naming and comment nits (stale "OS-dark" comments and field docs, a local shadowing
+  `os_color_scheme(ctx)`, two fully qualified `ColorScheme` paths, a clumsy loop variable) were
+  fixed in a follow-up commit. No cleanup entries were needed.
   - `os_prefers_dark(ctx) -> bool` in `gui/app_impl.rs` becomes `os_color_scheme(ctx) ->
     ColorScheme`, read once per site from `ctx.theme()`, with the same mapping.
   - `ThemeConfig::active_slug(&self, os_preference: ColorScheme)`; its tests take the enum.

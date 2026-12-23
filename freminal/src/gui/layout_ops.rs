@@ -1708,27 +1708,27 @@ mod spawn_site_tests {
     /// (the window's stored preference). Nothing is spawned.
     #[test]
     fn layout_panes_are_seeded_with_the_effective_theme() {
-        for (mode, os_preference_case, palette, scheme) in THEME_CASES {
+        for (mode, os_scheme, palette, scheme) in THEME_CASES {
             let (mut gui, _) = gui_with_windows(&config_with_mode(mode), &[1]);
             let win = gui
                 .windows
                 .get_mut(&WindowId::for_test(1))
                 .unwrap_or_else(|| panic!("window 1 exists"));
-            win.os_color_scheme = os_preference_case;
+            win.os_color_scheme = os_scheme;
             let running_window = win.os_color_scheme;
 
             for (path, os_preference) in [
-                ("pending layout window", os_preference_case),
+                ("pending layout window", os_scheme),
                 ("layout loaded at runtime", running_window),
             ] {
                 let seed = gui.layout_pane_initial_state(gui.layout_theme(os_preference));
                 assert_eq!(
                     seed.theme.name, palette.name,
-                    "{path}, {mode:?}, OS {os_preference_case:?}: palette"
+                    "{path}, {mode:?}, OS {os_scheme:?}: palette"
                 );
                 assert_eq!(
                     seed.color_scheme, scheme,
-                    "{path}, {mode:?}, OS {os_preference_case:?}: scheme"
+                    "{path}, {mode:?}, OS {os_scheme:?}: scheme"
                 );
             }
         }

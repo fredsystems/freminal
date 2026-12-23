@@ -252,7 +252,7 @@ pub struct SettingsModal {
     /// string is displayed as a banner explaining why editing is disabled.
     read_only_reason: Option<String>,
 
-    /// The OS dark/light preference at the time the modal was last opened or
+    /// The OS colour-scheme preference at the time the modal was last opened or
     /// `show()` / `show_standalone()` was called.  Used to resolve
     /// `ThemeMode::Auto` to the correct active slug when constructing a
     /// [`VisualPreview`].
@@ -4359,7 +4359,7 @@ mod tests {
     fn draft_active_theme_slug_follows_draft_edits() {
         // The settings window styles its own chrome from this accessor so a
         // theme picked in the dropdown previews live (before Apply). It must
-        // reflect unsaved draft edits, honour the mode, and the OS-dark arg.
+        // reflect unsaved draft edits, honour the mode, and the OS colour-scheme arg.
         let mut modal = SettingsModal::new(None);
         let cfg = Config::default();
         modal.open(&cfg, Vec::new(), ColorScheme::Dark);
@@ -4375,7 +4375,7 @@ mod tests {
         modal.draft.theme.dark_name = "dracula".to_string();
         assert_eq!(modal.draft_active_theme_slug(ColorScheme::Dark), "dracula");
 
-        // In Light mode the light name wins regardless of the OS-dark arg.
+        // In Light mode the light name wins regardless of the OS colour-scheme arg.
         modal.draft.theme.mode = ThemeMode::Light;
         modal.draft.theme.light_name = "catppuccin-latte".to_string();
         assert_eq!(
@@ -4387,7 +4387,7 @@ mod tests {
             "catppuccin-latte"
         );
 
-        // In Auto mode the OS-dark arg selects the dark vs light name.
+        // In Auto mode the OS colour-scheme arg selects the dark vs light name.
         modal.draft.theme.mode = ThemeMode::Auto;
         assert_eq!(modal.draft_active_theme_slug(ColorScheme::Dark), "dracula");
         assert_eq!(
