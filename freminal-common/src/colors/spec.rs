@@ -324,6 +324,11 @@ fn scale_hex_channel(s: &str) -> Option<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::colors::UnitOpacity;
+
+    fn fixed(value: f32) -> TransparentOpacity {
+        TransparentOpacity::Fixed(UnitOpacity::new(value).expect("opacity in 0.0..=1.0"))
+    }
     use proptest::prelude::*;
 
     const RED: (u8, u8, u8) = (255, 0, 0);
@@ -340,19 +345,16 @@ mod tests {
     fn with_alpha_numeric_suffix_is_a_fixed_opacity() {
         assert_eq!(
             parse_color_spec_with_alpha("red@0.5"),
-            Ok((RED, TransparentOpacity::Fixed(0.5)))
+            Ok((RED, fixed(0.5)))
         );
         assert_eq!(
             parse_color_spec_with_alpha("#00ff00@0.3"),
-            Ok(((0, 255, 0), TransparentOpacity::Fixed(0.3)))
+            Ok(((0, 255, 0), fixed(0.3)))
         );
-        assert_eq!(
-            parse_color_spec_with_alpha("red@.5"),
-            Ok((RED, TransparentOpacity::Fixed(0.5)))
-        );
+        assert_eq!(parse_color_spec_with_alpha("red@.5"), Ok((RED, fixed(0.5))));
         assert_eq!(
             parse_color_spec_with_alpha("red@1e-1"),
-            Ok((RED, TransparentOpacity::Fixed(0.1)))
+            Ok((RED, fixed(0.1)))
         );
     }
 
@@ -374,13 +376,10 @@ mod tests {
 
     #[test]
     fn with_alpha_large_values_clamp_to_opaque() {
-        assert_eq!(
-            parse_color_spec_with_alpha("red@2"),
-            Ok((RED, TransparentOpacity::Fixed(1.0)))
-        );
+        assert_eq!(parse_color_spec_with_alpha("red@2"), Ok((RED, fixed(1.0))));
         assert_eq!(
             parse_color_spec_with_alpha("red@1e999"),
-            Ok((RED, TransparentOpacity::Fixed(1.0)))
+            Ok((RED, fixed(1.0)))
         );
     }
 

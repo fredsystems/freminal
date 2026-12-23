@@ -1132,6 +1132,10 @@ stored as `+0.0` so a reply never prints `-0.0000`.
 
 #### 225.2 — Parser
 
+**Done (2026-12-22).** As specified. The handler still answers the keys `unknown=` until 225.3.
+A fixed opacity is a `UnitOpacity` (0–1, never NaN), so `Eq` holds by construction for the
+types the parser's `Eq` items carry.
+
 - **Scope:** `freminal-common/src/buffer_states/osc_color_control.rs`,
   `ansi_components/osc_color_control.rs`.
 - **What:** `ColorControlKey::TransparentBackground(TransparentColorIndex)` and

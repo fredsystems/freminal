@@ -12,10 +12,12 @@
 //! - `key` resets the colour to its startup value;
 //! - `key=?` queries it;
 //! - `key=` makes it the dynamic colour (not allowed for palette entries);
-//! - `key=colour` sets it; a trailing `@alpha` is accepted and discarded.
+//! - `key=colour` sets it; a trailing `@alpha` is accepted and discarded,
+//!   except on the transparent background keys, which keep it.
 //!
-//! A key is a colour name (`foreground`, `background`, `cursor`, ...) or a
-//! decimal palette index. Any other key is kept as
+//! A key is a colour name (`foreground`, `background`, `cursor`, ...), a
+//! decimal palette index, or `transparent_background_color1` to `7`. Any other
+//! key is kept as
 //! [`ColorControlItem::Unknown`] so the reply can report it.
 //!
 //! The body is split on `;` as **bytes**, like the other colour parsers: a
@@ -31,7 +33,10 @@ use freminal_common::buffer_states::osc_color_control::{
     ColorControlItem, ColorControlKey, ColorControlOp, PaletteKey,
 };
 use freminal_common::buffer_states::terminal_output::TerminalOutput;
-use freminal_common::colors::{ColorSpecError, DynamicColorSlot, parse_color_spec_ignoring_alpha};
+use freminal_common::colors::{
+    ColorSpecError, DynamicColorSlot, TransparentBackgroundColor, TransparentColorIndex,
+    parse_color_spec_ignoring_alpha, parse_color_spec_with_alpha,
+};
 
 use super::osc_skipped::Skipped;
 
@@ -102,8 +107,21 @@ fn parse_palette_key(key: &[u8]) -> Option<PaletteKey> {
     })
 }
 
-/// Read a key: a colour name freminal supports, or a palette index. `None`
-/// for any other key.
+/// The key name shared by the seven transparent background colours; one ASCII
+/// digit from 1 to 7 follows it.
+const TRANSPARENT_KEY_PREFIX: &[u8] = b"transparent_background_color";
+
+/// Read a transparent background key: the prefix and exactly one digit 1-7.
+fn parse_transparent_key(key: &[u8]) -> Option<TransparentColorIndex> {
+    let suffix = key.strip_prefix(TRANSPARENT_KEY_PREFIX)?;
+    match suffix {
+        [digit @ b'1'..=b'7'] => TransparentColorIndex::new(digit.saturating_sub(b'0')),
+        _ => None,
+    }
+}
+
+/// Read a key: a colour name freminal supports, a palette index or a
+/// transparent background slot. `None` for any other key.
 fn parse_key(key: &[u8]) -> Option<ColorControlKey> {
     let slot = match key {
         b"foreground" => DynamicColorSlot::Foreground,
@@ -113,7 +131,13 @@ fn parse_key(key: &[u8]) -> Option<ColorControlKey> {
         b"cursor" => DynamicColorSlot::Cursor,
         b"cursor_text" => DynamicColorSlot::CursorText,
         b"visual_bell" => DynamicColorSlot::VisualBell,
-        _ => return parse_palette_key(key).map(ColorControlKey::Palette),
+        _ => {
+            return parse_palette_key(key)
+                .map(ColorControlKey::Palette)
+                .or_else(|| {
+                    parse_transparent_key(key).map(ColorControlKey::TransparentBackground)
+                });
+        }
     };
     Some(ColorControlKey::Slot(slot))
 }
@@ -127,7 +151,14 @@ fn parse_op(key: ColorControlKey, value: Option<&[u8]>) -> Result<ColorControlOp
         Some(b"") => ColorControlOp::Dynamic,
         Some(value) => {
             let spec = std::str::from_utf8(value).map_err(|_| SkipReason::NotUtf8)?;
-            ColorControlOp::Set(parse_color_spec_ignoring_alpha(spec).map_err(SkipReason::Spec)?)
+            if matches!(key, ColorControlKey::TransparentBackground(_)) {
+                let (rgb, opacity) = parse_color_spec_with_alpha(spec).map_err(SkipReason::Spec)?;
+                ColorControlOp::SetTransparent(TransparentBackgroundColor { rgb, opacity })
+            } else {
+                ColorControlOp::Set(
+                    parse_color_spec_ignoring_alpha(spec).map_err(SkipReason::Spec)?,
+                )
+            }
         }
     };
     if matches!(
@@ -197,7 +228,10 @@ mod tests {
         ColorControlItem, ColorControlKey, ColorControlOp, PaletteKey,
     };
     use freminal_common::buffer_states::terminal_output::TerminalOutput;
-    use freminal_common::colors::DynamicColorSlot;
+    use freminal_common::colors::{
+        DynamicColorSlot, TransparentBackgroundColor, TransparentColorIndex, TransparentOpacity,
+        UnitOpacity,
+    };
 
     fn feed_osc(payload: &[u8]) -> Vec<TerminalOutput> {
         let mut parser = AnsiOscParser::new();
@@ -378,13 +412,99 @@ mod tests {
         );
     }
 
+    fn transparent(n: u8, op: ColorControlOp) -> ColorControlItem {
+        let index = TransparentColorIndex::new(n).expect("index in 1..=7");
+        known(ColorControlKey::TransparentBackground(index), op)
+    }
+
+    fn fixed(value: f32) -> TransparentOpacity {
+        TransparentOpacity::Fixed(UnitOpacity::new(value).expect("opacity in 0.0..=1.0"))
+    }
+
+    fn set_transparent(rgb: (u8, u8, u8), opacity: TransparentOpacity) -> ColorControlOp {
+        ColorControlOp::SetTransparent(TransparentBackgroundColor { rgb, opacity })
+    }
+
     #[test]
-    fn unsupported_transparent_background_keys_are_unknown() {
+    fn transparent_background_keys_take_every_op() {
+        for n in [1u8, 7] {
+            assert_eq!(
+                feed_osc(format!("21;transparent_background_color{n}=red@0.5\x07").as_bytes()),
+                items(vec![transparent(
+                    n,
+                    set_transparent((255, 0, 0), fixed(0.5))
+                )]),
+                "{n} set with alpha"
+            );
+            assert_eq!(
+                feed_osc(format!("21;transparent_background_color{n}=#00ff00\x07").as_bytes()),
+                items(vec![transparent(
+                    n,
+                    set_transparent((0, 255, 0), TransparentOpacity::Window)
+                )]),
+                "{n} set without alpha"
+            );
+            assert_eq!(
+                feed_osc(format!("21;transparent_background_color{n}=?\x07").as_bytes()),
+                items(vec![transparent(n, Query)]),
+                "{n} query"
+            );
+            assert_eq!(
+                feed_osc(format!("21;transparent_background_color{n}=\x07").as_bytes()),
+                items(vec![transparent(n, Dynamic)]),
+                "{n} dynamic"
+            );
+            assert_eq!(
+                feed_osc(format!("21;transparent_background_color{n}\x07").as_bytes()),
+                items(vec![transparent(n, Reset)]),
+                "{n} reset"
+            );
+        }
+    }
+
+    #[test]
+    fn out_of_range_transparent_background_keys_are_unknown() {
+        for key in [
+            "transparent_background_color0",
+            "transparent_background_color8",
+            "transparent_background_color10",
+            "transparent_background_color01",
+            "transparent_background_color",
+            "transparent_background_color1x",
+        ] {
+            assert_eq!(
+                feed_osc(format!("21;{key}=red\x07").as_bytes()),
+                items(vec![unknown(key.as_bytes())]),
+                "{key}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_invalid_transparent_colour_skips_only_that_field() {
         assert_eq!(
-            feed_osc(b"21;transparent_background_color1=red;transparent_background_color7=?\x07"),
+            feed_osc(
+                b"21;foreground=red;transparent_background_color2=nonsense@0.5;transparent_background_color3=blue@0.25;background=?\x07"
+            ),
             items(vec![
-                unknown(b"transparent_background_color1"),
-                unknown(b"transparent_background_color7"),
+                slot(Foreground, Set((255, 0, 0))),
+                transparent(
+                    3,
+                    set_transparent((0, 0, 255), fixed(0.25))
+                ),
+                slot(Background, Query),
+            ])
+        );
+        assert_eq!(feed_osc(b"21;transparent_background_color2=\xff\x07"), []);
+    }
+
+    #[test]
+    fn alpha_is_kept_on_transparent_keys_and_discarded_elsewhere() {
+        assert_eq!(
+            feed_osc(b"21;foreground=red@0.5;transparent_background_color1=red@0.5\x07"),
+            items(vec![
+                slot(Foreground, Set((255, 0, 0))),
+                transparent(1, set_transparent((255, 0, 0), fixed(0.5))),
             ])
         );
     }

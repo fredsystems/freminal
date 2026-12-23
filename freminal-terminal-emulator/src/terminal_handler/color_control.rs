@@ -50,6 +50,9 @@ fn key_text(key: ColorControlKey) -> String {
     match key {
         ColorControlKey::Slot(slot) => slot_name(slot).to_owned(),
         ColorControlKey::Palette(key) => key.text(),
+        ColorControlKey::TransparentBackground(index) => {
+            format!("transparent_background_color{}", index.get())
+        }
     }
 }
 
@@ -91,6 +94,17 @@ impl TerminalHandler {
         let mut fields: Vec<String> = Vec::new();
         for item in items {
             match item {
+                // The transparent background keys are answered as unknown
+                // until the colour list is stored, whatever their op.
+                ColorControlItem::Known {
+                    key: key @ ColorControlKey::TransparentBackground(_),
+                    ..
+                } => {
+                    fields.push(format!(
+                        "unknown={}",
+                        base64::encode_unpadded(key_text(*key).as_bytes())
+                    ));
+                }
                 ColorControlItem::Known { key, op } => {
                     self.apply_color_control(*key, *op, &mut fields);
                 }
@@ -141,6 +155,10 @@ impl TerminalHandler {
                     .map_or_else(String::new, rgb_spec_8bit);
                 fields.push(format!("{}={value}", key_text(key)));
             }
+            // Transparent keys never reach here (the caller answers them as
+            // unknown), and the parser pairs `SetTransparent` only with them.
+            (_, ColorControlOp::SetTransparent(_))
+            | (ColorControlKey::TransparentBackground(_), _) => {}
         }
     }
 
@@ -150,6 +168,7 @@ impl TerminalHandler {
         match key {
             ColorControlKey::Palette(key) => Some(self.color_state.palette_rgb(key.index)),
             ColorControlKey::Slot(slot) => self.color_state.effective_dynamic(slot),
+            ColorControlKey::TransparentBackground(_) => None,
         }
     }
 
@@ -504,6 +523,22 @@ mod tests {
         assert_eq!(
             replies(&rx),
             vec![reply("21;unknown=bm9uc2Vuc2U;foreground=rgb:ff/00/00")]
+        );
+    }
+
+    #[test]
+    fn a_transparent_background_key_is_still_answered_as_unknown_whatever_its_op() {
+        let (mut handler, rx) = handler_with_rx();
+        let key = freminal_common::base64::encode_unpadded(b"transparent_background_color1");
+        feed(
+            &mut handler,
+            b"\x1b]21;transparent_background_color1=red@0.5;transparent_background_color1=?;transparent_background_color1=;transparent_background_color1;foreground=?\x1b\\",
+        );
+        assert_eq!(
+            replies(&rx),
+            vec![reply(&format!(
+                "21;unknown={key};unknown={key};unknown={key};unknown={key};foreground=rgb:cd/d6/f4"
+            ))]
         );
     }
 

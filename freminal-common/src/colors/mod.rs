@@ -35,6 +35,7 @@ pub use spec::{
 pub use transparent::{
     TRANSPARENT_COLOR_COUNT, TransparentBackgroundColor, TransparentBackgroundColors,
     TransparentColorIndex, TransparentColorOverrides, TransparentColorSetting, TransparentOpacity,
+    UnitOpacity,
 };
 
 use crate::themes::ThemePalette;

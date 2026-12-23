@@ -9,7 +9,7 @@
 //! See <https://sw.kovidgoyal.net/kitty/color-stack/>, "Setting and querying
 //! colors".
 
-use crate::colors::DynamicColorSlot;
+use crate::colors::{DynamicColorSlot, TransparentBackgroundColor, TransparentColorIndex};
 
 /// A palette entry as an `OSC 21` item named it.
 ///
@@ -52,6 +52,9 @@ pub enum ColorControlKey {
     Slot(DynamicColorSlot),
     /// An entry of the 256-colour palette, named by its decimal index.
     Palette(PaletteKey),
+    /// A transparent background colour slot: `transparent_background_color1`
+    /// to `transparent_background_color7`.
+    TransparentBackground(TransparentColorIndex),
 }
 
 /// What an `OSC 21` item asks for.
@@ -61,6 +64,9 @@ pub enum ColorControlOp {
     Query,
     /// `key=<colour>`: set the colour. Any `@alpha` suffix has been discarded.
     Set((u8, u8, u8)),
+    /// `key=<colour>[@alpha]` on a transparent background key: the colour with
+    /// its opacity. Unlike [`Self::Set`], the `@alpha` suffix is kept.
+    SetTransparent(TransparentBackgroundColor),
     /// `key=` with an empty value: use the dynamic colour (the colour the
     /// terminal derives itself, such as the foreground for the cursor).
     Dynamic,
