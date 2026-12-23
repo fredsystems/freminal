@@ -4799,7 +4799,7 @@ without Settings-location or "since" data, and Task 209 adds it to every option 
 
 **The specification (Program Status Protocol 0.4, rechecked 2026-12-22, unchanged).** It
 leaves presentation to the terminal and "MAY produce a notification when a record changes". Two
-SHOULDs apply to anything shown outside the grid: say which terminal it came from, and
+SHOULD requirements apply to anything shown outside the grid: say which terminal it came from, and
 rate-limit it. Program text must not be treated as markup, and invisible formatting characters
 SHOULD be disarmed. kitty 0.51.1's page shows the status only in the tab bar, `kitten @ ls`
 and watchers. It raises no notification, so every choice below is freminal's own, and none
