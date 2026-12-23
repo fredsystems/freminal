@@ -2,17 +2,65 @@ family = "csi"
 mnemonic = "DECCARA"
 name = "Change Attributes in Rectangular Area"
 syntax = "CSI Pt ; Pl ; Pb ; Pr ; Pm $ r"
-status = "missing"
-summary = "Not supported; freminal does not recognise this sequence."
-description = "In the specification, this changes SGR attributes of every cell in a rectangular area."
+status = "done"
+summary = "Changes the text attributes and colours of a rectangular area of the screen without touching the text."
+description = """
+`Pt`, `Pl`, `Pb` and `Pr` are the top row, left column, bottom row and right column, counted from 1;
+a missing value or 0 means the default (the first row and column, the last row and column). Values
+past the screen are clamped to it. While origin mode (DECOM) is on, rows and columns count from the
+top-left corner of the scroll region and are clamped to the scroll margins and, with DECLRMM, to the
+left and right margins. A rectangle whose top is below its bottom, or whose left is right of its
+right, changes nothing.
+
+`Pm` is any list of SGR codes, applied in order, so colours, underline styles and the colon forms
+(`38:2::r:g:b`) work, not only the attributes the VT510 lists (bold, underline, blink, inverse and
+their resets). With no attribute, and for `CSI $ r` alone, the attribute is SGR 0, which resets every
+attribute and colour in the area but keeps an OSC 8 hyperlink. SGR 8 and 28 have no effect, as in
+`CSI m`.
+
+DECSACE (`CSI Ps * x`) chooses the extent. In rectangle mode every cell of the rectangle
+changes, blank cells included, so a background colour is visible across the whole rectangle. In
+stream mode (the default) the area runs from the left column on the first row to the right column on
+the last row, wrapping at the screen edge; columns on a row past the last cell written stay
+unchanged, while written blanks (such as an erase with a background colour leaves) change. Only the visible screen is changed, never the scrollback. A wide character, or a row of a
+text-sizing block, changes when its first (leftmost) cell is inside the area.
+
+The cursor, the current rendition and the text are unchanged. At most 256 parameter values are read;
+later ones are dropped and the rest are still applied.
+
+Differences from xterm: xterm accepts only SGR 0, 1, 4, 5, 7, 8 and their resets, and its SGR 0
+clears only those, leaving colours. With no attribute, and for `CSI $ r` alone, xterm changes no
+attribute (it only marks cells not yet drawn as drawn when the extent is a rectangle), where
+freminal applies SGR 0, as the VT510 and kitty do. xterm's SGR 8 and 28 conceal and reveal text;
+they have no effect here, as for `CSI m`. A default corner under origin mode is the corner of the
+scroll region, as in the VT510, where xterm offsets a default value twice. Digits past the
+parameter limit are dropped, where xterm folds them into its last value. On a double-width or
+double-height row the columns are storage columns, as in xterm, not the visible half-width
+columns. In rectangle mode freminal stores blank cells from the row's current end up to the
+rectangle's right edge, so blanks left of the rectangle on a short row also count as drawn from
+then on; xterm marks only the cells inside the rectangle. Padding that text writes after a cursor
+jump counts as drawn too, where xterm counts it as not drawn.
+
+Differences from kitty: kitty changes every cell in stream mode, ignores left and right margins,
+does not clamp to the bottom margin under origin mode, and ignores a sequence with more than 256
+parameters entirely. When a multi-row stream has its left column right of its right column, kitty
+still runs it (the first row from the left column to the end, the last row up to the right column);
+freminal changes nothing, as xterm (`validRect`) and the VT510 do.
+"""
 internal_notes = """
-Status confirmed per the 183.10 audit (R183.10: unrouted CSI is `missing`).
-`dollar()` routes only final byte `p` (DECRQM); final byte `r` falls to
-`_ => None` (csi_dispatch.rs:306), and `warn_unhandled` logs and drops it
-(csi_dispatch.rs:102-105). No arm is specific to this sequence, so `stub`
-does not apply. It used to be misrouted to DECSTBM, changing the scroll
-region. Pairs with DECSACE, which selects stream versus rectangle extent for
-this and DECRARA. Kitty's own deccara page documents the same control.
+Implemented in `freminal-terminal-emulator/src/ansi_components/csi_commands/deccara.rs` (parser;
+`MAX_DECCARA_PARAMS` cut before the 257th value, attributes read with the SGR parser, rejected
+values dropped) routed from `csi_dispatch.rs` through the `$` intermediate, final byte `r`.
+`terminal_handler/sgr.rs` (`apply_deccara_sgr`) is the SGR mapping with SGR 0 keeping `url`. The
+buffer side is `freminal-buffer/src/buffer/attributes.rs` (`Buffer::change_attributes`: rectangle
+resolution, extent walk, wide-glyph and text-sizing head rule, one-entry memo of the last tag
+result) over `Row::change_tags` in `row.rs` (`UndrawnColumns::{Skip, StoreBlanks}`). Rectangle mode
+stores default blanks only up to the rectangle's right edge on visible rows, so a row never grows
+past the screen width. A stored blank written as padding after a cursor jump counts as drawn, where
+xterm counts it as not drawn. The extent is the handler field `attribute_change_extent` (RIS resets
+it, DECSTR keeps it). The VT510 says DECCARA is not affected by the page margins; clamping to
+the margins under DECOM follows xterm (`limitedParseRow` / `limitedParseCol`) instead. Damage is row-bounded through the row epochs. DA1 does not advertise feature
+28: it announces the whole VT420 rectangular set, of which only DECCARA and DECSACE exist.
 """
 
 [[reference]]
@@ -23,6 +71,6 @@ anchor = "h4-Functions-using-CSI-_-ordered-by-the-final-character-lparen-s-rpare
 source = "vt510"
 page = "DECCARA.html"
 
-[gap]
-importance = "medium"
-planned = "v0.13.4"
+[[reference]]
+source = "kitty-deccara"
+anchor = "setting-text-styles-colors-in-arbitrary-regions-of-the-screen"

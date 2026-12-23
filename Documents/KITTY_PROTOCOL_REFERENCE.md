@@ -214,8 +214,8 @@ achievable and verifiable.
 | Program status (OSC 7501)               | v0.13.3   | 186                                                   | Filled in; conformant                                 |
 | Multiple cursors (CSI)                  | v0.13.3   | 103                                                   | Filled in; conformant                                 |
 | Misc protocol extensions                | v0.13.3   | 141                                                   | Filled in; conformant (three sections, see below)     |
-| Unscroll (`CSI Ps + T`)                 | v0.13.2   | 142                                                   | Not covered                                           |
-| DECCARA / DECSACE                       | v0.13.2   | 143                                                   | Not covered                                           |
+| Unscroll (`CSI Ps + T`)                 | v0.13.4   | 142                                                   | Filled in; conformant (differences listed below)      |
+| DECCARA / DECSACE                       | v0.13.4   | 143                                                   | Filled in; conformant (differences listed below)      |
 | Color control (OSC 21) and colour stack | v0.13.4   | 144                                                   | Filled in; conformant except transparent colors       |
 | Shell integration compatibility         | v0.13.2   | 145                                                   | Not covered                                           |
 | File transfer over TTY (OSC 5113)       | v0.13.3   | 102                                                   | Filled in; conformant, with the differences listed    |
@@ -1375,6 +1375,173 @@ tracking modes), "Bidirectional text" and "Glyphs registered by programs"; the p
   `freminal-buffer/benches/buffer_row_bench.rs`.
 
 ---
+
+## Unscroll (`CSI Ps + T`)
+
+Spec: <https://sw.kovidgoyal.net/kitty/unscroll/>
+
+```text
+ESC [ Ps + T
+```
+
+SD (`CSI Ps T`) with a trailing `+` intermediate. It scrolls the screen down `Ps`
+lines and fills the exposed top lines from the newest lines of the scrollback
+instead of leaving them blank. `Ps` missing or 0 means 1.
+
+### How freminal handles unscroll
+
+- On the primary screen, when the scroll region's top margin is the first row (any
+  bottom margin) and no partial DECLRMM margins confine the scroll, the region scrolls
+  down `Ps` lines and the new top lines are the newest scrollback lines, oldest first.
+  Restored lines keep their wrap continuation and line width. If the scrollback holds
+  fewer lines than requested, the remaining new lines are blank and sit above the
+  restored ones.
+- Everywhere else it is exactly SD: the alternate screen, an empty scrollback, a region
+  whose top margin is lower, and partial DECLRMM margins.
+- The cursor does not move on screen and a pending wrap is kept, as for SU and SD.
+- Lines pushed off the bottom of the region are discarded.
+- Selections, prompt marks and command blocks follow their text down through the
+  restored lines. When the scrollback runs out, the blank-line remainder is a plain SD
+  after the restore, and SD moves text without moving prompt marks and command blocks,
+  so they stay on their row numbers there.
+- Images follow kitty's image scroll. With a region whose bottom margin is above the last
+  row, an image wholly inside the region moves down with it, the part pushed past the
+  region's bottom is clipped, and the image is deleted only when nothing is left; an image
+  straddling the region's edge (or the top of the screen) stays on its screen rows. With a
+  full-screen region every image moves with its text and nothing is clipped; one pushed
+  past the bottom is kept and shows again when a later scroll brings its rows back.
+- The routing is `(CsiPrefix::None, CsiIntermediate::Plus)` in `csi_dispatch.rs`; the
+  buffer operation is `Buffer::unscroll_n`.
+
+### Shared scrollback-saving rule
+
+Unscroll can only restore what was saved, so freminal follows xterm's and kitty's rule
+for saving. On the primary screen, a line feed, IND, NEL, autowrap or SU at the bottom
+of a region whose top margin is the first row saves the line(s) scrolled off the top
+into the scrollback, whatever the bottom margin is (an application with a status line on
+the last row, region `1;N-1`, feeds the scrollback). Regions whose top margin is lower,
+the alternate screen and partial DECLRMM margins discard the lines. Text-sizing (OSC 66)
+blocks reaching a saved line go to the scrollback whole. Images follow kitty's image
+scroll: in a region whose bottom margin is above the last row, an image wholly inside the
+region is clipped at the region's top as its rows leave and deleted when nothing is left
+(its text is still saved), and an image straddling the region's edge stays on its screen
+rows; a full-screen scroll carries images into the scrollback on their text.
+
+### Documented differences from kitty (unscroll)
+
+- **Count cap.** The count is capped at the height of the region. kitty caps it at
+  the larger of the screen height and the history length and loses the lines that do not
+  fit the region; freminal never pulls more lines from the scrollback than the region
+  holds, so none of them are lost.
+
+### freminal current-state: unscroll — conformant (v0.13.4)
+
+Implemented with the difference above. Reference data: `docs/vt/sequences/csi/csi-unscroll.toml`.
+
+---
+
+## DECCARA and DECSACE
+
+Spec: <https://sw.kovidgoyal.net/kitty/deccara/> (kitty 0.51.1 read for behaviour only).
+
+```text
+ESC [ Pt ; Pl ; Pb ; Pr ; Pm $ r     DECCARA
+ESC [ Ps * x                         DECSACE
+```
+
+DECCARA is the VT420 "change attributes in rectangular area". kitty's page extends it
+beyond the VT510's attributes: `Pm` may be any SGR, including colours, underline styles and
+colon forms. Both are DEC sequences, so the VT510 manual, DEC STD 070 as quoted in xterm's
+`ctlseqs`, and xterm 415 decide every tie with kitty; kitty is the source only of the
+extension to every SGR.
+
+### How freminal handles DECCARA
+
+- **Coordinates.** `Pt;Pl;Pb;Pr` are 1-based; a missing value or 0 is the default (first row,
+  first column, last row, last column). Values past the screen are clamped to it. Under DECOM
+  the rows and columns are relative to the origin area and clamped to the top/bottom margins
+  and, with DECLRMM, the left/right margins (xterm). After clamping, `Pt > Pb` or `Pl > Pr`
+  changes nothing.
+- **Extent (DECSACE).** Rectangle: rows `Pt..Pb`, columns `Pl..Pr` on each, and cells where
+  nothing was drawn are first stored as default blanks, so the change shows; blanks are stored
+  only up to the rectangle's right edge, on visible rows. Stream (the default): the first row
+  from `Pl` to the last column, middle rows whole, the last row from column 1 to `Pr`; margins
+  do not limit the wrap, and columns past the last written cell of a row are unchanged
+  (DEC STD 070); written blanks, such as erased cells, count as written. Only the visible screen of the active buffer changes, never scrollback.
+- **Attributes.** Every SGR that `CSI m` accepts, with the same meaning, applied in order. Absent
+  `Pm`, and `CSI $ r`, mean SGR 0 (VT510; kitty agrees, xterm applies nothing). SGR 0 resets every
+  SGR-controlled field and keeps an OSC 8 hyperlink (xterm and kitty agree). SGR 8 and 28 do
+  nothing, as for `CSI m`.
+- **Glyphs.** A wide glyph changes, head and continuation alike, exactly when its head's column
+  is in the extent. A text-sizing block's row changes, all its cells alike, exactly when that
+  row's leftmost block cell is in the extent. No spec covers blocks; a row outside the extent
+  never changes.
+- **No side effects.** The cursor, its pending-wrap state, the current rendition, text, images
+  and placements are unchanged. The foreground colour of a kitty Unicode placeholder cell
+  encodes an image id; DECCARA changes it like any other cell, as kitty does.
+- **Parameter cap.** At most 256 values in total (rectangle and attributes, `;` and `:` counted
+  alike) are read; later ones are dropped and the sequence runs with the first 256.
+- **DECSACE.** `2` selects the rectangle; every other value, including 0, 1, an absent value and
+  one too large to read, selects the stream. One setting for the terminal, kept across screen
+  switches. RIS resets it to the stream; DECSTR keeps it (VT510 Table 5-9, xterm). Not saved by
+  XTSAVE.
+- **DECRQSS `* x`.** `DCS 1 $ r 0 * x ST` (stream) or `DCS 1 $ r 2 * x ST` (rectangle), in the
+  VT510's encoding. The setting is stored as an enum, which cannot tell 0 from 1 (both select the
+  stream), so freminal reports 0 for every value other than 2, where xterm echoes whatever value
+  it was sent (for example 1 or 3).
+- **DA1.** Feature 28 (rectangular editing) is not advertised: it means the whole VT420
+  rectangle set (DECCRA, DECERA, DECFRA, DECSERA, DECRARA), of which freminal implements
+  DECCARA and DECSACE only. kitty does not advertise it either.
+- **Damage.** Row-bounded through the row epochs; only rows whose tags changed are re-flattened.
+- The routes are `(CsiPrefix::None, CsiIntermediate::Dollar)` final `r` and
+  `(CsiPrefix::None, CsiIntermediate::Star)` final `x` in `csi_dispatch.rs`; the buffer operation
+  is `Buffer::change_attributes`.
+
+### Documented differences (DECCARA and DECSACE)
+
+Following xterm and the VT510, freminal differs from kitty here:
+
+- **Stream mode.** kitty changes every cell of a stream, drawn or not; freminal leaves columns
+  past the last written cell of a row unchanged (DEC STD 070).
+- **Margins.** kitty ignores DECLRMM and does not clamp the rows to the bottom margin under
+  DECOM; freminal clamps to all four margins under DECOM (xterm; the VT510 says DECCARA
+  ignores the page margins).
+- **DECSTR.** kitty resets DECSACE on DECSTR; freminal keeps it (VT510, xterm).
+- **DECRQSS `* x`.** kitty reports 1 for the rectangle; freminal reports 2, the VT510's
+  encoding (xterm).
+- **Parameter cap.** kitty ignores a CSI with more than 256 parameters entirely; freminal reads
+  the first 256 and applies them.
+- **Attributes.** freminal accepts every SGR, as kitty does; the VT510 accepts only bold,
+  underline, blink, inverse and their resets, and xterm adds invisible (SGR 8 and 28).
+- **Multi-row stream with `Pl > Pr`.** kitty still runs it (the first row from `Pl` to the end,
+  the last row up to `Pr`); freminal changes nothing (xterm `validRect`, VT510).
+
+Known differences from xterm:
+
+- A default corner under DECOM is the corner of the origin area (VT510: line 1, column 1); xterm
+  offsets a default value through DECOM a second time.
+- The cap is 256 values where xterm keeps 30, and freminal does not fold later digits into the
+  last kept value as xterm's parser does.
+- DECRQSS `* x` reports 0 for every value other than 2, where xterm echoes whatever value it was
+  sent (for example 1 or 3).
+- With no attribute (and for `CSI $ r` alone) xterm changes no attribute and only marks undrawn
+  cells as drawn in rectangle mode; freminal applies SGR 0 (VT510, kitty).
+- xterm's SGR 8 and 28 conceal and reveal text; they do nothing here, as for `CSI m`.
+- Rectangle mode stores default blanks from the row's current end up to the rectangle's right
+  edge, so blanks left of the rectangle on a short row also count as drawn; xterm marks only the
+  cells inside the rectangle.
+- On a double-width or double-height row the columns are storage columns, as in xterm's
+  `ScrnMarkRectangle`, not the visible half-width columns.
+- xterm's SGR 0 in DECCARA clears only bold, underline, blink, inverse and invisible and leaves
+  colours; freminal's SGR 0 is `CSI m`'s, resetting colours too (keeping the hyperlink), as kitty.
+- A stored blank that came from padding (a write after a cursor jump) counts as drawn in stream
+  mode, where xterm would count it as not drawn.
+
+### freminal current-state: DECCARA and DECSACE — conformant (v0.13.4)
+
+Implemented with the differences above. Reference data:
+`docs/vt/sequences/csi/csi-deccara.toml`, `csi-decsace.toml` and `dcs/dcs-decrqss.toml`. DECRARA
+is not planned.
 
 ## Graphics protocol completion
 

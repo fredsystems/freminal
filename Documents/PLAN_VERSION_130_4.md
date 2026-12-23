@@ -35,7 +35,8 @@ website), after the v0.13.3 release showed v0.13.3's entries as unreleased, and 
 (nightly fuzz keeps crash details), after issue #690's two crashes on `main` left no backtrace. Task 218 (shell tests isolated from the host's `/etc`) was added and
 activated on 2026-12-22, after the nix-darwin package build failed a bash marker test; its
 activation found that the injected bash reads no system startup file, and Task 219 was added
-the same day (R218.1).
+the same day (R218.1). Task 242 (typos gate clean on `main`) was added and activated on
+2026-12-22, after `cargo xtask ci` was found stopping at `lint_typos` on `main`.
 Every task is an enriched stub, decomposed at activation.
 
 ## Scope (maintainer, 2026-12-21)
@@ -98,6 +99,7 @@ Why each lane is ordered as it is:
   nix-darwin build. Task 217 is next: it is small, and each nightly without it can lose
   another crash. Task 216 (done in the website repository) was not prioritised. Task 208
   runs in a dedicated session with the maintainer, who owns the cache and its secret.
+  Task 242 is independent of the others and runs in its own worktree.
 - **Across lanes.** Tasks 203 (Lane D) and 211 (Lane E) both edit
   `freminal/src/gui/terminal/input.rs`: expect a merge conflict in the file, not in the logic.
 - **Blocked.** Tasks 105 and 189 wait on winit; neither has an approved FFI route.
@@ -108,8 +110,8 @@ Why each lane is ordered as it is:
 
 | #   | Task                                      | Milestone | Scope | Status      | Depends on                         |
 | --- | ----------------------------------------- | --------- | ----- | ----------- | ---------------------------------- |
-| 142 | Unscroll (`CSI Ps + T`)                   | v0.13.4   | M     | Planned     | 128                                |
-| 143 | DECCARA / DECSACE                         | v0.13.4   | M     | Planned     | 128, 140                           |
+| 142 | Unscroll (`CSI Ps + T`)                   | v0.13.4   | M     | Complete    | 128                                |
+| 143 | DECCARA / DECSACE                         | v0.13.4   | M     | Complete    | 128, 140                           |
 | 144 | Color Control (OSC 21) & Colour Stack     | v0.13.4   | L     | In progress | 128, 129, 130, 132                 |
 | 145 | Kitty Shell-Integration Compatibility     | v0.13.4   | M     | Complete    | 129; R145.1, R145.2 ruled          |
 | 180 | Tab Groups and Tab Bar Revamp             | v0.13.4   | L     | Stub        | 97                                 |
@@ -129,20 +131,22 @@ Why each lane is ordered as it is:
 | 194 | Pending-Wrap Cursor State                 | v0.13.4   | M     | Complete    | 104                                |
 | 196 | OSC Parser Bulk Terminator Scan           | v0.13.4   | M     | Complete    | 102                                |
 | 208 | Nix Binary Cache (Cachix)                 | v0.13.4   | S     | Stub        | None                               |
-| 209 | Website Config Reference (freminal side)  | v0.13.4   | M     | Stub        | 19                                 |
-| 210 | FREC Compression                          | v0.13.4   | M     | Stub        | 59                                 |
+| 209 | Website Config Reference (freminal side)  | v0.13.4   | M     | Complete    | 19                                 |
+| 210 | FREC Compression                          | v0.13.4   | M     | Complete    | 59                                 |
 | 211 | Click to Move the Cursor at a Prompt      | v0.13.4   | M     | Stub        | 145                                |
 | 212 | macOS Option-as-Alt Check (137.C17)       | v0.13.4   | S     | Stub        | 137, 152; maintainer macOS run     |
 | 213 | DECLRMM Full-Width Region Scroll          | v0.13.4   | M     | Complete    | 117, 177; Lane A after 207         |
 | 214 | OS Dark-Mode Preference as an Enum        | v0.13.4   | S     | Stub        | 52, 183                            |
 | 215 | Keep a Scrolled-Back View Through Output  | v0.13.4   | M     | Stub        | 159, 177; R215.1 ruled             |
 | 216 | Website: Hide a Stale Nightly             | v0.13.4   | S     | Complete    | 19; Lane F, after 208–210          |
-| 217 | Nightly Fuzz Keeps Crash Details          | v0.13.4   | S     | Stub        | 165, 195; Lane F, first            |
+| 217 | Nightly Fuzz Keeps Crash Details          | v0.13.4   | S     | Complete    | 165, 195; Lane F, first            |
 | 218 | Shell Tests Isolated From the Host's /etc | v0.13.4   | S     | Complete    | 145; Lane F, after 217             |
 | 219 | Bash Reads the System Startup Files       | v0.13.4   | M     | Stub        | 218; Lane E, after 181             |
 | 220 | Line-Size Controls With L/R Margins       | v0.13.4   | M     | Stub        | 194; Lane A after 193              |
 | 221 | Triple-Click Selects the Logical Line     | v0.13.4   | M     | Stub        | 203; Lane D, after 203             |
 | 225 | Transparent Background Colours            | v0.13.4   | M     | Stub        | 144; Lane C, after 144             |
+| 234 | Finish Recordings on Fatal Exits          | v0.13.4   | S     | Stub        | 210                                |
+| 242 | Typos Gate Clean on main                  | v0.13.4   | S     | Complete    | None; Lane F                       |
 
 ---
 
@@ -191,25 +195,613 @@ version and rescheduled then.
 
 ---
 
-## Task 142 — Unscroll `CSI Ps + T` (stub, v0.13.4)
+## Task 142 — Unscroll `CSI Ps + T` (v0.13.4; activated 2026-12-22)
 
 **Goal.** Pull `Ps` lines back from scrollback into the top of the screen, filling with blank
-lines when scrollback is empty or on the alternate screen.
+lines when scrollback is empty or on the alternate screen. Also owns 213.C4 (whether SU saves
+to the scrollback). Branch `task-142/unscroll`, cut from Task 194's branch (`0eb83276`).
 
-**Seams.**
+### Spec and observed kitty behaviour
 
-- `RowStore::pop` is documented as popping blank padding only.
-- Stable-`RowNumber` anchors (selection, search, command blocks, placements) shift.
-- Scrollback rows may be compressed.
-- Cursor buffer-row accounting changes.
-- `row_epochs` damage over the shifted rows.
+The spec (<https://sw.kovidgoyal.net/kitty/unscroll/>, checked 2026-12-22 against kitty
+0.51.1's docs) says only:
 
-**Open questions.** Behaviour with DECSTBM/DECLRMM margins: the spec is silent, and kitty's
-behaviour looks like a quirk. This is a maintainer decision; do not guess terminal semantics.
+- It is SD (`CSI Ps T`) with a `+` intermediate; the new top lines come from the scrollback
+  instead of being blank.
+- With an empty scrollback, or none (the alternate screen), the new lines are blank, as SD.
+- The maximum count is implementation defined but must be at least one screen.
 
-## Task 143 — DECCARA / DECSACE (stub, v0.13.4)
+kitty's behaviour, read for behaviour only (clean room):
 
-**Goal.** Kitty's extended DECCARA.
+- K1. It fills from the scrollback only on the main screen and only when the top margin is
+  the first row; any bottom margin. Otherwise it is plain SD. kitty has no DECLRMM.
+- K2. It works one line at a time: each step scrolls the region down one line, discarding
+  the region's bottom line, and puts the newest scrollback line on top (removing it from the
+  scrollback). When the scrollback runs out, later steps insert blank lines, so blanks end
+  up above the restored lines.
+- K3. The count is capped at `max(screen lines, scrollback lines)`. A count larger than the
+  region therefore pulls lines that are then scrolled off the bottom and lost.
+- K4. The cursor does not move; a scrolled-back viewport stays on the same content.
+- K5. SU, IND and LF save the line scrolled off into the scrollback whenever the screen is
+  the main one and the top margin is the first row (any bottom margin), as xterm does with
+  a scrollbar (213.C4).
+
+### Reconciliation against the code (2026-12-22)
+
+- The screen is the last `height` rows of the one `RowStore`; row `i` is `base + i`. Taking
+  the newest `m` scrollback lines into a full-screen region and discarding its bottom `m`
+  rows is exactly "remove the last `m` rows of the store": every surviving row keeps its
+  number and its content, and the pulled rows stay adjacent to the scrollback above them, so
+  no wrap join or tall block is torn at the top.
+- Removing tail rows re-issues their numbers. `reclaim_trailing_blank_padding`
+  (`resize_and_alt.rs`) already does this safely: `prune_marks_from(next_number)` for the
+  buffer's marks and `ReflowRemap::cut` through `chain_pending_remap` for the GUI's
+  anchors (`ReflowLog`, `follow_reflow`). Unscroll reuses that mechanism; the cut rows are
+  not blank, so placements on them are dropped too. This is the orchestrator's decision
+  (precedented); `RowStore::pop`'s "blank padding only" doc is widened to say so.
+- `cursor.pos.y` is a store index: it drops by `m` so the cursor keeps its screen row (K4),
+  and the pending-wrap state is kept, as SU and SD keep it (Task 194).
+- Pulled rows may be compressed: `ensure_decompressed` over the new window, as the resize
+  grow path does.
+- Row epochs follow from the merge-cache reset, as every rotation does.
+- `CSI Ps + T` is unrouted today (`csi_dispatch.rs`, `warn_unhandled`); the
+  `csi_3_plus_t_kitty_unscroll_is_not_sd` matrix test pins that.
+- SU (`scroll_region_up_n`) rotates and discards its top row; only LF, IND, NEL and autowrap
+  on a full-screen region feed the scrollback (`bottom_scroll_feeds_scrollback`).
+
+### Open questions (for the maintainer; implementation waits for them)
+
+- **Q142.1 — which regions fill from the scrollback.** (a) kitty (K1): top margin at the
+  first row, any bottom margin; (b) only a full-screen region, the predicate LF already uses
+  (`bottom_scroll_feeds_scrollback`, which also excludes partial DECLRMM margins). Partial
+  DECLRMM margins are plain SD under both: scrollback lines are whole rows.
+- **Q142.2 — count cap.** (a) kitty (K3): up to the scrollback length, the surplus lost;
+  (b) the region height (the spec's "at least one screen"), so the excess is never pulled.
+- **Q142.3 — 213.C4, SU and the scrollback.** (a) kitty (K5): SU and LF/IND in any
+  top-anchored region save to the scrollback; (b) SU on a full-screen region saves (as LF
+  already does), top-anchored partial regions keep not saving; (c) no change to SU.
+- **Q142.4 — a scrolled-back view (K4).** (a) here: the GUI keeps its view on the same
+  content across an unscroll; (b) Task 215, which owns keeping a scrolled-back view through
+  output.
+
+### Rulings (2026-12-22)
+
+- **R142.1 (maintainer): (a), kitty's rule.** Unscroll fills from the scrollback on the main
+  screen whenever the top margin is the first row, wherever the bottom margin is; partial
+  DECLRMM margins are plain SD. The spec is silent, so kitty breaks the tie, and a bottom
+  status line (region `1;N-1`) is the common real case. Removing rows mid-store renumbers the
+  rows below; every row-number consumer is remapped or invalidated through the existing
+  `ReflowRemap` machinery (`freminal-row-addressing`). A `RowStore` primitive that changes
+  the cost of other operations, or any growth of `Row` or `Cell`, is a stop.
+- **R142.2 (orchestrator): (b).** The count is capped at the region height (the spec leaves
+  the maximum to the implementation, at least one screen), so scrollback is never destroyed.
+  Differs from kitty (K3).
+- **R142.3 (maintainer): kitty's rule (K5), which closes 213.C4.** SU, LF and IND (and the
+  autowrap scroll) save the scrolled-off line to the scrollback on the main screen whenever
+  the top margin is the first row and no partial DECLRMM margins confine the scroll. xterm
+  agrees: `xtermScroll` (`util.c`, patch 415) takes its saving path when `scroll_all_lines =
+  scrollWidget && !whichBuf && top_marg == 0` and the scroll is full-line (`left == 0 &&
+  right == max_col`); SU and IND both go through it. Widening LF's save test is a visible
+  change and gets a changelog entry; LF in a region is a hot path (`lf_region`,
+  `wrap_region`, `ri_region` benchmarks).
+- **R142.4 (orchestrator): (b).** Keeping a scrolled-back view on its content across an
+  unscroll is 142.C1, scheduled to Task 215.
+- **R193.5 (orchestrator, from Task 193's fuzzing, 193.C4): (c), follow kitty for unscroll's
+  placements.** kitty's image scroll gets the region and a has-margins flag. With margins, only a
+  placement wholly inside the region moves; a part pushed past the region's edge is clipped and
+  the placement deleted only when nothing is left; a placement straddling the boundary stays on
+  its screen rows (no clip, no delete). With no margins every placement moves, dropped only past
+  the history limit. In row numbers: a straddler's origin is renumbered with the rows below the
+  region. Found: a 1×2 image at the region's bottom row, second row on the status line, was
+  dropped by `CSI 2 + T` (`remap_placements` followed it through its removed first row).
+  **Q193.5a (orchestrator): (b).** The same rule holds for the save splice (a line feed, IND,
+  NEL, autowrap or SU at the bottom of a top-anchored region with margins): straddlers keep their
+  screen rows, and a placement wholly inside the region is clipped at the region top as its rows
+  leave and deleted when nothing is left, as kitty and the rotation this task replaced do.
+  Accepted consequence: scrollback text saved by such a scroll keeps no image. A full-screen
+  scroll (no margins) still carries placements into the scrollback on their text.
+
+### Cleanup entries
+
+- **142.C1 — a scrolled-back view moves on an unscroll.**
+  - **Surface:** activation (K4), R142.4.
+  - **Impact:** kitty keeps a scrolled-back view on its content through an unscroll. In
+    freminal, any output resets the view to the bottom today (Task 215's evidence); once Task
+    215 stops that, an unscroll moves the window start up by the rows pulled, so a view held as
+    a distance from the bottom would shift by them.
+  - **Scope of fix:** the GUI's `ViewState::scroll_offset` handling.
+  - **Approach:** with Task 215's anchoring of a scrolled-back view to content, which covers
+    output, resize and this case with one mechanism.
+  - **Verification:** a GUI test that unscrolls under a scrolled-back view and checks the
+    first visible row's content.
+  - **Status:** scheduled to Task 215 (R142.4).
+
+- **142.C2 — DL on the top row: xterm saves, kitty and freminal discard.**
+  - **Surface:** 142.10 spec-conformance review (R1).
+  - **Impact:** R142.3 cites xterm's `scroll_all_lines`, which covers SU, LF, IND, NEL and the
+    autowrap. xterm's `DeleteLine` has its own save path (cursor on row 0 of a full-width,
+    top-anchored region on the main screen, when `canSave`); kitty never saves on DL. freminal
+    follows kitty, unchanged by this task.
+  - **Scope of fix:** a decision; if xterm's rule is chosen, `delete_lines` and its tests.
+  - **Approach:** confirm the `CSI M` → `canSave` path in xterm's `charproc.c`, then decide.
+    The divergence is recorded in the `csi-dl` entry's internal notes now.
+  - **Verification:** the `csi-dl` entry states the behaviour; a test pins whichever rule.
+  - **Status:** scheduled to `FUTURE_PLANS.md` B.44 (needs a maintainer decision on which
+    terminal to follow; not in this task's rulings).
+
+- **142.C3 — a search corpus reply in flight across a renumbering is accepted.**
+  - **Surface:** 142.10 review fix S2 (GUI search translation).
+  - **Impact:** `step_corpus` accepts a corpus reply requested before a reflow or splice; its
+    row numbers are the old ones, so until the next refresh the matches can name the wrong rows
+    when the buffer extent happens to be unchanged. Pre-existing for resizes; splices make
+    renumbering per batch, so it is likelier now. Highlights only; nothing is written.
+  - **Scope of fix:** the GUI search corpus request/reply (`view_state.rs`, the corpus
+    request path).
+  - **Approach:** tag each corpus request with the reflow generation it was made at and
+    translate (or discard) a reply through `reflow_since` on arrival.
+  - **Verification:** a GUI test that issues a request, scrolls a top-anchored region, then
+    delivers the old reply and checks the match rows.
+  - **Status:** fixed in Task 142 after PR #702's review (CodeRabbit), commit `100fac16` (142.12); it was
+    scheduled to Task 215, which no longer owes it.
+
+- **142.C4 — command blocks and placements are not fuzzed through splices.**
+  - **Surface:** 142.10 adversarial review (R5) and the oracle work that answered it.
+  - **Impact:** `multicell_ops` has no operation that creates either, so a remap bug for them
+    would be found only by the deterministic equivalence test, not by fuzzing.
+  - **Scope of fix:** `fuzz/` (two extended operations and the oracle).
+  - **Approach:** see `FUTURE_PLANS.md` B.45.
+  - **Verification:** a scratch-copy break-check of each part of `record_splice_remap` fires.
+  - **Status:** scheduled to `FUTURE_PLANS.md` B.45, triggered by the next task that adds
+    `multicell_ops` operations (193 and 220 are expected to).
+
+- **142.C5 — a tall block torn at the window top by a plain scroll keeps its scrollback rows.**
+  - **Surface:** R193.5 follow-up check (ii).
+  - **Impact:** kitty deletes a multi-line character that a scroll would tear. freminal erases a
+    torn block only on rows from the window start down (`blank_tall_block` passes
+    `visible_window_start(0)`; scrollback rows are never edited), so a block straddling the
+    window top keeps its scrollback rows as a remnant. Reachable by unscroll's plain-SD fallback
+    with a region whose top is row 0 under partial DECLRMM margins, and by SD/RI generally.
+    Unscroll's splice never leaves one: it erases met blocks whole, decompressing scrollback rows
+    first. The policy is documented in `multicell/mod.rs` (`blank_tall_block`,
+    `erase_blocks_torn_by_scroll`) and `KITTY_PROTOCOL_REFERENCE.md` (text sizing, scrolling).
+  - **Scope of fix:** `erase_blocks_torn_by_scroll` / `blank_tall_block` and their docs.
+  - **Approach:** decide whether scrollback rows of a torn block are erased (as the splice
+    does), then reuse `blank_tall_block_from`.
+  - **Verification:** a test that SD under a block straddling the window top leaves no stub.
+  - **Status:** scheduled to `FUTURE_PLANS.md` B.60 (a decision on main's tear policy; not
+    changed in this task).
+
+- **142.C6 — the unscroll docs promised that images, marks and blocks always follow their text.**
+  - **Surface:** PR #702 review (CodeRabbit, `csi-unscroll.toml`).
+  - **Impact:** the reference text contradicted R193.5 (straddling images keep their screen rows,
+    images wholly inside the region are clipped) and the short-scrollback tail (plain SD, which
+    keeps marks and blocks on their row numbers).
+  - **Scope of fix:** `csi-unscroll.toml`, `KITTY_PROTOCOL_REFERENCE.md`, the user docs and
+    changelog fragment where they repeat it.
+  - **Verification:** `vt check`, `site-data`, `lint-markdown`, `changelog check`.
+  - **Status:** fixed in `100fac16` (142.12).
+
+- **142.C7 — SD moves text under prompt marks and command blocks.**
+  - **Surface:** PR #702 review (CodeRabbit, `unscroll_n`'s short-scrollback tail).
+  - **Impact:** freminal's SD (and RI at the top margin, IL, DL, and LF/IND in a region that does
+    not adjoin the scrollback) rotates rows in place and records no remap, so a mark or block on a
+    moved row keeps its row number and names whatever text rotates under it. Pre-existing on
+    `main`; unscroll's tail (the blank lines past the scrollback) is plain SD and behaves the same.
+    Declined as a tail-only fix: it would make unscroll's blank-line part differ from the
+    identical SD while SD keeps the deficiency.
+  - **Scope of fix:** the rotating scroll paths in `scroll.rs` / `lines.rs`; marks, blocks (and the
+    GUI's anchors through the reflow log).
+  - **Approach:** express a region rotation as splice stages (remove at one edge, insert blanks at
+    the other) and record them, as the save and unscroll splices do; measure the region-scroll
+    benchmarks.
+  - **Verification:** tests that a mark on a rotated row follows its text through SD, RI, IL, DL.
+  - **Status:** scheduled to `FUTURE_PLANS.md` B.65.
+
+- **142.C8 — a dropped stale search corpus can delay search under streaming output.**
+  - **Surface:** 142.12's fix for the stale corpus (PR #702 review).
+  - **Impact:** `step_corpus` drops a corpus reply cut before the pane's applied reflow
+    generation. Output that renumbers rows every batch (a status-line application streaming
+    under a top-anchored region) can overtake each reply, so search refreshes only when the
+    output pauses, rather than showing stale rows. Correct, less fresh (orchestrator: correct
+    beats fresh).
+  - **Scope of fix:** the GUI corpus reply path (`view_state.rs`, `reflow_anchors.rs`).
+  - **Approach:** translate a stale reply's row numbers through `reflow_since(reply.reflow)`
+    (splice-only stages shift rows; a reflow or gap still drops it) instead of dropping it.
+  - **Verification:** a test that streams region scrolls with search open and checks a corpus is
+    accepted and its matches name the right rows during the stream.
+  - **Status:** scheduled to `FUTURE_PLANS.md` B.66.
+
+### Design after the rulings (orchestrator, 2026-12-22)
+
+The row-number audit (142.0) is the evidence for each point.
+
+- **One operation, a splice of the primary store.** Both new behaviours change the row count
+  below a fixed point:
+  - A save from a region whose top margin is the first row inserts `n` blank rows directly
+    after the region. The region's top `n` rows stay where they are and so become scrollback.
+    Every row below the region (a status line) moves to its number plus `n`.
+  - An unscroll removes the `m` rows at the region's bottom. The rows below move to their
+    number minus `m`. The window start moves up `m`, which brings the newest `m` scrollback
+    rows into the region's top, still adjacent to the scrollback above them.
+  - When the region reaches the last row, the insert is a plain push and the remove a tail
+    cut whose numbers are issued again later. Both are the same splice with nothing below.
+- **One remap stage.** `ReflowRemap` gains a splice stage, keyed by row numbers rather than
+  indices, so eviction between two splices does not disturb it:
+  - rows before `at` map to themselves;
+  - rows in `[at, at + removed)` are gone, with the same clamping as a cut for region ends;
+  - rows from `at + removed` on move by `inserted - removed`;
+  - a row past the old end keeps its distance from the new end, as a cut's does.
+  - `chain` merges a splice into a preceding splice when the second starts where the first's
+    shift left off. A line-feed flood in a status-line region therefore stays one stage.
+- **Delivery reuses the reflow path end to end.**
+  - `Buffer::record_reflow_remap` covers prompt marks, command blocks and placements.
+  - From there the remap goes to `take_reflow_remap`, then `TerminalHandler::record_reflow_remap`,
+    then `ReflowLog`, then the GUI's `follow_reflow`.
+  - That carries selection, last click, context-menu cell and held copy selection, and it
+    invalidates search. In-flight selection-text and corpus requests carry the generation.
+  - The handler records once per output batch, not only on resize. That is a cheap check
+    when nothing is pending.
+- **ReflowLog.** It holds 8 entries, and today an overflow drops the oldest; a GUI that falls
+  behind then gets a gap and drops its anchors. Splices make entries routine, so:
+  - A remap recorded while the newest entry has not yet been published in a snapshot chains
+    into that entry instead of taking a new generation. No consumer can have applied it.
+  - On overflow, two oldest entries that are both splice-only fold into one entry, keeping the
+    older one's starting generation. Only a mix with a reflow stage, whose per-row vectors
+    must not accumulate, still drops.
+  - A consumer whose applied generation falls inside a folded entry gets a gap, which is the
+    safe fallback.
+- **Buffer state outside the remap.**
+  - `merge_cache` is nulled, because its fingerprint cannot see a splice that keeps the
+    window length.
+  - Moved rows keep their per-row cache entries; inserted rows get `None`.
+  - Row epochs follow from the re-merge.
+  - The cursor index moves with the window, so the cursor keeps its screen row and its wrap
+    state.
+  - The saved cursor, scroll region, tab stops and cluster table are screen-relative or
+    id-based and unaffected.
+  - Compressed rows are only ever above the window; the splice point is below it.
+- **Joins at the seams**, by the same rule as the slice scrolls:
+  - after an insert, the row below the inserted blanks starts a new logical line;
+  - after a remove, the row below the region continues exactly when the first removed row
+    did (the line now at the region bottom is the one that was above it);
+  - the region's top row keeps its join, since the row above it is still above it.
+- **Cost.** The insert and remove are O(rows below the region) on the three store tables.
+  Applying the remap touches only marks at or after `at` (marks are kept in ascending order).
+  The full-screen line feed is unchanged.
+
+### Subtasks
+
+#### 142.0 — Audit of row-number holders (READ-ONLY)
+
+**Done (2026-12-22).** The findings are folded into the design above.
+
+- Every GUI holder that is kept across frames is reached by `follow_reflow` (selection,
+  click, context menu, held copy selection) or invalidated by it (search).
+- The emulator's image and multicell caches are keyed on the placement generation and on
+  the epoch `Arc`.
+- Inside the buffer, only marks, blocks and placements carry numbers. The merge cache must
+  be nulled explicitly.
+- The log is capped at 8 entries; publishing happens once per drained batch.
+
+#### 142.1 — `ReflowRemap` splice stage
+
+**Done (2026-12-22, `4f1d9e94`).** `SpliceStage` with all mappings, `chain` merging (with an
+`old_end` continuity guard), `is_splice_only`; a 400-seed property test against the unmerged
+chain. A splice's `old_base` is its namespace's first number, so `first_retained` leaves rows
+above the splice alone.
+
+- **Scope:** `freminal-buffer/src/buffer/reflow_remap.rs` only (with its tests).
+- **What:**
+  - Add `SpliceStage { at: RowNumber, removed: usize, inserted: usize, old_end: RowNumber }`
+    and `RemapStage::Splice`, implementing `map_start`, `map_start_clamped`, `map_end`,
+    `map_cell` and `follow_cell` per the design.
+  - A removed row is gone. `map_start_clamped` and `map_end` clamp it to the row above the
+    band, or `None` when `at` is the first row.
+  - Add the `pub(in crate::buffer)` constructor `ReflowRemap::splice(..)`.
+  - `chain` merges adjacent splices: a later pure insert at the earlier one's `at + inserted`,
+    or a later pure remove ending where the earlier one's started.
+  - Add `ReflowRemap::is_splice_only()` for the log.
+- **Tests:** each mapping on each band; namespace pass-through; past-end distance; insert then
+  insert merges and equals the unmerged chain on every row; remove-band clamping; the merged
+  and unmerged chains agree on random sequences (property test).
+
+#### 142.2 — `RowStore` middle insert and remove
+
+**Done (2026-12-22, `3184362d`).** `insert_rows` and `remove_rows`, lockstep and numbering
+tests including after eviction; `pop`'s doc widened.
+
+- **Scope:** `freminal-buffer/src/buffer/row_store.rs` only.
+- **What:**
+  - `insert_blank_rows(at: usize, rows: impl IntoIterator<Item = Row>)` inserts at live
+    index `at`, with `None` cache entries and block references, in all three tables.
+  - `remove_rows(at: usize, count: usize)` drains the three tables. It debug-asserts that no
+    removed row holds a block reference (window rows are never compressed), and runs
+    `reset_if_drained` afterwards.
+  - `pop`'s doc is widened: popping a tail row re-issues its number, which every caller
+    covers with a remap.
+  - No other operation's cost changes; `head`, `base` and the spare are untouched.
+- **Tests:** lockstep of the three tables, numbering after each, and `head > 0` (after
+  eviction).
+
+#### 142.3 — `Buffer::splice_below_region` and `Buffer::unscroll_n`
+
+**Done (2026-12-22, `e611dc1f`).** `region_adjoins_scrollback`, `splice_below_region(removed,
+inserted: Option<(usize, RowJoin)>)` and `unscroll_n`, 23 tests. Deviation (superseded in
+142.10, which sorts `prompt_rows` and adds `record_splice_remap`): `prompt_rows` was documented
+as not ascending, so the splice recorded through the plain `record_reflow_remap` (every mark
+visited). Review fix: a tall block that
+reaches above the restored rows is erased on every row, scrollback included (decompressed
+first), not left as a stub.
+
+- **Scope:** `freminal-buffer/src/buffer/scroll.rs`, `resize_and_alt.rs` (only the marks
+  part of `record_reflow_remap`, restricted to marks at or after the first affected row), a
+  new `freminal-buffer/src/buffer/unscroll_tests.rs` registered in `buffer/mod.rs`.
+- **What:**
+  - Add `fn region_adjoins_scrollback(&self) -> bool`: the primary screen, `scroll_region_top
+    == 0` and `!declrmm_margins_are_partial()`.
+  - Add the internal `splice_below_region(removed, inserted)`. It does the store operation
+    at `window_start + scroll_region_bottom + 1 - removed`, the seam joins, erasing tall
+    blocks a seam tears (`erase_blocks_torn_by_scroll` with the region and direction), the
+    merge-cache reset and dirty window rows. It moves the cursor index with the window and
+    calls `record_reflow_remap(ReflowRemap::splice(..))`.
+  - `pub fn unscroll_n(&mut self, n)`. When the region adjoins the scrollback: `k =
+    n.min(region height)` (R142.2) and `m = k.min(rows above the window)`. Restore
+    (`ensure_decompressed`) the `m` rows that enter the window, call
+    `splice_below_region(m, 0)`, then `scroll_region_down_n(k - m)` (blanks on top, as kitty
+    K2). Otherwise call `scroll_region_down_n(n)`. The wrap state is kept.
+  - Placements wholly on removed rows are dropped, via the remap. A placement crossing a seam
+    gets the result today's `scroll_placements_down` gives it, pinned by a test.
+- **Tests:**
+  - restore after scrolling;
+  - partial scrollback (blanks on top);
+  - empty scrollback, the alternate screen and a region not at the top all equal SD;
+  - partial DECLRMM equals SD;
+  - top-anchored region `1;N-1`: the status line stays, its number shifts, and marks or
+    placements on it follow it;
+  - the count is capped at the region height;
+  - the cursor screen row and pending wrap are kept;
+  - compressed scrollback is restored readable;
+  - a soft-wrapped line across the scrollback boundary keeps its join, and the seam joins
+    are correct;
+  - marks and blocks on removed rows are dropped and the rest are kept;
+  - the remap is reported, and a following line feed's re-issued numbers name only new
+    content;
+  - with `head > 0` after eviction;
+  - a tall block across the region bottom is erased.
+
+#### 142.4 — Save to the scrollback from a top-anchored region (R142.3, 213.C4)
+
+**Done (2026-12-22, `341b816a`).** LF, IND, NEL, the autowrap and SU at the bottom of a region
+that adjoins the scrollback splice blank rows in below the region; a full-screen SU is a pure
+append (no remap). Review fix: on a store holding fewer rows than the screen, the splice pads
+the screen's rows first, or the window did not slide. Pinned tests updated to the ruling
+(text-sizing blocks in a top-anchored region go to the scrollback whole; the erase is kept and
+re-pinned for a region below the first row). Callgrind against `0eb83276`: unchanged paths
+within ±0.07%; `lf_top` −14.1%, `wrap_top` −9.5%, `su_top` −27.2%, `su_full` −33.5% (a splice
+replaces the rotation).
+
+- **Scope:** `freminal-buffer/src/buffer/scroll.rs` (`scroll_region_up_n`,
+  `scroll_region_up_primary`, `scroll_region_up_for_wrap`, `bottom_scroll_feeds_scrollback`
+  and its callers), `lines.rs` (the LF and IND bottom-of-region paths), their tests.
+- **What:**
+  - When `region_adjoins_scrollback()` and the region does not reach the last row, LF, IND,
+    NEL and the autowrap at the region bottom, and SU `n`, call `splice_below_region(0, n)`
+    and then `enforce_scrollback_limit(0)`, instead of rotating.
+  - With a full-screen region, SU `n` pushes `n` rows through the same function. The
+    full-screen LF path is unchanged.
+  - `bottom_scroll_feeds_scrollback` is replaced by `region_adjoins_scrollback` where it
+    decides saving.
+  - Placements in the region stay on their text. The ones scrolled into the scrollback stay
+    there, as with a full-screen line feed.
+- **Tests:**
+  - SU `n` then `CSI n + T` restores the screen, both full-screen and in region `1;N-1`;
+  - a line feed in `1;N-1` saves the top line and keeps the status line;
+  - the scrollback limit is enforced;
+  - a partial DECLRMM or a region not at the top keeps today's rotation;
+  - the alternate screen is unchanged;
+  - marks and placements follow their text.
+
+#### 142.5 — Emulator: dispatch, handler and the reflow log
+
+**Done (2026-12-22, `d588a06a`).** `CSI Ps + T` routes to `TerminalOutput::Unscroll` (SD's
+parameter rules, its own parser failure); the batch end moves the buffer's pending scroll remap
+into the log, chained into an unpublished newest entry; `reflow_snapshot` marks publication
+through an interior mark, so building a snapshot never unshares the log; overflow folds two
+splice-only entries, and `since` gives `Gap` to a consumer inside a fold. Deviation: resize and
+DECCOLM keep their own `record_reflow_remap`, which always opens a generation (one entry per
+resize, as before); only the batch-end path chains.
+
+- **Scope:**
+  - `csi_dispatch.rs`: route `(None, Plus)` + `T` and add it to the module-doc table;
+  - a new `csi_commands/unscroll.rs`, with SD's parameter rules;
+  - `TerminalOutput::Unscroll(usize)` and its `Display`;
+  - `scroll_ops.rs` (`handle_unscroll`) and the output arm;
+  - the per-batch `record_reflow_remap` call (`state/internal.rs`, after a batch);
+  - `reflow_log.rs`: chaining into an unpublished entry; marking an entry published in
+    `reflow_snapshot`; folding two splice-only entries on overflow, and `since` handling a
+    folded entry's starting generation;
+  - `tests/csi_dispatch_matrix.rs`: the `+T` test expects `Unscroll(3)`, and other `+` finals
+    stay unhandled.
+- **Tests:**
+  - the log: chaining, publishing, folding, and a gap inside a folded entry;
+  - handler-level: an unscroll and a status-line flood each give one log entry per batch;
+  - an in-flight selection-text request across a splice.
+
+#### 142.6 — GUI: anchors follow a splice
+
+**Done (2026-12-22, `991117da`).** Six tests in `reflow_anchors.rs`; no production change. A
+status-line selection follows line feeds at the region bottom; a selection on rows an unscroll
+removes is dropped, one on restored rows kept; search highlights are dropped; a selection
+survives `2 * MAX_REFLOW_LOG_ENTRIES` unfollowed published batches (the pane's applied
+generation is the fold's start, so `Stages`); a full-screen flood records nothing (`Current`).
+
+- **Scope:** `freminal/src/gui/panes/reflow_anchors.rs` tests (code only if a test fails).
+- **What:**
+  - A selection on a status line follows it through a save-splice.
+  - A selection on removed rows is dropped.
+  - Search is invalidated.
+  - A long flood with the GUI not acknowledging keeps the selection (fold).
+
+#### 142.7 — Fuzz coverage
+
+**Done (2026-12-22, `e673dd35`, `8665eda9`).** Rulings R142.5 and R142.6 (orchestrator).
+
+- **Escape scheme (R142.5):** the tag space had no free reserved tag (bytes 246–255 hold the
+  ten newer ops). Byte 245 is now a prefix: the next byte selects an extended op. Extended ops
+  are appended, never renumbered; a selector past the end wraps modulo their count; a 245 at
+  the end of the input reads the missing selector and count as zero, giving `Unscroll(1)`.
+  Bytes 0–244 still decode as `% 31`, 246–255 as before. `Unscroll(n)` is extended op 0
+  (`Buffer::unscroll_n`, count drawn like SU/SD).
+- **Rewrites:** none needed. Walking the decoder over every committed `multicell_ops` seed and
+  regression found no byte 245 in any position, so no file changed and there was nothing to
+  `cmp`.
+- **Golden (R142.6):** `e673dd35` left `decoded_corpus.golden` byte-identical. The new seed
+  `unscroll_after_region_saves_to_scrollback` adds exactly one line: `git diff e673dd35 --
+  decoded_corpus.golden` is one added line, no removed lines, every existing line present and
+  unchanged; `every_committed_input_decodes_to_what_it_always_did` passes. `SEED_FAMILIES`
+  gained the seed's row and the reached-family count went from 39 to 40.
+- **Oracle:** a row-numbering check after every op (window is `min(height, rows)` rows,
+  numbers consecutive and round-tripping, `next_row_number` and `scrollback_extent`
+  consistent), beside the block, epoch and flatten oracles.
+- **Reach:** `multicell_ops` drives `Buffer` directly, so the save splice (`ScrollRegion` with
+  top 1, then `LineFeed`, `ScrollUp`, `Text`) and the unscroll are reached with no gate.
+  `terminal_state` reaches `CSI Ps + T` through the parser: `ansi.dict` gained `+T` tokens and a
+  seed (`unscroll_region_and_save_splice`) covers region 1;N-1, line feeds, `CSI 3+T`, `CSI 2S`,
+  `CSI 99+T`. Nightly minutes unchanged.
+- **Runs:** `fuzz-replay` green (19 targets); `multicell_ops` 300 s, 235,438 runs;
+  `terminal_state` 300 s sandboxed, 44,164 runs; no crashes.
+
+- **Scope:** `fuzz/src/multicell_ops/ops.rs` (an `Unscroll(n)` op on a new tag after the last,
+  so the existing tags stay stable), plus any seeds or dictionary entries.
+- **What:**
+  - The target's oracles cover blocks, epochs and incremental-equals-full flatten. Add a
+    row-count check after a splice.
+  - Run `fuzz-replay` and a `multicell_ops` run, and record the decision.
+
+#### 142.8 — Benchmarks
+
+**Done (2026-12-22, `8109552b`).** Callgrind Ir against `0eb83276`: every existing mode
+within ±0.13%. Changed behaviour: `lf_top` −14.2%, `wrap_top` −9.5%, `su_top` −27.3%,
+`su_full` −33.5% (a splice replaces the rotation). Unscroll (the base ignored the sequence):
+`unscroll_mid` (plain SD) 52.4M against `sd`'s 51.6M on the same region; `unscroll_full`'s
+unscroll costs 28.3M, below a full-screen SD (58.6M); `unscroll_top` −4.0% overall. Criterion
+IDs `su_saving_region`, `unscroll_full_screen`, `unscroll_top_anchored_region` and
+`unscroll_lower_top_region` added to `bench_region_scroll`.
+
+- **Scope:** `target/irdrv142/{base,new}`, with the base from `0eb83276`, plus `unscroll` IDs
+  in `bench_region_scroll` (`freminal-buffer/benches/buffer_row_bench.rs`).
+- **Callgrind modes:**
+  - the existing modes: `lf_region`, `ri_region`, `wrap_region`, `lf_full`, `wrap_full`,
+    `su`, `sd`, `su_m`, `sd_m`, `ascii`;
+  - new top-anchored modes: `lf_top`, `ri_top`, `wrap_top`, `su_top`, `lf_top_m`;
+  - full-screen SU and SD: `su_full`, `sd_full`;
+  - unscroll: `unscroll_full`, `unscroll_top`, `unscroll_mid`.
+- **Gate:** over +2% needs an explanation, and over 5% is a stop. The modes whose behaviour
+  R142.3 changes (`lf_top`, `wrap_top`, `su_top`, `su_full`) and the new operation are
+  reported and explained, not gated against a base that did different work.
+
+#### 142.9 — Reference data and docs
+
+**Done (2026-12-22, `737c1d60`).** `csi-unscroll` is `done`; SD, SU, LF, IND and NEL state
+the saving rule; coverage and gaps regenerated; `KITTY_PROTOCOL_REFERENCE.md` Unscroll section
+and v0.13.4 row; `docs/kitty-protocols.md`; fragments `unscroll.toml` (added) and
+`scrollback-saved-from-top-anchored-regions.toml` (changed).
+
+- the `csi-unscroll`, `csi-sd`, `csi-su` and `esc-ind`/`c0-lf` entries where they state when
+  scrollback is fed;
+- `KITTY_PROTOCOL_REFERENCE.md`: a new Unscroll section with its differences (R142.2), and
+  the roadmap row's milestone set to v0.13.4;
+- `docs/kitty-protocols.md`;
+- a `changelog.d/` fragment (unscroll, plus SU and region line feeds now saving);
+- coverage and gap tables regenerated.
+
+#### 142.10 — Reviews and gates
+
+**Done (2026-12-22, `6873bc0e`, `db26987c`, `057752d6`, `9b40e500`, `6a01569b`).** Three
+reviews (spec conformance, adversarial, final over the whole branch); every finding fixed or
+numbered:
+
+- **Spec review:** the DL difference from xterm (xterm saves on DL at the top row; kitty and
+  freminal do not) is 142.C2, to B.44, and recorded in `csi-dl`; tests now pin that RI, SD, IL
+  and DL save nothing, that DECOM does not affect unscroll, and that an autowrap save honours
+  the scrollback limit; docs state the partial-margins exception everywhere.
+- **Adversarial review:** B1 (blocking, trust boundary) — the log is bounded: at most
+  `MAX_REFLOW_ENTRY_STAGES` (256) stages per entry, a fold or chain past it does not happen,
+  and one remap past it invalidates the log (a lagging consumer gets `Gap`). S1 — a splice
+  visits only what it can move: prompt marks are kept ascending (every reader audited) and
+  searched, command blocks carry a running-maximum `reach` index, placements are skipped when
+  out of reach; equal to the full pass by an equivalence test; a region line feed with 10k marks
+  went from ~16.6 µs to ~0.1 µs. S2 — search matches are translated through splice-only stages
+  (focus kept, throttle kept) within a 250 000 match-stage budget, else invalidated. S3 — any
+  adjacent splice-only pair folds, so a resize entry survives a flood. R5 — a differential fuzz
+  oracle follows row content and prompt marks through every remap (break-checked in a scratch
+  copy), a `PromptMark` extended op, and a check that committed inputs use in-range extended
+  selectors (an out-of-range one would be reinterpreted when an op is appended). R8 — a pure
+  append keeps the merge cache and row epochs. R9 — `remove_rows` releases block references in
+  release builds. R10/R11 — docs; `ReflowRemap::chain` public, `append` removed.
+- **Final review:** R1 — output resumed after a file-transfer hold now records its scroll remap
+  (every output path audited); nits fixed (search budget, sorted-marks debug assert, exact
+  unscroll oracle skip, shared test helper). 142.C3 (an in-flight search corpus reply) to Task
+  215; 142.C4 (blocks and placements not fuzzed through splices) to B.45.
+- **Deviation:** `ReflowRemap::splice` is `pub`, not `pub(in crate::buffer)`: the emulator's
+  log tests build splice remaps directly.
+- **Intermittent test, root-caused:** `a_full_screen_su_keeps_the_rows_cached_merge_and_epochs`
+  failed once in a parallel lane's run. Cause: the buffer lane's break-check had put an
+  unconditional `merge_cache = None` into `scroll.rs` for the span of one compile and test run
+  (its own run showed this test failing); the failing run's count (8937 = 2388 buffer + 6549
+  emulator) matches that moment, and its passing re-run recompiled `freminal-buffer` after the
+  revert. The test reads only a per-buffer epoch counter (no statics, caches or hash order);
+  0 failures in 300 runs alone, 15 full-crate runs at 1, 16 and default threads, and 100 module
+  runs at 8 threads. Since then, break-checks are made only in scratch copies, and nothing is
+  committed while a lane is active (the pre-commit hook stashes unstaged files).
+- **Fuzz:** `multicell_ops` 300 s runs after each oracle change, no product finding (one oracle
+  false positive, stale alternate marks below the base, fixed in the oracle); `terminal_state`
+  300 s sandboxed; `fuzz-replay` green.
+- A spec-conformance review against the spec and K1–K5, and an adversarial review.
+- The fuzz decision.
+- Every finding is fixed or numbered `142.C<n>` with a home.
+- Then the full gate list.
+
+#### 142.11 — Placements on splices follow kitty (R193.5, Q193.5a)
+
+**Done (2026-12-23, `609769e1`).** Added after Task 193's fuzzing found 193.C4. Pure removal and
+pure insert splices with rows below the region route placements through
+`remap_placements_by_screen`; a full-screen splice (nothing below the region) leaves them on
+their text, and mixed splices keep `record_splice_remap`. Straddlers (the region's bottom edge
+or the window top) and placements wholly below keep their screen rows; a placement wholly inside
+the region is clipped at the edge its rows leave through (the bottom on unscroll, the top on a
+save) and deleted with its image when nothing is left; placements wholly in the scrollback follow
+their text. 15 tests; the straddle, clip and delete tests fail on the previous code (scratch-copy
+break-check). Check (i): `scroll_placements` (SU, SD, IND, RI within margins) already follows
+kitty, so no cleanup entry. Check (ii): unscroll's splice erases met tall blocks whole, scrollback
+rows included; the plain-SD fallback can leave a scrollback remnant, recorded as 142.C5 (B.60).
+`KITTY_PROTOCOL_REFERENCE.md` states the image rules; the changelog fragments do not mention
+images and needed no change.
+
+#### 142.12 — PR #702 review (CodeRabbit)
+
+**Done (2026-12-23, `100fac16`).** Three findings, each checked against the code:
+
+1. `csi-unscroll.toml` overclaimed (images, marks and blocks always follow text): fixed, with
+   `KITTY_PROTOCOL_REFERENCE.md` qualified the same way (142.C6).
+2. The short-scrollback tail runs plain SD with no remap: verified, and declined as a tail-only
+   change, because freminal's SD keeps marks and blocks on their row numbers everywhere (pre-existing
+   on `main`); the docs now say so, a test pins the tail against a plain SD twin, the fuzz skip's
+   comment states why it stays, and the SD deficiency is 142.C7 (B.65).
+3. A search corpus cut before a renumbering could be accepted (worst for a hidden pane, whose
+   corpus is stepped only when shown). The same exposure existed before this task for resize
+   reflows; splices made it frequent. `SearchCorpus` carries the reflow generation it was cut at
+   and `step_corpus` drops a reply older than the pane's applied generation, keeping the pending
+   request and the throttle so a fresh request follows. Tests with a never-drawn pane across a
+   splice and a resize; the drop tests fail without the filter (scratch-copy break-check). Closes
+   142.C3. Trade-off: under sustained renumbering output, replies can keep being overtaken, so
+   search refreshes when output pauses rather than showing stale rows (142.C8, B.66).
+
+## Task 143 — DECCARA / DECSACE (v0.13.4; activated 2026-12-22)
+
+**Goal.** Kitty's extended DECCARA. Branch `task-143/deccara-decsace`, cut from Task 142's
+branch (`ffcef167`). The original stub follows; the activation sections after it supersede it
+where they differ (DA1 28: R143.9).
 
 - `CSI Pt;Pl;Pb;Pr;<SGR…> $ r` applies **any** SGR (colours, underline styles, colon forms) to
   a rectangle or stream extent.
@@ -227,6 +819,356 @@ behaviour looks like a quirk. This is a maintainer decision; do not guess termin
 - Advertise DA1 feature 28 once implemented.
 
 DECRARA is out of scope; kitty does not implement it.
+
+### Sources and observed behaviour (Task 143, 2026-12-22)
+
+DECCARA, DECSACE and DECRQSS for DECSACE are DEC sequences: VT510 (`DECCARA.html`,
+`DECSACE.html`, `DECSTR.html`), DEC STD 070 as quoted in xterm, and xterm 415 (`screen.c`
+`xtermParseRect`, `validRect`, `ScrnMarkRectangle`; `charproc.c` `CASE_DECCARA`,
+`CASE_DECSACE`, `ReallyReset`; `misc.c` DECRQSS) break every tie. kitty's page
+(<https://sw.kovidgoyal.net/kitty/deccara/>) adds only that every SGR attribute works; kitty
+0.51.1 was read for behaviour only (clean room).
+
+- X1. Pt;Pl;Pb;Pr are 1-based; absent or 0 means the default (1, 1, last row, last column).
+  Values past the page are clamped to it (VT510). Under DECOM rows are relative to the top
+  margin and clamped to the top/bottom margins, and columns to the left/right margins (xterm
+  `limitedParseRow` / `limitedParseCol`). After clamping, `Pt > Pb` or `Pl > Pr` does nothing.
+- X2. Rectangle (DECSACE 2): rows Pt..Pb, columns Pl..Pr on each. Cells where nothing was
+  drawn are first made blanks, then changed.
+- X3. Stream (DECSACE 0, 1, default): the first row from Pl to the last column of the screen,
+  middle rows whole, the last row from column 1 to Pr; one row is Pl..Pr. Margins do not
+  limit the wrap. Only cells where a character was drawn change (DEC STD 070, quoted in xterm).
+- X4. The attributes apply in order, cumulatively. VT510: absent Pm means 0 (kitty agrees;
+  xterm applies nothing). xterm accepts 0 1 4 5 7 8 22 24 25 27 28 and leaves colours alone;
+  kitty accepts every SGR it supports, colours and colon forms included. SGR 0 leaves the
+  hyperlink alone in both.
+- X5. The cursor and the current SGR rendition do not change (VT510).
+- X6. DECSACE: only 2 selects the rectangle. RIS resets it to stream; DECSTR does not (VT510
+  Table 5-9 does not list it; xterm resets it only in the RIS branch). kitty also resets it on
+  DECSTR.
+- X7. DECRQSS `*x`: xterm replies with the stored value (`1$r2*x` for rectangle); kitty replies
+  `1` for rectangle and `0` for stream.
+- X8. xterm keeps at most `NPARAM` = 30 parameters (`ptyx.h`). Past that, `;` and `:` add none
+  (`CASE_ESC_SEMI`, `CASE_ESC_COLON`), later digits are folded into the 30th value (clamped to
+  `MAX_I_PARAM` = 65535), and the sequence still runs. kitty ignores a CSI with more than 256
+  parameters whole.
+- X9. DA1: xterm's 28 means "rectangular editing", the VT420 set (DECCRA, DECERA, DECFRA,
+  DECSERA, DECCARA, DECRARA, DECSACE). kitty replies `?62;c` (no 28).
+
+### Reconciliation against the code (Task 143, audit 143.0)
+
+- `CSI … $ r` and `CSI … * x` are unrouted (`csi_dispatch.rs`; `dollar()` routes only `p`,
+  `Star` has no group). Pinned by `csi_deccara_dollar_r_is_not_decstbm` and
+  `csi_1_star_x_decsace_is_not_decreqtparm` (`tests/csi_dispatch_matrix.rs`).
+- Rows are sparse: "trailing default-blank cells are not allocated" (`row.rs`); visible rows
+  are always `Live`; mutators go through `ensure_live` and set `row.dirty`, which re-flattens
+  the row, and the epoch follows from the merge (no explicit bump). No in-place tag mutator
+  exists; `Cell` fields are private.
+- A wide glyph draws with its head's tag (flatten skips continuations, which carry the default
+  tag). A text-sizing block draws each of its rows with that row's `dx == 0` cell's tag, and
+  every row of a block draws its own slice (`block_glyphs.rs`). No invariant requires one tag
+  per glyph or per block.
+- DECOM, DECLRMM and the margins are `Buffer` fields (`decom_enabled`, `declrmm_enabled`,
+  `scroll_region_*`); `set_cursor_pos` is the model mapping. The pending-wrap state is kept by
+  not calling `settle_wrap` / `set_cursor_pos`.
+- `apply_sgr` (`terminal_handler/sgr.rs:163`) maps one SGR onto a `FormatTag`; its `Reset` is
+  `FormatTag::default()`, which also clears `url` (OSC 8). SGR 8/28 are parsed and ignored
+  (`sgr-8` is a not-planned stub).
+- The CSI parser's only cap is the 64 KiB body (`MAX_CSI_BYTES`, `csi.rs`); there is no
+  parameter-count cap, so one sequence can carry about 32,000 SGR values.
+- DECRQSS answers `m`, `r`, `SP q`, `"p` (`dcs.rs`), else `0$r`. DA1 is the literal
+  `?65;1;2;4;6;17;18;22c` (`reports.rs`); no other VT420 rectangle operation exists.
+- `TerminalHandler::reset` destructures every field, so the new field must be classified.
+
+### Rulings (Task 143, 2026-12-22)
+
+Standing rule (orchestrator): these are DEC/xterm sequences, so xterm, VT510 and DEC STD 070
+win every disagreement with kitty; each kitty difference is listed as a known divergence in
+`KITTY_PROTOCOL_REFERENCE.md` and the VT reference.
+
+- **R143.1 (spec): coordinates** as X1, including DECOM with DECLRMM margins and clamping to
+  the margins under DECOM (xterm). A default corner under DECOM is the corner of the origin area (VT510:
+  default line 1, column 1); xterm's `xtermParseRect` passes its default through the DECOM
+  offset a second time (a default top lands at 2 × top margin + 1), which is not copied (a
+  known difference from xterm). `Pl > Pr` changes nothing in both extents (VT510, xterm
+  `validRect`). Differs from kitty, which has no left/right margins and does
+  not clamp rows to the bottom margin.
+- **R143.2 (spec): extents** as X2 and X3. The visible screen of the active buffer only (the
+  alternate screen when it is active); never scrollback.
+- **R143.3 (orchestrator, standing rule): "nothing drawn".** A column at or past the row's
+  stored cell count is "nothing drawn" (rows store no trailing default blanks). Stream mode
+  skips those columns; rectangle mode first stores default blanks up to the rectangle's right
+  edge, then changes them. A stored blank that came from padding (a write after a cursor jump)
+  counts as drawn, where xterm would count it as not drawn: listed as a known approximation.
+  Differs from kitty, which changes every cell in stream mode.
+- **R143.4 (spec + kitty page): attributes.** Every SGR that `CSI m` accepts, with the same
+  meaning, applied in order (X4); absent Pm and `CSI $ r` mean SGR 0 over the whole screen
+  (VT510). SGR 0 resets every SGR-controlled field and keeps the OSC 8 hyperlink (xterm and
+  kitty agree). SGR 8/28 do nothing, as for `CSI m`. Differs from xterm (which changes only
+  bold, underline, blink, inverse and invisible) by the kitty extension, which is the point of
+  the task.
+- **R143.5 (spec): DECSACE.** 2 selects the rectangle; every other value, and the default,
+  selects stream. One value per terminal (not per screen), kept across screen switches. RIS
+  resets it to stream; DECSTR keeps it (VT510 Table 5-9, xterm). Differs from kitty (resets on
+  DECSTR). Not part of XTSAVE (it is not a DEC private mode).
+- **R143.6 (spec): DECRQSS `*x`** replies `1$r0*x` (stream) or `1$r2*x` (rectangle). A stored
+  enum cannot tell 0 from 1; both restore stream. Differs from kitty (`1` for rectangle).
+- **R143.7 (spec): no side effects.** The cursor, its pending-wrap state, the current SGR,
+  text, images and placements are unchanged. The fg colour of kitty Unicode placeholder cells
+  encodes an image id; DECCARA changes it like any other cell, as kitty does.
+- **R143.8 (orchestrator, xterm X8): parameter cap.** `MAX_DECCARA_PARAMS` = 256 values in
+  total (rectangle and attributes; `;` and `:` values counted alike). Values past the 256th
+  are dropped and the sequence runs with the first 256, as xterm runs its truncated list. The
+  cap is larger than xterm's 30 because the kitty extension's colon colours (`38:2::r:g:b`)
+  would overrun 26 attribute values with a few colours. Freminal does not fold later digits
+  into the last kept value: that is xterm parser state, not specified behaviour, and would make
+  the kept value depend on bytes past the cap (listed as a known difference). Work per sequence
+  is at most 256 SGR steps per cell over at most the screen's cells; the buffer remembers the
+  last tag's result, so a run of equal tags costs one step per cell. Boundary tests at 256 and
+  257 values and with a 64 KiB body.
+- **R143.9 (orchestrator): DA1 28 is not advertised.** 28 means the whole VT420 rectangular
+  set (X9); freminal implements DECCARA and DECSACE only, DECRARA is not planned, and a
+  capability answer must be truthful. kitty does not advertise it either. This supersedes the
+  stub's "advertise DA1 feature 28". What would make it true is 143.C1.
+- **R143.10 (orchestrator): wide glyphs.** The head decides: a glyph changes, head and
+  continuation alike, exactly when its head's column is in the extent (xterm changes per column
+  and draws a wide glyph with its head's attributes; kitty also draws a wide glyph's text with
+  its first cell's attributes). Keeps one tag per glyph.
+- **R143.11 (orchestrator, Q143.1 (a)): text-sizing blocks, per row.** A block's row changes,
+  all its cells alike, exactly when that row's leftmost block cell (`dx == 0`) is in the
+  extent; rows of the block outside the extent keep their attributes. No spec covers blocks;
+  this never touches a row outside the extent and is R143.10 applied per row. Tests cut a
+  block vertically and horizontally in both extents, and the result holds through reflow.
+- **R143.12 (orchestrator): stored blanks are bounded.** Rectangle mode stores default blanks
+  only up to the rectangle's right edge, which is at most the screen width, and only on rows
+  of the visible window: a row never grows past the screen width, and no scrollback row is
+  touched. A test runs a full-screen rectangle on an empty screen and checks every row's stored
+  length is at most the screen width.
+
+### Cleanup entries (Task 143)
+
+- **143.C1 — what would make DA1 28 true.**
+  - **Surface:** activation (R143.9).
+  - **Impact:** programs that test DA1 28 do not use DECCARA; nothing breaks today.
+  - **Scope of fix:** DECCRA (`CSI … $ v`), DECERA (`$ z`), DECFRA (`$ x`), DECSERA (`$ {`)
+    and DECRARA (`$ t`, not planned today) in the buffer, parser, docs and fuzzing; then 28 in
+    the DA1 reply and its pinned tests.
+  - **Approach:** reuse this task's rectangle resolution (R143.1) and extent walker; DECFRA and
+    DECERA follow xterm's `ScrnFillRectangle` / `ScrnWipeRectangle`, including the wide-glyph
+    repair at the edges.
+  - **Verification:** each sequence's VT entry is `done`, and a DA1 test expects 28.
+  - **Status:** scheduled to `FUTURE_PLANS.md` B.54 (orchestrator, 2026-12-22).
+
+- **143.C2 — narrowing erases a text-sizing block when its row stores blanks to the edge.**
+  - **Surface:** 143.2 review (reflow test of R143.11); reproduced without DECCARA.
+  - **Impact:** a row holding a block and stored non-default blanks out to the screen width
+    (an erase with a coloured background, or a DECCARA rectangle) is split by a narrowing
+    resize; the continuation row lands between the block's rows, and the resize rule that
+    blanks a block not kept whole erases it. Repro: 10×5, row 0 `ab` + a 2×2 block (scale 2,
+    width 1) at columns 2–3 + `cd`, row 1 `ef`; red background, cursor to column 6, ECH 4;
+    resize to 8 columns: the block's cells go blank. Without the erase the block survives.
+  - **Scope of fix:** `freminal-buffer` reflow (`multicell/resize.rs` and the row split), or
+    the treatment of trailing coloured blanks when a row is rewrapped.
+  - **Approach:** decide whether trailing blanks past the new width may be dropped (or carried
+    without splitting a block's rows) on rewrap; check kitty's rewrap of trailing coloured
+    blanks for behaviour.
+  - **Verification:** the repro keeps its block through the narrowing.
+  - **Status:** scheduled to `FUTURE_PLANS.md` B.55 (orchestrator, 2026-12-22).
+
+- **143.C3 — the kitty-protocols summary said "Works" for DECCARA.** PR #705 review. The
+  legend reserves "Works" for following the kitty specification, and the section lists
+  differences from kitty. **Fix:** "Works with limits". **Status:** fixed (PR #705 round).
+- **143.C4 — "empty cells after the last character" overstated what a stream skips.** PR #705
+  review. A stream skips columns past the last written cell; written blanks (an erase with a
+  background colour) change. **Fix:** wording in `docs/kitty-protocols.md`, `csi-deccara.toml`
+  and `KITTY_PROTOCOL_REFERENCE.md`. **Status:** fixed (PR #705 round).
+- **143.C5 — `assert_block(&buf, true, false)` positional bools in `attributes_tests.rs`.** PR
+  #705 review (`state-representation`). **Fix:** a named expectation struct at every call site.
+  **Status:** fixed (PR #705 round).
+- **143.C6 — return structured damage from `change_attributes` / `change_tags`.** PR #705
+  review. **Declined:** the neighbouring `Buffer` mutators report damage through the row dirty
+  flags and row epochs and return `()`: `erase_chars` and `erase_display` (`erase.rs`),
+  `screen_alignment_test` (DECALN) and `insert_lines` / `delete_chars` (`lines.rs`),
+  `scroll_region_up_n` (`scroll.rs`). `change_attributes` follows that convention, and its
+  rows are re-flattened through the same dirty/epoch path. **Status:** declined (consistent
+  with the existing convention).
+- **143.C7 — an unknown colour type inside DECCARA dropped the rest of the attributes.** PR #705
+  review: `CSI 1;1;2;2;1;38;9;4$r` applied Bold only, against the parser's own contract
+  ("the rest still apply"). R143.4 adopts `CSI m`'s attributes but never ruled on its stop
+  rule; xterm breaks the tie: its `CSI m` consumes only the `38`/`48` and the type value for an
+  unknown type and continues (`parse_extended_colors`), and its DECCARA treats every value
+  independently. **Fix:** a named mode on the shared SGR parser; DECCARA skips only the
+  rejected colour (semicolon form: the code and its type; colon form: the segment), `CSI m`
+  keeps stopping. Regression tests for `1;38;9;4`, `48`, colon form. A skipped colour logs at
+  debug level, since one DECCARA can carry over a hundred (`CSI m` warns once and stops).
+  **Status:** fixed (PR #705 round).
+- **143.C9 — freminal's `CSI m` stops at an unknown 38/48 colour type; xterm carries on.**
+  Found while ruling 143.C7. `CSI 1;38;9;4 m` drops the underline; xterm 415's
+  `parse_extended_colors` (`charproc.c`) consumes only the code and the type value for an
+  unknown type (`need = 0`, `next = item`) and the SGR loop continues. Pre-existing, outside
+  this task. **Approach:** pass the skip mode 143.C7 added to the SGR parser at `CSI m`'s call
+  (a one-line change) and invert its tests. **Status:** scheduled to `FUTURE_PLANS.md` B.68
+  (orchestrator, 2026-12-23).
+- **143.C8 — the fuzz oracle did not check the stored extent.** PR #705 review: a rectangle
+  result missing its padding or rows, or a stream result storing undrawn blanks, passed.
+  **Fix:** exact stored-length and row-count checks, with negative tests each way.
+  **Status:** fixed (PR #705 round).
+
+### Design (Task 143)
+
+- **Types.** `AttributeChangeExtent { Stream, Rectangle }` in
+  `freminal-common/src/buffer_states/` (crosses the parser, handler and buffer). New
+  `TerminalOutput` variants: `ChangeAttributesInRectangle { area: RectangleParams, attributes:
+  Vec<SelectGraphicRendition> }` (raw 1-based values, `None` for absent or 0) and
+  `SelectAttributeChangeExtent(AttributeChangeExtent)`.
+- **Buffer.** `Buffer::change_attributes(area, extent, &mut dyn FnMut(&mut FormatTag))`
+  resolves the area (R143.1), walks the extent (R143.2, R143.3), applies R143.10 and R143.11,
+  remembers the last tag's result, and marks only changed rows dirty. `Row` gains one in-place
+  tag primitive over a column range (`pub(crate)`), with an enum choosing whether undrawn
+  columns are stored first.
+- **Handler.** A `attribute_change_extent` field (reset table: RIS only), the DECRQSS arm, and
+  a DECCARA attribute function that is `apply_sgr` except that SGR 0 keeps `url`.
+- **Damage.** Row-bounded through the existing row epochs (BOUNDABLE-NOW; no new trigger).
+- **Work per input byte (`freminal-trust-boundary`, orchestrator request in 143.7).** The
+  adversarial review measured 16.6 ms for one 256-value DECCARA (`1;22` alternating) on a
+  300×100 screen with a distinct tag in every cell. Compared with callgrind Ir (release build,
+  `TerminalState::handle_incoming_data` on that screen, the operation only; CPU pressure ruled
+  out timed runs, 2026-12-22):
+
+  | Operation                           | Bytes   | Ir          | Ir per byte |
+  | ----------------------------------- | ------- | ----------- | ----------- |
+  | DECALN (`ESC # 8`)                  | 3       | 3,000,170   | 1,000,057   |
+  | DECCARA rectangle, one attribute    | 23      | 6,346,258   | 275,924     |
+  | DECCARA rectangle, 252 `1;22`       | 650     | 146,702,129 | 225,696     |
+  | ED 2 with a background (`44m 2J`)   | 9       | 837,324     | 93,036      |
+  | DECCARA rectangle, bench mix (256)  | 739     | 52,917,245  | 71,607      |
+  | Text plus SGR per cell, full screen | 347,104 | 138,001,189 | 398         |
+
+  DECCARA's worst cost per byte is 2.4× ED 2 and a quarter of DECALN, so it is within the
+  order of magnitude of the whole-screen operations a program can already send, and not a new
+  worst case: a stream of DECALNs costs more per byte. The per-cell walk dominates, not the
+  parameter count (the one-attribute form costs more per byte than the 256-value one).
+  Writing the same effect as text is ~570× cheaper per byte, as any plain write is. No change
+  made; deduplicating the attribute list up front stays an option if a cheaper DECCARA is
+  wanted later.
+
+### Subtasks (Task 143)
+
+#### 143.0 — Audit (READ-ONLY)
+
+**Done (2026-12-22).** Folded into the reconciliation above.
+
+#### 143.1 — Types
+
+- **Scope:** `freminal-common/src/buffer_states/` (new `attribute_change_extent.rs`, its
+  `mod` line), `terminal_output.rs` (two variants and `Display`).
+- **Tests:** `Display` of both variants; the enum's `from_param` (2 → rectangle, else stream).
+
+#### 143.2 — Buffer: change attributes over an extent
+
+**Done (2026-12-22).** `Row::change_tags` (`UndrawnColumns::{Skip, StoreBlanks}`),
+`Cell::tag_mut`, `Buffer::change_attributes` with a one-entry memo; 50 tests; break-checks in a
+scratch copy (continuation propagation, `dx != 0` block cells, lone continuations, the dirty
+flag). Review: `Pl > Pr` in a multi-row stream changed to a no-op (VT510, xterm `validRect`).
+Rectangle mode on a young screen adds only the rows it needs. 143.C2 found here.
+
+- **Scope:** `freminal-buffer/src/row.rs` (the tag primitive), `freminal-buffer/src/cell.rs`
+  (`pub(crate) fn set_tag`), a new `freminal-buffer/src/buffer/attributes.rs` and
+  `attributes_tests.rs`, registered in `buffer/mod.rs`.
+- **Tests:** defaults; clamping past the page; DECOM with and without DECLRMM; invalid
+  rectangles; rectangle and stream shapes (one row, two rows, many rows, Pl > Pr on different
+  rows in stream); stream skips undrawn columns, rectangle stores them, and a full-screen
+  rectangle on an empty screen stores at most the screen width per row (R143.12); wide glyphs
+  cut at each edge (R143.10); blocks cut vertically and horizontally in both extents, then
+  reflowed (R143.11); cursor, pending wrap, text
+  and placements unchanged; the alternate screen; with scrollback present (window rows only);
+  only touched rows re-flatten (epochs of other rows unchanged); the memo gives the same result
+  as no memo.
+
+#### 143.3 — Emulator: parse, dispatch, handler, DECRQSS, reset
+
+**Done (2026-12-22).** `csi_commands/deccara.rs` (`MAX_DECCARA_PARAMS`, cut before the 257th
+value; attributes through the SGR parser, rejected values dropped; a non-numeric rectangle
+value emits `Invalid`), `csi_commands/decsace.rs` (an overflowing all-digit value selects the
+stream, as xterm clamps it to 65535), `$ r` and `* x` routes, the handler field (RIS only),
+`apply_deccara_sgr` (SGR 0 keeps the hyperlink), DECRQSS `*x`, `tests/deccara.rs`. Break-check
+of the cap in a scratch copy: both off-by-one directions fail the 256/257 tests.
+
+- **Scope:** new `csi_commands/deccara.rs` and `csi_commands/decsace.rs`, `csi_commands/mod.rs`,
+  `csi_dispatch.rs` (routes and doc table), `terminal_handler/mod.rs` (field and output arms),
+  `terminal_handler/sgr.rs` (the DECCARA attribute function), `terminal_handler/reset.rs`,
+  `terminal_handler/dcs.rs` (`*x`, and `*` in the selector log allow-list),
+  `tests/csi_dispatch_matrix.rs`.
+- **Tests:** parse (defaults, colon forms, 38/48/58 both forms, empty Pm, `CSI $ r`); the cap
+  at 256 and 257 values and a 64 KiB body; DECSACE values 0, 1, 2, 3, absent; matrix rows;
+  handler end to end (bg over a rectangle and a stream; SGR 0 keeps a hyperlink; current SGR
+  and cursor unchanged); DECRQSS both values; RIS resets, DECSTR keeps; DA1 unchanged.
+
+#### 143.4 — Fuzz coverage
+
+**Done (2026-12-22).** `multicell_ops` extended op 2 `ChangeAttributes` (corners absent, 0 or
+1–29; both extents; Reset, bold or a background) with an oracle (text and geometry unchanged,
+rows outside the band and columns outside the extent keep their tags, wide-glyph halves agree,
+padding bounded per R143.12); one golden line added, no committed input re-decoded; seeds for
+`multicell_ops` and `terminal_state`; `ansi.dict` entries. Replay clean; `multicell_ops` 300 s
+(213,270 runs) and `terminal_state` 300 s sandboxed (43,061 runs), no crash. Break-check: a
+stray change outside the extent fails the new seed. B.45 stays with Tasks 193 and 220: DECCARA
+renumbers no rows.
+
+- **Scope:** `fuzz/src/multicell_ops/` (extended op 2, `ChangeAttributes`, with an oracle that
+  cells outside the extent and all text are unchanged), seeds, `fuzz/dict/ansi.dict`
+  (`$r`, `*x`), a `terminal_state` seed. A new seed adds one golden line; no committed input
+  may change what it decodes to (R142.6).
+- **Runs:** `fuzz-replay`; `multicell_ops` 300 s; `terminal_state` 300 s sandboxed.
+
+#### 143.5 — Benchmarks
+
+**Done (2026-12-22).** `bench_change_attributes/{rectangle_full_screen,
+rectangle_full_screen_mixed_tags, stream_full_screen, one_row}` (`buffer_row_bench.rs`) and
+`bench_handle_deccara/{full_screen_one_attribute, max_params}` (`buffer_benches.rs`; the
+256-value case is mostly parse cost, so it sits with the emulator benches rather than the
+buffer group). Existing regression IDs `bench_parse_sgr_heavy` and `bench_parse_cup_writes`
+unchanged. Callgrind Ir against `main` is run by the orchestrator.
+
+- New IDs in a `bench_change_attributes` group (`buffer_row_bench.rs`): rectangle full screen,
+  stream full screen, one row, and 256 attributes. Parser IDs `bench_parse_sgr_heavy` and
+  `bench_parse_cup_writes` (new dispatch arms). Callgrind Ir for the maintainer to run against
+  `main`. `Cell` and `Row` sizes unchanged.
+
+#### 143.6 — Reference data and docs
+
+**Done (2026-12-22).** `csi-deccara` and `csi-decsace` are `done` with the xterm and kitty
+differences, `dcs-decrqss` lists `* x`, coverage and gaps regenerated, the stale DECRARA note
+updated; `KITTY_PROTOCOL_REFERENCE.md` DECCARA section and roadmap row;
+`docs/kitty-protocols.md`; `changelog.d/deccara.toml`. Review added two xterm differences found
+in xterm 415's `ScrnMarkRectangle`: xterm's DECCARA takes only SGR 0, 1, 4, 5, 7, 8 and their
+resets, and its SGR 0 leaves colours; and DECRQSS `* x` reports 0 after `CSI 1 * x`, where xterm
+echoes 1.
+
+- `csi-deccara`, `csi-decsace` to `done` (divergences in the description and internal notes),
+  `dcs-decrqss` (the `*x` selector), coverage and gaps regenerated;
+  `KITTY_PROTOCOL_REFERENCE.md` DECCARA section with the differences (R143.1, R143.3, R143.5,
+  R143.6, R143.8) and its roadmap row; `docs/kitty-protocols.md`; a `changelog.d/` fragment.
+
+#### 143.7 — Reviews and gates
+
+**Done (2026-12-22).** Spec-conformance and adversarial reviews; no blocking finding. Fixed:
+an overflowing rectangle value is clamped to the screen (was `Invalid`); the empty-attribute
+doc (no change, rectangle still stores blanks, as xterm); a test that a no-op change leaves
+rows clean; the memo keys on the rendition, not the span (exhaustive destructure);
+`Row::change_tags` returns nothing; a double-width-row test (storage columns, as xterm); the
+fuzz oracle's wide-glyph rule (a continuation may change when its head changed or its head is
+in the extent), block, and DECOM column checks, and the driver's Reset; `bench_handle_deccara/
+max_params_mixed_tags`; docs (absent `Pm`, SGR 8/28, kitty's multi-row `Pl > Pr`, stored blanks
+left of the rectangle, DECRQSS echo, the user example, margin citation). Work per input byte
+recorded under Design. Gates all pass, `nix build .#freminal`, `fuzz-replay`.
+Re-review of the fix round: the fuzz oracle is now exact (each cell's deciding column, the
+head's or the block row's `dx == 0`, decides; an in-extent cell must equal the choice applied
+to its old tag, others unchanged); it exposed an oracle false positive (a multi-row stream with
+`Pl > Pr`), fixed with a unit test; a DECOM test with every corner at `usize::MAX`; doc wording.
+
+- A spec-conformance review and an adversarial review; every finding fixed or numbered.
+- The full gate list.
 
 ## Task 144 — Color Control (OSC 21) & Colour Stack (v0.13.4; activated 2026-12-22)
 
@@ -5220,7 +6162,7 @@ fixed or recorded as `196.C<n>` with a home.
   - **Verification:** `cargo xtask fuzz-list` / the nightly plan check passes; the next nightly
     run shows the new minutes.
   - **Scheduling:** Task 217 (Nightly Fuzz Keeps Crash Details, Lane F), which already edits the
-    nightly fuzz job; it needs nightly data this branch does not have.
+    nightly fuzz job; it needs nightly data this branch does not have. **Fixed in 217.6.**
 - **196.C3 — Base64 decoding is now the main cost of a file transfer.**
   - **Surface:** 196.6.
   - **Impact:** `base64::decode` is 65–66% of `handle_incoming_data` in `send_plain/4MiB` and
@@ -5274,7 +6216,7 @@ Decomposed at activation, in the session with the maintainer.
 
 ---
 
-## Task 209 — Website Configuration Reference, freminal Side (stub, v0.13.4)
+## Task 209 — Website Configuration Reference, freminal Side (v0.13.4)
 
 **Goal.** The website's configuration reference tells a user, for every option, where to set
 it in the Settings window, what the Home Manager and NixOS modules call it, and in which version
@@ -5293,8 +6235,8 @@ values (`freminal-site-data`).
 - The Settings window location of each option (tab and group), or that it has none.
 - The Home Manager and NixOS module equivalents of each option (`nix/home-manager-module.nix`,
   `nix/nixos-module.nix`).
-- A "since" version: the first nightly that carried a pre-release option, and the release for
-  one that has shipped.
+- A "since" version: the release that first carried the option. An option that has not shipped
+  yet declares the upcoming release, and the site shows it as unreleased (R209.3).
 - The `freminal-config-options` and `freminal-site-data` skills updated so a new option carries
   the new data from the start.
 
@@ -5302,7 +6244,8 @@ values (`freminal-site-data`).
 
 - Rendering the reference is website-repository work, outside this repository's scope.
 - Exported types stay separate from internal ones, and internal fields are never exported
-  (`freminal-site-data`); new fields bump the bundle's schema version.
+  (`freminal-site-data`). The new fields bump the bundle's schema version to 2, because the
+  website validates the bundle strictly and rejects any key it does not know (R209.1).
 
 **Open questions (decide at activation).**
 
@@ -5312,11 +6255,351 @@ values (`freminal-site-data`).
   the Settings UI code.
 - How the "since" version is derived (changelog fragments, git history, or a declared field).
 
-Decomposed at activation.
+### Activation (2026-12-22)
+
+Branch `task-209/website-config-reference`, cut from `main` at `e9b13402`.
+
+**Reconciliation against the code.**
+
+- `config.json` exports 84 options in 24 sections (`keybindings` has none of its own). Every
+  option comes from `Config`'s JSON schema; `version` and `managed_by` are left out
+  (`NOT_SECTIONS` in `xtask/src/site_data/config.rs`).
+- **Settings window.** `freminal/src/gui/settings.rs` has 14 tabs (`SettingsTab`). Grouping
+  inside a tab is ad hoc. Font, Cursor, Theme, Shell, Scrollback, Logging, Bell and Keybindings
+  have no headings. UI and Tabs use separators and plain labels. Shell Integration,
+  Notifications, Security and Startup use `ui.heading` or titled `ui.group`s. Several tabs show
+  more than one section: UI shows `ui`, `chrome`, `selection` and `shader`; Security shows
+  `security`, `paste_guard` and `close_guard`. One option, `bell.on_command_finished`, appears
+  on two tabs. Three options have no control: `theme.name`, `logging.write_to_file` and
+  `onboarding.first_run_complete`, all deprecated.
+- **Home Manager.** `nix/home-manager-module.nix` is hand-written. Every option is
+  `programs.freminal.settings.<section>.<key>`, declared as an `mkOption` and passed through an
+  `inherit (s.<section>) …;` list. The exception is keybindings, a single `attrsOf str` at
+  `programs.freminal.settings.keybindings`. Every option is mirrored except
+  `logging.write_to_file`, which is deprecated.
+- **NixOS module.** `nix/nixos-module.nix` installs the terminfo entry and carries no settings,
+  so no option has a NixOS equivalent.
+- **"Since".** Release jobs check out a shallow clone, so the export cannot read git history.
+  Nightlies are tagged `nightly-YYYYMMDD` only after the commit merges, so a pull request cannot
+  name the first nightly that carries its option.
+- **Contradiction.** The durable decision above says new fields bump the schema version. The
+  `freminal-site-data` skill says adding a field is not breaking. R209.1 settled it: the version
+  bumps, and the skill's wording is 209.C1.
+
+**Ruled (orchestrator, 2026-12-22).**
+
+- **R209.1.** The shape below is accepted, and `schema_version` goes to **2**. The website's
+  schemas are `z.strictObject` and its sync accepts only `schema_version` 1, so an added field
+  breaks that consumer. The website lands first, accepting versions 1 and 2, and freminal's bump
+  follows. The skill's "adding a field is not breaking" wording is 209.C1.
+- **R209.2: (b).** `freminal-common` gains no egui or GUI dependency; only plain enums and
+  labels move. A test fails when a non-deprecated option has no table entry; an option with
+  no control is marked so deliberately.
+- **R209.3: (a).** A declared release version, backfilled from the tags. A new option declares
+  the workspace version without its pre-release suffix.
+- **R209.4: (a).** The module stays hand-written. The export parses its `inherit` lists and
+  fails on any shape it does not know. A test fails when a non-deprecated option is missing
+  from the module.
+
+**Rulings as they were put (options and recommendation).**
+
+- **R209.1 — Schema shape and version.** Recommended: per option, add three fields:
+  - `settings`: a list of `{tab, group}`, empty when the option has no control. It is a list
+    because one option appears on two tabs. `group` is `null` when the control sits under no
+    heading.
+  - `home_manager`: the option path as a string, or `null`.
+  - `since`: a release version such as `0.9.0`.
+
+  Per section, add `home_manager` (for `keybindings`, the only way to state its path). Add no
+  NixOS field, because no option has one. Recommended: **no schema-version bump**, because the
+  change only adds fields (the skill's rule). Correct the durable decision's wording. If the
+  website's Zod schemas reject unknown keys (`.strict()`), bump to 2 and land the website first.
+- **R209.2 — Where the Settings location is declared.** Options:
+  - (a) Next to each field in `config.rs`, as a schemars extension. Tab names are free strings
+    there, so they can drift from the UI.
+  - (b) A data table in a new `freminal-common` module, together with the `SettingsTab` and
+    group-heading types the GUI then uses for its labels. Tab and heading names cannot drift.
+    A key moved between tabs still has to be updated by hand.
+  - (c) Derived by parsing `settings.rs`. Rejected: the UI is imperative egui code.
+
+  Recommended: (b), exporting tab and group only, not the widget label.
+- **R209.3 — How "since" is derived.** Options:
+  - (a) A declared release version per option, backfilled once from the release tags. A new
+    option declares the workspace version without its pre-release suffix. The site shows an
+    option whose version is not yet in `changelog.json`'s released list as unreleased, in
+    nightlies.
+  - (b) Git history at export time. Rejected: release jobs use shallow clones, and renames
+    defeat it.
+  - (c) Changelog fragments. Rejected: they do not reliably name keys, and history before
+    v0.13.2 has no fragments.
+
+  Recommended: (a). A first-nightly identifier cannot be declared before the merge. If the site
+  wants one, it can derive it from its own synced history.
+- **R209.4 — Home Manager.** Options:
+  - (a) Keep the module hand-written. The export derives each option's path by strictly parsing
+    the module's `inherit (s.<section>)` lists, and fails on any shape it does not know. A test
+    fails when a non-deprecated option is missing from the module.
+  - (b) Declare the path in the R209.2 table. Redundant and able to drift.
+  - (c) Generate the module from the schema. That is `FUTURE_PLANS.md` B.34 and too large here.
+
+  Recommended: (a).
+
+**Subtasks.** These are written against the recommended rulings, and none starts until R209.1
+to R209.4 are ruled.
+
+- **209.1 — Audit: the first release of each option (READ-ONLY).**
+  - Scope: release tags `v0.1.0` to `v0.13.3` (`git show <tag>:<path>` of the config source,
+    which lived in other files before), plus `changelog/*.toml`.
+  - Deliverable: a `section.key` → first-release table for all 84 options, written to this
+    section. Each row notes the evidence: the tag and the file.
+  - Prohibitions: no edits other than this section; no commits by the auditor.
+  - Stop condition: the table covers every exported option, and ambiguous rows (renames) are
+    flagged.
+  - **Done (2026-12-22).** Every config type lived in `freminal-common/src/config.rs` at every
+    tag. No current key was renamed or moved. `notifications.routing_info` became
+    `routing_osc_text` in 0.12.0; only the current spelling is exported.
+  - There are no v0.11.0 or v0.11.1 tags, so `notifications.osc_99` is 0.11.2 (v0.10.2 lacks
+    it).
+  - `ConfigPartial` carries each section from that section's first release on (checked at
+    v0.7.0 to v0.13.2).
+  - First releases, as `section.key`:
+
+    - **0.1.0:** `font.family`, `font.size`, `font.ligatures`, `cursor.shape`, `cursor.blink`, `theme.name`, `shell.path`, `logging.write_to_file`, `logging.level`, `scrollback.limit`.
+    - **0.1.1:** `ui.hide_menu_bar`.
+    - **0.2.0:** `ui.background_opacity`.
+    - **0.3.0:** `cursor.trail`, `cursor.trail_duration_ms`, `tabs.show_single_tab`, `tabs.position`, `bell.mode`, `security.allow_clipboard_read`.
+    - **0.4.0:** `theme.dark_name`, `theme.light_name`, `theme.mode`, `security.password_indicator`.
+    - **0.5.0:** `ui.background_image`, `ui.background_image_mode`, `ui.background_image_opacity`, `shader.path`, `shader.hot_reload`.
+    - **0.7.0:** `startup.layout`, `startup.restore_last_session`.
+    - **0.8.0:** `ui.auto_detect_urls`, `onboarding.first_run_complete`.
+    - **0.9.0:** `tabs.confirm_broadcast`, `tabs.focus_follows_mouse`, all of `tab_title`, `paste_guard`, `close_guard` and `command_blocks`, `bell.on_command_finished`, `shell_integration.set_term_program`, and the `notifications`
+      options listed below.
+    - **0.10.0:** `chrome.profile`.
+    - **0.11.2:** `notifications.osc_99`.
+    - **0.12.0:** `font.line_height`, `progress.enabled`, `notifications.show_resize_overlay`, and `notifications.routing_*` for `osc_text`, `osc99`,
+      `clipboard_copy`, `clipboard_remote`, `layout`, `recording`, `paste_blocked` and
+      `config_reload`.
+    - **0.13.0:** `cursor.unfocused_style`, `shell.term`, `security.allow_clipboard_write`, `security.allow_kitty_file_transfer`, `security.allow_window_ops`, `shell_integration.sudo_preserve_terminfo`, `notifications.osc99_filters`.
+    - **0.13.1:** `keyboard.macos_option_as_alt`.
+    - **0.13.2:** `shell_integration.reset_input_modes_on_command_end`, `selection.primary_on_select`, `selection.middle_click_paste`.
+    - **0.13.3:** `security.kitty_clipboard_read`, `security.kitty_file_transfer`, `security.kitty_file_transfer_password`.
+
+    The 0.9.0 `notifications` options are `enabled`, `osc_9`, `osc_777`, `on_command_finished`,
+    `command_finished_threshold_secs`, `routing_error`, `routing_command_finished` and
+    `command_finished_template`.
+- **209.2 — `freminal-common` reference data and the GUI's use of it (IMPLEMENTATION).**
+  - Scope: a new `freminal-common/src/config_reference.rs` and its `lib.rs` export,
+    `freminal/src/gui/settings.rs` (tab and heading labels only).
+  - Contract:
+    - Move `SettingsTab` (variants, `ALL`, `label`) into the new module, with a `SettingsGroup`
+      enum for every heading the window uses today.
+    - Add one `OptionReference { key, settings: &[SettingsLocation], since }` per exported
+      option, keyed by dotted `section.key`, with the 209.1 versions.
+    - The GUI renders tab labels and headings from these types, with no behaviour change.
+    - Tests: keys are unique, every `since` parses as a version, and every group belongs to
+      its tab.
+  - Prohibitions: no other GUI change; no new `bool`s (`freminal-state-representation`).
+  - Stop condition: `cargo xtask test` and clippy are green.
+  - **Done (2026-12-22).** `SettingsControl::NotShown` is the deliberate mark for no control.
+    Every row was checked against `settings.rs`. Review fixes: the rows name their release in
+    full, and a count-only test was dropped in favour of 209.3's schema check.
+- **209.3 — Export the new fields (IMPLEMENTATION).**
+  - Scope: `xtask/src/site_data/{config.rs,output.rs,mod.rs}` and, if needed, a new
+    `xtask/src/site_data/home_manager.rs`.
+  - Contract:
+    - New `Serialize`-only output types for `settings`, `home_manager` and `since` per option,
+      and `home_manager` per section, filled field by field from the reference data.
+    - A strict Home Manager parser.
+    - `SCHEMA_VERSION` raised to 2 (R209.1).
+  - Tests, against the real data:
+    - Every exported option has exactly one reference row, and no row names a missing option.
+    - Every non-deprecated option has a Home Manager path.
+    - Every `since` is a released changelog version or the workspace version's release core.
+    - An unknown module shape fails.
+    - The output is deterministic.
+    - No internal field reaches `config.json` (no source paths, no Rust identifiers).
+  - Stop condition: tests, clippy and `site-data --out target/sd` are green.
+  - **Done (2026-12-22).**
+    - The module is read with `include_str!`, so bundle tests that build from temporary roots
+      need no `nix/` directory.
+    - The export fails on an option with no row, on a row with no option, and on a module key
+      the configuration does not have.
+    - The `since` check runs as a test against the real changelog, not at export time, because
+      temporary roots have no changelog.
+    - The scope grew by test-only struct literals in `published.rs`.
+- **209.4 — Durable documents (IMPLEMENTATION, docs only).**
+  - Scope: the Task 19 section of `DESIGN_DECISIONS.md`.
+  - Contract: record where the reference data lives, and why the schema version moved to 2.
+  - Skills are maintainer-owned (orchestrator, with the 2026-12-22 rulings). So the skill
+    updates this task's goal names are 209.C2, written as proposed text rather than edited
+    here.
+  - Stop condition: `cargo xtask lint-markdown` is green.
+  - **Done (2026-12-22).** The Task 19 section of `DESIGN_DECISIONS.md` gains the reference-data
+    paragraph.
+
+**Changelog.** No freminal behaviour changes, so the PR takes `no-changelog` (ruled).
+
+**Reviews (2026-12-22).** Two reviews ran: a correctness review (C) and an adversarial review
+(A). Neither found a blocking defect. Each finding and its disposition:
+
+- **A1 — Pin the release counts.** A new option copied with an old `since` passed every check.
+  - Fixed: a test pins how many options each past release introduced.
+- **A2, A3 and C9 — Wrong Settings locations or a leak could pass the tests.**
+  - A2: a new literal heading, or a moved control, published a wrong location silently.
+  - A3: the leak test could not catch Debug-formatted values.
+  - C9: the leak test's `.rs` and `::` patterns were fragile.
+  - Fixed:
+    - A test fails on a literal heading in `settings.rs`.
+    - A structural test requires every tab, group, Home Manager path and `since` value to
+      take its known form.
+    - The leak patterns are precise.
+    - A moved control still needs its row updated by hand. R209.2 accepted that, and 209.C2's
+      proposed skill text says so.
+- **A4 and C7 — Merge order.** The website must accept schema version 2 before this merges.
+  - Fixed: `DESIGN_DECISIONS.md` now states the order as a rule.
+  - The merge order itself is the orchestrator's.
+- **A5 — Nested-table keys.** Three checks contradicted each other on `section.a.b` keys.
+  - Fixed: the key test allows nested keys. The parser rejects `inherit (s.a.b)` loudly, and
+    its doc says nested tables need parser work.
+- **A6 — Home Manager wiring.** A section's `inherit` list was not tied to what the module
+  writes.
+  - Fixed: each binding must be written into the result.
+- **A7 and C2 — Comments the parser misread.** `/* */` comments, and `#` inside strings.
+  - Fixed: one scanner reads comments and strings together.
+- **A8 and C5 — Unused public API.**
+  - Fixed: `option_reference` was removed.
+  - `SettingsGroup::ALL` is now used by the structural test.
+- **A9 — Contradiction in `DESIGN_DECISIONS.md`.**
+  - Fixed: the schema version is bumped on any shape change.
+- **A10 — Nothing forced a schema-version bump.**
+  - Fixed: a test pins each file's shape to `SCHEMA_VERSION`.
+- **A11 — `since` was checked only in tests.**
+  - Fixed: the export now rejects a `since` later than the workspace version.
+  - The changelog-membership check stays a test, because test roots have no changelog and CI
+    gates `main`.
+- **C1 — The branch conflicts with `main` in `MASTER_PLAN.md`.** The Completion Tracking rows
+  for 213 and 194 changed on `main` after the cut.
+  - The orchestrator resolves it at merge, keeping both sides. A task lead never merges.
+- **C3 — An `inherit` with no keys was accepted.**
+  - Fixed: it is now an error.
+- **C4 — Shapes the parser let through.** `with s;`, a bare `s`, `s . x`, and `cfg.settings`
+  outside its binding.
+  - Fixed: each is an error, and `DESIGN_DECISIONS.md` no longer overstates the parser.
+- **C6 — A wrong citation in the plan.**
+  - Fixed.
+- **C8 — The skill is stale.**
+  - Already 209.C1 and 209.C2, which carry the proposed text.
+
+**Third review (2026-12-22), of the fix commit `9b1f83da`.** Every item above was confirmed
+fixed, except A2, A6, A7, A10 and A11, which had gaps. The gaps were these, all fixed:
+
+- **R1 (blocking).** The shape file was derived from today's data, so the first fragment
+  carrying issues or PRs would have failed it.
+  - The declared shape now comes from the output types, and a separate test checks the
+    bundle's data against it.
+- **R2.** The shape file could be edited in place without bumping the schema version.
+  - Each published shape file is now frozen by a pinned digest.
+- **R3.** A field that became nullable, or a key missing from some items, could slip
+  through.
+  - Covered by deriving the shape from the types.
+- **R4.** A `${…}` inside a string could hide uses of the settings attrset.
+  - It is now an error.
+- **R5.** Ways round `cfg.settings` were not caught.
+  - They are rejected.
+- **R6.** The scanner's module doc described the old behaviour.
+  - Updated.
+- **R7.** The wiring check matched text that is not the result.
+  - It is anchored, and must lie inside the result.
+- **R8.** The heading check missed raw strings, longer method chains, `ui.strong`,
+  `CollapsingHeader` and `.heading()`.
+  - All covered.
+- **R9, R12 and R13.** Scanner tests that could not fail, and Nix escape and name edge cases.
+  - Fixed, with tests that fail without the fixes.
+- **R10.** A version bump alone failed the pinned counts.
+  - Only released versions are counted. The release step is 209.C3.
+- **R11.** Nothing tested that the export runs the `since` check.
+  - Now tested.
+- **R14 to R17.** Nits: the test-module split marker, a duplicated helper, a regex comment,
+  and regexes rebuilt in loops.
+  - Fixed.
+
+**Cleanup entries.**
+
+- **209.C1 — Skill wording on schema-version bumps.**
+  - Found at activation (R209.1).
+  - Impact: `freminal-site-data` says adding a field or file is not breaking, so needs no
+    `SCHEMA_VERSION` bump. The website validates with `z.strictObject` and accepts only the
+    versions it knows, so any added key breaks its build.
+  - Scope: the skill's "Adding a new exported kind" step 5 and its "When to stop and ask"
+    section.
+  - Approach: the skill should say that any shape change bumps the version, and that the
+    website lands first, accepting both versions.
+  - Verification: the maintainer reviews the skill edit.
+  - Status: skills are maintainer-owned. The orchestrator brings this to the maintainer, and
+    the edit is not made in this task.
+- **209.C2 — Skills do not yet name the reference data.**
+  - Found at activation: the task's goal includes updating the skills, which R209.1 says are
+    maintainer-owned.
+  - Impact: until the skills change, an agent adding an option learns the reference row only
+    from the failing test.
+  - Scope:
+    - `freminal-config-options`: a checklist step to add an `OptionReference` row with its
+      Settings location and `since`, and to keep the Home Manager `inherit` list. Also a note
+      that moving a control to another tab or heading updates its row.
+    - `freminal-site-data`: the new `config.json` fields in the table, and schema version 2.
+  - Approach: the task's final report gives the proposed text.
+  - Verification: the maintainer reviews it.
+  - Status: the orchestrator takes it to the maintainer with 209.C1.
+- **209.C3 — A release adds its option count to the pinned table.**
+  - Found by the third review (R10).
+  - Impact: the test pinning how many options each release introduced counts only released
+    versions. When a release is cut, its options start counting, and the test fails until the
+    new count is added.
+  - Scope: the `freminal-release` skill's release procedure.
+  - Approach: add a step next to the changelog fold: add the release's row count to the
+    pinned table in `xtask/src/site_data/config.rs`. The test's failure message already says
+    so.
+  - Verification: the maintainer reviews the skill edit.
+  - Status: skills are maintainer-owned. The orchestrator takes it to the maintainer with
+    209.C1 and 209.C2.
+- **209.C4 — CRLF checkouts break three tests on Windows.**
+  - Found by PR #701's `Test windows-latest`.
+  - Impact: the repository's `* text=auto` checks text out with CRLF on Windows. That breaks
+    three tests:
+    - The frozen shape file no longer equals the derived shape.
+    - Its digest no longer matches.
+    - The Settings heading test's `include_str!` of `settings.rs` no longer contains its LF
+      split marker, so it sees the marker 0 times instead of once.
+  - Fix:
+    - `.gitattributes` forces LF on `xtask/src/site_data/shape_v*.txt` and
+      `nix/home-manager-module.nix`, in the existing style.
+    - The shape tests, the Home Manager reading and the heading test also normalise `\r\n`
+      before comparing, hashing or splitting.
+    - Tests run each of them on CRLF text.
+  - Status: fixed (commit below).
+- **209.C5 — A binding name could match inside a longer name.**
+  - Found by the PR #701 review.
+  - Impact: `other-fontSection = { inherit (s.font) size; }` was recorded under
+    `fontSection`, which gave a false `font.size` path.
+  - Fix: a binding is recognised only as a whole statement at the start of a line. Anything
+    else using the settings attrset fails loudly. Regression tests cover the inherit and the
+    direct forms.
+  - Status: fixed (commit below).
+- **209.C6 — Wiring was read from the whole module, not from `result`.**
+  - Found by the PR #701 review.
+  - Impact: an assignment outside the result, such as `unused = { font = x; }`, counted as
+    written.
+  - Fix: writes are read only from the `result` expression. Its accepted grammar is a top
+    attrset plus `// lib.optionalAttrs (…) { … }` terms, with `<section> = <binding>;` entries
+    directly inside them, and anything else is an error.
+  - A stricter grammar that fails loudly was chosen over widening the matcher. The module is
+    hand-written in one regular shape, and a matcher that accepts more is how false paths were
+    published.
+  - Status: fixed (commit below).
 
 ---
 
-## Task 210 — FREC Compression (stub, v0.13.4)
+## Task 210 — FREC Compression (v0.13.4; activated 2026-12-22)
 
 **Goal.** Recordings made with `--recording-path` are compressed, so they stay small enough to
 keep and to attach to a bug report. Added on 2026-12-21 (maintainer) from issue #674.
@@ -5346,12 +6629,623 @@ and `sequence_decoder.py`.
   parser surface, with a decompressed-size bound (`freminal-fuzz-coverage`,
   `freminal-trust-boundary`).
 
-**Open questions (decide at activation).**
+**Open questions from the stub.**
 
-- Whether older, uncompressed recordings stay readable by `sequence_decoder.py`.
-- The compression level, measured against the recorder's cost on the PTY thread.
+- Whether older, uncompressed recordings stay readable by `sequence_decoder.py`. **Answered by
+  the task brief (2026-12-22): yes.** The decoder keeps reading v1 and v2 and gains v3; the
+  Rust reader keeps v2 and gains v3.
+- The compression level, measured against the recorder's cost on the PTY thread. See Q210.4:
+  the PTY thread does not compress, so the level is measured against the writer thread.
 
-Decomposed at activation.
+### Activation audit (2026-12-22, against `e9b13402`)
+
+- **A1. Where the cost lands.** PTY and GUI threads only call `RecordingHandle::emit`: build
+  the `EventPayload`, then `try_send` on a bounded crossbeam channel (capacity 4096,
+  `main.rs:85`, `gui/recording.rs:195`). Serialisation (`rmp_serde`) and file I/O run on the
+  `freminal-recording-writer` thread (`recording.rs`, `WriterThread`). Compression would run
+  there too, so it adds no work to the PTY thread. Its indirect cost is a slower writer. When
+  the channel is full, events are dropped silently, and nothing counts the drops (see Q210.6).
+- **A2. The seek index.** `write_event` adds an entry for the first event, then for each event
+  whose timestamp is at least 1 s after the previous entry. `file_offset` is the event's byte
+  offset, taken from `stream_position()` on the `BufWriter<File>`.
+- **A3. Finalisation is not reached on a normal exit (pre-existing; 210.C1).**
+  - For `--recording-path`, `main.rs:86` throws away the `RecordingJoinHandle` (`_join`).
+  - The handle lives in the `RecordingSwap`. The PTY consumer threads, which are detached
+    (`pty.rs:2270`), hold clones of the swap.
+  - Nothing stores `None` into the swap or joins the writer at exit.
+  - `main` returns while the writer can still be waiting for senders to drop. The process exit
+    then kills it, so the footer, the seek index and up to a `BufWriter` of events (8 KiB) can
+    be lost.
+  - A recording started with the toggle has the same exposure if freminal is quit while it is
+    still running: `stop_recording` runs only from the toggle.
+  - `docs/recording.md` says "Quit freminal normally to finish the file".
+- **A4. No panic hook.** No crate calls `std::panic::set_hook`. Every profile uses `unwind`.
+  No production thread uses `catch_unwind`, so a panic in a PTY thread kills that thread and
+  the application keeps running.
+- **A5. Readers.**
+  - The Rust reader `parse_recording_from_bytes` has no production caller. Its callers are the
+    `frec_parse` fuzz target and tests.
+  - It accepts only version `0x02`, needs the footer, and ignores `Flags`. An old Rust reader
+    given a compressed v2 file would misparse it rather than reject it, which is why the version
+    must be bumped.
+  - `sequence_decoder.py` reads v1 and v2. It decodes a recording with no footer up to EOF
+    (the crash and A3 case). Its `--summary`, `--raw-pty` and event loops each walk the raw
+    event region separately.
+- **A6. Event sizes.** A PTY read is one `PtyOutput` event. A paste is one `PtyInput` event,
+  and clipboard reads are capped at 64 MiB (`freminal-clipboard/src/read_limits.rs`,
+  `READ_CAP`). So one event can be about 64 MiB. A block must therefore be able to hold one
+  oversized event, and the reader's per-block cap must allow it.
+- **A7. Benchmarks.** No benchmark covers the recorder (`freminal-bench-table`), so one is
+  added before the writer changes (210.2).
+- **A8. Python dependency.** The default dev shell already provides `msgpack`
+  (`flake.nix:506`). Python's standard `zlib` module reads RFC 1950 streams, so nothing new is
+  needed.
+- **A9. Size measurement.** Measured with CPython `zlib` on a 10 MB colour `git log -p`
+  stream framed as 4 KiB `PtyOutput` events (text-heavy; TUI redraws compress better). Each
+  1 MiB block was compressed separately:
+
+  | Level | Ratio | Throughput |
+  | ----- | ----- | ---------- |
+  | 1     | 3.20x | 165 MB/s   |
+  | 3     | 3.49x | 124 MB/s   |
+  | 6     | 3.87x | 56 MB/s    |
+  | 9     | 3.90x | 25 MB/s    |
+
+  `flate2`'s default backend, `miniz_oxide`, is measured in 210.2 and 210.4.
+
+### Design questions (open: orchestrator / maintainer)
+
+The maintainer's stub ruling (deflate through `flate2`, blocks aligned with the seek index,
+`Flags` plus a version bump, flush on exit and on panic) stands. These questions are the details
+it leaves open. Each has a recommendation. Subtasks 210.3 onward are written to the
+recommendations and are rewritten if a ruling differs.
+
+- **Q210.1 — Codec.**
+  - The task brief prefers LZ4, which `freminal-buffer` already uses for scrollback. The
+    maintainer's stub ruling (2026-12-21) chose deflate through `flate2`, which
+    `freminal-terminal-emulator` already depends on.
+  - Deflate's advantage is that Python's standard library reads it. LZ4 would need the `lz4`
+    Python package in the dev shell and for every user who decodes a recording.
+  - **Recommendation: deflate, as ruled.** Use the zlib wrapper (RFC 1950) per block, which
+    adds an Adler-32 checksum, so `zlib.decompress` reads a block directly.
+- **Q210.2 — Framing and the seek index.**
+  - **Layout.** In v3 the event region is a sequence of blocks:
+    `[u32 LE stored_len][u32 LE raw_len][stored_len bytes of zlib stream]`. A block
+    decompresses to `raw_len` bytes of complete v2-format event records (the 13-byte event
+    header plus the `MessagePack` payload, unchanged).
+  - **When a block closes.** A block holds whole events. The writer closes the open block when
+    the next event's timestamp is at least 1 s after the block's first event (today's seek-index
+    rule), when its raw size reaches 1 MiB, when 1 s of wall time passes with no event (so an
+    idle session is on disk within about a second), on a flush request, and at finalisation. One
+    event larger than 1 MiB gets a block of its own.
+  - **The seek index.** Each block gets one seek index entry: `timestamp_us` is its first
+    event's, and `file_offset` is the block header's offset. So an entry is written at least
+    every second of recording time, and more often under a flood. The index and footer layouts
+    are unchanged.
+  - **Per-block cap.** `MAX_BLOCK_RAW_LEN` = 80 MiB: the 64 MiB paste cap plus framing headroom.
+    *Superseded in 210.9: 144 MiB. A `Vec<u8>` is a `MessagePack` array of integers, so a
+    64 MiB high-byte paste encodes to about 128 MiB.*
+    A reader rejects a larger `raw_len`. It decompresses through a reader limited to `raw_len`
+    bytes, and fails when the output is longer or shorter.
+  - **Total cap.** `parse_recording_from_bytes` keeps every event in memory, so it also gets a
+    total decompressed budget. `ParseLimits { max_total_raw_len }` defaults to 1 GiB, and
+    `parse_recording_from_bytes_with_limits` lets the fuzz target pass a small one.
+  - **Python decoder.** It decodes one block at a time with the same per-block cap, so its
+    memory use is bounded without a total cap.
+  - **Alternative not recommended:** one zlib stream with full-flush points recorded in the
+    index. It is harder to read in Python, and a damaged byte loses everything after it.
+- **Q210.3 — Version and flags.**
+  - The version becomes `0x03`, and `Flags` bit 0 (`FLAG_DEFLATE_BLOCKS`) means the event
+    region is deflate blocks. The v3 writer always sets it.
+  - Readers reject v3 with bit 0 clear, and reject any other bit, as unsupported.
+  - The writer only writes v3. Readers keep v2, and Python keeps v1.
+  - **Alternative:** define "v3, bit 0 clear" as stored (uncompressed) blocks. Rejected for
+    now: no writer would produce them, so they would be a reader path that only tests exercise.
+- **Q210.4 — Default and level.**
+  - **Recommendation:** compression is always on, with no CLI or config option. Recordings are
+    diagnostic files, and the decoder extracts raw bytes (`--raw-pty`).
+  - **Level:** `flate2::Compression::fast()` (level 1). It is about 3x faster than level 6 for
+    about 20% more size (A9), and a slower writer drops events under a flood (A1). 210.4
+    measures `miniz_oxide` levels 1 and 6 on the new bench. If level 6's writer throughput is
+    at least twice the `bench_flood_pipeline/seq_batch64` byte rate, the task lead switches to
+    level 6 and records the numbers.
+- **Q210.5 — Flush on exit and on panic (fixes 210.C1).**
+  - **Normal exit:** `normal_run` keeps a clone of the swap and the `--recording-path` join
+    handle. `FreminalGui` hands back its toggle join handle when `run` returns (or stops its
+    recording on `on_close_requested` for the last window). After `gui::run` returns, `main`
+    stores `None` and joins the writer with a bounded wait (2 s), so the file is finalised.
+  - **Panic:** `main` installs a panic hook that chains to the previous hook. It calls
+    `recording::flush_active_recordings(Duration::from_millis(500))`. That function signals
+    every live writer, through a process-wide registry of weak handles in `recording.rs`, to
+    close and write its open block and flush the file. It does **not** write the footer:
+    under `unwind` the application can keep running after a thread panics. The result is a
+    footer-less v3 file, which the Python decoder reads to EOF (A5).
+  - **Mechanism:** the flush request reaches the writer through a second, unbounded control
+    channel that it waits on with `crossbeam_channel::select!`. The event channel's `try_send`
+    could fail when the event channel is full. This control channel belongs to the recorder,
+    not to the PTY.
+- **Q210.6 — Count dropped events (scope question).**
+  - Today a full channel drops events with no trace (A1), and compression makes a slower writer
+    more likely.
+  - Option (a): the v3 footer gains `dropped_events: u64`, counted by an `AtomicU64` shared
+    by every handle clone. The footer grows from 28 to 36 bytes and the magic stays last.
+    Doing this later would need a v4.
+  - Option (b): the 210.4 bench shows whether drops happen; the counter becomes
+    `FUTURE_PLANS` B.52.
+  - **Recommendation: (a).** The version bump is happening anyway, and the change is small.
+    It is outside the stub, though, so it needs a ruling.
+
+### Rulings (orchestrator, 2026-12-22; Task 210)
+
+- **R210.1 (Q210.1):** deflate through `flate2`, zlib-wrapped per block. The maintainer's
+  2026-12-21 ruling stands. `cargo deny` and `cargo machete` stay clean, and the dependency
+  version is fully pinned.
+- **R210.2 (Q210.2):** the framing and caps are accepted as proposed.
+- **R210.5 (Q210.5):** accepted.
+  - The second, unbounded control channel inside the recording module is fine: it is not a PTY
+    or GUI transport.
+  - The panic hook chains to any previous hook and must never panic itself.
+  - 210.C1 is fixed in this task.
+- **R210.6 (Q210.6): option (a).** The v3 footer gains `dropped_events: u64`. A test fills
+  the channel, drops events, and finds the count in the footer.
+- **R210.3 (Q210.3; maintainer, 2026-12-22):**
+  - The version becomes `0x03`, and `Flags` bit 0 means deflate blocks.
+  - Readers reject v3 with that bit clear, and reject any unknown bit.
+  - Rust keeps reading v2, and Python keeps reading v1 and v2.
+- **R210.4 (Q210.4; maintainer, 2026-12-22):**
+  - Compression is always on, with no CLI or config option, at level 1.
+  - Switch to level 6 only if the 210.4 bench shows its writer throughput is at least twice
+    the `bench_flood_pipeline` byte rate.
+  - Record the numbers either way.
+
+### Subtasks (Task 210)
+
+Every implementation subtask has action class IMPLEMENTATION, no commit (the task lead
+commits), and no next subtask. Its verification is `cargo xtask test`,
+`cargo clippy --workspace --all-targets --all-features -- -D warnings`, and
+`cargo fmt --all -- --check`, all run through `nix develop . --command` in the worktree. It
+stops after verification and reports. Rust code follows `rust-best-practices`,
+`freminal-numeric-conversions`, `freminal-state-representation` and
+`freminal-source-comments`.
+
+- **210.1 — Activation audit (done).** The findings are the audit above.
+- **210.2 — Recorder benchmark first.**
+  - *Scope:* new `freminal-terminal-emulator/benches/recording_benches.rs`, and its
+    `[[bench]]` entry in `freminal-terminal-emulator/Cargo.toml`.
+  - *What:* group `bench_recording` uses only the public API (`start_recording`, `emit`,
+    dropping the handle, `RecordingJoinHandle::join`), so it compiles on `e9b13402` unchanged.
+    The channel capacity is the event count plus one, so nothing is dropped. The file is written
+    under `target/`.
+  - *IDs:*
+    - `write_pty_output/4MiB`: 1024 4 KiB `PtyOutput` events from the A9-style colour text
+      corpus, embedded deterministically.
+    - `write_tui_redraw/4MiB`: CUP and SGR-heavy redraws.
+    - `write_mixed_small/10k`: keyboard, mouse and resize events.
+    - `emit_only/4KiB`: the per-event cost to the PTY thread. Its receiver is held and not
+      drained, and the handle comes from a test-support constructor if one is needed (stop if
+      that needs non-bench scope).
+  - *Deliverable:* the bench file. The task lead adds its rows to `freminal-bench-table`.
+- **210.3 — v3 format types and reader.**
+  - *Scope:* `freminal-terminal-emulator/src/recording.rs` (reader half, constants, errors),
+    `freminal-terminal-emulator/tests/recording_parse_bounds.rs`, and new fixtures under
+    `freminal-terminal-emulator/tests/fixtures/frec/`.
+  - *What:*
+    - Add `FREC_VERSION_V2 = 0x02`, `FREC_VERSION = 0x03`, `FLAG_DEFLATE_BLOCKS = 1`,
+      `BLOCK_HEADER_SIZE = 8`, `MAX_BLOCK_RAW_LEN` (80 MiB, documented; 144 MiB from 210.9), and
+      `ParseLimits`/`DEFAULT_MAX_TOTAL_RAW_LEN` (1 GiB).
+    - Add `parse_recording_from_bytes_with_limits`.
+    - `ParsedRecording` gains `version: FrecVersion`, an enum `V2`/`V3`.
+    - v2 parses exactly as today. v3 reads blocks up to `seek_index_offset`, decompresses each
+      through `flate2::read::ZlibDecoder` with a `take(raw_len + 1)` limit, requires exactly
+      `raw_len` bytes and whole events, and charges every block against the total budget
+      before decompressing it.
+    - New `ParseError` variants: `UnsupportedFlags`, `BlockTooLarge`, `BlockLengthMismatch`,
+      `DecompressBudgetExceeded`, and `Decompress(std::io::Error)`.
+    - Q210.6 (a), if ruled: the footer size depends on the version.
+  - *Tests:*
+    - A v2 fixture produced by the `e9b13402` writer (the task lead generates and commits it)
+      still parses with identical events.
+    - A hand-built v3 file round-trips.
+    - Every cap at its boundary: raw length 1 over the cap, declared length larger and smaller
+      than the real output, a truncated block, an event straddling two blocks, bit 0 clear,
+      an unknown flag bit, and the budget exceeded by one byte.
+  - *Prohibitions:* the writer does not change yet; it is 210.4.
+- **210.4 — Block-compressing writer.**
+  - *Scope:* `recording.rs` (writer half).
+  - *What:*
+    - `WriterThread` buffers encoded events into the open block and closes it on the
+      Q210.2 conditions, using `recv_timeout` for the 1 s idle close.
+    - Each closed block is compressed at the ruled level, its header and stream are written,
+      its seek entry is added, and the `BufWriter` is flushed.
+    - The writer tracks its file offset itself rather than calling `stream_position()`.
+    - The header is v3 with `FLAG_DEFLATE_BLOCKS`. `finalize` closes the open block first.
+    - Q210.6 (a), if ruled: an `Arc<AtomicU64>` drop counter in `RecordingHandle::send`,
+      written to the footer.
+  - *Tests:*
+    - A writer → `parse_recording` round trip for every event type.
+    - The block boundary at 1 s and at 1 MiB, and an oversized single event in its own block.
+    - The seek entries point at block headers.
+    - The idle close writes a block with no further events, driven by a channel the test
+      controls, not by sleeping (`flaky-tests-are-bugs`).
+    - Every existing caller's recording test passes unchanged (`pty.rs`, `gui/recording.rs`,
+      `key_input.rs`).
+  - *Gate:* `bench_recording` before and after (the base copy is built under
+    `target/t210/base`), plus callgrind instruction counts over the bench binary in `--test`
+    mode. Writer throughput is reported in MB/s with output sizes per level.
+    `emit_only` must be within +2% (the brief's thresholds: over +2% needs an explanation, over
+    5% stops).
+  - **Done (2026-12-22).** `BlockWriter` is a pure state machine driven by `run_writer`, which
+    waits with `recv_timeout(IDLE_CLOSE)`. The dropped-event counter is shared by every handle
+    and written to the footer.
+  - *Gate* (base `e9b13402`, alternated runs, each started at PSI avg10 < 2):
+    - `emit_only/4KiB` (the PTY thread's cost): the three quiet pairs were base 71.5 / 72.8 /
+      86.9 ns against new 68.9 / 70.4 / 77.3 ns. That is no regression. Callgrind counts on the
+      main thread were 185.227M base and 185.223M new.
+    - The `write_*` rows measure the writer thread's drain time. It grows because it now
+      compresses: `write_pty_output` went from 7.8–9.0 to 14.1 ms, `write_tui_redraw` from
+      11.1–12.1 to 20.0 ms, and `write_mixed_small` from 4.15 to 1.75 ms.
+    - Callgrind, whole program at one iteration: +120M Ir on `write_pty_output`, +131M on
+      `write_tui_redraw` and +10.7M on `write_mixed_small`, all on the writer thread.
+  - *Sizes* (bench corpora, base v2 against v3 at level 1):
+
+    | Corpus        | v2 (base) | v3, level 1 |
+    | ------------- | --------- | ----------- |
+    | `pty_output`  | 4.24 MB   | 0.99 MB     |
+    | `tui_redraw`  | 5.38 MB   | 1.42 MB     |
+    | `mixed_small` | 629 KB    | 46 KB       |
+
+  - *R210.4 level check* (quiet pass): `bench_flood_pipeline/flood_pipeline/seq_batch64` ran
+    at 53.5 MiB/s.
+    - Level 1 writer: 284 MiB/s (colour text) and 199 MiB/s (TUI).
+    - Level 6 writer: 38.3 and 29.4 MiB/s, with outputs of 0.52 and 0.92 MB.
+    - Level 6 does not reach twice the flood rate (107 MiB/s); it is slower than the flood
+      itself. **Level 1 stays.**
+- **210.5 — Flush on exit and on panic (Q210.5; fixes 210.C1).**
+  - *Scope:*
+    - `recording.rs`: the control channel, the registry,
+      `flush_active_recordings`, and `RecordingJoinHandle::join_timeout`.
+    - `freminal/src/main.rs`.
+    - `freminal/src/gui/run.rs` and `freminal/src/gui/recording.rs`: returning or stopping the
+      toggle recording at exit.
+  - *Tests:*
+    - A flush request writes the open block, and the file parses as a footer-less v3 prefix.
+      `parse_recording_prefix`, a reader function for footer-less files, is added only if the
+      test needs it; otherwise the check reads the block headers directly.
+    - `flush_active_recordings` returns within its timeout when the writer is gone.
+    - A recording stopped by the exit path has a footer.
+    - The panic hook chains to the previous hook. Tested through the hook function itself, not
+      a real panic in the test process.
+  - **Done (2026-12-22); the design was simplified at the task lead's call.** Each writer
+    registers in a process-wide `ACTIVE_WRITERS` registry, with a control sender and a `done`
+    receiver, and removes itself when it exits.
+    - `flush_active_recordings` (used by the panic hook) closes every open block and drains only
+      the events already queued. It writes no footer, takes the registry with `try_lock`, and
+      skips flushing when called on a writer thread.
+    - `finish_active_recordings` waits on every `done` receiver until one shared deadline.
+    - `normal_run` stores `None` into the swap after `gui::run` returns, then calls
+      `finish_active_recordings` with a 2 s limit. This covers `--recording-path` and toggle
+      recordings without GUI changes, so `RecordingJoinHandle::join_timeout` and the
+      `run.rs`/`gui/recording.rs` edits were not needed.
+    - The only long-lived `RecordingHandle` holder is the swap. Every other use is a
+      per-statement `load_full`.
+    - `main` installs `chain_flush_on_panic(take_hook(), 500 ms)`.
+    - Fixes 210.C1.
+- **210.6 — `sequence_decoder.py` reads v3.**
+  - *Scope:* `sequence_decoder.py`.
+  - *What:*
+    - One event-region iterator serves the summary, `--raw-pty` and the event loop, for v2
+      and v3.
+    - v3 blocks are decompressed one at a time with `zlib.decompressobj` and a `max_length`
+      cap. The per-block cap and the exact-length check match the Rust reader.
+    - A truncated or footer-less v3 file decodes every complete block and then reports
+      truncation the way v2 does.
+    - `--summary` prints the version, the block count and the compressed and raw sizes.
+    - v1 and v2 output is byte-identical to today's on the committed fixtures.
+  - *Verification:* run against the 210.3 fixtures, a file written by 210.4, and the v2 fuzz
+    seeds, and diff against the base decoder on v2.
+  - **Done (2026-12-22).**
+    - One `iter_events` generator serves every mode.
+    - v2 parity: 6 files × 7 modes gave 0 diffs against the `e9b13402` decoder.
+    - v3 bench files decode. `--raw-pty` exports exactly 4,194,304 bytes.
+    - Hand-made edge files are rejected or reported as truncated as specified: truncated
+      mid-block, no footer, flags 0 and 3, a block over the cap, trailing data, a length
+      mismatch, bad zlib, and records straddling a block end.
+    - Unlike the Rust reader, which rejects the whole file, the decoder prints the events
+      before an invalid block and then fails.
+- **210.7 — Fuzz coverage.**
+  - *Scope:* `fuzz/fuzz_targets/frec_parse.rs`, `fuzz/seeds/frec_parse/`,
+    `fuzz/regressions/frec_parse/` (for findings only), and the `frec_parse` dictionary mapping
+    in `xtask/src/fuzz/dictionary.rs` with its dictionary file.
+  - *What:*
+    - The target calls `parse_recording_from_bytes_with_limits` with a 16 MiB budget.
+    - On success it asserts the oracle: the decompressed total is at most the budget, the event
+      count is at least the number of blocks, and the seek entries are no more than the blocks.
+    - Add v3 seeds (an empty recording, a single block, multiple blocks, an oversized-event
+      block) and dictionary tokens (`FREC`, `\x03`, zlib headers `x\x01` and `x\x9c`).
+    - Run it for 5 minutes and record exec/s, `cov` and `ft`.
+  - **Done (2026-12-22).**
+    - **`frec_parse`:** runs with a 16 MiB budget. Its oracle: a success under the small budget
+      is an identical success under the default one. Four v3 seeds written by the real writer
+      were added, and the target is mapped to the shared `frec.dict` dictionary.
+    - **New structured `frec_blocks`:** builds a valid v3 file around its input, from scripted
+      records or raw bytes, at a zlib level the input chooses. It also breaks the framing on
+      purpose: `raw_len` ±1, trailing data, a truncated stream, and bad flags.
+      - Oracle with framing intact: exactly the written records, footer and seek index, or a
+        failure when a block is not whole records.
+      - Oracle with framing broken: the file never parses.
+      - The oracle has 16 unit tests, including tests that show it fires on a hand-made
+        violation.
+    - **Nightly plan:** `frec_parse 1` and `frec_blocks 2`, taken from `frec_parse`'s 3, so
+      the total stays 90.
+    - **Runs:**
+
+      | Target        | Time  | Executions | Exec/s  | cov    | ft     | Findings |
+      | ------------- | ----- | ---------- | ------- | ------ | ------ | -------- |
+      | `frec_blocks` | 300 s | 428,546    | ~1,420  | —      | —      | none     |
+      | `frec_blocks` | 60 s  | —          | ~1,050  | 2,236  | 10,987 | none     |
+      | `frec_parse`  | 300 s | 10,971,972 | ~36,400 | —      | —      | none     |
+      | `frec_parse`  | 60 s  | —          | ~36,700 | 13,608 | 21,522 | none     |
+
+      The 300 s runs did not capture `cov` or `ft`.
+    - `fuzz-replay` passes.
+- **210.8 — Documentation.** **Done (2026-12-22):**
+  - `FREC_FORMAT.md` is rewritten for v3, `docs/recording.md` is updated, and there are two
+    fragments: `frec-compression` (changed) and `recording-finished-on-quit` (fixed).
+  - The skill edits were withdrawn (skills are maintainer-owned); their text is 210.C2.
+  - *Scope:* `Documents/FREC_FORMAT.md`, `.opencode/skills/freminal-frec-decoder/SKILL.md`,
+    `docs/recording.md`, a new `changelog.d/frec-compression.toml`, and the bench rows in
+    `.opencode/skills/freminal-bench-table/SKILL.md`.
+  - *What:*
+    - `FREC_FORMAT.md` describes v3 exactly: blocks, caps, flags, the seek index meaning, the
+      footer-less crash case and the versions each reader accepts. It also fixes the stale
+      "MessagePack / bincode" wording and the "no backward compatibility" line.
+    - The skill names v1, v2 and v3.
+    - The user docs say recordings are compressed and that an older file still decodes.
+- **210.9 — Review and gates (task lead).**
+  - A format/compatibility reviewer and an adversarial reviewer, each finding fixed or given a
+    cleanup entry.
+  - The full gate list: test, clippy, fmt, machete, deny, `check-windows`, `check-macos`,
+    `check-docs`, `lint-markdown`, `changelog check`, `site-data`, `nix build .#freminal` and
+    `fuzz-replay`.
+  - **Review findings and dispositions (2026-12-22).** "F" is the format/compatibility review,
+    "A" the adversarial one.
+    - **Tests interfered under plain `cargo test` (A1, blocking):** fixed. A test-only serial
+      guard covers every test that touches the writer registry or the panic hook, and the hook
+      test counts only its own thread's panic. 30 runs at 32 threads: 0 failures.
+    - **Block-count tests depended on scheduling (A7):** fixed. `run_writer` takes the idle
+      limit, and the tests pass one hour.
+    - **The block cap did not hold a 64 MiB high-byte paste (F1, A3):** fixed.
+      `MAX_BLOCK_RAW_LEN` is 144 MiB in both readers, with the reason stated: `Vec<u8>` is
+      a `MessagePack` array of integers. The encoding is unchanged.
+    - **A write error left a torn file with a wrong footer (A4, F8):** fixed. `SinkState::Failed`
+      stops writing, counts the open block's and every later event as dropped, and writes no
+      footer. `total_events` counts only written blocks.
+    - **The `frec_blocks` oracle never required success (A5):** fixed. A clean, fully scripted
+      file must parse.
+    - **Fatal `process::exit` paths skip the finish (A6, F7):** 210.C3, scheduled to Task 234.
+      Documented in `FREC_FORMAT.md`.
+    - **Python's 1 GiB total cap went against Q210.2 (A2):** fixed. The cap is removed; the
+      per-block cap bounds memory.
+    - **A crash file cut on a block boundary exported with status 0 (F3):** fixed.
+      `--raw-pty` fails on any footer-less v3 file.
+    - **Malformed tail misreported (A14, part of F4):** fixed. In a footer-less file a bad
+      tail is truncation. With a valid footer a cut block is an error.
+    - **Doc fixes (F2, F4–F6, F9, A8, A12):** done.
+      - Payload encoding and corrected event field types.
+      - A "Decoder leniency" section.
+      - Panic, exit and crash wording: a 2 s shared deadline, and up to about 2 s lost.
+      - The budget limits bytes, not memory.
+      - Empty blocks: the Rust reader rejects them; Python accepts them.
+    - **Per-block 32 KiB buffer (A9):** fixed. Blocks use `bufread::ZlibDecoder`, and the
+      flate2 version requirement is stated.
+    - **Writer reallocation (A10):** fixed. The buffer is reused and records are serialized in
+      place. Callgrind, whole process, before → after the fix:
+
+      | Row                 | Before | After  | Change |
+      | ------------------- | ------ | ------ | ------ |
+      | `write_pty_output`  | 475.9M | 429.6M | −9.7%  |
+      | `write_tui_redraw`  | 520.9M | 469.7M | −9.8%  |
+      | `write_mixed_small` | 230.1M | 212.1M | −7.8%  |
+      | `emit_only`         | 186.4M | 186.2M | −0.1%  |
+
+    - **A panicking writer left its registry entry (A11):** fixed with a drop guard.
+    - **The reader trusted `total_events` and the seek index (A13):** fixed for v3. The
+      count, one entry per block, offsets and first timestamps are checked, and empty blocks
+      are rejected. v2 is unchanged.
+    - **Stale v2 wording in the decoder (F10):** fixed. The v1 message is kept byte-identical
+      for v1 parity.
+  - **Re-review of the fix commit `314179c0` (2026-12-22):** nothing blocking.
+    - **R1 (should-fix):** `frec_blocks` promised success past the 16 MiB budget. Fixed:
+      `must_parse` requires the file to fit the budget and the block cap.
+    - **R3:** an over-cap record kept its buffer capacity. Fixed: the buffer shrinks on
+      discard.
+    - **R4:** a declared total of 0 was unreachable. Fixed: 255 is the "true count" sentinel.
+    - **R8:** the seed `clean_seek_count` is renamed `inconsistent_seek_count`.
+    - **R2, R6, R7:** wording fixes: a torn tail after a write failure, the superseded 80 MiB
+      figures, and the decoder's offset message.
+    - **R5:** the `MASTER_PLAN.md` v0.13.4 roadmap row omits 234. Adding it needs the whole
+      table's column widened, which conflicts with `main`'s 220/221 change to that row. Left
+      to the orchestrator at merge.
+
+Sequencing: strictly 210.2 → 210.3 → 210.4 → 210.5 → 210.6 → 210.7 → 210.8 → 210.9, in one
+worktree.
+
+### Cleanup entries (Task 210)
+
+- **210.C1 — Recordings are not finalised on a normal exit (pre-existing).**
+  - *Found:* activation audit A3, against `e9b13402`.
+  - *Impact:* a `--recording-path` recording, or a toggle recording still running at quit, can
+    lose its footer, its seek index and its last few KiB. The Rust reader then rejects the file,
+    and the user docs promise otherwise.
+  - *Fix:* Q210.5's exit path.
+  - *Verification:* the 210.5 exit test (`finish_waits_for_the_footer_once_the_swap_is_cleared`).
+  - *Status:* fixed in 210.5.
+- **210.C2 — Proposed skill text for the maintainer.**
+  - *Found:* 210.8. Skills are maintainer-owned (orchestrator ruling, 2026-12-22), so the task
+    edits no skill file.
+  - *Impact:* `freminal-frec-decoder` still describes only v1 and v2. `freminal-bench-table`
+    has no row for `recording_benches.rs`.
+  - *Fix:* the maintainer applies the text below, or edits it first.
+  - *Verification:* `cargo xtask lint-markdown`.
+  - *Status:* scheduled to the maintainer, through the orchestrator, at Task 210's review
+    before merge.
+  - **`.opencode/skills/freminal-frec-decoder/SKILL.md`:**
+    - In the frontmatter `description`, "emitted by the FREC recorder" becomes "emitted by the
+      FREC recorder, v1 to v3".
+    - The first "What the decoder does" bullet becomes "Decodes v1 (legacy), v2 (uncompressed)
+      and v3 (current, zlib-compressed blocks) FREC files. A v3 file with no footer (a crash)
+      decodes up to its last complete block."
+    - The `--summary` bullet becomes "Prints a recording summary (`--summary`, v2 and v3). For
+      v3 it also reports the block count, the stored and raw byte totals, and the number of
+      dropped events."
+    - Every usage comment "(v2 only)" becomes "(v2 and v3)".
+  - **`.opencode/skills/freminal-bench-table/SKILL.md`:** a new section before "Gate rules in
+    this repo":
+    - Title: "freminal-terminal-emulator/benches/recording_benches.rs".
+    - Intro: the bench uses only the public recording API, so it compiles against older
+      commits. Run it with `cargo bench -p freminal-terminal-emulator --bench
+      recording_benches`, group `bench_recording`.
+    - Rows:
+      - `write_pty_output/4MiB`: 1024 PTY-output events of 4096 bytes of colour text. One
+        iteration starts a recording, emits every event, drops the handle and waits for the file
+        to be finalised.
+      - `write_tui_redraw/4MiB`: the same with full-screen redraw data.
+      - `write_mixed_small/10k`: 10,000 small keyboard, PTY input, mouse and resize events.
+      - `emit_accepted/4KiB`: batches of 512 `emit` calls into a fresh recording, below the
+        channel capacity, so every send is accepted. This is the PTY thread's per-event cost,
+        measured deterministically: Criterion's time is per batch of 512, and its throughput
+        is events per second.
+      - `emit_under_load/4KiB` (formerly `emit_only`): one `emit` while the writer
+        drains concurrently. The writer is slower than the emitter, so most emits take the
+        full-channel (drop) path. Read it as the concurrent-load cost.
+    - Note: the `write_*` rows are the writer thread's drain time, where compression runs. A
+      deterministic drop-path bench would need the writer stalled, which the public API cannot
+      do. Gate a writer change with alternated before/after runs.
+- **210.C3 — Fatal exits skip the recording finish (pre-existing).**
+  - *Found:* 210.9 adversarial review (R6).
+  - *Impact:* the fatal-error Exit button and the font-manager fatal paths call
+    `std::process::exit(1)` (`app_impl.rs`, `terminal/widget.rs`). This skips both the exit
+    finish and the panic flush, so the file has no footer and loses its open block.
+  - *Fix:* GUI files outside Task 210's scope, so it gets its own task: route each path through
+    the event-loop exit, or call a shared finish or flush helper before `exit`.
+  - *Verification:* a test on that helper, plus a manual run of the fatal-error window with
+    recording on.
+  - *Status:* scheduled to Task 234 (v0.13.4). `FREC_FORMAT.md` documents the current behaviour
+    until then.
+
+PR #704 review (CodeRabbit, 2026-12-23): each finding was verified against the code. 210.C4 to
+210.C12 are those findings; 210.C13 and 210.C14 were found while fixing and reviewing the
+fixes. All are fixed in the PR #704 review commit unless marked declined.
+
+- **210.C4 — Event table column widths (`FREC_FORMAT.md`).** Declined. The table already has
+  uniform widths on every row, header and separator included (9, 16, 122 and 32 characters,
+  all ASCII, checked with a script), and `cargo xtask lint-markdown` passes.
+- **210.C5 — The security note overstated the reader bound (`FREC_FORMAT.md`).** Fixed. It now
+  says inflation is bounded, and that decoded events can take more memory than the
+  decompressed-byte budget.
+- **210.C6 — Underscore emphasis in the plan text.** Declined. `.markdownlint-cli2.yaml`
+  configures no MD049 style; only `line-length` is set. The rule's default is "consistent",
+  and the plan already uses asterisk emphasis throughout, so changing only this task's lines
+  would mix the two styles in one file.
+- **210.C7 — `emit_only` mixed accepted sends with drops (`recording_benches.rs`).** Fixed.
+  - The new `emit_accepted/4KiB` emits batches of 512 into a fresh recording, below the
+    channel capacity, so every send is accepted.
+  - The old bench is renamed `emit_under_load/4KiB` and labelled as the concurrent-load bench.
+  - A deterministic drop-path bench would need the writer stalled, which the public API cannot
+    do. No test hook was added; the bench's module doc says so.
+- **210.C8 — A failed or panicked writer was reported as finished (`recording.rs`).** Fixed.
+  - The done channel carries `WriterExit::{Finalized, Failed}`. The drop guard reports
+    `Failed` unless the footer was written, and still deregisters while unwinding.
+  - `FinishOutcome::WriterFailed` is new. Precedence: `TimedOut`, then `WriterFailed`, then
+    `AllFinished`.
+  - `finish_recordings(swap, timeout)` replaces `finish_active_recordings`. It notes the
+    running writers before it clears the swap, so a writer that fails and exits before the
+    wait begins is still reported. This closed a race the first fix left open.
+  - `main.rs` warns on `WriterFailed`, without any payload.
+  - Tests include `a_writer_that_failed_and_exited_before_the_wait_is_still_reported`,
+    `finish_recordings_reports_a_real_writer_whose_block_write_fails` and
+    `a_writer_that_panics_reports_failed`.
+- **210.C9 — The v3 seek index could end before the footer (`recording.rs`).** Fixed.
+  - The new `SeekIndexNotAdjacentToFooter` error enforces this for v3; v2 is unchanged.
+  - Tests: `v3_seek_index_must_end_where_the_footer_starts` and
+    `v2_seek_index_may_end_before_the_footer`.
+  - `frec_blocks` gained a "byte before the footer" perturbation, with the seed
+    `gap_before_footer`.
+- **210.C10 — `must_parse` was a public bool (`fuzz/src/frec_blocks.rs`).** Fixed with
+  `ParseExpectation::{MustSucceed, MayReject}`. The neighbouring `perturbed` and `consistent`
+  bools are now `Framing` and `Consistency` too.
+- **210.C11 — Scripted records wrote the wrong type byte (`frec_blocks.rs`).** Fixed.
+  `WindowResize` wrote `0x03` instead of `0x04`, and `TabClose` wrote `0x03` instead of
+  `0x06`. The test `every_scripted_step_writes_the_type_byte_of_its_payload` checks every
+  branch.
+- **210.C12 — A NaN float gave a false `LimitAltersResult` (`frec_blocks.rs`).** Fixed.
+  Reachable: `PaneSplit.ratio`, `MouseScroll` deltas and the metadata's split ratios are
+  floats. The comparison now uses `to_bits()`. Covered by
+  `a_nan_float_in_a_file_does_not_make_two_identical_parses_differ` and the seed
+  `v3_nan_float_event`.
+- **210.C13 — The v3 reader did not check the record type byte (found while fixing 210.C11).**
+  Fixed. v3 rejects a record whose type byte is not its payload's variant
+  (`EventTypeMismatch`); v2 is unchanged. Tests: `v3_record_type_byte_must_be_the_type_of_its_payload`,
+  `v2_record_type_byte_is_not_checked`. In `frec_blocks`, a wrong type byte is an
+  inconsistency, with the seed `raw_wrong_type_byte`.
+- **210.C14 — A stray doc paragraph on `RecordingJoinHandle` (pre-existing at `e9b13402`).**
+  Fixed. It was a stale copy of `start_recording`'s doc ahead of the handle's own doc, and is
+  removed.
+- **210.C15 — A writer that failed long before quit was reported as finished (PR #704
+  follow-up).**
+  - *Found:* CodeRabbit's follow-up on 210.C8, confirmed by the orchestrator and the task lead.
+  - *Impact:* a writer that failed or panicked early (a header write error, say) deregistered
+    through its drop guard. `finish_recordings` never saw it and returned `AllFinished`. The
+    210.C8 snapshot only covered failures after it was taken.
+  - *Fix:* a process-wide failed-writer count, set by the drop guard on `Failed` (a panic
+    included) and never reset in production. `finish_recordings` reports `WriterFailed` while
+    it is non-zero. A failed recording later replaced by a successful one still reports at
+    quit, because the earlier file is still broken. Deregistration stays unconditional.
+  - *Verification:* a writer whose header write fails is fully exited before
+    `finish_recordings`, and must give `WriterFailed`; this test fails on the 210.C8 code. A
+    failed writer followed by a good one also gives `WriterFailed`. The counter is reset inside
+    the test serial guard, so plain `cargo test` sees no leakage.
+  - *What the user sees today:*
+    - A file that cannot be created gets an error toast.
+    - A writer failure after that (a header, block or footer write) is only an `error!` log
+      line: the toggle still shows recording on, and the "started" toast has already shown.
+    - The quit-time `WriterFailed` is a log line too.
+    - Showing a notice needs GUI files outside this task's scope, so it is added to Task 234,
+      which already covers how recordings end in the GUI.
+  - *Status:* the counter fix is in the 210.C15 commit; the UI notice is scheduled to Task 234.
+  - **Amendment (CodeRabbit follow-up): ordering.**
+    - *The race:* the exit guard deregistered before it incremented the count, so a
+      `finish_recordings` could snapshot the registry and read the count between those two
+      steps, and report `AllFinished`.
+    - *The fix:* the guard now increments (Release) before it deregisters, and
+      `finish_recordings` reads the count (Acquire) only after waiting on every writer it
+      snapshotted.
+    - *Why every failure is seen:* a writer is either in the snapshot, and its `Failed` arrives
+      on its done channel, or it deregistered before the snapshot and so had already counted.
+      The argument is written in comments at both sites.
+    - *Test:* `a_writer_caught_midway_through_exiting_is_not_reported_as_finished`.
+      - A `#[cfg(test)]` hook, compiled out of production, parks the guard between its two
+        steps.
+      - `finish_recordings` must then not report `AllFinished`. With the old order the test
+        fails with `AllFinished`.
+- **210.C16 — macOS Cmd+Q skipped the recording finish (PR #704 follow-up).**
+  - *Found:* CodeRabbit, on `main.rs`.
+  - *Cause:* winit 0.30's default macOS menu maps Cmd+Q to `terminate:`. Cocoa calls `exit()`
+    once `applicationWillTerminate:` returns, so `gui::run` never returns and the finish after
+    it never runs. Before Task 210 no recording was finished at quit at all, so this is a gap in
+    the new exit path, not a regression.
+  - *Checked in the winit 0.30.13 source:* the delegate's `applicationWillTerminate:`
+    (`platform_impl/macos/app_state.rs`, `will_terminate`) calls `internal_exit`, which sends
+    `Event::LoopExiting`. That reaches `ApplicationHandler::exiting` before `exit()` is
+    called. freminal-windowing implements `exiting` but forwarded nothing to the app.
+  - *Fix:* freminal-windowing's `exiting` calls a new `App` hook. freminal's implementation
+    runs the same bounded finish as `main.rs`, through one helper that runs at most once per
+    process. The call after `gui::run` stays as the backstop for paths that never reach
+    `exiting`.
+  - *Verification:* off-macOS tests of the hook forwarding and of the run-once helper;
+    `cargo xtask check-macos`. A real Cmd+Q run is added to the maintainer's macOS session in
+    Task 212.
+  - *Status:* fixed in the 210.C16 commit; the macOS run is scheduled with Task 212.
 
 ---
 
@@ -5416,6 +7310,10 @@ only verify by reading the source and by the macOS CI compile: OSC 9 and the Set
 Notification" button show a system notification; an OSC 99 notification with a title, body and
 a transmitted icon (`p=icon`) shows it; and a standard icon name shows its glyph tile. The known
 platform limits (no activation or close reports on macOS) are in `docs/kitty-protocols.md`.
+
+Also in the same session (210.C16): start freminal with `--recording-path`, quit with Cmd+Q, and
+check that `sequence_decoder.py --summary` reports a complete file (a footer, no truncation).
+Then do the same with a recording started from the toggle.
 
 **Ruling needed (137.C17).** Keep the shipped behaviour (documented), or keep Alt for the kitty
 encodings when the policy names that Option side, leaving legacy unchanged. Changing it changes
@@ -5890,6 +7788,7 @@ the landing prediction and the advance, so the widen lands at the left margin as
   - **Verification:** per the decision; unscroll's tests.
   - **Scheduling:** Task 142 (unscroll), next-but-one in Lane A, which must settle what SU puts
     in the scrollback.
+  - **Status:** fixed in 142.4 (`341b816a`) under R142.3: kitty's and xterm's rule.
 - **213.C5 — index and reverse index scroll with the cursor outside narrower margins.**
   - **Surface:** adversarial review R2. `handle_lf` (both screens), `handle_ri` and the
     autowrap scroll do not test the cursor column.
@@ -6071,6 +7970,9 @@ resize.
   scrollback).
 - How the user sees that new output arrived while scrolled back (an indicator, or none).
 - Interaction with Task 211 and mouse reporting (a scrolled-back view with mouse reporting on).
+- 142.C1: an unscroll (`CSI Ps + T`) and a save from a top-anchored region renumber rows and
+  move the window start; the anchored view follows them through the same `ReflowRemap`.
+- 142.C3: fixed in Task 142 (PR #702 review); no longer owed here.
 
 **Verification.** Tests that a scrolled-back view stays on the same logical row through output,
 through eviction, and through a width-changing resize followed by output; a manual check in a
@@ -6123,7 +8025,7 @@ section and no nightly link; with `nightly-20261222` both are present.
 
 ---
 
-## Task 217 — Nightly Fuzz Keeps Crash Details (stub, v0.13.4)
+## Task 217 — Nightly Fuzz Keeps Crash Details (v0.13.4; activated 2026-12-22)
 
 **Goal.** Every crash the nightly fuzz run finds arrives with its panic message and backtrace.
 Added on 2026-12-22 (maintainer). Lane F, first.
@@ -6162,11 +8064,271 @@ logs and the replay of new findings.
 locally, produces an issue body containing the panic message and a backtrace. A finding whose
 replay does not crash is reported as not reproducing.
 
-**Carried in:** 196.C2 (`ansi_parser` nightly minutes and the stale "Plateaued" comment in
-`fuzz/nightly-plan.txt`, now that the target asserts a differential oracle; set from the
-nightly runs after Task 196 merges).
+### Activation (2026-12-22, against `e9b13402`)
 
-Decomposed at activation.
+**What fork mode does with a worker's output.** libFuzzer (`libfuzzer-sys` 0.4.13,
+`FuzzerFork.cpp`) starts each job as `<argv[0]> <flags> <job corpus> ><TMPDIR>/…/<job>.log 2>&1`
+through `popen`. With `-ignore_crashes=1` the parent copies only the job log's lines that
+contain `ERROR:` or `runtime error:` into its own output, then deletes the log (the job's
+destructor), and removes its whole temporary directory at exit. A Rust panic's message and
+backtrace contain neither string, so they are lost; that is the bare `deadly signal` line of
+issue #690. The parent also deletes logs of jobs that ended cleanly, and nothing in libFuzzer
+can be told to keep them.
+
+**Other facts the design rests on.**
+
+- No `RUST_BACKTRACE` is set anywhere (`xtask`, the workflow), so even a kept log or a replay
+  would print the panic message and `note: run with RUST_BACKTRACE=1`, not a backtrace.
+  libfuzzer-sys's panic hook calls the default hook, then aborts, so the variable is enough.
+  The ASan stack libFuzzer prints is unsymbolised on the runner (no `llvm-symbolizer`).
+- Fuzz binaries are built with debug info (`optimized + debuginfo`), so a Rust backtrace is
+  symbolised with file and line.
+- The findings list (`findings-names.txt`), the dedupe and the issue body are built in bash in
+  `.github/workflows/fuzz-nightly.yml`; the body names findings only. The artifact upload
+  takes the whole `fuzz-artifacts` directory.
+- The fuzz process already runs without the corpus token (`run_streaming` removes it); the fuzz
+  step has no other secret in its environment, and only the sync step holds `GH_TOKEN`.
+- `bwrap` 0.13.1 in the fuzz shell has `--argv0`; `actionlint` 1.7.12 is in both shells.
+- Prototype (activation, not committed): running `base64` in fork mode with `argv[0]` set to
+  a wrapper script made every fork job and fork-mode merge run through the wrapper, and the
+  wrapper kept the failing jobs' output, `ERROR:` lines and stack included. A pathological run
+  (every job failing at start) kept 374 logs in 20 s, so kept logs need a count cap.
+
+**Design.**
+
+- **Worker logs: `xtask` is the fork-mode `argv[0]`.** Under `--on-crash keep-going`, `xtask`
+  starts the fuzz binary with `argv[0]` set to its own executable (`CommandExt::arg0`, or
+  bubblewrap's `--argv0`) and two environment variables naming the real binary and a log
+  directory. libFuzzer then runs every job through `xtask`, whose worker mode (checked first in
+  `main`, before argument parsing) runs the real binary with the job's arguments and inherited
+  output, and waits. On a clean exit it exits 0. On any other end it copies the tail of its own
+  standard output (the job log libFuzzer opened, read with a positioned read, so no second copy
+  of the output is written while the job runs) into the log directory, then exits with the same
+  code (`128 + signal` for a signal, as `sh` would report). After the run, `xtask` names each
+  kept log after the artifact it records (the `Test unit written to <prefix><name>` line):
+  `<artifacts>/<target>/worker-logs/<name>.log`. Logs without such a line keep their
+  `worker-…` name. Caps: at most 64 kept logs per run and target, at most 256 KiB each (the
+  tail, where the panic is).
+- **Backtraces.** Every fuzz process `xtask` starts gets `RUST_BACKTRACE=1` unless the caller
+  set it, and none gets `GH_TOKEN`, `GITHUB_TOKEN` or the corpus token.
+- **Replay: `cargo xtask fuzz-triage`.** For each `<target>/<name>` line of a findings list it
+  replays the artifact once, unforked (`replay_args`, the same limits as `fuzz-replay`), and
+  writes the full output (capped) to `<artifacts>/<target>/replay/<name>.log` and a markdown
+  fragment to `<artifacts>/<target>/replay/<name>.md`. The fragment states the outcome:
+  reproduced (crash, timeout, out-of-memory, with the exit code); **did not reproduce** (the
+  input ran cleanly unforked); replay failed (killed by a signal, unexpected exit, missing
+  file); or not replayed (`slow-unit-*`, which cannot fail a replay; or the time budget ran
+  out). It then quotes an excerpt: the panic message and Rust backtrace, else the libFuzzer
+  `ERROR:` block, else the last lines; from the worker log when the replay did not reproduce
+  and one exists. Excerpts are capped in lines and bytes, stripped of control characters and
+  fenced with a backtick run longer than any in the text. One finding's failure never stops the
+  others; the command fails only on infrastructure errors (unreadable list, failed build).
+  Caps: 50 findings and 300 s per invocation.
+- **Workflow.** A `Replay findings` step after `Fuzz all targets` (`if: always()` and not
+  skipped; `timeout-minutes: 15`; no secrets; `TMPDIR` on the runner's tmpfs) runs
+  `fuzz-triage --sandbox none` over the run's `findings-names.txt`. The sync step appends, for
+  each newly reported finding, its fragment while the body stays under 60,000 characters
+  (GitHub's limit is 65,536), and says how many were left out and that the artifact has them.
+  The run summary gets the same fragments under the same cap. The overhead allowances grow by
+  10 minutes (window step 35 → 45, budget check 25 → 35).
+
+**Open question: settled (recommendation, for the orchestrator).** The replay runs **in the
+nightly job**, as a step. The built binaries and the artifacts are already on the runner, so a
+second job would need an artifact round trip and might land on another runner with a cold
+build. Running before the upload puts the replay logs in the same artifact, and before the sync
+step lets the issue quote them. The cost is a bounded slice of the job's 300 minutes (the 300 s
+cap, the step timeout, and the larger overhead allowance).
+
+**Rulings.**
+
+- **R217.1 (orchestrator, 2026-12-22).** The replay runs as a step inside the nightly job, as
+  recommended: `cargo xtask fuzz-triage`, capped at 50 findings and 300 s per run, a 15-minute
+  step timeout, and the overhead allowance raised by 10 minutes.
+- **R217.2 (maintainer, 2026-12-22).** The `argv[0]` worker mode is approved with the proposed
+  limits (the last 256 KiB per failed job, at most 64 logs per target, each kept log renamed
+  after its finding). Conditions:
+  - **Breakage detector.** libFuzzer re-running `argv[0]` for fork jobs is not documented, so
+    a libFuzzer that stops doing it must be reported, not silently keep no logs. Every worker
+    invocation (clean or not) appends one byte to `<artifacts>/<target>/worker-logs/.jobs`
+    (`O_APPEND`). After a keep-going run `xtask` writes the count to
+    `<artifacts>/<target>/fork-worker-jobs` and, when it is 0, warns. The workflow collects
+    the targets whose count is 0 and shows a warning (`::warning::`, the run summary, and the
+    findings issue: in the body when findings are posted, otherwise as its own comment unless
+    the open issue already carries the same warning line). Covered by tests.
+  - **Safe fallback.** If the substitution cannot be set up (no executable path, for example),
+    `xtask` runs the binary as before and the count is 0. If the worker mode fails before it
+    has started the real binary, it replaces itself with it (`exec`), so the job runs exactly
+    as it would without the worker. Fuzzing and replay behave as today whenever the trick does
+    not take.
+
+### Subtasks (Task 217)
+
+Each implementation subtask: action class IMPLEMENTATION, in `/home/fred/GitHub/freminal-217`;
+scope limited to the files named; verification `cargo xtask test`, `cargo clippy --workspace
+--all-targets --all-features -- -D warnings`, `cargo fmt --all -- --check`, `cargo machete`;
+stop after verification, no commit (the task lead commits), no next subtask.
+
+- **217.1 — Worker logs and backtraces.** *Scope:* `xtask/src/main.rs` (the worker-mode check
+  only), new `xtask/src/fuzz/worker.rs`, `xtask/src/fuzz/exit.rs`, `xtask/src/fuzz/sandbox.rs`,
+  `xtask/src/fuzz/mod.rs`, `xtask/src/fuzz/artifacts.rs`. *Change:* the worker mode, the
+  `argv[0]` substitution for keep-going runs (both sandboxes), the post-run naming of kept logs,
+  the caps, `RUST_BACKTRACE`, the token scrubbing, and R217.2's job counter, count file and
+  fallbacks. Stop-mode runs, replay and merge are unchanged apart from the environment.
+  *Tests:* worker mode against stub binaries (clean exit leaves no log but counts the job; a
+  failing exit keeps the tail and mirrors the code; the count and size caps; a signal exit; a
+  failure before the spawn falls back to running the binary); the `--argv0` placement in the
+  bubblewrap command line; the naming of kept logs from `Test unit written to` (several kinds,
+  no line, a duplicate name); the count file and the warning when it is 0; the environment the
+  fuzz process sees. *Deliverable:* the diff and verification output.
+- **217.2 — `cargo xtask fuzz-triage`.** *Scope:* new `xtask/src/fuzz/triage.rs` (and a
+  `triage/` submodule directory if it needs one), `xtask/src/fuzz/mod.rs`,
+  `xtask/src/fuzz/exit.rs` (a capturing variant of the run), `xtask/src/main.rs` (the
+  subcommand). *Change:* the subcommand as in "Design". *Tests:* findings-list parsing and
+  validation (bad lines, path traversal, unknown targets, the 50 cap); outcome classification
+  for each exit; excerpt extraction (panic plus backtrace, libFuzzer `ERROR:` block, fallback),
+  truncation, control-character stripping and fence choice; fragment rendering for every
+  outcome, including the worker-log fallback; one end-to-end run over stub binaries in which a
+  crashing, a clean and a signal-killed replay all produce fragments. *Deliverable:* the diff
+  and verification output.
+- **217.3 — Workflow.** *Scope:* `.github/workflows/fuzz-nightly.yml`. *Change:* the replay
+  step, the issue-body details section with its size cap, the run-summary details, R217.2's
+  worker-detector warning (summary, annotation, issue), the overhead numbers and the header
+  comments, as in "Design"; every run step through the fuzz dev shell;
+  no new `uses:`. *Verification:* `actionlint`; the sync step's bash run locally against a
+  fixture artifacts directory, with the body checked under the cap. *Deliverable:* the diff
+  and the local run.
+- **217.4 — Documentation.** *Scope:* `fuzz/README.md`. *Change:* the nightly section says where
+  worker logs and replay results land, what "did not reproduce" means, and how to read them
+  from the artifact. *Verification:* `cargo xtask lint-markdown`.
+- **217.5 — End-to-end check (task lead).** A temporary crashing target (not committed), fuzzed
+  with the nightly's exact flags (`--on-crash keep-going --jobs 8 --sandbox none`, `TMPDIR` set
+  as the workflow does), then `fuzz-triage` and the sync step's rendering: the body carries the
+  panic message and a Rust backtrace, the worker log is under `worker-logs/`, and a finding
+  whose input no longer crashes is reported as not reproducing. The detector reports a non-zero
+  job count on that run, and a run with the substitution disabled reports 0 and still fuzzes.
+  Recorded in a Done note.
+
+### Done (Task 217)
+
+- **217.1** in `838e6eeb`. The end-to-end run (217.5) found that no log was kept: libFuzzer's
+  `>LOG` redirect is write-only, so reading the job log through a duplicate of the descriptor
+  failed with `EBADF`. Fixed in `9e3e2b57` by reopening the descriptor's path read-only
+  (`/proc/self/fd/<fd>`; pipes and terminals are never reopened), with a test that fails on the
+  old dup. Review fixes in `477f5069`: the worker never changes a job's exit code (diagnostics
+  cannot panic, log keeping runs under `catch_unwind`); the count file is written only for a
+  completed run (`WorkerRun`); logs are named at keep time, duplicates take no slot, and the
+  64-log cap counts this run's logs (`.kept`).
+- **217.2** in `cc7a0845`; review fixes in `2f4ff814`: replay selection (`--first` new findings,
+  round-robin across targets, slow units take no slot), a 60 s replay watchdog, runner paths
+  redacted to `<repo>` and `~`, every Unicode format character stripped, and
+  `cargo xtask fuzz-issue-body`, which renders the issue body and the summary details under a
+  hard 60,000-byte cap with the closing text reserved (worst-case test: 5,000 new names, 200
+  listed at maximum length, 19 detector targets, every fragment at maximum size).
+- **217.3** in `600a408d`; review fixes in `2f4ff814` (a `Find new findings` step before the
+  replay, `!cancelled()` on the replay, the body and summary rendered by xtask without the token,
+  a minimal fallback body that keeps the dedupe list, the whole warning line matched).
+- **217.4** in `d70acaac`, updated in `2f4ff814`.
+- **217.5 (end to end).** A temporary target (not committed) crashing on inputs starting `CR!`
+  and on the 30,000th input of a process, fuzzed for 60 s with `--on-crash keep-going --jobs 8
+  --sandbox none` and `TMPDIR` set. First run (at `9e3e2b57`): 5,111 fork jobs through the
+  worker, 2,780 findings; the `CR!` findings reproduced with the panic message and a symbolised
+  `stack backtrace:`, and the counter findings were reported as not reproducing and quoted the
+  worker log, which carries the panic and backtrace. A run with the xtask binary under `/tmp`
+  and `--sandbox bwrap` (substitution refused) wrote a count of 0, warned, and still found 639
+  crashes; the detector-only path commented once and stayed quiet when the issue already
+  carried the warning line. The final review found that the body figures then quoted were
+  rendered from fragments written before the review fixes, so the check was repeated at
+  `59ad887c`, running the workflow's own step scripts with a fake `gh` whose issue already
+  listed 300 of the findings: 3,373 jobs through the worker, 64 logs kept (the cap), 569
+  findings, 269 new; all 50 replays were new findings and reproduced with backtraces; the issue
+  comment is 59,891 bytes (and characters) with 200 listed names and 18 backtraces, the summary
+  60,038 bytes; neither, nor any replay fragment, contains a `/home`, `/tmp` or `/nix/store`
+  path (registry frames read `~/.cargo/...`), and the fake token appears nowhere. That run
+  found no counter crash, so a non-reproducing finding was planted (a harmless input beside a
+  real kept log renamed after it): it was reported as not reproducing, quoting the log's panic
+  and backtrace, with no absolute path. `fuzz-replay` and `fuzz-smoke` pass on all 19 targets.
+
+### Cleanup entries (Task 217)
+
+- **217.C1 — The replay watchdog kills only the replay process (xtask).** *Surface:* review
+  round B. A child process that outlived the replay and held the output pipe would keep the
+  replay step running until its 15-minute timeout (the later steps still run). *Impact:* none
+  today: no fuzz target starts a process. *Status:* first scheduled to `FUTURE_PLANS.md` B.43;
+  the PR review raised it again and it is fixed as 217.C7, so B.43 is withdrawn.
+- **196.C2 (from Task 196): fixed in 217.6.** Since Task 196 the `ansi_parser` target runs the
+  bulk parser and the per-byte reference on every input, at about 420 to 470 inputs/s against
+  about 1,150 before (Task 196's figures), and its "Plateaued" entry in `fuzz/nightly-plan.txt`
+  was wrong. **217.6:** `ansi_parser` gets 4 minutes instead of 1: the old minute ran about
+  69,000 inputs, the same count now takes about 2.7 minutes, and the bulk path has had no
+  nightly time. The minutes are added (total 90 to 93; no other entry was plateaued with minutes
+  to spare), and 93 plus the 35-minute overhead allowance stays inside the 290-minute limit.
+  The stale comment is replaced with the reason; `fuzz/README.md` gives the new total.
+- **217.C2 — Fork-job logs could not be read on macOS (xtask; CI, PR #700).** *Surface:*
+  `Test macos-latest`: the write-only tail test failed with `EACCES` and the worker scenario
+  kept no log. *Cause:* off Linux the worker reopened its job log through `/dev/fd/N`, which on
+  macOS (and the BSDs) duplicates the descriptor, keeping the write-only mode of libFuzzer's
+  `>LOG` redirect; only Linux's `/proc/self/fd/N` opens the file anew. Reading the path back
+  needs `F_GETPATH` (`libc`, `unsafe`), and piping every job through the worker would change
+  the job's own I/O. *Fix:* fork-job logs are kept on Linux only (the nightly's platform). On
+  other platforms the worker is not engaged: the binary runs as before, and neither a count
+  file nor the "no fork job" warning is produced (Windows used to warn on every keep-going run
+  as well). The log-reading tests are gated to Linux with that reason; the platform decision is
+  a pure function tested for each OS. *Verification:* `cargo xtask check-macos`, the Linux
+  suite, and the macOS CI job. *Status:* fixed in the commit that records this entry.
+- **217.C3 — Path redaction did nothing on Windows (xtask; CI, PR #700).** *Surface:*
+  `Test windows-latest`, eight redaction tests. *Cause:* a directory was registered only when
+  `Path::is_absolute()`, which is false on Windows for a `/`-rooted path without a drive, so no
+  prefix was ever replaced. *Fix:* prefixes are treated as text; a directory with a root is
+  accepted, and `/` alone and relative paths are still ignored. *Verification:* the Windows CI
+  job. *Status:* fixed in the commit that records this entry.
+- **217.C4 — Report paths used `\` on Windows (xtask; CI, PR #700).** *Surface:*
+  `Test windows-latest`, two render tests. *Cause:* the replay and worker-log paths in a
+  fragment were built with `Path::join(..).display()`. They name files inside the uploaded
+  artifact, so they now use `/` on every platform. *Verification:* the Windows CI job.
+  *Status:* fixed in the commit that records this entry.
+- **217.C5 — The workflow's name check and `fuzz-triage` disagreed (workflow, xtask; PR #700
+  review).** *Cause:* the workflow's `valid_re` capped only the part after the kind prefix at
+  128 characters, while `fuzz-triage` caps the whole name at 128 and accepted a bare prefix. A
+  name the workflow counted as new but `fuzz-triage` dropped was never listed, so never deduped,
+  and was reported again every night. *Fix:* `fuzz-triage` rejects a bare kind prefix (libFuzzer
+  always appends a hash), and the workflow bounds each kind's suffix so the whole name is at most
+  128 characters. *Verification:* a test reads both `valid_re` lines from the workflow, checks
+  they are identical and agree with the list parser at every boundary; it fails on the old
+  pattern. *Status:* fixed in the commit that records this entry.
+- **217.C6 — The README implied every finding has both logs (docs; PR #700 review).** *Fix:*
+  the command table, the triage steps and the nightly section say that every listed finding gets
+  a report but only replayed ones (at most 50 within 300 s, slow units never) get a replay log,
+  and that at most 64 fork-job logs are kept per target per run, on Linux only. *Status:* fixed
+  in the commit that records this entry.
+- **217.C7 — A replay could outlast its watchdog (xtask; PR #700 review; was 217.C1).** *Cause:*
+  the watchdog killed only the replay process and the reader waited for end-of-file, so a
+  grandchild holding the output pipe kept the step waiting. *Fix:* `run_captured` stops waiting
+  at the limit: it kills the child, gives the reader a short grace to reach end-of-file, and
+  otherwise returns what was read, marked killed. No process groups: that needs `unsafe` or a
+  spawned `kill`, and would change how Ctrl-C reaches a replay. *Verification:* a Unix test whose
+  replay leaves a background child holding the pipe returns within the limit and keeps the
+  output read so far; it hangs on the old code. *Status:* fixed in the commit that records this
+  entry.
+
+### Review findings (Task 217)
+
+- **Issue-body cap (orchestrator).** The 217.3 body measured 60,300 bytes: the closing lines were
+  appended after the cap check. Fixed in `2f4ff814` (`fuzz-issue-body`, worst-case tests).
+- **Correctness review.** R1 (50 replays spent on old findings or one target) and R2 (a run that
+  never started wrote a count of 0) fixed in `2f4ff814` and `477f5069`; R3 (no replay time limit)
+  fixed in `2f4ff814`, remainder 217.C1; R4 (old logs fill the cap locally) fixed in `477f5069`;
+  R5 (prefix-only warning match), R6 (`always()` replay), R7 (overhead comment), R8 (unused id),
+  R9 (bool in a tuple) fixed in `2f4ff814`.
+- **Adversarial review.** R1 (noisy target takes every replay) and R2 (a worker `eprintln!` on a
+  full tmpfs turns the run red) fixed in `2f4ff814` and `477f5069`; R3 (cap counted old logs and
+  duplicates) fixed in `477f5069`; R4 (runner paths in the public issue), R5 (format characters)
+  and R6 (rebuilding xtask during a run, documented in `fuzz/README.md`) fixed in `2f4ff814`.
+- **Final review (whole branch, `3e0e64f8`).** R1 (runner temp, artifacts and cargo paths not
+  redacted) fixed in `96312cfc`; R2 (the 217.5 body figures came from pre-fix fragments) fixed by
+  repeating the check at HEAD (above); R3 (dedupe matched substrings of quoted output, now
+  whole lines), R4 (invalid names counted as new every night), R5 (always-true check), R6 (the
+  stderr test did not guard `note`), R7 (prefix replaced mid-name; a fragment offered one byte
+  too many) fixed in `96312cfc`.
 
 ---
 
@@ -6451,6 +8613,96 @@ variants) both extend over soft-wrapped rows.
 
 **Decide at activation.** The enum's name and where it lives; how off-window rows are
 reached; the blank-trim rule; the `build_snapshot` benchmark impact (`freminal-bench-table`).
+
+---
+
+## Task 242 — Typos Gate Clean on main (v0.13.4; activated 2026-12-22)
+
+**Goal.** `typos` reports no errors on `main`, so `cargo xtask ci` (and `cargo xtask lint`)
+gets past `lint_typos`. Hygiene only: no product change, no changelog fragment (the PR
+carries `no-changelog`). Added and activated on 2026-12-22 by the orchestrator; Lane F.
+
+**Evidence.** On `main` at `9ba5dec9`, `typos` reported 19 errors in six files: two real
+misspellings in test names (the possessives "repository's" and "pass's" written without the
+apostrophe), a false positive in a clipboard test whose claimed name runs the SGR sequence
+`\x1b[31m` into "app", the DECID mnemonic in snake_case names (lower case, which the existing
+`DECID` identifier pattern did not match), and, in the escaped text-sizing exerciser
+script, cursor-position sequences such as `\x1b[8;2H` running into the mnemonics `ICH`, `EL`
+and `ED`, so that typos reads the final `H` as the first letter of a word.
+
+**Why nothing caught it.** The pre-commit hook bundle runs `codespell`, not `typos`; there is
+no `typos` hook. CI's lint job runs `pre-commit run --all-files` plus `changelog check`,
+`vt check` and `cargo-machete`, and no CI job runs `cargo xtask ci` or `cargo xtask lint`, so
+`typos.toml` is read only by a local `cargo xtask ci`, `lint` or `lint-typos`. The `xtask pc`
+doc comment claimed "typos / codespell (separate hook)", which was wrong.
+
+### Subtasks (Task 242)
+
+- **242.1 — Correct the misspellings and scope the deliberate ones.** Rename the two test
+  functions (`the_changelog_directories_in_this_repository_pass`,
+  `a_later_pass_that_reports_nothing_does_not_discard_the_damage_of_the_first_pass`). In
+  `typos.toml`: exclude the escaped exerciser file; allow the word `decid` as the DECID
+  mnemonic, replacing the `DECID` identifier pattern, which the word allow subsumes; and
+  ignore the regex `\[31mapp` rather than allowing that fragment as a word everywhere.
+  Verification: `typos` exits 0, and the three misspelled words are still reported in any
+  other text. **Done** (2026-12-22).
+- **242.2 — Typos in CI.** Approved by the orchestrator on 2026-12-22 (option 1 of the
+  task's guard recommendation; the alternative, a repo-local `typos` pre-commit hook, was not
+  taken). Add `cargo xtask lint-typos` to the "Run checks in devShell" step of the
+  `build-and-check` job in `.github/workflows/ci.yml`, inside the existing `nix develop .#ci`
+  block after `cargo xtask changelog check`. That step already builds xtask, and calling the
+  xtask command keeps CI on the same invocation and `typos.toml` as `cargo xtask lint`.
+  Verification:
+  `actionlint`; `cargo xtask lint-typos` exits 0. **Done** (2026-12-22).
+- **242.C1 — `xtask pc` doc comment.** Found during 242's investigation: the `precommit` doc
+  comment in `xtask/src/main.rs` said typos ran as a separate hook. Impact: misleads anyone
+  deciding what the hooks cover. Fix: say that codespell is the hook and typos runs only in
+  `lint` / `lint-typos`, and so in `ci`. Verification: review; `cargo xtask lint` (rustdoc).
+  **Done** (2026-12-22), with 242.1.
+- **242.C2 — A regex instead of the exerciser exclusion (declined).** Found by the final
+  review: `extend-ignore-re` with `\\x1b\[[0-9;?]*[A-Za-z]` passes the tree with the
+  exclusion removed, keeps the exerciser's prose checked, and would also make the `hthe` word
+  allow unnecessary. Impact: none today; the exclusion hides only that one escaped test
+  script. Declined: the orchestrator directed a file exclusion for this file, and removing
+  `hthe` is outside this task. The orchestrator may overturn this and schedule the swap.
+
+---
+
+## Task 234 — Finish Recordings on Fatal Exits (stub, v0.13.4)
+
+**Goal.** A recording running when freminal leaves through `std::process::exit` gets the same
+ending as a normal quit: its open block is written and, where the handles can be released, its
+footer too.
+
+**Evidence (cleanup entry 210.C3).** Task 210 finishes recordings after `gui::run` returns and
+flushes them from the panic hook. Several fatal paths call `std::process::exit(1)` directly and
+skip both:
+
+- the fatal-error window's Exit button (`freminal/src/gui/app_impl.rs`), shown when the shell
+  fails to start, which is exactly when a user records a session for a bug report;
+- another `app_impl.rs` exit, and the font-manager fatal paths in
+  `freminal/src/gui/terminal/widget.rs`.
+
+On those paths the file has no footer and loses up to about two seconds of events.
+
+**Approach (decide at activation).** Either route each path through the normal event-loop exit,
+so `normal_run`'s finish runs, or call one shared helper before `exit` that calls
+`finish_recordings` (it clears the swap itself), or at least `flush_active_recordings`,
+with a short bound. List every `process::exit` in the GUI first.
+
+**Also: tell the user when a recording fails (210.C15).** When a recording writer fails after
+the file was created (a header, block or footer write error), freminal only logs it. The
+recording toggle still shows recording on, and nothing appears on screen.
+
+- Surface the failure through the recording toast category (`freminal-toast-options`) and turn
+  the toggle off.
+- Decide at activation how the GUI learns of the failure: a GUI-side poll of the writer's
+  outcome, or a message from the writer.
+
+**Depends on.** Task 210 (`finish_recordings`, `flush_active_recordings`). Small, and a
+user-visible fix, so it needs a changelog fragment.
+
+Decomposed at activation.
 
 ---
 

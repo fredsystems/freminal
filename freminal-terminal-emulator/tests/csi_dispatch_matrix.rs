@@ -26,6 +26,7 @@
 //! The named regression tests below pin each misroute the old final-byte-only
 //! dispatch produced.
 
+use freminal_common::buffer_states::attribute_change_extent::AttributeChangeExtent;
 use freminal_common::buffer_states::color_stack::{ColorStackIndex, ColorStackSlot};
 use freminal_common::buffer_states::mode::Mode;
 use freminal_common::buffer_states::modes::dectcem::Dectcem;
@@ -34,7 +35,7 @@ use freminal_common::buffer_states::multi_cursor::{
     CursorTarget, MultiCursorAction, MultiCursorCommand, MultiCursorQuery,
 };
 use freminal_common::buffer_states::terminal_output::{
-    DeviceStatusForm, TabClearMode, TerminalOutput,
+    DeviceStatusForm, RectangleParams, TabClearMode, TerminalOutput,
 };
 use freminal_common::buffer_states::window_manipulation::{ResizeExtent, WindowManipulation};
 use freminal_common::buffer_states::xtsave::{SavedModeKey, XtModeSelection};
@@ -264,9 +265,33 @@ fn mode_and_report_routes() -> Vec<Route> {
     ]
 }
 
-/// Keys with an intermediate byte and no private-marker prefix (3 keys).
+/// Keys with an intermediate byte and no private-marker prefix (6 keys).
 fn intermediate_routes() -> Vec<Route> {
     vec![
+        route(
+            None,
+            b"$",
+            b'r',
+            b"2;3;4;5;1",
+            vec![TerminalOutput::ChangeAttributesInRectangle {
+                area: RectangleParams {
+                    top: Some(2),
+                    left: Some(3),
+                    bottom: Some(4),
+                    right: Some(5),
+                },
+                attributes: vec![SelectGraphicRendition::Bold],
+            }],
+        ),
+        route(
+            None,
+            b"*",
+            b'x',
+            b"2",
+            vec![TerminalOutput::SelectAttributeChangeExtent(
+                AttributeChangeExtent::Rectangle,
+            )],
+        ),
         route(
             None,
             b"$",
@@ -275,6 +300,7 @@ fn intermediate_routes() -> Vec<Route> {
             vec![TerminalOutput::Mode(Mode::Irm(Irm::Query))],
         ),
         route(None, b"!", b'p', b"", vec![TerminalOutput::SoftReset]),
+        route(None, b"+", b'T', b"3", vec![TerminalOutput::Unscroll(3)]),
         route(
             None,
             b"#",
@@ -550,10 +576,10 @@ fn matrix_prefix_x_intermediate_x_final() {
         }
     }
 
-    // 34 plain + 6 intermediate + 9 `?` + 6 `>` + 1 `<` + 2 `=` + 1 `> SP` = 59 keys.
-    assert_eq!(routes.len(), 59, "routed table size drifted");
+    // 34 plain + 9 intermediate + 9 `?` + 6 `>` + 1 `<` + 2 `=` + 1 `> SP` = 62 keys.
+    assert_eq!(routes.len(), 62, "routed table size drifted");
     assert_eq!(
-        routed_seen, 59,
+        routed_seen, 62,
         "a routed key was not reached by the matrix"
     );
     assert!(unrouted_count > 10_000, "matrix did not cover enough keys");
@@ -635,16 +661,28 @@ fn csi_question_w_other_parameters_are_unhandled() {
 // ── Regression: each misroute the final-byte-only dispatch produced ──────────
 
 #[test]
-fn csi_3_plus_t_kitty_unscroll_is_not_sd() {
+fn csi_3_plus_t_kitty_unscroll_is_unscroll_not_sd() {
     let (output, outcome) = parse(b"3+T");
-    assert!(
-        !output
-            .iter()
-            .any(|o| matches!(o, TerminalOutput::ScrollDown(_))),
-        "CSI 3 + T must not scroll: {output:?}"
-    );
-    assert_eq!(output, []);
+    assert_eq!(output, [TerminalOutput::Unscroll(3)]);
     assert_eq!(outcome, ParserOutcome::Finished);
+}
+
+#[test]
+fn csi_plus_t_without_a_count_or_with_zero_unscrolls_one_line() {
+    for body in [&b"+T"[..], b"0+T", b"1+T"] {
+        let (output, outcome) = parse(body);
+        assert_eq!(output, [TerminalOutput::Unscroll(1)], "body {body:?}");
+        assert_eq!(outcome, ParserOutcome::Finished, "body {body:?}");
+    }
+}
+
+#[test]
+fn other_finals_with_a_plus_intermediate_stay_unhandled() {
+    for body in [&b"3+S"[..], b"3+U", b"3+A", b"3+m", b"+t"] {
+        let (output, outcome) = parse(body);
+        assert_eq!(output, [], "body {body:?}");
+        assert_eq!(outcome, ParserOutcome::Finished, "body {body:?}");
+    }
 }
 
 #[test]
@@ -661,7 +699,7 @@ fn csi_2_hash_p_xtpushcolors_is_not_dch() {
 }
 
 #[test]
-fn csi_deccara_dollar_r_is_not_decstbm() {
+fn csi_deccara_dollar_r_is_deccara_not_decstbm() {
     for body in [&b"1;1;5;5;1$r"[..], b"1;2$r"] {
         let (output, outcome) = parse(body);
         assert!(
@@ -672,13 +710,19 @@ fn csi_deccara_dollar_r_is_not_decstbm() {
             )),
             "DECCARA {body:?} must not set margins: {output:?}"
         );
-        assert_eq!(output, [], "body {body:?}");
+        assert!(
+            matches!(
+                output.as_slice(),
+                [TerminalOutput::ChangeAttributesInRectangle { .. }]
+            ),
+            "body {body:?}: {output:?}"
+        );
         assert_eq!(outcome, ParserOutcome::Finished, "body {body:?}");
     }
 }
 
 #[test]
-fn csi_1_star_x_decsace_is_not_decreqtparm() {
+fn csi_1_star_x_decsace_is_decsace_not_decreqtparm() {
     let (output, outcome) = parse(b"1*x");
     assert!(
         !output
@@ -686,8 +730,29 @@ fn csi_1_star_x_decsace_is_not_decreqtparm() {
             .any(|o| matches!(o, TerminalOutput::RequestTerminalParameters(_))),
         "CSI 1 * x must not request terminal parameters: {output:?}"
     );
-    assert_eq!(output, []);
+    assert_eq!(
+        output,
+        [TerminalOutput::SelectAttributeChangeExtent(
+            AttributeChangeExtent::Stream
+        )]
+    );
     assert_eq!(outcome, ParserOutcome::Finished);
+}
+
+#[test]
+fn private_deccara_and_other_star_finals_stay_unhandled() {
+    for body in [
+        &b"?1$r"[..],
+        b"?1;1;5;5;1$r",
+        b"1*y",
+        b"1*w",
+        b"?1*x",
+        b">1*x",
+    ] {
+        let (output, outcome) = parse(body);
+        assert_eq!(output, [], "body {body:?}");
+        assert_eq!(outcome, ParserOutcome::Finished, "body {body:?}");
+    }
 }
 
 #[test]

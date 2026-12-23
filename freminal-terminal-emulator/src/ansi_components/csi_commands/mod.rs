@@ -53,6 +53,8 @@
 //! | none   | none         | `t`           | DECSLPP / XTWINOPS           | `decslpp`           |
 //! | none   | none         | `x`           | DECREQTPARM                  | `decreqtparm`       |
 //! | none   | `$`          | `p`           | DECRQM (ANSI mode)           | `decrqm`            |
+//! | none   | `$`          | `r`           | DECCARA                      | `deccara`           |
+//! | none   | `*`          | `x`           | DECSACE                      | `decsace`           |
 //! | none   | `!`          | `p`           | DECSTR                       | `decstr`            |
 //! | none   | SP           | `q`           | DECSCUSR                     | `decscusr`          |
 //! | none   | `#`          | `P` / `Q` / `R` | XTPUSHCOLORS / XTPOPCOLORS / XTREPORTCOLORS | `xtcolors` |
@@ -85,8 +87,10 @@ pub mod cuu;
 pub mod da;
 pub mod dch;
 pub mod dec_modes;
+pub mod deccara;
 pub mod decreqtparm;
 pub mod decrqm;
+pub mod decsace;
 pub mod decscusr;
 pub mod decslpp;
 pub mod decslrm;
@@ -108,6 +112,7 @@ pub mod sgr;
 pub mod sgr_color;
 pub mod su;
 pub mod tbc;
+pub mod unscroll;
 pub mod util;
 pub mod vpa;
 pub mod xtcolors;

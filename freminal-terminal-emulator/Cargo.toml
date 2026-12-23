@@ -22,6 +22,10 @@ name = "buffer_benches"
 harness = false
 name = "file_transfer_benches"
 
+[[bench]]
+harness = false
+name = "recording_benches"
+
 [dependencies]
 arc-swap.workspace = true
 conv2.workspace = true

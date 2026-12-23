@@ -4129,10 +4129,12 @@ impl FreminalTerminalWidget {
             // evicted row, so a reply that must equal the live extent is never
             // accepted.
             let reply = search_buffer_rx.try_iter().last();
-            match view_state
-                .search_state
-                .step_corpus(reply, snap.extent(), time)
-            {
+            match view_state.search_state.step_corpus(
+                reply,
+                snap.extent(),
+                view_state.applied_reflow,
+                time,
+            ) {
                 crate::gui::view_state::CorpusRequest::Send => {
                     if let Err(e) = input_tx.send(InputEvent::RequestSearchBuffer) {
                         error!("Failed to request search buffer from PTY: {e}");

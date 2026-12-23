@@ -9,6 +9,8 @@
 //! character format, cursor, colors, SGR, DEC modes, OSC handlers, and output
 //! command enums.
 
+/// DECSACE's selection of which cells a rectangular attribute change touches.
+pub mod attribute_change_extent;
 /// Which of the two terminal buffers is currently active.
 pub mod buffer_type;
 /// `CellWidth` and `WidthSource` — the column span of a cell and where it came from.

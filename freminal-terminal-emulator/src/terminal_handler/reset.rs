@@ -19,6 +19,7 @@ use std::time::Instant;
 
 use freminal_buffer::buffer::Buffer;
 use freminal_common::buffer_states::{
+    attribute_change_extent::AttributeChangeExtent,
     charset::CharsetState,
     format_tag::FormatTag,
     ftcs::{FtcsState, MarkerKey, ShellIntegrationPresence},
@@ -227,6 +228,19 @@ fn reset_colors(color_state: &mut ColorState, color_stack: &mut ColorStack, kind
     }
 }
 
+/// RIS resets the buffers, forgets the cursors saved on either screen, and
+/// returns DECSACE to the stream (xterm clears it only in `ReallyReset`'s RIS
+/// branch).
+fn reset_screen_state(
+    buffer: &mut Buffer,
+    saved_decsc: &mut ScreenScoped<Option<SavedDecscState>>,
+    attribute_change_extent: &mut AttributeChangeExtent,
+) {
+    buffer.full_reset();
+    clear_saved_cursors(saved_decsc);
+    *attribute_change_extent = AttributeChangeExtent::Stream;
+}
+
 /// Turn paste events off, and forget the one-time passwords an outstanding
 /// paste event issued: they go with the mode that sent them.
 fn reset_paste_events(paste_events: &mut PasteEvents, reads: &mut KittyClipboardReads) {
@@ -299,6 +313,7 @@ impl TerminalHandler {
             xt_rev_wrap2,
             vt52_mode,
             insert_mode,
+            attribute_change_extent,
             sixel_shared_palette: shared_palette,
             s8c1t_mode,
             kitty_keyboard_stack,
@@ -332,8 +347,7 @@ impl TerminalHandler {
         // ── Reset per kind ───────────────────────────────────────────────
         match kind {
             ResetKind::Hard => {
-                buffer.full_reset();
-                clear_saved_cursors(saved_decsc);
+                reset_screen_state(buffer, saved_decsc, attribute_change_extent);
                 *last_graphic_char = None;
                 reset_shell_state(ftcs_state, last_exit_code, running_command, presence);
                 reset_column_mode(allow_column_mode_switch, pre_deccolm_width);
@@ -362,6 +376,9 @@ impl TerminalHandler {
             // Status Protocol's "Records and ids" section says RIS removes them
             // and DECSTR does not, because the records describe programs
             // the terminal is hosting, not modes DECSTR resets.
+            // It keeps the DECSACE selection too: VT510 Table 5-9 does not
+            // list it, and xterm clears it only for RIS (kitty also clears it
+            // on DECSTR).
             ResetKind::Soft => soft_reset_buffer(buffer, saved_decsc),
         }
     }
@@ -393,6 +410,37 @@ mod tests {
         assert!(
             handler.sixel_shared_palette.is_none(),
             "RIS must discard the persistent sixel palette (xterm ReallyReset)"
+        );
+    }
+
+    #[test]
+    fn ris_returns_the_attribute_change_extent_to_the_stream() {
+        use freminal_common::buffer_states::attribute_change_extent::AttributeChangeExtent;
+
+        let mut handler = TerminalHandler::new(80, 24);
+        handler.attribute_change_extent = AttributeChangeExtent::Rectangle;
+
+        handler.reset(ResetKind::Hard);
+
+        assert_eq!(
+            handler.attribute_change_extent,
+            AttributeChangeExtent::Stream
+        );
+    }
+
+    #[test]
+    fn decstr_keeps_the_attribute_change_extent() {
+        use freminal_common::buffer_states::attribute_change_extent::AttributeChangeExtent;
+
+        let mut handler = TerminalHandler::new(80, 24);
+        handler.attribute_change_extent = AttributeChangeExtent::Rectangle;
+
+        handler.reset(ResetKind::Soft);
+
+        assert_eq!(
+            handler.attribute_change_extent,
+            AttributeChangeExtent::Rectangle,
+            "VT510 Table 5-9 has no DECSACE row; xterm clears it only for RIS"
         );
     }
 

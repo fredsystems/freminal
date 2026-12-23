@@ -1,0 +1,7 @@
+kind = "fixed"
+area = "recording"
+summary = "Quitting freminal while recording now finishes the recording file."
+details = """
+A recording that was still running when freminal quit could be left without its closing index and
+reported as truncated. Freminal now waits briefly on exit for the recording to be completed.
+"""

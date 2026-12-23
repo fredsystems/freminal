@@ -134,6 +134,15 @@ impl TerminalHandler {
         self.buffer.scroll_region_down_n(n);
     }
 
+    /// Handle unscroll (kitty `CSI Ps + T`) — scroll down `n` lines within the
+    /// scroll region, pulling the newest scrollback lines back onto the top.
+    /// Where the buffer cannot restore scrollback (alternate screen, a region
+    /// not starting at the first row, partial left/right margins) it is
+    /// exactly SD.
+    pub fn handle_unscroll(&mut self, n: usize) {
+        self.buffer.unscroll_n(n);
+    }
+
     /// Handle an alternate-screen mode transition.
     ///
     /// The three DEC modes differ in what accompanies the screen switch, and
