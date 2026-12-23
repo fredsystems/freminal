@@ -5252,6 +5252,15 @@ From PR #708 (Windows CI and the CodeRabbit review):
   same operation (or the waiting request it settles), not merely after some earlier
   transmission. A query held behind a waiting request is not told apart from the command held
   with it.
+- **202.C43 (fixed; amends 202.C38).** CodeRabbit's re-review of C38 is right. The
+  ledger still accepted a notice whenever a command that may ask was sent in the operation
+  (`consent_ledger.rs` notice arm), even when the pane's grant allowed it or it was held behind
+  a waiting request. It also accepted a notice from the waiting request on a short lapse, which
+  settles nothing (`consent_session.rs` `step`). The fix ties each notice to a refusal the
+  operation actually makes: the waiting request, refused by Deny, a lapse past the deadline or
+  a switch to `deny`; or a command sent while the `deny` policy or the pane's denial refuses it.
+  Tests for an allowed or held transmission and for a short lapse fail without it; a 120 s
+  run (57,174 executions) found nothing.
 - **202.C39 (fixed).** The no-read-before-grant oracle saw reads only through deleted fixtures
   and stored images, so a read whose decode failed left no trace. A per-thread count of
   host-medium opens, compiled only under `test` / `test-utils` and incremented at the one place
