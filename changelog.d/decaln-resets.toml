@@ -1,0 +1,9 @@
+kind = "fixed"
+area = "terminal"
+summary = "The screen alignment test (DECALN, ESC # 8) now also resets the margins, line sizes, origin mode and text attributes, as xterm does."
+details = """
+`ESC # 8` fills the screen with `E` and moves the cursor home. It now also puts the top, bottom,
+left and right margins back to the screen edges, makes every line on the screen single width,
+turns origin mode off, and clears bold, faint, italic, underline, blink, reverse video and
+strikethrough, so text printed afterwards starts from a clean state. Colours are kept.
+"""

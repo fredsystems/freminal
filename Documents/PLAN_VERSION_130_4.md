@@ -6154,6 +6154,17 @@ nothing about line size under DECLRMM.
   right edge); DECALN clears DECOM (CUP 1;1 goes to the screen's top left); text after DECALN
   carries none of the attributes set before it and keeps the colours.
 - **Done when:** as 220.1; vttest goldens unchanged or each change explained.
+- **Done (2026-12-22).** `screen_alignment_test` calls `reset_line_sizes`, resets the
+  left/right margins (DECLRMM itself kept) and clears DECOM without homing (DECOM lives only in
+  the buffer; DECRQM `?6` reports reset). The handler's `reset_rendition_attributes` clears
+  weight, italic, faint, every underline style, strikethrough, blink and reverse video, and
+  keeps the colours (24-bit included), the underline colour and the OSC 8 link. Conceal is not
+  stored (SGR 8 is a stub), and the format holds no DECSCA or text-sizing state. Tests: 9
+  terminal-level (`tests/decaln_resets.rs`) and 3 buffer tests. Each behaviour has a test that
+  fails when its part is reverted (line sizes, margins, origin mode, rendition); 4 guards. No
+  vttest golden changed. Seeds: `pending_wrap_at_declrmm_right_margin` re-sets its margins after
+  its `ESC # 8`; new `decaln_resets_margins_origin_and_line_sizes`. `esc-decaln` entry; new
+  fragment `decaln-resets.toml`. 220.C1 fixed.
 
 #### 220.3 — DECCOLM resets line sizes and left/right margins (R220.7, 220.C2)
 
@@ -6179,7 +6190,7 @@ Carried in: 194.C7 (220.1).
   - **Scope of fix:** `screen_alignment_test` and its caller.
   - **Approach:** R220.3 and R220.6.
   - **Verification:** the 220.2 tests.
-  - **Status:** scheduled to 220.2.
+  - **Status:** fixed in 220.2.
 - **220.C2 — DECCOLM keeps line sizes and left/right margins.**
   - **Surface:** activation, checking `set_column_mode` in xterm.
   - **Impact:** after a column switch the cleared screen can keep double rows (new text is drawn

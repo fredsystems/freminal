@@ -6904,6 +6904,65 @@ mod declrmm_tests {
 }
 
 // ---------------------------------------------------------------------------
+//  DECALN — what the screen alignment test resets
+// ---------------------------------------------------------------------------
+
+#[cfg(test)]
+mod decaln_reset_tests {
+    use super::*;
+
+    fn three_rows() -> Buffer {
+        let mut buf = Buffer::new(10, 3);
+        buf.handle_lf();
+        buf.handle_lf();
+        buf
+    }
+
+    #[test]
+    fn decaln_makes_every_screen_row_single_width() {
+        let mut buf = three_rows();
+        for (y, lw) in [
+            LineWidth::DoubleWidth,
+            LineWidth::DoubleHeightTop,
+            LineWidth::DoubleHeightBottom,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            buf.cursor.pos.y = y;
+            buf.set_cursor_line_width(lw);
+        }
+        buf.screen_alignment_test();
+        for y in 0..3 {
+            assert_eq!(buf.rows[y].line_width, LineWidth::Normal, "row {y}");
+        }
+    }
+
+    #[test]
+    fn decaln_resets_the_left_and_right_margins_and_keeps_declrmm() {
+        let mut buf = three_rows();
+        buf.set_declrmm(Declrmm::Enabled);
+        buf.set_left_right_margins(3, 6);
+        assert_eq!(buf.left_right_margins(), (2, 5));
+        buf.screen_alignment_test();
+        assert_eq!(buf.left_right_margins(), (0, 9));
+        assert_eq!(buf.is_declrmm_enabled(), Declrmm::Enabled);
+    }
+
+    #[test]
+    fn decaln_clears_origin_mode_and_homes_the_cursor_to_the_screen_top() {
+        let mut buf = three_rows();
+        buf.set_scroll_region(2, 3);
+        buf.set_decom(Decom::OriginMode);
+        buf.screen_alignment_test();
+        assert_eq!(buf.is_decom_enabled(), Decom::NormalCursor);
+        assert_eq!(buf.cursor_screen_pos(), CursorPos { x: 0, y: 0 });
+        buf.set_cursor_pos(Some(0), Some(0));
+        assert_eq!(buf.cursor_screen_pos(), CursorPos { x: 0, y: 0 });
+    }
+}
+
+// ---------------------------------------------------------------------------
 //  DECDWL / DECDHL — set_cursor_line_width + visible_line_widths
 // ---------------------------------------------------------------------------
 

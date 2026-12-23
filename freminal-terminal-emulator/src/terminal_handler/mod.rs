@@ -1519,6 +1519,28 @@ impl TerminalHandler {
         }
     }
 
+    /// Clear every rendition attribute of the current format and keep the rest.
+    ///
+    /// DECALN does this in xterm (`resetRendition`): bold, faint, italic, every
+    /// underline style, blink, reverse video and strikethrough are cleared.
+    /// The foreground, background and underline colours are kept, as is the
+    /// OSC 8 hyperlink, which is not a rendition attribute. xterm also drops
+    /// its direct-colour flags, which turns a 24-bit colour into a palette
+    /// index; that is a side effect of how xterm stores colours and is not
+    /// copied.
+    fn reset_rendition_attributes(&mut self) {
+        use freminal_common::buffer_states::{
+            cursor::ReverseVideo,
+            fonts::{BlinkState, FontDecorationFlags, FontWeight},
+        };
+        let mut format = self.current_format.clone();
+        format.font_weight = FontWeight::Normal;
+        format.font_decorations = FontDecorationFlags::empty();
+        format.blink = BlinkState::None;
+        format.colors.reverse_video = ReverseVideo::Off;
+        self.set_format(format);
+    }
+
     /// Update format tag directly
     pub fn set_format(&mut self, format: FormatTag) {
         self.current_format = format.clone();
@@ -2616,6 +2638,7 @@ impl TerminalHandler {
             }
             TerminalOutput::ScreenAlignmentTest => {
                 self.buffer.screen_alignment_test();
+                self.reset_rendition_attributes();
             }
             TerminalOutput::CharsetDefault | TerminalOutput::CharsetUTF8 => {
                 tracing::debug!(

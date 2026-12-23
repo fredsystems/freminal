@@ -3,16 +3,37 @@ mnemonic = "DECALN"
 name = "Screen Alignment Test"
 syntax = "ESC # 8"
 status = "done"
-summary = "Fills the screen with the letter E and resets the cursor and scroll region, for a screen-alignment test."
+summary = "Fills the screen with the letter E and resets the cursor, margins, line sizes, origin mode and text attributes, for a screen-alignment test."
 description = '''
+Moves the cursor to the top left of the screen and fills every cell with `E`. The top and bottom
+margins and the left and right margins go back to the edges of the screen (left and right margin
+mode itself stays as it is), every line on the screen becomes single width, single height, and
+origin mode is turned off.
+
 Clears a pending wrap: the next printed character is written where the cursor is, with no wrap
 first.
+
+Text attributes are reset: bold, faint, italic, every underline style, blink, reverse video and
+strikethrough are cleared, so text printed afterwards has none of them. The foreground, background
+and underline colours, and an open hyperlink, are kept. Lines in the scrollback and on the other
+screen are not touched.
 '''
 internal_notes = '''
 `standard.rs:212` dispatches to `TerminalOutput::ScreenAlignmentTest`;
 `terminal_handler/mod.rs:2117` calls `Buffer::screen_alignment_test`.
 
-xterm `CASE_DECALN` (`charproc.c`) homes the cursor with `CursorSet`, which calls `ResetWrap`.
+xterm `CASE_DECALN` (`charproc.c`) homes the cursor with `CursorSet`, which calls `ResetWrap`. It
+also clears `ORIGIN`, calls `resetRendition`, `resetMargins` (top/bottom and left/right) and
+`xterm_ResetDouble`. The VT510 page: "DECALN sets the margins to the extremes of the page, and
+moves the cursor to the home position."
+
+`Buffer::screen_alignment_test` does the screen resets (`reset_line_sizes`, margins, origin mode
+without the homing of `set_decom`); the handler arm resets the rendition because the current
+format lives there. The bottom row is reset too, which xterm's `row < max_row` loop does not do.
+
+Difference from xterm: `resetRendition` also clears xterm's direct-colour flags, which turns a
+24-bit colour into an index into the palette. That is a side effect of how xterm stores colours,
+so freminal keeps the colour as it was set.
 '''
 
 [[reference]]
