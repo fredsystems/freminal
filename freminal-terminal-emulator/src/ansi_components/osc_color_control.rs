@@ -28,7 +28,7 @@
 
 use freminal_common::buffer_states::osc::AnsiOscType;
 use freminal_common::buffer_states::osc_color_control::{
-    ColorControlItem, ColorControlKey, ColorControlOp,
+    ColorControlItem, ColorControlKey, ColorControlOp, PaletteKey,
 };
 use freminal_common::buffer_states::terminal_output::TerminalOutput;
 use freminal_common::colors::{ColorSpecError, DynamicColorSlot, parse_color_spec_ignoring_alpha};
@@ -77,22 +77,29 @@ fn fields_after_number(raw_params: &[u8]) -> impl Iterator<Item = &[u8]> {
 }
 
 /// Read a palette key: a non-empty run of ASCII digits with leading zeros
-/// ignored, at most [`MAX_PALETTE_KEY_DIGITS`] significant digits and a value
-/// of 0..=255.
-fn parse_palette_key(key: &[u8]) -> Option<u8> {
+/// kept only as a count (the reply echoes the key as written), at most
+/// [`MAX_PALETTE_KEY_DIGITS`] significant digits and a value of 0..=255.
+fn parse_palette_key(key: &[u8]) -> Option<PaletteKey> {
     if key.is_empty() || !key.iter().all(u8::is_ascii_digit) {
         return None;
     }
     let first_significant = key.iter().position(|b| *b != b'0');
     let Some(start) = first_significant else {
-        // Every digit is zero.
-        return Some(0);
+        // Every digit is zero: the last one is the digit, the rest are padding.
+        return Some(PaletteKey {
+            index: 0,
+            leading_zeros: key.len() - 1,
+        });
     };
     let significant = key.get(start..)?;
     if significant.len() > MAX_PALETTE_KEY_DIGITS {
         return None;
     }
-    std::str::from_utf8(significant).ok()?.parse::<u8>().ok()
+    let index = std::str::from_utf8(significant).ok()?.parse::<u8>().ok()?;
+    Some(PaletteKey {
+        index,
+        leading_zeros: start,
+    })
 }
 
 /// Read a key: a colour name freminal supports, or a palette index. `None`
@@ -187,7 +194,7 @@ mod tests {
     use super::MAX_COLOR_CONTROL_FIELDS;
     use freminal_common::buffer_states::osc::AnsiOscType;
     use freminal_common::buffer_states::osc_color_control::{
-        ColorControlItem, ColorControlKey, ColorControlOp,
+        ColorControlItem, ColorControlKey, ColorControlOp, PaletteKey,
     };
     use freminal_common::buffer_states::terminal_output::TerminalOutput;
     use freminal_common::colors::DynamicColorSlot;
@@ -216,7 +223,18 @@ mod tests {
     }
 
     fn palette(index: u8, op: ColorControlOp) -> ColorControlItem {
-        known(ColorControlKey::Palette(index), op)
+        known(ColorControlKey::Palette(PaletteKey::plain(index)), op)
+    }
+
+    /// A palette key written with `leading_zeros` zeros before its digits.
+    fn padded(index: u8, leading_zeros: usize, op: ColorControlOp) -> ColorControlItem {
+        known(
+            ColorControlKey::Palette(PaletteKey {
+                index,
+                leading_zeros,
+            }),
+            op,
+        )
     }
 
     fn unknown(key: &[u8]) -> ColorControlItem {
@@ -280,15 +298,37 @@ mod tests {
     #[test]
     fn palette_keys() {
         assert_eq!(
-            feed_osc(b"21;0=?;255=?;007=?;000=?;00255=?\x07"),
+            feed_osc(b"21;0=?;255=?;007=?;000=?;00255=?;00=?;7=?\x07"),
             items(vec![
                 palette(0, Query),
                 palette(255, Query),
+                padded(7, 2, Query),
+                padded(0, 2, Query),
+                padded(255, 2, Query),
+                padded(0, 1, Query),
                 palette(7, Query),
-                palette(0, Query),
-                palette(255, Query),
             ])
         );
+    }
+
+    #[test]
+    fn a_palette_key_keeps_its_leading_zero_count() {
+        let key = |text: &[u8]| {
+            feed_osc(&[b"21;", text, b"=?\x07"].concat())
+                .into_iter()
+                .find_map(|output| match output {
+                    TerminalOutput::OscResponse(AnsiOscType::ColorControl(items)) => {
+                        items.into_iter().next()
+                    }
+                    _ => None,
+                })
+        };
+        assert_eq!(key(b"0"), Some(palette(0, Query)));
+        assert_eq!(key(b"00"), Some(padded(0, 1, Query)));
+        assert_eq!(key(b"000"), Some(padded(0, 2, Query)));
+        assert_eq!(key(b"0010"), Some(padded(10, 2, Query)));
+        let many = [b"0".repeat(5000), b"9".to_vec()].concat();
+        assert_eq!(key(&many), Some(padded(9, 5000, Query)));
     }
 
     #[test]

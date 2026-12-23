@@ -57,7 +57,8 @@ use freminal_common::buffer_states::modes::decscnm::ScreenInversion;
 use freminal_common::buffer_states::row_number::RowNumber;
 use freminal_common::buffer_states::tchar::TChar;
 use freminal_common::colors::{
-    ColorPalette, ColorSetting, DynamicColorOverrides, ResolvedColors, TerminalColor,
+    CellRelativeColor, ColorPalette, ColorSetting, DynamicColorOverrides, ResolvedColors,
+    TerminalColor,
 };
 use freminal_common::config::Config;
 use freminal_common::cursor::CursorVisualStyle;
@@ -2073,6 +2074,50 @@ fn bench_bg_instances_indexed(c: &mut Criterion) {
                 });
             },
         );
+
+        // The whole grid selected with a cell-relative (dynamic) selection
+        // background, over the coloured cells: every selected cell resolves
+        // its selection colour from the cell it covers.
+        let dynamic_selection_colors = ResolvedColors {
+            selection_background: CellRelativeColor::CellForeground,
+            ..mocha_colors()
+        };
+        group.bench_function(
+            BenchmarkId::new(
+                "build_bg_instances_dynamic_selection",
+                format!("{width}x{height}"),
+            ),
+            |b| {
+                let mut instances = Vec::new();
+                let mut deco = Vec::new();
+                b.iter(|| {
+                    let _cursor_range = build_background_instances(
+                        &BackgroundFrame {
+                            shaped_lines: &lines,
+                            cell_width,
+                            cell_height,
+                            ascent,
+                            underline_offset,
+                            strikeout_offset,
+                            stroke_size,
+                            cursor: &cursor,
+                            selection: Some((0, 0, width - 1, height - 1)),
+                            selection_shape: SelectionShape::Linear,
+                            selected_blocks: &[],
+                            match_highlights: &[],
+                            command_block_hover_rows: None,
+                            term_width_cols: 0,
+                            colors: &dynamic_selection_colors,
+                            screen_inversion: ScreenInversion::Normal,
+                        },
+                        &mut instances,
+                        &mut deco,
+                    );
+                    std::hint::black_box(instances.len());
+                    std::hint::black_box(deco.len());
+                });
+            },
+        );
     }
 
     group.finish();
@@ -2107,6 +2152,45 @@ fn bench_fg_instances_indexed(c: &mut Criterion) {
                             cell_height,
                             ascent,
                             &opts,
+                            &colors,
+                            &mut instances,
+                        );
+                        std::hint::black_box(instances.len());
+                    },
+                    BatchSize::SmallInput,
+                );
+            },
+        );
+
+        // The main cursor's text override (OSC 21 `cursor_text`): one
+        // recoloured cell, over the coloured cells.
+        let cursor_text =
+            ExtraCursorTextOverrides::default().with_run_unless_covered(ExtraCursorTextRun {
+                row: 0,
+                left: 0,
+                right: 0,
+                color: ExtraCursorTextColor::Color([0.1, 0.2, 0.3, 1.0]),
+            });
+        let with_cursor_text = FgRenderOptions {
+            extra_text: Some(&cursor_text),
+            ..FgRenderOptions::all_visible(None)
+        };
+        group.bench_function(
+            BenchmarkId::new(
+                "build_fg_instances_cursor_text",
+                format!("{width}x{height}"),
+            ),
+            |b| {
+                b.iter_batched(
+                    || (GlyphAtlas::default(), Vec::new()),
+                    |(mut atlas, mut instances)| {
+                        build_foreground_instances(
+                            &lines,
+                            &mut atlas,
+                            &fm,
+                            cell_height,
+                            ascent,
+                            &with_cursor_text,
                             &colors,
                             &mut instances,
                         );

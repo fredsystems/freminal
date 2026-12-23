@@ -1448,11 +1448,11 @@ mod tests {
     #[test]
     fn display_ansi_osc_colour_control_shows_counts_not_keys() {
         use crate::buffer_states::osc_color_control::{
-            ColorControlItem, ColorControlKey, ColorControlOp,
+            ColorControlItem, ColorControlKey, ColorControlOp, PaletteKey,
         };
         let osc = AnsiOscType::ColorControl(vec![
             ColorControlItem::Known {
-                key: ColorControlKey::Palette(1),
+                key: ColorControlKey::Palette(PaletteKey::plain(1)),
                 op: ColorControlOp::Query,
             },
             ColorControlItem::Unknown(Box::from(&b"SECRETKEY"[..])),

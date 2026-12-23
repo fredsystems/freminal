@@ -11,6 +11,38 @@
 
 use crate::colors::DynamicColorSlot;
 
+/// A palette entry as an `OSC 21` item named it.
+///
+/// The decimal key may carry leading zeros (`007` names entry 7). The reply
+/// echoes a key exactly as it was received, so the zeros are kept.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PaletteKey {
+    /// The palette entry.
+    pub index: u8,
+    /// How many `0` characters came before the significant digits. An all-zero
+    /// key counts its last digit as the significant one: `0` has none, `000`
+    /// has two. The key text is [`Self::leading_zeros`] zeros, then the
+    /// decimal `index`.
+    pub leading_zeros: usize,
+}
+
+impl PaletteKey {
+    /// A key written without leading zeros.
+    #[must_use]
+    pub const fn plain(index: u8) -> Self {
+        Self {
+            index,
+            leading_zeros: 0,
+        }
+    }
+
+    /// The key as the sender wrote it.
+    #[must_use]
+    pub fn text(self) -> String {
+        format!("{}{}", "0".repeat(self.leading_zeros), self.index)
+    }
+}
+
 /// The colour an `OSC 21` item names.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ColorControlKey {
@@ -19,7 +51,7 @@ pub enum ColorControlKey {
     /// `visual_bell`.
     Slot(DynamicColorSlot),
     /// An entry of the 256-colour palette, named by its decimal index.
-    Palette(u8),
+    Palette(PaletteKey),
 }
 
 /// What an `OSC 21` item asks for.
@@ -59,14 +91,14 @@ mod tests {
     #[test]
     fn items_compare_by_content() {
         let a = ColorControlItem::Known {
-            key: ColorControlKey::Palette(3),
+            key: ColorControlKey::Palette(PaletteKey::plain(3)),
             op: ColorControlOp::Set((1, 2, 3)),
         };
         assert_eq!(a, a.clone());
         assert_ne!(
             a,
             ColorControlItem::Known {
-                key: ColorControlKey::Palette(3),
+                key: ColorControlKey::Palette(PaletteKey::plain(3)),
                 op: ColorControlOp::Reset,
             }
         );
@@ -74,5 +106,29 @@ mod tests {
             ColorControlItem::Unknown(Box::from(&b"abc"[..])),
             ColorControlItem::Unknown(Box::from(&b"abc"[..]))
         );
+    }
+
+    #[test]
+    fn a_palette_key_with_different_leading_zeros_is_a_different_key() {
+        let plain = PaletteKey::plain(7);
+        let padded = PaletteKey {
+            index: 7,
+            leading_zeros: 2,
+        };
+        assert_ne!(plain, padded);
+        assert_eq!(plain.index, padded.index);
+    }
+
+    #[test]
+    fn the_key_text_is_the_leading_zeros_then_the_decimal_index() {
+        let key = |index, leading_zeros| PaletteKey {
+            index,
+            leading_zeros,
+        };
+        assert_eq!(key(0, 0).text(), "0");
+        assert_eq!(key(0, 2).text(), "000");
+        assert_eq!(key(7, 2).text(), "007");
+        assert_eq!(key(255, 2).text(), "00255");
+        assert_eq!(PaletteKey::plain(42).text(), "42");
     }
 }

@@ -36,14 +36,20 @@
 //! says what to use then: the default foreground for 250 and 252, the default
 //! background for 251 and 253 (the pane's resolved ones, OSC 10 and 11
 //! included). Otherwise each is the setting's explicit colour, or, unset, the
-//! theme's:
+//! theme's cursor colour for 252 and the default background for 253:
 //!
 //! | Index | Explicit colour           | Cell-relative setting | Unset              |
 //! | ----- | ------------------------- | --------------------- | ------------------ |
 //! | 250   | selection background      | default foreground    | (never unset)      |
 //! | 251   | selection foreground      | default background    | (never unset)      |
 //! | 252   | cursor (OSC 12, 21)       | default foreground    | the theme's cursor |
-//! | 253   | cursor text (OSC 21)      | default background    | theme cursor text  |
+//! | 253   | cursor text (OSC 21)      | default background    | default background |
+//!
+//! Index 253 is the default background whether the cursor text setting is
+//! unset or dynamic. This is deliberate: an unset cursor text is not a single
+//! colour (`OSC 21 cursor_text=?` answers empty), the cell-relative reading is
+//! the default background, and an image has no cell, so the two settings
+//! resolve alike. The theme's own cursor text colour is not used.
 //!
 //! The selection settings are never unset: an unset one is already resolved to
 //! the theme's colour in [`ResolvedColors`].
@@ -86,18 +92,19 @@ pub struct CursorImageColors {
     /// Index 252: the cursor's explicit colour, the default foreground when
     /// it is dynamic, else the theme's cursor colour.
     pub cursor: (u8, u8, u8),
-    /// Index 253: the cursor text's explicit colour, the default background
-    /// when it is dynamic, else the theme's cursor text colour.
+    /// Index 253: the cursor text's explicit colour, else the default
+    /// background (unset and dynamic alike).
     pub cursor_text: (u8, u8, u8),
 }
 
 impl CursorImageColors {
     /// The cursor colours a pane draws indexed images with.
     ///
-    /// An explicit colour is used as is and an unset one is `theme`'s; a
+    /// An explicit colour is used as is. An unset cursor is `theme`'s. A
     /// dynamic one (the cell's own colour, which an image has no cell for)
     /// is the default foreground for the cursor and the default background for
-    /// the cursor text, as `resolved` has them.
+    /// the cursor text, as `resolved` has them. An unset cursor text is the
+    /// default background too, exactly as a dynamic one is.
     #[must_use]
     pub const fn of(theme: &ThemePalette, resolved: &ResolvedColors, colors: CursorColors) -> Self {
         Self {
@@ -108,8 +115,7 @@ impl CursorImageColors {
             },
             cursor_text: match colors.text {
                 ColorSetting::Fixed(rgb) => rgb,
-                ColorSetting::Default => theme.cursor_text,
-                ColorSetting::Dynamic => resolved.background,
+                ColorSetting::Default | ColorSetting::Dynamic => resolved.background,
             },
         }
     }
@@ -423,20 +429,52 @@ mod tests {
 
         let themed = of(CursorColors::default());
         assert_eq!(themed.rgb(252), theme.cursor);
-        assert_eq!(themed.rgb(253), theme.cursor_text);
+        assert_eq!(themed.rgb(253), resolved.background);
 
         let overridden = of(fixed_cursor((11, 22, 33)));
         assert_eq!(overridden.rgb(252), (11, 22, 33), "OSC 12 wins for 252");
         assert_eq!(
             overridden.rgb(253),
-            theme.cursor_text,
+            resolved.background,
             "the override does not touch the cursor text colour"
         );
     }
 
+    /// Under the default cursor text, index 253 is the resolved default
+    /// background (as for a dynamic setting), and follows an OSC 11 override.
+    /// The matching `OSC 21 cursor_text=?` reply is empty under the default;
+    /// the emulator's own tests pin that.
+    #[test]
+    fn index_253_under_the_default_cursor_text_is_the_resolved_background() {
+        let theme = &CATPPUCCIN_MOCHA;
+        let mut resolved = marker_colors();
+        let default = CursorColors::default();
+        assert_eq!(default.text, ColorSetting::Default);
+        let rgb_253 = |resolved: &ResolvedColors| {
+            let colors = CursorImageColors::of(theme, resolved, default);
+            ImagePaletteColors::new(resolved, colors).rgb(253)
+        };
+        assert_eq!(rgb_253(&resolved), resolved.background);
+        assert_ne!(rgb_253(&resolved), theme.cursor_text);
+
+        resolved.background = (9, 9, 9);
+        assert_eq!(rgb_253(&resolved), (9, 9, 9), "follows an OSC 11 override");
+
+        let dynamic = CursorImageColors::of(
+            theme,
+            &resolved,
+            CursorColors {
+                cursor: ColorSetting::Default,
+                text: ColorSetting::Dynamic,
+            },
+        );
+        assert_eq!(dynamic.cursor_text, rgb_253(&resolved));
+    }
+
     /// Every setting of the cursor and its text: an explicit colour is used,
-    /// unset is the theme's, and a cell-relative one is the default
-    /// foreground (252) or background (253), OSC 10 and 11 included.
+    /// an unset cursor is the theme's, an unset cursor text is the default
+    /// background, and a cell-relative one is the default foreground (252) or
+    /// background (253), OSC 10 and 11 included.
     #[test]
     fn indices_252_and_253_follow_every_setting() {
         let theme = &CATPPUCCIN_MOCHA;
@@ -449,7 +487,7 @@ mod tests {
 
         let image = at(ColorSetting::Default, ColorSetting::Default);
         assert_eq!(image.rgb(252), theme.cursor);
-        assert_eq!(image.rgb(253), theme.cursor_text);
+        assert_eq!(image.rgb(253), resolved.background);
 
         let image = at(fixed, fixed);
         assert_eq!(image.rgb(252), (7, 8, 9));
@@ -500,7 +538,7 @@ mod tests {
             CursorImageColors::of(theme, &resolved, CursorColors::default()),
             CursorImageColors {
                 cursor: theme.cursor,
-                cursor_text: theme.cursor_text,
+                cursor_text: resolved.background,
             }
         );
         assert_eq!(

@@ -43,7 +43,6 @@ use super::password_lock;
 use super::{
     super::{
         atlas::GlyphAtlas,
-        colors::cursor_f,
         font_manager::FontManager,
         frame_drain::WindowFocus,
         ligature_shaping::LigatureShaping,
@@ -70,15 +69,14 @@ use super::{
     cursor_blink::{ActivationBlinkReset, CursorStateInputs, frame_cursor_state},
     frame_dirty::{
         BackgroundImagePresence, BackgroundImageStyle, CommandBlockOverlayStyle, CursorFrame,
-        CursorFrameInputs, CursorQuadRect, CursorTextInputs, CursorTextRecolour, DrawnCursor,
-        FrameDirtyContext, FrameDirtyGeometry, FrameDirtyObservations, VertexRebuild,
-        cursor_text_change, cursor_text_damage_rows, effective_cursor_blink_phase,
-        evaluate_frame_dirty_state,
+        CursorFrameInputs, CursorQuadRect, CursorTextRecolour, DrawnCursor, FrameDirtyContext,
+        FrameDirtyGeometry, FrameDirtyObservations, VertexRebuild, cursor_text_damage_rows,
+        effective_cursor_blink_phase, evaluate_frame_dirty_state,
         extra_cursors::{
             DrawnExtras, ExtraCursorBaseline, ExtraCursorFrame, ExtraCursorFrameInputs, ExtraQuads,
             build_extra_cursor_frame, extra_cursor_quads, with_extra_cursor_damage,
         },
-        main_cursor_color, main_cursor_text_recolour,
+        main_cursor_color,
     },
     input::{
         InputCarryState, PaneFocus, WriteInputParams, scroll_overlay_passthrough,
@@ -4315,16 +4313,6 @@ impl FreminalTerminalWidget {
                 main_color: cursor_color,
                 blink_on: effective_blink,
             });
-            // The text under the main cursor, recoloured by `cursor_text`
-            // while the cursor is a solid block: the same seam as the
-            // extras' text, with a baseline of its own.
-            let cursor_text_now = main_cursor_text_recolour(&CursorTextInputs {
-                snap,
-                layout: &layout,
-                appearance: &cursor_appearance,
-                blink: effective_blink,
-                block: snapshot_cursor_block(snap),
-            });
             let dirty = evaluate_frame_dirty_state(
                 &FrameDirtyContext {
                     snap,
@@ -4348,12 +4336,16 @@ impl FreminalTerminalWidget {
                     appearance: cursor_appearance.clone(),
                     extra_follow_appearance: extra_appearances.follow_main().clone(),
                     extra_text: cache.previous_extra_cursors.text_change(&extra_frame.text),
-                    cursor_text: cursor_text_change(cache.previous_cursor_text, cursor_text_now),
                     focus: cursor_focus_now,
                     trail_enabled: self.toggles.cursor_trail,
                     trail_duration: self.cursor_trail_duration,
                 },
             );
+            // The text under the main cursor, recoloured by `cursor_text`
+            // while the cursor is a solid block settled on its cell: the same
+            // seam as the extras' text, with a baseline of its own. Decided in
+            // `evaluate_frame_dirty_state`, after the trail glide advanced.
+            let cursor_text_now = dirty.cursor_text;
             let current_selection = dirty.current_selection;
             let screen_selection = dirty.screen_selection;
             let search_epoch = dirty.search_epoch;
@@ -6009,7 +6001,7 @@ impl FreminalTerminalWidget {
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
                 pane_diagnostics::buffers_summary(
                     &rs,
-                    cursor_f(snap.theme, snap.cursor_colors.cursor),
+                    crate::gui::colors::cursor_f(snap.theme, snap.cursor_colors.cursor),
                 )
             };
             tracing::debug!(

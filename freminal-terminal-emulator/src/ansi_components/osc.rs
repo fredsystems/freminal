@@ -238,14 +238,15 @@ fn canonical_selector(number: &[u8]) -> Option<Vec<u8>> {
 /// transfers, images, and shell-integration marks that carry command lines.
 /// None of it may reach a log. Only the numbers listed here keep their body:
 /// their bodies are colour specifications and pointer-shape names, which are
-/// what a colour or pointer bug report needs. OSC 30001 and 30101 (the colour
-/// stack) have no body to leak. OSC 21 stays redacted: its keys are chosen by
-/// the sender and echoed back, so they are content.
+/// what a colour or pointer bug report needs. OSC 21 stays redacted: its keys
+/// are chosen by the sender and echoed back, so they are content. So do OSC
+/// 30001 and 30101 (the colour stack): the handler accepts and ignores a body
+/// after the number, so a body there is whatever the sender wrote.
 ///
 /// The policy is deny-by-default. An OSC that gains a handler is redacted until
 /// someone deliberately adds its number here.
 const fn is_structural_osc_number(number: u16) -> bool {
-    matches!(number, 4 | 10..=19 | 22 | 104 | 110..=119 | 30001 | 30101)
+    matches!(number, 4 | 10..=19 | 22 | 104 | 110..=119)
 }
 
 /// The name a redacted OSC goes by in the trace.
@@ -4675,14 +4676,15 @@ mod tests {
 
     #[test]
     fn only_structural_osc_numbers_keep_their_body_in_the_trace() {
-        let structural = [4_u16, 10, 11, 19, 22, 104, 110, 115, 119, 30001, 30101];
+        let structural = [4_u16, 10, 11, 19, 22, 104, 110, 115, 119];
         for number in structural {
             let body = format!("{number};x");
             assert_eq!(redaction_of(body.as_bytes()), None, "{body}");
         }
+        // The colour-stack numbers ignore a body, so one is content, not structure.
         let content = [
             0_u16, 1, 2, 3, 5, 7, 8, 9, 20, 21, 23, 52, 66, 99, 103, 105, 109, 120, 133, 777, 1337,
-            1338, 5113, 5522, 7501,
+            1338, 5113, 5522, 7501, 30001, 30101,
         ];
         for number in content {
             let body = format!("{number};x");

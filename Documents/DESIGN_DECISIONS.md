@@ -3961,8 +3961,8 @@ blend state is outside the GL facade's surface; it is decided with OSC 21's per-
 - Accepted forms: `#RGB` through `#RRRRGGGGBBBB`, `rgb:`, `rgbi:`, X11 names (the full `rgb.txt`,
   782 entries, MIT/X11, listed in `ATTRIBUTIONS.md`; lookup ASCII-lowercase, spaces significant),
   `oklch()` and `lab()`. `@alpha` is not parsed; a spec with `@` is rejected.
-- `#RGB` is nibble-doubled (`#3a7` is `0x33aa77`), matching kitty's code and Ghostty rather than
-  kitty's spec prose and XParseColor.
+- `#RGB` keeps its digits as the most significant bits (`#3a7` is `0x30a070`), following
+  XParseColor and kitty's spec prose.
 - `oklch()` and `lab()` follow CSS Color 4, not kitty, which differs in four ways: its
   achromatic shortcut feeds L straight into the sRGB transfer function; it treats `lab()` as D65
   (CSS: D50 with Bradford adaptation); its gamut mapping clips before testing, so never runs; and

@@ -1965,13 +1965,17 @@ again when those change (theme switch, OSC 4, 10, 11, 12, 17, 19, 21, a color-st
 | 250   | selection background (a dynamic one: the default foreground)                          |
 | 251   | selection foreground (a dynamic one: the default background)                          |
 | 252   | cursor colour (OSC 12 or 21 override, else the theme's; dynamic: default foreground)  |
-| 253   | cursor text colour (OSC 21 override, else the theme's; dynamic: default background)   |
+| 253   | cursor text colour (OSC 21 override, else the default background, as for dynamic)     |
 | 254   | ANSI blue, palette entry 4 (differs from kitty: it uses its hover-URL colour setting) |
 | 255   | default foreground (reserved)                                                         |
 
 A selection, cursor or cursor-text colour that OSC 21 made dynamic means "take it
 from the cell". An image has no cell, so the spec's fallback applies: the default
-foreground for 250 and 252, the default background for 251 and 253. A frame
+foreground for 250 and 252, the default background for 251 and 253. An unset cursor
+text colour is also the default background: unset it has no single colour (`OSC 21
+cursor_text=?` answers empty), the cell-relative reading is the default background, and
+an image has no cell, so unset and dynamic resolve alike (the theme's own cursor text
+colour is not used). A frame
 (`a=f`) cannot be added to an indexed image, nor indexed data to a direct-colour
 image, and `a=c` is refused on an indexed image; re-transmitting an id with the
 other kind of format replaces it normally.
@@ -3851,8 +3855,9 @@ A trailing `@alpha` on a color spec is accepted and discarded: it has meaning on
 | `visual_bell`                      | The color of the visual-bell flash            | The usual flash (same as the default)  |
 | `transparent_background_color1..7` | A color drawn at its own opacity              | Not supported: answered as unknown     |
 
-A palette key is a decimal of at most three digits. Any other key, including kitty's own
-`url_color`, the scrollbar colors and the tab-bar colors, is unknown.
+A palette key is a decimal of at most three significant digits, and may carry leading
+zeros (`007` is entry 7). Any other key, including kitty's own `url_color`, the scrollbar
+colors and the tab-bar colors, is unknown.
 
 ### Replies
 
@@ -3869,6 +3874,10 @@ so it precedes the reply to a following DA1. It is S8C1T-aware and never tmux-wr
 - **An unknown key** is answered `unknown=<base64>` of the raw key bytes, unpadded, one
   field per unknown request field, in order. The key is never echoed as typed.
 - **Palette entries and the other keys** answer the color freminal currently shows.
+- **A palette key is echoed exactly as received.** The reply repeats the leading zeros the
+  key had: `007=?` is answered `007=rgb:...`, `0=?` is answered `0=...` and `000=?` is
+  answered `000=...` (a key of only zeros counts its last digit as the digit). The echo is
+  bounded by the 16 KiB sequence cap.
 
 ### Limits
 
@@ -3902,9 +3911,13 @@ screens keeps its saved colors), ten entries deep.
   slot without moving the pointer, and does nothing if it was never filled. A pop keeps
   the stored entry, so a later indexed restore of that slot still finds it. Parameters
   follow the same rules as for a push.
-- **Report** (`CSI # R`): replies `CSI idx ; count # Q`, where `count` is the depth and
-  `idx` is `count - 1`, or 0 when the stack is empty. Parameters are ignored. The reply
-  uses the 7-bit or 8-bit CSI introducer as S8C1T says.
+- **Report** (`CSI # R`): replies `CSI ? used ; last # Q`, as xterm does. `used` is the
+  stack pointer, the 1-based slot of the top entry (0 when empty), so `CSI used # Q`
+  restores the top entry; `last` is the greatest pointer a push without a slot has
+  reached since the stack was last cleared, and a pop does not lower it. Parameters are
+  ignored. The reply uses the 7-bit or 8-bit CSI introducer as S8C1T says. ctlseqs
+  describes the reply as the current entry and the number of palettes stored, without the
+  `?`; the `?` form is what xterm sends.
 - **Restoring** goes through the same mutators as OSC 4 and OSC 10 to 19, so the screen
   repaints only if a color actually changed.
 - **Reset:** RIS clears the stack and every color setting. DECSTR resets the palette and keeps the dynamic settings and the stack.
@@ -3959,15 +3972,30 @@ screens keeps its saved colors), ten entries deep.
 
 ### Documented differences from xterm (color control)
 
-1. **XTREPORTCOLORS answers `CSI idx ; count # Q`**, as ctlseqs and kitty describe.
-   xterm's code sends `CSI ? used ; last # Q`, which its own text does not describe.
-2. **RIS clears the stack.** xterm keeps it. freminal clears it because RIS already
+1. **RIS clears the stack.** xterm keeps it. freminal clears it because RIS already
    resets every color override here, and a stack that survived would restore state from
    before the reset. kitty clears it too.
+2. **An indexed push or pop leaves the stack pointer alone.** ctlseqs says "without
+   pushing" and "without popping", and freminal follows it. xterm's code moves the pointer
+   on both (`s->used = value` in `xtermPushColors`, `s->used = actual` in
+   `xtermPopColors`), so `XTREPORTCOLORS` after an indexed operation reports a different
+   `used` than xterm would.
 
-Where freminal and xterm agree: each parameter of a push or pop applies in order; a
-parameter above 10 is ignored; an indexed push or pop stores or restores a slot without
-moving the stack pointer; and a pop keeps the stored entry.
+Where freminal and xterm agree: `XTREPORTCOLORS` answers `CSI ? used ; last # Q` with the
+same `used` and `last` for pushes and pops without a slot; each parameter of a push or
+pop applies in order; a parameter above 10 is ignored; and a pop keeps the stored entry.
+
+### Color value encoding
+
+`#RGB` and the other short forms treat the digits as the most significant bits, so `#3a7`
+is `30/a0/70`: the specification says a value of fewer than 16 bits is the most significant
+bits. A 6, 9 or 12 digit `#` form keeps the top byte of each channel. An `rgb:` channel of
+1, 3 or 4 hex digits is scaled to 8 bits with rounding, `round(v * 255 / (16^n - 1))` in
+integer arithmetic (`rgb:0ff/0/0` is `10/00/00`; `f` and `ff` are both full intensity); a
+2-digit channel is its own value. An `rgbi:` channel follows the floating-point grammar
+(optional sign, digits with an optional decimal point, optional exponent) and is clamped to
+0 to 1; `inf`, `nan`, hexadecimal floats and an empty channel are rejected. The colour name
+`debianred` is `215/7/81`. These apply to OSC 4 and OSC 10 to 19 as well.
 
 ### freminal current-state: color control — conformant except transparent colors (Task 144, v0.13.4)
 

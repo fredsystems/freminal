@@ -3,19 +3,29 @@ mnemonic = "XTREPORTCOLORS"
 name = "Report Colour Stack"
 syntax = "CSI # R"
 status = "done"
-summary = "Reports the current position on the colour stack and how many entries it holds."
+summary = "Reports the colour stack pointer and the deepest it has been pushed."
 description = '''
-Replies `CSI idx ; count # Q`, where `count` is the number of entries on the
-stack and `idx` is the index of the top entry (`count` minus one, or 0 when the
-stack is empty). This is the form xterm's documentation and kitty describe;
-xterm's own source sends a different layout, which freminal does not copy.
-Parameters are ignored.
+Replies `CSI ? used ; last # Q`. `used` is the stack pointer: the slot number of
+the entry on top of the stack (1 for the first push), or 0 when the stack is
+empty, so `CSI used # Q` restores the top entry. `last` is the greatest pointer
+a push without a slot number has reached since the stack was last cleared by a
+full reset (RIS); popping does not lower it. Both are at most 10. This is the
+reply xterm sends. xterm's documentation describes it as the current entry and
+the number of palettes stored, without the `?`; freminal follows xterm's code.
+Pushes and pops that name a slot leave both numbers alone. Parameters are
+ignored.
 '''
 internal_notes = '''
 Routed through the `Hash` arm of `dispatch_csi` into
 `ansi_components/csi_commands/xtcolors.rs` (`TerminalOutput::ReportColorStack`)
 and answered by `terminal_handler/color_stack.rs` through `write_csi_response`,
 so the reply follows S8C1T and keeps stream order before a following DA1.
+`used` and `last` are xterm's `used` and `last` (`xtermReportColors`,
+`xtermPushColors` in xterm's `misc.c`): `last` is raised only by a push without
+a slot. Known divergence: xterm's code moves the pointer on an indexed push
+(`s->used = value`) and an indexed pop (`s->used = actual`); freminal follows
+the documentation ("without pushing", "without popping") and leaves it, so after
+an indexed operation the reported `used` differs from xterm's.
 '''
 
 [[reference]]

@@ -7,8 +7,9 @@ summary = "Restores the colours saved on top of the colour stack, or from a numb
 description = '''
 With no parameter or 0 it pops the top of the colour stack and restores the
 palette and dynamic colour overrides saved there; a pop on an empty stack does
-nothing. With a parameter from 1 to 10 it restores that slot without moving the
-stack pointer, and does nothing if the slot was never filled. Several
+nothing. With a parameter from 1 to 10 it restores that slot without popping:
+the stack pointer does not move, and nothing happens if the slot was never
+filled. Several
 parameters are applied one after another, an empty parameter counts as 0, a
 parameter over 10 is ignored, and at most 16 parameters are examined. A
 parameter that is not a plain number makes the whole sequence ignored.
@@ -20,7 +21,10 @@ Routed through the `Hash` arm of `dispatch_csi` into
 `ansi_components/csi_commands/xtcolors.rs` (`TerminalOutput::PopColors`) and
 handled in `terminal_handler/color_stack.rs`. The restore goes through
 `ColorState`'s mutators with effective-change invalidation, so a pop that
-changes nothing keeps the same resolved `Arc`.
+changes nothing keeps the same resolved `Arc`. Known divergence from xterm's
+code: `xtermPopColors` sets the stack pointer to the slot on an indexed pop
+(`s->used = actual`). freminal follows xterm's documentation ("without
+popping") and leaves the pointer alone.
 '''
 
 [[reference]]

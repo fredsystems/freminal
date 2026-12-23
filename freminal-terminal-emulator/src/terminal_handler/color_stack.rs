@@ -24,6 +24,12 @@
 //! - A push or pop with a slot stores or restores that slot and leaves the
 //!   pointer alone; restoring an empty slot does nothing.
 //!
+//! The indexed forms follow xterm's control-sequence document ("without
+//! pushing", "without popping"). xterm's own code differs: it moves the
+//! pointer on an indexed push (`s->used = value`) and pop (`s->used =
+//! actual`) in `xtermPushColors` / `xtermPopColors`. freminal keeps the
+//! documented behaviour.
+//!
 //! See the `XTPUSHCOLORS`, `XTPOPCOLORS` and `XTREPORTCOLORS` entries of xterm's
 //! control-sequence document and
 //! <https://sw.kovidgoyal.net/kitty/color-stack/#saving-and-restoring-colors>.
@@ -53,12 +59,23 @@ pub(super) struct ColorStack {
     /// The stack pointer: the number of entries pushed and not yet popped,
     /// `0..=COLOR_STACK_DEPTH`. It is also the slot the next push stores at.
     depth: usize,
+    /// The greatest pointer a push without a slot has reached since the stack
+    /// was last cleared (xterm's `last`). Pops and indexed operations leave it
+    /// alone.
+    high_water: usize,
 }
 
 impl ColorStack {
     /// The number of entries pushed and not yet popped.
     pub(super) const fn depth(&self) -> usize {
         self.depth
+    }
+
+    /// The greatest pointer a push without a slot has reached since the last
+    /// [`Self::clear`]. Never below [`Self::depth`] while only such pushes
+    /// and pops have run.
+    pub(super) const fn high_water(&self) -> usize {
+        self.high_water
     }
 
     /// Empty every slot and move the pointer to the bottom.
@@ -77,6 +94,7 @@ impl ColorStack {
                 if let Some(slot) = self.slots.get_mut(self.depth) {
                     *slot = Some(entry());
                     self.depth += 1;
+                    self.high_water = self.high_water.max(self.depth);
                 }
             }
             ColorStackIndex::Slot(n) => {
@@ -119,16 +137,20 @@ impl TerminalHandler {
         }
     }
 
-    /// Answer `XTREPORTCOLORS` with `CSI idx ; count # Q`: `count` entries are
-    /// pushed and `idx` is the top of them, `count - 1` (0 when empty).
+    /// Answer `XTREPORTCOLORS` with `CSI ? used ; last # Q`, as xterm does
+    /// (`xtermReportColors` in xterm's `misc.c`).
     ///
-    /// This is the form xterm's control-sequence document and kitty describe.
-    /// xterm's own code sends `CSI ? used ; last # Q` instead (the pointer and
-    /// the highest pointer reached), which its document does not describe.
+    /// `used` is the stack pointer: the 1-based slot of the top entry, 0 when
+    /// empty, so `CSI used # Q` restores that entry. `last` is the greatest
+    /// pointer a push without a slot has reached since the stack was last
+    /// cleared; a pop does not lower it. xterm's control-sequence document
+    /// describes the reply as the current entry and the number of palettes
+    /// stored, without the `?`; xterm's code sends the `?` and these two
+    /// values, and freminal matches the code.
     pub(super) fn report_color_stack(&self) {
-        let count = self.color_stack.depth();
-        let top = count.saturating_sub(1);
-        self.write_csi_response(&format!("{top};{count}#Q"));
+        let used = self.color_stack.depth();
+        let last = self.color_stack.high_water();
+        self.write_csi_response(&format!("?{used};{last}#Q"));
     }
 }
 
@@ -225,12 +247,29 @@ mod tests {
     }
 
     #[test]
+    fn the_high_water_mark_rises_with_top_pushes_only() {
+        let mut stack = ColorStack::default();
+        assert_eq!(stack.high_water(), 0);
+        stack.push(slot(7), || entry(1));
+        assert_eq!(stack.high_water(), 0);
+        stack.push(ColorStackIndex::Top, || entry(2));
+        stack.push(ColorStackIndex::Top, || entry(3));
+        assert_eq!(stack.high_water(), 2);
+        let _ = stack.pop(ColorStackIndex::Top);
+        let _ = stack.pop(slot(1));
+        assert_eq!((stack.depth(), stack.high_water()), (1, 2));
+        stack.push(ColorStackIndex::Top, || entry(4));
+        assert_eq!((stack.depth(), stack.high_water()), (2, 2));
+    }
+
+    #[test]
     fn clear_empties_every_slot_and_the_pointer() {
         let mut stack = ColorStack::default();
         stack.push(ColorStackIndex::Top, || entry(1));
         stack.push(slot(5), || entry(2));
         stack.clear();
         assert_eq!(stack.depth(), 0);
+        assert_eq!(stack.high_water(), 0);
         assert_eq!(stack.pop(slot(1)).map(marker), None);
         assert_eq!(stack.pop(slot(5)).map(marker), None);
     }
@@ -310,15 +349,15 @@ mod tests {
     }
 
     #[test]
-    fn the_public_depth_accessor_tracks_pushes_and_stops_at_the_cap() {
+    fn the_depth_tracks_pushes_and_stops_at_the_cap() {
         let mut rig = Rig::new();
-        assert_eq!(rig.state.handler.color_stack_depth(), 0);
+        assert_eq!(rig.depth(), 0);
         for _ in 0..COLOR_STACK_DEPTH + 3 {
             rig.feed(PUSH);
         }
-        assert_eq!(rig.state.handler.color_stack_depth(), COLOR_STACK_DEPTH);
-        rig.feed(b"\x1b[#Q");
-        assert_eq!(rig.state.handler.color_stack_depth(), COLOR_STACK_DEPTH - 1);
+        assert_eq!(rig.depth(), COLOR_STACK_DEPTH);
+        rig.feed(POP);
+        assert_eq!(rig.depth(), COLOR_STACK_DEPTH - 1);
     }
 
     fn osc4(index: u8, r: u8, g: u8, b: u8) -> Vec<u8> {
@@ -417,17 +456,87 @@ mod tests {
     #[test]
     fn report_is_exact_in_seven_and_eight_bit_framing() {
         let mut rig = Rig::new();
-        assert_eq!(rig.report(), b"\x1b[0;0#Q");
+        assert_eq!(rig.report(), b"\x1b[?0;0#Q");
         rig.feed(PUSH);
         rig.feed(PUSH);
-        assert_eq!(rig.report(), b"\x1b[1;2#Q");
+        assert_eq!(rig.report(), b"\x1b[?2;2#Q");
 
         rig.feed(b"\x1b G");
-        assert_eq!(rig.report(), b"\x9b1;2#Q");
+        assert_eq!(rig.report(), b"\x9b?2;2#Q");
         rig.feed(b"\x1b F");
         rig.feed(POP);
         rig.feed(POP);
-        assert_eq!(rig.report(), b"\x1b[0;0#Q");
+        // The high-water mark is not lowered by pops.
+        assert_eq!(rig.report(), b"\x1b[?0;2#Q");
+    }
+
+    #[test]
+    fn the_reported_pointer_is_the_slot_that_restores_the_top_entry() {
+        let mut rig = Rig::new();
+        rig.feed(&osc4(1, 1, 1, 1));
+        rig.feed(PUSH);
+        rig.feed(&osc4(1, 2, 2, 2));
+        rig.feed(PUSH);
+        assert_eq!(rig.report(), b"\x1b[?2;2#Q");
+        rig.feed(&osc4(1, 9, 9, 9));
+        // `CSI 2 # Q`: the reported index names the second push.
+        rig.feed(b"\x1b[2#Q");
+        assert_eq!(rig.palette(1), (2, 2, 2));
+        // An indexed restore leaves the pointer where it was.
+        assert_eq!(rig.report(), b"\x1b[?2;2#Q");
+    }
+
+    #[test]
+    fn a_pop_lowers_the_pointer_but_not_the_high_water_mark() {
+        let mut rig = Rig::new();
+        rig.feed(PUSH);
+        rig.feed(PUSH);
+        rig.feed(POP);
+        assert_eq!(rig.report(), b"\x1b[?1;2#Q");
+        rig.feed(PUSH);
+        assert_eq!(rig.report(), b"\x1b[?2;2#Q");
+    }
+
+    #[test]
+    fn eleven_pushes_report_ten_and_ten() {
+        let mut rig = Rig::new();
+        for _ in 0..11 {
+            rig.feed(PUSH);
+        }
+        assert_eq!(rig.report(), b"\x1b[?10;10#Q");
+    }
+
+    #[test]
+    fn an_indexed_push_after_two_pushes_leaves_the_pointer_and_the_pop_restores_the_top() {
+        let mut rig = Rig::new();
+        rig.feed(&osc4(1, 1, 1, 1));
+        rig.feed(PUSH);
+        rig.feed(&osc4(1, 2, 2, 2));
+        rig.feed(PUSH);
+        assert_eq!(rig.depth(), 2);
+
+        rig.feed(&osc4(1, 3, 3, 3));
+        rig.feed(b"\x1b[5#P");
+        assert_eq!(rig.depth(), 2);
+        assert_eq!(rig.report(), b"\x1b[?2;2#Q");
+
+        rig.feed(&osc4(1, 9, 9, 9));
+        rig.feed(POP);
+        assert_eq!(rig.palette(1), (2, 2, 2));
+        assert_eq!(rig.depth(), 1);
+        assert_eq!(rig.report(), b"\x1b[?1;2#Q");
+    }
+
+    #[test]
+    fn an_indexed_pop_leaves_the_reported_depth_unchanged() {
+        let mut rig = Rig::new();
+        rig.feed(&osc4(1, 1, 1, 1));
+        rig.feed(PUSH);
+        rig.feed(PUSH);
+        rig.feed(&osc4(1, 9, 9, 9));
+        rig.feed(b"\x1b[1#Q");
+        assert_eq!(rig.palette(1), (1, 1, 1));
+        assert_eq!(rig.report(), b"\x1b[?2;2#Q");
     }
 
     #[test]
@@ -436,7 +545,7 @@ mod tests {
         rig.replies();
         rig.feed(b"\x1b[#R\x1b[c");
         let replies = rig.replies().concat();
-        assert!(replies.starts_with(b"\x1b[0;0#Q\x1b[?"), "{replies:?}");
+        assert!(replies.starts_with(b"\x1b[?0;0#Q\x1b[?"), "{replies:?}");
     }
 
     #[test]
@@ -468,7 +577,7 @@ mod tests {
         rig.feed(PUSH);
         rig.feed(b"\x1b[2#P");
         rig.feed(RIS);
-        assert_eq!(rig.report(), b"\x1b[0;0#Q");
+        assert_eq!(rig.report(), b"\x1b[?0;0#Q");
         rig.feed(&osc4(1, 9, 9, 9));
         rig.feed(POP);
         rig.feed(b"\x1b[2#Q");
@@ -481,7 +590,7 @@ mod tests {
         rig.feed(&osc10(1, 2, 3));
         rig.feed(PUSH);
         rig.feed(DECSTR);
-        assert_eq!(rig.report(), b"\x1b[0;1#Q");
+        assert_eq!(rig.report(), b"\x1b[?1;1#Q");
         rig.feed(POP);
         assert_eq!(rig.fg(), Some((1, 2, 3)));
     }

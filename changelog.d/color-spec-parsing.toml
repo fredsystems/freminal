@@ -1,0 +1,8 @@
+kind = "fixed"
+area = "terminal"
+summary = "Color values in OSC 4, 10 to 19 and 21 are now read the way the specification describes."
+details = """
+`#RGB` keeps its digits as the most significant bits, so `#3a7` is `30/a0/70` rather than `33/aa/77`.
+`rgb:` channels of three or four digits are scaled with rounding, `rgbi:` rejects `inf` and `nan`
+instead of clamping them, and the color name `debianred` is recognised.
+"""

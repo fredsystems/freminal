@@ -99,19 +99,20 @@
 //! check_color_control_reply`: printable ASCII only, and every field after
 //! `21` is `key=value` with a slot name, a plain decimal palette index or
 //! `unknown` as the key, and an empty value, an `rgb:rr/gg/bb` colour or
-//! (for `unknown`) a non-empty unpadded base64 string as the value. After
-//! every chunk the colour stack (XTPUSHCOLORS, OSC 30001) holds at most
-//! `COLOR_STACK_DEPTH` entries. The legacy path checks both too.
+//! (for `unknown`) a non-empty unpadded base64 string as the value, and the
+//! body is no longer than any sequence within the OSC 21 cap can draw. Every
+//! colour-stack report (`CSI ? used ; last # Q`, 7- or 8-bit) also passes
+//! `check_color_stack_report`: `used <= last <= COLOR_STACK_DEPTH`. Both
+//! oracles read the reply only. The legacy path checks them too.
 //!
 //! Invariants asserted: every reply passes `check_reply_bytes`, every OSC 21
-//! reply passes `check_color_control_reply`, the colour stack depth is at most
-//! `COLOR_STACK_DEPTH` after every chunk, every snapshot's command blocks pass
+//! reply passes `check_color_control_reply`, every colour-stack report passes
+//! `check_color_stack_report`, every snapshot's command blocks pass
 //! `check_command_blocks`, and the target does not panic, hang or run out of
 //! memory.
 
 #![no_main]
 
-use freminal_common::buffer_states::color_stack::COLOR_STACK_DEPTH;
 use freminal_common::config::KittyClipboardReadPolicy;
 use freminal_common::host_capabilities::{
     ClipboardMimeSupport, ClipboardRead, CommandEndModeReset, FileTransferPolicy, HostCapabilities,
@@ -120,7 +121,10 @@ use freminal_common::host_capabilities::{
     Osc99IconSupport, Osc99SoundNames, Osc99Support, Osc99UrgencySupport, PrimarySelection,
 };
 use freminal_common::pty_write::PtyWrite;
-use freminal_fuzz::color_control::{check_color_control_reply, is_color_control_reply};
+use freminal_fuzz::color_control::{
+    check_color_control_reply, check_color_stack_report, is_color_control_reply,
+    is_color_stack_report,
+};
 use freminal_fuzz::command_blocks::check_command_blocks;
 use freminal_fuzz::{
     check_reply_bytes, grid_size, legacy_grid_size, snapshot_spacing, split_chunks,
@@ -202,17 +206,15 @@ fn check_replies(writes: impl Iterator<Item = PtyWrite>) {
                     "OSC 21 reply violates its format: {reply:?}"
                 );
             }
+            if is_color_stack_report(&reply) {
+                assert_eq!(
+                    check_color_stack_report(&reply),
+                    Ok(()),
+                    "colour-stack report violates its format: {reply:?}"
+                );
+            }
         }
     }
-}
-
-/// Assert the colour stack never holds more entries than its depth cap.
-fn check_color_stack(emulator: &TerminalEmulator) {
-    let depth = emulator.internal.handler.color_stack_depth();
-    assert!(
-        depth <= COLOR_STACK_DEPTH,
-        "colour stack holds {depth} entries, cap {COLOR_STACK_DEPTH}"
-    );
 }
 
 /// Build a snapshot and assert the command-block invariants on it.
@@ -245,7 +247,6 @@ fn run_legacy(seed: u8, cols_byte: u8, rows_byte: u8, stream: &[u8]) {
         emulator.handle_incoming_data(chunk);
         emulator.internal.window_commands.clear();
         check_replies(write_rx.try_iter());
-        check_color_stack(&emulator);
         if index % 4 == 3 || index == last {
             snapshot_and_check(&mut emulator);
         }
@@ -301,7 +302,6 @@ fuzz_target!(|data: &[u8]| {
 
         emulator.internal.window_commands.clear();
         check_replies(write_rx.try_iter());
-        check_color_stack(&emulator);
 
         if index % IDLE_TICK_EVERY == IDLE_TICK_EVERY - 1 {
             // Compact first, compress second, as the PTY thread's idle tick does.

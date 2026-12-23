@@ -441,6 +441,44 @@ silent, kitty breaks ties for kitty's sequences and xterm's code for xterm's.
   pre-reset state. kitty clears it as well. This differs from xterm; it is reported to the
   orchestrator in Task 144's final report.
 
+- **R144.5 (orchestrator, 2026-12-22): keep the stale OSC 52 regression unchanged.** See
+  144.C5.
+- **R144.6 (orchestrator, 2026-12-22): XTREPORTCOLORS matches xterm exactly.** It is an xterm
+  CSI form, so xterm's code governs; kitty's code breaks ties only for kitty sequences. This
+  supersedes the activation decision `CSI idx ; count # Q` with `idx = count − 1`. No kitty spec
+  page documents a reply for this sequence: the colour-stack page names XTREPORTCOLORS only in
+  passing.
+  - `charproc.c:176`: `#define DEFAULT -1`.
+  - `charproc.c:6145-6155` (`CASE_XTERM_PUSH_COLORS`): with no parameter,
+    `xtermPushColors(xw, DEFAULT)`; otherwise `xtermPushColors(xw, GetParam(count))` for each
+    parameter in order. `charproc.c:6157-6167` does the same for `CASE_XTERM_POP_COLORS`.
+  - `charproc.c:6169-6172` (`CASE_XTERM_REPORT_COLORS`): calls `xtermReportColors(xw)`.
+  - `ptyx.h` `SavedColors`: `used` ("currently saved or restored") and `last` ("maximum number
+    of saved palettes"); `MAX_SAVED_SGR` is 10.
+  - `misc.c:8386-8412` (`xtermPushColors`): a push with `value < 0` stores at `used`, then
+    `used++` and `if (last < used) last = used`. `last` is raised only by a parameterless push.
+  - `misc.c:8449-8462` (`xtermReportColors`): replies `CSI ? used ; last # Q`. The `?` prefix
+    is `a_pintro = '?'`, and the final is `#Q`, the same form as XTPOPCOLORS (ctlseqs).
+  - **freminal:** `CSI ? depth ; high-water # Q`.
+    - `depth` is the stack pointer, xterm's `used`: the 1-based slot of the top entry.
+    - The high-water mark is the deepest the pointer has reached through parameterless pushes,
+      cleared with the stack.
+    - The reply is the same as xterm's for any sequence of parameterless pushes and pops.
+  - **Indexed forms (orchestrator, 2026-12-22): ctlseqs governs.** ctlseqs says explicitly that
+    a parameter stores or restores a slot "without pushing" / "without popping", so the
+    documented behaviour wins over the code, and the pointer does not move.
+    - xterm's code differs. `misc.c:8406` (`s->used = value`) moves the pointer on an indexed
+      push, and `misc.c:8437` (`s->used = actual`) on any pop.
+    - This is recorded as a known divergence from xterm, both here and in the
+      `csi-xtpushcolors` / `csi-xtpopcolors` / `csi-xtreportcolors` entries.
+    - **Tests:** an indexed push, then a parameterless pop, restores the entry under the existing
+      top. The report after an indexed operation shows the same depth.
+  - **Changelog:** none; the reply is new in this task.
+- **R144.7 (orchestrator, 2026-12-22): image palette index 253 follows the graphics spec.** At
+  the default `cursor_text`, index 253 is the resolved default background, as for dynamic. This
+  amends R144.2 for index 253 only. The `cursor_text=?` reply (empty, "taken from the cell") and
+  the image's 253 colour now agree.
+
 ### Execution model (Task 144)
 
 Strictly sequential, one implementer at a time, in `/home/fred/GitHub/freminal-144` on
@@ -761,6 +799,49 @@ gate on, so the instruction counts above are the evidence.
 - **What:** A spec-conformance review and an adversarial review by reviewer sub-agents. Each
   finding is fixed or recorded as a `144.C<n>` entry with a home.
 
+**Done (2026-12-22).** Neither review found anything blocking. Every finding is fixed in this
+subtask.
+
+- **Spec conformance:**
+  - **S1:** XTREPORTCOLORS is now `CSI ? used ; last # Q` (R144.6). Indexed push and pop keep
+    the stack pointer, as ctlseqs says.
+  - **S2:** `#RGB` digits are the most significant bits (`#3a7` is `30/a0/70`). This also
+    changes OSC 4 and OSC 10–19, and has its own changelog fragment. Re-pinned tests, all in
+    `freminal-common/src/colors/spec.rs`:
+    - `parse_color_spec_valid_formats_still_parse`: `#abc` aa/bb/cc → a0/b0/c0.
+    - `parse_color_spec_hash_three_digits_nibble_doubled`, renamed
+      `…_are_the_most_significant_bits`: `#3a7` 33/aa/77 → 30/a0/70.
+    - `parse_color_spec_hex_digits_are_case_insensitive`: `#aBc` aa/bb/cc → a0/b0/c0.
+    - `parse_color_spec_rgbi_clamps`: the `inf`/`-inf` cases moved to the rejection test (S6).
+  - **S2, fuzz:** no committed fuzz regression or golden file decodes a 3-digit `#RGB`. Two
+    seeds from this task contain one (`#fff`, `#abc`); they still parse and take the same path.
+  - **S3:** image palette index 253 at the default `cursor_text` is the default background
+    (R144.7), and agrees with the empty `cursor_text=?` reply.
+  - **S4:** the colour name `debianred` is added.
+  - **S5:** 1-, 3- and 4-digit `rgb:` channels are scaled with rounding.
+  - **S6:** `rgbi:` accepts only the spec's number grammar, so `inf` and `nan` are rejected.
+    Strict `@alpha` parsing is left to Task 225, which uses the alpha.
+  - **S7:** a palette key is echoed as sent (`007=?` → `007=…`) via `PaletteKey`.
+  - **S8:** the reference's XTREPORTCOLORS wording is corrected.
+- **Adversarial:**
+  - **A1:** OSC 30001/30101 are off the parser-trace allowlist, so a body after the number is
+    never logged.
+  - **A2:** tmux-passthrough tests cover the OSC 21 reply, the XTREPORTCOLORS reply and OSC 12
+    under DECSCNM.
+  - **A3:** the tautological stack-depth oracle is replaced by two reply oracles:
+    - a report has `used <= last <= 10`;
+    - an OSC 21 reply body is at most `MAX_OSC_COLOR_CONTROL_BYTES / 2 * 11`. The worst field
+      is a 1-byte unknown key: 2 input bytes produce 11 reply bytes.
+  - **A4:** while the cursor trail glides, no text is recoloured (`CursorGlide`). The decision
+    is made inside `evaluate_frame_dirty_state`, after the glide advances.
+  - **A5:** the ignored `foreground=`/`background=` items are logged once per sequence.
+  - **A6:** the string_caps kind-index comment is corrected.
+  - **A7:** the dead test parameter is removed.
+  - **A8:** bench cases `build_bg_instances_dynamic_selection` and
+    `build_fg_instances_cursor_text` are added.
+  - **A9:** the cursor's text-sizing block is looked up only when `cursor_text` is set.
+- **Task-lead review:** 144.C8.
+
 ### Cleanup entries (Task 144)
 
 - **144.C1 — the cursor cell after Task 194.**
@@ -858,6 +939,15 @@ gate on, so the instruction counts above are the evidence.
   - **Fix:** the entry is rewritten from the code, including the OSC 21 `visual_bell` tint.
   - **Verification:** `vt check`.
   - **Status:** fixed in 144.10.
+- **144.C8 — An import used only under `frame-profiling`.**
+  - **Found:** in the 144.12 review. 144.7 replaced the only default-build use of
+    `colors::cursor_f` in `widget.rs`. The import stayed, so a default-feature, non-test build
+    warned about an unused import. The all-features clippy and the tests hid it.
+  - **Fix:** the `frame-profiling` call site uses the full path, and the stress test that used
+    the glob import imports it itself.
+  - **Verification:** `cargo build -p freminal` with default features and with
+    `frame-profiling`: no warnings.
+  - **Status:** fixed in 144.12.
 
 ## Task 225 — Transparent Background Colours at Their Own Opacity (stub, v0.13.4)
 

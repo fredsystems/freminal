@@ -17,6 +17,9 @@ or one of `foreground`, `background`, `selection_background`,
   `background` and palette entries, which have no dynamic form.
 - `key=?` queries the color.
 
+A palette key may be written with leading zeros (`007` is entry 7); the reply
+repeats the key exactly as it was sent.
+
 A dynamic slot follows the screen: the selection colors draw selected text in
 reverse video, the cursor takes the color of the text under it, and the text
 under the cursor takes the color of the cell's background. A dynamic
@@ -46,7 +49,8 @@ saved by the color stack include the ones set here.
 internal_notes = '''
 Parsing: `ansi_components/osc_color_control.rs` (field split, key and value
 parse, `MAX_COLOR_CONTROL_FIELDS`), producing `AnsiOscType::ColorControl`
-(`freminal-common/src/buffer_states/osc_color_control.rs`); the 16 KiB cap is
+(`freminal-common/src/buffer_states/osc_color_control.rs`; a palette key keeps
+its count of leading zeros in `PaletteKey` so the reply can echo it); the 16 KiB cap is
 `OscLimit::ColorControl`. `transparent_background_colorN` parses as an unknown
 key until the opacity rendering exists. A palette key set to the empty value is
 dropped by the parser (kitty resets 0-15 and stores a null for 16-255). The
@@ -64,7 +68,9 @@ Rendering: `cursor_text` and the dynamic cursor are drawn in
 `CellRelativeColor` in `freminal-common/src/colors/cell_relative.rs`; the bell
 tint is `bell_overlay_color` in `freminal/src/gui/terminal/widget.rs`; image
 palette indices 250-253 follow the settings in
-`freminal/src/gui/renderer/image_palette.rs`.
+`freminal/src/gui/renderer/image_palette.rs`. Index 253 is the default
+background whether `cursor_text` is unset or dynamic: unset it has no single
+colour (`cursor_text=?` answers empty), and an image has no cell to read.
 
 Cursor-text recolour conditions are `main_cursor_text_recolour` in
 `freminal/src/gui/terminal/frame_dirty.rs`. A dynamic `visual_bell` is the same

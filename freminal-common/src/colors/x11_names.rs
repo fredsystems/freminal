@@ -21,7 +21,9 @@
 //! # Normalisation
 //!
 //! The table was transcribed by script from `rgb.txt` (782 entries, all
-//! retained). Every name is ASCII-lowercased and the table is sorted by key
+//! retained) and then gained `debianred`, which kitty's colour-name table
+//! defines and `rgb.txt` does not (783 entries). Every name is
+//! ASCII-lowercased and the table is sorted by key
 //! in byte order so [`lookup_x11_name`] can binary-search it. Spaces inside
 //! names are significant: `dark slate gray` and `darkslategray` are distinct
 //! entries, exactly as in `rgb.txt`. No two entries collapsed under
@@ -31,7 +33,7 @@
 ///
 /// A `static` rather than a `const`: a `const` array this large is copied
 /// into every use site (`clippy::large_const_arrays`).
-pub(super) static X11_COLOR_NAMES: [(&str, (u8, u8, u8)); 782] = [
+pub(super) static X11_COLOR_NAMES: [(&str, (u8, u8, u8)); 783] = [
     ("alice blue", (240, 248, 255)),
     ("aliceblue", (240, 248, 255)),
     ("antique white", (250, 235, 215)),
@@ -173,6 +175,7 @@ pub(super) static X11_COLOR_NAMES: [(&str, (u8, u8, u8)); 782] = [
     ("darkslategrey", (47, 79, 79)),
     ("darkturquoise", (0, 206, 209)),
     ("darkviolet", (148, 0, 211)),
+    ("debianred", (215, 7, 81)),
     ("deep pink", (255, 20, 147)),
     ("deep sky blue", (0, 191, 255)),
     ("deeppink", (255, 20, 147)),
@@ -845,7 +848,13 @@ mod tests {
 
     #[test]
     fn table_has_expected_entry_count() {
-        assert_eq!(X11_COLOR_NAMES.len(), 782);
+        assert_eq!(X11_COLOR_NAMES.len(), 783);
+    }
+
+    #[test]
+    fn debianred_is_a_name() {
+        assert_eq!(lookup_x11_name("debianred"), Some((215, 7, 81)));
+        assert_eq!(lookup_x11_name("DebianRed"), Some((215, 7, 81)));
     }
 
     #[test]

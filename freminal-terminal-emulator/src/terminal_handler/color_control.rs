@@ -44,13 +44,25 @@ const fn slot_name(slot: DynamicColorSlot) -> &'static str {
     }
 }
 
-/// The key text of a reply field: the canonical name, or the palette index in
-/// plain decimal.
+/// The key text of a reply field: the canonical name, or the palette key
+/// exactly as the sender wrote it (leading zeros included).
 fn key_text(key: ColorControlKey) -> String {
     match key {
         ColorControlKey::Slot(slot) => slot_name(slot).to_owned(),
-        ColorControlKey::Palette(index) => index.to_string(),
+        ColorControlKey::Palette(key) => key.text(),
     }
+}
+
+/// Whether `item` asks for a dynamic `foreground` or `background`, which has
+/// no dynamic form.
+const fn is_dynamic_default_colour(item: &ColorControlItem) -> bool {
+    matches!(
+        item,
+        ColorControlItem::Known {
+            key: ColorControlKey::Slot(DynamicColorSlot::Foreground | DynamicColorSlot::Background),
+            op: ColorControlOp::Dynamic,
+        }
+    )
 }
 
 impl TerminalHandler {
@@ -59,13 +71,23 @@ impl TerminalHandler {
     /// - `key=<colour>` sets the colour; `key` alone restores its default.
     /// - `key=` (empty) makes a slot dynamic. `foreground` and `background`
     ///   have no dynamic form, so the field is ignored there, as it is for a
-    ///   palette entry.
+    ///   palette entry; one debug line per sequence counts the ignored ones.
     /// - `key=?` adds `key=<rgb:rr/gg/bb>` to the reply. A slot with no single
     ///   colour to report (dynamic, or `cursor_text` and `visual_bell` at
-    ///   their defaults) adds `key=` with nothing after it.
+    ///   their defaults) adds `key=` with nothing after it. A palette key is
+    ///   echoed as the sender wrote it, so `007=?` is answered `007=...`.
     /// - An unrecognised key adds `unknown=<base64 of the key>`; the key is
     ///   never echoed raw.
     pub(super) fn handle_osc_color_control(&mut self, items: &[ColorControlItem]) {
+        let ignored = items
+            .iter()
+            .filter(|item| is_dynamic_default_colour(item))
+            .count();
+        if ignored > 0 {
+            tracing::debug!(
+                "OSC 21: {ignored} dynamic foreground/background field(s) not applicable, ignored"
+            );
+        }
         let mut fields: Vec<String> = Vec::new();
         for item in items {
             match item {
@@ -93,26 +115,26 @@ impl TerminalHandler {
             (ColorControlKey::Slot(slot), ColorControlOp::Set(rgb)) => {
                 self.color_state.set_setting(slot, ColorSetting::Fixed(rgb));
             }
+            // A dynamic foreground or background is counted and logged once
+            // per sequence by the caller; the parser drops a dynamic palette
+            // entry. Nothing to do for either.
             (
-                ColorControlKey::Slot(DynamicColorSlot::Foreground | DynamicColorSlot::Background),
+                ColorControlKey::Slot(DynamicColorSlot::Foreground | DynamicColorSlot::Background)
+                | ColorControlKey::Palette(_),
                 ColorControlOp::Dynamic,
-            ) => {
-                tracing::debug!("OSC 21: a dynamic default colour is not applicable, ignored");
-            }
+            ) => {}
             (ColorControlKey::Slot(slot), ColorControlOp::Dynamic) => {
                 self.color_state.set_setting(slot, ColorSetting::Dynamic);
             }
             (ColorControlKey::Slot(slot), ColorControlOp::Reset) => {
                 self.color_state.reset_dynamic(slot);
             }
-            (ColorControlKey::Palette(index), ColorControlOp::Set(rgb)) => {
-                self.color_state.set_palette(index, rgb);
+            (ColorControlKey::Palette(key), ColorControlOp::Set(rgb)) => {
+                self.color_state.set_palette(key.index, rgb);
             }
-            (ColorControlKey::Palette(index), ColorControlOp::Reset) => {
-                self.color_state.reset_palette(index);
+            (ColorControlKey::Palette(key), ColorControlOp::Reset) => {
+                self.color_state.reset_palette(key.index);
             }
-            // The parser drops a dynamic palette entry; nothing to do if one arrives.
-            (ColorControlKey::Palette(_), ColorControlOp::Dynamic) => {}
             (key, ColorControlOp::Query) => {
                 let value = self
                     .color_control_value(key)
@@ -126,7 +148,7 @@ impl TerminalHandler {
     /// colour: a dynamic slot, or `cursor_text` / `visual_bell` at their defaults.
     fn color_control_value(&self, key: ColorControlKey) -> Option<(u8, u8, u8)> {
         match key {
-            ColorControlKey::Palette(index) => Some(self.color_state.palette_rgb(index)),
+            ColorControlKey::Palette(key) => Some(self.color_state.palette_rgb(key.index)),
             ColorControlKey::Slot(slot) => self.color_state.effective_dynamic(slot),
         }
     }
@@ -373,17 +395,91 @@ mod tests {
     // ------------------------------------------------------------------
 
     #[test]
-    fn palette_set_query_and_reset_echo_the_index_in_plain_decimal() {
+    fn palette_set_query_and_reset_echo_the_key_as_received() {
         let (mut handler, rx) = handler_with_rx();
         feed(&mut handler, b"\x1b]21;1=red;1=?;001=?\x1b\\");
         assert_eq!(
             replies(&rx),
-            vec![reply("21;1=rgb:ff/00/00;1=rgb:ff/00/00")]
+            vec![reply("21;1=rgb:ff/00/00;001=rgb:ff/00/00")]
         );
 
         feed(&mut handler, b"\x1b]21;1;1=?\x1b\\");
         let body = format!("21;1={}", spec(CATPPUCCIN_MOCHA.ansi[1]));
         assert_eq!(replies(&rx), vec![reply(&body)]);
+    }
+
+    #[test]
+    fn a_palette_key_is_echoed_with_exactly_the_leading_zeros_it_had() {
+        let (mut handler, rx) = handler_with_rx();
+        let theme = |index: usize| spec(CATPPUCCIN_MOCHA.ansi[index]);
+        feed(
+            &mut handler,
+            b"\x1b]21;0=?;00=?;000=?;7=?;007=?;0007=?;255=?;00255=?\x1b\\",
+        );
+        let body = format!(
+            "21;0={};00={};000={};7={};007={};0007={};255={};00255={}",
+            theme(0),
+            theme(0),
+            theme(0),
+            theme(7),
+            theme(7),
+            theme(7),
+            spec(handler.color_state.palette_rgb(255)),
+            spec(handler.color_state.palette_rgb(255)),
+        );
+        assert_eq!(replies(&rx), vec![reply(&body)]);
+    }
+
+    #[test]
+    fn a_padded_palette_key_sets_and_resets_the_same_entry() {
+        let (mut handler, rx) = handler_with_rx();
+        feed(&mut handler, b"\x1b]21;007=red;7=?\x1b\\");
+        assert_eq!(replies(&rx), vec![reply("21;7=rgb:ff/00/00")]);
+        feed(&mut handler, b"\x1b]21;0007;07=?\x1b\\");
+        let body = format!("21;07={}", spec(CATPPUCCIN_MOCHA.ansi[7]));
+        assert_eq!(replies(&rx), vec![reply(&body)]);
+    }
+
+    #[test]
+    fn a_key_with_thousands_of_zeros_is_echoed_whole_within_the_osc_cap() {
+        let (mut handler, rx) = handler_with_rx();
+        let zeros = "0".repeat(5000);
+        feed(&mut handler, format!("\x1b]21;{zeros}7=?\x1b\\").as_bytes());
+        let sent = replies(&rx);
+        assert_eq!(sent.len(), 1);
+        let expected = format!("21;{zeros}7={}", spec(CATPPUCCIN_MOCHA.ansi[7]));
+        assert_eq!(sent[0], reply(&expected));
+    }
+
+    #[test]
+    fn dynamic_foreground_and_background_fields_are_logged_once_per_sequence() {
+        let (mut handler, _rx) = handler_with_rx();
+        let events = crate::log_capture::capture(|| {
+            feed(
+                &mut handler,
+                b"\x1b]21;foreground=;background=;foreground=;cursor=\x1b\\",
+            );
+        });
+        let mentions: Vec<_> = events
+            .iter()
+            .filter(|(_, text)| text.contains("not applicable"))
+            .collect();
+        assert_eq!(mentions.len(), 1, "{events:?}");
+        assert!(mentions[0].1.contains('3'), "{mentions:?}");
+    }
+
+    #[test]
+    fn a_sequence_without_dynamic_default_fields_logs_nothing_about_them() {
+        let (mut handler, _rx) = handler_with_rx();
+        let events = crate::log_capture::capture(|| {
+            feed(&mut handler, b"\x1b]21;foreground=red;cursor=\x1b\\");
+        });
+        assert!(
+            events
+                .iter()
+                .all(|(_, text)| !text.contains("not applicable")),
+            "{events:?}"
+        );
     }
 
     #[test]
@@ -602,6 +698,51 @@ mod tests {
         // Off again in the same read as the query.
         let off = state_feed(&mut state, &rx, b"\x1b[?5l\x1b]12;?\x1b\\");
         assert_eq!(off, vec![osc12(CATPPUCCIN_MOCHA.ansi[1])]);
+    }
+
+    /// A tmux passthrough envelope carrying `inner`, whose ESCs are doubled.
+    fn tmux_wrapped(inner: &[u8]) -> Vec<u8> {
+        let mut wrapped = b"\x1bPtmux;".to_vec();
+        for &byte in inner {
+            wrapped.push(byte);
+            if byte == 0x1b {
+                wrapped.push(0x1b);
+            }
+        }
+        wrapped.extend_from_slice(b"\x1b\\");
+        wrapped
+    }
+
+    #[test]
+    fn a_tmux_wrapped_osc_21_query_gets_one_plain_reply() {
+        let (mut state, rx) = state_with_rx();
+        let sent = state_feed(&mut state, &rx, &tmux_wrapped(b"\x1b]21;foreground=?\x07"));
+        assert_eq!(
+            sent,
+            vec![reply(&format!(
+                "21;foreground={}",
+                spec(CATPPUCCIN_MOCHA.foreground)
+            ))]
+        );
+    }
+
+    #[test]
+    fn a_tmux_wrapped_push_and_report_get_a_plain_report() {
+        let (mut state, rx) = state_with_rx();
+        let sent = state_feed(&mut state, &rx, &tmux_wrapped(b"\x1b[#P\x1b[#R"));
+        assert_eq!(sent, vec![b"\x1b[?1;1#Q".to_vec()]);
+    }
+
+    #[test]
+    fn a_tmux_wrapped_osc_12_query_sees_decscnm_over_a_dynamic_cursor() {
+        let (mut state, rx) = state_with_rx();
+        state_feed(&mut state, &rx, b"\x1b]21;cursor=\x1b\\");
+        let sent = state_feed(
+            &mut state,
+            &rx,
+            b"\x1b[31mX\x1b[D\x1b[?5h\x1bPtmux;\x1b\x1b]12;?\x07\x1b\\",
+        );
+        assert_eq!(sent, vec![osc12(CATPPUCCIN_MOCHA.background)]);
     }
 
     #[test]

@@ -30,6 +30,7 @@
 
 use super::text_sizing_page_damage_tests::{RowSig, rows_of};
 use super::*;
+use crate::gui::colors::cursor_f;
 use crate::gui::frame_damage::{PaneDamageInput, decide_frame_damage};
 use crate::gui::renderer::CURSOR_QUAD_FLOATS;
 use crate::gui::test_support::ShowHarness;

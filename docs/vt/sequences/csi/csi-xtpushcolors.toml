@@ -8,8 +8,9 @@ description = '''
 Pushes the palette and the dynamic colour overrides (default foreground and
 background, selection, cursor, the text under the cursor and the visual bell)
 onto a stack of ten. With no parameter or 0 it pushes onto the top of the stack.
-With a parameter from 1 to 10 it stores into that slot and leaves the stack
-pointer where it is. Several parameters are applied one after another, an empty
+With a parameter from 1 to 10 it stores into that slot without pushing: the stack
+pointer stays where it is, so a later pop without a parameter still restores
+the entry that was on top. Several parameters are applied one after another, an empty
 parameter counts as 0, a parameter over 10 is ignored, and at most 16 parameters
 are examined. A parameter that is not a plain number makes the whole sequence
 ignored. A push onto a full stack is ignored. What is saved
@@ -25,6 +26,10 @@ which emits one `TerminalOutput::PushColors(ColorStackIndex)` per parameter
 `TerminalOutput::Invalid`). Handled in `terminal_handler/color_stack.rs`
 (`COLOR_STACK_DEPTH` = 10). Differs from kitty, which drops the oldest entry
 when the stack is full; xterm ignores the push, as freminal does.
+Known divergence from xterm's code: `xtermPushColors` sets the stack pointer to
+the slot number on an indexed push (`s->used = value`). freminal follows
+xterm's documentation ("without pushing") and leaves the pointer alone, which
+`XTREPORTCOLORS` reports.
 '''
 
 [[reference]]
