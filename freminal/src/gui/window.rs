@@ -302,7 +302,7 @@ pub(super) struct PerWindowState {
     pub(super) last_window_title: String,
 
     /// Cached OS dark/light preference for this window.
-    pub(super) os_dark_mode: bool,
+    pub(super) os_color_scheme: ColorScheme,
 
     /// Cached egui style inputs — prevents redundant `global_style_mut` calls.
     ///
@@ -764,25 +764,15 @@ pub(super) struct PerWindowState {
 }
 
 impl PerWindowState {
-    /// The operating system's colour-scheme preference, as this window last
-    /// saw it.
-    pub(super) const fn os_color_scheme(&self) -> ColorScheme {
-        if self.os_dark_mode {
-            ColorScheme::Dark
-        } else {
-            ColorScheme::Light
-        }
-    }
-
     /// The effective colour scheme of this window under `mode`: the mode's
     /// own scheme, or this window's last-seen OS preference for `auto`.
     pub(super) const fn color_scheme(&self, mode: ThemeMode) -> ColorScheme {
-        mode.color_scheme(self.os_color_scheme())
+        mode.color_scheme(self.os_color_scheme)
     }
 
     /// The palette and colour scheme this window shows under `theme`.
     pub(super) fn effective_theme(&self, theme: &ThemeConfig) -> EffectiveTheme {
-        EffectiveTheme::resolve(theme, self.os_color_scheme())
+        EffectiveTheme::resolve(theme, self.os_color_scheme)
     }
 
     /// Send `event` (built per pane) to every pane in every tab.
@@ -2348,8 +2338,8 @@ mod color_scheme_tests {
             .get_mut(&WindowId::for_test(1))
             .unwrap_or_else(|| panic!("the fixture has window 1"));
 
-        for (os_dark_mode, os_scheme) in [(true, ColorScheme::Dark), (false, ColorScheme::Light)] {
-            win.os_dark_mode = os_dark_mode;
+        for os_scheme in [ColorScheme::Dark, ColorScheme::Light] {
+            win.os_color_scheme = os_scheme;
             assert_eq!(win.color_scheme(ThemeMode::Dark), ColorScheme::Dark);
             assert_eq!(win.color_scheme(ThemeMode::Light), ColorScheme::Light);
             assert_eq!(win.color_scheme(ThemeMode::Auto), os_scheme);

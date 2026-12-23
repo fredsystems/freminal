@@ -76,6 +76,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use clap::Parser;
 use freminal_common::args::Args;
+use freminal_common::buffer_states::modes::theme::ColorScheme;
 use freminal_common::config::Config;
 
 use super::app_impl::window_bench::detached_pane;
@@ -179,7 +180,7 @@ impl TabBarFixture {
         let mut win = FreminalGui::new_per_window_state(
             tabs.next()??,
             widget,
-            false,
+            ColorScheme::Light,
             Arc::clone(&window_post),
             repaint_handle,
         );

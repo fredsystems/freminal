@@ -751,11 +751,14 @@ impl FreminalGui {
         let gui_theme = config.chrome.profile.defaults();
 
         // No window (and therefore no OS dark/light preference) exists yet
-        // at construction time, so seed with `false` -- matching
-        // `SettingsModal::new()`'s own default `os_dark_mode`. This is
+        // at construction time, so seed with `Light` -- matching
+        // `SettingsModal::new()`'s own default `os_color_scheme`. This is
         // corrected on the first `apply_new_config` / Settings preview,
-        // exactly like `SettingsModal::os_dark_mode` is.
-        let applied_preview = visual_preview::VisualPreview::from_config(&config, false);
+        // exactly like `SettingsModal::os_color_scheme` is.
+        let applied_preview = visual_preview::VisualPreview::from_config(
+            &config,
+            freminal_common::buffer_states::modes::theme::ColorScheme::Light,
+        );
         let font_preview_debounce =
             visual_preview::DebouncedPreview::new(applied_preview.font.clone());
         let background_image_preview_debounce =

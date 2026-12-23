@@ -218,10 +218,10 @@ impl FreminalGui {
 
         // Apply theme change to all windows.
         for win in with_current(self.windows.values_mut(), current.as_deref_mut()) {
-            if new_cfg.theme.active_slug(win.os_dark_mode)
-                != self.config.theme.active_slug(win.os_dark_mode)
+            if new_cfg.theme.active_slug(win.os_color_scheme)
+                != self.config.theme.active_slug(win.os_color_scheme)
                 && let Some(theme) =
-                    freminal_common::themes::by_slug(new_cfg.theme.active_slug(win.os_dark_mode))
+                    freminal_common::themes::by_slug(new_cfg.theme.active_slug(win.os_color_scheme))
             {
                 for tab in &win.tabs {
                     match tab.pane_tree.iter_panes() {
@@ -374,7 +374,7 @@ impl FreminalGui {
         // when a config changes without going through that flow at all --
         // e.g. "Reload Config", which also calls this function.
         self.applied_preview =
-            VisualPreview::from_config(&self.config, self.settings_modal.os_dark_mode());
+            VisualPreview::from_config(&self.config, self.settings_modal.os_color_scheme());
 
         // Discard any pending font-preview debounce stash and re-baseline it
         // to the just-committed font. `font_manager`
@@ -1807,7 +1807,11 @@ mod tests {
         gui.toggle_menu_bar();
 
         let mut modal = SettingsModal::new(None);
-        modal.open(&gui.config, Vec::new(), false);
+        modal.open(
+            &gui.config,
+            Vec::new(),
+            freminal_common::buffer_states::modes::theme::ColorScheme::Light,
+        );
         assert!(
             !modal.applied_config().ui.hide_menu_bar,
             "the draft, which Apply saves, carries the configured value"

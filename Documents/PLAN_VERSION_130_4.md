@@ -4350,7 +4350,55 @@ tests. No behaviour change.
 **Verification.** Existing theme, preview and `?2031` tests pass unchanged; `active_slug` tests
 take the enum. `cargo xtask test`, clippy.
 
-Decomposed at activation.
+### Activation (2026-12-22)
+
+**Ruling R214.1 (task lead, 2026-12-22): the OS preference is carried as `ColorScheme`, not a
+new enum.** Reasons:
+
+- The value space is the same two states, dark and light, and the code already treats an OS
+  preference as a `ColorScheme`: `ThemeMode::color_scheme(os_preference: ColorScheme)`
+  (`freminal-common/src/config.rs`), `EffectiveTheme::resolve(theme, os_preference:
+  ColorScheme)` and `FreminalGui::layout_theme(os_preference: ColorScheme)` (`gui/layout_ops.rs`) take it, and
+  `PerWindowState::os_color_scheme()` converts the stored `bool` into one on every read. A second
+  enum would add a conversion at each of those seams for no added meaning.
+- `ColorScheme` names a scheme, not whose choice it is; the field and parameter names carry the
+  source (`os_color_scheme`). Its doc comment, which today describes only the effective scheme,
+  is widened to say it also names the scheme the operating system asks for.
+- It already lives in `freminal-common`, which both `ThemeConfig` and the GUI see, so no new
+  type crosses a crate boundary.
+
+The one trap is the default. `ColorScheme::default()` is `Dark`, while the two places that seed
+the preference before a window exists use `false`, that is light: `SettingsModal::new()` and the
+`VisualPreview::from_config(&config, false)` seed in `FreminalGui::new` (`gui/mod.rs`). Those
+become an explicit `ColorScheme::Light`, never `ColorScheme::default()` or `..Default::default()`,
+so no behaviour changes. When the OS reports no preference, `ctx.theme()` falls back to egui's
+own default exactly as before; the conversion `egui::Theme::Dark => ColorScheme::Dark`, otherwise
+`Light`, maps the same as `ctx.theme() == egui::Theme::Dark` did.
+
+### Subtasks
+
+- **214.1 — Carry the OS preference as `ColorScheme`.** One commit, because every signature
+  changes together. **Done 2026-12-22:** every former `false` seed maps to `ColorScheme::Light`;
+  the suite passes with only call sites changed.
+  - `os_prefers_dark(ctx) -> bool` in `gui/app_impl.rs` becomes `os_color_scheme(ctx) ->
+    ColorScheme`, read once per site from `ctx.theme()`, with the same mapping.
+  - `ThemeConfig::active_slug(&self, os_preference: ColorScheme)`; its tests take the enum.
+  - `PerWindowState.os_dark_mode: bool` becomes `os_color_scheme: ColorScheme`; the bool-to-enum
+    accessor `PerWindowState::os_color_scheme()` goes (callers read the field).
+  - `SettingsModal.os_dark_mode` and its public methods (`open`, `open_to_tab`,
+    `show`, `show_standalone`, `draft_active_theme_slug`, the `os_dark_mode()` getter, renamed
+    `os_color_scheme()`) take or return `ColorScheme`.
+  - `VisualPreview::from_config(config, os_preference: ColorScheme)`.
+  - Every `bool` parameter carrying the preference in `app_impl.rs`, `layout_ops.rs`,
+    `settings_dispatch.rs`, `tab_spawning.rs`, `actions.rs`, `menu.rs`, `effective_theme.rs`
+    and `mod.rs`, and the `if os_dark_mode { Dark } else { Light }` conversions they feed; the
+    `false` seeds in the test and bench helpers (`app_impl/window_bench.rs`, `tab_bar_bench.rs`,
+    `test_support.rs`, `menu_bar_visibility.rs`) become `ColorScheme::Light`.
+  - Comments naming `os_dark_mode` are updated; `ColorScheme`'s doc comment is widened (R214.1).
+  - **Verification.** Existing theme, preview and `?2031` tests pass with only their call sites
+    changed to the enum; `cargo xtask test`, clippy `-D warnings`, fmt, machete, `check-docs`,
+    `check-windows`, `check-macos`. No changelog fragment: nothing a user can see changes (the PR
+    carries `no-changelog`).
 
 ---
 
