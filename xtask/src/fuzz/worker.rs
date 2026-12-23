@@ -73,7 +73,7 @@ pub(super) const BINARY_ENV: &str = "FREMINAL_FUZZ_WORKER_BINARY";
 pub(super) const LOG_DIR_ENV: &str = "FREMINAL_FUZZ_WORKER_LOG_DIR";
 
 /// The directory, inside a target's artifacts directory, holding kept logs.
-const LOG_DIR_NAME: &str = "worker-logs";
+pub(super) const LOG_DIR_NAME: &str = "worker-logs";
 
 /// The job counter inside the log directory: every worker invocation appends
 /// one byte (`O_APPEND`, so concurrent workers never overwrite each other), so
@@ -163,16 +163,82 @@ fn worker_exe(_sandbox: Sandbox) -> Result<PathBuf> {
     color_eyre::eyre::bail!("worker logs are only kept on Unix")
 }
 
-/// Prepare a keep-going run of the target whose artifacts directory is
-/// `artifacts`.
+/// Whether this platform can keep the log of a fork job.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LogKeeping {
+    /// A job's write-only log can be opened again for reading.
+    Supported,
+    /// It cannot, so the worker is not used at all.
+    Unsupported,
+}
+
+/// The [`LogKeeping`] of the operating system named `os`, as in
+/// [`std::env::consts::OS`].
 ///
-/// Removes the previous run's count, job counter and kept-log counter, and the
-/// unnamed logs it left (they cannot be matched to anything now; logs named
+/// Only Linux's `/proc/self/fd/N` opens the file anew with its own access
+/// mode. On macOS and the BSDs `/dev/fd/N` duplicates the descriptor, write-only
+/// mode included, so the read-only open of a job log fails; Windows has neither
+/// `argv[0]` substitution nor `exec`.
+fn log_keeping(os: &str) -> LogKeeping {
+    match os {
+        "linux" => LogKeeping::Supported,
+        _ => LogKeeping::Unsupported,
+    }
+}
+
+/// How a keep-going run starts, as decided by [`begin`].
+#[derive(Debug)]
+pub(super) enum WorkerStart {
+    /// Every fork job runs through a worker.
+    Engaged(WorkerSetup),
+    /// The substitution could not be set up on a platform that supports it
+    /// (a warning was logged); the run proceeds without it and [`jobs_warning`]
+    /// says so afterwards.
+    Refused,
+    /// This platform cannot keep fork-job logs; nothing was touched and
+    /// nothing about the worker is reported.
+    Unsupported,
+}
+
+impl WorkerStart {
+    /// The setup to run the fuzz binary with, when the worker is engaged.
+    pub(super) const fn setup(&self) -> Option<&WorkerSetup> {
+        match self {
+            Self::Engaged(setup) => Some(setup),
+            Self::Refused | Self::Unsupported => None,
+        }
+    }
+
+    /// Whether the worker's job count and kept logs are worth reporting.
+    pub(super) const fn reports_logs(&self) -> bool {
+        match self {
+            Self::Engaged(_) | Self::Refused => true,
+            Self::Unsupported => false,
+        }
+    }
+}
+
+/// Prepare a keep-going run of the target whose artifacts directory is
+/// `artifacts`, on the running operating system.
+pub(super) fn begin(artifacts: &Path, sandbox: Sandbox) -> WorkerStart {
+    begin_for(std::env::consts::OS, artifacts, sandbox)
+}
+
+/// [`begin`] for the operating system named `os`.
+///
+/// On an unsupported platform nothing is touched: no log directory is created
+/// and no counter is removed, since no worker will ever write them. Elsewhere
+/// it removes the previous run's count, job counter and kept-log counter, and
+/// the unnamed logs it left (they cannot be matched to anything now; logs named
 /// after an artifact stay beside the artifact), creates the log directory and
-/// locates the executable. Returns `None`, after a warning, when the
-/// substitution cannot be set up; the run then proceeds without it, the job
-/// count is 0 and [`jobs_warning`] says so afterwards.
-pub(super) fn begin(artifacts: &Path, sandbox: Sandbox) -> Option<WorkerSetup> {
+/// locates the executable. It returns [`WorkerStart::Refused`], after a
+/// warning, when the substitution cannot be set up; the run then proceeds
+/// without it, the job count is 0 and [`jobs_warning`] says so afterwards.
+fn begin_for(os: &str, artifacts: &Path, sandbox: Sandbox) -> WorkerStart {
+    if log_keeping(os) == LogKeeping::Unsupported {
+        tracing::info!("fork-job logs are kept on Linux only; running the fuzz binary directly");
+        return WorkerStart::Unsupported;
+    }
     if let Err(err) = remove_if_exists(&artifacts.join(COUNT_FILE)) {
         tracing::warn!("could not remove the previous worker job count: {err}");
     }
@@ -184,12 +250,12 @@ pub(super) fn begin(artifacts: &Path, sandbox: Sandbox) -> Option<WorkerSetup> {
         .wrap_err_with(|| format!("could not prepare {}", log_dir.display()))
         .and_then(|()| worker_exe(sandbox));
     match prepared {
-        Ok(exe) => Some(WorkerSetup { exe, log_dir }),
+        Ok(exe) => WorkerStart::Engaged(WorkerSetup { exe, log_dir }),
         Err(err) => {
             tracing::warn!(
                 "fork-job logs will not be kept; running the fuzz binary directly: {err:#}"
             );
-            None
+            WorkerStart::Refused
         }
     }
 }
@@ -404,20 +470,20 @@ fn kept_count(log_dir: &Path) -> u64 {
 /// write-only, so reading through a duplicate of the descriptor fails with
 /// `EBADF`. Opening the descriptor's path instead gives a fresh open file
 /// description with its own mode and offset; on Linux `/proc/self/fd` does this
-/// even for a write-only descriptor or a deleted file. Elsewhere `/dev/fd` is
-/// the best effort, and a failure to open it just keeps nothing.
+/// even for a write-only descriptor or a deleted file. Elsewhere `/dev/fd/N`
+/// (macOS, and fdescfs on the BSDs) duplicates the descriptor with its
+/// write-only mode, so the read-only open would fail with `EACCES`: nothing is
+/// reopened and `None` is returned (see [`log_keeping`]).
 #[cfg(unix)]
 fn reopen_for_reading(fd: BorrowedFd<'_>) -> io::Result<Option<File>> {
+    if log_keeping(std::env::consts::OS) == LogKeeping::Unsupported {
+        return Ok(None);
+    }
     let is_regular = File::from(fd.try_clone_to_owned()?).metadata()?.is_file();
     if !is_regular {
         return Ok(None);
     }
-    let dir = if cfg!(target_os = "linux") {
-        "/proc/self/fd"
-    } else {
-        "/dev/fd"
-    };
-    File::open(format!("{dir}/{}", fd.as_raw_fd())).map(Some)
+    File::open(format!("/proc/self/fd/{}", fd.as_raw_fd())).map(Some)
 }
 
 /// The tail of `log`, a read-only open of the job log, and how many leading
@@ -815,7 +881,7 @@ mod tests {
         fs::write(logs.join("worker-1-0.log"), "stale\n").unwrap();
         fs::write(logs.join("worker-2-3.log"), "stale\n").unwrap();
         fs::write(logs.join("crash-aaa.log"), "named\n").unwrap();
-        begin(artifacts, Sandbox::None);
+        begin_for("linux", artifacts, Sandbox::None);
         assert!(!logs.join(KEPT_FILE).exists());
         assert!(!logs.join("worker-1-0.log").exists());
         assert!(!logs.join("worker-2-3.log").exists());
@@ -833,10 +899,39 @@ mod tests {
         fs::create_dir(&logs).unwrap();
         fs::write(logs.join(JOBS_FILE), b"..").unwrap();
         fs::write(artifacts.join(COUNT_FILE), "2\n").unwrap();
-        let setup = begin(artifacts, Sandbox::None);
+        let start = begin_for("linux", artifacts, Sandbox::None);
         assert!(!logs.join(JOBS_FILE).exists());
         assert!(!artifacts.join(COUNT_FILE).exists());
-        assert_eq!(setup.is_some(), cfg!(unix));
+        // Windows has no worker executable, so the start there is refused.
+        assert_eq!(start.setup().is_some(), cfg!(unix));
+        assert!(start.reports_logs());
+    }
+
+    #[test]
+    fn only_linux_keeps_fork_job_logs() {
+        assert_eq!(log_keeping("linux"), LogKeeping::Supported);
+        for os in ["macos", "freebsd", "windows"] {
+            assert_eq!(log_keeping(os), LogKeeping::Unsupported, "{os}");
+        }
+    }
+
+    #[test]
+    fn an_unsupported_platform_touches_nothing_and_reports_nothing() {
+        let dir = freminal_common::test_temp::tempdir().unwrap();
+        let artifacts = dir.path();
+        fs::write(artifacts.join(COUNT_FILE), "2\n").unwrap();
+        for os in ["macos", "freebsd", "windows"] {
+            let start = begin_for(os, artifacts, Sandbox::None);
+            assert!(matches!(start, WorkerStart::Unsupported), "{os}");
+            assert!(start.setup().is_none());
+            assert!(!start.reports_logs());
+        }
+        assert!(!artifacts.join(LOG_DIR_NAME).exists(), "no log directory");
+        assert_eq!(
+            fs::read_to_string(artifacts.join(COUNT_FILE)).unwrap(),
+            "2\n",
+            "the previous count is left alone"
+        );
     }
 
     #[cfg(unix)]
@@ -852,6 +947,8 @@ mod tests {
             path
         }
 
+        // Reopening a job log works on Linux only (see `log_keeping`).
+        #[cfg(target_os = "linux")]
         /// Run a job with its output in a fresh file; returns the code, the
         /// kept logs' contents (sorted by name) and the counter length.
         fn run(dir: &Path, binary: &Path, args: &[&str]) -> (i32, Vec<String>, u64) {
@@ -878,6 +975,8 @@ mod tests {
             (code, kept, counted)
         }
 
+        // Reopening a job log works on Linux only (see `log_keeping`).
+        #[cfg(target_os = "linux")]
         /// Output kept, exit codes mirrored and the size cap.
         fn a_worker_keeps_the_tail_of_a_failed_job_only() {
             let dir = freminal_common::test_temp::tempdir().unwrap();
@@ -929,11 +1028,15 @@ mod tests {
             assert_eq!(tail.len(), note.len() + 256 * 1024);
         }
 
+        // Reopening a job log works on Linux only (see `log_keeping`).
+        #[cfg(target_os = "linux")]
         fn kept_counter(logs: &Path, bytes: u64) {
             let len = usize::try_from(bytes).unwrap();
             fs::write(logs.join(KEPT_FILE), vec![b'.'; len]).unwrap();
         }
 
+        // Reopening a job log works on Linux only (see `log_keeping`).
+        #[cfg(target_os = "linux")]
         fn a_worker_stops_keeping_logs_at_the_count_cap() {
             let dir = freminal_common::test_temp::tempdir().unwrap();
             let d = dir.path();
@@ -951,6 +1054,8 @@ mod tests {
             assert_eq!(kept_count(&logs), MAX_KEPT_LOGS);
         }
 
+        // Reopening a job log works on Linux only (see `log_keeping`).
+        #[cfg(target_os = "linux")]
         fn logs_of_earlier_runs_do_not_count_toward_the_cap() {
             let dir = freminal_common::test_temp::tempdir().unwrap();
             let d = dir.path();
@@ -966,6 +1071,8 @@ mod tests {
             assert_eq!(kept.len(), expected, "this run still keeps its log");
         }
 
+        // Reopening a job log works on Linux only (see `log_keeping`).
+        #[cfg(target_os = "linux")]
         fn a_duplicate_finding_is_dropped_without_using_a_slot() {
             let dir = freminal_common::test_temp::tempdir().unwrap();
             let d = dir.path();
@@ -1014,14 +1121,19 @@ mod tests {
         // thread.
         #[test]
         fn worker_scenarios_run_in_sequence() {
-            a_worker_keeps_the_tail_of_a_failed_job_only();
-            a_worker_stops_keeping_logs_at_the_count_cap();
-            logs_of_earlier_runs_do_not_count_toward_the_cap();
-            a_duplicate_finding_is_dropped_without_using_a_slot();
+            #[cfg(target_os = "linux")]
+            {
+                a_worker_keeps_the_tail_of_a_failed_job_only();
+                a_worker_stops_keeping_logs_at_the_count_cap();
+                logs_of_earlier_runs_do_not_count_toward_the_cap();
+                a_duplicate_finding_is_dropped_without_using_a_slot();
+            }
             a_worker_that_cannot_start_the_binary_falls_back_to_running_it();
             a_missing_log_directory_does_not_stop_the_job();
         }
 
+        // Only Linux reopens a write-only descriptor (see `log_keeping`).
+        #[cfg(target_os = "linux")]
         #[test]
         fn the_tail_of_a_write_only_job_log_can_be_read() {
             let dir = freminal_common::test_temp::tempdir().unwrap();

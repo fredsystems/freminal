@@ -519,9 +519,9 @@ fn fuzz_one(ctx: &FuzzContext, session: &Session, request: &FuzzRequest<'_>) -> 
         request.time_secs
     );
     // Fork-mode jobs run through the xtask worker so their logs survive.
-    let worker = match request.policy {
+    let start = match request.policy {
         CrashPolicy::Stop => None,
-        CrashPolicy::KeepGoing => worker::begin(&artifacts, session.sandbox),
+        CrashPolicy::KeepGoing => Some(worker::begin(&artifacts, session.sandbox)),
     };
     let result = run_fuzz_binary(
         session.sandbox,
@@ -530,35 +530,19 @@ fn fuzz_one(ctx: &FuzzContext, session: &Session, request: &FuzzRequest<'_>) -> 
         &args,
         &[corpus, artifacts.clone()],
         FindingsLocation::Artifacts(&artifacts),
-        worker.as_ref(),
+        start.as_ref().and_then(worker::WorkerStart::setup),
     );
     if let Some(before) = before {
-        // Finishing the logs must not turn a completed fuzz run into a failure.
-        let run = if result.is_ok() {
-            worker::WorkerRun::Completed
-        } else {
-            worker::WorkerRun::DidNotComplete
-        };
-        match worker::finish(&artifacts, run) {
-            Ok(report) => {
-                // A run that did not complete has already been reported as an
-                // infrastructure failure; a zero job count would only repeat it.
-                let warning = match run {
-                    worker::WorkerRun::Completed => worker::jobs_warning(target, report.jobs),
-                    worker::WorkerRun::DidNotComplete => None,
-                };
-                if let Some(warning) = warning {
-                    tracing::warn!("{warning}");
-                } else {
-                    tracing::info!(
-                        "`{target}`: {} fork job(s) ran through the worker; {} log(s) kept in {}",
-                        report.jobs,
-                        report.kept,
-                        artifacts.join("worker-logs").display()
-                    );
-                }
-            }
-            Err(err) => tracing::warn!("`{target}`: could not finish the worker logs: {err:#}"),
+        if start
+            .as_ref()
+            .is_some_and(worker::WorkerStart::reports_logs)
+        {
+            let run = if result.is_ok() {
+                worker::WorkerRun::Completed
+            } else {
+                worker::WorkerRun::DidNotComplete
+            };
+            report_worker_logs(target, &artifacts, run);
         }
         let after = finding_artifacts(&artifacts)?;
         let found = new_findings(&before, &after);
@@ -570,6 +554,33 @@ fn fuzz_one(ctx: &FuzzContext, session: &Session, request: &FuzzRequest<'_>) -> 
         }
     }
     result
+}
+
+/// Finish the worker's logs of a keep-going run and say what it kept.
+///
+/// Finishing the logs must not turn a completed fuzz run into a failure, so
+/// problems are only warnings. A run that did not complete has already been
+/// reported as an infrastructure failure; a zero job count would only repeat it.
+fn report_worker_logs(target: &str, artifacts: &Path, run: worker::WorkerRun) {
+    match worker::finish(artifacts, run) {
+        Ok(report) => {
+            let warning = match run {
+                worker::WorkerRun::Completed => worker::jobs_warning(target, report.jobs),
+                worker::WorkerRun::DidNotComplete => None,
+            };
+            if let Some(warning) = warning {
+                tracing::warn!("{warning}");
+            } else {
+                tracing::info!(
+                    "`{target}`: {} fork job(s) ran through the worker; {} log(s) kept in {}",
+                    report.jobs,
+                    report.kept,
+                    artifacts.join(worker::LOG_DIR_NAME).display()
+                );
+            }
+        }
+        Err(err) => tracing::warn!("`{target}`: could not finish the worker logs: {err:#}"),
+    }
 }
 
 /// Replay seeds and regressions of one already-built target.

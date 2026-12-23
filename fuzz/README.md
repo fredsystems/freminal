@@ -408,7 +408,10 @@ After the run each kept log is renamed after the finding it records
 name. At most 64 logs are kept per target: the cap counts only this run's logs
 (logs left by an earlier run do not use it up), and a job that finds an artifact
 whose log was already kept is a duplicate and takes no slot. Logs left by an
-earlier run that name no artifact are removed when the run starts.
+earlier run that name no artifact are removed when the run starts. Fork-job logs
+are kept on Linux only, because only Linux can open a job's write-only log again
+for reading; on other platforms a keep-going run works as before, without logs
+and without the worker warning below.
 
 The worker is the built `xtask` executable itself, started again for every fork
 job, so do not rebuild `xtask` (any `cargo xtask`, `cargo build` or a flake

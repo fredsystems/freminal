@@ -5639,6 +5639,29 @@ stop after verification, no commit (the task lead commits), no next subtask.
   nightly time. The minutes are added (total 90 to 93; no other entry was plateaued with minutes
   to spare), and 93 plus the 35-minute overhead allowance stays inside the 290-minute limit.
   The stale comment is replaced with the reason; `fuzz/README.md` gives the new total.
+- **217.C2 — Fork-job logs could not be read on macOS (xtask; CI, PR #700).** *Surface:*
+  `Test macos-latest`: the write-only tail test failed with `EACCES` and the worker scenario
+  kept no log. *Cause:* off Linux the worker reopened its job log through `/dev/fd/N`, which on
+  macOS (and the BSDs) duplicates the descriptor, keeping the write-only mode of libFuzzer's
+  `>LOG` redirect; only Linux's `/proc/self/fd/N` opens the file anew. Reading the path back
+  needs `F_GETPATH` (`libc`, `unsafe`), and piping every job through the worker would change
+  the job's own I/O. *Fix:* fork-job logs are kept on Linux only (the nightly's platform). On
+  other platforms the worker is not engaged: the binary runs as before, and neither a count
+  file nor the "no fork job" warning is produced (Windows used to warn on every keep-going run
+  as well). The log-reading tests are gated to Linux with that reason; the platform decision is
+  a pure function tested for each OS. *Verification:* `cargo xtask check-macos`, the Linux
+  suite, and the macOS CI job. *Status:* fixed in the commit that records this entry.
+- **217.C3 — Path redaction did nothing on Windows (xtask; CI, PR #700).** *Surface:*
+  `Test windows-latest`, eight redaction tests. *Cause:* a directory was registered only when
+  `Path::is_absolute()`, which is false on Windows for a `/`-rooted path without a drive, so no
+  prefix was ever replaced. *Fix:* prefixes are treated as text; a directory with a root is
+  accepted, and `/` alone and relative paths are still ignored. *Verification:* the Windows CI
+  job. *Status:* fixed in the commit that records this entry.
+- **217.C4 — Report paths used `\` on Windows (xtask; CI, PR #700).** *Surface:*
+  `Test windows-latest`, two render tests. *Cause:* the replay and worker-log paths in a
+  fragment were built with `Path::join(..).display()`. They name files inside the uploaded
+  artifact, so they now use `/` on every platform. *Verification:* the Windows CI job.
+  *Status:* fixed in the commit that records this entry.
 
 ### Review findings (Task 217)
 

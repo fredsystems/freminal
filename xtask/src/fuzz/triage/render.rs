@@ -10,10 +10,8 @@
 //! at most one fenced excerpt. Text from a log only ever appears inside the
 //! fence, which is built so the text cannot end it.
 
-use std::path::Path;
-
 use super::{
-    super::worker::log_dir_of,
+    super::worker::LOG_DIR_NAME,
     excerpt::{extract, fenced, Excerpt, ExcerptKind},
     list::Finding,
     outcome::Outcome,
@@ -39,20 +37,17 @@ pub(super) struct FragmentInput<'a> {
 }
 
 /// Where the replay log of `finding` lives, relative to the artifacts root.
+///
+/// The path names a file inside the uploaded artifact, so it uses `/` on every
+/// platform rather than the separator of the machine that wrote the report.
 pub(super) fn replay_log_path(finding: &Finding) -> String {
-    Path::new(&finding.target)
-        .join(REPLAY_DIR_NAME)
-        .join(format!("{}.log", finding.name))
-        .display()
-        .to_string()
+    format!("{}/{REPLAY_DIR_NAME}/{}.log", finding.target, finding.name)
 }
 
-/// Where the fork-job log of `finding` lives, relative to the artifacts root.
+/// Where the fork-job log of `finding` lives, relative to the artifacts root,
+/// written with `/` like [`replay_log_path`].
 pub(super) fn worker_log_path(finding: &Finding) -> String {
-    log_dir_of(Path::new(&finding.target))
-        .join(format!("{}.log", finding.name))
-        .display()
-        .to_string()
+    format!("{}/{LOG_DIR_NAME}/{}.log", finding.target, finding.name)
 }
 
 /// `label:` followed by the excerpt in a fence, as a markdown block.

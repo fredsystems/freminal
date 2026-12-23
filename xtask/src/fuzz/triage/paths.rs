@@ -45,11 +45,15 @@ impl PathRedaction {
     /// Also replace `dir` (when known) with `placeholder`.
     ///
     /// Both the path as given and its canonical form are replaced when they
-    /// differ, since a log may name either. A directory that is not absolute,
-    /// or is just `/`, is ignored: replacing it would rewrite every path in
-    /// the text.
+    /// differ, since a log may name either. A directory that is relative, or
+    /// is just `/`, is ignored: replacing it would rewrite every path in the
+    /// text.
+    ///
+    /// A prefix is text, not a file to open: it only has to be rooted. On
+    /// Windows `/home/runner` is rooted but not absolute (it has no drive), yet
+    /// it is exactly what a log from a Unix runner, or a test, names.
     pub(super) fn with(mut self, dir: Option<&Path>, placeholder: &'static str) -> Self {
-        let Some(dir) = dir.filter(|dir| dir.is_absolute()) else {
+        let Some(dir) = dir.filter(|dir| dir.is_absolute() || dir.has_root()) else {
             return self;
         };
         let canonical = dir.canonicalize().ok();
