@@ -10,11 +10,11 @@
 use std::io::Write;
 
 use freminal_terminal_emulator::recording::{
-    BLOCK_HEADER_SIZE, EVENT_HEADER_SIZE, EventPayload, FLAG_DEFLATE_BLOCKS, FOOTER_SIZE_V2,
-    FOOTER_SIZE_V3, FREC_MAGIC, FREC_VERSION, FREC_VERSION_V2, FrecVersion, HEADER_FIXED_SIZE,
-    MAX_BLOCK_RAW_LEN, ParseError, ParseLimits, RecordingEvent, RecordingMetadata,
-    RecordingSplitDirection, SEEK_INDEX_ENTRY_SIZE, TopologySnapshot, parse_recording_from_bytes,
-    parse_recording_from_bytes_with_limits,
+    BLOCK_HEADER_SIZE, EVENT_HEADER_SIZE, EventPayload, EventType, FLAG_DEFLATE_BLOCKS,
+    FOOTER_SIZE_V2, FOOTER_SIZE_V3, FREC_MAGIC, FREC_VERSION, FREC_VERSION_V2, FrecVersion,
+    HEADER_FIXED_SIZE, MAX_BLOCK_RAW_LEN, ParseError, ParseLimits, RecordingEvent,
+    RecordingMetadata, RecordingSplitDirection, SEEK_INDEX_ENTRY_SIZE, TopologySnapshot,
+    parse_recording_from_bytes, parse_recording_from_bytes_with_limits,
 };
 
 fn metadata() -> RecordingMetadata {
@@ -1234,4 +1234,99 @@ fn v2_footer_and_seek_index_are_not_cross_checked() {
     assert_eq!(parsed.events.len(), 1);
     assert_eq!(parsed.total_events, 0);
     assert_eq!(parsed.seek_index.len(), 2);
+}
+
+// ---------------------------------------------------------------------------
+// Bytes between the seek index and the footer
+// ---------------------------------------------------------------------------
+
+/// `file` with one extra byte inserted between the seek index and the footer.
+fn with_byte_before_footer(file: &[u8], footer_size: usize) -> Vec<u8> {
+    let footer_start = file.len() - footer_size;
+    let mut out = file[..footer_start].to_vec();
+    out.push(0xAB);
+    out.extend_from_slice(&file[footer_start..]);
+    out
+}
+
+#[test]
+fn v3_seek_index_must_end_where_the_footer_starts() {
+    let with_entries = consistent_v3(&three_blocks());
+    let empty = build_v3(FLAG_DEFLATE_BLOCKS, &[], 0);
+    for (file, what) in [(with_entries, "with entries"), (empty, "empty index")] {
+        parse_recording_from_bytes(&file).expect("the unmodified file parses");
+
+        let gapped = with_byte_before_footer(&file, FOOTER_SIZE_V3);
+        assert_parse_error(
+            parse_recording_from_bytes(&gapped),
+            |e| matches!(e, ParseError::SeekIndexNotAdjacentToFooter { gap: 1, .. }),
+            &format!("SeekIndexNotAdjacentToFooter ({what})"),
+        );
+    }
+}
+
+#[test]
+fn v2_seek_index_may_end_before_the_footer() {
+    let mut frame = Frame::valid();
+    let payload = pack(&EventPayload::PaneClose { pane_id: 7 });
+    frame.events = event_record(u32::try_from(payload.len()).expect("small"), &payload);
+    frame.declared_entry_count = 1;
+    frame.table = [3_u64.to_le_bytes(), 9_u64.to_le_bytes()].concat();
+
+    for frame in [Frame::valid(), frame] {
+        let file = frame.build();
+        let expected = parse_recording_from_bytes(&file).expect("the unmodified file parses");
+        let gapped = with_byte_before_footer(&file, FOOTER_SIZE_V2);
+        let parsed = parse_recording_from_bytes(&gapped).expect("a v2 gap is not checked");
+        assert_eq!(parsed.events.len(), expected.events.len());
+        assert_eq!(parsed.seek_index.len(), expected.seek_index.len());
+    }
+}
+
+// ---------------------------------------------------------------------------
+// A record's type byte against its payload
+// ---------------------------------------------------------------------------
+
+/// A v3 file of one block holding one `PaneClose` record whose type byte is `type_byte`.
+fn v3_with_record_type_byte(type_byte: u8) -> Vec<u8> {
+    let event = pane_close(5, 1);
+    let mut record = record(&event);
+    record[8] = type_byte;
+    let region = block(&record);
+    let start = HEADER_FIXED_SIZE + pack(&metadata()).len();
+    build_v3_full(
+        FLAG_DEFLATE_BLOCKS,
+        &region,
+        &[(5, u64::try_from(start).expect("small"))],
+        1,
+        0,
+    )
+}
+
+#[test]
+fn v3_record_type_byte_must_be_the_type_of_its_payload() {
+    let right = EventType::PaneClose.to_u8();
+    parse_recording_from_bytes(&v3_with_record_type_byte(right)).expect("matching byte parses");
+
+    let start = u64::try_from(HEADER_FIXED_SIZE + pack(&metadata()).len()).expect("small");
+    for wrong in [0x00, 0x01, right + 1, 0xFF] {
+        assert_parse_error(
+            parse_recording_from_bytes(&v3_with_record_type_byte(wrong)),
+            |e| {
+                matches!(e, ParseError::EventTypeMismatch { block_offset, record_offset: 0, expected, found }
+                if *block_offset == start && *expected == right && *found == wrong)
+            },
+            &format!("EventTypeMismatch (found {wrong:#04x})"),
+        );
+    }
+}
+
+#[test]
+fn v2_record_type_byte_is_not_checked() {
+    // `event_record` writes type byte 0x01 (`PtyOutput`) in front of a `PaneClose`.
+    let mut frame = Frame::valid();
+    let payload = pack(&EventPayload::PaneClose { pane_id: 7 });
+    frame.events = event_record(u32::try_from(payload.len()).expect("small"), &payload);
+    let parsed = parse_recording_from_bytes(&frame.build()).expect("a v2 mismatch is accepted");
+    assert_eq!(parsed.events.len(), 1);
 }

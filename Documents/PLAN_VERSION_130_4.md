@@ -6037,10 +6037,15 @@ worktree.
         to be finalised.
       - `write_tui_redraw/4MiB`: the same with full-screen redraw data.
       - `write_mixed_small/10k`: 10,000 small keyboard, PTY input, mouse and resize events.
-      - `emit_only/4KiB`: one `emit`, the PTY thread's cost.
-    - Note: the `write_*` rows are the writer thread's drain time, where compression runs. In
-      `emit_only` the writer is slower than the emitter, so most emits take the full-channel
-      (drop) path. Gate a writer change with alternated before/after runs.
+      - `emit_accepted/4KiB`: batches of 512 `emit` calls into a fresh recording, below the
+        channel capacity, so every send is accepted. This is the PTY thread's per-event cost,
+        measured deterministically.
+      - `emit_under_load/4KiB` (formerly `emit_only`): one `emit` while the writer
+        drains concurrently. The writer is slower than the emitter, so most emits take the
+        full-channel (drop) path. Read it as the concurrent-load cost.
+    - Note: the `write_*` rows are the writer thread's drain time, where compression runs. A
+      deterministic drop-path bench would need the writer stalled, which the public API cannot
+      do. Gate a writer change with alternated before/after runs.
 - **210.C3 — Fatal exits skip the recording finish (pre-existing).**
   - *Found:* 210.9 adversarial review (R6).
   - *Impact:* the fatal-error Exit button and the font-manager fatal paths call
@@ -6052,6 +6057,65 @@ worktree.
     recording on.
   - *Status:* scheduled to Task 234 (v0.13.4). `FREC_FORMAT.md` documents the current behaviour
     until then.
+
+PR #704 review (CodeRabbit, 2026-12-23): each finding was verified against the code. 210.C4 to
+210.C12 are those findings; 210.C13 and 210.C14 were found while fixing and reviewing the
+fixes. All are fixed in the PR #704 review commit unless marked declined.
+
+- **210.C4 — Event table column widths (`FREC_FORMAT.md`).** Declined. The table already has
+  uniform widths on every row, header and separator included (9, 16, 122 and 32 characters,
+  all ASCII, checked with a script), and `cargo xtask lint-markdown` passes.
+- **210.C5 — The security note overstated the reader bound (`FREC_FORMAT.md`).** Fixed. It now
+  says inflation is bounded, and that decoded events can take more memory than the
+  decompressed-byte budget.
+- **210.C6 — Underscore emphasis in the plan text.** Declined. `.markdownlint-cli2.yaml`
+  configures no MD049 style; only `line-length` is set. The rule's default is "consistent",
+  and the plan already uses asterisk emphasis throughout, so changing only this task's lines
+  would mix the two styles in one file.
+- **210.C7 — `emit_only` mixed accepted sends with drops (`recording_benches.rs`).** Fixed.
+  - The new `emit_accepted/4KiB` emits batches of 512 into a fresh recording, below the
+    channel capacity, so every send is accepted.
+  - The old bench is renamed `emit_under_load/4KiB` and labelled as the concurrent-load bench.
+  - A deterministic drop-path bench would need the writer stalled, which the public API cannot
+    do. No test hook was added; the bench's module doc says so.
+- **210.C8 — A failed or panicked writer was reported as finished (`recording.rs`).** Fixed.
+  - The done channel carries `WriterExit::{Finalized, Failed}`. The drop guard reports
+    `Failed` unless the footer was written, and still deregisters while unwinding.
+  - `FinishOutcome::WriterFailed` is new. Precedence: `TimedOut`, then `WriterFailed`, then
+    `AllFinished`.
+  - `finish_recordings(swap, timeout)` replaces `finish_active_recordings`. It notes the
+    running writers before it clears the swap, so a writer that fails and exits before the
+    wait begins is still reported. This closed a race the first fix left open.
+  - `main.rs` warns on `WriterFailed`, without any payload.
+  - Tests include `a_writer_that_failed_and_exited_before_the_wait_is_still_reported`,
+    `finish_recordings_reports_a_real_writer_whose_block_write_fails` and
+    `a_writer_that_panics_reports_failed`.
+- **210.C9 — The v3 seek index could end before the footer (`recording.rs`).** Fixed.
+  - The new `SeekIndexNotAdjacentToFooter` error enforces this for v3; v2 is unchanged.
+  - Tests: `v3_seek_index_must_end_where_the_footer_starts` and
+    `v2_seek_index_may_end_before_the_footer`.
+  - `frec_blocks` gained a "byte before the footer" perturbation, with the seed
+    `gap_before_footer`.
+- **210.C10 — `must_parse` was a public bool (`fuzz/src/frec_blocks.rs`).** Fixed with
+  `ParseExpectation::{MustSucceed, MayReject}`. The neighbouring `perturbed` and `consistent`
+  bools are now `Framing` and `Consistency` too.
+- **210.C11 — Scripted records wrote the wrong type byte (`frec_blocks.rs`).** Fixed.
+  `WindowResize` wrote `0x03` instead of `0x04`, and `TabClose` wrote `0x03` instead of
+  `0x06`. The test `every_scripted_step_writes_the_type_byte_of_its_payload` checks every
+  branch.
+- **210.C12 — A NaN float gave a false `LimitAltersResult` (`frec_blocks.rs`).** Fixed.
+  Reachable: `PaneSplit.ratio`, `MouseScroll` deltas and the metadata's split ratios are
+  floats. The comparison now uses `to_bits()`. Covered by
+  `a_nan_float_in_a_file_does_not_make_two_identical_parses_differ` and the seed
+  `v3_nan_float_event`.
+- **210.C13 — The v3 reader did not check the record type byte (found while fixing 210.C11).**
+  Fixed. v3 rejects a record whose type byte is not its payload's variant
+  (`EventTypeMismatch`); v2 is unchanged. Tests: `v3_record_type_byte_must_be_the_type_of_its_payload`,
+  `v2_record_type_byte_is_not_checked`. In `frec_blocks`, a wrong type byte is an
+  inconsistency, with the seed `raw_wrong_type_byte`.
+- **210.C14 — A stray doc paragraph on `RecordingJoinHandle` (pre-existing at `e9b13402`).**
+  Fixed. It was a stale copy of `start_recording`'s doc ahead of the handle's own doc, and is
+  removed.
 
 ---
 
@@ -7488,11 +7552,11 @@ skip both:
 On those paths the file has no footer and loses up to about two seconds of events.
 
 **Approach (decide at activation).** Either route each path through the normal event-loop exit,
-so `normal_run`'s finish runs, or call one shared helper before `exit` that clears the
-recording swap and calls `finish_active_recordings`, or at least `flush_active_recordings`,
+so `normal_run`'s finish runs, or call one shared helper before `exit` that calls
+`finish_recordings` (it clears the swap itself), or at least `flush_active_recordings`,
 with a short bound. List every `process::exit` in the GUI first.
 
-**Depends on.** Task 210 (`finish_active_recordings`, `flush_active_recordings`). Small, and a
+**Depends on.** Task 210 (`finish_recordings`, `flush_active_recordings`). Small, and a
 user-visible fix, so it needs a changelog fragment.
 
 Decomposed at activation.

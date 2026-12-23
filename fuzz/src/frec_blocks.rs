@@ -18,7 +18,8 @@
 //! b0   low nibble: seek index mode (0 none; 1 one entry per block, as the
 //!      writer writes them; 3 the same with the first entry's timestamp one
 //!      off; else b4 arbitrary entries); high nibble 0xF: the header's flags
-//!      field is not 1
+//!      field is not 1; high nibble 0xE: one byte sits between the seek index
+//!      and the footer
 //! b1   total duration in seconds       (footer)
 //! b2   total events (footer); 255 writes the number of events the blocks hold
 //! b3   dropped events                  (footer)
@@ -39,6 +40,9 @@
 //!   (and then a successful parse yields exactly those records' timestamps,
 //!   in order) or not (and then the parse must fail). Whatever the parse
 //!   returns, the footer totals and the seek index must be the ones written.
+//! - **Type byte**: a record whose header names a different type from its
+//!   payload's variant must not parse (a successful parse is checked record by
+//!   record).
 //! - **Inconsistent footer or seek index**: a total that is not the number of
 //!   events, a seek index that is not one entry per block (each at the block's
 //!   header offset, with its first event's timestamp), or a block with no
@@ -47,8 +51,8 @@
 //!   record is valid), and a consistent footer and seek index: the parse must
 //!   succeed.
 //! - **Any perturbation** (a declared raw length off by one, a byte after the
-//!   zlib stream, a truncated stream, a flags field that is not 1): the parse
-//!   must fail.
+//!   zlib stream, a truncated stream, a flags field that is not 1, a byte
+//!   between the seek index and the footer): the parse must fail.
 //! - **A limit only rejects**: when a parse under a small budget succeeds,
 //!   the parse under the default budget must succeed with the identical
 //!   result ([`limits_agree`]).
@@ -56,8 +60,9 @@
 use flate2::Compression;
 use flate2::write::ZlibEncoder;
 use freminal_terminal_emulator::recording::{
-    FrecVersion, MAX_BLOCK_RAW_LEN, ParseError, ParseLimits, ParsedRecording, SeekIndexEntry,
-    parse_recording_from_bytes, parse_recording_from_bytes_with_limits,
+    EventPayload, EventType, FrecVersion, MAX_BLOCK_RAW_LEN, PaneNodeSnapshot, ParseError,
+    ParseLimits, ParsedRecording, RecordingMetadata, SeekIndexEntry, TabSnapshot, TopologySnapshot,
+    WindowSnapshot, parse_recording_from_bytes, parse_recording_from_bytes_with_limits,
 };
 use std::io::Write;
 
@@ -77,6 +82,18 @@ const RECORD_HEADER: usize = 13;
 /// of its five fields: version `"0"`, created at 0, term `"x"`, a topology
 /// with no windows, scrollback limit 0.
 const METADATA: [u8; 9] = [0x95, 0xa1, b'0', 0x00, 0xa1, b'x', 0x91, 0x90, 0x00];
+
+/// The byte the footer-gap perturbation puts between the seek index and the footer.
+const FOOTER_GAP_BYTE: u8 = 0xab;
+
+/// Whether a stray byte sits between the seek index and the footer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FooterGap {
+    /// The footer directly follows the seek index.
+    None,
+    /// One byte sits between them.
+    StrayByte,
+}
 
 /// How a block's framing is broken.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -107,23 +124,55 @@ impl Perturbation {
     }
 }
 
+/// Whether the parse of a built file is required to succeed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ParseExpectation {
+    /// Nothing is perturbed or inconsistent, and every block is a script, so every
+    /// record is valid and the file fits the budget and the block cap: a rejection
+    /// is a violation.
+    MustSucceed,
+    /// The reader may accept or reject; a rejection is not a violation.
+    MayReject,
+}
+
+/// Whether the framing of a built file, or its header flags, was broken on purpose.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Framing {
+    /// Nothing was broken.
+    Intact,
+    /// A block, the header flags or the footer position was broken: the parse must
+    /// fail.
+    Perturbed,
+}
+
+/// Whether a built file's footer total, seek index and blocks agree.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Consistency {
+    /// They agree.
+    Consistent,
+    /// They disagree somewhere, so a parse may reject the file.
+    Inconsistent,
+}
+
 /// A file built from an input, and what the parse of it must give.
 #[derive(Debug, Clone)]
 pub struct BuiltFile {
     /// The whole file.
     pub bytes: Vec<u8>,
     /// Whether any framing, or the header flags, was broken on purpose.
-    pub perturbed: bool,
+    pub framing: Framing,
     /// Whether the footer total, the seek index and the blocks agree: the total is
     /// the number of events, the seek index has one entry per block (at its header,
     /// with its first event's timestamp), and no block is empty.
-    pub consistent: bool,
-    /// Whether the parse is required to succeed: nothing is perturbed or
-    /// inconsistent, and every block is a script, so every record is valid.
-    pub must_parse: bool,
+    pub consistency: Consistency,
+    /// Whether the parse is required to succeed.
+    pub expectation: ParseExpectation,
     /// Timestamps of every record in every block, or `None` when some block's
     /// raw bytes are not whole records (the parse must fail).
     pub expected_timestamps: Option<Vec<u64>>,
+    /// The type byte each of those records declares: a successful parse must give
+    /// every event the payload type its record header names.
+    pub expected_type_bytes: Option<Vec<u8>>,
     /// The seek index written.
     pub expected_seek: Vec<SeekIndexEntry>,
     /// The footer's duration.
@@ -155,6 +204,8 @@ pub enum Violation {
     },
     /// Parsed event timestamps differ from the records written.
     Timestamps,
+    /// A record parsed although its type byte is not its payload's type.
+    TypeByte,
     /// The seek index parsed differs from the one written.
     SeekIndex,
     /// A footer field parsed differs from the one written.
@@ -168,19 +219,25 @@ pub enum Violation {
 }
 
 /// A script step becomes one valid record: `MessagePack` for a variant of
-/// `EventPayload` made only of `u32` fields.
+/// `EventPayload` made only of `u32` fields, under the type byte of that variant.
 fn scripted_record(step: [u8; 2], ordinal: usize) -> Vec<u8> {
     let [a, b] = step;
-    let (name, fields): (&str, Vec<u32>) = match a % 3 {
+    let (event_type, name, fields): (EventType, &str, Vec<u32>) = match a % 3 {
         0 => (
+            EventType::PaneResize,
             "PaneResize",
             vec![u32::from(b), u32::from(a), u32::from(a ^ b)],
         ),
         1 => (
+            EventType::WindowResize,
             "WindowResize",
             vec![u32::from(b), u32::from(a), u32::from(a) << 8],
         ),
-        _ => ("TabClose", vec![u32::from(b), u32::from(a)]),
+        _ => (
+            EventType::TabClose,
+            "TabClose",
+            vec![u32::from(b), u32::from(a)],
+        ),
     };
     let mut payload = vec![0x81, 0xa0 | u8::try_from(name.len()).unwrap_or(0)];
     payload.extend_from_slice(name.as_bytes());
@@ -193,7 +250,7 @@ fn scripted_record(step: [u8; 2], ordinal: usize) -> Vec<u8> {
         (u64::try_from(ordinal).unwrap_or(0) << 16) | (u64::from(a) << 8) | u64::from(b);
     let mut record = Vec::with_capacity(RECORD_HEADER + payload.len());
     record.extend_from_slice(&timestamp.to_le_bytes());
-    record.push(0x03);
+    record.push(event_type.to_u8());
     record.extend_from_slice(&u32::try_from(payload.len()).unwrap_or(0).to_le_bytes());
     record.extend_from_slice(&payload);
     record
@@ -203,6 +260,13 @@ fn scripted_record(step: [u8; 2], ordinal: usize) -> Vec<u8> {
 /// headers alone (the payload is not decoded), else `None`.
 #[must_use]
 pub fn walk_records(raw: &[u8]) -> Option<Vec<u64>> {
+    Some(walk_headers(raw)?.into_iter().map(|(ts, _)| ts).collect())
+}
+
+/// The timestamp and type byte of each record `raw` holds, by their headers alone,
+/// or `None` when `raw` is not whole records.
+#[must_use]
+pub fn walk_headers(raw: &[u8]) -> Option<Vec<(u64, u8)>> {
     let mut timestamps = Vec::new();
     let mut rest = raw;
     while !rest.is_empty() {
@@ -210,8 +274,9 @@ pub fn walk_records(raw: &[u8]) -> Option<Vec<u64>> {
         let timestamp = u64::from_le_bytes(header.get(..8)?.try_into().ok()?);
         let payload_len =
             usize::try_from(u32::from_le_bytes(header.get(9..13)?.try_into().ok()?)).ok()?;
+        let type_byte = *header.get(8)?;
         rest = rest.get(RECORD_HEADER.checked_add(payload_len)?..)?;
-        timestamps.push(timestamp);
+        timestamps.push((timestamp, type_byte));
     }
     Some(timestamps)
 }
@@ -293,6 +358,52 @@ fn seek_index(
     (written, valid)
 }
 
+/// Append the seek index and the footer to `file`, with the stray byte between
+/// them that `footer_gap` asks for. `totals` are the footer's duration, event and dropped counts.
+fn push_tail(file: &mut Vec<u8>, seek: &[SeekIndexEntry], footer_gap: FooterGap, totals: [u64; 3]) {
+    let seek_offset = u64::try_from(file.len()).unwrap_or(0);
+    file.extend_from_slice(&u64::try_from(seek.len()).unwrap_or(0).to_le_bytes());
+    for entry in seek {
+        file.extend_from_slice(&entry.timestamp_us.to_le_bytes());
+        file.extend_from_slice(&entry.file_offset.to_le_bytes());
+    }
+    if footer_gap == FooterGap::StrayByte {
+        file.push(FOOTER_GAP_BYTE);
+    }
+    file.extend_from_slice(&seek_offset.to_le_bytes());
+    for field in totals {
+        file.extend_from_slice(&field.to_le_bytes());
+    }
+    file.extend_from_slice(b"FREC");
+}
+
+/// The raw bytes of a block: the segment itself when bit 7 of `ctl` is set, else
+/// the records its two-byte script steps become.
+fn block_raw(ctl: u8, segment: &[u8]) -> Vec<u8> {
+    if ctl & 0x80 == 0 {
+        segment
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .enumerate()
+            .flat_map(|(ordinal, pair)| scripted_record(*pair, ordinal))
+            .collect()
+    } else {
+        segment.to_vec()
+    }
+}
+
+/// The timestamps and the type bytes of record headers, each `None` when some block
+/// was not whole records.
+fn split_headers(headers: Option<Vec<(u64, u8)>>) -> (Option<Vec<u64>>, Option<Vec<u8>>) {
+    headers.map_or((None, None), |all| {
+        (
+            Some(all.iter().map(|(timestamp, _)| *timestamp).collect()),
+            Some(all.iter().map(|(_, type_byte)| *type_byte).collect()),
+        )
+    })
+}
+
 /// Build the file an input describes, for a parse under [`BUDGET`].
 #[must_use]
 pub fn build(data: &[u8]) -> BuiltFile {
@@ -306,6 +417,11 @@ pub fn build_for_budget(data: &[u8], budget: usize) -> BuiltFile {
     let byte = |index: usize| data.get(index).copied().unwrap_or(0);
     let seek_mode = byte(0) & 0x0f;
     let bad_flags = byte(0) >> 4 == 0x0f;
+    let footer_gap = if byte(0) >> 4 == 0x0e {
+        FooterGap::StrayByte
+    } else {
+        FooterGap::None
+    };
     let total_duration_us = u64::from(byte(1)) * 1_000_000;
     let declared_total_events = byte(2);
     let dropped_events = u64::from(byte(3));
@@ -318,8 +434,8 @@ pub fn build_for_budget(data: &[u8], budget: usize) -> BuiltFile {
     file.extend_from_slice(&u32::try_from(METADATA.len()).unwrap_or(0).to_le_bytes());
     file.extend_from_slice(&METADATA);
 
-    let mut perturbed = bad_flags;
-    let mut timestamps = Some(Vec::new());
+    let mut perturbed = bad_flags || footer_gap == FooterGap::StrayByte;
+    let mut headers: Option<Vec<(u64, u8)>> = Some(Vec::new());
     let mut block_offsets = Vec::new();
     // The first record's timestamp of each block; `None` for a block with no whole
     // records (empty, or not records at all).
@@ -336,25 +452,15 @@ pub fn build_for_budget(data: &[u8], budget: usize) -> BuiltFile {
         let (segment, after) = tail.split_at(len);
         rest = after;
 
-        let raw: Vec<u8> = if ctl & 0x80 == 0 {
-            segment
-                .as_chunks::<2>()
-                .0
-                .iter()
-                .enumerate()
-                .flat_map(|(ordinal, pair)| scripted_record(*pair, ordinal))
-                .collect()
-        } else {
-            segment.to_vec()
-        };
+        let raw = block_raw(*ctl, segment);
         let perturbation = Perturbation::from_control(*ctl);
         perturbed |= perturbation != Perturbation::None;
         every_block_scripted &= ctl & 0x80 == 0;
         total_raw = total_raw.saturating_add(raw.len());
         largest_block = largest_block.max(raw.len());
-        let walked = walk_records(&raw);
-        block_firsts.push(walked.as_ref().and_then(|ts| ts.first().copied()));
-        timestamps = timestamps.and_then(|mut all| {
+        let walked = walk_headers(&raw);
+        block_firsts.push(walked.as_ref().and_then(|ts| ts.first().map(|(ts, _)| *ts)));
+        headers = headers.and_then(|mut all| {
             all.extend(walked?);
             Some(all)
         });
@@ -364,6 +470,7 @@ pub fn build_for_budget(data: &[u8], budget: usize) -> BuiltFile {
 
     let (expected_seek, valid_seek) =
         seek_index(seek_mode, seek_count, &block_offsets, &block_firsts);
+    let (timestamps, type_bytes) = split_headers(headers);
     let true_events = timestamps
         .as_ref()
         .map_or(0, |all| u64::try_from(all.len()).unwrap_or(0));
@@ -375,31 +482,37 @@ pub fn build_for_budget(data: &[u8], budget: usize) -> BuiltFile {
     let consistent = timestamps.is_some()
         && total_events == true_events
         && valid_seek.as_deref() == Some(expected_seek.as_slice());
-    let seek_offset = u64::try_from(file.len()).unwrap_or(0);
-    file.extend_from_slice(
-        &u64::try_from(expected_seek.len())
-            .unwrap_or(0)
-            .to_le_bytes(),
+    push_tail(
+        &mut file,
+        &expected_seek,
+        footer_gap,
+        [total_duration_us, total_events, dropped_events],
     );
-    for entry in &expected_seek {
-        file.extend_from_slice(&entry.timestamp_us.to_le_bytes());
-        file.extend_from_slice(&entry.file_offset.to_le_bytes());
-    }
-    for field in [seek_offset, total_duration_us, total_events, dropped_events] {
-        file.extend_from_slice(&field.to_le_bytes());
-    }
-    file.extend_from_slice(b"FREC");
 
     BuiltFile {
         bytes: file,
-        perturbed,
-        consistent,
-        must_parse: !perturbed
+        framing: if perturbed {
+            Framing::Perturbed
+        } else {
+            Framing::Intact
+        },
+        consistency: if consistent {
+            Consistency::Consistent
+        } else {
+            Consistency::Inconsistent
+        },
+        expectation: if !perturbed
             && consistent
             && every_block_scripted
             && total_raw <= budget
-            && largest_block <= MAX_BLOCK_RAW_LEN,
+            && largest_block <= MAX_BLOCK_RAW_LEN
+        {
+            ParseExpectation::MustSucceed
+        } else {
+            ParseExpectation::MayReject
+        },
         expected_timestamps: timestamps,
+        expected_type_bytes: type_bytes,
         expected_seek,
         total_duration_us,
         total_events,
@@ -416,19 +529,18 @@ pub fn check(
     result: &Result<ParsedRecording, ParseError>,
 ) -> Result<(), Violation> {
     let Ok(parsed) = result else {
-        return if built.must_parse {
-            Err(Violation::ValidFileRejected)
-        } else {
-            Ok(())
+        return match built.expectation {
+            ParseExpectation::MustSucceed => Err(Violation::ValidFileRejected),
+            ParseExpectation::MayReject => Ok(()),
         };
     };
-    if built.perturbed {
+    if built.framing == Framing::Perturbed {
         return Err(Violation::PerturbedAccepted);
     }
     let Some(expected) = &built.expected_timestamps else {
         return Err(Violation::TornRecordsAccepted);
     };
-    if !built.consistent {
+    if built.consistency == Consistency::Inconsistent {
         return Err(Violation::InconsistentAccepted);
     }
     if parsed.version != FrecVersion::V3 {
@@ -447,6 +559,15 @@ pub fn check(
         .any(|(event, timestamp)| event.timestamp_us != *timestamp)
     {
         return Err(Violation::Timestamps);
+    }
+    if let Some(types) = &built.expected_type_bytes
+        && parsed
+            .events
+            .iter()
+            .zip(types)
+            .any(|(event, declared)| event.payload.event_type().to_u8() != *declared)
+    {
+        return Err(Violation::TypeByte);
     }
     if parsed.seek_index != built.expected_seek {
         return Err(Violation::SeekIndex);
@@ -500,14 +621,136 @@ pub fn limits_agree(data: &[u8]) -> Result<(), Violation> {
 }
 
 /// Whether two parses of one file differ in any field.
+///
+/// Floats (a split ratio in the metadata or in a `PaneSplit` event, the deltas of a
+/// `MouseScroll` event) are compared by their bits: a file can carry a NaN, and two
+/// parses of it must not be called different because `NaN != NaN`.
 fn results_differ(left: &ParsedRecording, right: &ParsedRecording) -> bool {
     left.version != right.version
-        || left.metadata != right.metadata
-        || left.events != right.events
+        || !metadata_eq(&left.metadata, &right.metadata)
+        || left.events.len() != right.events.len()
+        || left
+            .events
+            .iter()
+            .zip(&right.events)
+            .any(|(l, r)| l.timestamp_us != r.timestamp_us || !payload_eq(&l.payload, &r.payload))
         || left.seek_index != right.seek_index
         || left.total_duration_us != right.total_duration_us
         || left.total_events != right.total_events
         || left.dropped_events != right.dropped_events
+}
+
+fn metadata_eq(left: &RecordingMetadata, right: &RecordingMetadata) -> bool {
+    left.freminal_version == right.freminal_version
+        && left.created_at == right.created_at
+        && left.term == right.term
+        && left.scrollback_limit == right.scrollback_limit
+        && topology_eq(&left.initial_topology, &right.initial_topology)
+}
+
+fn topology_eq(left: &TopologySnapshot, right: &TopologySnapshot) -> bool {
+    left.windows.len() == right.windows.len()
+        && left
+            .windows
+            .iter()
+            .zip(&right.windows)
+            .all(|(l, r)| window_eq(l, r))
+}
+
+fn window_eq(left: &WindowSnapshot, right: &WindowSnapshot) -> bool {
+    left.window_id == right.window_id
+        && left.position == right.position
+        && left.size == right.size
+        && left.active_tab == right.active_tab
+        && left.tabs.len() == right.tabs.len()
+        && left.tabs.iter().zip(&right.tabs).all(|(l, r)| tab_eq(l, r))
+}
+
+fn tab_eq(left: &TabSnapshot, right: &TabSnapshot) -> bool {
+    left.tab_id == right.tab_id
+        && left.window_id == right.window_id
+        && left.active_pane == right.active_pane
+        && left.zoomed_pane == right.zoomed_pane
+        && node_eq(&left.pane_tree.node, &right.pane_tree.node)
+}
+
+fn node_eq(left: &PaneNodeSnapshot, right: &PaneNodeSnapshot) -> bool {
+    match (left, right) {
+        (
+            PaneNodeSnapshot::Split {
+                direction: left_direction,
+                ratio: left_ratio,
+                first: left_first,
+                second: left_second,
+            },
+            PaneNodeSnapshot::Split {
+                direction: right_direction,
+                ratio: right_ratio,
+                first: right_first,
+                second: right_second,
+            },
+        ) => {
+            left_direction == right_direction
+                && left_ratio.to_bits() == right_ratio.to_bits()
+                && node_eq(left_first, right_first)
+                && node_eq(left_second, right_second)
+        }
+        (PaneNodeSnapshot::Leaf { .. }, PaneNodeSnapshot::Leaf { .. }) => left == right,
+        _ => false,
+    }
+}
+
+fn payload_eq(left: &EventPayload, right: &EventPayload) -> bool {
+    match (left, right) {
+        (
+            EventPayload::PaneSplit {
+                window_id: left_window,
+                parent_pane: left_parent,
+                new_pane: left_new,
+                direction: left_direction,
+                ratio: left_ratio,
+                cols: left_cols,
+                rows: left_rows,
+            },
+            EventPayload::PaneSplit {
+                window_id: right_window,
+                parent_pane: right_parent,
+                new_pane: right_new,
+                direction: right_direction,
+                ratio: right_ratio,
+                cols: right_cols,
+                rows: right_rows,
+            },
+        ) => {
+            left_window == right_window
+                && left_parent == right_parent
+                && left_new == right_new
+                && left_direction == right_direction
+                && left_ratio.to_bits() == right_ratio.to_bits()
+                && left_cols == right_cols
+                && left_rows == right_rows
+        }
+        (
+            EventPayload::MouseScroll {
+                window_id: left_window,
+                pane_id: left_pane,
+                delta_x: left_x,
+                delta_y: left_y,
+            },
+            EventPayload::MouseScroll {
+                window_id: right_window,
+                pane_id: right_pane,
+                delta_x: right_x,
+                delta_y: right_y,
+            },
+        ) => {
+            left_window == right_window
+                && left_pane == right_pane
+                && left_x.to_bits() == right_x.to_bits()
+                && left_y.to_bits() == right_y.to_bits()
+        }
+        _ => left == right,
+    }
 }
 
 #[cfg(test)]
@@ -524,6 +767,18 @@ mod tests {
             out.extend_from_slice(segment);
         }
         out
+    }
+
+    fn is_perturbed(built: &BuiltFile) -> bool {
+        built.framing == Framing::Perturbed
+    }
+
+    fn is_consistent(built: &BuiltFile) -> bool {
+        built.consistency == Consistency::Consistent
+    }
+
+    fn must_succeed(built: &BuiltFile) -> bool {
+        built.expectation == ParseExpectation::MustSucceed
     }
 
     fn parse(built: &BuiltFile) -> Result<ParsedRecording, ParseError> {
@@ -558,7 +813,7 @@ mod tests {
     #[test]
     fn a_clean_input_builds_a_file_that_parses_to_its_records() {
         let built = build(&clean_input(1));
-        assert!(!built.perturbed);
+        assert!(!is_perturbed(&built));
         let parsed = parsed(&built);
         assert_eq!(parsed.version, FrecVersion::V3);
         assert_eq!(parsed.events.len(), 4);
@@ -566,7 +821,7 @@ mod tests {
         assert_eq!(parsed.total_duration_us, 2_000_000);
         assert_eq!(parsed.total_events, 4);
         assert_eq!(parsed.dropped_events, 1);
-        assert!(built.consistent && built.must_parse);
+        assert!(is_consistent(&built) && must_succeed(&built));
         assert_eq!(check(&built, &Ok(parsed)), Ok(()));
         assert_eq!(run(&clean_input(1)), Ok(()));
     }
@@ -579,8 +834,8 @@ mod tests {
 
         for mode in [0, 2, 3, 4] {
             let built = build(&clean_input(mode));
-            assert!(!built.consistent, "mode {mode}");
-            assert!(!built.must_parse, "mode {mode}");
+            assert!(!is_consistent(&built), "mode {mode}");
+            assert!(!must_succeed(&built), "mode {mode}");
             assert!(parse(&built).is_err(), "mode {mode}");
             assert_eq!(run(&clean_input(mode)), Ok(()), "mode {mode}");
         }
@@ -602,7 +857,7 @@ mod tests {
                 &[(0, 1, &[0, 1, 1, 2, 2, 3]), (0, 9, &[5, 6])],
             );
             let built = build(&data);
-            assert!(!built.consistent, "declared {declared}");
+            assert!(!is_consistent(&built), "declared {declared}");
             assert!(parse(&built).is_err(), "declared {declared}");
             assert_eq!(run(&data), Ok(()));
         }
@@ -610,7 +865,7 @@ mod tests {
             [1, 2, 4, 1, 4],
             &[(0, 1, &[0, 1, 1, 2, 2, 3]), (0, 9, &[5, 6])],
         );
-        assert!(build(&exact).must_parse);
+        assert!(must_succeed(&build(&exact)));
         assert_eq!(parsed(&build(&exact)).total_events, 4);
     }
 
@@ -618,7 +873,7 @@ mod tests {
     fn a_declared_total_of_zero_with_events_is_a_reachable_inconsistency() {
         let data = input([1, 2, 0, 1, 4], &[(0, 1, &[0, 1])]);
         let built = build(&data);
-        assert!(!built.consistent);
+        assert!(!is_consistent(&built));
         assert_eq!(built.total_events, 0);
         assert!(parse(&built).is_err());
         assert_eq!(run(&data), Ok(()));
@@ -628,12 +883,12 @@ mod tests {
     fn a_consistent_scripted_file_over_the_budget_is_not_promised_to_parse() {
         let data = clean_input(1);
         let built = build(&data);
-        assert!(built.must_parse);
+        assert!(must_succeed(&built));
         // The same file against a budget of one byte: still consistent, but the
         // reader may refuse it, so the oracle must not demand a parse.
         let small = build_for_budget(&data, 1);
-        assert!(small.consistent);
-        assert!(!small.must_parse);
+        assert!(is_consistent(&small));
+        assert!(!must_succeed(&small));
         let refused = parse_recording_from_bytes_with_limits(
             &small.bytes,
             ParseLimits {
@@ -648,8 +903,8 @@ mod tests {
         // At exactly the total, a parse is required again.
         let total = scripted_total(&data);
         assert!(total > 0);
-        assert!(build_for_budget(&data, total).must_parse);
-        assert!(!build_for_budget(&data, total - 1).must_parse);
+        assert!(must_succeed(&build_for_budget(&data, total)));
+        assert!(!must_succeed(&build_for_budget(&data, total - 1)));
     }
 
     /// Bytes the blocks of a clean scripted input inflate to.
@@ -677,8 +932,8 @@ mod tests {
     fn a_block_with_no_events_is_inconsistent() {
         let data = input([1, 0, 0, 0, 0], &[(0, 1, &[1, 2]), (0, 1, &[])]);
         let built = build(&data);
-        assert!(!built.consistent);
-        assert!(!built.must_parse);
+        assert!(!is_consistent(&built));
+        assert!(!must_succeed(&built));
         assert!(parse(&built).is_err());
         assert_eq!(run(&data), Ok(()));
     }
@@ -686,7 +941,7 @@ mod tests {
     #[test]
     fn an_empty_input_builds_a_valid_file_and_an_empty_block_does_not() {
         let empty = build(&[]);
-        assert!(empty.must_parse);
+        assert!(must_succeed(&empty));
         assert_eq!(parsed(&empty).events.len(), 0);
         assert_eq!(run(&[]), Ok(()));
         let one_empty = input([0; 5], &[(0, 0, &[])]);
@@ -706,7 +961,7 @@ mod tests {
         let record = scripted_record([0, 9], 0);
         let whole = input([1, 0, 255, 0, 0], &[(0x80, 1, &record)]);
         let whole_built = build(&whole);
-        assert!(whole_built.consistent && !whole_built.must_parse);
+        assert!(is_consistent(&whole_built) && !must_succeed(&whole_built));
         assert_eq!(parsed(&whole_built).events.len(), 1);
         let torn = input([1, 0, 255, 0, 0], &[(0x80, 1, &record[..record.len() - 1])]);
         let built = build(&torn);
@@ -721,7 +976,7 @@ mod tests {
             for (level, segment) in [(1, &[0u8, 1][..]), (0, &[][..]), (9, &[1, 2, 3, 4][..])] {
                 let data = input([0; 5], &[(0, 1, &[7, 7]), (ctl, level, segment)]);
                 let built = build(&data);
-                assert!(built.perturbed, "ctl {ctl}");
+                assert!(is_perturbed(&built), "ctl {ctl}");
                 assert!(parse(&built).is_err(), "ctl {ctl} level {level}");
                 assert_eq!(run(&data), Ok(()));
             }
@@ -729,7 +984,7 @@ mod tests {
         let mut flags = clean_input(0);
         flags[0] |= 0xf0;
         let built = build(&flags);
-        assert!(built.perturbed);
+        assert!(is_perturbed(&built));
         assert!(parse(&built).is_err());
     }
 
@@ -799,7 +1054,7 @@ mod tests {
     fn the_oracle_fires_when_an_inconsistent_file_is_reported_parsed() {
         // Mode 0 writes no seek index for two blocks.
         let inconsistent = build(&clean_input(0));
-        assert!(!inconsistent.consistent);
+        assert!(!is_consistent(&inconsistent));
         let parsed = parsed(&build(&clean_input(1)));
         assert_eq!(
             check(&inconsistent, &Ok(parsed)),
@@ -810,7 +1065,7 @@ mod tests {
     #[test]
     fn the_oracle_requires_a_valid_file_to_parse() {
         let valid = build(&clean_input(1));
-        assert!(valid.must_parse);
+        assert!(must_succeed(&valid));
         let error = Err(ParseError::InvalidFormat("x".to_string()));
         assert_eq!(check(&valid, &error), Err(Violation::ValidFileRejected));
         // The same error is fine for a file the model does not promise to parse.
@@ -820,7 +1075,7 @@ mod tests {
             input([1, 0, 0, 0, 0], &[(1, 1, &[1, 2])]),
         ] {
             let built = build(&data);
-            assert!(!built.must_parse);
+            assert!(!must_succeed(&built));
             assert_eq!(check(&built, &error), Ok(()));
         }
     }
@@ -869,6 +1124,268 @@ mod tests {
         }
     }
 
+    /// The header, timestamp and payload length of a record, split from its payload.
+    fn record_header(record: &[u8]) -> (u64, u8, usize) {
+        let timestamp = u64::from_le_bytes(record[..8].try_into().unwrap_or_default());
+        let length = u32::from_le_bytes(record[9..13].try_into().unwrap_or_default());
+        (
+            timestamp,
+            record[8],
+            usize::try_from(length).unwrap_or(usize::MAX),
+        )
+    }
+
+    #[test]
+    fn every_scripted_step_writes_the_type_byte_of_its_payload() {
+        // `a % 3` picks the variant; each branch is exercised with a few steps.
+        let branches = [
+            (0u8, EventType::PaneResize),
+            (1, EventType::WindowResize),
+            (2, EventType::TabClose),
+        ];
+        for (a, expected) in branches {
+            for (round, b) in [0u8, 7, 255].into_iter().enumerate() {
+                let step_a = a + 3 * u8::try_from(round).unwrap_or(0);
+                let record = scripted_record([step_a, b], round + 4);
+                let (timestamp, type_byte, length) = record_header(&record);
+                let ordinal = u64::try_from(round + 4).unwrap_or(0);
+                assert_eq!(
+                    timestamp,
+                    (ordinal << 16) | (u64::from(step_a) << 8) | u64::from(b)
+                );
+                assert_eq!(type_byte, expected.to_u8(), "step {step_a}");
+                assert_eq!(length, record.len() - RECORD_HEADER, "step {step_a}");
+                assert_eq!(EventType::from_u8(type_byte), Some(expected));
+            }
+        }
+    }
+
+    #[test]
+    fn a_parsed_scripted_record_has_the_type_its_header_declares() {
+        let data = input(
+            [1, 0, 255, 0, 0],
+            &[(0, 1, &[0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6])],
+        );
+        let parsed = parsed(&build(&data));
+        let expected = [
+            EventType::PaneResize,
+            EventType::WindowResize,
+            EventType::TabClose,
+            EventType::PaneResize,
+            EventType::WindowResize,
+            EventType::TabClose,
+        ];
+        assert_eq!(parsed.events.len(), expected.len());
+        for (event, expected) in parsed.events.iter().zip(expected) {
+            assert_eq!(event.payload.event_type(), expected);
+        }
+    }
+
+    #[test]
+    fn a_byte_between_the_seek_index_and_the_footer_is_rejected() {
+        let mut gapped = clean_input(1);
+        gapped[0] |= 0xe0;
+        let built = build(&gapped);
+        assert!(is_perturbed(&built));
+        assert!(is_consistent(&built));
+        let clean = build(&clean_input(1));
+        assert_eq!(built.bytes.len(), clean.bytes.len() + 1);
+        assert!(matches!(
+            parse(&built),
+            Err(ParseError::SeekIndexNotAdjacentToFooter { gap: 1, .. })
+        ));
+        assert_eq!(run(&gapped), Ok(()));
+        // Also with no seek index at all.
+        gapped[0] = 0xe0;
+        assert!(parse(&build(&gapped)).is_err());
+    }
+
+    /// One `PaneSplit` record whose split ratio is a quiet NaN.
+    fn nan_split_record() -> Vec<u8> {
+        let mut payload = vec![0x81, 0xa9];
+        payload.extend_from_slice(b"PaneSplit");
+        payload.push(0x97);
+        for field in [1u32, 2, 3] {
+            payload.push(0xce);
+            payload.extend_from_slice(&field.to_be_bytes());
+        }
+        payload.push(0xaa);
+        payload.extend_from_slice(b"Horizontal");
+        payload.push(0xca);
+        payload.extend_from_slice(&f32::NAN.to_be_bytes());
+        for field in [80u32, 24] {
+            payload.push(0xce);
+            payload.extend_from_slice(&field.to_be_bytes());
+        }
+        let mut record = 1000u64.to_le_bytes().to_vec();
+        record.push(EventType::PaneSplit.to_u8());
+        record.extend_from_slice(&u32::try_from(payload.len()).unwrap_or(0).to_le_bytes());
+        record.extend_from_slice(&payload);
+        record
+    }
+
+    #[test]
+    fn a_nan_float_in_a_file_does_not_make_two_identical_parses_differ() {
+        let data = input([1, 0, 255, 0, 0], &[(0x80, 1, &nan_split_record())]);
+        let built = build(&data);
+        let limited = parsed(&built);
+        let full = parse_recording_from_bytes(&built.bytes)
+            .unwrap_or_else(|error| panic!("expected a parse: {error}"));
+
+        assert!(matches!(
+            limited.events[0].payload,
+            EventPayload::PaneSplit { ratio, .. } if ratio.is_nan()
+        ));
+        // The derived comparison the oracle used to make reports two parses of one
+        // file as different.
+        assert_ne!(limited.events, full.events);
+        assert!(!results_differ(&limited, &full));
+        assert_eq!(limits_agree(&built.bytes), Ok(()));
+    }
+
+    fn topology_with_ratio(ratio: f32) -> TopologySnapshot {
+        let leaf = || PaneNodeSnapshot::Leaf {
+            pane_id: 0,
+            cols: 80,
+            rows: 24,
+            cwd: None,
+            shell: None,
+            title: String::new(),
+        };
+        TopologySnapshot {
+            windows: vec![WindowSnapshot {
+                window_id: 0,
+                position: None,
+                size: (1, 1),
+                tabs: vec![TabSnapshot {
+                    tab_id: 0,
+                    window_id: 0,
+                    pane_tree: freminal_terminal_emulator::recording::PaneTreeSnapshot {
+                        node: PaneNodeSnapshot::Split {
+                            direction: freminal_terminal_emulator::recording::RecordingSplitDirection::Horizontal,
+                            ratio,
+                            first: Box::new(leaf()),
+                            second: Box::new(leaf()),
+                        },
+                    },
+                    active_pane: 0,
+                    zoomed_pane: None,
+                }],
+                active_tab: 0,
+            }],
+        }
+    }
+
+    #[test]
+    fn floats_are_compared_by_their_bits() {
+        let base = parsed(&build(&clean_input(1)));
+        let with = |ratio: f32, delta: f32| {
+            let mut file = base.clone();
+            file.metadata.initial_topology = topology_with_ratio(ratio);
+            file.events[0].payload = EventPayload::MouseScroll {
+                window_id: 0,
+                pane_id: 0,
+                delta_x: delta,
+                delta_y: delta,
+            };
+            file
+        };
+        let other_nan = f32::from_bits(f32::NAN.to_bits() ^ 1);
+        assert!(other_nan.is_nan());
+
+        // The same NaN twice: identical.
+        assert!(!results_differ(
+            &with(f32::NAN, f32::NAN),
+            &with(f32::NAN, f32::NAN)
+        ));
+        // Real differences are still found, in the metadata and in the event.
+        assert!(results_differ(&with(0.5, 1.0), &with(0.25, 1.0)));
+        assert!(results_differ(&with(0.5, 1.0), &with(0.5, 2.0)));
+        assert!(results_differ(&with(f32::NAN, 1.0), &with(0.5, 1.0)));
+        assert!(results_differ(&with(0.5, f32::NAN), &with(0.5, 1.0)));
+        // Different NaNs and signed zeros have different bits.
+        assert!(results_differ(&with(f32::NAN, 1.0), &with(other_nan, 1.0)));
+        assert!(results_differ(&with(0.5, 0.0), &with(0.5, -0.0)));
+    }
+
+    #[test]
+    fn a_frec_parse_seed_holds_a_nan_float_event() {
+        let mut found = false;
+        for entry in crate::corpus_files::entries(&corpus_dir("seeds", "frec_parse")) {
+            let bytes = crate::corpus_files::read(&entry.path());
+            if let Ok(recording) = parse_recording_from_bytes(&bytes) {
+                found |= recording.events.iter().any(|event| {
+                    matches!(
+                        event.payload,
+                        EventPayload::PaneSplit { ratio, .. } if ratio.is_nan()
+                    )
+                });
+            }
+        }
+        assert!(found, "no frec_parse seed parses to a NaN float");
+    }
+
+    /// The scripted record of step `[0, 9]` with its type byte replaced.
+    fn record_with_type_byte(type_byte: u8) -> Vec<u8> {
+        let mut record = scripted_record([0, 9], 0);
+        record[8] = type_byte;
+        record
+    }
+
+    #[test]
+    fn a_raw_record_with_the_wrong_type_byte_is_rejected_by_the_reader() {
+        let right = EventType::PaneResize.to_u8();
+        let whole = input(
+            [1, 2, 255, 0, 0],
+            &[(0x80, 1, &record_with_type_byte(right))],
+        );
+        assert_eq!(parsed(&build(&whole)).events.len(), 1);
+
+        for wrong in [0x00, 0x01, right + 1, 0xff] {
+            let data = input(
+                [1, 2, 255, 0, 0],
+                &[(0x80, 1, &record_with_type_byte(wrong))],
+            );
+            let built = build(&data);
+            assert!(is_consistent(&built));
+            assert_eq!(built.expected_type_bytes, Some(vec![wrong]));
+            assert!(matches!(
+                parse(&built),
+                Err(ParseError::EventTypeMismatch { expected, found, .. })
+                    if expected == right && found == wrong
+            ));
+            assert_eq!(run(&data), Ok(()));
+        }
+    }
+
+    #[test]
+    fn the_oracle_fires_when_a_record_with_the_wrong_type_byte_is_reported_parsed() {
+        let wrong = build(&input(
+            [1, 2, 255, 0, 0],
+            &[(0x80, 1, &record_with_type_byte(0x01))],
+        ));
+        let right = parsed(&build(&input(
+            [1, 2, 255, 0, 0],
+            &[(
+                0x80,
+                1,
+                &record_with_type_byte(EventType::PaneResize.to_u8()),
+            )],
+        )));
+        assert_eq!(check(&wrong, &Ok(right)), Err(Violation::TypeByte));
+    }
+
+    #[test]
+    fn the_wrong_type_byte_seed_is_rejected() {
+        let bytes = crate::corpus_files::read(
+            &corpus_dir("seeds", "frec_blocks").join("raw_wrong_type_byte"),
+        );
+        assert!(matches!(
+            parse(&build(&bytes)),
+            Err(ParseError::EventTypeMismatch { .. })
+        ));
+    }
+
     #[test]
     fn every_committed_input_passes_its_oracle() {
         let mut seen = 0;
@@ -896,22 +1413,25 @@ mod tests {
     fn the_frec_blocks_seeds_cover_clean_and_every_perturbation() {
         let mut perturbed = 0;
         let mut clean = 0;
-        let mut must_parse = 0;
+        let mut must_succeed_seeds = 0;
         for entry in crate::corpus_files::entries(&corpus_dir("seeds", "frec_blocks")) {
             let built = build(&crate::corpus_files::read(&entry.path()));
-            if built.perturbed {
+            if is_perturbed(&built) {
                 perturbed += 1;
             } else if parse(&built).is_ok() {
                 clean += 1;
             }
-            if built.must_parse {
-                must_parse += 1;
+            if must_succeed(&built) {
+                must_succeed_seeds += 1;
                 assert!(parse(&built).is_ok(), "{}", entry.path().display());
             }
         }
         assert!(perturbed >= 5, "{perturbed} perturbed seeds");
         assert!(clean >= 1, "{clean} clean seeds");
-        assert!(must_parse >= 2, "{must_parse} seeds the reader must accept");
+        assert!(
+            must_succeed_seeds >= 2,
+            "{must_succeed_seeds} seeds the reader must accept"
+        );
     }
 
     #[test]

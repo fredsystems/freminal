@@ -204,7 +204,9 @@ bounds each against the bytes that are present before allocating, and for v3:
 - `total events` in the footer must equal the number of events parsed, and the
   seek index must have exactly one entry per block, in order, with each
   `file_offset` the offset of that block's header and each `timestamp_us` the
-  timestamp of the block's first event. A file that disagrees is rejected.
+  timestamp of the block's first event. The seek index must end exactly where
+  the footer begins, and each record's `event_type` byte must match its
+  payload's variant. A file that disagrees is rejected.
 
 The total budget limits **decompressed bytes, not memory**: a small record
 expands into a larger in-memory event once parsed, so memory use can exceed the
@@ -445,8 +447,12 @@ programs printed, so the file is treated as sensitive.
 - **Output is recorded in full.** `PtyOutput` is never redacted, so anything a
   program prints (tokens, secrets echoed by a command, and so on) appears in
   the recording.
-- **Readers are bounded.** See "Reader Limits": a hostile file cannot make the
-  Rust parser allocate or inflate past the caps.
+- **Inflation is bounded.** See "Reader Limits": a hostile file cannot make the
+  Rust parser inflate past the per-block cap or the total budget, and every
+  length is checked against the bytes present before it is used. The budget
+  counts decompressed bytes, not memory: the decoded events can take more
+  memory than the budget, so a caller reading untrusted files should choose
+  the budget with that in mind.
 
 ---
 

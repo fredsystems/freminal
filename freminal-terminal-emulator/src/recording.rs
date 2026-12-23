@@ -1130,16 +1130,19 @@ impl<W: Write> BlockWriter<W> {
 /// seek index and footer. An idle channel closes the open block every `idle_close`.
 ///
 /// `control` carries [`WriterControl`] requests from [`flush_active_recordings`].
+///
+/// Returns [`WriterExit::Finalized`] only when the seek index and footer were
+/// written and no write failed on the way.
 fn run_writer<W: Write>(
     mut writer: BlockWriter<W>,
     rx: &crossbeam_channel::Receiver<RecordingEvent>,
     control: crossbeam_channel::Receiver<WriterControl>,
     metadata: &RecordingMetadata,
     idle_close: std::time::Duration,
-) {
+) -> WriterExit {
     if let Err(e) = writer.write_header(metadata) {
         error!("FREC recording: failed to write header: {e}");
-        return;
+        return WriterExit::Failed;
     }
 
     let mut control = control;
@@ -1184,8 +1187,16 @@ fn run_writer<W: Write>(
         }
     }
 
-    if let Err(e) = writer.finalize() {
+    let finalized = writer.finalize();
+    if let Err(e) = &finalized {
         error!("FREC recording: failed to finalize: {e}");
+    }
+    // A write that failed earlier leaves `finalize` with nothing to report, but the
+    // file still ends in a torn block and has no footer.
+    if finalized.is_ok() && writer.state != SinkState::Failed {
+        WriterExit::Finalized
+    } else {
+        WriterExit::Failed
     }
 }
 
@@ -1199,7 +1210,21 @@ enum WriterControl {
     Flush(crossbeam_channel::Sender<()>),
 }
 
-/// How [`finish_active_recordings`] ended.
+/// How a writer thread ended, as reported to [`finish_recordings`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WriterExit {
+    /// The seek index and footer were written and no write failed.
+    Finalized,
+    /// The header, a block or the footer could not be written, or the thread
+    /// panicked: the file is torn or has no footer.
+    Failed,
+}
+
+/// How [`finish_recordings`] ended.
+///
+/// When more than one applies the order is `TimedOut`, then `WriterFailed`, then
+/// `AllFinished`: a recording that may still be written to is reported before one
+/// known to be damaged.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FinishOutcome {
     /// Every registered writer wrote its seek index and footer and exited.
@@ -1207,14 +1232,17 @@ pub enum FinishOutcome {
     /// At least one writer was still running when the time limit passed, typically
     /// because a [`RecordingHandle`] clone is still alive.
     TimedOut,
+    /// Every registered writer exited in time, but at least one of them did not
+    /// write a complete file: a write failed or the writer thread panicked.
+    WriterFailed,
 }
 
 /// A running writer thread, as seen by the process-wide registry.
 struct ActiveWriter {
     id: u64,
     control: crossbeam_channel::Sender<WriterControl>,
-    /// Signalled (or disconnected) once the writer has finalized and is exiting.
-    done: crossbeam_channel::Receiver<()>,
+    /// Receives how the writer ended, once it is exiting.
+    done: crossbeam_channel::Receiver<WriterExit>,
 }
 
 /// Every writer thread that is running, so a panic hook or the exit path can reach
@@ -1248,13 +1276,23 @@ impl WaitLimit {
             .map_or(Self::Each(timeout), Self::Until)
     }
 
-    /// Wait for a message or disconnection; `false` when the limit passed first.
-    fn wait(self, rx: &crossbeam_channel::Receiver<()>) -> bool {
-        let result = match self {
+    /// Wait for a message or disconnection, until the limit passes.
+    fn recv<T>(
+        self,
+        rx: &crossbeam_channel::Receiver<T>,
+    ) -> Result<T, crossbeam_channel::RecvTimeoutError> {
+        match self {
             Self::Until(deadline) => rx.recv_deadline(deadline),
             Self::Each(timeout) => rx.recv_timeout(timeout),
-        };
-        !matches!(result, Err(crossbeam_channel::RecvTimeoutError::Timeout))
+        }
+    }
+
+    /// Wait for a message or disconnection; `false` when the limit passed first.
+    fn wait<T>(self, rx: &crossbeam_channel::Receiver<T>) -> bool {
+        !matches!(
+            self.recv(rx),
+            Err(crossbeam_channel::RecvTimeoutError::Timeout)
+        )
     }
 }
 
@@ -1298,26 +1336,51 @@ pub fn flush_active_recordings(timeout: std::time::Duration) {
     }
 }
 
-/// Wait until every running recording has written its seek index and footer.
-///
-/// This does not stop any recording: the caller first drops every
-/// [`RecordingHandle`] (for the shared swap, by storing `None`), which lets each
-/// writer finalize. Waits at most `timeout` in total.
-#[must_use]
-pub fn finish_active_recordings(timeout: std::time::Duration) -> FinishOutcome {
-    let done: Vec<crossbeam_channel::Receiver<()>> = ACTIVE_WRITERS
+/// The exit reports of every writer that is running now.
+fn running_writers() -> Vec<crossbeam_channel::Receiver<WriterExit>> {
+    ACTIVE_WRITERS
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .iter()
         .map(|w| w.done.clone())
-        .collect();
+        .collect()
+}
 
+/// Wait at most `timeout` in total for each of `done` to report.
+fn wait_for_writers(
+    done: &[crossbeam_channel::Receiver<WriterExit>],
+    timeout: std::time::Duration,
+) -> FinishOutcome {
     let limit = WaitLimit::new(timeout);
-    if done.iter().all(|rx| limit.wait(rx)) {
-        FinishOutcome::AllFinished
-    } else {
-        FinishOutcome::TimedOut
+    let mut outcome = FinishOutcome::AllFinished;
+    for rx in done {
+        match limit.recv(rx) {
+            Ok(WriterExit::Finalized) => {}
+            // A writer that vanished without reporting cannot be confirmed finished.
+            Ok(WriterExit::Failed) | Err(crossbeam_channel::RecvTimeoutError::Disconnected) => {
+                outcome = FinishOutcome::WriterFailed;
+            }
+            Err(crossbeam_channel::RecvTimeoutError::Timeout) => return FinishOutcome::TimedOut,
+        }
     }
+    outcome
+}
+
+/// Stop recording and wait until every running recording has written its seek
+/// index and footer.
+///
+/// Detached PTY threads keep clones of `swap`, so a writer only sees its channel
+/// close once the handle is removed from it; this stores `None` there. The writers
+/// running at that moment are noted first, so one that finishes (or fails) before
+/// the wait begins is still reported. Waits at most `timeout` in total.
+///
+/// A [`RecordingHandle`] clone held elsewhere keeps its writer open: that writer
+/// is reported as [`FinishOutcome::TimedOut`].
+#[must_use]
+pub fn finish_recordings(swap: &RecordingSwap, timeout: std::time::Duration) -> FinishOutcome {
+    let done = running_writers();
+    swap.store(None);
+    wait_for_writers(&done, timeout)
 }
 
 /// A panic hook, as accepted by [`std::panic::set_hook`].
@@ -1365,18 +1428,6 @@ fn create_recording_file(path: &std::path::Path) -> std::io::Result<std::fs::Fil
     }
 }
 
-/// Start a recording session.
-///
-/// Creates the output file, spawns a dedicated writer thread, and returns a
-/// [`RecordingHandle`] that can be cloned and sent to any thread. Dropping all
-/// handles causes the writer to finalize the file and exit.
-///
-/// The channel is bounded to `channel_capacity` events. If the channel is full,
-/// events are silently dropped (the writer is I/O-bound, not the PTY thread).
-///
-/// # Errors
-///
-/// Returns an error if the output file cannot be created.
 /// Handle returned alongside [`RecordingHandle`] to allow callers to
 /// deterministically wait for the writer thread to finish after all
 /// [`RecordingHandle`] clones have been dropped.
@@ -1395,19 +1446,33 @@ impl RecordingJoinHandle {
     }
 }
 
-/// Removes a writer thread's registry entry and signals that it is done when dropped,
-/// so a writer that panics is deregistered while it unwinds, not left behind for
-/// [`flush_active_recordings`] and [`finish_active_recordings`] to wait on.
+/// Removes a writer thread's registry entry and reports how the writer ended when
+/// dropped, so a writer that panics is deregistered while it unwinds, not left
+/// behind for [`flush_active_recordings`] and [`finish_recordings`] to wait on.
+///
+/// `exit` starts as [`WriterExit::Failed`]; only a writer that ran to a complete
+/// file sets it to `Finalized`, so a panic reports a failure.
 struct WriterRegistration {
     id: u64,
-    done: crossbeam_channel::Sender<()>,
+    done: crossbeam_channel::Sender<WriterExit>,
+    exit: WriterExit,
+}
+
+impl WriterRegistration {
+    const fn new(id: u64, done: crossbeam_channel::Sender<WriterExit>) -> Self {
+        Self {
+            id,
+            done,
+            exit: WriterExit::Failed,
+        }
+    }
 }
 
 impl Drop for WriterRegistration {
     fn drop(&mut self) {
         // Deregister first: once a waiter sees the signal the entry is already gone.
         deregister_writer(self.id);
-        let _ = self.done.send(());
+        let _ = self.done.send(self.exit);
     }
 }
 
@@ -1438,8 +1503,8 @@ fn spawn_writer_thread<W: Write + Send + 'static>(
     let spawned = std::thread::Builder::new()
         .name(WRITER_THREAD_NAME.to_string())
         .spawn(move || {
-            let _registration = WriterRegistration { id, done: done_tx };
-            run_writer(writer, &rx, control_rx, &metadata, idle_close);
+            let mut registration = WriterRegistration::new(id, done_tx);
+            registration.exit = run_writer(writer, &rx, control_rx, &metadata, idle_close);
         });
     match spawned {
         Ok(handle) => Ok((id, handle)),
@@ -1641,6 +1706,20 @@ pub enum ParseError {
         /// Events actually found in the blocks.
         parsed: u64,
     },
+    /// A v3 record's type byte is not the type of its payload.
+    #[error(
+        "record at offset {record_offset} of the block at file offset {block_offset} has type byte {found:#04x}, its payload is type {expected:#04x}"
+    )]
+    EventTypeMismatch {
+        /// File offset of the block header.
+        block_offset: u64,
+        /// Offset of the record header within the inflated block.
+        record_offset: u64,
+        /// Type byte of the payload's variant.
+        expected: u8,
+        /// Type byte the record header declares.
+        found: u8,
+    },
     /// A v3 seek index does not have exactly one entry per block.
     #[error("seek index has {entries} entries for {blocks} blocks")]
     SeekIndexCountMismatch {
@@ -1668,6 +1747,15 @@ pub enum ParseError {
         expected: u64,
         /// Timestamp the entry declares.
         actual: u64,
+    },
+    /// A v3 seek index ends before the footer starts; the writer puts the footer
+    /// directly after the index, so the bytes between them are not part of the file.
+    #[error("seek index ends at offset {index_end}, {gap} bytes before the footer")]
+    SeekIndexNotAdjacentToFooter {
+        /// File offset just past the last seek index entry.
+        index_end: u64,
+        /// Bytes between the end of the seek index and the start of the footer.
+        gap: u64,
     },
 }
 
@@ -1789,7 +1877,13 @@ pub fn parse_recording_from_bytes_with_limits(
     let mut events = Vec::new();
     let mut blocks = Vec::new();
     match version {
-        FrecVersion::V2 => parse_event_records(data, pos, seek_index_offset, &mut events)?,
+        FrecVersion::V2 => parse_event_records(
+            data,
+            pos,
+            seek_index_offset,
+            TypeByteCheck::Ignored,
+            &mut events,
+        )?,
         FrecVersion::V3 => {
             if seek_index_offset > footer_start {
                 return Err(ParseError::InvalidFormat(
@@ -1803,7 +1897,7 @@ pub fn parse_recording_from_bytes_with_limits(
         }
     }
 
-    let seek_index = parse_seek_index(data, seek_index_offset, footer_start)?;
+    let seek_index = parse_seek_index(data, seek_index_offset, footer_start, version)?;
     if version == FrecVersion::V3 {
         check_v3_consistency(total_events, &events, &blocks, &seek_index)?;
     }
@@ -1819,6 +1913,16 @@ pub fn parse_recording_from_bytes_with_limits(
     })
 }
 
+/// Whether a record's type byte is held to its payload's variant.
+#[derive(Clone, Copy)]
+enum TypeByteCheck {
+    /// The byte is not read: the payload carries its own variant (v2 files).
+    Ignored,
+    /// The byte must be the payload's [`EventType`]; the record is in the inflated
+    /// block of the v3 file that starts at `block_offset`.
+    MustMatch { block_offset: usize },
+}
+
 /// Parse consecutive event records from `data`, starting at `start`, until the
 /// position reaches `end`, appending them to `events`.
 ///
@@ -1828,18 +1932,31 @@ fn parse_event_records(
     data: &[u8],
     start: usize,
     end: usize,
+    type_byte: TypeByteCheck,
     events: &mut Vec<RecordingEvent>,
 ) -> Result<(), ParseError> {
     let mut event_pos = start;
     while event_pos < end {
         let header = slice_at(data, event_pos, EVENT_HEADER_SIZE, "truncated event header")?;
         let timestamp_us = read_u64_le(header, 0)?;
-        // Skip event_type byte (we deserialize payload which includes the variant).
+        let declared_type = header.get(8).copied().unwrap_or(0);
         let payload_len = usize::value_from(read_u32_le(header, 9)?).unwrap_or(0);
         event_pos += EVENT_HEADER_SIZE;
 
         let payload_bytes = slice_at(data, event_pos, payload_len, "truncated event payload")?;
         let payload: EventPayload = rmp_serde::from_slice(payload_bytes)?;
+        if let TypeByteCheck::MustMatch { block_offset } = type_byte {
+            let expected = payload.event_type().to_u8();
+            if declared_type != expected {
+                return Err(ParseError::EventTypeMismatch {
+                    block_offset: u64::value_from(block_offset).unwrap_or(u64::MAX),
+                    record_offset: u64::value_from(event_pos - EVENT_HEADER_SIZE)
+                        .unwrap_or(u64::MAX),
+                    expected,
+                    found: declared_type,
+                });
+            }
+        }
         events.push(RecordingEvent {
             timestamp_us,
             payload,
@@ -1929,7 +2046,13 @@ fn parse_blocks(
         }
 
         let first_event = events.len();
-        parse_event_records(&raw, 0, raw.len(), events)?;
+        parse_event_records(
+            &raw,
+            0,
+            raw.len(),
+            TypeByteCheck::MustMatch { block_offset },
+            events,
+        )?;
         let Some(first_timestamp) = events.get(first_event).map(|event| event.timestamp_us) else {
             return Err(ParseError::EmptyBlock {
                 offset: u64::value_from(block_offset).unwrap_or(u64::MAX),
@@ -1998,7 +2121,8 @@ fn check_v3_consistency(
 }
 
 /// Parse the seek index that starts at `seek_index_offset` and must end at or
-/// before `footer_start`.
+/// before `footer_start`; in a v3 file it must end exactly there, as the writer
+/// puts the footer right after the index. A v2 file is not held to that.
 ///
 /// The declared `entry_count` is checked against the bytes between the end of the
 /// count field and the footer before the result vector is allocated, so the
@@ -2007,6 +2131,7 @@ fn parse_seek_index(
     data: &[u8],
     seek_index_offset: usize,
     footer_start: usize,
+    version: FrecVersion,
 ) -> Result<Vec<SeekIndexEntry>, ParseError> {
     let overlaps_footer = || ParseError::InvalidFormat("seek index overlaps footer".to_string());
     let truncated = || ParseError::InvalidFormat("truncated seek index".to_string());
@@ -2027,6 +2152,13 @@ fn parse_seek_index(
     let table_end = entries_start.checked_add(table_len).ok_or_else(truncated)?;
     if table_end > footer_start {
         return Err(truncated());
+    }
+    if version == FrecVersion::V3 && table_end != footer_start {
+        let to_u64 = |n: usize| u64::value_from(n).unwrap_or(u64::MAX);
+        return Err(ParseError::SeekIndexNotAdjacentToFooter {
+            index_end: to_u64(table_end),
+            gap: to_u64(footer_start - table_end),
+        });
     }
     let table = slice_at(data, entries_start, table_len, "truncated seek index")?;
 
@@ -2930,7 +3062,7 @@ mod tests {
             .unwrap();
         assert_eq!(raw.len(), raw_len);
         let mut events = Vec::new();
-        parse_event_records(&raw, 0, raw.len(), &mut events).unwrap();
+        parse_event_records(&raw, 0, raw.len(), TypeByteCheck::Ignored, &mut events).unwrap();
         (
             BlockInfo {
                 offset: offset as u64,
@@ -3282,7 +3414,7 @@ mod tests {
     }
 
     #[test]
-    fn finish_waits_for_the_footer_once_the_swap_is_cleared() {
+    fn finish_clears_the_swap_and_waits_for_the_footer() {
         let _serial = serial();
         let dir = freminal_common::test_temp::tempdir().unwrap();
         let path = dir.path().join("finish.frec");
@@ -3291,11 +3423,11 @@ mod tests {
         handle.send(short_event(5));
         swap.store(Some(Arc::new(handle)));
 
-        swap.store(None);
         assert_eq!(
-            finish_active_recordings(std::time::Duration::from_secs(10)),
+            finish_recordings(&swap, std::time::Duration::from_secs(10)),
             FinishOutcome::AllFinished
         );
+        assert!(swap.load().is_none());
 
         // `parse_recording` requires the footer and seek index.
         let parsed = read_frec_file(&path);
@@ -3312,16 +3444,15 @@ mod tests {
         let (handle, _join) = start_recording(&path, test_metadata(), 64).unwrap();
         let keeper = handle.clone();
         swap.store(Some(Arc::new(handle)));
-        swap.store(None);
 
         assert_eq!(
-            finish_active_recordings(std::time::Duration::from_millis(100)),
+            finish_recordings(&swap, std::time::Duration::from_millis(100)),
             FinishOutcome::TimedOut
         );
 
         drop(keeper);
         assert_eq!(
-            finish_active_recordings(std::time::Duration::from_secs(10)),
+            finish_recordings(&swap, std::time::Duration::from_secs(10)),
             FinishOutcome::AllFinished
         );
         assert_eq!(read_frec_file(&path).total_events, 0);
@@ -3873,7 +4004,7 @@ mod tests {
         drop(tx);
         // Nothing is left to wait for.
         assert_eq!(
-            finish_active_recordings(std::time::Duration::from_secs(5)),
+            finish_recordings(&empty_recording_swap(), std::time::Duration::from_secs(5)),
             FinishOutcome::AllFinished
         );
     }
@@ -3895,12 +4026,238 @@ mod tests {
         assert!(is_registered(id));
 
         let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let _registration = WriterRegistration { id, done: done_tx };
+            let _registration = WriterRegistration::new(id, done_tx);
             std::panic::resume_unwind(Box::new("writer dies"));
         }));
 
         assert!(unwound.is_err());
         assert!(!is_registered(id));
-        assert_eq!(done_rx.try_recv(), Ok(()));
+        assert_eq!(done_rx.try_recv(), Ok(WriterExit::Failed));
+    }
+
+    // ── How a writer ended ──────────────────────────────────────────────────
+
+    /// The receiving end of a registered writer's exit report.
+    fn exit_receiver(id: u64) -> crossbeam_channel::Receiver<WriterExit> {
+        ACTIVE_WRITERS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .find(|w| w.id == id)
+            .map(|w| w.done.clone())
+            .unwrap()
+    }
+
+    /// What a [`GatedSink`] does on its first write.
+    #[derive(Clone, Copy)]
+    enum GateAction {
+        Panic,
+        Fail,
+    }
+
+    /// A sink whose first write waits for the gate and then panics or fails, so the
+    /// test can read the writer's exit channel before the writer is gone.
+    struct GatedSink {
+        gate: crossbeam_channel::Receiver<()>,
+        action: GateAction,
+    }
+
+    impl Write for GatedSink {
+        fn write(&mut self, _buf: &[u8]) -> std::io::Result<usize> {
+            let _ = self.gate.recv();
+            match self.action {
+                // `resume_unwind` unwinds without running the panic hook.
+                GateAction::Panic => std::panic::resume_unwind(Box::new("sink panics")),
+                GateAction::Fail => Err(std::io::Error::other("disk full")),
+            }
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_writer_that_writes_its_footer_reports_finalized() {
+        let _serial = serial();
+        let (tx, rx) = crossbeam_channel::bounded::<RecordingEvent>(4);
+        let writer = BlockWriter::new(Vec::new(), Arc::new(AtomicU64::new(0)));
+        let (id, handle) = spawn_writer_thread(writer, test_metadata(), rx, NEVER_IDLE).unwrap();
+        let exit = exit_receiver(id);
+
+        tx.send(short_event(1)).unwrap();
+        drop(tx);
+        handle.join().unwrap();
+        assert_eq!(exit.try_recv(), Ok(WriterExit::Finalized));
+    }
+
+    #[test]
+    fn a_writer_whose_block_write_fails_reports_failed() {
+        let _serial = serial();
+        let (header, _) = header_and_first_block_len();
+        let (tx, rx) = crossbeam_channel::bounded::<RecordingEvent>(4);
+        // Room for the header and nothing else: the block write fails.
+        let sink = LimitedSink {
+            written: Vec::new(),
+            limit: header,
+        };
+        let writer = BlockWriter::new(sink, Arc::new(AtomicU64::new(0)));
+        let (id, handle) = spawn_writer_thread(writer, test_metadata(), rx, NEVER_IDLE).unwrap();
+        let exit = exit_receiver(id);
+
+        tx.send(short_event(1)).unwrap();
+        drop(tx);
+        handle.join().unwrap();
+        assert_eq!(exit.try_recv(), Ok(WriterExit::Failed));
+    }
+
+    /// Spawn a writer on a [`GatedSink`], release the gate and return how it exited.
+    fn exit_of_gated_writer(action: GateAction) -> (WriterExit, bool) {
+        let (tx, rx) = crossbeam_channel::bounded::<RecordingEvent>(4);
+        let (gate_tx, gate_rx) = crossbeam_channel::bounded(1);
+        let sink = GatedSink {
+            gate: gate_rx,
+            action,
+        };
+        let writer = BlockWriter::new(sink, Arc::new(AtomicU64::new(0)));
+        let (id, handle) = spawn_writer_thread(writer, test_metadata(), rx, NEVER_IDLE).unwrap();
+        let exit = exit_receiver(id);
+
+        gate_tx.send(()).unwrap();
+        let panicked = handle.join().is_err();
+        drop(tx);
+        (exit.try_recv().unwrap(), panicked)
+    }
+
+    #[test]
+    fn a_writer_whose_header_write_fails_reports_failed() {
+        let _serial = serial();
+        assert_eq!(
+            exit_of_gated_writer(GateAction::Fail),
+            (WriterExit::Failed, false)
+        );
+    }
+
+    #[test]
+    fn a_writer_that_panics_reports_failed() {
+        let _serial = serial();
+        assert_eq!(
+            exit_of_gated_writer(GateAction::Panic),
+            (WriterExit::Failed, true)
+        );
+    }
+
+    /// Register a stand-in writer the test controls, so the outcome of
+    /// [`finish_recordings`] does not depend on any real writer's timing.
+    fn register_stand_in() -> (u64, crossbeam_channel::Sender<WriterExit>) {
+        let id = NEXT_WRITER_ID.fetch_add(1, Ordering::Relaxed);
+        let (control_tx, _control_rx) = crossbeam_channel::unbounded();
+        let (done_tx, done_rx) = crossbeam_channel::bounded(1);
+        ACTIVE_WRITERS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(ActiveWriter {
+                id,
+                control: control_tx,
+                done: done_rx,
+            });
+        (id, done_tx)
+    }
+
+    #[test]
+    fn finish_reports_a_writer_that_failed() {
+        let _serial = serial();
+        let (ok_id, ok_tx) = register_stand_in();
+        let (failed_id, failed_tx) = register_stand_in();
+        ok_tx.send(WriterExit::Finalized).unwrap();
+        failed_tx.send(WriterExit::Failed).unwrap();
+
+        let outcome = finish_recordings(&empty_recording_swap(), std::time::Duration::from_secs(5));
+        deregister_writer(ok_id);
+        deregister_writer(failed_id);
+        assert_eq!(outcome, FinishOutcome::WriterFailed);
+    }
+
+    #[test]
+    fn finish_reports_a_writer_that_went_away_without_reporting() {
+        let _serial = serial();
+        let (id, tx) = register_stand_in();
+        drop(tx);
+
+        let outcome = finish_recordings(&empty_recording_swap(), std::time::Duration::from_secs(5));
+        deregister_writer(id);
+        assert_eq!(outcome, FinishOutcome::WriterFailed);
+    }
+
+    #[test]
+    fn a_timeout_outranks_a_failed_writer() {
+        let _serial = serial();
+        let (failed_id, failed_tx) = register_stand_in();
+        let (running_id, running_tx) = register_stand_in();
+        failed_tx.send(WriterExit::Failed).unwrap();
+
+        let outcome = finish_recordings(
+            &empty_recording_swap(),
+            std::time::Duration::from_millis(50),
+        );
+        deregister_writer(failed_id);
+        deregister_writer(running_id);
+        drop(running_tx);
+        assert_eq!(outcome, FinishOutcome::TimedOut);
+    }
+
+    #[test]
+    fn a_writer_that_failed_and_exited_before_the_wait_is_still_reported() {
+        let _serial = serial();
+        let (header, _) = header_and_first_block_len();
+        let (tx, rx) = crossbeam_channel::bounded::<RecordingEvent>(4);
+        // Room for the header only: the block write at the end fails.
+        let sink = LimitedSink {
+            written: Vec::new(),
+            limit: header,
+        };
+        let writer = BlockWriter::new(sink, Arc::new(AtomicU64::new(0)));
+        let (id, handle) = spawn_writer_thread(writer, test_metadata(), rx, NEVER_IDLE).unwrap();
+        tx.send(short_event(1)).unwrap();
+
+        // The order `finish_recordings` uses: note the writers, then let them close.
+        let noted = running_writers();
+        drop(tx);
+        handle.join().unwrap();
+        assert!(!is_registered(id), "the writer has exited and deregistered");
+
+        // Noting the writers after they closed, as the old order did, sees nothing.
+        assert!(running_writers().is_empty());
+        assert_eq!(
+            wait_for_writers(&noted, std::time::Duration::from_secs(5)),
+            FinishOutcome::WriterFailed
+        );
+    }
+
+    #[test]
+    fn finish_recordings_reports_a_real_writer_whose_block_write_fails() {
+        let _serial = serial();
+        let (header, _) = header_and_first_block_len();
+        let (tx, rx) = crossbeam_channel::bounded::<RecordingEvent>(4);
+        let dropped = Arc::new(AtomicU64::new(0));
+        let sink = LimitedSink {
+            written: Vec::new(),
+            limit: header,
+        };
+        let writer = BlockWriter::new(sink, Arc::clone(&dropped));
+        let (_id, handle) = spawn_writer_thread(writer, test_metadata(), rx, NEVER_IDLE).unwrap();
+        let recording = RecordingHandle {
+            tx,
+            start: std::time::Instant::now(),
+            dropped,
+        };
+        recording.send(short_event(1));
+        let swap = empty_recording_swap();
+        swap.store(Some(Arc::new(recording)));
+
+        // The swap holds the only sender: clearing it is what lets the writer close.
+        let outcome = finish_recordings(&swap, std::time::Duration::from_secs(5));
+        handle.join().unwrap();
+        assert_eq!(outcome, FinishOutcome::WriterFailed);
     }
 }

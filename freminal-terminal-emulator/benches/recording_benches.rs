@@ -19,18 +19,30 @@
 //!   (cursor-position sequences, colours, box drawing).
 //! - `write_mixed_small/10k`: 10,000 small events cycling keyboard, PTY
 //!   input, mouse move, mouse button and pane resize.
-//! - `emit_only/4KiB`: the cost of one `emit` of a 4096-byte PTY-output event,
-//!   which is what the producing PTY thread pays, with the writer draining
-//!   concurrently on a channel of the production capacity.
+//! - `emit_accepted/4KiB`: the cost of one `emit` of a 4096-byte PTY-output event
+//!   that the channel accepts, which is what the producing PTY thread pays. Each
+//!   iteration emits a batch smaller than the channel capacity into a fresh
+//!   recording, so every send is accepted whatever the writer is doing; the
+//!   figure is per event.
+//! - `emit_under_load/4KiB`: the concurrent-load bench. One recording on a channel
+//!   of the production capacity is emitted into continuously while the writer
+//!   drains it. The writer (compression and disk) is slower than the emitter, so
+//!   most sends find the channel full and take the drop path; the accepted/dropped
+//!   mix is decided by the writer's timing, so compare it only against runs on the
+//!   same machine.
+//!
+//! There is no deterministic drop-path bench: a full channel on demand needs the
+//! writer stalled, which the public API cannot do, and a test hook for it is
+//! deliberately not added.
 
 // Benchmark harness, not production code: unwrap/expect on setup is acceptable.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use std::{path::PathBuf, time::Duration};
+use std::{cell::RefCell, path::PathBuf, time::Duration};
 
 use criterion::{BatchSize, Criterion, Throughput, criterion_group, criterion_main};
 use freminal_terminal_emulator::recording::{
-    EventPayload, RecordingMetadata, TopologySnapshot, start_recording,
+    EventPayload, RecordingJoinHandle, RecordingMetadata, TopologySnapshot, start_recording,
 };
 
 /// Bytes in one PTY-output event.
@@ -41,6 +53,10 @@ const CHUNK_COUNT: usize = 1024;
 const SMALL_COUNT: usize = 10_000;
 /// The production recording channel capacity.
 const PRODUCTION_CAPACITY: usize = 4096;
+/// Events per `emit_accepted` iteration: well below [`PRODUCTION_CAPACITY`] and below
+/// the channel capacity the iteration's recording is started with, so no send can
+/// find the channel full.
+const ACCEPTED_BATCH: usize = 512;
 
 fn configure() -> Criterion {
     Criterion::default()
@@ -230,6 +246,46 @@ fn bench_write(
     });
 }
 
+/// `emit_accepted/4KiB`: a batch of events that always fits the channel, emitted
+/// into a recording started in the untimed setup. The events are built there too,
+/// so the timed routine is the `emit` calls and nothing else. The handle is
+/// returned so its drop (which lets the writer finalise) is not timed; the next
+/// setup waits for that writer, so two writers never share the output file.
+fn bench_emit_accepted(
+    group: &mut criterion::BenchmarkGroup<'_, criterion::measurement::WallTime>,
+    chunk: &[u8],
+) {
+    let path = out_path("bench_emit_accepted.frec");
+    let pending: RefCell<Option<RecordingJoinHandle>> = RefCell::new(None);
+    group.throughput(Throughput::Elements(u64::try_from(ACCEPTED_BATCH).unwrap()));
+    group.bench_function("emit_accepted/4KiB", |b| {
+        b.iter_batched(
+            || {
+                if let Some(mut previous) = pending.borrow_mut().take() {
+                    previous.join();
+                }
+                let (handle, join) =
+                    start_recording(&path, metadata(), PRODUCTION_CAPACITY).unwrap();
+                let events: Vec<EventPayload> = (0..ACCEPTED_BATCH)
+                    .map(|_| EventPayload::PtyOutput {
+                        pane_id: 0,
+                        data: chunk.to_vec(),
+                    })
+                    .collect();
+                (handle, join, events)
+            },
+            |(handle, join, events)| {
+                for event in events {
+                    handle.emit(event);
+                }
+                *pending.borrow_mut() = Some(join);
+                handle
+            },
+            BatchSize::PerIteration,
+        );
+    });
+}
+
 fn bench_recording(c: &mut Criterion) {
     let mut group = c.benchmark_group("bench_recording");
     let total_bytes = u64::try_from(CHUNK * CHUNK_COUNT).unwrap();
@@ -262,8 +318,10 @@ fn bench_recording(c: &mut Criterion) {
     );
 
     let chunk = colour_text_chunks().swap_remove(0);
+    bench_emit_accepted(&mut group, &chunk);
+
     group.throughput(Throughput::Bytes(u64::try_from(CHUNK).unwrap()));
-    group.bench_function("emit_only/4KiB", |b| {
+    group.bench_function("emit_under_load/4KiB", |b| {
         let (handle, mut join) = start_recording(
             &out_path("bench_emit_only.frec"),
             metadata(),
