@@ -21,7 +21,7 @@ use std::{
 use crate::io::{SelectionUnitKind, UnitRequestId, UnitRequestSlot};
 use crate::reflow_log::{ReflowGeneration, ReflowLog, ReflowSince};
 use freminal_buffer::{
-    buffer::UnitExtent,
+    buffer::{HistoryEpoch, UnitExtent},
     image_store::InlineImage,
     placement_store::{PlaceholderRun, ResolvedPlacement},
     row::RowJoin,
@@ -258,9 +258,12 @@ pub struct TerminalSnapshot {
 
     /// Current scroll offset (rows from the bottom, 0 = live view).
     ///
-    /// The GUI reads this to stay in sync with the PTY thread's view.  When
-    /// the PTY thread auto-scrolls to bottom on new output, this will be 0
-    /// even if the GUI previously sent a non-zero offset.
+    /// The GUI reads this to stay in sync with the PTY thread's view.  New
+    /// output keeps a scrolled-back view on the same rows, so the value grows
+    /// as output arrives. It drops to 0, whatever the GUI last sent, when the
+    /// view returns to the bottom: on the alternate screen, after ED 3, RIS
+    /// or Clear Scrollback, when typing or pasting sends bytes to the child
+    /// (a key press that sends bytes, a paste), or at the GUI's request.
     pub scroll_offset: usize,
 
     /// Maximum valid scroll offset (total scrollback rows above the visible
@@ -752,6 +755,16 @@ pub struct TerminalSnapshot {
     /// in between holds the same allocation. When `None`, a snapshot carries
     /// no allocation and no reference count at all.
     pub reflow_log: Option<Arc<ReflowLog>>,
+
+    /// Which history of the primary screen the rows of this snapshot belong
+    /// to. Changes when the scrollback is erased, on a reset and whenever the
+    /// active screen changes; not on eviction, scrolling or reflow.
+    ///
+    /// A scroll request that names a row carries this value, so the emulator
+    /// can tell a row that was evicted (the view goes to the oldest retained
+    /// row) from one whose history is gone (the view goes to the live
+    /// bottom).
+    pub history_epoch: HistoryEpoch,
 }
 
 impl TerminalSnapshot {
@@ -905,6 +918,7 @@ impl TerminalSnapshot {
             resolved_units: ResolvedUnits::default(),
             reflow_latest: ReflowGeneration::ZERO,
             reflow_log: None,
+            history_epoch: HistoryEpoch::default(),
             cursor_colors: CursorColors::default(),
             visual_bell: ColorSetting::Default,
             pointer_shape: PointerShape::Default,

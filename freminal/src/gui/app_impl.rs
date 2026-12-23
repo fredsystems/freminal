@@ -2361,10 +2361,11 @@ impl freminal_windowing::App for FreminalGui {
             (snap, active_pane_ref.view_state.scroll_offset)
         };
 
-        // Sync the GUI's scroll offset from the snapshot.  When new PTY output
-        // arrives the PTY thread resets its offset to 0, so the snapshot will
-        // carry scroll_offset = 0 even if the GUI previously sent a non-zero
-        // value.  Adopting the snapshot's value keeps ViewState in sync.
+        // Sync the GUI's scroll offset from the snapshot.  The PTY thread owns
+        // the offset: output keeps a scrolled-back view on its rows (so the
+        // offset grows as lines are added), and it drops to 0 when the view
+        // returns to the live bottom (typing, the alternate screen, a cleared
+        // scrollback).  Adopting the snapshot's value keeps ViewState in sync.
         if pane_scroll_offset != snap.scroll_offset
             && let Some(p) = win.tabs.active_tab_mut().active_pane_mut()
         {
@@ -8829,7 +8830,8 @@ mod held_pane_pointer_tests {
     fn motion_is_reported_to_a_running_pane() {
         let sent = motion_over_pane(PaneLife::Running);
         assert!(
-            sent.iter().any(|e| matches!(e, InputEvent::Key(_))),
+            sent.iter()
+                .any(|e| matches!(e, InputEvent::PointerInput(_))),
             "the motion is reported: {sent:?}"
         );
     }
@@ -8992,7 +8994,7 @@ mod mouse_leave_tests {
             let bytes = |rx: &Receiver<InputEvent>| {
                 rx.try_iter()
                     .map(|event| match event {
-                        InputEvent::Key(bytes) => bytes,
+                        InputEvent::PointerInput(bytes) => bytes,
                         other => panic!("expected only mouse reports, got {other:?}"),
                     })
                     .collect::<Vec<_>>()
@@ -9305,7 +9307,7 @@ mod press_origin_tests {
     fn mouse_reports(sent: &[InputEvent]) -> Vec<&[u8]> {
         sent.iter()
             .map(|event| match event {
-                InputEvent::Key(bytes) => bytes.as_slice(),
+                InputEvent::PointerInput(bytes) => bytes.as_slice(),
                 other => panic!("expected only mouse reports, got {other:?}"),
             })
             .collect()

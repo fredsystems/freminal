@@ -3466,8 +3466,8 @@ the cursor into the visible window. Row identity rules are in the `freminal-row-
   drop limit (slightly conservative). Deletes keep the unextended window.
 - **A scrolled-back view keeps its place across a resize**, translated on the PTY side: the view's top
   row is noted by `RowNumber` and followed through the reflow log. Translating the GUI's offset was
-  rejected, because it is a mirror of the snapshot. Output still resets the view to the bottom, so a
-  shell's redraw after the resize undoes it at a prompt (Task 215).
+  rejected, because it is a mirror of the snapshot. Since Task 215 output keeps the view too, so a
+  shell's redraw after the resize no longer undoes it (see "A Scrolled-Back View Keeps Its Place").
 - **An autowrap at a region bottom marks the line wrapped** when the wrap scrolls whole rows, on both
   screens, so reverse wrap, reflow and URL grouping see one line, as in xterm. Column-confined scrolls
   and one-row regions keep a new logical line (deviations; full-width region scrolling under DECLRMM
@@ -5899,6 +5899,63 @@ covers the close, a child that exits under either exit policy, and a held pane (
 background job still writing after its child exits is discarded without an error log and does
 not block, until the pane closes and the line is hung up. The wait costs about 0.5 µs per read
 of up to 4 KiB (`pipe_io/poll_read_4x4k`).
+
+---
+
+## A Scrolled-Back View Keeps Its Place (Task 215)
+
+Output used to return a scrolled-back view to the bottom, so a shell's prompt redraw after a resize
+undid the resize's translation at once. The maintainer ruled (R215.1) that output, including that
+redraw, does not move a scrolled-back view. Row identity rules are in the `freminal-row-addressing`
+skill.
+
+- **The PTY thread keeps owning the offset.** The GUI's `ViewState::scroll_offset` still mirrors
+  the snapshot. Around each `handle_incoming_data` on a scrolled-back primary screen the row at the
+  top of the view is noted by `RowNumber` with the reflow generation, and the offset is recomputed
+  from it afterwards: the resize path's own machinery (`scrolled_view_top_row`,
+  `scroll_offset_for_top_row`), shared by both paths. A view at the bottom keeps following output at
+  the cost of one branch.
+- **Where the row cannot be kept.** An evicted top row leaves the view at the oldest row retained,
+  and the history moves under it (kitty caps its scroll position at the history size; xterm's
+  Scroll Lock stops holding past `saveLines`). Entering or leaving the alternate screen, ED 3, RIS
+  (and Reset Terminal) and Clear Scrollback return to the bottom, as in kitty, even when output
+  follows in the same read. Row numbers alone cannot tell that apart from eviction (the noted row
+  falls below `row_base` either way), so the buffer keeps a `HistoryEpoch` that advances when the
+  history is erased or swapped away (never on eviction, scrolling or reflow); a noted view or a
+  queued request from another epoch goes to the bottom. A fold extension of the flatten window is
+  kept while the view stays back and dropped with it.
+- **GUI requests name a row.** With output no longer resetting the view, a request sent as a
+  distance from the bottom landed rows away whenever output arrived before the PTY thread applied
+  it; during a flood the view could not be scrolled back at all. `InputEvent::ScrollView` carries
+  `ScrollTarget::LiveBottom` or `TopRow { row, numbered_in, history }`, built from the snapshot the
+  request was computed from and followed through the reflow log on arrival.
+- **Typing returns to the bottom (R215.9).** A `Key` (a press or repeat of a typing key, pastes,
+  dropped paths, history inserts, broadcast copies) returns the view before its bytes are written,
+  so the echo lands at the bottom; this keeps what the echo used to do, so there is no option. A
+  paste sent as a kitty paste event (`GuiReply::KittyPasteEvent`) returns it too. Key releases and
+  modifier or lock keys on their own, which the kitty keyboard protocol can report as bytes, travel
+  as `InputEvent::KeyReport` and keep the view, as kitty's press-only, non-modifier rule does
+  (kitty counts Caps Lock, Scroll Lock and Num Lock as modifiers); kitty does not return on a
+  paste. Mouse reports and the alternate screen's wheel-to-arrow bytes travel as
+  `InputEvent::PointerInput`; they, focus reports, the other GUI replies and consent answers keep
+  the view. The PTY thread classifies every `InputEvent` and every `GuiReply` kind without a
+  wildcard, and a typed key that moved the view republishes the snapshot (with the echo off nothing
+  else would).
+- **Nothing marks new output while scrolled back (R215.10).** The scrollbar is shown while scrolled
+  back, and its thumb moves as the history grows. A held view during output produces no pane
+  damage (the merge cache is keyed by the window's first `RowNumber` and row epochs carry over), so
+  the thumb, painted outside per-pane damage, adds its own damage when it moves: its old and new
+  rects, converted to framebuffer pixels as the gutter and progress-bar damage are, merged into the
+  pane's region (a full present only when a rect does not convert). The thumb appearing, vanishing
+  or changing hover alpha still presents everything (`FUTURE_PLANS.md` B.61).
+- **The emulator re-flattens a window that slid.** At capacity, a view held at the oldest row keeps
+  the same offset while eviction moves its rows; the snapshot cache, keyed on the offset, would
+  have reused the old text. `build_snapshot` also compares the window's first `RowNumber` with the
+  previous snapshot's and drops the cache when it moved (one compare at the live bottom).
+- **Held output keeps the view too.** Output held behind a consent prompt or a partly applied
+  file-transfer packet is applied later by the pump, a consent's expiry or the program's end; each
+  of those paths notes and restores the view exactly as `handle_incoming_data` does, through one
+  shared pair of helpers.
 
 ---
 

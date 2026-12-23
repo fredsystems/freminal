@@ -138,8 +138,8 @@ Why each lane is ordered as it is:
 | 211 | Click to Move the Cursor at a Prompt      | v0.13.4   | M     | Stub        | 145                                |
 | 212 | macOS Option-as-Alt Check (137.C17)       | v0.13.4   | S     | Stub        | 137, 152; maintainer macOS run     |
 | 213 | DECLRMM Full-Width Region Scroll          | v0.13.4   | M     | Complete    | 117, 177; Lane A after 207         |
-| 214 | OS Dark-Mode Preference as an Enum        | v0.13.4   | S     | In progress | 52, 183                            |
-| 215 | Keep a Scrolled-Back View Through Output  | v0.13.4   | M     | Stub        | 159, 177; R215.1 ruled             |
+| 214 | OS Dark-Mode Preference as an Enum        | v0.13.4   | S     | Complete    | 52, 183                            |
+| 215 | Keep a Scrolled-Back View Through Output  | v0.13.4   | M     | In progress | 159, 177; R215.1 ruled             |
 | 216 | Website: Hide a Stale Nightly             | v0.13.4   | S     | Complete    | 19; Lane F, after 208–210          |
 | 217 | Nightly Fuzz Keeps Crash Details          | v0.13.4   | S     | Complete    | 165, 195; Lane F, first            |
 | 218 | Shell Tests Isolated From the Host's /etc | v0.13.4   | S     | Complete    | 145; Lane F, after 217             |
@@ -8977,7 +8977,230 @@ resize.
 through eviction, and through a width-changing resize followed by output; a manual check in a
 real bash and zsh at a prompt (needs the desktop).
 
-Decomposed at activation.
+### Task 215 activation (2026-12-22)
+
+**What the code does today.**
+
+- The PTY thread owns the effective offset: `TerminalEmulator::requested_scroll_offset`
+  (`freminal-terminal-emulator/src/interface.rs`), rows from the live bottom. The GUI's
+  `ViewState::scroll_offset` copies the snapshot's `scroll_offset` every frame
+  (`gui/app_impl.rs`, both the active-pane load and the per-pane render loop) and sends requests
+  as `InputEvent::ScrollOffset { offset, extra_rows }`, built by `scroll_event`
+  (`gui/terminal/input.rs`) from a snapshot. The senders are the wheel, the scroll keybindings,
+  the scrollbar, search next and previous, previous and next command, and the fold resend.
+- `handle_incoming_data` resets the offset and the fold `extra_flatten_rows` to 0 whenever the
+  view is scrolled back or extended. A resize keeps the view (Task 177): `handle_resize_event`
+  notes the top row by `RowNumber` (`scrolled_view_top_row`) and finds it again through the
+  reflow log (`scroll_offset_for_top_row`). That function already goes to the oldest retained
+  row when the top row was evicted, and to the live bottom on a dropped row or a log gap.
+- Nothing returns the view to the bottom on a keypress or a paste: the echo's output does.
+  `ClearScrollback` sets the offset to 0; Reset Terminal is RIS fed through
+  `handle_incoming_data`.
+- A snapshot showing the same rows under a different offset costs little. The merge cache is
+  keyed by the window's first `RowNumber`, row epochs carry over, and the damage path does not
+  read `scroll_offset`, so the pane reports `Unchanged` (the cursor is hidden while scrolled
+  back). The scrollbar thumb is the exception: it is painted on the egui painter and repaints
+  only when its visibility or hover changes (`scrollbar_damage_decision`, `gui/terminal/widget.rs`),
+  so a thumb that moves while the rows stay put is left stale.
+- No benchmark runs output or a snapshot build with a nonzero offset.
+
+**What the peers do (behaviour, from documentation and source as tie-breaker).**
+
+- xterm: output scrolls the view to the bottom by default (`scrollTtyOutput`, mode 1010); with it
+  off and `autoScrollLock` (or Scroll Lock) on, the viewport stays on the same lines until it is
+  scrolled past the `saveLines` limit, after which Scroll Lock has no further effect. A keypress
+  returns to the bottom only with `scrollKey` (mode 1011), off by default.
+- kitty: output keeps a scrolled-back view on its lines (the scroll position grows with each
+  line pushed into history and is capped at the history's size, so a view whose lines are
+  evicted stays at the oldest line). A key press that sends a key, other than a modifier, returns
+  to the bottom. Entering or leaving the alternate screen, clearing the scrollback and RIS return
+  to the bottom.
+
+**Rulings.**
+
+- **R215.2 (lead).** The PTY thread keeps owning the offset (the 177.C3 decision: the GUI's copy
+  mirrors the snapshot). Around each `handle_incoming_data` call on a scrolled-back primary
+  screen, the top row is noted by `RowNumber` with the reflow generation, and the offset is
+  recomputed from it afterwards with `scroll_offset_for_top_row`, the machinery the resize path
+  already uses. Offset 0 keeps following the live bottom, unchanged.
+- **R215.3 (lead, settled by kitty and xterm).** When the top row is evicted, the view stays at
+  the oldest retained row and the history moves under it.
+- **R215.4 (lead, settled by kitty).** Entering or leaving the alternate screen returns the view
+  to the live bottom. The alternate screen has no scrollback, and `build_snapshot` already forces
+  offset 0 there.
+- **R215.5 (lead).** ED 3, RIS (including Reset Terminal) and Clear Scrollback return the view to
+  the live bottom, even when output follows in the same read: the history the view was in is gone
+  (215.C3's `HistoryEpoch`; the Clear Scrollback handler also sets 0 itself).
+- **R215.6 (lead).** A scroll request from the GUI is resolved against the snapshot it was
+  computed from. Kept as a distance from the bottom, a request computed before a burst of output
+  and applied after it lands the view rows away from where the user scrolled. The request carries
+  the logical top row it asks for and the snapshot's reflow generation (`reflow_latest`), or
+  says "live bottom"; the PTY thread follows the row through the reflow log as R215.2 does.
+- **R215.7 (lead).** The fold `extra_flatten_rows` request is kept while the view stays on its
+  rows (the folds it was computed for are still in the window) and is cleared with the offset
+  when the view returns to the bottom. At the live bottom, output clears it as today.
+- **R215.8 (lead).** Mouse reporting is unchanged: reports are already suppressed while scrolled
+  back (`gui/terminal/pty_mouse_report.rs`, `input.rs`), so a view kept back keeps them
+  suppressed. Task 211 is a stub with no code yet; its activation must account for a view that
+  output no longer moves.
+- **R215.9 (orchestrator, 2026-12-22).** Any key press that sends bytes to the child, and any
+  paste, returns the view to the live bottom, handled on the PTY thread when it receives the typed
+  or pasted bytes. Modifier-only keys, mouse reports, focus reports and replies the terminal
+  generates (window reports, clipboard replies, OSC 99) do not count. Broadcast input counts for
+  every pane that receives it. This keeps today's behaviour (the echo used to do it), so there is
+  no option. kitty returns to the bottom on a key press but not on a paste (its paste only writes
+  the bytes); freminal does both.
+- **R215.10 (orchestrator, 2026-12-22).** Nothing shows that output arrived while scrolled back:
+  the scrollbar is visible while scrolled back and its thumb moves as the history grows.
+
+**Subtasks.**
+
+- **215.1 — Benchmark: output while scrolled back.** A new group `bench_scrolled_back_output` in
+  `freminal-terminal-emulator/benches/buffer_benches.rs`, built like `bench_flood_pipeline`
+  (124x31, scrollback at capacity, parse plus one `build_snapshot()` per drain) with IDs
+  `seq_batch1` and `seq_batch64`, and the offset requested before every drain with
+  `set_requested_scroll_offset`, so it compiles on `main` (where output resets the view) and
+  measures the same input on both sides. Benches only. **Done 2026-12-22:** group id
+  `scrolled_back_output` (IDs `seq_batch64`, `seq_batch1`), named like `flood_pipeline`; the flood
+  fixture moved to file-level helpers both groups share, with `bench_flood_pipeline`'s timed body
+  unchanged. Catalogue row: 215.C2.
+- **215.2 — Keep a scrolled-back view through output (R215.2–R215.5, R215.7).**
+  `interface.rs` (`handle_incoming_data` and the field docs), `terminal_handler/scroll_ops.rs`
+  (doc comments only if needed). `handle_incoming_data_resets_scroll_offset` and the two
+  "clears extra rows while scrolled back" tests are replaced by tests that the view stays on
+  the same logical row through output, through eviction at capacity (the view pins to the oldest
+  row), through a width-changing resize followed by output, and through a DECCOLM inside the
+  output; that the alternate screen, ED 3, RIS and Clear Scrollback return it to the bottom;
+  that offset 0 still follows the live bottom; and the `extra_flatten_rows` cases. **Done
+  2026-12-22:** `handle_incoming_data` and `handle_resize_event` share one private pair
+  (`note_scrolled_view_top`, `scroll_offset_below`) around a named `ScrolledViewTop`; the live-bottom
+  path is unchanged (one branch). Fifteen unit tests and three rewritten integration tests
+  (`interface_tests.rs`, `snapshot_build.rs`); nine fail with the old reset (scratch-copy
+  break-check), the alternate-screen, ED 3, RIS and Clear Scrollback tests pin rulings both versions
+  satisfy. Stale comments in `snapshot.rs`, `io/mod.rs`, `buffer/mod.rs` and `frame_dirty.rs`
+  updated. Fuzzing: the `terminal_state` target already feeds output between nonzero
+  `set_requested_scroll_window` calls, so the new path is reached; its snapshot invariants are the
+  oracle.
+- **215.3 — Scroll requests carry the row they ask for (R215.6).** `InputEvent::ScrollOffset`
+  (`freminal-terminal-emulator/src/io/mod.rs`) carries a named target (live bottom, or a top
+  `RowNumber` with the `ReflowGeneration` it was numbered in) instead of a bare offset;
+  `scroll_event` builds it from the snapshot; the PTY handler (`gui/pty.rs`) resolves it on the
+  emulator. Tests: a request made against an older snapshot lands on the requested row after
+  intervening output, eviction and a reflow.
+  **Done 2026-12-22:** `InputEvent::ScrollView { target: ScrollTarget, extra_rows }` with
+  `ScrollTarget::{LiveBottom, TopRow { row, numbered_in }}`; `scroll_event` keeps its signature, so
+  no sender changed; `set_requested_scroll_target` resolves through the same `scroll_offset_below`
+  as 215.2. Six emulator tests and two `scroll_event` tests; with the request applied as a bare
+  distance (scratch copy) the after-output, survives-eviction, resize and alternate-screen tests
+  fail. Stale `ScrollOffset` mentions in `search.rs`, `logging.rs` and `interface.rs` updated.
+- **215.4 — The scrollbar thumb repaints when it moves.** `handle_scrollbar` returns the painted
+  thumb rect; `ScrollbarDamageState` and `scrollbar_damage_decision` compare it, so a thumb that
+  moves while the rows stay put forces the same repaint and `Full` present a hover change does.
+  Classification: BOUNDABLE-WITH-WORK (old and new thumb rects are knowable, but the thumb is on
+  the egui painter, outside per-pane damage, and no sanctioned transform for a non-cell rect
+  exists); recorded as 215.C1. **Done 2026-12-22:** `ScrollbarOutcome::thumb_rect`,
+  `ScrollbarDamageState::thumb` and `PaneRenderCache::scrollbar_thumb_last_frame`; four tests,
+  including one that drives `handle_scrollbar` at a held offset with a growing scrollback (the
+  thumb moves) and one that fails with the old decision (scratch copy).
+- **215.5 — Return to the bottom on input (R215.9).** Mouse reports and the alternate screen's
+  wheel-to-arrow bytes move from `InputEvent::Key` to a new `InputEvent::PointerInput`, so `Key`
+  carries only typed, pasted, dropped and inserted text. The PTY thread classifies every
+  `InputEvent` (no wildcard) and returns a scrolled-back view to the bottom before writing a
+  `Key`'s bytes, republishing the snapshot when the view moved. Files: `io/mod.rs`,
+  `interface.rs`, `gui/pty.rs`, `gui/terminal/input.rs` and the tests that receive mouse reports.
+  Tests: the classification table over every variant; a scrolled-back pane returns to the bottom
+  on `Key` and keeps its view on `PointerInput`, focus reports, each child-writing `Reply`,
+  `Consent`, `ColorSchemeUpdate` and `ReflowApplied`; typing at the bottom requests no extra
+  repaint.
+  **Done 2026-12-22:** `InputEvent::PointerInput`; `TerminalEmulator::return_to_live_bottom` returns
+  `ViewMove`; `input_event_view_effect` (no wildcard) and `input_outcome` in `gui/pty.rs`, which
+  promotes a `Key` that moved the view to a repaint (typing at the bottom stays `NoRepaint`), and a
+  key for an ended child leaves the view alone. Tests: the classification over every variant (the
+  variant list is itself an exhaustive match), every non-`Key` variant run through `input_outcome`
+  on a scrolled-back emulator (one `Reply` kind: every `GuiReply` travels as `InputEvent::Reply`, so
+  the classification is per variant), and the real consumer thread returning the view on `Key` but
+  not on `PointerInput`; four fail with `Key` classified as keeping the view (scratch copy).
+- **215.6 — Documentation.** `DESIGN_DECISIONS.md` (the Task 177 bullet that says output resets
+  the view, and a Task 215 entry), a `changelog.d/` fragment, and the plan's done notes. No page
+  under `docs/` describes scrolling behaviour. **Done 2026-12-22:** "A Scrolled-Back View Keeps Its
+  Place (Task 215)" in `DESIGN_DECISIONS.md`, the Task 177 bullet updated, fragment
+  `changelog.d/scrolled-back-view-stays.toml`.
+
+**Cleanup entries.**
+
+- **215.C1 — Bound the scrollbar thumb's damage.** Surface: 215.4. Impact: while scrolled back
+  during output every frame that moves the thumb is a full present, which is what live output
+  costs today, so no regression against `main`. Scope: report the union of the old and new thumb
+  rects as a bounded region instead of `Full`. Verification: damage-decision unit test and the
+  pixel harness. Home: `FUTURE_PLANS.md` B.61; the thumb move itself was bounded in 215.C15, and
+  B.61 now holds the hover and visibility cases.
+- **215.C2 — Catalogue the new benchmark.** Surface: 215.1. `freminal-bench-table` (a skill) needs
+  a row for `bench_scrolled_back_output`; skill edits are outside the lane. Home: the
+  orchestrator, as for 201.C15.
+- **215.C3 — ED 3 or RIS and then output in one chunk (adversarial review, blocking).** The noted top
+  row fell below the new `row_base` and was treated like an eviction, so the view landed on the
+  oldest row of the new history instead of the bottom. Fixed in the round-A review commit:
+  `HistoryEpoch` (`freminal-buffer/src/buffer/history_epoch.rs`) advances on `erase_scrollback`,
+  a full reset and every screen switch, never on eviction, scrolling or reflow; a view or a queued
+  `ScrollTarget::TopRow` whose epoch changed goes to the live bottom. RIS already reached the
+  bottom through the reflow log's gap; the bump makes it explicit.
+- **215.C4 — A visit to the alternate screen inside one chunk (adversarial review).** Entering and
+  leaving in one read kept the view; split over two reads it returned. Fixed by 215.C3's epoch.
+- **215.C5 — Key releases and modifier-only keys returned the view (both reviews, blocking).** With
+  kitty keyboard flags 2 or 8 these encode to bytes and travelled as `InputEvent::Key`. Fixed in
+  the round-B review commit: `InputEvent::KeyReport` carries releases and modifier or lock keys
+  alone (kitty's `is_modifier_key` counts Caps Lock, Scroll Lock and Num Lock), own pane and
+  broadcast alike.
+- **215.C6 — A kitty paste event kept the view (spec review).** With OSC 5522 paste events on, a
+  paste travels as `GuiReply::KittyPasteEvent`. Fixed in the round-B review commit: the view
+  effect matches every `GuiReply` kind without a wildcard and returns the view for the paste
+  event.
+- **215.C7 — Test gaps (both reviews).** The Clear Scrollback test reset the offset itself; no test
+  covered a query answered while scrolled back; the consumer-thread test did not prove that
+  pointer bytes keep the view. Fixed in the round-A review commit (rewritten test, a
+  `ClearScrollback` consumer-thread test, DA1/DSR test, a snapshot awaited after the pointer bytes).
+- **215.C8 — A request with nothing to scroll into (spec review).** `scroll_event` named the live top
+  row when the clamped offset was 0, which output arriving first turned into a scrolled view. It
+  now sends `LiveBottom`. Fixed in the round-A review commit.
+- **215.C9 — Stale comments and doc claims (both reviews).** `app_impl.rs` still said output resets
+  the offset; `scroll_offset_for_top_row` did not mention a log gap from output; R215.5 claimed
+  Clear Scrollback reaches 0 through `scroll_offset_for_top_row` (its handler sets 0 directly; the
+  epoch now also covers it). Fixed in the round-A review commit and this plan text.
+- **215.C10 — Folds while the view is pinned at the oldest row (adversarial review, nit).** Once
+  eviction pins the view, the window's text slides but the GUI does not recompute the fold
+  `extra_rows` (it resends them only on fold and scroll actions). The effective count clamps to 0
+  at the top, so nothing draws wrong, but a fold sliding into view can leave blank rows at the
+  bottom until the next scroll. Home: `FUTURE_PLANS.md` B.62 (orchestrator, 2026-12-22).
+- **215.C11 — Final review findings (whole-branch reviewer).** A requested offset that clamped to 0
+  (no scrollback) noted the live top row, so output pinned a view that was at the bottom (public
+  `set_requested_scroll_offset`; the GUI already sent `LiveBottom`); `HistoryEpoch` had no
+  buffer-level tests; fuzzing never applied a queued `ScrollTarget` (fuzz decision for 215.3 and
+  215.C3: `terminal_state` now holds the request built from a snapshot and applies it after more
+  input, resizes and screen switches, asserting the offset stays within the maximum and a request
+  from a replaced history lands on the bottom; 60 s run and `fuzz-replay` clean); the accessor
+  lived in `cursor.rs`; two doc comments were inaccurate; no test pinned that a view held at the
+  oldest row clears a selection as the text slides. Fixed in the round-C review commit.
+- **215.C12 — Held output moved a scrolled-back view (PR review, CodeRabbit).** Output held behind
+  a consent prompt or a partly applied file-transfer packet and applied later by the pump, a
+  consent's expiry or the program's end skipped the note and recompute, so the view moved by the
+  rows added and kept a stale offset after a held ED 3 or screen switch. Fixed in the PR-review
+  commit: `note_view_before_output` and `settle_view_after_output`, shared by
+  `handle_incoming_data` and `resume_keeping_view` (every resume path; the idle pump is unchanged).
+  Tests run each of the four resume paths with held lines, a held ED 3 and a held screen switch.
+- **215.C13 — Stale text in a view held at the oldest row (PR review, CodeRabbit, major).** At
+  capacity the offset stays at the maximum while eviction moves the window's rows; after the rows
+  had been rendered once, the snapshot cache (keyed on the offset) was reused and showed evicted
+  text. Fixed in the PR-review commit: `build_snapshot` drops the cache when the window's first
+  `RowNumber` moved (one compare at the live bottom). Test compares the held view with a fresh
+  emulator line by line.
+- **215.C14 — The eviction test for a queued scroll target never evicted (PR review, CodeRabbit).**
+  Rewritten in the PR-review commit to fill to capacity first and assert `row_base` advanced and
+  the named row is still retained and shown.
+- **215.C15 — The thumb move presented everything (PR review, CodeRabbit).** The comment claimed
+  no transform for a non-cell rect existed; `rect_damage_relative_to_terminal` does. Fixed in the
+  PR-review commit: `ScrollbarDamage::ThumbMoved` merges the old and new rects into the pane's
+  region, `Full` only when one does not convert. Hover and visibility stay `Full`
+  (`FUTURE_PLANS.md` B.61). The pixel harness was not run for it.
 
 ---
 

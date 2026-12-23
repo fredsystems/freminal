@@ -116,8 +116,8 @@ re-decomposed at activation.
 | 211 | Click to Move the Cursor at a Prompt        | v0.13.4   | M     | Stub        | 145                                |
 | 212 | macOS Option-as-Alt Check (137.C17)         | v0.13.4   | S     | Stub        | 137, 152; maintainer macOS run     |
 | 213 | DECLRMM Full-Width Region Scroll            | v0.13.4   | M     | Complete    | 117, 177; Lane A after 207         |
-| 214 | OS Dark-Mode Preference as an Enum          | v0.13.4   | S     | In progress | 52, 183                            |
-| 215 | Keep a Scrolled-Back View Through Output    | v0.13.4   | M     | Stub        | 159, 177; R215.1 ruled             |
+| 214 | OS Dark-Mode Preference as an Enum          | v0.13.4   | S     | Complete    | 52, 183                            |
+| 215 | Keep a Scrolled-Back View Through Output    | v0.13.4   | M     | In progress | 159, 177; R215.1 ruled             |
 | 216 | Website: Hide a Stale Nightly               | v0.13.4   | S     | Complete    | 19; Lane F, after 208–210          |
 | 217 | Nightly Fuzz Keeps Crash Details            | v0.13.4   | S     | Complete    | 165, 195; Lane F, first            |
 | 218 | Shell Tests Isolated From the Host's /etc   | v0.13.4   | S     | Complete    | 145; Lane F, after 217             |

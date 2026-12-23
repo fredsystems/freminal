@@ -34,7 +34,7 @@ use freminal_terminal_emulator::{
         EncodeModes, FunctionalKey, KeyEvent, KeyEventType, KeyId, KeyModifiers,
         TerminalInputPayload,
     },
-    io::{InputEvent, SelectionShape, SelectionUnitKind, UnitRequestSlot},
+    io::{InputEvent, ScrollTarget, SelectionShape, SelectionUnitKind, UnitRequestSlot},
     recording::{EventPayload, RecordingContext},
     snapshot::TerminalSnapshot,
     terminal_handler::InputReportingReset,
@@ -60,13 +60,20 @@ use crate::gui::folding::{compute_extra_rows, compute_fold_ranges};
 use crate::gui::panes::PaneLife;
 use crate::gui::panes::copy_request::{CopyDestination, SelectionAfterCopy};
 
-/// Build an [`InputEvent::ScrollOffset`] for a target raw scroll offset,
+/// Build an [`InputEvent::ScrollView`] for a target raw scroll offset,
 /// computing the fold-aware `extra_rows` the renderer needs at that offset.
+///
+/// The offset is a distance from the live bottom of `snap`, and output that
+/// arrives before the PTY thread applies the request would shift it, so the
+/// event names the row at the top of that view (and the reflow generation it
+/// is numbered in) instead. An offset of `0` asks for the live bottom, and an
+/// offset past `snap.max_scroll_offset` names the oldest row the snapshot
+/// holds.
 ///
 /// `extra_rows` is the number of rows that must be flattened above the normal
 /// visible window so the screen stays full after collapsing every fold that
 /// overlaps the window (see [`compute_extra_rows`]). When no fold is in view
-/// it is `0` and this is equivalent to the old `ScrollOffset(offset)`.
+/// it is `0`.
 pub fn scroll_event(
     snap: &TerminalSnapshot,
     folded_blocks: &std::collections::HashSet<CommandBlockId>,
@@ -79,7 +86,22 @@ pub fn scroll_event(
         let win_start = visible_window_start_for(snap, offset);
         compute_extra_rows(&ranges, win_start, snap.term_height)
     };
-    InputEvent::ScrollOffset { offset, extra_rows }
+    // A request past what the snapshot can scroll clamps to it; when nothing
+    // can scroll (no scrollback, or the alternate screen) that is the live
+    // bottom, and naming the live top row instead would pin a view that has
+    // nowhere to be.
+    let clamped = offset.min(snap.max_scroll_offset);
+    let target = if clamped == 0 {
+        ScrollTarget::LiveBottom
+    } else {
+        let top_index = visible_window_start_for(snap, clamped);
+        ScrollTarget::TopRow {
+            row: snap.row_base.saturating_add(top_index),
+            numbered_in: snap.reflow_latest,
+            history: snap.history_epoch,
+        }
+    };
+    InputEvent::ScrollView { target, extra_rows }
 }
 
 /// Map an on-screen row (0 = top of the painted terminal area) to a
@@ -832,7 +854,7 @@ pub(in crate::gui) fn send_mouse_report(bytes: Vec<u8>, input_tx: &Sender<InputE
     }
     send_or_log!(
         input_tx,
-        InputEvent::Key(bytes),
+        InputEvent::PointerInput(bytes),
         "Failed to send mouse report to PTY consumer"
     );
 }
@@ -852,8 +874,8 @@ pub(in crate::gui) fn send_mouse_report(bytes: Vec<u8>, input_tx: &Sender<InputE
 /// nearly all alternate-screen applications.
 ///
 /// On the **primary screen** scroll events adjust the scroll offset and send
-/// it to the PTY thread via `InputEvent::ScrollOffset`.  The PTY thread
-/// clamps the value to `max_scroll_offset()` when building the next snapshot.
+/// the view it asks for to the PTY thread via `InputEvent::ScrollView`, which
+/// names the row at the top of that view (see [`scroll_event`]).
 pub(super) fn handle_scroll_fallback(
     scroll_amount_to_do: f32,
     character_size_y: f32,
@@ -885,7 +907,9 @@ pub(super) fn handle_scroll_fallback(
             for _ in 0..count {
                 send_or_log!(
                     input_tx,
-                    InputEvent::Key(bytes.clone()),
+                    // The wheel made these arrows, not typing, so they must not
+                    // pull a scrolled-back view to the live bottom.
+                    InputEvent::PointerInput(bytes.clone()),
                     "Failed to send key input to PTY consumer"
                 );
             }
@@ -1546,7 +1570,10 @@ pub(super) fn acknowledge_typing(view_state: &mut ViewState, snap: &TerminalSnap
 /// ## Input routing
 ///
 /// Each egui `Event` is classified and sent as a single
-/// `InputEvent::Key(Vec<u8>)` via `input_tx`.  Sending all bytes in a single
+/// `InputEvent::Key(Vec<u8>)` (typing), `InputEvent::KeyReport(Vec<u8>)` (key
+/// releases and modifier keys on their own) or `InputEvent::PointerInput(Vec<u8>)`
+/// (mouse reports, the alternate screen's wheel arrows) via `input_tx`.
+/// Sending all bytes in a single
 /// message is critical for multi-byte sequences (mouse reports,
 /// modifier-encoded arrows) — splitting across multiple sends would let the
 /// PTY application see them as individual typed characters.
@@ -1557,7 +1584,7 @@ pub(super) fn acknowledge_typing(view_state: &mut ViewState, snap: &TerminalSnap
 /// | `PointerButton`      | Translated to X10/X11/SGR mouse report bytes when mouse tracking is active, except a Shift+left or Shift+middle press (and its release), which the terminal keeps (see `shift_override`). |
 /// | `PointerMoved`       | Mouse-move report when button-motion or any-event tracking is active; updates text selection when tracking is off or while a Shift-override press is down. |
 /// | `MouseWheel` (Ctrl alone) | Zoom: wheel up defers `ZoomIn`, down `ZoomOut`, one per notch. Consumed: never reported to the application, never scrolls. |
-/// | `Scroll`             | Alternate screen: unconditionally converted to arrow-key bytes (matching kitty/Alacritty/WezTerm). Primary screen: updates `ViewState::scroll_offset` and sends `InputEvent::ScrollOffset`. |
+/// | `Scroll`             | Alternate screen: unconditionally converted to arrow-key bytes (matching kitty/Alacritty/WezTerm). Primary screen: updates `ViewState::scroll_offset` and sends `InputEvent::ScrollView`. |
 /// | `WindowFocused`      | Sends `InputEvent::FocusChange`; clears mouse position on unfocus. |
 /// | `Paste`              | Bracketed-paste wrapped if `RlBracket::Bracketed` is set. |
 ///
@@ -2498,7 +2525,7 @@ pub(super) fn write_input_to_terminal(params: WriteInputParams<'_, '_>) -> Write
         state_changed = true;
 
         if !report.is_empty()
-            && let Err(e) = input_tx.send(InputEvent::Key(report.clone()))
+            && let Err(e) = input_tx.send(InputEvent::PointerInput(report.clone()))
         {
             error!("Failed to send mouse report to PTY consumer: {e}");
         }
@@ -2883,6 +2910,7 @@ mod scroll_window_tests {
     use super::*;
     use freminal_common::buffer_states::command_block::{CommandBlock, CommandBlockId};
     use freminal_common::buffer_states::ftcs::MarkerKey;
+    use freminal_terminal_emulator::ReflowGeneration;
     use std::collections::HashSet;
     use std::sync::Arc;
     use std::time::SystemTime;
@@ -2922,6 +2950,7 @@ mod scroll_window_tests {
         s.total_rows = total_rows;
         s.term_height = term_height;
         s.scroll_offset = scroll_offset;
+        s.max_scroll_offset = total_rows.saturating_sub(term_height);
         s.command_blocks = Arc::from(blocks);
         s
     }
@@ -2935,11 +2964,11 @@ mod scroll_window_tests {
         // total 100, height 24, at live bottom. No folds → extra 0.
         let snap = snap_geo(100, 24, 0, vec![]);
         match scroll_event(&snap, &HashSet::new(), 0) {
-            InputEvent::ScrollOffset { offset, extra_rows } => {
-                assert_eq!(offset, 0);
+            InputEvent::ScrollView { target, extra_rows } => {
+                assert_eq!(target, ScrollTarget::LiveBottom);
                 assert_eq!(extra_rows, 0);
             }
-            other => panic!("expected ScrollOffset, got {other:?}"),
+            other => panic!("expected ScrollView, got {other:?}"),
         }
     }
 
@@ -2951,11 +2980,11 @@ mod scroll_window_tests {
         // one placeholder frees 8 rows of screen.
         let snap = snap_geo(100, 24, 0, vec![completed(1, 80, 89)]);
         match scroll_event(&snap, &folded(&[1]), 0) {
-            InputEvent::ScrollOffset { offset, extra_rows } => {
-                assert_eq!(offset, 0);
+            InputEvent::ScrollView { target, extra_rows } => {
+                assert_eq!(target, ScrollTarget::LiveBottom);
                 assert_eq!(extra_rows, 8, "9 folded output rows free 8 rows of screen");
             }
-            other => panic!("expected ScrollOffset, got {other:?}"),
+            other => panic!("expected ScrollView, got {other:?}"),
         }
     }
 
@@ -2964,8 +2993,8 @@ mod scroll_window_tests {
         // The block exists but is not in the folded set → no extra rows.
         let snap = snap_geo(100, 24, 0, vec![completed(1, 80, 89)]);
         match scroll_event(&snap, &HashSet::new(), 0) {
-            InputEvent::ScrollOffset { extra_rows, .. } => assert_eq!(extra_rows, 0),
-            other => panic!("expected ScrollOffset, got {other:?}"),
+            InputEvent::ScrollView { extra_rows, .. } => assert_eq!(extra_rows, 0),
+            other => panic!("expected ScrollView, got {other:?}"),
         }
     }
 
@@ -2979,11 +3008,88 @@ mod scroll_window_tests {
         // Target offset 20 → window [56, 80). Block 60..=69: output rows
         // 61..=69 (9 rows) folded → frees 8.
         match scroll_event(&snap, &folded(&[1]), 20) {
-            InputEvent::ScrollOffset { offset, extra_rows } => {
-                assert_eq!(offset, 20);
+            InputEvent::ScrollView { target, extra_rows } => {
+                assert_eq!(
+                    target,
+                    ScrollTarget::TopRow {
+                        row: rn(56),
+                        numbered_in: snap.reflow_latest,
+                        history: snap.history_epoch,
+                    }
+                );
                 assert_eq!(extra_rows, 8);
             }
-            other => panic!("expected ScrollOffset, got {other:?}"),
+            other => panic!("expected ScrollView, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn scroll_event_names_the_top_row_and_generation_of_a_scrolled_view() {
+        // 100 rows retained from row 1000 on, a 24-row window: 20 up is
+        // window [56, 80) in the snapshot, so row 1056 at the top.
+        let mut snap = snap_geo(100, 24, 0, vec![]);
+        snap.row_base = RowNumber::new(1000);
+        snap.reflow_latest = ReflowGeneration::ZERO.next();
+        match scroll_event(&snap, &HashSet::new(), 20) {
+            InputEvent::ScrollView { target, .. } => assert_eq!(
+                target,
+                ScrollTarget::TopRow {
+                    row: RowNumber::new(1056),
+                    numbered_in: ReflowGeneration::ZERO.next(),
+                    history: snap.history_epoch,
+                }
+            ),
+            other => panic!("expected ScrollView, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn scroll_event_clamps_an_offset_past_the_scrollback_to_the_oldest_row() {
+        let mut snap = snap_geo(100, 24, 0, vec![]);
+        snap.row_base = RowNumber::new(1000);
+        match scroll_event(&snap, &HashSet::new(), 500) {
+            InputEvent::ScrollView { target, .. } => assert_eq!(
+                target,
+                ScrollTarget::TopRow {
+                    row: RowNumber::new(1000),
+                    numbered_in: snap.reflow_latest,
+                    history: snap.history_epoch,
+                }
+            ),
+            other => panic!("expected ScrollView, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn scroll_event_asks_for_the_live_bottom_when_nothing_can_scroll() {
+        // Fewer rows than the window: the offset clamps to 0, so the request
+        // is the live bottom and not a view pinned on the live top row.
+        let mut snap = snap_geo(10, 24, 0, vec![]);
+        snap.row_base = RowNumber::new(1000);
+        assert_eq!(snap.max_scroll_offset, 0, "fixture: nothing to scroll");
+        match scroll_event(&snap, &HashSet::new(), 5) {
+            InputEvent::ScrollView { target, .. } => {
+                assert_eq!(target, ScrollTarget::LiveBottom);
+            }
+            other => panic!("expected ScrollView, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn scroll_event_carries_the_snapshots_history() {
+        let mut snap = snap_geo(100, 24, 0, vec![]);
+        let before = snap.history_epoch;
+        let (mut emu, _write_rx) =
+            freminal_terminal_emulator::interface::TerminalEmulator::new_headless(None);
+        emu.handle_incoming_data(b"\x1b[3J");
+        snap.history_epoch = emu.build_snapshot().history_epoch;
+        assert_ne!(snap.history_epoch, before, "fixture: a different history");
+        match scroll_event(&snap, &HashSet::new(), 20) {
+            InputEvent::ScrollView {
+                target: ScrollTarget::TopRow { history, .. },
+                ..
+            } => assert_eq!(history, snap.history_epoch),
+            other => panic!("expected a TopRow ScrollView, got {other:?}"),
         }
     }
 
@@ -3086,7 +3192,7 @@ mod mouse_report_scope_tests {
         let own: Vec<Vec<u8>> = input_rx
             .try_iter()
             .map(|event| match event {
-                InputEvent::Key(bytes) => bytes,
+                InputEvent::PointerInput(bytes) => bytes,
                 other => panic!("unexpected input event: {other:?}"),
             })
             .collect();
@@ -3430,7 +3536,7 @@ mod raw_key_tests {
         assert!(pending.is_empty(), "the drain empties the queue");
         rx.try_iter()
             .filter_map(|event| match event {
-                InputEvent::Key(bytes) => Some(bytes),
+                InputEvent::Key(bytes) | InputEvent::KeyReport(bytes) => Some(bytes),
                 _ => None,
             })
             .collect()
@@ -3450,7 +3556,7 @@ mod raw_key_tests {
             .input_rx
             .try_iter()
             .filter_map(|event| match event {
-                InputEvent::Key(bytes) => Some(bytes),
+                InputEvent::Key(bytes) | InputEvent::KeyReport(bytes) => Some(bytes),
                 _ => None,
             })
             .collect()
@@ -3691,7 +3797,7 @@ mod raw_key_tests {
         let sent = |rx: &crossbeam_channel::Receiver<InputEvent>| -> Vec<Vec<u8>> {
             rx.try_iter()
                 .filter_map(|event| match event {
-                    InputEvent::Key(bytes) => Some(bytes),
+                    InputEvent::Key(bytes) | InputEvent::KeyReport(bytes) => Some(bytes),
                     _ => None,
                 })
                 .collect()
@@ -3798,7 +3904,7 @@ mod application_keypad_tests {
             &mut PaneLife::Running,
         );
         let mut sent = Vec::new();
-        while let Ok(InputEvent::Key(bytes)) = rx.try_recv() {
+        while let Ok(InputEvent::Key(bytes) | InputEvent::KeyReport(bytes)) = rx.try_recv() {
             sent.extend(bytes);
         }
         sent
@@ -7488,7 +7594,7 @@ mod alt_text_tests {
         let sent = input_rx
             .try_iter()
             .filter_map(|event| match event {
-                InputEvent::Key(bytes) => Some(bytes),
+                InputEvent::Key(bytes) | InputEvent::KeyReport(bytes) => Some(bytes),
                 _ => None,
             })
             .collect();
@@ -8270,7 +8376,7 @@ mod mouse_report_raw_path_tests {
         input_rx
             .try_iter()
             .map(|event| match event {
-                InputEvent::Key(bytes) => bytes,
+                InputEvent::PointerInput(bytes) => bytes,
                 other => panic!("unexpected input event: {other:?}"),
             })
             .collect()
@@ -8376,7 +8482,7 @@ mod mouse_report_raw_path_tests {
         let sent: Vec<Vec<u8>> = input_rx
             .try_iter()
             .map(|event| match event {
-                InputEvent::Key(bytes) => bytes,
+                InputEvent::PointerInput(bytes) => bytes,
                 other => panic!("unexpected input event: {other:?}"),
             })
             .collect();
@@ -8806,7 +8912,7 @@ mod super_hold_state_tests {
         input_rx
             .try_iter()
             .filter_map(|event| match event {
-                InputEvent::Key(bytes) => Some(bytes),
+                InputEvent::Key(bytes) | InputEvent::KeyReport(bytes) => Some(bytes),
                 _ => None,
             })
             .collect()
@@ -9414,7 +9520,7 @@ mod zoom_wheel_tests {
         assert_eq!(reported.deferred, Vec::new());
         assert_eq!(reported.sent.len(), 1, "one wheel report");
         assert!(
-            matches!(&reported.sent[0], InputEvent::Key(bytes) if bytes == b"\x1b[<64;5;3M"),
+            matches!(&reported.sent[0], InputEvent::PointerInput(bytes) if bytes == b"\x1b[<64;5;3M"),
             "{:?}",
             reported.sent
         );
@@ -9963,7 +10069,10 @@ mod held_pane_input_tests {
         let mut life = PaneLife::Running;
         let driven = drive_on(&snap, vec![wheel_up()], &mut life);
         assert!(
-            driven.sent.iter().any(|e| matches!(e, InputEvent::Key(_))),
+            driven
+                .sent
+                .iter()
+                .any(|e| matches!(e, InputEvent::PointerInput(_))),
             "arrow keys are sent: {:?}",
             driven.sent
         );
@@ -9989,10 +10098,13 @@ mod held_pane_input_tests {
         let mut life = PaneLife::Held;
         let driven = drive_on(&snap, vec![wheel_up()], &mut life);
         assert!(
-            driven
-                .sent
-                .iter()
-                .any(|e| matches!(e, InputEvent::ScrollOffset { offset, .. } if *offset > 0)),
+            driven.sent.iter().any(|e| matches!(
+                e,
+                InputEvent::ScrollView {
+                    target: ScrollTarget::TopRow { .. },
+                    ..
+                }
+            )),
             "the scroll window is moved up: {:?}",
             driven.sent
         );
@@ -10062,7 +10174,7 @@ mod held_pane_input_tests {
     fn key_bytes(sent: &[InputEvent]) -> Vec<Vec<u8>> {
         sent.iter()
             .filter_map(|event| match event {
-                InputEvent::Key(bytes) => Some(bytes.clone()),
+                InputEvent::Key(bytes) | InputEvent::KeyReport(bytes) => Some(bytes.clone()),
                 _ => None,
             })
             .collect()
@@ -10487,7 +10599,7 @@ mod shift_override_input_tests {
 
     fn reports(sent: &[InputEvent]) -> usize {
         sent.iter()
-            .filter(|e| matches!(e, InputEvent::Key(_)))
+            .filter(|e| matches!(e, InputEvent::PointerInput(_)))
             .count()
     }
 
@@ -11118,7 +11230,7 @@ mod middle_click_paste_input_tests {
         fn reports(&self) -> usize {
             self.sent
                 .iter()
-                .filter(|e| matches!(e, InputEvent::Key(_)))
+                .filter(|e| matches!(e, InputEvent::PointerInput(_)))
                 .count()
         }
     }

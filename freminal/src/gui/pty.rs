@@ -29,7 +29,7 @@ use freminal_common::config::ShellIntegrationConfig;
 use freminal_common::pty_write::FreminalTerminalSize;
 use freminal_common::send_or_log;
 use freminal_common::term_name::TermName;
-use freminal_terminal_emulator::interface::TerminalEmulator;
+use freminal_terminal_emulator::interface::{TerminalEmulator, ViewMove};
 use freminal_terminal_emulator::io::{
     ChildExitStatus, GuiReply, InputEvent, KittyClipboardReadOutcome, KittyClipboardStatus,
     PaneProgram, PaneSpawnEnv, PtyRead, SearchCorpus, SudoTerminfo, TermProgramEnv, WindowCommand,
@@ -175,16 +175,18 @@ fn send_clipboard_reply(clipboard_tx: &crossbeam_channel::Sender<String>, text: 
 ///
 /// Classification (verified by review):
 ///
-/// - `NoRepaint`: `Key`, `FocusChange` (child-fd writes only, no emulator state
-///   change — the echo arrives later via `pty_read_rx`, which requests its own
-///   repaint); `HostCapabilitiesChange` (updates a handler field no snapshot
-///   carries); `FileTransferBypassChange` (likewise a handler field no
-///   snapshot carries); `Reply` (a GUI-originated reply serialised to the child fd; no
+/// - `NoRepaint`: `Key`, `PointerInput`, `FocusChange` (child-fd writes only, no
+///   emulator state change — the echo arrives later via `pty_read_rx`, which
+///   requests its own repaint; a `Key` that returns a scrolled-back view to the
+///   live bottom is promoted to `Repaint` by the handler);
+///   `HostCapabilitiesChange` (updates a handler field no snapshot carries);
+///   `FileTransferBypassChange` (likewise a handler field no snapshot
+///   carries); `Reply` (a GUI-originated reply serialised to the child fd; no
 ///   emulator state change); `ColorSchemeUpdate` (updates a mode field no
 ///   snapshot carries, and may write a report to the child fd);
 ///   `ReflowApplied` (prunes the reflow log, which nothing on screen depends
 ///   on).
-/// - `Repaint`: `Resize`, `ScrollOffset`, `ThemeChange`, `CursorConfigChange`,
+/// - `Repaint`: `Resize`, `ScrollView`, `ThemeChange`, `CursorConfigChange`,
 ///   `AutoDetectUrls`, `ClearScrollback` (all mutate
 ///   snapshot-visible state), `ResolveSelectionUnit` (it stores the answer the
 ///   next snapshot publishes), and `RequestSearchBuffer` / `ExtractSelection`
@@ -209,9 +211,11 @@ enum InputOutcome {
 /// this predicate.
 ///
 /// `false` (no repaint needed):
-/// - `Key` / `FocusChange`: pure child-fd writes; they mutate no emulator
-///   state. The visible change (the echo) arrives later via `pty_read_rx`,
-///   which requests its own repaint.
+/// - `Key` / `PointerInput` / `FocusChange`: pure child-fd writes; they mutate
+///   no emulator state. The visible change (the echo) arrives later via
+///   `pty_read_rx`, which requests its own repaint. The one exception, a `Key`
+///   that returns a scrolled-back view to the live bottom, is decided by the
+///   handler from the view move, which this pure predicate cannot see.
 /// - `HostCapabilitiesChange`: updates a handler field that no snapshot
 ///   carries; it only changes how later protocol queries are answered.
 /// - `FileTransferBypassChange`: stores the file-transfer bypass password in a
@@ -226,7 +230,7 @@ enum InputOutcome {
 ///   GUI has already applied what it acknowledges.
 ///
 /// `true` (repaint needed):
-/// - `Resize`, `ScrollOffset`, `ThemeChange`, `CursorConfigChange`,
+/// - `Resize`, `ScrollView`, `ThemeChange`, `CursorConfigChange`,
 ///   `AutoDetectUrls`, `ClearScrollback`, `ResetTerminal`:
 ///   all mutate snapshot-visible state.
 /// - `RequestSearchBuffer` / `ExtractSelection`: read-only, BUT the GUI POLLS
@@ -238,6 +242,8 @@ enum InputOutcome {
 const fn input_event_needs_repaint(event: &InputEvent) -> bool {
     match event {
         InputEvent::Key(_)
+        | InputEvent::KeyReport(_)
+        | InputEvent::PointerInput(_)
         | InputEvent::FocusChange(_)
         | InputEvent::HostCapabilitiesChange(_)
         | InputEvent::FileTransferBypassChange(_)
@@ -246,7 +252,7 @@ const fn input_event_needs_repaint(event: &InputEvent) -> bool {
         | InputEvent::Consent { .. }
         | InputEvent::ReflowApplied(_) => false,
         InputEvent::Resize(..)
-        | InputEvent::ScrollOffset { .. }
+        | InputEvent::ScrollView { .. }
         | InputEvent::ThemeChange(_)
         | InputEvent::RequestSearchBuffer
         | InputEvent::ExtractSelection { .. }
@@ -258,6 +264,111 @@ const fn input_event_needs_repaint(event: &InputEvent) -> bool {
         // extra repaint is harmless.
         | InputEvent::ResetTerminal
         | InputEvent::CursorConfigChange(_) => true,
+    }
+}
+
+/// What an input event does to a scrolled-back view before the thread handles
+/// it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum InputViewEffect {
+    /// The event is typing: the view returns to the live bottom, where the
+    /// cursor is, before the bytes reach the child.
+    ReturnToBottom,
+    /// The event leaves the view where it is.
+    Keep,
+}
+
+/// How an input event treats a scrolled-back view.
+///
+/// Only typed keys and pasted or inserted text ([`InputEvent::Key`]) return the
+/// view to the live bottom, and so does a paste reported to a program as a
+/// paste event (a [`GuiReply::KittyPasteEvent`] reply, which stands in for the
+/// text a plain paste would have sent). Everything else keeps it:
+/// pointer-produced bytes, key releases and modifier keys on their own
+/// ([`InputEvent::KeyReport`]), focus reports and terminal-generated replies
+/// are not typing, and the events that move the view do so by their own effect
+/// (`ClearScrollback` and `ResetTerminal` end at the live bottom already;
+/// `ScrollView` is the view request itself).
+///
+/// A broadcast key is an `InputEvent::Key` on every receiving pane's own
+/// input channel, so each pane's thread applies this to itself.
+///
+/// Total (no wildcard arm over `InputEvent` or `GuiReply`), so a future
+/// variant of either forces an explicit decision here.
+const fn input_event_view_effect(event: &InputEvent) -> InputViewEffect {
+    match event {
+        InputEvent::Key(_) => InputViewEffect::ReturnToBottom,
+        InputEvent::Reply(reply) => gui_reply_view_effect(reply),
+        InputEvent::KeyReport(_)
+        | InputEvent::PointerInput(_)
+        | InputEvent::Resize(..)
+        | InputEvent::FocusChange(_)
+        | InputEvent::ScrollView { .. }
+        | InputEvent::ThemeChange(_)
+        | InputEvent::CursorConfigChange(_)
+        | InputEvent::HostCapabilitiesChange(_)
+        | InputEvent::FileTransferBypassChange(_)
+        | InputEvent::AutoDetectUrls(_)
+        | InputEvent::ColorSchemeUpdate(_)
+        | InputEvent::ExtractSelection { .. }
+        | InputEvent::ResolveSelectionUnit { .. }
+        | InputEvent::Consent { .. }
+        | InputEvent::ReflowApplied(_)
+        | InputEvent::RequestSearchBuffer
+        | InputEvent::ClearScrollback
+        | InputEvent::ResetTerminal => InputViewEffect::Keep,
+    }
+}
+
+/// How a GUI reply treats a scrolled-back view.
+///
+/// A paste reported as a paste event is the user's paste, so it returns the
+/// view like the text it replaces. Every other reply answers a query or reports
+/// a GUI state change: the user did not type it.
+///
+/// Total (no wildcard arm), so a new reply kind must be classified here.
+const fn gui_reply_view_effect(reply: &GuiReply) -> InputViewEffect {
+    match reply {
+        GuiReply::KittyPasteEvent { .. } => InputViewEffect::ReturnToBottom,
+        GuiReply::WindowState(_)
+        | GuiReply::WindowPosition { .. }
+        | GuiReply::WindowSizePixels { .. }
+        | GuiReply::ScreenSizePixels { .. }
+        | GuiReply::IconLabel(_)
+        | GuiReply::WindowTitle(_)
+        | GuiReply::Clipboard { .. }
+        | GuiReply::Osc99Activation { .. }
+        | GuiReply::Osc99Closed { .. }
+        | GuiReply::Osc99Alive { .. }
+        | GuiReply::KittyClipboardWrite { .. }
+        | GuiReply::KittyClipboardData { .. } => InputViewEffect::Keep,
+    }
+}
+
+/// Apply [`input_event_view_effect`] to the emulator's view, and decide
+/// whether the event needs a repaint.
+///
+/// A key the ended child will never read is dropped by the handler, so it
+/// leaves the view alone. A view move leaves the published snapshot out of
+/// date, and [`input_event_needs_repaint`] cannot see it (it is pure over the
+/// event), so a move requests the repaint here: with the echo off, or no echo
+/// at all, nothing else would publish the new view. Typing at the live bottom
+/// (the common case) moves nothing and keeps the classifier's answer.
+fn input_outcome(
+    emulator: &mut TerminalEmulator,
+    event: &InputEvent,
+    child_life: ChildLife,
+) -> InputOutcome {
+    let moved = match (child_life, input_event_view_effect(event)) {
+        (ChildLife::Running, InputViewEffect::ReturnToBottom) => emulator.return_to_live_bottom(),
+        (ChildLife::Ended, InputViewEffect::ReturnToBottom) | (_, InputViewEffect::Keep) => {
+            ViewMove::Unchanged
+        }
+    };
+    if moved == ViewMove::Moved || input_event_needs_repaint(event) {
+        InputOutcome::Repaint
+    } else {
+        InputOutcome::NoRepaint
     }
 }
 
@@ -1038,6 +1149,8 @@ enum ScrollbackTouch {
 const fn input_event_scrollback_touch(event: &InputEvent) -> ScrollbackTouch {
     match event {
         InputEvent::Key(_)
+        | InputEvent::KeyReport(_)
+        | InputEvent::PointerInput(_)
         | InputEvent::FocusChange(_)
         | InputEvent::HostCapabilitiesChange(_)
         | InputEvent::FileTransferBypassChange(_)
@@ -1053,7 +1166,7 @@ const fn input_event_scrollback_touch(event: &InputEvent) -> ScrollbackTouch {
         InputEvent::Resize(..) | InputEvent::ClearScrollback | InputEvent::ResetTerminal => {
             ScrollbackTouch::Reshaped
         }
-        InputEvent::ScrollOffset { .. }
+        InputEvent::ScrollView { .. }
         | InputEvent::RequestSearchBuffer
         | InputEvent::ExtractSelection { .. }
         | InputEvent::ResolveSelectionUnit { .. } => ScrollbackTouch::Read,
@@ -2505,21 +2618,24 @@ fn spawn_pty_consumer_thread(
                         return InputOutcome::Closed;
                     };
 
-                    // Single source of truth for the repaint decision: the pure,
-                    // unit-tested classifier. The side-effecting arms below never
-                    // re-decide it, so they cannot drift from the tested spec.
-                    let outcome = if input_event_needs_repaint(&event) {
-                        InputOutcome::Repaint
-                    } else {
-                        InputOutcome::NoRepaint
-                    };
+                    // Single source of truth for the repaint decision: the
+                    // unit-tested `input_outcome`. The side-effecting arms below
+                    // never re-decide it, so they cannot drift from the tested
+                    // spec. It also returns a scrolled-back view to the live
+                    // bottom for typing, before the bytes below are written, so
+                    // the echo lands there.
+                    let outcome = input_outcome(emulator, &event, child_life);
 
                     match event {
                         // The child has ended: nothing reads these, and the
                         // GUI already closes the pane on input meant for it,
                         // so one that still arrives is dropped without a PTY
                         // write or an error.
-                        InputEvent::Key(_) | InputEvent::Reply(_) | InputEvent::FocusChange(_)
+                        InputEvent::Key(_)
+                        | InputEvent::KeyReport(_)
+                        | InputEvent::PointerInput(_)
+                        | InputEvent::Reply(_)
+                        | InputEvent::FocusChange(_)
                             if child_life == ChildLife::Ended => {}
                         InputEvent::Resize(w, h, pw, ph) => {
                             // Only ever the last of a run of queued resizes
@@ -2534,7 +2650,9 @@ fn spawn_pty_consumer_thread(
                             }
                             emulator.handle_resize_event(w, h, pw, ph);
                         }
-                        InputEvent::Key(bytes) => {
+                        InputEvent::Key(bytes)
+                        | InputEvent::KeyReport(bytes)
+                        | InputEvent::PointerInput(bytes) => {
                             // Pure child-fd write: `write_raw_bytes` only enqueues
                             // a `PtyWrite::Write` to the writer thread and mutates
                             // no emulator state. The visible change (the echo)
@@ -2561,8 +2679,8 @@ fn spawn_pty_consumer_thread(
                             // change, nothing for the GUI to render (NoRepaint).
                             emulator.internal.send_focus_event(focused);
                         }
-                        InputEvent::ScrollOffset { offset, extra_rows } => {
-                            emulator.set_requested_scroll_window(offset, extra_rows);
+                        InputEvent::ScrollView { target, extra_rows } => {
+                            emulator.set_requested_scroll_target(target, extra_rows);
                         }
                         InputEvent::ThemeChange(theme) => {
                             emulator.internal.handler.set_theme(theme);
@@ -3129,7 +3247,8 @@ mod tests {
     use freminal_common::pty_write::PtyWrite;
     use freminal_terminal_emulator::ReflowGeneration;
     use freminal_terminal_emulator::io::{
-        SelectionShape, SelectionUnitKind, UnitRequestId, UnitRequestSlot, WindowStateReport,
+        ScrollTarget, SelectionShape, SelectionUnitKind, UnitRequestId, UnitRequestSlot,
+        WindowStateReport,
     };
     use freminal_terminal_emulator::snapshot::UnitResolution;
     use freminal_terminal_emulator::{UnitCell, UnitExtent, UnitText};
@@ -3423,8 +3542,11 @@ mod tests {
         use freminal_common::cursor::CursorVisualStyle;
         use freminal_common::themes::DRACULA;
 
-        // NoRepaint: pure child-fd writes (Key/FocusChange).
+        // NoRepaint: pure child-fd writes (Key/PointerInput/FocusChange).
         assert!(!input_event_needs_repaint(&InputEvent::Key(vec![b'a'])));
+        assert!(!input_event_needs_repaint(&InputEvent::PointerInput(vec![
+            b'a'
+        ])));
         assert!(!input_event_needs_repaint(&InputEvent::FocusChange(true)));
         assert!(!input_event_needs_repaint(&InputEvent::FocusChange(false)));
         // HostCapabilitiesChange only updates a handler field no snapshot
@@ -3451,8 +3573,8 @@ mod tests {
         assert!(input_event_needs_repaint(&InputEvent::Resize(
             80, 24, 8, 16
         )));
-        assert!(input_event_needs_repaint(&InputEvent::ScrollOffset {
-            offset: 5,
+        assert!(input_event_needs_repaint(&InputEvent::ScrollView {
+            target: ScrollTarget::LiveBottom,
             extra_rows: 0,
         }));
         assert!(input_event_needs_repaint(&InputEvent::ThemeChange(
@@ -3488,6 +3610,383 @@ mod tests {
         assert!(input_event_needs_repaint(&InputEvent::CursorConfigChange(
             CursorVisualStyle::VerticalLineCursorBlink,
         )));
+    }
+
+    /// Every `InputEvent` variant, one each. The match is exhaustive (no
+    /// wildcard), so adding a variant fails to compile here until it is listed,
+    /// and so is classified by the tests that use this list.
+    fn every_input_event() -> Vec<InputEvent> {
+        use freminal_common::cursor::CursorVisualStyle;
+        use freminal_common::themes::DRACULA;
+
+        let events = vec![
+            InputEvent::Key(b"a".to_vec()),
+            InputEvent::KeyReport(b"\x1b[97;1:3u".to_vec()),
+            InputEvent::PointerInput(b"\x1b[<0;1;1M".to_vec()),
+            InputEvent::Resize(20, 4, 8, 16),
+            InputEvent::FocusChange(true),
+            InputEvent::ScrollView {
+                target: ScrollTarget::LiveBottom,
+                extra_rows: 0,
+            },
+            InputEvent::ThemeChange(&DRACULA),
+            InputEvent::CursorConfigChange(CursorVisualStyle::VerticalLineCursorBlink),
+            InputEvent::HostCapabilitiesChange(HostCapabilities::default()),
+            InputEvent::FileTransferBypassChange(None),
+            InputEvent::Reply(GuiReply::WindowState(WindowStateReport::Normal)),
+            InputEvent::AutoDetectUrls(true),
+            InputEvent::ColorSchemeUpdate(ColorScheme::Light),
+            InputEvent::ExtractSelection {
+                start_row: RowNumber::ZERO,
+                start_col: 0,
+                end_row: RowNumber::new(1),
+                end_col: 1,
+                reflow: ReflowGeneration::ZERO,
+                shape: SelectionShape::Linear,
+            },
+            InputEvent::ResolveSelectionUnit {
+                request: UnitRequestId::FIRST,
+                slot: UnitRequestSlot::ClickedUnit,
+                kind: SelectionUnitKind::Word,
+                row: RowNumber::ZERO,
+                col: 0,
+                reflow: ReflowGeneration::ZERO,
+            },
+            InputEvent::Consent {
+                id: ConsentId::new(1),
+                answer: ConsentAnswer::NotAsked(ConsentNotAsked::ReportBudgetFull),
+            },
+            InputEvent::ReflowApplied(ReflowGeneration::ZERO.next()),
+            InputEvent::RequestSearchBuffer,
+            InputEvent::ClearScrollback,
+            InputEvent::ResetTerminal,
+        ];
+        for event in &events {
+            match event {
+                InputEvent::Key(_)
+                | InputEvent::KeyReport(_)
+                | InputEvent::PointerInput(_)
+                | InputEvent::Resize(..)
+                | InputEvent::FocusChange(_)
+                | InputEvent::ScrollView { .. }
+                | InputEvent::ThemeChange(_)
+                | InputEvent::CursorConfigChange(_)
+                | InputEvent::HostCapabilitiesChange(_)
+                | InputEvent::FileTransferBypassChange(_)
+                | InputEvent::Reply(_)
+                | InputEvent::AutoDetectUrls(_)
+                | InputEvent::ColorSchemeUpdate(_)
+                | InputEvent::ExtractSelection { .. }
+                | InputEvent::ResolveSelectionUnit { .. }
+                | InputEvent::Consent { .. }
+                | InputEvent::ReflowApplied(_)
+                | InputEvent::RequestSearchBuffer
+                | InputEvent::ClearScrollback
+                | InputEvent::ResetTerminal => {}
+            }
+        }
+        events
+    }
+
+    /// The reply that reports the user's paste as a paste event.
+    fn paste_event_reply() -> GuiReply {
+        GuiReply::KittyPasteEvent {
+            location: freminal_common::buffer_states::kitty_clipboard::ClipboardLocation::Clipboard,
+            listing: freminal_terminal_emulator::io::KittyMimeListing::new(vec![
+                "text/plain".to_owned(),
+            ]),
+        }
+    }
+
+    /// Every `GuiReply` kind, one each. The match is exhaustive (no wildcard),
+    /// so adding a kind fails to compile here until it is listed.
+    fn every_gui_reply() -> Vec<GuiReply> {
+        use freminal_common::buffer_states::kitty_clipboard::RequestTag;
+        use freminal_terminal_emulator::io::Osc99CloseTracking;
+
+        let replies = vec![
+            GuiReply::WindowState(WindowStateReport::Normal),
+            GuiReply::WindowPosition { x: 1, y: 2 },
+            GuiReply::WindowSizePixels {
+                height: 3,
+                width: 4,
+            },
+            GuiReply::ScreenSizePixels {
+                height: 5,
+                width: 6,
+            },
+            GuiReply::IconLabel("icon".to_owned()),
+            GuiReply::WindowTitle("title".to_owned()),
+            GuiReply::Clipboard {
+                selection: "c".to_owned(),
+                base64_payload: String::new(),
+            },
+            GuiReply::Osc99Activation {
+                id: None,
+                button: None,
+            },
+            GuiReply::Osc99Closed {
+                id: None,
+                tracking: Osc99CloseTracking::Tracked,
+            },
+            GuiReply::Osc99Alive {
+                request_id: None,
+                live_ids: Vec::new(),
+            },
+            GuiReply::KittyClipboardWrite {
+                tag: RequestTag::sanitise(b"w"),
+                status: KittyClipboardStatus::Done,
+            },
+            GuiReply::KittyClipboardData {
+                tag: RequestTag::sanitise(b"r"),
+                outcome: KittyClipboardReadOutcome::List(Vec::new()),
+            },
+            paste_event_reply(),
+        ];
+        for reply in &replies {
+            match reply {
+                GuiReply::WindowState(_)
+                | GuiReply::WindowPosition { .. }
+                | GuiReply::WindowSizePixels { .. }
+                | GuiReply::ScreenSizePixels { .. }
+                | GuiReply::IconLabel(_)
+                | GuiReply::WindowTitle(_)
+                | GuiReply::Clipboard { .. }
+                | GuiReply::Osc99Activation { .. }
+                | GuiReply::Osc99Closed { .. }
+                | GuiReply::Osc99Alive { .. }
+                | GuiReply::KittyClipboardWrite { .. }
+                | GuiReply::KittyClipboardData { .. }
+                | GuiReply::KittyPasteEvent { .. } => {}
+            }
+        }
+        replies
+    }
+
+    /// A paste reported as a paste event returns the view like pasted text
+    /// would; every other reply keeps it.
+    #[test]
+    fn only_the_paste_event_reply_returns_a_scrolled_back_view() {
+        for reply in every_gui_reply() {
+            let expected = if matches!(reply, GuiReply::KittyPasteEvent { .. }) {
+                InputViewEffect::ReturnToBottom
+            } else {
+                InputViewEffect::Keep
+            };
+            let event = InputEvent::Reply(reply);
+            assert_eq!(input_event_view_effect(&event), expected, "{event:?}");
+        }
+    }
+
+    #[test]
+    fn a_paste_event_returns_a_scrolled_back_view_and_requests_a_repaint() {
+        let (mut emu, _write_rx) = scrolled_back_emulator(10);
+
+        let outcome = input_outcome(
+            &mut emu,
+            &InputEvent::Reply(paste_event_reply()),
+            ChildLife::Running,
+        );
+
+        assert!(matches!(outcome, InputOutcome::Repaint));
+        assert_eq!(emu.build_snapshot().scroll_offset, 0);
+    }
+
+    #[test]
+    fn every_other_reply_leaves_a_scrolled_back_view_alone() {
+        for reply in every_gui_reply() {
+            if matches!(reply, GuiReply::KittyPasteEvent { .. }) {
+                continue;
+            }
+            let (mut emu, _write_rx) = scrolled_back_emulator(10);
+            let event = InputEvent::Reply(reply);
+
+            let outcome = input_outcome(&mut emu, &event, ChildLife::Running);
+
+            assert!(matches!(outcome, InputOutcome::NoRepaint), "{event:?}");
+            assert_eq!(emu.build_snapshot().scroll_offset, 10, "{event:?}");
+        }
+    }
+
+    /// Releasing a key, or pressing a modifier on its own, is reported to the
+    /// program but is not typing: the view stays where the user left it.
+    #[test]
+    fn a_key_report_leaves_a_scrolled_back_view_alone() {
+        let (mut emu, _write_rx) = scrolled_back_emulator(10);
+
+        let outcome = input_outcome(
+            &mut emu,
+            &InputEvent::KeyReport(b"\x1b[57441;1:3u".to_vec()),
+            ChildLife::Running,
+        );
+
+        assert!(matches!(outcome, InputOutcome::NoRepaint));
+        assert_eq!(emu.build_snapshot().scroll_offset, 10);
+    }
+
+    /// Only typed keys and pasted or inserted text return a scrolled-back view
+    /// to the live bottom; every other event, pointer bytes, key reports and
+    /// terminal-generated replies included, keeps it.
+    #[test]
+    fn input_event_view_effect_classification() {
+        for event in every_input_event() {
+            let expected = if matches!(event, InputEvent::Key(_)) {
+                InputViewEffect::ReturnToBottom
+            } else {
+                InputViewEffect::Keep
+            };
+            assert_eq!(input_event_view_effect(&event), expected, "{event:?}");
+        }
+    }
+
+    /// A 20x4 emulator whose view sits `offset` rows back in its scrollback.
+    fn scrolled_back_emulator(
+        offset: usize,
+    ) -> (TerminalEmulator, crossbeam_channel::Receiver<PtyWrite>) {
+        let (mut emu, _arming, write_rx) = settled_emulator();
+        feed_lines(&mut emu, 40);
+        emu.set_requested_scroll_offset(offset);
+        assert_eq!(emu.build_snapshot().scroll_offset, offset, "setup");
+        (emu, write_rx)
+    }
+
+    #[test]
+    fn a_typed_key_returns_a_scrolled_back_view_and_requests_a_repaint() {
+        let (mut emu, _write_rx) = scrolled_back_emulator(10);
+
+        let outcome = input_outcome(
+            &mut emu,
+            &InputEvent::Key(b"a".to_vec()),
+            ChildLife::Running,
+        );
+
+        assert!(matches!(outcome, InputOutcome::Repaint));
+        assert_eq!(emu.build_snapshot().scroll_offset, 0);
+    }
+
+    #[test]
+    fn a_typed_key_at_the_live_bottom_requests_no_repaint() {
+        let (mut emu, _arming, _write_rx) = settled_emulator();
+        feed_lines(&mut emu, 40);
+
+        let outcome = input_outcome(
+            &mut emu,
+            &InputEvent::Key(b"a".to_vec()),
+            ChildLife::Running,
+        );
+
+        assert!(matches!(outcome, InputOutcome::NoRepaint));
+    }
+
+    /// Everything but a typed key leaves the view where it is, and none of it
+    /// asks for a repaint on account of the view.
+    #[test]
+    fn events_that_are_not_typing_leave_a_scrolled_back_view_alone() {
+        for event in every_input_event() {
+            if matches!(event, InputEvent::Key(_)) {
+                continue;
+            }
+            let (mut emu, _write_rx) = scrolled_back_emulator(10);
+            let wanted = input_event_needs_repaint(&event);
+
+            let outcome = input_outcome(&mut emu, &event, ChildLife::Running);
+
+            assert_eq!(
+                matches!(outcome, InputOutcome::Repaint),
+                wanted,
+                "{event:?}"
+            );
+            assert_eq!(emu.build_snapshot().scroll_offset, 10, "{event:?}");
+        }
+    }
+
+    /// A key the ended child will never read is dropped by the handler, so it
+    /// must not move the view either.
+    #[test]
+    fn a_key_for_an_ended_child_leaves_the_view_alone() {
+        let (mut emu, _write_rx) = scrolled_back_emulator(10);
+
+        let outcome = input_outcome(&mut emu, &InputEvent::Key(b"a".to_vec()), ChildLife::Ended);
+
+        assert!(matches!(outcome, InputOutcome::NoRepaint));
+        assert_eq!(emu.build_snapshot().scroll_offset, 10);
+    }
+
+    /// Through the real consumer thread: a typed key returns the view to the
+    /// live bottom and still reaches the child; pointer bytes sent afterwards
+    /// are written without moving it. A broadcast key arrives as the same
+    /// `Key` on each receiving pane's own channel, so this holds per pane.
+    #[test]
+    fn the_consumer_thread_returns_a_scrolled_back_view_for_typing() {
+        let h = exit_harness(PaneExitPolicy::Close);
+        h.input_tx.send(resize(20)).unwrap();
+        let output = "line\r\n".repeat(80);
+        h.pty_read_tx.send(pty_read(&output)).unwrap();
+        let live = wait_for_snapshot(&h, |snap| snap.max_scroll_offset > 10);
+
+        let back = crate::gui::terminal::input::scroll_event(&live, &HashSet::new(), 5);
+        h.input_tx.send(back).unwrap();
+        let scrolled = wait_for_snapshot(&h, |snap| snap.scroll_offset > 0).scroll_offset;
+
+        let mut written = Vec::new();
+        let next_write = |h: &ExitHarness| loop {
+            match h.write_rx.recv_timeout(EXIT_WAIT) {
+                Ok(PtyWrite::Write(bytes)) => break bytes,
+                Ok(_) => {}
+                Err(e) => panic!("the bytes never reached the child: {e:?}"),
+            }
+        };
+
+        h.input_tx
+            .send(InputEvent::PointerInput(b"\x1b[<0;1;1M".to_vec()))
+            .unwrap();
+        // The pointer bytes reaching the child means the thread has handled
+        // the event. One more line of output then publishes a snapshot that
+        // can only still be scrolled back (one row further) if the pointer
+        // event left the view alone: at the live bottom it would stay at 0.
+        written.push(next_write(&h));
+        h.pty_read_tx.send(pty_read("one more\r\n")).unwrap();
+        wait_for_snapshot(&h, |snap| snap.scroll_offset == scrolled + 1);
+
+        h.input_tx.send(InputEvent::Key(b"k".to_vec())).unwrap();
+        wait_for_snapshot(&h, |snap| snap.scroll_offset == 0);
+        written.push(next_write(&h));
+
+        assert_eq!(
+            written,
+            vec![b"\x1b[<0;1;1M".to_vec(), b"k".to_vec()],
+            "both reach the child, in order"
+        );
+    }
+
+    /// Through the real consumer thread: clearing the scrollback returns the
+    /// view to the live bottom, and a scroll request the GUI built from an
+    /// earlier snapshot, arriving after the clear and later output, cannot
+    /// put the view back into history that no longer exists.
+    #[test]
+    fn the_consumer_thread_returns_to_the_bottom_when_the_scrollback_is_cleared() {
+        let h = exit_harness(PaneExitPolicy::Close);
+        h.input_tx.send(resize(20)).unwrap();
+        let output = "line\r\n".repeat(80);
+        h.pty_read_tx.send(pty_read(&output)).unwrap();
+        let live = wait_for_snapshot(&h, |snap| snap.max_scroll_offset > 10);
+
+        let back = crate::gui::terminal::input::scroll_event(&live, &HashSet::new(), 5);
+        h.input_tx.send(back.clone()).unwrap();
+        wait_for_snapshot(&h, |snap| snap.scroll_offset > 0);
+
+        h.input_tx.send(InputEvent::ClearScrollback).unwrap();
+        let cleared = wait_for_snapshot(&h, |snap| snap.max_scroll_offset == 0);
+        assert_eq!(cleared.scroll_offset, 0);
+
+        // The request built before the clear, behind new output.
+        h.pty_read_tx.send(pty_read(&output)).unwrap();
+        wait_for_snapshot(&h, |snap| snap.max_scroll_offset > 10);
+        h.input_tx.send(back).unwrap();
+        // A later event the thread handles after the stale request.
+        h.input_tx.send(resize(21)).unwrap();
+        let after = wait_for_snapshot(&h, |snap| snap.term_width == 21);
+        assert_eq!(after.scroll_offset, 0, "the stale request names nothing");
     }
 
     /// The DECRPM status digit (`1` set, `2` reset) the emulator reports for
@@ -7269,8 +7768,8 @@ mod tests {
         let (emu, mut arming, _write_rx) = settled_emulator();
 
         for event in [
-            InputEvent::ScrollOffset {
-                offset: 3,
+            InputEvent::ScrollView {
+                target: ScrollTarget::LiveBottom,
                 extra_rows: 0,
             },
             InputEvent::RequestSearchBuffer,

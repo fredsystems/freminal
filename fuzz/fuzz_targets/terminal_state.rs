@@ -74,7 +74,13 @@
 //! snapshot is built with a scroll window requested (an offset and a number of
 //! extra rows above it, both derived from the chunk-length seed and the chunk
 //! index), so the scrolled and fold-extended flatten paths run too; the others
-//! are built at the live bottom.
+//! are built at the live bottom. Every other live-bottom snapshot also keeps
+//! the scroll request the GUI would build from it (the top row of a view, with
+//! the reflow generation and history it is numbered in); the next
+//! scroll-window snapshot applies that held request instead of a plain offset,
+//! after more input, a resize or a screen switch have made it stale. A stale
+//! request must still leave the offset within the maximum, and one from a
+//! replaced history must land on the live bottom.
 //!
 //! After every chunk the reply channel (DA, CPR, ...) and the pending window
 //! command queue are drained, so they cannot grow without bound across a long
@@ -141,6 +147,8 @@ use freminal_fuzz::{
     check_reply_bytes, grid_size, legacy_grid_size, snapshot_spacing, split_chunks,
 };
 use freminal_terminal_emulator::interface::TerminalEmulator;
+use freminal_terminal_emulator::io::ScrollTarget;
+use freminal_terminal_emulator::snapshot::TerminalSnapshot;
 use libfuzzer_sys::fuzz_target;
 
 /// What the GUI feeds the emulator for the Reset Terminal action: CAN, CAN, then
@@ -234,7 +242,7 @@ fn check_replies(writes: impl Iterator<Item = PtyWrite>) {
 }
 
 /// Build a snapshot and assert the command-block invariants on it.
-fn snapshot_and_check(emulator: &mut TerminalEmulator) {
+fn snapshot_and_check(emulator: &mut TerminalEmulator) -> TerminalSnapshot {
     let cap = emulator.internal.handler.buffer().scrollback_limit();
     let snapshot = emulator.build_snapshot();
     assert_eq!(
@@ -243,6 +251,27 @@ fn snapshot_and_check(emulator: &mut TerminalEmulator) {
         "command blocks violate their invariants: {:?}",
         snapshot.command_blocks
     );
+    snapshot
+}
+
+/// The scroll request the GUI builds for a view `offset` rows above the
+/// bottom of `snapshot`: the live bottom when nothing can scroll, otherwise
+/// the row at the top of that view with the generation and history it is
+/// numbered in.
+fn scroll_target_for(snapshot: &TerminalSnapshot, offset: usize) -> ScrollTarget {
+    let clamped = offset.min(snapshot.max_scroll_offset);
+    if clamped == 0 {
+        return ScrollTarget::LiveBottom;
+    }
+    let top_index = snapshot
+        .total_rows
+        .saturating_sub(snapshot.term_height)
+        .saturating_sub(clamped);
+    ScrollTarget::TopRow {
+        row: snapshot.row_base.saturating_add(top_index),
+        numbered_in: snapshot.reflow_latest,
+        history: snapshot.history_epoch,
+    }
 }
 
 /// Replay a legacy input the way it was committed: the old size mapping, the
@@ -310,6 +339,7 @@ fuzz_target!(|data: &[u8]| {
     };
     let spacing = snapshot_spacing(chunks.len(), MAX_SNAPSHOTS);
     let mut snapshots_built = 0usize;
+    let mut held: Option<ScrollTarget> = None;
     for (index, chunk) in chunks.into_iter().enumerate() {
         if index == resize_at {
             emulator.handle_resize_event(
@@ -349,8 +379,41 @@ fuzz_target!(|data: &[u8]| {
             } else {
                 (0, 0)
             };
-            emulator.set_requested_scroll_window(offset, extra_rows);
-            snapshot_and_check(&mut emulator);
+            // A request the GUI built from an earlier snapshot is applied
+            // after the input since, so its generation, history and row
+            // numbers may all be stale; it replaces the plain offset request.
+            let held_history = if let Some(held) = held.take() {
+                let history = match &held {
+                    ScrollTarget::TopRow { history, .. } => Some(*history),
+                    ScrollTarget::LiveBottom => None,
+                };
+                emulator.set_requested_scroll_target(held, extra_rows);
+                history
+            } else {
+                emulator.set_requested_scroll_window(offset, extra_rows);
+                None
+            };
+            let snapshot = snapshot_and_check(&mut emulator);
+            assert!(
+                snapshot.scroll_offset <= snapshot.max_scroll_offset,
+                "scroll offset {} exceeds the maximum {}",
+                snapshot.scroll_offset,
+                snapshot.max_scroll_offset
+            );
+            if let Some(history) = held_history
+                && history != snapshot.history_epoch
+            {
+                assert_eq!(
+                    snapshot.scroll_offset, 0,
+                    "a request from a replaced history must land on the live bottom"
+                );
+            }
+            if snapshots_built % 2 == 0 {
+                held = Some(scroll_target_for(
+                    &snapshot,
+                    (usize::from(*seed) + index) % SCROLL_OFFSET_RANGE,
+                ));
+            }
             snapshots_built += 1;
         }
     }

@@ -28,6 +28,7 @@ pub use term_program_env::TermProgramEnv;
 // can use the same definitions without creating a circular dependency.
 pub use freminal_common::pty_write::{FreminalTerminalSize, PtyWrite};
 
+use freminal_buffer::buffer::HistoryEpoch;
 use freminal_common::buffer_states::modes::theme::ColorScheme;
 use freminal_common::buffer_states::{row_number::RowNumber, tchar::TChar};
 use freminal_common::themes::ThemePalette;
@@ -100,6 +101,30 @@ pub enum SelectionShape {
     Block,
 }
 
+/// Where a scroll request from the GUI wants the view to be.
+///
+/// A distance from the live bottom would land on a different row whenever
+/// output arrives between the snapshot the GUI computed it from and the moment
+/// the PTY thread applies it, so a scrolled-back target names the row instead.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScrollTarget {
+    /// The live view: the newest rows, following output.
+    LiveBottom,
+    /// A scrolled-back view whose first row is `row`.
+    TopRow {
+        /// The row's logical number in the snapshot the request was computed
+        /// from.
+        row: RowNumber,
+        /// The reflow generation `row` was numbered in. The PTY thread follows
+        /// the row through every reflow after it to find where the text went.
+        numbered_in: ReflowGeneration,
+        /// The history `row` was taken from. If the scrollback was erased, the
+        /// terminal reset or the screen switched since, the row names nothing
+        /// and the PTY thread puts the view at the live bottom.
+        history: HistoryEpoch,
+    },
+}
+
 /// What a double or triple click selects around the clicked cell.
 ///
 /// Carried on the input channel with [`InputEvent::ResolveSelectionUnit`].
@@ -152,8 +177,25 @@ impl UnitRequestId {
 /// The PTY thread receives them in its `select!` loop alongside `PtyRead`.
 #[derive(Debug, Clone)]
 pub enum InputEvent {
-    /// Raw bytes to write to the PTY (keyboard input).
+    /// Typed keys and pasted or inserted text, written to the PTY.
+    ///
+    /// Typing goes to the live bottom, where the cursor is, so the PTY thread
+    /// returns a scrolled-back view there before writing these bytes.
     Key(Vec<u8>),
+    /// Bytes the pointer produced for the child: mouse reports, and the
+    /// alternate screen's wheel converted to arrow keys.
+    ///
+    /// Written to the child like [`InputEvent::Key`], but they are not typing,
+    /// so they leave a scrolled-back view where it is.
+    PointerInput(Vec<u8>),
+    /// Key bytes that are not typing: a key release, or a modifier key pressed,
+    /// repeated or released on its own, which the kitty keyboard protocol
+    /// reports.
+    ///
+    /// Written to the child like [`InputEvent::Key`], but releasing Shift after
+    /// scrolling back is not an act of typing, so they leave a scrolled-back
+    /// view where it is.
+    KeyReport(Vec<u8>),
     /// New terminal dimensions in character cells and font pixel size.
     ///
     /// Fields: `(width_chars, height_chars, font_pixel_width, font_pixel_height)`.
@@ -162,19 +204,23 @@ pub enum InputEvent {
     Resize(usize, usize, usize, usize),
     /// Window focus gained (`true`) or lost (`false`).
     FocusChange(bool),
-    /// Desired scroll window: scroll offset (rows from the bottom, 0 = live
+    /// Desired scroll window: the row the view should start at (or the live
     /// view) plus extra rows to flatten above the visible window.
     ///
     /// Sent by the GUI when the user scrolls up/down on the primary screen, or
     /// when command-block folds in the visible window change. The PTY thread
-    /// stores both and uses them when building the next snapshot so the
-    /// flattened window covers `term_height + extra_rows` rows (the extra rows
-    /// sit above the normal visible window).
+    /// resolves `target` against the buffer as it is when the event arrives,
+    /// and uses the result and `extra_rows` when building the next snapshot so
+    /// the flattened window covers `term_height + extra_rows` rows (the extra
+    /// rows sit above the normal visible window).
     ///
     /// `extra_rows` is `0` in the common case (no folds in view). It only
     /// moves the top of the flatten window; the live bottom, `show_cursor`,
     /// and scroll position are unaffected.
-    ScrollOffset { offset: usize, extra_rows: usize },
+    ScrollView {
+        target: ScrollTarget,
+        extra_rows: usize,
+    },
     /// The user selected a new color theme in the Settings Modal.
     ///
     /// The PTY thread updates `handler.set_theme()` so subsequent snapshots
@@ -254,7 +300,8 @@ pub enum InputEvent {
     /// Triggered by the `ClearScrollback` `KeyAction`. The PTY thread calls
     /// `buffer_mut().erase_scrollback()` and resets `requested_scroll_offset` to 0
     /// (the GUI must also reset its local `ViewState::scroll_offset` so the
-    /// next frame renders from the live view).
+    /// next frame renders from the live view). The scrollback the view was
+    /// scrolled into is gone, so the view returns to the bottom.
     ClearScrollback,
     /// Reset the terminal to its power-on state.
     ///
