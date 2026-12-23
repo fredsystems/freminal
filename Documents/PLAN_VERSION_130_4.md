@@ -5577,6 +5577,12 @@ paths.
   dead code, since the controls-removed shape holds every raw run) removed; R9 (the one-scan
   proof leaned on the shape order unstated) and R10 (241.C5's text) fixed in the docs.
   Status: closed.
+- **241.C10 — The 2026-12-23 nightly found the same input again.** The run's
+  `kitty_clipboard_session` artifact `crash-c3d697c3561d2efc548116289bc12c8c429c8a10` fails
+  `main` and passes this branch. It is byte-identical to the regression input committed in
+  241.1 (`raw-control-byte-digit-completes-a-hex-marker-in-the-log`, same SHA-1; libFuzzer names
+  crash files by content hash), so no new file is added. The nightly keeps finding it until
+  this branch merges. Status: closed, covered by 241.1.
 
 ---
 
