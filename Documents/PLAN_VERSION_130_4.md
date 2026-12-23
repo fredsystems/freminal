@@ -5244,10 +5244,10 @@ and the per-request resolvers).
 
 Scope: `freminal-common/src/buffer_states/tchar.rs` (the word-character predicate, moved
 from the GUI with its tests), `freminal/src/gui/view_state.rs` (call it there; delete the
-local copy), `freminal-buffer/src/buffer/logical_line.rs` (new: the whole-unit walks around a
+local copy), `freminal-buffer/src/buffer/selection_unit.rs` (named `logical_line.rs` until 221.7) (new: the whole-unit walks around a
 cell, with tests), `freminal-buffer/src/buffer/flatten.rs` (`block_entry_text` made
 `pub(super)`), `freminal-terminal-emulator/src/snapshot.rs` (`row_joins`,
-`join_below_window`, `resolved_unit`), `freminal-terminal-emulator/src/io/mod.rs`
+`join_below_window`, `resolved_units` (`ResolvedUnits`)), `freminal-terminal-emulator/src/io/mod.rs`
 (`InputEvent::ResolveSelectionUnit`, `SelectionUnitKind`, the request id type),
 `freminal-terminal-emulator/src/interface.rs` (`build_snapshot`, the resolve entry point),
 `freminal-terminal-emulator/src/lib.rs` (re-export `RowJoin`), `freminal/src/gui/pty.rs`
@@ -5277,11 +5277,11 @@ requests have separate pending slots and, on the emulator side, separate answer 
 overwrite each other; a moving-edge request is sent once per row and side; a release does
 not collapse a selection whose clicked-unit request is still pending.
 
-Scope: a new module `freminal/src/gui/logical_line.rs` (the in-window logical-line extent of a
+Scope: a new module `freminal/src/gui/selection_unit.rs` (named `logical_line.rs` until 221.7) (the in-window logical-line extent of a
 snapshot row from `row_joins`, `join_below_window` and `visible_chars`, and whether it reaches
 past the window), `freminal/src/gui/view_state.rs` (the pending request),
 `freminal/src/gui/terminal/input.rs` (the count-3 press branch, `unit_drag_endpoints`'s
-`Line` arm and the drag arm's unit-less fallback, applying `resolved_unit`, tests),
+`Line` arm and the drag arm's unit-less fallback, applying `resolved_units` (`ResolvedUnits`), tests),
 `freminal/src/gui/panes/reflow_anchors.rs` (if the pending request needs translating),
 `freminal/src/gui/mod.rs` (module declaration).
 
@@ -5307,7 +5307,7 @@ Verification: `cargo xtask test`; clippy `-D warnings`.
 Done. Also in scope by necessity: `view_state.rs` (`EdgeWidening` records the unit kind; the
 now-unused `word_boundaries` and its tests removed, their cases ported to `word_around` tests).
 
-Scope: `freminal/src/gui/logical_line.rs` (the word extent across wraps),
+Scope: `freminal/src/gui/selection_unit.rs` (named `logical_line.rs` until 221.7) (the word extent across wraps),
 `freminal/src/gui/terminal/input.rs` (the count-2 press branch, `unit_drag_endpoints`'s
 `Word` arm and the unit-less fallback, tests).
 
@@ -5351,6 +5351,17 @@ From the 221.6 reviews (below). Scope: the files 221.2–221.4 touched, plus
 frame code that follows reflows per pane (answers for hidden panes). The two `logical_line.rs`
 modules are renamed `selection_unit.rs`, since they hold words as well as lines.
 
+#### 221.8 — Final-review fixes
+
+Done. The PRIMARY debt lives on `SelectionState` (dropped with the selection), is owed only
+when an answer changed the selection, and is settled without an offer for every pane but the
+active pane of the active tab (those were offered on release; a non-focused split pane in the
+shown tab therefore makes no late offer either). Gates on this tree: `cargo xtask test`
+(18236 passed) and every gate listed in 221.6.
+
+From the final whole-branch review (F-findings below). Scope: the GUI selection-unit, input,
+view-state, reflow-anchor and frame-dirty modules, and `compression.rs`.
+
 ### Review findings (Task 221)
 
 Spec-conformance review (S) and adversarial review (A), 2026-12-22, over `42a40761..3d5c423d`.
@@ -5392,6 +5403,24 @@ Neither found a blocking defect.
 - **S-R8 — a unit touching a top row with nothing above it (an evicted head, the alternate
   screen) sends a request whose answer equals what is shown.** Accepted: one walk per click;
   commented in 221.7.
+
+Final whole-branch review (F), 2026-12-22, over `42a40761..1fb198ce`. No blocking defect.
+
+- **F-R1 — the deferred PRIMARY offer for a hidden pane could fire for a selection then
+  auto-cleared, or after a newer selection elsewhere, and was set by answers that changed
+  nothing.** Fixed in 221.8.
+- **F-R2 — the 221.2–221.4 scopes still named `resolved_unit` and the old module paths
+  (A-R7 incomplete).** Fixed in the plan text.
+- **F-R3 — the edge request's key and generation could name different reflows after a
+  settle.** Fixed in 221.8.
+- **F-R4 — an answer mid-drag could leave the moving end inside the resolved unit.** Fixed in
+  221.8: "inside" is tested against the resolved unit first.
+- **F-R5 / F-R6 — two comments still described the anchor-not-equal-end rule.** Fixed in 221.8.
+- **F-R7 — `collect_row_cells` widened to `pub(crate)` with no outside caller.** Fixed in 221.8.
+- **F-R8 — `BlockCache::holds` compared inner fields.** Fixed in 221.8.
+- **F-R9 — the `MASTER_PLAN.md` tracking row listed only R221.1–R221.5.** Fixed.
+- **Test gap — a kept one-letter word dismissed by a single click and auto-cleared on a
+  content change had no test.** Added in 221.8.
 
 ### Cleanup entries (Task 221)
 

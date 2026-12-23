@@ -558,14 +558,15 @@ fn collapse_if_empty(selection: &mut SelectionState) {
 /// dropped, is forgotten and the selection keeps what it has.
 ///
 /// The answer to the clicked unit's request replaces the unit. Where the
-/// moving end of the selection sits against the old unit says how: still on
-/// the unit, both ends become the resolved unit; after it, the anchor becomes
-/// the resolved start; before it, the anchor becomes the resolved end. So a
-/// drag that has moved the edge keeps the whole unit and the far edge it
-/// chose, also when the old unit was one cell. A settled selection that then
-/// holds no text (a line of blanks, a click on a blank cell) collapses, as it
-/// would have on release had the unit been inside the window. The answer to
-/// the moving edge's request moves just that edge to the far side of the
+/// moving end of the selection sits against the units says how: inside the
+/// resolved unit or the unit that was shown, both ends become the resolved
+/// unit; after both, the anchor becomes the resolved start; before both, the
+/// anchor becomes the resolved end. So a drag
+/// that has moved the edge keeps the whole unit and the far edge it chose,
+/// also when the old unit was one cell. A settled selection that then holds no
+/// text (a line of blanks, a click on a blank cell) collapses, as it would
+/// have on release had the unit been inside the window. The answer to the
+/// moving edge's request moves just that edge to the far side of the
 /// unit.
 pub(in crate::gui) fn settle_resolved_units(view_state: &mut ViewState, snap: &TerminalSnapshot) {
     let selection = &mut view_state.selection;
@@ -593,6 +594,7 @@ pub(in crate::gui) fn settle_resolved_units(view_state: &mut ViewState, snap: &T
         return;
     }
     let selection = &mut view_state.selection;
+    let before = (selection.anchor, selection.end, selection.unit);
 
     if let Some(answer) = clicked {
         selection.pending_unit = None;
@@ -602,13 +604,16 @@ pub(in crate::gui) fn settle_resolved_units(view_state: &mut ViewState, snap: &T
             selection.unit = Some(SelectionUnit { start, end, text });
             if let (Some(_), Some(moving)) = (selection.anchor, selection.end) {
                 let at = |cell: LogicalCell| (cell.row, cell.col);
-                if at(moving) > at(old.end) {
+                let on = |(lo, hi): (LogicalCell, LogicalCell)| {
+                    at(lo) <= at(moving) && at(moving) <= at(hi)
+                };
+                if on((start, end)) || on((old.start, old.end)) {
                     selection.anchor = Some(start);
-                } else if at(moving) < at(old.start) {
+                    selection.end = Some(end);
+                } else if at(moving) < at(start) {
                     selection.anchor = Some(end);
                 } else {
                     selection.anchor = Some(start);
-                    selection.end = Some(end);
                 }
             }
         }
@@ -624,7 +629,6 @@ pub(in crate::gui) fn settle_resolved_units(view_state: &mut ViewState, snap: &T
                 };
                 selection.end = Some(resolved);
                 EdgeWidening {
-                    reflow: snap.reflow_latest,
                     state: EdgeState::Resolved(resolved),
                     ..widening
                 }
@@ -635,7 +639,9 @@ pub(in crate::gui) fn settle_resolved_units(view_state: &mut ViewState, snap: &T
             },
         });
     }
-    view_state.primary_offer = PrimaryOffer::Owed;
+    if (selection.anchor, selection.end, selection.unit) != before {
+        selection.primary_offer = PrimaryOffer::Owed;
+    }
 }
 
 /// Apply the answers in `snap` to the pane's pending requests (see
@@ -649,8 +655,8 @@ pub fn apply_resolved_unit(
     primary_selection: PrimarySelectionPolicy,
 ) {
     settle_resolved_units(view_state, snap);
-    if view_state.primary_offer == PrimaryOffer::Owed {
-        view_state.primary_offer = PrimaryOffer::Settled;
+    if view_state.selection.primary_offer == PrimaryOffer::Owed {
+        view_state.selection.primary_offer = PrimaryOffer::Settled;
         publish_settled_selection(primary_selection, view_state, input_tx);
     }
 }

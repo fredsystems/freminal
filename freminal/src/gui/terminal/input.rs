@@ -6494,6 +6494,141 @@ mod multi_click_selection_tests {
         assert_eq!(requests(&again).len(), 1, "{again:?}");
     }
 
+    /// The answer to a request that finds nothing: its rows are long gone.
+    fn serve_gone(pane: &mut LivePane, sent: &[InputEvent]) {
+        let InputEvent::ResolveSelectionUnit {
+            request,
+            slot,
+            kind,
+            reflow,
+            ..
+        } = *requests(sent)[0]
+        else {
+            panic!("a unit request");
+        };
+        pane.emu
+            .resolve_selection_unit(request, slot, kind, RowNumber::new(1_000_000), 0, reflow);
+    }
+
+    #[test]
+    fn a_selection_widened_by_an_answer_is_offered_to_primary_once() {
+        let mut pane = LivePane::new(10, 3, WRAPPED);
+        let sent = pane.triple_click(3, 0);
+        assert_eq!(requests(&sent).len(), 1, "setup: {sent:?}");
+
+        let on_answer = pane.answered(&sent);
+        assert_eq!(pane.selected_text(), WRAPPED_LINE, "setup: widened");
+        assert_eq!(extractions(&on_answer), 1, "{on_answer:?}");
+
+        let after = pane.frame(Vec::new()).1;
+        assert_eq!(extractions(&after), 0, "{after:?}");
+    }
+
+    #[test]
+    fn an_answer_that_finds_nothing_offers_nothing_more() {
+        let mut pane = LivePane::new(10, 3, WRAPPED);
+        let sent = pane.triple_click(3, 0);
+        let before = pane.selected_text();
+        serve_gone(&mut pane, &sent);
+
+        let on_answer = pane.frame(Vec::new()).1;
+
+        assert_eq!(pane.selected_text(), before, "the selection is unchanged");
+        assert_eq!(extractions(&on_answer), 0, "{on_answer:?}");
+        assert_eq!(pane.view.selection.pending_unit, None);
+    }
+
+    #[test]
+    fn an_offer_owed_to_a_selection_that_was_replaced_is_not_made() {
+        let mut pane = LivePane::new(10, 3, WRAPPED);
+        let sent = pane.triple_click(3, 0);
+        pane.serve(&sent);
+        // The answer is applied by the reflow follow, which owes the offer.
+        let snap = pane.emu.build_snapshot();
+        crate::gui::panes::reflow_anchors::follow_reflow(&mut pane.view, &snap, &pane.tx);
+        assert!(pane.view.selection.has_selection(), "setup");
+        // The selection is cleared (the content under it changed) before the
+        // pane's input handling runs.
+        pane.view.selection.clear();
+        // The user then selects something else.
+        let cell = |col| crate::gui::view_state::LogicalCell {
+            col,
+            row: RowNumber::new(0),
+        };
+        pane.view.selection.anchor = Some(cell(0));
+        pane.view.selection.end = Some(cell(2));
+
+        let on_frame = pane.frame(Vec::new()).1;
+
+        assert_eq!(extractions(&on_frame), 0, "{on_frame:?}");
+    }
+
+    #[test]
+    fn a_one_letter_word_selection_is_dismissed_by_a_single_click() {
+        let mut pane = LivePane::new(10, 4, "a b\r\nnext");
+        let _ = pane.double_click(0, 0);
+        assert!(pane.view.selection.has_selection(), "setup");
+
+        let _ = pane.click(5, 2);
+
+        assert!(!pane.view.selection.has_selection());
+        assert_eq!(pane.view.selection.anchor, None);
+    }
+
+    #[test]
+    fn a_moving_end_past_the_in_window_unit_but_inside_the_resolved_one_keeps_the_whole_unit() {
+        let mut pane = LivePane::new(10, 4, FAR_LINE_BELOW);
+        pane.emu.set_requested_scroll_offset(2);
+        let sent = pane.triple_click(0, 1);
+        assert_eq!(requests(&sent).len(), 1, "setup: {sent:?}");
+        // The pointer is on a row of the line below the window by the time the
+        // answer arrives.
+        let unit = pane.view.selection.unit.expect("a unit");
+        pane.view.selection.end = Some(crate::gui::view_state::LogicalCell {
+            col: 3,
+            row: RowNumber::new(unit.end.row.get() + 1),
+        });
+
+        let _ = pane.answered(&sent);
+
+        assert_eq!(pane.selected_text(), "abcdefghijklmnopqrstuvwxyz0123456789");
+    }
+
+    #[test]
+    fn a_settled_edge_keeps_the_generation_its_key_was_made_in() {
+        let mut pane = LivePane::new(10, 4, FAR_LINE_BELOW);
+        pane.emu.set_requested_scroll_offset(2);
+        let _ = pane.click(0, 0);
+        let _ = pane.click(0, 0);
+        let sent = pane
+            .frame(vec![
+                button(true, cell_centre(0, 0)),
+                Event::PointerMoved(cell_centre(3, 1)),
+            ])
+            .1;
+        let requested = pane
+            .view
+            .selection
+            .edge_widening
+            .expect("an edge request")
+            .reflow;
+        pane.serve(&sent);
+        // A reflow lands between the request and the frame that sees its answer.
+        let _ = pane.emu.set_win_size(12, 4, 8, 16);
+
+        let _ = pane.frame(Vec::new());
+
+        let widening = pane.view.selection.edge_widening.expect("still tracked");
+        assert!(
+            matches!(
+                widening.state,
+                crate::gui::view_state::EdgeState::Resolved(_)
+            ),
+            "setup: {widening:?}"
+        );
+        assert_eq!(widening.reflow, requested);
+    }
+
     #[test]
     fn a_word_answer_that_is_late_for_a_triple_click_is_ignored_and_the_line_answer_applies() {
         // The window is `rown end`, `x`, `y`; the word and the line both start

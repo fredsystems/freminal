@@ -1017,7 +1017,7 @@ Update this section as tasks complete:
 | 213  | 2026-12-22 | 2026-12-22 | 207.C3, 213.1-213.8, C1-C10 (C3 to B.40, C4 to 142, C6/C7 to 194, C10 to 193); PR #695 (`e9b13402`)       |
 | 194  | 2026-12-22 | 2026-12-22 | 194.1-194.13, C1-C7 (C5 to 220); 213 merged in; merged via PR #696 (`682b6996`)                           |
 | 203  | 2026-12-22 |            | 203.2-203.8, C1-C3; R203.1-R203.4 ruled (Task 221 stubbed); PR pending                                    |
-| 221  | 2026-12-22 |            | Activated 2026-12-22; R221.1-R221.5 ruled; PR pending                                                     |
+| 221  | 2026-12-22 |            | R221.1-R221.7 ruled; 221.1-221.8, C1 to B.56; PR pending                                                  |
 
 ---
 

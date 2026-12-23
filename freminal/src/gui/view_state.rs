@@ -497,7 +497,10 @@ pub struct EdgeWidening {
 /// fixed; the end moves with the pointer.
 ///
 /// The selection is "active" when a drag is in progress (`is_selecting`), and
-/// "present" when anchor != end (i.e. something is highlighted).
+/// "present" ([`Self::has_selection`]) when anchor != end, or when anchor ==
+/// end on a double or triple click's unit that holds text (a one-letter word,
+/// a lone delimiter, a line of one character). A plain click on one cell, or a
+/// unit of blanks, is not a selection.
 ///
 /// Endpoints are [`LogicalCell`]s (stable row numbers), so a selection stays
 /// attached to its text while scrollback rows are evicted. Use
@@ -532,6 +535,11 @@ pub struct SelectionState {
     /// The widening of the edge a drag is moving over a unit that reaches past
     /// the snapshot window.
     pub edge_widening: Option<EdgeWidening>,
+
+    /// Whether an answer widened this selection after it was offered to
+    /// PRIMARY, so it is owed another offer. It belongs to the selection:
+    /// clearing or replacing the selection drops it.
+    pub primary_offer: PrimaryOffer,
 }
 
 impl SelectionState {
@@ -721,6 +729,7 @@ impl SelectionState {
         self.unit = None;
         self.pending_unit = None;
         self.edge_widening = None;
+        self.primary_offer = PrimaryOffer::Settled;
     }
 
     /// Returns `true` if there is a visible selection: the anchor and end
@@ -1706,14 +1715,6 @@ pub struct ViewState {
     ///
     /// [`InputEvent::ResolveSelectionUnit`]: freminal_terminal_emulator::io::InputEvent::ResolveSelectionUnit
     next_unit_request: UnitRequestId,
-
-    /// Whether the selection was widened by an answer that has not been
-    /// offered to PRIMARY yet.
-    ///
-    /// The answer may be applied while the pane is followed through a reflow
-    /// (whether or not it is shown), but offering the selection needs the
-    /// pane's policy and input channel, which the frame's input handling has.
-    pub primary_offer: PrimaryOffer,
 }
 
 /// Whether a settled selection that grew still has to be offered to PRIMARY.
@@ -1767,7 +1768,6 @@ impl Default for ViewState {
             copy_request: CopyTracker::default(),
             applied_reflow: ReflowGeneration::ZERO,
             next_unit_request: UnitRequestId::FIRST,
-            primary_offer: PrimaryOffer::Settled,
         }
     }
 }
@@ -2287,7 +2287,7 @@ fn next_gapful_frame(img: &InlineImage, from: u32, frame_count: u32) -> Option<F
 /// also counts as 1 (a caller bug, caught by a debug assertion).
 ///
 /// Returns an empty `Vec` if `screen_row` is beyond the available data.
-pub(crate) fn collect_row_cells(
+fn collect_row_cells(
     visible_chars: &[TChar],
     visible_widths: &[u8],
     screen_row: usize,
@@ -3362,6 +3362,7 @@ mod tests {
             unit: None,
             pending_unit: None,
             edge_widening: None,
+            primary_offer: PrimaryOffer::Settled,
         };
         sel.clear();
         assert_eq!(
@@ -3391,6 +3392,7 @@ mod tests {
             unit: None,
             pending_unit: None,
             edge_widening: None,
+            primary_offer: PrimaryOffer::Settled,
         };
         assert!(
             sel.has_selection(),
@@ -3415,6 +3417,7 @@ mod tests {
             unit: None,
             pending_unit: None,
             edge_widening: None,
+            primary_offer: PrimaryOffer::Settled,
         };
         let (s, e) = sel.normalised().unwrap();
         assert_eq!(
@@ -3530,6 +3533,7 @@ mod tests {
             unit: None,
             pending_unit: None,
             edge_widening: None,
+            primary_offer: PrimaryOffer::Settled,
         };
         sel.reconcile(&snap_at_base(103, 10));
         assert_eq!(
@@ -3550,6 +3554,7 @@ mod tests {
             unit: None,
             pending_unit: None,
             edge_widening: None,
+            primary_offer: PrimaryOffer::Settled,
         };
         sel.reconcile(&snap_at_base(103, 10));
         assert_eq!(
@@ -3582,6 +3587,7 @@ mod tests {
             unit: None,
             pending_unit: None,
             edge_widening: None,
+            primary_offer: PrimaryOffer::Settled,
         };
         sel.reconcile(&snap_at_base(110, 10));
         assert_eq!(sel.anchor, None);
@@ -3602,6 +3608,7 @@ mod tests {
             unit: None,
             pending_unit: None,
             edge_widening: None,
+            primary_offer: PrimaryOffer::Settled,
         };
         sel.reconcile(&snap_at_base(101, 10));
         assert_eq!(sel.anchor, Some(lc(0, 101)));
@@ -3633,6 +3640,7 @@ mod tests {
             unit: None,
             pending_unit: None,
             edge_widening: None,
+            primary_offer: PrimaryOffer::Settled,
         };
         sel.reconcile(&snap_at_base(100, 10));
         assert_eq!(sel.anchor, Some(lc(1, 102)));
@@ -4267,6 +4275,7 @@ mod tests {
             unit: None,
             pending_unit: None,
             edge_widening: None,
+            primary_offer: PrimaryOffer::Settled,
         };
         sel.finalize_interrupted_drag();
         assert_eq!(
@@ -4308,6 +4317,7 @@ mod tests {
             unit: None,
             pending_unit: None,
             edge_widening: None,
+            primary_offer: PrimaryOffer::Settled,
         };
         sel.finalize_interrupted_drag();
         assert!(sel.anchor.is_none(), "point selection anchor must clear");
@@ -4378,6 +4388,7 @@ mod tests {
             unit: None,
             pending_unit: None,
             edge_widening: None,
+            primary_offer: PrimaryOffer::Settled,
         };
         sel.finalize_interrupted_drag();
         assert!(sel.anchor.is_none());
@@ -4405,6 +4416,7 @@ mod tests {
             unit: None,
             pending_unit: None,
             edge_widening: None,
+            primary_offer: PrimaryOffer::Settled,
         };
         sel.finalize_interrupted_drag();
         assert!(

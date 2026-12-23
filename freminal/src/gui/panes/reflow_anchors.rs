@@ -49,7 +49,7 @@ use tracing::debug;
 
 use crate::gui::selection_unit::settle_resolved_units;
 use crate::gui::tabs::TabManager;
-use crate::gui::view_state::{LogicalCell, SelectionState, SelectionUnit, ViewState};
+use crate::gui::view_state::{LogicalCell, PrimaryOffer, SelectionState, SelectionUnit, ViewState};
 
 /// What [`follow_reflow`] did to a pane's anchors.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -213,7 +213,10 @@ pub fn follow_reflow(
 /// reflow to follow.
 pub fn follow_reflows_in_tabs(tabs: &mut TabManager) -> usize {
     let mut followed: usize = 0;
-    for tab in tabs.iter_mut() {
+    let active_tab = tabs.active_index();
+    for (index, tab) in tabs.iter_mut().enumerate() {
+        let is_active_tab = index == active_tab;
+        let active_pane = tab.active_pane;
         let Ok(panes) = tab.pane_tree.iter_panes_mut() else {
             continue;
         };
@@ -221,6 +224,14 @@ pub fn follow_reflows_in_tabs(tabs: &mut TabManager) -> usize {
             let snap = pane.arc_swap.load();
             if follow_reflow(&mut pane.view_state, &snap, &pane.input_tx) != ReflowFollow::Current {
                 followed = followed.saturating_add(1);
+            }
+            // Only the pane that has the frame's input handling can offer its
+            // selection to PRIMARY, and it is the pane the user is looking at.
+            // For any other pane the answer widened a selection that was
+            // already offered on release; offering it later could overwrite a
+            // newer selection made elsewhere, or one the frame then clears.
+            if !(is_active_tab && pane.id == active_pane) {
+                pane.view_state.selection.primary_offer = PrimaryOffer::Settled;
             }
         }
     }
@@ -364,6 +375,7 @@ mod tests {
                 unit: None,
                 pending_unit: None,
                 edge_widening: None,
+                primary_offer: PrimaryOffer::Settled,
             };
             self.view.last_click_pos = Some(at(&self.emu, CLICK));
             self.view.context_menu_cell = Some(at(&self.emu, MENU));
@@ -515,6 +527,7 @@ mod tests {
             unit: None,
             pending_unit: None,
             edge_widening: None,
+            primary_offer: PrimaryOffer::Settled,
         };
         world.view.last_click_pos = Some(LogicalCell { row: blank, col: 1 });
         world.view.context_menu_cell = Some(LogicalCell {
@@ -557,6 +570,7 @@ mod tests {
             }),
             pending_unit: None,
             edge_widening: None,
+            primary_offer: PrimaryOffer::Settled,
         };
 
         world.emu.handle_resize_event(40, 6, 8, 16);
@@ -585,6 +599,7 @@ mod tests {
             unit: None,
             pending_unit: None,
             edge_widening: None,
+            primary_offer: PrimaryOffer::Settled,
         };
         world.view.selection = held.clone();
 
@@ -918,6 +933,42 @@ mod tests {
     ) -> (Tab, Receiver<InputEvent>) {
         let (pane, rx) = pane_with_input_rx(ids.next_id(), emu.build_snapshot());
         (Tab::new(tab_id, pane), rx)
+    }
+
+    #[test]
+    fn a_pane_that_is_not_shown_owes_no_primary_offer_after_the_follow() {
+        let mut ids = PaneIdGenerator::new(0);
+        let mut hidden_emu = emulator_with_lines(40);
+        let mut shown_emu = emulator_with_lines(40);
+        let (hidden_tab, _hidden_rx) = tab_showing(&mut ids, TabId::first(), &mut hidden_emu);
+        let (shown_tab, _shown_rx) = tab_showing(&mut ids, TabId::offset(1), &mut shown_emu);
+        let mut tabs = TabManager::new(hidden_tab);
+        tabs.add_tab(shown_tab);
+        assert_eq!(tabs.active_index(), 1, "fixture");
+        for tab in tabs.iter_mut() {
+            let pane = tab
+                .pane_tree
+                .iter_panes_mut()
+                .ok()
+                .and_then(|panes| panes.into_iter().next())
+                .expect("one pane");
+            pane.view_state.selection.primary_offer = PrimaryOffer::Owed;
+        }
+
+        let _ = follow_reflows_in_tabs(&mut tabs);
+
+        let owed: Vec<PrimaryOffer> = tabs
+            .iter_mut()
+            .map(|tab| {
+                tab.pane_tree
+                    .iter_panes_mut()
+                    .ok()
+                    .and_then(|panes| panes.into_iter().next())
+                    .map(|pane| pane.view_state.selection.primary_offer)
+                    .expect("one pane")
+            })
+            .collect();
+        assert_eq!(owed, [PrimaryOffer::Settled, PrimaryOffer::Owed]);
     }
 
     #[test]

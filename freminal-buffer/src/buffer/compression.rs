@@ -477,10 +477,10 @@ enum BlockCache {
 
 impl BlockCache {
     /// Whether the cache already holds the outcome of reading block `id`.
-    const fn holds(&self, id: BlockId) -> bool {
+    fn holds(&self, id: BlockId) -> bool {
         match self {
             Self::Empty => false,
-            Self::Loaded(cached, _) | Self::Unreadable(cached) => cached.0 == id.0,
+            Self::Loaded(cached, _) | Self::Unreadable(cached) => *cached == id,
         }
     }
 }
