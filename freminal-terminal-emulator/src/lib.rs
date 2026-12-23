@@ -64,7 +64,7 @@ pub use freminal_buffer::placement_store::{
 // The row translation a reflow produces, and the bounded log of recent ones
 // every snapshot carries, so the GUI can follow its row anchors through a
 // reflow without depending on `freminal-buffer` directly.
-pub use freminal_buffer::buffer::{MappedCell, ReflowRemap, UnitCell, UnitExtent};
+pub use freminal_buffer::buffer::{MappedCell, ReflowRemap, UnitCell, UnitExtent, UnitText};
 pub use reflow_log::{
     MAX_REFLOW_LOG_ENTRIES, ReflowEntry, ReflowGeneration, ReflowLog, ReflowSince,
 };

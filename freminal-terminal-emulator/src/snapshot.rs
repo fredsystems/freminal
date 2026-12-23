@@ -1165,7 +1165,7 @@ mod wrap_tests {
     use super::*;
     use crate::interface::TerminalEmulator;
     use crate::io::SelectionShape;
-    use freminal_buffer::buffer::UnitCell;
+    use freminal_buffer::buffer::{UnitCell, UnitText};
 
     /// A 10-column, 3-row emulator holding `lines` joined by CR LF.
     fn emulator_with(lines: &[&str]) -> TerminalEmulator {
@@ -1327,6 +1327,7 @@ mod wrap_tests {
             UnitResolution::Resolved(UnitExtent {
                 start: cell(&snap, 1, 0),
                 end: cell(&snap, 3, 4),
+                text: UnitText::Present
             })
         );
     }
@@ -1342,6 +1343,7 @@ mod wrap_tests {
             UnitResolution::Resolved(UnitExtent {
                 start: cell(&snap, 1, 0),
                 end: cell(&snap, 3, 4),
+                text: UnitText::Present
             })
         );
     }
@@ -1357,6 +1359,7 @@ mod wrap_tests {
             UnitResolution::Resolved(UnitExtent {
                 start: cell(&snap, 1, 0),
                 end: cell(&snap, 3, 4),
+                text: UnitText::Present
             })
         );
     }
@@ -1371,6 +1374,7 @@ mod wrap_tests {
             UnitResolution::Resolved(UnitExtent {
                 start: cell(&snap, 0, 4),
                 end: cell(&snap, 0, 6),
+                text: UnitText::Present
             })
         );
     }
@@ -1531,6 +1535,7 @@ mod wrap_tests {
             UnitResolution::Resolved(UnitExtent {
                 start: cell(&snap, 1, 0),
                 end: cell(&snap, 1, 0),
+                text: UnitText::Blank
             })
         );
     }

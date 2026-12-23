@@ -47,6 +47,7 @@ use freminal_terminal_emulator::{
 };
 use tracing::debug;
 
+use crate::gui::selection_unit::settle_resolved_units;
 use crate::gui::tabs::TabManager;
 use crate::gui::view_state::{LogicalCell, SelectionState, SelectionUnit, ViewState};
 
@@ -109,6 +110,7 @@ impl Translation<'_> {
             Some(SelectionUnit {
                 start: self.cell(unit.start)?,
                 end: self.cell(unit.end)?,
+                text: unit.text,
             })
         });
         Some(SelectionState {
@@ -174,7 +176,10 @@ pub fn follow_reflow(
     input_tx: &Sender<InputEvent>,
 ) -> ReflowFollow {
     let followed = match snap.reflow_since(view_state.applied_reflow) {
-        ReflowSince::Current => return ReflowFollow::Current,
+        ReflowSince::Current => {
+            settle_resolved_units(view_state, snap);
+            return ReflowFollow::Current;
+        }
         ReflowSince::Stages(stages) => {
             Translation {
                 stages: &stages,
@@ -191,6 +196,10 @@ pub fn follow_reflow(
     view_state.search_state.invalidate_for_reflow();
     let latest = snap.reflow_latest;
     view_state.applied_reflow = latest;
+    // The answer to a request is numbered in the generation it was resolved in.
+    // It is applied here, for the pane whether or not it is shown, before the
+    // acknowledgement lets the PTY thread drop the log that translates it.
+    settle_resolved_units(view_state, snap);
     if let Err(e) = input_tx.send(InputEvent::ReflowApplied(latest)) {
         debug!("could not acknowledge a reflow to the PTY thread: {e}");
     }
@@ -226,7 +235,7 @@ mod tests {
     use crossbeam_channel::Receiver;
     use freminal_common::buffer_states::row_number::RowNumber;
     use freminal_terminal_emulator::{
-        MAX_REFLOW_LOG_ENTRIES, interface::TerminalEmulator, io::SelectionShape,
+        MAX_REFLOW_LOG_ENTRIES, UnitText, interface::TerminalEmulator, io::SelectionShape,
     };
 
     use crate::gui::panes::PaneIdGenerator;
@@ -421,9 +430,11 @@ mod tests {
         let mut world = World::new(40);
         world.hold_anchors(SelectionShape::Linear);
         let (start, end) = (world.view.selection.anchor, world.view.selection.end);
-        world.view.selection.unit = start
-            .zip(end)
-            .map(|(start, end)| SelectionUnit { start, end });
+        world.view.selection.unit = start.zip(end).map(|(start, end)| SelectionUnit {
+            start,
+            end,
+            text: UnitText::Present,
+        });
 
         world.resize(20);
         let snap = world.snapshot();
@@ -542,6 +553,7 @@ mod tests {
             unit: Some(SelectionUnit {
                 start: on_prompt(0),
                 end: LogicalCell { row: blank, col: 4 },
+                text: UnitText::Present,
             }),
             pending_unit: None,
             edge_widening: None,

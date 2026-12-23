@@ -5177,18 +5177,29 @@ reached; the blank-trim rule; the `build_snapshot` benchmark impact (`freminal-b
     `InputEvent::ResolveSelectionUnit { request, kind, cell, reflow }` with the clicked cell.
   - The PTY thread resolves the whole unit with the buffer walks (R221.3 for lines, R221.4 for
     words, the `freminal-common` predicate from R221.5), translating the cell through any
-    reflow since `reflow` as `ExtractSelection` does, and publishes
-    `resolved_unit: Option<ResolvedSelectionUnit { request, kind, start, end, reflow }>` (logical
-    `RowNumber`s) in the next snapshot.
+    reflow since `reflow` as `ExtractSelection` does, and publishes the answer (logical
+    `RowNumber`s) in the next snapshot. As built (221.3): the request names its slot
+    (`UnitRequestSlot::{ClickedUnit, MovingEdge}`) and the snapshot carries the newest answer
+    per slot (`resolved_units: ResolvedUnits`), so the click's and the drag's requests can
+    never overwrite each other's answer and at most two answers are held.
   - The GUI applies an answer only if its `request` is the one still pending (any new click,
     dismissal or selection change drops the pending request), carries it through
     `reflow_since` like any held anchor (a gap drops it), widens the unit and the selection,
     and re-offers a settled selection to PRIMARY. The lag is at most one snapshot, only in
     that case, and only ever adds to the highlight. A drag whose pointer row's unit reaches the
-    window edge sends a request the same way; latest request wins.
+    window edge sends a request the same way; a newer request replaces only its own slot's.
   - Cost: per snapshot O(window rows) + O(1); per request O(the unit's rows). The worst-case
     bench IDs stay as the regression check for the per-snapshot path. A later optimisation
     must not assume scrollback rows are immutable across a resize (the audit above).
+- **R221.7 (task lead, 2026-12-22, from the spec review; accepted by the orchestrator): a word or line selection is kept
+  when it holds text and collapses only when it is blank.** R221.3 collapses an all-blank
+  line; the first implementation collapsed every unit whose ends coincide, so a line `x`, a
+  prompt row holding `$` and a written trailing space, and a one-letter word selected nothing,
+  though xterm (`ComputeSelect`) and kitty (`screen_selection_range_for_line_`, the word arm)
+  both select them. The unit carries whether it holds text as a named enum, and the release,
+  the interrupted-drag finalize and the answer path all use it; a plain single click keeps the
+  anchor-equals-end collapse. This also changes Task 203's incidental collapse of a
+  double-clicked one-letter word or single delimiter, which now stays selected.
 
 ### Questions for the maintainer (Task 221, ruled)
 
@@ -5227,8 +5238,8 @@ Done at activation: the findings above.
 
 #### 221.2 — Publish the soft wrap; resolve off-window units on demand (R221.1, R221.5, R221.6)
 
-Done: `row_joins`, `join_below_window`, `InputEvent::ResolveSelectionUnit` and
-`resolved_unit`; bench IDs `bench_build_snapshot_wrapped_line/*` (the worst-case snapshot
+Done: `row_joins`, `join_below_window`, `InputEvent::ResolveSelectionUnit` and the answer
+in the snapshot (one slot at first; two slots from 221.3); bench IDs `bench_build_snapshot_wrapped_line/*` (the worst-case snapshot
 and the per-request resolvers).
 
 Scope: `freminal-common/src/buffer_states/tchar.rs` (the word-character predicate, moved
@@ -5320,13 +5331,78 @@ Verification: `cargo xtask changelog check`.
 
 #### 221.6 — Reviews and full gates
 
+Reviews done 2026-12-22 (findings below; fixes are 221.7). Gates on the 221.7 tree:
+`cargo xtask test` (18228 passed), clippy, fmt, machete, `check-docs`, `check-windows`,
+`check-macos`, `lint-markdown`, `changelog check`, `cargo bench --no-run --all`.
+
 A spec-conformance review and an adversarial review; every finding fixed or recorded as
 `221.C<n>` with a home. Gates: `cargo xtask test`, clippy, fmt, machete, `check-docs`,
 `check-windows`, `check-macos`, `lint-markdown`, `changelog check`.
 
+#### 221.7 — Review fixes
+
+Done. `UnitText { Present, Blank }` on the buffer's and the GUI's units (R221.7);
+`EdgeState::Failed`; one `RowReader` in `compression.rs` shared with `row_cells_for_read`;
+answers settled for every pane during the reflow follow, with a deferred PRIMARY offer
+(`PrimaryOffer`) for a pane not shown.
+
+From the 221.6 reviews (below). Scope: the files 221.2–221.4 touched, plus
+`freminal-buffer/src/buffer/compression.rs` (one shared block-caching row reader) and the
+frame code that follows reflows per pane (answers for hidden panes). The two `logical_line.rs`
+modules are renamed `selection_unit.rs`, since they hold words as well as lines.
+
+### Review findings (Task 221)
+
+Spec-conformance review (S) and adversarial review (A), 2026-12-22, over `42a40761..3d5c423d`.
+Neither found a blocking defect.
+
+- **S-R1 — a one-cell line or word selected nothing.** Fixed in 221.7 by R221.7.
+- **S-R2 / A-R1 — an answer arriving mid-drag put the anchor on the wrong end** of a unit whose
+  in-window part was one cell (side decided from anchor equality). Fixed in 221.7: the side
+  comes from the moving end.
+- **A-R2 — the widened moving edge flickered back on every row change** (the edge request's
+  key was per row). Fixed in 221.7: keyed on the in-window extent.
+- **A-R3 — the GUI walks scanned `visible_chars` from the start for every row.** Fixed in
+  221.7: rows are indexed through `row_offsets`.
+- **A-R4 / A-R5 — the buffer's block-caching reader duplicated `row_cells_for_read` and
+  silently cached a failed decompress.** A-R4 fixed in 221.7: one reader in `compression.rs`
+  for both. A-R5 partly: an unreadable block is remembered for the walk and its rows read as
+  empty, as `row_cells_for_read` always did; no warning, because `freminal-buffer` carries no
+  logging and a block that fails to decompress is one this process wrote itself.
+- **A-R6 / S-R6 — docs said "line" where words share the code.** Fixed in 221.7 (and the
+  module renames).
+- **A-R7 — the plan named the superseded single answer field.** Fixed in the plan text.
+- **A-R8 — a test name claimed more than it tested.** Fixed in 221.7: renamed, and the real
+  word-then-line replacement path tested.
+- **A-R9 — the interrupted-drag finalize ignored a pending request.** Fixed in 221.7.
+- **A-R10 — an answer could be lost while its pane's tab was hidden** (a reflow acknowledged
+  for the hidden pane pruned the log). Fixed in 221.7: answers are applied during the reflow
+  follow for every pane, before the acknowledgement.
+- **A-R11 — a `Gone` moving-edge answer re-requested on every move.** Fixed in 221.7.
+- **A-R12 — a copy in the frame before the answer copies only the part in view.** Accepted
+  as the R221.6 trade-off; the changelog fragment says so.
+- **S-R3 — the changelog credited xterm with scrollback and repeated Task 203's drag text.**
+  Fixed in the fragment.
+- **S-R4 / S-R5 — attribution of the line-end rule (freminal's, from kitty's per-row trim)
+  and of continuing a word past a wide glyph that did not fit (xterm `LastTextCol`; kitty
+  tests the physical last column and stops).** Fixed in 221.7 comments.
+- **S-R7 — the word predicate is narrower than both references** (xterm selects by character
+  class, so a double-click on whitespace selects the run; kitty adds
+  `select_by_word_characters`, default `@-./_~?&=%+#`). Pre-existing; 221.C1.
+- **S-R8 — a unit touching a top row with nothing above it (an evicted head, the alternate
+  screen) sends a request whose answer equals what is shown.** Accepted: one walk per click;
+  commented in 221.7.
+
 ### Cleanup entries (Task 221)
 
-None yet.
+- **221.C1 — The double-click word class is narrower than xterm's and kitty's.** Surface:
+  221.6 spec review (S-R7). Impact: a double-click on whitespace or on a URL selects less than
+  in xterm or kitty. Pre-existing; Task 221 only moved the predicate
+  (`TChar::is_selection_word_char`). Scope: the predicate and, for kitty's behaviour, a
+  configuration key. Approach: decide between xterm's character classes and kitty's
+  `select_by_word_characters` list (a maintainer decision on behaviour and configuration).
+  Verification: handler tests per class. Scheduling: `FUTURE_PLANS.md` B.56 (number from the
+  orchestrator, 2026-12-22), which records both references and the open decision.
 
 ---
 

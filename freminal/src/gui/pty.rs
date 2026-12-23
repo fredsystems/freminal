@@ -3062,7 +3062,7 @@ mod tests {
         SelectionShape, SelectionUnitKind, UnitRequestId, UnitRequestSlot, WindowStateReport,
     };
     use freminal_terminal_emulator::snapshot::UnitResolution;
-    use freminal_terminal_emulator::{UnitCell, UnitExtent};
+    use freminal_terminal_emulator::{UnitCell, UnitExtent, UnitText};
 
     /// Helper: build a fresh `CommandBlock` with the given fid.
     fn block_with_fid(fid: &str) -> CommandBlock {
@@ -4398,6 +4398,7 @@ mod tests {
                     row: RowNumber::new(first_row.get() + 1),
                     col: 19
                 },
+                text: UnitText::Present
             })
         );
     }

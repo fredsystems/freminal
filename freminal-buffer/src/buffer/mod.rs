@@ -36,11 +36,11 @@ pub use cursor::WrapState;
 pub(in crate::buffer) use flatten::MergeCache;
 pub use flatten::{ArcFlattenResult, AutoUrlRange, RowCacheEntry};
 pub use images::{ImagePlacementMode, PlaceImageRequest, PlaceImageResult, PlacementCursor};
-pub use logical_line::{UnitCell, UnitExtent};
 pub use multicell::MulticellBlock;
 use multicell::WrapRule;
 pub use reflow_remap::{MappedCell, ReflowRemap};
 use row_store::RowStore;
+pub use selection_unit::{UnitCell, UnitExtent, UnitText};
 
 // Named only by intra-doc links on `BlockId`, `BlockRowRef` and the block
 // fields; the code itself reaches blocks through `BlockSlot::block`.
@@ -89,7 +89,6 @@ mod image_tall_placement_tests;
 mod images;
 mod lifecycle;
 mod lines;
-mod logical_line;
 #[cfg(test)]
 mod margin_scroll_wide_tests;
 mod multicell;
@@ -132,6 +131,7 @@ mod saved_cursor_resize_tests;
 #[cfg(test)]
 mod screen_switch_tests;
 mod scroll;
+mod selection_unit;
 #[cfg(test)]
 mod sixel_overwrite_tests;
 mod tabs;

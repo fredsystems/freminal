@@ -25,7 +25,7 @@ use freminal_common::buffer_states::{
     row_number::RowNumber, tchar::TChar,
 };
 use freminal_terminal_emulator::{
-    AnimationControl, AnimationRunMode, InlineImage, ReflowGeneration,
+    AnimationControl, AnimationRunMode, InlineImage, ReflowGeneration, UnitText,
     io::{SearchCorpus, SelectionShape, SelectionUnitKind, UnitRequestId},
     snapshot::{BufferExtent, ImageKey, TerminalSnapshot},
 };
@@ -411,8 +411,8 @@ pub struct ImageAnimationTick {
     pub next_due: Option<Duration>,
 }
 
-/// The word or line a double or triple click selected, in reading order
-/// (`start` is not after `end`).
+/// The unit (a word or a line) a double or triple click selected, in reading
+/// order (`start` is not after `end`).
 ///
 /// A drag that follows the click keeps this unit whole and extends the
 /// selection from whichever edge is on the far side of the pointer, so
@@ -423,6 +423,10 @@ pub struct SelectionUnit {
     pub start: LogicalCell,
     /// The unit's last cell.
     pub end: LogicalCell,
+    /// Whether the unit holds text. A unit that does stays selected on
+    /// release even when it is one cell; one that does not collapses, as an
+    /// empty click does.
+    pub text: UnitText,
 }
 
 /// Which side of the clicked unit a drag's moving edge is on.
@@ -434,8 +438,9 @@ pub enum UnitSide {
     After,
 }
 
-/// A request for the whole line a triple click selected, sent because the
-/// line reaches past the snapshot window, and not yet answered.
+/// A request for the whole unit (a word or a line) a double or triple click
+/// selected, sent because the unit reaches past the snapshot window, and not
+/// yet answered.
 ///
 /// It lives on the [`SelectionState`] it would widen, so every path that
 /// drops or replaces the selection drops the request, and an answer to a
@@ -454,20 +459,25 @@ pub enum EdgeState {
     /// Answered: the edge's cell, in the reflow generation of the
     /// [`EdgeWidening`] that holds it.
     Resolved(LogicalCell),
+    /// Answered that nothing is there (the unit's rows are gone), or with
+    /// cells a reflow dropped. The edge keeps what the window shows, and a
+    /// move over the same unit does not ask again.
+    Failed,
 }
 
 /// The widening of a drag's moving edge over a unit (a line or a word) that
 /// reaches past the snapshot window, kept for the unit it was asked for.
 ///
-/// It is independent of [`PendingUnit`]: the clicked line and the line under
+/// It is independent of [`PendingUnit`]: the clicked unit and the unit under
 /// the pointer are different questions, each with its own answer. A move that
 /// stays on the same unit and side asks nothing new and keeps a resolved edge,
 /// so the edge neither floods the PTY thread with requests nor snaps back to
 /// the part of the unit inside the window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct EdgeWidening {
-    /// The cell that names the unit the edge was asked for: the pointer's row
-    /// at column 0 for a line, the first cell of the pointer's word for a word.
+    /// The cell that names the unit the edge was asked for: the first cell
+    /// of the unit's part inside the window for [`UnitSide::Before`], its last
+    /// cell for [`UnitSide::After`]. Every row of one unit has the same key.
     pub key: LogicalCell,
     /// Whether a line or a word was asked for.
     pub kind: SelectionUnitKind,
@@ -512,14 +522,14 @@ pub struct SelectionState {
     /// wrapping across rows).  [`SelectionShape::Block`] (Alt+drag) highlights
     /// every row in the range between the same two column boundaries.
     pub shape: SelectionShape,
-    /// The word or line a double or triple click selected, kept whole while
+    /// The unit a double or triple click selected, kept whole while
     /// the selection is dragged. `None` for a single-click selection, Select
     /// All, and anything not made by a multi-click.
     pub unit: Option<SelectionUnit>,
-    /// The request for the rest of the clicked line, if the line reaches past
+    /// The request for the rest of the clicked unit, if the unit reaches past
     /// the snapshot window and the answer has not come.
     pub pending_unit: Option<PendingUnit>,
-    /// The widening of the edge a drag is moving over a line that reaches past
+    /// The widening of the edge a drag is moving over a unit that reaches past
     /// the snapshot window.
     pub edge_widening: Option<EdgeWidening>,
 }
@@ -713,11 +723,15 @@ impl SelectionState {
         self.edge_widening = None;
     }
 
-    /// Returns `true` if there is a visible selection (anchor and end differ).
+    /// Returns `true` if there is a visible selection: the anchor and end
+    /// differ, or they are one cell that a double or triple click selected as
+    /// a unit holding text (a one-letter word, a lone delimiter).
     #[must_use]
     pub fn has_selection(&self) -> bool {
         match (self.anchor, self.end) {
-            (Some(a), Some(e)) => a != e,
+            (Some(a), Some(e)) => {
+                a != e || self.unit.is_some_and(|unit| unit.text == UnitText::Present)
+            }
             _ => false,
         }
     }
@@ -731,7 +745,9 @@ impl SelectionState {
     /// (`anchor != end`) is kept as a completed selection so the user can
     /// still copy it, or clear it with the next click; a drag that never
     /// moved past its starting cell (`anchor == end`, or either endpoint is
-    /// still unset) is fully cleared so nothing is left stranded.
+    /// still unset) is fully cleared so nothing is left stranded. A unit
+    /// whose answer is still awaited is kept, as a normal release keeps it:
+    /// the text it holds is not yet known.
     ///
     /// Without this, force-clearing only `is_selecting` (e.g. when a modal
     /// opens mid-drag, the scrollbar starts being dragged, or a drag's
@@ -741,7 +757,7 @@ impl SelectionState {
     /// the "clear existing selection, don't start a new drag" branch,
     /// which feels like the selection state machine is stuck.
     pub fn finalize_interrupted_drag(&mut self) {
-        if self.has_selection() {
+        if self.has_selection() || self.pending_unit.is_some() {
             self.is_selecting = false;
         } else {
             self.clear();
@@ -1690,6 +1706,24 @@ pub struct ViewState {
     ///
     /// [`InputEvent::ResolveSelectionUnit`]: freminal_terminal_emulator::io::InputEvent::ResolveSelectionUnit
     next_unit_request: UnitRequestId,
+
+    /// Whether the selection was widened by an answer that has not been
+    /// offered to PRIMARY yet.
+    ///
+    /// The answer may be applied while the pane is followed through a reflow
+    /// (whether or not it is shown), but offering the selection needs the
+    /// pane's policy and input channel, which the frame's input handling has.
+    pub primary_offer: PrimaryOffer,
+}
+
+/// Whether a settled selection that grew still has to be offered to PRIMARY.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum PrimaryOffer {
+    /// Nothing is owed.
+    #[default]
+    Settled,
+    /// The selection changed after it settled and should be offered again.
+    Owed,
 }
 
 impl Default for ViewState {
@@ -1733,6 +1767,7 @@ impl Default for ViewState {
             copy_request: CopyTracker::default(),
             applied_reflow: ReflowGeneration::ZERO,
             next_unit_request: UnitRequestId::FIRST,
+            primary_offer: PrimaryOffer::Settled,
         }
     }
 }
@@ -2257,23 +2292,45 @@ pub(crate) fn collect_row_cells(
     visible_widths: &[u8],
     screen_row: usize,
 ) -> Vec<(usize, usize, TChar)> {
+    collect_row_cells_at(visible_chars, visible_widths, &[], screen_row)
+}
+
+/// [`collect_row_cells`] with the row found through `row_offsets`, the
+/// snapshot's flat index of each row's first entry, instead of a scan from the
+/// start of `visible_chars`.
+///
+/// The cost is the row's own length, whichever row it is. An empty
+/// `row_offsets` (a snapshot built without them) falls back to the scan; a row
+/// the table does not name yields no cells.
+pub(crate) fn collect_row_cells_at(
+    visible_chars: &[TChar],
+    visible_widths: &[u8],
+    row_offsets: &[usize],
+    screen_row: usize,
+) -> Vec<(usize, usize, TChar)> {
     debug_assert_eq!(
         visible_chars.len(),
         visible_widths.len(),
         "visible_widths must be parallel to visible_chars"
     );
-    let mut current_row: usize = 0;
     let mut idx: usize = 0;
-
-    // Advance past all preceding rows.
-    while current_row < screen_row {
-        if idx >= visible_chars.len() {
-            return Vec::new();
+    if row_offsets.is_empty() {
+        // Advance past all preceding rows.
+        let mut current_row: usize = 0;
+        while current_row < screen_row {
+            if idx >= visible_chars.len() {
+                return Vec::new();
+            }
+            if matches!(visible_chars[idx], TChar::NewLine) {
+                current_row += 1;
+            }
+            idx += 1;
         }
-        if matches!(visible_chars[idx], TChar::NewLine) {
-            current_row += 1;
+    } else {
+        match row_offsets.get(screen_row) {
+            Some(&start) if start <= visible_chars.len() => idx = start,
+            _ => return Vec::new(),
         }
-        idx += 1;
     }
 
     // Collect cells for this row until the next NewLine or end of slice.
@@ -2821,6 +2878,34 @@ mod tests {
     }
 
     #[test]
+    fn row_cells_at_reads_the_row_the_offsets_name() {
+        // Offsets that do not follow the newline layout show which one is used:
+        // row 1 starts at index 1, not after the first newline.
+        let chars = make_visible(&["ab", "cd"]);
+        let widths: Vec<u8> = vec![1; chars.len()];
+        let cells = collect_row_cells_at(&chars, &widths, &[0, 1], 1);
+        assert_eq!(
+            cells.iter().map(|c| c.0).collect::<Vec<_>>(),
+            vec![0],
+            "the row is `b`, up to the newline"
+        );
+        // A row the offsets do not name, or name past the data, has no cells.
+        assert_eq!(
+            collect_row_cells_at(&chars, &widths, &[0, 3], 2),
+            Vec::new()
+        );
+        assert_eq!(
+            collect_row_cells_at(&chars, &widths, &[0, 99], 1),
+            Vec::new()
+        );
+        // No offsets: the same rows as the scan.
+        assert_eq!(
+            collect_row_cells_at(&chars, &widths, &[], 1),
+            collect_row_cells(&chars, &widths, 1)
+        );
+    }
+
+    #[test]
     fn row_cells_widths_apply_on_later_rows() {
         let chars = make_visible(&["ab", "xy"]);
         let widths: Vec<u8> = vec![1, 1, 0, 2, 1];
@@ -3253,6 +3338,7 @@ mod tests {
             unit: Some(SelectionUnit {
                 start: cell,
                 end: cell,
+                text: UnitText::Present,
             }),
             ..SelectionState::default()
         };
@@ -4226,6 +4312,54 @@ mod tests {
         sel.finalize_interrupted_drag();
         assert!(sel.anchor.is_none(), "point selection anchor must clear");
         assert!(sel.end.is_none(), "point selection end must clear");
+        assert!(!sel.is_selecting);
+    }
+
+    /// A one-cell selection made by a double click on a unit with `text`.
+    fn one_cell_unit_selection(text: UnitText) -> SelectionState {
+        let cell = LogicalCell {
+            col: 3,
+            row: RowNumber::new(1),
+        };
+        SelectionState {
+            anchor: Some(cell),
+            end: Some(cell),
+            is_selecting: true,
+            unit: Some(SelectionUnit {
+                start: cell,
+                end: cell,
+                text,
+            }),
+            ..SelectionState::default()
+        }
+    }
+
+    #[test]
+    fn a_one_cell_unit_holding_text_is_a_selection_and_a_blank_one_is_not() {
+        assert!(one_cell_unit_selection(UnitText::Present).has_selection());
+        assert!(!one_cell_unit_selection(UnitText::Blank).has_selection());
+    }
+
+    #[test]
+    fn finalize_interrupted_drag_keeps_a_one_cell_unit_holding_text() {
+        let mut sel = one_cell_unit_selection(UnitText::Present);
+        sel.finalize_interrupted_drag();
+        assert!(sel.anchor.is_some());
+        assert!(!sel.is_selecting);
+
+        let mut blank = one_cell_unit_selection(UnitText::Blank);
+        blank.finalize_interrupted_drag();
+        assert!(blank.anchor.is_none(), "a blank unit is cleared");
+    }
+
+    #[test]
+    fn finalize_interrupted_drag_keeps_a_unit_whose_answer_is_awaited() {
+        let mut sel = one_cell_unit_selection(UnitText::Blank);
+        sel.pending_unit = Some(PendingUnit {
+            request: UnitRequestId::FIRST,
+        });
+        sel.finalize_interrupted_drag();
+        assert!(sel.anchor.is_some(), "kept while the answer is awaited");
         assert!(!sel.is_selecting);
     }
 

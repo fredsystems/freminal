@@ -460,22 +460,82 @@ impl Buffer {
         &self,
         row_idx: usize,
     ) -> std::borrow::Cow<'_, [Cell]> {
-        if let Some(Some(block_ref)) = self.rows.block_map().get(row_idx).copied()
-            && let Some(slot) = self.blocks.get(&block_ref.block_id())
+        RowReader::new(self).cells(row_idx)
+    }
+}
+
+/// What a [`RowReader`] holds of the compressed blocks it has read.
+enum BlockCache {
+    /// No block has been read yet.
+    Empty,
+    /// The block read last and its rows, in block order.
+    Loaded(BlockId, Vec<CompactRow>),
+    /// The block read last failed to decompress. Remembered so a walk does not
+    /// decompress a corrupt block again for every row it reads.
+    Unreadable(BlockId),
+}
+
+impl BlockCache {
+    /// Whether the cache already holds the outcome of reading block `id`.
+    const fn holds(&self, id: BlockId) -> bool {
+        match self {
+            Self::Empty => false,
+            Self::Loaded(cached, _) | Self::Unreadable(cached) => cached.0 == id.0,
+        }
+    }
+}
+
+/// Reads the cells of retained rows without mutating the buffer.
+///
+/// A row evicted into a compressed block is read by decompressing the whole
+/// block, which holds many rows. A walk reads consecutive rows, so the reader
+/// keeps the block it last decompressed and serves the next rows of that block
+/// from it. [`Buffer::row_cells_for_read`] is a reader for a single row, so
+/// both read compressed rows through the same decompress-and-slice path.
+///
+/// A row whose block is missing or unreadable reads as no cells.
+pub(in crate::buffer) struct RowReader<'a> {
+    buffer: &'a Buffer,
+    cache: BlockCache,
+}
+
+impl<'a> RowReader<'a> {
+    pub(in crate::buffer) const fn new(buffer: &'a Buffer) -> Self {
+        Self {
+            buffer,
+            cache: BlockCache::Empty,
+        }
+    }
+
+    /// The cells of the row at retained index `row_idx`.
+    ///
+    /// A live row is borrowed. A row held in a compressed block is rebuilt
+    /// from the block's decompressed form into one allocation.
+    pub(in crate::buffer) fn cells(&mut self, row_idx: usize) -> std::borrow::Cow<'a, [Cell]> {
+        let buffer = self.buffer;
+        if let Some(Some(block_ref)) = buffer.rows.block_map().get(row_idx).copied()
+            && let Some(slot) = buffer.blocks.get(&block_ref.block_id())
         {
-            let mut scratch = Vec::new();
-            let cells = slot
-                .block
-                .decompress_into(&mut scratch)
-                .and_then(|rows| {
-                    let offset = usize::value_from(block_ref.offset_in_block()).ok()?;
-                    rows.into_iter().nth(offset)
-                })
-                .map(|compact| compact.to_row().cells().to_vec())
-                .unwrap_or_default();
+            let id = block_ref.block_id();
+            if !self.cache.holds(id) {
+                self.cache = slot
+                    .block
+                    .decompress_into(&mut Vec::new())
+                    .map_or(BlockCache::Unreadable(id), |rows| {
+                        BlockCache::Loaded(id, rows)
+                    });
+            }
+            let cells = match &self.cache {
+                BlockCache::Loaded(_, rows) => usize::value_from(block_ref.offset_in_block())
+                    .ok()
+                    .and_then(|offset| rows.get(offset))
+                    .map(|compact| compact.to_row().into_cells())
+                    .unwrap_or_default(),
+                BlockCache::Empty | BlockCache::Unreadable(_) => Vec::new(),
+            };
             return std::borrow::Cow::Owned(cells);
         }
-        std::borrow::Cow::Borrowed(self.rows[row_idx].characters().as_slice())
+        std::borrow::Cow::Borrowed(buffer.rows[row_idx].characters().as_slice())
     }
 }
 
@@ -547,6 +607,29 @@ mod tests {
         push_numbered_lines(&mut buf, n);
         let _ = buf.compact_idle_scrollback(usize::MAX);
         buf
+    }
+
+    #[test]
+    fn a_row_reader_serves_every_row_of_a_compressed_block_as_a_single_read_does() {
+        let mut buf = buffer_with_compact_scrollback(12);
+        assert!(buf.compress_scrollback_block(0, 8));
+        assert!(buf.rows()[0].is_evicted(), "setup: the rows are compressed");
+
+        let mut reader = RowReader::new(&buf);
+        for idx in 0..8 {
+            let from_reader = reader.cells(idx).into_owned();
+            assert_eq!(
+                from_reader,
+                buf.row_cells_for_read(idx).into_owned(),
+                "row {idx}"
+            );
+            let digit = char::from_digit(u32::try_from(idx).expect("small"), 10).expect("digit");
+            assert_eq!(
+                from_reader.get(7).map(|cell| *cell.tchar()),
+                Some(ascii(digit)),
+                "row {idx} has its own text"
+            );
+        }
     }
 
     #[test]

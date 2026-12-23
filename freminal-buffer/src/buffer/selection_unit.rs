@@ -25,22 +25,27 @@
 //! build their entries with [`row_entry`], which follows the same rules as the
 //! row flatten, so a column found here is a column the GUI can resolve.
 //!
-//! Selection follows kitty's `screen_selection_range_for_line_` (a blank is an
-//! empty cell or a space) and `continue_line_upwards` /
-//! `continue_line_downwards`, and xterm's `Select_LINE` / `Select_WORD`
-//! (`LineTstWrapped`, `isPrevWrapped`) for the wrap itself.
+//! The wrap itself follows xterm's `Select_LINE` / `Select_WORD`
+//! (`LineTstWrapped`, `isPrevWrapped`) and kitty's `continue_line_upwards` /
+//! `continue_line_downwards`. The end of a line is freminal's own rule, built
+//! on kitty's per-row trim in `screen_selection_range_for_line_` (a blank is an
+//! empty cell or a space): the last non-blank cell of the whole line, scanning
+//! its rows backward. Kitty itself ends at the last row's last non-blank cell,
+//! or at column 0 of a blank last row. A word that reaches the end of a row
+//! continues past a wide glyph that did not fit as xterm does (it stops at
+//! `LastTextCol`, the last column holding text); kitty tests the physical last
+//! column and stops there.
+//!
+//! Every resolved unit also says whether it holds text ([`UnitText`]), so a
+//! consumer can tell a one-cell unit of text from a click on nothing.
 
-use std::borrow::Cow;
-
-use conv2::ValueFrom;
 use freminal_common::buffer_states::{
     buffer_type::BufferType, row_number::RowNumber, tchar::TChar,
 };
 
 use crate::{
-    buffer::{BlockId, Buffer, flatten::block_entry_text},
+    buffer::{Buffer, compression::RowReader, flatten::block_entry_text},
     cell::Cell,
-    compact_row::CompactRow,
     row::{Row, RowJoin},
 };
 
@@ -54,6 +59,19 @@ pub struct UnitCell {
     pub col: usize,
 }
 
+/// Whether a resolved unit holds text.
+///
+/// A unit that holds none (a line of blanks, a double click on a blank cell)
+/// selects nothing and a release collapses it, as it collapses an empty
+/// click. A unit that holds any text stays selected, even when it is one cell.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UnitText {
+    /// The unit holds at least one non-blank cell.
+    Present,
+    /// Every cell of the unit is blank or unstored.
+    Blank,
+}
+
 /// The extent of a resolved line or word: both ends are inclusive cells.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct UnitExtent {
@@ -61,6 +79,8 @@ pub struct UnitExtent {
     pub start: UnitCell,
     /// The unit's last cell.
     pub end: UnitCell,
+    /// Whether the unit holds text.
+    pub text: UnitText,
 }
 
 /// One entry of a flattened row: what the GUI sees as a single cell.
@@ -111,58 +131,6 @@ fn row_entry(col: usize, cell: &Cell) -> Option<RowEntry> {
         last_col: col + geometry.columns().saturating_sub(1),
         text,
     })
-}
-
-/// Reads the cells of retained rows for one walk without mutating the buffer.
-///
-/// A row evicted into a compressed block is read by decompressing the whole
-/// block, which holds many rows. A walk reads consecutive rows, so the reader
-/// keeps the block it last decompressed and serves the next rows of that block
-/// from it; reading each row through [`Buffer::row_cells_for_read`] would
-/// decompress the same block once per row.
-struct RowReader<'a> {
-    buffer: &'a Buffer,
-    /// The block decompressed last and its rows, in block order.
-    block: Option<(BlockId, Vec<CompactRow>)>,
-}
-
-impl<'a> RowReader<'a> {
-    const fn new(buffer: &'a Buffer) -> Self {
-        Self {
-            buffer,
-            block: None,
-        }
-    }
-
-    /// The cells of the row at retained index `idx`, as
-    /// [`Buffer::row_cells_for_read`] returns them.
-    fn cells(&mut self, idx: usize) -> Cow<'a, [Cell]> {
-        let buffer = self.buffer;
-        let Some(Some(block_ref)) = buffer.rows.block_map().get(idx).copied() else {
-            return Cow::Borrowed(buffer.rows[idx].characters().as_slice());
-        };
-        let id = block_ref.block_id();
-        let Some(slot) = buffer.blocks.get(&id) else {
-            return Cow::Borrowed(buffer.rows[idx].characters().as_slice());
-        };
-        if self.block.as_ref().is_none_or(|(cached, _)| *cached != id) {
-            let rows = slot
-                .block
-                .decompress_into(&mut Vec::new())
-                .unwrap_or_default();
-            self.block = Some((id, rows));
-        }
-        let cells = self
-            .block
-            .as_ref()
-            .and_then(|(_, rows)| {
-                let offset = usize::value_from(block_ref.offset_in_block()).ok()?;
-                rows.get(offset)
-            })
-            .map(|compact| compact.to_row().cells().to_vec())
-            .unwrap_or_default();
-        Cow::Owned(cells)
-    }
 }
 
 /// The entries of `cells` from the first column to the last.
@@ -221,9 +189,9 @@ impl Buffer {
     ///
     /// The line starts at column 0 of its first row (the oldest retained row
     /// when the head was evicted), as xterm's `Select_LINE` with
-    /// `cutToBeginningOfLine`. It ends at the last non-blank cell of the line,
-    /// as kitty's `screen_selection_range_for_line_` (a blank is an empty,
-    /// unstored cell or a space); a wide glyph ends at its right half. A line
+    /// `cutToBeginningOfLine`. It ends at the last non-blank cell of the line (a
+    /// blank is an empty, unstored cell or a space; see the module docs for how
+    /// this differs from kitty); a wide glyph ends at its right half. A line
     /// with no non-blank cell ends at column 0 of its first row.
     ///
     /// The rows of the line are found from `join` alone; cells are read from
@@ -255,6 +223,11 @@ impl Buffer {
         Some(UnitExtent {
             start,
             end: end.unwrap_or(start),
+            text: if end.is_some() {
+                UnitText::Present
+            } else {
+                UnitText::Blank
+            },
         })
     }
 
@@ -287,12 +260,18 @@ impl Buffer {
             return Some(UnitExtent {
                 start: cell_at(col),
                 end: cell_at(col),
+                text: UnitText::Blank,
             });
         };
         if !entries[hit].is_word() {
             return Some(UnitExtent {
                 start: cell_at(entries[hit].first_col),
                 end: cell_at(entries[hit].last_col),
+                text: if entries[hit].is_blank() {
+                    UnitText::Blank
+                } else {
+                    UnitText::Present
+                },
             });
         }
         let mut lo = hit;
@@ -342,7 +321,11 @@ impl Buffer {
                 lower = idx;
             }
         }
-        Some(UnitExtent { start, end })
+        Some(UnitExtent {
+            start,
+            end,
+            text: UnitText::Present,
+        })
     }
 
     /// Whether the row at retained index `idx` exists and continues the row
@@ -550,6 +533,7 @@ mod tests {
         let whole = UnitExtent {
             start: cell(&buf, 0, 0),
             end: cell(&buf, 3, 4),
+            text: UnitText::Present,
         };
         for idx in 0..4 {
             assert_eq!(line(&buf, idx), Some(whole), "clicked row {idx}");
@@ -563,6 +547,7 @@ mod tests {
         let whole = UnitExtent {
             start: cell(&buf, 0, 0),
             end: cell(&buf, 3, 4),
+            text: UnitText::Present,
         };
         // Clicked on the live window's top row and on a compressed row.
         assert_eq!(line(&buf, 2), Some(whole));
@@ -579,6 +564,7 @@ mod tests {
             Some(UnitExtent {
                 start: cell(&buf, 0, 0),
                 end: cell(&buf, 1, 2),
+                text: UnitText::Present
             })
         );
     }
@@ -591,6 +577,7 @@ mod tests {
             Some(UnitExtent {
                 start: cell(&buf, 4, 0),
                 end: cell(&buf, 4, 0),
+                text: UnitText::Present
             })
         );
     }
@@ -644,6 +631,7 @@ mod tests {
         let blank = UnitExtent {
             start: cell(&buf, 0, 0),
             end: cell(&buf, 0, 0),
+            text: UnitText::Blank,
         };
         assert_eq!(line(&buf, 0), Some(blank));
         assert_eq!(line(&buf, 1), Some(blank));
@@ -687,6 +675,7 @@ mod tests {
             Some(UnitExtent {
                 start: cell(&buf, 0, 0),
                 end: cell(&buf, 0, 4),
+                text: UnitText::Present
             })
         );
     }
@@ -711,6 +700,7 @@ mod tests {
             Some(UnitExtent {
                 start: cell(&buf, 0, 0),
                 end: cell(&buf, 2, 0),
+                text: UnitText::Present
             })
         );
     }
@@ -739,6 +729,7 @@ mod tests {
         let whole = UnitExtent {
             start: cell(&buf, 0, 0),
             end: cell(&buf, 3, 4),
+            text: UnitText::Present,
         };
         for idx in 0..4 {
             assert_eq!(word(&buf, idx, 2), Some(whole), "clicked row {idx}");
@@ -752,6 +743,7 @@ mod tests {
         let whole = UnitExtent {
             start: cell(&buf, 0, 0),
             end: cell(&buf, 3, 4),
+            text: UnitText::Present,
         };
         assert_eq!(word(&buf, 2, 0), Some(whole));
         assert_eq!(word(&buf, 0, 3), Some(whole));
@@ -767,6 +759,7 @@ mod tests {
             Some(UnitExtent {
                 start: cell(&buf, 0, 3),
                 end: cell(&buf, 2, 2),
+                text: UnitText::Present
             })
         );
     }
@@ -781,6 +774,7 @@ mod tests {
             Some(UnitExtent {
                 start: cell(&buf, 1, 0),
                 end: cell(&buf, 2, 2),
+                text: UnitText::Present
             })
         );
     }
@@ -795,6 +789,7 @@ mod tests {
             Some(UnitExtent {
                 start: cell(&buf, 0, 0),
                 end: cell(&buf, 1, 4),
+                text: UnitText::Present
             })
         );
         // The word on the far side starts after the space.
@@ -809,6 +804,7 @@ mod tests {
         let whole = UnitExtent {
             start: cell(&buf, 0, 0),
             end: cell(&buf, 2, 0),
+            text: UnitText::Present,
         };
         assert_eq!(word(&buf, 0, 1), Some(whole));
         // The right half of the wide glyph belongs to the same word.
@@ -824,6 +820,7 @@ mod tests {
             Some(UnitExtent {
                 start: cell(&buf, 0, 0),
                 end: cell(&buf, 0, 3),
+                text: UnitText::Present
             })
         );
     }
@@ -842,6 +839,7 @@ mod tests {
             Some(UnitExtent {
                 start: cell(&buf, 1, 0),
                 end: cell(&buf, 1, 4),
+                text: UnitText::Present
             })
         );
     }
@@ -868,14 +866,43 @@ mod tests {
         let space = UnitExtent {
             start: cell(&buf, 0, 2),
             end: cell(&buf, 0, 2),
+            text: UnitText::Blank,
         };
         assert_eq!(word(&buf, 0, 2), Some(space));
         // A column past the stored cells is its own span too.
         let past = UnitExtent {
             start: cell(&buf, 0, 7),
             end: cell(&buf, 0, 7),
+            text: UnitText::Blank,
         };
         assert_eq!(word(&buf, 0, 7), Some(past));
+    }
+
+    #[test]
+    fn a_line_of_one_cell_of_text_holds_text() {
+        let mut buf = Buffer::new(8, 3).with_scrollback_limit(100);
+        write(&mut buf, "x");
+        let one = line(&buf, 0).expect("retained");
+        assert_eq!((one.start, one.end), (cell(&buf, 0, 0), cell(&buf, 0, 0)));
+        assert_eq!(one.text, UnitText::Present);
+    }
+
+    #[test]
+    fn a_prompt_row_with_written_trailing_spaces_holds_text() {
+        let mut buf = Buffer::new(8, 3).with_scrollback_limit(100);
+        write(&mut buf, "$ ");
+        let prompt = line(&buf, 0).expect("retained");
+        assert_eq!(prompt.end, cell(&buf, 0, 0), "the space is trimmed");
+        assert_eq!(prompt.text, UnitText::Present);
+    }
+
+    #[test]
+    fn a_word_clicked_on_a_delimiter_or_one_letter_holds_text() {
+        let mut buf = Buffer::new(8, 2).with_scrollback_limit(100);
+        write(&mut buf, "a - b");
+        assert_eq!(word(&buf, 0, 0).expect("retained").text, UnitText::Present);
+        assert_eq!(word(&buf, 0, 2).expect("retained").text, UnitText::Present);
+        assert_eq!(word(&buf, 0, 1).expect("retained").text, UnitText::Blank);
     }
 
     #[test]
