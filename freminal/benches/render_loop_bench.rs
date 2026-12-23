@@ -64,6 +64,7 @@ use freminal_common::colors::{
 use freminal_common::config::Config;
 use freminal_common::cursor::CursorVisualStyle;
 use freminal_common::themes::CATPPUCCIN_MOCHA;
+use freminal_notify::PlainSink;
 use freminal_terminal_emulator::LineWidth;
 use freminal_terminal_emulator::interface::TerminalEmulator;
 use freminal_terminal_emulator::io::SelectionShape;
@@ -3108,7 +3109,7 @@ fn bench_dirty_and_window_decisions(mut group: BenchmarkGroup<'_, WallTime>, row
 /// replies are outside the measurement.
 fn bench_window_command_drain(group: &mut BenchmarkGroup<'_, WallTime>) {
     let window_id = WindowId::for_test(1);
-    let mut fixture = DrainFixture::new(4, 4).expect("the window builds");
+    let mut fixture = DrainFixture::new(4, 4, PlainSink::nowhere).expect("the window builds");
 
     group.bench_function("drain_window_commands_steady", |b| {
         b.iter_custom(|iters| {
@@ -3145,7 +3146,7 @@ fn bench_window_command_drain(group: &mut BenchmarkGroup<'_, WallTime>) {
 
     // One pane holding 256 records with 127-byte ids that share a long
     // prefix, one record's state alternating between two lists.
-    let mut flood = ProgramStatusFloodFixture::new().expect("the window builds");
+    let mut flood = ProgramStatusFloodFixture::new(PlainSink::nowhere).expect("the window builds");
     group.bench_function("program_status_watch_flood_256", |b| {
         b.iter_custom(|iters| (0..iters).map(|_| flood.frame()).sum());
     });
@@ -3153,7 +3154,8 @@ fn bench_window_command_drain(group: &mut BenchmarkGroup<'_, WallTime>) {
     // The same pane when each change is an eviction: the second list is the
     // first with its front record dropped and a new id pushed, so every later
     // record moves one place.
-    let mut evicting = ProgramStatusFloodFixture::evicting().expect("the window builds");
+    let mut evicting =
+        ProgramStatusFloodFixture::evicting(PlainSink::nowhere).expect("the window builds");
     group.bench_function("program_status_watch_flood_evict_256", |b| {
         b.iter_custom(|iters| (0..iters).map(|_| evicting.frame()).sum());
     });

@@ -5212,6 +5212,52 @@ Findings from CodeRabbit on PR #710 (`4e92d654`):
     notification registry the click and withdrawal work needs (`FUTURE_PLANS.md` B.48)
     would provide such a channel, and could revisit this then.
 
+- **201.C25 (fixed; how to prevent it is the orchestrator's call).** PR #710's macOS Nix
+  package build failed. `window_bench` (a `pub` bench seam, compiled in every lib build)
+  passed `PlainSink::nowhere` to the program-status drain. `nowhere` exists outside
+  `freminal-notify`'s `test-utils` only on Linux and the BSDs, so the release lib did not
+  build on macOS or Windows.
+  - **Fix (option a, the caller supplies the sink):**
+    - The program-status fixtures (`DrainFixture::new`, `ProgramStatusFloodFixture::new` and
+      `::evicting`) take a `SystemSinkFactory` (`fn() -> PlainSink`). The drain only calls it
+      when a notice is routed, which no fixture configuration does.
+    - The bench binary and the lib tests are built with the dev-dependency features, so they
+      pass `PlainSink::nowhere`.
+    - The bench IDs stay on every platform, and `freminal-notify` gains no production API.
+    - Option (b), gating the seam, would have dropped the IDs on macOS and Windows. Option (c),
+      widening `nowhere`, would have added a production null sink to `freminal-notify` on
+      platforms whose design always has a destination.
+  - **Audit:** in the whole workspace, only `PlainSink::nowhere` and its `Route::Nowhere` are
+    behind a gate that combines `test-utils` with a platform condition. A lib-only check for
+    `x86_64-pc-windows-gnu` (no dev-dependency features) reproduced the `E0599` and passes
+    after the fix. That gate excludes macOS and Windows alike, so it covers macOS for this
+    class.
+  - **Why nothing local caught it:**
+    - `check-windows` runs clippy with `--all-targets`, which turns on the dev-dependency
+      features (`test-utils`) for the lib.
+    - `check-macos` excludes `freminal` and `freminal-notify`, because `mac-notification-sys`
+      needs the Apple SDK.
+    - The Windows CI job builds tests.
+  - **Prevention (proposed):**
+    - Add a lib-only pass to `cargo xtask check-windows`: `check -p freminal --lib
+      --target x86_64-pc-windows-gnu`, without `--all-targets`, so dev-dependency features stay
+      off. That is the only local check that builds `freminal`'s lib the way a release package
+      does off Linux.
+    - Add a line to the `freminal-windows-crosscheck` skill saying that the lib-only pass
+      catches test-only items reached from non-test lib code, which `--all-targets` hides.
+    - That is an xtask change and a skill change, both outside this task, so it needs a home
+      from the orchestrator. Task 228 (one of this task's reserved numbers) is proposed.
+    - Its clippy form (`-D warnings`) would at first fail on 201.C26.
+- **201.C26 (pre-existing; scheduled with 201.C25's check).** The same lib-only Windows build
+  warns that `UNKNOWN_SIZE_BLOCK_SIZE` and `default_block_size` in
+  `freminal-terminal-emulator/src/terminal_handler/file_transfer/rsync.rs` are never used.
+  - Something gates their only callers off on Windows (or reaches them only through
+    `test-utils`).
+  - It is harmless in a package build, where warnings are not errors, but a `-D warnings`
+    lib-only check would fail.
+  - Fix it together with that check: give the items the same gate as their callers, or find
+    out why Windows has no caller.
+
 **Fuzzing decision (confirmed at 201.4).** No parser, emulator or snapshot change. The tracker
 is GUI-only and reads already-capped snapshot data, and no fuzz target reaches the GUI, so
 there is no target change. The tracker gets exhaustive hermetic unit tests instead.
