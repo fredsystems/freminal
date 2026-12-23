@@ -127,7 +127,7 @@ Why each lane is ordered as it is:
 | 194 | Pending-Wrap Cursor State                 | v0.13.4   | M     | Complete    | 104                                |
 | 196 | OSC Parser Bulk Terminator Scan           | v0.13.4   | M     | Complete    | 102                                |
 | 208 | Nix Binary Cache (Cachix)                 | v0.13.4   | S     | Stub        | None                               |
-| 209 | Website Config Reference (freminal side)  | v0.13.4   | M     | Stub        | 19                                 |
+| 209 | Website Config Reference (freminal side)  | v0.13.4   | M     | Complete    | 19                                 |
 | 210 | FREC Compression                          | v0.13.4   | M     | Stub        | 59                                 |
 | 211 | Click to Move the Cursor at a Prompt      | v0.13.4   | M     | Stub        | 145                                |
 | 212 | macOS Option-as-Alt Check (137.C17)       | v0.13.4   | S     | Stub        | 137, 152; maintainer macOS run     |
@@ -5078,7 +5078,7 @@ Decomposed at activation, in the session with the maintainer.
 
 ---
 
-## Task 209 — Website Configuration Reference, freminal Side (stub, v0.13.4)
+## Task 209 — Website Configuration Reference, freminal Side (v0.13.4)
 
 **Goal.** The website's configuration reference tells a user, for every option, where to set
 it in the Settings window, what the Home Manager and NixOS modules call it, and in which version
@@ -5097,8 +5097,8 @@ values (`freminal-site-data`).
 - The Settings window location of each option (tab and group), or that it has none.
 - The Home Manager and NixOS module equivalents of each option (`nix/home-manager-module.nix`,
   `nix/nixos-module.nix`).
-- A "since" version: the first nightly that carried a pre-release option, and the release for
-  one that has shipped.
+- A "since" version: the release that first carried the option. An option that has not shipped
+  yet declares the upcoming release, and the site shows it as unreleased (R209.3).
 - The `freminal-config-options` and `freminal-site-data` skills updated so a new option carries
   the new data from the start.
 
@@ -5106,7 +5106,8 @@ values (`freminal-site-data`).
 
 - Rendering the reference is website-repository work, outside this repository's scope.
 - Exported types stay separate from internal ones, and internal fields are never exported
-  (`freminal-site-data`); new fields bump the bundle's schema version.
+  (`freminal-site-data`). The new fields bump the bundle's schema version to 2, because the
+  website validates the bundle strictly and rejects any key it does not know (R209.1).
 
 **Open questions (decide at activation).**
 
@@ -5116,7 +5117,347 @@ values (`freminal-site-data`).
   the Settings UI code.
 - How the "since" version is derived (changelog fragments, git history, or a declared field).
 
-Decomposed at activation.
+### Activation (2026-12-22)
+
+Branch `task-209/website-config-reference`, cut from `main` at `e9b13402`.
+
+**Reconciliation against the code.**
+
+- `config.json` exports 84 options in 24 sections (`keybindings` has none of its own). Every
+  option comes from `Config`'s JSON schema; `version` and `managed_by` are left out
+  (`NOT_SECTIONS` in `xtask/src/site_data/config.rs`).
+- **Settings window.** `freminal/src/gui/settings.rs` has 14 tabs (`SettingsTab`). Grouping
+  inside a tab is ad hoc. Font, Cursor, Theme, Shell, Scrollback, Logging, Bell and Keybindings
+  have no headings. UI and Tabs use separators and plain labels. Shell Integration,
+  Notifications, Security and Startup use `ui.heading` or titled `ui.group`s. Several tabs show
+  more than one section: UI shows `ui`, `chrome`, `selection` and `shader`; Security shows
+  `security`, `paste_guard` and `close_guard`. One option, `bell.on_command_finished`, appears
+  on two tabs. Three options have no control: `theme.name`, `logging.write_to_file` and
+  `onboarding.first_run_complete`, all deprecated.
+- **Home Manager.** `nix/home-manager-module.nix` is hand-written. Every option is
+  `programs.freminal.settings.<section>.<key>`, declared as an `mkOption` and passed through an
+  `inherit (s.<section>) …;` list. The exception is keybindings, a single `attrsOf str` at
+  `programs.freminal.settings.keybindings`. Every option is mirrored except
+  `logging.write_to_file`, which is deprecated.
+- **NixOS module.** `nix/nixos-module.nix` installs the terminfo entry and carries no settings,
+  so no option has a NixOS equivalent.
+- **"Since".** Release jobs check out a shallow clone, so the export cannot read git history.
+  Nightlies are tagged `nightly-YYYYMMDD` only after the commit merges, so a pull request cannot
+  name the first nightly that carries its option.
+- **Contradiction.** The durable decision above says new fields bump the schema version. The
+  `freminal-site-data` skill says adding a field is not breaking. R209.1 settled it: the version
+  bumps, and the skill's wording is 209.C1.
+
+**Ruled (orchestrator, 2026-12-22).**
+
+- **R209.1.** The shape below is accepted, and `schema_version` goes to **2**. The website's
+  schemas are `z.strictObject` and its sync accepts only `schema_version` 1, so an added field
+  breaks that consumer. The website lands first, accepting versions 1 and 2, and freminal's bump
+  follows. The skill's "adding a field is not breaking" wording is 209.C1.
+- **R209.2: (b).** `freminal-common` gains no egui or GUI dependency; only plain enums and
+  labels move. A test fails when a non-deprecated option has no table entry; an option with
+  no control is marked so deliberately.
+- **R209.3: (a).** A declared release version, backfilled from the tags. A new option declares
+  the workspace version without its pre-release suffix.
+- **R209.4: (a).** The module stays hand-written. The export parses its `inherit` lists and
+  fails on any shape it does not know. A test fails when a non-deprecated option is missing
+  from the module.
+
+**Rulings as they were put (options and recommendation).**
+
+- **R209.1 — Schema shape and version.** Recommended: per option, add three fields:
+  - `settings`: a list of `{tab, group}`, empty when the option has no control. It is a list
+    because one option appears on two tabs. `group` is `null` when the control sits under no
+    heading.
+  - `home_manager`: the option path as a string, or `null`.
+  - `since`: a release version such as `0.9.0`.
+
+  Per section, add `home_manager` (for `keybindings`, the only way to state its path). Add no
+  NixOS field, because no option has one. Recommended: **no schema-version bump**, because the
+  change only adds fields (the skill's rule). Correct the durable decision's wording. If the
+  website's Zod schemas reject unknown keys (`.strict()`), bump to 2 and land the website first.
+- **R209.2 — Where the Settings location is declared.** Options:
+  - (a) Next to each field in `config.rs`, as a schemars extension. Tab names are free strings
+    there, so they can drift from the UI.
+  - (b) A data table in a new `freminal-common` module, together with the `SettingsTab` and
+    group-heading types the GUI then uses for its labels. Tab and heading names cannot drift.
+    A key moved between tabs still has to be updated by hand.
+  - (c) Derived by parsing `settings.rs`. Rejected: the UI is imperative egui code.
+
+  Recommended: (b), exporting tab and group only, not the widget label.
+- **R209.3 — How "since" is derived.** Options:
+  - (a) A declared release version per option, backfilled once from the release tags. A new
+    option declares the workspace version without its pre-release suffix. The site shows an
+    option whose version is not yet in `changelog.json`'s released list as unreleased, in
+    nightlies.
+  - (b) Git history at export time. Rejected: release jobs use shallow clones, and renames
+    defeat it.
+  - (c) Changelog fragments. Rejected: they do not reliably name keys, and history before
+    v0.13.2 has no fragments.
+
+  Recommended: (a). A first-nightly identifier cannot be declared before the merge. If the site
+  wants one, it can derive it from its own synced history.
+- **R209.4 — Home Manager.** Options:
+  - (a) Keep the module hand-written. The export derives each option's path by strictly parsing
+    the module's `inherit (s.<section>)` lists, and fails on any shape it does not know. A test
+    fails when a non-deprecated option is missing from the module.
+  - (b) Declare the path in the R209.2 table. Redundant and able to drift.
+  - (c) Generate the module from the schema. That is `FUTURE_PLANS.md` B.34 and too large here.
+
+  Recommended: (a).
+
+**Subtasks.** These are written against the recommended rulings, and none starts until R209.1
+to R209.4 are ruled.
+
+- **209.1 — Audit: the first release of each option (READ-ONLY).**
+  - Scope: release tags `v0.1.0` to `v0.13.3` (`git show <tag>:<path>` of the config source,
+    which lived in other files before), plus `changelog/*.toml`.
+  - Deliverable: a `section.key` → first-release table for all 84 options, written to this
+    section. Each row notes the evidence: the tag and the file.
+  - Prohibitions: no edits other than this section; no commits by the auditor.
+  - Stop condition: the table covers every exported option, and ambiguous rows (renames) are
+    flagged.
+  - **Done (2026-12-22).** Every config type lived in `freminal-common/src/config.rs` at every
+    tag. No current key was renamed or moved. `notifications.routing_info` became
+    `routing_osc_text` in 0.12.0; only the current spelling is exported.
+  - There are no v0.11.0 or v0.11.1 tags, so `notifications.osc_99` is 0.11.2 (v0.10.2 lacks
+    it).
+  - `ConfigPartial` carries each section from that section's first release on (checked at
+    v0.7.0 to v0.13.2).
+  - First releases, as `section.key`:
+
+    - **0.1.0:** `font.family`, `font.size`, `font.ligatures`, `cursor.shape`, `cursor.blink`, `theme.name`, `shell.path`, `logging.write_to_file`, `logging.level`, `scrollback.limit`.
+    - **0.1.1:** `ui.hide_menu_bar`.
+    - **0.2.0:** `ui.background_opacity`.
+    - **0.3.0:** `cursor.trail`, `cursor.trail_duration_ms`, `tabs.show_single_tab`, `tabs.position`, `bell.mode`, `security.allow_clipboard_read`.
+    - **0.4.0:** `theme.dark_name`, `theme.light_name`, `theme.mode`, `security.password_indicator`.
+    - **0.5.0:** `ui.background_image`, `ui.background_image_mode`, `ui.background_image_opacity`, `shader.path`, `shader.hot_reload`.
+    - **0.7.0:** `startup.layout`, `startup.restore_last_session`.
+    - **0.8.0:** `ui.auto_detect_urls`, `onboarding.first_run_complete`.
+    - **0.9.0:** `tabs.confirm_broadcast`, `tabs.focus_follows_mouse`, all of `tab_title`, `paste_guard`, `close_guard` and `command_blocks`, `bell.on_command_finished`, `shell_integration.set_term_program`, and the `notifications`
+      options listed below.
+    - **0.10.0:** `chrome.profile`.
+    - **0.11.2:** `notifications.osc_99`.
+    - **0.12.0:** `font.line_height`, `progress.enabled`, `notifications.show_resize_overlay`, and `notifications.routing_*` for `osc_text`, `osc99`,
+      `clipboard_copy`, `clipboard_remote`, `layout`, `recording`, `paste_blocked` and
+      `config_reload`.
+    - **0.13.0:** `cursor.unfocused_style`, `shell.term`, `security.allow_clipboard_write`, `security.allow_kitty_file_transfer`, `security.allow_window_ops`, `shell_integration.sudo_preserve_terminfo`, `notifications.osc99_filters`.
+    - **0.13.1:** `keyboard.macos_option_as_alt`.
+    - **0.13.2:** `shell_integration.reset_input_modes_on_command_end`, `selection.primary_on_select`, `selection.middle_click_paste`.
+    - **0.13.3:** `security.kitty_clipboard_read`, `security.kitty_file_transfer`, `security.kitty_file_transfer_password`.
+
+    The 0.9.0 `notifications` options are `enabled`, `osc_9`, `osc_777`, `on_command_finished`,
+    `command_finished_threshold_secs`, `routing_error`, `routing_command_finished` and
+    `command_finished_template`.
+- **209.2 — `freminal-common` reference data and the GUI's use of it (IMPLEMENTATION).**
+  - Scope: a new `freminal-common/src/config_reference.rs` and its `lib.rs` export,
+    `freminal/src/gui/settings.rs` (tab and heading labels only).
+  - Contract:
+    - Move `SettingsTab` (variants, `ALL`, `label`) into the new module, with a `SettingsGroup`
+      enum for every heading the window uses today.
+    - Add one `OptionReference { key, settings: &[SettingsLocation], since }` per exported
+      option, keyed by dotted `section.key`, with the 209.1 versions.
+    - The GUI renders tab labels and headings from these types, with no behaviour change.
+    - Tests: keys are unique, every `since` parses as a version, and every group belongs to
+      its tab.
+  - Prohibitions: no other GUI change; no new `bool`s (`freminal-state-representation`).
+  - Stop condition: `cargo xtask test` and clippy are green.
+  - **Done (2026-12-22).** `SettingsControl::NotShown` is the deliberate mark for no control.
+    Every row was checked against `settings.rs`. Review fixes: the rows name their release in
+    full, and a count-only test was dropped in favour of 209.3's schema check.
+- **209.3 — Export the new fields (IMPLEMENTATION).**
+  - Scope: `xtask/src/site_data/{config.rs,output.rs,mod.rs}` and, if needed, a new
+    `xtask/src/site_data/home_manager.rs`.
+  - Contract:
+    - New `Serialize`-only output types for `settings`, `home_manager` and `since` per option,
+      and `home_manager` per section, filled field by field from the reference data.
+    - A strict Home Manager parser.
+    - `SCHEMA_VERSION` raised to 2 (R209.1).
+  - Tests, against the real data:
+    - Every exported option has exactly one reference row, and no row names a missing option.
+    - Every non-deprecated option has a Home Manager path.
+    - Every `since` is a released changelog version or the workspace version's release core.
+    - An unknown module shape fails.
+    - The output is deterministic.
+    - No internal field reaches `config.json` (no source paths, no Rust identifiers).
+  - Stop condition: tests, clippy and `site-data --out target/sd` are green.
+  - **Done (2026-12-22).**
+    - The module is read with `include_str!`, so bundle tests that build from temporary roots
+      need no `nix/` directory.
+    - The export fails on an option with no row, on a row with no option, and on a module key
+      the configuration does not have.
+    - The `since` check runs as a test against the real changelog, not at export time, because
+      temporary roots have no changelog.
+    - The scope grew by test-only struct literals in `published.rs`.
+- **209.4 — Durable documents (IMPLEMENTATION, docs only).**
+  - Scope: the Task 19 section of `DESIGN_DECISIONS.md`.
+  - Contract: record where the reference data lives, and why the schema version moved to 2.
+  - Skills are maintainer-owned (orchestrator, with the 2026-12-22 rulings). So the skill
+    updates this task's goal names are 209.C2, written as proposed text rather than edited
+    here.
+  - Stop condition: `cargo xtask lint-markdown` is green.
+  - **Done (2026-12-22).** The Task 19 section of `DESIGN_DECISIONS.md` gains the reference-data
+    paragraph.
+
+**Changelog.** No freminal behaviour changes, so the PR takes `no-changelog` (ruled).
+
+**Reviews (2026-12-22).** Two reviews ran: a correctness review (C) and an adversarial review
+(A). Neither found a blocking defect. Each finding and its disposition:
+
+- **A1 — Pin the release counts.** A new option copied with an old `since` passed every check.
+  - Fixed: a test pins how many options each past release introduced.
+- **A2, A3 and C9 — Wrong Settings locations or a leak could pass the tests.**
+  - A2: a new literal heading, or a moved control, published a wrong location silently.
+  - A3: the leak test could not catch Debug-formatted values.
+  - C9: the leak test's `.rs` and `::` patterns were fragile.
+  - Fixed:
+    - A test fails on a literal heading in `settings.rs`.
+    - A structural test requires every tab, group, Home Manager path and `since` value to
+      take its known form.
+    - The leak patterns are precise.
+    - A moved control still needs its row updated by hand. R209.2 accepted that, and 209.C2's
+      proposed skill text says so.
+- **A4 and C7 — Merge order.** The website must accept schema version 2 before this merges.
+  - Fixed: `DESIGN_DECISIONS.md` now states the order as a rule.
+  - The merge order itself is the orchestrator's.
+- **A5 — Nested-table keys.** Three checks contradicted each other on `section.a.b` keys.
+  - Fixed: the key test allows nested keys. The parser rejects `inherit (s.a.b)` loudly, and
+    its doc says nested tables need parser work.
+- **A6 — Home Manager wiring.** A section's `inherit` list was not tied to what the module
+  writes.
+  - Fixed: each binding must be written into the result.
+- **A7 and C2 — Comments the parser misread.** `/* */` comments, and `#` inside strings.
+  - Fixed: one scanner reads comments and strings together.
+- **A8 and C5 — Unused public API.**
+  - Fixed: `option_reference` was removed.
+  - `SettingsGroup::ALL` is now used by the structural test.
+- **A9 — Contradiction in `DESIGN_DECISIONS.md`.**
+  - Fixed: the schema version is bumped on any shape change.
+- **A10 — Nothing forced a schema-version bump.**
+  - Fixed: a test pins each file's shape to `SCHEMA_VERSION`.
+- **A11 — `since` was checked only in tests.**
+  - Fixed: the export now rejects a `since` later than the workspace version.
+  - The changelog-membership check stays a test, because test roots have no changelog and CI
+    gates `main`.
+- **C1 — The branch conflicts with `main` in `MASTER_PLAN.md`.** The Completion Tracking rows
+  for 213 and 194 changed on `main` after the cut.
+  - The orchestrator resolves it at merge, keeping both sides. A task lead never merges.
+- **C3 — An `inherit` with no keys was accepted.**
+  - Fixed: it is now an error.
+- **C4 — Shapes the parser let through.** `with s;`, a bare `s`, `s . x`, and `cfg.settings`
+  outside its binding.
+  - Fixed: each is an error, and `DESIGN_DECISIONS.md` no longer overstates the parser.
+- **C6 — A wrong citation in the plan.**
+  - Fixed.
+- **C8 — The skill is stale.**
+  - Already 209.C1 and 209.C2, which carry the proposed text.
+
+**Third review (2026-12-22), of the fix commit `9b1f83da`.** Every item above was confirmed
+fixed, except A2, A6, A7, A10 and A11, which had gaps. The gaps were these, all fixed:
+
+- **R1 (blocking).** The shape file was derived from today's data, so the first fragment
+  carrying issues or PRs would have failed it.
+  - The declared shape now comes from the output types, and a separate test checks the
+    bundle's data against it.
+- **R2.** The shape file could be edited in place without bumping the schema version.
+  - Each published shape file is now frozen by a pinned digest.
+- **R3.** A field that became nullable, or a key missing from some items, could slip
+  through.
+  - Covered by deriving the shape from the types.
+- **R4.** A `${…}` inside a string could hide uses of the settings attrset.
+  - It is now an error.
+- **R5.** Ways round `cfg.settings` were not caught.
+  - They are rejected.
+- **R6.** The scanner's module doc described the old behaviour.
+  - Updated.
+- **R7.** The wiring check matched text that is not the result.
+  - It is anchored, and must lie inside the result.
+- **R8.** The heading check missed raw strings, longer method chains, `ui.strong`,
+  `CollapsingHeader` and `.heading()`.
+  - All covered.
+- **R9, R12 and R13.** Scanner tests that could not fail, and Nix escape and name edge cases.
+  - Fixed, with tests that fail without the fixes.
+- **R10.** A version bump alone failed the pinned counts.
+  - Only released versions are counted. The release step is 209.C3.
+- **R11.** Nothing tested that the export runs the `since` check.
+  - Now tested.
+- **R14 to R17.** Nits: the test-module split marker, a duplicated helper, a regex comment,
+  and regexes rebuilt in loops.
+  - Fixed.
+
+**Cleanup entries.**
+
+- **209.C1 — Skill wording on schema-version bumps.**
+  - Found at activation (R209.1).
+  - Impact: `freminal-site-data` says adding a field or file is not breaking, so needs no
+    `SCHEMA_VERSION` bump. The website validates with `z.strictObject` and accepts only the
+    versions it knows, so any added key breaks its build.
+  - Scope: the skill's "Adding a new exported kind" step 5 and its "When to stop and ask"
+    section.
+  - Approach: the skill should say that any shape change bumps the version, and that the
+    website lands first, accepting both versions.
+  - Verification: the maintainer reviews the skill edit.
+  - Status: skills are maintainer-owned. The orchestrator brings this to the maintainer, and
+    the edit is not made in this task.
+- **209.C2 — Skills do not yet name the reference data.**
+  - Found at activation: the task's goal includes updating the skills, which R209.1 says are
+    maintainer-owned.
+  - Impact: until the skills change, an agent adding an option learns the reference row only
+    from the failing test.
+  - Scope:
+    - `freminal-config-options`: a checklist step to add an `OptionReference` row with its
+      Settings location and `since`, and to keep the Home Manager `inherit` list. Also a note
+      that moving a control to another tab or heading updates its row.
+    - `freminal-site-data`: the new `config.json` fields in the table, and schema version 2.
+  - Approach: the task's final report gives the proposed text.
+  - Verification: the maintainer reviews it.
+  - Status: the orchestrator takes it to the maintainer with 209.C1.
+- **209.C3 — A release adds its option count to the pinned table.**
+  - Found by the third review (R10).
+  - Impact: the test pinning how many options each release introduced counts only released
+    versions. When a release is cut, its options start counting, and the test fails until the
+    new count is added.
+  - Scope: the `freminal-release` skill's release procedure.
+  - Approach: add a step next to the changelog fold: add the release's row count to the
+    pinned table in `xtask/src/site_data/config.rs`. The test's failure message already says
+    so.
+  - Verification: the maintainer reviews the skill edit.
+  - Status: skills are maintainer-owned. The orchestrator takes it to the maintainer with
+    209.C1 and 209.C2.
+- **209.C4 — CRLF checkouts break three tests on Windows.**
+  - Found by PR #701's `Test windows-latest`.
+  - Impact: the repository's `* text=auto` checks text out with CRLF on Windows. That breaks
+    three tests:
+    - The frozen shape file no longer equals the derived shape.
+    - Its digest no longer matches.
+    - The Settings heading test's `include_str!` of `settings.rs` no longer contains its LF
+      split marker, so it sees the marker 0 times instead of once.
+  - Fix:
+    - `.gitattributes` forces LF on `xtask/src/site_data/shape_v*.txt` and
+      `nix/home-manager-module.nix`, in the existing style.
+    - The shape tests, the Home Manager reading and the heading test also normalise `\r\n`
+      before comparing, hashing or splitting.
+    - Tests run each of them on CRLF text.
+  - Status: fixed (commit below).
+- **209.C5 — A binding name could match inside a longer name.**
+  - Found by the PR #701 review.
+  - Impact: `other-fontSection = { inherit (s.font) size; }` was recorded under
+    `fontSection`, which gave a false `font.size` path.
+  - Fix: a binding is recognised only as a whole statement at the start of a line. Anything
+    else using the settings attrset fails loudly. Regression tests cover the inherit and the
+    direct forms.
+  - Status: fixed (commit below).
+- **209.C6 — Wiring was read from the whole module, not from `result`.**
+  - Found by the PR #701 review.
+  - Impact: an assignment outside the result, such as `unused = { font = x; }`, counted as
+    written.
+  - Fix: writes are read only from the `result` expression. Its accepted grammar is a top
+    attrset plus `// lib.optionalAttrs (…) { … }` terms, with `<section> = <binding>;` entries
+    directly inside them, and anything else is an error.
+  - A stricter grammar that fails loudly was chosen over widening the matcher. The module is
+    hand-written in one regular shape, and a matcher that accepts more is how false paths were
+    published.
+  - Status: fixed (commit below).
 
 ---
 
