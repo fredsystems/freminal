@@ -122,7 +122,7 @@ Why each lane is ordered as it is:
 | 189 | Kitty Keyboard: Lock-State Bits           | v0.13.4   | S     | Stub        | 137; winit lock state              |
 | 199 | Wakeable PTY Reader                       | v0.13.4   | M     | Complete    | 197                                |
 | 200 | SGR Decoration Completion                 | v0.13.4   | L     | Stub        | 104, 140                           |
-| 201 | Program-Status Attention                  | v0.13.4   | M     | Stub        | 76, 186                            |
+| 201 | Program-Status Attention                  | v0.13.4   | M     | In progress | 76, 186                            |
 | 202 | Kitty File Transmission Consent           | v0.13.4   | M     | Complete    | 133, 146, 148, 187                 |
 | 203 | Triple-Click Line Selection on Wide Words | v0.13.4   | S     | Complete    | 104                                |
 | 207 | Wide-Glyph Integrity Across Buffer Ops    | v0.13.4   | L     | Complete    | 104, 195                           |
@@ -145,10 +145,11 @@ Why each lane is ordered as it is:
 | 218 | Shell Tests Isolated From the Host's /etc | v0.13.4   | S     | Complete    | 145; Lane F, after 217             |
 | 219 | Bash Reads the System Startup Files       | v0.13.4   | M     | Stub        | 218; Lane E, after 181             |
 | 220 | Line-Size Controls With L/R Margins       | v0.13.4   | M     | Stub        | 194; Lane A after 193              |
-| 221 | Triple-Click Selects the Logical Line     | v0.13.4   | M     | In progress | 203; Lane D, after 203             |
+| 221 | Triple-Click Selects the Logical Line     | v0.13.4   | M     | Complete    | 203; Lane D, after 203             |
 | 241 | Clipboard Fuzz Oracle False Positive      | v0.13.4   | S     | Complete    | 195; Lane F                        |
 | 225 | Transparent Background Colours            | v0.13.4   | M     | Stub        | 144; Lane C, after 144             |
 | 234 | Finish Recordings on Fatal Exits          | v0.13.4   | S     | Stub        | 210                                |
+| 228 | Lib-Only Cross-Platform Check             | v0.13.4   | S     | Stub        | 201 (201.C25, 201.C26)             |
 | 242 | Typos Gate Clean on main                  | v0.13.4   | S     | Complete    | None; Lane F                       |
 
 ---
@@ -4740,7 +4741,7 @@ settled layout. Lane A's later tasks (142, 143, 193) do not change `Cell` and ar
 
 ---
 
-## Task 201 — Program-Status Attention (stub, v0.13.4)
+## Task 201 — Program-Status Attention (v0.13.4; activated 2026-12-22)
 
 **Goal.** A program that reports itself `blocked` over OSC 7501 (waiting on the user) can reach
 a user who is in another tab, window or workspace. Added on 2026-12-20 (maintainer). Depends on
@@ -4791,6 +4792,481 @@ is the tab badge.
 **Docs at activation.** The user docs in `docs/` on program status and notifications,
 `config_example.toml`, and the "Program status (OSC 7501)" section of
 `KITTY_PROTOCOL_REFERENCE.md`, whose PS24 and PS26 entries change.
+
+### Task 201 — activation findings (2026-12-22, against `765bcc82`, Task 202's branch)
+
+**Sequencing deviation.** Task 209 has still not landed. As with R202.1 (a), the new keys go in
+without Settings-location or "since" data, and Task 209 adds it to every option when it lands.
+
+**The specification (Program Status Protocol 0.4, rechecked 2026-12-22, unchanged).** It
+leaves presentation to the terminal and "MAY produce a notification when a record changes". Two
+SHOULD requirements apply to anything shown outside the grid: say which terminal it came from, and
+rate-limit it. Program text must not be treated as markup, and invisible formatting characters
+SHOULD be disarmed. kitty 0.51.1's page shows the status only in the tab bar, `kitten @ ls`
+and watchers. It raises no notification, so every choice below is freminal's own, and none
+differs from the specification.
+
+**What the code does today.**
+
+- The snapshot carries `program_status: Arc<[ProgramStatusEntry]>` per pane. Each entry has
+  `updated`, a per-terminal report clock that is strictly larger for every later report,
+  including a repeat. The GUI can therefore detect a transition by remembering, per pane and
+  `id`, the last state it handled and the `updated` value that went with it. The snapshot
+  needs no change.
+- Only the badge reads the records, and only for each tab's active pane
+  (`TabBarSample::program_status_of_pane`). A blocked pane that is not the active pane of its
+  tab shows no badge today.
+- `ProgramStatusBadge::icon()` maps every `blocked` to `ChromeIcon::Hand`. The overflow-menu
+  width probe in `tab_strip_layout.rs` (`menu_entry_metrics`) lays out each badge icon, so a
+  new icon joins that probe. Tab widths are fixed constants.
+- `NotificationRouter::route` is stateless, gated by `[notifications] enabled` (default
+  `false`), and has no rate limit. Plain desktop notifications are untracked: no withdrawal and
+  no click handling. Only OSC 99 on the D-Bus leg has activation. The Linux/BSD leg escapes body
+  markup (`freminal_notify::escape_body_markup`).
+- `RequestUserAttention(Informational)` is raised today for BEL (when `[bell]` is not off) and
+  for a consent prompt, each only while the window is unfocused. Neither has its own config key.
+- "Is the user looking at this pane" already exists as `Osc99PaneState` (`frame_drain.rs`):
+  keyboard focus (window focused, not minimised, active tab, active pane) and visibility
+  (active tab, not hidden by zoom, window not minimised).
+- On Wayland a window on another workspace gets no frames. Command-finished notifications
+  still go out through Task 157's frameless pass, and this task's trigger must run there too,
+  or the main case (the user on another workspace) never fires.
+- Icons: `Question` (`f059`) exists. `Lock` (`f023`) is the in-grid password lock, and
+  `LockKey` (`f084`) is the tab's echo-off badge. The bundled CaskaydiaCove covers
+  `f000`–`f381`, so the Font Awesome shield (`f132`) is available for a new `ChromeIcon::Shield`.
+
+**Open questions (maintainer).** Each lists options, and the recommendation comes first.
+
+- **R201.1 — When the user is "not looking".** (a) Any pane that is not the keyboard-focused
+  pane of a focused, non-minimised window. This is OSC 99's `o=unfocused`, and it includes a
+  visible split neighbour, which today shows no badge at all. (b) Only panes that are not
+  visible: a background tab, zoomed out, or the window minimised or unfocused. (c) Only an
+  unfocused or minimised window.
+- **R201.2 — Config keys and defaults.** Three `NotificationRouting` keys in `[notifications]`:
+  `routing_program_blocked`, `routing_program_done` and `routing_program_error`.
+  - (a) `blocked` and `error` default to `"system_when_unfocused"`, as command-finished does,
+    and `done` to `"disabled"`. A program such as opencode reports `done` after every turn, and
+    a finished command is already covered by `on_command_finished`.
+  - (b) All three default to `"system_when_unfocused"`.
+  - (c) Only `blocked` gets a key, and `done` and `error` never notify.
+- **R201.3 — The master switch.** (a) The keys obey `[notifications] enabled` (default `false`),
+  like every other program-driven notification (`freminal-toast-options` model 1). Out of the
+  box, a user then gets the new icons and the urgency hint (R201.6) but no notifications. (b)
+  Program status ignores `enabled` and is governed only by its own keys.
+- **R201.4 — What counts as a transition.** (a) A notification fires when a record (pane + `id`)
+  enters `blocked`, `done` or `error` from any other state or from absent, while the user is not
+  looking (R201.1). A `blocked` record whose `kind` changes also counts. A repeated report in the
+  same state does not, even with a new `msg`. A transition that happens while the user is
+  looking never fires later. Root and child records count alike. (b) As (a), but every new
+  `blocked` report counts, so a program that asks a second question without leaving `blocked`
+  notifies again (the rate limit still applies).
+- **R201.5 — Rate limit (PS26).** (a) Per pane, at most one program-status notification every
+  10 s. A transition inside the window is dropped, not deferred (the badge still shows it),
+  except that `blocked` replaces a dropped `done` or `error`. It is a named constant with
+  boundary tests, and the urgency hint shares it. (b) The same at 5 s. (c) Per pane plus a
+  global cap of three per 10 s across all panes.
+- **R201.6 — Window urgency hint.** (a) A new `[notifications] program_status_attention`
+  key (`"blocked"` | `"blocked_or_error"` | `"off"`, default `"blocked"`) asks the window
+  manager for attention (`Informational`, as BEL does) when a matching transition fires in an
+  unfocused or minimised window. Like BEL and consent, it is not gated by `enabled`. It clears
+  when the window is focused: winit clears it on X11, Windows and macOS, and on Wayland it is
+  an xdg-activation request whose display is up to the compositor. Per-platform behaviour goes
+  in the user docs. (b) A plain `bool` key for `blocked` only, default `true`. (c) No key: always
+  on for `blocked`, as BEL is.
+- **R201.7 — Notification text (PS24).** Summary: `<app>: waiting for permission`, `<app>:
+  has a question`, `<app>: waiting to sign in`, `<app>: waiting for you` (no kind), `<app>:
+  done`, `<app>: failed`, with `A program` when there is no `app`. Body: the sanitised `title`
+  and `msg` joined by " — ", shortened to 200 characters at a grapheme boundary with "…", then a
+  line `In tab N, pane M` (the R202.9 wording). Text goes through `sanitize_for_display`, and the
+  existing D-Bus markup escaping still applies. Option (b): the tab's name instead of its
+  number.
+- **R201.8 — Icons per kind.** (a) `question`: `Question`; `permission`: a new
+  `ChromeIcon::Shield` (`f132`); `auth`: `Lock` (`f023`, the padlock, not the echo-off key);
+  no kind: `Hand`. (b) `auth` uses `LockKey`, which duplicates the echo-off badge during a
+  password prompt. (c) `permission` keeps `Hand`.
+- **R201.9 — Clicking a notification.** (a) Nothing in this task, as with every plain
+  notification today. A click on a desktop notification or toast that focuses the pane needs
+  tracked notifications, which only OSC 99 has. This becomes `FUTURE_PLANS.md` B.48. (b) In this
+  task, routed through the OSC 99 registry (Linux D-Bus only).
+- **R201.10 — Withdrawal.** (a) Notifications are one-shot. They are not withdrawn when the
+  record clears or the user looks, because plain notifications are untracked (part of B.48).
+  (b) Withdraw toasts only.
+
+**Rulings (2026-12-22, maintainer, relayed by the orchestrator).** R201.1–R201.10: option (a)
+each, exactly as written above. Click to focus and withdrawal (R201.9, R201.10) are
+`FUTURE_PLANS.md` B.48. The orchestrator added three points:
+
+- **R201.11 — Badges on panes that are not active.** The tab badge (and the overflow-menu entry)
+  shows the most urgent record across **every** pane of the tab, each pane filtered by its own
+  acknowledgement. Within a tab, ties go to the active pane, then tree order. The tooltip
+  describes the winning record. Acknowledgement itself is unchanged: switching to a tab still
+  acknowledges only its active pane, so a `done` record in a split neighbour shows until that
+  pane is focused or typed in.
+- **No `config_reference` rows.** Task 209 is not merged, so the four new keys carry no
+  Settings-location or "since" data. Task 209 adds them (R202.1 a).
+- **R201.5, made precise (lead).** "`blocked` replaces a dropped `done` or `error`" means that
+  when one look at a pane finds several transitions (several records changed between two
+  passes), only one may fire. The order is `blocked` > `error` > `done`, then the newest
+  `updated`. Every other transition in that look is dropped. A transition inside a pane's 10 s
+  window is dropped whatever its state. A dropped transition is never replayed.
+  Amended by 201.C2: only a transition that would show something on that look counts and can
+  start the window. Showing something means it is routed (`enabled`, and its routing is not
+  `"disabled"`) or it raises the hint (it matches `program_status_attention` and the window is
+  out of sight). Any other transition is consumed without effect.
+
+**Subtasks.**
+
+| #     | Subtask                                                                                   | Status  |
+| ----- | ----------------------------------------------------------------------------------------- | ------- |
+| 201.1 | Config: four keys through the full `freminal-config-options` checklist                    | Done    |
+| 201.2 | Badges: icon per `kind` (`ChromeIcon::Shield`), most urgent over every pane, width probe  | Done    |
+| 201.3 | `ProgramStatusWatch`: per-pane transition tracker, rate limit, notice text (pure, tested) | Done    |
+| 201.4 | Trigger: drain over every pane in the frame and the frameless pass, routing, urgency hint | Done    |
+| 201.5 | Docs: kitty reference, `docs/`, `docs/vt`, changelog, design decisions, test script       | Done    |
+
+- **201.1** — Scope: `freminal-common/src/config.rs`, `freminal/src/gui/settings.rs`,
+  `freminal/src/gui/settings_dispatch.rs` (only if a row needs an action),
+  `nix/home-manager-module.nix`, `config_example.toml`, `fuzz/dict/config_toml.dict`.
+  - In `NotificationsConfig`, add `routing_program_blocked`, `routing_program_done` and
+    `routing_program_error` (`NotificationRouting`; defaults `SystemWhenUnfocused`,
+    `Disabled`, `SystemWhenUnfocused`).
+  - Add `program_status_attention: ProgramStatusUrgency`, a new enum `{ Blocked, BlockedOrError,
+    Off }` serialised `"blocked"` / `"blocked_or_error"` / `"off"`, default `Blocked`. It has
+    the schema derive and a doc comment on every variant. Each field's doc comment is written
+    for users and says that the routing keys obey `enabled` and the attention key does not.
+  - Settings: three rows in the Routing section ("Program blocked", "Program done", "Program
+    failed") and a combo box "Window attention for programs".
+  - home-manager: the inherit list and four `mkOption`s.
+  - Deliverable: round-trip and default tests, an enum serialisation test, the schema
+    description tests, and a `load_config` test that sets each key.
+- **201.2** — Scope: `freminal/src/gui/icons.rs`, `freminal/src/gui/program_status_badge.rs`,
+  `freminal/src/gui/chrome_damage.rs` (`TabBarSample::program_status_of*`, tooltip),
+  `freminal/src/gui/menu.rs` (only the call sites of those), `freminal/src/gui/tab_strip_layout.rs`
+  (the width probe and its guard test).
+  - Add `ChromeIcon::Shield` (`f132`). `icon()` maps `Blocked` by kind: `Question` → `Question`,
+    `Permission` → `Shield`, `Auth` → `Lock`, none → `Hand`.
+  - Make the tab's badge and tooltip the most urgent over all its panes (R201.11).
+  - Deliverable: an icon-per-kind test, a test that a split neighbour's `blocked` record badges
+    the tab and its tooltip, a test that the active pane wins a tie, a test that an
+    acknowledged neighbour `done` shows until that pane is acknowledged, and the probe with
+    `Shield` and `Lock` (the measured widths are updated if they move).
+- **201.3** — Scope: a new `freminal/src/gui/program_status_watch.rs`, with its `mod` line in
+  `freminal/src/gui/mod.rs` and a field on `ViewState` (`view_state.rs`). This is pure logic
+  with no egui. `ProgramStatusWatch` holds, per pane:
+  - the last `Arc<[ProgramStatusEntry]>` it looked at (an unchanged `Arc` costs one pointer
+    comparison);
+  - the last state class per record `id` (`Blocked(Option<BlockedKind>)`, `Done`, `Error`,
+    `Other`);
+  - the `Instant` of the last fire.
+
+  `observe(&mut self, entries, Looking::{Yes, No}, now) -> Option<ProgramStatusNotice>` applies
+  R201.4 and R201.5 (precise form above) with a named `PROGRAM_STATUS_NOTIFY_INTERVAL` of 10 s.
+  The notice carries the state, the kind, the resolved app and the sanitised title and message.
+  `ProgramStatusNotice::summary()` and `body(tab, pane)` produce the R201.7 text: the title and
+  message cut to 200 characters at a grapheme boundary with "…", then `In tab N, pane M`.
+
+  Deliverable: unit tests for each transition and non-transition (repeat in the same state, a
+  new `msg`, a kind change, from absent, a clear, looking-then-not), the 10 s boundary (at 10 s
+  and one tick before), the in-look priority (`blocked` replaces `done` / `error`), sanitising
+  and the length cut.
+- **201.4** — Scope: `freminal/src/gui/program_status_watch.rs` (the drain function),
+  `freminal/src/gui/frame_drain.rs` (making `osc99_pane_state` reusable),
+  `freminal/src/gui/app_impl.rs` (`update()` and `run_frameless_pass`),
+  `freminal/src/gui/notifications.rs`,
+  `freminal-common/src/buffer_states/window_manipulation.rs` (`NotificationKind` gains
+  `ProgramBlocked`, `ProgramDone` and `ProgramError`), the exhaustive matches that variant
+  forces, and the `window_bench` seam plus `freminal/benches/render_loop_bench.rs`.
+  - `drain_program_status_attention(tabs, window_focus, window_minimized, &NotificationsConfig,
+    now, toasts, system_notifications) -> ProgramStatusAttentionRequest::{Request, None}` runs
+    over every pane of every tab. It computes `Looking` from `Osc99PaneState` (looking = the pane
+    has keyboard focus, per R201.1) and routes each notice through `NotificationRouter::route`
+    with the new kinds.
+    - Routing: blocked → `routing_program_blocked`, done → `routing_program_done`, error →
+      `routing_program_error`.
+    - Toast kind: blocked → warning, error → error, done → info.
+    - System urgency: `Critical` for error, `Normal` otherwise.
+    - The function returns `Request` when a fired notice matches `program_status_attention` and
+      the window is unfocused or minimised.
+  - In `update()`, it runs after the frame's window-command drain, with that drain's facts, and
+    a `Request` becomes `RequestUserAttention(Informational)`.
+  - In `run_frameless_pass`, it runs after the command-finished drain, with the pass's focus and
+    minimised state, and a `Request` goes to `host.request_user_attention`.
+  - Deliverable:
+    - tests: a window whose frames are withheld (Wayland, hidden workspace) fires through
+      `run_frameless_pass` (system sink and attention recorded); a split neighbour in a focused
+      window counts as not looking (a toast, with focused routing); the focused pane does not
+      fire; repeated same-state reports do not fire; `blocked` replaces a dropped `done` /
+      `error`; `enabled = false` routes nothing but still raises the hint; `off` raises none;
+      the shared 10 s limit covers the hint.
+    - a bench ID `damage_decision/program_status_watch_steady` over the `DrainFixture` panes.
+- **201.5** — Scope: `Documents/KITTY_PROTOCOL_REFERENCE.md` (program status: presentation,
+  limits, differences), `docs/` (the notifications and kitty-protocol pages),
+  `docs/vt/sequences/osc/` (the OSC 7501 entry), `changelog.d/program-status-attention.toml`,
+  `Documents/DESIGN_DECISIONS.md` (Task 186's program-status section), `test-scripts/` (an
+  OSC 7501 exerciser if none exists, or the existing one extended). Deliverable:
+  `lint-markdown`, `vt check`, `changelog check` and `site-data` pass.
+
+**Done notes.**
+
+- 201.1 (`f90f4e7f`): the four keys and `ProgramStatusUrgency`, with Settings rows, home-manager
+  options, `config_example.toml` and the fuzz dictionary. `show_notifications_tab` had grown
+  past the line limit, so two helpers were extracted from it without changing behaviour.
+- 201.2 (`c91505a1`): `ChromeIcon::Shield` and the icon for each kind. The tab badge and tooltip
+  take the most urgent record across all of the tab's panes. A new `PaneTree::try_for_each_pane`
+  walks the panes without allocating, so a steady frame allocates nothing and does one
+  `ArcSwap` load per pane. The overflow-menu probe measures the new icons, and its width range
+  did not change.
+- 201.3 (`a80a35ef`): `ProgramStatusWatch` on `ViewState`, with 17 unit tests.
+- 201.5 (`c3abde17`): kitty reference, design decisions, user docs, vt entry, changelog
+  fragment and `test-scripts/program_status.sh`. Review fixes in `c69aa9e8`.
+- 201.4 (`4f5b14d2`): `drain_program_status_attention` runs in `update()` after the
+  window-command drain, and in `run_frameless_pass` after the command-finished drain. The hint
+  goes out through a viewport command in a frame and through `host.request_user_attention`
+  outside one. `NotificationKind` gains three program kinds. On a frame where no pane's records
+  changed, a non-allocating pre-check (one load and one pointer comparison per pane) returns
+  before anything else. One gap went beyond the contract: the Linux/BSD notification service
+  started only for the older kinds. `plain_notifications_may_use_system_leg` now also counts
+  the three program routings, and the cross-check test covers every routed kind. The bench ID
+  `damage_decision/program_status_watch_steady` covers the steady 4x4 case. There is no test of
+  the `update()` call itself (no full-frame harness); it differs from the frameless call only
+  in how the hint is sent.
+
+Cleanup entries:
+
+- **201.C1 (fixed in this task).**
+  - **Where:** found while writing 201.5's platform note.
+  - **What:** winit 0.30's `request_user_attention` documentation says an X11 request must be
+    cleared by hand. freminal never cleared one: nothing sent `UserAttentionType::Reset`. So on
+    X11 the urgency hint raised by a BEL, a consent prompt or now program status stayed after
+    the user focused the window. The stub requires that the hint clears on focus.
+  - **Fix:** every focus gain in `update()` sends `RequestUserAttention(Reset)`. On Windows it
+    stops the flash. winit says a reset has no effect on macOS or Wayland, so it is harmless
+    there (corrected by 201.C8).
+  - **Test:** a pure decision helper over the previous and current `WindowFocus`, tested for
+    all four combinations.
+
+Findings from the spec-conformance review (S) and the adversarial review (A) of `765bcc82..6dd106e8`:
+
+- **201.C2 (S-R1, A-R1; fix in this task).** A notice that showed nothing still started the
+  pane's 10 s window. Under the defaults (`enabled = false`, `done` disabled), a child `done`
+  then swallowed the hint for a `blocked` 3 s later. The in-look priority had the same flaw.
+  Fix: `observe` takes the states that would be routed or would raise the hint on this look.
+  Only those rank and start the window; the others are consumed silently. This is the literal
+  reading of R201.5 ("at most one notification"). The "made precise" paragraph above is
+  amended to match. Test: under the default config, a `done` and then a `blocked` 3 s later
+  raises the hint.
+- **201.C3 (A-R2, A-R9; fix).** `observe` scanned `seen` linearly for every record and cloned
+  every id into a new `Vec` on each change. With 256 records and long ids, a flooding program
+  could make that tens of thousands of string comparisons per frame. Change frames also
+  allocated a `Vec` for every tab.
+  Fix:
+  - match by index first, since records keep their order, and search only on a mismatch;
+  - reuse the `seen` buffer;
+  - skip tabs whose panes have all been seen before calling `iter_panes_mut`;
+  - after a mismatch, carry the offset where the id was found, so a list shifted by one
+    record costs O(n). A full collection evicts its oldest record (usually the front) for
+    every new id, so a flood of new ids shifts the whole list every frame;
+  - add bench IDs `damage_decision/program_status_watch_one_change`,
+    `program_status_watch_flood_256` and `program_status_watch_flood_evict_256`.
+  Residual, accepted: a look where many records are new still searches once per new id
+  (at most 256 x 256 id comparisons, bounded by the emulator's caps).
+- **201.C4 (A-R3; fix).** The `update()` glue was untested. Fix: a pure function from the
+  previous focus, current focus, minimised state and drain result to the commands to send
+  (`Reset` and/or `Informational`). Test it for every case, including focus gained in the same
+  frame that a `blocked` arrives.
+- **201.C5 (A-R4; fix).** The badge read the winning pane's snapshot twice, so a publish in
+  between could show a lower badge or none. Fix: keep the winner's loaded snapshot (one `Arc`,
+  taken only when a pane takes the lead).
+- **201.C6 (S-R5, A-R5; fix).** A busy toast stack dropped the system leg too, after the
+  window had been started. Fix: take the toast borrow before observing; if it is busy, log at
+  `debug!` and observe nothing, so the transitions wait for the next pass.
+- **201.C7 (A-R6; scheduled to `FUTURE_PLANS.md` B.49).** A 200-character `msg` can wrap so
+  that its end looks like the location line, and stacked combining marks can draw over it. The
+  location-last order is R201.7's ruled wording, so any change to it is the maintainer's. Capping
+  combining marks also applies to the existing tooltip.
+- **201.C8 (S-R2, S-R8; fix).** The focus-gain comment, the 201.C1 note, the user docs and the
+  changelog fragment claimed that a reset cancels a request on macOS. winit 0.30 says `None` has
+  no effect on macOS or Wayland. Fix the wording everywhere.
+- **201.C9 (S-R3, S-R7; fix).** The exerciser's "blocked and error together" step reused one
+  record, so nothing fired. It now uses two child ids, and the script cites the specification
+  first.
+- **201.C10 (S-R4; fix).** `osc-7501.toml` named `TabBadges::program_status_of` instead of
+  `TabBarSample::program_status_of`.
+- **201.C11 (S-R6, A-R7; scheduled to `FUTURE_PLANS.md` B.48).** With several windows,
+  "In tab N, pane M" does not say which window, and the toast stack is app-wide. This is R201.7's
+  ruled wording. Naming the window belongs with B.48's tracked notifications.
+- **201.C12 (A-R10; fix).** A comment says why the blocked toast uses `push_positioned` at
+  `TOP_RIGHT`: there is no warning helper (`freminal-toast-options`), and `TOP_RIGHT` is where
+  every routed notification goes.
+- **201.C13 (A-R11; no change, justified).** `NotificationKind` (freminal-common) already holds
+  GUI-derived kinds (`CommandFinished`, `Error`), and it is the one category enum the router
+  matches on. Splitting off the GUI-only kinds would rewrite about 50 match arms for no change in
+  behaviour.
+- **201.C14 (S-R9; no change, justified).** The fallback summaries "Program waiting/done/failed"
+  cannot appear today, because the drain always sets a title. They exist because the match over
+  `NotificationKind` is exhaustive, and they are tested.
+- **201.C15 (scheduled: the orchestrator applies it, since lanes do not edit skills).** The
+  `freminal-bench-table` skill has no row for the program-status watch. Proposed row after the
+  `DrainFixture` row (line 174):
+  `| Program-status attention drain over 4x4 panes (steady, one change) and one pane of 256
+  records (one state change, shifted by an eviction) via the window_bench seam |
+  damage_decision (IDs program_status_watch_steady, program_status_watch_one_change,
+  program_status_watch_flood_256, program_status_watch_flood_evict_256) |
+  bench_damage_decision |`. The badge across panes is covered by the existing `tab_bar` IDs.
+
+Findings from the final whole-branch review (F) of `765bcc82..27ccbff6`, all fixed in this task:
+
+- **201.C16 (F-S1).** The kitty reference, the design decisions and the user page did not say
+  that a transition that would show nothing does not rank or start the window (201.C2). Each
+  now says it.
+- **201.C17 (F-N1).** The comment on `FrameAttention::decide` claimed a focus gain never resets
+  and requests in one frame. A focused but minimised window can do both. The comment now names
+  that case: the reset goes first, so the new request stands.
+- **201.C18 (F-N2).** The badge-only path (every tab, every frame) cloned the leader's snapshot
+  and scanned the winner twice. It now keeps only the winning badge. Both paths share one walk.
+- **201.C19 (F-N3).** The steady bench's first iteration observed all 16 panes. The fixture now
+  primes the watches, and a test checks that.
+- **201.C20 (F-N4).** Half of the evicting flood bench's iterations were front insertions,
+  which the emulator never does. Every iteration is now a forward eviction.
+
+- **201.C21 (orchestrator's callgrind gate; partly fixed, the rest goes to the maintainer).**
+  - **Finding:** `damage_decision/stage_chrome_steady_frame` went from 1,911 to 2,473 Ir
+    (+29%) against `main` `846b31a1`. The fixture is 4 tabs, with 3 panes in the active tab.
+    `TabBarSample::still_shows` compares every tab's badge on every frame.
+  - **Fixed:** the badge walk looked up the active pane (a tree search), then walked the tree.
+    It is now one tree-order walk in which the active pane wins ties. Result: 2,240 Ir (+17%).
+  - **The remainder is the ruled behaviour itself (R201.11):** one snapshot load and an
+    empty-list scan for each pane that is not active, about 120 Ir each, the same per-pane cost
+    as before. Base checked 4 panes and the badge now checks 6. Nothing is allocated.
+  - **To get within 2%,** steady frames would have to stop reading the snapshots of panes that
+    are not active. The program-status drain already loads every pane each frame, earlier in
+    the same frame. The badge could read the records the pane's watch last saw instead of
+    loading again. That ties the badge to the drain having run, so it is a design choice for
+    the maintainer, not a lane fix.
+  - **Ruling (maintainer, 2026-12-23): option (a)**, with the order enforced in code.
+    - `refresh_program_status` runs once per frame and per frameless pass. It does one snapshot
+      load per pane and stores the records in the pane's watch: a pointer comparison, and a
+      clone only when the records changed.
+    - It returns `ProgramStatusLook`, a proof token that cannot be cloned, copied or defaulted,
+      and is never stored. Every badge reader (`sample`, `refill`, `still_shows`, the tab bar,
+      the overflow menu, the tooltip) and the attention drain take it and read the watch's
+      records. Nothing reloads, and there is no fallback.
+    - In `update()` it runs before the menu bar and the first `still_shows`. A publish after
+      it is read on the next frame, which that publish wakes.
+    - The drain's window state became `WindowSight { focus, minimized }`, which keeps it
+      within clippy's argument limit.
+  - **Result (callgrind Ir).** `stage_chrome_steady_frame` times chrome staging only; the
+    refresh is in the `program_status_watch_*` IDs. All IDs but `tab_bar/*` are in the
+    `damage_decision` group.
+
+    | Bench                                  | main `846b31a1` | before | after   |
+    | -------------------------------------- | --------------- | ------ | ------- |
+    | `stage_chrome_steady_frame`            | 1,915           | 2,473  | 1,809   |
+    | `drain_window_commands_steady`         | 649,116         | n/a    | 649,073 |
+    | `program_status_watch_steady`          | n/a             | 2,302  | 2,750   |
+    | `program_status_watch_one_change`      | n/a             | 5,140  | 5,341   |
+    | `program_status_watch_flood_256`       | n/a             | 87,027 | 86,788  |
+    | `program_status_watch_flood_evict_256` | n/a             | 94,900 | 94,979  |
+    | `tab_bar/few_tabs/4`                   | 368,592         | n/a    | 367,376 |
+    | `tab_bar/overflow/40`                  | 701,970         | n/a    | 699,496 |
+    | `tab_bar/long_titles/8`                | 658,850         | n/a    | 658,441 |
+
+    The "before" column for the watch IDs is the one-pass walk (`63f7c44b`). Chrome staging is
+    5.5% below `main`. The watch's steady cost rose by about 28 Ir per pane (16 panes), because
+    it now stores what it loaded. A frame now loads each pane's snapshot once instead of
+    twice.
+
+Findings from CodeRabbit on PR #710 (`4e92d654`):
+
+- **201.C22 (fixed).** `osc-7501.toml` and difference 3 in the kitty reference said that
+  switching to a tab clears a `done` or `error` badge. A switch acknowledges only the tab's
+  active pane, so a split neighbour's record keeps the badge. Both now use the user guide's
+  wording.
+- **201.C23 (fixed).** The focus gain that withdraws the attention request was seen only by
+  the frame, through the chrome baseline `prev_window_focused`. A frameless pass reads focus
+  from live geometry. It could request attention while seeing the window unfocused, without
+  recording the focus loss. Sequence: a focused frame, then the window is minimised while
+  focused (frames withheld), then a frameless request, then the window comes back focused.
+  The frame then saw no focus gain, so on X11 the hint stayed set.
+  - **Fix:** a separate attention-focus tracker on `PerWindowState`, a `WindowFocus` that both
+    passes step. Whichever pass sees the gain first sends the reset; the frameless pass
+    sends it through the host. The chrome baseline is unchanged.
+  - **Test:** a focused frame, then an unfocused frameless request, then a focused frame
+    resets.
+- **201.C24 (declined, with reasons).** The finding asks that `last_fire` start only after
+  delivery is confirmed. No confirmation exists. `PlainSink::show` is fire-and-forget by
+  design (`freminal-notify` `plain_sink.rs`: "a desktop notification is best effort"). The
+  D-Bus service and the macOS/Windows worker deliver on their own threads, and a daemon
+  failure is never reported back.
+  - The only signal available when the notice is routed is which destination the sink
+    resolved to. With a system routing configured, `DesktopNotifier::plain_sink` starts the
+    service on demand (`resolve_plain_sink`), so a routed notice always reaches it. `Nowhere`
+    is returned only when the configuration routes nothing to the system, or the handle cell
+    is momentarily busy. Every later failure happens inside the daemon, and nothing reports it
+    back.
+  - What 201.C2 settled: "shown" means the notice is routed somewhere by the configuration
+    (`enabled`, routing not `"disabled"`) or raises the hint. A toast leg is always
+    delivered. The finding's "backend recovers three seconds later" has no observable
+    counterpart in freminal.
+  - Tracking real delivery would need a reply channel from the daemon through
+    `freminal-notify`, a new production API. That was not started without approval. The
+    notification registry the click and withdrawal work needs (`FUTURE_PLANS.md` B.48)
+    would provide such a channel, and could revisit this then.
+
+- **201.C25 (fixed; how to prevent it is the orchestrator's call).** PR #710's macOS Nix
+  package build failed. `window_bench` (a `pub` bench seam, compiled in every lib build)
+  passed `PlainSink::nowhere` to the program-status drain. `nowhere` exists outside
+  `freminal-notify`'s `test-utils` only on Linux and the BSDs, so the release lib did not
+  build on macOS or Windows.
+  - **Fix (option a, the caller supplies the sink):**
+    - The program-status fixtures (`DrainFixture::new`, `ProgramStatusFloodFixture::new` and
+      `::evicting`) take a `SystemSinkFactory` (`fn() -> PlainSink`). The drain only calls it
+      when a notice is routed, which no fixture configuration does.
+    - The bench binary and the lib tests are built with the dev-dependency features, so they
+      pass `PlainSink::nowhere`.
+    - The bench IDs stay on every platform, and `freminal-notify` gains no production API.
+    - Option (b), gating the seam, would have dropped the IDs on macOS and Windows. Option (c),
+      widening `nowhere`, would have added a production null sink to `freminal-notify` on
+      platforms whose design always has a destination.
+  - **Audit:** in the whole workspace, only `PlainSink::nowhere` and its `Route::Nowhere` are
+    behind a gate that combines `test-utils` with a platform condition. A lib-only check for
+    `x86_64-pc-windows-gnu` (no dev-dependency features) reproduced the `E0599` and passes
+    after the fix. That gate excludes macOS and Windows alike, so it covers macOS for this
+    class.
+  - **Why nothing local caught it:**
+    - `check-windows` runs clippy with `--all-targets`, which turns on the dev-dependency
+      features (`test-utils`) for the lib.
+    - `check-macos` excludes `freminal` and `freminal-notify`, because `mac-notification-sys`
+      needs the Apple SDK.
+    - The Windows CI job builds tests.
+  - **Prevention (proposed):**
+    - Add a lib-only pass to `cargo xtask check-windows`: `check -p freminal --lib
+      --target x86_64-pc-windows-gnu`, without `--all-targets`, so dev-dependency features stay
+      off. That is the only local check that builds `freminal`'s lib the way a release package
+      does off Linux.
+    - Add a line to the `freminal-windows-crosscheck` skill saying that the lib-only pass
+      catches test-only items reached from non-test lib code, which `--all-targets` hides.
+    - That is an xtask change and a skill change, both outside this task. Scheduled to
+      Task 228 (stub below), confirmed by the orchestrator.
+    - Its clippy form (`-D warnings`) would at first fail on 201.C26.
+- **201.C26 (pre-existing; scheduled to Task 228 with 201.C25's check).** The same lib-only
+  Windows build warns that `UNKNOWN_SIZE_BLOCK_SIZE` and `default_block_size` in
+  `freminal-terminal-emulator/src/terminal_handler/file_transfer/rsync.rs` are never used.
+  - Something gates their only callers off on Windows (or reaches them only through
+    `test-utils`).
+  - It is harmless in a package build, where warnings are not errors, but a `-D warnings`
+    lib-only check would fail.
+  - Fix it together with that check: give the items the same gate as their callers, or find
+    out why Windows has no caller.
+
+**Fuzzing decision (confirmed at 201.4).** No parser, emulator or snapshot change. The tracker
+is GUI-only and reads already-capped snapshot data, and no fuzz target reaches the GUI, so
+there is no target change. The tracker gets exhaustive hermetic unit tests instead.
+
+**Performance.** `Cell`, `Row` and the snapshot are untouched. Benches to run against `main` (the
+orchestrator's callgrind gate): `tab_bar` (`few_tabs/4`, `overflow/40`, `long_titles/8`),
+`damage_decision` (`stage_chrome_steady_frame`, `drain_window_commands_steady`, and the new
+`program_status_watch_steady`).
 
 ---
 
@@ -9948,6 +10424,63 @@ recording toggle still shows recording on, and nothing appears on screen.
 
 **Depends on.** Task 210 (`finish_recordings`, `flush_active_recordings`). Small, and a
 user-visible fix, so it needs a changelog fragment.
+
+Decomposed at activation.
+
+---
+
+## Task 228 — Lib-Only Cross-Platform Check (stub, v0.13.4)
+
+**Goal.** A test-only item reached from non-test library code is caught on the developer's
+machine, before the release package build in CI.
+
+**Evidence (cleanup entries 201.C25, 201.C26).** PR #710's macOS Nix package build failed. The
+`freminal` lib called `PlainSink::nowhere`, which exists outside `freminal-notify`'s
+`test-utils` only on Linux and the BSDs. Nothing local caught it:
+
+- `cargo xtask check-windows` runs clippy with `--all-targets`, which turns on the
+  dev-dependency features (`test-utils`) for the lib.
+- `cargo xtask check-macos` excludes `freminal` and `freminal-notify`, because
+  `mac-notification-sys` needs the Apple SDK.
+- The Windows CI job builds tests.
+
+A lib-only check of `freminal` for `x86_64-pc-windows-gnu` reproduced the error. Today the
+only gate that combines `test-utils` with a platform condition (`PlainSink::nowhere`) excludes
+macOS and Windows alike. So that Windows pass also stands in for macOS, until a gate tells them
+apart.
+
+**Scope.**
+
+1. **A lib-only pass in `check-windows`.**
+   - Add a second pass to `cargo xtask check-windows`: clippy on the workspace's library
+     targets only (`--lib`, not `--all-targets`) for `x86_64-pc-windows-gnu`, through the
+     same cross cargo, with `-D warnings`.
+   - Without test targets in the build, dev-dependency features stay off, as in a release
+     package.
+   - Decide at activation whether it is `--workspace --lib` or `-p freminal --lib` (the
+     package CI builds), and whether a matching pass belongs in CI.
+   - Update `check_windows`'s doc comment and the `agents.md` command table.
+2. **The `rsync.rs` dead items (201.C26).**
+   - That build warns that `UNKNOWN_SIZE_BLOCK_SIZE` and `default_block_size` in
+     `freminal-terminal-emulator/src/terminal_handler/file_transfer/rsync.rs` are never used.
+   - Find why no Windows non-test caller reaches them. Gate them with their callers, or
+     remove them if they are dead everywhere outside tests. No `#[allow(dead_code)]`.
+   - This must land before or with item 1, or the new pass fails at once.
+3. **Skill line, for the maintainer to apply** (lanes do not edit skills). Proposed addition
+   to `freminal-windows-crosscheck`, under what the gate catches:
+
+   > `check-windows` also runs a lib-only pass with dev-dependency features off, the way a
+   > release package builds. It catches non-test library code that reaches an item that
+   > exists only under a crate's `test-utils` feature or under `cfg(test)` on some
+   > platforms, which the `--all-targets` pass hides because test targets turn those
+   > features on. It is also the only local check of `freminal`'s library code with
+   > non-Linux cfgs, since `check-macos` excludes `freminal`.
+
+**Out of scope.** Building `freminal-notify` or `freminal` for macOS from Linux (that needs the
+Apple SDK).
+
+**Depends on.** Task 201 (201.C25 found it). Small; no user-visible change, so no changelog
+fragment.
 
 Decomposed at activation.
 

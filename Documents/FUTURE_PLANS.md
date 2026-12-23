@@ -941,6 +941,45 @@ clue to why a notification failed, which is why this was not changed in Task 241
 
 ---
 
+### B.48 — Program-Status Notifications: Click to Focus and Withdrawal
+
+**Severity: Low** | **Reference: Task 201 (rulings R201.9, R201.10)**
+
+A program-status notification (OSC 7501 `blocked`, `done` or `error`) is a plain notification:
+freminal keeps no handle to it. So clicking the desktop notification or the toast does nothing,
+and a notification stays up after its record has cleared or the user has looked at the pane.
+Only OSC 99 notifications are tracked today (the OSC 99 registry, with activation on the
+Linux/BSD D-Bus leg).
+
+**Approach:** track program-status notifications per pane and record `id`, as the OSC 99
+registry does. A click focuses the window, tab and pane. The notification is withdrawn when the
+record leaves the state that raised it, or when the user acknowledges it under R186.3's model,
+on every platform whose backend can close a notification. Toasts gain the same click and
+withdrawal. With more than one window open, "In tab N, pane M" does not say which window, and
+the toast stack is shared by every window. The tracked notification should name the window, and
+its toast should show in it (cleanup entry 201.C11). **Trigger:** a user asking to jump to the
+waiting program, or the next notification task. **Scope:** Medium (the notification backends'
+close and activation paths, a registry in the GUI, tests per backend).
+
+---
+
+### B.49 — Program Text Shown Outside the Grid: Combining Marks and Layout
+
+**Severity: Low** | **Reference: Task 201 (cleanup entry 201.C7)**
+
+Program-status `title` and `msg` text is sanitised before freminal shows it in the tab tooltip
+or a notification: control, format and invisible characters are removed. But a grapheme can
+still carry a long stack of combining marks, which draws over the lines around it. And a
+200-character message can wrap so that its end looks like the notification's own
+`In tab N, pane M` line.
+
+**Approach:** cap combining marks per grapheme in `sanitize_for_display`, for the tooltip and for
+notifications. Ask the maintainer whether the location line should come first in the body,
+since R201.7 ruled it last. **Trigger:** a report of a misleading or garbled program-status
+notification, or B.48. **Scope:** Small (the sanitiser, its tests and the notice body).
+
+---
+
 ### B.56 — Double-Click Word Class
 
 **Severity: Low** | **Reference: Task 221 (cleanup entry 221.C1)**

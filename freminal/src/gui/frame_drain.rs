@@ -55,6 +55,7 @@ use super::osc99::{
     WindowMinimized, ZoomOcclusion,
 };
 use super::panes::{self, PaneId};
+use super::program_status_watch::ProgramStatusAttentionRequest;
 use super::tabs::TabManager;
 use super::viewport_effects::{PendingViewportEffects, ViewportEffect, ViewportFacts};
 use super::window::PerWindowState;
@@ -92,6 +93,112 @@ impl WindowFocus {
     /// The `bool` form expected by `NotificationRouter::route`.
     pub(super) const fn is_focused(self) -> bool {
         matches!(self, Self::Focused)
+    }
+}
+
+/// Whether to withdraw the window's request for the user's attention this
+/// frame.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum AttentionOnFocus {
+    /// The window just gained focus: send the reset request.
+    Clear,
+    /// Focus did not move from unfocused to focused: send nothing.
+    Keep,
+}
+
+impl AttentionOnFocus {
+    /// Decide from the previous and current frame's focus.
+    ///
+    /// winit's `Window::request_user_attention` documents that on X11 a
+    /// request "must be manually cleared"; clearing on every focus gain,
+    /// whatever raised the request, covers it. Clearing is harmless when
+    /// nothing is pending: Windows stops flashing, and macOS and Wayland
+    /// ignore the reset (winit documents it as having no effect there).
+    pub(super) const fn on_focus_change(previous: WindowFocus, current: WindowFocus) -> Self {
+        match (previous, current) {
+            (WindowFocus::Unfocused, WindowFocus::Focused) => Self::Clear,
+            _ => Self::Keep,
+        }
+    }
+}
+
+/// Whether the frame asks the window manager for the user's attention.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum AttentionRequest {
+    /// Ask, at the informational level.
+    Informational,
+    /// Ask for nothing.
+    Nothing,
+}
+
+/// The attention commands one frame sends, in the order it sends them: the
+/// reset first, then the request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct FrameAttention {
+    /// Whether to withdraw the pending request first.
+    pub(super) reset: AttentionOnFocus,
+    /// Whether to raise a new one afterwards.
+    pub(super) request: AttentionRequest,
+}
+
+impl FrameAttention {
+    /// Decide from the focus of the previous and current frame and what the
+    /// program-status drain asked for this frame.
+    ///
+    /// The drain only asks while the window is out of the user's sight
+    /// (unfocused or minimised), and it runs after the focus is known, so a
+    /// focused, restored window gets `NotNeeded`. A window that gains focus
+    /// while still minimised can get both: the reset goes out first and the
+    /// request after it, so the new request stands.
+    pub(super) const fn decide(
+        previous: WindowFocus,
+        current: WindowFocus,
+        program_status: ProgramStatusAttentionRequest,
+    ) -> Self {
+        Self {
+            reset: AttentionOnFocus::on_focus_change(previous, current),
+            request: match program_status {
+                ProgramStatusAttentionRequest::Requested => AttentionRequest::Informational,
+                ProgramStatusAttentionRequest::NotNeeded => AttentionRequest::Nothing,
+            },
+        }
+    }
+}
+
+/// The focus the attention commands of a window last saw.
+///
+/// Both the frame and the frameless pass step it, so a focus change is seen
+/// once, by whichever pass sees it first, and the reset of a gain is not
+/// skipped because the other pass already recorded the loss.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct AttentionFocusTracker {
+    last: WindowFocus,
+}
+
+impl AttentionFocusTracker {
+    /// A tracker that has seen the window unfocused, as before any frame.
+    pub(super) const fn new() -> Self {
+        Self {
+            last: WindowFocus::Unfocused,
+        }
+    }
+
+    /// The focus last recorded.
+    #[cfg(test)]
+    pub(super) const fn last(self) -> WindowFocus {
+        self.last
+    }
+
+    /// Decide the commands for `current` against the recorded focus, then
+    /// record `current`.
+    pub(super) const fn step(
+        &mut self,
+        current: WindowFocus,
+        program_status: ProgramStatusAttentionRequest,
+    ) -> FrameAttention {
+        let attention = FrameAttention::decide(self.last, current, program_status);
+        self.last = current;
+        attention
     }
 }
 
@@ -400,7 +507,7 @@ pub(super) struct WindowManipulationEvents {
 /// Pure: every input is already resolved by the caller. `tab_active_pane` is
 /// the tab's *own* active pane (not the window's), and a zoomed pane other
 /// than `pane_id` occludes it.
-fn osc99_pane_state(
+pub(super) fn osc99_pane_state(
     window_focus: WindowFocus,
     window_minimized: WindowMinimized,
     tab_activity: TabActivity,
@@ -745,6 +852,101 @@ mod tests {
     // is covered at the `TabManager` level by `tabs.rs`'s
     // `close_tab_before_active_shifts_left` and
     // `close_tab_at_active_selects_successor`.
+
+    #[test]
+    fn attention_clears_only_when_focus_is_gained() {
+        use super::AttentionOnFocus::{Clear, Keep};
+        use WindowFocus::{Focused, Unfocused};
+        assert_eq!(
+            super::AttentionOnFocus::on_focus_change(Unfocused, Focused),
+            Clear
+        );
+        assert_eq!(
+            super::AttentionOnFocus::on_focus_change(Focused, Focused),
+            Keep
+        );
+        assert_eq!(
+            super::AttentionOnFocus::on_focus_change(Focused, Unfocused),
+            Keep
+        );
+        assert_eq!(
+            super::AttentionOnFocus::on_focus_change(Unfocused, Unfocused),
+            Keep
+        );
+    }
+
+    #[test]
+    fn frame_attention_covers_every_combination() {
+        use super::AttentionOnFocus::{Clear, Keep};
+        use super::AttentionRequest::{Informational, Nothing};
+        use super::ProgramStatusAttentionRequest::{NotNeeded, Requested};
+        use WindowFocus::{Focused, Unfocused};
+
+        let cases = [
+            (Unfocused, Focused, Requested, Clear, Informational),
+            (Unfocused, Focused, NotNeeded, Clear, Nothing),
+            (Focused, Focused, Requested, Keep, Informational),
+            (Focused, Focused, NotNeeded, Keep, Nothing),
+            (Focused, Unfocused, Requested, Keep, Informational),
+            (Focused, Unfocused, NotNeeded, Keep, Nothing),
+            (Unfocused, Unfocused, Requested, Keep, Informational),
+            (Unfocused, Unfocused, NotNeeded, Keep, Nothing),
+        ];
+        for (previous, current, drain, reset, request) in cases {
+            assert_eq!(
+                super::FrameAttention::decide(previous, current, drain),
+                super::FrameAttention { reset, request },
+                "{previous:?} -> {current:?}, drain {drain:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn tracker_withdraws_a_hint_raised_by_a_pass_that_saw_the_loss() {
+        use super::AttentionFocusTracker;
+        use super::AttentionOnFocus::{Clear, Keep};
+        use super::AttentionRequest::{Informational, Nothing};
+        use super::ProgramStatusAttentionRequest::{NotNeeded, Requested};
+        use WindowFocus::{Focused, Unfocused};
+
+        let mut tracker = AttentionFocusTracker::new();
+        // A focused frame, then the window is minimised and a frameless pass
+        // sees it unfocused and asks for attention, then it comes back.
+        tracker.step(Focused, NotNeeded);
+        let away = tracker.step(Unfocused, Requested);
+        assert_eq!((away.reset, away.request), (Keep, Informational));
+        let back = tracker.step(Focused, NotNeeded);
+        assert_eq!((back.reset, back.request), (Clear, Nothing));
+        assert_eq!(tracker.last(), Focused);
+    }
+
+    #[test]
+    fn tracker_steady_focus_never_resets() {
+        use super::AttentionFocusTracker;
+        use super::AttentionOnFocus::Keep;
+        use super::ProgramStatusAttentionRequest::NotNeeded;
+
+        let mut tracker = AttentionFocusTracker::new();
+        tracker.step(WindowFocus::Focused, NotNeeded);
+        for _ in 0..3 {
+            assert_eq!(tracker.step(WindowFocus::Focused, NotNeeded).reset, Keep);
+        }
+    }
+
+    #[test]
+    fn tracker_regain_seen_by_the_first_pass_is_not_repeated() {
+        use super::AttentionFocusTracker;
+        use super::AttentionOnFocus::{Clear, Keep};
+        use super::ProgramStatusAttentionRequest::NotNeeded;
+        use WindowFocus::{Focused, Unfocused};
+
+        let mut tracker = AttentionFocusTracker::new();
+        tracker.step(Unfocused, NotNeeded);
+        // The frameless pass sees the regain and resets there.
+        assert_eq!(tracker.step(Focused, NotNeeded).reset, Clear);
+        // The frame that follows does not reset again.
+        assert_eq!(tracker.step(Focused, NotNeeded).reset, Keep);
+    }
 
     #[test]
     fn window_focus_round_trips_through_bool() {

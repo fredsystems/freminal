@@ -19,6 +19,7 @@ use super::chrome_damage::{
 use super::hover_cursor::HoverAffordance;
 use super::icons::ChromeIcon;
 use super::program_status_badge::ProgramStatusBadge;
+use super::program_status_watch::ProgramStatusLook;
 use super::tab_drag::{CancelledPress, DragPlacement, Slots, TAB_SLIDE_SECONDS, TabDrag, slot_of};
 use super::tab_strip_layout::{
     OVERFLOW_MENU_MAX_WIDTH, TAB_MAX_WIDTH, TAB_MIN_WIDTH, TabStripLayout, layout_tab_strip,
@@ -138,7 +139,7 @@ impl TabLook {
 
 /// Which tab is drawn and in what state, besides the tab itself.
 #[derive(Clone, Copy)]
-struct TabFacts {
+struct TabFacts<'a> {
     /// The tab's index in the whole tab list.
     index: usize,
     /// How many tabs the window has.
@@ -149,6 +150,9 @@ struct TabFacts {
     echo: EchoState,
     /// The badge for its active pane's most urgent program-status record.
     program_status: Option<ProgramStatusBadge>,
+    /// The proof that the records the badge was read from were loaded this
+    /// frame; the badge's tooltip is read from the same records.
+    status_look: &'a ProgramStatusLook,
 }
 
 /// Whether a tab may take the hovered look from the pointer being over it.
@@ -803,7 +807,15 @@ impl super::FreminalGui {
     /// frame, whether the pointer is over a widget that carries a tooltip (a
     /// tab's label or the overflow button), and whether a tab is being
     /// dragged.
-    pub(super) fn show_tab_bar(&self, win: &mut PerWindowState, ui: &mut egui::Ui) -> TabBarOutput {
+    ///
+    /// The program-status badges are read from the records `status_look`
+    /// proves were loaded this frame.
+    pub(super) fn show_tab_bar(
+        &self,
+        win: &mut PerWindowState,
+        ui: &mut egui::Ui,
+        status_look: &ProgramStatusLook,
+    ) -> TabBarOutput {
         // Which tabs are drawn, and how wide. When tabs overflow, the room of
         // the overflow button is taken out of the strip.
         let count = win.tabs.tab_count();
@@ -828,8 +840,10 @@ impl super::FreminalGui {
             .horizontal(|ui| {
                 let row_id = ui.scope_id();
                 let strip = match dragging.as_mut() {
-                    Some(drag) => self.show_dragged_strip(ui, win, row_id, &plan, drag),
-                    None => self.show_natural_strip(ui, win, row_id, &plan, &visible),
+                    Some(drag) => {
+                        self.show_dragged_strip(ui, win, row_id, &plan, drag, status_look)
+                    }
+                    None => self.show_natural_strip(ui, win, row_id, &plan, &visible, status_look),
                 };
                 let StripOutcome {
                     mut action,
@@ -845,7 +859,7 @@ impl super::FreminalGui {
                 let end_scope = egui::UiBuilder::new().scope_id(row_id.with("tab_strip_end"));
                 let end = ui
                     .scope_builder(end_scope, |ui| {
-                        self.show_strip_end(ui, &win.tabs, &plan.layout)
+                        self.show_strip_end(ui, &win.tabs, &plan.layout, status_look)
                     })
                     .inner;
                 popup = popup.either(end.popup);
@@ -943,6 +957,7 @@ impl super::FreminalGui {
         row_id: egui::Id,
         plan: &TabStripPlan,
         visible: &std::ops::Range<usize>,
+        status_look: &ProgramStatusLook,
     ) -> StripOutcome {
         let count = win.tabs.tab_count();
         let active = win.tabs.active_index();
@@ -963,7 +978,7 @@ impl super::FreminalGui {
             let Some(tab) = win.tabs.iter().nth(index) else {
                 continue;
             };
-            let facts = self.tab_facts(tab, index, active, count);
+            let facts = self.tab_facts(tab, index, active, count, status_look);
             let mut edit = TabEditState {
                 renaming,
                 rename_buffer: &mut win.rename_buffer,
@@ -995,6 +1010,7 @@ impl super::FreminalGui {
         row_id: egui::Id,
         plan: &TabStripPlan,
         drag: &mut TabDrag,
+        status_look: &ProgramStatusLook,
     ) -> StripOutcome {
         let count = win.tabs.tab_count();
         let active = win.tabs.active_index();
@@ -1045,7 +1061,7 @@ impl super::FreminalGui {
             let Some(tab) = win.tabs.iter().nth(index) else {
                 continue;
             };
-            let facts = self.tab_facts(tab, index, active, count);
+            let facts = self.tab_facts(tab, index, active, count, status_look);
             let mut edit = TabEditState {
                 renaming,
                 rename_buffer: &mut win.rename_buffer,
@@ -1069,7 +1085,7 @@ impl super::FreminalGui {
         ui: &mut egui::Ui,
         row_id: egui::Id,
         tab: &Tab,
-        facts: TabFacts,
+        facts: TabFacts<'_>,
         edit: &mut TabEditState<'_>,
         style: &TabLabelStyle<'_>,
         place: Option<egui::Rect>,
@@ -1163,7 +1179,14 @@ impl super::FreminalGui {
 
     /// The state tab `index` of `count` is drawn in, `active` being the
     /// window's active tab.
-    fn tab_facts(&self, tab: &Tab, index: usize, active: usize, count: usize) -> TabFacts {
+    fn tab_facts<'a>(
+        &self,
+        tab: &Tab,
+        index: usize,
+        active: usize,
+        count: usize,
+        status_look: &'a ProgramStatusLook,
+    ) -> TabFacts<'a> {
         let activity = if index == active {
             TabActivity::Active
         } else {
@@ -1175,7 +1198,8 @@ impl super::FreminalGui {
             count,
             activity,
             echo: TabBarSample::lock_of(tab, indicator),
-            program_status: TabBarSample::program_status_of(tab),
+            program_status: TabBarSample::program_status_of(tab, status_look),
+            status_look,
         }
     }
 
@@ -1337,6 +1361,7 @@ impl super::FreminalGui {
         ui: &mut egui::Ui,
         tabs: &TabManager,
         layout: &TabStripLayout,
+        status_look: &ProgramStatusLook,
     ) -> TabBarOutput {
         let mut output = TabBarOutput {
             action: TabBarAction::None,
@@ -1347,7 +1372,7 @@ impl super::FreminalGui {
 
         Self::tab_separator(ui);
         if layout.has_overflow() {
-            output = self.show_overflow_menu(ui, tabs);
+            output = self.show_overflow_menu(ui, tabs, status_look);
             Self::tab_separator(ui);
         }
 
@@ -1366,7 +1391,12 @@ impl super::FreminalGui {
     /// active one and so a shown one. The button is a menu button, so it
     /// shows the chrome's pointing hand like the other buttons. The button
     /// carries a tooltip, so hovering it reports one that may show.
-    fn show_overflow_menu(&self, ui: &mut egui::Ui, tabs: &TabManager) -> TabBarOutput {
+    fn show_overflow_menu(
+        &self,
+        ui: &mut egui::Ui,
+        tabs: &TabManager,
+        status_look: &ProgramStatusLook,
+    ) -> TabBarOutput {
         // Where the button was drawn last frame: the menu opens on the frame
         // of the click, when the button is already on screen, and its entries
         // are sized to the room the button leaves above or below it.
@@ -1379,6 +1409,7 @@ impl super::FreminalGui {
                 button,
                 self.config.tab_title.policy,
                 &self.config.tab_title.separator,
+                status_look,
             )
         });
         ui.data_mut(|data| data.insert_temp(button_id, menu.response.rect));
@@ -1429,8 +1460,9 @@ impl super::FreminalGui {
         button: Option<egui::Rect>,
         policy: TabTitlePolicy,
         separator: &str,
+        status_look: &ProgramStatusLook,
     ) -> (TabBarAction, TabBarTooltip) {
-        let natural = Self::overflow_entry_widths(ui, tabs, policy, separator);
+        let natural = Self::overflow_entry_widths(ui, tabs, policy, separator, status_look);
         let widest = natural.iter().copied().fold(0.0, f32::max);
         // What the menu's frame takes of the screen beside its entries.
         let stroke = ui.visuals().window_stroke.width;
@@ -1459,7 +1491,7 @@ impl super::FreminalGui {
             .max_height(max_height)
             .auto_shrink([false, true])
             .show(ui, |ui| {
-                Self::show_overflow_entry_list(ui, tabs, &natural, policy, separator)
+                Self::show_overflow_entry_list(ui, tabs, &natural, policy, separator, status_look)
             })
             .inner
     }
@@ -1545,12 +1577,16 @@ impl super::FreminalGui {
     /// Show `tab`'s program-status tooltip over `badge`, when the tab has a
     /// badge. The text is program supplied: it is built (and sanitised) only
     /// when the tooltip is shown, and drawn as plain text, never as markup.
-    fn attach_program_status_tooltip(tab: &Tab, badge: Option<egui::Response>) {
+    fn attach_program_status_tooltip(
+        tab: &Tab,
+        badge: Option<egui::Response>,
+        status_look: &ProgramStatusLook,
+    ) {
         let Some(badge) = badge else {
             return;
         };
         badge.on_hover_ui(|ui| {
-            if let Some(text) = TabBarSample::program_status_tooltip(tab) {
+            if let Some(text) = TabBarSample::program_status_tooltip(tab, status_look) {
                 ui.label(egui::RichText::new(text));
             }
         });
@@ -1585,6 +1621,7 @@ impl super::FreminalGui {
         tabs: &TabManager,
         policy: TabTitlePolicy,
         separator: &str,
+        status_look: &ProgramStatusLook,
     ) -> Vec<f32> {
         let active = tabs.active_index();
         // The probe has room for an entry twice the menu's maximum, so that an
@@ -1614,7 +1651,7 @@ impl super::FreminalGui {
                 let mut atoms = Self::overflow_entry_atoms(
                     &probe,
                     TabBellDot::of(tab, activity),
-                    TabBarSample::program_status_of(tab),
+                    TabBarSample::program_status_of(tab, status_look),
                     egui::Atom::from(label.as_ref()),
                 );
                 atoms.push_right(egui::Atom::grow());
@@ -1633,6 +1670,7 @@ impl super::FreminalGui {
         natural: &[f32],
         policy: TabTitlePolicy,
         separator: &str,
+        status_look: &ProgramStatusLook,
     ) -> (TabBarAction, TabBarTooltip) {
         let mut action = TabBarAction::None;
         let mut tooltip = TabBarTooltip::Idle;
@@ -1649,7 +1687,7 @@ impl super::FreminalGui {
             let mut atoms = Self::overflow_entry_atoms(
                 ui,
                 TabBellDot::of(tab, activity),
-                TabBarSample::program_status_of(tab),
+                TabBarSample::program_status_of(tab, status_look),
                 egui::AtomExt::atom_shrink(label.as_ref(), true),
             );
             atoms.push_right(egui::Atom::grow());
@@ -1957,7 +1995,7 @@ impl super::FreminalGui {
     fn show_single_tab(
         ui: &mut egui::Ui,
         tab: &Tab,
-        facts: TabFacts,
+        facts: TabFacts<'_>,
         edit: &mut TabEditState<'_>,
         style: &TabLabelStyle<'_>,
     ) -> (TabInteraction, egui::Rect) {
@@ -1967,6 +2005,7 @@ impl super::FreminalGui {
             activity,
             echo,
             program_status,
+            status_look,
         } = facts;
         let is_active = activity == TabActivity::Active;
         let is_renaming = edit.renaming == Some(tab.id);
@@ -2082,7 +2121,7 @@ impl super::FreminalGui {
                             }
                         }
                         if !dragged {
-                            Self::attach_program_status_tooltip(tab, badge_response);
+                            Self::attach_program_status_tooltip(tab, badge_response, status_look);
                             // The full name, for both title kinds, whether or not
                             // the label was cut.
                             response.on_hover_text(label);
@@ -2485,9 +2524,12 @@ mod tests {
         };
         let mut frame = None;
         let mut band = egui::Rangef::EVERYTHING;
+        // Every frame of the real window loads the records before the bar is
+        // drawn.
+        let status_look = crate::gui::program_status_watch::refresh_program_status(&mut win.tabs);
         let output = ctx.run_ui(raw_input, |ui| {
             let mut draw = |ui: &mut egui::Ui| {
-                let output = gui.show_tab_bar(win, ui);
+                let output = gui.show_tab_bar(win, ui, &status_look);
                 band = ui.min_rect().y_range();
                 frame = Some(BarFrame {
                     action: output.action,
@@ -3933,7 +3975,7 @@ mod tests {
     #[test]
     fn every_entry_fills_the_menu_and_the_menu_is_as_wide_as_its_widest_name() {
         let screen = egui::vec2(NARROW, SCREEN_HEIGHT);
-        let (gui, win, _ctx, open) = open_menu_with_title(MEDIUM_TITLE, screen);
+        let (gui, mut win, _ctx, open) = open_menu_with_title(MEDIUM_TITLE, screen);
         let entries = entry_rects(&open);
         assert_eq!(entries.len(), 10, "one entry per tab");
         let first = entries[0];
@@ -3952,12 +3994,14 @@ mod tests {
         let measure = egui::Context::default();
         measure.global_style_mut(egui::containers::menu::menu_style);
         let mut widest = 0.0_f32;
+        let status_look = crate::gui::program_status_watch::refresh_program_status(&mut win.tabs);
         let output = measure.run_ui(egui::RawInput::default(), |ui| {
             let widths = FreminalGui::overflow_entry_widths(
                 ui,
                 &win.tabs,
                 gui.config.tab_title.policy,
                 &gui.config.tab_title.separator,
+                &status_look,
             );
             widest = widths.into_iter().fold(0.0, f32::max);
         });

@@ -79,6 +79,7 @@ pub mod paste_guard;
 mod platform;
 mod pointer_motion;
 mod program_status_badge;
+mod program_status_watch;
 mod published_frame_state;
 pub mod recording;
 mod rendering;

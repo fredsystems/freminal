@@ -106,7 +106,7 @@ re-decomposed at activation.
 | 206 | Spawn Error Details                         | v0.13.3   | S     | Complete    | 198                                |
 | 199 | Wakeable PTY Reader                         | v0.13.4   | M     | Complete    | 197                                |
 | 200 | SGR Decoration Completion                   | v0.13.4   | L     | Stub        | 104, 140                           |
-| 201 | Program-Status Attention                    | v0.13.4   | M     | Stub        | 76, 186                            |
+| 201 | Program-Status Attention                    | v0.13.4   | M     | In progress | 76, 186                            |
 | 202 | Kitty File Transmission Consent             | v0.13.4   | M     | Complete    | 133, 146, 148, 187                 |
 | 203 | Triple-Click Line Selection on Wide Words   | v0.13.4   | S     | Complete    | 104                                |
 | 207 | Wide-Glyph Integrity Across Buffer Ops      | v0.13.4   | L     | Complete    | 104, 195                           |
@@ -123,10 +123,11 @@ re-decomposed at activation.
 | 218 | Shell Tests Isolated From the Host's /etc   | v0.13.4   | S     | Complete    | 145; Lane F, after 217             |
 | 219 | Bash Reads the System Startup Files         | v0.13.4   | M     | Stub        | 218; Lane E, after 181             |
 | 220 | Line-Size Controls With L/R Margins         | v0.13.4   | M     | Stub        | 194; Lane A after 193              |
-| 221 | Triple-Click Selects the Logical Line       | v0.13.4   | M     | In progress | 203; Lane D, after 203             |
+| 221 | Triple-Click Selects the Logical Line       | v0.13.4   | M     | Complete    | 203; Lane D, after 203             |
 | 241 | Clipboard Fuzz Oracle False Positive        | v0.13.4   | S     | Complete    | 195; Lane F                        |
 | 225 | Transparent Background Colours              | v0.13.4   | M     | Stub        | 144; Lane C, after 144             |
 | 234 | Finish Recordings on Fatal Exits            | v0.13.4   | S     | Stub        | 210                                |
+| 228 | Lib-Only Cross-Platform Check               | v0.13.4   | S     | Stub        | 201 (201.C25, 201.C26)             |
 | 242 | Typos Gate Clean on main                    | v0.13.4   | S     | Complete    | None; Lane F                       |
 
 **Numbering.** Task numbers here are **allocation order, not execution order**, following the
