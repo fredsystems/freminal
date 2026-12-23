@@ -1030,7 +1030,7 @@ marker `freminal=1;fid=<pid>-<counter>` and dropped everything else. It was
 replaced because it used two options no other tool knows and a per-command
 counter the shells had to maintain, while the proposal already provides an
 identifier. A counter is not needed: a `D` closes the innermost open block
-with its `aid` (below), so one identifier per shell session is enough. The scripts are at `# freminal-shell-integration v6`; their marker
+with its `aid` (below), so one identifier per shell session is enough. The scripts are at `# freminal-shell-integration v7`; their marker
 functions are `__freminal_mark_prompt_start` and the `__FREMINAL_MARK_A` /
 `__FREMINAL_MARK_B` strings. The bash and zsh scripts also strip a prompt wrap
 left by the old form: the load guard returns early on a re-source, so this only
@@ -1216,7 +1216,7 @@ changes.
 ```text
 $FREMINAL_RESOURCES_DIR/shell-integration/    (or user fallback)
 ├── bash/
-│   └── freminal-init.bash       — sourced via $ENV in POSIX bash mode
+│   └── freminal-init.bash       — sourced via $ENV (login) or --rcfile (non-login)
 ├── zsh/
 │   ├── .zshenv                  — read by zsh when $ZDOTDIR points here
 │   └── freminal-integration     — sourced from .zshenv after user's rc
@@ -1229,10 +1229,34 @@ $FREMINAL_RESOURCES_DIR/shell-integration/    (or user fallback)
 The bash, zsh, and fish entries use the shell-specific subdirectory
 structures required by each shell's standard startup-file discovery:
 
-- **bash**'s `$ENV` env var (set when `--posix` is active) points to a
-  single file. Our `freminal-init.bash` first runs `set +o posix` to
-  return to bash mode, then sources `~/.bashrc` (or `~/.bash_profile`
-  for login shells), then installs our hooks.
+- **bash** has two launch kinds. The rule is that integration on starts the
+  same kind of shell, reading the same startup files, as integration off:
+  the Unix default program is started by `portable_pty` as a login shell,
+  an explicit shell as a non-login one.
+  - **Login** (Unix default program): `[shell, "--posix", "--login"]` with
+    `ENV` pointing at `freminal-init.bash`. An interactive bash in POSIX mode
+    reads only `$ENV` and none of its own startup files, so the script is the
+    only way in. It runs `set +o posix`, restores the user's `ENV`, then reads
+    the login files itself: `/etc/profile`, then the first of
+    `~/.bash_profile`, `~/.bash_login` and `~/.profile` that exists.
+  - **Non-login** (an explicit shell, and any bash on Windows): the script is
+    passed as `--rcfile` and `ENV` is left alone. Bash reads its compiled-in
+    system bashrc itself before the rcfile; that path differs per distribution
+    and cannot be discovered from outside, which is why the script does not
+    try to read it. The script reads `~/.bashrc`.
+  - **`ENV` restore.** Left exported, `ENV` would make every interactive `sh`
+    or `bash --posix` in the session run the integration again and would lose
+    the user's own value. The user's value travels in `__FREMINAL_BASH_ENV`
+    (set, possibly empty, when the user had one) and
+    `__FREMINAL_BASH_RESTORE_ENV=1` asks the script to put it back; neither
+    sentinel is left in the environment. The spawn code re-asserts them after
+    the per-pane environment is applied, so a pane `env` naming `ENV` or
+    `TERM_PROGRAM` cannot stop the startup files from loading.
+  - **Order and errors.** The startup files are read before the `TERM_PROGRAM`
+    guard, because they are the shell's own startup rather than part of the
+    integration. Their errors and prompts are not silenced: after
+    `set +o posix` a failing `.` does not abort the script, so the hook
+    install is not at risk.
 - **zsh** treats `$ZDOTDIR` as a directory and looks for `.zshenv`,
   `.zshrc`, etc. inside it. Our `.zshenv` (written independently; the
   same restore-then-chain sequence Ghostty and kitty use) restores the
@@ -1468,7 +1492,8 @@ re-prompted. The dialog shows the pane title, because `CommandBlock` carries no 
   Exit. A failed sub-pane with other shells alive is only a toast plus a skipped pane.
 - **Bash injection must keep the shell as `args[0]`.** On a default-program builder the first pushed
   argument becomes the executable, so `cmd.arg("--posix")` made bash unspawnable. Use
-  `replace_default_prog([shell, "--posix"])`.
+  `replace_default_prog([shell, "--posix", "--login"])` (a non-login bash is `--rcfile <script>`
+  instead).
 - **Reader shutdown is classified, not silenced.** The PTY consumer thread exits first when the GUI
   drops the input channel, so the reader may legitimately fail one last send. A flag set by the consumer
   before it exits distinguishes expected teardown (`debug`) from a receiver that vanished early

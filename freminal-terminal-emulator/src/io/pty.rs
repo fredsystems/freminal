@@ -909,7 +909,7 @@ fn detect_shell(program: &str) -> Option<Shell> {
 /// `shell_program` is the resolved shell executable path (from `--shell`,
 /// a layout override, or `$SHELL`).  It is required so that shells which
 /// need extra spawn-time arguments (currently only bash, which needs
-/// `--posix`) can be promoted from a *default-prog* builder to an explicit
+/// `--posix --login` or `--rcfile`) can be promoted from a *default-prog* builder to an explicit
 /// `[shell, args...]` builder.
 ///
 /// # The default-prog / explicit-arg trap

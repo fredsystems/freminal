@@ -5429,6 +5429,10 @@ after verification, no commit.
 - **219.3** — 218.C1 fixed: the DEBUG trap returns inside a shell function (`FUNCNAME[1]` set,
   not `main`); three marker tests (`set -T`, `extdebug`, a user function call) each failing
   without the guard; shared test helpers moved to `test_shells.rs`.
+- **219.4** — `docs/shell-integration.md` (both launches, the login-shell `~/.bashrc` point and
+  its fix, the hidden-errors item replaced), `shell-integration/README.md`,
+  `DESIGN_DECISIONS.md`, fragments `bash-startup-files.toml` (changed, with migration) and
+  `bash-markers-functrace.toml` (fixed).
 
 #### 219 — Cleanup entries
 

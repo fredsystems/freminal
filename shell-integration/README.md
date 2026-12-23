@@ -8,7 +8,8 @@ directory, so Freminal can show command blocks and gutters and send
 notifications. Freminal loads them for you, so you normally never source them
 yourself.
 
-The scripts are overwritten at every Freminal launch, so do not edit them.
+The scripts are overwritten at every Freminal launch, so do not edit them. Bash
+reads the same startup files it reads without shell integration.
 
 ## Markers
 
