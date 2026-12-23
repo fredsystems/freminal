@@ -99,7 +99,7 @@ re-decomposed at activation.
 | 193 | Cluster and Block-Text Table Reclamation    | v0.13.4   | L     | Stub        | 104                                |
 | 194 | Pending-Wrap Cursor State                   | v0.13.4   | M     | Complete    | 104                                |
 | 195 | v0.13.3 Fuzz Coverage                       | v0.13.3   | L     | Complete    | 102, 104, 146                      |
-| 196 | OSC Parser Bulk Terminator Scan             | v0.13.4   | M     | In progress | 102                                |
+| 196 | OSC Parser Bulk Terminator Scan             | v0.13.4   | M     | Complete    | 102                                |
 | 197 | Pane Close Submits Typed Input              | v0.13.3   | S     | Complete    | None                               |
 | 198 | Abandoned Deps & Vendored-Crate Hygiene     | v0.13.3   | M     | Complete    | None                               |
 | 205 | Text Sizing Review Follow-Ups               | v0.13.3   | S     | Complete    | 104                                |
@@ -119,7 +119,7 @@ re-decomposed at activation.
 | 214 | OS Dark-Mode Preference as an Enum          | v0.13.4   | S     | Stub        | 52, 183                            |
 | 215 | Keep a Scrolled-Back View Through Output    | v0.13.4   | M     | Stub        | 159, 177; R215.1 ruled             |
 | 216 | Website: Hide a Stale Nightly               | v0.13.4   | S     | Complete    | 19; Lane F, after 208–210          |
-| 217 | Nightly Fuzz Keeps Crash Details            | v0.13.4   | S     | Stub        | 165, 195; Lane F, first            |
+| 217 | Nightly Fuzz Keeps Crash Details            | v0.13.4   | S     | In progress | 165, 195; Lane F, first            |
 | 218 | Shell Tests Isolated From the Host's /etc   | v0.13.4   | S     | Complete    | 145; Lane F, after 217             |
 | 219 | Bash Reads the System Startup Files         | v0.13.4   | M     | Stub        | 218; Lane E, after 181             |
 | 220 | Line-Size Controls With L/R Margins         | v0.13.4   | M     | Stub        | 194; Lane A after 193              |

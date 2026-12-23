@@ -302,7 +302,7 @@ into v0.14.0–v0.16.0 and v0.20.0) and remaining Category C housekeeping (Task 
 | 193 | Cluster and Block-Text Table Reclamation    | `PLAN_VERSION_130_4.md` (Task 193)            | Stub        | Task 104                      |
 | 194 | Pending-Wrap Cursor State                   | `PLAN_VERSION_130_4.md` (Task 194)            | Complete    | Task 104                      |
 | 195 | v0.13.3 Fuzz Coverage                       | See `DESIGN_DECISIONS.md`                     | Complete    | Tasks 102, 104, 146           |
-| 196 | OSC Parser Bulk Terminator Scan             | `PLAN_VERSION_130_4.md` (Task 196)            | In progress | Task 102                      |
+| 196 | OSC Parser Bulk Terminator Scan             | `PLAN_VERSION_130_4.md` (Task 196)            | Complete    | Task 102                      |
 | 197 | Pane Close Submits Typed Input              | See `DESIGN_DECISIONS.md`                     | Complete    | None                          |
 | 198 | Abandoned Deps & Vendored-Crate Hygiene     | See `DESIGN_DECISIONS.md`                     | Complete    | None                          |
 | 199 | Wakeable PTY Reader                         | `PLAN_VERSION_130_4.md` (Task 199)            | Complete    | Task 197                      |
@@ -320,7 +320,7 @@ into v0.14.0–v0.16.0 and v0.20.0) and remaining Category C housekeeping (Task 
 | 214 | OS Dark-Mode Preference as an Enum          | `PLAN_VERSION_130_4.md` (Task 214)            | Stub        | Tasks 52, 183                 |
 | 215 | Keep a Scrolled-Back View Through Output    | `PLAN_VERSION_130_4.md` (Task 215)            | Stub        | Tasks 159, 177                |
 | 216 | Website: Hide a Stale Nightly               | `PLAN_VERSION_130_4.md` (Task 216)            | Complete    | Task 19                       |
-| 217 | Nightly Fuzz Keeps Crash Details            | `PLAN_VERSION_130_4.md` (Task 217)            | Stub        | Tasks 165, 195                |
+| 217 | Nightly Fuzz Keeps Crash Details            | `PLAN_VERSION_130_4.md` (Task 217)            | In progress | Tasks 165, 195                |
 | 218 | Shell Tests Isolated From the Host's /etc   | `PLAN_VERSION_130_4.md` (Task 218)            | Complete    | Task 145                      |
 | 219 | Bash Reads the System Startup Files         | `PLAN_VERSION_130_4.md` (Task 219)            | Stub        | Tasks 181, 218                |
 | 220 | Line-Size Controls With L/R Margins         | `PLAN_VERSION_130_4.md` (Task 220)            | Stub        | Task 194                      |
@@ -1018,7 +1018,8 @@ Update this section as tasks complete:
 | 194  | 2026-12-22 | 2026-12-22 | 194.1-194.13, C1-C7 (C5 to 220); 213 merged in; merged via PR #696 (`682b6996`)                           |
 | 203  | 2026-12-22 | 2026-12-22 | 203.2-203.9, C1-C4; R203.1-R203.4 ruled (Task 221 stubbed); merged via PR #697 (`42a40761`)               |
 | 181  | 2026-12-22 | 2026-12-23 | R181.1-R181.9; 181.1-181.3, 181.5-181.6, C1-C3 (181.4 withdrawn, R181.8); merged via PR #698 (`ee713f8f`) |
-| 196  | 2026-12-22 |            | 196.1-196.8, R196.1-R196.6, C1-C3 (C1 to B.41, C2 to 217, C3 to B.42); PR pending                         |
+| 196  | 2026-12-22 | 2026-12-23 | 196.1-196.8, R196.1-R196.6, C1-C3 (C1 to B.41, C2 in 217, C3 to B.42); merged via PR #699 (`1b878f00`)    |
+| 217  | 2026-12-22 |            | 217.1-217.6, R217.1-R217.2, C1-C7 (C1 fixed as C7); 196.C2 fixed in 217.6; PR pending                     |
 
 ---
 
