@@ -16,9 +16,9 @@ The stack is shared by the main and alternate screens of a pane and is cleared
 by a full reset (RIS); a soft reset (DECSTR) keeps it.
 '''
 internal_notes = '''
-Parsed to `AnsiOscType::PushColors` (`ansi_components/osc.rs`, allowlisted as a
-structural OSC in `ansi_components/tracer.rs` because it has no body) and
-handled by `TerminalHandler::push_colors` in `terminal_handler/color_stack.rs`,
+Parsed to `AnsiOscType::PushColors` (`ansi_components/osc.rs`). It is not listed in
+`is_structural_osc_number`, so the parser trace redacts it like any OSC whose
+text after the number is whatever the sender wrote. It is handled by `TerminalHandler::push_colors` in `terminal_handler/color_stack.rs`,
 on the same `ColorStack` as `CSI # P`. The stack lives beside `ColorState`;
 `reset.rs` clears it on a hard reset and keeps it on a soft one. kitty drops the
 oldest entry on a full stack, freminal ignores the push (as xterm does).

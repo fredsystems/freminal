@@ -30,6 +30,11 @@ Known divergence from xterm's code: `xtermPushColors` sets the stack pointer to
 the slot number on an indexed push (`s->used = value`). freminal follows
 xterm's documentation ("without pushing") and leaves the pointer alone, which
 `XTREPORTCOLORS` reports.
+Explicit `CSI 0 # P` is treated as a parameterless push, as ctlseqs says ("since
+the default 0 will push"). xterm's code differs: it passes the literal 0 through
+`GetParam` and stores at `used` then sets `s->used = value`, so the pointer goes
+to 0 and `last` is unchanged. After `CSI 0 # P` then `CSI # R`, freminal replies
+`?1;1#Q` where xterm replies `?0;0#Q`.
 '''
 
 [[reference]]

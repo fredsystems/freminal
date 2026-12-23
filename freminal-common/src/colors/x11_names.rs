@@ -21,8 +21,8 @@
 //! # Normalisation
 //!
 //! The table was transcribed by script from `rgb.txt` (782 entries, all
-//! retained) and then gained `debianred`, which kitty's colour-name table
-//! defines and `rgb.txt` does not (783 entries). Every name is
+//! retained) and then gained `debianred`, which the colour-stack specification's
+//! name table defines and `rgb.txt` does not (783 entries). Every name is
 //! ASCII-lowercased and the table is sorted by key
 //! in byte order so [`lookup_x11_name`] can binary-search it. Spaces inside
 //! names are significant: `dark slate gray` and `darkslategray` are distinct

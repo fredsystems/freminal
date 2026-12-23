@@ -97,7 +97,7 @@
 //! Every reply whose body starts with `21;` (kitty colour control, OSC 21; 7-
 //! or 8-bit framing) also passes `freminal_fuzz::color_control::
 //! check_color_control_reply`: printable ASCII only, and every field after
-//! `21` is `key=value` with a slot name, a plain decimal palette index or
+//! `21` is `key=value` with a slot name, a decimal palette index (leading zeros allowed) or
 //! `unknown` as the key, and an empty value, an `rgb:rr/gg/bb` colour or
 //! (for `unknown`) a non-empty unpadded base64 string as the value, and the
 //! body is no longer than any sequence within the OSC 21 cap can draw. Every

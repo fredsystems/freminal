@@ -3980,6 +3980,10 @@ screens keeps its saved colors), ten entries deep.
    on both (`s->used = value` in `xtermPushColors`, `s->used = actual` in
    `xtermPopColors`), so `XTREPORTCOLORS` after an indexed operation reports a different
    `used` than xterm would.
+3. **An explicit `CSI 0 # P` is a parameterless push.** ctlseqs says "since the default 0
+   will push", and freminal follows it. xterm's code passes the literal 0 through and stores
+   at `used` then sets `s->used = value`, so the pointer goes to 0 with `last` unchanged:
+   after `CSI 0 # P` then `CSI # R`, freminal replies `?1;1#Q` and xterm `?0;0#Q`.
 
 Where freminal and xterm agree: `XTREPORTCOLORS` answers `CSI ? used ; last # Q` with the
 same `used` and `last` for pushes and pops without a slot; each parameter of a push or

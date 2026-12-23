@@ -13,14 +13,14 @@
 //!
 //! Input layout (inputs shorter than five bytes are ignored):
 //!
-//! - byte 0 picks the introducer, modulo `KINDS.len()`: APC (kitty graphics
-//!   and other), OSC 2 (title), OSC 52 (clipboard), OSC 66 (text sizing),
-//!   OSC 1337 (iTerm2 file), OSC 5113 (kitty file transfer), OSC 5522 (kitty
-//!   clipboard), OSC 21 (kitty colour control, appended last: a kind byte
-//!   below 13 keeps its index, a larger byte of an older persistent-corpus
-//!   input now maps to a different, still valid, kind because the modulus
-//!   grew from 13 to 14), DCS (sixel, tmux passthrough, other) and CSI
-//!   parameters;
+//! - byte 0 picks the introducer, modulo `KINDS.len()`, in `KINDS` index
+//!   order: APC (kitty graphics, then other), OSC 2 (title), OSC 52
+//!   (clipboard), OSC 1337 (iTerm2 file), DCS (sixel, tmux passthrough,
+//!   other), CSI parameters, OSC 0 (title), OSC 66 (text sizing), OSC 5113
+//!   (kitty file transfer), OSC 5522 (kitty clipboard) and OSC 21 (kitty
+//!   colour control, appended last: a kind byte below 13 keeps its index, a
+//!   larger byte of an older persistent-corpus input now maps to a different,
+//!   still valid, kind because the modulus grew from 13 to 14);
 //! - byte 1 picks the terminator: none (the string stays open), `ESC \`, BEL
 //!   (an OSC terminator; ST for the other introducers) or CAN (abort);
 //! - bytes 2 and 3 are a little-endian `u16` that sets the body length: below

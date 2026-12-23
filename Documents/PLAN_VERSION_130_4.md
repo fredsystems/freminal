@@ -471,6 +471,10 @@ silent, kitty breaks ties for kitty's sequences and xterm's code for xterm's.
       push, and `misc.c:8437` (`s->used = actual`) on any pop.
     - This is recorded as a known divergence from xterm, both here and in the
       `csi-xtpushcolors` / `csi-xtpopcolors` / `csi-xtreportcolors` entries.
+    - An explicit `CSI 0 # P` is a parameterless push in freminal (ctlseqs: "since the default 0
+      will push"). xterm (`xterm-charproc.c:6145-6152`, `xterm-misc.c:8401-8406`) passes the
+      literal 0 through and sets the pointer to 0, so `CSI 0 # P` then `CSI # R` replies
+      `?1;1#Q` here and `?0;0#Q` in xterm.
     - **Tests:** an indexed push, then a parameterless pop, restores the entry under the existing
       top. The report after an indexed operation shows the same depth.
   - **Changelog:** none; the reply is new in this task.
@@ -544,7 +548,7 @@ fields, shared by `ResolvedColors::resolve` and `ColorState`'s invalidation so a
     - `transparent_background_colorN` is `Unknown` (per Q144.1(b));
     - an unparsable colour drops only that field.
   - `parse_color_spec_with_alpha(&str) -> Result<((u8, u8, u8), Option<f32>), ColorSpecError>`
-    splits at the last `@` and parses the alpha with the `rgbi` float grammar.
+    splits at the first `@` (no colour name contains `@`) and parses the alpha with the `rgbi` float grammar.
 - **Tests:**
   - each key and op;
   - the field cap at 512 and at 513;
@@ -710,7 +714,7 @@ ramp. Bell damage is unchanged.
   - every OSC 21 reply matches the reply grammar (`fuzz/src/color_control.rs`, with unit
     tests);
   - the stack depth stays at or below 10, read through the `test-utils` accessor
-    `color_stack_depth`.
+    `color_stack_depth` (replaced in 144.12 by reply oracles, A3).
 - **Reach:** a unit test runs the `terminal_state` seeds headless and requires OSC 21 replies
   and stack pushes.
 - **Runs:**
@@ -841,6 +845,11 @@ subtask.
     `build_fg_instances_cursor_text` are added.
   - **A9:** the cursor's text-sizing block is looked up only when `cursor_text` is set.
 - **Task-lead review:** 144.C8.
+- **Final branch review:** nothing blocking. Fixed in the closing `docs:` commit:
+  - the OSC 30001 entry's stale trace note;
+  - `DESIGN_DECISIONS.md` (name count, `rgb:`/`rgbi:` rules, opacity moved to Task 225);
+  - the explicit `CSI 0 # P` divergence from xterm, recorded and pinned by a test;
+  - five comment and plan-wording nits.
 
 ### Cleanup entries (Task 144)
 

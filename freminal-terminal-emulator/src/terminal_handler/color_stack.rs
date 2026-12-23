@@ -571,6 +571,17 @@ mod tests {
     }
 
     #[test]
+    fn explicit_csi_0_push_is_a_parameterless_push() {
+        let mut rig = Rig::new();
+        rig.feed(&osc4(1, 5, 5, 5));
+        rig.feed(b"\x1b[0#P");
+        assert_eq!(rig.report(), b"\x1b[?1;1#Q");
+        rig.feed(&osc4(1, 9, 9, 9));
+        rig.feed(POP);
+        assert_eq!(rig.palette(1), (5, 5, 5));
+    }
+
+    #[test]
     fn ris_clears_the_stack() {
         let mut rig = Rig::new();
         rig.feed(&osc4(1, 5, 5, 5));
