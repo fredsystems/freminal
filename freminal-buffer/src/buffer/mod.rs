@@ -1787,10 +1787,10 @@ mod basic_tests {
     #[test]
     fn primary_insert_text_does_not_auto_reset_offset() {
         // scroll_offset is now owned by ViewState; insert_text no longer resets it.
-        // `TerminalEmulator::handle_incoming_data` is what resets the scroll
-        // offset back to the live bottom when new output arrives while the user
-        // is scrolled back; the next snapshot then carries scroll_offset = 0 and
-        // the GUI's ViewState is synced from it.
+        // `TerminalEmulator::handle_incoming_data` is what keeps a scrolled-back
+        // view on the same rows when new output arrives, by recomputing the
+        // offset from the row at the top of the view; the next snapshot carries
+        // the new scroll_offset and the GUI's ViewState is synced from it.
         let mut buf = Buffer::new(10, 5);
 
         // Just verify insert_text doesn't panic and content is written correctly.

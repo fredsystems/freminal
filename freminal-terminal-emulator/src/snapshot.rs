@@ -191,9 +191,11 @@ pub struct TerminalSnapshot {
 
     /// Current scroll offset (rows from the bottom, 0 = live view).
     ///
-    /// The GUI reads this to stay in sync with the PTY thread's view.  When
-    /// the PTY thread auto-scrolls to bottom on new output, this will be 0
-    /// even if the GUI previously sent a non-zero offset.
+    /// The GUI reads this to stay in sync with the PTY thread's view.  New
+    /// output keeps a scrolled-back view on the same rows, so the value grows
+    /// as output arrives. It drops to 0, whatever the GUI last sent, when the
+    /// view returns to the bottom: on the alternate screen, after ED 3, RIS
+    /// or Clear Scrollback, or at the GUI's request.
     pub scroll_offset: usize,
 
     /// Maximum valid scroll offset (total scrollback rows above the visible

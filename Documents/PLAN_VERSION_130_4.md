@@ -4532,7 +4532,16 @@ on R215.9.
   the same logical row through output, through eviction at capacity (the view pins to the oldest
   row), through a width-changing resize followed by output, and through a DECCOLM inside the
   output; that the alternate screen, ED 3, RIS and Clear Scrollback return it to the bottom;
-  that offset 0 still follows the live bottom; and the `extra_flatten_rows` cases.
+  that offset 0 still follows the live bottom; and the `extra_flatten_rows` cases. **Done
+  2026-12-22:** `handle_incoming_data` and `handle_resize_event` share one private pair
+  (`note_scrolled_view_top`, `scroll_offset_below`) around a named `ScrolledViewTop`; the live-bottom
+  path is unchanged (one branch). Fifteen unit tests and three rewritten integration tests
+  (`interface_tests.rs`, `snapshot_build.rs`); nine fail with the old reset (scratch-copy
+  break-check), the alternate-screen, ED 3, RIS and Clear Scrollback tests pin rulings both versions
+  satisfy. Stale comments in `snapshot.rs`, `io/mod.rs`, `buffer/mod.rs` and `frame_dirty.rs`
+  updated. Fuzzing: the `terminal_state` target already feeds output between nonzero
+  `set_requested_scroll_window` calls, so the new path is reached; its snapshot invariants are the
+  oracle.
 - **215.3 — Scroll requests carry the row they ask for (R215.6).** `InputEvent::ScrollOffset`
   (`freminal-terminal-emulator/src/io/mod.rs`) carries a named target (live bottom, or a top
   `RowNumber` with the `ReflowGeneration` it was numbered in) instead of a bare offset;

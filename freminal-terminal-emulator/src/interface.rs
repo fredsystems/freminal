@@ -315,6 +315,17 @@ impl DeferredChangeFlags {
     }
 }
 
+/// The row at the top of a scrolled-back view, named so it can be found again
+/// after a resize or output has moved the live bottom.
+#[derive(Debug, Clone, Copy)]
+struct ScrolledViewTop {
+    /// The row's logical number when it was noted.
+    row: RowNumber,
+    /// The reflow generation `row` was numbered in; reflows after it are
+    /// followed to find where the row's text went.
+    numbered_in: ReflowGeneration,
+}
+
 pub struct TerminalEmulator {
     pub internal: TerminalState,
     /// PTY I/O layer (holds the terminfo `TempDir` and child-exit receiver).
@@ -391,14 +402,15 @@ pub struct TerminalEmulator {
     previous_screen: BufferType,
     /// Scroll offset requested by the GUI (rows from the bottom, 0 = live).
     ///
-    /// Updated when an `InputEvent::ScrollOffset(n)` is received.  Reset to 0
-    /// when new PTY output arrives (auto-scroll to bottom).
+    /// Updated when an `InputEvent::ScrollOffset(n)` is received.
     ///
-    /// A resize translates a nonzero offset instead of keeping it: the offset
-    /// counts rows from the live bottom, which a resize moves, so
-    /// [`TerminalEmulator::handle_resize_event`] notes the row at the top of
-    /// the view before the resize and recomputes the offset from where that
-    /// text lands afterwards.
+    /// A resize or new PTY output translates a nonzero offset instead of
+    /// keeping it: the offset counts rows from the live bottom, which both
+    /// move, so [`TerminalEmulator::handle_resize_event`] and
+    /// [`TerminalEmulator::handle_incoming_data`] note the row at the top of
+    /// the view before and recompute the offset from where that text lands
+    /// afterwards. An offset of 0 follows the live bottom. Output that
+    /// switches to or from the alternate screen returns the view to 0.
     requested_scroll_offset: usize,
     /// Number of extra rows the GUI wants flattened **above** the normal
     /// visible window (command-block fold support).
@@ -407,8 +419,11 @@ pub struct TerminalEmulator {
     /// `InputEvent::ScrollOffset` is received. When the GUI has folds active
     /// in the visible window, it requests extra rows so the renderer can fill
     /// the screen after collapsing folds (keeping the live bottom pinned).
-    /// `0` for the common case (no folds). Reset to 0 on new PTY output along
-    /// with the scroll offset.
+    /// `0` for the common case (no folds). Kept while new PTY output leaves
+    /// the view scrolled back; cleared together with the scroll offset
+    /// whenever the view ends at the live bottom (including on the alternate
+    /// screen), because leaving it stale would extend the flatten window
+    /// above the live bottom against a buffer with no fold there.
     extra_flatten_rows: usize,
     /// The **effective** scroll offset used for the previous snapshot — i.e.
     /// `requested_scroll_offset` after clamping to `max_scroll_offset`, and
@@ -784,25 +799,77 @@ impl TerminalEmulator {
     /// Process a chunk of raw PTY bytes.
     ///
     /// This wraps `TerminalState::handle_incoming_data` for the consumer thread.
-    /// When the user is scrolled back (`requested_scroll_offset > 0`) or a
-    /// command-block fold has extended the flatten window above the live bottom
-    /// (`extra_flatten_rows > 0`), new output auto-scrolls fully to the live bottom.
+    /// A view scrolled back into the primary screen's history stays on the
+    /// same text while output arrives: the offset counts rows from the live
+    /// bottom, which output moves, so the row at the top of the view is noted
+    /// by number first and the offset recomputed from it afterwards. That
+    /// holds through new lines, scrollback eviction (the view pins to the
+    /// oldest retained row) and a reflow the output causes (such as a shell's
+    /// redraw after a resize). A view at the live bottom keeps following it.
+    ///
+    /// The view returns to the live bottom when the output switches to or from
+    /// the alternate screen, or erases the scrollback (the row it showed is
+    /// gone). It also drops any command-block fold extension of the flatten
+    /// window (`extra_flatten_rows`) at that point, or when output arrives at
+    /// the live bottom: a fold extension is measured against a buffer that
+    /// output has changed.
     pub fn handle_incoming_data(&mut self, incoming: &[u8]) {
+        let scrolled_back = self.requested_scroll_offset > 0;
+        let view_top = self.note_scrolled_view_top();
+
         self.internal.handle_incoming_data(incoming);
-        // Auto-scroll to the live bottom on new output, matching standard
-        // terminal behavior.  This must clear BOTH the scroll offset AND the
-        // fold extra-rows request: leaving `extra_flatten_rows` stale keeps the
-        // flattened window extended above the live bottom against a buffer that
-        // no longer has a fold there (stale extra rows).  `reset_scroll_offset`
-        // clears both; the next snapshot then carries scroll_offset = 0 and
-        // window_extra_rows = 0 so the GUI's ViewState is synced automatically.
-        //
-        // Only reset when actually scrolled back or extended, so that ordinary
-        // output at the live bottom (the common case) does not needlessly
-        // invalidate the snapshot cache.
-        if self.requested_scroll_offset > 0 || self.extra_flatten_rows > 0 {
-            self.reset_scroll_offset();
+
+        match view_top {
+            Some(top) => {
+                self.requested_scroll_offset = self.scroll_offset_below(top);
+                if self.requested_scroll_offset == 0 {
+                    self.reset_scroll_offset();
+                }
+            }
+            // Scrolled back with no row to keep (the alternate screen was
+            // showing before the data): back to the live bottom.
+            None if scrolled_back => self.reset_scroll_offset(),
+            // At the live bottom: only touch the state when there is a fold
+            // extension to clear, so ordinary output (the common case) does
+            // not needlessly invalidate the snapshot cache.
+            None => {
+                if self.extra_flatten_rows > 0 {
+                    self.reset_scroll_offset();
+                }
+            }
         }
+    }
+
+    /// The row at the top of the scrolled-back view, to find again after the
+    /// buffer has changed under it. `None` at the live bottom and on the
+    /// alternate screen, where there is nothing to keep.
+    ///
+    /// The reflow generation is recorded with the row so that a reflow in
+    /// between can be followed.
+    fn note_scrolled_view_top(&self) -> Option<ScrolledViewTop> {
+        if self.requested_scroll_offset == 0 {
+            return None;
+        }
+        self.internal
+            .handler
+            .scrolled_view_top_row(self.requested_scroll_offset)
+            .map(|row| ScrolledViewTop {
+                row,
+                numbered_in: self.internal.handler.reflow_log().latest(),
+            })
+    }
+
+    /// The scroll offset that puts the noted row back at the top of the view
+    /// in the buffer as it is now. Also the answer when the screen has become
+    /// the alternate one, which has no scrollback to be scrolled into: the
+    /// view goes to the live bottom.
+    fn scroll_offset_below(&self, top: ScrolledViewTop) -> usize {
+        if self.internal.handler.buffer().is_alternate_screen() {
+            return 0;
+        }
+        self.internal
+            .handler
+            .scroll_offset_for_top_row(top.row, top.numbered_in)
     }
 
     pub const fn win_size(&mut self) -> (usize, usize) {
@@ -877,14 +944,7 @@ impl TerminalEmulator {
         // resize changes the meaning of: note the row at its top now, by
         // number, and find it again once the resize has been applied. A view
         // at the live bottom (and the alternate screen) has nothing to keep.
-        let view_top = if self.requested_scroll_offset > 0 {
-            self.internal
-                .handler
-                .scrolled_view_top_row(self.requested_scroll_offset)
-                .map(|row| (row, self.internal.handler.reflow_log().latest()))
-        } else {
-            None
-        };
+        let view_top = self.note_scrolled_view_top();
 
         self.internal.set_win_size(
             width_chars,
@@ -893,11 +953,8 @@ impl TerminalEmulator {
             u32::value_from(font_pixel_height).unwrap_or(0),
         );
 
-        if let Some((top_row, resized_from)) = view_top {
-            self.requested_scroll_offset = self
-                .internal
-                .handler
-                .scroll_offset_for_top_row(top_row, resized_from);
+        if let Some(top) = view_top {
+            self.requested_scroll_offset = self.scroll_offset_below(top);
         }
 
         // The PTY's TIOCGWINSZ expects the *total* window pixel dimensions
@@ -948,7 +1005,8 @@ impl TerminalEmulator {
     /// Reset the scroll offset to 0 (live bottom) and clear any extra-row
     /// fold request.
     ///
-    /// Called when new PTY data arrives while the user is scrolled back.
+    /// Called when the view must end at the live bottom: output that leaves
+    /// the screen alternate, or a view whose text is gone.
     pub const fn reset_scroll_offset(&mut self) {
         self.requested_scroll_offset = 0;
         self.extra_flatten_rows = 0;
@@ -2107,17 +2165,240 @@ mod tests {
 
     // ── handle_incoming_data ───────────────────────────────────────────────────
 
+    /// The text of the row at the top of the view `emu`'s next snapshot shows,
+    /// with trailing blanks trimmed.
+    fn top_of_view(emu: &mut TerminalEmulator) -> String {
+        let snap = emu.build_snapshot();
+        first_visible_row(&snap.visible_chars)
+            .iter()
+            .map(|c| match c {
+                TChar::Ascii(b) => char::from(*b),
+                TChar::Space => ' ',
+                _ => '?',
+            })
+            .collect::<String>()
+            .trim_end()
+            .to_string()
+    }
+
+    /// A 20x5 emulator with `lines` numbered lines ("row0", "row1", ...)
+    /// written, so there is scrollback to scroll into.
+    fn scrollable_emulator(scrollback_limit: Option<usize>, lines: usize) -> TerminalEmulator {
+        let (mut emu, _rx) = TerminalEmulator::new_headless(scrollback_limit);
+        let _ = emu.set_win_size(20, 5, 8, 16);
+        for i in 0..lines {
+            emu.handle_incoming_data(format!("row{i}\r\n").as_bytes());
+        }
+        emu
+    }
+
     #[test]
-    fn handle_incoming_data_resets_scroll_offset() {
-        let (mut emu, _rx) = TerminalEmulator::new_headless(None);
-        // Manually set a non-zero scroll offset.
-        emu.requested_scroll_offset = 5;
-        // Receiving new data should auto-scroll back to bottom (offset = 0).
-        emu.handle_incoming_data(b"new data");
-        assert_eq!(
-            emu.requested_scroll_offset, 0,
-            "scroll offset should reset to 0 on new data"
+    fn handle_incoming_data_keeps_a_scrolled_back_view_on_the_same_row() {
+        let mut emu = scrollable_emulator(None, 40);
+        emu.set_requested_scroll_offset(10);
+        let before = top_of_view(&mut emu);
+        let max_before = emu.build_snapshot().max_scroll_offset;
+
+        emu.handle_incoming_data(b"a\r\nb\r\nc\r\n");
+
+        let snap = emu.build_snapshot();
+        assert_eq!(top_of_view(&mut emu), before, "same text at the top");
+        assert_eq!(snap.scroll_offset, 13, "offset grew by the rows added");
+        assert_eq!(snap.max_scroll_offset, max_before + 3);
+    }
+
+    #[test]
+    fn handle_incoming_data_near_the_bottom_view_keeps_its_row() {
+        let mut emu = scrollable_emulator(None, 40);
+        emu.set_requested_scroll_offset(1);
+        let before = top_of_view(&mut emu);
+
+        emu.handle_incoming_data(b"more\r\n");
+
+        assert_eq!(emu.requested_scroll_offset, 2);
+        assert_eq!(top_of_view(&mut emu), before);
+    }
+
+    #[test]
+    fn handle_incoming_data_pins_the_view_to_the_oldest_row_once_its_row_is_evicted() {
+        let mut emu = scrollable_emulator(Some(10), 6);
+        let middle = emu.build_snapshot().max_scroll_offset / 2;
+        assert!(middle > 0, "setup: there is scrollback to scroll into");
+        emu.set_requested_scroll_offset(middle);
+        let before = top_of_view(&mut emu);
+        let top_row = emu
+            .internal
+            .handler
+            .scrolled_view_top_row(emu.requested_scroll_offset)
+            .expect("primary screen");
+
+        let mut kept_while_evicting = false;
+        let mut pinned = false;
+        for i in 0..40 {
+            emu.handle_incoming_data(format!("new{i}\r\n").as_bytes());
+            let snap = emu.build_snapshot();
+            if snap.row_base <= top_row {
+                assert_eq!(top_of_view(&mut emu), before, "retained row stays on top");
+                kept_while_evicting |= snap.row_base > RowNumber::ZERO;
+            } else {
+                assert_eq!(
+                    snap.scroll_offset, snap.max_scroll_offset,
+                    "an evicted top row pins the view to the oldest retained row"
+                );
+                pinned = true;
+            }
+        }
+        assert!(
+            kept_while_evicting,
+            "setup: the row must stay through some eviction"
         );
+        assert!(pinned, "setup: the row must eventually be evicted");
+    }
+
+    #[test]
+    fn handle_incoming_data_keeps_the_view_through_a_resize_and_the_redraw_after_it() {
+        let (mut emu, _rx) = TerminalEmulator::new_headless(None);
+        let _ = emu.set_win_size(20, 5, 8, 16);
+        for i in 0..30 {
+            emu.handle_incoming_data(format!("L{i:02}-xxxxxxxxxxxx\r\n").as_bytes());
+        }
+        emu.set_requested_scroll_offset(12);
+        let before = top_of_view(&mut emu);
+
+        emu.handle_resize_event(10, 5, 8, 16);
+        let resized = top_of_view(&mut emu);
+        assert!(
+            before.starts_with(&resized),
+            "the resize keeps the text: {before:?} vs {resized:?}"
+        );
+
+        // The shell's redraw after SIGWINCH.
+        emu.handle_incoming_data(b"\r\x1b[K$ ");
+        assert!(emu.requested_scroll_offset > 0);
+        assert_eq!(top_of_view(&mut emu), resized);
+    }
+
+    #[test]
+    fn handle_incoming_data_follows_the_top_row_through_a_deccolm_reflow() {
+        let (mut emu, _rx) = TerminalEmulator::new_headless(None);
+        let _ = emu.set_win_size(20, 5, 8, 16);
+        // Each line wraps onto a second row at 20 columns.
+        for i in 0..30 {
+            emu.handle_incoming_data(format!("L{i:02}-aaaaaaaaaaaaaaaaaaaaaaaa\r\n").as_bytes());
+        }
+        // Put a line's first row at the top of the view.
+        let offset = (6..20)
+            .find(|&o| {
+                emu.set_requested_scroll_offset(o);
+                top_of_view(&mut emu).starts_with('L')
+            })
+            .expect("a line start within reach");
+        emu.set_requested_scroll_offset(offset);
+        let label: String = top_of_view(&mut emu).chars().take(4).collect();
+
+        // Allow DECCOLM, then switch to 132 columns: the wrapped lines rejoin.
+        emu.handle_incoming_data(b"\x1b[?40h\x1b[?3h");
+
+        assert!(emu.requested_scroll_offset > 0, "view stays scrolled back");
+        let after = top_of_view(&mut emu);
+        assert!(
+            after.starts_with(&label),
+            "view follows the text: wanted {label:?}, got {after:?}"
+        );
+        assert!(after.ends_with("aaaa"), "the line has rejoined: {after:?}");
+    }
+
+    #[test]
+    fn handle_incoming_data_entering_the_alternate_screen_returns_to_the_bottom() {
+        let mut emu = scrollable_emulator(None, 40);
+        emu.set_requested_scroll_window(10, 3);
+
+        emu.handle_incoming_data(b"\x1b[?1049h");
+        assert_eq!(emu.requested_scroll_offset, 0);
+        assert_eq!(emu.extra_flatten_rows, 0, "extra rows go with the offset");
+
+        emu.handle_incoming_data(b"\x1b[?1049l");
+        assert_eq!(emu.requested_scroll_offset, 0, "leaving keeps the bottom");
+    }
+
+    #[test]
+    fn handle_incoming_data_on_the_alternate_screen_resets_a_requested_offset() {
+        let mut emu = scrollable_emulator(None, 40);
+        emu.handle_incoming_data(b"\x1b[?1049h");
+        emu.set_requested_scroll_window(5, 2);
+
+        emu.handle_incoming_data(b"x");
+
+        assert_eq!(emu.requested_scroll_offset, 0);
+        assert_eq!(emu.extra_flatten_rows, 0);
+    }
+
+    #[test]
+    fn handle_incoming_data_leaving_the_alternate_screen_in_one_chunk_returns_to_the_bottom() {
+        let mut emu = scrollable_emulator(None, 40);
+        emu.handle_incoming_data(b"\x1b[?1049h");
+        emu.set_requested_scroll_offset(5);
+
+        emu.handle_incoming_data(b"\x1b[?1049lx");
+
+        assert_eq!(emu.requested_scroll_offset, 0);
+    }
+
+    #[test]
+    fn handle_incoming_data_ed3_returns_to_the_bottom() {
+        let mut emu = scrollable_emulator(None, 40);
+        emu.set_requested_scroll_offset(10);
+
+        emu.handle_incoming_data(b"\x1b[3J");
+
+        assert_eq!(emu.requested_scroll_offset, 0);
+        assert_eq!(emu.build_snapshot().scroll_offset, 0);
+    }
+
+    #[test]
+    fn handle_incoming_data_ris_returns_to_the_bottom() {
+        let mut emu = scrollable_emulator(None, 40);
+        emu.set_requested_scroll_offset(10);
+
+        emu.handle_incoming_data(b"\x1bc");
+
+        assert_eq!(emu.requested_scroll_offset, 0);
+        assert_eq!(emu.build_snapshot().scroll_offset, 0);
+    }
+
+    #[test]
+    fn clearing_the_scrollback_leaves_nothing_to_stay_scrolled_into() {
+        let mut emu = scrollable_emulator(None, 40);
+        emu.set_requested_scroll_offset(10);
+
+        emu.internal.handler.buffer_mut().erase_scrollback();
+        emu.set_requested_scroll_offset(0);
+        emu.handle_incoming_data(b"x");
+
+        assert_eq!(emu.build_snapshot().scroll_offset, 0);
+        assert_eq!(emu.build_snapshot().max_scroll_offset, 0);
+    }
+
+    #[test]
+    fn handle_incoming_data_at_the_live_bottom_keeps_following_it() {
+        let mut emu = scrollable_emulator(None, 40);
+        assert_eq!(emu.requested_scroll_offset, 0);
+
+        emu.handle_incoming_data(b"a\r\nb\r\n");
+
+        assert_eq!(emu.requested_scroll_offset, 0);
+        assert_eq!(emu.build_snapshot().scroll_offset, 0);
+    }
+
+    #[test]
+    fn handle_incoming_data_keeps_extra_rows_while_the_view_stays_scrolled_back() {
+        let mut emu = scrollable_emulator(None, 40);
+        emu.set_requested_scroll_window(10, 3);
+
+        emu.handle_incoming_data(b"a\r\n");
+
+        assert_eq!(emu.requested_scroll_offset, 11);
+        assert_eq!(emu.extra_flatten_rows, 3);
     }
 
     #[test]
@@ -2148,8 +2429,9 @@ mod tests {
     }
 
     #[test]
-    fn handle_incoming_data_resets_both_offset_and_extra_rows() {
-        // Both scrolled back AND a fold in view → new output clears both.
+    fn handle_incoming_data_clears_extra_rows_with_an_offset_the_scrollback_cannot_hold() {
+        // No scrollback: the requested offset clamps to the live bottom, so
+        // the view ends there and the fold request goes with it.
         let (mut emu, _rx) = TerminalEmulator::new_headless(None);
         emu.set_requested_scroll_window(7, 3);
         emu.handle_incoming_data(b"new data");

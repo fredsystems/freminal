@@ -942,11 +942,11 @@ pub(super) fn evaluate_frame_dirty_state(
     // epoch.
     //
     // We also exclude scroll events (`scroll_changed`) — when the
-    // visible window moves (user scrolling OR auto-scroll-to-bottom on
-    // new PTY output), the flat content changes but the underlying
-    // buffer text at the selected rows has not mutated.  Selection
-    // coordinates are stable logical row numbers, so they remain valid
-    // across scroll offset changes.
+    // visible window moves (user scrolling, new PTY output moving the live
+    // bottom, or the view returning to the bottom), the flat content changes
+    // but the underlying buffer text at the selected rows has not mutated.
+    // Selection coordinates are stable logical row numbers, so they remain
+    // valid across scroll offset changes.
     //
     // Eviction: at scrollback capacity
     // `enforce_scrollback_limit` drops rows from the top of the buffer and

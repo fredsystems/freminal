@@ -184,7 +184,8 @@ pub enum InputEvent {
     /// Triggered by the `ClearScrollback` `KeyAction`. The PTY thread calls
     /// `buffer_mut().erase_scrollback()` and resets `requested_scroll_offset` to 0
     /// (the GUI must also reset its local `ViewState::scroll_offset` so the
-    /// next frame renders from the live view).
+    /// next frame renders from the live view). The scrollback the view was
+    /// scrolled into is gone, so the view returns to the bottom.
     ClearScrollback,
     /// Reset the terminal to its power-on state.
     ///
