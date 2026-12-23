@@ -2876,8 +2876,22 @@ Each subtask gets its own benchmark gate where it touches a benchmarked crate.
   - **Verification:** after the merge, the regression
     `placement_first_row_removed_by_splice` passes under the kitty rule, and the narrowing is
     removed.
-  - **Status:** fixed in Task 142. The 193.7 swap is pending the merge and runs before
-    193.10. Kitty deletes torn multi-line characters on a scroll
+  - **Status:** fixed in Task 142 (142.11, `609769e1`; merged via PR #702 and into this
+    branch at `6f151ae3`). The 193.7 swap is done.
+    - **Oracle:** `row_holders.rs` reads the splice kind (pure removal, pure insert, or
+      follow-text) from the remap and the captured rows, and classes each placement as
+      straddler, below, inside or scrollback. Straddlers and placements below keep their screen
+      rows, placements inside are clipped at the leaving edge and dropped only when no row is
+      left, and the rest follow their text. New variants: `PlacementDroppedWhileVisible`,
+      `PlacementLeftScreenRows`, `PlacementClipWrong`. The `TODO(193)` exemption is removed.
+    - **Tests and seeds:** the regression `placement_first_row_removed_by_splice` now asserts
+      the straddler stays on screen row 3. New seeds: `splice_placement_inside_clipped`,
+      `save_splice_placement_inside`.
+    - **Break-check, in a scratch copy:**
+      - with 142.11 reverted, the regression, both new seeds and `splice_placement` fail;
+      - each rule broken in turn (wrong clip edge, straddler or below not shifted, inside never
+        deleted, straddler deleted) fails a seed.
+    - **Fuzz:** 300 s `multicell_ops` run clean (52,483 execs, cov 14,794, ft 81,183). Kitty deletes torn multi-line characters on a scroll
     (`nuke_multiline_chars_torn_by_scroll` in `screen.c`), where freminal keeps remnants. 142's
     lead is recording that difference as a `FUTURE_PLANS.md` entry.
 - **193.C5 — the bench-table skill does not name the new benchmarks.**

@@ -1023,7 +1023,7 @@ Update this section as tasks complete:
 | 209  | 2026-12-22 | 2026-12-23 | 209.1-209.9, C1-C6 (website PR #11 `f7642f3f`); merged via PR #701 (`bfacc286`)                           |
 | 142  | 2026-12-22 | 2026-12-23 | R142.1-6, R193.5; 142.0-142.12, C1-C8 (C1 to 215, C3/C6 fixed, C7 B.65, C8 B.66); PR #702 (`ccf71849`)    |
 | 143  | 2026-12-22 |            | Activated 2026-12-22; R143.1-R143.12 ruled; C1 B.54, C2 B.55; PR pending                                  |
-| 193  | 2026-12-22 |            | 193.0-193.7, 193.9-193.10, C1-C6 (C4 in 142, C5/C6 orchestrator); 193.8 awaits R193.3; PR pending         |
+| 193  | 2026-12-22 |            | 193.0-193.7, 193.9-193.10, C1-C6 (C4 fixed in 142, swap done); 193.8 awaits R193.3; PR pending            |
 
 ---
 

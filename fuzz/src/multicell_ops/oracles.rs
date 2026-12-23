@@ -147,8 +147,21 @@ pub enum OracleFailure {
     CommandBlockBoundaryMoved { boundary: BlockBoundary },
     /// A command block whose prompt row the translation removes is still there.
     CommandBlockSurvivedLoss,
-    /// A placement that still covers a row the translation keeps is gone.
+    /// A placement that still covers a row the translation keeps is gone,
+    /// after a splice that leaves placements on their text.
     PlacementDropped,
+    /// A placement that keeps a row on the screen (it straddles the scroll
+    /// region's edge, lies below it, or is inside it with rows left after the
+    /// clip) is gone after a splice that follows the screen.
+    PlacementDroppedWhileVisible,
+    /// A placement that straddles the scroll region's edge or lies below it
+    /// is not on the screen rows it was on before a splice that follows the
+    /// screen.
+    PlacementLeftScreenRows,
+    /// A placement wholly inside the scroll region does not show exactly the
+    /// rows left after the rows leaving through the region's edge are cut
+    /// away, or is there when no row is left.
+    PlacementClipWrong,
     /// A placement's first row does not hold what its first row held before.
     PlacementRowMoved,
     /// A placement's column changed across a translation that renumbers rows
@@ -255,6 +268,11 @@ impl NumberedRows {
     /// captured, `None` when none was.
     pub(super) fn first_number(&self) -> Option<RowNumber> {
         self.rows.first().map(|row| row.0)
+    }
+
+    /// How many rows were retained when the rows were captured.
+    pub(super) const fn retained_rows(&self) -> usize {
+        self.rows.len()
     }
 
     /// How many retained rows were scrollback when the rows were captured.

@@ -97,16 +97,22 @@
 //!   row the translation keeps is still there, each of its rows the translation
 //!   keeps exactly (prompt, command, output, end) is on a row holding what the
 //!   old row held, and a block whose prompt row the translation removes is gone.
-//!   Every placement still covering a row the translation keeps is still there,
-//!   in its column, with its first row on the content it was on. A holder the
-//!   translation has nothing left for may be gone. So may a placement whose
-//!   first shown row a splice removed: that is the buffer's current rule (it
-//!   follows a placement through that row and drops the whole of it), and it is
-//!   due to change so that a placement straddling the region's boundary stays
-//!   at its screen rows. The buffer's own documentation already says a
-//!   placement goes only when none of its rows is kept. The oracle accepts
-//!   exactly that case until the buffer changes, and every other drop fails. Rows that are not expected to
-//!   keep their content (part of a tall block) are skipped as in the row oracle.
+//!   Placements follow kitty's scroll with margins. A splice that only takes
+//!   rows out (unscroll) or only puts rows in (a scroll that saves its top
+//!   lines), with rows below the scroll region, treats a placement by the rows
+//!   it showed before: one that straddles the region's bottom edge or the
+//!   window's top, or lies wholly below the region, keeps its screen rows; one
+//!   wholly inside moves with its text, loses the rows that leave through the
+//!   edge (the bottom after a removal, the top after a save) and is gone only
+//!   when none is left; one wholly in the scrollback follows its text. The
+//!   splice's kind and extent are read from the recorded translation and the
+//!   rows captured before, not from the buffer's placement code. With nothing
+//!   below the region, or a splice that does both, a placement follows its
+//!   text: it is still there, in its column, with its first row on the content
+//!   it was on, unless the translation keeps none of its rows. A block or
+//!   placement the translation has nothing left for may be gone. Rows that are
+//!   not expected to keep their content (part of a tall block) are skipped as
+//!   in the row oracle.
 //!   Only rows at or after the splice are renumbered, so the holders that
 //!   matter sit on or below the bottom of the region. Without a translation
 //!   (a scroll that rotates the screen's rows in place) nothing is checked.

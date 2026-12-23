@@ -60,11 +60,13 @@ const SEED_FAMILIES: &[(&str, &str)] = &[
     ("resize", "Resize"),
     ("reverse_index", "ReverseIndex"),
     ("save_restore_cursor", "RestoreCursor"),
+    ("save_splice_placement_inside", "PlaceImage"),
     ("scroll_down", "ScrollDown"),
     ("scroll_region", "ScrollRegion"),
     ("scroll_up", "ScrollUp"),
     ("splice_command_block", "CommandBlock"),
     ("splice_placement", "PlaceImage"),
+    ("splice_placement_inside_clipped", "Unscroll"),
     ("tabs_and_tab_stops", "TabForward"),
     ("text", "Text"),
     ("unscroll_after_region_saves_to_scrollback", "Unscroll"),
@@ -478,7 +480,7 @@ fn the_wide_glyph_regressions_decode_to_the_operations_they_reproduce() {
 }
 
 #[test]
-fn the_placement_whose_first_row_a_splice_removed_is_dropped_and_passes() {
+fn the_placement_straddling_the_regions_bottom_stays_on_its_screen_rows_through_an_unscroll() {
     let bytes = crate::corpus_files::read(
         &corpus_dir("regressions").join("placement_first_row_removed_by_splice"),
     );
@@ -488,13 +490,77 @@ fn the_placement_whose_first_row_a_splice_removed_is_dropped_and_passes() {
         &families[families.len() - 3..],
         ["CursorPosition", "PlaceImage", "Unscroll"]
     );
+    let (unscroll, before) = input.ops.split_last().expect("the input has operations");
     let mut session = Session::new(input.header);
-    for op in &input.ops {
+    for op in before {
         session.apply(op);
     }
-    assert!(
-        session.buffer().placements().iter().next().is_none(),
-        "the unscroll drops the placement"
+    let screen_rows = |session: &Session| {
+        let buffer = session.buffer();
+        let placement = buffer
+            .placements()
+            .iter()
+            .next()
+            .expect("the placement is still there");
+        let freminal_buffer::placement_store::PlacementAnchor::Absolute { origin_row, .. } =
+            placement.anchor
+        else {
+            panic!("an absolutely anchored placement");
+        };
+        let window = buffer.rows().len().saturating_sub(buffer.terminal_height());
+        (
+            buffer.row_index_of(origin_row).map(|index| index - window),
+            placement.size.rows,
+        )
+    };
+    let (rows_before, height) = screen_rows(&session);
+    session.apply(unscroll);
+    assert_eq!(
+        screen_rows(&session),
+        (rows_before, height),
+        "the unscroll leaves the placement on its screen rows"
     );
+    assert_eq!(rows_before, Some(3), "it starts on the region's last row");
     assert_eq!(run_bytes(&bytes), Ok(()));
+}
+
+/// Apply the committed seed `name` and report, after each of its final
+/// `watch` operations, how many placements there are and how many rows the
+/// first one still shows.
+fn placement_trace(name: &str, watch: usize) -> Vec<(usize, u32)> {
+    let bytes = crate::corpus_files::read(&corpus_dir("seeds").join(name));
+    let input = decode_input(&bytes);
+    let mut session = Session::new(input.header);
+    let mut trace = Vec::new();
+    let first_watched = input.ops.len() - watch;
+    for (index, op) in input.ops.iter().enumerate() {
+        session.apply(op);
+        if index >= first_watched {
+            let placements = session.buffer().placements();
+            let shown = placements.iter().next().map_or(0, |placement| {
+                placement
+                    .size
+                    .rows
+                    .saturating_sub(placement.clip.top + placement.clip.bottom)
+            });
+            trace.push((placements.iter().count(), shown));
+        }
+    }
+    trace
+}
+
+#[test]
+fn the_unscroll_seed_clips_a_placement_inside_the_region_and_then_deletes_it() {
+    assert_eq!(
+        placement_trace("splice_placement_inside_clipped", 2),
+        [(1, 1), (0, 0)]
+    );
+}
+
+#[test]
+fn the_save_seed_clips_a_placement_inside_the_region_at_the_top_and_then_deletes_it() {
+    assert_eq!(
+        placement_trace("save_splice_placement_inside", 2),
+        [(1, 1), (0, 0)]
+    );
 }
