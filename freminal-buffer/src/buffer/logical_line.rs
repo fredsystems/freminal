@@ -77,7 +77,7 @@ struct RowEntry {
 impl RowEntry {
     /// Whether the entry is empty for the purpose of trimming a line.
     const fn is_blank(&self) -> bool {
-        matches!(self.text, TChar::Space)
+        self.text.is_selection_blank()
     }
 
     /// Whether the entry is a word character for selection.
@@ -661,6 +661,21 @@ mod tests {
         assert_eq!(extent.end, cell(&buf, 1, 4));
         // Clicking the blank tail resolves the same line.
         assert_eq!(line(&buf, 2), Some(extent));
+    }
+
+    #[test]
+    fn a_trailing_blank_stored_as_an_ascii_space_is_trimmed_too() {
+        let mut buf = Buffer::new(8, 2).with_scrollback_limit(100);
+        // `abc` followed by spaces stored as `Ascii(b' ')`, not `Space`.
+        buf.insert_text(&[
+            TChar::Ascii(b'a'),
+            TChar::Ascii(b'b'),
+            TChar::Ascii(b'c'),
+            TChar::Ascii(b' '),
+            TChar::Ascii(b' '),
+        ]);
+        let extent = line(&buf, 0).expect("retained");
+        assert_eq!(extent.end, cell(&buf, 0, 2));
     }
 
     #[test]

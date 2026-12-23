@@ -353,6 +353,8 @@ mod tests {
                 is_selecting: false,
                 shape,
                 unit: None,
+                pending_unit: None,
+                edge_widening: None,
             };
             self.view.last_click_pos = Some(at(&self.emu, CLICK));
             self.view.context_menu_cell = Some(at(&self.emu, MENU));
@@ -500,6 +502,8 @@ mod tests {
             is_selecting: false,
             shape: SelectionShape::Linear,
             unit: None,
+            pending_unit: None,
+            edge_widening: None,
         };
         world.view.last_click_pos = Some(LogicalCell { row: blank, col: 1 });
         world.view.context_menu_cell = Some(LogicalCell {
@@ -539,6 +543,8 @@ mod tests {
                 start: on_prompt(0),
                 end: LogicalCell { row: blank, col: 4 },
             }),
+            pending_unit: None,
+            edge_widening: None,
         };
 
         world.emu.handle_resize_event(40, 6, 8, 16);
@@ -565,6 +571,8 @@ mod tests {
             is_selecting: false,
             shape: SelectionShape::Linear,
             unit: None,
+            pending_unit: None,
+            edge_widening: None,
         };
         world.view.selection = held.clone();
 

@@ -5259,6 +5259,13 @@ Verification: `cargo xtask test`; clippy `-D warnings`; the new bench compiles a
 
 #### 221.3 — Triple-click and its drag select the logical line (R203.3, R221.3, 203.C4)
 
+Done. Review fixes folded in before commit: one blank predicate for both sides
+(`TChar::is_selection_blank`: `Space` or `Ascii(b' ')`); the clicked-unit and moving-edge
+requests have separate pending slots and, on the emulator side, separate answer slots
+(`UnitRequestSlot`, `ResolvedUnits`), so two answers served in one PTY batch cannot
+overwrite each other; a moving-edge request is sent once per row and side; a release does
+not collapse a selection whose clicked-unit request is still pending.
+
 Scope: a new module `freminal/src/gui/logical_line.rs` (the in-window logical-line extent of a
 snapshot row from `row_joins`, `join_below_window` and `visible_chars`, and whether it reaches
 past the window), `freminal/src/gui/view_state.rs` (the pending request),

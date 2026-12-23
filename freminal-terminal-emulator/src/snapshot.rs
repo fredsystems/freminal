@@ -18,7 +18,7 @@ use std::{
     sync::{Arc, LazyLock},
 };
 
-use crate::io::{SelectionUnitKind, UnitRequestId};
+use crate::io::{SelectionUnitKind, UnitRequestId, UnitRequestSlot};
 use crate::reflow_log::{ReflowGeneration, ReflowLog, ReflowSince};
 use freminal_buffer::{
     buffer::UnitExtent,
@@ -170,6 +170,8 @@ pub enum UnitResolution {
 pub struct ResolvedSelectionUnit {
     /// The request this answers.
     pub request: UnitRequestId,
+    /// The slot the request named, and so the slot this answer is kept in.
+    pub slot: UnitRequestSlot,
     /// Whether it resolved a word or a line.
     pub kind: SelectionUnitKind,
     /// The reflow generation the rows of [`Self::resolution`] are numbered in.
@@ -178,6 +180,38 @@ pub struct ResolvedSelectionUnit {
     pub reflow: ReflowGeneration,
     /// The unit found, or why none was.
     pub resolution: UnitResolution,
+}
+
+/// The newest answer of each [`UnitRequestSlot`].
+///
+/// Each slot keeps its own answer, so the answer to a request of one slot is
+/// never lost to a request of the other, whichever were resolved between two
+/// snapshots.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct ResolvedUnits {
+    /// The newest answer to a [`UnitRequestSlot::ClickedUnit`] request.
+    pub clicked_unit: Option<ResolvedSelectionUnit>,
+    /// The newest answer to a [`UnitRequestSlot::MovingEdge`] request.
+    pub moving_edge: Option<ResolvedSelectionUnit>,
+}
+
+impl ResolvedUnits {
+    /// The answer kept for `slot`.
+    #[must_use]
+    pub const fn get(&self, slot: UnitRequestSlot) -> Option<ResolvedSelectionUnit> {
+        match slot {
+            UnitRequestSlot::ClickedUnit => self.clicked_unit,
+            UnitRequestSlot::MovingEdge => self.moving_edge,
+        }
+    }
+
+    /// Keep `answer` in its slot, replacing that slot's older answer.
+    pub const fn set(&mut self, answer: ResolvedSelectionUnit) {
+        match answer.slot {
+            UnitRequestSlot::ClickedUnit => self.clicked_unit = Some(answer),
+            UnitRequestSlot::MovingEdge => self.moving_edge = Some(answer),
+        }
+    }
 }
 
 /// A point-in-time snapshot of the terminal state, ready for the GUI to render.
@@ -674,12 +708,13 @@ pub struct TerminalSnapshot {
     /// whether a line or word it found inside the window reaches past it.
     pub join_below_window: RowJoin,
 
-    /// The answer to the newest [`InputEvent::ResolveSelectionUnit`], carried
-    /// by every snapshot until a newer one replaces it. A consumer applies it
-    /// only when its `request` is the one it is still waiting for.
+    /// The answers to the newest [`InputEvent::ResolveSelectionUnit`] of each
+    /// [`UnitRequestSlot`], carried by every snapshot until a newer request of
+    /// the same slot replaces them. A consumer applies a slot's answer only
+    /// when its `request` is the one it is still waiting for in that slot.
     ///
     /// [`InputEvent::ResolveSelectionUnit`]: crate::io::InputEvent::ResolveSelectionUnit
-    pub resolved_unit: Option<ResolvedSelectionUnit>,
+    pub resolved_units: ResolvedUnits,
 
     /// The generation of the newest reflow (or reset of the row numbers) as
     /// of this snapshot; [`ReflowGeneration::ZERO`] if there has been none.
@@ -863,7 +898,7 @@ impl TerminalSnapshot {
             visible_line_widths: Arc::new(Vec::new()),
             row_joins: Arc::from([]),
             join_below_window: RowJoin::NewLogicalLine,
-            resolved_unit: None,
+            resolved_units: ResolvedUnits::default(),
             reflow_latest: ReflowGeneration::ZERO,
             reflow_log: None,
             cursor_color_override: None,
@@ -1167,9 +1202,17 @@ mod wrap_tests {
         col: usize,
     ) -> ResolvedSelectionUnit {
         let snap = emu.build_snapshot();
-        emu.resolve_selection_unit(REQUEST, kind, row(&snap, index), col, snap.reflow_latest);
+        emu.resolve_selection_unit(
+            REQUEST,
+            UnitRequestSlot::ClickedUnit,
+            kind,
+            row(&snap, index),
+            col,
+            snap.reflow_latest,
+        );
         emu.build_snapshot()
-            .resolved_unit
+            .resolved_units
+            .clicked_unit
             .expect("an answer was stored")
     }
 
@@ -1250,7 +1293,10 @@ mod wrap_tests {
     #[test]
     fn no_answer_is_published_until_one_is_asked_for() {
         let mut emu = wrapped_line_between_hard_lines();
-        assert_eq!(emu.build_snapshot().resolved_unit, None);
+        assert_eq!(
+            emu.build_snapshot().resolved_units,
+            ResolvedUnits::default()
+        );
     }
 
     #[test]
@@ -1262,12 +1308,17 @@ mod wrap_tests {
         // scrollback above the window.
         emu.resolve_selection_unit(
             request,
+            UnitRequestSlot::ClickedUnit,
             SelectionUnitKind::Line,
             row(&snap, 2),
             3,
             snap.reflow_latest,
         );
-        let answer = emu.build_snapshot().resolved_unit.expect("answered");
+        let answer = emu
+            .build_snapshot()
+            .resolved_units
+            .clicked_unit
+            .expect("answered");
         assert_eq!(answer.request, request);
         assert_eq!(answer.kind, SelectionUnitKind::Line);
         assert_eq!(answer.reflow, snap.reflow_latest);
@@ -1325,24 +1376,67 @@ mod wrap_tests {
     }
 
     #[test]
+    fn a_request_of_each_slot_resolved_before_one_snapshot_publishes_both_answers() {
+        let mut emu = wrapped_line_between_hard_lines();
+        let snap = emu.build_snapshot();
+        let clicked = UnitRequestId::FIRST;
+        let edge = clicked.next();
+        emu.resolve_selection_unit(
+            clicked,
+            UnitRequestSlot::ClickedUnit,
+            SelectionUnitKind::Line,
+            row(&snap, 2),
+            0,
+            snap.reflow_latest,
+        );
+        emu.resolve_selection_unit(
+            edge,
+            UnitRequestSlot::MovingEdge,
+            SelectionUnitKind::Line,
+            row(&snap, 0),
+            0,
+            snap.reflow_latest,
+        );
+
+        let units = emu.build_snapshot().resolved_units;
+        let clicked_answer = units.clicked_unit.expect("clicked answer kept");
+        let edge_answer = units.moving_edge.expect("edge answer kept");
+        assert_eq!(clicked_answer.request, clicked);
+        assert_eq!(clicked_answer.slot, UnitRequestSlot::ClickedUnit);
+        assert_eq!(edge_answer.request, edge);
+        assert_eq!(edge_answer.slot, UnitRequestSlot::MovingEdge);
+    }
+
+    #[test]
     fn the_answer_survives_snapshots_until_a_newer_one_replaces_it() {
         let mut emu = wrapped_line_between_hard_lines();
         let first = resolve(&mut emu, SelectionUnitKind::Line, 2, 0);
         // A clean snapshot, then one after more output, still carry it.
-        assert_eq!(emu.build_snapshot().resolved_unit, Some(first));
+        assert_eq!(
+            emu.build_snapshot().resolved_units.clicked_unit,
+            Some(first)
+        );
         emu.handle_incoming_data(b"\r\nQ");
-        assert_eq!(emu.build_snapshot().resolved_unit, Some(first));
+        assert_eq!(
+            emu.build_snapshot().resolved_units.clicked_unit,
+            Some(first)
+        );
 
         let snap = emu.build_snapshot();
         let newer = UnitRequestId::FIRST.next();
         emu.resolve_selection_unit(
             newer,
+            UnitRequestSlot::ClickedUnit,
             SelectionUnitKind::Word,
             row(&snap, 0),
             0,
             snap.reflow_latest,
         );
-        let replaced = emu.build_snapshot().resolved_unit.expect("answered");
+        let replaced = emu
+            .build_snapshot()
+            .resolved_units
+            .clicked_unit
+            .expect("answered");
         assert_eq!(replaced.request, newer);
         assert_ne!(replaced, first);
     }
@@ -1355,13 +1449,14 @@ mod wrap_tests {
         let _ = emu.set_win_size(5, 3, 8, 16);
         emu.resolve_selection_unit(
             REQUEST,
+            UnitRequestSlot::ClickedUnit,
             SelectionUnitKind::Line,
             row(&before, 2),
             3,
             before.reflow_latest,
         );
         let after = emu.build_snapshot();
-        let answer = after.resolved_unit.expect("answered");
+        let answer = after.resolved_units.clicked_unit.expect("answered");
         assert_eq!(answer.reflow, after.reflow_latest);
         assert!(answer.reflow > before.reflow_latest, "setup: it reflowed");
         let UnitResolution::Resolved(extent) = answer.resolution else {
@@ -1386,12 +1481,17 @@ mod wrap_tests {
         emu.handle_incoming_data(b"\x1b[3J");
         emu.resolve_selection_unit(
             REQUEST,
+            UnitRequestSlot::ClickedUnit,
             SelectionUnitKind::Line,
             row(&snap, 0),
             0,
             snap.reflow_latest,
         );
-        let answer = emu.build_snapshot().resolved_unit.expect("answered");
+        let answer = emu
+            .build_snapshot()
+            .resolved_units
+            .clicked_unit
+            .expect("answered");
         assert_eq!(answer.request, REQUEST);
         assert_eq!(answer.resolution, UnitResolution::Gone);
     }
@@ -1407,12 +1507,17 @@ mod wrap_tests {
         // acknowledged log no longer reaches back to: it names unknown text.
         emu.resolve_selection_unit(
             REQUEST,
+            UnitRequestSlot::ClickedUnit,
             SelectionUnitKind::Line,
             row(&after, 2),
             0,
             before.reflow_latest,
         );
-        let answer = emu.build_snapshot().resolved_unit.expect("answered");
+        let answer = emu
+            .build_snapshot()
+            .resolved_units
+            .clicked_unit
+            .expect("answered");
         assert_eq!(answer.resolution, UnitResolution::Gone);
     }
 

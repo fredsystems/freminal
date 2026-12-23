@@ -2566,6 +2566,7 @@ fn spawn_pty_consumer_thread(
                         }
                         InputEvent::ResolveSelectionUnit {
                             request,
+                            slot,
                             kind,
                             row,
                             col,
@@ -2576,7 +2577,7 @@ fn spawn_pty_consumer_thread(
                             // this event's Repaint classification wakes the
                             // GUI for); the cell is carried through any
                             // reflow that landed after the GUI numbered it.
-                            emulator.resolve_selection_unit(request, kind, row, col, reflow);
+                            emulator.resolve_selection_unit(request, slot, kind, row, col, reflow);
                         }
                         InputEvent::Consent { id, answer } => {
                             // The answer to a consent request. The handler has
@@ -3058,7 +3059,7 @@ mod tests {
     use freminal_common::pty_write::PtyWrite;
     use freminal_terminal_emulator::ReflowGeneration;
     use freminal_terminal_emulator::io::{
-        SelectionShape, SelectionUnitKind, UnitRequestId, WindowStateReport,
+        SelectionShape, SelectionUnitKind, UnitRequestId, UnitRequestSlot, WindowStateReport,
     };
     use freminal_terminal_emulator::snapshot::UnitResolution;
     use freminal_terminal_emulator::{UnitCell, UnitExtent};
@@ -3391,6 +3392,7 @@ mod tests {
         assert!(input_event_needs_repaint(
             &InputEvent::ResolveSelectionUnit {
                 request: UnitRequestId::FIRST,
+                slot: UnitRequestSlot::ClickedUnit,
                 kind: SelectionUnitKind::Word,
                 row: RowNumber::ZERO,
                 col: 0,
@@ -4374,14 +4376,15 @@ mod tests {
         h.input_tx
             .send(InputEvent::ResolveSelectionUnit {
                 request,
+                slot: UnitRequestSlot::ClickedUnit,
                 kind: SelectionUnitKind::Line,
                 row: RowNumber::new(first_row.get() + 1),
                 col: 3,
                 reflow: shown.reflow_latest,
             })
             .unwrap();
-        let answered = wait_for_snapshot(&h, |snap| snap.resolved_unit.is_some());
-        let answer = answered.resolved_unit.unwrap();
+        let answered = wait_for_snapshot(&h, |snap| snap.resolved_units.clicked_unit.is_some());
+        let answer = answered.resolved_units.clicked_unit.unwrap();
         assert_eq!(answer.request, request);
         assert_eq!(answer.kind, SelectionUnitKind::Line);
         assert_eq!(
@@ -7048,6 +7051,7 @@ mod tests {
             },
             InputEvent::ResolveSelectionUnit {
                 request: UnitRequestId::FIRST,
+                slot: UnitRequestSlot::ClickedUnit,
                 kind: SelectionUnitKind::Line,
                 row: RowNumber::ZERO,
                 col: 0,

@@ -66,6 +66,22 @@ pub enum SelectionUnitKind {
     Line,
 }
 
+/// Which of the two questions a [`InputEvent::ResolveSelectionUnit`] request
+/// asks, and so which answer it supersedes.
+///
+/// A selection can have one request of each slot outstanding at once: the
+/// unit the user clicked, and the unit under the pointer the edge of a drag is
+/// moving over. The emulator keeps the newest answer of each slot, so a request
+/// of one slot never overwrites the other slot's answer, however the two are
+/// batched.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum UnitRequestSlot {
+    /// The unit of the click that began the selection.
+    ClickedUnit,
+    /// The unit under the pointer, for the edge a drag is moving.
+    MovingEdge,
+}
+
 /// Names one [`InputEvent::ResolveSelectionUnit`] request so the answer in a
 /// snapshot can be matched to the click that asked.
 ///
@@ -171,10 +187,14 @@ pub enum InputEvent {
     /// (scrollback above, rows below a scrolled-back view) are part of it. The
     /// PTY thread carries the cell through any reflow since `reflow`, resolves
     /// the unit, and the next snapshot carries the answer in
-    /// [`TerminalSnapshot::resolved_unit`](crate::snapshot::TerminalSnapshot::resolved_unit).
+    /// [`TerminalSnapshot::resolved_units`](crate::snapshot::TerminalSnapshot::resolved_units),
+    /// in the answer of `slot`.
     ResolveSelectionUnit {
         /// Names the request; the answer carries it back.
         request: UnitRequestId,
+        /// The answer this request replaces: only the newest answer of each
+        /// slot is kept.
+        slot: UnitRequestSlot,
         /// Resolve a word or a whole line.
         kind: SelectionUnitKind,
         /// The clicked cell's stable row number.

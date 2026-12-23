@@ -1337,7 +1337,7 @@ fn bench_build_snapshot_wrapped_line(c: &mut Criterion) {
     // ── One on-demand resolution of the whole line or word ──────────────────
     {
         use freminal_common::buffer_states::row_number::RowNumber;
-        use freminal_terminal_emulator::io::{SelectionUnitKind, UnitRequestId};
+        use freminal_terminal_emulator::io::{SelectionUnitKind, UnitRequestId, UnitRequestSlot};
 
         let mut emulator = build();
         let snap = emulator.build_snapshot();
@@ -1353,6 +1353,7 @@ fn bench_build_snapshot_wrapped_line(c: &mut Criterion) {
                 b.iter(|| {
                     emulator.resolve_selection_unit(
                         UnitRequestId::FIRST,
+                        UnitRequestSlot::ClickedUnit,
                         kind,
                         std::hint::black_box(middle),
                         40,

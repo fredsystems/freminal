@@ -143,6 +143,17 @@ impl TChar {
         }
     }
 
+    /// Whether this is a blank for trimming a selected line: a [`Self::Space`],
+    /// or the `Ascii` byte for a space, which the buffer also stores as a
+    /// distinct value.
+    ///
+    /// The GUI's line selection and the emulator's whole-line resolution both
+    /// call this, so the two cannot disagree about where a line's text ends.
+    #[must_use]
+    pub const fn is_selection_blank(&self) -> bool {
+        matches!(self, Self::Space | Self::Ascii(b' '))
+    }
+
     #[must_use]
     pub const fn new_from_single_char(c: u8) -> Self {
         match c {
@@ -580,6 +591,16 @@ mod tests {
         assert!(cluster.is_selection_word_char());
         assert!(TChar::from('é').is_selection_word_char());
         assert!(!TChar::Space.is_selection_word_char());
+    }
+
+    #[test]
+    fn selection_blank_is_either_stored_form_of_a_space_and_nothing_else() {
+        assert!(TChar::Space.is_selection_blank());
+        assert!(TChar::Ascii(b' ').is_selection_blank());
+        assert!(!TChar::Ascii(b'a').is_selection_blank());
+        assert!(!TChar::Ascii(b'\t').is_selection_blank());
+        assert!(!TChar::from('é').is_selection_blank());
+        assert!(!TChar::NewLine.is_selection_blank());
     }
 
     #[test]

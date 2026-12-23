@@ -138,10 +138,11 @@ use crate::io::pane_spawn_env::ResolvedProgram;
 use crate::io::{FreminalPtyInputOutput, GuiReply, PaneSpawnEnv, PtySpawnConfig, ReplyQueue};
 use crate::io::{
     FreminalTerminalSize, PtyRead, PtyWrite, SelectionShape, SelectionUnitKind, UnitRequestId,
+    UnitRequestSlot,
 };
 use crate::reflow_log::{ReflowGeneration, ReflowSince};
 use crate::snapshot::{
-    ProgramStatusEntry, ResolvedSelectionUnit, TerminalSnapshot, UnitResolution,
+    ProgramStatusEntry, ResolvedSelectionUnit, ResolvedUnits, TerminalSnapshot, UnitResolution,
 };
 use crate::state::{ResumedOutput, TerminalSections, internal::TerminalState};
 use crate::terminal_handler::{ConsentReceipt, PacedProgress, PtyResizeSend, PumpTrigger};
@@ -349,10 +350,10 @@ pub struct TerminalEmulator {
     /// and the GUI can tell "nothing new" with `Arc::ptr_eq`.
     program_status_cache: Option<(u64, Arc<[ProgramStatusEntry]>)>,
 
-    /// The answer to the newest selection-unit request, published by every
-    /// snapshot until a newer answer replaces it. See
+    /// The newest answer to a selection-unit request of each slot, published by
+    /// every snapshot until a newer request of the same slot replaces it. See
     /// [`Self::resolve_selection_unit`].
-    resolved_unit: Option<ResolvedSelectionUnit>,
+    resolved_units: ResolvedUnits,
     /// The `Arc<ExtraCursors>` handed to the last snapshot, with the key it
     /// was built for: the extras' generation, the resolved-colour `Arc` the
     /// palette lookup used, and whether the view was scrolled back.
@@ -485,7 +486,7 @@ impl TerminalEmulator {
             previous_visible_snap: None,
             command_blocks_cache: None,
             program_status_cache: None,
-            resolved_unit: None,
+            resolved_units: ResolvedUnits::default(),
             extra_cursors_cache: None,
             image_placements_cache: None,
             multicells_cache: None,
@@ -530,7 +531,7 @@ impl TerminalEmulator {
             previous_visible_snap: None,
             command_blocks_cache: None,
             program_status_cache: None,
-            resolved_unit: None,
+            resolved_units: ResolvedUnits::default(),
             extra_cursors_cache: None,
             image_placements_cache: None,
             multicells_cache: None,
@@ -653,7 +654,7 @@ impl TerminalEmulator {
             previous_visible_snap: None,
             command_blocks_cache: None,
             program_status_cache: None,
-            resolved_unit: None,
+            resolved_units: ResolvedUnits::default(),
             extra_cursors_cache: None,
             image_placements_cache: None,
             multicells_cache: None,
@@ -1495,7 +1496,7 @@ impl TerminalEmulator {
             visible_line_widths,
             row_joins,
             join_below_window,
-            resolved_unit: self.resolved_unit,
+            resolved_units: self.resolved_units,
             reflow_latest,
             reflow_log,
             cursor_color_override: self.internal.handler.cursor_color_override(),
@@ -1507,7 +1508,8 @@ impl TerminalEmulator {
 
     /// Resolve the unit around the cell `(row, col)`, numbered as of the
     /// reflow generation `reflow`, and keep the answer for the snapshots that
-    /// follow (the newest answer replaces the one before it).
+    /// follow. The answer is kept in `slot`: the newest answer of each slot is
+    /// kept, so a request of one slot never replaces the other slot's answer.
     ///
     /// The cell is carried through every reflow since `reflow` exactly as
     /// [`Self::extract_selection_text_since`] carries its corners. A cell whose
@@ -1517,6 +1519,7 @@ impl TerminalEmulator {
     pub fn resolve_selection_unit(
         &mut self,
         request: UnitRequestId,
+        slot: UnitRequestSlot,
         kind: SelectionUnitKind,
         row: RowNumber,
         col: usize,
@@ -1541,8 +1544,9 @@ impl TerminalEmulator {
             SelectionUnitKind::Word => buffer.resolve_word_around(row, col),
             SelectionUnitKind::Line => buffer.resolve_line_around(row),
         });
-        self.resolved_unit = Some(ResolvedSelectionUnit {
+        self.resolved_units.set(ResolvedSelectionUnit {
             request,
+            slot,
             kind,
             reflow: current,
             resolution: extent.map_or(UnitResolution::Gone, UnitResolution::Resolved),

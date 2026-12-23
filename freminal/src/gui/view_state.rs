@@ -26,7 +26,7 @@ use freminal_common::buffer_states::{
 };
 use freminal_terminal_emulator::{
     AnimationControl, AnimationRunMode, InlineImage, ReflowGeneration,
-    io::{SearchCorpus, SelectionShape},
+    io::{SearchCorpus, SelectionShape, UnitRequestId},
     snapshot::{BufferExtent, ImageKey, TerminalSnapshot},
 };
 use tracing::debug;
@@ -425,6 +425,58 @@ pub struct SelectionUnit {
     pub end: LogicalCell,
 }
 
+/// Which side of the clicked unit a drag's moving edge is on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UnitSide {
+    /// The pointer is above (before) the unit.
+    Before,
+    /// The pointer is below (after) the unit.
+    After,
+}
+
+/// A request for the whole line a triple click selected, sent because the
+/// line reaches past the snapshot window, and not yet answered.
+///
+/// It lives on the [`SelectionState`] it would widen, so every path that
+/// drops or replaces the selection drops the request, and an answer to a
+/// request that is no longer pending is ignored.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PendingUnit {
+    /// The id the answer in a snapshot must carry.
+    pub request: UnitRequestId,
+}
+
+/// Where the widening of a drag's moving edge stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EdgeState {
+    /// Asked for; the answer must carry this id.
+    Pending(UnitRequestId),
+    /// Answered: the edge's cell, in the reflow generation of the
+    /// [`EdgeWidening`] that holds it.
+    Resolved(LogicalCell),
+}
+
+/// The widening of a drag's moving edge over a line that reaches past the
+/// snapshot window, kept for the pointer row it was asked for.
+///
+/// It is independent of [`PendingUnit`]: the clicked line and the line under
+/// the pointer are different questions, each with its own answer. A move that
+/// stays on the same row and side asks nothing new and keeps a resolved edge,
+/// so the edge neither floods the PTY thread with requests nor snaps back to
+/// the part of the line inside the window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EdgeWidening {
+    /// The pointer's row when the edge was asked for.
+    pub row: RowNumber,
+    /// Which side of the clicked unit the edge is on.
+    pub side: UnitSide,
+    /// The reflow generation `row` and a resolved edge are numbered in. After
+    /// a reflow the row names other text, so a new request is made.
+    pub reflow: ReflowGeneration,
+    /// Whether the answer is still awaited.
+    pub state: EdgeState,
+}
+
 /// Tracks an in-progress or completed text selection.
 ///
 /// Selection is defined by an *anchor* (where the mouse was pressed) and an
@@ -461,6 +513,12 @@ pub struct SelectionState {
     /// the selection is dragged. `None` for a single-click selection, Select
     /// All, and anything not made by a multi-click.
     pub unit: Option<SelectionUnit>,
+    /// The request for the rest of the clicked line, if the line reaches past
+    /// the snapshot window and the answer has not come.
+    pub pending_unit: Option<PendingUnit>,
+    /// The widening of the edge a drag is moving over a line that reaches past
+    /// the snapshot window.
+    pub edge_widening: Option<EdgeWidening>,
 }
 
 impl SelectionState {
@@ -563,6 +621,8 @@ impl SelectionState {
         ));
         self.is_selecting = false;
         self.unit = None;
+        self.pending_unit = None;
+        self.edge_widening = None;
     }
 
     /// Apply the eviction rules against `snap`'s buffer.
@@ -646,6 +706,8 @@ impl SelectionState {
         self.is_selecting = false;
         self.shape = SelectionShape::Linear;
         self.unit = None;
+        self.pending_unit = None;
+        self.edge_widening = None;
     }
 
     /// Returns `true` if there is a visible selection (anchor and end differ).
@@ -1617,6 +1679,14 @@ pub struct ViewState {
     /// reached here. Copy requests are tagged with it so the PTY thread
     /// translates the rows through anything newer.
     pub applied_reflow: ReflowGeneration,
+
+    /// The id the next [`InputEvent::ResolveSelectionUnit`] request takes.
+    ///
+    /// One counter per pane that only moves forward, so a selection that is
+    /// cleared and remade never reuses the id of a request still in flight.
+    ///
+    /// [`InputEvent::ResolveSelectionUnit`]: freminal_terminal_emulator::io::InputEvent::ResolveSelectionUnit
+    next_unit_request: UnitRequestId,
 }
 
 impl Default for ViewState {
@@ -1659,6 +1729,7 @@ impl Default for ViewState {
             selection_committed_this_frame: false,
             copy_request: CopyTracker::default(),
             applied_reflow: ReflowGeneration::ZERO,
+            next_unit_request: UnitRequestId::FIRST,
         }
     }
 }
@@ -1669,6 +1740,13 @@ impl ViewState {
     #[must_use]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// The id for a new unit request: never one this pane handed out before.
+    pub const fn issue_unit_request(&mut self) -> UnitRequestId {
+        let id = self.next_unit_request;
+        self.next_unit_request = id.next();
+        id
     }
 
     // ── Resize debounce ───────────────────────────────────────────────
@@ -2171,7 +2249,7 @@ fn next_gapful_frame(img: &InlineImage, from: u32, frame_count: u32) -> Option<F
 /// also counts as 1 (a caller bug, caught by a debug assertion).
 ///
 /// Returns an empty `Vec` if `screen_row` is beyond the available data.
-fn collect_row_cells(
+pub(crate) fn collect_row_cells(
     visible_chars: &[TChar],
     visible_widths: &[u8],
     screen_row: usize,
@@ -3387,6 +3465,8 @@ mod tests {
             is_selecting: false,
             shape: SelectionShape::Block,
             unit: None,
+            pending_unit: None,
+            edge_widening: None,
         };
         sel.clear();
         assert_eq!(
@@ -3414,6 +3494,8 @@ mod tests {
             is_selecting: false,
             shape: SelectionShape::Block,
             unit: None,
+            pending_unit: None,
+            edge_widening: None,
         };
         assert!(
             sel.has_selection(),
@@ -3436,6 +3518,8 @@ mod tests {
             is_selecting: false,
             shape: SelectionShape::Block,
             unit: None,
+            pending_unit: None,
+            edge_widening: None,
         };
         let (s, e) = sel.normalised().unwrap();
         assert_eq!(
@@ -3549,6 +3633,8 @@ mod tests {
             is_selecting: false,
             shape: SelectionShape::Linear,
             unit: None,
+            pending_unit: None,
+            edge_widening: None,
         };
         sel.reconcile(&snap_at_base(103, 10));
         assert_eq!(
@@ -3567,6 +3653,8 @@ mod tests {
             is_selecting: false,
             shape: SelectionShape::Block,
             unit: None,
+            pending_unit: None,
+            edge_widening: None,
         };
         sel.reconcile(&snap_at_base(103, 10));
         assert_eq!(
@@ -3597,6 +3685,8 @@ mod tests {
             is_selecting: true,
             shape: SelectionShape::Block,
             unit: None,
+            pending_unit: None,
+            edge_widening: None,
         };
         sel.reconcile(&snap_at_base(110, 10));
         assert_eq!(sel.anchor, None);
@@ -3615,6 +3705,8 @@ mod tests {
             is_selecting: true,
             shape: SelectionShape::Linear,
             unit: None,
+            pending_unit: None,
+            edge_widening: None,
         };
         sel.reconcile(&snap_at_base(101, 10));
         assert_eq!(sel.anchor, Some(lc(0, 101)));
@@ -3644,6 +3736,8 @@ mod tests {
             is_selecting: true,
             shape: SelectionShape::Block,
             unit: None,
+            pending_unit: None,
+            edge_widening: None,
         };
         sel.reconcile(&snap_at_base(100, 10));
         assert_eq!(sel.anchor, Some(lc(1, 102)));
@@ -4276,6 +4370,8 @@ mod tests {
             is_selecting: true,
             shape: SelectionShape::Linear,
             unit: None,
+            pending_unit: None,
+            edge_widening: None,
         };
         sel.finalize_interrupted_drag();
         assert_eq!(
@@ -4315,6 +4411,8 @@ mod tests {
             is_selecting: true,
             shape: SelectionShape::Linear,
             unit: None,
+            pending_unit: None,
+            edge_widening: None,
         };
         sel.finalize_interrupted_drag();
         assert!(sel.anchor.is_none(), "point selection anchor must clear");
@@ -4335,6 +4433,8 @@ mod tests {
             is_selecting: true,
             shape: SelectionShape::Linear,
             unit: None,
+            pending_unit: None,
+            edge_widening: None,
         };
         sel.finalize_interrupted_drag();
         assert!(sel.anchor.is_none());
@@ -4360,6 +4460,8 @@ mod tests {
             is_selecting: true,
             shape: SelectionShape::Linear,
             unit: None,
+            pending_unit: None,
+            edge_widening: None,
         };
         sel.finalize_interrupted_drag();
         assert!(

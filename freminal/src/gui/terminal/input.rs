@@ -6,13 +6,14 @@
 //! Keyboard and mouse input translation from egui events to terminal bytes.
 
 use crate::gui::{
+    logical_line::{LineExtent, apply_resolved_unit, request_line, track_edge_request},
     mouse::{
         PointerButtonHold, PreviousMouseState, handle_pointer_button, handle_pointer_scroll,
         motion_position_changed, motion_track_wants_report,
     },
     view_state::{
-        LogicalCell, PasteAudience, PasteGuardMode, PasteOrigin, PendingPaste, SelectionUnit,
-        ViewState,
+        LogicalCell, PasteAudience, PasteGuardMode, PasteOrigin, PendingPaste, PendingUnit,
+        SelectionUnit, UnitSide, ViewState,
     },
 };
 
@@ -31,7 +32,7 @@ use freminal_terminal_emulator::{
         EncodeModes, FunctionalKey, KeyEvent, KeyEventType, KeyId, KeyModifiers,
         TerminalInputPayload,
     },
-    io::{InputEvent, SelectionShape},
+    io::{InputEvent, SelectionShape, UnitRequestSlot},
     recording::{EventPayload, RecordingContext},
     snapshot::TerminalSnapshot,
     terminal_handler::InputReportingReset,
@@ -1193,14 +1194,32 @@ enum DragUnitKind {
     Line,
 }
 
-/// The selection endpoints `(anchor, end)` for a pointer over `(end_row, x)`
-/// while dragging after a double or triple click that selected `unit`.
+/// The buffer index of the first row of the snapshot's flattened window: the
+/// base the rows of `visible_chars` and `row_joins` are numbered from.
+const fn flat_window_start(snap: &TerminalSnapshot) -> usize {
+    visible_window_start(snap).saturating_sub(snap.window_extra_rows)
+}
+
+/// Where a drag after a double or triple click leaves the selection.
+struct DragEndpoints {
+    /// The fixed end.
+    anchor: LogicalCell,
+    /// The end under the pointer.
+    end: LogicalCell,
+    /// The side the moving edge is on when the pointer's unit reaches past the
+    /// snapshot window on that side, so only part of it is in `end`.
+    widen: Option<UnitSide>,
+}
+
+/// The selection endpoints for a pointer over `(end_row, x)` while dragging
+/// after a double or triple click that selected `unit`.
 ///
 /// The selection keeps the whole original unit and moves the edge on the
 /// pointer's side, as xterm (`ComputeSelect`) and kitty (`initial_extent`)
 /// do: the anchor is the unit's far edge, so dragging back across the unit
 /// restores it. `snap_y` is the pointer's row as an index into the
-/// snapshot's `visible_chars`.
+/// snapshot's `visible_chars`. A line drag snaps the moving edge to the far
+/// side of the pointer row's logical line.
 fn unit_drag_endpoints(
     unit: SelectionUnit,
     kind: DragUnitKind,
@@ -1208,22 +1227,33 @@ fn unit_drag_endpoints(
     snap_y: usize,
     end_row: RowNumber,
     x: usize,
-) -> (LogicalCell, LogicalCell) {
+) -> DragEndpoints {
     let cell = |col: usize| LogicalCell { col, row: end_row };
     match kind {
         DragUnitKind::Line => {
-            let (line_start, line_end) = crate::gui::view_state::line_boundaries(
-                &snap.visible_chars,
-                &snap.visible_widths,
-                snap_y,
-            );
-            if end_row < unit.start.row {
-                (unit.end, cell(line_start))
+            let extent = LineExtent::around(snap, snap_y);
+            let window_start = flat_window_start(snap);
+            // The unit stays whole; only the edge on the pointer's side moves
+            // to the far side of the pointer row's logical line.
+            let side = if end_row < unit.start.row {
+                Some((UnitSide::Before, unit.end))
             } else if end_row > unit.end.row {
-                (unit.start, cell(line_end))
+                Some((UnitSide::After, unit.start))
             } else {
-                (unit.start, unit.end)
-            }
+                None
+            };
+            side.map_or(
+                DragEndpoints {
+                    anchor: unit.start,
+                    end: unit.end,
+                    widen: None,
+                },
+                |(side, anchor)| DragEndpoints {
+                    anchor,
+                    end: extent.edge(snap, window_start, side),
+                    widen: extent.reach().reaches_on(side).then_some(side),
+                },
+            )
         }
         DragUnitKind::Word => {
             let (word_start, word_end) = crate::gui::view_state::word_boundaries(
@@ -1232,14 +1262,65 @@ fn unit_drag_endpoints(
                 snap_y,
                 x,
             );
-            if (end_row, word_start) < (unit.start.row, unit.start.col) {
+            let (anchor, end) = if (end_row, word_start) < (unit.start.row, unit.start.col) {
                 (unit.end, cell(word_start))
             } else if (end_row, word_end) > (unit.end.row, unit.end.col) {
                 (unit.start, cell(word_end))
             } else {
                 (unit.start, unit.end)
+            };
+            DragEndpoints {
+                anchor,
+                end,
+                widen: None,
             }
         }
+    }
+}
+
+/// The end of a drag whose selection holds no unit, for a pointer over
+/// `(end_row, x)`, and the side it needs widening on.
+///
+/// A single-click drag tracks the exact cell. A word or line selection that
+/// lost its unit (a reflow that dropped its cells) only moves the end, snapped
+/// to the pointer's word or line; a line's edge is on another row than the
+/// pointer's when the line wraps, and the side is returned when that line
+/// reaches past the snapshot window there.
+fn drag_end_without_unit(
+    view_state: &ViewState,
+    snap: &TerminalSnapshot,
+    snap_y: usize,
+    end_row: RowNumber,
+    x: usize,
+) -> (LogicalCell, Option<UnitSide>) {
+    let anchor = view_state.selection.anchor;
+    let anchor_row = anchor.map_or(end_row, |a| a.row);
+    let on_row = |col: usize| LogicalCell { col, row: end_row };
+    if view_state.click_count >= 3 {
+        let side = if end_row >= anchor_row {
+            UnitSide::After
+        } else {
+            UnitSide::Before
+        };
+        let extent = LineExtent::around(snap, snap_y);
+        let edge = extent.edge(snap, flat_window_start(snap), side);
+        (edge, extent.reach().reaches_on(side).then_some(side))
+    } else if view_state.click_count == 2 {
+        let anchor_col = anchor.map_or(x, |a| a.col);
+        let (word_start, word_end) = crate::gui::view_state::word_boundaries(
+            &snap.visible_chars,
+            &snap.visible_widths,
+            snap_y,
+            x,
+        );
+        let col = if end_row > anchor_row || (end_row == anchor_row && word_end >= anchor_col) {
+            word_end
+        } else {
+            word_start
+        };
+        (on_row(col), None)
+    } else {
+        (on_row(x), None)
     }
 }
 
@@ -1308,7 +1389,15 @@ fn finalize_selection_drag(
     // Clear it so the next click starts fresh
     // rather than hitting the "clear existing
     // selection" path.
-    if view_state.selection.anchor == Some(end_coord) {
+    if view_state.selection.anchor == Some(end_coord) && view_state.selection.pending_unit.is_some()
+    {
+        // The line that was clicked reaches past the window and its answer has
+        // not come: the text inside the window may be blank while the rest is
+        // not, so the click is not yet known to select nothing. The answer
+        // widens the selection, or collapses it when the whole line is blank.
+        // Mark it committed so the content-changed auto-clear leaves it be.
+        view_state.selection_committed_this_frame = true;
+    } else if view_state.selection.anchor == Some(end_coord) {
         view_state.selection.clear();
     } else {
         // A drag is not a click: the press that started it recorded a click
@@ -1539,6 +1628,11 @@ pub(super) fn write_input_to_terminal(params: WriteInputParams<'_, '_>) -> Write
                 bound_keys,
             },
     } = params;
+
+    // The answer to a request for the rest of a line that reaches past the
+    // window arrives in a snapshot, not in an event, so it is applied before
+    // the frame with no events returns early below.
+    apply_resolved_unit(view_state, snap, input_tx, primary_selection);
 
     // Releasing Ctrl ends a zoom gesture even on a frame with no wheel event.
     if !input.modifiers.ctrl {
@@ -1880,57 +1974,36 @@ pub(super) fn write_input_to_terminal(params: WriteInputParams<'_, '_>) -> Write
                     } else {
                         None
                     };
-                    if let Some(unit) = unit {
+                    // The side of the selection the moving edge is on when the
+                    // pointer's line reaches past the snapshot window there:
+                    // only the part inside the window is known, and the rest
+                    // is asked for below.
+                    let widen_edge = if let Some(unit) = unit {
                         let kind = if view_state.click_count >= 3 {
                             DragUnitKind::Line
                         } else {
                             DragUnitKind::Word
                         };
-                        let (anchor, end) =
-                            unit_drag_endpoints(unit, kind, snap, snap_y, end_row, x);
-                        view_state.selection.anchor = Some(anchor);
-                        view_state.selection.end = Some(end);
+                        let endpoints = unit_drag_endpoints(unit, kind, snap, snap_y, end_row, x);
+                        view_state.selection.anchor = Some(endpoints.anchor);
+                        view_state.selection.end = Some(endpoints.end);
+                        endpoints.widen
                     } else {
-                        // A single-click drag tracks the exact cell. A word or
-                        // line selection that lost its unit (a reflow that
-                        // dropped its cells) only moves the end, snapped to
-                        // the pointer's word or line.
-                        let end_col = if view_state.click_count >= 3 {
-                            let anchor_row = view_state.selection.anchor.map_or(end_row, |a| a.row);
-                            let (line_start, line_end) = crate::gui::view_state::line_boundaries(
-                                &snap.visible_chars,
-                                &snap.visible_widths,
-                                snap_y,
-                            );
-                            if end_row >= anchor_row {
-                                line_end
-                            } else {
-                                line_start
-                            }
-                        } else if view_state.click_count == 2 {
-                            let anchor_row = view_state.selection.anchor.map_or(end_row, |a| a.row);
-                            let anchor_col = view_state.selection.anchor.map_or(x, |a| a.col);
-                            let (word_start, word_end) = crate::gui::view_state::word_boundaries(
-                                &snap.visible_chars,
-                                &snap.visible_widths,
-                                snap_y,
-                                x,
-                            );
-                            if end_row > anchor_row
-                                || (end_row == anchor_row && word_end >= anchor_col)
-                            {
-                                word_end
-                            } else {
-                                word_start
-                            }
-                        } else {
-                            x
-                        };
-                        view_state.selection.end = Some(LogicalCell {
-                            col: end_col,
+                        let (end, widen) =
+                            drag_end_without_unit(view_state, snap, snap_y, end_row, x);
+                        view_state.selection.end = Some(end);
+                        widen
+                    };
+                    track_edge_request(
+                        view_state,
+                        snap,
+                        input_tx,
+                        widen_edge,
+                        LogicalCell {
+                            col: x,
                             row: end_row,
-                        });
-                    }
+                        },
+                    );
                     // Keep block mode in sync with the current Alt state so
                     // releasing or pressing Alt mid-drag switches mode live.
                     if view_state.click_count <= 1 {
@@ -2155,24 +2228,31 @@ pub(super) fn write_input_to_terminal(params: WriteInputParams<'_, '_>) -> Write
                             }
 
                             if click_count >= 3 {
-                                // Triple-click — select the entire visual line.
-                                let (start_col, end_col) = crate::gui::view_state::line_boundaries(
-                                    &snap.visible_chars,
-                                    &snap.visible_widths,
-                                    snap_y,
-                                );
-                                view_state.selection.anchor = Some(LogicalCell {
-                                    col: start_col,
-                                    row,
-                                });
-                                view_state.selection.end = Some(LogicalCell { col: end_col, row });
-                                view_state.selection.unit = Some(SelectionUnit {
-                                    start: LogicalCell {
-                                        col: start_col,
-                                        row,
-                                    },
-                                    end: LogicalCell { col: end_col, row },
-                                });
+                                // Triple-click — select the whole logical line:
+                                // every row joined to the clicked one by a soft
+                                // wrap. The part inside the snapshot window is
+                                // selected now; a line that continues past the
+                                // window is widened when the PTY thread's
+                                // answer arrives.
+                                let extent = LineExtent::around(snap, snap_y);
+                                let line = extent.unit(snap, flat_window_start(snap));
+                                view_state.selection.anchor = Some(line.start);
+                                view_state.selection.end = Some(line.end);
+                                view_state.selection.unit = Some(line);
+                                view_state.selection.edge_widening = None;
+                                view_state.selection.pending_unit = if extent.reach().reaches_past()
+                                {
+                                    request_line(
+                                        view_state,
+                                        snap,
+                                        input_tx,
+                                        coord,
+                                        UnitRequestSlot::ClickedUnit,
+                                    )
+                                    .map(|request| PendingUnit { request })
+                                } else {
+                                    None
+                                };
                                 // A line is never a rectangle, whatever shape
                                 // the selection it replaces had.
                                 view_state.selection.shape = SelectionShape::Linear;
@@ -2199,12 +2279,16 @@ pub(super) fn write_input_to_terminal(params: WriteInputParams<'_, '_>) -> Write
                                 // A word is never a rectangle, whatever shape
                                 // the selection it replaces had.
                                 view_state.selection.shape = SelectionShape::Linear;
+                                view_state.selection.pending_unit = None;
+                                view_state.selection.edge_widening = None;
                             } else {
                                 // Single click — start point selection.
                                 // Alt+drag activates rectangular block selection.
                                 view_state.selection.anchor = Some(coord);
                                 view_state.selection.end = Some(coord);
                                 view_state.selection.unit = None;
+                                view_state.selection.pending_unit = None;
+                                view_state.selection.edge_widening = None;
                                 view_state.selection.shape = if modifiers.alt {
                                     SelectionShape::Block
                                 } else {
@@ -4412,10 +4496,9 @@ mod primary_on_release_tests {
         }
 
         // The word the second click selected is replaced by the row the
-        // third click is on, from column 0 to its last column.
-        let (start_col, end_col) =
-            crate::gui::view_state::line_boundaries(&snap.visible_chars, &snap.visible_widths, 4);
-        assert_eq!((start_col, end_col), (0, 16));
+        // third click is on, from column 0 to its last non-blank cell (the
+        // block's last column; the space after it is a blank).
+        let (start_col, end_col) = (0, 15);
         assert_eq!(
             vs.selection.normalised(),
             Some((
@@ -4484,7 +4567,7 @@ mod primary_on_release_tests {
 mod multi_click_selection_tests {
     use super::*;
     use crate::gui::terminal::primary_selection::PrimarySupport;
-    use crate::gui::view_state::{DOUBLE_CLICK_TIMEOUT, line_boundaries};
+    use crate::gui::view_state::DOUBLE_CLICK_TIMEOUT;
     use freminal_common::buffer_states::modes::mouse::{MouseEncoding, MouseTrack};
     use freminal_common::buffer_states::tchar::TChar;
     use freminal_common::selection_policy::PrimaryOnSelect;
@@ -4686,24 +4769,21 @@ mod multi_click_selection_tests {
     }
 
     /// Triple-click at `(col, screen_row)` on `snap` and check that the row's
-    /// extent `(0, last_col)` is selected, kept by the release, and offered
-    /// once. The row is `snap_row` in the snapshot's rows and `row` as a
-    /// logical row number.
+    /// extent, column 0 to `end_col` (its last non-blank cell), is selected,
+    /// kept by the release, and offered once. `row` is the row's logical number.
     fn assert_triple_click_selects_row(
         snap: &TerminalSnapshot,
         (col, screen_row): (u16, u16),
-        snap_row: usize,
         row: u64,
+        end_col: usize,
     ) {
-        let (start_col, end_col) =
-            line_boundaries(&snap.visible_chars, &snap.visible_widths, snap_row);
         let mut vs = ViewState::new();
         let sent = triple_click(snap, &mut vs, cell_centre(col, screen_row));
 
         assert_eq!(
             vs.selection.anchor,
-            Some(logical(start_col, row)),
-            "the row starts at column {start_col}"
+            Some(logical(0, row)),
+            "the row starts at column 0"
         );
         assert_eq!(
             vs.selection.end,
@@ -4718,7 +4798,7 @@ mod multi_click_selection_tests {
     #[test]
     fn a_triple_click_on_an_ascii_word_selects_the_row() {
         let snap = with_row_at(snapshot(), 4, ascii("hello world"));
-        assert_triple_click_selects_row(&snap, (2, 4), 4, 4);
+        assert_triple_click_selects_row(&snap, (2, 4), 4, 10);
     }
 
     #[test]
@@ -4727,7 +4807,7 @@ mod multi_click_selection_tests {
         let mut row = spanning("中文字", 2);
         row.extend(ascii(" abc"));
         let snap = with_row_at(snapshot(), 4, row);
-        assert_triple_click_selects_row(&snap, (2, 4), 4, 4);
+        assert_triple_click_selects_row(&snap, (2, 4), 4, 9);
     }
 
     #[test]
@@ -4736,7 +4816,7 @@ mod multi_click_selection_tests {
         row.extend(spanning("🎉🎉", 2));
         row.extend(ascii(" x"));
         let snap = with_row_at(snapshot(), 4, row);
-        assert_triple_click_selects_row(&snap, (2, 4), 4, 4);
+        assert_triple_click_selects_row(&snap, (2, 4), 4, 6);
     }
 
     #[test]
@@ -4746,17 +4826,17 @@ mod multi_click_selection_tests {
         let mut row = vec![(accented, 1), (TChar::Ascii(b't'), 1), (accented, 1)];
         row.extend(ascii(" ok"));
         let snap = with_row_at(snapshot(), 4, row);
-        assert_triple_click_selects_row(&snap, (1, 4), 4, 4);
+        assert_triple_click_selects_row(&snap, (1, 4), 4, 5);
     }
 
     #[test]
     fn a_triple_click_on_a_block_top_row_selects_the_row() {
-        assert_triple_click_selects_row(&block_snapshot(), (5, 4), 4, 4);
+        assert_triple_click_selects_row(&block_snapshot(), (5, 4), 4, 15);
     }
 
     #[test]
     fn a_triple_click_on_a_block_lower_row_selects_that_row() {
-        assert_triple_click_selects_row(&block_snapshot(), (5, 5), 5, 5);
+        assert_triple_click_selects_row(&block_snapshot(), (5, 5), 5, 15);
     }
 
     #[test]
@@ -4793,7 +4873,7 @@ mod multi_click_selection_tests {
         let snap = with_rows(snap, &rows);
 
         // Window start 76 on screen row 2 is buffer row 78.
-        assert_triple_click_selects_row(&snap, (2, 2), 5, 78);
+        assert_triple_click_selects_row(&snap, (2, 2), 78, 10);
     }
 
     #[test]
@@ -5293,12 +5373,23 @@ mod multi_click_selection_tests {
         assert_eq!(vs.selection.end, Some(logical(4, 4)));
     }
 
+    /// `snap` with `row_joins` set from `joins` (one per window row).
+    fn with_joins(
+        mut snap: TerminalSnapshot,
+        joins: &[freminal_terminal_emulator::RowJoin],
+    ) -> TerminalSnapshot {
+        snap.row_joins = std::sync::Arc::from(joins);
+        snap
+    }
+
     #[test]
-    fn a_triple_click_on_a_wrapped_row_selects_only_that_row() {
-        // Freminal selects the visual row; xterm and kitty select the whole
-        // soft-wrapped line, and this test is reversed when freminal follows
-        // them. The snapshot carries no wrap flag, so a word that fills row 4
-        // and runs on into row 5 is just two consecutive rows.
+    fn a_triple_click_on_a_wrapped_row_selects_the_whole_logical_line() {
+        use freminal_terminal_emulator::RowJoin::{
+            ContinueLogicalLine as Cont, NewLogicalLine as New,
+        };
+
+        // A word that fills row 4 and runs on into row 5 is one logical line:
+        // the snapshot says row 5 continues row 4.
         let mut continuation = ascii("aaaa");
         continuation.extend(ascii(" tail"));
         let rows = [
@@ -5306,14 +5397,17 @@ mod multi_click_selection_tests {
             vec![ascii(&"a".repeat(80)), continuation],
         ]
         .concat();
-        let snap = with_rows(snapshot(), &rows);
+        let mut joins = vec![New; 24];
+        joins[5] = Cont;
+        let snap = with_joins(with_rows(snapshot(), &rows), &joins);
 
-        // Row 4 spans all 80 columns; row 5 ends at its ninth column.
-        for (screen_row, row, last_col) in [(4_u16, 4_u64, 79_usize), (5, 5, 8)] {
+        // Row 4 spans all 80 columns; row 5 ends at its ninth column. A click
+        // on either row selects from column 0 of row 4 to the end of row 5.
+        for screen_row in [4_u16, 5] {
             let mut vs = ViewState::new();
             let _ = triple_click(&snap, &mut vs, cell_centre(2, screen_row));
-            assert_eq!(vs.selection.anchor, Some(logical(0, row)));
-            assert_eq!(vs.selection.end, Some(logical(last_col, row)));
+            assert_eq!(vs.selection.anchor, Some(logical(0, 4)), "row {screen_row}");
+            assert_eq!(vs.selection.end, Some(logical(8, 5)), "row {screen_row}");
         }
     }
 
@@ -5381,6 +5475,813 @@ mod multi_click_selection_tests {
         let _ = drive_on(&snap, &mut vs, vec![button(true, at)]);
         assert_eq!(vs.click_count, 1);
         assert_eq!(vs.selection.end, Some(logical(2, 4)), "a point, not a word");
+    }
+
+    // ── Against a real emulator ──────────────────────────────────────────
+    //
+    // Wraps, scrollback and the answer to a request for the rest of a line all
+    // come from a headless emulator, and the request travels the same way it
+    // does in the window: the handler sends it, the "PTY thread" answers it,
+    // and the next snapshot carries the answer.
+
+    use freminal_terminal_emulator::{
+        interface::TerminalEmulator,
+        io::{PtyWrite, SelectionUnitKind, UnitRequestId},
+    };
+
+    /// `Z`, a 25-character line that wraps over three 10-column rows, then
+    /// `Why`. Rows: `Z`, `abcdefghij`, `klmnopqrst`, `uvwxy`, `Why`.
+    const WRAPPED: &str = "Z\r\nabcdefghijklmnopqrstuvwxy\r\nWhy";
+
+    /// The wrapped line's text, with no newline inside it.
+    const WRAPPED_LINE: &str = "abcdefghijklmnopqrstuvwxy";
+
+    /// A pane backed by a real headless emulator.
+    struct LivePane {
+        emu: TerminalEmulator,
+        view: ViewState,
+        /// The channel the reflow acknowledgements travel on.
+        tx: Sender<InputEvent>,
+        rx: crossbeam_channel::Receiver<InputEvent>,
+        _pty_rx: crossbeam_channel::Receiver<PtyWrite>,
+    }
+
+    impl LivePane {
+        /// A `cols` x `rows` pane that has been fed `text`.
+        fn new(cols: usize, rows: usize, text: &str) -> Self {
+            Self::with_scrollback(cols, rows, None, text)
+        }
+
+        fn with_scrollback(cols: usize, rows: usize, limit: Option<usize>, text: &str) -> Self {
+            let (mut emu, pty_rx) = TerminalEmulator::new_headless(limit);
+            let _ = emu.set_win_size(cols, rows, 8, 16);
+            emu.handle_incoming_data(text.as_bytes());
+            let (tx, rx) = crossbeam_channel::unbounded();
+            Self {
+                emu,
+                view: ViewState::new(),
+                tx,
+                rx,
+                _pty_rx: pty_rx,
+            }
+        }
+
+        /// One frame of the window: snapshot the emulator, bring the pane's
+        /// anchors up to its reflows, run `events` through the input handler.
+        /// Returns the snapshot and what the handler sent to the PTY thread.
+        fn frame(&mut self, events: Vec<Event>) -> (TerminalSnapshot, Vec<InputEvent>) {
+            let snap = self.emu.build_snapshot();
+            crate::gui::panes::reflow_anchors::follow_reflow(&mut self.view, &snap, &self.tx);
+            for acknowledged in self.rx.try_iter() {
+                if let InputEvent::ReflowApplied(generation) = acknowledged {
+                    self.emu.acknowledge_reflow(generation);
+                }
+            }
+            let sent = drive_on(&snap, &mut self.view, events);
+            (snap, sent)
+        }
+
+        /// A press and release at `(col, row)`, continuing the click sequence.
+        fn click(&mut self, col: u16, row: u16) -> (TerminalSnapshot, Vec<InputEvent>) {
+            let frame = self.frame(click(cell_centre(col, row)));
+            pin_previous_click_to_now(&mut self.view);
+            frame
+        }
+
+        /// Three quick clicks at `(col, row)`; what the third sent.
+        fn triple_click(&mut self, col: u16, row: u16) -> Vec<InputEvent> {
+            let _ = self.click(col, row);
+            let _ = self.click(col, row);
+            self.click(col, row).1
+        }
+
+        /// Two clicks, then a third that is dragged to `(to_col, to_row)` and
+        /// released there.
+        fn triple_drag(
+            &mut self,
+            (col, row): (u16, u16),
+            (to_col, to_row): (u16, u16),
+        ) -> Vec<InputEvent> {
+            let _ = self.click(col, row);
+            let _ = self.click(col, row);
+            let to = cell_centre(to_col, to_row);
+            let sent = self
+                .frame(vec![
+                    button(true, cell_centre(col, row)),
+                    Event::PointerMoved(to),
+                    button(false, to),
+                ])
+                .1;
+            pin_previous_click_to_now(&mut self.view);
+            sent
+        }
+
+        /// Answer every unit request in `sent` as the PTY thread does.
+        fn serve(&mut self, sent: &[InputEvent]) {
+            for event in sent {
+                if let InputEvent::ResolveSelectionUnit {
+                    request,
+                    slot,
+                    kind,
+                    row,
+                    col,
+                    reflow,
+                } = event
+                {
+                    self.emu
+                        .resolve_selection_unit(*request, *slot, *kind, *row, *col, *reflow);
+                }
+            }
+        }
+
+        /// Serve `sent`, then run a frame with no events, so the pane sees the
+        /// answer. Returns what that frame sent.
+        fn answered(&mut self, sent: &[InputEvent]) -> Vec<InputEvent> {
+            self.serve(sent);
+            self.frame(Vec::new()).1
+        }
+
+        /// The text the selection covers, as a copy would carry it.
+        fn selected_text(&self) -> String {
+            self.view
+                .selection
+                .normalised()
+                .map_or_else(String::new, |(start, end)| {
+                    self.emu.extract_selection_text(
+                        start.row,
+                        start.col,
+                        end.row,
+                        end.col,
+                        SelectionShape::Linear,
+                    )
+                })
+        }
+    }
+
+    fn requests(sent: &[InputEvent]) -> Vec<&InputEvent> {
+        sent.iter()
+            .filter(|e| matches!(e, InputEvent::ResolveSelectionUnit { .. }))
+            .collect()
+    }
+
+    /// The row number of buffer row `index` of `pane`'s current snapshot.
+    fn row_at(pane: &mut LivePane, index: usize) -> RowNumber {
+        pane.emu.build_snapshot().row_number_at(index)
+    }
+
+    #[test]
+    fn every_row_of_a_three_row_wrapped_line_selects_the_whole_line() {
+        for click_row in [1_u16, 2, 3] {
+            let mut pane = LivePane::new(10, 5, WRAPPED);
+            let sent = pane.triple_click(3, click_row);
+
+            let (first, last) = (row_at(&mut pane, 1), row_at(&mut pane, 3));
+            assert_eq!(
+                pane.view.selection.normalised(),
+                Some((
+                    crate::gui::view_state::LogicalCell { col: 0, row: first },
+                    crate::gui::view_state::LogicalCell { col: 4, row: last },
+                )),
+                "clicked row {click_row}"
+            );
+            assert_eq!(pane.selected_text(), WRAPPED_LINE, "no newline inside");
+            assert!(requests(&sent).is_empty(), "the line is inside the window");
+            assert_eq!(extractions(&sent), 1, "the release offers it once");
+        }
+    }
+
+    #[test]
+    fn a_hard_break_ends_the_logical_line() {
+        let mut pane = LivePane::new(10, 5, "Zed\r\nabcdefghijklmnopqrstuvwxy\r\nWhy");
+        // The row of `Zed` and the row of `Why` select just themselves.
+        let _ = pane.triple_click(1, 0);
+        assert_eq!(pane.selected_text(), "Zed");
+
+        let mut pane = LivePane::new(10, 5, "Zed\r\nabcdefghijklmnopqrstuvwxy\r\nWhy");
+        let _ = pane.triple_click(1, 4);
+        assert_eq!(pane.selected_text(), "Why");
+    }
+
+    #[test]
+    fn a_line_starting_in_scrollback_widens_when_the_answer_arrives() {
+        // The window is `klmnopqrst`, `uvwxy`, `Why`: the line's first row is
+        // in scrollback above it.
+        let mut pane = LivePane::new(10, 3, WRAPPED);
+        let sent = pane.triple_click(3, 0);
+
+        let asked = requests(&sent);
+        assert_eq!(asked.len(), 1, "{sent:?}");
+        let InputEvent::ResolveSelectionUnit { kind, row, col, .. } = asked[0] else {
+            panic!("a unit request");
+        };
+        let snap = pane.emu.build_snapshot();
+        assert_eq!(
+            (*kind, *row, *col),
+            (SelectionUnitKind::Line, snap.row_number_at(2), 3),
+            "the request names the clicked cell"
+        );
+        // Until the answer arrives the part inside the window is selected.
+        assert_eq!(pane.selected_text(), "klmnopqrstuvwxy");
+
+        let after = pane.answered(&sent);
+        assert_eq!(pane.selected_text(), WRAPPED_LINE);
+        assert_eq!(
+            pane.view
+                .selection
+                .unit
+                .map(|unit| (unit.start.row, unit.start.col)),
+            Some((row_at(&mut pane, 1), 0)),
+            "the unit is the whole line"
+        );
+        assert_eq!(pane.view.selection.pending_unit, None);
+        // The selection settled before the answer, so it was offered to
+        // PRIMARY again, now covering the whole line.
+        let reoffered: Vec<_> = after
+            .iter()
+            .filter_map(|e| match e {
+                InputEvent::ExtractSelection {
+                    start_row,
+                    start_col,
+                    ..
+                } => Some((*start_row, *start_col)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(reoffered, vec![(row_at(&mut pane, 1), 0)], "{after:?}");
+    }
+
+    #[test]
+    fn a_line_continuing_below_a_scrolled_back_viewport_widens_when_the_answer_arrives() {
+        let mut pane = LivePane::new(10, 3, WRAPPED);
+        // Scrolled back by two the window is `Z`, `abcdefghij`, `klmnopqrst`.
+        pane.emu.set_requested_scroll_offset(2);
+        let sent = pane.triple_click(3, 1);
+
+        assert_eq!(requests(&sent).len(), 1, "{sent:?}");
+        assert_eq!(pane.selected_text(), "abcdefghijklmnopqrst");
+        let _ = pane.answered(&sent);
+        assert_eq!(pane.selected_text(), WRAPPED_LINE);
+    }
+
+    #[test]
+    fn a_line_whose_rows_the_extra_window_rows_hold_is_found_without_a_request() {
+        // Two extra rows above the window (the rows a folded block's
+        // placeholder frees) bring the line's first row into the snapshot.
+        let mut pane = LivePane::new(10, 3, WRAPPED);
+        pane.emu.set_requested_scroll_window(0, 2);
+        let sent = pane.triple_click(3, 0);
+
+        assert!(requests(&sent).is_empty(), "{sent:?}");
+        assert_eq!(pane.selected_text(), WRAPPED_LINE);
+    }
+
+    #[test]
+    fn written_trailing_blanks_are_not_selected_and_indentation_is_kept() {
+        let mut pane = LivePane::new(20, 4, "   indented   \r\nnext");
+        let _ = pane.triple_click(5, 0);
+
+        let first = row_at(&mut pane, 0);
+        assert_eq!(
+            pane.view.selection.normalised(),
+            Some((
+                crate::gui::view_state::LogicalCell { col: 0, row: first },
+                crate::gui::view_state::LogicalCell {
+                    col: 10,
+                    row: first
+                },
+            ))
+        );
+        assert_eq!(pane.selected_text(), "   indented");
+    }
+
+    #[test]
+    fn a_blank_tail_of_a_wrapped_line_ends_the_selection_at_the_last_text() {
+        // 10 characters of text, then 10 spaces that wrap onto a second row.
+        let mut pane = LivePane::new(10, 4, "abcdefghij          \r\nnext");
+        let _ = pane.triple_click(2, 1);
+
+        let first = row_at(&mut pane, 0);
+        assert_eq!(
+            pane.view.selection.normalised(),
+            Some((
+                crate::gui::view_state::LogicalCell { col: 0, row: first },
+                crate::gui::view_state::LogicalCell { col: 9, row: first },
+            ))
+        );
+        assert_eq!(pane.selected_text(), "abcdefghij");
+    }
+
+    #[test]
+    fn a_line_with_no_text_collapses_on_release_like_an_empty_row() {
+        let mut pane = LivePane::new(10, 4, "x\r\n          \r\ny");
+        let sent = pane.triple_click(2, 1);
+
+        assert!(!pane.view.selection.has_selection());
+        assert_eq!(extractions(&sent), 0, "{sent:?}");
+    }
+
+    #[test]
+    fn a_trailing_wide_glyph_is_selected_through_its_right_half() {
+        let mut pane = LivePane::new(10, 4, "x中中  \r\nnext");
+        let _ = pane.triple_click(0, 0);
+
+        let first = row_at(&mut pane, 0);
+        assert_eq!(
+            pane.view.selection.end,
+            Some(crate::gui::view_state::LogicalCell { col: 4, row: first })
+        );
+        assert_eq!(pane.selected_text(), "x中中");
+    }
+
+    #[test]
+    fn dragging_a_wrapped_line_keeps_it_whole_and_snaps_to_the_far_lines() {
+        // Rows: `aaaaaaaaaa`, `bbbbb` | `cccccccccc`, `dddddddddd`, `eeeee` |
+        // `ffffffffff`, `gg`.
+        let text = "aaaaaaaaaabbbbb\r\nccccccccccddddddddddeeeee\r\nffffffffffgg";
+        let whole = "ccccccccccddddddddddeeeee";
+
+        // Up into the first line: both of its rows, the unit's end stays.
+        let mut pane = LivePane::new(10, 7, text);
+        let _ = pane.triple_drag((3, 3), (2, 1));
+        assert_eq!(
+            pane.selected_text(),
+            "aaaaaaaaaabbbbb\nccccccccccddddddddddeeeee"
+        );
+
+        // Down into the last line: both of its rows, the unit's start stays.
+        let mut pane = LivePane::new(10, 7, text);
+        let _ = pane.triple_drag((3, 3), (0, 5));
+        assert_eq!(pane.selected_text(), format!("{whole}\nffffffffffgg"));
+
+        // Dragged back over the clicked line, the whole line is selected again.
+        let mut pane = LivePane::new(10, 7, text);
+        let _ = pane.triple_drag((3, 3), (1, 2));
+        assert_eq!(pane.selected_text(), whole);
+    }
+
+    #[test]
+    fn a_drag_that_lost_its_unit_still_snaps_to_the_pointer_lines_edge() {
+        let text = "aaaaaaaaaabbbbb\r\nccccccccccddddddddddeeeee\r\nffffffffffgg";
+        let mut pane = LivePane::new(10, 7, text);
+        // Three clicks, the third held down; then the unit is lost, as when a
+        // reflow drops its cells, and the pointer moves down.
+        let _ = pane.click(3, 3);
+        let _ = pane.click(3, 3);
+        let _ = pane.frame(vec![button(true, cell_centre(3, 3))]);
+        pane.view.selection.unit = None;
+        let _ = pane.frame(vec![
+            Event::PointerMoved(cell_centre(0, 5)),
+            button(false, cell_centre(0, 5)),
+        ]);
+
+        // The anchor is where the line was selected from; the end is the last
+        // text of the line the pointer is on.
+        assert_eq!(
+            pane.selected_text(),
+            "ccccccccccddddddddddeeeee\nffffffffffgg"
+        );
+    }
+
+    #[test]
+    fn a_drag_over_a_line_reaching_past_the_window_widens_the_moving_edge() {
+        // The window is `klmnopqrst`, `uvwxy`, `Why`; the line above `Why`
+        // starts in scrollback.
+        let mut pane = LivePane::new(10, 3, WRAPPED);
+        let sent = pane.triple_drag((1, 2), (3, 0));
+
+        assert_eq!(requests(&sent).len(), 1, "{sent:?}");
+        assert_eq!(pane.selected_text(), "klmnopqrstuvwxy\nWhy");
+        let _ = pane.answered(&sent);
+        assert_eq!(pane.selected_text(), format!("{WRAPPED_LINE}\nWhy"));
+    }
+
+    #[test]
+    fn a_drag_back_off_a_line_reaching_past_the_window_forgets_its_request() {
+        let mut pane = LivePane::new(10, 3, WRAPPED);
+        let _ = pane.click(1, 2);
+        let _ = pane.click(1, 2);
+        // Over the line that starts in scrollback (a request), then back onto
+        // the clicked line, where the edge needs nothing.
+        let sent = pane
+            .frame(vec![
+                button(true, cell_centre(1, 2)),
+                Event::PointerMoved(cell_centre(3, 0)),
+                Event::PointerMoved(cell_centre(1, 2)),
+                button(false, cell_centre(1, 2)),
+            ])
+            .1;
+        assert_eq!(requests(&sent).len(), 1, "{sent:?}");
+        assert_eq!(pane.view.selection.pending_unit, None);
+
+        // The answer to the request for the edge the pointer left must not
+        // drag the edge up to the line it is no longer over.
+        let _ = pane.answered(&sent);
+        assert_eq!(pane.selected_text(), "Why");
+    }
+
+    #[test]
+    fn an_answer_that_arrives_mid_drag_widens_the_unit_and_keeps_the_far_edge() {
+        let mut pane = LivePane::new(10, 3, WRAPPED);
+        let _ = pane.click(3, 0);
+        let _ = pane.click(3, 0);
+        // The third click is dragged down to `Why`, and the drag has not been
+        // released when the answer for the clicked line arrives.
+        let sent = pane
+            .frame(vec![
+                button(true, cell_centre(3, 0)),
+                Event::PointerMoved(cell_centre(1, 2)),
+            ])
+            .1;
+        assert_eq!(requests(&sent).len(), 1, "{sent:?}");
+        assert!(pane.view.selection.is_selecting, "setup: still dragging");
+        assert_eq!(pane.selected_text(), "klmnopqrstuvwxy\nWhy");
+
+        let after = pane.answered(&sent);
+        assert_eq!(pane.selected_text(), format!("{WRAPPED_LINE}\nWhy"));
+        assert!(pane.view.selection.is_selecting, "the drag goes on");
+        assert_eq!(extractions(&after), 0, "nothing settled, nothing offered");
+
+        // Dragged back over the clicked line, the whole line is selected.
+        let _ = pane.frame(vec![
+            Event::PointerMoved(cell_centre(2, 1)),
+            button(false, cell_centre(2, 1)),
+        ]);
+        assert_eq!(pane.selected_text(), WRAPPED_LINE);
+    }
+
+    /// Two 25-character lines, each wrapped over three 10-column rows. Scrolled
+    /// back by two, a three-row window shows the end of the first line (rows
+    /// `klmnopqrst`, `uvwxy`) and the start of the second (`ABCDEFGHIJ`): the
+    /// first line starts above the window and the second continues below it.
+    const TWO_LINES: &str = "abcdefghijklmnopqrstuvwxy\r\nABCDEFGHIJKLMNOPQRSTUVWXY";
+    const SECOND_LINE: &str = "ABCDEFGHIJKLMNOPQRSTUVWXY";
+
+    fn two_lines_pane() -> LivePane {
+        let mut pane = LivePane::new(10, 3, TWO_LINES);
+        pane.emu.set_requested_scroll_offset(2);
+        pane
+    }
+
+    /// The press of a triple click on the first line, dragged to the second and
+    /// released, with the first two clicks already made. Returns the unit
+    /// requests that went out, the clicked line's first.
+    fn drag_between_two_lines(pane: &mut LivePane) -> Vec<InputEvent> {
+        let _ = pane.click(3, 0);
+        let _ = pane.click(3, 0);
+        let sent = pane
+            .frame(vec![
+                button(true, cell_centre(3, 0)),
+                Event::PointerMoved(cell_centre(3, 2)),
+                button(false, cell_centre(3, 2)),
+            ])
+            .1;
+        requests(&sent).into_iter().cloned().collect()
+    }
+
+    #[test]
+    fn a_drag_before_the_clicked_lines_answer_keeps_both_requests_in_either_order() {
+        for order in [[0_usize, 1], [1, 0]] {
+            let mut pane = two_lines_pane();
+            let asked = drag_between_two_lines(&mut pane);
+            assert_eq!(asked.len(), 2, "the clicked line and the edge: {asked:?}");
+            assert!(pane.view.selection.pending_unit.is_some());
+            assert!(pane.view.selection.edge_widening.is_some());
+
+            for index in order {
+                pane.serve(&asked[index..=index]);
+                let _ = pane.frame(Vec::new());
+            }
+
+            assert_eq!(
+                pane.selected_text(),
+                format!("{FIRST_LINE}\n{SECOND_LINE}"),
+                "answered in order {order:?}"
+            );
+            assert_eq!(pane.view.selection.pending_unit, None);
+        }
+    }
+
+    const FIRST_LINE: &str = "abcdefghijklmnopqrstuvwxy";
+
+    #[test]
+    fn both_answers_in_one_snapshot_select_the_clicked_line_and_the_dragged_to_line() {
+        let mut pane = two_lines_pane();
+        let asked = drag_between_two_lines(&mut pane);
+        assert_eq!(asked.len(), 2, "{asked:?}");
+
+        // Both requests are served before the pane sees another snapshot.
+        pane.serve(&asked);
+        let _ = pane.frame(Vec::new());
+
+        assert_eq!(pane.selected_text(), format!("{FIRST_LINE}\n{SECOND_LINE}"));
+        assert_eq!(pane.view.selection.pending_unit, None);
+    }
+
+    #[test]
+    fn pointer_moves_within_one_row_send_one_edge_request() {
+        let mut pane = two_lines_pane();
+        let _ = pane.click(3, 0);
+        let _ = pane.click(3, 0);
+        let sent = pane
+            .frame(vec![
+                button(true, cell_centre(3, 0)),
+                Event::PointerMoved(cell_centre(3, 2)),
+                Event::PointerMoved(cell_centre(4, 2)),
+                Event::PointerMoved(cell_centre(5, 2)),
+                Event::PointerMoved(cell_centre(6, 2)),
+            ])
+            .1;
+
+        // One for the clicked line, one for the edge, however far it moved.
+        assert_eq!(requests(&sent).len(), 2, "{sent:?}");
+    }
+
+    #[test]
+    fn a_move_within_the_row_after_the_answer_keeps_the_widened_edge() {
+        let mut pane = two_lines_pane();
+        let _ = pane.click(3, 0);
+        let _ = pane.click(3, 0);
+        let sent = pane
+            .frame(vec![
+                button(true, cell_centre(3, 0)),
+                Event::PointerMoved(cell_centre(3, 2)),
+            ])
+            .1;
+        // The emulator keeps only the newest answer, so each is delivered in
+        // a snapshot of its own.
+        for request in requests(&sent) {
+            let _ = pane.answered(std::slice::from_ref(request));
+        }
+        assert_eq!(pane.selected_text(), format!("{FIRST_LINE}\n{SECOND_LINE}"));
+
+        let after = pane.frame(vec![Event::PointerMoved(cell_centre(5, 2))]).1;
+        assert!(requests(&after).is_empty(), "nothing new to ask: {after:?}");
+        assert_eq!(
+            pane.selected_text(),
+            format!("{FIRST_LINE}\n{SECOND_LINE}"),
+            "the edge does not snap back to the window"
+        );
+    }
+
+    #[test]
+    fn a_move_to_another_row_asks_again() {
+        let mut pane = two_lines_pane();
+        let _ = pane.click(3, 0);
+        let _ = pane.click(3, 0);
+        let _ = pane.frame(vec![
+            button(true, cell_centre(3, 0)),
+            Event::PointerMoved(cell_centre(3, 2)),
+        ]);
+        // Back inside the clicked line forgets the edge; out again asks anew.
+        let _ = pane.frame(vec![Event::PointerMoved(cell_centre(3, 1))]);
+        assert_eq!(pane.view.selection.edge_widening, None);
+        let sent = pane.frame(vec![Event::PointerMoved(cell_centre(3, 2))]).1;
+        assert_eq!(requests(&sent).len(), 1, "{sent:?}");
+    }
+
+    /// `abcdefghij`, 20 spaces that wrap over two more rows, then `Q`. The
+    /// live three-row window shows only blank rows of the first line, which
+    /// starts in scrollback.
+    const BLANK_WINDOW_OVER_TEXT: &str = "abcdefghij                    \r\nQ";
+
+    /// A line made only of spaces over three rows, then `Q`. The live window
+    /// shows the line's last two rows.
+    const ALL_BLANK_LINE: &str = "x\r\n                              \r\nQ";
+
+    #[test]
+    fn a_blank_window_part_of_a_line_with_text_above_is_not_collapsed_and_widens() {
+        let mut pane = LivePane::new(10, 3, BLANK_WINDOW_OVER_TEXT);
+        let sent = pane.triple_click(2, 0);
+
+        assert_eq!(requests(&sent).len(), 1, "{sent:?}");
+        assert!(
+            pane.view.selection.anchor.is_some(),
+            "the release keeps the selection while the answer is awaited"
+        );
+        assert!(pane.view.selection.pending_unit.is_some());
+
+        let _ = pane.answered(&sent);
+        assert_eq!(pane.selected_text(), "abcdefghij");
+        assert!(pane.view.selection.has_selection());
+    }
+
+    #[test]
+    fn an_all_blank_line_reaching_past_the_window_collapses_when_the_answer_arrives() {
+        let mut pane = LivePane::new(10, 3, ALL_BLANK_LINE);
+        let sent = pane.triple_click(2, 0);
+        assert_eq!(requests(&sent).len(), 1, "setup: {sent:?}");
+        assert!(pane.view.selection.pending_unit.is_some(), "setup");
+
+        let after = pane.answered(&sent);
+
+        assert_eq!(pane.view.selection.anchor, None, "nothing is selected");
+        assert_eq!(pane.view.selection.pending_unit, None);
+        assert_eq!(extractions(&after), 0, "{after:?}");
+    }
+
+    #[test]
+    fn a_gone_answer_collapses_a_selection_that_was_only_waiting_for_it() {
+        let mut pane = LivePane::new(10, 3, ALL_BLANK_LINE);
+        let sent = pane.triple_click(2, 0);
+        let InputEvent::ResolveSelectionUnit {
+            request, reflow, ..
+        } = requests(&sent)[0]
+        else {
+            panic!("a unit request");
+        };
+        pane.emu.resolve_selection_unit(
+            *request,
+            UnitRequestSlot::ClickedUnit,
+            SelectionUnitKind::Line,
+            RowNumber::new(1_000_000),
+            0,
+            *reflow,
+        );
+        let _ = pane.frame(Vec::new());
+
+        assert_eq!(pane.view.selection.anchor, None);
+        assert_eq!(pane.view.selection.pending_unit, None);
+    }
+
+    #[test]
+    fn a_narrowing_and_a_widening_reflow_keep_the_line_selected() {
+        let mut pane = LivePane::new(10, 5, WRAPPED);
+        let _ = pane.triple_click(3, 2);
+        assert_eq!(pane.selected_text(), WRAPPED_LINE);
+
+        let _ = pane.emu.set_win_size(5, 5, 8, 16);
+        let _ = pane.frame(Vec::new());
+        assert_eq!(pane.selected_text(), WRAPPED_LINE, "narrower");
+
+        let _ = pane.emu.set_win_size(40, 5, 8, 16);
+        let _ = pane.frame(Vec::new());
+        assert_eq!(pane.selected_text(), WRAPPED_LINE, "wider");
+    }
+
+    #[test]
+    fn a_reflow_between_the_request_and_the_answer_still_selects_the_whole_line() {
+        let mut pane = LivePane::new(10, 3, WRAPPED);
+        let sent = pane.triple_click(3, 0);
+        assert_eq!(requests(&sent).len(), 1, "{sent:?}");
+
+        // The window narrows before the PTY thread answers the request, which
+        // names a cell numbered before the reflow.
+        let _ = pane.emu.set_win_size(5, 3, 8, 16);
+        let _ = pane.answered(&sent);
+
+        assert_eq!(pane.selected_text(), WRAPPED_LINE);
+    }
+
+    #[test]
+    fn a_reflow_after_the_answer_carries_the_answer_to_the_new_rows() {
+        let mut pane = LivePane::new(10, 3, WRAPPED);
+        let sent = pane.triple_click(3, 0);
+
+        // The answer is numbered for ten columns; the window narrows before the
+        // pane looks at the snapshot that carries it.
+        pane.serve(&sent);
+        let _ = pane.emu.set_win_size(5, 3, 8, 16);
+        let _ = pane.frame(Vec::new());
+
+        assert_eq!(pane.selected_text(), WRAPPED_LINE);
+    }
+
+    #[test]
+    fn a_line_whose_first_rows_were_evicted_widens_to_the_oldest_retained_row() {
+        // Five rows of one line, then `A`: the scrollback limit evicts the
+        // line's first two rows, one retained row is left above the window,
+        // and the window shows the last two rows of the line and `A`.
+        let mut pane = LivePane::with_scrollback(
+            10,
+            3,
+            Some(2),
+            "aaaaaaaaaabbbbbbbbbbccccccccccddddddddddeeeee\r\nA",
+        );
+        let snap = pane.emu.build_snapshot();
+        assert_eq!(snap.row_base.get(), 2, "setup: the first rows were evicted");
+
+        let sent = pane.triple_click(3, 0);
+        assert_eq!(requests(&sent).len(), 1, "{sent:?}");
+        assert_eq!(pane.selected_text(), "ddddddddddeeeee", "inside the window");
+
+        let _ = pane.answered(&sent);
+        // The line now starts at the oldest retained row, not at the row
+        // numbered like the evicted head.
+        assert_eq!(
+            pane.view.selection.anchor.map(|c| (c.row, c.col)),
+            Some((snap.row_base, 0))
+        );
+        assert_eq!(pane.selected_text(), "bbbbbbbbbbccccccccccddddddddddeeeee");
+    }
+
+    #[test]
+    fn an_answer_for_another_request_is_ignored() {
+        let mut pane = LivePane::new(10, 3, WRAPPED);
+        let sent = pane.triple_click(3, 0);
+        let InputEvent::ResolveSelectionUnit {
+            row, col, reflow, ..
+        } = requests(&sent)[0]
+        else {
+            panic!("a unit request");
+        };
+        let before = pane.view.selection.clone();
+
+        // Answered under an id the pane never asked for.
+        let stale = UnitRequestId::FIRST.next().next().next();
+        pane.emu.resolve_selection_unit(
+            stale,
+            UnitRequestSlot::ClickedUnit,
+            SelectionUnitKind::Line,
+            *row,
+            *col,
+            *reflow,
+        );
+        let _ = pane.frame(Vec::new());
+
+        assert_eq!(pane.view.selection.anchor, before.anchor);
+        assert_eq!(pane.view.selection.end, before.end);
+        assert_eq!(pane.view.selection.unit, before.unit);
+        assert!(
+            pane.view.selection.pending_unit.is_some(),
+            "still waiting for its own answer"
+        );
+        assert_eq!(pane.selected_text(), "klmnopqrstuvwxy");
+    }
+
+    #[test]
+    fn a_gone_answer_leaves_the_part_of_the_line_inside_the_window_selected() {
+        let mut pane = LivePane::new(10, 3, WRAPPED);
+        let sent = pane.triple_click(3, 0);
+        let InputEvent::ResolveSelectionUnit {
+            request, reflow, ..
+        } = requests(&sent)[0]
+        else {
+            panic!("a unit request");
+        };
+
+        // The clicked row no longer exists by the time it is looked up.
+        pane.emu.resolve_selection_unit(
+            *request,
+            UnitRequestSlot::ClickedUnit,
+            SelectionUnitKind::Line,
+            RowNumber::new(1_000_000),
+            0,
+            *reflow,
+        );
+        let _ = pane.frame(Vec::new());
+
+        assert_eq!(pane.selected_text(), "klmnopqrstuvwxy");
+        assert_eq!(pane.view.selection.pending_unit, None, "no longer waiting");
+    }
+
+    #[test]
+    fn a_new_click_while_a_request_is_pending_drops_it_and_the_late_answer_is_ignored() {
+        let mut pane = LivePane::new(10, 3, WRAPPED);
+        let sent = pane.triple_click(3, 0);
+        assert!(pane.view.selection.pending_unit.is_some(), "setup");
+
+        // A fourth quick click dismisses the selection and its request.
+        let _ = pane.click(3, 0);
+        assert!(!pane.view.selection.has_selection(), "setup: dismissed");
+        assert_eq!(pane.view.selection.pending_unit, None);
+
+        // The answer to the dropped request arrives and changes nothing.
+        let _ = pane.answered(&sent);
+        assert_eq!(pane.view.selection.anchor, None);
+        assert_eq!(pane.view.selection.unit, None);
+    }
+
+    #[test]
+    fn a_newer_triple_click_replaces_the_pending_request() {
+        let mut pane = LivePane::new(10, 3, WRAPPED);
+        let first = pane.triple_click(3, 0);
+        // Let the sequence lapse so the next three clicks are a fresh sequence
+        // on another row of the same line.
+        pane.view.selection.clear();
+        pane.view.click_count = 0;
+        pane.view.last_click_time = None;
+        pane.view.last_click_pos = None;
+        let second = pane.triple_click(2, 1);
+
+        let (
+            InputEvent::ResolveSelectionUnit { request: a, .. },
+            InputEvent::ResolveSelectionUnit { request: b, .. },
+        ) = (requests(&first)[0], requests(&second)[0])
+        else {
+            panic!("two unit requests");
+        };
+        assert_ne!(a, b, "an id is never reused");
+        assert_eq!(
+            pane.view.selection.pending_unit.map(|p| p.request),
+            Some(*b)
+        );
+
+        // The first request's late answer does not touch the second selection.
+        pane.serve(&first);
+        let _ = pane.frame(Vec::new());
+        assert_eq!(pane.selected_text(), "klmnopqrstuvwxy", "still provisional");
+        let _ = pane.answered(&second);
+        assert_eq!(pane.selected_text(), WRAPPED_LINE);
     }
 }
 
