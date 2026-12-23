@@ -33,6 +33,8 @@ use freminal_terminal_emulator::{
     snapshot::{ResolvedSelectionUnit, TerminalSnapshot, UnitResolution},
 };
 
+use freminal_common::buffer_states::tchar::TChar;
+
 use crate::gui::terminal::primary_selection::{PrimarySelectionPolicy, publish_settled_selection};
 use crate::gui::view_state::{
     EdgeState, EdgeWidening, LogicalCell, SelectionState, SelectionUnit, UnitSide, ViewState,
@@ -82,32 +84,161 @@ impl WindowReach {
     }
 }
 
-/// The part of a logical line the snapshot window holds.
+/// The part of a unit (a logical line or a word) the snapshot window holds.
 ///
 /// Rows are indices into the snapshot's flattened window (the same index
 /// `visible_chars` and `row_joins` use), not buffer rows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct LineExtent {
-    /// The line's first row inside the window.
+pub struct WindowUnit {
+    /// The unit's first row inside the window.
     first_row: usize,
-    /// The row holding the last non-blank cell, or the first row when the
-    /// line has none inside the window.
+    /// The column of the unit's first cell: 0 for a line.
+    first_col: usize,
+    /// The row of the unit's last cell.
     end_row: usize,
-    /// The last column of the last non-blank cell (a wide glyph's right half),
-    /// or 0 when the line has none inside the window.
+    /// The last column of the unit's last cell (a wide glyph's right half).
     end_col: usize,
-    /// Whether the line continues past the window.
+    /// The window row and column of a cell the PTY thread can be asked about
+    /// to resolve the whole unit.
+    probe: (usize, usize),
+    /// Whether the unit continues past the window.
     reach: WindowReach,
 }
 
-impl LineExtent {
+/// What a request for a unit that reaches past the window asks about.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UnitAsk {
+    /// A line or a word.
+    pub kind: SelectionUnitKind,
+    /// The cell the unit is resolved around.
+    pub cell: LogicalCell,
+}
+
+/// A drag's moving edge that needs the part of a unit outside the window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EdgeAsk {
+    /// The side of the clicked unit the edge is on.
+    pub side: UnitSide,
+    /// What to ask the PTY thread for.
+    pub ask: UnitAsk,
+}
+
+impl WindowUnit {
+    /// The extent of the word holding the cell at display column `col` of
+    /// snapshot row `snap_row`, continued over soft wraps.
+    ///
+    /// A word is a run of [`TChar::is_selection_word_char`] cells, as the
+    /// emulator's whole-word resolution (`Buffer::resolve_word_around`) finds
+    /// it: it continues into the next row when the rows are joined and the
+    /// upper row's last cell and the lower row's first cell are both word
+    /// characters, and past a row only when it spans all of it (xterm
+    /// `Select_WORD`, kitty `continue_word_upwards_scrollback`). A click
+    /// beyond the row's content takes its last cell, a non-word cell selects
+    /// just its own span, and neither is continued.
+    #[must_use]
+    pub fn word_around(snap: &TerminalSnapshot, snap_row: usize, col: usize) -> Self {
+        let cells_of =
+            |row: usize| collect_row_cells(&snap.visible_chars, &snap.visible_widths, row);
+        let single = |first: usize, last: usize| Self {
+            first_row: snap_row,
+            first_col: first,
+            end_row: snap_row,
+            end_col: last,
+            probe: (snap_row, first),
+            reach: WindowReach::Within,
+        };
+        let cells = cells_of(snap_row);
+        if cells.is_empty() {
+            return single(col, col);
+        }
+        let span = |&(start, width, _): &(usize, usize, TChar)| (start, start + width - 1);
+        let hit = cells
+            .iter()
+            .position(|&(start, width, _)| col >= start && col < start + width)
+            .unwrap_or(cells.len() - 1);
+        if !cells[hit].2.is_selection_word_char() {
+            let (first, last) = span(&cells[hit]);
+            return single(first, last);
+        }
+        let mut lo = hit;
+        while lo > 0 && cells[lo - 1].2.is_selection_word_char() {
+            lo -= 1;
+        }
+        let mut hi = hit;
+        while hi + 1 < cells.len() && cells[hi + 1].2.is_selection_word_char() {
+            hi += 1;
+        }
+        let continues = |row: usize| snap.row_joins.get(row) == Some(&RowJoin::ContinueLogicalLine);
+        let window_rows = snap.row_joins.len();
+
+        let (mut first_row, mut first_col) = (snap_row, cells[lo].0);
+        let mut at_edge = lo == 0;
+        let mut row = snap_row;
+        let mut above = false;
+        while at_edge && continues(row) {
+            if row == 0 {
+                above = true;
+                break;
+            }
+            let prev = cells_of(row - 1);
+            if !prev.last().is_some_and(|c| c.2.is_selection_word_char()) {
+                break;
+            }
+            let boundary = prev.iter().rposition(|c| !c.2.is_selection_word_char());
+            first_row = row - 1;
+            first_col = prev[boundary.map_or(0, |b| b + 1)].0;
+            at_edge = boundary.is_none();
+            row -= 1;
+        }
+
+        let (mut end_row, mut end_col) = (snap_row, span(&cells[hi]).1);
+        let mut at_edge = hi + 1 == cells.len();
+        let mut row = snap_row;
+        let mut below = false;
+        while at_edge {
+            if row + 1 >= window_rows {
+                below = window_rows > 0
+                    && row == window_rows - 1
+                    && snap.join_below_window == RowJoin::ContinueLogicalLine;
+                break;
+            }
+            if !continues(row + 1) {
+                break;
+            }
+            let next = cells_of(row + 1);
+            if !next.first().is_some_and(|c| c.2.is_selection_word_char()) {
+                break;
+            }
+            let stop = next.iter().position(|c| !c.2.is_selection_word_char());
+            end_row = row + 1;
+            end_col = span(&next[stop.map_or(next.len() - 1, |s| s - 1)]).1;
+            at_edge = stop.is_none();
+            row += 1;
+        }
+
+        let reach = match (above, below) {
+            (false, false) => WindowReach::Within,
+            (true, false) => WindowReach::PastTop,
+            (false, true) => WindowReach::PastBottom,
+            (true, true) => WindowReach::PastBoth,
+        };
+        Self {
+            first_row,
+            first_col,
+            end_row,
+            end_col,
+            probe: (snap_row, cells[lo].0),
+            reach,
+        }
+    }
+
     /// The extent of the logical line holding snapshot row `snap_row`.
     ///
     /// Walks up while a row continues the one above it and down while the
     /// next row continues this one, over `row_joins`. A snapshot with no
     /// joins (or a row beyond them) holds a line of one row.
     #[must_use]
-    pub fn around(snap: &TerminalSnapshot, snap_row: usize) -> Self {
+    pub fn line_around(snap: &TerminalSnapshot, snap_row: usize) -> Self {
         let continues = |row: usize| snap.row_joins.get(row) == Some(&RowJoin::ContinueLogicalLine);
 
         let mut first_row = snap_row;
@@ -145,9 +276,28 @@ impl LineExtent {
 
         Self {
             first_row,
+            first_col: 0,
             end_row,
             end_col,
+            probe: (snap_row, 0),
             reach,
+        }
+    }
+
+    /// What to ask the PTY thread to resolve this unit as `kind`.
+    #[must_use]
+    pub fn ask(
+        &self,
+        snap: &TerminalSnapshot,
+        window_start: usize,
+        kind: SelectionUnitKind,
+    ) -> UnitAsk {
+        UnitAsk {
+            kind,
+            cell: LogicalCell {
+                col: self.probe.1,
+                row: snap.row_number_at(window_start.saturating_add(self.probe.0)),
+            },
         }
     }
 
@@ -170,7 +320,7 @@ impl LineExtent {
         let row = |index: usize| snap.row_number_at(window_start.saturating_add(index));
         (
             LogicalCell {
-                col: 0,
+                col: self.first_col,
                 row: row(self.first_row),
             },
             LogicalCell {
@@ -204,16 +354,16 @@ impl LineExtent {
     }
 }
 
-/// Ask the PTY thread for the whole line around `cell` and return the id the
+/// Ask the PTY thread for the whole unit of `ask` and return the id the
 /// answer will carry, or `None` when the channel is closed (the pane is going
 /// away and nothing will answer).
 ///
-/// `cell` is numbered in `snap`'s reflow generation.
-pub fn request_line(
+/// The cell is numbered in `snap`'s reflow generation.
+pub fn request_unit(
     view_state: &mut ViewState,
     snap: &TerminalSnapshot,
     input_tx: &Sender<InputEvent>,
-    cell: LogicalCell,
+    ask: UnitAsk,
     slot: UnitRequestSlot,
 ) -> Option<UnitRequestId> {
     let request = view_state.issue_unit_request();
@@ -221,9 +371,9 @@ pub fn request_line(
         .send(InputEvent::ResolveSelectionUnit {
             request,
             slot,
-            kind: SelectionUnitKind::Line,
-            row: cell.row,
-            col: cell.col,
+            kind: ask.kind,
+            row: ask.cell.row,
+            col: ask.cell.col,
             reflow: snap.reflow_latest,
         })
         .ok()
@@ -233,47 +383,44 @@ pub fn request_line(
 /// Keep the widening of a drag's moving edge in step with a drag that just
 /// moved it.
 ///
-/// When the pointer's line reaches past the window on `widen`'s side, the edge
-/// set by the drag is only the part inside the window. A move that stays on the
-/// row and side already asked for needs nothing new: the answer is awaited, or
-/// is already known and the edge is put back where it resolved. Any other row
-/// or side asks for the rest of the line around the cell under the pointer; the
-/// newer moving-edge request replaces the older one, and the request that
-/// widens the clicked unit is not touched. When the edge needs nothing, the
-/// widening is forgotten, so the answer to a row the pointer left cannot drag
-/// the edge back there.
+/// When the pointer's unit reaches past the window on `widen`'s side, the edge
+/// set by the drag is only the part inside the window. A move that stays on
+/// the unit and side already asked for needs nothing new: the answer is
+/// awaited, or is already known and the edge is put back where it resolved.
+/// Any other unit or side asks for the rest of the unit around the cell under
+/// the pointer; the newer moving-edge request replaces the older one, and the
+/// request that widens the clicked unit is not touched. When the edge needs
+/// nothing, the widening is forgotten, so the answer to a unit the pointer
+/// left cannot drag the edge back there.
 pub fn track_edge_request(
     view_state: &mut ViewState,
     snap: &TerminalSnapshot,
     input_tx: &Sender<InputEvent>,
-    widen: Option<UnitSide>,
-    pointer: LogicalCell,
+    widen: Option<EdgeAsk>,
 ) {
-    let Some(side) = widen else {
+    let Some(EdgeAsk { side, ask }) = widen else {
         view_state.selection.edge_widening = None;
         return;
     };
     if let Some(held) = view_state.selection.edge_widening
-        && (held.side, held.row, held.reflow) == (side, pointer.row, snap.reflow_latest)
+        && (held.side, held.kind, held.key, held.reflow)
+            == (side, ask.kind, ask.cell, snap.reflow_latest)
     {
         if let EdgeState::Resolved(edge) = held.state {
             view_state.selection.end = Some(edge);
         }
         return;
     }
-    view_state.selection.edge_widening = request_line(
-        view_state,
-        snap,
-        input_tx,
-        pointer,
-        UnitRequestSlot::MovingEdge,
-    )
-    .map(|request| EdgeWidening {
-        row: pointer.row,
-        side,
-        reflow: snap.reflow_latest,
-        state: EdgeState::Pending(request),
-    });
+    view_state.selection.edge_widening =
+        request_unit(view_state, snap, input_tx, ask, UnitRequestSlot::MovingEdge).map(|request| {
+            EdgeWidening {
+                key: ask.cell,
+                kind: ask.kind,
+                side,
+                reflow: snap.reflow_latest,
+                state: EdgeState::Pending(request),
+            }
+        });
 }
 
 /// Carry `cell` from the generation `from` to the snapshot's.
@@ -460,7 +607,7 @@ mod tests {
     }
 
     fn extent_cells(snap: &TerminalSnapshot, row: usize) -> ((usize, u64), (usize, u64)) {
-        let (start, end) = LineExtent::around(snap, row).cells(snap, 0);
+        let (start, end) = WindowUnit::line_around(snap, row).cells(snap, 0);
         ((start.col, start.row.get()), (end.col, end.row.get()))
     }
 
@@ -469,7 +616,7 @@ mod tests {
         let (a, b, c) = (text("abc"), text("de"), text("fg"));
         let snap = snapshot(&[&a, &b, &c], &[NEW, CONT, NEW], NEW);
         for row in [0, 1] {
-            let extent = LineExtent::around(&snap, row);
+            let extent = WindowUnit::line_around(&snap, row);
             assert_eq!(extent.reach(), WindowReach::Within);
             assert_eq!(extent_cells(&snap, row), ((0, 0), (1, 1)));
         }
@@ -480,18 +627,27 @@ mod tests {
     fn a_line_reaches_past_the_edge_it_continues_over() {
         let (a, b, c) = (text("abc"), text("de"), text("fg"));
         let top = snapshot(&[&a, &b, &c], &[CONT, CONT, NEW], NEW);
-        assert_eq!(LineExtent::around(&top, 1).reach(), WindowReach::PastTop);
+        assert_eq!(
+            WindowUnit::line_around(&top, 1).reach(),
+            WindowReach::PastTop
+        );
         let bottom = snapshot(&[&a, &b, &c], &[NEW, NEW, CONT], CONT);
         assert_eq!(
-            LineExtent::around(&bottom, 2).reach(),
+            WindowUnit::line_around(&bottom, 2).reach(),
             WindowReach::PastBottom
         );
         let both = snapshot(&[&a, &b, &c], &[CONT, CONT, CONT], CONT);
-        assert_eq!(LineExtent::around(&both, 1).reach(), WindowReach::PastBoth);
+        assert_eq!(
+            WindowUnit::line_around(&both, 1).reach(),
+            WindowReach::PastBoth
+        );
         // A line that stops short of the bottom row is not cut by the window
         // even when the row below the window continues something else.
         let short = snapshot(&[&a, &b, &c], &[NEW, CONT, NEW], CONT);
-        assert_eq!(LineExtent::around(&short, 1).reach(), WindowReach::Within);
+        assert_eq!(
+            WindowUnit::line_around(&short, 1).reach(),
+            WindowReach::Within
+        );
     }
 
     #[test]
@@ -536,7 +692,7 @@ mod tests {
         let (a, b) = (text("ab"), text("cd"));
         let mut snap = snapshot(&[&a, &b], &[NEW, CONT], NEW);
         snap.row_base = RowNumber::new(100);
-        let (start, end) = LineExtent::around(&snap, 1).cells(&snap, 7);
+        let (start, end) = WindowUnit::line_around(&snap, 1).cells(&snap, 7);
         assert_eq!((start.row.get(), start.col), (107, 0));
         assert_eq!((end.row.get(), end.col), (108, 1));
     }
@@ -546,8 +702,123 @@ mod tests {
         let a = text("abc");
         let mut snap = snapshot(&[&a], &[], NEW);
         snap.row_joins = Arc::from([]);
-        let extent = LineExtent::around(&snap, 0);
+        let extent = WindowUnit::line_around(&snap, 0);
         assert_eq!(extent.reach(), WindowReach::Within);
         assert_eq!(extent_cells(&snap, 0), ((0, 0), (2, 0)));
+    }
+
+    fn word_cells(snap: &TerminalSnapshot, row: usize, col: usize) -> ((usize, u64), (usize, u64)) {
+        let (start, end) = WindowUnit::word_around(snap, row, col).cells(snap, 0);
+        ((start.col, start.row.get()), (end.col, end.row.get()))
+    }
+
+    fn row_of(s: &str) -> Vec<TChar> {
+        text(s)
+    }
+
+    #[test]
+    fn a_word_inside_a_row_is_found_from_any_of_its_cells() {
+        let a = row_of("foo_bar baz");
+        let snap = snapshot(&[&a], &[NEW], NEW);
+        for col in [0, 3, 6] {
+            assert_eq!(word_cells(&snap, 0, col), ((0, 0), (6, 0)), "col {col}");
+        }
+        assert_eq!(word_cells(&snap, 0, 8), ((8, 0), (10, 0)));
+        assert_eq!(
+            WindowUnit::word_around(&snap, 0, 2).reach(),
+            WindowReach::Within
+        );
+    }
+
+    #[test]
+    fn a_delimiter_selects_only_its_own_cell_and_a_blank_row_its_column() {
+        let a = row_of("ab-cd");
+        let empty: Vec<TChar> = Vec::new();
+        let snap = snapshot(&[&a, &empty], &[NEW, NEW], NEW);
+        assert_eq!(word_cells(&snap, 0, 2), ((2, 0), (2, 0)));
+        assert_eq!(word_cells(&snap, 1, 7), ((7, 1), (7, 1)));
+    }
+
+    #[test]
+    fn a_click_beyond_the_row_takes_the_last_word() {
+        let a = row_of("ab cd");
+        let snap = snapshot(&[&a], &[NEW], NEW);
+        assert_eq!(word_cells(&snap, 0, 30), ((3, 0), (4, 0)));
+    }
+
+    #[test]
+    fn a_word_spans_the_stored_width_of_its_cells() {
+        let mut snap = snapshot(&[&row_of("xy z")], &[NEW], NEW);
+        // `x` spans two columns.
+        snap.visible_widths = Arc::new(vec![2, 1, 1, 1, 1]);
+        assert_eq!(word_cells(&snap, 0, 1), ((0, 0), (2, 0)));
+    }
+
+    #[test]
+    fn a_word_continues_over_a_wrap_when_both_edge_cells_are_word_characters() {
+        let (a, b) = (row_of("say quickb"), row_of("rown end"));
+        let snap = snapshot(&[&a, &b], &[NEW, CONT], NEW);
+        for (row, col) in [(0, 6), (1, 1)] {
+            let unit = WindowUnit::word_around(&snap, row, col);
+            assert_eq!(unit.reach(), WindowReach::Within);
+            assert_eq!(
+                word_cells(&snap, row, col),
+                ((4, 0), (3, 1)),
+                "({col},{row})"
+            );
+        }
+    }
+
+    #[test]
+    fn a_space_at_a_wrap_or_a_hard_break_stops_the_word() {
+        let (a, b) = (row_of("say hello "), row_of("world"));
+        let joined = snapshot(&[&a, &b], &[NEW, CONT], NEW);
+        assert_eq!(word_cells(&joined, 0, 5), ((4, 0), (8, 0)));
+        assert_eq!(word_cells(&joined, 1, 2), ((0, 1), (4, 1)));
+        assert_eq!(
+            WindowUnit::word_around(&joined, 1, 2).reach(),
+            WindowReach::Within
+        );
+
+        let (a, b) = (row_of("say hello"), row_of("world"));
+        let hard = snapshot(&[&a, &b], &[NEW, NEW], NEW);
+        assert_eq!(word_cells(&hard, 0, 5), ((4, 0), (8, 0)));
+    }
+
+    #[test]
+    fn a_word_runs_through_a_row_it_fills_and_stops_after_it() {
+        let (a, b, c) = (row_of("ab cdef"), row_of("ghij"), row_of("kl mn"));
+        let snap = snapshot(&[&a, &b, &c], &[NEW, CONT, CONT], NEW);
+        assert_eq!(word_cells(&snap, 1, 2), ((3, 0), (1, 2)));
+        // A row that is not filled ends the run.
+        let (a, b, c) = (row_of("ab cdef"), row_of("gh j"), row_of("kl"));
+        let snap = snapshot(&[&a, &b, &c], &[NEW, CONT, CONT], NEW);
+        assert_eq!(word_cells(&snap, 0, 4), ((3, 0), (1, 1)));
+    }
+
+    #[test]
+    fn a_word_reaches_past_the_window_edge_it_runs_to() {
+        let (a, b) = (row_of("quickb"), row_of("rown end"));
+        let top = snapshot(&[&a, &b], &[CONT, CONT], NEW);
+        assert_eq!(
+            WindowUnit::word_around(&top, 0, 2).reach(),
+            WindowReach::PastTop
+        );
+        // The word stops inside the row, so nothing above can join it.
+        let inside = snapshot(&[&row_of("x hello")], &[CONT], NEW);
+        assert_eq!(
+            WindowUnit::word_around(&inside, 0, 4).reach(),
+            WindowReach::Within
+        );
+        let bottom = snapshot(&[&b, &a], &[NEW, NEW], CONT);
+        assert_eq!(
+            WindowUnit::word_around(&bottom, 1, 2).reach(),
+            WindowReach::PastBottom
+        );
+        let not_bottom = snapshot(&[&a, &row_of("ab cd")], &[NEW, NEW], CONT);
+        assert_eq!(
+            WindowUnit::word_around(&not_bottom, 1, 0).reach(),
+            WindowReach::Within
+        );
     }
 }

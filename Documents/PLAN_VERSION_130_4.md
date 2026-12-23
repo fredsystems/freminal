@@ -5293,6 +5293,9 @@ Verification: `cargo xtask test`; clippy `-D warnings`.
 
 #### 221.4 — Double-click words continue over a soft wrap (R221.4)
 
+Done. Also in scope by necessity: `view_state.rs` (`EdgeWidening` records the unit kind; the
+now-unused `word_boundaries` and its tests removed, their cases ported to `word_around` tests).
+
 Scope: `freminal/src/gui/logical_line.rs` (the word extent across wraps),
 `freminal/src/gui/terminal/input.rs` (the count-2 press branch, `unit_drag_endpoints`'s
 `Word` arm and the unit-less fallback, tests).

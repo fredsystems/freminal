@@ -26,7 +26,7 @@ use freminal_common::buffer_states::{
 };
 use freminal_terminal_emulator::{
     AnimationControl, AnimationRunMode, InlineImage, ReflowGeneration,
-    io::{SearchCorpus, SelectionShape, UnitRequestId},
+    io::{SearchCorpus, SelectionShape, SelectionUnitKind, UnitRequestId},
     snapshot::{BufferExtent, ImageKey, TerminalSnapshot},
 };
 use tracing::debug;
@@ -456,21 +456,24 @@ pub enum EdgeState {
     Resolved(LogicalCell),
 }
 
-/// The widening of a drag's moving edge over a line that reaches past the
-/// snapshot window, kept for the pointer row it was asked for.
+/// The widening of a drag's moving edge over a unit (a line or a word) that
+/// reaches past the snapshot window, kept for the unit it was asked for.
 ///
 /// It is independent of [`PendingUnit`]: the clicked line and the line under
 /// the pointer are different questions, each with its own answer. A move that
-/// stays on the same row and side asks nothing new and keeps a resolved edge,
+/// stays on the same unit and side asks nothing new and keeps a resolved edge,
 /// so the edge neither floods the PTY thread with requests nor snaps back to
-/// the part of the line inside the window.
+/// the part of the unit inside the window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct EdgeWidening {
-    /// The pointer's row when the edge was asked for.
-    pub row: RowNumber,
+    /// The cell that names the unit the edge was asked for: the pointer's row
+    /// at column 0 for a line, the first cell of the pointer's word for a word.
+    pub key: LogicalCell,
+    /// Whether a line or a word was asked for.
+    pub kind: SelectionUnitKind,
     /// Which side of the clicked unit the edge is on.
     pub side: UnitSide,
-    /// The reflow generation `row` and a resolved edge are numbered in. After
+    /// The reflow generation `key` and a resolved edge are numbered in. After
     /// a reflow the row names other text, so a new request is made.
     pub reflow: ReflowGeneration,
     /// Whether the answer is still awaited.
@@ -2293,80 +2296,6 @@ pub(crate) fn collect_row_cells(
     cells
 }
 
-/// Find the display-column boundaries of the word that contains `col` in
-/// `screen_row` of `visible_chars`.
-///
-/// `visible_chars` is the flat terminal character buffer (from
-/// `TerminalSnapshot::visible_chars`), using `TChar::NewLine` as a row
-/// separator, and `visible_widths` its parallel column spans (from
-/// `TerminalSnapshot::visible_widths`).  `screen_row` is **screen-relative**
-/// (0 = first visible row).
-///
-/// Word characters are defined by [`TChar::is_selection_word_char`]: ASCII alphanumerics, `_`,
-/// and non-ASCII Unicode graphemes.
-///
-/// Returns `(start_col, end_col)` as **inclusive** display-column indices for
-/// the word boundaries.  If `col` falls on a non-word character, only that
-/// character's span is returned.  If the row has no content, `(col, col)` is
-/// returned.
-pub(crate) fn word_boundaries(
-    visible_chars: &[TChar],
-    visible_widths: &[u8],
-    screen_row: usize,
-    col: usize,
-) -> (usize, usize) {
-    let cells = collect_row_cells(visible_chars, visible_widths, screen_row);
-    if cells.is_empty() {
-        return (col, col);
-    }
-
-    // Find the cell that contains display column `col`.
-    let hit = cells
-        .iter()
-        .position(|&(start, w, _)| col >= start && col < start + w);
-
-    // If `col` is beyond row content, clamp to the last cell and
-    // fall through to the word-expansion logic so we return the full
-    // word span rather than a bare single-cell span.
-    let Some(hit) = hit else {
-        let last = cells.len() - 1;
-        // Re-enter the function logic at the word-expansion step by
-        // treating the last cell as the hit.
-        let hit = last;
-        if !cells[hit].2.is_selection_word_char() {
-            return (cells[hit].0, cells[hit].0 + cells[hit].1 - 1);
-        }
-        let mut start = hit;
-        while start > 0 && cells[start - 1].2.is_selection_word_char() {
-            start -= 1;
-        }
-        let mut end = hit;
-        while end + 1 < cells.len() && cells[end + 1].2.is_selection_word_char() {
-            end += 1;
-        }
-        return (cells[start].0, cells[end].0 + cells[end].1 - 1);
-    };
-
-    if !cells[hit].2.is_selection_word_char() {
-        // Clicked on a delimiter — select just that cell.
-        return (cells[hit].0, cells[hit].0 + cells[hit].1 - 1);
-    }
-
-    // Expand left while the preceding cell is also a word char.
-    let mut start = hit;
-    while start > 0 && cells[start - 1].2.is_selection_word_char() {
-        start -= 1;
-    }
-
-    // Expand right while the following cell is also a word char.
-    let mut end = hit;
-    while end + 1 < cells.len() && cells[end + 1].2.is_selection_word_char() {
-        end += 1;
-    }
-
-    (cells[start].0, cells[end].0 + cells[end].1 - 1)
-}
-
 /// Find the display-column boundaries of the entire visual line at
 /// `screen_row` in `visible_chars`.
 ///
@@ -2862,7 +2791,7 @@ mod tests {
         assert_eq!(count, 1, "click 2 cells away should reset count");
     }
 
-    // ── word_boundaries tests ─────────────────────────────────────────────
+    // ── Row cells ─────────────────────────────────────────────────────────
 
     fn make_visible(rows: &[&str]) -> Vec<TChar> {
         let mut chars = Vec::new();
@@ -2878,122 +2807,6 @@ mod tests {
     }
 
     #[test]
-    fn word_boundaries_single_word() {
-        // Row: "hello" — clicking anywhere gives (0, 4).
-        let chars = make_visible(&["hello"]);
-        assert_eq!(
-            word_boundaries(&chars, &natural_widths(&chars), 0, 0),
-            (0, 4)
-        );
-        assert_eq!(
-            word_boundaries(&chars, &natural_widths(&chars), 0, 2),
-            (0, 4)
-        );
-        assert_eq!(
-            word_boundaries(&chars, &natural_widths(&chars), 0, 4),
-            (0, 4)
-        );
-    }
-
-    #[test]
-    fn word_boundaries_word_then_space() {
-        // Row: "hi there" — click on 'h'/'i' gives word "hi" (0..1),
-        // click on space gives just the space, click on "there" gives (3..7).
-        let chars = make_visible(&["hi there"]);
-        assert_eq!(
-            word_boundaries(&chars, &natural_widths(&chars), 0, 0),
-            (0, 1)
-        ); // 'h'
-        assert_eq!(
-            word_boundaries(&chars, &natural_widths(&chars), 0, 1),
-            (0, 1)
-        ); // 'i'
-        assert_eq!(
-            word_boundaries(&chars, &natural_widths(&chars), 0, 2),
-            (2, 2)
-        ); // space
-        assert_eq!(
-            word_boundaries(&chars, &natural_widths(&chars), 0, 3),
-            (3, 7)
-        ); // 'there'
-        assert_eq!(
-            word_boundaries(&chars, &natural_widths(&chars), 0, 7),
-            (3, 7)
-        ); // 'e' of 'there'
-    }
-
-    #[test]
-    fn word_boundaries_underscore_included() {
-        // '_' is a word character.
-        let chars = make_visible(&["my_var"]);
-        assert_eq!(
-            word_boundaries(&chars, &natural_widths(&chars), 0, 0),
-            (0, 5)
-        );
-        assert_eq!(
-            word_boundaries(&chars, &natural_widths(&chars), 0, 2),
-            (0, 5)
-        ); // '_'
-        assert_eq!(
-            word_boundaries(&chars, &natural_widths(&chars), 0, 5),
-            (0, 5)
-        );
-    }
-
-    #[test]
-    fn word_boundaries_punctuation_not_word() {
-        // Punctuation breaks the word.  "foo.bar": '.' is not a word char.
-        let chars = make_visible(&["foo.bar"]);
-        assert_eq!(
-            word_boundaries(&chars, &natural_widths(&chars), 0, 0),
-            (0, 2)
-        ); // "foo"
-        assert_eq!(
-            word_boundaries(&chars, &natural_widths(&chars), 0, 3),
-            (3, 3)
-        ); // '.'
-        assert_eq!(
-            word_boundaries(&chars, &natural_widths(&chars), 0, 4),
-            (4, 6)
-        ); // "bar"
-    }
-
-    #[test]
-    fn word_boundaries_second_row() {
-        // Two rows — clicking on row 1.
-        let chars = make_visible(&["abc", "def"]);
-        assert_eq!(
-            word_boundaries(&chars, &natural_widths(&chars), 1, 0),
-            (0, 2)
-        );
-        assert_eq!(
-            word_boundaries(&chars, &natural_widths(&chars), 1, 2),
-            (0, 2)
-        );
-    }
-
-    #[test]
-    fn word_boundaries_empty_row() {
-        // An empty row returns (col, col).
-        let chars = make_visible(&["", "abc"]);
-        assert_eq!(
-            word_boundaries(&chars, &natural_widths(&chars), 0, 0),
-            (0, 0)
-        );
-    }
-
-    #[test]
-    fn word_boundaries_col_beyond_row_clamps() {
-        // `col` beyond row content: should return the last cell's span.
-        let chars = make_visible(&["hi"]);
-        // 'h' at col 0, 'i' at col 1.  col=5 is beyond.
-        assert_eq!(
-            word_boundaries(&chars, &natural_widths(&chars), 0, 5),
-            (0, 1)
-        ); // last cell is 'i' at col 1
-    }
-
-    #[test]
     fn row_cells_follow_stored_widths() {
         // Narrow ASCII entries whose stored spans are 2 and 1: the columns
         // come from the widths, not from the characters.
@@ -3004,10 +2817,6 @@ mod tests {
             cells.iter().map(|c| (c.0, c.1)).collect::<Vec<_>>(),
             vec![(0, 2), (2, 1)]
         );
-        // Column 1 is still the first cell's second column, so the word is
-        // 'xy' and ends at column 2 (it would end at column 1 if the spans
-        // were ignored).
-        assert_eq!(word_boundaries(&chars, &widths, 0, 1), (0, 2));
         assert_eq!(line_boundaries(&chars, &widths, 0), (0, 2));
     }
 

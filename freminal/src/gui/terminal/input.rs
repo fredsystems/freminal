@@ -6,7 +6,9 @@
 //! Keyboard and mouse input translation from egui events to terminal bytes.
 
 use crate::gui::{
-    logical_line::{LineExtent, apply_resolved_unit, request_line, track_edge_request},
+    logical_line::{
+        EdgeAsk, UnitAsk, WindowUnit, apply_resolved_unit, request_unit, track_edge_request,
+    },
     mouse::{
         PointerButtonHold, PreviousMouseState, handle_pointer_button, handle_pointer_scroll,
         motion_position_changed, motion_track_wants_report,
@@ -32,7 +34,7 @@ use freminal_terminal_emulator::{
         EncodeModes, FunctionalKey, KeyEvent, KeyEventType, KeyId, KeyModifiers,
         TerminalInputPayload,
     },
-    io::{InputEvent, SelectionShape, UnitRequestSlot},
+    io::{InputEvent, SelectionShape, SelectionUnitKind, UnitRequestSlot},
     recording::{EventPayload, RecordingContext},
     snapshot::TerminalSnapshot,
     terminal_handler::InputReportingReset,
@@ -1206,9 +1208,9 @@ struct DragEndpoints {
     anchor: LogicalCell,
     /// The end under the pointer.
     end: LogicalCell,
-    /// The side the moving edge is on when the pointer's unit reaches past the
-    /// snapshot window on that side, so only part of it is in `end`.
-    widen: Option<UnitSide>,
+    /// What to ask for when the pointer's unit reaches past the snapshot
+    /// window on the side of the moving edge, so only part of it is in `end`.
+    widen: Option<EdgeAsk>,
 }
 
 /// The selection endpoints for a pointer over `(end_row, x)` while dragging
@@ -1219,7 +1221,8 @@ struct DragEndpoints {
 /// do: the anchor is the unit's far edge, so dragging back across the unit
 /// restores it. `snap_y` is the pointer's row as an index into the
 /// snapshot's `visible_chars`. A line drag snaps the moving edge to the far
-/// side of the pointer row's logical line.
+/// side of the pointer row's logical line, a word drag to the far side of the
+/// pointer's word (continued over soft wraps).
 fn unit_drag_endpoints(
     unit: SelectionUnit,
     kind: DragUnitKind,
@@ -1228,54 +1231,45 @@ fn unit_drag_endpoints(
     end_row: RowNumber,
     x: usize,
 ) -> DragEndpoints {
-    let cell = |col: usize| LogicalCell { col, row: end_row };
-    match kind {
-        DragUnitKind::Line => {
-            let extent = LineExtent::around(snap, snap_y);
-            let window_start = flat_window_start(snap);
-            // The unit stays whole; only the edge on the pointer's side moves
-            // to the far side of the pointer row's logical line.
-            let side = if end_row < unit.start.row {
-                Some((UnitSide::Before, unit.end))
-            } else if end_row > unit.end.row {
-                Some((UnitSide::After, unit.start))
-            } else {
-                None
-            };
-            side.map_or(
-                DragEndpoints {
-                    anchor: unit.start,
-                    end: unit.end,
-                    widen: None,
-                },
-                |(side, anchor)| DragEndpoints {
-                    anchor,
-                    end: extent.edge(snap, window_start, side),
-                    widen: extent.reach().reaches_on(side).then_some(side),
-                },
-            )
+    let extent = match kind {
+        DragUnitKind::Line => WindowUnit::line_around(snap, snap_y),
+        DragUnitKind::Word => WindowUnit::word_around(snap, snap_y, x),
+    };
+    let unit_kind = match kind {
+        DragUnitKind::Line => SelectionUnitKind::Line,
+        DragUnitKind::Word => SelectionUnitKind::Word,
+    };
+    let window_start = flat_window_start(snap);
+    // The unit stays whole; only the edge on the pointer's side moves to the
+    // far side of the pointer's unit. A line is told apart by its row, a word
+    // by where its cells sit against the clicked word.
+    let (first, last) = extent.cells(snap, window_start);
+    let side = match kind {
+        DragUnitKind::Line if end_row < unit.start.row => Some((UnitSide::Before, unit.end)),
+        DragUnitKind::Line if end_row > unit.end.row => Some((UnitSide::After, unit.start)),
+        DragUnitKind::Word if (first.row, first.col) < (unit.start.row, unit.start.col) => {
+            Some((UnitSide::Before, unit.end))
         }
-        DragUnitKind::Word => {
-            let (word_start, word_end) = crate::gui::view_state::word_boundaries(
-                &snap.visible_chars,
-                &snap.visible_widths,
-                snap_y,
-                x,
-            );
-            let (anchor, end) = if (end_row, word_start) < (unit.start.row, unit.start.col) {
-                (unit.end, cell(word_start))
-            } else if (end_row, word_end) > (unit.end.row, unit.end.col) {
-                (unit.start, cell(word_end))
-            } else {
-                (unit.start, unit.end)
-            };
-            DragEndpoints {
-                anchor,
-                end,
-                widen: None,
-            }
+        DragUnitKind::Word if (last.row, last.col) > (unit.end.row, unit.end.col) => {
+            Some((UnitSide::After, unit.start))
         }
-    }
+        DragUnitKind::Line | DragUnitKind::Word => None,
+    };
+    side.map_or(
+        DragEndpoints {
+            anchor: unit.start,
+            end: unit.end,
+            widen: None,
+        },
+        |(side, anchor)| DragEndpoints {
+            anchor,
+            end: extent.edge(snap, window_start, side),
+            widen: extent.reach().reaches_on(side).then(|| EdgeAsk {
+                side,
+                ask: extent.ask(snap, window_start, unit_kind),
+            }),
+        },
+    )
 }
 
 /// The end of a drag whose selection holds no unit, for a pointer over
@@ -1292,33 +1286,39 @@ fn drag_end_without_unit(
     snap_y: usize,
     end_row: RowNumber,
     x: usize,
-) -> (LogicalCell, Option<UnitSide>) {
+) -> (LogicalCell, Option<EdgeAsk>) {
     let anchor = view_state.selection.anchor;
-    let anchor_row = anchor.map_or(end_row, |a| a.row);
     let on_row = |col: usize| LogicalCell { col, row: end_row };
+    let window_start = flat_window_start(snap);
+    let snapped = |extent: WindowUnit, kind: SelectionUnitKind, side: UnitSide| {
+        (
+            extent.edge(snap, window_start, side),
+            extent.reach().reaches_on(side).then(|| EdgeAsk {
+                side,
+                ask: extent.ask(snap, window_start, kind),
+            }),
+        )
+    };
     if view_state.click_count >= 3 {
-        let side = if end_row >= anchor_row {
+        let side = if end_row >= anchor.map_or(end_row, |a| a.row) {
             UnitSide::After
         } else {
             UnitSide::Before
         };
-        let extent = LineExtent::around(snap, snap_y);
-        let edge = extent.edge(snap, flat_window_start(snap), side);
-        (edge, extent.reach().reaches_on(side).then_some(side))
+        snapped(
+            WindowUnit::line_around(snap, snap_y),
+            SelectionUnitKind::Line,
+            side,
+        )
     } else if view_state.click_count == 2 {
-        let anchor_col = anchor.map_or(x, |a| a.col);
-        let (word_start, word_end) = crate::gui::view_state::word_boundaries(
-            &snap.visible_chars,
-            &snap.visible_widths,
-            snap_y,
-            x,
-        );
-        let col = if end_row > anchor_row || (end_row == anchor_row && word_end >= anchor_col) {
-            word_end
-        } else {
-            word_start
+        let extent = WindowUnit::word_around(snap, snap_y, x);
+        let (_, last) = extent.cells(snap, window_start);
+        let side = match anchor {
+            Some(a) if (last.row, last.col) >= (a.row, a.col) => UnitSide::After,
+            Some(_) => UnitSide::Before,
+            None => UnitSide::After,
         };
-        (on_row(col), None)
+        snapped(extent, SelectionUnitKind::Word, side)
     } else {
         (on_row(x), None)
     }
@@ -1994,16 +1994,7 @@ pub(super) fn write_input_to_terminal(params: WriteInputParams<'_, '_>) -> Write
                         view_state.selection.end = Some(end);
                         widen
                     };
-                    track_edge_request(
-                        view_state,
-                        snap,
-                        input_tx,
-                        widen_edge,
-                        LogicalCell {
-                            col: x,
-                            row: end_row,
-                        },
-                    );
+                    track_edge_request(view_state, snap, input_tx, widen_edge);
                     // Keep block mode in sync with the current Alt state so
                     // releasing or pressing Alt mid-drag switches mode live.
                     if view_state.click_count <= 1 {
@@ -2234,7 +2225,7 @@ pub(super) fn write_input_to_terminal(params: WriteInputParams<'_, '_>) -> Write
                                 // selected now; a line that continues past the
                                 // window is widened when the PTY thread's
                                 // answer arrives.
-                                let extent = LineExtent::around(snap, snap_y);
+                                let extent = WindowUnit::line_around(snap, snap_y);
                                 let line = extent.unit(snap, flat_window_start(snap));
                                 view_state.selection.anchor = Some(line.start);
                                 view_state.selection.end = Some(line.end);
@@ -2242,11 +2233,14 @@ pub(super) fn write_input_to_terminal(params: WriteInputParams<'_, '_>) -> Write
                                 view_state.selection.edge_widening = None;
                                 view_state.selection.pending_unit = if extent.reach().reaches_past()
                                 {
-                                    request_line(
+                                    request_unit(
                                         view_state,
                                         snap,
                                         input_tx,
-                                        coord,
+                                        UnitAsk {
+                                            kind: SelectionUnitKind::Line,
+                                            cell: coord,
+                                        },
                                         UnitRequestSlot::ClickedUnit,
                                     )
                                     .map(|request| PendingUnit { request })
@@ -2257,30 +2251,35 @@ pub(super) fn write_input_to_terminal(params: WriteInputParams<'_, '_>) -> Write
                                 // the selection it replaces had.
                                 view_state.selection.shape = SelectionShape::Linear;
                             } else if click_count == 2 {
-                                // Double-click — select the word under the cursor.
-                                let (start_col, end_col) = crate::gui::view_state::word_boundaries(
-                                    &snap.visible_chars,
-                                    &snap.visible_widths,
-                                    snap_y,
-                                    x,
-                                );
-                                view_state.selection.anchor = Some(LogicalCell {
-                                    col: start_col,
-                                    row,
-                                });
-                                view_state.selection.end = Some(LogicalCell { col: end_col, row });
-                                view_state.selection.unit = Some(SelectionUnit {
-                                    start: LogicalCell {
-                                        col: start_col,
-                                        row,
-                                    },
-                                    end: LogicalCell { col: end_col, row },
-                                });
+                                // Double-click — select the word under the
+                                // cursor, continued over soft wraps. The part
+                                // inside the snapshot window is selected now;
+                                // a word that continues past the window is
+                                // widened when the PTY thread's answer
+                                // arrives.
+                                let extent = WindowUnit::word_around(snap, snap_y, x);
+                                let window_start = flat_window_start(snap);
+                                let word = extent.unit(snap, window_start);
+                                view_state.selection.anchor = Some(word.start);
+                                view_state.selection.end = Some(word.end);
+                                view_state.selection.unit = Some(word);
                                 // A word is never a rectangle, whatever shape
                                 // the selection it replaces had.
                                 view_state.selection.shape = SelectionShape::Linear;
-                                view_state.selection.pending_unit = None;
                                 view_state.selection.edge_widening = None;
+                                view_state.selection.pending_unit = if extent.reach().reaches_past()
+                                {
+                                    request_unit(
+                                        view_state,
+                                        snap,
+                                        input_tx,
+                                        extent.ask(snap, window_start, SelectionUnitKind::Word),
+                                        UnitRequestSlot::ClickedUnit,
+                                    )
+                                    .map(|request| PendingUnit { request })
+                                } else {
+                                    None
+                                };
                             } else {
                                 // Single click — start point selection.
                                 // Alt+drag activates rectangular block selection.
@@ -5555,6 +5554,32 @@ mod multi_click_selection_tests {
             self.click(col, row).1
         }
 
+        /// Two quick clicks at `(col, row)`; what the second sent.
+        fn double_click(&mut self, col: u16, row: u16) -> Vec<InputEvent> {
+            let _ = self.click(col, row);
+            self.click(col, row).1
+        }
+
+        /// A click, then a second press at `(col, row)` dragged to
+        /// `(to_col, to_row)` and released there.
+        fn double_drag(
+            &mut self,
+            (col, row): (u16, u16),
+            (to_col, to_row): (u16, u16),
+        ) -> Vec<InputEvent> {
+            let _ = self.click(col, row);
+            let to = cell_centre(to_col, to_row);
+            let sent = self
+                .frame(vec![
+                    button(true, cell_centre(col, row)),
+                    Event::PointerMoved(to),
+                    button(false, to),
+                ])
+                .1;
+            pin_previous_click_to_now(&mut self.view);
+            sent
+        }
+
         /// Two clicks, then a third that is dragged to `(to_col, to_row)` and
         /// released there.
         fn triple_drag(
@@ -6101,6 +6126,280 @@ mod multi_click_selection_tests {
 
         assert_eq!(pane.view.selection.anchor, None);
         assert_eq!(pane.view.selection.pending_unit, None);
+    }
+
+    /// `quickbrown` split over a wrap between `quickb` and `rown`.
+    const SPLIT_WORD: &str = "say quickbrown end";
+
+    #[test]
+    fn a_word_split_across_a_wrap_selects_whole_from_either_half() {
+        for (col, row) in [(6_u16, 0_u16), (1, 1)] {
+            let mut pane = LivePane::new(10, 5, SPLIT_WORD);
+            let sent = pane.double_click(col, row);
+
+            assert_eq!(pane.selected_text(), "quickbrown", "clicked ({col}, {row})");
+            assert!(requests(&sent).is_empty(), "inside the window: {sent:?}");
+            assert_eq!(extractions(&sent), 1, "the release offers it once");
+            let first = row_at(&mut pane, 0);
+            assert_eq!(
+                pane.view.selection.unit.map(|u| (u.start.row, u.start.col)),
+                Some((first, 4))
+            );
+        }
+    }
+
+    #[test]
+    fn a_word_continuing_into_scrollback_widens_when_the_answer_arrives() {
+        // The window is `rown end`, `x`, `y`: the word's first half is in the
+        // row above it.
+        let mut pane = LivePane::new(10, 3, "say quickbrown end\r\nx\r\ny");
+        let sent = pane.double_click(1, 0);
+
+        let asked = requests(&sent);
+        assert_eq!(asked.len(), 1, "{sent:?}");
+        let InputEvent::ResolveSelectionUnit { slot, kind, .. } = asked[0] else {
+            panic!("a unit request");
+        };
+        assert_eq!(
+            (*slot, *kind),
+            (UnitRequestSlot::ClickedUnit, SelectionUnitKind::Word)
+        );
+        assert_eq!(pane.selected_text(), "rown", "until the answer arrives");
+
+        let _ = pane.answered(&sent);
+        assert_eq!(pane.selected_text(), "quickbrown");
+        assert_eq!(pane.view.selection.pending_unit, None);
+    }
+
+    #[test]
+    fn a_word_continuing_below_a_scrolled_back_viewport_widens_when_the_answer_arrives() {
+        // Scrolled back the window is `q` and `say quickb`; the word's second
+        // half is in the row below it.
+        let mut pane = LivePane::new(10, 2, "q\r\nsay quickbrown end\r\nx\r\ny");
+        pane.emu.set_requested_scroll_offset(3);
+        let sent = pane.double_click(6, 1);
+
+        assert_eq!(requests(&sent).len(), 1, "{sent:?}");
+        assert_eq!(pane.selected_text(), "quickb");
+        let _ = pane.answered(&sent);
+        assert_eq!(pane.selected_text(), "quickbrown");
+    }
+
+    #[test]
+    fn a_click_on_a_delimiter_selects_its_cell_and_asks_nothing() {
+        // The window's top row continues the one above, and the click is on the
+        // space inside it.
+        let mut pane = LivePane::new(10, 3, "say quickbrown end\r\nx\r\ny");
+        let sent = pane.double_click(4, 0);
+
+        assert!(requests(&sent).is_empty(), "{sent:?}");
+        assert_eq!(pane.view.selection.pending_unit, None);
+    }
+
+    #[test]
+    fn a_space_at_the_wrap_stops_the_word() {
+        // The space is the last cell of the first row.
+        for (col, row, word) in [(6_u16, 0_u16, "hello"), (2, 1, "world")] {
+            let mut pane = LivePane::new(10, 5, "say hello world");
+            let sent = pane.double_click(col, row);
+
+            assert_eq!(pane.selected_text(), word);
+            assert!(requests(&sent).is_empty(), "{sent:?}");
+        }
+    }
+
+    #[test]
+    fn a_word_continues_over_a_wide_glyph_that_did_not_fit_as_the_buffer_does() {
+        // The wide glyph needs two columns and only one is left on the first
+        // row, so it wraps and leaves that column unused.
+        let mut pane = LivePane::new(10, 5, "abcdefghi\u{4e2d}z end");
+        let sent = pane.double_click(2, 0);
+        assert!(requests(&sent).is_empty(), "{sent:?}");
+        let selected = pane.selected_text();
+
+        // The emulator's own resolution of the same cell agrees.
+        let snap = pane.emu.build_snapshot();
+        pane.emu.resolve_selection_unit(
+            UnitRequestId::FIRST,
+            UnitRequestSlot::ClickedUnit,
+            SelectionUnitKind::Word,
+            snap.row_number_at(0),
+            2,
+            snap.reflow_latest,
+        );
+        let answer = pane.emu.build_snapshot().resolved_units.clicked_unit;
+        let Some(freminal_terminal_emulator::snapshot::UnitResolution::Resolved(extent)) =
+            answer.map(|a| a.resolution)
+        else {
+            panic!("an answer: {answer:?}");
+        };
+        let by_buffer = pane.emu.extract_selection_text(
+            extent.start.row,
+            extent.start.col,
+            extent.end.row,
+            extent.end.col,
+            SelectionShape::Linear,
+        );
+        assert_eq!(selected, by_buffer);
+        assert!(selected.ends_with('z'), "the word runs on: {selected:?}");
+    }
+
+    #[test]
+    fn dragging_a_split_word_keeps_it_whole_and_snaps_to_the_pointers_word() {
+        // Clicked on `quickbrown`; `say` is before it and `end` after it.
+        let whole = "quickbrown";
+
+        let mut pane = LivePane::new(10, 5, SPLIT_WORD);
+        let _ = pane.double_drag((6, 0), (6, 1));
+        assert_eq!(pane.selected_text(), "quickbrown end", "dragged to `end`");
+
+        let mut pane = LivePane::new(10, 5, SPLIT_WORD);
+        let _ = pane.double_drag((1, 1), (1, 0));
+        assert_eq!(pane.selected_text(), "say quickbrown", "dragged to `say`");
+
+        // Dragged back over the clicked word, in either half, it is restored.
+        for to in [(6, 0), (1, 1)] {
+            let mut pane = LivePane::new(10, 5, SPLIT_WORD);
+            let _ = pane.click(1, 1);
+            let _ = pane.frame(vec![
+                button(true, cell_centre(1, 1)),
+                Event::PointerMoved(cell_centre(6, 1)),
+                Event::PointerMoved(cell_centre(to.0, to.1)),
+                button(false, cell_centre(to.0, to.1)),
+            ]);
+            assert_eq!(pane.selected_text(), whole, "back on {to:?}");
+        }
+    }
+
+    #[test]
+    fn dragging_a_word_that_lost_its_unit_still_snaps_to_the_pointers_word() {
+        let mut pane = LivePane::new(10, 5, SPLIT_WORD);
+        let _ = pane.click(6, 0);
+        let _ = pane.frame(vec![button(true, cell_centre(6, 0))]);
+        pane.view.selection.unit = None;
+        let _ = pane.frame(vec![
+            Event::PointerMoved(cell_centre(1, 1)),
+            button(false, cell_centre(1, 1)),
+        ]);
+
+        assert_eq!(pane.selected_text(), "quickbrown");
+    }
+
+    #[test]
+    fn a_narrowing_and_a_widening_reflow_keep_the_same_word_selected() {
+        let mut pane = LivePane::new(10, 5, SPLIT_WORD);
+        let _ = pane.double_click(6, 0);
+        assert_eq!(pane.selected_text(), "quickbrown");
+
+        // At 7 columns the wrap falls inside `quickbrown` at another place,
+        // and at 40 there is no wrap.
+        for (cols, label) in [(7, "narrower"), (40, "wider"), (10, "back")] {
+            let _ = pane.emu.set_win_size(cols, 5, 8, 16);
+            let _ = pane.frame(Vec::new());
+            assert_eq!(pane.selected_text(), "quickbrown", "{label}");
+        }
+    }
+
+    #[test]
+    fn a_word_with_only_one_cell_inside_the_window_is_not_collapsed_and_widens() {
+        // Scrolled back the window is `q` and `12345678 z`; the word `zzzz`
+        // starts in the window's last cell and runs into the row below.
+        let mut pane = LivePane::new(10, 2, "q\r\n12345678 zzzz");
+        pane.emu.set_requested_scroll_offset(1);
+        let sent = pane.double_click(9, 1);
+
+        assert_eq!(requests(&sent).len(), 1, "{sent:?}");
+        assert!(
+            pane.view.selection.anchor.is_some(),
+            "the release keeps it while the answer is awaited"
+        );
+        let _ = pane.answered(&sent);
+        assert_eq!(pane.selected_text(), "zzzz");
+    }
+
+    #[test]
+    fn a_word_that_turns_out_to_be_one_cell_collapses_when_the_answer_arrives() {
+        // The row below starts with a space, so `z` does not continue.
+        let mut pane = LivePane::new(10, 2, "q\r\n12345678 z abc");
+        pane.emu.set_requested_scroll_offset(1);
+        let sent = pane.double_click(9, 1);
+        assert_eq!(requests(&sent).len(), 1, "setup: {sent:?}");
+        assert!(pane.view.selection.anchor.is_some(), "setup");
+
+        let _ = pane.answered(&sent);
+
+        assert_eq!(
+            pane.view.selection.anchor, None,
+            "a one-cell word collapses"
+        );
+        assert_eq!(pane.view.selection.pending_unit, None);
+    }
+
+    #[test]
+    fn an_answer_for_another_word_request_is_ignored() {
+        let mut pane = LivePane::new(10, 3, "say quickbrown end\r\nx\r\ny");
+        let sent = pane.double_click(1, 0);
+        let InputEvent::ResolveSelectionUnit {
+            row, col, reflow, ..
+        } = requests(&sent)[0]
+        else {
+            panic!("a unit request");
+        };
+
+        let stale = UnitRequestId::FIRST.next().next().next();
+        pane.emu.resolve_selection_unit(
+            stale,
+            UnitRequestSlot::ClickedUnit,
+            SelectionUnitKind::Word,
+            *row,
+            *col,
+            *reflow,
+        );
+        let _ = pane.frame(Vec::new());
+
+        assert_eq!(pane.selected_text(), "rown");
+        assert!(pane.view.selection.pending_unit.is_some(), "still waiting");
+    }
+
+    #[test]
+    fn both_word_answers_in_one_snapshot_select_the_clicked_word_and_the_dragged_to_word() {
+        // Scrolled back by two the window is `klmnopqrst`, `uvwxy`,
+        // `ABCDEFGHIJ`: the first word starts above it, the second continues
+        // below it.
+        let mut pane = two_lines_pane();
+        let _ = pane.click(3, 0);
+        let sent = pane
+            .frame(vec![
+                button(true, cell_centre(3, 0)),
+                Event::PointerMoved(cell_centre(3, 2)),
+                button(false, cell_centre(3, 2)),
+            ])
+            .1;
+        let asked: Vec<InputEvent> = requests(&sent).into_iter().cloned().collect();
+        assert_eq!(asked.len(), 2, "the clicked word and the edge: {asked:?}");
+
+        pane.serve(&asked);
+        let _ = pane.frame(Vec::new());
+
+        assert_eq!(pane.selected_text(), format!("{FIRST_LINE}\n{SECOND_LINE}"));
+        assert_eq!(pane.view.selection.pending_unit, None);
+    }
+
+    #[test]
+    fn pointer_moves_within_one_word_send_one_word_edge_request() {
+        let mut pane = two_lines_pane();
+        let _ = pane.click(3, 0);
+        let sent = pane
+            .frame(vec![
+                button(true, cell_centre(3, 0)),
+                Event::PointerMoved(cell_centre(3, 2)),
+                Event::PointerMoved(cell_centre(4, 2)),
+                Event::PointerMoved(cell_centre(5, 2)),
+            ])
+            .1;
+
+        // One for the clicked word, one for the edge.
+        assert_eq!(requests(&sent).len(), 2, "{sent:?}");
     }
 
     #[test]
