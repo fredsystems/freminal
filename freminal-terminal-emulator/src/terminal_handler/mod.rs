@@ -35,6 +35,7 @@ use freminal_common::{
         modes::decnrcm::Decnrcm,
         modes::decom::Decom,
         modes::decsclm::Decsclm,
+        modes::decscnm::ScreenInversion,
         modes::decsdm::Decsdm,
         modes::dectcem::Dectcem,
         modes::grapheme::GraphemeClustering,
@@ -62,7 +63,7 @@ use freminal_common::{
         unicode_cells::{self, Cluster},
         window_manipulation::WindowManipulation,
     },
-    colors::{ColorPalette, DynamicColorSlot, ResolvedColors},
+    colors::{ColorPalette, ColorSetting, CursorColors, DynamicColorSlot, ResolvedColors},
     config::FileTransferPassword,
     cursor::CursorVisualStyle,
     host_capabilities::{FileTransferPolicy, HostCapabilities, Osc99Support},
@@ -87,6 +88,9 @@ mod batch_attention;
 pub use batch_attention::BatchAttention;
 mod chunk_assembler;
 use chunk_assembler::BoundedChunkAssembler;
+mod color_control;
+mod color_stack;
+use color_stack::ColorStack;
 mod color_state;
 use color_state::ColorState;
 mod consent_requests;
@@ -394,6 +398,9 @@ pub struct TerminalHandler {
     /// The theme, the OSC 4 palette overrides, the OSC 10/11/12/17/19 dynamic
     /// overrides and the cached [`ResolvedColors`] derived from them.
     color_state: ColorState,
+    /// The saved colour overrides (`XTPUSHCOLORS`, `OSC 30001`), shared by the
+    /// primary and the alternate screen.
+    color_stack: ColorStack,
     /// Whether DECCOLM (132-column mode switching) is allowed.
     /// Controlled by `CSI?40h` / `CSI?40l` (`AllowColumnModeSwitch`).
     allow_column_mode_switch: AllowColumnModeSwitch,
@@ -720,6 +727,7 @@ impl TerminalHandler {
             ftcs_state: FtcsState::default(),
             last_exit_code: None,
             color_state: ColorState::new(&freminal_common::themes::CATPPUCCIN_MOCHA),
+            color_stack: ColorStack::default(),
             allow_column_mode_switch: AllowColumnModeSwitch::AllowColumnModeSwitch,
             allow_alt_screen: AllowAltScreen::Allow,
             pre_deccolm_width: None,
@@ -876,12 +884,29 @@ impl TerminalHandler {
         self.s8c1t_mode = mode;
     }
 
-    /// Get the dynamic cursor color override (set via OSC 12).
-    ///
-    /// Returns `None` when the theme default should be used.
+    /// The main cursor's colour (OSC 12, OSC 21 `cursor`) and the colour of
+    /// the text under it (OSC 21 `cursor_text`).
     #[must_use]
-    pub const fn cursor_color_override(&self) -> Option<(u8, u8, u8)> {
-        self.color_state.dynamic(DynamicColorSlot::Cursor)
+    pub const fn cursor_colors(&self) -> CursorColors {
+        CursorColors {
+            cursor: self.color_state.setting(DynamicColorSlot::Cursor),
+            text: self.color_state.setting(DynamicColorSlot::CursorText),
+        }
+    }
+
+    /// The visual-bell flash colour (OSC 21 `visual_bell`).
+    #[must_use]
+    pub const fn visual_bell_color(&self) -> ColorSetting {
+        self.color_state.setting(DynamicColorSlot::VisualBell)
+    }
+
+    /// Record the current DECSCNM state, as of the OSC output about to be
+    /// processed, so a colour query that depends on what is drawn can answer.
+    ///
+    /// `TerminalState` owns the mode; the handler keeps this copy only for
+    /// those queries.
+    pub(crate) const fn set_screen_inversion(&mut self, inversion: ScreenInversion) {
+        self.color_state.set_screen_inversion(inversion);
     }
 
     /// The fully resolved content colours (theme + OSC 4 + OSC 10/11/17/19).
@@ -2560,6 +2585,9 @@ impl TerminalHandler {
             TerminalOutput::ModifyOtherKeys(level) => {
                 self.modify_other_keys_level = *level;
             }
+            TerminalOutput::PushColors(index) => self.push_colors(*index),
+            TerminalOutput::PopColors(index) => self.pop_colors(*index),
+            TerminalOutput::ReportColorStack => self.report_color_stack(),
             TerminalOutput::Enq => {
                 // ENQ — transmit answerback message.
                 // Most modern terminals send an empty string; we do the same.
@@ -5537,9 +5565,10 @@ mod tests {
     }
 
     #[test]
-    fn cursor_color_override_accessor() {
+    fn cursor_colors_and_visual_bell_accessors_default() {
         let handler = TerminalHandler::new(80, 24);
-        assert!(handler.cursor_color_override().is_none());
+        assert_eq!(handler.cursor_colors(), CursorColors::default());
+        assert_eq!(handler.visual_bell_color(), ColorSetting::Default);
     }
 
     #[test]

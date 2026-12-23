@@ -160,7 +160,7 @@ pub(in crate::gui::terminal) fn extra_cursors_changed(
 /// the snapshot (rather than from shaped lines) is what lets a frame that
 /// rebuilds only the cursor tail still colour the cursor. Columns must be asked
 /// for in non-decreasing order: the cursor walks the row once.
-struct RowCellColors<'a> {
+pub(in crate::gui::terminal) struct RowCellColors<'a> {
     snap: &'a TerminalSnapshot,
     /// Flat index of the cell covering the last column asked for; `None` once
     /// the row's content is exhausted.
@@ -171,7 +171,7 @@ struct RowCellColors<'a> {
 
 impl<'a> RowCellColors<'a> {
     /// A cursor at the start of snapshot row `snap_row`.
-    fn new(snap: &'a TerminalSnapshot, snap_row: usize) -> Self {
+    pub(in crate::gui::terminal) fn new(snap: &'a TerminalSnapshot, snap_row: usize) -> Self {
         Self {
             snap,
             pos: snap.row_offsets.get(snap_row).copied(),
@@ -181,7 +181,10 @@ impl<'a> RowCellColors<'a> {
 
     /// The colours and decorations of the cell at display column `col`: the
     /// defaults past the end of the row's content.
-    fn cell(&mut self, col: usize) -> (StateColors, FontDecorationFlags) {
+    pub(in crate::gui::terminal) fn cell(
+        &mut self,
+        col: usize,
+    ) -> (StateColors, FontDecorationFlags) {
         while let Some(pos) = self.pos {
             if matches!(
                 self.snap.visible_chars.get(pos),

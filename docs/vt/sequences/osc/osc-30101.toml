@@ -1,19 +1,24 @@
 family = "osc"
 name = "Kitty Pop Colors From Stack"
 syntax = "OSC 30101 ST"
-status = "missing"
-summary = "Not implemented: restoring colors previously saved with OSC 30001 has no effect."
+status = "done"
+summary = "Restores the colors saved on top of the color stack."
 concepts = ["osc-parsing"]
 description = '''
-Kitty's original (pre-xterm) color-stack pop, restoring the default
-foreground, background, selection and cursor colors and the 256-color
-ANSI table saved by OSC 30001.
+Kitty's color-stack pop. It does the same as `CSI # Q` with no parameter: it
+restores the palette and dynamic color overrides saved by the matching push and
+moves the stack pointer down. A pop on an empty stack does nothing. The saved
+entry stays in its slot, so `CSI Ps # Q` with a slot number can still restore
+it afterwards. Colors the push saw at their default follow the theme current at
+the pop.
+'''
+internal_notes = '''
+Parsed to `AnsiOscType::PopColors` and handled by `TerminalHandler::pop_colors`
+in `terminal_handler/color_stack.rs`; the restore goes through `ColorState`'s
+mutators, so the resolved colors change (and the GUI repaints) only when a color
+actually differs.
 '''
 
 [[reference]]
 source = "kitty-color-stack"
 anchor = "saving-and-restoring-colors"
-
-[gap]
-importance = "low"
-planned = "v0.13.4"

@@ -3953,16 +3953,21 @@ quad covers the whole terminal rectangle, sub-cell remainder included, drawn fir
 the resolved background differs from the theme's, so with no override no GL call is made. Known
 limit: at `background_opacity` below 1 the fill is blended over the theme panel fill, so a
 `(1 − opacity)` share of the theme background shows through. A replace blend would fix it, but
-blend state is outside the GL facade's surface; it is decided with OSC 21's per-colour opacity
-(Task 144).
+blend state is outside the GL facade's surface; it is decided with transparent background
+colours (Task 225).
 
 ### Colour-spec parser
 
 - Accepted forms: `#RGB` through `#RRRRGGGGBBBB`, `rgb:`, `rgbi:`, X11 names (the full `rgb.txt`,
-  782 entries, MIT/X11, listed in `ATTRIBUTIONS.md`; lookup ASCII-lowercase, spaces significant),
+  782 entries, plus `debianred` from the colour-stack specification's name table, 783 in all,
+  MIT/X11, listed in `ATTRIBUTIONS.md`; lookup ASCII-lowercase, spaces significant),
   `oklch()` and `lab()`. `@alpha` is not parsed; a spec with `@` is rejected.
-- `#RGB` is nibble-doubled (`#3a7` is `0x33aa77`), matching kitty's code and Ghostty rather than
-  kitty's spec prose and XParseColor.
+- `rgb:` channels of 1, 3 or 4 hex digits are scaled to 8 bits with rounding,
+  `round(v * 255 / max)`.
+- `rgbi:` accepts only the specification's float grammar: a sign, digits with an optional point,
+  and an optional exponent. `inf` and `nan` are rejected.
+- `#RGB` keeps its digits as the most significant bits (`#3a7` is `0x30a070`), following
+  XParseColor and kitty's spec prose.
 - `oklch()` and `lab()` follow CSS Color 4, not kitty, which differs in four ways: its
   achromatic shortcut feeds L straight into the sRGB transfer function; it treats `lab()` as D65
   (CSS: D50 with Bradford adaptation); its gamut mapping clips before testing, so never runs; and

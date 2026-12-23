@@ -13,7 +13,12 @@ whole sequence, and one bad pair is skipped while the rest still apply. A
 A color `spec` (shared with OSC 10-19) may be `#RGB`, `#RRGGBB`,
 `#RRRGGGBBB`, `#RRRRGGGGBBBB`, `rgb:R/G/B`, `rgbi:R/G/B` (floating point), an
 X11 color name, or a CSS `oklch()` / `lab()` value; prefixes are
-case-insensitive and surrounding whitespace is trimmed.
+case-insensitive and surrounding whitespace is trimmed. A `#` value with fewer
+than 16 bits per channel keeps its digits as the most significant bits, so
+`#3a7` is `30/a0/70`. An `rgb:` channel of 1, 3 or 4 digits is scaled to 8 bits
+with rounding (`f` and `ff` are both full intensity, `0ff` is `10`), and an
+`rgbi:` channel is a plain decimal number (an optional sign, digits with an
+optional point, an optional exponent): `inf` and `nan` are rejected.
 
 Because cells keep the palette index rather than a resolved color, changing a
 palette entry recolors text already on screen, and the basic ANSI colors

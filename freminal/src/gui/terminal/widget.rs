@@ -24,7 +24,7 @@ use freminal_common::{
         pointer_shape::PointerShape, progress::ProgressState, row_number::RowNumber, tchar::TChar,
         url::Url,
     },
-    colors::ResolvedColors,
+    colors::{ColorSetting, CursorColors, ResolvedColors},
     config::{Config, MacosOptionAsAlt, UnfocusedCursorStyle},
     selection_policy::{MiddleClickPaste, PrimaryOnSelect},
     send_or_log,
@@ -43,7 +43,6 @@ use super::password_lock;
 use super::{
     super::{
         atlas::GlyphAtlas,
-        colors::cursor_f,
         font_manager::FontManager,
         frame_drain::WindowFocus,
         ligature_shaping::LigatureShaping,
@@ -70,13 +69,14 @@ use super::{
     cursor_blink::{ActivationBlinkReset, CursorStateInputs, frame_cursor_state},
     frame_dirty::{
         BackgroundImagePresence, BackgroundImageStyle, CommandBlockOverlayStyle, CursorFrame,
-        CursorFrameInputs, CursorQuadRect, DrawnCursor, FrameDirtyContext, FrameDirtyGeometry,
-        FrameDirtyObservations, VertexRebuild, effective_cursor_blink_phase,
-        evaluate_frame_dirty_state,
+        CursorFrameInputs, CursorQuadRect, CursorTextRecolour, DrawnCursor, FrameDirtyContext,
+        FrameDirtyGeometry, FrameDirtyObservations, VertexRebuild, cursor_text_damage_rows,
+        effective_cursor_blink_phase, evaluate_frame_dirty_state,
         extra_cursors::{
             DrawnExtras, ExtraCursorBaseline, ExtraCursorFrame, ExtraCursorFrameInputs, ExtraQuads,
             build_extra_cursor_frame, extra_cursor_quads, with_extra_cursor_damage,
         },
+        main_cursor_color,
     },
     input::{
         InputCarryState, PaneFocus, WriteInputParams, scroll_overlay_passthrough,
@@ -958,7 +958,29 @@ fn bell_flash_outcome(window_focused: bool, elapsed: Duration) -> BellFlashOutco
     BellFlashOutcome::Fading { alpha }
 }
 
-/// Paint a semi-transparent white overlay for the visual bell.
+/// The premultiplied overlay colour for one frame of the visual bell.
+///
+/// A [`ColorSetting::Fixed`] colour tints the flash; each channel is scaled
+/// by `alpha / 255` with integer division (truncating), which is exact at
+/// the alpha extremes. [`ColorSetting::Default`] and
+/// [`ColorSetting::Dynamic`] keep the white flash.
+fn bell_overlay_color(setting: ColorSetting, alpha: u8) -> Color32 {
+    match setting {
+        ColorSetting::Fixed((r, g, b)) => {
+            let scale = |channel: u8| -> u8 {
+                let scaled = u16::from(channel) * u16::from(alpha) / 255;
+                u8::try_from(scaled).unwrap_or(u8::MAX)
+            };
+            Color32::from_rgba_premultiplied(scale(r), scale(g), scale(b), alpha)
+        }
+        ColorSetting::Default | ColorSetting::Dynamic => {
+            Color32::from_rgba_premultiplied(alpha, alpha, alpha, alpha)
+        }
+    }
+}
+
+/// Paint a semi-transparent overlay for the visual bell (white unless the
+/// application set a colour, see [`bell_overlay_color`]).
 ///
 /// **Focused window:** a brief flash that fades from [`BELL_FLASH_MAX_ALPHA`]
 /// to 0 over [`BELL_FLASH_DURATION`] milliseconds. Once elapsed,
@@ -994,6 +1016,7 @@ fn paint_bell_flash(
     ui: &Ui,
     terminal_rect: Rect,
     view_state: &mut ViewState,
+    bell_color: ColorSetting,
 ) -> Option<std::time::Duration> {
     let since = view_state.bell_since?;
 
@@ -1003,11 +1026,11 @@ fn paint_bell_flash(
         BellFlashOutcome::Persistent { alpha } => {
             // No repaint request — the overlay is static and doesn't need
             // continuous redraws while the window is in the background.
-            let overlay_color = Color32::from_rgba_premultiplied(alpha, alpha, alpha, alpha);
+            let overlay_color = bell_overlay_color(bell_color, alpha);
             ui.painter().rect_filled(terminal_rect, 0.0, overlay_color);
         }
         BellFlashOutcome::Fading { alpha } => {
-            let overlay_color = Color32::from_rgba_premultiplied(alpha, alpha, alpha, alpha);
+            let overlay_color = bell_overlay_color(bell_color, alpha);
             ui.painter().rect_filled(terminal_rect, 0.0, overlay_color);
         }
         BellFlashOutcome::Cleared => {
@@ -1759,7 +1782,13 @@ pub struct PaneRenderCache {
     /// solid-to-hollow switch is a change even when the cursor did not move).
     pub(super) previous_cursor_appearance: CursorAppearance,
     /// Cursor color override from the most recently rendered frame.
-    pub(super) previous_cursor_color_override: Option<(u8, u8, u8)>,
+    pub(super) previous_cursor_colors: CursorColors,
+    /// The main cursor's text recolouring after the most recently drawn frame:
+    /// exactly what the foreground instances on screen were built with for the
+    /// cell under the cursor, `None` when no text was recoloured. Advances with
+    /// the extra cursors' baseline, so a frame that did not redraw the cursor
+    /// tail leaves it describing what is still on screen.
+    pub(super) previous_cursor_text: Option<CursorTextRecolour>,
     /// The extra cursors on screen after the most recently drawn frame: the
     /// snapshot allocation, how they were drawn, and one rect per drawn run.
     /// Advances with the other cursor baselines, only on a frame that drew.
@@ -2020,7 +2049,7 @@ pub struct PaneRenderCache {
     /// after [`Self::invalidate_content`]).
     ///
     /// Recorded only by the full-rebuild block, never by the cursor-only path:
-    /// the cursor-only path advances `previous_cursor_color_override` every
+    /// the cursor-only path advances `previous_cursor_colors` every
     /// frame, so comparing against that would lose the difference between the
     /// colours the image texture was last uploaded under and the colours now.
     /// Compared in `evaluate_frame_dirty_state` to decide whether a visible
@@ -2163,7 +2192,8 @@ impl PaneRenderCache {
             previous_cursor_quad: None,
             previous_cursor_origin: None,
             previous_cursor_appearance: CursorAppearance::Hidden,
-            previous_cursor_color_override: None,
+            previous_cursor_colors: CursorColors::default(),
+            previous_cursor_text: None,
             previous_extra_cursors: ExtraCursorBaseline::none(),
             last_rendered_visible: None,
             last_rendered_reflow: ReflowGeneration::ZERO,
@@ -2940,10 +2970,11 @@ pub(super) fn cursor_only_damage_with_extras(
 /// this stays `Copy` despite the added lifetime.
 #[derive(Clone, Copy)]
 struct BoundedDamageSpans<'a> {
-    /// The screen rows whose text the extra cursors recolour differently from
-    /// what is on screen: the rows of the old and the new overrides, sorted
-    /// and deduplicated (`ExtraCursorBaseline::text_damage_rows`). Empty when
-    /// the recoloured text is unchanged.
+    /// The screen rows whose text the cursors recolour differently from what
+    /// is on screen: the rows of the old and the new extra-cursor overrides
+    /// (`ExtraCursorBaseline::text_damage_rows`) and of the main cursor's cell
+    /// when its text colour changed (`cursor_text_damage_rows`), sorted and
+    /// deduplicated. Empty when the recoloured text is unchanged.
     text_override_rows: &'a [usize],
     /// The screen rows this build drew that a settled atlas shortfall had left
     /// out: nothing else says their pixels changed. Empty unless an earlier
@@ -3007,14 +3038,22 @@ enum EmptyBoundedDamage {
     /// Fall back to `PaneFrameDamage::Full`.
     Full,
     /// Fall back to `PaneFrameDamage::Unchanged` -- correct only when
-    /// search is the sole bounded source and its own row union is empty.
+    /// search and/or the cursors' recoloured text are the only bounded
+    /// sources and their own row union is empty.
     Unchanged,
 }
 
 /// The [`EmptyBoundedDamage`] fallback for a [`FullRebuildDamage::Bounded`]
-/// frame: `Unchanged` only when search is the sole bounded source this frame
-/// (no selection, hover or row change), otherwise `Full` (see
-/// [`EmptyBoundedDamage`] for why).
+/// frame: `Unchanged` only when search and/or the cursors' recoloured text
+/// are the only bounded sources this frame (no selection, hover or row
+/// change), otherwise `Full` (see [`EmptyBoundedDamage`] for why).
+///
+/// The recoloured text qualifies for the same reason an empty search does: its
+/// rows are screen rows of cells that are on screen (a recoloured cell off
+/// screen or inside a fold is dropped when the recolouring is built), so when
+/// the union is empty no recoloured cell is visible and no pixel changed.
+/// Damage classification (`freminal-damage-model`): BOUNDABLE-NOW, never
+/// `Full`.
 ///
 /// A named decision rather than an inline condition so every combination is
 /// unit-tested.
@@ -3022,7 +3061,7 @@ const fn empty_bounded_fallback(
     observations: FrameDirtyObservations,
     changed_rows: &super::frame_dirty::ChangedRows,
 ) -> EmptyBoundedDamage {
-    if observations.search_changed
+    if (observations.search_changed || observations.text_overrides_changed)
         && !observations.selection_changed
         && !observations.hover_changed
         && !changed_rows.any()
@@ -4267,13 +4306,14 @@ impl FreminalTerminalWidget {
             // before the dirty decision because a change in the recoloured
             // text is one of its inputs. The cursor colour and the effective
             // blink phase are the ones the main cursor is drawn with.
-            let cursor_color = cursor_f(snap.theme, snap.cursor_color_override);
+            let cursor_color = main_cursor_color(snap);
+            let effective_blink = effective_cursor_blink_phase(raw_cursor_blink, cursor_focus_now);
             let extra_frame = build_extra_cursor_frame(&ExtraCursorFrameInputs {
                 snap,
                 layout: &layout,
                 appearances: &extra_appearances,
                 main_color: cursor_color,
-                blink_on: effective_cursor_blink_phase(raw_cursor_blink, cursor_focus_now),
+                blink_on: effective_blink,
             });
             let dirty = evaluate_frame_dirty_state(
                 &FrameDirtyContext {
@@ -4303,6 +4343,11 @@ impl FreminalTerminalWidget {
                     trail_duration: self.cursor_trail_duration,
                 },
             );
+            // The text under the main cursor, recoloured by `cursor_text`
+            // while the cursor is a solid block settled on its cell: the same
+            // seam as the extras' text, with a baseline of its own. Decided in
+            // `evaluate_frame_dirty_state`, after the trail glide advanced.
+            let cursor_text_now = dirty.cursor_text;
             let current_selection = dirty.current_selection;
             let screen_selection = dirty.screen_selection;
             let search_epoch = dirty.search_epoch;
@@ -4327,7 +4372,18 @@ impl FreminalTerminalWidget {
             let extra_quads = extra_cursor_quads(&extra_draws, cell_w, cell_h);
             // The rows whose recoloured text differs from what is on screen
             // (empty when it does not).
-            let extra_text_rows = cache.previous_extra_cursors.text_damage_rows(&extra_text);
+            let mut extra_text_rows = cache.previous_extra_cursors.text_damage_rows(&extra_text);
+            // The main cursor's recoloured cell, old and new, joins them.
+            extra_text_rows.extend(cursor_text_damage_rows(
+                cache.previous_cursor_text,
+                cursor_text_now,
+            ));
+            extra_text_rows.sort_unstable();
+            extra_text_rows.dedup();
+            // What the foreground pass recolours: the extras' text plus the
+            // main cursor's, which yields to an extra on the same cell.
+            let fg_text =
+                cursor_text_now.map(|text| extra_text.with_run_unless_covered(text.run()));
             let cursor_draw = CursorDrawParams {
                 appearance: cursor_appearance.clone(),
                 col: view_state.cursor_visual_col,
@@ -4490,6 +4546,7 @@ impl FreminalTerminalWidget {
                     quads: extra_quads,
                     text: extra_text,
                 });
+                cache.previous_cursor_text = cursor_text_now;
 
                 let mut rs = render_state
                     .lock()
@@ -4787,7 +4844,9 @@ impl FreminalTerminalWidget {
                         // construction above for the XOR-compose rationale.
                         screen_inversion: snap.screen_inversion,
                         // With nothing recoloured the pass is unchanged.
-                        extra_text: (!extra_text.is_empty()).then_some(&extra_text),
+                        extra_text: fg_text
+                            .as_ref()
+                            .or_else(|| (!extra_text.is_empty()).then_some(&extra_text)),
                         term_width_cols: snap.term_width,
                     };
                     let rows_left_out = build_foreground_instances(
@@ -4833,8 +4892,11 @@ impl FreminalTerminalWidget {
                     // direct-colour pane pays one small copy and compare per
                     // rebuild and nothing per frame. Replaced (and the
                     // generation bumped) only when they differ exactly.
-                    let cursor_colors =
-                        CursorImageColors::of(snap.theme, snap.cursor_color_override);
+                    let cursor_colors = CursorImageColors::of(
+                        snap.theme,
+                        &snap.resolved_colors,
+                        snap.cursor_colors,
+                    );
                     rs_ref
                         .image_palette
                         .replace_if_changed(ImagePaletteColors::new(
@@ -5074,6 +5136,7 @@ impl FreminalTerminalWidget {
                         quads: extra_quads,
                         text: extra_text,
                     });
+                    cache.previous_cursor_text = cursor_text_now;
                 }
             }
             // else: neither path applies (content unchanged, cursor
@@ -5111,7 +5174,7 @@ impl FreminalTerminalWidget {
                 focus: cursor_focus_now,
                 pos: snap.cursor_pos,
                 appearance: cursor_appearance,
-                color_override: snap.cursor_color_override,
+                colors: snap.cursor_colors,
                 quad: drawn_quad,
                 origin: drawn_quad.map(|_| cursor_draw.pixel_origin(cell_w, cell_h)),
             })
@@ -5582,7 +5645,7 @@ impl FreminalTerminalWidget {
         // Fold the returned delay into `cache` — see
         // `paint_bell_flash`'s doc comment for why it does not request the
         // repaint on the `Context` directly.
-        if let Some(delay) = paint_bell_flash(ui, rect, view_state) {
+        if let Some(delay) = paint_bell_flash(ui, rect, view_state, snap.visual_bell) {
             cache.request_repaint_after(delay);
         }
 
@@ -5938,10 +6001,7 @@ impl FreminalTerminalWidget {
                 let rs = render_state
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
-                pane_diagnostics::buffers_summary(
-                    &rs,
-                    cursor_f(snap.theme, snap.cursor_color_override),
-                )
+                pane_diagnostics::buffers_summary(&rs, main_cursor_color(snap))
             };
             tracing::debug!(
                 target: "freminal::pane_buffers",
@@ -7004,9 +7064,49 @@ mod bell_flash_tests {
 
     use super::{
         BELL_FLASH_DURATION, BELL_FLASH_MAX_ALPHA, BELL_PERSISTENT_ALPHA, BellFlashOutcome,
-        bell_flash_outcome, bell_flash_repaint_delay,
+        bell_flash_outcome, bell_flash_repaint_delay, bell_overlay_color,
     };
+    use egui::Color32;
+    use freminal_common::colors::ColorSetting;
     use std::time::Duration;
+
+    #[test]
+    fn default_and_dynamic_bell_colour_is_the_white_flash() {
+        for setting in [ColorSetting::Default, ColorSetting::Dynamic] {
+            for alpha in [0u8, 128, 255] {
+                assert_eq!(
+                    bell_overlay_color(setting, alpha),
+                    Color32::from_rgba_premultiplied(alpha, alpha, alpha, alpha)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn fixed_bell_colour_is_premultiplied_by_alpha() {
+        let red = ColorSetting::Fixed((255, 0, 0));
+        assert_eq!(
+            bell_overlay_color(red, 255),
+            Color32::from_rgba_premultiplied(255, 0, 0, 255)
+        );
+        assert_eq!(
+            bell_overlay_color(red, 128),
+            Color32::from_rgba_premultiplied(128, 0, 0, 128)
+        );
+        assert_eq!(
+            bell_overlay_color(ColorSetting::Fixed((0, 0, 0)), 77),
+            Color32::from_rgba_premultiplied(0, 0, 0, 77)
+        );
+    }
+
+    #[test]
+    fn fixed_bell_colour_rounding_truncates() {
+        // 100 * 100 / 255 = 39.2 -> 39; 200 * 100 / 255 = 78.4 -> 78.
+        assert_eq!(
+            bell_overlay_color(ColorSetting::Fixed((100, 200, 255)), 100),
+            Color32::from_rgba_premultiplied(39, 78, 100, 100)
+        );
+    }
 
     #[test]
     fn focused_fresh_bell_fades_from_max_alpha() {
@@ -7144,7 +7244,10 @@ mod patch_cursor_only_deco_verts_tests {
             appearance,
             col: 2.0,
             row: 1.0,
-            color: cursor_f(&CATPPUCCIN_MOCHA, None),
+            color: cursor_f(
+                &CATPPUCCIN_MOCHA,
+                freminal_common::colors::ColorSetting::Default,
+            ),
             x_scale: 1.0,
             blink_on,
             block: None,
@@ -9455,23 +9558,27 @@ mod full_rebuild_decision_tests {
             image_pixels_changed: false,
             indexed_image_colors_changed: false,
             text_blink_changed: false,
+            text_overrides_changed: false,
         }
     }
 
-    /// Every combination of the four inputs of [`empty_bounded_fallback`]:
-    /// `Unchanged` exactly when search alone changed.
+    /// Every combination of the five inputs of [`empty_bounded_fallback`]:
+    /// `Unchanged` exactly when search and/or recoloured text changed and
+    /// nothing else did.
     #[test]
-    fn empty_bounded_fallback_is_unchanged_only_for_search_alone() {
+    fn empty_bounded_fallback_is_unchanged_only_for_search_and_text_alone() {
         use super::super::frame_dirty::ChangedRows;
-        for bits in 0u8..16 {
+        for bits in 0u8..32 {
             let search = bits & 1 != 0;
             let selection = bits & 2 != 0;
             let hover = bits & 4 != 0;
             let rows = bits & 8 != 0;
+            let text = bits & 16 != 0;
             let observations = FrameDirtyObservations {
                 search_changed: search,
                 selection_changed: selection,
                 hover_changed: hover,
+                text_overrides_changed: text,
                 ..quiet()
             };
             let changed_rows = if rows {
@@ -9479,7 +9586,7 @@ mod full_rebuild_decision_tests {
             } else {
                 ChangedRows::None
             };
-            let expected = if search && !selection && !hover && !rows {
+            let expected = if (search || text) && !selection && !hover && !rows {
                 EmptyBoundedDamage::Unchanged
             } else {
                 EmptyBoundedDamage::Full
@@ -9487,7 +9594,7 @@ mod full_rebuild_decision_tests {
             assert_eq!(
                 empty_bounded_fallback(observations, &changed_rows),
                 expected,
-                "search={search} selection={selection} hover={hover} rows={rows}"
+                "search={search} selection={selection} hover={hover} rows={rows} text={text}"
             );
         }
     }
@@ -9519,6 +9626,7 @@ mod full_rebuild_decision_tests {
             image_pixels_changed: true,
             indexed_image_colors_changed: true,
             text_blink_changed: true,
+            text_overrides_changed: true,
         };
         assert_eq!(
             decide_full_rebuild(VertexRebuild::CursorOnly, all, PriorVertexState::NeverBuilt),
@@ -11263,7 +11371,10 @@ mod pane_cursor_focus_geometry_tests {
             appearance: state.appearance,
             col: 3.0,
             row: 1.0,
-            color: cursor_f(&CATPPUCCIN_MOCHA, None),
+            color: cursor_f(
+                &CATPPUCCIN_MOCHA,
+                freminal_common::colors::ColorSetting::Default,
+            ),
             x_scale: 1.0,
             blink_on: CursorBlinkPhase::On,
             block: None,

@@ -216,7 +216,7 @@ achievable and verifiable.
 | Misc protocol extensions                | v0.13.3   | 141                                                   | Filled in; conformant (three sections, see below)     |
 | Unscroll (`CSI Ps + T`)                 | v0.13.4   | 142                                                   | Filled in; conformant (differences listed below)      |
 | DECCARA / DECSACE                       | v0.13.4   | 143                                                   | Filled in; conformant (differences listed below)      |
-| Color control (OSC 21) and colour stack | v0.13.2   | 144                                                   | Not covered                                           |
+| Color control (OSC 21) and colour stack | v0.13.4   | 144                                                   | Filled in; conformant except transparent colors       |
 | Shell integration compatibility         | v0.13.2   | 145                                                   | Not covered                                           |
 | File transfer over TTY (OSC 5113)       | v0.13.3   | 102                                                   | Filled in; conformant, with the differences listed    |
 | Text sizing (OSC 66)                    | v0.13.3   | 104                                                   | Filled in; visual check passed (2026-12-21)           |
@@ -2122,22 +2122,27 @@ long). Every medium, `o=z`, `S`/`O`, the dimension limit, chunking and `a=q` wor
 as for raw formats (`a=q` with valid `f=8` data answers `OK`). The store keeps the
 indices (the quota counts 1 or 2 bytes per pixel); the GUI resolves them to RGBA
 when it uploads the texture, from the pane's **current** colours, and uploads
-again when those change (theme switch, OSC 4, 10, 11, 12, 17, 19).
+again when those change (theme switch, OSC 4, 10, 11, 12, 17, 19, 21, a color-stack pop).
 
 | Index | Colour                                                                                |
 | ----- | ------------------------------------------------------------------------------------- |
 | 0-247 | the pane's palette entry (OSC 4 overrides apply)                                      |
 | 248   | default background (always opaque, ignores window opacity)                            |
 | 249   | default foreground                                                                    |
-| 250   | selection background                                                                  |
-| 251   | selection foreground                                                                  |
-| 252   | cursor colour (OSC 12 override, else the theme's cursor)                              |
-| 253   | the theme's cursor text colour                                                        |
+| 250   | selection background (a dynamic one: the default foreground)                          |
+| 251   | selection foreground (a dynamic one: the default background)                          |
+| 252   | cursor colour (OSC 12 or 21 override, else the theme's; dynamic: default foreground)  |
+| 253   | cursor text colour (OSC 21 override, else the default background, as for dynamic)     |
 | 254   | ANSI blue, palette entry 4 (differs from kitty: it uses its hover-URL colour setting) |
 | 255   | default foreground (reserved)                                                         |
 
-freminal has no "unset" setting for the selection, cursor and cursor-text
-colours, so the spec's take-it-from-the-cell fallback never applies. A frame
+A selection, cursor or cursor-text colour that OSC 21 made dynamic means "take it
+from the cell". An image has no cell, so the spec's fallback applies: the default
+foreground for 250 and 252, the default background for 251 and 253. An unset cursor
+text colour is also the default background: unset it has no single colour (`OSC 21
+cursor_text=?` answers empty), the cell-relative reading is the default background, and
+an image has no cell, so unset and dynamic resolve alike (the theme's own cursor text
+colour is not used). A frame
 (`a=f`) cannot be added to an indexed image, nor indexed data to a direct-colour
 image, and `a=c` is refused on an indexed image; re-transmitting an id with the
 other kind of format replaces it normally.
@@ -2446,8 +2451,8 @@ The placement model as built:
 - **Opacity.** Below full window opacity, only cells whose effective background
   is the pane's default background are translucent; every other background is
   opaque, under DECSCNM and under an OSC 11 override too (kitty's rule;
-  `transparent_background_colors` is Task 144's). See
-  `DESIGN_DECISIONS.md`, "Why instanced rendering".
+  `transparent_background_colors` is not drawn yet; see "Color control (OSC 21)
+  and the colour stack"). See `DESIGN_DECISIONS.md`, "Why instanced rendering".
 - **Where it is implemented.** The key and reply types and the feature-query
   reply are in `freminal-common/src/buffer_states/kitty_graphics.rs`
   (`KittyControlData`, `KittyGraphicsError`, `KittyResponseId`,
@@ -2617,8 +2622,8 @@ Placement model:
 - **Opacity: below full window opacity only default-background cells are
   translucent.** Every other background is opaque, under DECSCNM and under an
   OSC 11 override too. This is kitty's rule; kitty's
-  `transparent_background_colors` list (settable by OSC 21) is not implemented
-  and is part of the OSC 21 work.
+  `transparent_background_colors` list (settable by OSC 21) is not drawn: see
+  "Color control (OSC 21) and the colour stack" for the keys, which answer as unknown.
 - **Sixel and iTerm2 images live in the placement store under per-protocol
   policies.** Text or an erase touching any cell of one deletes the whole placement
   and frees its data; `IL` and `DL` move one that lies wholly inside the shifted
@@ -3963,6 +3968,235 @@ answers from that.
 The maintainer's manual check with `kitten clipboard` and paste events passed: verified by the
 maintainer on 2026-12-21 on the 0.13.3 build. The live tests also run on the hosted macOS and
 Windows CI runners on every pull request.
+
+---
+
+## Color control (OSC 21) and the colour stack
+
+Reference for Task 144. kitty's color-control page defines one escape code, OSC 21, that
+sets, resets and queries the terminal's named colors and palette entries, and the
+color stack that saves and restores them. The stack has two spellings: kitty's own
+OSC 30001 and OSC 30101, and xterm's `CSI Ps # P`, `CSI Ps # Q` and `CSI # R`
+(XTPUSHCOLORS, XTPOPCOLORS and XTREPORTCOLORS), which kitty also accepts. Both families
+work on one stack.
+
+**Baseline: <https://sw.kovidgoyal.net/kitty/color-stack/>** (the "Color control" page) for
+OSC 21, OSC 30001 and OSC 30101; xterm's `ctlseqs` for the three `CSI #` sequences.
+kitty is GPLv3 and freminal is MIT, so kitty's behaviour was read for what it does and no
+code was copied; xterm's source was read for observable behaviour only. Where the owning
+specification is silent, kitty breaks the tie for its sequences and xterm for its own.
+Each tie-break is listed in the differences below.
+
+### Envelope (OSC 21)
+
+```text
+ESC ] 21 ; key=value ; key=value ; ... ST
+```
+
+`ST` is `ESC \` or BEL. A field is `key`, `key=value`, or `key=?`, and a sequence holds any
+number of them. Fields are applied in order, and each query is answered from the state at
+that field, so `foreground=white;foreground=?` reports white. An empty key is skipped, and a
+value that does not parse as a color drops only its own field.
+
+| Value                | Meaning                                                              |
+| -------------------- | -------------------------------------------------------------------- |
+| a color spec         | Set the key. Any spec `parse_color_spec` takes: `rgb:`, `#rrggbb`    |
+| (bare key, no `=`)   | Reset the key to its default                                         |
+| `key=` (empty value) | Make the key dynamic (see "Dynamic values")                          |
+| `?`                  | Query the key                                                        |
+
+A trailing `@alpha` on a color spec is accepted and discarded: it has meaning only for the
+`transparent_background_colorN` keys, which freminal does not draw yet.
+
+### Keys
+
+| Key                                | Meaning                                       | Dynamic (empty value)                  |
+| ---------------------------------- | --------------------------------------------- | -------------------------------------- |
+| `0` to `255`                       | A palette entry                               | Not allowed; the field is ignored      |
+| `foreground`                       | The default text color                        | Not applicable; the field is ignored   |
+| `background`                       | The default background color                  | Not applicable; the field is ignored   |
+| `selection_background`             | The background of selected text               | The cell's own foreground (reverse)    |
+| `selection_foreground`             | The text color of selected text               | The cell's own background (reverse)    |
+| `cursor`                           | The block cursor's color                      | The color of the text under the cursor |
+| `cursor_text`                      | The color of the text under the cursor        | The cell's background                  |
+| `visual_bell`                      | The color of the visual-bell flash            | The usual flash (same as the default)  |
+| `transparent_background_color1..7` | A color drawn at its own opacity              | Not supported: answered as unknown     |
+
+A palette key is a decimal of at most three significant digits, and may carry leading
+zeros (`007` is entry 7). Any other key, including kitty's own `url_color`, the scrollbar
+colors and the tab-bar colors, is unknown.
+
+### Replies
+
+A query is answered with one `OSC 21 ; ... ST`, in request order, written in stream order
+so it precedes the reply to a following DA1. It is S8C1T-aware and never tmux-wrapped
+(`freminal-reply-path`).
+
+- **One reply per sequence**, sent only when the sequence carries at least one query or
+  one unknown key. A set or reset on its own is silent.
+- **Colors are 8-bit `rgb:rr/gg/bb`**, as in the specification's example. (OSC 4 and
+  OSC 10 to 19 replies stay 16-bit, as xterm's.)
+- **A key with no single color** (dynamic, or `cursor_text` and `visual_bell` at their
+  defaults) is answered `key=` with nothing after the equals sign.
+- **An unknown key** is answered `unknown=<base64>` of the raw key bytes, unpadded, one
+  field per unknown request field, in order. The key is never echoed as typed.
+- **Palette entries and the other keys** answer the color freminal currently shows.
+- **A palette key is echoed exactly as received.** The reply repeats the leading zeros the
+  key had: `007=?` is answered `007=rgb:...`, `0=?` is answered `0=...` and `000=?` is
+  answered `000=...` (a key of only zeros counts its last digit as the digit). The echo is
+  bounded by the 16 KiB sequence cap.
+
+### Limits
+
+| Limit                       | Value   | Behaviour past it                                  |
+| --------------------------- | ------- | -------------------------------------------------- |
+| OSC 21 sequence length      | 16 KiB  | The sequence is dropped                            |
+| Fields per sequence         | 512     | The rest is dropped (a `debug!` count is logged)   |
+| Color stack depth           | 10      | A push onto a full stack is ignored                |
+| Parameters of a `CSI #` seq | 16      | The rest is dropped                                |
+
+A full 256-entry palette set in long `oklch()` form is about 7 KiB, well inside the cap.
+OSC 30001 and OSC 30101 carry no body. OSC 21 text is never logged at warn level: an
+unknown key is arbitrary text.
+
+### The colour stack
+
+One stack per pane, shared by the primary and alternate screens (a program that switches
+screens keeps its saved colors), ten entries deep.
+
+- **What an entry holds** is the overrides, not the effective colors: the palette
+  overrides and every dynamic setting (default foreground and background, selection,
+  cursor, `cursor_text` and `visual_bell`). A color that was at its default when saved
+  is restored as "default", so it follows the theme in effect at the restore.
+- **Push** (`CSI # P`, OSC 30001): with no parameter or 0, onto the top. A parameter from
+  1 to 10 stores into that slot and leaves the stack pointer alone. Each parameter of one
+  sequence is applied in order, an empty parameter counts as 0, and a parameter above 10
+  is ignored. At most 16 parameters are examined, and a parameter that is not a plain
+  decimal number makes the whole sequence ignored. A push onto a full stack is ignored.
+- **Pop** (`CSI # Q`, OSC 30101): with no parameter or 0, restores the top and moves the
+  pointer down; on an empty stack it does nothing. A parameter from 1 to 10 restores that
+  slot without moving the pointer, and does nothing if it was never filled. A pop keeps
+  the stored entry, so a later indexed restore of that slot still finds it. Parameters
+  follow the same rules as for a push.
+- **Report** (`CSI # R`): replies `CSI ? used ; last # Q`, as xterm does. `used` is the
+  stack pointer, the 1-based slot of the top entry (0 when empty), so `CSI used # Q`
+  restores the top entry; `last` is the greatest pointer a push without a slot has
+  reached since the stack was last cleared, and a pop does not lower it. Parameters are
+  ignored. The reply uses the 7-bit or 8-bit CSI introducer as S8C1T says. ctlseqs
+  describes the reply as the current entry and the number of palettes stored, without the
+  `?`; the `?` form is what xterm sends.
+- **Restoring** goes through the same mutators as OSC 4 and OSC 10 to 19, so the screen
+  repaints only if a color actually changed.
+- **Reset:** RIS clears the stack and every color setting. DECSTR resets the palette and keeps the dynamic settings and the stack.
+
+### Rendering (color control)
+
+- **`cursor_text`** recolours the text under the main cursor only while it is drawn as a
+  focused, visible, solid block. A fixed color is used as set; a dynamic one uses the
+  cell's background, undimmed. With no override the text keeps its own color, so the
+  default look is unchanged. A bar or underline cursor, a hollow (unfocused) cursor, the
+  off phase of a blinking cursor, a hidden cursor, a cursor whose row is not on screen
+  (scrolled back or folded) and a cursor over a text-sizing block recolour nothing.
+- **`cursor`:** a dynamic cursor is drawn in the cell's text color (its foreground, with
+  SGR 7 and DECSCNM composed by exclusive-or, as the cell itself is drawn).
+- **Selection:** a fixed color keeps one background rectangle per row. A dynamic color
+  draws the selected cells in reverse video, which splits the rectangle per run of cells
+  with the same colors.
+- **`visual_bell`:** a fixed color tints the flash, which keeps its usual fade; the
+  default and dynamic settings keep the usual white flash. freminal does not choose a
+  color from the screen colors for a dynamic bell.
+- **Indexed images:** palette indices 250 to 253 of an indexed-color image (graphics
+  protocol `f=8`/`f=16`) follow the selection, cursor and cursor-text settings: the graphics
+  protocol falls back to the default foreground or background for a color that would be
+  taken from a cell.
+- **Damage:** a `cursor_text` change repaints only the rows of the cursor's old and new
+  cells, never the whole window (`freminal-damage-model`).
+
+### Documented differences from kitty (color control)
+
+1. **A palette key with an empty value is ignored.** kitty resets entries 0 to 15 and
+   stores a null color for 16 to 255. The specification says setting a palette entry to
+   dynamic is not allowed.
+2. **kitty-only keys answer `unknown=`.** `url_color`, the scrollbar colors and the tab-bar
+   colors are not in the specification.
+3. **`transparent_background_color1..7` are answered as unknown and not drawn.** Drawing a
+   color at its own opacity, including below the window's opacity, needs a blend mode the
+   renderer does not have yet. The spec table says 1..7, and kitty master accepts the
+   same seven. Because nothing draws them, freminal does not store them, and the stack
+   does not save them.
+4. **OSC 12 on a dynamic cursor** answers the color shown on the cursor cell, and OSC 17
+   or OSC 19 on a dynamic selection answers the theme color. xterm's reply format has no
+   empty form. kitty answers black in both cases.
+5. **A push onto a full stack is ignored.** kitty drops the oldest entry.
+6. **DECSTR keeps the stack and the dynamic color settings.** kitty's soft reset clears
+   them.
+7. **`foreground=` and `background=` (empty) are ignored**, because the specification
+   marks dynamic "Not applicable" for both.
+8. **`@alpha` on a key other than `transparent_background_colorN`** is parsed and
+   discarded, as kitty does; OSC 4 and OSC 10 to 19 still reject `@`.
+9. **A dynamic `visual_bell` keeps the usual flash.** kitty chooses a color for it from
+   the screen colors. The specification calls that effect advisory.
+
+### Documented differences from xterm (color control)
+
+1. **RIS clears the stack.** xterm keeps it. freminal clears it because RIS already
+   resets every color override here, and a stack that survived would restore state from
+   before the reset. kitty clears it too.
+2. **An indexed push or pop leaves the stack pointer alone.** ctlseqs says "without
+   pushing" and "without popping", and freminal follows it. xterm's code moves the pointer
+   on both (`s->used = value` in `xtermPushColors`, `s->used = actual` in
+   `xtermPopColors`), so `XTREPORTCOLORS` after an indexed operation reports a different
+   `used` than xterm would.
+3. **An explicit `CSI 0 # P` is a parameterless push.** ctlseqs says "since the default 0
+   will push", and freminal follows it. xterm's code passes the literal 0 through and stores
+   at `used` then sets `s->used = value`, so the pointer goes to 0 with `last` unchanged:
+   after `CSI 0 # P` then `CSI # R`, freminal replies `?1;1#Q` and xterm `?0;0#Q`.
+
+Where freminal and xterm agree: `XTREPORTCOLORS` answers `CSI ? used ; last # Q` with the
+same `used` and `last` for pushes and pops without a slot; each parameter of a push or
+pop applies in order; a parameter above 10 is ignored; and a pop keeps the stored entry.
+
+### Color value encoding
+
+`#RGB` and the other short forms treat the digits as the most significant bits, so `#3a7`
+is `30/a0/70`: the specification says a value of fewer than 16 bits is the most significant
+bits. A 6, 9 or 12 digit `#` form keeps the top byte of each channel. An `rgb:` channel of
+1, 3 or 4 hex digits is scaled to 8 bits with rounding, `round(v * 255 / (16^n - 1))` in
+integer arithmetic (`rgb:0ff/0/0` is `10/00/00`; `f` and `ff` are both full intensity); a
+2-digit channel is its own value. An `rgbi:` channel follows the floating-point grammar
+(optional sign, digits with an optional decimal point, optional exponent) and is clamped to
+0 to 1; `inf`, `nan`, hexadecimal floats and an empty channel are rejected. The colour name
+`debianred` is `215/7/81`. These apply to OSC 4 and OSC 10 to 19 as well.
+
+### freminal current-state: color control — conformant except transparent colors (Task 144, v0.13.4)
+
+- **Parsing** (`freminal-terminal-emulator/src/ansi_components/osc_color_control.rs`,
+  `freminal-common/src/buffer_states/osc_color_control.rs`): the field split, the key and
+  value forms, the 512-field cap and the 16 KiB sequence cap (`OscLimit::ColorControl`),
+  producing `AnsiOscType::ColorControl`. `CSI # P/Q/R` are routed by
+  `ansi_components/csi_commands/xtcolors.rs`; OSC 30001 and 30101 are `AnsiOscType::PushColors`
+  and `PopColors`.
+- **Handling** (`terminal_handler/color_control.rs`, `color_stack.rs`, `color_state.rs`):
+  `handle_osc_color_control` applies items in order and builds the one reply;
+  `ColorStack` is the depth-10 stack; `ColorState::set_setting` and the pop restore
+  invalidate `ResolvedColors` only on an effective change. `reset.rs` clears the stack on
+  RIS and keeps it on DECSTR.
+- **Types** (`freminal-common/src/colors/`): `ColorSetting` (`Default`, `Fixed`, `Dynamic`),
+  `DynamicColorSlot` (now with `CursorText` and `VisualBell`), `CellRelativeColor` for the
+  reverse-video selection.
+- **Rendering** (`freminal/src/gui/renderer/vertex.rs`, `image_palette.rs`,
+  `freminal/src/gui/terminal/widget.rs`): `cursor_text` and dynamic cursor in the vertex
+  builders, the selection runs, `bell_overlay_color` for the flash, and indices 250 to 253
+  of an indexed image.
+- **Tests:** the parser, handler and stack unit tests beside each module, the dispatch
+  matrix in `freminal-terminal-emulator/tests/csi_dispatch_matrix.rs`, vertex-level tests for
+  each rendering form, and the `terminal_state` fuzz target with a reply-grammar oracle and
+  a stack-depth oracle (`fuzz/src/color_control.rs`).
+- **Capabilities:** no terminfo or XTGETTCAP capability describes OSC 21 or the stack, and DA1
+  does not change.
+- **Not yet done:** drawing `transparent_background_color1..7` (the question of replacing
+  rather than blending over the theme fill under a translucent window is left to a later
+  task).
 
 ---
 

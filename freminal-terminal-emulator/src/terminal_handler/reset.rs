@@ -38,7 +38,8 @@ use freminal_common::buffer_states::{
 use super::{
     KittyClipboardReads, KittyClipboardWrite, KittyKeyboardStack, KittyTransfer,
     MultipartImageState, PointerShapeStack, ScreenScoped, TerminalHandler, Vt52SavedModes,
-    cursor_ops::SavedDecscState, notify_99::PendingOsc99,
+    color_stack::ColorStack, color_state::ColorState, cursor_ops::SavedDecscState,
+    notify_99::PendingOsc99,
 };
 
 /// Which reset [`TerminalHandler::reset`] performs.
@@ -208,6 +209,25 @@ fn clear_saved_cursors(saved_decsc: &mut ScreenScoped<Option<SavedDecscState>>) 
     }
 }
 
+/// Reset the colour overrides.
+///
+/// Both kinds clear the palette overrides. RIS also clears the foreground,
+/// background, cursor and selection overrides, and the saved colour stack: a
+/// stack that survived would restore the colours from before the reset (xterm
+/// keeps its stack across RIS; kitty clears it). DECSTR keeps the stack, as
+/// xterm's soft reset does. The theme inside `color_state` is configuration:
+/// it survives both.
+fn reset_colors(color_state: &mut ColorState, color_stack: &mut ColorStack, kind: ResetKind) {
+    color_state.reset_palette_all();
+    match kind {
+        ResetKind::Hard => {
+            color_state.reset_dynamic_all();
+            color_stack.clear();
+        }
+        ResetKind::Soft => {}
+    }
+}
+
 /// RIS resets the buffers, forgets the cursors saved on either screen, and
 /// returns DECSACE to the stream (xterm clears it only in `ReallyReset`'s RIS
 /// branch).
@@ -263,6 +283,7 @@ impl TerminalHandler {
             ftcs_state,
             last_exit_code,
             color_state,
+            color_stack,
             allow_column_mode_switch,
             allow_alt_screen: _, // xterm does not reset it: survives both
             pre_deccolm_width,
@@ -311,8 +332,7 @@ impl TerminalHandler {
         *cursor_visual_style = configured_cursor_visual_style.clone();
         *charset = CharsetState::default();
         *current_format = FormatTag::default();
-        // The theme inside `color_state` is configuration: it survives both.
-        color_state.reset_palette_all();
+        reset_colors(color_state, color_stack, kind);
         clear_stacks(pointer_shape_stack, kitty_keyboard_stack);
         reset_progress(progress, progress_updated_at);
         *modify_other_keys_level = 0;
@@ -331,8 +351,6 @@ impl TerminalHandler {
                 *last_graphic_char = None;
                 reset_shell_state(ftcs_state, last_exit_code, running_command, presence);
                 reset_column_mode(allow_column_mode_switch, pre_deccolm_width);
-                // Foreground, background, cursor and selection overrides.
-                color_state.reset_dynamic_all();
                 reset_in_flight_transfers(multipart_state, kitty_transfer, pending_osc99);
                 // A kitty clipboard write being collected is dropped
                 // unanswered, like the other in-flight transfers: the packets
@@ -347,7 +365,8 @@ impl TerminalHandler {
             }
             // Soft keeps (today's behaviour, no table row): the REP
             // character, FTCS state, the running command and the shell-integration
-            // latch (the command is still running), the colour overrides, ?40, the
+            // latch (the command is still running), the colour overrides, the
+            // saved colour stack (xterm's soft reset leaves it alone), ?40, the
             // sixel and S8C1T/DECANM state (and with it the pre-VT52
             // charset and modes, which leaving VT52 mode restores; DECSTR
             // is a CSI sequence, which VT52 mode never dispatches, so no

@@ -57,6 +57,7 @@
 //! | none   | `*`          | `x`           | DECSACE                      | `decsace`           |
 //! | none   | `!`          | `p`           | DECSTR                       | `decstr`            |
 //! | none   | SP           | `q`           | DECSCUSR                     | `decscusr`          |
+//! | none   | `#`          | `P` / `Q` / `R` | XTPUSHCOLORS / XTPOPCOLORS / XTREPORTCOLORS | `xtcolors` |
 //! | `?`    | none         | `h` / `l`     | DECSET / DECRST              | `dec_modes`         |
 //! | `?`    | none         | `n`           | DEC private DSR              | `dsr`               |
 //! | `?`    | none         | `u`           | Kitty keyboard: query        | `scorc`             |
@@ -114,6 +115,7 @@ pub mod tbc;
 pub mod unscroll;
 pub mod util;
 pub mod vpa;
+pub mod xtcolors;
 pub mod xtsave;
 pub mod xtsmgraphics;
 pub mod xtversion;

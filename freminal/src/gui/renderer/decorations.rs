@@ -457,7 +457,10 @@ mod decoration_geometry {
             appearance: CursorAppearance::Hidden,
             col: 0.0,
             row: 0.0,
-            color: cursor_f(&themes::CATPPUCCIN_MOCHA, None),
+            color: cursor_f(
+                &themes::CATPPUCCIN_MOCHA,
+                freminal_common::colors::ColorSetting::Default,
+            ),
             x_scale: 1.0,
             blink_on: CursorBlinkPhase::Off,
             block: None,

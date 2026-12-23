@@ -310,7 +310,7 @@ mod cursor_blink_phase_tests {
             focus: CursorFocus::UnfocusedWindow,
             pos: CursorPos::default(),
             appearance: CursorAppearance::Hollow,
-            color_override: None,
+            colors: freminal_common::colors::CursorColors::default(),
             origin: None,
             quad: None,
         }));

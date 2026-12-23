@@ -3514,7 +3514,7 @@ mod tests {
     use super::{PaneBackground, compute_bg_uvs};
     use freminal_common::buffer_states::modes::decscnm::ScreenInversion;
     use freminal_common::colors::{
-        ColorPalette, DynamicColorOverrides, DynamicColorSlot, ResolvedColors,
+        ColorPalette, ColorSetting, DynamicColorOverrides, DynamicColorSlot, ResolvedColors,
     };
     use freminal_common::config::BackgroundImageMode;
     use freminal_common::themes::CATPPUCCIN_MOCHA;
@@ -3528,8 +3528,8 @@ mod tests {
     /// (as OSC 10 / OSC 11 overrides over the Mocha theme).
     fn colors_with(fg: (u8, u8, u8), bg: (u8, u8, u8)) -> ResolvedColors {
         let mut dynamic = DynamicColorOverrides::default();
-        dynamic.set(DynamicColorSlot::Foreground, fg);
-        dynamic.set(DynamicColorSlot::Background, bg);
+        dynamic.set(DynamicColorSlot::Foreground, ColorSetting::Fixed(fg));
+        dynamic.set(DynamicColorSlot::Background, ColorSetting::Fixed(bg));
         ResolvedColors::resolve(&CATPPUCCIN_MOCHA, &ColorPalette::default(), &dynamic)
     }
 
@@ -4134,8 +4134,12 @@ mod upload_byte_attribution_tests {
                 palette,
                 foreground: (201, 0, 0),
                 background: (200, 0, 0),
-                selection_background: (202, 0, 0),
-                selection_foreground: (203, 0, 0),
+                selection_background: freminal_common::colors::CellRelativeColor::Fixed((
+                    202, 0, 0,
+                )),
+                selection_foreground: freminal_common::colors::CellRelativeColor::Fixed((
+                    203, 0, 0,
+                )),
             },
             CursorImageColors {
                 cursor,
@@ -4836,8 +4840,12 @@ mod image_upload_tests {
                 palette: table,
                 foreground: (201, 1, 2),
                 background: (200, 1, 2),
-                selection_background: (202, 1, 2),
-                selection_foreground: (203, 1, 2),
+                selection_background: freminal_common::colors::CellRelativeColor::Fixed((
+                    202, 1, 2,
+                )),
+                selection_foreground: freminal_common::colors::CellRelativeColor::Fixed((
+                    203, 1, 2,
+                )),
             },
             CursorImageColors {
                 cursor,

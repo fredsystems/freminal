@@ -18,6 +18,8 @@ pub mod cell_width;
 pub mod charset;
 /// `ClusterTable` — the per-pane store of grapheme clusters too long to hold inline.
 pub mod cluster_table;
+/// Colour-stack slot selectors (`XTPUSHCOLORS` / `XTPOPCOLORS`).
+pub mod color_stack;
 /// `CommandBlock` — a single shell command's full lifecycle from OSC 133 markers.
 pub mod command_block;
 /// Protocol consent request types (what a program asks, caps, the user's answer).
@@ -51,6 +53,7 @@ pub mod osc;
 pub mod osc99_notification;
 /// OSC 4 / 104 / 10-19 / 110-119 colour-control request types.
 pub mod osc_color;
+pub mod osc_color_control;
 pub mod osc_notify_99;
 pub mod pointer_shape;
 pub mod program_status;

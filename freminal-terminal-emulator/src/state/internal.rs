@@ -896,6 +896,12 @@ impl TerminalState {
         suspended: &mut Vec<Pending>,
     ) -> InputHold {
         for (index, output) in outputs.iter().enumerate() {
+            if matches!(output, TerminalOutput::OscResponse(_)) {
+                // The handler answers colour queries that depend on what is
+                // drawn, and DECSCNM lives here: hand it the state as it
+                // stands at this output.
+                self.handler.set_screen_inversion(self.screen_inversion());
+            }
             self.handler.process_output_in_batch(output);
             self.sync_mode_flags(output);
             if matches!(output, TerminalOutput::ResetDevice) {
