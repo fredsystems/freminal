@@ -1278,6 +1278,15 @@ fn bench_build_snapshot_with_scrollback(c: &mut Criterion) {
 //     One whole-unit resolution of a click in the window's middle row: the
 //     per-request cost of `resolve_selection_unit`. The word is all word
 //     characters, so its walk reads every row of the line.
+//
+//     The line walk reads only each row's `join` to find the line's rows
+//     (10k of them, no decompression) and the cells of the one row it ends
+//     on. The word walk must read every cell of every row it continues over,
+//     so it is O(cells): one decompression of each compressed block it
+//     touches, then each compacted row is read in place, as runs of text
+//     slices, without building a `Row` or a `Cell` and without leaving a
+//     decompaction behind. Per request that is dominated by the block
+//     decompression (a `CompactRow` per row) and by one visit per cell.
 // ---------------------------------------------------------------
 fn bench_build_snapshot_wrapped_line(c: &mut Criterion) {
     let mut group = c.benchmark_group("bench_build_snapshot_wrapped_line");

@@ -5356,11 +5356,56 @@ modules are renamed `selection_unit.rs`, since they hold words as well as lines.
 Done. The PRIMARY debt lives on `SelectionState` (dropped with the selection), is owed only
 when an answer changed the selection, and is settled without an offer for every pane but the
 active pane of the active tab (those were offered on release; a non-focused split pane in the
-shown tab therefore makes no late offer either). Gates on this tree: `cargo xtask test`
+shown tab therefore makes no late offer either; trade-off accepted by the orchestrator,
+2026-12-22). Gates on this tree: `cargo xtask test`
 (18236 passed) and every gate listed in 221.6.
 
 From the final whole-branch review (F-findings below). Scope: the GUI selection-unit, input,
 view-state, reflow-anchor and frame-dirty modules, and `compression.rs`.
+
+#### 221.9 — The word walk's per-row cost
+
+Raised by the orchestrator before the PR: `resolve_word_mid` measured about 9.8 ms per request
+against about 4.1 µs for `resolve_line_mid`, on the same 10,024-row wrapped line, so the two
+benches are already comparable. Callgrind (profiling profile, `--toggle-collect` on
+`resolve_selection_unit`), 2026-12-22, on `bf162549`:
+
+| Walk | Ir per request | Per row | What it reads |
+| ---- | -------------- | ------- | ------------- |
+| line | 75 k | 7.5 Ir | `Row::join` of every row, the cells of one row |
+| word | 186 M | 18.6 k Ir | every entry of every row (~230 Ir per cell, ~55 mallocs per row) |
+
+Part of the gap is inherent: a word continues over a row only if the whole row is word
+characters, so its walk is O(cells), where the line walk is O(rows) and never reads cells but
+those of the row its end sits on. The rest was an inefficiency: `RowReader::cells` rebuilt every
+compressed row as a full `Row` and `Vec<Cell>` (`CompactRow::to_row`, cloning each format tag),
+and a live compacted row was read through `Row::characters`, which warms its decompaction memo,
+so a walk also left a decompacted copy of every compacted row it passed resident. Fix: the walks
+read entries in place (`CompactRow::cells` for compressed and compacted rows, borrowed cells for
+live ones), with no per-row allocation and no memo warmed; the block decompress stays once per
+block per walk.
+
+Done. The walks fold over a `RowView` (borrowed cells, or a `CompactRow` read a run of one
+column class at a time through the new `CompactRow::text_runs`; `row_entry` stays the one entry
+rule), and the backward scans became forward passes. Callgrind after the fix, same method:
+
+| Walk | Before (Ir per request) | After | Note |
+| ---- | ----------------------- | ----- | ---- |
+| word | 186.8 M | 79.1 M | 47.7 M block decompress, 30.5 M walk (about 38 Ir per cell) |
+| line | 75.5 k | 78.6 k | +4 %: the end row's last non-blank cell is found forward |
+
+Of the walk's 38 Ir per cell, about 15 are `TChar::is_selection_word_char`; the remaining 60 %
+of the request is decompressing the 39 compressed blocks the 10,024-row line spans, which a
+walk over compressed scrollback cannot avoid. 79 M Ir is a pathological case (one word of
+800,000 word characters over the whole scrollback); an ordinary word reads a handful of rows.
+`CompactRow::cells` was tried first and kept about 100 Ir per cell in its iterator layering.
+`a_word_walk_over_compacted_rows_decompacts_nothing` and
+`walks_resolve_the_same_over_live_compacted_and_compressed_rows` pin the memo and the
+equivalence of the three row forms.
+
+The unconfirmed +16% on `snapshot_10k_wrapped_line_mid_dirty` after 221.7 is noise. Callgrind
+(`--toggle-collect` on `TerminalEmulator::build_snapshot`, 818 calls each): 1,465,181 Ir per
+snapshot on `3d5c423d` (before 221.7) against 1,464,416 on `bf162549` (−0.05 %).
 
 ### Review findings (Task 221)
 

@@ -39,13 +39,20 @@
 //! Every resolved unit also says whether it holds text ([`UnitText`]), so a
 //! consumer can tell a one-cell unit of text from a click on nothing.
 
+use std::ops::ControlFlow;
+
 use freminal_common::buffer_states::{
     buffer_type::BufferType, row_number::RowNumber, tchar::TChar,
 };
 
 use crate::{
-    buffer::{Buffer, compression::RowReader, flatten::block_entry_text},
-    cell::Cell,
+    buffer::{
+        Buffer,
+        compression::{RowReader, RowView},
+        flatten::block_entry_text,
+    },
+    cell::CellRole,
+    compact_row::RunRoles,
     row::{Row, RowJoin},
 };
 
@@ -106,48 +113,94 @@ impl RowEntry {
     }
 }
 
-/// The entry the flatten makes of the cell at `col`, or `None` when the cell
-/// is not an entry of its own (a wide continuation, or a text sizing block's
-/// cell other than its first column).
-fn row_entry(col: usize, cell: &Cell) -> Option<RowEntry> {
-    if cell.is_continuation() {
-        return None;
-    }
-    let Some(geometry) = cell.multicell() else {
-        return Some(RowEntry {
+/// The entry the flatten makes of the cell at `col` with `role` and `text`, or
+/// `None` when the cell is not an entry of its own (a wide continuation, or a
+/// text sizing block's cell other than its first column).
+fn row_entry(col: usize, role: CellRole, text: TChar) -> Option<RowEntry> {
+    match role {
+        CellRole::WideContinuation => None,
+        CellRole::Multicell(geometry) => {
+            if geometry.dx() != 0 {
+                return None;
+            }
+            // A block shows its text on its top row and a space on every lower
+            // row, exactly as the row flatten does.
+            Some(RowEntry {
+                first_col: col,
+                last_col: col + geometry.columns().saturating_sub(1),
+                text: block_entry_text(geometry, text),
+            })
+        }
+        CellRole::Narrow | CellRole::WideHead => Some(RowEntry {
             first_col: col,
-            last_col: col + cell.columns().saturating_sub(1),
-            text: *cell.tchar(),
-        });
-    };
-    if geometry.dx() != 0 {
-        return None;
+            last_col: col + role.columns().saturating_sub(1),
+            text,
+        }),
     }
-    // A block shows its text on its top row and a space on every lower row,
-    // exactly as the row flatten does.
-    let text = block_entry_text(geometry, *cell.tchar());
-    Some(RowEntry {
-        first_col: col,
-        last_col: col + geometry.columns().saturating_sub(1),
-        text,
-    })
 }
 
-/// The entries of `cells` from the first column to the last.
-fn entries_forward(cells: &[Cell]) -> impl Iterator<Item = RowEntry> + '_ {
-    cells
-        .iter()
-        .enumerate()
-        .filter_map(|(col, cell)| row_entry(col, cell))
+/// Call `visit` with each entry of `row`, from the first column to the last,
+/// until it breaks.
+///
+/// A compacted row is read a run of cells of one class at a time, so the cells
+/// of ordinary text (nearly every cell) cost a loop over a slice and nothing
+/// more; the entry rule is [`row_entry`] for every form.
+fn try_for_each_entry<B>(
+    row: RowView<'_>,
+    mut visit: impl FnMut(RowEntry) -> ControlFlow<B>,
+) -> ControlFlow<B> {
+    match row {
+        RowView::Cells(cells) => {
+            for (col, cell) in cells.iter().enumerate() {
+                if let Some(entry) = row_entry(col, cell.role(), *cell.tchar()) {
+                    visit(entry)?;
+                }
+            }
+        }
+        RowView::Compact(compact) => {
+            for run in compact.text_runs() {
+                match run.roles {
+                    RunRoles::Uniform(CellRole::Narrow) => {
+                        for (col, text) in (run.col..).zip(run.texts) {
+                            visit(RowEntry {
+                                first_col: col,
+                                last_col: col,
+                                text: *text,
+                            })?;
+                        }
+                    }
+                    RunRoles::Uniform(role) => {
+                        for (i, text) in run.texts.iter().enumerate() {
+                            if let Some(entry) = row_entry(run.col + i, role, *text) {
+                                visit(entry)?;
+                            }
+                        }
+                    }
+                    RunRoles::Blocks(geometries) => {
+                        for (i, text) in run.texts.iter().enumerate() {
+                            let role = geometries.get(i).map_or(CellRole::Narrow, |geometry| {
+                                CellRole::Multicell(*geometry)
+                            });
+                            if let Some(entry) = row_entry(run.col + i, role, *text) {
+                                visit(entry)?;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    ControlFlow::Continue(())
 }
 
-/// The entries of `cells` from the last column to the first.
-fn entries_backward(cells: &[Cell]) -> impl Iterator<Item = RowEntry> + '_ {
-    cells
-        .iter()
-        .enumerate()
-        .rev()
-        .filter_map(|(col, cell)| row_entry(col, cell))
+/// The entries of `row` from the first column to the last.
+fn entries_of(row: RowView<'_>) -> Vec<RowEntry> {
+    let mut entries = Vec::new();
+    let _ = try_for_each_entry(row, |entry| {
+        entries.push(entry);
+        ControlFlow::<()>::Continue(())
+    });
+    entries
 }
 
 impl Buffer {
@@ -213,11 +266,19 @@ impl Buffer {
         };
         let mut reader = RowReader::new(self);
         let end = (first..=last).rev().find_map(|idx| {
-            let cells = reader.cells(idx);
-            let entry = entries_backward(&cells).find(|entry| !entry.is_blank())?;
+            // The last entry that is not blank, found in one pass from the
+            // first column: the row's form need not be read backward.
+            let mut last = None;
+            let _ = try_for_each_entry(reader.row(idx), |entry| {
+                if !entry.is_blank() {
+                    last = Some(entry);
+                }
+                ControlFlow::<()>::Continue(())
+            });
+            let last = last?;
             Some(UnitCell {
                 row: self.rows.number_of(idx),
-                col: entry.last_col,
+                col: last.last_col,
             })
         });
         Some(UnitExtent {
@@ -250,8 +311,7 @@ impl Buffer {
     pub fn resolve_word_around(&self, row: RowNumber, col: usize) -> Option<UnitExtent> {
         let clicked = self.rows.index_of(row)?;
         let mut reader = RowReader::new(self);
-        let cells = reader.cells(clicked);
-        let entries: Vec<RowEntry> = entries_forward(&cells).collect();
+        let entries = entries_of(reader.row(clicked));
         let cell_at = |col: usize| UnitCell { row, col };
         let Some(hit) = entries
             .iter()
@@ -289,8 +349,7 @@ impl Buffer {
             let mut below = clicked;
             while below > 0 && self.continues_line(below) {
                 let idx = below - 1;
-                let prev = reader.cells(idx);
-                let Some(run) = word_run_start(&prev) else {
+                let Some(run) = word_run_start(reader.row(idx)) else {
                     break;
                 };
                 start = UnitCell {
@@ -307,8 +366,7 @@ impl Buffer {
             let mut lower = clicked;
             while self.continues_line(lower + 1) {
                 let idx = lower + 1;
-                let next = reader.cells(idx);
-                let Some(run) = word_run_end(&next) else {
+                let Some(run) = word_run_end(reader.row(idx)) else {
                     break;
                 };
                 end = UnitCell {
@@ -356,23 +414,25 @@ struct WordRunStart {
     reach: RunReach,
 }
 
-/// The run of word characters ending at the last flattened cell of `cells`,
-/// or `None` when that cell is not a word character (or the row is empty).
-fn word_run_start(cells: &[Cell]) -> Option<WordRunStart> {
-    let mut entries = entries_backward(cells).peekable();
-    if !entries.peek()?.is_word() {
-        return None;
-    }
+/// The run of word characters ending at the last flattened cell of `row`, or
+/// `None` when that cell is not a word character (or the row is empty).
+///
+/// Found in one pass from the first column: a non-word entry restarts the run,
+/// and the run that is open at the end is the one that ends at the last entry.
+fn word_run_start(row: RowView<'_>) -> Option<WordRunStart> {
     let mut first_col = None;
     let mut reach = RunReach::RowEdge;
-    for entry in entries {
+    let _ = try_for_each_entry(row, |entry| {
         if entry.is_word() {
-            first_col = Some(entry.first_col);
+            if first_col.is_none() {
+                first_col = Some(entry.first_col);
+            }
         } else {
+            first_col = None;
             reach = RunReach::Inside;
-            break;
         }
-    }
+        ControlFlow::<()>::Continue(())
+    });
     first_col.map(|first_col| WordRunStart { first_col, reach })
 }
 
@@ -386,24 +446,21 @@ struct WordRunEnd {
     reach: RunReach,
 }
 
-/// The run of word characters starting at the first flattened cell of
-/// `cells`, or `None` when that cell is not a word character (or the row is
-/// empty).
-fn word_run_end(cells: &[Cell]) -> Option<WordRunEnd> {
-    let mut entries = entries_forward(cells).peekable();
-    if !entries.peek()?.is_word() {
-        return None;
-    }
+/// The run of word characters starting at the first flattened cell of `row`,
+/// or `None` when that cell is not a word character (or the row is empty).
+fn word_run_end(row: RowView<'_>) -> Option<WordRunEnd> {
     let mut last_col = None;
     let mut reach = RunReach::RowEdge;
-    for entry in entries {
+    let _ = try_for_each_entry(row, |entry| {
         if entry.is_word() {
             last_col = Some(entry.last_col);
+            ControlFlow::Continue(())
         } else {
+            // A row that starts with a non-word entry has no run.
             reach = RunReach::Inside;
-            break;
+            ControlFlow::Break(())
         }
-    }
+    });
     last_col.map(|last_col| WordRunEnd { last_col, reach })
 }
 
@@ -917,5 +974,94 @@ mod tests {
             .expect("retained");
         assert_eq!(extent.start, cell(&buf, 0, 0));
         assert_eq!(extent.end, cell(&buf, 2, 1));
+    }
+
+    // ── The same walk over a live, compacted and compressed row ─────────
+
+    /// A soft-wrapped line of word text, text sizing blocks two columns wide,
+    /// wide glyphs and spaces, over several rows of scrollback and the window.
+    fn mixed_line() -> Buffer {
+        use freminal_common::buffer_states::{
+            cell_width::WidthSource, modes::irm::Irm, text_sizing::TextSizing,
+        };
+
+        let mut buf = Buffer::new(10, 3).with_scrollback_limit(100);
+        for _ in 0..8 {
+            write(&mut buf, "ab");
+            buf.insert_multicells(
+                TextSizing::default(),
+                &[crate::buffer::MulticellBlock {
+                    text: TChar::Ascii(b'x'),
+                    width: 2,
+                    source: WidthSource::Explicit,
+                }],
+                Irm::Replace,
+            );
+            write(&mut buf, " \u{4e2d}cdef ");
+        }
+        buf
+    }
+
+    fn compacted(mut buf: Buffer) -> Buffer {
+        let _ = buf.compact_idle_scrollback(usize::MAX);
+        assert!(buf.rows()[0].is_compact(), "setup: the rows are compacted");
+        buf
+    }
+
+    fn compressed(mut buf: Buffer) -> Buffer {
+        let scrollback = buf.visible_window_start(0);
+        compress_scrollback(&mut buf, scrollback);
+        buf
+    }
+
+    /// Every line and every word the buffer resolves, over every row and every
+    /// column.
+    fn every_resolution(buf: &Buffer) -> Vec<Option<UnitExtent>> {
+        let width = buf.width;
+        (0..buf.rows().len())
+            .flat_map(|idx| {
+                std::iter::once(line(buf, idx))
+                    .chain((0..width).map(move |col| word(buf, idx, col)))
+            })
+            .collect()
+    }
+
+    #[test]
+    fn walks_resolve_the_same_over_live_compacted_and_compressed_rows() {
+        let live = every_resolution(&mixed_line());
+        assert_eq!(
+            every_resolution(&compacted(mixed_line())),
+            live,
+            "compacted"
+        );
+        assert_eq!(
+            every_resolution(&compressed(mixed_line())),
+            live,
+            "compressed"
+        );
+        // The fixture exercises what it is for: a word that crosses a wrap and
+        // ends on a block's last column.
+        let buf = mixed_line();
+        let crossing = (0..buf.rows().len())
+            .filter_map(|idx| word(&buf, idx, 0))
+            .any(|unit| unit.start.row != unit.end.row);
+        assert!(crossing, "a word crosses a wrap");
+        let on_block = word(&buf, 0, 2).expect("row 0");
+        assert_eq!(on_block.start.col, 0);
+        assert_eq!(
+            on_block.end.col, 3,
+            "the word ends on the block's last column"
+        );
+    }
+
+    #[test]
+    fn a_word_walk_over_compacted_rows_decompacts_nothing() {
+        let buf = compacted(mixed_line());
+        let heap = |buf: &Buffer| -> usize { buf.rows().iter().map(Row::storage_heap_bytes).sum() };
+        let before = heap(&buf);
+
+        let _ = every_resolution(&buf);
+
+        assert_eq!(heap(&buf), before, "no row kept a decompaction behind");
     }
 }

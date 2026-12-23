@@ -485,6 +485,20 @@ impl BlockCache {
     }
 }
 
+/// A retained row as a reader sees it: the stored cells, borrowed, in whichever
+/// form the row is held in.
+///
+/// A walk over text needs only each stored cell's column, role and text, and
+/// neither form builds a [`Cell`] or a [`Row`] to give them.
+#[derive(Clone, Copy)]
+pub(in crate::buffer) enum RowView<'v> {
+    /// A live row's cells (or no cells at all).
+    Cells(&'v [Cell]),
+    /// A compacted row, read in place: the text and format are borrowed from
+    /// the run-length-encoded storage, and nothing is decompacted.
+    Compact(&'v CompactRow),
+}
+
 /// Reads the cells of retained rows without mutating the buffer.
 ///
 /// A row evicted into a compressed block is read by decompressing the whole
@@ -507,28 +521,58 @@ impl<'a> RowReader<'a> {
         }
     }
 
+    /// The block row `row_idx` is held in and its place there, when it is held
+    /// in a compressed block that exists. The block is decompressed unless the
+    /// reader still holds it.
+    fn block_offset(&mut self, row_idx: usize) -> Option<usize> {
+        let block_ref = self.buffer.rows.block_map().get(row_idx).copied()??;
+        let slot = self.buffer.blocks.get(&block_ref.block_id())?;
+        let id = block_ref.block_id();
+        if !self.cache.holds(id) {
+            self.cache = slot
+                .block
+                .decompress_into(&mut Vec::new())
+                .map_or(BlockCache::Unreadable(id), |rows| {
+                    BlockCache::Loaded(id, rows)
+                });
+        }
+        // An offset that does not fit is past every block's rows: it reads as
+        // no cells, as a missing row does.
+        Some(usize::value_from(block_ref.offset_in_block()).unwrap_or(usize::MAX))
+    }
+
+    /// The row at retained index `row_idx` as a borrowed view.
+    ///
+    /// A live row is borrowed as it is. A compacted row is borrowed from its
+    /// run-length-encoded form without decompacting it, so the row keeps no
+    /// decompaction behind it. A row held in a compressed block is borrowed
+    /// from the block's decompressed form, which is built once per block.
+    pub(in crate::buffer) fn row(&mut self, row_idx: usize) -> RowView<'_> {
+        if let Some(offset) = self.block_offset(row_idx) {
+            return match &self.cache {
+                BlockCache::Loaded(_, rows) => rows
+                    .get(offset)
+                    .map_or(RowView::Cells(&[]), RowView::Compact),
+                BlockCache::Empty | BlockCache::Unreadable(_) => RowView::Cells(&[]),
+            };
+        }
+        let row = &self.buffer.rows[row_idx];
+        row.as_compact().map_or_else(
+            || RowView::Cells(row.characters().as_slice()),
+            RowView::Compact,
+        )
+    }
+
     /// The cells of the row at retained index `row_idx`.
     ///
     /// A live row is borrowed. A row held in a compressed block is rebuilt
     /// from the block's decompressed form into one allocation.
     pub(in crate::buffer) fn cells(&mut self, row_idx: usize) -> std::borrow::Cow<'a, [Cell]> {
         let buffer = self.buffer;
-        if let Some(Some(block_ref)) = buffer.rows.block_map().get(row_idx).copied()
-            && let Some(slot) = buffer.blocks.get(&block_ref.block_id())
-        {
-            let id = block_ref.block_id();
-            if !self.cache.holds(id) {
-                self.cache = slot
-                    .block
-                    .decompress_into(&mut Vec::new())
-                    .map_or(BlockCache::Unreadable(id), |rows| {
-                        BlockCache::Loaded(id, rows)
-                    });
-            }
+        if let Some(offset) = self.block_offset(row_idx) {
             let cells = match &self.cache {
-                BlockCache::Loaded(_, rows) => usize::value_from(block_ref.offset_in_block())
-                    .ok()
-                    .and_then(|offset| rows.get(offset))
+                BlockCache::Loaded(_, rows) => rows
+                    .get(offset)
                     .map(|compact| compact.to_row().into_cells())
                     .unwrap_or_default(),
                 BlockCache::Empty | BlockCache::Unreadable(_) => Vec::new(),
