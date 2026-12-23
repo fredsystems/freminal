@@ -1215,6 +1215,12 @@ results on the GPU. The listed scratch `Vec` allocates only when a listed cell e
 
 #### 225.6 — Config option (R225.3)
 
+**Done (2026-12-22).** As specified (raw `Vec<String>` like `osc99_filters`; dedupe last-wins,
+then the first 7). Bad entries and extra colours are config-load warnings (startup buffer, reload
+toast) and are skipped; the Settings field lists them inline. No NixOS-module mirror (it declares
+no `[ui]` options). The Settings box splits on spaces like kitty.conf, so a spaced X11 name is
+written without spaces (both forms are in the table; the help text says so).
+
 kitty's `transparent_background_colors` as the configured layer, with the full
 `freminal-config-options` and `freminal-pending-visual-preview` checklists. The GUI builds the
 `BackgroundTransparency` it sends (225.3) from the option; an invalid entry is reported and

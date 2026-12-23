@@ -9,6 +9,9 @@ use super::icons::ChromeIcon;
 use super::osc99::Osc99Filter;
 use super::visual_preview::{PreviewTrigger, VisualPreview};
 use egui::{self, ComboBox, DragValue, FontFamily, Panel, Slider, Ui};
+use freminal_common::colors::{
+    resolve_transparent_background_colors, transparent_colors_from_text, transparent_colors_to_text,
+};
 use freminal_common::config::{
     self, BackgroundImageMode, Config, CursorShapeConfig, FileTransferPassword, GutterPosition,
     TabBarPosition, TabTitlePolicy, ThemeMode, UnfocusedCursorStyle,
@@ -314,6 +317,17 @@ pub struct SettingsModal {
     /// invalid, ready to display. Refreshed alongside the text.
     osc99_filters_errors: Vec<String>,
 
+    /// The text box behind `[ui] transparent_background_colors`: the entries
+    /// separated by spaces, exactly as typed. Kept apart from the draft's
+    /// `Vec<String>` so that spaces typed between entries survive.
+    /// [`Self::show_transparent_background_colors`] re-derives it whenever
+    /// the draft list stops matching it (open, reload, reset).
+    transparent_colors_text: String,
+
+    /// Why each part of the draft's transparent colour list is not used,
+    /// ready to display. Refreshed alongside the text.
+    transparent_colors_issues: Vec<String>,
+
     /// The text box behind `[security] kitty_file_transfer_password`, exactly
     /// as typed (an empty box means no password). Kept apart from the draft's
     /// `Option` because an empty box and an unset password are the same
@@ -353,6 +367,8 @@ impl SettingsModal {
             pending_test_notification: false,
             osc99_filters_text: String::new(),
             osc99_filters_errors: Vec::new(),
+            transparent_colors_text: String::new(),
+            transparent_colors_issues: Vec::new(),
             file_transfer_password_text: String::new(),
             pending_test_paste: false,
         }
@@ -1383,6 +1399,8 @@ impl SettingsModal {
             "On X11, requires a running compositor (e.g. picom).",
         );
 
+        self.show_transparent_background_colors(ui);
+
         ui.add_space(8.0);
         ui.separator();
         ui.add_space(4.0);
@@ -1402,6 +1420,63 @@ impl SettingsModal {
         self.show_ui_selection(ui);
         self.show_ui_background_image(ui);
         self.show_ui_shader(ui);
+    }
+
+    /// Render the `[ui] transparent_background_colors` field: one text box
+    /// with the entries separated by spaces (as in `kitty.conf`), and the
+    /// entries that are not used listed beneath it.
+    fn show_transparent_background_colors(&mut self, ui: &mut Ui) {
+        // The draft changed under the text box (Settings opened, config
+        // reloaded, defaults restored): show the draft's list. Compared as
+        // lists, so extra spaces the user typed do not reset the text.
+        if transparent_colors_from_text(&self.transparent_colors_text)
+            != self.draft.ui.transparent_background_colors
+        {
+            self.transparent_colors_text =
+                transparent_colors_to_text(&self.draft.ui.transparent_background_colors);
+            self.refresh_transparent_colors_issues();
+        }
+
+        ui.add_space(8.0);
+        ui.label("Transparent background colours:");
+        let response = ui.add(
+            egui::TextEdit::singleline(&mut self.transparent_colors_text)
+                .desired_width(f32::INFINITY)
+                .font(egui::TextStyle::Monospace)
+                .hint_text("red@0.5 #00ff00@0.3"),
+        );
+        if response.changed() {
+            self.draft.ui.transparent_background_colors =
+                transparent_colors_from_text(&self.transparent_colors_text);
+            self.refresh_transparent_colors_issues();
+        }
+
+        let error_color = ui.visuals().error_fg_color;
+        for issue in &self.transparent_colors_issues {
+            ui.colored_label(error_color, issue);
+        }
+
+        ui.add_space(4.0);
+        ui.colored_label(
+            ui.visuals().weak_text_color(),
+            "Up to 7 colours separated by spaces, each as color@opacity \
+             (the @opacity is optional and then follows the background \
+             opacity). A cell with exactly one of these backgrounds is drawn \
+             with that opacity, which only shows while the background \
+             opacity is below 1.0. Programs can change each slot at run \
+             time. Invalid entries are ignored. Write a colour name \
+             without its spaces (darkslategray, not dark slate gray).",
+        );
+    }
+
+    /// Recompute the messages about unused entries from the draft's list.
+    fn refresh_transparent_colors_issues(&mut self) {
+        self.transparent_colors_issues =
+            resolve_transparent_background_colors(&self.draft.ui.transparent_background_colors)
+                .issues
+                .iter()
+                .map(ToString::to_string)
+                .collect();
     }
 
     /// PRIMARY selection controls for the UI tab.
@@ -4422,6 +4497,54 @@ mod tests {
             modal.committed_preview,
             VisualPreview::from_config(&modal.draft, modal.os_dark_mode),
             "the applied state is the new revert target"
+        );
+    }
+
+    /// The transparent colour list is part of the previewed state: an edit
+    /// makes the draft dirty, differs from what the open session would revert
+    /// to, and becomes the new revert target once applied.
+    #[test]
+    fn transparent_background_colors_are_dirty_previewed_and_rebaselined_on_apply() {
+        let (mut modal, _dir) = modal_with_temp_config();
+        assert_eq!(
+            modal.committed_preview.transparent_background_colors,
+            Vec::<String>::new()
+        );
+
+        modal.draft.ui.transparent_background_colors = vec!["red@0.5".to_owned()];
+        assert!(modal.is_dirty());
+        let previewed = VisualPreview::from_config(&modal.draft, modal.os_dark_mode);
+        assert_eq!(
+            previewed
+                .diff_from(&modal.committed_preview)
+                .transparent_background_colors,
+            Some(vec!["red@0.5".to_owned()]),
+            "the edit is previewed against the committed state"
+        );
+
+        assert_eq!(modal.apply_without_dismissing(), SettingsAction::Applied);
+        assert_eq!(
+            modal.committed_preview.transparent_background_colors,
+            vec!["red@0.5".to_owned()],
+            "the applied list is the new revert target"
+        );
+    }
+
+    /// The text box is re-derived from the draft list, and the entries that
+    /// are not used are listed for the user.
+    #[test]
+    fn transparent_colors_issues_name_the_ignored_entries() {
+        let mut modal = SettingsModal::new(None);
+        modal.draft.ui.transparent_background_colors =
+            vec!["red@0.5".to_owned(), "notacolour".to_owned()];
+
+        modal.refresh_transparent_colors_issues();
+
+        assert_eq!(modal.transparent_colors_issues.len(), 1);
+        assert!(
+            modal.transparent_colors_issues[0].contains("notacolour"),
+            "{:?}",
+            modal.transparent_colors_issues
         );
     }
 

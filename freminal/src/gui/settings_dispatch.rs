@@ -569,6 +569,7 @@ impl FreminalGui {
 
         self.apply_preview_theme(&diff, handle);
         self.apply_preview_background_opacity(&diff, handle);
+        self.apply_preview_transparent_background_colors(&diff, handle);
         self.apply_preview_profile(&diff, handle);
         self.apply_preview_cursor(&diff, next, handle);
         self.apply_preview_ligatures(&diff, handle);
@@ -715,6 +716,36 @@ impl FreminalGui {
         };
         self.config.ui.background_opacity = opacity;
         let transparency = background_transparency(&self.config);
+        for win in self.windows.values() {
+            win.send_background_transparency(transparency);
+        }
+        self.request_repaint_all_windows(handle);
+    }
+
+    /// Preview a change to the configured transparent background colours:
+    /// the list is written to the live config and every pane is told, so the
+    /// renderer and a bare-key `OSC 21` reset both see it. A revert is a
+    /// preview of the committed list and takes the same path.
+    ///
+    /// Nothing is sent when the edit leaves the resolved colours unchanged
+    /// (whitespace, or an entry that is skipped anyway).
+    fn apply_preview_transparent_background_colors(
+        &mut self,
+        diff: &VisualPreviewDiff,
+        handle: &freminal_windowing::WindowHandle<'_>,
+    ) {
+        let Some(colors) = &diff.transparent_background_colors else {
+            return;
+        };
+        let before = background_transparency(&self.config);
+        self.config
+            .ui
+            .transparent_background_colors
+            .clone_from(colors);
+        let transparency = background_transparency(&self.config);
+        if transparency == before {
+            return;
+        }
         for win in self.windows.values() {
             win.send_background_transparency(transparency);
         }
@@ -1809,6 +1840,54 @@ mod tests {
 
         for (_, rx) in windows.iter().flatten() {
             assert_eq!(opacity_changes(rx), Vec::<f32>::new());
+        }
+    }
+
+    /// The whole `BackgroundTransparencyChange` values waiting on `rx`.
+    fn transparency_changes(
+        rx: &crossbeam_channel::Receiver<InputEvent>,
+    ) -> Vec<BackgroundTransparency> {
+        rx.try_iter()
+            .filter_map(|event| match event {
+                InputEvent::BackgroundTransparencyChange(transparency) => Some(*transparency),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn config_with_transparent_colors(entries: &[&str]) -> Config {
+        let mut config = Config::default();
+        config.ui.transparent_background_colors =
+            entries.iter().map(|entry| (*entry).to_owned()).collect();
+        config
+    }
+
+    #[test]
+    fn applying_only_new_transparent_background_colors_sends_them_to_every_pane() {
+        let (mut gui, windows) = gui_with_windows(&Config::default(), &[2, 1]);
+        let new = config_with_transparent_colors(&["red@0.5", "#00ff00@0.3"]);
+        let expected = crate::gui::host_capabilities::background_transparency(&new);
+        assert!(
+            !expected.configured.is_empty(),
+            "setup: the new config configures colours"
+        );
+
+        gui.apply_config_state(new, None);
+
+        for (pane, rx) in windows.iter().flatten() {
+            assert_eq!(transparency_changes(rx), vec![expected], "pane {pane:?}");
+        }
+    }
+
+    #[test]
+    fn applying_unchanged_transparent_background_colors_sends_nothing() {
+        let config = config_with_transparent_colors(&["red@0.5"]);
+        let (mut gui, windows) = gui_with_windows(&config, &[1]);
+
+        gui.apply_config_state(config_with_transparent_colors(&["red@0.5"]), None);
+
+        for (_, rx) in windows.iter().flatten() {
+            assert_eq!(transparency_changes(rx), Vec::new());
         }
     }
 

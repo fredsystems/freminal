@@ -12,6 +12,7 @@
 //! - `resolved`: [`ResolvedColors`], everything folded into plain RGB.
 //! - `spec`: parsing of xterm colour specifications.
 //! - `transparent`: the kitty transparent background colour slots and their opacities.
+//! - `transparent_list`: resolving the configured `transparent_background_colors` list into slots.
 //! - `x11_names` / `wide_gamut`: named-colour and wide-gamut spec support.
 
 mod cell_relative;
@@ -21,6 +22,7 @@ mod palette;
 mod resolved;
 mod spec;
 mod transparent;
+mod transparent_list;
 mod wide_gamut;
 mod x11_names;
 
@@ -36,6 +38,10 @@ pub use transparent::{
     BackgroundTransparency, TRANSPARENT_COLOR_COUNT, TransparentBackgroundColor,
     TransparentBackgroundColors, TransparentColorIndex, TransparentColorOverrides,
     TransparentColorSetting, TransparentOpacity, UnitOpacity,
+};
+pub use transparent_list::{
+    ResolvedTransparentColors, TransparentColorIssue, resolve_transparent_background_colors,
+    transparent_colors_from_text, transparent_colors_to_text,
 };
 
 use crate::themes::ThemePalette;

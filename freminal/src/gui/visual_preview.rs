@@ -246,6 +246,12 @@ pub struct VisualPreview {
     /// Background opacity (`UiConfig::background_opacity`).
     pub(super) background_opacity: f32,
 
+    /// The configured transparent background colours
+    /// (`UiConfig::transparent_background_colors`), as written. Applied
+    /// immediately through the same pane broadcast as the opacity; the draft
+    /// text is kept raw so a revert restores exactly what was committed.
+    pub(super) transparent_background_colors: Vec<String>,
+
     /// Chrome style profile (Modern/Retro).
     pub(super) profile: StyleProfile,
 
@@ -304,6 +310,7 @@ impl PartialEq for VisualPreview {
     fn eq(&self, other: &Self) -> bool {
         self.theme_slug == other.theme_slug
             && (self.background_opacity - other.background_opacity).abs() < f32::EPSILON
+            && self.transparent_background_colors == other.transparent_background_colors
             && self.profile == other.profile
             && self.cursor == other.cursor
             && self.ligatures == other.ligatures
@@ -326,6 +333,7 @@ impl VisualPreview {
         Self {
             theme_slug: config.theme.active_slug(os_dark_mode).to_string(),
             background_opacity: config.ui.background_opacity,
+            transparent_background_colors: config.ui.transparent_background_colors.clone(),
             profile: config.chrome.profile,
             cursor: CursorPreview {
                 shape: config.cursor.shape.clone(),
@@ -363,6 +371,9 @@ impl VisualPreview {
             background_opacity: ((self.background_opacity - previous.background_opacity).abs()
                 > f32::EPSILON)
                 .then_some(self.background_opacity),
+            transparent_background_colors: (self.transparent_background_colors
+                != previous.transparent_background_colors)
+                .then(|| self.transparent_background_colors.clone()),
             profile: (self.profile != previous.profile).then_some(self.profile),
             cursor_shape: (self.cursor.shape != previous.cursor.shape)
                 .then(|| self.cursor.shape.clone()),
@@ -414,6 +425,9 @@ pub(super) struct VisualPreviewDiff {
     pub(super) theme_slug: Option<String>,
     /// `Some(new_opacity)` if the background opacity changed.
     pub(super) background_opacity: Option<f32>,
+    /// `Some(new_list)` if the configured transparent background colours
+    /// changed.
+    pub(super) transparent_background_colors: Option<Vec<String>>,
     /// `Some(new_profile)` if the chrome style profile changed.
     pub(super) profile: Option<StyleProfile>,
     /// `Some(new_shape)` if the cursor shape changed.
@@ -1105,6 +1119,7 @@ mod tests {
         let diff = preview.diff_from(&preview);
         assert_eq!(diff.theme_slug, None);
         assert_eq!(diff.background_opacity, None);
+        assert_eq!(diff.transparent_background_colors, None);
         assert_eq!(diff.profile, None);
         assert_eq!(diff.cursor_shape, None);
         assert_eq!(diff.cursor_blink, None);
@@ -1280,6 +1295,74 @@ mod tests {
             revert_diff.cursor_unfocused_style,
             Some(UnfocusedCursorStyle::Hollow),
             "reverting to the committed config must restore the original style"
+        );
+    }
+
+    #[test]
+    fn from_config_captures_transparent_background_colors() {
+        let mut cfg = Config::default();
+        cfg.ui.transparent_background_colors = vec!["red@0.5".to_owned(), "#00ff00".to_owned()];
+        let preview = VisualPreview::from_config(&cfg, false);
+        assert_eq!(
+            preview.transparent_background_colors,
+            cfg.ui.transparent_background_colors
+        );
+    }
+
+    #[test]
+    fn diff_from_reports_transparent_background_colors_independently() {
+        let before = VisualPreview::from_config(&Config::default(), false);
+        let mut after = before.clone();
+        after.transparent_background_colors = vec!["red@0.5".to_owned()];
+
+        let diff = after.diff_from(&before);
+        assert_eq!(
+            diff.transparent_background_colors,
+            Some(vec!["red@0.5".to_owned()])
+        );
+        assert_eq!(diff.background_opacity, None);
+        assert_eq!(diff.theme_slug, None);
+        assert_eq!(diff.hide_menu_bar, None);
+        assert_eq!(after.diff_from(&after).transparent_background_colors, None);
+    }
+
+    /// Clearing the list is a real change, not "unchanged".
+    #[test]
+    fn diff_from_reports_transparent_background_colors_cleared() {
+        let mut configured = Config::default();
+        configured.ui.transparent_background_colors = vec!["red@0.5".to_owned()];
+        let before = VisualPreview::from_config(&configured, false);
+        let after = VisualPreview::from_config(&Config::default(), false);
+
+        assert_eq!(
+            after.diff_from(&before).transparent_background_colors,
+            Some(Vec::new())
+        );
+    }
+
+    #[test]
+    fn reverting_to_committed_config_restores_the_original_transparent_background_colors() {
+        let mut committed = Config::default();
+        committed.ui.transparent_background_colors = vec!["blue".to_owned()];
+        let committed_preview = VisualPreview::from_config(&committed, false);
+
+        // The user previews another list without applying.
+        committed.ui.transparent_background_colors = vec!["red@0.5".to_owned()];
+        let previewed_preview = VisualPreview::from_config(&committed, false);
+
+        assert_eq!(
+            previewed_preview
+                .diff_from(&committed_preview)
+                .transparent_background_colors,
+            Some(vec!["red@0.5".to_owned()]),
+            "previewing the list must be reported as a diff"
+        );
+        assert_eq!(
+            committed_preview
+                .diff_from(&previewed_preview)
+                .transparent_background_colors,
+            Some(vec!["blue".to_owned()]),
+            "reverting must restore the committed list"
         );
     }
 

@@ -10,7 +10,7 @@
 //! know by itself, and re-sends them to every pane when
 //! they change. Later facets are added here.
 
-use freminal_common::colors::{BackgroundTransparency, TransparentBackgroundColors};
+use freminal_common::colors::{BackgroundTransparency, resolve_transparent_background_colors};
 use freminal_common::config::{
     Config, FileTransferPassword, KittyFileTransferPolicy, NotificationRouting, NotificationsConfig,
 };
@@ -107,12 +107,17 @@ pub(super) fn host_capabilities(
 ///
 /// Every pane seed (`PtyTabInitialState`) and every send of
 /// `InputEvent::BackgroundTransparencyChange` builds its value here, so a
-/// setting that joins the value is wired in one place. No transparent colour
-/// is configurable yet, so the configured list is empty.
-pub(super) const fn background_transparency(config: &Config) -> BackgroundTransparency {
+/// setting that joins the value is wired in one place.
+///
+/// The configured colours are `[ui] transparent_background_colors` resolved
+/// into slots 1 to 7 in list order; an entry that is not a valid colour is
+/// skipped (the config loader has already warned about it). A bare-key
+/// `OSC 21` reset returns a slot to this list.
+pub(super) fn background_transparency(config: &Config) -> BackgroundTransparency {
     BackgroundTransparency {
         window_opacity: config.ui.background_opacity,
-        configured: TransparentBackgroundColors::empty(),
+        configured: resolve_transparent_background_colors(&config.ui.transparent_background_colors)
+            .colors,
     }
 }
 
@@ -886,6 +891,43 @@ mod tests {
     }
 
     use crate::gui::test_support::window_of;
+
+    #[test]
+    fn background_transparency_carries_the_window_opacity_and_resolved_colours() {
+        use freminal_common::colors::{TransparentColorIndex, TransparentOpacity};
+
+        let mut config = Config::default();
+        config.ui.background_opacity = 0.4;
+        config.ui.transparent_background_colors = vec![
+            "red@0.5".to_owned(),
+            "not-a-colour".to_owned(),
+            "#00ff00".to_owned(),
+        ];
+
+        let transparency = background_transparency(&config);
+
+        assert!((transparency.window_opacity - 0.4).abs() < f32::EPSILON);
+        let slot = |n: u8| {
+            TransparentColorIndex::new(n).and_then(|index| transparency.configured.get(index))
+        };
+        // The invalid entry is skipped, so the green colour fills slot 2.
+        assert_eq!(slot(1).map(|color| color.rgb), Some((255, 0, 0)));
+        assert_eq!(slot(2).map(|color| color.rgb), Some((0, 255, 0)));
+        assert_eq!(
+            slot(2).map(|color| color.opacity),
+            Some(TransparentOpacity::Window)
+        );
+        assert_eq!(slot(3), None);
+    }
+
+    #[test]
+    fn background_transparency_without_configured_colours_has_none() {
+        assert!(
+            background_transparency(&Config::default())
+                .configured
+                .is_empty()
+        );
+    }
 
     // The tests below run against the conservative clipboard backend unless
     // they say otherwise, so these shadow the production functions with the

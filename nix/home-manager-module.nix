@@ -97,6 +97,7 @@ let
           background_image
           background_image_mode
           background_image_opacity
+          transparent_background_colors
           auto_detect_urls
           ;
       };
@@ -579,6 +580,26 @@ in
             Opacity of the background image (0.0–1.0). Applied on top of the
             image itself; background_opacity then layers over that.
             Null uses the default (0.5).
+          '';
+        };
+
+        transparent_background_colors = mkOption {
+          type = types.nullOr (types.listOf types.str);
+          default = null;
+          example = [
+            "red@0.5"
+            "#00ff00@0.3"
+          ];
+          description = ''
+            Background colours drawn semi-transparent. Each entry is
+            "color@opacity" as in kitty; without "@opacity" the colour
+            follows background_opacity. A cell whose background is exactly one
+            of these colours is drawn with that opacity, which only shows
+            while background_opacity is below 1.0. At most 7 colours are used,
+            filling slots 1 to 7 in order; a colour listed again replaces the
+            earlier entry, and an entry that is not a colour is ignored with a
+            warning.
+            Null uses the default (no colours).
           '';
         };
 
