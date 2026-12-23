@@ -437,6 +437,12 @@ impl CompactRow {
         self.chars.len()
     }
 
+    /// The stored characters, one `TChar` per stored cell, in column order.
+    #[must_use]
+    pub const fn chars(&self) -> &[TChar] {
+        self.chars.as_slice()
+    }
+
     /// The stored cells in column order, read in place.
     ///
     /// Yields exactly what `to_row().cells()` would hold, cell for cell, but
