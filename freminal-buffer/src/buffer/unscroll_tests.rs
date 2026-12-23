@@ -227,6 +227,61 @@ fn unscroll_with_short_scrollback_puts_blank_lines_above_the_restored_ones() {
 }
 
 #[test]
+fn unscroll_short_scrollback_tail_is_sd_for_marks_and_blocks() {
+    // Scrollback is `line 00`, `line 01`; the screen holds `line 02`..`line 05`
+    // and the cursor row. One mark on a scrollback row, one on a screen row
+    // that survives the restore, and a block spanning two screen rows.
+    let build = || {
+        let mut buf = written(6);
+        let (n1, n3, n4) = (number(&buf, 1), number(&buf, 3), number(&buf, 4));
+        buf.prompt_rows.push(n1);
+        buf.prompt_rows.push(n3);
+        let _ = buf.start_command_block(None, MarkerKey::freminal("tail"));
+        let _ = buf.command_blocks.update(0, |block| {
+            block.prompt_start_row = n3;
+            block.end_row = Some(n4);
+        });
+        (buf, n1, n3, n4)
+    };
+    let (mut buf, n1, n3, n4) = build();
+
+    // The tail is exactly what SD does after the restore alone.
+    let (mut expected, ..) = build();
+    expected.unscroll_n(2);
+    expected.scroll_region_down_n(2);
+
+    buf.unscroll_n(4);
+
+    assert_eq!(
+        all_text(&buf),
+        ["", "", "line 00", "line 01", "line 02"].map(str::to_owned),
+    );
+    assert_eq!(
+        buf.prompt_rows(),
+        [n1, n3],
+        "the restore leaves the numbers of the kept rows alone and the SD tail rotates rows in place, so marks keep their row numbers"
+    );
+    assert_eq!(
+        buf.row_index_of(n1),
+        Some(1),
+        "the mark that sat on `line 01` is now on a blank row: the tail moved the text, not the mark"
+    );
+    assert_eq!(buf.row_index_of(n3), Some(3));
+    let block = buf.command_blocks().front().expect("the block is kept");
+    assert_eq!(
+        (block.prompt_start_row, block.end_row),
+        (n3, Some(n4)),
+        "a block stays on its row numbers through the SD tail"
+    );
+    assert_eq!(buf.prompt_rows(), expected.prompt_rows());
+    let expected_block = expected.command_blocks().front().expect("kept");
+    assert_eq!(
+        (block.prompt_start_row, block.end_row),
+        (expected_block.prompt_start_row, expected_block.end_row)
+    );
+}
+
+#[test]
 fn unscroll_count_is_capped_at_the_region_height() {
     let mut buf = written(12);
     let before = all_text(&buf);

@@ -628,6 +628,10 @@ impl Buffer {
             self.splice_below_region(restored, None);
         }
         if wanted > restored {
+            // The scrollback ran out. What is left is plain SD, which rotates
+            // rows in place: prompt marks and command blocks stay on their
+            // row numbers, as they do for every SD, and only the restored
+            // lines above carry them along with their text.
             self.scroll_region_down_n(wanted - restored);
         }
         self.debug_assert_invariants();

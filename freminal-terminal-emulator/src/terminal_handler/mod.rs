@@ -1599,6 +1599,7 @@ impl TerminalHandler {
                 row_base: self.buffer.row_base(),
                 total_rows: self.buffer.rows().len(),
             },
+            reflow: self.reflow_log.latest(),
             chars: corpus,
             widths,
             clusters: self.buffer.clusters().view(),

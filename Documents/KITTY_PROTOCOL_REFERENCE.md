@@ -1400,8 +1400,10 @@ instead of leaving them blank. `Ps` missing or 0 means 1.
   whose top margin is lower, and partial DECLRMM margins.
 - The cursor does not move on screen and a pending wrap is kept, as for SU and SD.
 - Lines pushed off the bottom of the region are discarded.
-- Selections, prompt marks and command blocks on the lines that stay on screen follow
-  their text down.
+- Selections, prompt marks and command blocks follow their text down through the
+  restored lines. When the scrollback runs out, the blank-line remainder is a plain SD
+  after the restore, and SD moves text without moving prompt marks and command blocks,
+  so they stay on their row numbers there.
 - Images follow kitty's image scroll. With a region whose bottom margin is above the last
   row, an image wholly inside the region moves down with it, the part pushed past the
   region's bottom is clipped, and the image is deleted only when nothing is left; an image
