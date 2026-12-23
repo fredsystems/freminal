@@ -106,7 +106,7 @@ Why each lane is ordered as it is:
 
 | #   | Task                                      | Milestone | Scope | Status      | Depends on                         |
 | --- | ----------------------------------------- | --------- | ----- | ----------- | ---------------------------------- |
-| 142 | Unscroll (`CSI Ps + T`)                   | v0.13.4   | M     | Planned     | 128                                |
+| 142 | Unscroll (`CSI Ps + T`)                   | v0.13.4   | M     | In progress | 128                                |
 | 143 | DECCARA / DECSACE                         | v0.13.4   | M     | Planned     | 128, 140                           |
 | 144 | Color Control (OSC 21) & Colour Stack     | v0.13.4   | L     | Planned     | 128, 129, 130, 132                 |
 | 145 | Kitty Shell-Integration Compatibility     | v0.13.4   | M     | Complete    | 129; R145.1, R145.2 ruled          |
@@ -127,7 +127,7 @@ Why each lane is ordered as it is:
 | 194 | Pending-Wrap Cursor State                 | v0.13.4   | M     | Complete    | 104                                |
 | 196 | OSC Parser Bulk Terminator Scan           | v0.13.4   | M     | Complete    | 102                                |
 | 208 | Nix Binary Cache (Cachix)                 | v0.13.4   | S     | Stub        | None                               |
-| 209 | Website Config Reference (freminal side)  | v0.13.4   | M     | In progress | 19                                 |
+| 209 | Website Config Reference (freminal side)  | v0.13.4   | M     | Complete    | 19                                 |
 | 210 | FREC Compression                          | v0.13.4   | M     | Stub        | 59                                 |
 | 211 | Click to Move the Cursor at a Prompt      | v0.13.4   | M     | Stub        | 145                                |
 | 212 | macOS Option-as-Alt Check (137.C17)       | v0.13.4   | S     | Stub        | 137, 152; maintainer macOS run     |
@@ -188,21 +188,607 @@ version and rescheduled then.
 
 ---
 
-## Task 142 — Unscroll `CSI Ps + T` (stub, v0.13.4)
+## Task 142 — Unscroll `CSI Ps + T` (v0.13.4; activated 2026-12-22)
 
 **Goal.** Pull `Ps` lines back from scrollback into the top of the screen, filling with blank
-lines when scrollback is empty or on the alternate screen.
+lines when scrollback is empty or on the alternate screen. Also owns 213.C4 (whether SU saves
+to the scrollback). Branch `task-142/unscroll`, cut from Task 194's branch (`0eb83276`).
 
-**Seams.**
+### Spec and observed kitty behaviour
 
-- `RowStore::pop` is documented as popping blank padding only.
-- Stable-`RowNumber` anchors (selection, search, command blocks, placements) shift.
-- Scrollback rows may be compressed.
-- Cursor buffer-row accounting changes.
-- `row_epochs` damage over the shifted rows.
+The spec (<https://sw.kovidgoyal.net/kitty/unscroll/>, checked 2026-12-22 against kitty
+0.51.1's docs) says only:
 
-**Open questions.** Behaviour with DECSTBM/DECLRMM margins: the spec is silent, and kitty's
-behaviour looks like a quirk. This is a maintainer decision; do not guess terminal semantics.
+- It is SD (`CSI Ps T`) with a `+` intermediate; the new top lines come from the scrollback
+  instead of being blank.
+- With an empty scrollback, or none (the alternate screen), the new lines are blank, as SD.
+- The maximum count is implementation defined but must be at least one screen.
+
+kitty's behaviour, read for behaviour only (clean room):
+
+- K1. It fills from the scrollback only on the main screen and only when the top margin is
+  the first row; any bottom margin. Otherwise it is plain SD. kitty has no DECLRMM.
+- K2. It works one line at a time: each step scrolls the region down one line, discarding
+  the region's bottom line, and puts the newest scrollback line on top (removing it from the
+  scrollback). When the scrollback runs out, later steps insert blank lines, so blanks end
+  up above the restored lines.
+- K3. The count is capped at `max(screen lines, scrollback lines)`. A count larger than the
+  region therefore pulls lines that are then scrolled off the bottom and lost.
+- K4. The cursor does not move; a scrolled-back viewport stays on the same content.
+- K5. SU, IND and LF save the line scrolled off into the scrollback whenever the screen is
+  the main one and the top margin is the first row (any bottom margin), as xterm does with
+  a scrollbar (213.C4).
+
+### Reconciliation against the code (2026-12-22)
+
+- The screen is the last `height` rows of the one `RowStore`; row `i` is `base + i`. Taking
+  the newest `m` scrollback lines into a full-screen region and discarding its bottom `m`
+  rows is exactly "remove the last `m` rows of the store": every surviving row keeps its
+  number and its content, and the pulled rows stay adjacent to the scrollback above them, so
+  no wrap join or tall block is torn at the top.
+- Removing tail rows re-issues their numbers. `reclaim_trailing_blank_padding`
+  (`resize_and_alt.rs`) already does this safely: `prune_marks_from(next_number)` for the
+  buffer's marks and `ReflowRemap::cut` through `chain_pending_remap` for the GUI's
+  anchors (`ReflowLog`, `follow_reflow`). Unscroll reuses that mechanism; the cut rows are
+  not blank, so placements on them are dropped too. This is the orchestrator's decision
+  (precedented); `RowStore::pop`'s "blank padding only" doc is widened to say so.
+- `cursor.pos.y` is a store index: it drops by `m` so the cursor keeps its screen row (K4),
+  and the pending-wrap state is kept, as SU and SD keep it (Task 194).
+- Pulled rows may be compressed: `ensure_decompressed` over the new window, as the resize
+  grow path does.
+- Row epochs follow from the merge-cache reset, as every rotation does.
+- `CSI Ps + T` is unrouted today (`csi_dispatch.rs`, `warn_unhandled`); the
+  `csi_3_plus_t_kitty_unscroll_is_not_sd` matrix test pins that.
+- SU (`scroll_region_up_n`) rotates and discards its top row; only LF, IND, NEL and autowrap
+  on a full-screen region feed the scrollback (`bottom_scroll_feeds_scrollback`).
+
+### Open questions (for the maintainer; implementation waits for them)
+
+- **Q142.1 — which regions fill from the scrollback.** (a) kitty (K1): top margin at the
+  first row, any bottom margin; (b) only a full-screen region, the predicate LF already uses
+  (`bottom_scroll_feeds_scrollback`, which also excludes partial DECLRMM margins). Partial
+  DECLRMM margins are plain SD under both: scrollback lines are whole rows.
+- **Q142.2 — count cap.** (a) kitty (K3): up to the scrollback length, the surplus lost;
+  (b) the region height (the spec's "at least one screen"), so the excess is never pulled.
+- **Q142.3 — 213.C4, SU and the scrollback.** (a) kitty (K5): SU and LF/IND in any
+  top-anchored region save to the scrollback; (b) SU on a full-screen region saves (as LF
+  already does), top-anchored partial regions keep not saving; (c) no change to SU.
+- **Q142.4 — a scrolled-back view (K4).** (a) here: the GUI keeps its view on the same
+  content across an unscroll; (b) Task 215, which owns keeping a scrolled-back view through
+  output.
+
+### Rulings (2026-12-22)
+
+- **R142.1 (maintainer): (a), kitty's rule.** Unscroll fills from the scrollback on the main
+  screen whenever the top margin is the first row, wherever the bottom margin is; partial
+  DECLRMM margins are plain SD. The spec is silent, so kitty breaks the tie, and a bottom
+  status line (region `1;N-1`) is the common real case. Removing rows mid-store renumbers the
+  rows below; every row-number consumer is remapped or invalidated through the existing
+  `ReflowRemap` machinery (`freminal-row-addressing`). A `RowStore` primitive that changes
+  the cost of other operations, or any growth of `Row` or `Cell`, is a stop.
+- **R142.2 (orchestrator): (b).** The count is capped at the region height (the spec leaves
+  the maximum to the implementation, at least one screen), so scrollback is never destroyed.
+  Differs from kitty (K3).
+- **R142.3 (maintainer): kitty's rule (K5), which closes 213.C4.** SU, LF and IND (and the
+  autowrap scroll) save the scrolled-off line to the scrollback on the main screen whenever
+  the top margin is the first row and no partial DECLRMM margins confine the scroll. xterm
+  agrees: `xtermScroll` (`util.c`, patch 415) takes its saving path when `scroll_all_lines =
+  scrollWidget && !whichBuf && top_marg == 0` and the scroll is full-line (`left == 0 &&
+  right == max_col`); SU and IND both go through it. Widening LF's save test is a visible
+  change and gets a changelog entry; LF in a region is a hot path (`lf_region`,
+  `wrap_region`, `ri_region` benchmarks).
+- **R142.4 (orchestrator): (b).** Keeping a scrolled-back view on its content across an
+  unscroll is 142.C1, scheduled to Task 215.
+- **R193.5 (orchestrator, from Task 193's fuzzing, 193.C4): (c), follow kitty for unscroll's
+  placements.** kitty's image scroll gets the region and a has-margins flag. With margins, only a
+  placement wholly inside the region moves; a part pushed past the region's edge is clipped and
+  the placement deleted only when nothing is left; a placement straddling the boundary stays on
+  its screen rows (no clip, no delete). With no margins every placement moves, dropped only past
+  the history limit. In row numbers: a straddler's origin is renumbered with the rows below the
+  region. Found: a 1×2 image at the region's bottom row, second row on the status line, was
+  dropped by `CSI 2 + T` (`remap_placements` followed it through its removed first row).
+  **Q193.5a (orchestrator): (b).** The same rule holds for the save splice (a line feed, IND,
+  NEL, autowrap or SU at the bottom of a top-anchored region with margins): straddlers keep their
+  screen rows, and a placement wholly inside the region is clipped at the region top as its rows
+  leave and deleted when nothing is left, as kitty and the rotation this task replaced do.
+  Accepted consequence: scrollback text saved by such a scroll keeps no image. A full-screen
+  scroll (no margins) still carries placements into the scrollback on their text.
+
+### Cleanup entries
+
+- **142.C1 — a scrolled-back view moves on an unscroll.**
+  - **Surface:** activation (K4), R142.4.
+  - **Impact:** kitty keeps a scrolled-back view on its content through an unscroll. In
+    freminal, any output resets the view to the bottom today (Task 215's evidence); once Task
+    215 stops that, an unscroll moves the window start up by the rows pulled, so a view held as
+    a distance from the bottom would shift by them.
+  - **Scope of fix:** the GUI's `ViewState::scroll_offset` handling.
+  - **Approach:** with Task 215's anchoring of a scrolled-back view to content, which covers
+    output, resize and this case with one mechanism.
+  - **Verification:** a GUI test that unscrolls under a scrolled-back view and checks the
+    first visible row's content.
+  - **Status:** scheduled to Task 215 (R142.4).
+
+- **142.C2 — DL on the top row: xterm saves, kitty and freminal discard.**
+  - **Surface:** 142.10 spec-conformance review (R1).
+  - **Impact:** R142.3 cites xterm's `scroll_all_lines`, which covers SU, LF, IND, NEL and the
+    autowrap. xterm's `DeleteLine` has its own save path (cursor on row 0 of a full-width,
+    top-anchored region on the main screen, when `canSave`); kitty never saves on DL. freminal
+    follows kitty, unchanged by this task.
+  - **Scope of fix:** a decision; if xterm's rule is chosen, `delete_lines` and its tests.
+  - **Approach:** confirm the `CSI M` → `canSave` path in xterm's `charproc.c`, then decide.
+    The divergence is recorded in the `csi-dl` entry's internal notes now.
+  - **Verification:** the `csi-dl` entry states the behaviour; a test pins whichever rule.
+  - **Status:** scheduled to `FUTURE_PLANS.md` B.44 (needs a maintainer decision on which
+    terminal to follow; not in this task's rulings).
+
+- **142.C3 — a search corpus reply in flight across a renumbering is accepted.**
+  - **Surface:** 142.10 review fix S2 (GUI search translation).
+  - **Impact:** `step_corpus` accepts a corpus reply requested before a reflow or splice; its
+    row numbers are the old ones, so until the next refresh the matches can name the wrong rows
+    when the buffer extent happens to be unchanged. Pre-existing for resizes; splices make
+    renumbering per batch, so it is likelier now. Highlights only; nothing is written.
+  - **Scope of fix:** the GUI search corpus request/reply (`view_state.rs`, the corpus
+    request path).
+  - **Approach:** tag each corpus request with the reflow generation it was made at and
+    translate (or discard) a reply through `reflow_since` on arrival.
+  - **Verification:** a GUI test that issues a request, scrolls a top-anchored region, then
+    delivers the old reply and checks the match rows.
+  - **Status:** fixed in Task 142 after PR #702's review (CodeRabbit), commit `100fac16` (142.12); it was
+    scheduled to Task 215, which no longer owes it.
+
+- **142.C4 — command blocks and placements are not fuzzed through splices.**
+  - **Surface:** 142.10 adversarial review (R5) and the oracle work that answered it.
+  - **Impact:** `multicell_ops` has no operation that creates either, so a remap bug for them
+    would be found only by the deterministic equivalence test, not by fuzzing.
+  - **Scope of fix:** `fuzz/` (two extended operations and the oracle).
+  - **Approach:** see `FUTURE_PLANS.md` B.45.
+  - **Verification:** a scratch-copy break-check of each part of `record_splice_remap` fires.
+  - **Status:** scheduled to `FUTURE_PLANS.md` B.45, triggered by the next task that adds
+    `multicell_ops` operations (193 and 220 are expected to).
+
+- **142.C5 — a tall block torn at the window top by a plain scroll keeps its scrollback rows.**
+  - **Surface:** R193.5 follow-up check (ii).
+  - **Impact:** kitty deletes a multi-line character that a scroll would tear. freminal erases a
+    torn block only on rows from the window start down (`blank_tall_block` passes
+    `visible_window_start(0)`; scrollback rows are never edited), so a block straddling the
+    window top keeps its scrollback rows as a remnant. Reachable by unscroll's plain-SD fallback
+    with a region whose top is row 0 under partial DECLRMM margins, and by SD/RI generally.
+    Unscroll's splice never leaves one: it erases met blocks whole, decompressing scrollback rows
+    first. The policy is documented in `multicell/mod.rs` (`blank_tall_block`,
+    `erase_blocks_torn_by_scroll`) and `KITTY_PROTOCOL_REFERENCE.md` (text sizing, scrolling).
+  - **Scope of fix:** `erase_blocks_torn_by_scroll` / `blank_tall_block` and their docs.
+  - **Approach:** decide whether scrollback rows of a torn block are erased (as the splice
+    does), then reuse `blank_tall_block_from`.
+  - **Verification:** a test that SD under a block straddling the window top leaves no stub.
+  - **Status:** scheduled to `FUTURE_PLANS.md` B.60 (a decision on main's tear policy; not
+    changed in this task).
+
+- **142.C6 — the unscroll docs promised that images, marks and blocks always follow their text.**
+  - **Surface:** PR #702 review (CodeRabbit, `csi-unscroll.toml`).
+  - **Impact:** the reference text contradicted R193.5 (straddling images keep their screen rows,
+    images wholly inside the region are clipped) and the short-scrollback tail (plain SD, which
+    keeps marks and blocks on their row numbers).
+  - **Scope of fix:** `csi-unscroll.toml`, `KITTY_PROTOCOL_REFERENCE.md`, the user docs and
+    changelog fragment where they repeat it.
+  - **Verification:** `vt check`, `site-data`, `lint-markdown`, `changelog check`.
+  - **Status:** fixed in `100fac16` (142.12).
+
+- **142.C7 — SD moves text under prompt marks and command blocks.**
+  - **Surface:** PR #702 review (CodeRabbit, `unscroll_n`'s short-scrollback tail).
+  - **Impact:** freminal's SD (and RI at the top margin, IL, DL, and LF/IND in a region that does
+    not adjoin the scrollback) rotates rows in place and records no remap, so a mark or block on a
+    moved row keeps its row number and names whatever text rotates under it. Pre-existing on
+    `main`; unscroll's tail (the blank lines past the scrollback) is plain SD and behaves the same.
+    Declined as a tail-only fix: it would make unscroll's blank-line part differ from the
+    identical SD while SD keeps the deficiency.
+  - **Scope of fix:** the rotating scroll paths in `scroll.rs` / `lines.rs`; marks, blocks (and the
+    GUI's anchors through the reflow log).
+  - **Approach:** express a region rotation as splice stages (remove at one edge, insert blanks at
+    the other) and record them, as the save and unscroll splices do; measure the region-scroll
+    benchmarks.
+  - **Verification:** tests that a mark on a rotated row follows its text through SD, RI, IL, DL.
+  - **Status:** scheduled to `FUTURE_PLANS.md` B.65.
+
+- **142.C8 — a dropped stale search corpus can delay search under streaming output.**
+  - **Surface:** 142.12's fix for the stale corpus (PR #702 review).
+  - **Impact:** `step_corpus` drops a corpus reply cut before the pane's applied reflow
+    generation. Output that renumbers rows every batch (a status-line application streaming
+    under a top-anchored region) can overtake each reply, so search refreshes only when the
+    output pauses, rather than showing stale rows. Correct, less fresh (orchestrator: correct
+    beats fresh).
+  - **Scope of fix:** the GUI corpus reply path (`view_state.rs`, `reflow_anchors.rs`).
+  - **Approach:** translate a stale reply's row numbers through `reflow_since(reply.reflow)`
+    (splice-only stages shift rows; a reflow or gap still drops it) instead of dropping it.
+  - **Verification:** a test that streams region scrolls with search open and checks a corpus is
+    accepted and its matches name the right rows during the stream.
+  - **Status:** scheduled to `FUTURE_PLANS.md` B.66.
+
+### Design after the rulings (orchestrator, 2026-12-22)
+
+The row-number audit (142.0) is the evidence for each point.
+
+- **One operation, a splice of the primary store.** Both new behaviours change the row count
+  below a fixed point:
+  - A save from a region whose top margin is the first row inserts `n` blank rows directly
+    after the region. The region's top `n` rows stay where they are and so become scrollback.
+    Every row below the region (a status line) moves to its number plus `n`.
+  - An unscroll removes the `m` rows at the region's bottom. The rows below move to their
+    number minus `m`. The window start moves up `m`, which brings the newest `m` scrollback
+    rows into the region's top, still adjacent to the scrollback above them.
+  - When the region reaches the last row, the insert is a plain push and the remove a tail
+    cut whose numbers are issued again later. Both are the same splice with nothing below.
+- **One remap stage.** `ReflowRemap` gains a splice stage, keyed by row numbers rather than
+  indices, so eviction between two splices does not disturb it:
+  - rows before `at` map to themselves;
+  - rows in `[at, at + removed)` are gone, with the same clamping as a cut for region ends;
+  - rows from `at + removed` on move by `inserted - removed`;
+  - a row past the old end keeps its distance from the new end, as a cut's does.
+  - `chain` merges a splice into a preceding splice when the second starts where the first's
+    shift left off. A line-feed flood in a status-line region therefore stays one stage.
+- **Delivery reuses the reflow path end to end.**
+  - `Buffer::record_reflow_remap` covers prompt marks, command blocks and placements.
+  - From there the remap goes to `take_reflow_remap`, then `TerminalHandler::record_reflow_remap`,
+    then `ReflowLog`, then the GUI's `follow_reflow`.
+  - That carries selection, last click, context-menu cell and held copy selection, and it
+    invalidates search. In-flight selection-text and corpus requests carry the generation.
+  - The handler records once per output batch, not only on resize. That is a cheap check
+    when nothing is pending.
+- **ReflowLog.** It holds 8 entries, and today an overflow drops the oldest; a GUI that falls
+  behind then gets a gap and drops its anchors. Splices make entries routine, so:
+  - A remap recorded while the newest entry has not yet been published in a snapshot chains
+    into that entry instead of taking a new generation. No consumer can have applied it.
+  - On overflow, two oldest entries that are both splice-only fold into one entry, keeping the
+    older one's starting generation. Only a mix with a reflow stage, whose per-row vectors
+    must not accumulate, still drops.
+  - A consumer whose applied generation falls inside a folded entry gets a gap, which is the
+    safe fallback.
+- **Buffer state outside the remap.**
+  - `merge_cache` is nulled, because its fingerprint cannot see a splice that keeps the
+    window length.
+  - Moved rows keep their per-row cache entries; inserted rows get `None`.
+  - Row epochs follow from the re-merge.
+  - The cursor index moves with the window, so the cursor keeps its screen row and its wrap
+    state.
+  - The saved cursor, scroll region, tab stops and cluster table are screen-relative or
+    id-based and unaffected.
+  - Compressed rows are only ever above the window; the splice point is below it.
+- **Joins at the seams**, by the same rule as the slice scrolls:
+  - after an insert, the row below the inserted blanks starts a new logical line;
+  - after a remove, the row below the region continues exactly when the first removed row
+    did (the line now at the region bottom is the one that was above it);
+  - the region's top row keeps its join, since the row above it is still above it.
+- **Cost.** The insert and remove are O(rows below the region) on the three store tables.
+  Applying the remap touches only marks at or after `at` (marks are kept in ascending order).
+  The full-screen line feed is unchanged.
+
+### Subtasks
+
+#### 142.0 — Audit of row-number holders (READ-ONLY)
+
+**Done (2026-12-22).** The findings are folded into the design above.
+
+- Every GUI holder that is kept across frames is reached by `follow_reflow` (selection,
+  click, context menu, held copy selection) or invalidated by it (search).
+- The emulator's image and multicell caches are keyed on the placement generation and on
+  the epoch `Arc`.
+- Inside the buffer, only marks, blocks and placements carry numbers. The merge cache must
+  be nulled explicitly.
+- The log is capped at 8 entries; publishing happens once per drained batch.
+
+#### 142.1 — `ReflowRemap` splice stage
+
+**Done (2026-12-22, `4f1d9e94`).** `SpliceStage` with all mappings, `chain` merging (with an
+`old_end` continuity guard), `is_splice_only`; a 400-seed property test against the unmerged
+chain. A splice's `old_base` is its namespace's first number, so `first_retained` leaves rows
+above the splice alone.
+
+- **Scope:** `freminal-buffer/src/buffer/reflow_remap.rs` only (with its tests).
+- **What:**
+  - Add `SpliceStage { at: RowNumber, removed: usize, inserted: usize, old_end: RowNumber }`
+    and `RemapStage::Splice`, implementing `map_start`, `map_start_clamped`, `map_end`,
+    `map_cell` and `follow_cell` per the design.
+  - A removed row is gone. `map_start_clamped` and `map_end` clamp it to the row above the
+    band, or `None` when `at` is the first row.
+  - Add the `pub(in crate::buffer)` constructor `ReflowRemap::splice(..)`.
+  - `chain` merges adjacent splices: a later pure insert at the earlier one's `at + inserted`,
+    or a later pure remove ending where the earlier one's started.
+  - Add `ReflowRemap::is_splice_only()` for the log.
+- **Tests:** each mapping on each band; namespace pass-through; past-end distance; insert then
+  insert merges and equals the unmerged chain on every row; remove-band clamping; the merged
+  and unmerged chains agree on random sequences (property test).
+
+#### 142.2 — `RowStore` middle insert and remove
+
+**Done (2026-12-22, `3184362d`).** `insert_rows` and `remove_rows`, lockstep and numbering
+tests including after eviction; `pop`'s doc widened.
+
+- **Scope:** `freminal-buffer/src/buffer/row_store.rs` only.
+- **What:**
+  - `insert_blank_rows(at: usize, rows: impl IntoIterator<Item = Row>)` inserts at live
+    index `at`, with `None` cache entries and block references, in all three tables.
+  - `remove_rows(at: usize, count: usize)` drains the three tables. It debug-asserts that no
+    removed row holds a block reference (window rows are never compressed), and runs
+    `reset_if_drained` afterwards.
+  - `pop`'s doc is widened: popping a tail row re-issues its number, which every caller
+    covers with a remap.
+  - No other operation's cost changes; `head`, `base` and the spare are untouched.
+- **Tests:** lockstep of the three tables, numbering after each, and `head > 0` (after
+  eviction).
+
+#### 142.3 — `Buffer::splice_below_region` and `Buffer::unscroll_n`
+
+**Done (2026-12-22, `e611dc1f`).** `region_adjoins_scrollback`, `splice_below_region(removed,
+inserted: Option<(usize, RowJoin)>)` and `unscroll_n`, 23 tests. Deviation (superseded in
+142.10, which sorts `prompt_rows` and adds `record_splice_remap`): `prompt_rows` was documented
+as not ascending, so the splice recorded through the plain `record_reflow_remap` (every mark
+visited). Review fix: a tall block that
+reaches above the restored rows is erased on every row, scrollback included (decompressed
+first), not left as a stub.
+
+- **Scope:** `freminal-buffer/src/buffer/scroll.rs`, `resize_and_alt.rs` (only the marks
+  part of `record_reflow_remap`, restricted to marks at or after the first affected row), a
+  new `freminal-buffer/src/buffer/unscroll_tests.rs` registered in `buffer/mod.rs`.
+- **What:**
+  - Add `fn region_adjoins_scrollback(&self) -> bool`: the primary screen, `scroll_region_top
+    == 0` and `!declrmm_margins_are_partial()`.
+  - Add the internal `splice_below_region(removed, inserted)`. It does the store operation
+    at `window_start + scroll_region_bottom + 1 - removed`, the seam joins, erasing tall
+    blocks a seam tears (`erase_blocks_torn_by_scroll` with the region and direction), the
+    merge-cache reset and dirty window rows. It moves the cursor index with the window and
+    calls `record_reflow_remap(ReflowRemap::splice(..))`.
+  - `pub fn unscroll_n(&mut self, n)`. When the region adjoins the scrollback: `k =
+    n.min(region height)` (R142.2) and `m = k.min(rows above the window)`. Restore
+    (`ensure_decompressed`) the `m` rows that enter the window, call
+    `splice_below_region(m, 0)`, then `scroll_region_down_n(k - m)` (blanks on top, as kitty
+    K2). Otherwise call `scroll_region_down_n(n)`. The wrap state is kept.
+  - Placements wholly on removed rows are dropped, via the remap. A placement crossing a seam
+    gets the result today's `scroll_placements_down` gives it, pinned by a test.
+- **Tests:**
+  - restore after scrolling;
+  - partial scrollback (blanks on top);
+  - empty scrollback, the alternate screen and a region not at the top all equal SD;
+  - partial DECLRMM equals SD;
+  - top-anchored region `1;N-1`: the status line stays, its number shifts, and marks or
+    placements on it follow it;
+  - the count is capped at the region height;
+  - the cursor screen row and pending wrap are kept;
+  - compressed scrollback is restored readable;
+  - a soft-wrapped line across the scrollback boundary keeps its join, and the seam joins
+    are correct;
+  - marks and blocks on removed rows are dropped and the rest are kept;
+  - the remap is reported, and a following line feed's re-issued numbers name only new
+    content;
+  - with `head > 0` after eviction;
+  - a tall block across the region bottom is erased.
+
+#### 142.4 — Save to the scrollback from a top-anchored region (R142.3, 213.C4)
+
+**Done (2026-12-22, `341b816a`).** LF, IND, NEL, the autowrap and SU at the bottom of a region
+that adjoins the scrollback splice blank rows in below the region; a full-screen SU is a pure
+append (no remap). Review fix: on a store holding fewer rows than the screen, the splice pads
+the screen's rows first, or the window did not slide. Pinned tests updated to the ruling
+(text-sizing blocks in a top-anchored region go to the scrollback whole; the erase is kept and
+re-pinned for a region below the first row). Callgrind against `0eb83276`: unchanged paths
+within ±0.07%; `lf_top` −14.1%, `wrap_top` −9.5%, `su_top` −27.2%, `su_full` −33.5% (a splice
+replaces the rotation).
+
+- **Scope:** `freminal-buffer/src/buffer/scroll.rs` (`scroll_region_up_n`,
+  `scroll_region_up_primary`, `scroll_region_up_for_wrap`, `bottom_scroll_feeds_scrollback`
+  and its callers), `lines.rs` (the LF and IND bottom-of-region paths), their tests.
+- **What:**
+  - When `region_adjoins_scrollback()` and the region does not reach the last row, LF, IND,
+    NEL and the autowrap at the region bottom, and SU `n`, call `splice_below_region(0, n)`
+    and then `enforce_scrollback_limit(0)`, instead of rotating.
+  - With a full-screen region, SU `n` pushes `n` rows through the same function. The
+    full-screen LF path is unchanged.
+  - `bottom_scroll_feeds_scrollback` is replaced by `region_adjoins_scrollback` where it
+    decides saving.
+  - Placements in the region stay on their text. The ones scrolled into the scrollback stay
+    there, as with a full-screen line feed.
+- **Tests:**
+  - SU `n` then `CSI n + T` restores the screen, both full-screen and in region `1;N-1`;
+  - a line feed in `1;N-1` saves the top line and keeps the status line;
+  - the scrollback limit is enforced;
+  - a partial DECLRMM or a region not at the top keeps today's rotation;
+  - the alternate screen is unchanged;
+  - marks and placements follow their text.
+
+#### 142.5 — Emulator: dispatch, handler and the reflow log
+
+**Done (2026-12-22, `d588a06a`).** `CSI Ps + T` routes to `TerminalOutput::Unscroll` (SD's
+parameter rules, its own parser failure); the batch end moves the buffer's pending scroll remap
+into the log, chained into an unpublished newest entry; `reflow_snapshot` marks publication
+through an interior mark, so building a snapshot never unshares the log; overflow folds two
+splice-only entries, and `since` gives `Gap` to a consumer inside a fold. Deviation: resize and
+DECCOLM keep their own `record_reflow_remap`, which always opens a generation (one entry per
+resize, as before); only the batch-end path chains.
+
+- **Scope:**
+  - `csi_dispatch.rs`: route `(None, Plus)` + `T` and add it to the module-doc table;
+  - a new `csi_commands/unscroll.rs`, with SD's parameter rules;
+  - `TerminalOutput::Unscroll(usize)` and its `Display`;
+  - `scroll_ops.rs` (`handle_unscroll`) and the output arm;
+  - the per-batch `record_reflow_remap` call (`state/internal.rs`, after a batch);
+  - `reflow_log.rs`: chaining into an unpublished entry; marking an entry published in
+    `reflow_snapshot`; folding two splice-only entries on overflow, and `since` handling a
+    folded entry's starting generation;
+  - `tests/csi_dispatch_matrix.rs`: the `+T` test expects `Unscroll(3)`, and other `+` finals
+    stay unhandled.
+- **Tests:**
+  - the log: chaining, publishing, folding, and a gap inside a folded entry;
+  - handler-level: an unscroll and a status-line flood each give one log entry per batch;
+  - an in-flight selection-text request across a splice.
+
+#### 142.6 — GUI: anchors follow a splice
+
+**Done (2026-12-22, `991117da`).** Six tests in `reflow_anchors.rs`; no production change. A
+status-line selection follows line feeds at the region bottom; a selection on rows an unscroll
+removes is dropped, one on restored rows kept; search highlights are dropped; a selection
+survives `2 * MAX_REFLOW_LOG_ENTRIES` unfollowed published batches (the pane's applied
+generation is the fold's start, so `Stages`); a full-screen flood records nothing (`Current`).
+
+- **Scope:** `freminal/src/gui/panes/reflow_anchors.rs` tests (code only if a test fails).
+- **What:**
+  - A selection on a status line follows it through a save-splice.
+  - A selection on removed rows is dropped.
+  - Search is invalidated.
+  - A long flood with the GUI not acknowledging keeps the selection (fold).
+
+#### 142.7 — Fuzz coverage
+
+**Done (2026-12-22, `e673dd35`, `8665eda9`).** Rulings R142.5 and R142.6 (orchestrator).
+
+- **Escape scheme (R142.5):** the tag space had no free reserved tag (bytes 246–255 hold the
+  ten newer ops). Byte 245 is now a prefix: the next byte selects an extended op. Extended ops
+  are appended, never renumbered; a selector past the end wraps modulo their count; a 245 at
+  the end of the input reads the missing selector and count as zero, giving `Unscroll(1)`.
+  Bytes 0–244 still decode as `% 31`, 246–255 as before. `Unscroll(n)` is extended op 0
+  (`Buffer::unscroll_n`, count drawn like SU/SD).
+- **Rewrites:** none needed. Walking the decoder over every committed `multicell_ops` seed and
+  regression found no byte 245 in any position, so no file changed and there was nothing to
+  `cmp`.
+- **Golden (R142.6):** `e673dd35` left `decoded_corpus.golden` byte-identical. The new seed
+  `unscroll_after_region_saves_to_scrollback` adds exactly one line: `git diff e673dd35 --
+  decoded_corpus.golden` is one added line, no removed lines, every existing line present and
+  unchanged; `every_committed_input_decodes_to_what_it_always_did` passes. `SEED_FAMILIES`
+  gained the seed's row and the reached-family count went from 39 to 40.
+- **Oracle:** a row-numbering check after every op (window is `min(height, rows)` rows,
+  numbers consecutive and round-tripping, `next_row_number` and `scrollback_extent`
+  consistent), beside the block, epoch and flatten oracles.
+- **Reach:** `multicell_ops` drives `Buffer` directly, so the save splice (`ScrollRegion` with
+  top 1, then `LineFeed`, `ScrollUp`, `Text`) and the unscroll are reached with no gate.
+  `terminal_state` reaches `CSI Ps + T` through the parser: `ansi.dict` gained `+T` tokens and a
+  seed (`unscroll_region_and_save_splice`) covers region 1;N-1, line feeds, `CSI 3+T`, `CSI 2S`,
+  `CSI 99+T`. Nightly minutes unchanged.
+- **Runs:** `fuzz-replay` green (19 targets); `multicell_ops` 300 s, 235,438 runs;
+  `terminal_state` 300 s sandboxed, 44,164 runs; no crashes.
+
+- **Scope:** `fuzz/src/multicell_ops/ops.rs` (an `Unscroll(n)` op on a new tag after the last,
+  so the existing tags stay stable), plus any seeds or dictionary entries.
+- **What:**
+  - The target's oracles cover blocks, epochs and incremental-equals-full flatten. Add a
+    row-count check after a splice.
+  - Run `fuzz-replay` and a `multicell_ops` run, and record the decision.
+
+#### 142.8 — Benchmarks
+
+**Done (2026-12-22, `8109552b`).** Callgrind Ir against `0eb83276`: every existing mode
+within ±0.13%. Changed behaviour: `lf_top` −14.2%, `wrap_top` −9.5%, `su_top` −27.3%,
+`su_full` −33.5% (a splice replaces the rotation). Unscroll (the base ignored the sequence):
+`unscroll_mid` (plain SD) 52.4M against `sd`'s 51.6M on the same region; `unscroll_full`'s
+unscroll costs 28.3M, below a full-screen SD (58.6M); `unscroll_top` −4.0% overall. Criterion
+IDs `su_saving_region`, `unscroll_full_screen`, `unscroll_top_anchored_region` and
+`unscroll_lower_top_region` added to `bench_region_scroll`.
+
+- **Scope:** `target/irdrv142/{base,new}`, with the base from `0eb83276`, plus `unscroll` IDs
+  in `bench_region_scroll` (`freminal-buffer/benches/buffer_row_bench.rs`).
+- **Callgrind modes:**
+  - the existing modes: `lf_region`, `ri_region`, `wrap_region`, `lf_full`, `wrap_full`,
+    `su`, `sd`, `su_m`, `sd_m`, `ascii`;
+  - new top-anchored modes: `lf_top`, `ri_top`, `wrap_top`, `su_top`, `lf_top_m`;
+  - full-screen SU and SD: `su_full`, `sd_full`;
+  - unscroll: `unscroll_full`, `unscroll_top`, `unscroll_mid`.
+- **Gate:** over +2% needs an explanation, and over 5% is a stop. The modes whose behaviour
+  R142.3 changes (`lf_top`, `wrap_top`, `su_top`, `su_full`) and the new operation are
+  reported and explained, not gated against a base that did different work.
+
+#### 142.9 — Reference data and docs
+
+**Done (2026-12-22, `737c1d60`).** `csi-unscroll` is `done`; SD, SU, LF, IND and NEL state
+the saving rule; coverage and gaps regenerated; `KITTY_PROTOCOL_REFERENCE.md` Unscroll section
+and v0.13.4 row; `docs/kitty-protocols.md`; fragments `unscroll.toml` (added) and
+`scrollback-saved-from-top-anchored-regions.toml` (changed).
+
+- the `csi-unscroll`, `csi-sd`, `csi-su` and `esc-ind`/`c0-lf` entries where they state when
+  scrollback is fed;
+- `KITTY_PROTOCOL_REFERENCE.md`: a new Unscroll section with its differences (R142.2), and
+  the roadmap row's milestone set to v0.13.4;
+- `docs/kitty-protocols.md`;
+- a `changelog.d/` fragment (unscroll, plus SU and region line feeds now saving);
+- coverage and gap tables regenerated.
+
+#### 142.10 — Reviews and gates
+
+**Done (2026-12-22, `6873bc0e`, `db26987c`, `057752d6`, `9b40e500`, `6a01569b`).** Three
+reviews (spec conformance, adversarial, final over the whole branch); every finding fixed or
+numbered:
+
+- **Spec review:** the DL difference from xterm (xterm saves on DL at the top row; kitty and
+  freminal do not) is 142.C2, to B.44, and recorded in `csi-dl`; tests now pin that RI, SD, IL
+  and DL save nothing, that DECOM does not affect unscroll, and that an autowrap save honours
+  the scrollback limit; docs state the partial-margins exception everywhere.
+- **Adversarial review:** B1 (blocking, trust boundary) — the log is bounded: at most
+  `MAX_REFLOW_ENTRY_STAGES` (256) stages per entry, a fold or chain past it does not happen,
+  and one remap past it invalidates the log (a lagging consumer gets `Gap`). S1 — a splice
+  visits only what it can move: prompt marks are kept ascending (every reader audited) and
+  searched, command blocks carry a running-maximum `reach` index, placements are skipped when
+  out of reach; equal to the full pass by an equivalence test; a region line feed with 10k marks
+  went from ~16.6 µs to ~0.1 µs. S2 — search matches are translated through splice-only stages
+  (focus kept, throttle kept) within a 250 000 match-stage budget, else invalidated. S3 — any
+  adjacent splice-only pair folds, so a resize entry survives a flood. R5 — a differential fuzz
+  oracle follows row content and prompt marks through every remap (break-checked in a scratch
+  copy), a `PromptMark` extended op, and a check that committed inputs use in-range extended
+  selectors (an out-of-range one would be reinterpreted when an op is appended). R8 — a pure
+  append keeps the merge cache and row epochs. R9 — `remove_rows` releases block references in
+  release builds. R10/R11 — docs; `ReflowRemap::chain` public, `append` removed.
+- **Final review:** R1 — output resumed after a file-transfer hold now records its scroll remap
+  (every output path audited); nits fixed (search budget, sorted-marks debug assert, exact
+  unscroll oracle skip, shared test helper). 142.C3 (an in-flight search corpus reply) to Task
+  215; 142.C4 (blocks and placements not fuzzed through splices) to B.45.
+- **Deviation:** `ReflowRemap::splice` is `pub`, not `pub(in crate::buffer)`: the emulator's
+  log tests build splice remaps directly.
+- **Intermittent test, root-caused:** `a_full_screen_su_keeps_the_rows_cached_merge_and_epochs`
+  failed once in a parallel lane's run. Cause: the buffer lane's break-check had put an
+  unconditional `merge_cache = None` into `scroll.rs` for the span of one compile and test run
+  (its own run showed this test failing); the failing run's count (8937 = 2388 buffer + 6549
+  emulator) matches that moment, and its passing re-run recompiled `freminal-buffer` after the
+  revert. The test reads only a per-buffer epoch counter (no statics, caches or hash order);
+  0 failures in 300 runs alone, 15 full-crate runs at 1, 16 and default threads, and 100 module
+  runs at 8 threads. Since then, break-checks are made only in scratch copies, and nothing is
+  committed while a lane is active (the pre-commit hook stashes unstaged files).
+- **Fuzz:** `multicell_ops` 300 s runs after each oracle change, no product finding (one oracle
+  false positive, stale alternate marks below the base, fixed in the oracle); `terminal_state`
+  300 s sandboxed; `fuzz-replay` green.
+- A spec-conformance review against the spec and K1–K5, and an adversarial review.
+- The fuzz decision.
+- Every finding is fixed or numbered `142.C<n>` with a home.
+- Then the full gate list.
+
+#### 142.11 — Placements on splices follow kitty (R193.5, Q193.5a)
+
+**Done (2026-12-23, `609769e1`).** Added after Task 193's fuzzing found 193.C4. Pure removal and
+pure insert splices with rows below the region route placements through
+`remap_placements_by_screen`; a full-screen splice (nothing below the region) leaves them on
+their text, and mixed splices keep `record_splice_remap`. Straddlers (the region's bottom edge
+or the window top) and placements wholly below keep their screen rows; a placement wholly inside
+the region is clipped at the edge its rows leave through (the bottom on unscroll, the top on a
+save) and deleted with its image when nothing is left; placements wholly in the scrollback follow
+their text. 15 tests; the straddle, clip and delete tests fail on the previous code (scratch-copy
+break-check). Check (i): `scroll_placements` (SU, SD, IND, RI within margins) already follows
+kitty, so no cleanup entry. Check (ii): unscroll's splice erases met tall blocks whole, scrollback
+rows included; the plain-SD fallback can leave a scrollback remnant, recorded as 142.C5 (B.60).
+`KITTY_PROTOCOL_REFERENCE.md` states the image rules; the changelog fragments do not mention
+images and needed no change.
+
+#### 142.12 — PR #702 review (CodeRabbit)
+
+**Done (2026-12-23, `100fac16`).** Three findings, each checked against the code:
+
+1. `csi-unscroll.toml` overclaimed (images, marks and blocks always follow text): fixed, with
+   `KITTY_PROTOCOL_REFERENCE.md` qualified the same way (142.C6).
+2. The short-scrollback tail runs plain SD with no remap: verified, and declined as a tail-only
+   change, because freminal's SD keeps marks and blocks on their row numbers everywhere (pre-existing
+   on `main`); the docs now say so, a test pins the tail against a plain SD twin, the fuzz skip's
+   comment states why it stays, and the SD deficiency is 142.C7 (B.65).
+3. A search corpus cut before a renumbering could be accepted (worst for a hidden pane, whose
+   corpus is stepped only when shown). The same exposure existed before this task for resize
+   reflows; splices made it frequent. `SearchCorpus` carries the reflow generation it was cut at
+   and `step_corpus` drops a reply older than the pane's applied generation, keeping the pending
+   request and the throttle so a fresh request follows. Tests with a never-drawn pane across a
+   splice and a resize; the drop tests fail without the filter (scratch-copy break-check). Closes
+   142.C3. Trade-off: under sustained renumbering output, replies can keep being overtaken, so
+   search refreshes when output pauses rather than showing stale rows (142.C8, B.66).
 
 ## Task 143 — DECCARA / DECSACE (stub, v0.13.4)
 
@@ -5509,6 +6095,7 @@ the landing prediction and the advance, so the widen lands at the left margin as
   - **Verification:** per the decision; unscroll's tests.
   - **Scheduling:** Task 142 (unscroll), next-but-one in Lane A, which must settle what SU puts
     in the scrollback.
+  - **Status:** fixed in 142.4 (`341b816a`) under R142.3: kitty's and xterm's rule.
 - **213.C5 — index and reverse index scroll with the cursor outside narrower margins.**
   - **Surface:** adversarial review R2. `handle_lf` (both screens), `handle_ri` and the
     autowrap scroll do not test the cursor column.
@@ -5690,6 +6277,9 @@ resize.
   scrollback).
 - How the user sees that new output arrived while scrolled back (an indicator, or none).
 - Interaction with Task 211 and mouse reporting (a scrolled-back view with mouse reporting on).
+- 142.C1: an unscroll (`CSI Ps + T`) and a save from a top-anchored region renumber rows and
+  move the window start; the anchored view follows them through the same `ReflowRemap`.
+- 142.C3: fixed in Task 142 (PR #702 review); no longer owed here.
 
 **Verification.** Tests that a scrolled-back view stays on the same logical row through output,
 through eviction, and through a width-changing resize followed by output; a manual check in a

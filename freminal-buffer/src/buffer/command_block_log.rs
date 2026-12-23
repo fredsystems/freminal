@@ -28,7 +28,39 @@ use std::collections::VecDeque;
 use std::ops::Deref;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use freminal_common::buffer_states::command_block::CommandBlock;
+use freminal_common::buffer_states::{command_block::CommandBlock, row_number::RowNumber};
+
+/// What a row remap does with one block: see
+/// [`CommandBlockLog::remap_rows_from`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::buffer) enum BlockRemap {
+    /// The block stays, with whatever row fields the remap rewrote.
+    Keep,
+    /// The block's anchor row cannot be translated: remove the block.
+    Drop,
+}
+
+/// The highest row number a block names, in any of its row fields.
+fn extent(block: &CommandBlock) -> RowNumber {
+    [
+        block.command_start_row,
+        block.output_start_row,
+        block.end_row,
+    ]
+    .into_iter()
+    .flatten()
+    .fold(block.prompt_start_row, RowNumber::max)
+}
+
+/// The row fields of a block, to see whether a remap changed any.
+const fn row_fields(block: &CommandBlock) -> [Option<RowNumber>; 4] {
+    [
+        Some(block.prompt_start_row),
+        block.command_start_row,
+        block.output_start_row,
+        block.end_row,
+    ]
+}
 
 /// Source of generation values.
 ///
@@ -63,6 +95,16 @@ pub(in crate::buffer) struct CommandBlockLog {
     checkpoint: Option<CommandBlocksGeneration>,
     /// How many of `blocks` are open (not finished). Maintained by every mutator.
     open_count: usize,
+    /// Index-parallel to `blocks`: an upper bound on the highest row number
+    /// named by that block or any block before it (the running maximum of
+    /// [`extent`]). It is non-decreasing, so a remap that only touches rows
+    /// from some number on finds the first block it can affect by binary
+    /// search instead of visiting every block. Blocks are not ordered by the
+    /// rows they name (a cursor that moved up starts a block above an older
+    /// one, and a block's end can land well below its start), which is why
+    /// the maximum is kept rather than assumed. Removing the oldest block
+    /// leaves the bound as it was, which stays an upper bound.
+    reach: VecDeque<RowNumber>,
 }
 
 impl CommandBlockLog {
@@ -73,6 +115,30 @@ impl CommandBlockLog {
             generation: CommandBlocksGeneration::next(),
             checkpoint: None,
             open_count: 0,
+            reach: VecDeque::new(),
+        }
+    }
+
+    /// How many reach bounds are kept: one per block.
+    #[cfg(test)]
+    pub(in crate::buffer) fn reach_len(&self) -> usize {
+        self.reach.len()
+    }
+
+    /// The reach bound of the block at `index`.
+    #[cfg(test)]
+    pub(in crate::buffer) fn reach_at(&self, index: usize) -> RowNumber {
+        self.reach[index]
+    }
+
+    /// Recompute `reach` for the blocks from `from` on, from the entry before.
+    fn rebuild_reach_from(&mut self, from: usize) {
+        self.reach.truncate(from);
+        let mut running = self.reach.back().copied();
+        for block in self.blocks.range(from..) {
+            let top = running.map_or_else(|| extent(block), |r| r.max(extent(block)));
+            self.reach.push_back(top);
+            running = Some(top);
         }
     }
 
@@ -141,6 +207,12 @@ impl CommandBlockLog {
     /// Append a block as the newest.
     pub(in crate::buffer) fn push_back(&mut self, block: CommandBlock) {
         self.account(false, Self::is_open(&block));
+        let top = self
+            .reach
+            .back()
+            .copied()
+            .map_or_else(|| extent(&block), |r| r.max(extent(&block)));
+        self.reach.push_back(top);
         self.blocks.push_back(block);
         self.touch();
         self.assert_open_count();
@@ -151,6 +223,7 @@ impl CommandBlockLog {
     pub(in crate::buffer) fn pop_front(&mut self) -> Option<CommandBlock> {
         let popped = self.blocks.pop_front();
         if let Some(block) = &popped {
+            self.reach.pop_front();
             self.account(Self::is_open(block), false);
             self.touch();
         }
@@ -163,6 +236,7 @@ impl CommandBlockLog {
     pub(in crate::buffer) fn clear(&mut self) {
         if !self.blocks.is_empty() {
             self.blocks.clear();
+            self.reach.clear();
             self.touch();
         }
         self.open_count = 0;
@@ -180,6 +254,61 @@ impl CommandBlockLog {
         self.blocks.retain_mut(keep);
         self.touch();
         self.open_count = self.recount_open();
+        self.rebuild_reach_from(0);
+    }
+
+    /// Remap the rows of every block that can name a row at or after `floor`,
+    /// without visiting the ones that cannot: `remap_block` edits a block's
+    /// row fields in place and says whether the block stays.
+    ///
+    /// A block none of whose fields reaches `floor` is not visited, so
+    /// `remap_block` must leave a row below `floor` as it is (a splice that
+    /// starts at `floor` does). The cost is O(log blocks) to find the first
+    /// block that may be affected plus O(blocks from there on). The generation
+    /// advances only if a block was dropped or a row field changed, because a
+    /// change makes the snapshot rebuild its copy of every block and this
+    /// runs on every line feed in a region that adjoins the scrollback.
+    pub(in crate::buffer) fn remap_rows_from(
+        &mut self,
+        floor: RowNumber,
+        mut remap_block: impl FnMut(&mut CommandBlock) -> BlockRemap,
+    ) {
+        let first = self.reach.partition_point(|&top| top < floor);
+        if first >= self.blocks.len() {
+            return;
+        }
+        let mut changed = false;
+        let mut open = self.open_count;
+        let mut dropped: Vec<usize> = Vec::new();
+        for (index, block) in self.blocks.range_mut(first..).enumerate() {
+            let before = row_fields(block);
+            match remap_block(block) {
+                BlockRemap::Keep => changed |= row_fields(block) != before,
+                BlockRemap::Drop => {
+                    changed = true;
+                    if Self::is_open(block) {
+                        open = open.saturating_sub(1);
+                    }
+                    dropped.push(first + index);
+                }
+            }
+        }
+        if !changed {
+            return;
+        }
+        if !dropped.is_empty() {
+            let tail = self.blocks.split_off(first);
+            let kept = tail
+                .into_iter()
+                .enumerate()
+                .filter(|(index, _)| dropped.binary_search(&(first + index)).is_err())
+                .map(|(_, block)| block);
+            self.blocks.extend(kept);
+        }
+        self.open_count = open;
+        self.touch();
+        self.rebuild_reach_from(first);
+        self.assert_open_count();
     }
 
     /// Run `f` on the block at `index`, without visiting the ones before it,
@@ -200,6 +329,7 @@ impl CommandBlockLog {
         let result = f(block);
         let now_open = Self::is_open(block);
         self.account(was_open, now_open);
+        self.rebuild_reach_from(index);
         self.assert_open_count();
         Some(result)
     }
@@ -227,6 +357,7 @@ impl CommandBlockLog {
             }
         }
         self.open_count = open;
+        self.rebuild_reach_from(start);
         self.assert_open_count();
     }
 }

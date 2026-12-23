@@ -72,6 +72,10 @@ csi_dsr="\x1b[6n"
 csi_rep="\x1b[b"
 csi_cbt="\x1b[Z"
 csi_cht="\x1b[I"
+csi_unscroll="\x1b[+T"
+csi_unscroll_3="\x1b[3+T"
+csi_unscroll_tail="+T"
+csi_su="\x1b[2S"
 
 # --- CSI: SGR --------------------------------------------------------------
 csi_sgr_truecolor_fg="\x1b[38;2;"

@@ -262,7 +262,7 @@ into v0.14.0–v0.16.0 and v0.20.0) and remaining Category C housekeeping (Task 
 | 139 | Pointer Shapes (OSC 22) Completion          | See `DESIGN_DECISIONS.md`                     | Complete    | Tasks 129–131                 |
 | 140 | Underline & SGR Parity                      | See `DESIGN_DECISIONS.md`                     | Complete    | None                          |
 | 141 | Misc Protocol Extensions                    | See `DESIGN_DECISIONS.md`                     | Complete    | Tasks 128, 131                |
-| 142 | Unscroll (CSI + T)                          | `PLAN_VERSION_130_4.md` (Task 142)            | Planned     | Task 128                      |
+| 142 | Unscroll (CSI + T)                          | `PLAN_VERSION_130_4.md` (Task 142)            | In progress | Task 128                      |
 | 143 | DECCARA / DECSACE                           | `PLAN_VERSION_130_4.md` (Task 143)            | Planned     | Tasks 128, 140                |
 | 144 | Color Control (OSC 21) & Colour Stack       | `PLAN_VERSION_130_4.md` (Task 144)            | Planned     | Tasks 128–130, 132            |
 | 145 | Kitty Shell-Integration Compatibility       | `PLAN_VERSION_130_4.md` (Task 145)            | Complete    | Task 129                      |
@@ -312,7 +312,7 @@ into v0.14.0–v0.16.0 and v0.20.0) and remaining Category C housekeeping (Task 
 | 203 | Triple-Click Line Selection on Wide Words   | `PLAN_VERSION_130_4.md` (Task 203)            | Complete    | Task 104                      |
 | 207 | Wide-Glyph Integrity Across Buffer Ops      | `PLAN_VERSION_130_4.md` (Task 207)            | Complete    | Tasks 104, 195                |
 | 208 | Nix Binary Cache (Cachix)                   | `PLAN_VERSION_130_4.md` (Task 208)            | Stub        | None                          |
-| 209 | Website Config Reference (freminal side)    | `PLAN_VERSION_130_4.md` (Task 209)            | In progress | Task 19                       |
+| 209 | Website Config Reference (freminal side)    | `PLAN_VERSION_130_4.md` (Task 209)            | Complete    | Task 19                       |
 | 210 | FREC Compression                            | `PLAN_VERSION_130_4.md` (Task 210)            | Stub        | Task 59                       |
 | 211 | Click to Move the Cursor at a Prompt        | `PLAN_VERSION_130_4.md` (Task 211)            | Stub        | Task 145                      |
 | 212 | macOS Option-as-Alt Check (137.C17)         | `PLAN_VERSION_130_4.md` (Task 212)            | Stub        | Tasks 137, 152; macOS run     |
@@ -1020,7 +1020,8 @@ Update this section as tasks complete:
 | 181  | 2026-12-22 | 2026-12-23 | R181.1-R181.9; 181.1-181.3, 181.5-181.6, C1-C3 (181.4 withdrawn, R181.8); merged via PR #698 (`ee713f8f`) |
 | 196  | 2026-12-22 | 2026-12-23 | 196.1-196.8, R196.1-R196.6, C1-C3 (C1 to B.41, C2 in 217, C3 to B.42); merged via PR #699 (`1b878f00`)    |
 | 217  | 2026-12-22 | 2026-12-23 | 217.1-217.6, R217.1-R217.2, C1-C7 (C1 fixed as C7); 196.C2 fixed in 217.6; merged via PR #700 (`9ba5dec9`)|
-| 209  | 2026-12-22 |            | Activated 2026-12-22; PR pending                                                                          |
+| 209  | 2026-12-22 | 2026-12-23 | 209.1-209.9, C1-C6 (website PR #11 `f7642f3f`); merged via PR #701 (`bfacc286`)                           |
+| 142  | 2026-12-22 |            | R142.1-6, R193.5; 142.0-142.11, C1-C5 (C1/C3 to 215, C2 B.44, C4 B.45, C5 B.60); PR pending               |
 
 ---
 
