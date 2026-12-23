@@ -16,44 +16,67 @@
 //!   mode, to the screen otherwise); a band whose top is below its bottom
 //!   changes nothing. Scrollback rows are outside every band, so history is
 //!   never touched.
-//! - **Cells outside the columns keep their tags**: the rectangle's columns,
-//!   or in the stream the part of the first row left of the left corner and
-//!   the part of the last row right of the right corner. Under origin mode
-//!   the columns are the corners resolved against the margins (the scroll
-//!   region's rows; the left and right margins when DECLRMM is enabled, the
-//!   full width otherwise), as the sequence defines them. A cell of a text
-//!   sizing block is held to the column of its row's leftmost block cell
-//!   (`dx == 0`), which decides for the whole row of the block.
-//! - **The head of a wide glyph decides.** A continuation keeps its own tag
-//!   (default when written) and the change runs on each half's own tag, so the
-//!   halves need not end up equal. A continuation's tag changes only when its
-//!   head's tag changed, or when the head's column is in the extent (the change
-//!   ran on a head that already had the new rendition).
+//! - **Every cell's tag is exact.** Each cell has a deciding column: the
+//!   head's for a wide continuation, the row's leftmost block cell's
+//!   (`column - dx`) for a text sizing block cell, its own otherwise. When the
+//!   deciding column is in the extent the cell's tag must equal the operation's
+//!   attribute choice applied to its old tag; when it is not, the tag must be
+//!   unchanged. The extent is the rows the corners name and, per DECSACE, the
+//!   rectangle's columns or in the stream the part of the first row from the
+//!   left corner and of the last row up to the right corner; under origin mode
+//!   the corners are resolved against the margins (the scroll region's rows; the
+//!   left and right margins when DECLRMM is enabled, the full width otherwise).
+//!   A wide glyph's halves keep their own tags, so they need not end up equal.
 //! - **Padding is bounded.** Only the rectangle stores cells, only on rows of
-//!   the band, only default blanks, and no row grows past the screen's width;
+//!   the band, only default blanks (changed when their column is in the extent,
+//!   as the choice applied to a default tag), and no row grows past the screen's width;
 //!   the buffer holds no more rows than before unless it was younger than the
 //!   screen, and then no more than the screen's height.
 //!
-//! That is every promise the operation makes about what it must leave alone,
-//! and it is checked after every operation on every row. What it changes
-//! inside the extent is left to the buffer's own tests and to the existing
-//! structure oracles (blocks whole, wide glyphs whole, flatten equal to the
-//! full merge), which run after this operation like any other.
+//! This is checked after every operation on every row, so a cell that should
+//! have changed and did not is reported as surely as one that changed and
+//! should not have. The existing structure oracles (blocks whole, wide glyphs
+//! whole, flatten equal to the full merge) run after this operation like any
+//! other.
 
 use freminal_buffer::{buffer::Buffer, cell::Cell, row::LineWidth};
 use freminal_common::buffer_states::{
     attribute_change_extent::AttributeChangeExtent,
+    fonts::FontWeight,
+    format_tag::FormatTag,
     modes::{declrmm::Declrmm, decom::Decom},
     tchar::TChar,
     terminal_output::RectangleParams,
 };
 
-use super::oracles::OracleFailure;
+use super::{ops::AttributeChoice, oracles::OracleFailure};
+
+/// The SGR effect a choice stands for, applied to one tag. A pure function of
+/// the tag's rendition that keeps its `start`, `end` and hyperlink, as
+/// `change_attributes` requires and as DECCARA's SGR 0 does. The driver
+/// applies it to the buffer and the oracle applies it to the old tags, so the
+/// two cannot disagree about what a choice means.
+pub fn apply_choice(choice: AttributeChoice, tag: &mut FormatTag) {
+    match choice {
+        AttributeChoice::Reset => {
+            // SGR 0 resets every field but keeps the hyperlink and the span.
+            *tag = FormatTag {
+                start: tag.start,
+                end: tag.end,
+                url: tag.url.take(),
+                ..FormatTag::default()
+            };
+        }
+        AttributeChoice::Bold => tag.font_weight = FontWeight::Bold,
+        AttributeChoice::Background(color) => tag.colors.set_background_color(color),
+    }
+}
 
 /// What the oracle needs from before the operation.
 pub struct AttributeSnapshot {
     area: RectangleParams,
     extent: AttributeChangeExtent,
+    choice: AttributeChoice,
     origin_mode: Decom,
     region: (usize, usize),
     /// The columns the corners resolve against: the left and right margins
@@ -71,14 +94,19 @@ pub struct AttributeSnapshot {
 fn resolve(value: Option<usize>, default: usize, min: usize, max: usize) -> usize {
     match value {
         None | Some(0) => default,
-        Some(p) => (min + (p - 1)).clamp(min, max.max(min)),
+        Some(p) => min.saturating_add(p - 1).clamp(min, max.max(min)),
     }
 }
 
 impl AttributeSnapshot {
     /// Read the buffer before an attribute change.
     #[must_use]
-    pub fn capture(buffer: &Buffer, area: RectangleParams, extent: AttributeChangeExtent) -> Self {
+    pub fn capture(
+        buffer: &Buffer,
+        area: RectangleParams,
+        extent: AttributeChangeExtent,
+        choice: AttributeChoice,
+    ) -> Self {
         let rows = buffer
             .rows()
             .iter()
@@ -95,6 +123,7 @@ impl AttributeSnapshot {
         Self {
             area,
             extent,
+            choice,
             origin_mode,
             region: buffer.scroll_region(),
             columns,
@@ -106,7 +135,8 @@ impl AttributeSnapshot {
     }
 
     /// The first and last row of the window the corners name, `None` when the
-    /// rectangle names nothing.
+    /// rectangle names nothing (its top is below its bottom, or its left is
+    /// right of its right).
     fn band(&self) -> Option<(usize, usize)> {
         let (min, max) = if self.origin_mode == Decom::OriginMode {
             self.region
@@ -115,14 +145,24 @@ impl AttributeSnapshot {
         };
         let top = resolve(self.area.top, min, min, max);
         let bottom = resolve(self.area.bottom, max, min, max);
-        (top <= bottom).then_some((top, bottom))
+        // A rectangle whose left is right of its right names nothing, in
+        // either extent.
+        let (left, right) = self.corner_columns();
+        (top <= bottom && left <= right).then_some((top, bottom))
+    }
+
+    /// The left and right corner columns, resolved against the columns.
+    fn corner_columns(&self) -> (usize, usize) {
+        let (min, max) = self.columns;
+        (
+            resolve(self.area.left, min, min, max),
+            resolve(self.area.right, max, min, max),
+        )
     }
 
     /// Whether a cell at `column` of window row `y` is in the extent's columns.
     fn column_may_change(&self, y: usize, top: usize, bottom: usize, column: usize) -> bool {
-        let (min, max) = self.columns;
-        let left = resolve(self.area.left, min, min, max);
-        let right = resolve(self.area.right, max, min, max);
+        let (left, right) = self.corner_columns();
         match self.extent {
             AttributeChangeExtent::Rectangle => (left..=right).contains(&column),
             // The stream wraps at the screen's edges, not the margins.
@@ -188,9 +228,19 @@ impl AttributeSnapshot {
         }
         for (column, cell) in now.iter().enumerate() {
             let Some(was) = old.get(column) else {
-                // A stored blank: default text, nothing else.
+                // A stored blank: default text, and a default tag changed like
+                // any cell when its column is in the extent.
                 if *cell.tchar() != TChar::Space || cell.multicell().is_some() {
                     return Err(OracleFailure::AttributeChangeText { row: index });
+                }
+                let decided = self.in_extent(in_band, y, column);
+                let want = self.expected(&FormatTag::default(), decided);
+                if *cell.tag() != want {
+                    return Err(if decided {
+                        OracleFailure::AttributeChangeNotApplied { row: index, column }
+                    } else {
+                        OracleFailure::AttributeChangeOutsideExtent { row: index, column }
+                    });
                 }
                 continue;
             };
@@ -201,33 +251,47 @@ impl AttributeSnapshot {
             {
                 return Err(OracleFailure::AttributeChangeText { row: index });
             }
-            if cell.tag() == was.tag() {
-                continue;
-            }
-            if cell.is_continuation() {
-                // The head decides: it changed, or its column is in the extent
-                // and it already had the new rendition.
-                let head = column.checked_sub(1);
-                let head_changed = head.and_then(|h| now.get(h).zip(old.get(h))).is_some_and(
-                    |(head_now, head_was)| head_now.is_head() && head_now.tag() != head_was.tag(),
-                );
-                let head_in_extent = head
-                    .and_then(|h| now.get(h).map(|cell| (h, cell)))
-                    .is_some_and(|(h, cell)| cell.is_head() && self.in_extent(in_band, y, h));
-                if !(head_changed || head_in_extent) {
-                    return Err(OracleFailure::AttributeChangeSplitGlyph { row: index, column });
-                }
-                continue;
-            }
-            // A block cell follows its row's leftmost block cell.
-            let decisive = cell.multicell().map_or(column, |geometry| {
-                column.saturating_sub(usize::from(geometry.dx()))
-            });
-            if !self.in_extent(in_band, y, decisive) {
-                return Err(OracleFailure::AttributeChangeOutsideExtent { row: index, column });
+            let decided = Self::deciding_column(now, column)
+                .is_some_and(|deciding| self.in_extent(in_band, y, deciding));
+            if *cell.tag() != self.expected(was.tag(), decided) {
+                return Err(if decided {
+                    OracleFailure::AttributeChangeNotApplied { row: index, column }
+                } else if cell.is_continuation() {
+                    OracleFailure::AttributeChangeSplitGlyph { row: index, column }
+                } else {
+                    OracleFailure::AttributeChangeOutsideExtent { row: index, column }
+                });
             }
         }
         Ok(())
+    }
+
+    /// The tag a cell must have afterwards: the choice applied to `was` when
+    /// its deciding column is in the extent, `was` otherwise.
+    fn expected(&self, was: &FormatTag, decided: bool) -> FormatTag {
+        let mut tag = was.clone();
+        if decided {
+            apply_choice(self.choice, &mut tag);
+        }
+        tag
+    }
+
+    /// The column whose position in the extent decides `column`'s cell: the
+    /// head of a wide glyph for its continuations, the row's leftmost block
+    /// cell for a block cell, the cell itself otherwise. `None` for an orphan
+    /// continuation, which is never changed.
+    fn deciding_column(now: &[Cell], column: usize) -> Option<usize> {
+        let cell = now.get(column)?;
+        if cell.is_continuation() {
+            let mut head = column;
+            while head > 0 && now[head].is_continuation() {
+                head -= 1;
+            }
+            return now[head].is_head().then_some(head);
+        }
+        Some(cell.multicell().map_or(column, |geometry| {
+            column.saturating_sub(usize::from(geometry.dx()))
+        }))
     }
 }
 
@@ -237,7 +301,6 @@ mod tests {
     use freminal_buffer::buffer::MulticellBlock;
     use freminal_common::buffer_states::{
         cell_width::WidthSource,
-        fonts::FontWeight,
         format_tag::FormatTag,
         modes::irm::Irm,
         terminal_output::RectangleParams,
@@ -260,10 +323,10 @@ mod tests {
         }
     }
 
+    const RED: AttributeChoice = AttributeChoice::Background(TerminalColor::Red);
+
     fn red(buffer: &mut Buffer, rectangle: RectangleParams, extent: AttributeChangeExtent) {
-        buffer.change_attributes(rectangle, extent, &|tag| {
-            tag.colors.set_background_color(TerminalColor::Red);
-        });
+        buffer.change_attributes(rectangle, extent, &|tag| apply_choice(RED, tag));
     }
 
     #[test]
@@ -274,7 +337,7 @@ mod tests {
         ] {
             let mut buffer = filled();
             let rectangle = area(2, 3, 4, 6);
-            let before = AttributeSnapshot::capture(&buffer, rectangle, extent);
+            let before = AttributeSnapshot::capture(&buffer, rectangle, extent, RED);
             red(&mut buffer, rectangle, extent);
             assert_eq!(before.check(&buffer), Ok(()), "{extent:?}");
         }
@@ -285,7 +348,7 @@ mod tests {
         let mut buffer = filled();
         let rectangle = area(1, 1, 5, 10);
         let before =
-            AttributeSnapshot::capture(&buffer, rectangle, AttributeChangeExtent::Rectangle);
+            AttributeSnapshot::capture(&buffer, rectangle, AttributeChangeExtent::Rectangle, RED);
         red(&mut buffer, rectangle, AttributeChangeExtent::Rectangle);
         assert_eq!(before.check(&buffer), Ok(()));
     }
@@ -295,11 +358,11 @@ mod tests {
         let mut buffer = filled();
         let declared = area(1, 1, 2, 10);
         let before =
-            AttributeSnapshot::capture(&buffer, declared, AttributeChangeExtent::Rectangle);
-        // The buffer changes rows 3 to 4 instead.
+            AttributeSnapshot::capture(&buffer, declared, AttributeChangeExtent::Rectangle, RED);
+        // The buffer changes rows 1 to 3, one row more.
         red(
             &mut buffer,
-            area(3, 1, 4, 10),
+            area(1, 1, 3, 10),
             AttributeChangeExtent::Rectangle,
         );
         assert!(matches!(
@@ -313,7 +376,7 @@ mod tests {
         let mut buffer = filled();
         let declared = area(1, 3, 2, 5);
         let before =
-            AttributeSnapshot::capture(&buffer, declared, AttributeChangeExtent::Rectangle);
+            AttributeSnapshot::capture(&buffer, declared, AttributeChangeExtent::Rectangle, RED);
         red(
             &mut buffer,
             area(1, 3, 2, 6),
@@ -329,7 +392,8 @@ mod tests {
     fn a_stream_change_past_its_last_row_is_reported() {
         let mut buffer = filled();
         let declared = area(1, 4, 2, 6);
-        let before = AttributeSnapshot::capture(&buffer, declared, AttributeChangeExtent::Stream);
+        let before =
+            AttributeSnapshot::capture(&buffer, declared, AttributeChangeExtent::Stream, RED);
         // A stream ending at column 9 of row 2 changes cells right of the sixth column.
         red(&mut buffer, area(1, 4, 2, 9), AttributeChangeExtent::Stream);
         assert!(matches!(
@@ -343,7 +407,7 @@ mod tests {
         let mut buffer = filled();
         let declared = area(3, 1, 2, 10);
         let before =
-            AttributeSnapshot::capture(&buffer, declared, AttributeChangeExtent::Rectangle);
+            AttributeSnapshot::capture(&buffer, declared, AttributeChangeExtent::Rectangle, RED);
         red(
             &mut buffer,
             area(2, 1, 3, 10),
@@ -360,7 +424,7 @@ mod tests {
         let mut buffer = filled();
         let rectangle = area(1, 1, 1, 10);
         let before =
-            AttributeSnapshot::capture(&buffer, rectangle, AttributeChangeExtent::Rectangle);
+            AttributeSnapshot::capture(&buffer, rectangle, AttributeChangeExtent::Rectangle, RED);
         buffer.set_cursor_pos(Some(0), Some(0));
         buffer.insert_text(&[TChar::Ascii(b'b')]);
         assert_eq!(
@@ -376,7 +440,9 @@ mod tests {
     }
 
     fn bold(buffer: &mut Buffer, rectangle: RectangleParams, extent: AttributeChangeExtent) {
-        buffer.change_attributes(rectangle, extent, &|tag| tag.font_weight = FontWeight::Bold);
+        buffer.change_attributes(rectangle, extent, &|tag| {
+            apply_choice(AttributeChoice::Bold, tag);
+        });
     }
 
     /// `a`, a wide glyph on columns 1 and 2 whose head is red, `b`.
@@ -394,8 +460,12 @@ mod tests {
     fn a_wide_glyph_whose_halves_end_up_with_different_tags_passes() {
         let mut buffer = red_glyph();
         let rectangle = area(1, 1, 1, 10);
-        let before =
-            AttributeSnapshot::capture(&buffer, rectangle, AttributeChangeExtent::Rectangle);
+        let before = AttributeSnapshot::capture(
+            &buffer,
+            rectangle,
+            AttributeChangeExtent::Rectangle,
+            AttributeChoice::Bold,
+        );
         // The head is red and bold, the continuation (default when written) bold.
         bold(&mut buffer, rectangle, AttributeChangeExtent::Rectangle);
         assert_ne!(
@@ -410,7 +480,7 @@ mod tests {
         let mut buffer = red_glyph();
         let rectangle = area(1, 2, 1, 3);
         let before =
-            AttributeSnapshot::capture(&buffer, rectangle, AttributeChangeExtent::Rectangle);
+            AttributeSnapshot::capture(&buffer, rectangle, AttributeChangeExtent::Rectangle, RED);
         // The head was red already and does not change; the continuation does.
         red(&mut buffer, rectangle, AttributeChangeExtent::Rectangle);
         assert_eq!(before.check(&buffer), Ok(()));
@@ -421,7 +491,7 @@ mod tests {
         let mut buffer = red_glyph();
         let declared = area(1, 4, 1, 10);
         let before =
-            AttributeSnapshot::capture(&buffer, declared, AttributeChangeExtent::Rectangle);
+            AttributeSnapshot::capture(&buffer, declared, AttributeChangeExtent::Rectangle, RED);
         // The head (already red) is unchanged and left of the declared columns;
         // the continuation changes.
         red(
@@ -459,11 +529,11 @@ mod tests {
         let mut buffer = blocked();
         let declared = area(1, 1, 1, 2);
         let before =
-            AttributeSnapshot::capture(&buffer, declared, AttributeChangeExtent::Rectangle);
+            AttributeSnapshot::capture(&buffer, declared, AttributeChangeExtent::Rectangle, RED);
         // The block's leftmost cell (column 2) is outside the declared columns.
         red(
             &mut buffer,
-            area(1, 3, 1, 3),
+            area(1, 1, 1, 4),
             AttributeChangeExtent::Rectangle,
         );
         assert_eq!(
@@ -477,7 +547,7 @@ mod tests {
         let mut buffer = blocked();
         let declared = area(1, 3, 1, 3);
         let before =
-            AttributeSnapshot::capture(&buffer, declared, AttributeChangeExtent::Rectangle);
+            AttributeSnapshot::capture(&buffer, declared, AttributeChangeExtent::Rectangle, RED);
         red(&mut buffer, declared, AttributeChangeExtent::Rectangle);
         assert_eq!(before.check(&buffer), Ok(()));
     }
@@ -499,7 +569,7 @@ mod tests {
         ] {
             let mut buffer = margined();
             let declared = area(1, 1, 1, 2);
-            let before = AttributeSnapshot::capture(&buffer, declared, extent);
+            let before = AttributeSnapshot::capture(&buffer, declared, extent, RED);
             red(&mut buffer, declared, extent);
             assert_eq!(before.check(&buffer), Ok(()), "{extent:?}");
         }
@@ -510,7 +580,7 @@ mod tests {
         let mut buffer = margined();
         let declared = area(1, 1, 1, 2);
         let before =
-            AttributeSnapshot::capture(&buffer, declared, AttributeChangeExtent::Rectangle);
+            AttributeSnapshot::capture(&buffer, declared, AttributeChangeExtent::Rectangle, RED);
         // Columns 3 to 5 instead of 3 and 4.
         red(
             &mut buffer,
@@ -521,5 +591,69 @@ mod tests {
             before.check(&buffer),
             Err(OracleFailure::AttributeChangeOutsideExtent { row: 0, column: 4 })
         );
+    }
+
+    #[test]
+    fn a_cell_in_the_extent_left_unchanged_is_reported() {
+        let buffer = filled();
+        let rectangle = area(1, 1, 1, 10);
+        let before =
+            AttributeSnapshot::capture(&buffer, rectangle, AttributeChangeExtent::Rectangle, RED);
+        assert_eq!(
+            before.check(&buffer),
+            Err(OracleFailure::AttributeChangeNotApplied { row: 0, column: 0 })
+        );
+    }
+
+    #[test]
+    fn a_cell_given_another_choice_is_reported() {
+        let mut buffer = filled();
+        let rectangle = area(1, 1, 1, 10);
+        let before =
+            AttributeSnapshot::capture(&buffer, rectangle, AttributeChangeExtent::Rectangle, RED);
+        bold(&mut buffer, rectangle, AttributeChangeExtent::Rectangle);
+        assert_eq!(
+            before.check(&buffer),
+            Err(OracleFailure::AttributeChangeNotApplied { row: 0, column: 0 })
+        );
+    }
+
+    #[test]
+    fn a_continuation_left_unchanged_under_a_changed_head_is_reported() {
+        // The head and its continuation share a deciding column; a continuation
+        // that kept its old tag where the head's column is in the extent fails.
+        let mut buffer = red_glyph();
+        let rectangle = area(1, 1, 1, 10);
+        let before =
+            AttributeSnapshot::capture(&buffer, rectangle, AttributeChangeExtent::Rectangle, RED);
+        // Change only `a` and the head by hand: columns 1..=1 would change
+        // the continuation too, so apply to column 0 and leave the glyph.
+        red(
+            &mut buffer,
+            area(1, 1, 1, 1),
+            AttributeChangeExtent::Rectangle,
+        );
+        assert_eq!(
+            before.check(&buffer),
+            Err(OracleFailure::AttributeChangeNotApplied { row: 0, column: 2 })
+        );
+    }
+
+    #[test]
+    fn a_stream_whose_left_is_right_of_its_right_must_change_nothing() {
+        let mut buffer = filled();
+        let declared = area(1, 9, 3, 5);
+        let before =
+            AttributeSnapshot::capture(&buffer, declared, AttributeChangeExtent::Stream, RED);
+        // Nothing changed: passes. Changing it as a stream of columns 9.. and
+        // ..5 would be reported.
+        assert_eq!(before.check(&buffer), Ok(()));
+        red(&mut buffer, declared, AttributeChangeExtent::Stream);
+        assert_eq!(before.check(&buffer), Ok(()));
+        red(&mut buffer, area(1, 1, 3, 5), AttributeChangeExtent::Stream);
+        assert!(matches!(
+            before.check(&buffer),
+            Err(OracleFailure::AttributeChangeOutsideExtent { .. })
+        ));
     }
 }

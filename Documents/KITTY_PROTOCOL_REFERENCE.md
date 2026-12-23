@@ -1492,7 +1492,8 @@ Following xterm and the VT510, freminal differs from kitty here:
 - **Stream mode.** kitty changes every cell of a stream, drawn or not; freminal leaves columns
   past the last drawn character of a row unchanged (DEC STD 070).
 - **Margins.** kitty ignores DECLRMM and does not clamp the rows to the bottom margin under
-  DECOM; freminal clamps to all four margins under DECOM (xterm).
+  DECOM; freminal clamps to all four margins under DECOM (xterm; the VT510 says DECCARA
+  ignores the page margins).
 - **DECSTR.** kitty resets DECSACE on DECSTR; freminal keeps it (VT510, xterm).
 - **DECRQSS `* x`.** kitty reports 1 for the rectangle; freminal reports 2, the VT510's
   encoding (xterm).

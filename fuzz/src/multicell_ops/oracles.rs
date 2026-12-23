@@ -129,8 +129,11 @@ pub enum OracleFailure {
     /// An attribute change changed the tag of a cell outside its extent.
     AttributeChangeOutsideExtent { row: usize, column: usize },
     /// An attribute change altered a wide glyph's continuation although its
-    /// head neither changed nor lay in the extent.
+    /// head's column lay outside the extent.
     AttributeChangeSplitGlyph { row: usize, column: usize },
+    /// An attribute change left a cell whose deciding column lay in the extent
+    /// without the tag the choice gives it.
+    AttributeChangeNotApplied { row: usize, column: usize },
     /// The scrollback extent disagrees with the retained rows: it must start
     /// at the first row's number and end at the first visible row's number,
     /// and the alternate screen has none.

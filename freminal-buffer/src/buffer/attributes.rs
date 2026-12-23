@@ -135,10 +135,11 @@ impl Buffer {
     /// flattened form and their epoch.
     ///
     /// `change` must be a pure function of the tag's rendition (colours,
-    /// weight, decorations, URL, blink), and must neither read nor change the
-    /// tag's `start` or `end`, which SGR application never does: the results
-    /// are remembered, and a cell whose rendition equals the previous one's
-    /// takes the previous result without a call, keeping its own span.
+    /// weight, decorations, URL, blink). It must not change the tag's `start`
+    /// or `end`, and its result must not depend on them (it may carry them
+    /// through, as SGR 0 does): the results are remembered, and a cell whose
+    /// rendition equals the previous one's takes the previous result without a
+    /// call, keeping its own span.
     pub fn change_attributes(
         &mut self,
         area: RectangleParams,

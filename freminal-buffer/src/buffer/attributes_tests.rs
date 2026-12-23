@@ -913,3 +913,60 @@ fn a_rectangle_over_a_double_width_row_stays_well_formed() {
         assert_ne!(tags.len(), 0, "width {width}");
     }
 }
+
+#[test]
+fn under_origin_mode_a_corner_too_large_for_the_origin_area_is_its_last_row_and_column() {
+    let big = Some(usize::MAX);
+    for extent in [Rectangle, Stream] {
+        // A region of rows 2 to 4 and margins of columns 3 to 8 (1-based):
+        // neither starts at the screen's first row or column.
+        let mut buf = filled();
+        buf.set_declrmm(Declrmm::Enabled);
+        buf.set_left_right_margins(3, 8);
+        buf.set_scroll_region(2, 4);
+        buf.set_decom(Decom::OriginMode);
+
+        // Every corner past the area: a single cell at its bottom right.
+        let corners = RectangleParams {
+            top: big,
+            left: big,
+            bottom: big,
+            right: big,
+        };
+        paint(&mut buf, corners, extent);
+        expect(
+            &buf,
+            [
+                "..........",
+                "..........",
+                "..........",
+                ".......B..",
+                "..........",
+            ],
+        );
+
+        // Only the bottom and right past the area: the whole area.
+        let mut buf = filled();
+        buf.set_declrmm(Declrmm::Enabled);
+        buf.set_left_right_margins(3, 8);
+        buf.set_scroll_region(2, 4);
+        buf.set_decom(Decom::OriginMode);
+        let corners = RectangleParams {
+            top: Some(1),
+            left: Some(1),
+            bottom: big,
+            right: big,
+        };
+        paint(&mut buf, corners, Rectangle);
+        expect(
+            &buf,
+            [
+                "..........",
+                "..BBBBBB..",
+                "..BBBBBB..",
+                "..BBBBBB..",
+                "..........",
+            ],
+        );
+    }
+}

@@ -35,7 +35,7 @@ pub const MAX_DECCARA_PARAMS: usize = 256;
 /// A rectangle value that is not a number (a `:` sub-parameter or any other
 /// non-digit) rejects the whole sequence: [`TerminalOutput::Invalid`] is
 /// emitted and nothing changes. A value of digits too large for `usize`
-/// is read as `usize::MAX`, which the buffer clamps to the screen's edge
+/// is read as `usize::MAX`, which the buffer clamps to the origin area's edge
 /// (VT510: a value past the page is the page edge; xterm clamps to 65535, then
 /// to the page).
 ///
@@ -55,7 +55,7 @@ pub fn ansi_parser_inner_csi_finished_deccara(
         let raw = pieces.next().unwrap_or_default();
         let value = match parse_param_as::<usize>(raw) {
             Ok(value) => value,
-            // Digits too large for `usize`: the screen's edge, after clamping.
+            // Digits too large for `usize`: the origin area's edge, after clamping.
             Err(_) if is_digits(raw) => Some(usize::MAX),
             Err(_) => {
                 warn!(

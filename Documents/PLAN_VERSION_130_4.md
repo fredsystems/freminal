@@ -1008,6 +1008,10 @@ in the extent), block, and DECOM column checks, and the driver's Reset; `bench_h
 max_params_mixed_tags`; docs (absent `Pm`, SGR 8/28, kitty's multi-row `Pl > Pr`, stored blanks
 left of the rectangle, DECRQSS echo, the user example, margin citation). Work per input byte
 recorded under Design. Gates all pass, `nix build .#freminal`, `fuzz-replay`.
+Re-review of the fix round: the fuzz oracle is now exact (each cell's deciding column, the
+head's or the block row's `dx == 0`, decides; an in-extent cell must equal the choice applied
+to its old tag, others unchanged); it exposed an oracle false positive (a multi-row stream with
+`Pl > Pr`), fixed with a unit test; a DECOM test with every corner at `usize::MAX`; doc wording.
 
 - A spec-conformance review and an adversarial review; every finding fixed or numbered.
 - The full gate list.

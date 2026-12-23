@@ -16,8 +16,6 @@ use freminal_buffer::{
 };
 use freminal_common::buffer_states::{
     cell_width::WidthSource,
-    fonts::FontWeight,
-    format_tag::FormatTag,
     modes::{
         declrmm::Declrmm, irm::Irm, reverse_wrap_around::ReverseWrapAround,
         xt_rev_wrap2::XtRevWrap2,
@@ -28,8 +26,8 @@ use freminal_common::buffer_states::{
 };
 
 use super::{
-    attribute_change::AttributeSnapshot,
-    ops::{AlternateEntry, AttributeChoice, EraseDisplay, EraseLine, Header, Op},
+    attribute_change::{AttributeSnapshot, apply_choice},
+    ops::{AlternateEntry, EraseDisplay, EraseLine, Header, Op},
     oracles::{OracleFailure, Oracles},
 };
 
@@ -68,24 +66,6 @@ const fn moves_rows(op: &Op) -> bool {
     )
 }
 
-/// The SGR effect a choice stands for, applied to one tag. A pure function of
-/// the tag, as `change_attributes` requires.
-fn apply_choice(choice: AttributeChoice, tag: &mut FormatTag) {
-    match choice {
-        AttributeChoice::Reset => {
-            // SGR 0 resets every field but keeps the hyperlink and the span.
-            *tag = FormatTag {
-                start: tag.start,
-                end: tag.end,
-                url: tag.url.take(),
-                ..FormatTag::default()
-            };
-        }
-        AttributeChoice::Bold => tag.font_weight = FontWeight::Bold,
-        AttributeChoice::Background(color) => tag.colors.set_background_color(color),
-    }
-}
-
 impl Session {
     /// A buffer the size the header asks for.
     #[must_use]
@@ -119,9 +99,16 @@ impl Session {
                 failure,
             };
             let attributes = match op {
-                Op::ChangeAttributes { area, extent, .. } => {
-                    Some(AttributeSnapshot::capture(&self.buffer, *area, *extent))
-                }
+                Op::ChangeAttributes {
+                    area,
+                    extent,
+                    change,
+                } => Some(AttributeSnapshot::capture(
+                    &self.buffer,
+                    *area,
+                    *extent,
+                    *change,
+                )),
                 _ => None,
             };
             let compacting = matches!(op, Op::CompactIdle(_));
