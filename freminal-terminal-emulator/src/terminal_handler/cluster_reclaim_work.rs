@@ -5,43 +5,52 @@
 
 //! The work bound on the end-of-output cluster sweep.
 //!
-//! A sweep scans every stored cell, so its cost grows with the scrollback, not
-//! with what a program just printed. The backoff in the cluster table limits
-//! how often refusals alone trigger a sweep, but a stream that alternates
-//! between freeing and refusing entries keeps resetting it, and could make
-//! every few-kilobyte call pay a full scan. This counter bounds the sweep by
-//! work instead: the end-of-output check may sweep again only once the input
-//! processed since the last sweep is at least `1 / RECLAIM_WORK_DIVISOR` of the
-//! cells that sweep scanned. The cells scanned by those sweeps then total at
-//! most `RECLAIM_WORK_DIVISOR` per input byte, plus one sweep.
+//! A sweep walks every stored cell, every slot of the table and the marks set,
+//! so its cost grows with the scrollback, not with what a program just printed
+//! (`ReclaimOutcome::work` counts these units). The backoff in the cluster
+//! table limits how often refusals alone trigger a sweep, but a stream that
+//! alternates between freeing and refusing entries keeps resetting it, and
+//! could make every few-kilobyte call pay a full walk. This counter bounds the
+//! sweep by work instead: the end-of-output check may sweep again only once
+//! the bytes handed to the emulator since the last sweep are at least
+//! `1 / RECLAIM_WORK_DIVISOR` of the work that sweep did. The work done by
+//! those sweeps then totals at most `RECLAIM_WORK_DIVISOR` units per input
+//! byte, plus one sweep.
 //!
-//! The idle tick is not held to the bound: it runs only at the idle cadence,
-//! which is a bound of its own.
+//! Bytes are counted when they are read, before any deferral, so output held
+//! back by a file transfer is not counted a second time when it is resumed.
+//!
+//! The bound uses the previous sweep's cost, not the current size of the
+//! buffer. After ED 3 or RIS shrinks the buffer, the end-of-output check can
+//! therefore wait for up to a sixteenth of the old sweep's work in bytes
+//! before it sweeps again. The idle tick is not held to the bound and
+//! recovers sooner: it runs only at the idle cadence, which is a bound of its
+//! own.
 
 use freminal_common::buffer_states::cluster_table::RECLAIM_WORK_DIVISOR;
 
-/// Whether enough input has been processed since the last sweep for the
+/// Whether enough input has been read since the last sweep for the
 /// end-of-output check to sweep again.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum WorkBound {
-    /// At least `1 / RECLAIM_WORK_DIVISOR` of the last sweep's scan has been
-    /// processed, or no sweep has run yet.
+    /// At least `1 / RECLAIM_WORK_DIVISOR` of the last sweep's work has been
+    /// read, or no sweep has run yet.
     Met,
-    /// Less than that has been processed.
+    /// Less than that has been read.
     Unmet,
 }
 
-/// Input processed since the last sweep and what that sweep scanned.
+/// Input read since the last sweep and the work that sweep did.
 #[derive(Debug, Default)]
 pub(super) struct ReclaimWork {
     /// Bytes handed to the emulator since the last sweep, saturating.
     bytes_since_sweep: usize,
-    /// Cells the last sweep scanned. `None` until the first sweep.
-    last_scanned: Option<usize>,
-    /// Cells scanned by every sweep so far, for tests that bound the work a
+    /// Units of work the last sweep did. `None` until the first sweep.
+    last_work: Option<usize>,
+    /// Work done by every sweep so far, for tests that bound the work a
     /// stream can force. Not compiled into production builds.
     #[cfg(any(test, feature = "test-utils"))]
-    scanned_total: usize,
+    work_total: usize,
 }
 
 impl ReclaimWork {
@@ -50,22 +59,22 @@ impl ReclaimWork {
         self.bytes_since_sweep = self.bytes_since_sweep.saturating_add(bytes);
     }
 
-    /// Record a sweep that scanned `scanned` cells: the input count restarts.
-    pub(super) const fn note_sweep(&mut self, scanned: usize) {
+    /// Record a sweep that did `work` units: the input count restarts.
+    pub(super) const fn note_sweep(&mut self, work: usize) {
         self.bytes_since_sweep = 0;
-        self.last_scanned = Some(scanned);
+        self.last_work = Some(work);
         #[cfg(any(test, feature = "test-utils"))]
         {
-            self.scanned_total = self.scanned_total.saturating_add(scanned);
+            self.work_total = self.work_total.saturating_add(work);
         }
     }
 
     /// Whether the end-of-output check may sweep now.
     pub(super) const fn bound(&self) -> WorkBound {
-        match self.last_scanned {
+        match self.last_work {
             None => WorkBound::Met,
-            Some(scanned) => {
-                if self.bytes_since_sweep.saturating_mul(RECLAIM_WORK_DIVISOR) >= scanned {
+            Some(work) => {
+                if self.bytes_since_sweep.saturating_mul(RECLAIM_WORK_DIVISOR) >= work {
                     WorkBound::Met
                 } else {
                     WorkBound::Unmet
@@ -74,10 +83,10 @@ impl ReclaimWork {
         }
     }
 
-    /// Cells scanned by every sweep so far.
+    /// Work done by every sweep so far.
     #[cfg(any(test, feature = "test-utils"))]
-    pub(super) const fn scanned_total(&self) -> usize {
-        self.scanned_total
+    pub(super) const fn work_total(&self) -> usize {
+        self.work_total
     }
 }
 
@@ -92,10 +101,10 @@ mod tests {
     }
 
     #[test]
-    fn a_sweep_is_held_back_until_a_divisor_th_of_its_scan_is_processed() {
+    fn a_sweep_is_held_back_until_a_divisor_th_of_its_work_is_read() {
         let mut work = ReclaimWork::default();
         work.note_sweep(1600);
-        assert_eq!(work.bound(), WorkBound::Unmet, "nothing processed yet");
+        assert_eq!(work.bound(), WorkBound::Unmet, "nothing read yet");
 
         let needed = 1600 / RECLAIM_WORK_DIVISOR;
         work.note_input(needed - 1);
@@ -115,7 +124,7 @@ mod tests {
     }
 
     #[test]
-    fn a_sweep_that_scanned_nothing_never_holds_the_next_back() {
+    fn a_sweep_that_did_no_work_never_holds_the_next_back() {
         let mut work = ReclaimWork::default();
         work.note_sweep(0);
         assert_eq!(work.bound(), WorkBound::Met);
@@ -126,7 +135,7 @@ mod tests {
         let mut work = ReclaimWork::default();
         work.note_sweep(10);
         work.note_sweep(20);
-        assert_eq!(work.scanned_total(), 30);
+        assert_eq!(work.work_total(), 30);
         work.note_input(usize::MAX);
         work.note_input(usize::MAX);
         assert_eq!(work.bound(), WorkBound::Met);

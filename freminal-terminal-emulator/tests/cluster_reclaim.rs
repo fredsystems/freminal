@@ -109,12 +109,12 @@ fn no_op_padding(bytes: usize) -> String {
 }
 
 /// Enough padding that the work bound is met for the small screens of the
-/// tests that do not fill the scrollback: a sweep of a few thousand cells is
+/// tests that do not fill the scrollback: a sweep of a few thousand units of work is
 /// allowed again after a few hundred bytes.
 const WORK_PADDING_BYTES: usize = 4096;
 
 /// Lines of output that fill the scrollback to its limit, so a sweep scans
-/// hundreds of thousands of cells. A row stores only its content, so the
+/// hundreds of thousands of units of work. A row stores only its content, so the
 /// lines are nearly as wide as the screen.
 const SCROLLBACK_FILL_LINES: usize = 12_000;
 
@@ -125,13 +125,15 @@ fn fill_scrollback(state: &mut TerminalState) {
     }
 }
 
-/// What the PTY loop does when the terminal goes quiet: it arms its idle tick
-/// while a sweep is due, and the tick sweeps. The streams in these tests never
-/// move the scrollback extent, never read it and have no deadline pending, so
-/// the due state is the only thing that can arm the tick; this replicates that
-/// rule through the same query the loop uses. A test that calls
-/// `reclaim_clusters_if_due(IdleTick)` unconditionally would pass even if the
-/// loop never ran the tick.
+/// The PTY loop's rule for the idle tick, written down for these tests: the
+/// loop arms the tick while a sweep is due, and the tick sweeps. The streams
+/// here never move the scrollback extent, never read it and have no deadline
+/// pending, so the due state is the only thing that would arm it.
+///
+/// This does not test the loop; the arming itself is pinned by the tests in
+/// the binary's `pty.rs`. What it guards is that `cluster_sweep_due` and the
+/// condition the `IdleTick` sweep acts on do not drift apart: a tick that is
+/// armed whenever `cluster_sweep_due` says `Due` must then sweep.
 fn idle_tick_when_armed(state: &mut TerminalState) -> Option<ReclaimOutcome> {
     match state.handler.cluster_sweep_due() {
         ClusterSweep::Due => state
@@ -333,11 +335,11 @@ fn output_does_not_sweep_a_table_that_refused_nothing() {
 /// refuse on every call and (without a work bound) sweep on every call, each
 /// sweep scanning the whole scrollback.
 ///
-/// The end-of-output sweeps may scan at most `RECLAIM_WORK_DIVISOR` cells per
-/// input byte, plus one sweep (the first one has no previous scan to be held
-/// to). The count is cells, not time, so the test is deterministic.
+/// The end-of-output sweeps may do at most `RECLAIM_WORK_DIVISOR` units of work
+/// per input byte, plus one sweep (the first one has no previous sweep to be
+/// held to). The count is work, not time, so the test is deterministic.
 #[test]
-fn a_stream_of_refused_blocks_cannot_make_sweeps_scan_more_than_the_work_bound_allows() {
+fn a_stream_of_refused_blocks_cannot_make_sweeps_do_more_work_than_the_work_bound_allows() {
     const CALLS: usize = 500;
     let mut state = TerminalState::default();
     fill_scrollback(&mut state);
@@ -354,7 +356,7 @@ fn a_stream_of_refused_blocks_cannot_make_sweeps_scan_more_than_the_work_bound_a
     state.handle_incoming_data(live.as_bytes());
 
     // One full sweep, to know what a sweep costs here.
-    let sweep_cost = state.handler.reclaim_clusters().scanned;
+    let sweep_cost = state.handler.reclaim_clusters().work;
     let call_len = {
         let mut probe = String::from("\x1b[1;1H\x1b[2K");
         for seed in 0..5 {
@@ -364,11 +366,11 @@ fn a_stream_of_refused_blocks_cannot_make_sweeps_scan_more_than_the_work_bound_a
     };
     assert!(
         sweep_cost >= RECLAIM_WORK_DIVISOR * call_len,
-        "a sweep of {sweep_cost} cells must cost more than {RECLAIM_WORK_DIVISOR} calls of \
+        "a sweep of {sweep_cost} units of work must cost more than {RECLAIM_WORK_DIVISOR} calls of \
          {call_len} bytes, or the bound would never hold one back"
     );
 
-    let scanned_before = state.handler.cluster_cells_scanned();
+    let work_before = state.handler.cluster_sweep_work();
     let sweeps_before = sweeps(&state);
     let mut fed = 0_usize;
     for n in 0..CALLS {
@@ -381,16 +383,16 @@ fn a_stream_of_refused_blocks_cannot_make_sweeps_scan_more_than_the_work_bound_a
     }
 
     let swept = sweeps(&state) - sweeps_before;
-    let scanned = state.handler.cluster_cells_scanned() - scanned_before;
+    let swept_work = state.handler.cluster_sweep_work() - work_before;
     assert!(swept > 0, "the backstop still runs");
     assert!(
-        scanned <= RECLAIM_WORK_DIVISOR * fed + sweep_cost,
-        "{swept} sweeps scanned {scanned} cells for {fed} bytes of input"
+        swept_work <= RECLAIM_WORK_DIVISOR * fed + sweep_cost,
+        "{swept} sweeps did {swept_work} units of work for {fed} bytes of input"
     );
 }
 
 /// While the input since the last sweep is under `1 / RECLAIM_WORK_DIVISOR` of
-/// what that sweep scanned, refusals alone do not sweep at the end of a call;
+/// what that sweep did, refusals alone do not sweep at the end of a call;
 /// once the input reaches it, the end of the next call does.
 #[test]
 fn the_end_of_output_sweep_waits_for_the_work_bound_and_then_runs() {
@@ -398,7 +400,7 @@ fn the_end_of_output_sweep_waits_for_the_work_bound_and_then_runs() {
     fill_scrollback(&mut state);
     fill_cluster_budget(&mut state, 1);
     // A sweep that frees nothing doubles the refusal threshold to 2.
-    let cost = state.handler.reclaim_clusters().scanned;
+    let cost = state.handler.reclaim_clusters().work;
     assert!(cost > 16 * 64, "{cost}");
     let before = sweeps(&state);
 
@@ -424,7 +426,7 @@ fn a_refusing_flood_recovers_at_the_next_idle_tick() {
     let mut state = TerminalState::default();
     fill_scrollback(&mut state);
     fill_cluster_budget(&mut state, 1);
-    let cost = state.handler.reclaim_clusters().scanned;
+    let cost = state.handler.reclaim_clusters().work;
     // Everything on screen and in scrollback is dead from here on, but the
     // last sweep was a large one.
     state.handle_incoming_data(b"\x1b[2J\x1b[3J\x1b[H");
@@ -437,7 +439,7 @@ fn a_refusing_flood_recovers_at_the_next_idle_tick() {
     assert_eq!(
         sweeps(&state),
         before,
-        "the work bound held every end-of-output sweep back ({cost} cells to repay)"
+        "the work bound held every end-of-output sweep back ({cost} units of work to repay)"
     );
     assert_eq!(state.handler.cluster_sweep_due(), ClusterSweep::Due);
 

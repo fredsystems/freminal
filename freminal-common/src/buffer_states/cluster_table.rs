@@ -107,14 +107,15 @@ pub const RECLAIM_PRESSURE_DIVISOR: usize = 2;
 pub const RECLAIM_GROWTH_DIVISOR: usize = 16;
 
 /// The input a sweep triggered by refusals alone waits for: a sixteenth of the
-/// cells the previous sweep scanned.
+/// work the previous sweep did.
 ///
 /// A sweep of that kind is held back until at least
-/// `1 / RECLAIM_WORK_DIVISOR` as many input bytes have been processed as the
-/// previous sweep scanned cells. The sweep scans every stored cell, so without this a stream of a few KB
-/// per call could make each call pay a scan of the whole scrollback. With it
-/// the cells scanned by backstop sweeps total at most this many per input
-/// byte, plus one sweep.
+/// `1 / RECLAIM_WORK_DIVISOR` as many input bytes have been read as the
+/// previous sweep did units of work ([`ReclaimOutcome::work`]). A sweep walks
+/// every stored cell, so without this a stream of a few KB per call could make
+/// each call pay a walk of the whole scrollback. With it the work done by
+/// backstop sweeps totals at most this many units per input byte, plus one
+/// sweep.
 pub const RECLAIM_WORK_DIVISOR: usize = 16;
 
 /// Number of 64-bit words in a [`ClusterMarks`]: one bit per possible slot.
@@ -239,11 +240,13 @@ pub struct ReclaimOutcome {
     /// Of the freed entries, those whose slot ran out of generations and will
     /// never be reused.
     pub retired: usize,
-    /// Cells the sweep looked at to find the holders: the stored cells of
-    /// every row it marked plus the ids recorded by every compressed block.
-    /// The table does not scan cells, so [`ClusterTable::reclaim`] leaves it 0
-    /// and the buffer that did the scan fills it in.
-    pub scanned: usize,
+    /// Units of work the sweep did: one for each stored cell of every row it
+    /// marked (a row with none counts 1), each id recorded by a compressed
+    /// block (a block with none counts 1), each slot of the table for every
+    /// pass over the slots, and each word of the marks set it cleared.
+    /// [`ClusterTable::reclaim`] counts the slots and the marks words; the
+    /// buffer, which walks rows and blocks, adds those.
+    pub work: usize,
 }
 
 /// Whether a sweep is worth doing now, and why.
@@ -589,12 +592,19 @@ impl ClusterTable {
         {
             self.sweeps += 1;
         }
-        let mut outcome = ReclaimOutcome::default();
+        let mut outcome = ReclaimOutcome {
+            // The marks set was cleared word by word, and the slots are
+            // walked once to look for something to free.
+            work: MARK_WORDS.saturating_add(self.slots.len()),
+            ..ReclaimOutcome::default()
+        };
         let (mut freed_cluster_bytes, mut freed_block_bytes) = (0usize, 0usize);
         let anything_to_free = self.slots.iter().enumerate().any(|(index, slot)| {
             matches!(slot.state, SlotState::Occupied { .. }) && !marks.is_marked_index(index)
         });
         if anything_to_free {
+            // A second walk frees what the first found.
+            outcome.work = outcome.work.saturating_add(self.slots.len());
             let ceiling = self.generation_ceiling;
             let slots = Arc::make_mut(&mut self.slots);
             for (index, slot) in slots.iter_mut().enumerate() {
@@ -1186,7 +1196,7 @@ mod tests {
             ReclaimOutcome {
                 freed: 2,
                 retired: 0,
-                scanned: 0
+                work: 4 + 4 + MARK_WORDS
             }
         );
         assert_eq!(t.len(), 2);
@@ -1340,7 +1350,7 @@ mod tests {
             ReclaimOutcome {
                 freed: 1,
                 retired: 1,
-                scanned: 0
+                work: 1 + 1 + MARK_WORDS
             }
         );
 
@@ -1359,7 +1369,15 @@ mod tests {
         assert!(t.shares_slots_with(&view));
 
         let outcome = t.reclaim(&marks_of(&[id]));
-        assert_eq!(outcome, ReclaimOutcome::default());
+        assert_eq!(
+            outcome,
+            ReclaimOutcome {
+                freed: 0,
+                retired: 0,
+                work: 1 + MARK_WORDS
+            },
+            "one walk of the slots finds nothing to free"
+        );
         assert!(t.shares_slots_with(&view), "a no-op sweep leaves the share");
 
         t.reclaim(&ClusterMarks::new());

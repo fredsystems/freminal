@@ -37,25 +37,28 @@ use freminal_common::buffer_states::{
 use super::{BlockId, Buffer, compression::BlockSlot, row_store::RowStore};
 
 /// Mark every id held by the rows of `rows`, never decompacting a compact row.
-/// Returns the stored cells looked at.
+/// Returns the units of work: the stored cells looked at, with a row that has
+/// none counting 1 (it is still visited).
 fn mark_rows(marks: &mut ClusterMarks, rows: &RowStore) -> usize {
     rows.as_slice()
         .iter()
-        .map(|row| row.mark_clusters(marks))
+        .map(|row| row.mark_clusters(marks).max(1))
         .sum()
 }
 
 /// Mark every id recorded by the compressed blocks in `blocks`, never
-/// decompressing one. Returns the ids looked at.
+/// decompressing one. Returns the units of work: the ids looked at, with a
+/// block that records none counting 1 (it is still visited).
 fn mark_blocks(marks: &mut ClusterMarks, blocks: &HashMap<BlockId, BlockSlot>) -> usize {
-    let mut scanned = 0_usize;
+    let mut work = 0_usize;
     for slot in blocks.values() {
-        for id in slot.block.cluster_ids() {
-            scanned += 1;
+        let ids = slot.block.cluster_ids();
+        for id in ids {
             marks.mark(*id);
         }
+        work += ids.len().max(1);
     }
-    scanned
+    work
 }
 
 impl Buffer {
@@ -73,27 +76,31 @@ impl Buffer {
     ///
     /// Reads only: no row is decompacted and no block is decompressed. The
     /// cost is one pass over the stored cells of the uncompressed rows plus
-    /// the id lists of the compressed blocks, and the outcome's `scanned`
-    /// is exactly that count.
+    /// the id lists of the compressed blocks, then the table's walks over its
+    /// slots. The outcome's `work` counts all of it in the units described on
+    /// [`ReclaimOutcome::work`], including one for each row or block that
+    /// holds nothing, so even a sweep of an empty-looking buffer reports what
+    /// it cost.
     pub fn reclaim_clusters(&mut self, extra_roots: &[ClusterId]) -> ReclaimOutcome {
         let mut marks = self.cluster_marks.take().unwrap_or_default();
         marks.clear();
 
-        let mut scanned = mark_rows(&mut marks, &self.rows);
-        scanned += mark_blocks(&mut marks, &self.blocks);
+        let mut work = mark_rows(&mut marks, &self.rows);
+        work += mark_blocks(&mut marks, &self.blocks);
         for parked in [&self.parked_primary, &self.parked_alternate]
             .into_iter()
             .flatten()
         {
-            scanned += mark_rows(&mut marks, &parked.rows);
-            scanned += mark_blocks(&mut marks, &parked.blocks);
+            work += mark_rows(&mut marks, &parked.rows);
+            work += mark_blocks(&mut marks, &parked.blocks);
         }
         for id in extra_roots {
             marks.mark(*id);
         }
+        work += extra_roots.len();
 
         let mut outcome = self.clusters.reclaim(&marks);
-        outcome.scanned = scanned;
+        outcome.work = outcome.work.saturating_add(work);
         self.cluster_marks = Some(marks);
         outcome
     }

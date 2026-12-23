@@ -276,15 +276,23 @@ pub enum ReclaimTrigger {
     /// clear or reset made every entry dead. The tick runs only at the idle
     /// cadence (the PTY thread arms it while a sweep is due), so a stream can
     /// get at most one sweep per pause that long, never one per call.
+    ///
+    /// The cost is one full sweep per idle pause. The worst case is a stream
+    /// that has the table refuse one entry and then pauses for about 100 ms:
+    /// a sweep each time, about ten a second in one pane. A program that is
+    /// not hostile can do the same by accident: with a table full of live
+    /// text, one that redraws a new long cluster in place every 200 ms or
+    /// more gets a sweep, and a fruitless one, per redraw. Both are accepted
+    /// as the idle cadence.
     IdleTick,
     /// The end of a call that processed program output. Sweeps only on
     /// `Refusal`, once the refusals since the last sweep reach the backoff
-    /// threshold, and only once the input processed since the last sweep is
-    /// at least `1 / RECLAIM_WORK_DIVISOR` of the cells that sweep scanned:
+    /// threshold, and only once the bytes read since the last sweep are at
+    /// least `1 / RECLAIM_WORK_DIVISOR` of the work that sweep did:
     /// the check is constant time, so a flood that never lets the idle tick
     /// fire still recovers room instead of storing U+FFFD forever. The
     /// threshold stops a stream that frees nothing from sweeping on every
-    /// refusal, and the work bound keeps the cells these sweeps scan
+    /// refusal, and the work bound keeps the work these sweeps do
     /// proportional to the input fed in, whatever the stream does.
     AfterOutput,
 }
@@ -409,8 +417,8 @@ pub struct TerminalHandler {
     ///
     /// Stored with its width so REP repeats the cell as it was drawn.
     last_graphic_char: Option<Cluster>,
-    /// Input processed since the last cluster-table sweep and what that sweep
-    /// scanned, which bound how often the end-of-output check may sweep.
+    /// Input read since the last cluster-table sweep and the work that sweep
+    /// did, which bound how often the end-of-output check may sweep.
     reclaim_work: ReclaimWork,
     /// Cells for a printable-ASCII chunk, kept between chunks so the common
     /// case of short text runs does not allocate one vector per chunk.
@@ -1200,7 +1208,7 @@ impl TerminalHandler {
             TChar::Ascii(_) | TChar::Space | TChar::Utf8(..) | TChar::NewLine => None,
         });
         let outcome = self.buffer.reclaim_clusters(rep_root.as_slice());
-        self.reclaim_work.note_sweep(outcome.scanned);
+        self.reclaim_work.note_sweep(outcome.work);
         outcome
     }
 
@@ -1210,12 +1218,12 @@ impl TerminalHandler {
         self.reclaim_work.note_input(bytes);
     }
 
-    /// Cells scanned by every cluster sweep this handler has run. Only for
+    /// Work done by every cluster sweep this handler has run. Only for
     /// tests that bound the work a stream can force.
     #[cfg(any(test, feature = "test-utils"))]
     #[must_use]
-    pub const fn cluster_cells_scanned(&self) -> usize {
-        self.reclaim_work.scanned_total()
+    pub const fn cluster_sweep_work(&self) -> usize {
+        self.reclaim_work.work_total()
     }
 
     /// Sweep the cluster table when it is due for `trigger`.
@@ -1225,7 +1233,7 @@ impl TerminalHandler {
     /// trigger is on [`ReclaimTrigger`]. A table with no live entry is never
     /// due, so one whose every slot has been retired is not swept on every
     /// idle tick. The end-of-output trigger is also held back until enough
-    /// input has been processed since the last sweep (see
+    /// input has been read since the last sweep (see
     /// [`RECLAIM_WORK_DIVISOR`](freminal_common::buffer_states::cluster_table::RECLAIM_WORK_DIVISOR));
     /// the idle tick is not.
     pub fn reclaim_clusters_if_due(&mut self, trigger: ReclaimTrigger) -> Option<ReclaimOutcome> {

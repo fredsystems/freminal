@@ -6024,15 +6024,25 @@ genuinely full of live text is unchanged (see "Kitty Text Sizing (Task 104)").
   text and, on every call, erases a row of four 4 KiB texts, writes four new ones and is refused a
   fifth made every call sweep (500 sweeps in 500 calls of about 20.5 KB), each scanning every
   stored cell. The end-of-output check therefore sweeps only when the input processed since the
-  last sweep is at least a sixteenth (`RECLAIM_WORK_DIVISOR`) of the cells that sweep scanned
-  (the first sweep has no previous scan and is allowed). "Cells scanned" is the stored cells of
-  every row of the active and both parked screens, plus the ids recorded by every compressed
-  block; a compact row counts its stored characters. The emulator adds the length of each read to
-  a saturating counter once per call and a sweep restarts it. The backstop's sweep work is
-  therefore amortised O(1) per input byte (at most 16 cells scanned per byte, plus one sweep),
-  whatever the stream does; the sixteenth rule governs the backoff only. The idle tick is not held
-  to the bound, and it stays armed while a sweep is due, so what the bound holds back at the end
-  of a flood is swept when the stream pauses.
+  last sweep is at least a sixteenth (`RECLAIM_WORK_DIVISOR`) of the work that sweep did
+  (the first sweep has no previous sweep and is allowed). Work is everything a sweep walks: the
+  stored cells of every row of the active and both parked screens (a compact row counts its
+  stored characters, and a row with none counts 1), the ids recorded by every compressed block
+  (a block with none counts 1), the table's slots for each pass it makes over them, and the
+  words of the marks set it clears. The emulator adds the length of each read to a saturating
+  counter once per call, before any deferral, and a sweep restarts it. The backstop's sweep work
+  is therefore amortised O(1) per input byte (at most 16 units of work per byte, plus one
+  sweep), whatever the stream does; the sixteenth rule governs the backoff only. The bound uses
+  the previous sweep's cost, so after ED 3 or RIS shrinks the buffer the backstop can wait for up
+  to a sixteenth of that old sweep's work in bytes. The idle tick is not held to the bound, and
+  it stays armed while a sweep is due, so what the bound holds back at the end of a flood is
+  swept when the stream pauses.
+- **The idle tick's cost is accepted.** Sweeping on any refusal at the idle cadence costs one full
+  sweep per idle pause. The worst case is a stream that has the table refuse one entry and then
+  pauses for about 100 ms: a sweep each time, about ten a second in one pane. A program that is
+  not hostile can do the same by accident: with a table full of live text, one that redraws a new
+  long cluster in place every 200 ms or more gets a fruitless sweep per redraw. Both are accepted
+  as the idle cadence.
 - The 8 KiB mark set is a field of the buffer, allocated at the first sweep and cleared per sweep,
   so a sweep allocates nothing after that. The buffer owns it because the buffer fills it from
   its rows and blocks; the table only reads it. A buffer that never sweeps holds none.

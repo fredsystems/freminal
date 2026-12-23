@@ -2318,8 +2318,31 @@ Each subtask gets its own benchmark gate where it touches a benchmarked crate.
         20.5 KB stream is pinned at cells scanned ≤ 16 × bytes + one sweep.
       - R4–R6: plan and `MASTER_PLAN.md` text fixed.
       - R7: the idle-cadence wording.
-      - Break-checks: removing the arming or the work bound fails the clock test, the recovery
-        tests and the counter test.
+      - Break-checks: the arming is pinned by the `pty.rs` test
+        `an_in_place_redraw_that_leaves_a_cluster_sweep_due_arms_the_tick_until_it_sweeps`. The
+        integration tests' `idle_tick_when_armed` mirrors the rule but cannot see the loop. The
+        work bound is pinned by the three integration tests (counter, waits-for-bound, flood
+        recovery).
+      - Review of `ca79fde8`, no blocking findings. Fixed in round 4:
+        - R1: the helper's doc and the break-check line above;
+        - R2: `scanned` counts everything the sweep walks (rows, blocks, slots, marks words);
+        - R3: idle-tick cost quantified and accepted as idle cadence;
+        - R4: the previous-scan lag after ED 3 or RIS documented;
+        - R5, R6: wording and a test name.
+        - `scanned` is now `work`. Counter test: 166 backstop sweeps did 130.9 M units for
+          10.27 M bytes, against a limit of 165.1 M (about 21% headroom).
+    - **Final 300 s fuzz** on `ca79fde8`, clean:
+      - `multicell_ops`: 66,679 execs, cov 14,666, ft 79,530;
+      - `terminal_state`: 35,562 execs, cov 29,952, ft 138,292.
+    - **Clock memory report** (`cluster_clock_probe`, 20,000 redraws):
+
+      | Code            | Entries | Block-text bytes | Last redraw drawn | RSS KiB (before → after) | Sweeps |
+      | --------------- | ------- | ---------------- | ----------------- | ------------------------ | ------ |
+      | Before the task | 13,107  | 262,140          | no                | 107,564 → 107,564        | —      |
+      | Final           | 341     | 6,820            | yes               | 107,456 → 107,456        | 3      |
+
+      RSS is flat in both: the table is a small fraction of the process, and its cap is 256 KiB
+      of block text.
       - Deviation: `reset.rs` got `reset_clipboard_write_and_records` extracted (two statements
         moved, no behaviour change) to stay under `too_many_lines`. Resumed deferred output is
         not counted twice, because its bytes were counted when read.

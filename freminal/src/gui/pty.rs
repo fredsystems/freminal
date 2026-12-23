@@ -7147,10 +7147,11 @@ mod tests {
     }
 
     #[test]
-    fn a_table_with_nothing_live_never_keeps_the_idle_arm_armed() {
+    fn the_idle_arm_disarms_after_a_sweep() {
         let (mut emu, mut arming, _write_rx) = settled_emulator();
-        // Draw blocks over each other until the table has refused, then clear
-        // the screen so nothing live is left, and sweep once.
+        // Draw enough blocks that the table has refused some, clear the
+        // screen so nothing live is left, and sweep once: the arm must not
+        // stay armed on the leftover counters.
         emu.handle_incoming_data(&block_texts(0, 70));
         emu.handle_incoming_data(b"\x1b[2J\x1b[H");
         let _ = emu
