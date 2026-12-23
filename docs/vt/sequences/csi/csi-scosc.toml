@@ -3,23 +3,27 @@ mnemonic = "SCOSC"
 name = "Save Cursor Position"
 syntax = "CSI s"
 status = "done"
-summary = "Saves the cursor position, ambiguous with DECSLRM and disambiguated by parameter count."
+summary = "Saves the cursor position while left and right margin mode is reset; with it set the same sequence is DECSLRM."
 description = '''
 Shares the DECSC slot used by `ESC 7`: one per screen, saving the
 pending-wrap flag, the SGR rendition, DECOM and the character-set state as
-well as the position. A bare `CSI s` with no parameters is SCOSC; `CSI s`
-with one or two parameters is DECSLRM (see `csi-decslrm.toml`).
+well as the position. With DECLRMM (`?69`) reset a bare `CSI s` is SCOSC and `CSI s` with
+parameters does nothing; with DECLRMM set every `CSI s`, a bare one included, is DECSLRM and
+saves nothing (see `csi-decslrm.toml`).
 '''
 example = 'printf "\e[s"'
 internal_notes = '''
-COVERAGE: "Implemented (ambiguous with DECSLRM; disambiguated by param
-count). Shares the DECSC slot: one per screen, and it saves the
+COVERAGE: "Implemented (ambiguous with DECSLRM; decided by DECLRMM, as in
+xterm `CASE_ANSI_SC`). Shares the DECSC slot: one per screen, and it saves the
 pending-wrap flag, the SGR rendition, DECOM and the character-set state as
 well as the position (Task 131.C1, 147.6, 147.20); see `ESC 7`".
 Confirmed in `csi_dispatch.rs`: `b's' if params.is_empty()` pushes
-`SaveCursor`; `b's'` with any params routes to the DECSLRM handler, whose
-own empty-params branch is a defensive fallback kept unreachable by this
-dispatch guard.
+`SaveCursorOrSetLeftAndRightMargins`, which the handler turns into a save cursor
+(DECLRMM reset) or DECSLRM with defaults (DECLRMM set); `b's'` with any params
+routes to the DECSLRM handler, whose own empty-params branch is a defensive
+fallback kept unreachable by this dispatch guard. xterm saves only when
+`only_default()` (no parameters, or a single defaulted one), so `CSI 0 s` and
+`CSI 3 s` with DECLRMM reset do nothing.
 
 Saves the pending-wrap state as DECSC does.
 '''

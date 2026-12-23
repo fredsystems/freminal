@@ -17,11 +17,14 @@ reverse index only moves it up; nothing scrolls. Text printed with the cursor ri
 right margin runs to the screen edge, then wraps to the left margin, as in xterm. A pending wrap
 waits on the right margin column itself, so the column just after the margin is right of it. A
 resize revalidates the margins: full-width margins follow the new width, margins that no longer
-fit reset to full width, and a still-valid pair is kept. The plain `CSI s` form is ambiguous with
-SCOSC (Save Cursor Position) and is disambiguated by parameter count and by whether DECLRMM is
-enabled; see `csi-scosc.toml`.
+fit reset to full width, and a still-valid pair is kept. With DECLRMM set every `CSI s`, a bare one
+included, is DECSLRM; with it reset a bare `CSI s` is SCOSC (Save Cursor Position) and one with
+parameters does nothing; see `csi-scosc.toml`.
 
-Setting the margins homes the cursor, which clears a pending wrap.
+A missing, zero or too-large left parameter is column 1 and a missing, zero or too-large right
+parameter is the last column. The margins are set, and the cursor homed, only when the right
+margin is then right of the left one; otherwise nothing changes and the cursor stays. Setting the
+margins homes the cursor, which clears a pending wrap.
 '''
 example = 'printf "\e[?69h\e[5;75s"'
 internal_notes = '''
@@ -38,7 +41,12 @@ margins `xtermIndex`/`RevIndex` (cursor.c) are `CursorDown`/`CursorUp`; `handle_
 margin follows xterm's `dotext`/`WrapLine` (the margin is ineffective until the text wraps
 back within it), for ordinary text and text sizing blocks alike (Task 104.C25).
 
-xterm `CASE_DECSLRM` homes with `CursorSet`, which calls `ResetWrap`.
+xterm `CASE_ANSI_SC` (`charproc.c`) is DECSLRM when `IsLeftRightMode`: left is `one_if_default(0)`,
+right is the width when missing, `DEFAULT`, 0 or past the width, and only `right > left` calls
+`set_lr_margins` and `CursorSet(0, 0)` (which calls `ResetWrap`). The parser emits
+`TerminalOutput::SaveCursorOrSetLeftAndRightMargins` for a bare `CSI s`, because it cannot see
+DECLRMM, and the handler decides; `CSI Pl ; Pr s` is `SetLeftAndRightMargins`, which the handler
+ignores while DECLRMM is reset. `Buffer::set_left_right_margins` applies the rule above.
 '''
 
 [[reference]]

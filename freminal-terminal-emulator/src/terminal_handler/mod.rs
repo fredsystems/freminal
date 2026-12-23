@@ -2045,6 +2045,14 @@ impl TerminalHandler {
             } => {
                 self.handle_set_left_right_margins(*left_margin, *right_margin);
             }
+            TerminalOutput::SaveCursorOrSetLeftAndRightMargins => {
+                if self.buffer.is_declrmm_enabled() == Declrmm::Enabled {
+                    // DECSLRM with both parameters defaulted.
+                    self.handle_set_left_right_margins(1, usize::MAX);
+                } else {
+                    self.handle_save_cursor();
+                }
+            }
 
             // === Bell, Tab Stops, and Miscellaneous ===
             TerminalOutput::Bell => {

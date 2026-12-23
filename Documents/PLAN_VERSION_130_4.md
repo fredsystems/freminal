@@ -6250,12 +6250,27 @@ nothing about line size under DECLRMM.
   available only when DECLRMM is disabled (SCOSC)"; "CSI Pl ; Pr s — Set left and right margins
   (DECSLRM) ... available only when DECLRMM is enabled"). With DECLRMM set, `CSI s` with any
   parameters, including none, is DECSLRM: left defaults to 1; right defaults to the screen width
-  when missing, 0 or past the width; the margins are set only if right > left. With DECLRMM
-  reset, `CSI s` is a save cursor whatever its parameters. `ESC 7` (DECSC) is unaffected.
+  when missing, 0 or past the width; only if right > left are the margins set and the cursor
+  homed (`CursorSet(0, 0, flags)`), otherwise nothing happens. With DECLRMM reset, only a bare
+  `CSI s` saves the cursor (`only_default()`); with parameters it does nothing, which is what
+  freminal already does. `ESC 7` (DECSC) is unaffected. (Corrected 2026-12-23: the first
+  wording said "a save cursor whatever its parameters", a misreading of `CASE_ANSI_SC`'s else
+  branch, which the implementer caught.)
 - **Tests, each failing first:** a bare `CSI s` with DECLRMM set resets the margins to full
-  width and homes the cursor, as DECSLRM with defaults does in freminal today, and saves nothing
-  (a following `CSI u` does not move the cursor there); `CSI 3;6 s` with DECLRMM reset saves the
-  cursor (a following `CSI u` restores it).
+  width and homes the cursor, and saves nothing; an invalid DECSLRM (right <= left after
+  defaulting) under DECLRMM changes nothing and does not home, if freminal homes today. Guard:
+  `CSI 3;6 s` with DECLRMM reset saves nothing.
+- **Done (2026-12-23).** A bare `CSI s` emits the new `TerminalOutput::SaveCursorOrSetLeftAndRightMargins`.
+  The handler runs DECSLRM with both parameters defaulted under DECLRMM, and SCOSC otherwise.
+  `Buffer::set_left_right_margins` follows `CASE_ANSI_SC`: left 0 is 1; right 0 or past the width is
+  the width; margins are set and the cursor homed only if right > left. Before, an invalid pair
+  reset the margins and homed, and a right past the width counted as invalid. Tests: 6 in
+  `tests/csi_s_left_right_margin_mode.rs`, 2 new buffer tests, plus existing tests updated to the
+  xterm rule: the parser test for bare `s`, the `csi_dispatch_matrix` route, and three buffer
+  margin tests, all renamed for the new behaviour. Fail-first: the bare form under DECLRMM, and
+  invalid margins changing nothing. Guards: parameters with DECLRMM reset, and parameters under
+  DECLRMM. Entries `csi-decslrm` and `csi-scosc`; seed `csi_s_with_and_without_declrmm`; fragment
+  `csi-s-follows-left-right-margin-mode.toml`. 220.C8 fixed.
 
 #### 220.4 — Reviews and gates
 
@@ -6344,14 +6359,14 @@ Carried in: 194.C7 (220.1).
   - **Surface:** 220.5: the planned bare `CSI s` test passed with the fix reverted.
     `csi_dispatch.rs` always emits a save cursor for a bare `CSI s` and DECSLRM for one with
     parameters, and the handler drops DECSLRM while DECLRMM is reset. xterm's `CASE_ANSI_SC`
-    decides by the mode. The `dec-mode-69` entry already claims xterm's behaviour. Predates the
+    decides the bare form by the mode. The `dec-mode-69` entry already claims xterm's behaviour. Predates the
     task.
   - **Impact:** with DECLRMM set, a bare `CSI s` saves the cursor instead of resetting the
-    margins; with it reset, `CSI Pl;Pr s` is ignored instead of saving the cursor.
+    margins. (With it reset, `CSI Pl;Pr s` is ignored, as in xterm.)
   - **Scope of fix:** the `s` arm of the CSI dispatch and its handler; reference entries.
   - **Approach:** 220.6.
   - **Verification:** the 220.6 tests.
-  - **Status:** scheduled to 220.6.
+  - **Status:** fixed in 220.6.
 
 ---
 

@@ -6190,22 +6190,22 @@ mod declrmm_tests {
     }
 
     #[test]
-    fn set_margins_invalid_left_ge_right_resets() {
+    fn set_margins_invalid_left_ge_right_changes_nothing() {
         let mut buf = Buffer::new(10, 5);
         buf.set_declrmm(Declrmm::Enabled);
         buf.set_left_right_margins(4, 8); // 0-based: 3..7
         assert_eq!(buf.left_right_margins(), (3, 7));
-        buf.set_left_right_margins(5, 5); // left == right → invalid
-        assert_eq!(buf.left_right_margins(), (0, 9));
+        buf.set_left_right_margins(5, 5); // left == right → ignored, as xterm does
+        assert_eq!(buf.left_right_margins(), (3, 7));
     }
 
     #[test]
-    fn set_margins_right_beyond_width_resets() {
+    fn set_margins_right_beyond_width_is_the_width() {
         let mut buf = Buffer::new(10, 5);
         buf.set_declrmm(Declrmm::Enabled);
         buf.set_left_right_margins(4, 8); // 0-based: 3..7
         assert_eq!(buf.left_right_margins(), (3, 7));
-        buf.set_left_right_margins(1, 11); // right >= width → invalid
+        buf.set_left_right_margins(1, 11); // right past the width → the width
         assert_eq!(buf.left_right_margins(), (0, 9));
     }
 
@@ -8979,21 +8979,38 @@ mod column_scroll_and_misc_tests {
     }
 
     #[test]
-    fn set_left_right_margins_invalid_resets() {
+    fn set_left_right_margins_invalid_changes_nothing_and_does_not_home() {
         let mut buf = Buffer::new(10, 5);
         buf.set_declrmm(Declrmm::Enabled);
         buf.set_left_right_margins(3, 7);
+        buf.cursor.pos.x = 4;
 
-        // left >= right
+        // right <= left (xterm: nothing happens)
         buf.set_left_right_margins(5, 5);
-        assert_eq!(buf.scroll_region_left, 0);
-        assert_eq!(buf.scroll_region_right, 9);
+        buf.set_left_right_margins(7, 3);
+        assert_eq!(buf.left_right_margins(), (2, 6));
+        assert_eq!(buf.cursor.pos.x, 4);
+    }
 
-        // right >= width
+    #[test]
+    fn set_left_right_margins_clamps_a_right_past_the_width_and_keeps_the_left() {
+        let mut buf = Buffer::new(10, 5);
+        buf.set_declrmm(Declrmm::Enabled);
+        buf.set_left_right_margins(3, 20);
+        assert_eq!(buf.left_right_margins(), (2, 9));
+        buf.set_left_right_margins(4, usize::MAX);
+        assert_eq!(buf.left_right_margins(), (3, 9));
+        buf.set_left_right_margins(2, 0);
+        assert_eq!(buf.left_right_margins(), (1, 9));
+    }
+
+    #[test]
+    fn set_left_right_margins_homes_the_cursor_only_when_it_sets_them() {
+        let mut buf = Buffer::new(10, 5);
+        buf.set_declrmm(Declrmm::Enabled);
+        buf.cursor.pos.x = 4;
         buf.set_left_right_margins(3, 7);
-        buf.set_left_right_margins(1, 20);
-        assert_eq!(buf.scroll_region_left, 0);
-        assert_eq!(buf.scroll_region_right, 9);
+        assert_eq!(buf.cursor.pos.x, 0);
     }
 
     // ── visible_rows empty ──
