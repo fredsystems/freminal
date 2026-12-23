@@ -9,6 +9,9 @@ Without a reverse-wrap mode the cursor stops at the left margin and stays on
 its row. With `?45` or `?1045` set (each also needs DECAWM on) it wraps to
 the row above at the left margin instead of stopping. The margins are the
 DECLRMM margins when set, or the full screen width otherwise.
+
+Clears a pending wrap: the next printed character is written where the cursor is, with no wrap
+first.
 '''
 example = 'printf "\e[5D"'
 internal_notes = '''
@@ -26,6 +29,8 @@ looks like an off-by-one); freminal keeps `n - 1` deliberately; the `?45` and
 `?1045` entries say which rows qualify and where the cursor lands. The count
 is closed-form, with no per-step loop, so a huge `Ps` costs no more than a
 small one.
+
+xterm `CursorBack` (`cursor.c`) calls `ResetWrap`; a count of zero only clears the wrap.
 '''
 
 [[reference]]

@@ -168,11 +168,17 @@ fn soft_reset_buffer(buffer: &mut Buffer, saved_decsc: &mut ScreenScoped<Option<
     buffer.set_wrap(Decawm::AutoWrap);
 
     let live_pos = buffer.cursor_screen_pos();
+    // xterm's soft reset (`ReallyReset`) leaves the live cursor and its wrap
+    // flag alone, so a pending wrap survives it.
+    let live_wrap = buffer.wrap_state();
 
     // DECOM -> Absolute (off).  `Buffer::set_decom` homes the cursor; that
     // homed position is captured into the *saved* cursor (DECSC state) via
     // `save_cursor()` -- Table 5-9 wants DECSC at home position after DECSTR,
-    // and the saved cursor's attributes are already default.
+    // and the saved cursor's attributes are already default. The homing
+    // settled the wrap, so the saved slot is the home position with no pending
+    // wrap. xterm copies the live flag into that slot instead; kitty, like
+    // this, leaves the slot settled, so a restore then print does not wrap.
     buffer.set_decom(Decom::NormalCursor);
     buffer.save_cursor();
     *saved_decsc.get_mut(buffer.kind()) = Some(SavedDecscState {
@@ -189,6 +195,7 @@ fn soft_reset_buffer(buffer: &mut Buffer, saved_decsc: &mut ScreenScoped<Option<
     buffer.set_declrmm(Declrmm::Disabled);
 
     buffer.set_cursor_pos(Some(live_pos.x), Some(live_pos.y));
+    buffer.set_wrap_state(live_wrap);
 
     // SGR -> normal rendition, for subsequently-written characters.
     buffer.set_format(FormatTag::default());

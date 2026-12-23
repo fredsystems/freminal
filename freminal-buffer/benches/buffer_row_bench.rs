@@ -32,6 +32,7 @@ use freminal_common::buffer_states::{
 };
 use freminal_common::colors::TerminalColor;
 
+use std::sync::Once;
 use std::time::Duration;
 
 // ---------------------------------------------------------------
@@ -848,6 +849,24 @@ fn bench_cursor_ops(c: &mut Criterion) {
     group.finish();
 }
 
+/// Put the allocator into the state a long-running process converges to.
+///
+/// glibc returns the top of the heap to the OS whenever the free chunk there
+/// exceeds a trim threshold, and it raises that threshold dynamically to
+/// match the largest mmapped block the process has freed (capped at 32 MiB,
+/// with the trim threshold set to twice that). A benchmark that builds and
+/// drops about 25 MB of rows per iteration is therefore either trimmed and
+/// re-faulted every iteration or not, depending on what ran earlier in the
+/// process. Freeing one large block just under the cap, once, makes the
+/// outcome deterministic. On other allocators this is a harmless allocation.
+fn settle_heap_trim_threshold() {
+    static SETTLE: Once = Once::new();
+    SETTLE.call_once(|| {
+        let block = Vec::<u8>::with_capacity(31 << 20);
+        drop(std::hint::black_box(block));
+    });
+}
+
 // ---------------------------------------------------------------
 // Benchmark: LF until scrollback limit — stress handle_lf + limit enforcement
 // ---------------------------------------------------------------
@@ -861,7 +880,13 @@ fn bench_lf_heavy(c: &mut Criterion) {
     // unchanged so historical baselines stay comparable. Eviction at the real
     // default capacity is covered by `bench_lf_eviction_at_capacity` and
     // `bench_lf_eviction_scaling`.
+    //
+    // The allocator is settled first, so the freed rows are not trimmed back
+    // to the OS between iterations: the ID measures the line-feed and growth
+    // cost, not page faults.
     const LF_COUNT: usize = 4_100;
+
+    settle_heap_trim_threshold();
 
     let letters = lowercase_tchars();
 
@@ -1221,6 +1246,8 @@ fn bench_lf_heavy_bce(c: &mut Criterion) {
     // with `bench_lf_heavy`, 4 100 LFs stay below the default 10 000-row
     // scrollback limit, so no eviction occurs (see the note there).
     const LF_COUNT: usize = 4_100;
+
+    settle_heap_trim_threshold();
 
     let bce_tag = FormatTag {
         colors: StateColors::default().with_background_color(TerminalColor::Blue),

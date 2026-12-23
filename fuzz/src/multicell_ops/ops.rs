@@ -13,7 +13,10 @@
 
 use freminal_buffer::row::LineWidth;
 use freminal_common::buffer_states::{
-    modes::{decawm::Decawm, declrmm::Declrmm, irm::Irm},
+    modes::{
+        decawm::Decawm, declrmm::Declrmm, decom::Decom, irm::Irm,
+        reverse_wrap_around::ReverseWrapAround, xt_rev_wrap2::XtRevWrap2,
+    },
     text_sizing::{
         ExplicitWidth, FractionalScale, HorizontalAlign, TextScale, TextSizing, VerticalAlign,
     },
@@ -185,6 +188,26 @@ pub enum Op {
     CompactIdle(usize),
     /// RIS.
     FullReset,
+    /// HT.
+    TabForwardOne,
+    /// CHT, with a count.
+    TabForward(usize),
+    /// CBT, with a count.
+    TabBackward(usize),
+    /// HTS: a tab stop at the cursor column.
+    TabSet,
+    /// TBC 0: clear the tab stop at the cursor column.
+    TabClear,
+    /// TBC 3: clear every tab stop.
+    TabClearAll,
+    /// CUB, and BS as a count of one, under the reverse-wrap modes set so far.
+    CursorBack(usize),
+    /// `?45`.
+    ReverseWrap(ReverseWrapAround),
+    /// `?1045`.
+    ExtendedReverseWrap(XtRevWrap2),
+    /// DECOM.
+    OriginMode(Decom),
 }
 
 /// A decoded input.
@@ -196,8 +219,33 @@ pub struct Input {
     pub ops: Vec<Op>,
 }
 
-/// The number of operation tags; a tag byte is reduced modulo this.
-const OP_FAMILIES: u8 = 31;
+/// The number of operation tags.
+const OP_FAMILIES: u8 = 41;
+
+/// The tags the first generation of operations has. A tag byte below
+/// [`NEW_OPS_START`] is reduced modulo this, as it always was.
+const FIRST_OP_FAMILIES: u8 = 31;
+
+/// The first tag byte that selects one of the operations added after the
+/// first [`FIRST_OP_FAMILIES`]: the last `OP_FAMILIES - FIRST_OP_FAMILIES`
+/// byte values, one each, in tag order.
+///
+/// Growing the modulus would change what every tag byte at or above the old
+/// count decodes to, and with it the meaning of every saved input. A reserved
+/// block at the top of the byte range leaves every other byte alone. A later
+/// generation of operations takes the block below this one and moves nothing
+/// that is already there; `decoded_corpus.golden` pins what the committed
+/// inputs decode to.
+const NEW_OPS_START: u8 = u8::MAX - (OP_FAMILIES - FIRST_OP_FAMILIES) + 1;
+
+/// The operation tag a tag byte selects.
+const fn tag_of(byte: u8) -> u8 {
+    if byte >= NEW_OPS_START {
+        FIRST_OP_FAMILIES + (byte - NEW_OPS_START)
+    } else {
+        byte % FIRST_OP_FAMILIES
+    }
+}
 
 struct Reader<'a> {
     rest: &'a [u8],
@@ -266,7 +314,7 @@ fn pick<T: Copy, const N: usize>(table: &[T; N], byte: u8) -> T {
 }
 
 fn decode_op(reader: &mut Reader<'_>, rows: usize) -> Op {
-    let tag = reader.byte() % OP_FAMILIES;
+    let tag = tag_of(reader.byte());
     match tag {
         0 => {
             let sizing = reader.sizing();
@@ -357,7 +405,7 @@ fn decode_op(reader: &mut Reader<'_>, rows: usize) -> Op {
             },
             text: reader.text(),
         },
-        _ => Op::Block {
+        30 => Op::Block {
             // An explicit width, one row tall.
             sizing: TextSizing {
                 width: ExplicitWidth::clamped(u32::from(reader.byte() % 7) + 1),
@@ -365,6 +413,36 @@ fn decode_op(reader: &mut Reader<'_>, rows: usize) -> Op {
             },
             text: reader.text(),
         },
+        _ => decode_cursor_mode_op(tag, reader),
+    }
+}
+
+/// Tags 31 and up: tabs and tab stops, cursor back, and the modes that steer
+/// them. Split from [`decode_op`] only to keep each function short.
+fn decode_cursor_mode_op(tag: u8, reader: &mut Reader<'_>) -> Op {
+    match tag {
+        31 => Op::TabForwardOne,
+        32 => Op::TabForward(reader.count()),
+        33 => Op::TabBackward(reader.count()),
+        34 => Op::TabSet,
+        35 => Op::TabClear,
+        36 => Op::TabClearAll,
+        37 => Op::CursorBack(reader.count()),
+        38 => Op::ReverseWrap(if reader.byte() & 1 == 1 {
+            ReverseWrapAround::WrapAround
+        } else {
+            ReverseWrapAround::DontWrap
+        }),
+        39 => Op::ExtendedReverseWrap(if reader.byte() & 1 == 1 {
+            XtRevWrap2::Enabled
+        } else {
+            XtRevWrap2::Disabled
+        }),
+        _ => Op::OriginMode(if reader.byte() & 1 == 1 {
+            Decom::OriginMode
+        } else {
+            Decom::NormalCursor
+        }),
     }
 }
 
@@ -445,7 +523,12 @@ mod tests {
     fn every_operation_tag_decodes_to_a_distinct_family() {
         let mut families = std::collections::BTreeSet::new();
         for tag in 0..OP_FAMILIES {
-            let input = decode_input(&[0, 0, 0, 0, tag]);
+            let byte = if tag < FIRST_OP_FAMILIES {
+                tag
+            } else {
+                NEW_OPS_START + (tag - FIRST_OP_FAMILIES)
+            };
+            let input = decode_input(&[0, 0, 0, 0, byte]);
             let [op] = input.ops.as_slice() else {
                 panic!("tag {tag} gave {:?}", input.ops);
             };
@@ -453,7 +536,7 @@ mod tests {
             families.insert(name.split([' ', '(', '{']).next().unwrap_or("").to_owned());
         }
         // `Block` is three tags (a general sizing, a tall one and an explicit
-        // width), so the 31 tags make 29 families.
+        // width), so the 41 tags make 39 families.
         assert_eq!(families.len(), usize::from(OP_FAMILIES) - 2);
     }
 }

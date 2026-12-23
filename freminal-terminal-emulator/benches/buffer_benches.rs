@@ -566,8 +566,10 @@ fn bench_parse_osc_heavy(c: &mut Criterion) {
 const OSC_BULK_1MIB: usize = 1024 * 1024;
 /// Number of OSC 5113 data packets in the `osc5113_packets` stream.
 const OSC_BULK_PACKETS: usize = 64;
-/// Base64 bytes per OSC 5113 data packet.
-const OSC_BULK_PACKET_BODY: usize = 5464;
+/// Base64 bytes per OSC 5113 data packet: unpadded base64 of exactly
+/// `MAX_FT_DATA_BYTES` (4096) decoded bytes, so each packet is a valid,
+/// full-size data chunk rather than one the decoder rejects as over the cap.
+const OSC_BULK_PACKET_BODY: usize = 5462;
 /// Number of OSC 2 titles in the `osc2_utf8_titles` stream.
 const OSC_BULK_TITLES: usize = 2000;
 /// Exact byte length of each OSC 2 title body.

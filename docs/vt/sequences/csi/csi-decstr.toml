@@ -11,6 +11,10 @@ not move the live cursor. It resets the palette changed by OSC 4, but keeps the
 default, selection and cursor colors set by OSC 10 to 19 and OSC 21, and keeps
 the color stack. `CSI ! p` takes no parameters; a
 parameter string alongside the `!` intermediate is rejected as invalid.
+
+A pending wrap on the live cursor survives it: the next printed character still wraps first. The
+cursor position saved for DECRC is the home position with no pending wrap, so a restore followed
+by printing writes at the top left corner without wrapping.
 """
 internal_notes = """
 Resets DECTCEM, IRM, DECOM (without moving the live cursor), DECAWM,
@@ -34,6 +38,11 @@ freminal-terminal-emulator/src/ansi_components/csi_commands/decstr.rs
 (`ansi_parser_inner_csi_finished_decstr`, routed at none/`!`/`p` in the CSI
 dispatch table) and `TerminalHandler::soft_reset` /
 terminal_handler/reset.rs. Issue #507.
+
+xterm `ReallyReset` (`charproc.c`, soft branch) keeps the live cursor and flag, then `CursorSave`
+and `sc.row = sc.col = 0`, so the saved slot would carry the live flag. freminal saves the home
+position as settled instead, as kitty does: a pending wrap at the home column is an artefact of
+that ordering, and DEC STD 070 resets the saved cursor to home with no mention of the flag.
 """
 
 [[reference]]

@@ -90,14 +90,16 @@ re-decomposed at activation.
 | 187 | Graphics `t=s` Non-Blocking Open            | v0.13.3   | S     | Complete    | 135, 148                           |
 | 188 | Kitty 0.51 Terminal Controls                | v0.13.3   | S     | Complete    | 76, 21                             |
 | 204 | Chunked Graphics Frame Hold                 | v0.13.3   | M     | Complete    | 136, 187                           |
+| 180 | Tab Groups and Tab Bar Revamp               | v0.13.4   | L     | Stub        | 97                                 |
+| 181 | Shell Prompt After Reset Terminal           | v0.13.4   | S     | Complete    | 170                                |
 | 189 | Kitty Keyboard: Lock-State Bits             | v0.13.4   | S     | Stub        | 137; winit lock state              |
 | 190 | Kitty 1.0 Input Protocols                   | v0.13.4   | L     | Tentative   | kitty 1.0; 128–130, 141            |
 | 191 | Kitty 1.0 Text and Rendering                | v0.13.4   | XL    | Tentative   | kitty 1.0; 104                     |
 | 192 | Kitty 1.0 Small Additions                   | v0.13.4   | M     | Tentative   | kitty 1.0; 105, 135                |
 | 193 | Cluster and Block-Text Table Reclamation    | v0.13.4   | L     | Stub        | 104                                |
-| 194 | Pending-Wrap Cursor State                   | v0.13.4   | M     | Stub        | 104                                |
+| 194 | Pending-Wrap Cursor State                   | v0.13.4   | M     | Complete    | 104                                |
 | 195 | v0.13.3 Fuzz Coverage                       | v0.13.3   | L     | Complete    | 102, 104, 146                      |
-| 196 | OSC Parser Bulk Terminator Scan             | v0.13.4   | M     | In progress | 102                                |
+| 196 | OSC Parser Bulk Terminator Scan             | v0.13.4   | M     | Complete    | 102                                |
 | 197 | Pane Close Submits Typed Input              | v0.13.3   | S     | Complete    | None                               |
 | 198 | Abandoned Deps & Vendored-Crate Hygiene     | v0.13.3   | M     | Complete    | None                               |
 | 205 | Text Sizing Review Follow-Ups               | v0.13.3   | S     | Complete    | 104                                |
@@ -106,20 +108,22 @@ re-decomposed at activation.
 | 200 | SGR Decoration Completion                   | v0.13.4   | L     | Stub        | 104, 140                           |
 | 201 | Program-Status Attention                    | v0.13.4   | M     | Stub        | 76, 186                            |
 | 202 | Kitty File Transmission Consent             | v0.13.4   | M     | Stub        | 133, 146, 148, 187                 |
-| 203 | Triple-Click Line Selection on Wide Words   | v0.13.4   | S     | Stub        | 104                                |
+| 203 | Triple-Click Line Selection on Wide Words   | v0.13.4   | S     | Complete    | 104                                |
 | 207 | Wide-Glyph Integrity Across Buffer Ops      | v0.13.4   | L     | Complete    | 104, 195                           |
 | 208 | Nix Binary Cache (Cachix)                   | v0.13.4   | S     | Stub        | None                               |
 | 209 | Website Config Reference (freminal side)    | v0.13.4   | M     | Stub        | 19                                 |
 | 210 | FREC Compression                            | v0.13.4   | M     | Stub        | 59                                 |
 | 211 | Click to Move the Cursor at a Prompt        | v0.13.4   | M     | Stub        | 145                                |
 | 212 | macOS Option-as-Alt Check (137.C17)         | v0.13.4   | S     | Stub        | 137, 152; maintainer macOS run     |
-| 213 | DECLRMM Full-Width Region Scroll            | v0.13.4   | M     | In progress | 117, 177; Lane A after 207         |
+| 213 | DECLRMM Full-Width Region Scroll            | v0.13.4   | M     | Complete    | 117, 177; Lane A after 207         |
 | 214 | OS Dark-Mode Preference as an Enum          | v0.13.4   | S     | Stub        | 52, 183                            |
 | 215 | Keep a Scrolled-Back View Through Output    | v0.13.4   | M     | Stub        | 159, 177; R215.1 ruled             |
 | 216 | Website: Hide a Stale Nightly               | v0.13.4   | S     | Complete    | 19; Lane F, after 208–210          |
 | 217 | Nightly Fuzz Keeps Crash Details            | v0.13.4   | S     | Stub        | 165, 195; Lane F, first            |
 | 218 | Shell Tests Isolated From the Host's /etc   | v0.13.4   | S     | Complete    | 145; Lane F, after 217             |
 | 219 | Bash Reads the System Startup Files         | v0.13.4   | M     | Stub        | 218; Lane E, after 181             |
+| 220 | Line-Size Controls With L/R Margins         | v0.13.4   | M     | Stub        | 194; Lane A after 193              |
+| 221 | Triple-Click Selects the Logical Line       | v0.13.4   | M     | Stub        | 203; Lane D, after 203             |
 | 225 | Transparent Background Colours              | v0.13.4   | M     | Stub        | 144; Lane C, after 144             |
 
 **Numbering.** Task numbers here are **allocation order, not execution order**, following the

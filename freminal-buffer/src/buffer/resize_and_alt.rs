@@ -25,7 +25,7 @@ use super::command_block_log::CommandBlockLog;
 use super::cursor::SavedCursorPin;
 use super::multicell::{PlacedBlockCell, ScreenLimit, erase_unsound_blocks, placed_block_cells};
 use super::reflow_remap::{OldRowMeta, ReflowRemap};
-use super::{Buffer, ParkedScreen, RowStore};
+use super::{Buffer, ParkedScreen, RowStore, WrapState};
 use crate::image_store::ImageStore;
 use crate::placement_store::PlacementStore;
 
@@ -223,6 +223,8 @@ impl Buffer {
             self.clip_rows_to_width(new_width);
         }
 
+        self.move_cursor_past_pending_wrap();
+
         // Always clamp cursor after size change
         self.clamp_cursor_after_resize();
 
@@ -314,6 +316,10 @@ impl Buffer {
         for (row, entry) in rows.iter_mut().zip(cache.iter_mut()) {
             row.set_max_width(new_width);
             row.truncate_cells_to_width(new_width);
+            // A wrap recorded at a column the screen no longer has is stale.
+            if row.wrap_column().is_some_and(|col| col >= new_width) {
+                row.clear_wrap_column();
+            }
             row.dirty = true;
             *entry = None;
         }
@@ -414,6 +420,9 @@ impl Buffer {
             width: old_width,
             height: old_height,
             cursor: parked.reflow_anchor,
+            // The anchor only places the reflow; it carries no wrap of its
+            // own, so it stands for the cell it is on.
+            wrap_state: WrapState::Settled,
             current_tag: FormatTag::default(),
             // The caller's configured limit, not the compiled-in default: this
             // buffer's `enforce_scrollback_limit` evicts whatever exceeds it,
@@ -535,7 +544,9 @@ impl Buffer {
         self.ensure_decompressed(0..self.rows.len());
 
         let old_cursor_y = self.cursor.pos.y;
-        let old_cursor_x = self.cursor.pos.x;
+        // A cursor holding a pending wrap goes to the column after the last
+        // cell it wrote, wherever the reflow puts that.
+        let old_cursor_x = self.next_write_column();
         let old_base = self.rows.base();
 
         // Take ownership of the old rows
@@ -712,6 +723,10 @@ impl Buffer {
                         };
 
                         new_rows.push(new_row(origin, join, cur_cells));
+                        // The line wrapped here at the new width.
+                        if let Some(wrapped) = new_rows.last_mut() {
+                            wrapped.set_wrap_column(new_width.saturating_sub(1));
+                        }
 
                         cur_cells = Vec::new();
                         col = 0;
@@ -748,6 +763,10 @@ impl Buffer {
                         };
 
                         new_rows.push(new_row(origin, join, cur_cells));
+                        // The line wrapped here at the new width.
+                        if let Some(wrapped) = new_rows.last_mut() {
+                            wrapped.set_wrap_column(new_width.saturating_sub(1));
+                        }
 
                         cur_cells = Vec::new();
                         col = 0;
@@ -862,6 +881,8 @@ impl Buffer {
         } else if self.cursor.pos.x >= self.width {
             self.cursor.pos.x = self.width.saturating_sub(1);
         }
+        // The cursor is on the column after the last cell it wrote, settled.
+        self.settle_wrap();
 
         // 5) Translate every stored row number. Reflow changed the row boundaries, so command blocks and
         //    prompt rows would otherwise point at the wrong rows (or, now that
@@ -1294,13 +1315,21 @@ impl Buffer {
         }
     }
 
+    /// For a resize that does not reflow (the alternate screen, or a change of
+    /// height only): a cursor holding a pending wrap goes to the column after
+    /// the last cell it wrote, as the reflow does. The clamp that follows keeps
+    /// it on the screen and settles the wrap. A reflow has already settled the
+    /// wrap, so for it this does nothing.
+    const fn move_cursor_past_pending_wrap(&mut self) {
+        self.cursor.pos.x = self.next_write_column();
+    }
+
     pub(in crate::buffer) const fn clamp_cursor_after_resize(&mut self) {
         // Clamp Y
         if self.cursor.pos.y >= self.rows.len() {
             self.cursor.pos.y = self.rows.len().saturating_sub(1);
         }
 
-        // Clamp X
         if self.cursor.pos.x >= self.width {
             self.cursor.pos.x = self.width.saturating_sub(1);
         }
@@ -1309,6 +1338,12 @@ impl Buffer {
             self.cursor.pos.x = 0;
             self.cursor.pos.y = 0;
         }
+
+        // A resize always settles a wrap the cursor held: the cursor is on the
+        // reflowed column after the last cell it wrote, clamped to the last
+        // column, so a line the reflow left full is overwritten from its last
+        // column rather than wrapped.
+        self.settle_wrap();
     }
 
     /// Enforce the scrollback row limit, adjusting the caller's `scroll_offset` if
@@ -1544,6 +1579,12 @@ impl Buffer {
             return;
         }
 
+        // An entry that clears does so through xterm's `ClearScreen`, which
+        // resets the wrap flag; one that keeps the contents leaves it.
+        if contents == AlternateContents::Clear {
+            self.settle_wrap();
+        }
+
         let screen_y = self.cursor_screen_pos().y;
 
         let parked = self.parked_alternate.take();
@@ -1668,6 +1709,8 @@ impl Buffer {
             return;
         }
 
+        // xterm's `ClearScreen` resets the wrap flag.
+        self.settle_wrap();
         let blank_tag = self.erase_tag();
         self.rows = Self::blank_alternate_store(
             self.rows.next_number(),

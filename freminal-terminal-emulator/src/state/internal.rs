@@ -701,7 +701,7 @@ impl TerminalState {
     fn parse_and_process(&mut self, bytes: &[u8]) {
         let mut rest = bytes;
         loop {
-            if !self.deferred.is_empty() || self.handler.file_transfer_hold() == InputHold::Held {
+            if self.defers_new_input() {
                 self.deferred.push_raw(rest);
                 return;
             }
@@ -771,6 +771,18 @@ impl TerminalState {
         let progress = self.handler.pump_paced_replies(trigger);
         self.resume_deferred_outputs();
         progress
+    }
+
+    /// Whether bytes fed now are kept unparsed instead of acted on: output is
+    /// already waiting behind a partly applied file-transfer packet, or the
+    /// packet is still held.
+    ///
+    /// The one answer both [`Self::parse_and_process`] and callers that must
+    /// know whether a byte sequence takes effect at once (a reset that is
+    /// bracketed by a capture and a restore) read.
+    #[must_use]
+    pub(crate) fn defers_new_input(&self) -> bool {
+        !self.deferred.is_empty() || self.handler.file_transfer_hold() == InputHold::Held
     }
 
     /// Whether output is waiting for a file-transfer packet to be applied.

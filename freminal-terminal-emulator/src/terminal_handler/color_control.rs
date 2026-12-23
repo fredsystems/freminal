@@ -157,9 +157,9 @@ impl TerminalHandler {
     ///
     /// The cursor is drawn at the snapshot cursor position. A wide glyph's text
     /// belongs to its head cell, so a cursor on a continuation cell reads the
-    /// head. A position with no stored cell (a sparse row, or the pending-wrap
-    /// position just past the last column) reads as the default colours, which
-    /// is what the renderer shows there.
+    /// head. In the pending-wrap state the cursor stays on the last column, so
+    /// it reads that cell. A position with no stored cell (a sparse row) reads
+    /// as the default colours, which is what the renderer shows there.
     fn cursor_cell_colors(&self) -> StateColors {
         let pos = self.buffer.cursor_screen_pos();
         let Some(row) = self
@@ -643,14 +643,16 @@ mod tests {
     }
 
     #[test]
-    fn a_dynamic_cursor_in_a_pending_wrap_has_no_cell_and_answers_the_default() {
+    fn a_dynamic_cursor_in_a_pending_wrap_reads_the_last_column_cell() {
+        // In the pending-wrap state the cursor stays on the last column, where
+        // it is drawn, so a dynamic cursor takes that cell's colour.
         let (mut handler, rx) = handler_with_rx();
         let mut drawn = b"\x1b[31m".to_vec();
         drawn.extend(std::iter::repeat_n(b'x', 80));
         feed(&mut handler, b"\x1b]21;cursor=\x1b\\");
         feed(&mut handler, &drawn);
         feed(&mut handler, b"\x1b]12;?\x1b\\");
-        assert_eq!(replies(&rx), vec![osc12(CATPPUCCIN_MOCHA.foreground)]);
+        assert_eq!(replies(&rx), vec![osc12(CATPPUCCIN_MOCHA.ansi[1])]);
     }
 
     #[test]
