@@ -8,7 +8,8 @@ no sign. Now freminal asks first: a prompt names the tab, the pane and the path,
 output pauses until you answer. **Allow** reads that image, **Allow for this pane** reads it and
 every later one from the pane until it closes, and **Deny** refuses it and every later one from
 the pane without asking again. A request left unanswered for 30 seconds is refused. A refused
-image gets the same reply as an unreadable file, and nothing is read before you allow it.
+image gets the same reply as an unreadable file, and nothing is read before you allow it. A path
+too long to show in full, or one that is not text, is refused without a prompt.
 
 `[security] allow_kitty_file_transfer` now takes `"ask"` (the new default), `"allow"` or
 `"deny"`, and can be changed on the Settings window's Security tab. Existing configs keep their

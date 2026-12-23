@@ -223,6 +223,19 @@ fn transmit_file(path: &Path, id: u32, extra: &str) -> Vec<u8> {
     .into_bytes()
 }
 
+/// A PNG in the system temp directory whose name marks it as a temporary
+/// transmission file (`t=t`). The file is removed when the guard drops, so a
+/// failed assertion leaves nothing behind.
+fn marked_png(tag: &str) -> tempfile::NamedTempFile {
+    let file = tempfile::Builder::new()
+        .prefix(&format!("tty-graphics-protocol-{tag}-"))
+        .suffix(".png")
+        .tempfile()
+        .unwrap_or_else(|error| panic!("creating a temporary PNG: {error}"));
+    write_png(file.path());
+    file
+}
+
 /// Several byte strings back to back.
 fn cat(parts: &[&[u8]]) -> Vec<u8> {
     parts.concat()
@@ -570,6 +583,57 @@ fn a_path_longer_than_any_the_terminal_reads_is_refused_without_a_prompt() {
 }
 
 #[test]
+fn a_path_too_long_to_show_once_escaped_is_refused_without_a_prompt() {
+    // 519 control characters under 4096 raw bytes, each shown as an eight-byte
+    // escape: the shown path passes the display cap, so its end (and where it
+    // points) could never be seen by the user. Nested one component at a time,
+    // because a file name is capped at 255 bytes; the file at the end is real.
+    let mut rig = Rig::asking();
+    let mut dir = rig.dir.path().to_path_buf();
+    for _ in 0..3 {
+        dir.push("\u{1}".repeat(173));
+        std::fs::create_dir(&dir).unwrap_or_else(|error| panic!("creating a directory: {error}"));
+    }
+    let target = dir.join("target.png");
+    write_png(&target);
+    let raw = path_text(&target).to_owned();
+    assert!(raw.len() < 4096, "under the raw cap: {}", raw.len());
+    let command = format!(
+        "\x1b_Ga=T,t=f,f=100,i=7;{}\x1b\\",
+        base64::encode(raw.as_bytes())
+    );
+
+    rig.feed(command.as_bytes());
+
+    assert_eq!(rig.requests().len(), 0, "nobody is asked about it");
+    assert_eq!(rig.replies(), failure(7));
+    assert_eq!(rig.hold(), InputHold::Flowing);
+    assert_eq!(rig.notices(), vec![]);
+    assert!(!rig.stored(7));
+    assert!(target.exists(), "the file was not touched");
+}
+
+#[test]
+fn a_path_that_is_not_text_is_refused_without_a_prompt() {
+    for medium in ["f", "t", "s"] {
+        let mut rig = Rig::asking();
+        let command = [
+            format!("\x1b_Ga=T,t={medium},f=100,i=7;").into_bytes(),
+            base64::encode(b"/tmp/\xff\xfe.png").into_bytes(),
+            b"\x1b\\".to_vec(),
+        ]
+        .concat();
+
+        rig.feed(&command);
+
+        assert_eq!(rig.requests().len(), 0, "t={medium}: nobody is asked");
+        assert_eq!(rig.replies(), failure(7), "t={medium}");
+        assert_eq!(rig.hold(), InputHold::Flowing, "t={medium}");
+        assert_eq!(rig.notices(), vec![], "t={medium}");
+    }
+}
+
+#[test]
 fn an_inline_transmit_is_never_asked_about() {
     let mut rig = Rig::asking();
 
@@ -717,11 +781,8 @@ fn a_query_after_a_deny_is_refused_like_any_other_probe() {
 #[test]
 fn a_marked_temp_file_is_deleted_only_after_the_allow() {
     let mut rig = Rig::asking();
-    let path = std::env::temp_dir().join(format!(
-        "tty-graphics-protocol-consent-{}.png",
-        std::process::id()
-    ));
-    write_png(&path);
+    let guard = marked_png("consent");
+    let path = guard.path().to_path_buf();
     let command = format!(
         "\x1b_Ga=T,t=t,f=100,i=7;{}\x1b\\",
         base64::encode(path_text(&path).as_bytes())
@@ -746,11 +807,8 @@ fn a_marked_temp_file_is_deleted_only_after_the_allow() {
 fn one_allow_does_not_cover_a_second_command_released_in_the_same_batch() {
     let mut rig = Rig::asking();
     let first = rig.png("batch-first.png");
-    let second = std::env::temp_dir().join(format!(
-        "tty-graphics-protocol-batch-{}.png",
-        std::process::id()
-    ));
-    write_png(&second);
+    let guard = marked_png("batch");
+    let second = guard.path().to_path_buf();
     let both = format!(
         "\x1b_Ga=T,t=f,f=100,i=7;{}\x1b\\\x1b_Ga=T,t=t,f=100,i=8;{}\x1b\\",
         base64::encode(path_text(&first).as_bytes()),
@@ -774,11 +832,8 @@ fn one_allow_does_not_cover_a_second_command_released_in_the_same_batch() {
 #[test]
 fn a_denied_temp_file_is_left_alone() {
     let mut rig = Rig::asking();
-    let path = std::env::temp_dir().join(format!(
-        "tty-graphics-protocol-denied-{}.png",
-        std::process::id()
-    ));
-    write_png(&path);
+    let guard = marked_png("denied");
+    let path = guard.path().to_path_buf();
     let command = format!(
         "\x1b_Ga=T,t=t,f=100,i=7;{}\x1b\\",
         base64::encode(path_text(&path).as_bytes())
@@ -789,7 +844,6 @@ fn a_denied_temp_file_is_left_alone() {
     rig.decide(id, ConsentDecision::Denied);
 
     assert!(path.exists(), "a refused t=t deletes nothing");
-    let _ = std::fs::remove_file(&path);
 }
 
 // ---------------------------------------------------------------------------

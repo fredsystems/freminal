@@ -3922,7 +3922,7 @@ mod tests {
         echo_off: Arc<AtomicBool>,
     ) -> Vec<ChildSaw> {
         let (terminal, write_rx) = TerminalEmulator::new_headless(None);
-        let (pty_read_tx, pty_read_rx) = unbounded::<PtyRead>();
+        let (pty_read_tx, pty_read_rx) = freminal_terminal_emulator::io::pty_read_channel();
         let (input_tx, input_rx) = unbounded::<InputEvent>();
         let (window_cmd_tx, _window_cmd_rx) = unbounded::<WindowCommand>();
         let (clipboard_tx, _clipboard_rx) = crossbeam_channel::bounded::<String>(1);
@@ -4121,7 +4121,7 @@ mod tests {
     /// Start a headless consumer thread with a fake child-exit channel.
     fn exit_harness(exit_policy: PaneExitPolicy) -> ExitHarness {
         let (terminal, write_rx) = TerminalEmulator::new_headless(None);
-        let (pty_read_tx, pty_read_rx) = unbounded::<PtyRead>();
+        let (pty_read_tx, pty_read_rx) = freminal_terminal_emulator::io::pty_read_channel();
         let (input_tx, input_rx) = unbounded::<InputEvent>();
         let (window_cmd_tx, _window_cmd_rx) = unbounded::<WindowCommand>();
         let (clipboard_tx, _clipboard_rx) = crossbeam_channel::bounded::<String>(1);
@@ -4216,6 +4216,79 @@ mod tests {
         drop(pty_read_tx);
         assert_eq!(pty_dead_rx.recv_timeout(EXIT_WAIT), Ok(PaneDeath::Held));
         assert!(reader_shutdown.load(Ordering::Acquire));
+    }
+
+    /// A program that keeps writing while the pane's output is held for the
+    /// user fills the bounded read channel and blocks its reader in `send`.
+    /// When the child then exits, the consumer's exit path must end that
+    /// blocked `send` (by dropping the receiver, or by replacing it), or the
+    /// reader would never see the pane close.
+    fn assert_a_blocked_sender_is_ended_by_the_exit_path(
+        policy: PaneExitPolicy,
+        expected: PaneDeath,
+    ) {
+        use freminal_common::host_capabilities::{HostCapabilities, KittyFileTransmission};
+
+        let h = exit_harness(policy);
+        h.input_tx
+            .send(InputEvent::HostCapabilitiesChange(HostCapabilities {
+                kitty_file_transmission: KittyFileTransmission::Ask,
+                ..HostCapabilities::default()
+            }))
+            .unwrap();
+
+        // The reader: an image-file request that holds the output, then reads
+        // for as long as the channel takes them. It ends only when a send fails.
+        let request = format!(
+            "\x1b_Ga=T,t=f,f=32,s=1,v=1,i=7;{}\x1b\\",
+            freminal_common::base64::encode(b"/nonexistent/image.png")
+        );
+        let reader_tx = h.pty_read_tx.clone();
+        let (reader_done_tx, reader_done_rx) = crossbeam_channel::bounded::<()>(1);
+        let reader = std::thread::spawn(move || {
+            let mut next = pty_read(&request);
+            let failed = loop {
+                if let Err(failed) = reader_tx.send(next) {
+                    break failed;
+                }
+                next = pty_read("x");
+            };
+            let _ = reader_done_tx.send(());
+            failed
+        });
+
+        // Held output means the consumer stops receiving, so the channel fills
+        // to its bound and the reader is blocked in its next `send`. It cannot
+        // fill otherwise, because the consumer would be taking the reads.
+        let capacity = freminal_terminal_emulator::io::PTY_READ_QUEUE_CAPACITY;
+        let deadline = std::time::Instant::now() + EXIT_WAIT;
+        while h.pty_read_tx.len() < capacity {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the channel never filled: the output was not held"
+            );
+            std::thread::yield_now();
+        }
+
+        h.child_exit_tx.send(ChildExitStatus::Exited(0)).unwrap();
+        assert_eq!(h.pty_dead_rx.recv_timeout(EXIT_WAIT), Ok(expected));
+        // A hang guard: only a failed `send` ends the reader.
+        assert_eq!(
+            reader_done_rx.recv_timeout(EXIT_WAIT),
+            Ok(()),
+            "the blocked reader was not ended by the exit path"
+        );
+        reader.join().unwrap();
+    }
+
+    #[test]
+    fn a_child_exit_ends_a_reader_blocked_on_the_full_channel_with_close() {
+        assert_a_blocked_sender_is_ended_by_the_exit_path(PaneExitPolicy::Close, PaneDeath::Closed);
+    }
+
+    #[test]
+    fn a_child_exit_ends_a_reader_blocked_on_the_full_channel_with_hold() {
+        assert_a_blocked_sender_is_ended_by_the_exit_path(PaneExitPolicy::Hold, PaneDeath::Held);
     }
 
     /// A background job that keeps writing to the terminal, more often than

@@ -1803,7 +1803,9 @@ Under `"ask"` (differs from kitty, which reads host media without asking):
   prompt is withdrawn. A request nobody could be asked about (consent registry,
   report budget or prompt queue full) is refused at once. Both answer `EBADF`,
   never `EBUSY`. A path or name longer than 4096 bytes is refused without a
-  prompt. When the program ends, a waiting request is dropped without a reply.
+  prompt, and so is one too long to show once its control characters are
+  escaped (the user would not see where it ends), and one that is not text.
+  When the program ends, a waiting request is dropped without a reply.
 - A query (`a=q`) of a host medium is never asked about: without a grant it is
   refused at once, with a grant it reads as under `"allow"`.
 - The first refusal in a pane that is not a query (under `"deny"` or `"ask"`)

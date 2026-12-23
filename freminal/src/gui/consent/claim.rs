@@ -12,8 +12,12 @@
 //! backslash as `\\`. A cut must never fall inside either, or the remainder
 //! could read as a different escape (a cut between the two backslashes of
 //! `\\u{202E}` would leave a real-looking `\u{202E}`).
+//!
+//! A claim whose escaped form passes the shared display cap never reaches the
+//! prompt: the terminal refuses it first, because the user could not see where
+//! its end points.
 
-use freminal_common::buffer_states::consent::{PathFit, ShownPath};
+use freminal_common::buffer_states::consent::ShownPath;
 use freminal_common::buffer_states::unicode_cells::graphemes;
 
 /// The longest claim, in bytes of its escaped text, shown whole.
@@ -26,11 +30,6 @@ pub(super) const CLAIM_TAIL_BYTES: usize = 200;
 /// The line shown when a claim has a `..` component.
 pub(super) const PARENT_COMPONENT_WARNING: &str =
     "This path contains \"..\", so it may point outside the folder it starts with.";
-
-/// The line shown when the escaped claim was too long for even the shared
-/// path cap, so its end, where it points, is not available to show.
-pub(super) const END_NOT_SHOWN_NOTE: &str =
-    "This path is too long to show in full, so where it points is not visible.";
 
 /// Whether a claim has a `..` component.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -48,9 +47,6 @@ pub(super) struct ClaimView {
     pub line: String,
     /// Whether the warning about `..` follows.
     pub parent: ParentComponent,
-    /// Whether the end of the claim is in `line`. [`PathFit::Cut`] means the
-    /// escaped claim was cut by [`ShownPath`] itself, so its end is not known.
-    pub fit: PathFit,
 }
 
 /// The byte ranges of the units of escaped `text`: an escape (`\\` or
@@ -118,7 +114,6 @@ pub(super) fn view(shown: &ShownPath) -> ClaimView {
     ClaimView {
         line,
         parent: has_parent_component(text, &units),
-        fit: shown.fit(),
     }
 }
 
@@ -139,7 +134,6 @@ mod tests {
         assert_eq!(claim.line, format!("…{expected_tail} (4031 bytes)"));
         assert!(claim.line.ends_with("../.ssh/id_rsa (4031 bytes)"));
         assert_eq!(claim.parent, ParentComponent::Present);
-        assert_eq!(claim.fit, PathFit::Whole);
     }
 
     #[test]
@@ -231,11 +225,5 @@ mod tests {
     fn dots_with_an_escape_between_them_are_not_a_parent_component() {
         // The bell shows as `\u{0007}`, so the component is `.\u{0007}.`.
         assert_eq!(view_of("/a/.\u{7}./b").parent, ParentComponent::Absent);
-    }
-
-    #[test]
-    fn a_claim_cut_by_the_shared_cap_says_its_end_is_unknown() {
-        let claim = view_of(&"x".repeat(5000));
-        assert_eq!(claim.fit, PathFit::Cut);
     }
 }

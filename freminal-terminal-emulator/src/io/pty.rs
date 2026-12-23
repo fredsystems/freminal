@@ -3596,10 +3596,10 @@ mod read_backpressure_tests {
         drop(reads);
 
         let status = exit.recv_timeout(HANG_GUARD);
-        assert_eq!(
+        let hung_up = matches!(
             status,
-            Ok(ChildExitStatus::Signalled(Signal::SIGHUP as i32)),
-            "the child was not hung up"
+            Ok(ChildExitStatus::Signalled(number)) if Signal::try_from(number) == Ok(Signal::SIGHUP)
         );
+        assert!(hung_up, "the child was not hung up: {status:?}");
     }
 }

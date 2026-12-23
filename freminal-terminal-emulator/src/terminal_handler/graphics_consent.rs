@@ -32,8 +32,8 @@ use std::time::{Duration, Instant};
 use freminal_common::{
     buffer_states::{
         consent::{
-            ConsentAnswer, ConsentDecision, ConsentId, ConsentProtocol, ImageFileMedium,
-            SessionChoice,
+            ConsentAnswer, ConsentDecision, ConsentId, ConsentProtocol, ImageFileMedium, PathFit,
+            SessionChoice, ShownPath,
         },
         file_transfer::MAX_FT_PATH_BYTES,
         kitty_graphics::{
@@ -75,10 +75,26 @@ pub(super) enum PaneImageGrant {
     Ended,
 }
 
-/// Whether this platform can never read `medium`: shared-memory objects named
-/// by the program (`t=s`) always fail to open on OpenBSD.
-const fn platform_cannot_read(medium: ImageFileMedium) -> bool {
-    cfg!(target_os = "openbsd") && matches!(medium, ImageFileMedium::SharedMemory)
+/// The platform families whose limits the entry gate cares about.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HostPlatform {
+    /// OpenBSD, where a shared-memory object named by the program never opens.
+    OpenBsd,
+    /// Every other platform.
+    Other,
+}
+
+/// The platform this build runs on.
+const HOST_PLATFORM: HostPlatform = if cfg!(target_os = "openbsd") {
+    HostPlatform::OpenBsd
+} else {
+    HostPlatform::Other
+};
+
+/// Whether `platform` can never read `medium`: shared-memory objects named by
+/// the program (`t=s`) always fail to open on OpenBSD.
+const fn platform_cannot_read(platform: HostPlatform, medium: ImageFileMedium) -> bool {
+    matches!(platform, HostPlatform::OpenBsd) && matches!(medium, ImageFileMedium::SharedMemory)
 }
 
 /// Which handler entry runs a held command again once it is allowed.
@@ -149,8 +165,12 @@ pub(super) enum ImageRefusal {
     TimedOut,
     /// A query (`a=q`) asked to read a host medium without a grant.
     Probe,
-    /// The path or name is longer than any the terminal would read.
+    /// The path or name is longer than any the terminal would read, or too long
+    /// to show in full once its control characters are escaped, so the user
+    /// could not see where it points.
     PathTooLong,
+    /// The path or name is not text, so no read of it can succeed.
+    NotText,
 }
 
 impl ImageRefusal {
@@ -165,15 +185,16 @@ impl ImageRefusal {
             Self::NotAsked => "the user could not be asked",
             Self::TimedOut => "the user did not answer in time",
             Self::Probe => "a query may not read a host medium without a grant",
-            Self::PathTooLong => "the path or name is too long",
+            Self::PathTooLong => "the path or name is too long to read or to show",
+            Self::NotText => "the path or name is not text",
         }
     }
 }
 
 impl ImageRefusal {
     /// What the user is told, or `None` for a refusal the user did not cause
-    /// and cannot act on: a query is a capability check, an over-long path is a
-    /// malformed request, a request nobody could be asked about would be
+    /// and cannot act on: a query is a capability check, an over-long path or
+    /// one that is not text is a malformed request, a request nobody could be asked about would be
     /// answered by a notice that points at a policy the user may already have
     /// set to `ask`, a refusal after the program has ended was nobody's
     /// denial, and the platform limit is not a setting the user can change.
@@ -185,7 +206,8 @@ impl ImageRefusal {
             | Self::ProgramEnded
             | Self::Platform
             | Self::Probe
-            | Self::PathTooLong => None,
+            | Self::PathTooLong
+            | Self::NotText => None,
         }
     }
 }
@@ -356,8 +378,14 @@ impl TerminalHandler {
         // The read cannot succeed here, so asking would hold the pane's output
         // for nothing. This is the platform's limit, not the user's choice, so
         // no notice is raised.
-        if platform_cannot_read(medium) {
+        if platform_cannot_read(HOST_PLATFORM, medium) {
             self.refuse_image_file(reply_id, cmd.control.quiet, ImageRefusal::Platform);
+            return ImageGate::Refused;
+        }
+        // A path or name that is not text cannot be opened, so asking about it
+        // would hold the pane for a read that always fails.
+        if std::str::from_utf8(&cmd.payload).is_err() {
+            self.refuse_image_file(reply_id, cmd.control.quiet, ImageRefusal::NotText);
             return ImageGate::Refused;
         }
         if self.host_media_read_permitted() {
@@ -401,8 +429,15 @@ impl TerminalHandler {
             self.refuse_image_file(reply_id, quiet, ImageRefusal::PathTooLong);
             return ImageGate::Refused;
         }
-        // The path is only displayed, and `ShownPath` escapes and caps it.
+        // The user must see the whole path they are asked to allow, as the
+        // file-transfer prompt does: one whose escaped form is cut at the shared
+        // display cap hides where it ends, so nothing is read and nothing is
+        // asked.
         let shown = String::from_utf8_lossy(&cmd.payload);
+        if ShownPath::new(&shown).fit() == PathFit::Cut {
+            self.refuse_image_file(reply_id, quiet, ImageRefusal::PathTooLong);
+            return ImageGate::Refused;
+        }
         let protocol = ConsentProtocol::image_file(medium, &shown);
         match self.request_consent(
             protocol,
@@ -552,20 +587,30 @@ mod tests {
 
     #[test]
     fn files_are_readable_on_every_platform() {
-        assert!(!platform_cannot_read(ImageFileMedium::File));
-        assert!(!platform_cannot_read(ImageFileMedium::TempFile));
+        for platform in [HostPlatform::OpenBsd, HostPlatform::Other] {
+            assert!(!platform_cannot_read(platform, ImageFileMedium::File));
+            assert!(!platform_cannot_read(platform, ImageFileMedium::TempFile));
+        }
     }
 
-    #[cfg(target_os = "openbsd")]
     #[test]
-    fn shared_memory_is_refused_at_the_gate_on_openbsd() {
-        assert!(platform_cannot_read(ImageFileMedium::SharedMemory));
+    fn shared_memory_is_refused_on_openbsd_only() {
+        assert!(platform_cannot_read(
+            HostPlatform::OpenBsd,
+            ImageFileMedium::SharedMemory
+        ));
+        assert!(!platform_cannot_read(
+            HostPlatform::Other,
+            ImageFileMedium::SharedMemory
+        ));
     }
 
-    #[cfg(not(target_os = "openbsd"))]
     #[test]
-    fn shared_memory_is_readable_off_openbsd() {
-        assert!(!platform_cannot_read(ImageFileMedium::SharedMemory));
+    fn the_current_platform_is_the_one_the_build_targets() {
+        assert_eq!(
+            HOST_PLATFORM == HostPlatform::OpenBsd,
+            cfg!(target_os = "openbsd")
+        );
     }
 
     #[test]
@@ -615,6 +660,7 @@ mod tests {
             ImageRefusal::TimedOut,
             ImageRefusal::Probe,
             ImageRefusal::PathTooLong,
+            ImageRefusal::NotText,
         ] {
             assert_ne!(reason.describe(), "");
             assert!(!reason.describe().contains('/'), "{reason:?}");

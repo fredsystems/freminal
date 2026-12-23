@@ -16,7 +16,7 @@ use std::sync::{Arc, Weak};
 use crossbeam_channel::Sender;
 use freminal_common::buffer_states::consent::{
     ClaimedText, ClipboardLocation, ClipboardOperation, ConsentAnswer, ConsentDecision, ConsentId,
-    ConsentNotAsked, ConsentProtocol, PathFit, RequestedKind, RequestedPaths, SessionChoice,
+    ConsentNotAsked, ConsentProtocol, RequestedKind, RequestedPaths, SessionChoice,
     TransferDirection,
 };
 use freminal_terminal_emulator::io::InputEvent;
@@ -293,9 +293,6 @@ impl ProtocolPrompt {
                 ui.add(egui::Label::new(egui::RichText::new(&claim.line).monospace()).wrap());
                 if claim.parent == claim::ParentComponent::Present {
                     ui.colored_label(ui.visuals().warn_fg_color, claim::PARENT_COMPONENT_WARNING);
-                }
-                if claim.fit == PathFit::Cut {
-                    ui.colored_label(ui.visuals().warn_fg_color, claim::END_NOT_SHOWN_NOTE);
                 }
                 ui.colored_label(
                     ui.visuals().weak_text_color(),

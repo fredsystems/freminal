@@ -24,11 +24,13 @@
 //! Time is never read: a lapse moves the clock the handler is asked about
 //! (`expire_image_consent_at`), and the oracles look at state, not at timing.
 
-use super::consent_ledger::{Failure, Ledger, Licence, MediaOffer, Reads, Sent};
+use super::consent_ledger::{
+    Allowed, Asker, DeadlineState, Entry, Failure, Ledger, Licence, MediaOffer, Reads, Sent,
+};
 use super::{COMMAND_BYTES, Command, Fixture, MAX_FIXTURE_BYTES, Medium, Reader, Slot};
 use freminal_common::base64;
 use freminal_common::buffer_states::consent::{
-    ConsentAnswer, ConsentDecision, ConsentId, ConsentNotAsked,
+    ConsentAnswer, ConsentDecision, ConsentId, ConsentNotAsked, ConsentProtocol, ImageFileMedium,
 };
 use freminal_common::buffer_states::window_manipulation::WindowManipulation;
 use freminal_common::host_capabilities::{HostCapabilities, KittyFileTransmission};
@@ -38,9 +40,11 @@ use freminal_terminal_emulator::terminal_handler::{InputHold, PacedProgress, Pum
 use std::fmt::Write as _;
 use std::time::{Duration, Instant};
 
-/// How many operation tags there are. Tags 0 to 9 are the original alphabet and
-/// keep their meaning, so inputs written before the others existed decode the
-/// same.
+/// How many operation tags there are. Tag values 0 to 9 are the original
+/// alphabet and keep their meaning, but a raw tag byte of 10 or more now decodes
+/// differently than it did when the tag was the byte modulo ten, so a persistent
+/// corpus is reinterpreted; that costs nothing, since a corpus entry only has to
+/// be a valid input.
 const OP_TAGS: u8 = 14;
 
 /// Most operations one input may carry.
@@ -420,14 +424,23 @@ fn tmux_wrap(inner: &[u8]) -> Vec<u8> {
 #[derive(Debug, Clone, Copy)]
 struct Model {
     policy: KittyFileTransmission,
-    granted: bool,
+    grant: PaneGrant,
+}
+
+/// Whether the user allowed host media for the whole pane.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PaneGrant {
+    /// "Allow for this pane" was answered and still stands.
+    Granted,
+    /// It was not, or the policy changed since.
+    NotGranted,
 }
 
 impl Model {
     /// Whether a feature query lists the host media now.
     fn offer(self) -> MediaOffer {
         if self.policy == KittyFileTransmission::Allowed
-            || (self.policy == KittyFileTransmission::Ask && self.granted)
+            || (self.policy == KittyFileTransmission::Ask && self.grant == PaneGrant::Granted)
         {
             MediaOffer::Offered
         } else {
@@ -476,7 +489,7 @@ impl Session {
             fixture,
             model: Model {
                 policy,
-                granted: false,
+                grant: PaneGrant::NotGranted,
             },
             next_id: 1,
             ids: Vec::new(),
@@ -511,6 +524,51 @@ impl Session {
                 .filter(|id| store.get(u64::from(*id)).is_some())
                 .collect(),
         }
+    }
+
+    /// The image ids stored and the fixture entries consumed between `before`
+    /// and `after`.
+    fn effects(before: &Footprint, after: &Footprint) -> (Vec<u32>, Vec<Entry>) {
+        let stored = after
+            .stored
+            .iter()
+            .copied()
+            .filter(|id| !before.stored.contains(id))
+            .collect();
+        let consumed = [
+            (before.marked && !after.marked).then_some(Entry::MarkedFile),
+            (before.shm[0] && !after.shm[0]).then_some(Entry::FirstObject),
+            (before.shm[1] && !after.shm[1]).then_some(Entry::SecondObject),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        (stored, consumed)
+    }
+
+    /// Record that `command`, sent as image `id`, may ask the user.
+    fn expect_ask(&mut self, id: u32, command: &Command) {
+        let (medium, entry) = match (command.medium, command.slot) {
+            (Medium::File, _) => (ImageFileMedium::File, None),
+            (Medium::TempFile, Slot::Marked) => {
+                (ImageFileMedium::TempFile, Some(Entry::MarkedFile))
+            }
+            (Medium::TempFile, _) => (ImageFileMedium::TempFile, None),
+            (Medium::SharedMemory, Slot::Existing) => {
+                (ImageFileMedium::SharedMemory, Some(Entry::FirstObject))
+            }
+            (Medium::SharedMemory, Slot::Marked) => {
+                (ImageFileMedium::SharedMemory, Some(Entry::SecondObject))
+            }
+            (Medium::SharedMemory, _) => (ImageFileMedium::SharedMemory, None),
+        };
+        let shown = self
+            .fixture
+            .payload(command.medium, command.slot, command.suffix);
+        self.ledger.expect_ask(Asker {
+            command: Allowed { image: id, entry },
+            protocol: ConsentProtocol::image_file(medium, &String::from_utf8_lossy(&shown)),
+        });
     }
 
     fn reads(before: &Footprint, after: &Footprint) -> Reads {
@@ -557,7 +615,9 @@ impl Session {
     fn licence_for(&self, op: &Op) -> Licence {
         // The pane's grant, or a policy that allows, covers every command the
         // step releases.
-        if self.model.policy == KittyFileTransmission::Allowed || self.model.granted {
+        if self.model.policy == KittyFileTransmission::Allowed
+            || self.model.grant == PaneGrant::Granted
+        {
             return Licence::Open;
         }
         let waiting = self.ledger.is_waiting();
@@ -566,7 +626,7 @@ impl Session {
             Op::Answer(Outcome::AllowPane) if waiting => Licence::Open,
             // One allow covers the request it answers and nothing released
             // behind it.
-            Op::Answer(Outcome::Allow) if waiting => Licence::Once,
+            Op::Answer(Outcome::Allow) if waiting => Licence::Once(self.ledger.once_for_waiting()),
             _ => Licence::Closed,
         }
     }
@@ -586,9 +646,17 @@ impl Session {
         self.ledger
             .check_feature_replies(&replies, self.model.offer())?;
         let hold = self.emulator.internal.handler.input_hold();
-        let deadline = self.emulator.time_until_image_consent_expires().is_some();
+        let deadline = if self.emulator.time_until_image_consent_expires().is_some() {
+            DeadlineState::Armed
+        } else {
+            DeadlineState::Disarmed
+        };
         self.ledger.check_hold(hold, deadline)?;
-        Ledger::check_reads(licence, Self::reads(&before, &self.footprint()))?;
+        let after = self.footprint();
+        Ledger::check_reads(licence, Self::reads(&before, &after))?;
+        let (stored, consumed) = Self::effects(&before, &after);
+        Ledger::check_once_effects(licence, &stored, &consumed)?;
+        self.ledger.end_operation();
         // The program ending, and a policy that no longer asks, leave nothing
         // waiting. A lapse refuses the request that waited, and the output held
         // behind it may then ask about a later command.
@@ -622,6 +690,9 @@ impl Session {
                 self.next_id += 1;
                 self.ids.push(id);
                 self.ledger.issue(id, quiet, action.sent());
+                if action != Action::Query {
+                    self.expect_ask(id, &command);
+                }
                 let bytes = sequence(&self.fixture, &command, action, id, quiet);
                 self.emulator.handle_incoming_data(&bytes);
             }
@@ -632,6 +703,9 @@ impl Session {
                 parts,
             } => {
                 let id = self.issue(quiet, action.sent());
+                if action != Action::Query {
+                    self.expect_ask(id, &command);
+                }
                 let bytes = chunked_sequence(&self.fixture, &command, action, id, quiet, parts);
                 self.emulator.handle_incoming_data(&bytes);
             }
@@ -641,6 +715,7 @@ impl Session {
                 // The image the frame is added to is direct, so it is not one
                 // of the ids whose storing is a read.
                 self.ledger.issue(id, quiet, Sent::Transmission);
+                self.expect_ask(id, &command);
                 let bytes = frame_sequence(&self.fixture, &command, id, quiet);
                 self.emulator.handle_incoming_data(&bytes);
             }
@@ -651,6 +726,8 @@ impl Session {
             } => {
                 let one = self.issue(quiet, Sent::Transmission);
                 let two = self.issue(quiet, Sent::Transmission);
+                self.expect_ask(one, &first);
+                self.expect_ask(two, &second);
                 let mut inner = sequence(&self.fixture, &first, Action::Display, one, quiet);
                 inner.extend(sequence(
                     &self.fixture,
@@ -676,7 +753,7 @@ impl Session {
                     return;
                 };
                 if outcome == Outcome::AllowPane {
-                    self.model.granted = true;
+                    self.model.grant = PaneGrant::Granted;
                 }
                 self.ledger.answered(id);
                 let _ = self.emulator.receive_consent_answer(id, outcome.answer());
@@ -691,7 +768,7 @@ impl Session {
             }
             Op::Policy(policy) => {
                 if policy != self.model.policy {
-                    self.model.granted = false;
+                    self.model.grant = PaneGrant::NotGranted;
                 }
                 self.model.policy = policy;
                 self.set_policy(policy);
@@ -769,6 +846,7 @@ pub fn run(input: &[u8]) -> Result<(), Failure> {
 mod tests {
     use super::*;
     use crate::corpus_files;
+    use crate::host_media::consent_ledger::OnceFor;
     use crate::host_media::{Medium, PixelFormat};
     use std::path::Path;
 
@@ -899,7 +977,7 @@ mod tests {
         // Two commands share one answer: the licence for the step is `Once`,
         // and a second read in it is a leak.
         assert_eq!(
-            Ledger::check_reads(Licence::Once, Reads::Many),
+            Ledger::check_reads(Licence::Once(OnceFor::Unknown), Reads::Many),
             Err(Failure::LicenceLeaked)
         );
         let mut session = session(KittyFileTransmission::Ask);
@@ -912,7 +990,10 @@ mod tests {
         );
         assert_eq!(
             session.licence_for(&Op::Answer(Outcome::Allow)),
-            Licence::Once
+            Licence::Once(OnceFor::Command(Allowed {
+                image: 1,
+                entry: None
+            }))
         );
         assert_eq!(
             session.licence_for(&Op::Answer(Outcome::AllowPane)),
@@ -1084,7 +1165,7 @@ mod tests {
                 Op::Answer(Outcome::AllowPane),
             ],
         );
-        session.model.granted = false;
+        session.model.grant = PaneGrant::NotGranted;
         assert!(session.step(send(Medium::File, Slot::Existing)).is_err());
     }
 

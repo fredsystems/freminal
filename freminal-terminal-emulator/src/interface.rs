@@ -3452,8 +3452,9 @@ mod tests {
 
         const HANG_GUARD: Duration = Duration::from_secs(30);
 
-        let image =
-            std::env::temp_dir().join(format!("freminal-held-flood-{}.rgba", std::process::id()));
+        // Dropped, and so removed, even when an assertion fails.
+        let dir = tempfile::tempdir().expect("create a temp dir");
+        let image = dir.path().join("held-flood.rgba");
         std::fs::write(&image, [255, 0, 0, 255]).expect("write the pixel file");
         let apc = format!(
             "\x1b_Ga=T,t=f,f=32,s=1,v=1,i=7;{}\x1b\\",
@@ -3532,7 +3533,6 @@ mod tests {
         // The pane ends: the child is hung up once the receiver is gone.
         drop(rx);
         drop(emu);
-        let _ = std::fs::remove_file(&image);
     }
 
     // ── scrollback limit ─────────────────────────────────────────────────────

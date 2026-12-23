@@ -41,7 +41,11 @@ pub struct PtyRead {
 }
 
 /// How many [`PtyRead`]s the channel from a pane's reader thread to its
-/// consumer holds: 256 reads of the reader's 4096-byte buffer, 1 MiB.
+/// consumer holds: 256 reads.
+///
+/// That is at most 1 MiB, since each read fills up to the reader's 4096-byte
+/// buffer. The capacity counts reads, not bytes, so line-at-a-time output fills
+/// it with a few kilobytes.
 ///
 /// The channel is bounded so that a consumer that stops receiving stops the
 /// program too. While the pane's output is held (a file-transfer packet that is
@@ -54,17 +58,16 @@ pub struct PtyRead {
 /// The number is just under four of the GUI consumer's batches: a batch is the
 /// read the consumer waits for plus up to 64 more it takes without waiting, 65
 /// in all. The reader can therefore queue several whole batches ahead while the
-/// consumer parses one. It is not one batch: the consumer takes reads
-/// one at a time and frees a slot as it goes, and with a queue of exactly one
-/// batch the reader and the consumer wait on each other more often (a `seq`
-/// flood ran 5.5% slower at the median than with the unbounded channel, with
-/// one sample four times slower; with 256 it ran 2.8% slower). A held
-/// pane costs 1 MiB at most, and the kernel's terminal buffering (a few
-/// kilobytes in the line discipline, more in the flip buffers) is what fills
-/// next, so the program blocks soon after the channel is full. In a flood the
-/// channel was full anyway, since parsing is slower than reading; the bound
-/// only moves the excess out of freminal's memory and into the program's
-/// `write`.
+/// consumer parses one. It is not one batch: the consumer takes reads one at a
+/// time and frees a slot as it goes, and with a queue of 64 reads (one less than
+/// a batch) the reader and the consumer wait on each other more often. A `seq`
+/// flood ran 5.5% slower at the median than with the unbounded channel at 64,
+/// with one sample four times slower, and 2.8% slower at 256. A held pane costs
+/// 1 MiB at most, and the kernel's terminal buffering (a few kilobytes in the
+/// line discipline, more in the flip buffers) is what fills next, so the program
+/// blocks soon after the channel is full. In a flood the old unbounded channel
+/// kept growing, since parsing is slower than reading; the bound moves that
+/// excess out of freminal's memory and into the program's `write`.
 ///
 /// A reader blocked in `send` cannot see the pane's close wake (the wake is a
 /// readiness wait before each read); it ends because the receiver is dropped,
