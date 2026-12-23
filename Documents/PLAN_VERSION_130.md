@@ -118,7 +118,7 @@ re-decomposed at activation.
 | 216 | Website: Hide a Stale Nightly               | v0.13.4   | S     | Complete    | 19; Lane F, after 208–210          |
 | 217 | Nightly Fuzz Keeps Crash Details            | v0.13.4   | S     | Stub        | 165, 195; Lane F, first            |
 | 218 | Shell Tests Isolated From the Host's /etc   | v0.13.4   | S     | Complete    | 145; Lane F, after 217             |
-| 219 | Bash Reads the System Startup Files         | v0.13.4   | M     | Stub        | 218; Lane E, after 181             |
+| 219 | Bash Reads the System Startup Files         | v0.13.4   | M     | In progress | 218; Lane E, after 181             |
 | 220 | Line-Size Controls With L/R Margins         | v0.13.4   | M     | Stub        | 194; Lane A after 193              |
 | 221 | Triple-Click Selects the Logical Line       | v0.13.4   | M     | Stub        | 203; Lane D, after 203             |
 | 237 | zsh and fish Integration Parity             | v0.13.4   | M     | Stub        | 219; Lane E, after 219             |

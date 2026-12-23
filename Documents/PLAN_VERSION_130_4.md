@@ -5468,6 +5468,29 @@ after verification, no commit.
   with the pane's `SHELL`, for `get_shell()`; Windows unchanged behind `TODO(219.C11)` (must
   go before merge). 219.C14 and the `POSIXLY_CORRECT` note documented (nested shells do import
   the functions, checked with fixtures).
+- **219.8** — final-review fixes: `BashInjection` (`Login`/`NonLogin`) re-asserted after the pane
+  env, `plan_shell_integration` shared by `run_terminal` and the tests (probe only when
+  injecting), Windows-correct escaped `ENV` assertions, docs and changelog wording.
+
+#### 219 — Review findings
+
+- **Spec review (`20e840ec`)** S-R1–S-R14 and **adversarial review (`ef1285a7`)** A-R1–A-R11:
+  dispositioned as cleanup entries 219.C4–C15 below (C4–C9, C13 fixed in 219.6; C10 in 219.7;
+  C11 pending the maintainer; C12 to Task 237; C14 documented; C15 skill text for the
+  maintainer). S-R14 (bash 3.2 `FUNCNAME` unknown): the guard treats unset and `main` alike.
+- **Final branch review (`ecb8889f`).** R1 (a Windows unit test compares the unescaped `ENV`),
+  R5 and R6 (changelog), R7, R8 and R15 (docs), R9 (pane sentinels on a non-login launch), R10
+  and R11 (probe only when injecting; one helper shared by `run_terminal` and the tests), R12
+  (stronger fallback assertion), R14 (module doc): fixed in 219.8. R2 (`TODO(219.C11)`): goes
+  with the maintainer's Windows ruling. R4 (status rows): fixed, Task 219 `In progress`.
+  **R3 (login launch does not export `SHELL`): no change, the premise is wrong.** portable-pty's
+  `as_command` sets the child's `SHELL` to `get_shell()` for every spawn, default program or
+  not, before the builder's own variables (`cmdbuilder.rs`, `cmd.env("SHELL", shell)` then
+  `cmd.envs(...)`), so both launches export the same `SHELL`. **R13 (host files still run in
+  tests): accepted.** A login bash runs the host's `SYS_BASH_LOGOUT` at exit and zsh always
+  reads the global `zshenv` (zsh manual: "this cannot be overridden"); no assertion depends on
+  either, as Task 218 recorded for zsh.
+- **219.8 — Final-review fixes** (the items above marked fixed in 219.8).
 
 #### 219 — Cleanup entries
 

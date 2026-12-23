@@ -322,7 +322,7 @@ into v0.14.0–v0.16.0 and v0.20.0) and remaining Category C housekeeping (Task 
 | 216 | Website: Hide a Stale Nightly               | `PLAN_VERSION_130_4.md` (Task 216)            | Complete    | Task 19                       |
 | 217 | Nightly Fuzz Keeps Crash Details            | `PLAN_VERSION_130_4.md` (Task 217)            | Stub        | Tasks 165, 195                |
 | 218 | Shell Tests Isolated From the Host's /etc   | `PLAN_VERSION_130_4.md` (Task 218)            | Complete    | Task 145                      |
-| 219 | Bash Reads the System Startup Files         | `PLAN_VERSION_130_4.md` (Task 219)            | Stub        | Tasks 181, 218                |
+| 219 | Bash Reads the System Startup Files         | `PLAN_VERSION_130_4.md` (Task 219)            | In progress | Tasks 181, 218                |
 | 220 | Line-Size Controls With L/R Margins         | `PLAN_VERSION_130_4.md` (Task 220)            | Stub        | Task 194                      |
 | 221 | Triple-Click Selects the Logical Line       | `PLAN_VERSION_130_4.md` (Task 221)            | Stub        | Task 203                      |
 | 237 | zsh and fish Integration Parity             | `PLAN_VERSION_130_4.md` (Task 237)            | Stub        | Task 219                      |
@@ -1019,6 +1019,7 @@ Update this section as tasks complete:
 | 194  | 2026-12-22 | 2026-12-22 | 194.1-194.13, C1-C7 (C5 to 220); 213 merged in; merged via PR #696 (`682b6996`)                           |
 | 203  | 2026-12-22 | 2026-12-22 | 203.2-203.9, C1-C4; R203.1-R203.4 ruled (Task 221 stubbed); merged via PR #697 (`42a40761`)               |
 | 181  | 2026-12-22 |            | R181.1-R181.9; 181.1-181.3, 181.5-181.6, C1 (181.4 withdrawn, R181.8); PR pending                         |
+| 219  | 2026-12-22 |            | 219.1-219.7, C1-C10, C13-C15 (C11 pending maintainer, C12 to 237); PR pending                             |
 
 ---
 

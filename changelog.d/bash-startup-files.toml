@@ -5,11 +5,13 @@ details = """
 The default shell is a login shell, so bash reads `/etc/profile` and then `~/.bash_profile` (or
 `~/.bash_login`, or `~/.profile`), and reads `~/.bashrc` only if one of those sources it. This is the
 same as with shell integration off. A shell you set explicitly is a non-login bash, which reads your
-system's bashrc and then `~/.bashrc`.
+system's bashrc and then `~/.bashrc`. On Linux and macOS, which shell gets the integration follows the
+program freminal actually starts: the shell a pane `env` `SHELL` names, or your account's login shell
+when `SHELL` is unset or does not name an executable.
 
 Bash's history is saved to `~/.bash_history` again, as without shell integration (it had been
 `~/.sh_history`, because freminal started bash in a mode that picks that file), the mail check interval
-is back to 60 seconds, and `$0` in a login shell reads `-bash`. A `HISTFILE` or `MAILCHECK` you export
+is back to 60 seconds, and `$0` in a login shell reads `-bash` with bash 5.0 or later. A `HISTFILE` or `MAILCHECK` you export
 or set in a startup file is kept. A top-level `break`, `continue` or `return` in a startup file
 behaves as it does in bash, and `set -u` in a startup file no longer stops every command from running.
 

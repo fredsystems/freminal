@@ -26,6 +26,10 @@
 //! input: the real system bashrc that a non-login bash on the build host reads
 //! first is neutralised by the rcfile's resets.
 //!
+//! The module covers the shells' startup files, so it also holds the zsh test
+//! that an error in the user's `~/.zshenv` (the startup file the zsh integration
+//! sources) is shown rather than hidden.
+//!
 //! A bash that is not installed is skipped with a visible message.
 
 use std::io::{Read, Write};

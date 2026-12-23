@@ -46,12 +46,13 @@ For zsh your usual files run after the script, `~/.zshenv` and the rest, and for
 
 The scripts are only loaded for a shell that freminal starts itself. They are not loaded when the pane runs a command instead of a shell (for example `freminal -- htop`), when the shell is anything other than bash, zsh or fish, or over `ssh` on a remote machine.
 
-Freminal looks at the shell the pane runs: a [layout](layouts.md) pane's own `shell`, else `--shell` or `[shell] path`, else your default shell. Your default shell is the program named by `SHELL` (a pane's `env` can set it), or your account's login shell when `SHELL` is unset or does not name an executable file.
+Freminal looks at the shell the pane runs: a [layout](layouts.md) pane's own `shell`, else `--shell` or `[shell] path`, else your default shell. On Linux and macOS, your default shell is the program named by `SHELL` (a pane's `env` can set it), or your account's login shell when `SHELL` is unset or does not name an executable file. On Windows, freminal uses the shell named by its own `SHELL` variable.
 
-Two limits come from starting your default bash in posix mode:
+Three limits come from bash's posix mode:
 
 - Exported functions whose names are not valid identifiers (for example `my-func`) are not available in that bash. Bash does not import them in posix mode. Shells you start from it do get them.
 - If `POSIXLY_CORRECT`, or `SHELLOPTS` containing `posix`, is exported into freminal's environment, a bash you named explicitly starts in posix mode and does not load the integration script. It still reads the same startup files as it does without shell integration.
+- If `POSIXLY_CORRECT` is exported into freminal's environment, your default (login) bash leaves posix mode and reads your login files. Without shell integration it would stay in posix mode and read only `ENV`.
 
 ## Where the scripts are kept
 
@@ -148,7 +149,7 @@ For fish, add this to `~/.config/fish/config.fish`:
 source ~/.config/freminal/shell-integration/fish/vendor_conf.d/freminal.fish
 ```
 
-Do not source the bash script from `~/.bashrc` or `~/.bash_profile`. It reads your startup files itself, so sourcing it from them reads those files a second time (it does not loop). Bash is supported only through freminal's own loading.
+Do not source the bash script from `~/.bashrc` or `~/.bash_profile`. When freminal starts bash, a startup file that sources the script returns at once. Anywhere else, the script re-reads your startup files, so they are read a second time (it does not loop). Bash is supported only through freminal's own loading.
 
 ## Reset Terminal and your prompt
 
