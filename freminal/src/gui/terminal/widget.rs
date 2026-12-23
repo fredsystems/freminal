@@ -6001,10 +6001,7 @@ impl FreminalTerminalWidget {
                 let rs = render_state
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
-                pane_diagnostics::buffers_summary(
-                    &rs,
-                    crate::gui::colors::cursor_f(snap.theme, snap.cursor_colors.cursor),
-                )
+                pane_diagnostics::buffers_summary(&rs, main_cursor_color(snap))
             };
             tracing::debug!(
                 target: "freminal::pane_buffers",

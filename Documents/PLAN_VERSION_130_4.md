@@ -1707,16 +1707,16 @@ ramp. Bell damage is unchanged.
 
 Emulator, callgrind (Ir in `run_workload`):
 
-| Mode | Base | New | Change |
+| Mode             | Base        | New         | Change |
 | ---------------- | ----------- | ----------- | ------ |
-| `ascii` | 284,666,901 | 285,466,906 | +0.28% |
-| `sgr` | 243,085,050 | 245,585,055 | +1.03% |
-| `osc_hyperlinks` | 52,621,851 | 52,911,856 | +0.55% |
-| `osc_prompts` | 107,815,766 | 108,625,771 | +0.75% |
-| `osc_colors` | 53,429,602 | 54,599,607 | +2.19% |
-| `snapshot` | 9,888,808 | 9,901,208 | +0.13% |
-| `osc21_mixed` | 18,232,910 | 31,397,363 | target |
-| `csi_hash` | 35,008,844 | 42,221,885 | target |
+| `ascii`          | 284,666,901 | 285,466,906 | +0.28% |
+| `sgr`            | 243,085,050 | 245,585,055 | +1.03% |
+| `osc_hyperlinks` | 52,621,851  | 52,911,856  | +0.55% |
+| `osc_prompts`    | 107,815,766 | 108,625,771 | +0.75% |
+| `osc_colors`     | 53,429,602  | 54,599,607  | +2.19% |
+| `snapshot`       | 9,888,808   | 9,901,208   | +0.13% |
+| `osc21_mixed`    | 18,232,910  | 31,397,363  | target |
+| `csi_hash`       | 35,008,844  | 42,221,885  | target |
 
 - **`osc_colors` (+2.19%):** about 78 Ir per OSC sequence. `set_setting` and `reset_dynamic`
   resolve the four content colours before and after a change, so a write that changes nothing
@@ -1728,12 +1728,12 @@ Emulator, callgrind (Ir in `run_workload`):
 Renderer, callgrind over one criterion `--test` pass of the same bench binary (Ir in the named
 function):
 
-| Function | Base | New | Change |
+| Function                     | Base        | New         | Change |
 | ---------------------------- | ----------- | ----------- | ------ |
-| `build_background_instances` | 12,985,084 | 12,975,509 | -0.07% |
+| `build_background_instances` | 12,985,084  | 12,975,509  | -0.07% |
 | `build_foreground_instances` | 189,564,567 | 189,747,647 | +0.10% |
-| `evaluate_frame_dirty_state` | 2,369 | 2,380 | +0.46% |
-| `decide_frame_damage` | 866 | 870 | +0.46% |
+| `evaluate_frame_dirty_state` | 2,369       | 2,380       | +0.46% |
+| `decide_frame_damage`        | 866         | 870         | +0.46% |
 
 Timed criterion runs over `instanced_*` (interleaved base/new, CPU PSI avg10 below 2 for the
 first pass) varied by -40% to +200% between passes on the same benchmark. They are too noisy to
@@ -1906,6 +1906,44 @@ subtask.
   - **Verification:** `cargo build -p freminal` with default features and with
     `frame-profiling`: no warnings.
   - **Status:** fixed in 144.12.
+- **144.C9 — "Reverse video" overstated the dynamic selection (PR #706 review).**
+  - **Found:** the OSC 17, 19 and 21 entries said a dynamic selection draws in reverse video.
+    That holds only when both selection colours are dynamic.
+  - **Fix:** each entry now describes each component on its own: dynamic follows the cell, a set
+    colour stays fixed, and the default is the theme colour.
+  - **Verification:** `vt check`.
+  - **Status:** fixed (`fix: 144.C9-C15`).
+- **144.C10 — Table widths in the kitty reference (PR #706 review).**
+  - **Found:** a review claim that three tables (the value, key and limit tables of the
+    colour-control section) are unpadded.
+  - **Status:** declined. Every row of each table has equal cell widths, in characters and in
+    bytes, and `lint-markdown` passes.
+- **144.C11 — Underscore emphasis in the activation questions (PR #706 review).**
+  - **Status:** declined. The repository's `.markdownlint-cli2.yaml` sets no MD049, and the
+    repository's own reviewer guidance asks for asterisks in this document (accepted on PR #704).
+- **144.C12 — Unpadded benchmark tables in 144.11 (PR #706 review).**
+  - **Found:** the two 144.11 tables had unequal cell widths. `lint-markdown` accepts them, but
+    the repository's table rule requires padding.
+  - **Fix:** padded; no measurement changed.
+  - **Status:** fixed (`fix: 144.C9-C15`).
+- **144.C13 — The frame-profiling diagnostic looked for the theme cursor colour (PR #706 review).**
+  - **Found:** with a dynamic cursor, the `pane_buffers` diagnostic searched the decoration buffer
+    for `theme.cursor`, but the cursor is drawn in `main_cursor_color`.
+  - **Fix:** the diagnostic passes `main_cursor_color(snap)`.
+  - **Verification:** `cargo build -p freminal` with default features and with
+    `frame-profiling`, both warning-free. No test: the call sits in a `frame-profiling` block in
+    the draw path, and `main_cursor_color` has its own tests.
+  - **Status:** fixed (`fix: 144.C9-C15`).
+- **144.C14 — The reply oracle accepted an impossible base64 length (PR #706 review).**
+  - **Found:** `is_unpadded_base64` in `fuzz/src/color_control.rs` accepted a length of 1 mod 4,
+    which no byte string encodes to (RFC 4648).
+  - **Fix:** rejected, with a test (`unknown=A`, `unknown=AAAAA`). The bound fixture uses two
+    fields so that it sits exactly at the bound with valid lengths.
+  - **Status:** fixed (`fix: 144.C9-C15`).
+- **144.C15 — A `bool` parameter in the string_caps fuzz helpers (PR #706 review).**
+  - **Fix:** `Terminator::bytes` takes `StringFamily { Osc, Other }`. The bytes are unchanged; the
+    pinned decode table passes unedited.
+  - **Status:** fixed (`fix: 144.C9-C15`).
 
 ## Task 225 — Transparent Background Colours at Their Own Opacity (stub, v0.13.4)
 

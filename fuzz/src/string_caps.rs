@@ -102,6 +102,15 @@ pub const KINDS: [Kind; 14] = [
     },
 ];
 
+/// The introducer family of a string, which decides what BEL does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StringFamily {
+    /// An OSC string, which BEL terminates.
+    Osc,
+    /// Any other string (DCS, APC, PM, SOS), which only `ESC \` terminates.
+    Other,
+}
+
 /// How the string ends.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Terminator {
@@ -126,12 +135,12 @@ impl Terminator {
         }
     }
 
-    /// The bytes to feed, given whether the introducer is an OSC.
+    /// The bytes to feed, given the string's introducer family.
     #[must_use]
-    pub const fn bytes(self, is_osc: bool) -> &'static [u8] {
+    pub const fn bytes(self, family: StringFamily) -> &'static [u8] {
         match self {
             Self::None => b"",
-            Self::Bel if is_osc => b"\x07",
+            Self::Bel if matches!(family, StringFamily::Osc) => b"\x07",
             Self::St | Self::Bel => b"\x1b\\",
             Self::Can => b"\x18",
         }
@@ -217,7 +226,12 @@ impl<'a> Spec<'a> {
     /// The bytes that end the string.
     #[must_use]
     pub fn terminator_bytes(&self) -> &'static [u8] {
-        self.terminator.bytes(self.is_osc())
+        let family = if self.is_osc() {
+            StringFamily::Osc
+        } else {
+            StringFamily::Other
+        };
+        self.terminator.bytes(family)
     }
 
     /// One piece: the block repeated to [`PIECE_LEN`] bytes. Feeding the

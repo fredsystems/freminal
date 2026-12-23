@@ -8,8 +8,10 @@ description = '''
 A set overrides the color used for selection quads and the command-block
 hover tint; `?` replies `OSC 17 ; rgb:RRRR/GGGG/BBBB ST` from the override,
 or the theme color when none is set. If OSC 21 has made the selection
-dynamic, selected text is drawn in reverse video, and `?` reports the theme
-color because this reply has no way to say "no single color".
+background dynamic, each selected cell takes that cell's own text color as its
+background (reverse video, when the selection foreground is dynamic too), and
+`?` reports the theme color because this reply has no way to say "no single
+color".
 '''
 
 [[reference]]
