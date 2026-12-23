@@ -2755,6 +2755,7 @@ Each subtask gets its own benchmark gate where it touches a benchmarked crate.
       longer text the table refuses are dropped, and the block keeps its old text and geometry.
       That is existing, documented behaviour, nothing is lost, and the ruling covers placing a
       block. Flagged to the orchestrator in case U+FFFD is wanted there too.
+    - **Fuzz:** 300 s `multicell_ops` run on `fb3a949b` clean (89,021 execs, cov 15,041, ft 83,647).
 - **193.9 — Docs and changelog.**
   - The `cluster_table` module docs and the `intern_multicell` comment.
   - `DESIGN_DECISIONS.md`: the Task 134 and Task 104 "never shrinks" text, and a new Task
