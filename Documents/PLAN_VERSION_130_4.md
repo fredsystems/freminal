@@ -117,7 +117,7 @@ Why each lane is ordered as it is:
 | 105 | Kitty Drag & Drop (OSC 72)                | v0.13.4   | XL    | Planned     | 102, 133; windowing DnD capability |
 | 189 | Kitty Keyboard: Lock-State Bits           | v0.13.4   | S     | Stub        | 137; winit lock state              |
 | 199 | Wakeable PTY Reader                       | v0.13.4   | M     | Complete    | 197                                |
-| 200 | SGR Decoration Completion                 | v0.13.4   | L     | Stub        | 104, 140                           |
+| 200 | SGR Decoration Completion                 | v0.13.4   | L     | In progress | 104, 140                           |
 | 201 | Program-Status Attention                  | v0.13.4   | M     | Stub        | 76, 186                            |
 | 202 | Kitty File Transmission Consent           | v0.13.4   | M     | Stub        | 133, 146, 148, 187                 |
 | 203 | Triple-Click Line Selection on Wide Words | v0.13.4   | S     | Stub        | 104                                |
@@ -3011,7 +3011,7 @@ forwards output unchanged.
 
 ---
 
-## Task 200 — SGR Decoration Completion (stub, v0.13.4)
+## Task 200 — SGR Decoration Completion (v0.13.4; activated 2026-12-22)
 
 **Goal.** Implement every SGR attribute in 50–65 and 73–75 that `docs/vt/sequences/sgr/` still
 lists as a stub: 53/55 overline; 51/52/54 framed, encircled, neither; 60–65 ideogram lines and
@@ -3055,6 +3055,92 @@ settled layout. Lane A's later tasks (142, 143, 193) do not change `Cell` and ar
    (frame, circle, ideogram lines, stress mark, super/subscript size).
 2. Decompose, cheapest first: superscript, subscript and overline, then framed, encircled and
    the ideogram attributes.
+
+### Task 200 — activation findings (2026-12-22, against `dc424be5`)
+
+Branch `task-200/sgr-decorations`, cut from Task 225's branch (on Task 144), worktree
+`freminal-200`.
+
+**What the sources say.**
+
+| Codes          | ECMA-48 8.3.117                         | Other documentation                                                       |
+| -------------- | --------------------------------------- | ------------------------------------------------------------------------- |
+| 51, 52, 54     | Framed, encircled, neither              | mintty uses 51/52 as an emoji-style selector, not a frame; no geometry    |
+| 53, 55         | Overlined, not overlined                | WezTerm `OverlineOn`/`OverlineOff`; tmux `Smol` "enable the overline"     |
+| 60–63          | Ideogram under/over lines or side lines | None found                                                                |
+| 64, 65         | Stress marking; cancels 60–64           | None found                                                                |
+| 73, 74, 75     | Not defined                             | mintty Tips; WezTerm `VerticalAlign{SuperScript,SubScript,BaseLine}`      |
+
+- mintty: "Combined SGR 73;74 results in small characters at normal position" (independent
+  flags). WezTerm documents one vertical-align state (last one wins).
+- kitty's text-sizing page gives superscripts as `n=1:d=2` (top) and subscripts as
+  `n=1:d=2:v=1` (bottom).
+- No source documents drawing geometry for frame, circle, ideogram lines or stress marks.
+
+**Storage (hard stop, measured in a scratch copy).** `FormatTag` is exactly 40 bytes with no
+padding: `start`/`end` 16, `url` 8, `StateColors` 13, then three 1-byte fields (`font_weight`,
+`font_decorations`, `blink`). The new attributes need at least 8 bits (overline 1, frame 2,
+ideogram 3 or 5, vertical align 2) and `FontDecorationFlags` has 2 free.
+
+| Layout                                                                     | `FormatTag` | `Cell` | `Row` |
+| -------------------------------------------------------------------------- | ----------- | ------ | ----- |
+| Today (`u8` flags)                                                         | 40          | 64     | 128   |
+| `FontDecorationFlags(u16)`, everything else unchanged                      | 48          | 72     | 128   |
+| `u16` flags with `BlinkState` folded in (no `blink` field)                 | 40          | 64     | 128   |
+| 3-byte packed word: weight + decorations + blink (no separate fields)      | 40          | 64     | 128   |
+
+`Row` holds `RowStorage`, not cells, so it never moves; `CompactRow` (88) is unaffected. The
+compact-row byte encoding (`compact_row.rs`, `encode_font_decorations`) has its own layout
+with bits 6–7 free and gains a byte whichever layout is chosen (in memory only).
+
+**Code facts.** The SGR enum already parses every code (`freminal-common/src/sgr.rs`);
+`apply_sgr` drops them in its no-op arm. `same_format` and the shaping-cache key compare the
+whole flag word, so new bits split runs and invalidate shapes with no further work.
+`build_sgr_response` (DECRQSS) iterates `FontDecorationFlags::iter()`; it does not report
+blink (200.C1). Decoration quads are a pure function in `renderer/decorations.rs`, gated in
+`vertex.rs` on underline or strikethrough. Fractional-scale drawing exists only for OSC 66
+blocks (`vertex/block_glyphs.rs`, `shaping/block_runs.rs`); `GlyphStyle` is bold and italic
+only. `bench_parse_sgr_heavy` sets only truecolour and the decorated instanced benches cover
+SGR 4 and 9 only. `fuzz/dict/ansi.dict` has 53 and 55 but not 51, 52, 54, 60–65 or 73–75.
+
+### Questions for the orchestrator (Task 200)
+
+- **Q200.1 Storage.** (a) Accept `Cell` 72 / `FormatTag` 48. (b) `u16` flags absorbing
+  `BlinkState`: 16 of 16 bits if ideogram attributes are one state, does not fit if they
+  compose (Q200.4). (c) One 3-byte packed attribute word replacing `font_weight`,
+  `font_decorations` and `blink`: 17–19 of 24 bits, 5–7 spare. Recommended: (c).
+- **Q200.2 73 then 74.** (a) One vertical-align state, last wins (WezTerm). (b) Independent
+  flags, both set draws small text at the normal position (mintty). Recommended: (a).
+- **Q200.3 Superscript/subscript geometry.** (a) Half size, top- or bottom-aligned in the cell,
+  as kitty's `n=1:d=2` and `n=1:d=2:v=1`. (b) About two-thirds size with a baseline shift.
+  Recommended: (a). Decorations stay on cell metrics. Ignored inside OSC 66 block cells, where
+  the block's own scale applies.
+- **Q200.4 Ideogram composition.** (a) One state, last of 60–64 wins, 65 clears. (b) Three
+  independent aspects: under (60/61), over (62/63), stress (64); 65 clears all. Recommended:
+  (b).
+- **Q200.5 Ideogram line geometry.** Horizontal writing only (no side lines). (a) Draw 60, 61,
+  62 and 63 exactly as single underline, double underline, overline and double overline.
+  (b) Distinct positions at the cell edges. Recommended: (a).
+- **Q200.6 Overline geometry.** (a) A font-stroke-thick line at the top of the cell box;
+  double overline mirrors double underline. (b) At the ascender line. Recommended: (a).
+- **Q200.7 Framed.** (a) A rectangle around each contiguous framed span: left and right edges
+  where the attribute starts and ends, decided from neighbouring cells, so it does not depend
+  on run splits. (b) A box around every cell. Recommended: (a).
+- **Q200.8 Encircled.** (a) An ellipse inscribed in each character's cell box (wide
+  characters get a wide ellipse). (b) A stadium round each contiguous span. Recommended: (a).
+- **Q200.9 Stress marking.** (a) A small dot centred above each character, inside the cell
+  top. (b) A dot below. (c) Leave unimplemented (`not-planned`). Recommended: (a).
+- **Q200.10 Colour.** SGR 58 colours SGR 4/21 only, as today. Overline, frame, circle,
+  ideogram lines and stress marks use the effective foreground. Recommended.
+- **Q200.11 Reporting.** DECRQSS reports 51/52/53/60–64/73/74, and `res/freminal.ti` declares
+  tmux's `Smol=\E[53m` with a matching XTGETTCAP arm. Recommended.
+
+### Cleanup entries (Task 200)
+
+- **200.C1 DECRQSS omits blink.** `build_sgr_response`
+  (`freminal-terminal-emulator/src/terminal_handler/sgr.rs`) never reports SGR 5/6. Found in
+  the activation survey. Fix: report 5 or 6 from the tag's blink state, with a test. Scheduled:
+  this task, with the DECRQSS subtask.
 
 ---
 

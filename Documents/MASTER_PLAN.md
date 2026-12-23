@@ -306,7 +306,7 @@ into v0.14.0–v0.16.0 and v0.20.0) and remaining Category C housekeeping (Task 
 | 197 | Pane Close Submits Typed Input              | See `DESIGN_DECISIONS.md`                     | Complete    | None                          |
 | 198 | Abandoned Deps & Vendored-Crate Hygiene     | See `DESIGN_DECISIONS.md`                     | Complete    | None                          |
 | 199 | Wakeable PTY Reader                         | `PLAN_VERSION_130_4.md` (Task 199)            | Complete    | Task 197                      |
-| 200 | SGR Decoration Completion                   | `PLAN_VERSION_130_4.md` (Task 200)            | Stub        | Tasks 104, 140                |
+| 200 | SGR Decoration Completion                   | `PLAN_VERSION_130_4.md` (Task 200)            | In progress | Tasks 104, 140                |
 | 201 | Program-Status Attention                    | `PLAN_VERSION_130_4.md` (Task 201)            | Stub        | Tasks 76, 186                 |
 | 202 | Kitty File Transmission Consent             | `PLAN_VERSION_130_4.md` (Task 202)            | Stub        | Tasks 133, 146, 148, 187      |
 | 203 | Triple-Click Line Selection on Wide Words   | `PLAN_VERSION_130_4.md` (Task 203)            | Stub        | Task 104                      |
@@ -1016,6 +1016,7 @@ Update this section as tasks complete:
 | 213  | 2026-12-22 |            | Activated 2026-12-22; 207.C3 and 213.C1 in scope                                                          |
 | 196  | 2026-12-22 |            | Activated 2026-12-22; Lane C, first                                                                       |
 | 144  | 2026-12-22 |            | Activated 2026-12-22; Lane C, after 196                                                                   |
+| 200  | 2026-12-22 |            | Activated 2026-12-22; Lane C, after 225; Q200.1-Q200.11 open                                              |
 
 ---
 
