@@ -1228,6 +1228,14 @@ skipped (tested).
 
 #### 225.7 — Fuzz coverage
 
+**Done (2026-12-22).** 16 new seeds (`terminal_state` 6, `config_toml` 6, `ansi_parser` 2,
+`string_caps` 2), dictionary tokens, and a strict reply oracle for the transparent keys
+(break-checked in a scratch copy). `terminal_state` now delivers a `BackgroundTransparency`
+derived from header bytes it already reads (seed and column bytes at start, column and row bytes
+at the resize). No committed input decodes differently; committed inputs do now run under a
+non-default transparency state, which changes no reply for them (none uses the transparent
+keys); reported to the orchestrator.
+
 Seeds for the transparent keys in `ansi_parser`, `terminal_state` (reply oracle extended to the
 `@` form) and `string_caps`; dictionary tokens. Committed inputs keep their decoding.
 
