@@ -165,6 +165,23 @@ const BACKGROUNDS: [TerminalColor; 4] = [
     TerminalColor::Blue,
 ];
 
+/// Which marker of a command block an [`Op::CommandBlock`] sends.
+///
+/// Every block uses one identifier, so a step reaches the innermost open
+/// block and a close ends the innermost open one, as the shell integration's
+/// own markers do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BlockStep {
+    /// OSC 133 `A`: a block opens at the cursor's row.
+    Open,
+    /// OSC 133 `B`: the command starts at the cursor's row.
+    CommandStart,
+    /// OSC 133 `C`: the output starts at the cursor's row.
+    OutputStart,
+    /// OSC 133 `D`: the block ends at the cursor's row.
+    Close,
+}
+
 /// One thing the fuzzer asks of the buffer.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Op {
@@ -261,6 +278,17 @@ pub enum Op {
     Unscroll(usize),
     /// A prompt mark on the cursor's row (OSC 133 `A`).
     PromptMark,
+    /// One step of a command block at the cursor (OSC 133 `A`, `B`, `C`
+    /// and `D` with the same identifier).
+    CommandBlock(BlockStep),
+    /// A small image placed with its top-left cell at the cursor, which
+    /// neither moves the cursor nor stamps cells.
+    PlaceImage {
+        /// Width in cells, one or two.
+        columns: usize,
+        /// Height in cells, one to three.
+        rows: usize,
+    },
     /// DECCARA over the extent DECSACE selects. The corners are the raw
     /// 1-based parameters: absent, 0, inside the screen and past it.
     ChangeAttributes {
@@ -300,8 +328,9 @@ const NEW_OPS_START: u8 = u8::MAX - (OP_FAMILIES - FIRST_OP_FAMILIES) + 1;
 
 /// The number of extended operations: `Unscroll` (selector 0), `PromptMark`
 /// (selector 1), `ChangeAttributes` (selector 2), `CompressIdle` (selector 3),
-/// `ReclaimClusters` (selector 4) and `LongClusters` (selector 5).
-const EXTENDED_FAMILIES: u8 = 6;
+/// `ReclaimClusters` (selector 4), `LongClusters` (selector 5),
+/// `CommandBlock` (selector 6) and `PlaceImage` (selector 7).
+const EXTENDED_FAMILIES: u8 = 8;
 
 /// The tag byte that introduces an extended operation: the byte after it
 /// selects the operation.
@@ -440,7 +469,20 @@ fn decode_extended_op(reader: &mut Reader<'_>) -> Op {
         2 => decode_change_attributes(reader),
         3 => Op::CompressIdle(reader.count()),
         4 => Op::ReclaimClusters,
-        _ => Op::LongClusters(reader.long_clusters()),
+        5 => Op::LongClusters(reader.long_clusters()),
+        6 => Op::CommandBlock(match reader.byte() % 4 {
+            0 => BlockStep::Open,
+            1 => BlockStep::CommandStart,
+            2 => BlockStep::OutputStart,
+            _ => BlockStep::Close,
+        }),
+        _ => {
+            let size = reader.byte();
+            Op::PlaceImage {
+                columns: 1 + usize::from(size & 1),
+                rows: 1 + usize::from(size >> 1) % 3,
+            }
+        }
     }
 }
 
@@ -683,11 +725,11 @@ mod tests {
     #[test]
     fn an_extended_prefix_selects_its_operation_and_wraps_past_the_last_extended_operation() {
         // Count byte 5 is COUNTS[5] = 3.
-        for selector in [0, 6, 12, 252] {
+        for selector in [0, 8, 16, 248] {
             let input = decode_input(&[0, 0, 0, 0, EXTENDED_PREFIX, selector, 5]);
             assert_eq!(input.ops, [Op::Unscroll(3)], "selector {selector}");
         }
-        for selector in [1, 7, 13, 253] {
+        for selector in [1, 9, 17, 249] {
             let input = decode_input(&[0, 0, 0, 0, EXTENDED_PREFIX, selector, 5]);
             assert_eq!(
                 input.ops,
@@ -808,6 +850,32 @@ mod tests {
             families.len(),
             usize::from(OP_FAMILIES) - 2 + usize::from(EXTENDED_FAMILIES)
         );
+    }
+
+    #[test]
+    fn the_command_block_and_placement_operations_decode_from_their_selectors() {
+        for (byte, step) in [
+            (0, BlockStep::Open),
+            (1, BlockStep::CommandStart),
+            (2, BlockStep::OutputStart),
+            (3, BlockStep::Close),
+            (7, BlockStep::Close),
+        ] {
+            assert_eq!(
+                decode_input(&[0, 0, 0, 0, EXTENDED_PREFIX, 6, byte]).ops,
+                [Op::CommandBlock(step)],
+                "step byte {byte}"
+            );
+        }
+        // The low bit of the size byte adds a column; the rest selects one to
+        // three rows.
+        for (byte, columns, rows) in [(0, 1, 1), (5, 2, 3), (3, 2, 2), (4, 1, 3)] {
+            assert_eq!(
+                decode_input(&[0, 0, 0, 0, EXTENDED_PREFIX, 7, byte]).ops,
+                [Op::PlaceImage { columns, rows }],
+                "size byte {byte}"
+            );
+        }
     }
 
     #[test]

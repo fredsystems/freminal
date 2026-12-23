@@ -10,8 +10,9 @@
 //! every sizing, text with combining marks and selectors, every editing
 //! control, scrolling regions and margins, line attributes, resizes and
 //! reflows, both alternate-screen entries, idle compaction and compression,
-//! sweeps of the cluster table over text made of long grapheme clusters, and a
-//! full reset.
+//! sweeps of the cluster table over text made of long grapheme clusters,
+//! command blocks opened and closed at the cursor, small image placements, and
+//! a full reset.
 //! The driver ([`Session`]) does what the terminal handler does around each
 //! call, so a block or a mark reaches the buffer the way it does from a real
 //! sequence. Reaching a state like "a 3-row block, cut by ICH, then
@@ -90,6 +91,25 @@
 //!   not decompressed. Operations that do not meet those conditions are not
 //!   checked, so a refusal that follows a tall block on screen goes unseen
 //!   until the screen is cleared.
+//! - **Command blocks and placements follow the rows** (`row_holders`): after an
+//!   operation that moves rows and recorded a translation (a scroll in a region
+//!   that adjoins the scrollback, an unscroll), every command block whose prompt
+//!   row the translation keeps is still there, each of its rows the translation
+//!   keeps exactly (prompt, command, output, end) is on a row holding what the
+//!   old row held, and a block whose prompt row the translation removes is gone.
+//!   Every placement still covering a row the translation keeps is still there,
+//!   in its column, with its first row on the content it was on. A holder the
+//!   translation has nothing left for may be gone. So may a placement whose
+//!   first shown row a splice removed: that is the buffer's current rule (it
+//!   follows a placement through that row and drops the whole of it), and it is
+//!   due to change so that a placement straddling the region's boundary stays
+//!   at its screen rows. The buffer's own documentation already says a
+//!   placement goes only when none of its rows is kept. The oracle accepts
+//!   exactly that case until the buffer changes, and every other drop fails. Rows that are not expected to
+//!   keep their content (part of a tall block) are skipped as in the row oracle.
+//!   Only rows at or after the splice are renumbered, so the holders that
+//!   matter sit on or below the bottom of the region. Without a translation
+//!   (a scroll that rotates the screen's rows in place) nothing is checked.
 //! - The cluster table's own accounting (counters against slots, lookup map,
 //!   free list) is asserted by a debug assertion at the end of every sweep.
 //!
@@ -117,6 +137,7 @@ mod ops;
 mod oracles;
 mod reclaim_text;
 mod refused_block;
+mod row_holders;
 #[cfg(test)]
 mod test_support;
 #[cfg(test)]

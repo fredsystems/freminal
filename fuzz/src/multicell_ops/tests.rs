@@ -63,6 +63,8 @@ const SEED_FAMILIES: &[(&str, &str)] = &[
     ("scroll_down", "ScrollDown"),
     ("scroll_region", "ScrollRegion"),
     ("scroll_up", "ScrollUp"),
+    ("splice_command_block", "CommandBlock"),
+    ("splice_placement", "PlaceImage"),
     ("tabs_and_tab_stops", "TabForward"),
     ("text", "Text"),
     ("unscroll_after_region_saves_to_scrollback", "Unscroll"),
@@ -324,8 +326,8 @@ fn the_seeds_reach_every_operation_family() {
         let bytes = crate::corpus_files::read(&corpus_dir("seeds").join(name));
         seen.extend(decode_input(&bytes).ops.iter().map(family));
     }
-    // 45 families: `Block` is one of them whichever of its three tags makes it.
-    assert_eq!(seen.len(), 45, "{seen:?}");
+    // 47 families: `Block` is one of them whichever of its three tags makes it.
+    assert_eq!(seen.len(), 47, "{seen:?}");
 }
 
 /// What every committed input decodes to, one line each. A change to how
@@ -473,4 +475,26 @@ fn the_wide_glyph_regressions_decode_to_the_operations_they_reproduce() {
         assert_eq!(&families, expected, "regression {name}");
         assert_eq!(run_bytes(&bytes), Ok(()), "regression {name}");
     }
+}
+
+#[test]
+fn the_placement_whose_first_row_a_splice_removed_is_dropped_and_passes() {
+    let bytes = crate::corpus_files::read(
+        &corpus_dir("regressions").join("placement_first_row_removed_by_splice"),
+    );
+    let input = decode_input(&bytes);
+    let families: Vec<String> = input.ops.iter().map(family).collect();
+    assert_eq!(
+        &families[families.len() - 3..],
+        ["CursorPosition", "PlaceImage", "Unscroll"]
+    );
+    let mut session = Session::new(input.header);
+    for op in &input.ops {
+        session.apply(op);
+    }
+    assert!(
+        session.buffer().placements().iter().next().is_none(),
+        "the unscroll drops the placement"
+    );
+    assert_eq!(run_bytes(&bytes), Ok(()));
 }

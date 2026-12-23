@@ -10,12 +10,18 @@
 //! reverse-wrap modes, which the buffer takes as arguments. Every other mode is
 //! read back from the buffer.
 
+use std::sync::Arc;
+
 use freminal_buffer::{
     buffer::{AttachOutcome, Buffer, MulticellBlock, PrevCellRef},
+    image_store::{AnimationControl, ImagePixelFormat, ImageProtocol, ImageSizeMode, InlineImage},
+    placement_store::PlacementSize,
     row::LineWidth,
 };
 use freminal_common::buffer_states::{
     cell_width::WidthSource,
+    ftcs::MarkerKey,
+    kitty_graphics::ImageUsageHint,
     modes::{
         declrmm::Declrmm, irm::Irm, reverse_wrap_around::ReverseWrapAround,
         xt_rev_wrap2::XtRevWrap2,
@@ -28,10 +34,11 @@ use freminal_common::buffer_states::{
 use super::{
     attribute_change::{AttributeSnapshot, apply_choice},
     cluster_identity::ClusterHistory,
-    ops::{AlternateEntry, EraseDisplay, EraseLine, Header, MAX_OPS, Op},
+    ops::{AlternateEntry, BlockStep, EraseDisplay, EraseLine, Header, MAX_OPS, Op},
     oracles::{OracleFailure, Oracles},
     reclaim_text::{first_text_difference, read_both_screens},
     refused_block::{BlockAttempt, Examined},
+    row_holders::RowHolders,
 };
 
 /// How many sweeps of the cluster table per input are compared against
@@ -66,6 +73,10 @@ pub struct Session {
     history: ClusterHistory,
     twin_comparisons: usize,
     refused_blocks_examined: usize,
+    /// Images placed so far: the next image's id and placement instance.
+    /// Counted here rather than taken from the process-wide counters, so a
+    /// replay of the same operations places the same ones.
+    images_placed: u64,
 }
 
 /// Operations that move whole rows without rewriting them, which the
@@ -99,7 +110,14 @@ impl Session {
             history: ClusterHistory::new(),
             twin_comparisons: 0,
             refused_blocks_examined: 0,
+            images_placed: 0,
         }
+    }
+
+    /// Take the translation the operations since the last call recorded.
+    #[cfg(test)]
+    pub const fn take_remap(&mut self) -> Option<freminal_buffer::buffer::ReflowRemap> {
+        self.buffer.take_reflow_remap()
     }
 
     /// The buffer, for tests that look at what the operations made.
@@ -146,11 +164,13 @@ impl Session {
                 // Drop what earlier operations recorded, so the translation
                 // read afterwards is this operation's alone.
                 let _ = self.buffer.take_reflow_remap();
-                Oracles::capture_numbered(&self.buffer)
+                let rows = Oracles::capture_numbered(&self.buffer);
+                let holders = RowHolders::capture(&self.buffer);
+                (rows, holders)
             });
             // Read before the operation, from the state it will act on.
             let rotates_after_restore = match (op, numbered.as_ref()) {
-                (Op::Unscroll(n), Some(numbered)) => {
+                (Op::Unscroll(n), Some((numbered, _))) => {
                     self.unscroll_rotates_after_restore(*n, numbered.scrollback_rows())
                 }
                 _ => false,
@@ -165,10 +185,13 @@ impl Session {
             {
                 self.refused_blocks_examined += 1;
             }
-            if let Some(numbered) = numbered {
+            if let Some((numbered, holders)) = numbered {
                 let remap = self.buffer.take_reflow_remap();
                 if !rotates_after_restore {
                     Oracles::check_moved_rows(&numbered, remap.as_ref(), &self.buffer)
+                        .map_err(fail)?;
+                    holders
+                        .check(&numbered, remap.as_ref(), &self.buffer)
                         .map_err(fail)?;
                 }
             }
@@ -370,6 +393,8 @@ impl Session {
             Op::OriginMode(mode) => self.buffer.set_decom(*mode),
             Op::Unscroll(n) => self.buffer.unscroll_n(*n),
             Op::PromptMark => self.buffer.mark_prompt_row(),
+            Op::CommandBlock(step) => self.command_block_step(*step),
+            Op::PlaceImage { columns, rows } => self.place_image(*columns, *rows),
             Op::ChangeAttributes {
                 area,
                 extent,
@@ -380,6 +405,68 @@ impl Session {
                     .change_attributes(*area, *extent, &|tag| apply_choice(change, tag));
             }
         }
+    }
+
+    /// One marker of a command block, as the handler sends it: every block
+    /// has the same identifier.
+    fn command_block_step(&mut self, step: BlockStep) {
+        let key = MarkerKey::freminal("fuzz");
+        match step {
+            BlockStep::Open => {
+                let _ = self.buffer.start_command_block(None, key);
+            }
+            BlockStep::CommandStart => self.buffer.mark_command_start_row(&key),
+            BlockStep::OutputStart => self.buffer.mark_output_start_row(&key),
+            BlockStep::Close => {
+                let _ = self.buffer.finish_command_block(Some(0), &key);
+            }
+        }
+    }
+
+    /// A one-pixel image placed on the cursor's cell, spanning `columns` by
+    /// `rows` cells, as a kitty put with `C=1` records it: the cursor stays
+    /// and the buffer is not scrolled.
+    fn place_image(&mut self, columns: usize, rows: usize) {
+        self.images_placed += 1;
+        let id = self.images_placed;
+        let origin_row = self
+            .buffer
+            .row_index_of(self.buffer.cursor_row_number())
+            .unwrap_or(0);
+        let origin_col = self
+            .buffer
+            .cursor_screen_pos()
+            .x
+            .min(self.buffer.terminal_width().saturating_sub(1));
+        self.buffer.insert_image(InlineImage {
+            id,
+            pixels: Arc::from(vec![0_u8; 4]),
+            pixel_format: ImagePixelFormat::Rgba8,
+            width_px: 1,
+            height_px: 1,
+            frames: Vec::new(),
+            root_gap_ms: 0,
+            animation: AnimationControl::default(),
+            usage_hint: ImageUsageHint::Persistent,
+        });
+        let size = PlacementSize {
+            cols: u32::try_from(columns).unwrap_or(1),
+            rows: u32::try_from(rows).unwrap_or(1),
+            mode: ImageSizeMode::NativePixels,
+        };
+        let _ = self.buffer.place_image_at(
+            id,
+            origin_row,
+            origin_col,
+            size,
+            ImageProtocol::Kitty,
+            None,
+            None,
+            0,
+            None,
+            id,
+            None,
+        );
     }
 
     fn set_line_width(&mut self, width: LineWidth) {

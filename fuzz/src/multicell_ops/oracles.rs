@@ -16,7 +16,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use super::refused_block::RefusedBlockChange;
+use super::{refused_block::RefusedBlockChange, row_holders::BlockBoundary};
 use freminal_buffer::{
     buffer::{Buffer, MappedCell, ReflowRemap},
     cell::Cell,
@@ -140,6 +140,20 @@ pub enum OracleFailure {
     /// by the remap the operation recorded, or a surviving mark's row holds
     /// other content than its old row did.
     PromptMarksDiffer,
+    /// A command block the translation keeps is gone from the buffer.
+    CommandBlockDropped,
+    /// A row a command block names, which the translation keeps, does not
+    /// hold what the row it named before held (or the block lost the row).
+    CommandBlockBoundaryMoved { boundary: BlockBoundary },
+    /// A command block whose prompt row the translation removes is still there.
+    CommandBlockSurvivedLoss,
+    /// A placement that still covers a row the translation keeps is gone.
+    PlacementDropped,
+    /// A placement's first row does not hold what its first row held before.
+    PlacementRowMoved,
+    /// A placement's column changed across a translation that renumbers rows
+    /// and leaves columns alone.
+    PlacementColumnChanged,
     /// An attribute change altered the number of rows, grew a row past the
     /// screen's width, or stored cells where it may not.
     AttributeChangeRowCount,
@@ -237,6 +251,12 @@ pub struct NumberedRows {
 type NumberedRow = (RowNumber, RowContent, RowBlocks);
 
 impl NumberedRows {
+    /// The number of the oldest row that was retained when the rows were
+    /// captured, `None` when none was.
+    pub(super) fn first_number(&self) -> Option<RowNumber> {
+        self.rows.first().map(|row| row.0)
+    }
+
     /// How many retained rows were scrollback when the rows were captured.
     #[must_use]
     pub const fn scrollback_rows(&self) -> usize {
@@ -245,7 +265,7 @@ impl NumberedRows {
 
     /// The row numbered `number` and its index, `None` when it was not
     /// captured.
-    fn row_numbered(&self, number: RowNumber) -> Option<(usize, &NumberedRow)> {
+    pub(super) fn row_numbered(&self, number: RowNumber) -> Option<(usize, &NumberedRow)> {
         let first = self.rows.first()?.0;
         let index = number.rows_after(first)?;
         self.rows.get(index).map(|row| (index, row))
@@ -262,7 +282,7 @@ fn active_marks(buffer: &Buffer) -> Vec<RowNumber> {
         .collect()
 }
 
-fn content_of(row: &Row) -> RowContent {
+pub(super) fn content_of(row: &Row) -> RowContent {
     (!row.is_evicted()).then(|| (row.cells().to_vec(), row.line_width))
 }
 

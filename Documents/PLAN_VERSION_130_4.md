@@ -2081,6 +2081,10 @@ Holders, by kind:
 - **R193.4 (orchestrator, 2026-12-22): B.45 is absorbed here as 193.7.** Its trigger, "the
   next task that adds `multicell_ops` operations", fires in 193.5. `FUTURE_PLANS.md` B.45 and
   Task 220's stub are marked accordingly.
+- **R193.5 (orchestrator, 2026-12-22): a splice and an image straddling the region follow
+  kitty.** An image straddling the region's boundary stays at its screen rows. One wholly
+  inside the region moves, is clipped at the region's edge, and is dropped only when nothing is
+  left. Fixed in Task 142; see 193.C4.
 
 #### Subtasks (Task 193)
 
@@ -2191,6 +2195,22 @@ Each subtask gets its own benchmark gate where it touches a benchmarked crate.
     - Also carries the 193.C1 fix. The smoke run found 193.C2.
 - **193.7 — B.45 (R193.4).** Command-block and placement operations, with
   survivor oracles through splices.
+  - Done. Extended selectors 6 (`CommandBlock`: open, command start, output start, close) and 7
+    (`PlaceImage`, up to 2×3 cells). The new oracle is `row_holders.rs`.
+    - After every op that records a remap, each surviving command block's four boundaries and
+      each placement's first shown row and column sit on the content they were on.
+    - Failure variants: `CommandBlockDropped`, `CommandBlockSurvivedLoss`,
+      `CommandBlockBoundaryMoved`, `PlacementDropped`, `PlacementRowMoved`,
+      `PlacementColumnChanged`.
+    - Break-check, in a scratch copy: each boundary's remap, the block drop rule, the block
+      start, the placement remap and its guard each fail a new seed (`splice_command_block`,
+      `splice_placement`). Forcing `inserted` or `removed` to 0 is caught first by the existing
+      `MovedRowContentChanged`.
+    - Interim: a drop is accepted when a splice removed the first shown row (193.C4, until the
+      R193.5 swap). Regression: `placement_first_row_removed_by_splice`.
+    - Smoke: 60 s against the existing corpus, 371 exec/s (cov 14,256, ft 70,562), no finding.
+      That is about 22% below 193.5's 473 baseline, under the 30% bound, though the corpus
+      differs.
 - **193.8 — Exhausted block text (last; only if R193.3 rules (b)).**
   - Scope: the text sizing path (`text_sizing.rs`, `attach.rs`) and the tests that pin
     today's discard.
@@ -2260,6 +2280,30 @@ Each subtask gets its own benchmark gate where it touches a benchmarked crate.
     there by the existing test
     `a_colour_emoji_is_fitted_to_the_block_never_enlarged_and_clipped_per_row`.
   - **Status:** closed, no defect (2026-12-22).
+- **193.C4 — a splice drops an image whose first shown row it removes.**
+  - **Surface:** 193.7's 60 s smoke. The minimal input: region rows 0–3, a 1×2 image at row 3
+    (its second row on the status row), `CSI 2 + T`. It fails with `PlacementDropped`.
+  - **Impact:** `remap_placements` follows a placement through its first shown row, so the
+    unscroll drops the whole image, including the part on the status row. Its doc says a
+    placement is removed only when none of its shown rows is retained. The splice remap is Task
+    142's code, which is not on `main`.
+  - **Ruling R193.5 (orchestrator, 2026-12-22): (c), following kitty.** Kitty's
+    `scroll_filter_margins_func` in `graphics.c`, used when the region is not the whole screen,
+    moves only a placement wholly inside the region: it clips it at the region's edge and
+    drops it only when nothing is left. A placement straddling the boundary is left at its
+    screen rows. Freminal does the same.
+  - **Scope of fix:** Task 142's splice remap and the `remap_placements` doc, on 142's branch
+    (142's lead). In this task: the 193.7 interim narrowing (the drop is accepted only when a
+    splice removed the first shown row, marked `TODO(193)`) is swapped for the kitty rule once
+    the fix is merged in through 143. The swap requires a straddling placement to keep its
+    screen rows and fails any other drop.
+  - **Verification:** after the merge, the regression
+    `placement_first_row_removed_by_splice` passes under the kitty rule, and the narrowing is
+    removed.
+  - **Status:** fixed in Task 142. The 193.7 swap is pending the merge and runs before
+    193.10. Kitty deletes torn multi-line characters on a scroll
+    (`nuke_multiline_chars_torn_by_scroll` in `screen.c`), where freminal keeps remnants. 142's
+    lead is recording that difference as a `FUTURE_PLANS.md` entry.
 
 ---
 
