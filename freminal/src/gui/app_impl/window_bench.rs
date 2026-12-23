@@ -156,7 +156,9 @@ use crate::gui::pointer_motion::{
     self, PaneHoverTargets, PointerMotionInputs, animation_in_flight_composed,
     pointer_motion_needs_repaint_decision,
 };
-use crate::gui::program_status_watch::drain_program_status_attention;
+use crate::gui::program_status_watch::{
+    ProgramStatusLook, WindowSight, drain_program_status_attention, refresh_program_status,
+};
 use crate::gui::pty::{CommandAdmission, WindowCommandBudget};
 use crate::gui::published_frame_state::PanePointerReportInputs;
 use crate::gui::renderer::{PaneFrameDamage, WindowPostRenderer};
@@ -262,6 +264,12 @@ pub struct WindowFixture {
     pane_layout: Vec<(PaneId, egui::Rect)>,
     /// One idle pane-damage entry per pane of the active tab.
     per_pane_damage: Vec<PaneDamageInput>,
+    /// The proof the chrome staging reads its badges under: the window's
+    /// program-status records were loaded once, at construction. A frame of the
+    /// real window loads them before it stages the chrome, so that load is the
+    /// program-status watch's cost and is measured by the watch benchmarks, not
+    /// by [`Self::stage_chrome_frame`].
+    status_look: ProgramStatusLook,
 }
 
 impl WindowFixture {
@@ -359,12 +367,14 @@ impl WindowFixture {
             })
             .collect();
 
+        let status_look = refresh_program_status(&mut win.tabs);
         let mut fixture = Self {
             win,
             config,
             central_rect,
             pane_layout,
             per_pane_damage,
+            status_look,
         };
         fixture.stage_signals();
         fixture.stage_signals();
@@ -416,6 +426,7 @@ impl WindowFixture {
             self.config.tab_title.policy,
             &self.config.tab_title.separator,
             chrome_damage::PasswordIndicator::from_config(self.config.security.password_indicator),
+            &self.status_look,
         );
         let signals = super::stage_chrome_frame(
             win,
@@ -1049,14 +1060,20 @@ fn silent_notifications() -> NotificationsConfig {
     }
 }
 
-/// Time one program-status drain of `tabs` in an unfocused window.
+/// Time one program-status pass over `tabs` in an unfocused window: the
+/// refresh that loads every pane's records and the drain that reads them, so
+/// the figure is the whole watch's cost for a frame.
 fn timed_program_status_drain(tabs: &mut TabManager, config: &NotificationsConfig) -> Duration {
     let toasts = std::cell::RefCell::new(ToastStack::default());
     let start = Instant::now();
+    let look = refresh_program_status(tabs);
     let request = drain_program_status_attention(
         tabs,
-        WindowFocus::Unfocused,
-        WindowMinimized::Restored,
+        &look,
+        WindowSight {
+            focus: WindowFocus::Unfocused,
+            minimized: WindowMinimized::Restored,
+        },
         config,
         start,
         &toasts,
@@ -1499,6 +1516,7 @@ mod tests {
                 fixture.config.tab_title.policy,
                 &fixture.config.tab_title.separator,
                 PasswordIndicator::from_config(fixture.config.security.password_indicator),
+                &fixture.status_look,
             ),
             ChromeLayoutSample::of(
                 win.published.chrome_head_rects(),

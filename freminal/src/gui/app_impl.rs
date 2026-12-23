@@ -42,7 +42,10 @@ use super::pointer_motion::{
     animation_in_flight_composed, pointer_motion_needs_repaint_decision,
     resolve_pane_under_pointer,
 };
-use super::program_status_watch::{ProgramStatusAttentionRequest, drain_program_status_attention};
+use super::program_status_watch::{
+    ProgramStatusAttentionRequest, WindowSight, drain_program_status_attention,
+    refresh_program_status,
+};
 use super::published_frame_state::PanePointerPublication;
 use super::renderer::{WindowPostRenderer, gl_facade::Gl};
 use super::rendering;
@@ -2439,6 +2442,15 @@ impl freminal_windowing::App for FreminalGui {
         // `Open` on the frame they close, so they need no sample.
         let picker_cover = self.picker_cover(&win);
 
+        // Every pane's program-status records, loaded once for the frame. The
+        // tab bar's badges, the chrome sample and the attention drain below all
+        // read these and load nothing themselves, so they agree with each other
+        // and the frame pays one snapshot load per pane. A pane that publishes
+        // after this point is read on the next frame, which its publish wakes
+        // as any publish does; a tab the menu or tab bar adds this frame has no
+        // records until then.
+        let status_look = refresh_program_status(&mut win.tabs);
+
         // Menu bar at the top of the window.
         let menu_bar_hidden = self.menu_bar_visibility() == MenuBarVisibility::Hidden;
         let any_menu_open = if menu_bar_hidden {
@@ -2475,6 +2487,7 @@ impl freminal_windowing::App for FreminalGui {
             self.config.tab_title.policy,
             &self.config.tab_title.separator,
             chrome_damage::PasswordIndicator::from_config(self.config.security.password_indicator),
+            &status_look,
         );
 
         // Tab bar: shown when multiple tabs are open, or when the
@@ -2491,8 +2504,9 @@ impl freminal_windowing::App for FreminalGui {
                 freminal_common::config::TabBarPosition::Top => Panel::top("tab_bar"),
                 freminal_common::config::TabBarPosition::Bottom => Panel::bottom("tab_bar"),
             };
-            let tab_response =
-                panel.show(&mut chrome_root_ui, |ui| self.show_tab_bar(&mut win, ui));
+            let tab_response = panel.show(&mut chrome_root_ui, |ui| {
+                self.show_tab_bar(&mut win, ui, &status_look)
+            });
             head_rects.push(tab_response.response.rect);
             let tab_bar = tab_response.inner;
             drawn_tab_bar_popup = tab_bar.popup;
@@ -2696,10 +2710,14 @@ impl freminal_windowing::App for FreminalGui {
             // does, because a frame is running and the context is at hand.
             let program_status_attention = drain_program_status_attention(
                 &mut win.tabs,
-                WindowFocus::from_bool(window_focused),
-                win.last_viewport_facts
-                    .as_ref()
-                    .map_or(WindowMinimized::Restored, |facts| facts.minimized),
+                &status_look,
+                WindowSight {
+                    focus: WindowFocus::from_bool(window_focused),
+                    minimized: win
+                        .last_viewport_facts
+                        .as_ref()
+                        .map_or(WindowMinimized::Restored, |facts| facts.minimized),
+                },
                 &self.config.notifications,
                 std::time::Instant::now(),
                 &self.toasts,
@@ -2733,6 +2751,7 @@ impl freminal_windowing::App for FreminalGui {
                 chrome_damage::PasswordIndicator::from_config(
                     self.config.security.password_indicator,
                 ),
+                &status_look,
             ) {
                 win.follow_up.request();
             }
@@ -5376,13 +5395,20 @@ impl FreminalGui {
             || system_notifications(self),
         );
 
+        // Every pane's program-status records are loaded once, here; the
+        // drain and the tab-bar check below read what this loaded.
+        let status_look = refresh_program_status(&mut win.tabs);
+
         // A hidden window's panes report too; the user may be on another
         // workspace. The hint is applied at once, as for a bell: a window
         // that is not shown cannot wait for its next frame.
         if drain_program_status_attention(
             &mut win.tabs,
-            window_focus,
-            window_minimized,
+            &status_look,
+            WindowSight {
+                focus: window_focus,
+                minimized: window_minimized,
+            },
             &self.config.notifications,
             now,
             &self.toasts,
@@ -5439,6 +5465,7 @@ impl FreminalGui {
                 chrome_damage::PasswordIndicator::from_config(
                     self.config.security.password_indicator,
                 ),
+                &status_look,
             ) {
                 win.follow_up.request();
             }
@@ -7144,6 +7171,7 @@ mod tab_label_damage_tests {
     use super::{ChromeSignalInputs, stage_chrome_signals};
     use crate::gui::chrome_damage::{self, ChromeLayoutSample, TabBarSample, TabBellDot};
     use crate::gui::frame_damage::compose_with_chrome_damage;
+    use crate::gui::program_status_watch::refresh_program_status;
     use crate::gui::test_support::gui_with_windows;
     use crate::gui::window::PerWindowState;
     use freminal_common::config::{Config, TabTitlePolicy};
@@ -7172,12 +7200,16 @@ mod tab_label_damage_tests {
         }
     }
 
-    fn sample(win: &PerWindowState) -> TabBarSample {
+    /// What the tab bar would show now, after a frame's refresh of the
+    /// program-status records.
+    fn sample(win: &mut PerWindowState) -> TabBarSample {
+        let look = refresh_program_status(&mut win.tabs);
         TabBarSample::sample(
             &win.tabs,
             TabTitlePolicy::Prefix,
             SEPARATOR,
             chrome_damage::PasswordIndicator::Enabled,
+            &look,
         )
     }
 
@@ -7307,12 +7339,14 @@ mod tab_label_damage_tests {
         win: &mut PerWindowState,
         pane_layout: &[(crate::gui::panes::PaneId, egui::Rect)],
     ) {
+        let look = refresh_program_status(&mut win.tabs);
         let mut snapshot = win.take_chrome_snapshot_buffers();
         snapshot.tab_bar.refill(
             &win.tabs,
             TabTitlePolicy::Prefix,
             SEPARATOR,
             chrome_damage::PasswordIndicator::Enabled,
+            &look,
         );
         snapshot.layout.refill(
             None,
@@ -7394,10 +7428,10 @@ mod tab_label_damage_tests {
         stage_frame_as_drawn(&mut win);
 
         // Frame N: the bar draws "T0", then the drain applies OSC 0/2 "T1".
-        let drawn = sample(&win);
+        let drawn = sample(&mut win);
         set_title(&mut win, 0, "T1");
         assert_ne!(
-            sample(&win),
+            sample(&mut win),
             drawn,
             "the drain changed what the bar shows, so a follow-up frame is owed"
         );
@@ -7413,8 +7447,12 @@ mod tab_label_damage_tests {
         );
 
         // Frame N+1: the bar draws "T1"; no further drain change.
-        let drawn = sample(&win);
-        assert_eq!(sample(&win), drawn, "no follow-up is owed once it is drawn");
+        let drawn = sample(&mut win);
+        assert_eq!(
+            sample(&mut win),
+            drawn,
+            "no follow-up is owed once it is drawn"
+        );
         let signals = stage_frame(&mut win, drawn);
         assert!(signals.tab_title_changed, "the first frame drawing \"T1\"");
         let chrome = chrome_damage::decide_chrome_damage(&signals, false, false);
@@ -7445,7 +7483,7 @@ mod tab_label_damage_tests {
 
         // Frame N: the bar draws no dot on background tab 1, then its bell
         // rings in the drain.
-        let drawn = sample(&win);
+        let drawn = sample(&mut win);
         if let Some(pane) = win
             .tabs
             .iter_mut()
@@ -7454,7 +7492,7 @@ mod tab_label_damage_tests {
         {
             pane.bell_active = true;
         }
-        let after_drain = sample(&win);
+        let after_drain = sample(&mut win);
         assert_ne!(after_drain, drawn, "a follow-up frame is owed");
         assert_eq!(after_drain.tab_badges[1].bell_dot, TabBellDot::Shown);
         assert!(!stage_frame(&mut win, drawn).tab_title_changed);
@@ -7481,7 +7519,7 @@ mod tab_label_damage_tests {
     #[test]
     fn a_layout_only_change_presents_the_whole_frame_once() {
         let mut win = window(1);
-        let drawn = sample(&win);
+        let drawn = sample(&mut win);
         stage_frame_laid_out(&mut win, drawn.clone(), laid_out(28.0));
 
         // The frame the bar moved: nothing else changed.
@@ -7514,7 +7552,7 @@ mod tab_label_damage_tests {
         stage_frame_as_drawn(&mut win);
 
         // Frame N: the bar draws no lock, then the PTY thread drops echo.
-        let drawn = sample(&win);
+        let drawn = sample(&mut win);
         let pane = win
             .tabs
             .active_tab()
@@ -7522,7 +7560,7 @@ mod tab_label_damage_tests {
             .expect("the active tab has a pane");
         pane.echo_off
             .store(true, std::sync::atomic::Ordering::Relaxed);
-        assert_ne!(sample(&win), drawn, "a follow-up frame is owed");
+        assert_ne!(sample(&mut win), drawn, "a follow-up frame is owed");
         assert!(!stage_frame(&mut win, drawn).tab_title_changed);
 
         // Frame N+1 draws the lock and presents it.
@@ -7553,7 +7591,7 @@ mod tab_label_damage_tests {
             pane.bell_active = true;
         }
         assert!(
-            sample(&win)
+            sample(&mut win)
                 .tab_badges
                 .iter()
                 .all(|badges| badges.bell_dot == TabBellDot::Hidden)
@@ -7590,6 +7628,7 @@ mod popup_and_geometry_damage_tests {
     };
     use crate::gui::frame_damage::compose_with_chrome_damage;
     use crate::gui::panes::PaneId;
+    use crate::gui::program_status_watch::refresh_program_status;
     use crate::gui::test_support::gui_with_windows;
     use crate::gui::view_state::ViewState;
     use crate::gui::window::PerWindowState;
@@ -7648,6 +7687,7 @@ mod popup_and_geometry_damage_tests {
             },
             &gui.toasts,
         );
+        let look = refresh_program_status(&mut win.tabs);
         let (snapshot, signals) = stage_chrome_signals(
             win,
             TabBarSample::sample(
@@ -7655,6 +7695,7 @@ mod popup_and_geometry_damage_tests {
                 TabTitlePolicy::Prefix,
                 ": ",
                 chrome_damage::PasswordIndicator::Enabled,
+                &look,
             ),
             ChromeLayoutSample::of(None, rect((0.0, 0.0), (800.0, 600.0)), &frame.layout),
             &frame.layout,
@@ -8046,6 +8087,7 @@ mod chrome_snapshot_shortcut_tests {
         PasswordIndicator, RecordingDot, TabBarDragState, TabBarPopup, TabBarSample, TabBarTooltip,
     };
     use crate::gui::panes::{PaneId, PaneIdGenerator};
+    use crate::gui::program_status_watch::refresh_program_status;
     use crate::gui::test_support::gui_with_windows;
     use crate::gui::window::PerWindowState;
     use freminal_common::config::{Config, TabTitlePolicy};
@@ -8125,6 +8167,7 @@ mod chrome_snapshot_shortcut_tests {
 
         /// One frame, as `update()` stages it, next to the reference.
         fn frame(&mut self) -> Run {
+            let look = refresh_program_status(&mut self.win.tabs);
             let ctx = egui::Context::default();
             let active = self.win.tabs.active_tab().active_pane;
             let (_decided, observed) = stage_frame_damage(
@@ -8160,7 +8203,13 @@ mod chrome_snapshot_shortcut_tests {
 
             let (_snapshot, reference) = stage_chrome_signals(
                 &self.win,
-                TabBarSample::sample(&self.win.tabs, self.policy, &self.separator, self.indicator),
+                TabBarSample::sample(
+                    &self.win.tabs,
+                    self.policy,
+                    &self.separator,
+                    self.indicator,
+                    &look,
+                ),
                 ChromeLayoutSample::of(
                     self.win.published.chrome_head_rects(),
                     self.central,
@@ -8174,7 +8223,7 @@ mod chrome_snapshot_shortcut_tests {
 
             let start =
                 self.win
-                    .begin_chrome_snapshot(self.policy, &self.separator, self.indicator);
+                    .begin_chrome_snapshot(self.policy, &self.separator, self.indicator, &look);
             let staging = if matches!(start, ChromeSnapshotStart::TabBarUnchanged)
                 && chrome_snapshot_unchanged(
                     &self.win,
@@ -9353,6 +9402,7 @@ mod frameless_pass_tests {
     use crate::gui::osc99::WindowMinimized;
     use crate::gui::pane_visibility::{self, PaneVisibility};
     use crate::gui::panes::{PaneId, PaneLife};
+    use crate::gui::program_status_watch::refresh_program_status;
     use crate::gui::pty::CommandFinishedEvent;
     use crate::gui::test_support::{
         RecordingSink, WindowCommandFeed, feed_command_events, feed_window_commands,
@@ -10089,11 +10139,13 @@ mod frameless_pass_tests {
         let Some(win) = gui.windows.get_mut(&window_id(WINDOW)) else {
             panic!("window {WINDOW} exists");
         };
+        let look = refresh_program_status(&mut win.tabs);
         win.prev_chrome_tab_snapshot.tab_bar = TabBarSample::sample(
             &win.tabs,
             policy,
             &separator,
             crate::gui::chrome_damage::PasswordIndicator::Enabled,
+            &look,
         );
     }
 

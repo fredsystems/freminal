@@ -46,9 +46,10 @@ use crate::gui::panes::{Pane, PaneId, TabBarPointer};
 use crate::gui::program_status_badge::{
     ProgramStatusAck, ProgramStatusBadge, badge_for, shown_badge, tooltip_text,
 };
+use crate::gui::program_status_watch::ProgramStatusLook;
 use crate::gui::tabs::{Tab, TabId, TabManager};
 use crate::gui::terminal::cursor_appearance::EchoState;
-use freminal_terminal_emulator::snapshot::{ProgramStatusEntry, TerminalSnapshot};
+use freminal_terminal_emulator::snapshot::ProgramStatusEntry;
 
 /// Number of frames after window creation during which chrome is always
 /// forced `Changed`. The font atlas, layout, and
@@ -440,9 +441,10 @@ impl TabBarSample {
         title_policy: freminal_common::config::TabTitlePolicy,
         title_separator: &str,
         indicator: PasswordIndicator,
+        look: &ProgramStatusLook,
     ) -> Self {
         let mut sample = Self::default();
-        sample.refill(tabs, title_policy, title_separator, indicator);
+        sample.refill(tabs, title_policy, title_separator, indicator, look);
         sample
     }
 
@@ -450,12 +452,16 @@ impl TabBarSample {
     /// the sample's buffers (and each title's `String`) so a frame whose tab
     /// set did not grow allocates nothing. The result equals a freshly built
     /// sample of the same tabs.
+    ///
+    /// The program-status badges are read from the records `look` proves were
+    /// loaded this frame.
     pub fn refill(
         &mut self,
         tabs: &TabManager,
         title_policy: freminal_common::config::TabTitlePolicy,
         title_separator: &str,
         indicator: PasswordIndicator,
+        look: &ProgramStatusLook,
     ) {
         let active_index = tabs.active_index();
         self.active_tab_id = Some(tabs.active_tab().id);
@@ -475,7 +481,7 @@ impl TabBarSample {
         self.tab_badges.clear();
         self.tab_badges
             .extend(tabs.iter().enumerate().map(|(index, tab)| {
-                Self::badges_of(tab, tab.active_pane(), index, active_index, indicator)
+                Self::badges_of(tab, tab.active_pane(), index, active_index, indicator, look)
             }));
     }
 
@@ -514,6 +520,7 @@ impl TabBarSample {
         title_policy: freminal_common::config::TabTitlePolicy,
         title_separator: &str,
         indicator: PasswordIndicator,
+        look: &ProgramStatusLook,
     ) -> bool {
         let count = tabs.tab_count();
         if self.active_tab_id != Some(tabs.active_tab().id)
@@ -541,7 +548,7 @@ impl TabBarSample {
                 return false;
             };
             tab.id == *id
-                && Self::badges_of(tab, pane, index, active_index, indicator) == *badge
+                && Self::badges_of(tab, pane, index, active_index, indicator, look) == *badge
                 && tab
                     .display_name_for(pane, title_policy, title_separator)
                     .as_ref()
@@ -558,11 +565,12 @@ impl TabBarSample {
         index: usize,
         active_index: usize,
         indicator: PasswordIndicator,
+        look: &ProgramStatusLook,
     ) -> TabBadges {
         TabBadges {
             bell_dot: TabBellDot::of_pane(active_pane, Self::activity_at(index, active_index)),
             lock: Self::lock_of_pane(active_pane, indicator),
-            program_status: Self::program_status_of(tab),
+            program_status: Self::program_status_of(tab, look),
         }
     }
 
@@ -575,15 +583,19 @@ impl TabBarSample {
     /// pane wins, then the first pane in tree order. The `updated` values of
     /// different panes are not compared, because each is a clock of its own
     /// terminal. A zoomed tab considers every pane too.
+    ///
+    /// The records are the ones each pane's watch loaded this frame, proven by
+    /// `look`; nothing is loaded from a snapshot here. A pane that was never
+    /// refreshed (a new one) has no records and shows nothing.
     #[must_use]
-    pub fn program_status_of(tab: &Tab) -> Option<ProgramStatusBadge> {
+    pub fn program_status_of(tab: &Tab, look: &ProgramStatusLook) -> Option<ProgramStatusBadge> {
         // The badge alone: nothing is held across panes but the leading
-        // badge, so no snapshot is cloned and no record is scanned twice.
+        // badge, so nothing is cloned and no record is scanned twice.
         Self::lead_across_panes(
             tab,
             |pane| {
                 shown_badge(
-                    &pane.arc_swap.load().program_status,
+                    pane.view_state.program_status_watch.records(look),
                     pane.view_state.program_status_ack,
                 )
             },
@@ -594,33 +606,38 @@ impl TabBarSample {
     /// The tooltip text for the badge [`Self::program_status_of`] gives `tab`,
     /// describing the record that wins, or `None` when it has none.
     #[must_use]
-    pub fn program_status_tooltip(tab: &Tab) -> Option<String> {
-        Self::with_winning_program_status(tab, |badge, entry| tooltip_text(entry, badge))
+    pub fn program_status_tooltip(tab: &Tab, look: &ProgramStatusLook) -> Option<String> {
+        Self::with_winning_program_status(tab, look, |badge, entry| tooltip_text(entry, badge))
     }
 
     /// Run `read` on the badge and record that win across the panes of `tab`.
     fn with_winning_program_status<R>(
         tab: &Tab,
+        look: &ProgramStatusLook,
         read: impl FnOnce(ProgramStatusBadge, &ProgramStatusEntry) -> R,
     ) -> Option<R> {
-        // Each pane showing a badge hands over the snapshot its badge was
-        // decided from, so the entry given to `read` comes from the very
-        // snapshot that decided the winner. A pane showing nothing costs one
-        // guarded load; a pane that loses gives its snapshot back at once.
-        // This path runs for a tooltip or a menu, not on every frame.
-        let (_, ack, snapshot) = Self::lead_across_panes(
+        // Each pane showing a badge hands over the loaded records its badge
+        // was decided from, so the entry given to `read` comes from the very
+        // list that decided the winner. A pane showing nothing hands over
+        // nothing; a pane that loses gives its share back at once. This path
+        // runs for a tooltip or a menu, not on every frame.
+        let (_, ack, records) = Self::lead_across_panes(
             tab,
             |pane| {
                 let ack = pane.view_state.program_status_ack;
-                let snapshot = pane.arc_swap.load();
-                let badge = shown_badge(&snapshot.program_status, ack)?;
-                Some((badge, ack, arc_swap::Guard::into_inner(snapshot)))
+                let records = pane.view_state.program_status_watch.shared_records(look)?;
+                let badge = shown_badge(records, ack)?;
+                Some((badge, ack, Arc::clone(records)))
             },
-            |(badge, _, _): &(ProgramStatusBadge, ProgramStatusAck, Arc<TerminalSnapshot>)| *badge,
+            |(badge, _, _): &(
+                ProgramStatusBadge,
+                ProgramStatusAck,
+                Arc<[ProgramStatusEntry]>,
+            )| *badge,
         )?;
-        // The badge is taken from the held snapshot, so it always describes
+        // The badge is taken from the held records, so it always describes
         // the entry handed to `read`, even if the pane published since.
-        let (badge, entry) = badge_for(&snapshot.program_status, ack)?;
+        let (badge, entry) = badge_for(&records, ack)?;
         Some(read(badge, entry))
     }
 
@@ -1231,6 +1248,7 @@ mod tests {
         is_chrome_warming_up, pane_forces_foreground_overlay_open, point_in_chrome_rects,
     };
     use crate::gui::panes::{PaneId, PaneIdGenerator};
+    use crate::gui::program_status_watch::{refresh_program_status, refresh_tab_program_status};
     use crate::gui::search::SearchOverlaySafety;
     use crate::gui::tabs::TabId;
     use crate::gui::terminal::cursor_appearance::EchoState;
@@ -1763,11 +1781,13 @@ mod tests {
             }
         }
 
+        let look = refresh_program_status(&mut tabs);
         let sample = TabBarSample::sample(
             &tabs,
             TabTitlePolicy::Prefix,
             ": ",
             PasswordIndicator::Enabled,
+            &look,
         );
 
         assert_eq!(sample.tab_ids.len(), 2);
@@ -1786,7 +1806,8 @@ mod tests {
         use freminal_common::config::TabTitlePolicy;
 
         let mut ids = PaneIdGenerator::new(0);
-        let (tabs, _receivers) = window_of(&mut ids, 2);
+        let (mut tabs, _receivers) = window_of(&mut ids, 2);
+        let look = refresh_program_status(&mut tabs);
         let policy = TabTitlePolicy::Prefix;
         let set_echo_off = |index: usize, echo_off: bool| {
             let pane = tabs
@@ -1798,25 +1819,25 @@ mod tests {
                 .store(echo_off, std::sync::atomic::Ordering::Relaxed);
         };
 
-        let before = TabBarSample::sample(&tabs, policy, ": ", PasswordIndicator::Enabled);
+        let before = TabBarSample::sample(&tabs, policy, ": ", PasswordIndicator::Enabled, &look);
         assert_eq!(locks(&before), [EchoState::Normal, EchoState::Normal]);
 
         set_echo_off(1, true);
-        let after = TabBarSample::sample(&tabs, policy, ": ", PasswordIndicator::Enabled);
+        let after = TabBarSample::sample(&tabs, policy, ": ", PasswordIndicator::Enabled, &look);
         assert_eq!(locks(&after), [EchoState::Normal, EchoState::EchoOff]);
         assert_ne!(after, before, "a lock appearing changes the sample");
         assert!(
-            !before.still_shows(&tabs, policy, ": ", PasswordIndicator::Enabled),
+            !before.still_shows(&tabs, policy, ": ", PasswordIndicator::Enabled, &look),
             "the recorded sample no longer matches the tab bar"
         );
-        assert!(after.still_shows(&tabs, policy, ": ", PasswordIndicator::Enabled));
+        assert!(after.still_shows(&tabs, policy, ": ", PasswordIndicator::Enabled, &look));
 
-        let hidden = TabBarSample::sample(&tabs, policy, ": ", PasswordIndicator::Disabled);
+        let hidden = TabBarSample::sample(&tabs, policy, ": ", PasswordIndicator::Disabled, &look);
         assert_eq!(
             hidden, before,
             "with the indicator off the lock is never drawn, so it is not sampled"
         );
-        assert!(hidden.still_shows(&tabs, policy, ": ", PasswordIndicator::Disabled));
+        assert!(hidden.still_shows(&tabs, policy, ": ", PasswordIndicator::Disabled, &look));
     }
 
     #[test]
@@ -1851,7 +1872,7 @@ mod tests {
         use freminal_common::config::TabTitlePolicy;
 
         let mut ids = PaneIdGenerator::new(0);
-        let (tabs, _receivers) = window_of(&mut ids, 3);
+        let (mut tabs, _receivers) = window_of(&mut ids, 3);
         let pane_of = |index: usize| {
             tabs.iter()
                 .nth(index)
@@ -1869,11 +1890,13 @@ mod tests {
         );
         publish_program_status(pane_of(1), vec![status_entry(ReportedState::Error, 1)]);
 
+        let look = refresh_program_status(&mut tabs);
         let sample = TabBarSample::sample(
             &tabs,
             TabTitlePolicy::Prefix,
             ": ",
             PasswordIndicator::Enabled,
+            &look,
         );
         assert_eq!(
             program_statuses(&sample),
@@ -1941,13 +1964,15 @@ mod tests {
 
     #[test]
     fn a_split_neighbours_blocked_record_badges_the_tab_and_fills_the_tooltip() {
-        let (tab, _first, _second, _rx) = two_pane_tab(vec![blocked_entry(1, "neighbour")], vec![]);
+        let (mut tab, _first, _second, _rx) =
+            two_pane_tab(vec![blocked_entry(1, "neighbour")], vec![]);
+        let look = refresh_tab_program_status(&mut tab);
         assert_eq!(
-            TabBarSample::program_status_of(&tab),
+            TabBarSample::program_status_of(&tab, &look),
             Some(ProgramStatusBadge::Blocked { kind: None })
         );
         assert_eq!(
-            TabBarSample::program_status_tooltip(&tab).as_deref(),
+            TabBarSample::program_status_tooltip(&tab, &look).as_deref(),
             Some("Blocked\nneighbour")
         );
     }
@@ -1956,33 +1981,36 @@ mod tests {
     fn the_active_pane_wins_a_tie_at_equal_urgency() {
         // The first pane in tree order is a neighbour; the active pane is the
         // second, and its record has the smaller `updated`.
-        let (tab, _first, _second, _rx) = two_pane_tab(
+        let (mut tab, _first, _second, _rx) = two_pane_tab(
             vec![blocked_entry(9, "neighbour")],
             vec![blocked_entry(1, "active")],
         );
+        let look = refresh_tab_program_status(&mut tab);
         assert_eq!(
-            TabBarSample::program_status_tooltip(&tab).as_deref(),
+            TabBarSample::program_status_tooltip(&tab, &look).as_deref(),
             Some("Blocked\nactive")
         );
     }
 
     #[test]
-    fn the_entry_read_comes_from_the_snapshot_that_decided_the_winner() {
+    fn the_entry_read_comes_from_the_records_that_decided_the_winner() {
         use crate::gui::test_support::publish_program_status;
 
-        let (tab, first, second, _rx) = two_pane_tab(
+        let (mut tab, first, second, _rx) = two_pane_tab(
             vec![blocked_entry(1, "neighbour")],
             vec![blocked_entry(1, "active")],
         );
+        let look = refresh_tab_program_status(&mut tab);
         let neighbour = tab.pane_tree.find(first).expect("the neighbour exists");
         let winner = tab.pane_tree.find(second).expect("the active pane exists");
-        // One reference here, one in the pane's own swap.
-        let held_here = neighbour.arc_swap.load_full();
+        // One reference here, one in the pane's own snapshot and one loaded by
+        // the pane's watch.
+        let held_here = std::sync::Arc::clone(&neighbour.arc_swap.load().program_status);
 
         let (badge, msg, neighbour_holders) =
-            TabBarSample::with_winning_program_status(&tab, |badge, entry| {
+            TabBarSample::with_winning_program_status(&tab, &look, |badge, entry| {
                 // The winner publishes after the decision: the entry still
-                // describes the snapshot the decision was made from.
+                // describes the records the decision was made from.
                 publish_program_status(winner, vec![]);
                 (
                     badge,
@@ -1995,17 +2023,17 @@ mod tests {
         assert_eq!(badge, ProgramStatusBadge::Blocked { kind: None });
         assert_eq!(msg.as_deref(), Some("active"));
         assert_eq!(
-            neighbour_holders, 2,
-            "the snapshot of a pane that does not lead is not held"
+            neighbour_holders, 3,
+            "the records of a pane that does not lead are not held"
         );
     }
 
     #[test]
-    fn the_badge_alone_agrees_with_the_badge_of_the_held_snapshot_walk() {
+    fn the_badge_alone_agrees_with_the_badge_of_the_held_records_walk() {
         use crate::gui::test_support::status_entry;
         use freminal_common::buffer_states::program_status::ReportedState;
 
-        let fixtures = [
+        let mut fixtures = [
             two_pane_tab(vec![blocked_entry(1, "n")], vec![]),
             two_pane_tab(vec![blocked_entry(9, "n")], vec![blocked_entry(1, "a")]),
             two_pane_tab(
@@ -2015,10 +2043,11 @@ mod tests {
             two_pane_tab(vec![status_entry(ReportedState::Done, 3)], vec![]),
             two_pane_tab(vec![], vec![]),
         ];
-        for (tab, _first, _second, _rx) in &fixtures {
+        for (tab, _first, _second, _rx) in &mut fixtures {
+            let look = refresh_tab_program_status(tab);
             assert_eq!(
-                TabBarSample::program_status_of(tab),
-                TabBarSample::with_winning_program_status(tab, |badge, _| badge)
+                TabBarSample::program_status_of(tab, &look),
+                TabBarSample::with_winning_program_status(tab, &look, |badge, _| badge)
             );
         }
     }
@@ -2033,8 +2062,9 @@ mod tests {
         // not found, so the active pane contributes nothing.
         tab.active_pane = PaneIdGenerator::new(1000).next_id();
         assert!(tab.pane_tree.find(first).is_some() && tab.pane_tree.find(second).is_some());
+        let look = refresh_tab_program_status(&mut tab);
         assert_eq!(
-            TabBarSample::program_status_tooltip(&tab).as_deref(),
+            TabBarSample::program_status_tooltip(&tab, &look).as_deref(),
             Some("Blocked\nfirst")
         );
     }
@@ -2043,16 +2073,17 @@ mod tests {
     fn a_more_urgent_neighbour_beats_a_less_urgent_active_pane() {
         use crate::gui::test_support::status_entry;
         use freminal_common::buffer_states::program_status::ReportedState;
-        let (tab, _first, _second, _rx) = two_pane_tab(
+        let (mut tab, _first, _second, _rx) = two_pane_tab(
             vec![status_entry(ReportedState::Error, 1)],
             vec![blocked_entry(5, "active")],
         );
+        let look = refresh_tab_program_status(&mut tab);
         assert_eq!(
-            TabBarSample::program_status_of(&tab),
+            TabBarSample::program_status_of(&tab, &look),
             Some(ProgramStatusBadge::Error)
         );
         assert_eq!(
-            TabBarSample::program_status_tooltip(&tab).as_deref(),
+            TabBarSample::program_status_tooltip(&tab, &look).as_deref(),
             Some("Error")
         );
     }
@@ -2063,8 +2094,9 @@ mod tests {
         use freminal_common::buffer_states::program_status::ReportedState;
         let (mut tab, first, second, _rx) =
             two_pane_tab(vec![status_entry(ReportedState::Done, 3)], vec![]);
+        let look = refresh_tab_program_status(&mut tab);
         assert_eq!(
-            TabBarSample::program_status_of(&tab),
+            TabBarSample::program_status_of(&tab, &look),
             Some(ProgramStatusBadge::Done)
         );
 
@@ -2074,7 +2106,7 @@ mod tests {
             .expect("the active pane exists")
             .mark_seen();
         assert_eq!(
-            TabBarSample::program_status_of(&tab),
+            TabBarSample::program_status_of(&tab, &look),
             Some(ProgramStatusBadge::Done)
         );
 
@@ -2082,8 +2114,8 @@ mod tests {
             .find_mut(first)
             .expect("the neighbour exists")
             .mark_seen();
-        assert_eq!(TabBarSample::program_status_of(&tab), None);
-        assert_eq!(TabBarSample::program_status_tooltip(&tab), None);
+        assert_eq!(TabBarSample::program_status_of(&tab, &look), None);
+        assert_eq!(TabBarSample::program_status_tooltip(&tab, &look), None);
     }
 
     #[test]
@@ -2092,9 +2124,10 @@ mod tests {
         use freminal_common::config::TabTitlePolicy;
 
         let (tab, first, _second, _rx) = two_pane_tab(vec![], vec![]);
-        let tabs = TabManager::new(tab);
+        let mut tabs = TabManager::new(tab);
         let policy = TabTitlePolicy::Prefix;
-        let before = TabBarSample::sample(&tabs, policy, ": ", PasswordIndicator::Enabled);
+        let look = refresh_program_status(&mut tabs);
+        let before = TabBarSample::sample(&tabs, policy, ": ", PasswordIndicator::Enabled, &look);
         assert_eq!(program_statuses(&before), [None]);
 
         let neighbour = tabs
@@ -2106,13 +2139,77 @@ mod tests {
             neighbour,
             vec![blocked_entry(1, "waiting")],
         );
-        let after = TabBarSample::sample(&tabs, policy, ": ", PasswordIndicator::Enabled);
+        // The publish is read on the refresh, not before it.
+        let look = refresh_program_status(&mut tabs);
+        let after = TabBarSample::sample(&tabs, policy, ": ", PasswordIndicator::Enabled, &look);
         assert_eq!(
             program_statuses(&after),
             [Some(ProgramStatusBadge::Blocked { kind: None })]
         );
-        assert!(!before.still_shows(&tabs, policy, ": ", PasswordIndicator::Enabled));
-        assert!(after.still_shows(&tabs, policy, ": ", PasswordIndicator::Enabled));
+        assert!(!before.still_shows(&tabs, policy, ": ", PasswordIndicator::Enabled, &look));
+        assert!(after.still_shows(&tabs, policy, ": ", PasswordIndicator::Enabled, &look));
+    }
+
+    #[test]
+    fn a_publish_in_a_background_tab_is_shown_after_the_refresh() {
+        use crate::gui::test_support::{publish_program_status, status_entry, window_of};
+        use freminal_common::buffer_states::program_status::ReportedState;
+        use freminal_common::config::TabTitlePolicy;
+
+        let mut ids = PaneIdGenerator::new(0);
+        let (mut tabs, _receivers) = window_of(&mut ids, 2);
+        tabs.switch_to(0).expect("tab 0 exists");
+        let policy = TabTitlePolicy::Prefix;
+        let look = refresh_program_status(&mut tabs);
+        let sample = TabBarSample::sample(&tabs, policy, ": ", PasswordIndicator::Enabled, &look);
+        assert!(sample.still_shows(&tabs, policy, ": ", PasswordIndicator::Enabled, &look));
+
+        let background = tabs
+            .iter()
+            .nth(1)
+            .and_then(crate::gui::tabs::Tab::active_pane)
+            .expect("the background tab has an active pane");
+        publish_program_status(background, vec![status_entry(ReportedState::Error, 5)]);
+
+        let look = refresh_program_status(&mut tabs);
+        assert!(
+            !sample.still_shows(&tabs, policy, ": ", PasswordIndicator::Enabled, &look),
+            "the bar no longer shows what the background tab now holds"
+        );
+        let background_tab = tabs.iter().nth(1).expect("tab 1 exists");
+        assert_eq!(
+            TabBarSample::program_status_of(background_tab, &look),
+            Some(ProgramStatusBadge::Error)
+        );
+    }
+
+    #[test]
+    fn a_publish_in_a_non_active_pane_of_the_active_tab_is_shown_after_the_refresh() {
+        use crate::gui::tabs::TabManager;
+        use crate::gui::test_support::{publish_program_status, status_entry};
+        use freminal_common::buffer_states::program_status::ReportedState;
+        use freminal_common::config::TabTitlePolicy;
+
+        let (tab, first, second, _rx) = two_pane_tab(vec![], vec![]);
+        let mut tabs = TabManager::new(tab);
+        assert_eq!(tabs.active_tab().active_pane, second);
+        let policy = TabTitlePolicy::Prefix;
+        let look = refresh_program_status(&mut tabs);
+        let sample = TabBarSample::sample(&tabs, policy, ": ", PasswordIndicator::Enabled, &look);
+
+        let neighbour = tabs
+            .active_tab()
+            .pane_tree
+            .find(first)
+            .expect("the neighbour exists");
+        publish_program_status(neighbour, vec![status_entry(ReportedState::Done, 2)]);
+
+        let look = refresh_program_status(&mut tabs);
+        assert!(!sample.still_shows(&tabs, policy, ": ", PasswordIndicator::Enabled, &look));
+        assert_eq!(
+            TabBarSample::program_status_of(tabs.active_tab(), &look),
+            Some(ProgramStatusBadge::Done)
+        );
     }
 
     #[test]
@@ -2122,10 +2219,11 @@ mod tests {
         use freminal_common::config::TabTitlePolicy;
 
         let mut ids = PaneIdGenerator::new(0);
-        let (tabs, _receivers) = window_of(&mut ids, 2);
+        let (mut tabs, _receivers) = window_of(&mut ids, 2);
         let policy = TabTitlePolicy::Prefix;
-        let before = TabBarSample::sample(&tabs, policy, ": ", PasswordIndicator::Enabled);
-        assert!(before.still_shows(&tabs, policy, ": ", PasswordIndicator::Enabled));
+        let look = refresh_program_status(&mut tabs);
+        let before = TabBarSample::sample(&tabs, policy, ": ", PasswordIndicator::Enabled, &look);
+        assert!(before.still_shows(&tabs, policy, ": ", PasswordIndicator::Enabled, &look));
 
         let background = tabs
             .iter()
@@ -2134,12 +2232,13 @@ mod tests {
             .expect("the tab has an active pane");
         publish_program_status(background, vec![status_entry(ReportedState::Done, 3)]);
 
-        let after = TabBarSample::sample(&tabs, policy, ": ", PasswordIndicator::Enabled);
+        let look = refresh_program_status(&mut tabs);
+        let after = TabBarSample::sample(&tabs, policy, ": ", PasswordIndicator::Enabled, &look);
         assert_ne!(after, before, "a badge appearing changes the sample");
         assert_eq!(after.tab_ids, before.tab_ids);
         assert_eq!(after.tab_titles, before.tab_titles);
-        assert!(!before.still_shows(&tabs, policy, ": ", PasswordIndicator::Enabled));
-        assert!(after.still_shows(&tabs, policy, ": ", PasswordIndicator::Enabled));
+        assert!(!before.still_shows(&tabs, policy, ": ", PasswordIndicator::Enabled, &look));
+        assert!(after.still_shows(&tabs, policy, ": ", PasswordIndicator::Enabled, &look));
 
         // Through the diff, the badge is a tab-label change and nothing else:
         // no terminal damage signal exists for it to raise.
@@ -2177,7 +2276,8 @@ mod tests {
             .and_then(crate::gui::tabs::Tab::active_pane_mut)
             .expect("the tab has an active pane");
         publish_program_status(pane, vec![status_entry(ReportedState::Done, 2)]);
-        let shown = TabBarSample::sample(&tabs, policy, ": ", PasswordIndicator::Enabled);
+        let look = refresh_program_status(&mut tabs);
+        let shown = TabBarSample::sample(&tabs, policy, ": ", PasswordIndicator::Enabled, &look);
         assert_eq!(
             program_statuses(&shown),
             [None, Some(ProgramStatusBadge::Done)]
@@ -2189,9 +2289,9 @@ mod tests {
             .and_then(crate::gui::tabs::Tab::active_pane_mut)
             .expect("the tab has an active pane");
         pane.mark_seen();
-        let seen = TabBarSample::sample(&tabs, policy, ": ", PasswordIndicator::Enabled);
+        let seen = TabBarSample::sample(&tabs, policy, ": ", PasswordIndicator::Enabled, &look);
         assert_eq!(program_statuses(&seen), [None, None]);
-        assert!(!shown.still_shows(&tabs, policy, ": ", PasswordIndicator::Enabled));
+        assert!(!shown.still_shows(&tabs, policy, ": ", PasswordIndicator::Enabled, &look));
     }
 
     #[test]
@@ -2209,16 +2309,18 @@ mod tests {
             }
         }
         let policy = TabTitlePolicy::Prefix;
-        let sample = TabBarSample::sample(&tabs, policy, ": ", PasswordIndicator::Enabled);
+        let look = refresh_program_status(&mut tabs);
+        let sample = TabBarSample::sample(&tabs, policy, ": ", PasswordIndicator::Enabled, &look);
 
         // Whatever `still_shows` says must be what comparing a fresh sample
         // says; it only avoids building that sample.
         let agrees = |tabs: &TabManager, expected: bool, what: &str| {
             let resampled =
-                TabBarSample::sample(tabs, policy, ": ", PasswordIndicator::Enabled) == sample;
+                TabBarSample::sample(tabs, policy, ": ", PasswordIndicator::Enabled, &look)
+                    == sample;
             assert_eq!(resampled, expected, "{what}: sample equality");
             assert_eq!(
-                sample.still_shows(tabs, policy, ": ", PasswordIndicator::Enabled),
+                sample.still_shows(tabs, policy, ": ", PasswordIndicator::Enabled, &look),
                 expected,
                 "{what}: still_shows"
             );
@@ -2288,20 +2390,40 @@ mod tests {
             pane.title = "x".to_owned();
         }
         let policy = TabTitlePolicy::Prefix;
+        let look_three = refresh_program_status(&mut three);
+        let look_one = refresh_program_status(&mut one);
 
         // Shrinking: a buffer that held three tabs is refilled for one.
-        let mut sample = TabBarSample::sample(&three, policy, ": ", PasswordIndicator::Enabled);
-        sample.refill(&one, policy, ": ", PasswordIndicator::Enabled);
+        let mut sample = TabBarSample::sample(
+            &three,
+            policy,
+            ": ",
+            PasswordIndicator::Enabled,
+            &look_three,
+        );
+        sample.refill(&one, policy, ": ", PasswordIndicator::Enabled, &look_one);
         assert_eq!(
             sample,
-            TabBarSample::sample(&one, policy, ": ", PasswordIndicator::Enabled)
+            TabBarSample::sample(&one, policy, ": ", PasswordIndicator::Enabled, &look_one)
         );
 
         // Growing: and back to three.
-        sample.refill(&three, policy, ": ", PasswordIndicator::Enabled);
+        sample.refill(
+            &three,
+            policy,
+            ": ",
+            PasswordIndicator::Enabled,
+            &look_three,
+        );
         assert_eq!(
             sample,
-            TabBarSample::sample(&three, policy, ": ", PasswordIndicator::Enabled)
+            TabBarSample::sample(
+                &three,
+                policy,
+                ": ",
+                PasswordIndicator::Enabled,
+                &look_three
+            )
         );
     }
 

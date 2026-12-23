@@ -5142,6 +5142,38 @@ Findings from the final whole-branch review (F) of `765bcc82..27ccbff6`, all fix
     the same frame. The badge could read the records the pane's watch last saw instead of
     loading again. That ties the badge to the drain having run, so it is a design choice for
     the maintainer, not a lane fix.
+  - **Ruling (maintainer, 2026-12-23): option (a)**, with the order enforced in code.
+    - `refresh_program_status` runs once per frame and per frameless pass. It does one snapshot
+      load per pane and stores the records in the pane's watch: a pointer comparison, and a
+      clone only when the records changed.
+    - It returns `ProgramStatusLook`, a proof token that cannot be cloned, copied or defaulted,
+      and is never stored. Every badge reader (`sample`, `refill`, `still_shows`, the tab bar,
+      the overflow menu, the tooltip) and the attention drain take it and read the watch's
+      records. Nothing reloads, and there is no fallback.
+    - In `update()` it runs before the menu bar and the first `still_shows`. A publish after
+      it is read on the next frame, which that publish wakes.
+    - The drain's window state became `WindowSight { focus, minimized }`, which keeps it
+      within clippy's argument limit.
+  - **Result (callgrind Ir).** `stage_chrome_steady_frame` times chrome staging only; the
+    refresh is in the `program_status_watch_*` IDs. All IDs but `tab_bar/*` are in the
+    `damage_decision` group.
+
+    | Bench                                  | main `846b31a1` | before | after   |
+    | -------------------------------------- | --------------- | ------ | ------- |
+    | `stage_chrome_steady_frame`            | 1,915           | 2,473  | 1,809   |
+    | `drain_window_commands_steady`         | 649,116         | n/a    | 649,073 |
+    | `program_status_watch_steady`          | n/a             | 2,302  | 2,750   |
+    | `program_status_watch_one_change`      | n/a             | 5,140  | 5,341   |
+    | `program_status_watch_flood_256`       | n/a             | 87,027 | 86,788  |
+    | `program_status_watch_flood_evict_256` | n/a             | 94,900 | 94,979  |
+    | `tab_bar/few_tabs/4`                   | 368,592         | n/a    | 367,376 |
+    | `tab_bar/overflow/40`                  | 701,970         | n/a    | 699,496 |
+    | `tab_bar/long_titles/8`                | 658,850         | n/a    | 658,441 |
+
+    The "before" column for the watch IDs is the one-pass walk (`63f7c44b`). Chrome staging is
+    5.5% below `main`. The watch's steady cost rose by about 28 Ir per pane (16 panes), because
+    it now stores what it loaded. A frame now loads each pane's snapshot once instead of
+    twice.
 
 **Fuzzing decision (confirmed at 201.4).** No parser, emulator or snapshot change. The tracker
 is GUI-only and reads already-capped snapshot data, and no fuzz target reaches the GUI, so

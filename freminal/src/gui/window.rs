@@ -852,17 +852,22 @@ impl PerWindowState {
     /// which is equivalent to resampling and comparing), a fresh sample would
     /// equal it, so nothing is sampled. Otherwise the spare snapshot's tab bar
     /// is sampled in place, as every frame once did.
+    ///
+    /// The tabs' program-status badges are read from the records `look` proves
+    /// were loaded this frame.
     pub(super) fn begin_chrome_snapshot(
         &mut self,
         title_policy: freminal_common::config::TabTitlePolicy,
         title_separator: &str,
         indicator: super::chrome_damage::PasswordIndicator,
+        look: &super::program_status_watch::ProgramStatusLook,
     ) -> ChromeSnapshotStart {
         if self.prev_chrome_tab_snapshot.tab_bar.still_shows(
             &self.tabs,
             title_policy,
             title_separator,
             indicator,
+            look,
         ) {
             return ChromeSnapshotStart::TabBarUnchanged;
         }
@@ -871,6 +876,7 @@ impl PerWindowState {
             title_policy,
             title_separator,
             indicator,
+            look,
         );
         ChromeSnapshotStart::TabBarSampledIntoSpare
     }

@@ -2864,7 +2864,11 @@ fn bench_chrome_frame_record(c: &mut Criterion) {
 ///   to / different from the recorded one.
 /// * `stage_chrome_steady_frame`: the chrome part of one drawn frame of a
 ///   4-tab, 3-pane window that changed nothing: snapshot take, tab-bar and
-///   layout refill, staging and diff, commit and recycle.
+///   layout refill, staging and diff, commit and recycle. The window's
+///   program-status records are loaded once when the fixture is built, as a
+///   real frame loads them before it stages the chrome; that load is the
+///   program-status watch's cost, measured by the `program_status_watch_*`
+///   benchmarks, so this one times chrome staging only.
 /// * `pointer_gate_move_within_content` / `pointer_gate_move_into_fold_placeholder`:
 ///   the whole repaint decision for one `CursorMoved` in that window, within a
 ///   cell of plain content and across the edge of a fold placeholder.
