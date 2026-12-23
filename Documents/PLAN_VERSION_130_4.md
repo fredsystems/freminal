@@ -9556,8 +9556,10 @@ Final whole-branch review (F), 2026-12-22, over `42a40761..1fb198ce`. No blockin
   joins against it without allocating, reuse the `Arc` when equal, and build a new one in one
   allocation when not (epochs do not cover a join-only change, so the comparison is by value).
   Verification: tests for a join-only change, `Arc` reuse across clean snapshots, scroll, folds
-  and a buffer switch; callgrind against the same base binary. Status: partly fixed in this
-  task; the remainder is with the maintainer. After the fix (callgrind `--test`, one iteration,
+  and a buffer switch; callgrind against the same base binary. Status: fixed in part in
+  `3c170994`; the remainder is accepted by the maintainer (ruling 2026-12-23: about 420 Ir,
+  roughly 0.1 µs, per unchanged snapshot; the by-value comparison of the joins is needed for
+  correctness, because a join can change without its row being marked dirty). After the fix (callgrind `--test`, one iteration,
   the same base binary for every row, Ir inside `Bencher::iter`):
 
   | Bench | `main` | 221 before | 221 after |
@@ -9570,8 +9572,8 @@ Final whole-branch review (F), 2026-12-22, over `42a40761..1fb198ce`. No blockin
   The remaining ~420 Ir on the 80×24 clean path: 231 the by-value compare of 24 joins, 39
   `join_below_window`, 58 `build_snapshot` itself (the new fields, the `Arc` clone), 88 slower
   allocator paths for the same allocations as `main` (most likely the larger snapshot struct,
-  unconfirmed). Reaching +2 % needs an O(1) "joins changed" signal on the buffer, which every
-  writer of `Row::join` would have to maintain.
+  unconfirmed). Reaching +2 % would need an O(1) "joins changed" signal on the buffer, which
+  every writer of `Row::join` would have to maintain; not pursued, per the ruling.
 
 ---
 
