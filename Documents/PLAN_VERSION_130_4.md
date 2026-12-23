@@ -110,7 +110,7 @@ Why each lane is ordered as it is:
 | 143 | DECCARA / DECSACE                         | v0.13.4   | M     | Planned     | 128, 140                           |
 | 144 | Color Control (OSC 21) & Colour Stack     | v0.13.4   | L     | Planned     | 128, 129, 130, 132                 |
 | 145 | Kitty Shell-Integration Compatibility     | v0.13.4   | M     | Complete    | 129; R145.1, R145.2 ruled          |
-| 180 | Tab Groups and Tab Bar Revamp             | v0.13.4   | L     | Stub        | 97                                 |
+| 180 | Tab Groups and Tab Bar Revamp             | v0.13.4   | L     | In progress | 97                                 |
 | 181 | Shell Prompt After Reset Terminal         | v0.13.4   | S     | Stub        | 170                                |
 | 105 | Kitty Drag & Drop (OSC 72)                | v0.13.4   | XL    | Planned     | 102, 133; windowing DnD capability |
 | 189 | Kitty Keyboard: Lock-State Bits           | v0.13.4   | S     | Stub        | 137; winit lock state              |
@@ -1069,6 +1069,360 @@ branch: it is activated in its own session, against the code as it then exists.
   window (if tab moving between windows exists by then).
 - Keyboard bindings for group actions (`BindingMap` ritual).
 - The new tab bar height and pill geometry, in chrome points (R97.1).
+
+### 180 — Activation (2026-12-22)
+
+Activated on branch `task-180/tab-groups`, cut from Task 215's branch (215 → 214 → 201 → 202,
+none merged yet). Status: **questions open, nothing implemented.** The draft decomposition
+below is rewritten once Q180.1–Q180.15 are ruled.
+
+#### 180 — Survey: the code as it is
+
+- **Tab bar.** `show_tab_bar` (`freminal/src/gui/menu.rs`) draws the strip in a top or bottom
+  panel (`[tabs] position`). Each tab is `show_single_tab`. `tab_frame` sets fill and stroke
+  from `TabLook` (active, hovered, idle, plus a bell blend). Inside the tab are the status icons
+  (broadcast, echo-off lock, bell, Task 201's program-status badge), a truncating label button
+  and a close button. The strip ends with the overflow chevron and a plain-text `+` button
+  (`ChromeIcon::Plus` exists but is unused there).
+- **Height.** Height has no constant. It comes out of the tab frame's `Margin::symmetric(8, 4)`,
+  the stroke, and the content row forced to `interact_size.y`. Rounding is
+  `menu_corner_radius`: 4 on Modern, 0 on Retro. The margins are the same on both profiles.
+- **Context menu and rename.** A tab's right-click menu has two entries: "Rename Tab…" and
+  "Clear Custom Name". Rename is an in-strip `TextEdit` that counts as an overlay.
+- **Layout.** `layout_tab_strip` (`tab_strip_layout.rs`) is pure and assumes every item is one
+  equal-width tab, between `TAB_MIN_WIDTH` 125 and `TAB_MAX_WIDTH` 245. It finds one sticky
+  contiguous run that always holds the active tab, and the overflow dropdown lists every tab.
+  Live-egui guard tests re-measure the tab reserve under both profiles, so changing the frame
+  margins trips them by design.
+- **Drag.** `tab_drag.rs` freezes slot geometry at pickup and works only within the shown run.
+  A drop is one `TabBarAction::Reorder { from, to }`.
+- **Tab state.** `Tab` (`tabs.rs`) has `id`, `pane_tree`, `active_pane`, `zoomed_pane`,
+  `custom_name`, `has_pending_event` and `broadcast_input`. `TabManager` is per window.
+  `add_tab` appends and activates. Moving a tab to another window does not exist anywhere.
+- **Damage.** `TabBarSample` (`chrome_damage.rs`) samples tab ids, the active id, titles and
+  `TabBadges`. Group membership, group name, colour and collapse state must be added or their
+  changes will not repaint. Drag, popup and tooltip already travel as `ChromeSignals`. Bar
+  geometry is covered by `ChromeLayoutSample`'s head rects.
+- **Style.** `[chrome] profile` already selects a `StyleProfile` (`Modern`, the default, is
+  rounded and roomy; `Retro` is square and dense). The profile is already a `VisualPreview`
+  field.
+- **Keys.** The tab `KeyAction`s are `NewTab`, `CloseTab`, `NextTab`, `PrevTab`,
+  `SwitchToTab1`–`9`, `MoveTabLeft`, `MoveTabRight` and `RenameTab`.
+- **Layouts.** `LayoutTab` has `title`, `custom_name`, `active` and `panes`, and `LayoutWindow`
+  holds `tabs`. There is no `deny_unknown_fields` and no format version. Old layouts therefore
+  load unchanged if every new field defaults, and an older freminal reading a new layout drops
+  groups silently. `build_layout` / `apply_layout_to_window` (`layout_ops.rs`) are the save and
+  apply paths. The auto-save fingerprint hashes the serialised TOML, so group changes reach
+  `last_session.toml` with no extra wiring.
+- **Fuzz.** `layout_toml` parses, validates, resolves, then checks a byte-exact
+  serialise → parse → serialise round trip. It has 9 seeds, a dictionary, and 2 nightly
+  minutes.
+- **Benches.** `freminal/benches/tab_bar_bench.rs`, group `tab_bar`, drives the real
+  `show_tab_bar`. Its IDs are `few_tabs/4`, `overflow/40`, `long_titles/8` and `mid_drag/8`.
+  `chrome_gallery` and `chrome_cost_bench` use synthetic `selectable_label` tabs, not the real
+  bar.
+- **Docs.** `docs/layouts.md` documents layout files. There is no user page about tabs.
+
+#### 180 — Survey: Chromium and Brave behaviour
+
+These come from Google's Chrome help pages ("Manage tabs in Chrome", "Use tab groups with your
+keyboard") and the `chrome.tabGroups` extension API reference. Brave has the same behaviour.
+This describes what the browsers do; no code or assets were looked at or copied.
+
+- **Creating and editing a group.**
+  - The tab menu has "Add tab to group" → "New group" or an existing group, and "Remove from
+    group".
+  - Creating a group opens a small editor: a name field (Enter confirms) and colour swatches.
+  - Right-clicking the group's header (its name, or a coloured circle when unnamed) gives:
+    name, colour, "New tab in group", "Ungroup", "Close group", and "Move group to new window".
+- **Colours.** There is a fixed set of nine: grey, blue, red, yellow, green, pink, purple, cyan
+  and orange. Users cannot pick an arbitrary colour.
+- **Collapse.**
+  - Clicking the header toggles collapse, and a collapsed group shows only its header.
+  - From the keyboard, collapse is toggled with Space or Enter on the focused header. The tabs
+    of a collapsed group cannot be selected.
+- **Lifetime and order.** A group disappears when its last tab leaves or closes. A group's tabs
+  are always contiguous.
+- **Moving.**
+  - Dragging a tab into a group joins it, and dragging it out leaves.
+  - Dragging the header moves the whole group.
+  - From the keyboard, Ctrl+Left and Ctrl+Right move a focused tab or group.
+- **Shortcuts.** There are no default shortcuts for group actions.
+- **Between windows.** Groups and tabs can move between windows ("Move tab to another window",
+  `tabGroups.move` with a `windowId`).
+- **Out of scope here.** Closed groups are saved and reopenable (sync and bookmarks), multiple
+  tabs can be selected for bulk actions, and tabs can be pinned. None of this is in Task 180's
+  scope.
+
+#### 180 — Questions for the maintainer
+
+Each question below gives the options, a recommendation, and the reason for it.
+
+- **Q180.1 — Is the "modern" pill look a selectable style or a replacement?**
+
+  | Option | What it means                                                                      |
+  | ------ | ---------------------------------------------------------------------------------- |
+  | (a)    | The pill look is the `Modern` profile's tab bar. `Retro` keeps square, dense tabs  |
+  | (b)    | A new `[tabs] style` option (`"pills"` or `"classic"`), independent of the profile |
+  | (c)    | Pills replace the current tabs under both profiles                                 |
+
+  **Recommendation: (a).** `StyleProfile` already exists for exactly this split ("Modern:
+  rounded, roomy; Retro: square, dense"). It is already wired through config, Settings, Nix and
+  `VisualPreview`. So (a) needs **no new config option**.
+
+  (a) **changes the default look**, because `Modern` is the default. The user-visible change is
+  pill tabs and a shorter bar for everyone who has not chosen `retro`, and needs a changelog
+  fragment.
+
+  (b) costs the whole config ritual plus a `VisualPreview` field, and adds a second axis to
+  combine with the profile. (c) removes the dense look some users chose `retro` for.
+
+- **Q180.2 — The pill geometry and bar height (R97.1 says it must be in chrome points).**
+  Recommendation for `Modern`:
+
+  - **Pill.** Inactive tabs have no fill and no border, and get a hover fill. The active tab is
+    a filled pill (`chrome_surface_active`) with an 8 pt corner radius.
+  - **Spacing.** Pills are separated by a 4 pt gap in place of today's `3 × item_spacing.x`
+    (24 pt on Modern).
+  - **Height.** The tab frame's vertical margin goes from 4 pt to 2 pt per side. The panel's own
+    vertical margin is trimmed so the bar is 6–8 pt shorter than today. 180.0 measures today's
+    height exactly, so this ruling can be stated as "shorter by N pt" against that number.
+  - **Widths.** `TAB_MIN_WIDTH` and `TAB_MAX_WIDTH` stay. The guard tests re-measure them.
+
+  For `Retro`: today's square tabs keep their geometry and get the group chip and colour line in
+  square form.
+
+  The alternative is to keep inactive tabs outlined (today's look, rounded). Pills without fills
+  are what the request names ("floating pill tabs").
+
+- **Q180.3 — How group colours map to the theme.**
+
+  | Option | What it means                                                                   |
+  | ------ | ------------------------------------------------------------------------------- |
+  | (a)    | A fixed named set resolved from the theme's ANSI colours, with a contrast floor |
+  | (b)    | An authored list of group colours per theme                                     |
+  | (c)    | Fixed sRGB colours that ignore the theme                                        |
+
+  **Recommendation: (a).** Under (a), a group stores a **name**, so it follows a theme change.
+  The eight names map as follows:
+
+  | Name    | ANSI slot |
+  | ------- | --------- |
+  | red     | `ansi[1]` |
+  | green   | `ansi[2]` |
+  | yellow  | `ansi[3]` |
+  | blue    | `ansi[4]` |
+  | magenta | `ansi[5]` |
+  | cyan    | `ansi[6]` |
+  | grey    | `ansi[8]` |
+  | orange  | derived   |
+
+  Orange is the midpoint of red and yellow in OKLab, because ANSI has no orange slot. Chip text
+  is the darker or lighter of `background` and `foreground`, whichever has more contrast with
+  the chip colour.
+
+  `DESIGN_DECISIONS.md` warns against borrowing ANSI slots for **chrome surfaces**, because
+  `ansi[0]` can be nearly the background. The chromatic slots 1–6 are authored to stand out
+  against the background, though. So the rule is a resolver floor applied to the whole class,
+  not tuning per theme: when a slot's contrast against `chrome_surface` is below 3:1, use the
+  bright slot (`ansi[9..14]`, or 7 for grey) instead.
+
+  (b) would mean inventing colours for 27 themes, which breaks the "transcribed, never
+  invented" rule. (c) clashes with every theme.
+
+- **Q180.4 — May users pick a custom colour?** **Recommendation: no.** Only the eight names are
+  offered, as Chromium offers nine. A custom RGB value would not follow the theme, and it would
+  need a colour picker and a free-form layout value. If wanted later, it can be added as a
+  ninth `custom` value in a later version.
+
+- **Q180.5 — Collapse, and what happens to the active tab.**
+  - **Recommendation for collapse.** Clicking the chip toggles collapse, as Chromium does. A
+    collapsed group draws only its chip, showing the name and the number of tabs.
+  - **The active tab inside a collapsing group.** Collapsing a group that holds the active tab
+    activates the nearest tab outside it: to the right, or else to the left.
+  - **When there is no tab outside the group,** collapse is unavailable: the chip click does
+    nothing and the menu entry is disabled. Chromium opens a new tab in this case. For a
+    terminal that means spawning a shell nobody asked for.
+  - **Activating a tab inside a collapsed group expands the group.** This covers the overflow
+    menu, `SwitchToTabN`, and a bell or notification activation.
+
+- **Q180.6 — Keyboard navigation over collapsed groups.** **Recommendation:**
+  - `NextTab` and `PrevTab` skip the tabs of collapsed groups.
+  - `SwitchToTab1`–`9` keep counting every tab in strip order, and expand the group if needed.
+    Their numbers then never shift when a group collapses.
+  - The alternative is that the numbers count only visible tabs.
+
+- **Q180.7 — Attention inside a collapsed group.** **Recommendation:** the chip of a collapsed
+  group shows the strongest attention among its tabs, so a hidden tab's event is not missed.
+  That means the bell, and the program-status badge, highest first:
+
+  1. Error
+  2. Blocked
+  3. Done
+  4. Working
+
+  Chromium does not do this, but a terminal's background tabs carry events that a browser's
+  don't.
+
+- **Q180.8 — Collapsed groups and the overflow dropdown (Task 97).** **Recommendation:**
+  - **Strip items.** The layout's items become **chips and tabs**. A chip has its own measured
+    width (its name, held between a small minimum and `TAB_MIN_WIDTH`). Tabs share what is left,
+    as today.
+  - **The shown run** is still one contiguous, sticky run of items that holds the active tab.
+    A collapsed group is one chip-sized item.
+  - **Overflow.** The dropdown lists every group as a non-clickable header, with its tabs
+    indented below, followed by the ungrouped tabs in order. Tabs of collapsed groups are
+    listed too, and choosing one expands its group (Q180.5).
+  - **Why.** Collapse is the main way to save room, so it must take effect before overflow.
+
+- **Q180.9 — Dragging.**
+  - **Recommendation for dragging a tab:**
+    - A tab dropped strictly inside a group's run joins that group.
+    - A tab dropped on the boundary of its own group stays in it.
+    - A tab dropped on the boundary of another group, or between ungrouped tabs, leaves its
+      group.
+  - **Dragging a chip** carries the chip and all of the group's tabs as one block. A chip drag
+    is allowed only when the whole group is inside the shown run, or the group is collapsed.
+    This keeps Task 97's "drag only within the shown run" rule.
+  - **Invariant.** Groups stay contiguous after every drop, by construction, and this is
+    property-tested.
+  - **Keyboard moves.** With `MoveTabLeft` and `MoveTabRight`, a step across a group boundary
+    first joins or leaves the group without moving, as in Chromium.
+
+- **Q180.10 — Tabs and groups between windows.** Moving a tab between windows does not exist in
+  freminal today. **Recommendation:** groups are per window, and moving across windows is out
+  of scope for Task 180. Its natural home is a later "move tabs and groups between windows"
+  entry.
+
+  **May I record that as FUTURE_PLANS B.63?** Saved and reopenable closed groups would be a
+  second candidate (B.64 if you want it; I'll ask for the number).
+
+- **Q180.11 — Keybindings (`BindingMap` ritual).** **Recommendation:** add three `KeyAction`s
+  with **no default binding**, as Chromium has none. This also keeps freminal from taking more
+  Ctrl+Shift chords from programs in the terminal. The three are:
+  - `AddTabToNewGroup`, which groups the active tab and opens the group editor;
+  - `RemoveTabFromGroup`;
+  - `ToggleTabGroupCollapsed`, which acts on the active tab's group.
+
+  Each gets a menu entry and a `config_example.toml` entry.
+
+  The alternative is default chords. A free Ctrl+Shift chord would have to be found and
+  checked against every existing binding.
+
+- **Q180.12 — Context menus, the group editor, and closing a group.**
+  - **Tab menu.** Add "Add Tab to New Group", "Add Tab to Group", with a submenu listing each group, and "Remove
+    from Group" next to Rename and Clear Custom Name.
+  - **Chip menu.** A left click toggles collapse. A right click opens the **group editor**
+    popup: a name field, eight colour swatches, "New Tab in Group", "Ungroup" and "Close
+    Group".
+  - **Opening the editor.** Creating a group opens the editor with the name field focused.
+    New groups get the colour used least in the window, in the order of Q180.3's table.
+  - **Overlay.** The editor is an overlay with a text field (`freminal-modal-input-suppression`).
+  - **Closing a group** closes every tab in it through the existing close guard. That is one
+    confirmation covering all running commands, the same way closing a window is guarded.
+
+  **Sub-question: is "Close Group" in scope?** Recommendation: yes, with that one guarded
+  confirmation.
+
+  "Move group to new window" is left out (Q180.10).
+
+- **Q180.13 — Where a new tab goes.** **Recommendation:** leave `NewTab` (`+` and the shortcut)
+  unchanged: it appends an ungrouped tab, as Chromium's new tab does. "New Tab in Group" in the
+  chip menu adds a tab at the end of that group. A split never changes groups.
+
+- **Q180.14 — Layout format.**
+
+  | Option | What it means                                                                       |
+  | ------ | ----------------------------------------------------------------------------------- |
+  | (a)    | A `[[tab_groups]]` table array per window, plus `group = "<id>"` on each member tab |
+  | (b)    | Nested `[[groups]]` that contain their tabs                                         |
+  | (c)    | Group name and colour repeated on every member tab                                  |
+
+  **Recommendation: (a).** Under (a), the top level shorthand gets `[[tab_groups]]` and each
+  `[[windows]]` entry gets `[[windows.tab_groups]]`. Each group carries:
+
+  | Key         | Value                                  |
+  | ----------- | -------------------------------------- |
+  | `id`        | a string, unique in its window         |
+  | `name`      | optional                               |
+  | `color`     | one of the eight names; default `grey` |
+  | `collapsed` | default `false`                        |
+
+  **Validation** follows the existing structural errors, so a broken file is rejected with a
+  message rather than guessed at. A duplicate group id, a tab naming an unknown group, or a
+  group whose tabs are not contiguous fails `validate()`.
+
+  An unknown colour name is a parse error, as with other enums. The alternative is to fall
+  back to grey with a warning.
+
+  **Compatibility.** Every new field defaults, so layouts written before groups existed load
+  unchanged. Saving a session writes groups only when there are any, so a session without
+  groups writes exactly the same file as today.
+
+  (b) breaks the tab order whenever groups and ungrouped tabs interleave. (c) can disagree with
+  itself.
+
+#### 180 — Decisions made here (no maintainer input needed)
+
+- **Model placement.**
+  - The group model is a pure module, `freminal/src/gui/tab_groups.rs`, holding `TabGroupId`,
+    `TabGroup` and the contiguity-preserving operations. `TabManager` calls into it.
+  - `TabGroupColor` goes in `freminal-common` (new `tab_group.rs`), because the layout format
+    uses it.
+  - Collapse state is a named enum, `GroupCollapse { Expanded, Collapsed }`. It is written as
+    `collapsed = true` in the layout file, as `active` is.
+- **Fuzzing.** Groups come only from the user's own actions and layout files, so no new trust
+  boundary is added and **no new fuzz target**. `layout_toml` gets seeds and dictionary entries
+  for the new keys, and its round-trip oracle covers them. The contiguity invariant gets a
+  property test over random operation sequences.
+- **Colour line.** On a bottom bar the group's colour line is still drawn below the tabs.
+
+#### 180 — Draft decomposition (rewritten after the rulings)
+
+Types come first, then state and persistence, then behaviour, then rendering, then docs and
+fuzzing. Every subtask touching the bar runs the `tab_bar` bench gate (5%) before the next one
+starts.
+
+| #      | Subtask                                                                                                             |
+| ------ | ------------------------------------------------------------------------------------------------------------------- |
+| 180.0  | Benchmark baseline before any change (below), and a measurement of today's bar and tab heights under both profiles  |
+| 180.1  | Types: `TabGroupColor` (common), plus `TabGroupId`, `TabGroup` and `GroupCollapse`; `Tab.group`; unit tests         |
+| 180.2  | Group model operations in `tab_groups.rs`, wired into `TabManager`, with the contiguity property test               |
+| 180.3  | Layout format (Q180.14): types, `validate`, save and apply, tests, `layout_toml` seeds and dictionary               |
+| 180.4  | Colour resolver (Q180.3): `TabGroupColor` → `Color32` per palette with the contrast floor; tests over every theme   |
+| 180.5  | `TabBarSample` gains membership, groups and collapse state, plus the collapsed-chip attention; damage tests         |
+| 180.6  | `layout_tab_strip` over chips and tabs, collapse before overflow (Q180.8); pure tests and live-egui guards          |
+| 180.7  | Behaviour: collapse rules, active-tab moves, expand on activate, Next/Prev skipping (Q180.5–Q180.7, Q180.13)        |
+| 180.8  | Context menus and the group editor popup (Q180.12), with overlay and focus registration and `TabBarAction` variants |
+| 180.9  | `KeyAction`s (Q180.11): variants, parse and label tables, dispatch, menu entries, `config_example.toml`             |
+| 180.10 | Drag: tab join and leave rules and chip drag of a whole group (Q180.9); drag tests                                  |
+| 180.11 | Rendering: pill geometry and the shorter bar for `Modern` (Q180.1, Q180.2); chips and colour lines on both profiles |
+| 180.12 | Overflow dropdown grouped (Q180.8); `tab_bar` bench gains `groups/12` and `overflow_groups/40`                      |
+| 180.13 | `chrome_gallery` draws the real tab frame and a chip under both profiles                                            |
+| 180.14 | Docs: `docs/layouts.md` group keys; a tabs page or section (Q180.15); `LAYOUT_FORMAT.md`; changelog; site data      |
+| 180.15 | `DESIGN_DECISIONS.md` entry, the final bench gate, and the final review                                             |
+
+- **Q180.15 — Where the user docs go.**
+  - **Recommendation:** a new user page `docs/tabs.md` covering tabs, groups, collapse,
+    dragging and the tab keybindings. No user page covers tabs today.
+  - **Alternative:** a "Tab groups" section in `docs/configuration.md`, which is mostly about
+    the config file.
+  - **Ruling needed:** a new markdown file needs your approval (`no-summary-documents`).
+
+**180.0 bench IDs.** These are captured on this branch before any change, with the machine
+quiet, and the 5% gate is read against them:
+
+- `tab_bar/few_tabs/4`, `tab_bar/overflow/40`, `tab_bar/long_titles/8` and
+  `tab_bar/mid_drag/8` (`freminal/benches/tab_bar_bench.rs`);
+- `damage_decision/stage_chrome_steady_frame` (`render_loop_bench.rs`), because
+  `TabBarSample` grows;
+- `build_visuals` (`render_loop_bench.rs`), in case the profile's spacing changes;
+- `chrome/construct_4tabs_3borders` and `chrome/tessellate` (`chrome_cost_bench.rs`), as a
+  control.
+
+The new IDs `tab_bar/groups/12` (three groups, one collapsed) and `tab_bar/overflow_groups/40`
+cannot exist before the types do. Their baseline is the commit that adds them, and they are
+gated from then on.
 
 ---
 
