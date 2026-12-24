@@ -52,6 +52,7 @@ use freminal_common::{
         modes::reverse_wrap_around::ReverseWrapAround,
         modes::s8c1t::S8c1t,
         modes::srm::Srm,
+        modes::urxvt_mouse::UrxvtMouse,
         modes::xt_rev_wrap2::XtRevWrap2,
         modes::xtcblink::XtCBlink,
         modes::xtextscrn::{AltScreen47, AltScreen1047, SaveCursor1048, XtExtscrn},
@@ -2665,6 +2666,14 @@ impl TerminalHandler {
                 // is permanently reset (Ps=4) whatever the history.
                 Mode::Decsclm(Decsclm::Query) => {
                     self.write_csi_response(&Decsclm::Query.report(None));
+                }
+
+                // ── urxvt mouse encoding (?1015) — recognised, never settable ──
+                Mode::UrxvtMouse(UrxvtMouse::Query) => {
+                    self.write_csi_response(&UrxvtMouse::Query.report(None));
+                }
+                Mode::UrxvtMouse(UrxvtMouse::Set | UrxvtMouse::Reset) => {
+                    tracing::debug!("urxvt mouse encoding set/reset intentionally ignored: {mode}");
                 }
 
                 // Set and reset change nothing: smooth scrolling is not

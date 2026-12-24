@@ -1025,3 +1025,31 @@ fn alt_escape_modes_decrqm_in_8bit_mode_uses_0x9b() {
         assert_eq!(resp, expected, "?{number}");
     }
 }
+
+// ═══════════════════════════════════════════════════════════════════════════
+// urxvt mouse encoding (?1015) — recognised, never settable
+// ═══════════════════════════════════════════════════════════════════════════
+
+#[test]
+fn decrpm_urxvt_mouse_is_permanently_reset_before_and_after_set() {
+    let (mut state, rx) = make_state();
+    let resp = feed_and_collect(&mut state, &rx, b"\x1b[?1015$p");
+    assert_eq!(resp, "\x1b[?1015;4$y");
+    state.handle_incoming_data(b"\x1b[?1015h");
+    let resp = feed_and_collect(&mut state, &rx, b"\x1b[?1015$p");
+    assert_eq!(resp, "\x1b[?1015;4$y");
+}
+
+#[test]
+fn urxvt_mouse_set_and_reset_produce_no_reply_and_no_warning() {
+    let (mut state, rx) = make_state();
+    let mut resp = String::new();
+    let events = freminal_terminal_emulator::log_capture::capture(|| {
+        resp = feed_and_collect(&mut state, &rx, b"\x1b[?1015h\x1b[?1015l");
+    });
+    assert_eq!(resp, "");
+    assert!(
+        freminal_terminal_emulator::log_capture::warnings(&events).is_empty(),
+        "{events:?}"
+    );
+}
