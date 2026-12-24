@@ -18,6 +18,7 @@ use freminal_common::buffer_states::{
     tchar::TChar,
     unicode_cells::Cluster,
     url::Url,
+    word_characters::WordCharacters,
 };
 
 use crate::{
@@ -425,6 +426,14 @@ pub struct Buffer {
     /// [`Buffer::set_auto_detect_urls`], which invalidates the flatten cache
     /// so subsequent snapshots reflect the new setting.
     pub(in crate::buffer) auto_detect_urls: bool,
+
+    /// What a double-click counts as a word character.
+    ///
+    /// Configuration, like `auto_detect_urls`: a full reset keeps it and a
+    /// screen switch does not touch it. Only the on-demand word walk reads it,
+    /// so replacing it changes no row and invalidates no cache. Shared so the
+    /// snapshot can carry the same value to the GUI's walk.
+    pub(in crate::buffer) word_characters: Arc<WordCharacters>,
 
     /// Which screen is active.
     ///
@@ -863,6 +872,18 @@ impl Buffer {
     pub const fn with_auto_detect_urls(mut self, enabled: bool) -> Self {
         self.auto_detect_urls = enabled;
         self
+    }
+
+    /// The rule the double-click word walk applies.
+    #[must_use]
+    pub const fn word_characters(&self) -> &Arc<WordCharacters> {
+        &self.word_characters
+    }
+
+    /// Replace the word-character rule. No row changes and no cache is
+    /// invalidated: the rule is read only when a word is resolved.
+    pub fn set_word_characters(&mut self, rule: Arc<WordCharacters>) {
+        self.word_characters = rule;
     }
 
     /// Return whether plain URLs are auto-detected in terminal output.

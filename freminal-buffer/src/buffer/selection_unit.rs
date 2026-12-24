@@ -43,8 +43,10 @@ use std::ops::ControlFlow;
 
 use freminal_common::buffer_states::{
     buffer_type::BufferType,
+    cluster_table::ClusterLookup,
     row_number::RowNumber,
     tchar::TChar,
+    word_characters::{WordCharacters, WordScan},
     wrap_gap::{WrappedHead, wrap_gap_joins},
 };
 
@@ -110,11 +112,6 @@ impl RowEntry {
     /// Whether the entry is empty for the purpose of trimming a line.
     const fn is_blank(&self) -> bool {
         self.text.is_selection_blank()
-    }
-
-    /// Whether the entry is a word character for selection.
-    const fn is_word(&self) -> bool {
-        self.text.is_selection_word_char()
     }
 }
 
@@ -324,9 +321,12 @@ impl Buffer {
     /// row numbered `row`, scrollback included, or `None` when no retained
     /// row has that number.
     ///
-    /// A word is a run of [`TChar::is_selection_word_char`] cells. It
-    /// continues over a soft wrap only when the two rows are joined and the
-    /// upper row's last stored cell and the lower row's first cell are both
+    /// A word is a run of cells that are word characters under the buffer's
+    /// [`WordCharacters`] rule: Unicode letters and numbers, the configured
+    /// set (the forward set to the right of the click and in the rows below,
+    /// when it is not empty), and a `:` that begins a `://`. It continues
+    /// over a soft wrap only when the two rows are joined and the upper row's
+    /// last stored cell and the lower row's first cell are both
     /// word characters (xterm `Select_WORD` with `LineTstWrapped` and
     /// `isPrevWrapped`, kitty `continue_word_upwards_scrollback` and its
     /// siblings). A wide glyph that did not fit at the end of a row leaves no
@@ -351,7 +351,12 @@ impl Buffer {
                 text: UnitText::Blank,
             });
         };
-        if !entries[hit].is_word() {
+        let rule = &*self.word_characters;
+        let clusters = &self.clusters;
+        let is_word = |index: usize, scan: WordScan| {
+            rule.is_word_at(&entries, index, |entry| entry.text, scan, clusters)
+        };
+        if !is_word(hit, WordScan::Backward) {
             return Some(UnitExtent {
                 start: cell_at(entries[hit].first_col),
                 end: cell_at(entries[hit].last_col),
@@ -363,11 +368,11 @@ impl Buffer {
             });
         }
         let mut lo = hit;
-        while lo > 0 && entries[lo - 1].is_word() {
+        while lo > 0 && is_word(lo - 1, WordScan::Backward) {
             lo -= 1;
         }
         let mut hi = hit;
-        while hi + 1 < entries.len() && entries[hi + 1].is_word() {
+        while hi + 1 < entries.len() && is_word(hi + 1, WordScan::Forward) {
             hi += 1;
         }
         let mut start = cell_at(entries[lo].first_col);
@@ -378,7 +383,7 @@ impl Buffer {
             let mut lower_first = entries[0].role;
             while below > 0 && self.continues_line(below) {
                 let idx = below - 1;
-                let Some(run) = word_run_start(reader.row(idx)) else {
+                let Some(run) = word_run_start(reader.row(idx), rule, clusters) else {
                     break;
                 };
                 if !wraps_over_gap(self.wrap_width(idx), run.end_col, lower_first) {
@@ -400,7 +405,7 @@ impl Buffer {
             let mut upper_end = entries[hi].last_col;
             while self.continues_line(lower + 1) {
                 let idx = lower + 1;
-                let Some(run) = word_run_end(reader.row(idx)) else {
+                let Some(run) = word_run_end(reader.row(idx), rule, clusters) else {
                     break;
                 };
                 if !wraps_over_gap(self.wrap_width(lower), upper_end, run.first_role) {
@@ -472,17 +477,22 @@ struct WordRunStart {
     reach: RunReach,
 }
 
-/// The run of word characters ending at the last flattened cell of `row`, or
-/// `None` when that cell is not a word character (or the row is empty).
+/// The run of word characters (the backward rule) ending at the last flattened
+/// cell of `row`, or `None` when that cell is not a word character (or the row
+/// is empty).
 ///
 /// Found in one pass from the first column: a non-word entry restarts the run,
 /// and the run that is open at the end is the one that ends at the last entry.
-fn word_run_start(row: RowView<'_>) -> Option<WordRunStart> {
+fn word_run_start(
+    row: RowView<'_>,
+    rule: &WordCharacters,
+    clusters: &(impl ClusterLookup + ?Sized),
+) -> Option<WordRunStart> {
     let mut first = None;
     let mut end_col = 0;
     let mut reach = RunReach::RowEdge;
-    let _ = try_for_each_entry(row, |entry| {
-        if entry.is_word() {
+    let mut emit = |entry: RowEntry, word: bool| {
+        if word {
             if first.is_none() {
                 first = Some((entry.first_col, entry.role));
             }
@@ -492,7 +502,17 @@ fn word_run_start(row: RowView<'_>) -> Option<WordRunStart> {
             reach = RunReach::Inside;
         }
         ControlFlow::<()>::Continue(())
-    });
+    };
+    let mut flags = rule.flags(WordScan::Backward, clusters);
+    let _ = try_for_each_entry(
+        row,
+        #[inline(always)]
+        |entry| match flags.settled(entry.text) {
+            Some(word) => emit(entry, word),
+            None => flags.push_held(entry, entry.text, &mut emit),
+        },
+    );
+    let _ = flags.finish(&mut emit);
     first.map(|(first_col, first_role)| WordRunStart {
         first_col,
         first_role,
@@ -513,14 +533,19 @@ struct WordRunEnd {
     reach: RunReach,
 }
 
-/// The run of word characters starting at the first flattened cell of `row`,
-/// or `None` when that cell is not a word character (or the row is empty).
-fn word_run_end(row: RowView<'_>) -> Option<WordRunEnd> {
+/// The run of word characters (the forward rule) starting at the first
+/// flattened cell of `row`, or `None` when that cell is not a word character
+/// (or the row is empty).
+fn word_run_end(
+    row: RowView<'_>,
+    rule: &WordCharacters,
+    clusters: &(impl ClusterLookup + ?Sized),
+) -> Option<WordRunEnd> {
     let mut last_col = None;
     let mut first_role = CellRole::Narrow;
     let mut reach = RunReach::RowEdge;
-    let _ = try_for_each_entry(row, |entry| {
-        if entry.is_word() {
+    let mut emit = |entry: RowEntry, word: bool| {
+        if word {
             if last_col.is_none() {
                 first_role = entry.role;
             }
@@ -531,7 +556,19 @@ fn word_run_end(row: RowView<'_>) -> Option<WordRunEnd> {
             reach = RunReach::Inside;
             ControlFlow::Break(())
         }
-    });
+    };
+    let mut flags = rule.flags(WordScan::Forward, clusters);
+    let walked = try_for_each_entry(
+        row,
+        #[inline(always)]
+        |entry| match flags.settled(entry.text) {
+            Some(word) => emit(entry, word),
+            None => flags.push_held(entry, entry.text, &mut emit),
+        },
+    );
+    if walked.is_continue() {
+        let _ = flags.finish(&mut emit);
+    }
     last_col.map(|last_col| WordRunEnd {
         last_col,
         first_role,
@@ -936,8 +973,8 @@ mod tests {
     #[test]
     fn a_word_stops_at_a_non_word_character_on_both_sides() {
         let mut buf = Buffer::new(5, 2).with_scrollback_limit(100);
-        write(&mut buf, "ab-cdefghijkl-mn");
-        assert_eq!(rows_of(&buf), ["ab-cd", "efghi", "jkl-m", "n"]);
+        write(&mut buf, "ab,cdefghijkl,mn");
+        assert_eq!(rows_of(&buf), ["ab,cd", "efghi", "jkl,m", "n"]);
         assert_eq!(
             word(&buf, 1, 2),
             Some(UnitExtent {
@@ -1376,5 +1413,192 @@ mod tests {
             lower.map(|u| (u.start, u.end)),
             Some((cell(&buf, 1, 0), cell(&buf, 1, 1)))
         );
+    }
+
+    // ── The configured word-character rule ──────────────────────────────
+
+    use freminal_common::buffer_states::word_characters::{WordCharacterSet, WordCharacters};
+    use std::sync::Arc;
+
+    fn rule(main: &str, forward: &str) -> Arc<WordCharacters> {
+        Arc::new(WordCharacters::new(
+            WordCharacterSet::new(main),
+            WordCharacterSet::new(forward),
+        ))
+    }
+
+    /// A 20-column, 3-row buffer holding `s` on its first row, with `rule`.
+    fn one_line(s: &str, rule: Arc<WordCharacters>) -> Buffer {
+        let mut buf = Buffer::new(20, 3).with_scrollback_limit(100);
+        buf.set_word_characters(rule);
+        write(&mut buf, s);
+        buf
+    }
+
+    /// The columns `(first, last)` of the word at `col` of the first row.
+    fn span(buf: &Buffer, col: usize) -> (usize, usize) {
+        let found = word(buf, 0, col).expect("the row exists");
+        assert_eq!(found.start.row, found.end.row, "one row");
+        (found.start.col, found.end.col)
+    }
+
+    #[test]
+    fn a_path_is_one_word_by_default() {
+        let buf = one_line("cd /usr/local/bin x", Arc::default());
+        assert_eq!(span(&buf, 5), (3, 16));
+        assert_eq!(span(&buf, 0), (0, 1));
+    }
+
+    #[test]
+    fn a_configured_character_joins_a_word() {
+        let plain = one_line("a,b", Arc::default());
+        assert_eq!(span(&plain, 0), (0, 0));
+        let comma = one_line("a,b", rule(",", ""));
+        assert_eq!(span(&comma, 0), (0, 2));
+        assert_eq!(span(&comma, 2), (0, 2));
+    }
+
+    #[test]
+    fn an_empty_set_splits_a_word_at_punctuation() {
+        let buf = one_line("ab-cd.ef", rule("", ""));
+        assert_eq!(span(&buf, 1), (0, 1));
+        assert_eq!(span(&buf, 3), (3, 4));
+        assert_eq!(span(&buf, 2), (2, 2), "the delimiter selects itself");
+    }
+
+    #[test]
+    fn the_forward_set_decides_to_the_right_of_the_click() {
+        // Left of the click the main set (the defaults, so `-` and `.` are word
+        // characters); right of it only `-`.
+        let buf = one_line("a-b.c", rule("@-./_~?&=%+#", "-"));
+        assert_eq!(span(&buf, 2), (0, 2), "right of `b`: `.` is not forward");
+        assert_eq!(span(&buf, 0), (0, 2));
+        assert_eq!(
+            span(&buf, 4),
+            (0, 4),
+            "left of `c`: `.` is a main character"
+        );
+    }
+
+    #[test]
+    fn a_url_is_one_word() {
+        let buf = one_line("https://host/x?a=1 z", Arc::default());
+        assert_eq!(span(&buf, 0), (0, 17));
+        assert_eq!(span(&buf, 5), (0, 17), "the colon of `://` is part of it");
+        assert_eq!(span(&buf, 12), (0, 17));
+    }
+
+    #[test]
+    fn a_colon_without_two_slashes_ends_a_word() {
+        let buf = one_line("ab:cd a:/b", Arc::default());
+        assert_eq!(span(&buf, 0), (0, 1));
+        assert_eq!(span(&buf, 3), (3, 4));
+        assert_eq!(span(&buf, 6), (6, 6));
+    }
+
+    #[test]
+    fn box_drawing_delimits_words_unless_configured() {
+        let default = one_line("ab\u{2502}cd", Arc::default());
+        assert_eq!(span(&default, 0), (0, 1));
+        assert_eq!(span(&default, 3), (3, 4));
+        let joined = one_line("ab\u{2502}cd", rule("\u{2502}", ""));
+        assert_eq!(span(&joined, 0), (0, 4));
+    }
+
+    #[test]
+    fn non_ascii_letters_and_numbers_are_word_characters() {
+        let buf = one_line("\u{e9}t\u{e9} x", Arc::default());
+        assert_eq!(span(&buf, 0), (0, 2));
+    }
+
+    /// A 5-column buffer holding `s`, wrapped, with `rule`.
+    fn wrapped(s: &str, rule: Arc<WordCharacters>) -> Buffer {
+        let mut buf = Buffer::new(5, 3).with_scrollback_limit(100);
+        buf.set_word_characters(rule);
+        write(&mut buf, s);
+        buf
+    }
+
+    #[test]
+    fn a_word_continues_over_a_wrap_through_a_set_character() {
+        let buf = wrapped("abcd_ef", Arc::default());
+        assert_eq!(rows_of(&buf), ["abcd_", "ef"]);
+        let whole = Some((cell(&buf, 0, 0), cell(&buf, 1, 1)));
+        let extent = |idx, col| word(&buf, idx, col).map(|u| (u.start, u.end));
+        assert_eq!(extent(0, 1), whole);
+        assert_eq!(extent(1, 0), whole);
+        let split = wrapped("abcd_ef", rule("", ""));
+        assert_eq!(
+            word(&split, 0, 1).map(|u| (u.start, u.end)),
+            Some((cell(&split, 0, 0), cell(&split, 0, 3)))
+        );
+    }
+
+    #[test]
+    fn a_wrap_over_a_forward_only_character_continues_downward_only() {
+        let buf = wrapped("abcd-ef", rule("", "-"));
+        assert_eq!(rows_of(&buf), ["abcd-", "ef"]);
+        let extent = |idx, col| word(&buf, idx, col).map(|u| (u.start, u.end));
+        assert_eq!(
+            extent(0, 1),
+            Some((cell(&buf, 0, 0), cell(&buf, 1, 1))),
+            "downward the forward set applies"
+        );
+        assert_eq!(
+            extent(1, 0),
+            Some((cell(&buf, 1, 0), cell(&buf, 1, 1))),
+            "upward the main set applies"
+        );
+    }
+
+    #[test]
+    fn a_colon_that_ends_a_row_does_not_look_across_the_wrap() {
+        let buf = wrapped("abcd://x", Arc::default());
+        assert_eq!(rows_of(&buf), ["abcd:", "//x"]);
+        // The colon is the last cell of its row: the slashes are on the next
+        // row, so it is not a word character.
+        assert_eq!(
+            word(&buf, 0, 1).map(|u| (u.start, u.end)),
+            Some((cell(&buf, 0, 0), cell(&buf, 0, 3)))
+        );
+    }
+
+    #[test]
+    fn the_rule_is_replaced_without_touching_the_rows() {
+        let mut buf = one_line("a,b", Arc::default());
+        let before = rows_of(&buf);
+        let custom = rule(",", "");
+        buf.set_word_characters(Arc::clone(&custom));
+        assert!(Arc::ptr_eq(buf.word_characters(), &custom));
+        assert_eq!(rows_of(&buf), before);
+        assert_eq!(span(&buf, 0), (0, 2));
+    }
+
+    #[test]
+    fn a_full_reset_keeps_the_rule() {
+        let custom = rule(",", "");
+        let mut buf = one_line("a,b", Arc::clone(&custom));
+        buf.full_reset();
+        assert!(Arc::ptr_eq(buf.word_characters(), &custom));
+    }
+
+    #[test]
+    fn the_alternate_screen_keeps_the_rule_both_ways() {
+        let custom = rule(",", "");
+        let mut buf = one_line("a,b", Arc::clone(&custom));
+        buf.switch_to_alternate();
+        assert!(Arc::ptr_eq(buf.word_characters(), &custom));
+        buf.switch_to_primary();
+        assert!(Arc::ptr_eq(buf.word_characters(), &custom));
+    }
+
+    #[test]
+    fn a_resize_while_the_alternate_screen_is_up_keeps_the_rule() {
+        let custom = rule(",", "");
+        let mut buf = one_line("a,b", Arc::clone(&custom));
+        buf.switch_to_alternate();
+        let _ = buf.set_size(10, 3, 0);
+        buf.switch_to_primary();
+        assert!(Arc::ptr_eq(buf.word_characters(), &custom));
     }
 }

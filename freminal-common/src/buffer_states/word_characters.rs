@@ -344,6 +344,7 @@ impl WordCharacters {
             rule: self,
             scan,
             clusters,
+            ascii: self.ascii_for(scan),
             held: [None, None],
             len: 0,
         }
@@ -375,6 +376,9 @@ pub struct WordFlags<'a, T, L: ?Sized> {
     scan: WordScan,
     /// Where `Cluster` cells are resolved.
     clusters: &'a L,
+    /// The ASCII table of the walk's direction, so an ASCII cell is one bit
+    /// test with no choice to make per cell.
+    ascii: &'a AsciiBits,
     /// A candidate `:` (slot 0) and the `/` after it (slot 1).
     held: [Option<(T, TChar)>; 2],
     /// How many of `held` are in use.
@@ -402,6 +406,8 @@ impl<T, L: ClusterLookup + ?Sized> WordFlags<'_, T, L> {
     }
 
     /// Emit the held `:` as not a word character, then the held `/`, if any.
+    #[cold]
+    #[inline(never)]
     fn release_undecided<B>(
         &mut self,
         emit: &mut impl FnMut(T, bool) -> ControlFlow<B>,
@@ -420,13 +426,55 @@ impl<T, L: ClusterLookup + ?Sized> WordFlags<'_, T, L> {
     /// Add the next cell of the row. Items ready to be decided are passed to
     /// `emit`; a `Break` from `emit` is returned at once and any held items
     /// are dropped.
+    ///
+    /// The common case, a cell that needs no look-ahead, is decided here and
+    /// inlined into the caller's loop; only a `:` that might begin `://`, and
+    /// the cells while one is held, take the out-of-line path.
+    #[inline]
     pub fn push<B>(
         &mut self,
         item: T,
         text: TChar,
         emit: &mut impl FnMut(T, bool) -> ControlFlow<B>,
     ) -> ControlFlow<B> {
+        match self.settled(text) {
+            Some(word) => emit(item, word),
+            None => self.push_held(item, text, emit),
+        }
+    }
+
+    /// The decision for `text` when nothing is held and it needs no
+    /// look-ahead, or `None` when it must go through [`Self::push_held`].
+    ///
+    /// [`Self::push`] is `settled` followed by `push_held`; a walk over
+    /// hundreds of thousands of cells can make the same two calls itself to
+    /// keep its per-cell path free of a call.
+    #[inline]
+    pub fn settled(&self, text: TChar) -> Option<bool> {
+        if self.len != 0 {
+            return None;
+        }
+        let word = match text {
+            TChar::Ascii(b) => bit_is_set(self.ascii, b),
+            _ => self.rule.is_word_char(text, self.scan, self.clusters),
+        };
+        (word || !is_colon(text)).then_some(word)
+    }
+
+    /// [`Self::push`] for a cell that is a candidate `:`, or that arrives
+    /// while one is held.
+    #[cold]
+    #[inline(never)]
+    pub fn push_held<B>(
+        &mut self,
+        item: T,
+        text: TChar,
+        emit: &mut impl FnMut(T, bool) -> ControlFlow<B>,
+    ) -> ControlFlow<B> {
         if self.len == 0 {
+            // Normally a `:` that is not a word character on its own, which
+            // `start` holds until the two cells after it are known; any other
+            // cell is decided there as `push` would.
             return self.start(item, text, emit);
         }
         if !is_slash(text) {
@@ -452,7 +500,11 @@ impl<T, L: ClusterLookup + ?Sized> WordFlags<'_, T, L> {
     }
 
     /// The end of the row: decide whatever is still held.
+    #[inline]
     pub fn finish<B>(mut self, emit: &mut impl FnMut(T, bool) -> ControlFlow<B>) -> ControlFlow<B> {
+        if self.len == 0 {
+            return ControlFlow::Continue(());
+        }
         self.release_undecided(emit)
     }
 }

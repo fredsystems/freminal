@@ -49,6 +49,7 @@ use freminal_terminal_emulator::{
 
 use freminal_common::buffer_states::{
     tchar::TChar,
+    word_characters::WordScan,
     wrap_gap::{WrappedHead, wrap_gap_joins},
 };
 
@@ -69,15 +70,33 @@ fn row_cells(snap: &TerminalSnapshot, row: usize) -> Vec<(usize, usize, TChar)> 
     )
 }
 
-/// The first and last indexes of the run of word cells around `hit`.
-fn word_bounds(cells: &[(usize, usize, TChar)], hit: usize) -> (usize, usize) {
-    let is_word = |i: usize| cells[i].2.is_selection_word_char();
+/// Whether `cells[index]`, a cell of one window row, is a word character
+/// under the rule the snapshot carries, in the direction `scan`. The same
+/// decision `Buffer::resolve_word_around` makes, `://` look-ahead included.
+fn is_word_cell(
+    snap: &TerminalSnapshot,
+    cells: &[(usize, usize, TChar)],
+    index: usize,
+    scan: WordScan,
+) -> bool {
+    snap.word_characters
+        .is_word_at(cells, index, |cell| cell.2, scan, &snap.clusters)
+}
+
+/// The first and last indexes of the run of word cells around `hit`: the
+/// cells to its left are decided as a backward scan, those to its right as a
+/// forward scan.
+fn word_bounds(
+    snap: &TerminalSnapshot,
+    cells: &[(usize, usize, TChar)],
+    hit: usize,
+) -> (usize, usize) {
     let mut lo = hit;
-    while lo > 0 && is_word(lo - 1) {
+    while lo > 0 && is_word_cell(snap, cells, lo - 1, WordScan::Backward) {
         lo -= 1;
     }
     let mut hi = hit;
-    while hi + 1 < cells.len() && is_word(hi + 1) {
+    while hi + 1 < cells.len() && is_word_cell(snap, cells, hi + 1, WordScan::Forward) {
         hi += 1;
     }
     (lo, hi)
@@ -238,10 +257,14 @@ impl WindowUnit {
     /// The extent of the word holding the cell at display column `col` of
     /// snapshot row `snap_row`, continued over soft wraps.
     ///
-    /// A word is a run of [`TChar::is_selection_word_char`] cells, as the
-    /// emulator's whole-word resolution (`Buffer::resolve_word_around`) finds
-    /// it: it continues into the next row when the rows are joined and the
-    /// upper row's last cell and the lower row's first cell are both word
+    /// A word is a run of cells that are word characters under the snapshot's
+    /// rule ([`TerminalSnapshot::word_characters`]: letters and numbers, the
+    /// configured set, a `:` that begins `://`), as the emulator's whole-word
+    /// resolution (`Buffer::resolve_word_around`) finds it. The clicked cell,
+    /// the cells to its left and the rows above are decided by the main set;
+    /// the cells to its right and the rows below by the forward set when one
+    /// is configured. The word continues into the next row when the rows are
+    /// joined and the upper row's last cell and the lower row's first cell are both word
     /// characters, and past a row only when it spans all of it (xterm
     /// `Select_WORD`, kitty `continue_word_upwards_scrollback`). A click
     /// beyond the row's content takes its last cell, a non-word cell selects
@@ -267,11 +290,11 @@ impl WindowUnit {
             .iter()
             .position(|&(start, width, _)| col >= start && col < start + width)
             .unwrap_or(cells.len() - 1);
-        if !cells[hit].2.is_selection_word_char() {
+        if !is_word_cell(snap, &cells, hit, WordScan::Backward) {
             let (first, last) = span(&cells[hit]);
             return single(first, last, text_of_cell(cells[hit].2));
         }
-        let (lo, hi) = word_bounds(&cells, hit);
+        let (lo, hi) = word_bounds(snap, &cells, hit);
         let continues = |row: usize| snap.row_joins.get(row) == Some(&RowJoin::ContinueLogicalLine);
         let window_rows = snap.row_joins.len();
 
@@ -291,16 +314,17 @@ impl WindowUnit {
                 break;
             }
             let prev = cells_of(row - 1);
-            let Some(&(last_start, last_width, last_text)) = prev.last() else {
+            let Some(&(last_start, last_width, _)) = prev.last() else {
                 break;
             };
-            if !last_text.is_selection_word_char() {
+            if !is_word_cell(snap, &prev, prev.len() - 1, WordScan::Backward) {
                 break;
             }
             if !wraps_over_gap(snap, row - 1, last_start + last_width - 1, lower_first) {
                 break;
             }
-            let boundary = prev.iter().rposition(|c| !c.2.is_selection_word_char());
+            let boundary =
+                (0..prev.len()).rfind(|&i| !is_word_cell(snap, &prev, i, WordScan::Backward));
             lower_first = (prev[0].1, prev[0].2);
             first_row = row - 1;
             first_col = prev[boundary.map_or(0, |b| b + 1)].0;
@@ -326,13 +350,13 @@ impl WindowUnit {
             let Some(&(_, first_width, first_text)) = next.first() else {
                 break;
             };
-            if !first_text.is_selection_word_char() {
+            if !is_word_cell(snap, &next, 0, WordScan::Forward) {
                 break;
             }
             if !wraps_over_gap(snap, row, end_col, (first_width, first_text)) {
                 break;
             }
-            let stop = next.iter().position(|c| !c.2.is_selection_word_char());
+            let stop = (0..next.len()).find(|&i| !is_word_cell(snap, &next, i, WordScan::Forward));
             end_row = row + 1;
             end_col = span(&next[stop.map_or(next.len() - 1, |s| s - 1)]).1;
             at_edge = stop.is_none();
@@ -958,7 +982,7 @@ mod tests {
 
     #[test]
     fn a_delimiter_selects_only_its_own_cell_and_a_blank_row_its_column() {
-        let a = row_of("ab-cd");
+        let a = row_of("ab,cd");
         let empty: Vec<TChar> = Vec::new();
         let snap = snapshot(&[&a, &empty], &[NEW, NEW], NEW);
         assert_eq!(word_cells(&snap, 0, 2), ((2, 0), (2, 0)));
@@ -1253,5 +1277,219 @@ mod tests {
             assert_eq!(gui, buffer, "{name}: upper half");
             assert_eq!(gui, upper, "{name}: upper half");
         }
+    }
+
+    // ── The configured word-character rule, against the emulator's ─────
+
+    /// Like [`emulator_with`], with the word-character rule set before the
+    /// snapshot is built.
+    fn emulator_with_rule(
+        data: &[u8],
+        main: &str,
+        forward: &str,
+    ) -> (
+        freminal_terminal_emulator::interface::TerminalEmulator,
+        TerminalSnapshot,
+    ) {
+        use freminal_common::buffer_states::word_characters::{WordCharacterSet, WordCharacters};
+
+        let (mut emu, _pty) =
+            freminal_terminal_emulator::interface::TerminalEmulator::new_headless(None);
+        let _ = emu.set_win_size(10, 4, 8, 16);
+        emu.internal
+            .handler
+            .buffer_mut()
+            .set_word_characters(Arc::new(WordCharacters::new(
+                WordCharacterSet::new(main),
+                WordCharacterSet::new(forward),
+            )));
+        emu.handle_incoming_data(data);
+        let snap = emu.build_snapshot();
+        (emu, snap)
+    }
+
+    /// Both walks give the same word for every cell that holds text, and the
+    /// word of the cell at `click` is `expected`.
+    fn check_words(
+        name: &str,
+        data: &[u8],
+        main: &str,
+        forward: &str,
+        expected: &[((usize, usize), Cells)],
+    ) {
+        let (emu, snap) = emulator_with_rule(data, main, forward);
+        for row in 0..snap.term_height {
+            for (start, width, _) in row_cells(&snap, row) {
+                for col in start..start + width {
+                    let (gui, buffer) = both_words(&emu, &snap, row, col);
+                    assert_eq!(gui, buffer, "{name}: row {row} col {col}");
+                }
+            }
+        }
+        for &((row, col), want) in expected {
+            let (gui, buffer) = both_words(&emu, &snap, row, col);
+            assert_eq!(gui, want, "{name}: gui at ({row}, {col})");
+            assert_eq!(buffer, want, "{name}: buffer at ({row}, {col})");
+        }
+    }
+
+    #[test]
+    fn every_default_set_character_joins_letters_in_both_walks() {
+        for c in "@-./_~?&=%+#".chars() {
+            let data = format!("ab{c}cd");
+            let whole: Cells = ((0, 0), (0, 4));
+            check_words(
+                &format!("{c:?}"),
+                data.as_bytes(),
+                "@-./_~?&=%+#",
+                "",
+                &[((0, 0), whole), ((0, 2), whole), ((0, 4), whole)],
+            );
+        }
+    }
+
+    #[test]
+    fn punctuation_outside_the_default_set_splits_words_in_both_walks() {
+        for c in ":,;".chars() {
+            let data = format!("ab{c}cd");
+            check_words(
+                &format!("{c:?}"),
+                data.as_bytes(),
+                "@-./_~?&=%+#",
+                "",
+                &[
+                    ((0, 0), ((0, 0), (0, 1))),
+                    ((0, 2), ((0, 2), (0, 2))),
+                    ((0, 3), ((0, 3), (0, 4))),
+                ],
+            );
+        }
+    }
+
+    #[test]
+    fn a_custom_set_an_empty_set_and_a_forward_set_agree() {
+        check_words(
+            "a custom set",
+            b"a,b c.d",
+            ",",
+            "",
+            &[((0, 0), ((0, 0), (0, 2))), ((0, 4), ((0, 4), (0, 4)))],
+        );
+        check_words(
+            "an empty set",
+            b"ab-cd.ef",
+            "",
+            "",
+            &[((0, 0), ((0, 0), (0, 1))), ((0, 3), ((0, 3), (0, 4)))],
+        );
+        // Right of the click only `-` counts; left of it the defaults do.
+        check_words(
+            "a forward set",
+            b"a-b.c",
+            "@-./_~?&=%+#",
+            "-",
+            &[
+                ((0, 0), ((0, 0), (0, 2))),
+                ((0, 2), ((0, 0), (0, 2))),
+                ((0, 4), ((0, 0), (0, 4))),
+            ],
+        );
+    }
+
+    #[test]
+    fn urls_and_colons_agree() {
+        let defaults = "@-./_~?&=%+#";
+        check_words(
+            "a scheme",
+            b"ab://c",
+            defaults,
+            "",
+            &[((0, 2), ((0, 0), (0, 5))), ((0, 5), ((0, 0), (0, 5)))],
+        );
+        check_words(
+            "a url that wraps",
+            b"https://h/x",
+            defaults,
+            "",
+            &[((0, 3), ((0, 0), (1, 0))), ((1, 0), ((0, 0), (1, 0)))],
+        );
+        check_words(
+            "a colon and one slash",
+            b"a:/b",
+            defaults,
+            "",
+            &[
+                ((0, 0), ((0, 0), (0, 0))),
+                ((0, 1), ((0, 1), (0, 1))),
+                ((0, 3), ((0, 2), (0, 3))),
+            ],
+        );
+        check_words(
+            "a colon that ends its row",
+            b"abcdefghi://x",
+            defaults,
+            "",
+            &[((0, 0), ((0, 0), (0, 8))), ((1, 0), ((1, 0), (1, 2)))],
+        );
+    }
+
+    #[test]
+    fn non_ascii_text_agrees() {
+        let defaults = "@-./_~?&=%+#";
+        check_words(
+            "letters and delimiters",
+            "é中│a—b".as_bytes(),
+            defaults,
+            "",
+            &[
+                ((0, 0), ((0, 0), (0, 2))),
+                ((0, 3), ((0, 3), (0, 3))),
+                ((0, 4), ((0, 4), (0, 4))),
+                ((0, 6), ((0, 6), (0, 6))),
+            ],
+        );
+        check_words(
+            "a configured delimiter",
+            "é中│a—b".as_bytes(),
+            "│",
+            "",
+            &[((0, 0), ((0, 0), (0, 4))), ((0, 6), ((0, 6), (0, 6)))],
+        );
+    }
+
+    #[test]
+    fn a_word_over_a_wrap_uses_the_set_for_the_direction_it_walks() {
+        let defaults = "@-./_~?&=%+#";
+        let whole: Cells = ((0, 0), (1, 1));
+        check_words(
+            "the wrap falls on a set character",
+            b"abcdefghi-jk",
+            defaults,
+            "",
+            &[((0, 3), whole), ((1, 0), whole)],
+        );
+        check_words(
+            "the wrap falls on a letter",
+            b"abcdefghijkl",
+            defaults,
+            "",
+            &[((0, 3), whole), ((1, 1), whole)],
+        );
+        // Downward the forward set allows the `-`; upward the (empty) main set
+        // does not, so the two halves resolve differently.
+        check_words(
+            "the wrap falls on a forward-only character",
+            b"abcdefghi-jk",
+            "",
+            "-",
+            &[((0, 3), whole), ((1, 0), ((1, 0), (1, 1)))],
+        );
+        check_words(
+            "the wrap falls on a character no set allows",
+            b"abcdefghi-jk",
+            "",
+            "",
+            &[((0, 3), ((0, 0), (0, 8))), ((1, 0), ((1, 0), (1, 1)))],
+        );
     }
 }

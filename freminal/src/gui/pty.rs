@@ -187,7 +187,7 @@ fn send_clipboard_reply(clipboard_tx: &crossbeam_channel::Sender<String>, text: 
 ///   `ReflowApplied` (prunes the reflow log, which nothing on screen depends
 ///   on).
 /// - `Repaint`: `Resize`, `ScrollView`, `ThemeChange`, `CursorConfigChange`,
-///   `AutoDetectUrls`, `ClearScrollback` (all mutate
+///   `AutoDetectUrls`, `WordCharactersChange`, `ClearScrollback` (all mutate
 ///   snapshot-visible state), `ResolveSelectionUnit` (it stores the answer the
 ///   next snapshot publishes), and `RequestSearchBuffer` / `ExtractSelection`
 ///   (read-only, but the GUI POLLS `search_buffer_rx` / `clipboard_rx` on a
@@ -231,8 +231,10 @@ enum InputOutcome {
 ///
 /// `true` (repaint needed):
 /// - `Resize`, `ScrollView`, `ThemeChange`, `CursorConfigChange`,
-///   `AutoDetectUrls`, `ClearScrollback`, `ResetTerminal`:
-///   all mutate snapshot-visible state.
+///   `AutoDetectUrls`, `WordCharactersChange`, `ClearScrollback`,
+///   `ResetTerminal`: all mutate snapshot-visible state. A new word-character
+///   rule changes a field the snapshot publishes, and the GUI needs a snapshot
+///   that carries it before the next double-click.
 /// - `RequestSearchBuffer` / `ExtractSelection`: read-only, BUT the GUI POLLS
 ///   `search_buffer_rx` / `clipboard_rx` on a LATER frame (never a blocking
 ///   recv), so each needs a guaranteed wake or the result can stall while the
@@ -258,6 +260,7 @@ const fn input_event_needs_repaint(event: &InputEvent) -> bool {
         | InputEvent::ExtractSelection { .. }
         | InputEvent::ResolveSelectionUnit { .. }
         | InputEvent::AutoDetectUrls(_)
+        | InputEvent::WordCharactersChange(_)
         | InputEvent::ClearScrollback
         // A held pane ignores the reset (`reset_terminal`), but this
         // classifier is pure and does not know the child's life, and one
@@ -309,6 +312,7 @@ const fn input_event_view_effect(event: &InputEvent) -> InputViewEffect {
         | InputEvent::HostCapabilitiesChange(_)
         | InputEvent::FileTransferBypassChange(_)
         | InputEvent::AutoDetectUrls(_)
+        | InputEvent::WordCharactersChange(_)
         | InputEvent::ColorSchemeUpdate(_)
         | InputEvent::ExtractSelection { .. }
         | InputEvent::ResolveSelectionUnit { .. }
@@ -1159,6 +1163,7 @@ const fn input_event_scrollback_touch(event: &InputEvent) -> ScrollbackTouch {
         | InputEvent::ThemeChange(_)
         | InputEvent::ColorSchemeUpdate(_)
         | InputEvent::AutoDetectUrls(_)
+        | InputEvent::WordCharactersChange(_)
         | InputEvent::Consent { .. }
         | InputEvent::CursorConfigChange(_) => ScrollbackTouch::Untouched,
         // A reset clears the screen and can discard scrollback, like an
@@ -2714,6 +2719,13 @@ fn spawn_pty_consumer_thread(
                                 .buffer_mut()
                                 .set_auto_detect_urls(enabled);
                         }
+                        InputEvent::WordCharactersChange(rule) => {
+                            emulator
+                                .internal
+                                .handler
+                                .buffer_mut()
+                                .set_word_characters(rule);
+                        }
                         InputEvent::ColorSchemeUpdate(scheme) => {
                             emulator.internal.set_color_scheme(scheme);
                         }
@@ -3604,6 +3616,9 @@ mod tests {
             ReflowGeneration::ZERO.next()
         )));
         assert!(input_event_needs_repaint(&InputEvent::AutoDetectUrls(true)));
+        assert!(input_event_needs_repaint(
+            &InputEvent::WordCharactersChange(Arc::default())
+        ));
         assert!(input_event_needs_repaint(&InputEvent::ClearScrollback));
         // A reset rewrites the screen and the modes the snapshot carries.
         assert!(input_event_needs_repaint(&InputEvent::ResetTerminal));
@@ -3635,6 +3650,7 @@ mod tests {
             InputEvent::FileTransferBypassChange(None),
             InputEvent::Reply(GuiReply::WindowState(WindowStateReport::Normal)),
             InputEvent::AutoDetectUrls(true),
+            InputEvent::WordCharactersChange(Arc::default()),
             InputEvent::ColorSchemeUpdate(ColorScheme::Light),
             InputEvent::ExtractSelection {
                 start_row: RowNumber::ZERO,
@@ -3675,6 +3691,7 @@ mod tests {
                 | InputEvent::FileTransferBypassChange(_)
                 | InputEvent::Reply(_)
                 | InputEvent::AutoDetectUrls(_)
+                | InputEvent::WordCharactersChange(_)
                 | InputEvent::ColorSchemeUpdate(_)
                 | InputEvent::ExtractSelection { .. }
                 | InputEvent::ResolveSelectionUnit { .. }
@@ -3898,6 +3915,26 @@ mod tests {
             );
             assert_eq!(emu.build_snapshot().scroll_offset, 10, "{event:?}");
         }
+    }
+
+    /// Through the real consumer thread: a new word-character rule is stored
+    /// in the buffer, and the next snapshot carries the same `Arc`.
+    #[test]
+    fn a_word_characters_change_reaches_the_buffer_and_the_next_snapshot() {
+        use freminal_common::buffer_states::word_characters::{WordCharacterSet, WordCharacters};
+
+        let h = exit_harness(PaneExitPolicy::Close);
+        h.input_tx.send(resize(20)).unwrap();
+        wait_for_snapshot(&h, |snap| snap.term_width == 20);
+
+        let rule = Arc::new(WordCharacters::new(
+            WordCharacterSet::new(":,"),
+            WordCharacterSet::empty(),
+        ));
+        h.input_tx
+            .send(InputEvent::WordCharactersChange(Arc::clone(&rule)))
+            .unwrap();
+        wait_for_snapshot(&h, |snap| Arc::ptr_eq(&snap.word_characters, &rule));
     }
 
     /// A key the ended child will never read is dropped by the handler, so it
@@ -7815,6 +7852,7 @@ mod tests {
             InputEvent::ThemeChange(&DRACULA),
             InputEvent::ColorSchemeUpdate(ColorScheme::Light),
             InputEvent::AutoDetectUrls(true),
+            InputEvent::WordCharactersChange(Arc::default()),
             InputEvent::CursorConfigChange(CursorVisualStyle::VerticalLineCursorBlink),
         ] {
             assert_eq!(

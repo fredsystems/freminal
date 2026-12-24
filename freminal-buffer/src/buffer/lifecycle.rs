@@ -7,6 +7,7 @@
 //! checking for [`Buffer`].
 
 use std::collections::{HashMap, VecDeque};
+use std::sync::Arc;
 use std::time::SystemTime;
 
 use freminal_common::buffer_states::{
@@ -18,6 +19,7 @@ use freminal_common::buffer_states::{
     ftcs::{FinishStatus, MarkerKey, MarkerOrigin},
     modes::{decawm::Decawm, declrmm::Declrmm, decom::Decom, lnm::Lnm},
     row_number::RowNumber,
+    word_characters::WordCharacters,
 };
 
 use crate::{
@@ -67,6 +69,7 @@ impl Buffer {
             // from 4000 to 10000 — see that impl for the data-backed rationale).
             scrollback_limit: 10_000,
             auto_detect_urls: true,
+            word_characters: Arc::new(WordCharacters::default()),
             kind: BufferType::Primary,
             parked_primary: None,
             parked_alternate: None,

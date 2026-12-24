@@ -10,6 +10,8 @@
 //! scrollback row limit, and switching between the primary and alternate
 //! screen buffers.
 
+use std::sync::Arc;
+
 use freminal_common::buffer_states::{
     buffer_type::BufferType,
     cluster_table::ClusterTable,
@@ -17,6 +19,7 @@ use freminal_common::buffer_states::{
     format_tag::FormatTag,
     modes::{decawm::Decawm, declrmm::Declrmm, decom::Decom, lnm::Lnm},
     row_number::RowNumber,
+    word_characters::WordCharacters,
 };
 
 use crate::row::{Row, RowBlocks, RowJoin, RowOrigin};
@@ -430,6 +433,8 @@ impl Buffer {
             // scrollback on a resize while the alternate screen is up.
             scrollback_limit,
             auto_detect_urls: true,
+            // Throwaway, like the epoch counter below: nothing reads it.
+            word_characters: Arc::new(WordCharacters::default()),
             kind,
             parked_primary: None,
             parked_alternate: None,

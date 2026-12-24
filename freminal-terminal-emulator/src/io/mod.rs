@@ -28,9 +28,13 @@ pub use term_program_env::TermProgramEnv;
 // can use the same definitions without creating a circular dependency.
 pub use freminal_common::pty_write::{FreminalTerminalSize, PtyWrite};
 
+use std::sync::Arc;
+
 use freminal_buffer::buffer::HistoryEpoch;
 use freminal_common::buffer_states::modes::theme::ColorScheme;
-use freminal_common::buffer_states::{row_number::RowNumber, tchar::TChar};
+use freminal_common::buffer_states::{
+    row_number::RowNumber, tchar::TChar, word_characters::WordCharacters,
+};
 use freminal_common::themes::ThemePalette;
 
 use crate::reflow_log::ReflowGeneration;
@@ -248,6 +252,16 @@ pub enum InputEvent {
     /// `Buffer::set_auto_detect_urls`, which invalidates the row flatten
     /// cache so subsequent snapshots carry the updated detection state.
     AutoDetectUrls(bool),
+    /// Replace the rule a double-click uses to decide which characters belong
+    /// to a word.
+    ///
+    /// Sent when a pane starts and when Settings Apply or a config reload
+    /// changes `[selection] word_characters` or `word_characters_forward`. The
+    /// PTY thread stores it in the buffer through
+    /// `Buffer::set_word_characters`; the next snapshot publishes the same
+    /// `Arc`, so the GUI's walk inside its window applies the rule the
+    /// buffer's whole-word walk does.
+    WordCharactersChange(Arc<WordCharacters>),
     /// Request text extraction from the full buffer for clipboard copy.
     ///
     /// Rows are stable logical [`RowNumber`]s and columns are
