@@ -3,14 +3,16 @@
 // license that can be found in the LICENSE file or at
 // https://opensource.org/licenses/MIT.
 
+//! Where each configuration option appears in the Settings window and the release that added it.
+//!
 //! Where each configuration option can be set in the Settings window, and the
 //! release that introduced it.
 //!
 //! This table is published in the configuration reference. Every
 //! configuration option needs a row in
-//! [`OPTION_REFERENCES`](crate::config_reference::OPTION_REFERENCES): either the
+//! [`OPTION_REFERENCES`]: either the
 //! place in the Settings window where it is edited, or
-//! [`SettingsControl::NotShown`](crate::config_reference::SettingsControl::NotShown)
+//! [`SettingsControl::NotShown`]
 //! when it deliberately has no control there.
 //!
 //! A new option declares the upcoming release as its `since` value: the

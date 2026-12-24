@@ -12970,8 +12970,15 @@ PR #722.
   all are fixed, each an identical-result rewrite, and only `placement.rs` and `interface.rs`
   outside tests. The deliberate buffer releases in the ANSI parsers, the chunk assembler and
   the multi-cursor store (`= Vec::new()` to free a capped buffer) are not flagged and are
-  unchanged. Verified: clippy `-D warnings` clean on 1.100.1 and on 1.102 beta, and the
-  stable CI jobs. Status: fixed in this task.
+  unchanged. Rustdoc also changed: 1.101 resolves a module's intra-doc links inside the module
+  even when the module also has an outer `///` comment on its `pub mod` line, where 1.100
+  resolved them from the parent, so `check-docs` failed with `redundant_explicit_links` on
+  the full-path self-links in five modules (`cluster_table`, `kitty_clipboard`,
+  `word_characters`, `xtsave`, `config_reference`). No single link form satisfies both
+  versions while a module has docs in both places, so each module's one-line outer summary
+  moved to the top of its own `//!` block (the rendered text is unchanged) and its self-links
+  are now short. Verified: clippy `-D warnings` and `cargo doc` with `-D warnings` clean on
+  1.100.1 and on 1.102 beta, and the stable CI jobs. Status: fixed in this task.
 - **244.C2 — The example-config limit test fails on Windows.** Found by `Test windows-latest`
   on PR #722: `the_example_config_states_the_word_character_size_limit` split
   `config_example.toml` on `"\n[selection]\n"`, which a CRLF checkout never contains. Fix:

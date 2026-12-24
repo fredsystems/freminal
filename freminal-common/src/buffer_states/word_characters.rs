@@ -3,6 +3,9 @@
 // license that can be found in the LICENSE file or at
 // https://opensource.org/licenses/MIT.
 
+//! What a double-click counts as a word character: the configured sets and the
+//! per-cell rule built on them.
+//!
 //! What a double-click counts as a word character.
 //!
 //! The rule follows kitty's:
@@ -10,17 +13,17 @@
 //! - a cell is a word character when its first code point is a Unicode
 //!   letter or number, or is in the configured set;
 //! - there are two configured sets. The main set applies to the clicked cell,
-//!   the cells before it and the rows above ([`WordScan::Backward`](crate::buffer_states::word_characters::WordScan::Backward)). The
+//!   the cells before it and the rows above ([`WordScan::Backward`]). The
 //!   forward set applies to the cells after it and the rows below
-//!   ([`WordScan::Forward`](crate::buffer_states::word_characters::WordScan::Forward)) when it is not empty, and replaces the main set
+//!   ([`WordScan::Forward`]) when it is not empty, and replaces the main set
 //!   for those scans rather than adding to it; an empty forward set means the
 //!   main set applies in both directions;
 //! - a `:` that is not otherwise a word character counts as one when the two
 //!   cells after it in the same row are both `/`, so a URL scheme is not cut
 //!   at its colon.
 //!
-//! [`WordCharacters::is_word_char`](crate::buffer_states::word_characters::WordCharacters::is_word_char) decides one cell without the `://` rule;
-//! [`WordCharacters::is_word_at`](crate::buffer_states::word_characters::WordCharacters::is_word_at) and [`WordFlags`](crate::buffer_states::word_characters::WordFlags) add it, for a row that can
+//! [`WordCharacters::is_word_char`] decides one cell without the `://` rule;
+//! [`WordCharacters::is_word_at`] and [`WordFlags`] add it, for a row that can
 //! be indexed and for a walk that visits a row's cells one at a time.
 
 use std::ops::ControlFlow;
