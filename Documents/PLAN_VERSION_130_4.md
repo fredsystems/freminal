@@ -39,7 +39,9 @@ the same day (R218.1). Task 241 (a clipboard fuzz oracle false positive from a n
 added and activated by the orchestrator on 2026-12-22. Task 242 (typos gate clean on `main`) was
 added and activated on 2026-12-22, after `cargo xtask ci` was found stopping at `lint_typos` on
 `main`. Task 248 (file-transfer symlink mtime panic) was added and activated by the orchestrator
-on 2026-12-23, from a CI fuzz-smoke crash.
+on 2026-12-23, from a CI fuzz-smoke crash. Task 246 (erase the scrollback rows of a
+text-sizing block a scroll tears) was promoted from `FUTURE_PLANS.md` B.60 and activated by
+the maintainer on 2026-12-23.
 Every task is an enriched stub, decomposed at activation.
 
 ## Scope (maintainer, 2026-12-21)
@@ -59,7 +61,7 @@ code as it then exists.
 
 | Lane | Area               | Order                                   | Note                                               |
 | ---- | ------------------ | --------------------------------------- | -------------------------------------------------- |
-| A    | Buffer correctness | 207 → 213 → 194 → 142 → 143 → 193 → 220 | Strictly sequential                                |
+| A    | Buffer correctness | 207 → 213 → 194 → 142 → 143 → 193 → 220 | Strictly sequential; then 246                      |
 | B    | PTY                | 199                                     | Also closes 197.C3 and 102.C42                     |
 | C    | Parser and render  | 196 → 144 → 225 → 200                   | 200 waits for Lane A's 194                         |
 | D    | GUI and policy     | 203 → 221 → 202 → 201 → 214 → 215 → 180 | 180 last: it rewrites the strip                    |
@@ -153,6 +155,7 @@ Why each lane is ordered as it is:
 | 228 | Lib-Only Cross-Platform Check             | v0.13.4   | S     | Stub        | 201 (201.C25, 201.C26)             |
 | 242 | Typos Gate Clean on main                  | v0.13.4   | S     | Complete    | None; Lane F                       |
 | 248 | File-Transfer Symlink mtime Panic         | v0.13.4   | S     | Complete    | 102                                |
+| 246 | Torn Text-Sizing Block's Scrollback Rows  | v0.13.4   | S     | In progress | 142; Lane A after 220              |
 
 ---
 
@@ -376,7 +379,7 @@ kitty's behaviour, read for behaviour only (clean room):
     does), then reuse `blank_tall_block_from`.
   - **Verification:** a test that SD under a block straddling the window top leaves no stub.
   - **Status:** scheduled to `FUTURE_PLANS.md` B.60 (a decision on main's tear policy; not
-    changed in this task).
+    changed in this task). B.60 was promoted to Task 246 on 2026-12-23 (R246.1).
 
 - **142.C6 — the unscroll docs promised that images, marks and blocks always follow their text.**
   - **Surface:** PR #702 review (CodeRabbit, `csi-unscroll.toml`).
@@ -12436,6 +12439,126 @@ from terminal output, was found and is 248.C1.
   **Done** (2026-12-23): `CommandBlocksConfig::duration_threshold`; four tests, including
   `inf` parsed from TOML; the old expression panicked on `inf`. The Settings slider is bounded
   to 0–60 s, so only the file could reach it.
+
+---
+
+## Task 246 — Erase the Scrollback Rows of a Text-Sizing Block a Scroll Tears (v0.13.4; activated 2026-12-23)
+
+**Goal.** When a line move (a scroll, a reverse index, an insert or delete of lines, unscroll's
+plain-SD fallback) tears a multi-line text-sizing block whose top rows are in the scrollback,
+the block is erased whole, its scrollback rows included, instead of leaving a remnant in the
+history. Promoted from `FUTURE_PLANS.md` B.60 (cleanup entry 142.C5) by the maintainer on
+2026-12-23. Lane A, after Task 220. Worktree `freminal-246`, branch
+`task-246/torn-block-scrollback`, based on `main` `41c7f321`.
+
+### Activation findings (2026-12-23, against `41c7f321`)
+
+**Spec.** The kitty text-sizing page (version 0.51.1) is silent on SU, SD, RI, the scrollback
+and history. Its editing-control rules say a multi-line character that IL splits at line `y`
+"must be erased", and that DL erases "any multicell character that intersects the deleted
+lines"; erasing a character means the whole character. Nothing in the page keeps part of a
+torn character, so the ruling contradicts nothing. kitty deletes a character a scroll would
+tear (observed behaviour recorded in 142.C5); no kitty source was read for this task.
+
+**Code.** Every erasure of a block more than one row tall goes through `blank_tall_block` in
+`freminal-buffer/src/buffer/multicell/mod.rs`, which passes `visible_window_start(0)` as the
+first row it may edit, so rows of the block above the window (the scrollback) are never
+touched. `blank_tall_block_from` takes that first row as a parameter and decompresses each row
+before blanking it (`ensure_decompressed`); unscroll's splice already erases blocks whole
+through it (`erase_blocks_met_by_removed_rows`). The line-move tear paths that reach
+`blank_tall_block` are:
+
+- SD and RI at the top margin (primary): `scroll_region_down_n`, `scroll_region_down_primary`,
+  through `erase_blocks_torn_by_scroll` → `erase_blocks_met_by_lines`.
+- Unscroll's fallback and its short-scrollback tail: `unscroll_n` → `scroll_region_down_n`.
+- SU, LF, IND and the wrap scroll in a region not adjoining the scrollback:
+  `scroll_region_up_n`, `scroll_region_up_primary`, through the same functions.
+- IL and DL: `insert_lines`, `delete_lines`, through `erase_blocks_torn_by_lines` →
+  `erase_blocks_met_by_lines`.
+- A pure insertion in a region adjoining the scrollback (SU, LF):
+  `splice_below_region` → `erase_blocks_crossing_seam`.
+
+In `erase_blocks_met_by_lines` three sub-paths call `blank_tall_block`: the rows leaving the
+region (through `erase_tall_blocks_found_in`), a block crossing the region's opposite edge, and
+a block crossing a partial DECLRMM margin (`erase_blocks_crossing_margins`). A block reaches
+the scrollback only when it crosses the window's first row, which only a region whose top is
+row 0 (SD, RI, IL or DL at row 0, unscroll's fallback under partial margins) or a block tall
+enough to reach above a lower region top can meet. The alternate screen has no scrollback
+(`visible_window_start(0)` is 0), so its behaviour cannot change.
+
+Cell edits (ICH, DCH, ECH, EL, ED 0/1/2) and DECDWL/DECDHL also erase a straddling block only
+on the screen. They are not line moves and stay as they are (246.C1). Text cannot tear a
+straddling block: its on-screen rows are lower rows, and text meeting a lower row skips past
+it (overwrite rule 4).
+
+**Eviction and compression.** A block whose top row was evicted keeps only its lower rows;
+`blank_tall_block_from` skips the rows above index 0 (`checked_sub`), so erasing it whole erases
+what is left. A compressed scrollback row is decompressed by `blank_tall_block_from` before it
+is blanked, as unscroll does. A blanked row is marked dirty, so a view scrolled back over it is
+re-flattened.
+
+**Fuzzing.** `multicell_ops` reaches the paths (it has SD, RI, IL, DL, SU, LF, unscroll,
+margins and idle compression), but no seed builds a block straddling the window top and then
+tears it, and its oracles excuse every straddling block (`Exemption::StraddlesHistory`,
+`LowerRows::MayBeLost`) because erasing used to edit only the screen.
+
+### Rulings (Task 246)
+
+- **R246.1 (maintainer, 2026-12-23).** A block a scroll tears is erased whole, its scrollback
+  rows included.
+- **R246.2 (task lead, under R246.1).** "A scroll" means every line move that tears a block:
+  SD, RI, SU/LF/IND/wrap in a region not adjoining the scrollback, IL, DL, unscroll's fallback,
+  and the pure-insertion seam of `splice_below_region`. All five reach the same two functions,
+  and the spec's IL and DL rules erase the character whole. Cell edits and line-size changes
+  are not line moves and are recorded as 246.C1 for a separate maintainer decision.
+- **R246.3 (task lead).** No change to which blocks are torn, to the full-screen line feed
+  (which moves a block into the scrollback intact), or to unscroll's splice. Only how much of
+  a block that is already being erased gets erased changes.
+
+### Subtasks (Task 246)
+
+- **246.1 — Erase torn blocks whole on every line-move path, with tests.** In
+  `multicell/mod.rs`, give the line-move erasures a whole-block erase that starts at the
+  block's top row (`blank_tall_block_from` with first row 0, which decompresses as it goes):
+  the leaving rows, the edge crossing and the margin crossing in `erase_blocks_met_by_lines`,
+  and `erase_blocks_crossing_seam`. Cell-edit callers keep `blank_tall_block`. Update the doc
+  comments that state the old policy. Tests (each failing on `41c7f321`): for SD, RI, IL, DL,
+  unscroll's fallback (partial margins) and SU in a region whose top is below row 0 with a
+  block tall enough to reach the scrollback, a block straddling the window top is erased on
+  every row, scrollback included; the same with the block's scrollback rows compressed; with
+  its top row evicted; the block's cluster is no longer held after the tear (a reclaim frees
+  it); a block not torn (outside partial margins) keeps its scrollback rows; the alternate
+  screen's behaviour is unchanged; a scrolled-back view over the erased rows reports dirty.
+  Verification: the new tests fail on the base; `cargo xtask test`; clippy.
+- **246.2 — Fuzz coverage.** Add `multicell_ops` seeds that build a straddling block and tear
+  it by each path (one with the scrollback compressed) and update `decoded_corpus.golden`.
+  Add an oracle: after a line move, a block whose top-left cell was in the scrollback before
+  the move is either still whole or gone from every row, with unit tests that fire on a
+  hand-made remnant. Verification: `fuzz-replay`; a 300 s `multicell_ops` run when CPU
+  pressure allows.
+- **246.3 — Docs and changelog.** `KITTY_PROTOCOL_REFERENCE.md` (text sizing, "Editing
+  controls, scrolling and the screen", reconciled against the code), the `osc-66.toml` entry,
+  and a changelog fragment (`kind = "fixed"`, `area = "scrollback"`). Verification:
+  `vt check`, `lint-markdown`, `changelog check`.
+- **246.4 — Gates and benchmarks.** The full gate list, and callgrind (`Ir`) against
+  `41c7f321` on `flood_pipeline/*` and the scroll and multicell benches; above +2% needs an
+  explanation, above 5% is a stop, and any growth of `Cell` or `Row` is a stop.
+- **246.5 — Final review.** An adversarial review of the whole branch; every finding fixed or
+  recorded as a 246.Cn entry.
+
+### Cleanup entries (Task 246)
+
+- **246.C1 — Cell edits and line-size changes leave a straddling block's scrollback rows.**
+  Surface: 246 activation (call-site audit of `blank_tall_block`). Impact: ICH, DCH, ECH, EL,
+  ED 0/1/2 and DECDWL/DECDHL on a row holding a lower row of a block whose top is in the
+  scrollback erase the block on the screen only, leaving its scrollback rows as a remnant, as
+  line moves did before this task. The spec says these controls erase the character, but none
+  of them moves lines, and ED 22 keeps history as written, so whether they edit history is a
+  separate policy decision. Scope of fix: the cell-edit callers of `blank_tall_block`
+  (`erase_tall_blocks_found_in` from the shift, range, screen-row and line-size paths).
+  Approach: route them through the whole-block erase this task adds. Verification: one test per
+  control with a straddling block. Status: scheduled to `FUTURE_PLANS.md` B.71, triggered by a
+  maintainer ruling on whether cell edits may edit history.
 
 ---
 

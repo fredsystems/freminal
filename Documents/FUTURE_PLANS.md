@@ -892,19 +892,8 @@ keep a double line double, on screen and in the scrollback. **Scope:** Small to 
 
 ### B.60 — Erase the Scrollback Rows of a Text-Sizing Block a Scroll Tears
 
-**Severity: Low** | **Reference: Task 142 (cleanup entry 142.C5)**
-
-When a scroll (SD, RI, or unscroll's plain-SD fallback) tears a multi-line text-sizing block
-that straddles the top of the visible window, freminal erases the block only on the screen's
-rows (`blank_tall_block` in `freminal-buffer/src/buffer/multicell/mod.rs` starts at
-`visible_window_start(0)`), so its rows in the scrollback stay as a remnant. kitty deletes a
-character a scroll would tear. Unscroll's splice already erases met blocks whole, scrollback
-rows included, through `blank_tall_block_from` after decompressing them.
-
-**Approach:** erase the scrollback rows too, by passing the block's top row as the first editable
-row (decompressing it first), and update `KITTY_PROTOCOL_REFERENCE.md`'s text-sizing scrolling
-notes. **Trigger:** a maintainer decision on the tear policy, or a user report of a stub.
-**Scope:** Small (`erase_blocks_torn_by_scroll`, a test, docs).
+**Promoted to Task 246** (maintainer, 2026-12-23). See `PLAN_VERSION_130_4.md`, Task 246.
+Cell edits and line-size changes, which the task leaves alone, are B.71.
 
 ### B.65 — Marks and Blocks Follow Text Through a Rotating Scroll
 
@@ -997,6 +986,26 @@ because the shell would not be a login shell (`shopt login_shell` off, `logout` 
 principle. **Trigger:** user demand for integration in macOS's built-in bash, or a launch that
 makes Apple's bash a login shell while still loading the script. **Scope:** Small to medium
 (the launch choice, the script's login-file step for a non-login shell, macOS-only tests).
+
+---
+
+### B.71 — Cell Edits Erase a Straddling Text-Sizing Block's Scrollback Rows
+
+**Severity: Low** | **Reference: Task 246 (cleanup entry 246.C1)**
+
+Since Task 246, a line move (SD, RI, SU or a line feed in a region, IL, DL, unscroll's
+fallback) that tears a multi-line text-sizing block whose top rows are in the scrollback erases
+the block whole, scrollback rows included. The cell edits (ICH, DCH, ECH, EL, ED 0, 1 and 2)
+and the line-size controls (DECDWL, DECDHL) still erase such a block only on the screen, so its
+scrollback rows stay as a remnant. The kitty spec says these controls erase the character, but
+none of them moves lines, and freminal otherwise never edits history for them (ED 22 keeps it
+as written), so whether they may is a policy decision of its own.
+
+**Approach:** route the cell-edit callers of `blank_tall_block` in
+`freminal-buffer/src/buffer/multicell/mod.rs` through the whole-block erase Task 246 added, and
+update `KITTY_PROTOCOL_REFERENCE.md`'s text-sizing editing notes. **Trigger:** a maintainer
+ruling on whether cell edits may edit history, or a user report of a remnant. **Scope:** Small
+(the callers, one test per control, docs).
 
 ---
 
