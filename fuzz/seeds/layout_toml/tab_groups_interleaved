@@ -1,0 +1,24 @@
+# Ungrouped tabs interleaved with a group: the group is split, which
+# validation rejects, a second group is declared with no tabs, and a tab
+# names a group that does not exist.
+
+[[windows]]
+
+  [[windows.tab_groups]]
+  id = "split"
+  color = "cyan"
+
+  [[windows.tab_groups]]
+  id = "empty"
+  color = "grey"
+
+  [[windows.tabs]]
+  group = "split"
+
+  [[windows.tabs]]
+
+  [[windows.tabs]]
+  group = "split"
+
+  [[windows.tabs]]
+  group = "missing"

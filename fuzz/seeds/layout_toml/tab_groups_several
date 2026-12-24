@@ -1,0 +1,47 @@
+# Several groups in one window, with ungrouped tabs between them.
+
+[layout]
+name = "Groups"
+
+[[windows]]
+
+  [[windows.tab_groups]]
+  id = "work"
+  name = "Work"
+  color = "blue"
+
+  [[windows.tab_groups]]
+  id = "logs"
+  color = "orange"
+
+  [[windows.tab_groups]]
+  id = "scratch"
+
+  [[windows.tabs]]
+  group = "work"
+
+    [[windows.tabs.panes]]
+    id = "a"
+
+  [[windows.tabs]]
+  group = "work"
+
+    [[windows.tabs.panes]]
+    id = "b"
+
+  [[windows.tabs]]
+
+    [[windows.tabs.panes]]
+    id = "c"
+
+  [[windows.tabs]]
+  group = "logs"
+
+    [[windows.tabs.panes]]
+    id = "d"
+
+  [[windows.tabs]]
+  group = "scratch"
+
+    [[windows.tabs.panes]]
+    id = "e"

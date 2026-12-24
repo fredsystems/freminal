@@ -1,0 +1,7 @@
+kind = "changed"
+area = "ui"
+summary = "Under the `modern` style, the tab bar uses pill-shaped tabs, is shorter, and shows the close button only on the active and hovered tab."
+details = """
+Idle tabs have no outline, a tab under the pointer gets a soft fill, and the active tab is a filled
+pill. The `retro` style keeps its square tabs and shows a close button on every tab.
+"""

@@ -1047,6 +1047,49 @@ Arabic. **Scope:** Small (three call sites, tests with the Hebrew test face).
 
 ---
 
+### B.75 — Length Caps for Tab Custom Names and Group Names
+
+**Severity: Low** | **Reference: Task 180 (cleanup entry 180.C3, final review R19)**
+
+Two names a user types are not capped:
+
+- a tab's custom name, entered in the rename field and saved as `custom_name` in layouts;
+- a tab group's name, entered in the group editor and saved as `name` in `[[tab_groups]]`.
+
+Neither text field sets a `char_limit`, and layout loading accepts either name at any length.
+
+**Impact:**
+
+- **UI.** The tab bar and the overflow menu cut a name at the tab's width, so a long name looks
+  the same as a medium one. But the whole string is laid out and measured on every drawn
+  frame, so a very long name costs frame time. The same applies to a group chip and the
+  overflow menu's group header.
+- **Layout files.** A layout can carry an arbitrarily long name, which is kept and saved back
+  unchanged.
+- **Trust boundary.** None new. Both names come only from the user: the UI fields, or layout
+  files the user writes or saves. A title set by a program through OSC 0/1/2 is already capped
+  at `MAX_TITLE_BYTES` (4096 bytes, cut at a UTF-8 boundary) in
+  `freminal-terminal-emulator/src/ansi_components/osc.rs`, so the shell-set title shown in a tab,
+  and saved as a layout `title`, is bounded today.
+
+**Approach:** one shared cap for both names, so they behave alike.
+
+- **Suggested value:** 256 characters. That is well above what a tab (about 32 average
+  characters at `TAB_MAX_WIDTH`) or the overflow menu (about 64) can show, and it bounds the
+  per-frame layout cost.
+- **Fields:** the rename and group-editor fields stop accepting input at the cap
+  (`char_limit`).
+- **Layout files:** decide whether a longer name is a validation error, like other broken
+  layout files, or is truncated on load at a character boundary. Truncation is kinder to a
+  hand-edited file; rejection matches `validate()`'s "reject rather than guess". The choice
+  needs a ruling.
+
+**Trigger:** a report of a slow tab bar with a long name, or the next change to either rename
+field. **Scope:** Small (one constant, the two fields, the layout load path, and tests at the
+cap for both fields and both layout keys).
+
+---
+
 ### B.59 — Notification Backend Errors Logged by Kind
 
 **Severity: Low** | **Reference: Task 241 (cleanup entry 241.C3)**
@@ -1130,6 +1173,25 @@ changed while the offset did not (the pinned case), in the same place the GUI re
 fold action. **Trigger:** a report of blank rows below a fold while output streams into a full
 scrollback, or the next change to fold rendering. **Scope:** Small (one resend condition and a
 test with a fold, a full scrollback and a pinned view).
+
+---
+
+### B.63 — Move Tabs and Tab Groups Between Windows
+
+**Severity: Low** | **Reference: Task 180 (ruling R180.10)**
+
+Tabs and tab groups belong to one window. Freminal has no way to move a tab, or a whole group,
+to another window or out into a new one; browsers offer both, from a tab's or group's menu and by
+dragging out of the strip. Task 180 ruled groups per window and left this out.
+
+**Approach:** a "Move Tab to Window" / "Move Group to Window" menu entry (and a "New Window"
+target) that hands the `Tab` values `TabManager::close_tab` already returns to the target
+window's manager, with the group recreated there under the same name and colour. The panes'
+PTY threads and snapshot handles move with their `Tab`; hidden-tab sizing and the window's chrome
+samples must pick them up on the target's next frame. Dragging a tab out of the strip is a second
+step: it needs a cross-window drag the windowing layer does not offer today. **Trigger:** a user
+request, or multi-window work that already touches tab ownership. **Scope:** Medium (the menu
+path); Large with drag-out.
 
 ---
 

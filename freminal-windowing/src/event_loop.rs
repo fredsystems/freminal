@@ -433,7 +433,8 @@ fn pointer_button_event_for(
 /// (`false || false == false`).
 ///
 /// Pure, so directly unit-testable without a live event loop.
-const fn should_schedule_cursor_moved(
+#[must_use]
+pub const fn should_schedule_cursor_moved(
     chrome_drag_latched: bool,
     previous_needed: bool,
     current_needed: bool,
