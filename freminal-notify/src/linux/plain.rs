@@ -26,6 +26,7 @@ use crossbeam_channel::{Sender, TrySendError};
 use zbus::Connection;
 
 use super::super::PlainNotification;
+use super::super::error_log::LoggedError;
 use super::state::{DaemonGate, DispatcherState};
 use super::wire::notify;
 use super::{COMMAND_QUEUE_CAPACITY, DbusCommand, LinuxNotifyHandle};
@@ -218,7 +219,10 @@ pub(super) fn show_plain(
     state.note_call(&outcome, Instant::now());
     match outcome {
         Ok(reply) => state.adopt_reply_owner(&reply),
-        Err(e) => tracing::warn!("failed to show desktop notification: {e}"),
+        Err(e) => tracing::warn!(
+            "failed to show desktop notification: {}",
+            LoggedError::dbus(&e)
+        ),
     }
 }
 

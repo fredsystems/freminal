@@ -1,0 +1,11 @@
+kind = "changed"
+area = "notifications"
+summary = "A failed desktop notification is logged by the kind of error, without the notification service's own error text."
+details = """
+A notification service chooses the name and text of its errors, and could repeat a notification's
+title or body in them. The log now gives the error's kind, a standard D-Bus error name when the
+error has one (any other name is logged as `unlisted error name`), and the length of the service's
+description instead of its text. On macOS, the notification libraries' own trace and debug
+records, which hold whole notifications, are no longer logged, even with `--show-all-debug` or
+`RUST_LOG=trace`.
+"""

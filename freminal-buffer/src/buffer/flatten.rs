@@ -508,10 +508,8 @@ fn append_row_tags(
             start: global_offset + row_tag.start,
             end: global_offset + row_tag.end,
             colors: row_tag.colors,
-            font_weight: row_tag.font_weight,
-            font_decorations: row_tag.font_decorations,
+            attributes: row_tag.attributes,
             url: row_tag.url.clone(),
-            blink: row_tag.blink,
         };
 
         // Merge with the previous tag when format is identical and the ranges
@@ -2691,10 +2689,8 @@ impl Buffer {
                         start: char_idx,
                         end: char_idx + 1,
                         colors: cell_tag.colors,
-                        font_weight: cell_tag.font_weight,
-                        font_decorations: cell_tag.font_decorations,
+                        attributes: cell_tag.attributes,
                         url: cell_tag.url.clone(),
-                        blink: cell_tag.blink,
                     }),
                 }
             }};
@@ -3472,10 +3468,8 @@ fn splice_auto_urls(tags: &[FormatTag], ranges: &[AutoUrlRange]) -> Vec<FormatTa
                     start: tag.start,
                     end: mid_start,
                     colors: tag.colors,
-                    font_weight: tag.font_weight,
-                    font_decorations: tag.font_decorations,
+                    attributes: tag.attributes,
                     url: tag.url.clone(),
-                    blink: tag.blink,
                 });
             }
 
@@ -3484,10 +3478,8 @@ fn splice_auto_urls(tags: &[FormatTag], ranges: &[AutoUrlRange]) -> Vec<FormatTa
                 start: mid_start,
                 end: mid_end,
                 colors: tag.colors,
-                font_weight: tag.font_weight,
-                font_decorations: tag.font_decorations,
+                attributes: tag.attributes,
                 url: Some(range.url.clone()),
-                blink: tag.blink,
             });
 
             // Post-overlap segment (if any).
@@ -3496,10 +3488,8 @@ fn splice_auto_urls(tags: &[FormatTag], ranges: &[AutoUrlRange]) -> Vec<FormatTa
                     start: mid_end,
                     end: tag.end,
                     colors: tag.colors,
-                    font_weight: tag.font_weight,
-                    font_decorations: tag.font_decorations,
+                    attributes: tag.attributes,
                     url: tag.url.clone(),
-                    blink: tag.blink,
                 });
             }
         }
@@ -3953,9 +3943,9 @@ mod wrapped_url_tests {
 
         let (_chars, tags, _row_offsets, url_indices) = buf.visible_as_tchars_and_tags(0);
         let urls = url_strings(&tags, &url_indices);
-        assert!(urls.contains(&url_a.to_string()), "got {urls:?}");
+        assert!(urls.iter().any(|u| u == url_a), "got {urls:?}");
         assert!(
-            urls.contains(&"https://b.example.com".to_string()),
+            urls.iter().any(|u| u == "https://b.example.com"),
             "got {urls:?}"
         );
         assert!(
@@ -4063,7 +4053,7 @@ mod incremental_merge_equivalence_tests {
         // Row: SGR color + bold run.
         let mut colored = buf.current_tag.clone();
         colored.colors.color = TerminalColor::Red;
-        colored.font_weight = FontWeight::Bold;
+        colored.attributes.set_font_weight(FontWeight::Bold);
         buf.current_tag = colored;
         buf.insert_text(&text("bold red text"));
         buf.current_tag = FormatTag::default();
@@ -5194,7 +5184,7 @@ mod incremental_merge_tests {
                     1 => {
                         let mut tag = FormatTag::default();
                         tag.colors.color = TerminalColor::Red;
-                        tag.font_weight = FontWeight::Bold;
+                        tag.attributes.set_font_weight(FontWeight::Bold);
                         buf.current_tag = tag;
                     }
                     2 => {
@@ -5352,7 +5342,7 @@ mod row_epoch_tests {
         // produces is byte-identical to before, so this is the case a
         // chars-only comparison would miss entirely.
         buf.set_cursor_pos(Some(0), Some(3));
-        buf.current_tag.font_weight = FontWeight::Bold;
+        buf.current_tag.attributes.set_font_weight(FontWeight::Bold);
         buf.insert_text(&text("row03"));
 
         let _ = buf.visible_as_tchars_and_tags(0);
@@ -5373,6 +5363,29 @@ mod row_epoch_tests {
     // ────────────────────────────────────────────────────────────────
     // 4 — LineWidth change (neither chars nor tags change) + paired no-op
     // ────────────────────────────────────────────────────────────────
+
+    #[test]
+    fn resetting_line_sizes_bumps_exactly_the_rows_that_changed() {
+        let mut buf = build_plain_buffer(20, 6);
+        for row in [1, 2, 4] {
+            buf.set_cursor_pos(Some(0), Some(row));
+            buf.set_cursor_line_width(LineWidth::DoubleWidth);
+        }
+        let _ = buf.visible_as_tchars_and_tags(0);
+        let before = buf.visible_row_epochs(0, 0).to_vec();
+
+        buf.reset_line_sizes();
+
+        let _ = buf.visible_as_tchars_and_tags(0);
+        let after = buf.visible_row_epochs(0, 0).to_vec();
+        for row in 0..6 {
+            if [1, 2, 4].contains(&row) {
+                assert_ne!(before[row], after[row], "row {row} changed size");
+            } else {
+                assert_eq!(before[row], after[row], "row {row} did not change size");
+            }
+        }
+    }
 
     #[test]
     fn a_line_width_change_bumps_the_row_epoch() {

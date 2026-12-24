@@ -53,13 +53,20 @@ const SEED_FAMILIES: &[(&str, &str)] = &[
     ("line_feed", "LineFeed"),
     ("line_width", "LineWidth"),
     ("prompt_marks_follow_region_save_and_unscroll", "PromptMark"),
+    ("reclaim_after_compress", "CompressIdle"),
+    ("reclaim_alternate_screen", "LongClusters"),
+    ("reclaim_block_text_superseded", "ReclaimClusters"),
     ("reflow_while_alternate", "EnterAlternate"),
     ("resize", "Resize"),
     ("reverse_index", "ReverseIndex"),
     ("save_restore_cursor", "RestoreCursor"),
+    ("save_splice_placement_inside", "PlaceImage"),
     ("scroll_down", "ScrollDown"),
     ("scroll_region", "ScrollRegion"),
     ("scroll_up", "ScrollUp"),
+    ("splice_command_block", "CommandBlock"),
+    ("splice_placement", "PlaceImage"),
+    ("splice_placement_inside_clipped", "Unscroll"),
     ("tabs_and_tab_stops", "TabForward"),
     ("text", "Text"),
     ("unscroll_after_region_saves_to_scrollback", "Unscroll"),
@@ -137,14 +144,192 @@ fn the_refused_block_seed_wraps_a_tall_block_inside_margins_above_a_double_width
 }
 
 #[test]
+fn the_refused_block_seed_is_compared_by_the_refused_block_rule_and_passes() {
+    let bytes =
+        crate::corpus_files::read(&corpus_dir("seeds").join("block_refused_after_confined_wrap"));
+    let input = decode_input(&bytes);
+    let mut session = Session::new(input.header);
+    assert_eq!(
+        session.run(&input.ops, input.header.snapshot_spacing),
+        Ok(())
+    );
+    assert_eq!(
+        session.refused_blocks_examined(),
+        1,
+        "the seed's block was refused and the rule compared the screen"
+    );
+}
+
+/// An attribute change on a screen whose scrollback is packed into compressed
+/// blocks: the comparison reads the screen's rows and leaves the packed ones
+/// packed, instead of reading them.
+#[test]
+fn an_attribute_change_over_packed_scrollback_is_compared_without_reading_the_packed_rows() {
+    let bytes = crate::corpus_files::read(
+        &corpus_dir("regressions").join("attribute_change_over_packed_scrollback"),
+    );
+    let input = decode_input(&bytes);
+    let families: Vec<String> = input.ops.iter().map(family).collect();
+    assert_eq!(
+        families.last().map(String::as_str),
+        Some("ChangeAttributes")
+    );
+    assert!(families.iter().any(|name| name == "CompressIdle"));
+    let mut session = Session::new(input.header);
+    for op in &input.ops[..input.ops.len() - 1] {
+        session.apply(op);
+    }
+    assert!(
+        compressed_rows(&session) > 0,
+        "the change meets packed scrollback rows"
+    );
+    assert_eq!(run_bytes(&bytes), Ok(()));
+}
+
+/// A block torn across the history boundary whose top row is packed, then
+/// restored on its own by an unscroll: the remnant is excused although the
+/// packed row hid it from the checks between.
+#[test]
+fn a_block_remnant_restored_from_packed_scrollback_is_excused() {
+    let bytes = crate::corpus_files::read(
+        &corpus_dir("regressions").join("block_remnant_restored_from_packed_scrollback"),
+    );
+    let input = decode_input(&bytes);
+    let families: Vec<String> = input.ops.iter().map(family).collect();
+    assert_eq!(
+        families,
+        [
+            "Block",
+            "LineFeed",
+            "LineFeed",
+            "LineFeed",
+            "LineFeed",
+            "CompactIdle",
+            "CompressIdle",
+            "CursorPosition",
+            "EraseLine",
+            "Unscroll"
+        ]
+    );
+    let mut session = Session::new(input.header);
+    for op in &input.ops[..input.ops.len() - 1] {
+        session.apply(op);
+    }
+    assert!(
+        compressed_rows(&session) > 0,
+        "the block's top row is packed before the unscroll"
+    );
+    assert_eq!(run_bytes(&bytes), Ok(()));
+}
+
+/// The retained rows of `session` that sit in a compressed block.
+fn compressed_rows(session: &Session) -> usize {
+    session
+        .buffer()
+        .rows()
+        .iter()
+        .filter(|row| row.is_evicted())
+        .count()
+}
+
+/// Run the operations of the seed `name` up to and including the `nth`
+/// (zero-based) operation of the family `wanted`, and return the session.
+fn run_through(name: &str, wanted: &str, nth: usize) -> Session {
+    let bytes = crate::corpus_files::read(&corpus_dir("seeds").join(name));
+    let input = decode_input(&bytes);
+    let at = input
+        .ops
+        .iter()
+        .enumerate()
+        .filter(|(_, op)| family(op) == wanted)
+        .map(|(index, _)| index)
+        .nth(nth)
+        .unwrap_or_else(|| panic!("{name} has no {wanted} number {nth}"));
+    let mut session = Session::new(input.header);
+    assert_eq!(
+        session.run(&input.ops[..=at], input.header.snapshot_spacing),
+        Ok(())
+    );
+    session
+}
+
+#[test]
+fn the_compress_seed_really_packs_scrollback_into_blocks_before_its_first_sweep() {
+    let session = run_through("reclaim_after_compress", "CompressIdle", 0);
+    assert!(
+        compressed_rows(&session) > 0,
+        "the seed's compression found nothing to compress"
+    );
+    // The sweep runs on those blocks, and still frees the superseded text.
+    let before = run_through("reclaim_after_compress", "ReclaimClusters", 0);
+    let compressed_at_sweep = compressed_rows(&before);
+    assert!(compressed_at_sweep > 0, "the sweep ran with blocks present");
+    let bytes = crate::corpus_files::read(&corpus_dir("seeds").join("reclaim_after_compress"));
+    let input = decode_input(&bytes);
+    let sweep = input
+        .ops
+        .iter()
+        .position(|op| family(op) == "ReclaimClusters")
+        .expect("a sweep");
+    let mut unswept = Session::new(input.header);
+    for op in &input.ops[..sweep] {
+        unswept.apply(op);
+    }
+    assert!(
+        before.buffer().clusters().len() < unswept.buffer().clusters().len(),
+        "the first sweep frees entries: {} then {}",
+        unswept.buffer().clusters().len(),
+        before.buffer().clusters().len()
+    );
+}
+
+#[test]
+fn the_block_text_seed_frees_superseded_block_text_at_each_sweep() {
+    let bytes =
+        crate::corpus_files::read(&corpus_dir("seeds").join("reclaim_block_text_superseded"));
+    let input = decode_input(&bytes);
+    let mut session = Session::new(input.header);
+    let mut after_sweeps = Vec::new();
+    for op in &input.ops {
+        session.apply(op);
+        if family(op) == "ReclaimClusters" {
+            after_sweeps.push(session.buffer().clusters().len());
+        }
+    }
+    assert!(after_sweeps.len() >= 5, "{after_sweeps:?}");
+    assert!(
+        after_sweeps.iter().all(|live| *live <= 1),
+        "only the block now on screen stays interned: {after_sweeps:?}"
+    );
+}
+
+#[test]
+fn the_alternate_seed_sweeps_with_clusters_on_the_screen_that_is_not_showing() {
+    let bytes = crate::corpus_files::read(&corpus_dir("seeds").join("reclaim_alternate_screen"));
+    let input = decode_input(&bytes);
+    let mut session = Session::new(input.header);
+    let mut parked_sweeps = 0;
+    for op in &input.ops {
+        session.apply(op);
+        if family(op) == "ReclaimClusters" && session.buffer().is_alternate_screen() {
+            parked_sweeps += 1;
+        }
+    }
+    assert!(
+        parked_sweeps >= 1,
+        "a sweep while the alternate screen is up"
+    );
+}
+
+#[test]
 fn the_seeds_reach_every_operation_family() {
     let mut seen = std::collections::BTreeSet::new();
     for (name, _) in SEED_FAMILIES {
         let bytes = crate::corpus_files::read(&corpus_dir("seeds").join(name));
         seen.extend(decode_input(&bytes).ops.iter().map(family));
     }
-    // 42 families: `Block` is one of them whichever of its three tags makes it.
-    assert_eq!(seen.len(), 42, "{seen:?}");
+    // 47 families: `Block` is one of them whichever of its three tags makes it.
+    assert_eq!(seen.len(), 47, "{seen:?}");
 }
 
 /// What every committed input decodes to, one line each. A change to how
@@ -292,4 +477,90 @@ fn the_wide_glyph_regressions_decode_to_the_operations_they_reproduce() {
         assert_eq!(&families, expected, "regression {name}");
         assert_eq!(run_bytes(&bytes), Ok(()), "regression {name}");
     }
+}
+
+#[test]
+fn the_placement_straddling_the_regions_bottom_stays_on_its_screen_rows_through_an_unscroll() {
+    let bytes = crate::corpus_files::read(
+        &corpus_dir("regressions").join("placement_first_row_removed_by_splice"),
+    );
+    let input = decode_input(&bytes);
+    let families: Vec<String> = input.ops.iter().map(family).collect();
+    assert_eq!(
+        &families[families.len() - 3..],
+        ["CursorPosition", "PlaceImage", "Unscroll"]
+    );
+    let (unscroll, before) = input.ops.split_last().expect("the input has operations");
+    let mut session = Session::new(input.header);
+    for op in before {
+        session.apply(op);
+    }
+    let screen_rows = |session: &Session| {
+        let buffer = session.buffer();
+        let placement = buffer
+            .placements()
+            .iter()
+            .next()
+            .expect("the placement is still there");
+        let freminal_buffer::placement_store::PlacementAnchor::Absolute { origin_row, .. } =
+            placement.anchor
+        else {
+            panic!("an absolutely anchored placement");
+        };
+        let window = buffer.rows().len().saturating_sub(buffer.terminal_height());
+        (
+            buffer.row_index_of(origin_row).map(|index| index - window),
+            placement.size.rows,
+        )
+    };
+    let (rows_before, height) = screen_rows(&session);
+    session.apply(unscroll);
+    assert_eq!(
+        screen_rows(&session),
+        (rows_before, height),
+        "the unscroll leaves the placement on its screen rows"
+    );
+    assert_eq!(rows_before, Some(3), "it starts on the region's last row");
+    assert_eq!(run_bytes(&bytes), Ok(()));
+}
+
+/// Apply the committed seed `name` and report, after each of its final
+/// `watch` operations, how many placements there are and how many rows the
+/// first one still shows.
+fn placement_trace(name: &str, watch: usize) -> Vec<(usize, u32)> {
+    let bytes = crate::corpus_files::read(&corpus_dir("seeds").join(name));
+    let input = decode_input(&bytes);
+    let mut session = Session::new(input.header);
+    let mut trace = Vec::new();
+    let first_watched = input.ops.len() - watch;
+    for (index, op) in input.ops.iter().enumerate() {
+        session.apply(op);
+        if index >= first_watched {
+            let placements = session.buffer().placements();
+            let shown = placements.iter().next().map_or(0, |placement| {
+                placement
+                    .size
+                    .rows
+                    .saturating_sub(placement.clip.top + placement.clip.bottom)
+            });
+            trace.push((placements.iter().count(), shown));
+        }
+    }
+    trace
+}
+
+#[test]
+fn the_unscroll_seed_clips_a_placement_inside_the_region_and_then_deletes_it() {
+    assert_eq!(
+        placement_trace("splice_placement_inside_clipped", 2),
+        [(1, 1), (0, 0)]
+    );
+}
+
+#[test]
+fn the_save_seed_clips_a_placement_inside_the_region_at_the_top_and_then_deletes_it() {
+    assert_eq!(
+        placement_trace("save_splice_placement_inside", 2),
+        [(1, 1), (0, 0)]
+    );
 }

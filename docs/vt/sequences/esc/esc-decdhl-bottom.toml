@@ -14,19 +14,22 @@ The same wrap column rules as double-width lines apply (see `ESC # 6`).
 When the line's size changes to this one, a cursor right of half the screen width moves to that
 column, so it stays near the visible part of the line; a pending wrap stays pending there. A line
 already of this size, and a line switched back to single width, leave the cursor alone.
+
+While left and right margin mode (`CSI ? 69 h`) is set the control is ignored: the line keeps its
+size and the cursor does not move.
 '''
 internal_notes = '''
-`standard.rs:209` dispatches to `TerminalOutput::DoubleLineHeightBottom`;
-`terminal_handler/mod.rs:2105` sets `LineWidth::DoubleHeightBottom`; the
+The ESC parser (`standard.rs`) dispatches to `TerminalOutput::DoubleLineHeightBottom`; the handler's
+`set_line_size` sets `LineWidth::DoubleHeightBottom`; the
 renderer applies 2x x-scale and 2x y-scale with `y_origin_shift = -cell_h`
-(Task 49, `vertex.rs:963-982`); `insert_text` halves the wrap column on
-double-height rows (Task 117, v0.11.1, `buffer/mod.rs:355-365`).
+(Task 49, `vertex.rs`); `insert_text` halves the wrap column on
+double-height rows (Task 117, v0.11.1, `Buffer::insert_text`).
 
 xterm `repaint_line` (`doublechr.c`): when the size changes and left and right margins are off,
 `curcol` is clamped to `MaxCols / 2` for a double size (one past the halved last column on an even
 width) and `do_wrap` is untouched. With left and right margins on xterm ignores the control
-altogether, while freminal still changes the line and leaves the cursor where it is: a known
-difference.
+altogether, as freminal does: the handler skips the control while DECLRMM is set, and
+`Buffer::set_cursor_line_width` keeps its margins-set branch for direct callers.
 '''
 
 [[reference]]

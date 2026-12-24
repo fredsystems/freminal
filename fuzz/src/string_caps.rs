@@ -434,6 +434,22 @@ mod tests {
             &[0x41],
         ),
         (
+            "osc21_transparent_query_bel",
+            13,
+            2048,
+            Terminator::Bel,
+            &[0x07],
+            b"transparent_background_color2=?;transparent_background_color9=?;",
+        ),
+        (
+            "osc21_transparent_set_spread",
+            13,
+            4096,
+            Terminator::St,
+            &[0x1b, 0x5c],
+            b"transparent_background_color1=red@0.5;",
+        ),
+        (
             "osc5113_at_cap",
             11,
             16_386,

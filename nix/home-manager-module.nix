@@ -97,6 +97,7 @@ let
           background_image
           background_image_mode
           background_image_opacity
+          transparent_background_colors
           auto_detect_urls
           ;
       };
@@ -209,7 +210,12 @@ let
       };
 
       selectionSection = lib.filterAttrs (_: v: v != null) {
-        inherit (s.selection) primary_on_select middle_click_paste;
+        inherit (s.selection)
+          primary_on_select
+          middle_click_paste
+          word_characters
+          word_characters_forward
+          ;
       };
 
       keybindingsSection = s.keybindings;
@@ -585,6 +591,27 @@ in
             Opacity of the background image (0.0–1.0). Applied on top of the
             image itself; background_opacity then layers over that.
             Null uses the default (0.5).
+          '';
+        };
+
+        transparent_background_colors = mkOption {
+          type = types.nullOr (types.listOf types.str);
+          default = null;
+          example = [
+            "red@0.5"
+            "#00ff00@0.3"
+          ];
+          description = ''
+            Background colours drawn semi-transparent. Each entry is
+            "color@opacity" as in kitty; without "@opacity" the colour
+            follows background_opacity. A cell whose background is exactly one
+            of these colours is drawn with that opacity, which only shows
+            while background_opacity is below 1.0. At most 7 colours are used,
+            filling slots 1 to 7 in order; a colour listed again replaces the
+            earlier entry's opacity in its slot, and an entry that is not a
+            colour, or whose opacity is not a number, is ignored with a
+            warning.
+            Null uses the default (no colours).
           '';
         };
 
@@ -1548,6 +1575,28 @@ in
             Whether a middle-click pastes the X11/Wayland PRIMARY selection
             into the terminal. Has no effect on macOS or Windows.
             Null uses the default (true).
+          '';
+        };
+
+        word_characters = mkOption {
+          type = types.nullOr types.str;
+          default = null;
+          description = ''
+            Characters, besides letters and numbers, that a double-click
+            treats as part of a word. A ":" directly followed by "//" also
+            stays in the word. At most 256 distinct characters are used.
+            Null uses the default ("@-./_~?&=%+#").
+          '';
+        };
+
+        word_characters_forward = mkOption {
+          type = types.nullOr types.str;
+          default = null;
+          description = ''
+            Characters that are part of a word to the right of the clicked
+            character and on the lines below it. When not empty this replaces
+            word_characters there; empty means word_characters applies in both
+            directions. Null uses the default (empty).
           '';
         };
       };

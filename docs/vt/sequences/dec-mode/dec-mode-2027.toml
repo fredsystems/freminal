@@ -7,7 +7,7 @@ summary = "Measures and advances the cursor by whole Unicode grapheme clusters i
 concepts = ["text-and-width"]
 internal_notes = """
 Always-on via `unicode-segmentation`: set and reset are accepted and silently ignored
-(`terminal_handler/mod.rs:1922,1945-1946`), and DECRQM always answers `?2027;3$y` (permanently set),
+(the `Mode::GraphemeClustering` handling in `process_output_in_batch`, `terminal_handler/mod.rs`), and DECRQM always answers `?2027;3$y` (permanently set),
 whichever variant is queried (`grapheme.rs`). The mode number is defined by the spec's own
 `\\VtModeNum{2027}` macro.
 """

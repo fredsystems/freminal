@@ -38,7 +38,10 @@ activation found that the injected bash reads no system startup file, and Task 2
 the same day (R218.1). Task 241 (a clipboard fuzz oracle false positive from a nightly run) was
 added and activated by the orchestrator on 2026-12-22. Task 242 (typos gate clean on `main`) was
 added and activated on 2026-12-22, after `cargo xtask ci` was found stopping at `lint_typos` on
-`main`.
+`main`. Task 245 (notification backend errors logged by kind) was promoted from
+`FUTURE_PLANS.md` B.59 and activated by the maintainer on 2026-12-23.
+`main`. Task 248 (file-transfer symlink mtime panic) was added and activated by the orchestrator
+on 2026-12-23, from a CI fuzz-smoke crash.
 Every task is an enriched stub, decomposed at activation.
 
 ## Scope (maintainer, 2026-12-21)
@@ -121,7 +124,7 @@ Why each lane is ordered as it is:
 | 105 | Kitty Drag & Drop (OSC 72)                | v0.13.4   | XL    | Planned     | 102, 133; windowing DnD capability |
 | 189 | Kitty Keyboard: Lock-State Bits           | v0.13.4   | S     | Stub        | 137; winit lock state              |
 | 199 | Wakeable PTY Reader                       | v0.13.4   | M     | Complete    | 197                                |
-| 200 | SGR Decoration Completion                 | v0.13.4   | L     | Stub        | 104, 140                           |
+| 200 | SGR Decoration Completion                 | v0.13.4   | L     | Complete    | 104, 140                           |
 | 201 | Program-Status Attention                  | v0.13.4   | M     | Complete    | 76, 186                            |
 | 202 | Kitty File Transmission Consent           | v0.13.4   | M     | Complete    | 133, 146, 148, 187                 |
 | 203 | Triple-Click Line Selection on Wide Words | v0.13.4   | S     | Complete    | 104                                |
@@ -129,7 +132,7 @@ Why each lane is ordered as it is:
 | 190 | Kitty 1.0 Input Protocols                 | v0.13.4   | L     | Tentative   | kitty 1.0; 128–130, 141            |
 | 191 | Kitty 1.0 Text and Rendering              | v0.13.4   | XL    | Tentative   | kitty 1.0; 104                     |
 | 192 | Kitty 1.0 Small Additions                 | v0.13.4   | M     | Tentative   | kitty 1.0; 105, 135                |
-| 193 | Cluster and Block-Text Reclamation        | v0.13.4   | L     | Stub        | 104                                |
+| 193 | Cluster and Block-Text Reclamation        | v0.13.4   | L     | Complete    | 104                                |
 | 194 | Pending-Wrap Cursor State                 | v0.13.4   | M     | Complete    | 104                                |
 | 196 | OSC Parser Bulk Terminator Scan           | v0.13.4   | M     | Complete    | 102                                |
 | 208 | Nix Binary Cache (Cachix)                 | v0.13.4   | S     | Stub        | None                               |
@@ -143,14 +146,19 @@ Why each lane is ordered as it is:
 | 216 | Website: Hide a Stale Nightly             | v0.13.4   | S     | Complete    | 19; Lane F, after 208–210          |
 | 217 | Nightly Fuzz Keeps Crash Details          | v0.13.4   | S     | Complete    | 165, 195; Lane F, first            |
 | 218 | Shell Tests Isolated From the Host's /etc | v0.13.4   | S     | Complete    | 145; Lane F, after 217             |
-| 219 | Bash Reads the System Startup Files       | v0.13.4   | M     | In progress | 218; Lane E, after 181             |
-| 220 | Line-Size Controls With L/R Margins       | v0.13.4   | M     | Stub        | 194; Lane A after 193              |
+| 219 | Bash Reads the System Startup Files       | v0.13.4   | M     | Complete    | 218; Lane E, after 181             |
+| 220 | Line-Size Controls With L/R Margins       | v0.13.4   | M     | Complete    | 194; Lane A after 193              |
 | 221 | Triple-Click Selects the Logical Line     | v0.13.4   | M     | Complete    | 203; Lane D, after 203             |
 | 241 | Clipboard Fuzz Oracle False Positive      | v0.13.4   | S     | Complete    | 195; Lane F                        |
-| 225 | Transparent Background Colours            | v0.13.4   | M     | Stub        | 144; Lane C, after 144             |
+| 225 | Transparent Background Colours            | v0.13.4   | M     | Complete    | 144; Lane C, after 144             |
 | 234 | Finish Recordings on Fatal Exits          | v0.13.4   | S     | Stub        | 210                                |
 | 228 | Lib-Only Cross-Platform Check             | v0.13.4   | S     | Stub        | 201 (201.C25, 201.C26)             |
 | 242 | Typos Gate Clean on main                  | v0.13.4   | S     | Complete    | None; Lane F                       |
+| 248 | File-Transfer Symlink mtime Panic         | v0.13.4   | S     | Complete    | 102                                |
+| 252 | Kitty Clipboard Debug Test Counter Flake  | v0.13.4   | S     | Complete    | 146                                |
+| 245 | Notification Errors Logged by Kind        | v0.13.4   | S     | Complete    | None; Lane F; R245.1–R245.3 ruled  |
+| 247 | Seeded Random Source for Clipboard Fuzz   | v0.13.4   | S     | In progress | 241 (241.C8); R247.1 ruled         |
+| 244 | Double-Click Word Characters              | v0.13.4   | M     | Complete    | 221; R244.1–R244.5 ruled           |
 
 ---
 
@@ -356,7 +364,8 @@ kitty's behaviour, read for behaviour only (clean room):
   - **Approach:** see `FUTURE_PLANS.md` B.45.
   - **Verification:** a scratch-copy break-check of each part of `record_splice_remap` fires.
   - **Status:** scheduled to `FUTURE_PLANS.md` B.45, triggered by the next task that adds
-    `multicell_ops` operations (193 and 220 are expected to).
+    `multicell_ops` operations (193 and 220 are expected to). Absorbed into Task 193 as
+    193.7 (R193.4, 2026-12-22).
 
 - **142.C5 — a tall block torn at the window top by a plain scroll keeps its scrollback rows.**
   - **Surface:** R193.5 follow-up check (ii).
@@ -1949,7 +1958,7 @@ subtask.
     pinned decode table passes unedited.
   - **Status:** fixed (`fix: 144.C9-C15`).
 
-## Task 225 — Transparent Background Colours at Their Own Opacity (stub, v0.13.4)
+## Task 225 — Transparent Background Colours at Their Own Opacity (v0.13.4; activated 2026-12-22)
 
 **Goal.** Draw kitty's `transparent_background_color1..7` (OSC 21): a cell whose background
 is one of the listed colours is drawn at that colour's own opacity. A negative opacity means
@@ -1986,6 +1995,339 @@ straight after 144.
 - **Docs.** The `KITTY_PROTOCOL_REFERENCE.md` opacity bullets, `DESIGN_DECISIONS.md`
   ("Why instanced rendering", "OSC 11 draws a pane base fill"), and the OSC 21 `docs/vt`
   entry.
+
+### Task 225 — activation findings (2026-12-22, against `7963b351`)
+
+Branch `task-225/transparent-background-colours`, cut from Task 144's finished branch (not yet
+merged). Sources: kitty's color-stack page (the OSC 21 key table and "Color value encoding") and
+kitty.conf (`transparent_background_colors`, `background_opacity`). kitty master (`73261078`) was
+read for observable behaviour only (clean room).
+
+**What exists.**
+
+- **Parser.** `parse_key` (`ansi_components/osc_color_control.rs`) knows the seven dynamic slots
+  and palette keys; `transparent_background_colorN` falls to `ColorControlItem::Unknown`. `Set`
+  values go through `parse_color_spec_ignoring_alpha`, which drops anything after the first `@`.
+  The rgbi number grammar is the private `is_float_grammar` (`colors/spec.rs`).
+- **State.** `ColorState` (palette, dynamic overrides, resolved `Arc`) and `ColorStack` entries
+  `{ palette, dynamic }` are plain handler fields; RIS clears both, DECSTR keeps the overrides
+  and the stack (`reset_colors`).
+- **The PTY thread does not know `background_opacity`.** It lives in the GUI config and reaches
+  the widget as `bg_opacity` (stored per pane in `RenderState`).
+- **Draw.** Under a pane's paint callback lie the window clear (transparent below opacity 1) and
+  egui's `CentralPanel` fill (theme background at the window opacity). Inside it,
+  `draw_pane_layers` draws: base fill, background image, below-background images, cell
+  backgrounds (instanced), below-text images, decorations, glyphs, above-text images. Every pass
+  outputs premultiplied colour under egui_glow's blend state (`ONE, ONE_MINUS_SRC_ALPHA`);
+  freminal never changes blend state.
+- **The GL facade needs no new call.** `enable`/`disable` take a raw `u32`, so a replace draw is
+  `disable(BLEND)` … `enable(BLEND)`, and egui_glow re-runs `prepare_painting` after every
+  callback anyway.
+- **Matching.** `is_pane_base_color` compares the `TerminalColor` enum, not RGB; a faint cell's
+  background is drawn at half alpha (`internal_color_to_gl_core`).
+- **Snapshot.** `resolved_colors` is compared by `Arc::ptr_eq` and a change repaints the pane as
+  `PaneFrameDamage::Region(pane rect)`; `cursor_colors` is compared by value.
+
+**kitty's behaviour, read from its code.**
+
+- OSC 21 accepts indices 1–7 only; anything else is `unknown`.
+- Set: `colour@alpha`; an alpha that is not a number (or absent) is −1; an unparsable colour
+  does nothing; the stored opacity is clamped to [−1, 1]. Bare key: drop the override (the
+  configured value returns). Empty value: nothing (the colour does not parse).
+- Query: empty when unset, else `rgb:rr/gg/bb@x.xxxx` (4 decimals), a negative opacity replaced
+  by `background_opacity` and clamped to [0, 1].
+- The colour stack saves and restores the overrides; RIS clears them.
+- Matching is on the cell's resolved background RGB after SGR 7 and screen reversal. The default
+  background is entry 0 at the window opacity, and every matching entry's opacity multiplies in.
+  A cell with SGR 7, a selected cell and a block-cursor cell are opaque.
+- Without layers kitty draws every cell background with blending off (replace). With layers (a
+  background image, below-text images, a window logo) it draws default-background cells, then the
+  layer content, then the other cell backgrounds blended over it, so a listed cell blends over a
+  background image.
+- kitty asks for a translucent surface only when `background_opacity` < 1 (or dynamic opacity is
+  on); kitty.conf says the option "must" be used with `background_opacity` < 1.
+
+### Rulings (Task 225)
+
+Authority: the kitty spec governs; kitty's code breaks ties for kitty features.
+
+- **R225.1 (orchestrator, Q225.1 (b)).** Listed colours are translucent only while the window
+  opacity is below 1, kitty's documented precondition. At 1 they are drawn opaque, exactly as
+  today. A query still reports the stored value.
+- **R225.2 (orchestrator, Q225.2 (a)).** A new `InputEvent` carries the window background opacity
+  to every pane, at spawn, on Apply and hot reload, and on Settings preview, through the existing
+  input channel (never a shared read), within the `InputEvent` size guard. A query of a colour
+  whose opacity follows the window reports that opacity (kitty).
+- **R225.3 (maintainer, 2026-12-22, Q225.3 (a)).** Add `[ui] transparent_background_colors`: a
+  TOML string array in kitty's `color@opacity` syntax, at most 7 entries, a repeated colour
+  replacing the earlier one in its slot (kitty overwrites in place; 225.6 first moved it to the
+  end, corrected at review). A non-empty opacity that is not a number makes the entry invalid in
+  the config, as kitty's config parser rejects it (OSC 21 still follows the window). It gets the full `freminal-config-options` checklist
+  (`ConfigPartial` / `apply_partial`, Settings field, a `VisualPreview` field so Cancel reverts it,
+  the home-manager module, `config_example.toml`, a round-trip test, a changelog entry). It
+  reaches the PTY in the same event as the window opacity, as the configured layer a bare-key
+  OSC 21 reset returns to. An invalid entry is reported like other config errors and skipped,
+  never fatal. No `config_reference` row: Task 209's table is not on this base. 225.6 runs after
+  225.3–225.5.
+- **R225.4 (orchestrator).** With a background image (or a below-background image) in the pane,
+  a listed cell blends over it, as kitty does. Without either, it replaces what lies beneath.
+- **R225.5 — empty value unsets.** `transparent_background_colorN=` leaves the slot empty,
+  hiding any configured colour, as the spec's table says ("Unset"). kitty ignores it (differs
+  from kitty; accepted by the orchestrator).
+- **R225.6 — a listed default background uses the listed opacity.** The spec: "rendered with the
+  specified opacity in cells that have the specified background color". kitty multiplies it by
+  the window opacity (differs from kitty; accepted by the orchestrator).
+- **R225.7 — a missing or non-numeric alpha is −1 (follow the window).** The two kitty pages
+  disagree: the colour-encoding section gives an absent alpha 1.0, kitty.conf says an absent
+  opacity uses `background_opacity`. kitty's code uses −1, and breaks the tie (accepted by the
+  orchestrator). An alpha is a number only if it matches the rgbi grammar once surrounding ASCII
+  spaces are stripped (kitty's `parse_escape_code_float`; corrected at review, 225.10).
+- **R225.8 — tie-breakers from kitty's code, no ruling needed.**
+  - Index: ASCII digits whose value, leading zeros stripped, is 1–7 (`01`, `007` are slots 1
+    and 7, as in kitty's `parse_small_int`; the activation text said "exactly one digit", corrected
+    at review, 225.10); the key is echoed as sent.
+  - Opacity clamped to [−1, 1]; any negative value follows the window.
+  - Reply `rgb:rr/gg/bb@x.xxxx`, 4 decimals.
+  - Matching on the resolved RGB of the effective background; a colour listed twice multiplies.
+  - A cell with SGR 7 stays opaque. Selection and the block cursor already draw opaque quads over
+    the cell.
+  - The stack saves and restores the overrides; RIS clears them, DECSTR keeps them (as for the
+    other OSC 21 overrides, R144 "Reset").
+- **R225.9 — faint.** A faint listed cell keeps freminal's half-alpha rule: listed alpha × 0.5.
+- **R225.10 — R18 is fixed with the same replace draw.** The base fill is drawn with blending
+  off, so it shows its colour at exactly the pane's opacity, with no theme bleed.
+  - **Where output changes.** A base fill is drawn only when the pane's effective default
+    background differs from the theme's (an OSC 11 override, or DECSCNM); otherwise no GL call
+    is made for it. So the common translucent window (opacity below 1, theme background, no
+    list) is unchanged, with or without a background image, and so is every window at opacity
+    1 (source alpha 1 zeroes the destination term). A translucent pane with OSC 11 or DECSCNM
+    changes: it was `c·a + theme·a·(1−a)` with alpha `a·(2−a)`, and is now `c·a` with alpha
+    `a`. That is a user-visible fix, with its own changelog line (225.8), a before/after pixel
+    test, and a manual check.
+
+### Execution model (Task 225)
+
+Strictly sequential, one implementer at a time, in `/home/fred/GitHub/freminal-225`. Each subtask
+is committed with the suite green before the next starts. 225.0 lands first so the orchestrator
+has `main` and base figures for the new bench ID. Callgrind Ir against `main` is the
+orchestrator's gate; `Cell` and `Row` do not change.
+
+### Subtasks (Task 225)
+
+#### 225.0 — Bench IDs before the change
+
+**Done (2026-12-22).** Both IDs run on the base. The two identical `instanced_bg_indexed` cases
+share one loop (clippy `too_many_lines`).
+
+- **Scope:** `freminal/benches/render_loop_bench.rs`,
+  `freminal-terminal-emulator/benches/buffer_benches.rs`. The `freminal-bench-table` rows for the
+  new IDs are proposed as a cleanup entry (skills are not edited here).
+- **What:**
+  - `instanced_bg_indexed/build_bg_instances_transparent_colours/{80x24,200x50}`: the indexed
+    corpus with no list yet (225.5 adds two listed colours present in the corpus).
+  - `bench_parse_osc_heavy/transparent_colours`: OSC 21 sets and queries of the transparent keys
+    interleaved with text, through the parser (the group is parser-only; on the base the keys
+    parse as unknown).
+- **Verification:** `cargo bench --no-run --all`.
+
+#### 225.1 — Types and the alpha parser (freminal-common)
+
+**Done (2026-12-22).** As specified. A NaN opacity follows the window, and a zero opacity is
+stored as `+0.0` so a reply never prints `-0.0000`.
+
+- **Scope:** a new `freminal-common/src/colors/transparent.rs`, `colors/mod.rs`, `colors/spec.rs`.
+- **What:**
+  - `TransparentColorIndex` (1–7), `TransparentOpacity { Window, Fixed(f32) }` (`Fixed` in
+    0–1), `TransparentBackgroundColor { rgb, opacity }`.
+  - `TransparentColorSetting { Default, Fixed(TransparentBackgroundColor), Unset }` and
+    `TransparentColorOverrides` (`[_; 7]`: get, set, reset, reset_all, resolve over a configured
+    list).
+  - `TransparentBackgroundColors`, the resolved list (`[Option<_>; 7]`, `Copy`): `is_empty`, and
+    `alpha_for(rgb, window_opacity) -> Option<f32>`, multiplying every match.
+  - `parse_color_spec_with_alpha(&str) -> Result<((u8, u8, u8), TransparentOpacity), _>` per
+    R225.7, using `is_float_grammar`; conversions through `conv2`.
+- **Tests:** each grammar case (none, `@`, `@x`, `@1e999`, `@-0.5`, `@2`, `@.5`, spaces); resolve
+  for each setting; `alpha_for` with no match, one, a duplicate, and the window opacity.
+
+#### 225.2 — Parser
+
+**Done (2026-12-22).** As specified. The handler still answers the keys `unknown=` until 225.3.
+A fixed opacity is a `UnitOpacity` (0–1, never NaN), so `Eq` holds by construction for the
+types the parser's `Eq` items carry.
+
+- **Scope:** `freminal-common/src/buffer_states/osc_color_control.rs`,
+  `ansi_components/osc_color_control.rs`.
+- **What:** `ColorControlKey::TransparentBackground(TransparentColorIndex)` and
+  `ColorControlOp::SetTransparent(TransparentBackgroundColor)`; `key=` is `Dynamic`, the bare key
+  `Reset`, `?` `Query`. Suffixes other than one digit 1–7 stay `Unknown`.
+- **Tests:** each op; `0`, `8`, `10`, `01` unknown; alpha forms; an unparsable colour drops only
+  that field.
+
+#### 225.3 — Handler, stack, reset, reply and the opacity event
+
+**Done (2026-12-22).** As specified. Senders: the spawn seed (`PtyTabInitialState`), Settings
+preview (which also carries Cancel's revert) and `apply_config_state` (Apply, Reload Config),
+the last only when the value changed and including the window `update()` holds. The event is
+not a repaint today; 225.4 revisits that when the list enters the snapshot.
+
+- **Scope:** `terminal_handler/{color_state,color_control,color_stack,reset,mod}.rs`,
+  `io/mod.rs` (`InputEvent`), the PTY consumer that applies it, and the GUI senders (spawn,
+  Apply/hot reload, `apply_preview_background_opacity`). The event is
+  `BackgroundTransparencyChange(Box<BackgroundTransparency>)`: the window opacity and the
+  configured list (empty until 225.6), built by one GUI helper.
+- **What:** overrides and an (empty) configured list on `ColorState`; OSC 21 set, unset, reset
+  and query (R225.2, R225.8); the stack entry gains the overrides; RIS clears, DECSTR keeps; the
+  window opacity event (R225.2).
+- **Tests:** exact replies in 7-bit and 8-bit, before a following DA1; a `Window` opacity reports
+  the opacity last delivered; push/pop; RIS and DECSTR; the GUI sends the event at spawn, on
+  Apply and on preview.
+
+#### 225.4 — Snapshot transport and change detection
+
+**Done (2026-12-22).** As specified. A list change is pane content damage on the
+resolved-colours path (`Region(pane rect)`) and vetoes the cursor-only and bounded paths; the
+event is now a repaint so the GUI wakes for the published snapshot.
+
+- **Scope:** `snapshot.rs`, `interface.rs`, `gui/terminal/frame_dirty.rs`, `widget.rs`.
+- **What:** `TerminalSnapshot::transparent_background_colors` (the resolved list, by value). A
+  change is pane content damage on the resolved-colours path, `Region(pane rect)`
+  (BOUNDABLE-NOW at pane level; colours are baked per instance), never a window `Full`.
+- **Tests:** the field follows OSC 21 and pop; a change repaints the pane and not its siblings.
+
+#### 225.5 — Drawing
+
+**Done (2026-12-22).** As specified. The gate (`ListedBackgrounds`) is decided once per
+frame; off, the instance buffer is byte-identical and the GPU makes the same single draw. The
+base fill is always a replace draw (R225.10; no GL call when there is no fill). Instances carry
+the straight colour with the final alpha (the shader premultiplies). A `bg_opacity` change
+already rebuilds the pane (`bg_opacity_changed`). The R18 before/after pixel tests draw both
+results on the GPU. The listed scratch `Vec` allocates only when a listed cell exists.
+
+- **Scope:** `gui/renderer/vertex.rs`, `gui/renderer/gpu.rs`, `gui/renderer/headless*.rs`,
+  `gui/renderer/pixel_harness.rs`, `widget.rs`, the 225.0 bench.
+- **What:**
+  - With the window opacity below 1 and a non-empty list (else exactly today's path): a
+    non-default run whose effective background RGB is listed, and which is not SGR 7, is emitted
+    with its listed alpha (R225.9 for faint) into a second instance range after the opaque ones.
+  - A listed default background sets the base fill's opacity (R225.6); the fill is drawn when its
+    colour or its opacity differs from the panel's.
+  - The base fill is drawn with blending off (R225.10). The listed range is drawn in the cell
+    background pass: blending off when the pane has no background image and no below-background
+    image this frame, blended otherwise (R225.4).
+- **Tests:** vertex tests for each rule, a byte-identical default; pixel tests (`gl-pixel`) for a
+  colour more and less transparent than the window, at window opacity 1, over a background image,
+  faint, and R18's fill over a simulated panel fill.
+
+#### 225.6 — Config option (R225.3)
+
+**Done (2026-12-22).** As specified (raw `Vec<String>` like `osc99_filters`; dedupe last-wins,
+then the first 7). Bad entries and extra colours are config-load warnings (startup buffer, reload
+toast) and are skipped; the Settings field lists them inline. No NixOS-module mirror (it declares
+no `[ui]` options). The Settings box splits on spaces like kitty.conf, so a spaced X11 name is
+written without spaces (both forms are in the table; the help text says so).
+
+kitty's `transparent_background_colors` as the configured layer, with the full
+`freminal-config-options` and `freminal-pending-visual-preview` checklists. The GUI builds the
+`BackgroundTransparency` it sends (225.3) from the option; an invalid entry is reported and
+skipped (tested).
+
+#### 225.7 — Fuzz coverage
+
+**Done (2026-12-22).** 16 new seeds (`terminal_state` 6, `config_toml` 6, `ansi_parser` 2,
+`string_caps` 2), dictionary tokens, and a strict reply oracle for the transparent keys
+(break-checked in a scratch copy). `terminal_state` now delivers a `BackgroundTransparency`
+derived from header bytes it already reads (seed and column bytes at start, column and row bytes
+at the resize). No committed input decodes differently; committed inputs do now run under a
+non-default transparency state, which changes no reply for them (none uses the transparent
+keys); reported to the orchestrator.
+
+Seeds for the transparent keys in `ansi_parser`, `terminal_state` (reply oracle extended to the
+`@` form) and `string_caps`; dictionary tokens. Committed inputs keep their decoding.
+
+#### 225.8 — Docs and changelog
+
+**Done (2026-12-22).** Three fragments (two `added`, one `fixed` for R225.10), the unreleased
+`kitty-color-control` fragment's "not supported yet" sentence removed, `osc-21.toml` to `done`
+(COVERAGE/GAPS regenerated), `KITTY_PROTOCOL_REFERENCE.md`, `DESIGN_DECISIONS.md`,
+`docs/kitty-protocols.md`. `fuzz/README.md`'s target table re-aligned (MD060 after 225.7's edit;
+the hook disables MD060, `lint-markdown` does not).
+
+`osc-21.toml` (to `done` but for 225.6 if held), `KITTY_PROTOCOL_REFERENCE.md`, `DESIGN_DECISIONS.md`
+("Why instanced rendering", "OSC 11 draws a pane base fill"), `docs/kitty-protocols.md`, a
+changelog fragment. The fragment carries a separate `fixed` line for R225.10: a translucent pane
+whose background was changed by OSC 11 or reverse video no longer shows the theme background
+through it.
+
+#### 225.9 — Benchmarks
+
+**Done (2026-12-22).** Timed criterion passes (PSI-gated, three interleaved base/branch passes
+against the 225.0 commit) were unusable: the base binary alone varied 2x between back-to-back
+passes, and `psi_after` reached 27. Callgrind, inclusive Ir per call of the instance build on
+`instanced_bg_indexed/.../80x24`:
+
+| Path                           | Base (225.0) | Branch before fix | Branch           |
+|--------------------------------|--------------|-------------------|------------------|
+| Default (`build_bg_instances`) | 127,634      | 135,571 (+6.2%)   | 127,675 (+0.03%) |
+| Listed (two colours, 0.5)      | n/a          | 184,090           | 188,168          |
+
+The +6.2% was `emit_bg_cells` losing its inlining once it had a second caller. The builder is now
+generic over a private policy (`NoListed` / `Listed`); the default instantiation is the old loop,
+and listed frames use their own emitter (pinned bit-identical to the opaque one by a test). The
+orchestrator's Callgrind against `main` remains the gate.
+
+Callgrind and timed runs for the IDs in 225.0 plus `instanced_bg`, `instanced_bg_partial_dirty`
+and `bench_build_snapshot`, against the base.
+
+#### 225.10 — Reviews
+
+**Done (2026-12-22).** Spec-conformance review: 4 should-fix, 5 nits. Adversarial review: 4
+should-fix, 8 nits. All fixed in one pass except one recorded entry (225.C2):
+
+- kitty tie-breaks corrected: index leading zeros (R225.8), spaces around the alpha (R225.7),
+  config duplicate overwrites in place (R225.3), config non-numeric opacity invalid.
+- The Settings box no longer re-splits entries containing spaces.
+- A list change in an opaque window no longer rebuilds the pane.
+- `config_toml` fuzzes the resolver with an oracle.
+- A pixel test draws the listed range from a non-zero offset.
+- Doc, comment and test-name corrections.
+
+Break-checked in a scratch copy: in-place dedupe, leading zeros, effective-list damage.
+
+A spec-conformance review and an adversarial review; every finding fixed or a `225.C<n>`.
+
+### Cleanup entries (Task 225)
+
+- **225.C1 — `freminal-bench-table` lacks the new IDs.** Surface: the skill's catalog (agents may
+  not edit skills). Impact: a later change to the listed-colour path would not be pointed at its
+  bench. Fix: add rows naming `instanced_bg_indexed/build_bg_instances_transparent_colours`
+  (`freminal/benches/render_loop_bench.rs`; the listed-colour instance path, gate on) and
+  `bench_parse_osc_heavy/transparent_colours` (`freminal-terminal-emulator/benches/buffer_benches.rs`;
+  OSC 21 transparent keys, parser only). Proposed text: "Transparent background colours (OSC 21
+  `transparent_background_colorN`, `[ui] transparent_background_colors`): `render_loop_bench`
+  `instanced_bg_indexed/build_bg_instances_transparent_colours/{80x24,200x50}`; parser:
+  `buffer_benches` `bench_parse_osc_heavy/transparent_colours`." Verification: the skill names
+  both IDs. Scheduled: the orchestrator applies it when merging Task 225 (skill edits are the
+  maintainer's/orchestrator's).
+- **225.C2 — the pixel harness draws opaque frames with blending off.** Found fixing the adversarial
+  review's blend-precondition nit: production always enters the pane callback with blending on,
+  the harness only for translucent frames. Impact: alpha-edged content is checked under a
+  different blend state than production draws it with. 225.10 made the harness always set the
+  blend function; enabling blending everywhere fails three existing tests whose expectations were
+  derived with blending off, which is outside this task. Fix, verification and trigger: FUTURE_PLANS
+  B.46. Scheduled: B.46.
+- **225.C3 — the Settings field split multi-word colour names (PR #714 review, thread
+  5040379262).** `transparent_colors_from_text` split on whitespace, so editing the field turned
+  a configured `dark slate gray@0.5` (a valid X11 name) into three entries. Fixed: the Settings
+  form is one entry per line (a newline cannot occur in a colour spec); the TOML array is
+  unchanged. Round-trip tests for multi-word names, `oklch(...)` with spaces, CRLF and blank
+  lines, written failing first. Fixed in this task.
+- **225.C4 — listed cells outside a below-background image blend (PR #714 review, thread
+  5040379268).** Behaviour declined as a defect: R225.4 is per pane, as kitty is per OS window
+  (`needs_layers`; `draw_cells_with_layers` blends every cell background once any layer is
+  drawn), and the spec does not say what an uncovered cell composites over. The defect was the
+  code comment and the user docs, which claimed exactly the listed opacity with no exception;
+  both now state it, and a pixel test pins an uncovered listed cell blending while an image is in
+  the pane (and replacing without one). Fixed in this task.
 
 ## Task 145 — Kitty Shell-Integration Compatibility (activated 2026-12-21, v0.13.4)
 
@@ -3236,6 +3578,563 @@ the skip-past-a-block caveat and verification in the 213.C10 entry (Task 213).
 - Whether block text should fall back to something visible, as U+FFFD does for clusters, while
   the budget is exhausted.
 - Benchmarks: the idle compaction and compression ticks (`freminal-bench-table`) gate the sweep.
+
+### Activation (Task 193, 2026-12-22)
+
+Branch `task-193/table-reclamation`, cut from Task 143's branch (`5589ce09`). The sections
+below supersede the stub where they differ.
+
+#### Where a cluster id lives (survey, 2026-12-22)
+
+Owner: one `ClusterTable` per `Buffer` (`buffer/mod.rs`, `clusters()` / `clusters_mut()`).
+Both screens share it, and RIS keeps it. Ids are `ClusterId(u32)`: the low 29 bits are the
+index and the top 3 bits are the natural width. The entry cap is 65,536, so only 16 index bits
+are ever used. A block's text is a `TChar::Cluster` in the `dx == 0` cell of each of its rows.
+Holders, by kind:
+
+- **Roots, which the sweep must scan:**
+  - the live rows: `Live` cells, and `CompactRow::chars`, which is in memory as a
+    `Vec<TChar>`;
+  - compressed blocks (`Buffer.blocks`), which have no id summary today;
+  - the parked screens (`parked_primary` / `parked_alternate`: rows and blocks);
+  - `TerminalHandler::last_graphic_char`, which is REP's character, survives every cell, and
+    lives in the emulator, not the buffer.
+  - Not roots: `SavedCursor`, marks, command blocks, placements, the image store and the
+    reflow log carry no `TChar`. Unscroll moves `Row`s and keeps no store of its own.
+- **Caches that keep ids across snapshots and compare them as raw values:**
+  - `previous_visible_snap`, `stashed_visible_snap_other_buffer`, `merge_cache`,
+    `multicells_cache` and the per-row `RowCacheEntry`;
+  - row-epoch bumps (`TChar ==` on raw ids);
+  - the GUI's `last_rendered_visible`, compared `!=` with each new snapshot's `visible_chars`
+    (`frame_dirty.rs`). A hidden pane may keep it for hours.
+- **Paired holders, which resolve through their own view:**
+  - published snapshots (`TerminalSnapshot.clusters`);
+  - the search corpus (`cached_full_buffer` and its `clusters`).
+  - The shaping caches hash the text, not the id.
+- **The threat.** The views are copy-on-write, so a held snapshot keeps resolving its own
+  cells whatever the table does later. The danger is raw-id equality across time: a reused
+  raw id compares equal to an older holder's id and hides a change.
+
+#### Design (R193.1, R193.2 ruled)
+
+- **Raw ids are never reissued; storage slots are.**
+  - `ClusterId` becomes 3 width bits, 13 generation bits and 16 index bits. Every id of a
+    65,536-entry table fits.
+  - Freeing a slot bumps its generation. A reused slot therefore issues a raw id that no
+    holder has ever seen.
+  - A slot whose generation is exhausted (after 8,191 reuses) is retired and never reused.
+    That takes about 5 × 10⁸ reuses per table before the entry cap could bind again.
+  - Resolution checks the generation. A stale id resolves to `None` (shown as U+FFFD), never
+    to another entry's text.
+- **No snapshot epoch.** Copy-on-write already keeps every published view correct, and raw-id
+  uniqueness keeps every raw comparison (epochs, the snapshot caches,
+  `last_rendered_visible`) exact. The GUI needs no change and no acknowledgement path.
+- **Sweep: mark and free, on the PTY thread.**
+  - The sweep runs in one call, with nothing else running, so a cell copy cannot move an id
+    out of the scanned region.
+  - It marks the slot of every id in the roots above into a reusable 65,536-bit set (8 KiB),
+    then frees every occupied slot that is unmarked. Marks are per slot, which is
+    conservative: a stale id in a root keeps its slot's current entry alive until the next
+    sweep. Freeing removes the dedup map entry,
+    subtracts the slot's bytes from the budget it was counted in (cluster or block text),
+    bumps the generation and puts the slot on a FIFO free list.
+  - Interning takes a slot from the free list before it appends one. That is the cluster
+    intern path only, never a per-cell cost.
+  - Compressed blocks: at compression time each block records the sorted, deduplicated ids
+    it holds (`None` when it holds none, which is nearly every block). The sweep reads the
+    summary and never decompresses. A block's rows cannot change while it is compressed:
+    touching a block decompresses it and removes it.
+- **When the sweep runs (R193.2, amended by R193.6).** On the idle tick, after compaction and
+  compression, when one budget is under pressure and has grown since the last sweep, or when
+  anything was refused since the last sweep. A per-call backstop covers a flood that never
+  lets the idle tick fire: a constant-time check of the refusal count against a backoff
+  threshold, after each `handle_incoming_data` call and after resumed deferred output.
+
+#### Rulings (Task 193)
+
+- **R193.1 (orchestrator, 2026-12-22): generation bits in the id (above).**
+  - Rejected: a snapshot epoch with a GUI acknowledgement, like `ReflowApplied`, holding
+    freed slots in quarantine until every pane acknowledges. Hidden panes and withheld
+    frames stall it, and it adds an `InputEvent` and GUI state.
+  - Rejected: quarantine on view liveness (`Weak` of the entries vector). The GUI's
+    `last_rendered_visible` carries no view, and a hidden pane holds one indefinitely.
+  - **No index is lost.** `MAX_CLUSTER_TABLE_ENTRIES` is `1 << 16` (65,536), and both
+    `intern` and `intern_multicell` refuse once `entries.len()` reaches it. The largest index
+    ever issued is therefore 65,535, which fits 16 bits.
+  - **Raw ids never leave the process.** Checked 2026-12-22. The only serialisation is
+    `CompactRow`'s byte form (`compact_row.rs`, `TCHAR_TAG_CLUSTER`), and it is read and
+    written only in memory: compressed scrollback blocks, and the fuzz targets. FREC
+    recordings hold PTY bytes and topology. Layouts hold no cells. `site-data` (xtask) does
+    not name `TChar` or `ClusterId`.
+  - Required tests:
+    - a stale id resolves to U+FFFD, never to another entry's text;
+    - retirement on an exhausted generation is exercised, through a lower generation
+      ceiling injected under `cfg(test)`.
+- **R193.2 (orchestrator, 2026-12-22): pressure-triggered, with the post-batch backstop.** The
+  backstop is a constant-time check per batch, never per cell, and it is covered by the
+  write-path benchmarks (`bench_cluster_text`, `bench_flood_pipeline`).
+  - The trigger, as amended by R193.6:
+    - **Pressure:** for one budget (entries, cluster bytes or block-text bytes), at least half
+      of that budget in use and growth since the last sweep of at least 1/16 of that same
+      budget.
+    - **Idle tick:** sweeps on pressure, or on any refusal since the last sweep.
+    - **Backstop:** sweeps only when the refusals since the last sweep reach the backoff
+      threshold, and (R193.8) the bytes processed since the last sweep are at least 1/16 of
+      the cells that sweep scanned.
+    - **Threshold:** after refusals, a sweep that frees at least 1/16 of the capacity of a
+      budget that was refusing resets it to 1; any other sweep after refusals doubles it, up
+      to the entry cap. A pressure sweep with no refusal behind it keeps the earlier rule: it
+      resets the threshold if it freed anything and doubles it if it freed nothing.
+    - **Arming:** the PTY loop arms the idle tick while a sweep is due. Output that redraws in
+      place changes no scrollback extent, so nothing else would arm it (final review R1).
+  - Eager (a sweep every idle tick) is the alternative. It scans the whole scrollback (about
+    1.2 M `TChar`s at 10k × 124) every 100 ms of idleness for no gain.
+- **R193.3 (maintainer, 2026-12-23): (b), exhausted block text draws U+FFFD and keeps its
+  geometry.** When live content genuinely holds the whole budget, a text-sizing block keeps
+  its size and draws U+FFFD, as a long cluster does. Implemented in 193.8. The options were:
+  - (a) Keep today's behaviour: the block is discarded.
+  - (b) Draw the block with U+FFFD as its text, keeping its geometry, as ordinary clusters
+    already fall back.
+  - Recommended: (b). The screen layout a program asked for is kept, and the two kinds stop
+    failing differently.
+- **R193.4 (orchestrator, 2026-12-22): B.45 is absorbed here as 193.7.** Its trigger, "the
+  next task that adds `multicell_ops` operations", fires in 193.5. `FUTURE_PLANS.md` B.45 and
+  Task 220's stub are marked accordingly.
+- **R193.6 (orchestrator, 2026-12-22): the backoff recovers and cannot be forced.** From the
+  193.10 reviews:
+  - **Recovery failure:** fruitless sweeps doubled the threshold while the table was full of
+    live text. After a clear, ED 3 or RIS, new long clusters stayed U+FFFD until that many
+    refusals had piled up.
+  - **Forced sweeps:** a 32-byte call could make the end-of-call sweep free exactly one entry
+    and reset the threshold, every call.
+  - **Ruled:**
+    - (1) the idle tick sweeps on any refusal since the last sweep;
+    - (2) a sweep is fruitful only if it frees at least 1/16 of the capacity of a budget that
+      was refusing;
+    - the marks set becomes a reusable field.
+  - Regression tests come from both reproductions. Sweeps are asserted as a counter.
+- **R193.7 (orchestrator, 2026-12-22; confirmed by the maintainer, 2026-12-23): generation
+  exhaustion is an accepted limit.** See "Trust boundary (Task 193)" below and
+  `FUTURE_PLANS.md` B.57.
+- **R193.5 (orchestrator, 2026-12-22): a splice and an image straddling the region follow
+  kitty.** An image straddling the region's boundary stays at its screen rows. One wholly
+  inside the region moves, is clipped at the region's edge, and is dropped only when nothing is
+  left. Fixed in Task 142; see 193.C4.
+
+#### Trust boundary (Task 193)
+
+- **Sweep cost under hostile output (R193.6; final review R3, ruling pending).**
+  - **Per sweep:** at most one per call, at O(stored cells + block summaries + slots), and it
+    never decompresses.
+  - **What the 1/16 rule does:** it stops the cheap form (500 sweeps from 500 32-byte calls)
+    but does not make sweeps amortised O(1) per intern. A stream that interns 1/16 of a budget
+    per call and then gets refused still forces a sweep per call. For block text that is
+    4 × 4 KiB of text, about 20.5 KB per call. The final review showed 500 sweeps in 500 such
+    calls.
+  - **The real bound:** one sweep per 1/16 of a budget interned (16 KiB of block text, 64 KiB
+    of cluster text, or 4,096 entries). Each sweep scans the whole uncompressed scrollback
+    (about 1.2 M cells at 10k × 124). That is a linear slowdown, not a hang.
+  - **R193.8 (orchestrator, 2026-12-22): the backstop is bounded by work.** The end-of-call
+    backstop also requires the bytes processed since the last sweep to be at least 1/16 of the
+    cells the last sweep scanned (a named constant). Backstop sweep work is then amortised O(1)
+    per input byte, whatever the stream. The idle tick is not bound by it, because it runs only
+    at idle cadence. Pinned by a counter test (cells scanned ≤ k × bytes) on the 20.5 KB stream.
+- **Generation exhaustion (R193.7; accepted limit, confirmed by the maintainer on
+  2026-12-23).**
+  - **How:** each slot can be reused 8,191 times before it is retired. A hostile stream that
+    interns and frees every slot repeatedly retires them all after about 8.6 GB of output.
+  - **Effect:** from then on, long clusters in that pane show as U+FFFD, and so does long
+    text-sizing block text, with the block keeping its size (R193.3). This goes through the same
+    constant-time refusal path a full table uses. No sweep storm follows.
+  - **Not affected:** no crash, no leak, no effect on other panes. RIS keeps the table, so it
+    does not recover; a new pane does.
+  - **Why accepted:** a legitimate workload never gets close (a once-a-second clock would need
+    centuries). Reusing a retired slot would break raw-id uniqueness while a published
+    snapshot can still name the id.
+  - **Fix:** scheduled as `FUTURE_PLANS.md` B.57.
+
+#### Subtasks (Task 193)
+
+Order: 193.0 → 193.1 → 193.2 → 193.3 → 193.4 → 193.5 → 193.6 → 193.7 → 193.9 → 193.10 →
+193.8. 193.8 depends on R193.3 and runs last, with its own docs, tests and a gate re-run.
+Each subtask gets its own benchmark gate where it touches a benchmarked crate.
+
+- **193.0 — Benchmarks first.**
+  - Scope: `freminal-terminal-emulator/benches/buffer_benches.rs` and
+    `freminal-buffer/benches/buffer_row_bench.rs`, public API only, so both compile on
+    `main`.
+  - New group `bench_cluster_text`, through `handle_incoming_data`, with these IDs:
+    - `distinct_clusters_4096`: 4096 distinct 20-byte clusters;
+    - `repeated_cluster_4096`;
+    - `text_sizing_clock_1000`: one OSC 66 `w=2` 20-byte clock redrawn 1,000 times at a
+      fixed CUP.
+  - Plus a probe that prints the table's entries and bytes after the 20,000-redraw clock
+    scenario. This is the memory report.
+  - Done (`7ea1e0c2`). Probe on the old code: 13,107 entries, 262,140 block-text bytes, the
+    last redraw not drawn.
+- **193.1 — Table: generation ids, slots, free list, reclaim API.**
+  - Scope: `freminal-common/src/buffer_states/{tchar.rs,cluster_table.rs}`.
+  - New layout: `ClusterId` (width, generation, index), and a slot vector shared by the
+    views. Each slot holds its text, its generation and its budget kind, as a named enum.
+  - New types: `ClusterMarks` (the bitset) and `ClusterTable::reclaim(&ClusterMarks) ->
+    ReclaimOutcome`. Plus pressure state and a `reclaim_due()` query; FIFO reuse; retirement.
+  - Tests:
+    - a view taken before a reclaim resolves its old ids;
+    - a stale generation resolves to `None`;
+    - a reused slot issues a new raw id;
+    - every budget's accounting is restored;
+    - retirement at generation exhaustion;
+    - interning the same text after a free gives a new id;
+    - every existing test keeps passing.
+  - Done (`7665f2e5`).
+- **193.2 — Compressed block id summary.**
+  - Scope: `freminal-buffer/src/{compressed_block.rs,buffer/compression.rs}`.
+  - The summary is built from the compact rows' `chars` when the block is made, and dropped
+    with the block.
+  - Tests: an empty summary for a block of plain rows; an exact set for a block with
+    clusters and block text; the summary matches a decompression.
+  - Done (`184125ac`).
+- **193.3 — `Buffer::reclaim_clusters`.**
+  - Scope: `freminal-buffer/src/buffer/` (a new module `cluster_reclaim.rs`, plus the
+    `mod.rs` registration) and the bench file.
+  - The call is `reclaim_clusters(extra_roots)`. It marks live rows, compact rows, block
+    summaries and both parked screens, then calls `ClusterTable::reclaim`.
+  - Tests: survivors keep their text across a reclaim at every storage tier, on the
+    alternate screen, in a parked primary, after a reflow, after unscroll and after RIS. Freed
+    ids stay unresolvable.
+  - Benches in group `bench_cluster_reclaim`:
+    - `sweep_plain/10000` (10k compacted and compressed rows, no clusters);
+    - `sweep_clusters/10000` (a cluster every row, half of them compressed);
+    - `due_check` (the not-due idle cost).
+  - Done (`33e92dcf`). Also touched, outside the scope as written: `freminal-buffer/src/row.rs`
+    (`Row::mark_clusters`) and `freminal-buffer/src/compact_row.rs` (`CompactRow::chars`).
+    Each sweep allocates its 8 KiB `ClusterMarks` rather than keeping a
+    scratch field (accepted: sweeps are rare). Superseded by R193.6: the marks set is now a
+    reusable `Buffer` field.
+- **193.4 — Emulator and PTY wiring.**
+  - Scope: `freminal-terminal-emulator/src/{terminal_handler/mod.rs,interface.rs}` and
+    `freminal/src/gui/pty.rs`.
+  - `TerminalEmulator::reclaim_clusters_if_due(ReclaimTrigger)` passes `last_graphic_char` as
+    a root. The idle arm calls it after compression, and the data arm runs the per-batch
+    backstop. Neither posts a snapshot: the content is unchanged.
+  - Tests:
+    - REP after a reclaim repeats the right text;
+    - a snapshot held across a reclaim, and the next snapshot, resolve every cell;
+    - the clock scenario never runs out (20,000 redraws: the block is drawn every time).
+  - Done (`554933c7`). The backstop is in `TerminalState::handle_incoming_data`. Probe after:
+    341 entries, 6,820 block-text bytes, the last redraw drawn, 3 sweeps.
+- **193.5 — Fuzz: reclaim in `multicell_ops`.**
+  - Scope: `fuzz/src/multicell_ops/`, the target, seeds and dictionary.
+  - New operations: `CompressIdle`, `ReclaimClusters` (forced, ignoring pressure), and a long
+    or distinct cluster text.
+  - Oracles:
+    - every raw id the run has ever seen resolves to the same text, or to nothing, forever;
+    - a reclaim changes no cell's resolved text;
+    - the table's accounting equals the sum over occupied slots.
+  - A hand-made violation test for each oracle; seeds; `fuzz-replay`; a 300 s run.
+  - Done. New operations are extended selectors 3–5 (`CompressIdle`, `ReclaimClusters`,
+    `LongClusters`).
+    - Identity oracle: runs after every op on the active screen's uncompressed rows.
+    - Rule 2: `Buffer` is not `Clone`, so it uses replay twins. At each sweep the ops before it
+      and the ops through it are replayed and both screens are read in full, decompressed. The
+      after-sweep twin's ids also go through the identity oracle. That covers compressed rows
+      and the parked screen. `ReplayDiverged` guards the replay.
+    - Accounting: a `debug_assert!` at the end of `ClusterTable::reclaim`.
+    - Seeds: `reclaim_after_compress`, `reclaim_block_text_superseded`,
+      `reclaim_alternate_screen`.
+    - Break-check: with `mark_blocks` removed, `reclaim_after_compress` fails with
+      `ReclaimChangedText`.
+    - Throughput (orchestrator condition), 60 s with an empty corpus: HEAD 473 exec/s (cov
+      11,082, ft 45,902); after 501 exec/s (cov 12,751, ft 61,029), with the three new seeds
+      added. No drop, so the twin comparison is not bounded. `TWIN_COMPARISONS_PER_INPUT` is
+      `MAX_OPS`. Nightly minutes are unchanged.
+    - The 300 s run is in 193.10.
+- **193.6 — 213.C10: the refused-block oracle.** Scope: `fuzz/src/multicell_ops/`. As in the
+  213.C10 entry: it applies to a block discarded at its first fit. Break-check on the 213.C9
+  seed with the fix reverted, in a scratch copy.
+  - Done. New rule `RefusedBlockChangedScreen`, in `refused_block.rs`. After a tall block (scale
+    above 1) that draws nothing, on a screen showing no lower block row before the op, these
+    equal what they were before: every retained row (cells, width, origin, join), the row count
+    and first row number, the cursor and the pending wrap.
+    - Why the narrowing: with no lower block row on the screen, the block cannot skip past
+      another one, so any refusal is a first-fit refusal.
+    - Excluded: one-row blocks (a width discard legitimately takes a wrap); a screen already
+      showing a tall block; compressed rows.
+    - Break-check: with 213.C9's pre-wrap verdict removed, the 213.C9 seed and noise seed 24
+      fail with `RefusedBlockChangedScreen`.
+    - Also carries the 193.C1 fix. The smoke run found 193.C2.
+- **193.7 — B.45 (R193.4).** Command-block and placement operations, with
+  survivor oracles through splices.
+  - Done. Extended selectors 6 (`CommandBlock`: open, command start, output start, close) and 7
+    (`PlaceImage`, up to 2×3 cells). The new oracle is `row_holders.rs`.
+    - After every op that records a remap, each surviving command block's four boundaries and
+      each placement's first shown row and column sit on the content they were on.
+    - Failure variants: `CommandBlockDropped`, `CommandBlockSurvivedLoss`,
+      `CommandBlockBoundaryMoved`, `PlacementDropped`, `PlacementRowMoved`,
+      `PlacementColumnChanged`.
+    - Break-check, in a scratch copy: each boundary's remap, the block drop rule, the block
+      start, the placement remap and its guard each fail a new seed (`splice_command_block`,
+      `splice_placement`). Forcing `inserted` or `removed` to 0 is caught first by the existing
+      `MovedRowContentChanged`.
+    - Interim: a drop is accepted when a splice removed the first shown row (193.C4, until the
+      R193.5 swap). Regression: `placement_first_row_removed_by_splice`.
+    - Smoke: 60 s against the existing corpus, 371 exec/s (cov 14,256, ft 70,562), no finding.
+      That is about 22% below 193.5's 473 baseline, under the 30% bound, though the corpus
+      differs.
+- **193.8 — Exhausted block text (last; only if R193.3 rules (b)).**
+  - Scope: the text sizing path (`text_sizing.rs`, `attach.rs`) and the tests that pin
+    today's discard.
+  - It carries its own doc and changelog edits, and re-runs the 193.10 gates.
+  - Done (R193.3 (b)).
+    - **Code:** `insert_explicit_width_block` (`text_sizing.rs`) used to return early when the
+      table refused the text. Now `ClusterTable::try_intern_multicell` says why it refused
+      (`MulticellRefusal { Text, Room }`), and `TChar::from_block_text` turns a `Room` refusal
+      into an inline U+FFFD, so the block keeps its geometry. A `Text` refusal (over 4096
+      bytes) is still discarded, and C1, invalid UTF-8 and geometric refusals are unchanged.
+    - **Tests:** six emulator tests in `tests/cluster_reclaim.rs`, against a twin screen with
+      an empty table. Size, U+FFFD, cursor, following text and a scale-3 block all failed
+      first. The regression guard (4097 bytes, C1) passed both before and after.
+    - **Fuzz:** the target cannot hold 256 KiB of live block text, so the room fallback is
+      covered by a fuzz-crate unit test (`refused_block.rs`), and the docs say so. The
+      refused-block rule stays sound: a room refusal now draws the block.
+    - **Docs:** `docs/kitty-protocols.md`, `KITTY_PROTOCOL_REFERENCE.md`, `osc-66.toml`,
+      `DESIGN_DECISIONS.md`, the changelog fragment, and `FUTURE_PLANS.md` B.57.
+    - **Not changed:** code points joining an existing block (`block_text_after_attach`) whose
+      longer text the table refuses are dropped, and the block keeps its old text and geometry.
+      That is existing, documented behaviour, nothing is lost, and the ruling covers placing a
+      block. Flagged to the orchestrator in case U+FFFD is wanted there too.
+    - **Fuzz:** 300 s `multicell_ops` run on `fb3a949b` clean (89,021 execs, cov 15,041, ft 83,647).
+- **193.9 — Docs and changelog.**
+  - The `cluster_table` module docs and the `intern_multicell` comment.
+  - `DESIGN_DECISIONS.md`: the Task 134 and Task 104 "never shrinks" text, and a new Task
+    193 entry.
+  - `KITTY_PROTOCOL_REFERENCE.md` (the text-sizing differences list) and
+    `docs/kitty-protocols.md`.
+  - A `changelog.d` fragment.
+  - Done.
+    - Stale "append-only" claims corrected in `snapshot.rs` and `interface.rs`.
+    - `DESIGN_DECISIONS.md`: the Task 134 and Task 104 entries are corrected, and a new section,
+      "Cluster Table Reclamation (Task 193)", is added.
+    - `KITTY_PROTOCOL_REFERENCE.md` and `docs/kitty-protocols.md` updated.
+    - Fragment: `changelog.d/cluster-table-reclaim.toml` (fixed).
+    - `MASTER_PLAN.md`: the 193 row is In progress, and a Completion Tracking row is added at the
+      table's end (this branch has no 196 row).
+    - The bench-table skill proposal is 193.C5.
+- **193.10 — Gates, reviews and the memory report.**
+  - Gates: write-path Ir against `main` for `bench_cluster_text`, `bench_parse_plain_text`,
+    `buffer_insert_*`, `bench_flood_pipeline`, `bench_visible_flatten`,
+    `bench_build_snapshot` and both idle ticks; sweep cost.
+  - The RSS and table size before and after for the clock scenario.
+  - A conformance review and an adversarial review; the full gate list.
+  - Progress:
+    - **Reviews:** both done. Round 1 fixes are in `ae55fdd5`. Round 2 (R193.6, R193.7)
+      follows; the held-output resume test stays in `tests/file_transfer.rs`, which owns the
+      file-transfer rig it needs.
+    - **Fuzz:** 300 s runs before round 2 were clean (`multicell_ops` 46,261 execs, cov 14,474;
+      `terminal_state` 35,628 execs, cov 28,613).
+    - **Timed runs:** not run (PSI above 2). The orchestrator runs callgrind.
+    - **Final review (whole branch):**
+      - R1, blocking: the idle tick was never armed for in-place redraws. Fixed in round 3:
+        `idle_deadline_for` treats the backlog as pending while `cluster_sweep_due()` is `Due`.
+        It cannot spin, because a sweep resets the due state.
+      - R2: docs that depended on R1, true now.
+      - R3: forced-sweep cost, ruled R193.8 and implemented in round 3. `ReclaimWork` in
+        `TerminalHandler`; `ReclaimOutcome.scanned`; `RECLAIM_WORK_DIVISOR = 16`. The 500-call
+        20.5 KB stream is pinned at cells scanned ≤ 16 × bytes + one sweep.
+      - R4–R6: plan and `MASTER_PLAN.md` text fixed.
+      - R7: the idle-cadence wording.
+      - Break-checks: the arming is pinned by the `pty.rs` test
+        `an_in_place_redraw_that_leaves_a_cluster_sweep_due_arms_the_tick_until_it_sweeps`. The
+        integration tests' `idle_tick_when_armed` mirrors the rule but cannot see the loop. The
+        work bound is pinned by the three integration tests (counter, waits-for-bound, flood
+        recovery).
+      - Review of `ca79fde8`, no blocking findings. Fixed in round 4:
+        - R1: the helper's doc and the break-check line above;
+        - R2: `scanned` counts everything the sweep walks (rows, blocks, slots, marks words);
+        - R3: idle-tick cost quantified and accepted as idle cadence;
+        - R4: the previous-scan lag after ED 3 or RIS documented;
+        - R5, R6: wording and a test name.
+        - `scanned` is now `work`. Counter test: 166 backstop sweeps did 130.9 M units for
+          10.27 M bytes, against a limit of 165.1 M (about 21% headroom).
+    - **Final 300 s fuzz** on `ca79fde8`, clean:
+      - `multicell_ops`: 66,679 execs, cov 14,666, ft 79,530;
+      - `terminal_state`: 35,562 execs, cov 29,952, ft 138,292.
+    - **Clock memory report** (`cluster_clock_probe`, 20,000 redraws):
+
+      | Code            | Entries | Block-text bytes | Last redraw drawn | RSS KiB (before → after) | Sweeps |
+      | --------------- | ------- | ---------------- | ----------------- | ------------------------ | ------ |
+      | Before the task | 13,107  | 262,140          | no                | 107,564 → 107,564        | —      |
+      | Final           | 341     | 6,820            | yes               | 107,456 → 107,456        | 3      |
+
+      RSS is flat in both: the table is a small fraction of the process, and its cap is 256 KiB
+      of block text.
+      - Deviation: `reset.rs` got `reset_clipboard_write_and_records` extracted (two statements
+        moved, no behaviour change) to stay under `too_many_lines`. Resumed deferred output is
+        not counted twice, because its bytes were counted when read.
+
+#### Cleanup entries (Task 193)
+
+- **193.C1 — the DECCARA oracle read compressed scrollback rows.**
+  - **Surface:** 193.6's 60 s smoke. `AttributeSnapshot::capture`
+    (`fuzz/src/multicell_ops/attribute_change.rs`) called `cells()` on every retained row.
+    193.5's `CompressIdle` op made packed scrollback rows reachable, and reading one panics by
+    design.
+  - **Impact:** a harness panic, not a product bug. Only scrollback rows were packed (checked
+    on the reproducer: rows 0 and 1, window start 4).
+  - **Scope of fix:** `attribute_change.rs`.
+  - **Approach:** a packed row is captured as `None` and skipped only when it is outside the
+    visible window. An on-screen row is never skipped.
+  - **Verification:** regression `fuzz/regressions/multicell_ops/attribute_change_over_packed_scrollback`
+    and a test that fails without the guard; `fuzz-replay`.
+  - **Status:** fixed in 193.6's commit.
+- **193.C2 — `BlockPastBottom` after `Unscroll` with a block taller than the screen.**
+  - **Surface:** 193.6's 60 s smoke. The input reproduces at the 193.5 commit, without 193.6's
+    files. Ops: a scale-6 block on a 3-row screen, `LineFeed`, `CarriageReturn`,
+    `ReclaimClusters`, `Unscroll(5)`. It fails with `BlockPastBottom { row: 1, rows: 3 }` after
+    the unscroll.
+  - **Triage:** an oracle false positive. `unscroll_n` restores what history holds, as
+    documented.
+    - Minimal input: a scale-3 block on a 4-row screen, 4 LF, `CompactIdle`, `CompressIdle`, CUP
+      1;1, EL 1, `Unscroll(5)`.
+    - The EL tears the block whose top row is in history, and the oracle excuses it as
+      `StraddlesHistory`. Its memory of the remnant was rebuilt from each scan, and a scan skips
+      packed rows, so the memory was lost once the top row was packed. The unscroll then brought
+      the lone top row back to the last screen row as if it were a fresh block.
+    - The same torn state is reachable by real sequences (OSC 66, LF ×4, CUP, EL 1, `CSI 5 + T`),
+      with or without compression. It is not on `main`, which has neither unscroll nor the
+      compress op in the fuzz target.
+  - **Scope of fix:** `fuzz/src/multicell_ops/oracles.rs`, harness only.
+  - **Approach:** while any retained row is packed, `check_rows` keeps the remembered partial
+    signatures alongside the ones just met (`PackedRows`). No new signature is excused, and the
+    memory is dropped once no row is packed.
+  - **Verification:** regression
+    `fuzz/regressions/multicell_ops/block_remnant_restored_from_packed_scrollback`; a session
+    test and three unit tests, all failing with the branch disabled in a scratch copy;
+    `fuzz-replay`; a 60 s smoke (450 exec/s, cov 12,851, ft 63,232) with no finding.
+  - **Status:** fixed in its own commit after 193.6.
+- **193.C3 — does a lone top block row on the last screen row draw past the bottom?**
+  - **Surface:** a side question from the 193.C2 triage. It is the state that triage reaches
+    by real sequences.
+  - **Impact:** none. `freminal/src/gui/renderer/vertex/block_glyphs.rs` draws each block row's
+    own slice, clipped to that row's cell rectangle, so a remnant row never draws outside its
+    row.
+  - **Scope of fix, approach:** none needed.
+  - **Verification:** read of the module docs and `push_clipped`; the per-row clip is pinned
+    there by the existing test
+    `a_colour_emoji_is_fitted_to_the_block_never_enlarged_and_clipped_per_row`.
+  - **Status:** closed, no defect (2026-12-22).
+- **193.C4 — a splice drops an image whose first shown row it removes.**
+  - **Surface:** 193.7's 60 s smoke. The minimal input: region rows 0–3, a 1×2 image at row 3
+    (its second row on the status row), `CSI 2 + T`. It fails with `PlacementDropped`.
+  - **Impact:** `remap_placements` follows a placement through its first shown row, so the
+    unscroll drops the whole image, including the part on the status row. Its doc says a
+    placement is removed only when none of its shown rows is retained. The splice remap is Task
+    142's code, which is not on `main`.
+  - **Ruling R193.5 (orchestrator, 2026-12-22): (c), following kitty.** Kitty's
+    `scroll_filter_margins_func` in `graphics.c`, used when the region is not the whole screen,
+    moves only a placement wholly inside the region: it clips it at the region's edge and
+    drops it only when nothing is left. A placement straddling the boundary is left at its
+    screen rows. Freminal does the same.
+  - **Scope of fix:** Task 142's splice remap and the `remap_placements` doc, on 142's branch
+    (142's lead). In this task: the 193.7 interim narrowing (the drop is accepted only when a
+    splice removed the first shown row, marked `TODO(193)`) is swapped for the kitty rule once
+    the fix is merged in through 143. The swap requires a straddling placement to keep its
+    screen rows and fails any other drop.
+  - **Verification:** after the merge, the regression
+    `placement_first_row_removed_by_splice` passes under the kitty rule, and the narrowing is
+    removed.
+  - **Status:** fixed in Task 142 (142.11, `609769e1`; merged via PR #702 and into this
+    branch at `6f151ae3`). The 193.7 swap is done.
+    - **Oracle:** `row_holders.rs` reads the splice kind (pure removal, pure insert, or
+      follow-text) from the remap and the captured rows, and classes each placement as
+      straddler, below, inside or scrollback. Straddlers and placements below keep their screen
+      rows, placements inside are clipped at the leaving edge and dropped only when no row is
+      left, and the rest follow their text. New variants: `PlacementDroppedWhileVisible`,
+      `PlacementLeftScreenRows`, `PlacementClipWrong`. The `TODO(193)` exemption is removed.
+    - **Tests and seeds:** the regression `placement_first_row_removed_by_splice` now asserts
+      the straddler stays on screen row 3. New seeds: `splice_placement_inside_clipped`,
+      `save_splice_placement_inside`.
+    - **Break-check, in a scratch copy:**
+      - with 142.11 reverted, the regression, both new seeds and `splice_placement` fail;
+      - each rule broken in turn (wrong clip edge, straddler or below not shifted, inside never
+        deleted, straddler deleted) fails a seed.
+    - **Fuzz:** 300 s `multicell_ops` run clean (52,483 execs, cov 14,794, ft 81,183). Kitty deletes torn multi-line characters on a scroll
+    (`nuke_multiline_chars_torn_by_scroll` in `screen.c`), where freminal keeps remnants. 142's
+    lead is recording that difference as a `FUTURE_PLANS.md` entry.
+- **193.C5 — the bench-table skill does not name the new benchmarks.**
+  - **Surface:** 193.9. `freminal-bench-table` has no row for the cluster table, so a later
+    change to `cluster_table.rs` or `cluster_reclaim.rs` would not be told which benchmarks
+    gate it.
+  - **Scope of fix:** `.opencode/skills/freminal-bench-table/SKILL.md`. Task leads make no
+    skill edits, so this is a proposal.
+  - **Approach:** add two rows:
+    - Cluster table interning and the post-call backstop (`cluster_table.rs`,
+      `TerminalState::handle_incoming_data`):
+      `freminal-terminal-emulator/benches/buffer_benches.rs`, `bench_cluster_text`
+      (`distinct_clusters_4096`, `repeated_cluster_4096`, `text_sizing_clock_1000`), plus the
+      write-path benches.
+    - The cluster sweep (`freminal-buffer/src/buffer/cluster_reclaim.rs`,
+      `ClusterTable::reclaim`): `freminal-buffer/benches/buffer_row_bench.rs`,
+      `bench_cluster_reclaim` (`sweep_plain/10000`, `sweep_clusters/10000`, `due_check`).
+    - The memory probe `cluster_clock_probe` (in `buffer_benches.rs`) prints entries, bytes and
+      RSS for the 20,000-redraw clock.
+  - **Verification:** the skill lists both groups.
+  - **Status:** scheduled to the orchestrator, to apply to the skill when Task 193 merges.
+- **193.C6 — `cargo xtask ci` stops at `typos` on files this task does not touch.**
+  - **Surface:** 193.10's full CI run. `typos` 1.53.0 in the dev shell reports 19 errors, the
+    same 19 at the branch base `5589ce09`. Examples:
+    - the DECID mnemonic in a VT sequence file name under `docs/vt/sequences/c1/`;
+    - two test names with a possessive misspelt as a plural;
+    - escape-sequence fixture text, where a CUP is followed by capital letters.
+  - **Impact:** `cargo xtask ci` fails before its later steps run locally. None of the hits is
+    in a file the branch changes (`typos` over the branch's changed files is clean).
+  - **Scope of fix:** `typos.toml` (exclusions for fixtures and VT mnemonics) and the two test
+    names.
+  - **Approach:** allow the VT mnemonics (DECID in lower case), exclude escape-sequence fixture files, and
+    rename the two misspelt test names. Check whether the newer `typos` or the files'
+    arrival introduced the hits.
+  - **Verification:** `typos` clean at the repository root; `cargo xtask ci` green.
+  - **Status (2026-12-23):** fixed by Task 242 on `main`, which reached this branch with the
+    merge of `aac3ad97`; `typos` is clean. Originally: scheduled to the orchestrator, repository
+    tooling outside this task's scope
+    (it touches other tasks' files). The remaining CI steps were run one by one for Task 193.
+- **193.C7 — the docs implied freed room restores a block already drawn as U+FFFD.**
+  - **Surface:** PR #715 review (CodeRabbit, thread 5040844889), at `docs/kitty-protocols.md`.
+  - **Impact:** documentation only. `TChar::from_block_text` stores an inline U+FFFD, so a
+    later sweep cannot bring the text back. Only blocks drawn after room is free keep their
+    text, and a program must redraw an existing one.
+  - **Scope of fix, approach:** reworded `docs/kitty-protocols.md`, the changelog fragment,
+    `osc-66.toml`, `DESIGN_DECISIONS.md` (the Task 104 caps line and the exhausted-block-text
+    bullet) and `KITTY_PROTOCOL_REFERENCE.md` (two bullets).
+  - **Verification:** `lint-markdown`, `changelog check`, `vt check`.
+  - **Status:** fixed (2026-12-23).
+- **193.C8 — `build_reclaim_buffer` built about 3,100 scrollback rows, not 10,000.**
+  - **Surface:** PR #715 review (CodeRabbit, thread 5040844900), at
+    `freminal-buffer/benches/buffer_row_bench.rs`.
+  - **Impact:** `TChar::NewLine` passed to `insert_text` is stored as a cell and does not
+    advance a row. Counted: 3,124 scrollback rows (plain) and 3,205 (clusters), so the
+    5,000-row compression budget compressed all of `sweep_clusters`' scrollback and no compact
+    rows were swept. No timing had been recorded from it.
+  - **Scope of fix, approach:** each line now ends with `handle_cr()` and `handle_lf()`. Before
+    timing, the builder asserts 10,000–10,031 scrollback rows; for `sweep_plain`, at least
+    10,000 compressed; for `sweep_clusters`, exactly 5,000 compressed and at least 5,000
+    compact. `bench_cluster_text` and `cluster_clock_probe` go through `handle_incoming_data`,
+    where `\r\n` is a real CR/LF, so they were correct.
+  - **Verification:** `bench_cluster_reclaim --test` passes with the assertions.
+  - **Status:** fixed (2026-12-23). No timed run: CPU pressure was 12.7. `sweep_clusters/10000`
+    now sweeps about three times the rows. It is a new benchmark with no `main` counterpart,
+    and a quiet-machine run is with the orchestrator.
+- **193.C9 — `CompressedBlock::heap_bytes()` left out the cluster-id summary.**
+  - **Surface:** PR #715 review (CodeRabbit, thread 5040844906), at
+    `freminal-buffer/src/compressed_block.rs`.
+  - **Impact:** `Buffer::heap_bytes().blocks_bytes` under-reported blocks holding clusters, by
+    4 bytes per distinct id.
+  - **Scope of fix, approach:** add `len() * size_of::<ClusterId>()` for a present summary,
+    saturating. A boxed slice's length is its allocation.
+  - **Verification:** `heap_bytes_counts_the_cluster_summary` (two ids) and
+    `heap_bytes_of_an_ascii_block_is_only_the_compressed_payload`. No figure elsewhere pins an
+    absolute value.
+  - **Status:** fixed (2026-12-23).
 
 ---
 
@@ -4694,7 +5593,7 @@ forwards output unchanged.
 
 ---
 
-## Task 200 — SGR Decoration Completion (stub, v0.13.4)
+## Task 200 — SGR Decoration Completion (v0.13.4; activated 2026-12-22)
 
 **Goal.** Implement every SGR attribute in 50–65 and 73–75 that `docs/vt/sequences/sgr/` still
 lists as a stub: 53/55 overline; 51/52/54 framed, encircled, neither; 60–65 ideogram lines and
@@ -4738,6 +5637,448 @@ settled layout. Lane A's later tasks (142, 143, 193) do not change `Cell` and ar
    (frame, circle, ideogram lines, stress mark, super/subscript size).
 2. Decompose, cheapest first: superscript, subscript and overline, then framed, encircled and
    the ideogram attributes.
+
+### Task 200 — activation findings (2026-12-22, against `dc424be5`)
+
+Branch `task-200/sgr-decorations`, cut from Task 225's branch (on Task 144), worktree
+`freminal-200`.
+
+**What the sources say.**
+
+| Codes          | ECMA-48 8.3.117                         | Other documentation                                                       |
+| -------------- | --------------------------------------- | ------------------------------------------------------------------------- |
+| 51, 52, 54     | Framed, encircled, neither              | mintty uses 51/52 as an emoji-style selector, not a frame; no geometry    |
+| 53, 55         | Overlined, not overlined                | WezTerm `OverlineOn`/`OverlineOff`; tmux `Smol` "enable the overline"     |
+| 60–63          | Ideogram under/over lines or side lines | None found                                                                |
+| 64, 65         | Stress marking; cancels 60–64           | None found                                                                |
+| 73, 74, 75     | Not defined                             | mintty Tips; WezTerm `VerticalAlign{SuperScript,SubScript,BaseLine}`      |
+
+- mintty: "Combined SGR 73;74 results in small characters at normal position" (independent
+  flags). WezTerm documents one vertical-align state (last one wins).
+- kitty's text-sizing page gives superscripts as `n=1:d=2` (top) and subscripts as
+  `n=1:d=2:v=1` (bottom).
+- No source documents drawing geometry for frame, circle, ideogram lines or stress marks.
+
+**Storage (hard stop, measured in a scratch copy).** `FormatTag` is exactly 40 bytes with no
+padding: `start`/`end` 16, `url` 8, `StateColors` 13, then three 1-byte fields (`font_weight`,
+`font_decorations`, `blink`). The new attributes need at least 8 bits (overline 1, frame 2,
+ideogram 3 or 5, vertical align 2) and `FontDecorationFlags` has 2 free.
+
+| Layout                                                                     | `FormatTag` | `Cell` | `Row` |
+| -------------------------------------------------------------------------- | ----------- | ------ | ----- |
+| Today (`u8` flags)                                                         | 40          | 64     | 128   |
+| `FontDecorationFlags(u16)`, everything else unchanged                      | 48          | 72     | 128   |
+| `u16` flags with `BlinkState` folded in (no `blink` field)                 | 40          | 64     | 128   |
+| 3-byte packed word: weight + decorations + blink (no separate fields)      | 40          | 64     | 128   |
+
+`Row` holds `RowStorage`, not cells, so it never moves; `CompactRow` (88) is unaffected. The
+compact-row byte encoding (`compact_row.rs`, `encode_font_decorations`) has its own layout
+with bits 6–7 free and gains a byte whichever layout is chosen (in memory only).
+
+**Code facts.** The SGR enum already parses every code (`freminal-common/src/sgr.rs`);
+`apply_sgr` drops them in its no-op arm. `same_format` and the shaping-cache key compare the
+whole flag word, so new bits split runs and invalidate shapes with no further work.
+`build_sgr_response` (DECRQSS) iterates `FontDecorationFlags::iter()`; it does not report
+blink (200.C1). Decoration quads are a pure function in `renderer/decorations.rs`, gated in
+`vertex.rs` on underline or strikethrough. Fractional-scale drawing exists only for OSC 66
+blocks (`vertex/block_glyphs.rs`, `shaping/block_runs.rs`); `GlyphStyle` is bold and italic
+only. `bench_parse_sgr_heavy` sets only truecolour and the decorated instanced benches cover
+SGR 4 and 9 only. `fuzz/dict/ansi.dict` has 53 and 55 but not 51, 52, 54, 60–65 or 73–75.
+
+### Questions for the orchestrator (Task 200)
+
+- **Q200.1 Storage.** (a) Accept `Cell` 72 / `FormatTag` 48. (b) `u16` flags absorbing
+  `BlinkState`: 16 of 16 bits if ideogram attributes are one state, does not fit if they
+  compose (Q200.4). (c) One 3-byte packed attribute word replacing `font_weight`,
+  `font_decorations` and `blink`: 17–19 of 24 bits, 5–7 spare. Recommended: (c).
+- **Q200.2 73 then 74.** (a) One vertical-align state, last wins (WezTerm). (b) Independent
+  flags, both set draws small text at the normal position (mintty). Recommended: (a).
+- **Q200.3 Superscript/subscript geometry.** (a) Half size, top- or bottom-aligned in the cell,
+  as kitty's `n=1:d=2` and `n=1:d=2:v=1`. (b) About two-thirds size with a baseline shift.
+  Recommended: (a). Decorations stay on cell metrics. Ignored inside OSC 66 block cells, where
+  the block's own scale applies.
+- **Q200.4 Ideogram composition.** (a) One state, last of 60–64 wins, 65 clears. (b) Three
+  independent aspects: under (60/61), over (62/63), stress (64); 65 clears all. Recommended:
+  (b).
+- **Q200.5 Ideogram line geometry.** Horizontal writing only (no side lines). (a) Draw 60, 61,
+  62 and 63 exactly as single underline, double underline, overline and double overline.
+  (b) Distinct positions at the cell edges. Recommended: (a).
+- **Q200.6 Overline geometry.** (a) A font-stroke-thick line at the top of the cell box;
+  double overline mirrors double underline. (b) At the ascender line. Recommended: (a).
+- **Q200.7 Framed.** (a) A rectangle around each contiguous framed span: left and right edges
+  where the attribute starts and ends, decided from neighbouring cells, so it does not depend
+  on run splits. (b) A box around every cell. Recommended: (a).
+- **Q200.8 Encircled.** (a) An ellipse inscribed in each character's cell box (wide
+  characters get a wide ellipse). (b) A stadium round each contiguous span. Recommended: (a).
+- **Q200.9 Stress marking.** (a) A small dot centred above each character, inside the cell
+  top. (b) A dot below. (c) Leave unimplemented (`not-planned`). Recommended: (a).
+- **Q200.10 Colour.** SGR 58 colours SGR 4/21 only, as today. Overline, frame, circle,
+  ideogram lines and stress marks use the effective foreground. Recommended.
+- **Q200.11 Reporting.** DECRQSS reports 51/52/53/60–64/73/74, and `res/freminal.ti` declares
+  tmux's `Smol=\E[53m` with a matching XTGETTCAP arm. Recommended.
+
+### Rulings (Task 200, orchestrator, 2026-12-22)
+
+- **R200.1 Storage: Q200.1 (c).** One 3-byte packed word replaces `FormatTag`'s
+  `font_weight`, `font_decorations` and `blink`; `Cell` stays 64, `FormatTag` 40, `Row` 128,
+  asserted by tests (the existing pattern). Accessors must be plain bit operations: callgrind
+  on the compaction, compressed-block, flatten, snapshot and plain-instance benches before and
+  after; over +2 % Ir needs an explanation, over 5 % goes to the orchestrator. The storage
+  change is its own subtask with no behaviour change, before any new attribute. One more
+  compact-row byte per format run is accepted; measure it on the scrollback memory bench.
+- **R200.2 73/74: Q200.2 (b), mintty's semantics.** 73 and 74 are independent flags and 75
+  clears both. Both set draws half-size characters vertically centred in the cell (kitty's
+  `v=2`), freminal's reading of mintty's "small characters at normal position".
+- **R200.3: Q200.3 (a).** Half size, superscript top-aligned, subscript bottom-aligned. Other
+  decorations keep the cell's metrics. Inside OSC 66 block cells the block's scale wins and
+  73/74 are ignored.
+- **R200.4: Q200.4 (b).** Three independent parts: under (60/61), over (62/63), stress (64).
+  65 clears all three. Within a part the last code wins.
+- **R200.5: Q200.5 (a).** 60–63 draw as single underline, double underline, overline and
+  double overline. No side lines.
+- **R200.6: Q200.6 (a).** Overline is a font-stroke line at the top of the cell box; double
+  overline mirrors double underline.
+- **R200.7: Q200.7 (a).** One rectangle per run of framed cells, side edges decided from the
+  neighbouring cells, pinned by a test that splits the same row into runs differently.
+- **R200.8: Q200.8 (a).** An ellipse inside each character's cells; a wide character gets a
+  wide ellipse.
+- **R200.9: Q200.9 (a).** A small dot centred above each character, inside the cell top.
+- **R200.10.** SGR 58 colours only SGR 4/21 underlines; every new decoration uses the
+  effective foreground.
+- **R200.11.** DECRQSS reports 51/52/53/60–64/73/74 and blink (200.C1). `res/freminal.ti`
+  declares `Smol=\E[53m` with a matching XTGETTCAP arm, regenerated with
+  `cargo xtask terminfo`.
+- **Fuzzing.** The SGR dictionary and seeds cover every new code, and an oracle round-trips
+  every field of the packed word through set and clear with no bleed between fields.
+
+- **R200.12 Horizontal placement of a half-size glyph: left-aligned** in its cell(s), kitty's
+  text-sizing default `h=0`, so a superscript sits against the character before it (orchestrator,
+  2026-12-22, Q200.12 (a)).
+
+- **R200.13 Framing and stress inside a multi-row text-sizing block: drawn at the block's
+  size** (orchestrator, 2026-12-23, Q200.13 (b)). SGR 51 draws one rectangle around the block's
+  whole box (no line between its rows); SGR 52 one ellipse per character at the block's size;
+  SGR 64 one dot per character above the block's top row, at the block's scale. Underline,
+  overline, strikethrough and the ideogram lines keep the per-row drawing at the row's cell
+  metrics. (The per-row behaviour this replaces: 200.5 drew a `s=2` framed block with a top and
+  bottom line on each row and an encircled block with one ring per row.)
+
+- **R200.14 Encircled and stress over a ligature: per character** (orchestrator, 2026-12-23,
+  raised by the 200.10 spec review as Q200.14, ruled (a)). A ligature glyph spanning several
+  characters gets one ellipse (52) and one dot (64) per character, each over that character's
+  own cells; shaping is unchanged. Source check: mintty's manual and wiki (Tips, CtrlSeqs,
+  `mintty.1`) describe ligature support (`Ligatures`, `LigaturesSupport`) but say nothing about
+  marks drawn over a ligature, and mintty uses 51/52 as emoji-style selectors rather than drawing
+  them, so no source decides it.
+- **200.10 lead geometry fix:** the stress dot keeps a 1 px gap below a single overline too (it
+  was adjacent with no gap; a double overline already had the gap). Agreed by the orchestrator.
+
+### Subtasks (Task 200)
+
+Each subtask is one implementer pass, reviewed and gated before the next starts. Callgrind
+gates run against the previous subtask's commit.
+
+- **200.0 Benches first.** Add benches built only from byte streams through public API, so the
+  same source compiles on `main`: (1) `bench_parse_sgr_decorations` in
+  `freminal-terminal-emulator/benches/buffer_benches.rs`, a screen of text whose SGR runs mix
+  1, 2, 3, 4:1–4:5, 5, 9, 21, 51–55, 60–65, 73–75 through `handle_incoming_data`; (2) a
+  render-loop bench in `freminal/benches/render_loop_bench.rs` that feeds the same kind of
+  stream through the emulator, then builds the snapshot, shapes, and builds background,
+  decoration and foreground instances (IDs for a decorated screen and a superscript/subscript
+  screen). Bench-table rows in `freminal-bench-table` are proposed as a cleanup entry (no skill
+  edits).
+  **Done (2026-12-22, `11314afe`).** `bench_parse_sgr_decorations` and
+  `render_sgr_decorations/{decorated_80x24,super_subscript_80x24}`; the diff applied to a
+  `git archive` of `main` compiles both bench binaries.
+- **200.1 Packed attribute storage (no behaviour change).** New `TextAttributes` (3 bytes,
+  `[u8; 3]`, align 1) in `freminal-common/src/buffer_states/` replaces `FormatTag`'s three
+  fields. Bits 0–15 hold `FontDecorationFlags`, now `u16` (layout otherwise unchanged); bit 16
+  the weight; bits 17–18 the blink state; 19–23 spare. Accessors: `font_weight`/
+  `set_font_weight`, `blink`/`set_blink`, `decorations`/`set_decorations` and
+  `modify_decorations`. Every user migrates, including the compact-row encoding (decorations
+  become two bytes). Size tests: `FormatTag` 40, `Cell` 64, `Row` 128.
+  **Done (2026-12-22, `7a2fbeda`).** `TextAttributes` with hand-written `PartialEq` (16-bit word, then the
+  weight/blink byte) and `Hash`, and `#[inline]` accessors. Callgrind, one criterion `--test` pass,
+  summed `bench_function` Ir, base `11314afe`: `bench_build_snapshot` -0.36 %,
+  `bench_flood_pipeline` +0.04 %, `bench_parse_sgr_heavy` +0.58 %, `bench_parse_sgr_decorations`
+  +0.35 %, `bench_compressed_block_round_trip` +0.32 %, `bench_idle_compaction_tick` -0.25 %,
+  `bench_idle_compression_tick` +0.01 %, `bench_scrollback_flatten` -3.22 %,
+  `bench_visible_flatten` -2.13 %, `instanced_bg` -1.27 %, `instanced_bg_decorated` +1.18 %
+  (`ResolvedColors::rgb` outlined by LLVM, 19.5 Ir per call, no `TextAttributes` code on that
+  path), `instanced_fg` +0.21 %, `render_sgr_decorations` -0.76 %. The first pass had
+  `FormatTag::default` out of line (+4.04 % on the snapshot bench) and the derived `[u8; 3]`
+  compare in `CompactRow::from_row` (+4.1 %); both fixed. `scrollback_memory_realworld` output
+  is byte-identical: the extra decoration byte exists only in serialised (LZ4) blocks, which
+  that bench does not reach.
+- **200.2 Attribute model and SGR handling.** Named enums `Overline`, `Framing { None, Framed,
+  Encircled }`, `IdeogramUnderline { None, Single, Double }`, `IdeogramOverline { None,
+  Single, Double }`, `IdeogramStress`, `Superscript`, `Subscript` in `fonts.rs`, packed into
+  the spare `FontDecorationFlags` bits with getters and setters. `apply_sgr` handles 51–55,
+  60–65 and 73–75 per R200.2 and R200.4; SGR 0 clears them; DECSC/DECRC and every
+  saved-format path carry them; DECRQSS reports them and blink (200.C1); the compact-row
+  encoding round-trips them. No rendering.
+  **Done (2026-12-22, `ec5824d9`).** Bits 6–15 of `FontDecorationFlags`: overline, framing (2), ideogram
+  under (2), ideogram over (2), stress, superscript, subscript; the compact word uses its own
+  bits (low byte 6–7, high byte 0–7). DECRQSS order: `0;1;2;3;4;5|6;9;7;51|52;53;60|61;62|63;64;73;74`
+  then colours (2 and 3 swapped from the iterator order). DECSC/DECRC, 1048, 1049, DECSTR and
+  RIS tested. Callgrind against 200.1: every row within ±0.6 % except `instanced_bg_decorated`
+  +2.98 %, all in `_int_malloc` and `memcpy` (no GUI code changed; per-function diff shows the
+  decoration path flat).
+  **Cause of the `instanced_bg_decorated` row (orchestrator query).** The bench created its
+  instance and decoration vectors inside `bench_function`, so the one iteration of a `--test`
+  pass grew them from empty. The reserve call counts are identical in both builds
+  (`push_dotted_underline` 11, `push_dashed_underline` 4, `push_curly_underline` 31); only the
+  cost of each `do_reserve_and_handle` differs with the glibc heap state (+295,289, +147,473 and
+  -147,325 Ir: the whole +295,618). Production builds into the renderer's persistent
+  `bg_instances`/`deco_verts`, which keep their capacity between frames. Both
+  `instanced_bg` groups now grow the buffers in one untimed build before timing; with that
+  change the timed `Bencher::iter` region is 5,439,290 Ir on both 200.1 and 200.2. Callgrind
+  gates from here on sum only the timed `Bencher::iter*` frames.
+- **200.3 Overline and ideogram lines.** In `renderer/decorations.rs`: overline and double
+  overline at the top of the cell box (R200.6), ideogram lines per R200.5, all in the
+  effective foreground (R200.10); the decoration gate in `vertex.rs` covers them. Pixel-level
+  geometry tests in the style of `every_style_stays_inside_the_cell_box`.
+  **Done (2026-12-22, `fa910f4b`).** `has_line_decorations` (gate) and `has_overline_or_ideogram_lines`
+  (one mask test before the new helper). Draw order: ideogram underline, overline, SGR 4
+  underline, strikethrough; 53 with 62 draws one overline. Damage: no new trigger (lines stay in
+  the cell box; the format compare already changes the row epoch). The gl-pixel harness has no
+  decoration test to extend. Callgrind timed region against 200.2 (same bench source):
+  `instanced_bg_decorated` +0.08 % (a first cut without the mask was +4.34 %), `instanced_fg`
+  +0.57 %, `render_sgr_decorations` +0.25 %.
+- **200.4 Superscript and subscript.** Half-size glyphs, top, bottom or centre aligned (R200.2,
+  R200.3), reusing Task 104's fractional-scale drawing; not applied in block cells. The glyph
+  key carries the size so the atlas does not mix sizes.
+  **Done (2026-12-22, `f9d7d340`).** `has_vertical_scaling` (one mask test per run in the ordinary loop)
+  routes the run to a cold `emit_scaled_run` in `vertex/block_glyphs.rs`, which places each
+  glyph as a one-row block of `n=1:d=2` text in its own cells (Top/Bottom/Centre, `h=0`) through
+  `BlockFrame`, so ordinary, fallback, colour and procedural glyphs share the block geometry and
+  `GlyphKey.size_px` carries the half size. Lives with the block code rather than a new module
+  because a new module would widen `glyph_quad` and `push_clipped`. Damage: no new trigger.
+  Callgrind timed region against 200.3: `instanced_fg` -0.16 %, `instanced_bg_decorated`
+  +0.00 %, `render_sgr_decorations` +46.47 % (the new half-size glyphs: `emit_scaled_run` and
+  rasterisation). No pixel test: 200.C2.
+- **200.5 Framed and encircled.** Per R200.7 and R200.8, with the run-split test.
+  **Done (2026-12-23, `c3258fac`).** `has_line_decorations` now includes the framing field (still one mask
+  test); `has_framing` routes to an out-of-line `push_run_framing`, which finds the run's
+  neighbours in the row's runs (skipping runs that own no columns) and opens a side only where
+  the neighbouring cell is not `Framed`. Encircled: one ring per glyph across its cells, built
+  from per-pixel-row spans merged into quads, mirrored in whole pixels. Damage: no new trigger
+  (a neighbour's framing change is on the same row, whose epoch the format change already
+  moves). Callgrind timed region against 200.4: `instanced_bg_decorated` +0.80 %,
+  `instanced_bg/` +1.41 % (+72 Ir on a 5,114 Ir region; the extra `line` argument at the call
+  site, no decoration code runs there; a per-row flag cost more), `instanced_fg` -0.04 %,
+  `render_sgr_decorations` +0.54 % (`push_ellipse`). Text-sizing blocks: R200.13, 200.C3.
+- **200.6 Stress marking.** Per R200.9.
+  **Done (2026-12-23, `58ca7413`).** One dot per character (centred across a wide character), diameter
+  `max(2 * stroke, 2)` clamped to a quarter of the box and the character width, a square under
+  3 px and otherwise a filled disc from the ellipse span builder; top one stroke below the box
+  top, or one pixel below a double overline's second line (shared `double_line_tops` with the
+  double underline). Admitted by the single `has_line_decorations` mask; `has_stress_marking`
+  routes to an out-of-line helper. Damage: no new trigger. Callgrind against 200.5:
+  `instanced_bg*` +0.00 %, `instanced_fg` +0.04 %, `render_sgr_decorations` +0.01 % (its corpus
+  has SGR 64).
+- **200.7 Terminfo.** `Smol` in `res/freminal.ti`, the XTGETTCAP arm, `cargo xtask terminfo`.
+  **Done (2026-12-23, `0e3f48c4`).** `Smol=\E[53m` in the user-defined section with a header note, the
+  `lookup_termcap` arm and `xtgettcap_known_capability_smol`; the table-of-truth test covers it
+  with no exception entry; tree and tar regenerated (`infocmp -x` shows `Smol=\E[53m`). The
+  `docs/vt` XTGETTCAP and SGR 53/55 entries are updated in 200.9.
+- **200.8 Fuzzing.** Dictionary tokens and seeds; the packed-word oracle.
+  **Done (2026-12-23, `91a0a135`).** New direct target `sgr_attributes` (neither byte-stream target can
+  assert per-field state after each code): each input byte is one step (a code from a 52-entry
+  table of the new codes, a neighbour of each that nothing reads, 0, or a `4:n` style) through
+  the real `handle_sgr`; after every step an independent per-field model
+  (`test_support::sgr_model`, behind `test-utils`) is compared field by field and as a whole
+  packed word; cells written while attributes change must survive eviction, idle
+  compaction/compression and the `CompactRow` byte encoding; every 8 steps a DECRQSS report is
+  replayed into a fresh handler and must reproduce attributes and colours (nothing the model
+  tracks is excluded; named underline colours are not stepped). The same model drives
+  `tests/sgr_packed_word.rs` under `cargo xtask test`. Mutation checks (54 also clearing the
+  overline; DECRQSS reporting 73 for 74) are caught. Dictionary tokens for 51/52/54/60-65/73-75
+  and three combined forms; 5 seeds for the target and 2 for `terminal_state` (scroll into
+  history; DECSC/DECRC and DECRQSS). Nightly: `sgr_attributes 1`, taken from `terminal_state`
+  (34 -> 33). About 970 exec/s with the report check; no findings in 120 s + 60 s.
+- **200.9 Documentation.** `docs/vt/sequences/sgr/` entries 51–55, 60–65, 73–75 to `done`,
+  concept page if the geometry needs one, `DESIGN_DECISIONS.md` entry, changelog fragment.
+  **Done (2026-12-23, `d821005c`).** Fourteen entries `done`; concept page
+  `docs/vt/concepts/sgr-decorations.md` (the geometry spans fourteen entries); DECRQSS and
+  XTGETTCAP entries updated; new source `wezterm-escape-sequences` (verified: documents 53, 55,
+  73-75 under `#graphic-rendition-sgr`); kitty's fractional-scaling section verified for 73/74;
+  `DESIGN_DECISIONS.md` "SGR Decoration Completion (Task 200)"; fragment
+  `changelog.d/sgr-decorations.toml`. No page under `docs/` lists SGR attributes. Also re-padded
+  the `fuzz/README.md` target table, whose 200.8 row broke MD060 under `lint-markdown` (the hook
+  disables MD060).
+- **200.10 Reviews.** Spec-conformance review and adversarial review; findings fixed or
+  numbered here.
+  **Review round 1 (2026-12-23, `737b0e3d`).** Spec review: nothing blocking; ligature question raised as
+  Q200.14 (ruled R200.14, done below). Adversarial review: one blocking finding. Fixed in
+  this commit:
+  - Superscript/subscript dropped combining marks (a zero-advance glyph took the next cell as its
+    box and was clipped away); marks now share their base's cells, tested with an injected mark
+    and with `x\u{301}y` through the shaper.
+  - Framing found its run's neighbours with a search per framed run (quadratic in a row of
+    alternating framed runs); a per-row pass now passes the index. Every other shape moved
+    `push_curly_underline` codegen by about +8 % on `instanced_bg_decorated`.
+  - The stress dot keeps a 1 px gap under a single overline too; it never passes a character box
+    narrower than its parity-fixed width.
+  - Docs: `sgr-51`/`sgr-52` block wording, `sgr-64` variant name and overline wording, mintty
+    anchors (`user-content-` form), and `file.rs:NNN` line references in the internal notes of
+    entries for files this branch changed replaced by item names (they go stale with every
+    edit).
+  - Kept: `FontDecorationFlags::iter` (its caller is the `Debug` impl).
+  Callgrind against the committed decorations state: `instanced_bg/` +1.31 % (+68 Ir on a
+  5,254 Ir region, the per-row framing test; no decoration code runs there),
+  `instanced_bg_decorated` -0.07 %, `instanced_fg` -0.00 %, `render_sgr_decorations` +0.01 %.
+  **R200.14 (2026-12-23, `96c2a445`).** `ShapedGlyph::characters: GlyphCharacters` (`One`, or
+  `Ligature(LigatureWidths)`, a `NonZeroU8` with a marker bit and one wide bit per character for
+  the first seven), set in `placement.rs` wherever `cell_width` is computed; `ShapedGlyph` stays
+  40 bytes and `GlyphCharacters` is 1. Encircled, stress and `BlockDecorationGeometry`
+  iterate `character_widths()`. The test font merges no ligature, so the render tests build the
+  ligature glyph by hand; `placement.rs` tests record `->`, `a中b` and a mark inside a ligature
+  through the real path, and tell a two-character ligature from a wide character with a mark.
+  Callgrind against the round-1 state: `shaping_ligatures` +0.08 %, `shaping_crossframe` +0.61 %,
+  `shaping_full_redraw` +0.17 %, `shape_placeholder_line` -0.79 %, `instanced_fg` -0.22 %,
+  `render_sgr_decorations` +0.07 %, `instanced_bg*` and `bench_build_snapshot` +0.00 %.
+  **Done (2026-12-23).** Final whole-branch review: nothing blocking; three should-fix and seven
+  nits, all fixed in the closing commit. The block path's stress dot now clears the top row's
+  overline through `overline_clearance`, shared with ordinary runs; the dot stays round when its
+  height is limited; the `compact_row.rs` comment; a test-local enum for a test helper's flag; a
+  selection and an extra-cursor colour test for superscript; commit hashes in the Done notes,
+  cleanup entries in order, 200.C5's home stated, the ligature sentence in `sgr-52`/`sgr-64`, and
+  the DESIGN_DECISIONS cursor and dot-size wording. Callgrind against the R200.14 state:
+  `instanced_fg` +0.12 %, `render_sgr_decorations` -0.06 %, `instanced_bg*` +0.00 %.
+
+### Cleanup entries (Task 200)
+
+- **200.C1 DECRQSS omits blink.** `build_sgr_response`
+  (`freminal-terminal-emulator/src/terminal_handler/sgr.rs`) never reports SGR 5/6. Found in
+  the activation survey. Fix: report 5 or 6 from the tag's blink state, with a test. Fixed in
+  200.2.
+- **200.C2 No pixel test for the new decorations.** Found in 200.4: the headless harness
+  (`freminal/src/gui/renderer/headless.rs`, `SyntheticFrame`) cannot put decoration attributes
+  on a cell, so superscript/subscript placement and the 200.3/200.5/200.6 decorations are pinned
+  only by instance-geometry tests. Impact: a GL-side regression (shader, clip) would not be
+  caught. Fix: let `SyntheticFrame` carry `FontDecorationFlags` per cell and add gl-pixel tests
+  that superscript ink lies in the top half of its cell, subscript ink in the bottom half, and
+  overline, frame and stress ink where R200.6-R200.9 put it. Verify in `.#gl-pixel`. Scheduled:
+  this task, after 200.6 and before 200.10.
+  **Fixed (2026-12-23, `98869c6d`).** `SyntheticFrame::with_decorated_run` (the faint helper
+  generalised to `decorate_range`; existing frames unchanged, full pixel suite passes) and seven
+  `decoration_pixel_tests` in `pixel_harness.rs`: superscript, subscript, both, overline, framed
+  run (sides only at its ends), encircled cell and stress dot, bounded as fractions of the cell.
+  76 pixel tests pass three runs in a row. The tests use 99 % opacity: 200.C4.
+- **200.C3 Framing and stress inside text-sizing blocks per R200.13.** Found reviewing 200.5:
+  51/52 (and 64 from 200.6) draw per row inside multi-row blocks. Fix: implement R200.13 for 51,
+  52 and 64 only, with tests: a 2-row framed block has no line through its middle, a 2-row
+  encircled block draws a single ellipse per character, a stressed block has one dot per
+  character above its top row; `n:d` blocks too. Scheduled: this task, after 200.6, before
+  200.10.
+  **Fixed (2026-12-23, `58ca7413`), with 200.6.** `BlockLayout` (shared by `BlockFrame::new`
+  and a new `BlockDecorationGeometry`, so `BlockFrame::new` keeps its two callers and stays inlined into
+  the superscript/subscript path) gives the block box and each character's box; framed blocks
+  draw one rectangle clipped per row, encircled blocks one ellipse per character clipped per
+  row, stressed blocks one dot per character at the block's scale on the top row. Every run of
+  a block draws its characters' rings and dots (a block split across faces is still marked
+  whole); only frames and lines keep the owns-no-columns rule. One-row blocks on DECDWL and
+  DECDHL rows follow the row's scale and clip like their glyphs. Damage: placing a block marks
+  all its rows dirty, so they re-epoch together. Callgrind against 200.6:
+  `instanced_bg_decorated` +0.37 % (block routing and the double-overline check in
+  `push_run_decorations`), others within +0.01 %.
+- **200.C4 The pixel harness draws opaque frames with blending off.** Found in 200.C2:
+  `set_blend_for` (`freminal/src/gui/renderer/pixel_harness.rs`) disables blending at 100 %
+  opacity, deliberately, because the committed opaque baselines were captured with overwrite;
+  production always draws with blending on (egui enables it before every pane callback). A glyph
+  quad then overwrites decorations under its bounding box in the harness only, so the decoration
+  pixel tests run at 99 %. Impact: test-only; the default 100 % path is pixel-tested without
+  blending, unlike production. Fix: enable blending for every harness frame and re-derive the
+  affected expectations, then drop the 99 % workaround. Verify with the full gl-pixel suite.
+  Scheduled: `FUTURE_PLANS.md` B.46 (the same defect, from 225.C2), which now names the
+  workaround to remove (orchestrator, 2026-12-23).
+- **200.C5 `freminal-bench-table` does not list the benches this task added.** Found in 200.0:
+  `bench_parse_sgr_decorations` and `render_sgr_decorations` are not in the skill's catalog, so
+  a later change to SGR parsing or decoration drawing would not be pointed at them. Fix (skill
+  text, which a task lead may not edit), two rows:
+  - `buffer_benches.rs` table: "ANSI parser + handler — SGR decorations (51–55, 60–65, 73–75
+    set and cleared across a screen)" | `bench_parse_sgr_decorations`.
+  - `render_loop_bench.rs` table: "Snapshot to render instances for decorated text (frame,
+    circle, overline, ideogram lines, stress) and superscript/subscript text, 80x24" |
+    `render_sgr_decorations` (IDs `decorated_80x24`, `super_subscript_80x24`) |
+    `bench_render_sgr_decorations`. And a note under the `instanced_bg` rows: both
+    `instanced_bg` groups warm their instance buffers in one untimed build, so a one-iteration
+    `--test` callgrind pass measures the steady state.
+  Verify: the skill names each bench and its IDs exist (`cargo bench --no-run`). Scheduled:
+  handed over to the maintainer, who applies the skill text with this task's pull request
+  (orchestrator ruling, 2026-12-23); the skill lives in this repository's `.opencode/skills/`.
+- **200.C6 Merging `main` (Tasks 143, 220): DECALN and DECCARA against the new attributes.**
+  Found merging `origin/main` (`41c7f321`) for the pull request. Task 220's DECALN
+  `reset_rendition_attributes` cleared the weight, decorations and blink field by field; Task
+  143's DECCARA SGR 0 resets the whole tag but nothing tested the new attributes. Impact: none
+  once compiled against `TextAttributes`, but DECALN would have kept 53-55/60-65/73-75 if
+  converted field by field. Ruling basis: xterm `resetRendition` clears every SGR attribute it
+  stores and stores none of these, so clearing them is the extension; R143.4 makes DECCARA take
+  every `CSI m` SGR with the same meaning, so 51-55, 60-65 and 73-75 change cells and DECCARA's
+  SGR 0 clears them (DECRARA is not implemented). Fix: DECALN resets the whole `TextAttributes`
+  word and keeps colours and hyperlink; `esc-decaln.toml` lists the new attributes. Verify:
+  `decaln_resets::overline_framing_ideogram_and_script_attributes_are_cleared_too`,
+  `deccara::overline_framing_stress_and_superscript_change_and_sgr_zero_clears_them`, and the
+  new SGRs in `deccara_sgr_matches_apply_sgr_for_everything_but_reset`. Fixed in the merge
+  commit `96ce95b9` (2026-12-23).
+- **200.C7 Block stress dots described as "above the block's top row".** Found by PR #718
+  review. `push_block_row_marks` puts the dot inside the top of the block (block top plus the
+  stroke, clamped inside the block box, below any overline of the top row), so "above the top
+  row" in `sgr-64.toml`, the concept page and `DESIGN_DECISIONS.md` described a position outside
+  the block. R200.13's wording above is the ruling as recorded and means the same placement.
+  Fix: "inside the top of the block, on its top row" in all three; the changelog fragment and
+  `KITTY_PROTOCOL_REFERENCE.md` do not state it. Verify: `vt check`, `lint-markdown`. Fixed
+  (2026-12-23) in the PR #718 review commit.
+- **200.C8 The decoration benches time their fixture teardown.** Found by PR #718 review.
+  `bench_parse_sgr_decorations` (`buffer_benches.rs`) and `render_sgr_decorations`
+  (`render_loop_bench.rs`), both added in 200.0, consumed their `iter_batched` inputs, so the
+  drop of the populated `TerminalState`, and of the shaping cache, atlas, shaped lines and
+  instance buffers, was inside the timed routine. Fix: each routine returns what it built, so
+  Criterion drops it after timing; IDs unchanged. Verify: `cargo bench --no-run`, clippy. Fixed
+  (2026-12-23) in the PR #718 review commit.
+- **200.C9 Superscript and subscript in right-to-left runs.** Found by PR #718 review.
+  `emit_scaled_run` gave each glyph a column by adding widths from the run's start, but a run
+  shaped right to left (`guess_segment_properties`) lists its glyphs in visual order, each at the
+  `x_px` of its own source cell; so a superscript Hebrew run had each half-size glyph's pen,
+  clip and colour lookup on the wrong cell. The per-character ring (52) and dot (64) of ordinary
+  runs had the same walk, wrong with mixed widths. Fix: `renderer/vertex/glyph_cells.rs`
+  (`column_order`, `glyph_cells`, `GlyphCells::characters`, `for_each_character`): the order is
+  read from the first and last leading glyphs' `x_px`; a right-to-left run walks its cells from
+  the first glyph's right edge and gives the last glyph what is left (placement measures that
+  glyph to the end of the text); a zero-advance glyph keeps its base's cells; a right-to-left
+  ligature's characters are walked from its right edge. `emit_scaled_run` and the ring and dot
+  loops use it (`for_each_character` is out of line: inlined, it moved `push_curly_underline` and
+  cost `instanced_bg_decorated` +7.86 %). Tests: real shaped Hebrew (columns 3, 2, 1, 0, with a
+  mark), hand-reversed runs for 73/74/both, a selected cell recolouring exactly its glyph, a
+  mark taking its base's cell, ring and dot over mixed widths reversed; every right-to-left test
+  fails with the order forced to left to right. Callgrind against the merged tree: `instanced_fg`
+  -0.36 %, `render_sgr_decorations` -0.09 %, `shaping_full_redraw` -0.01 %, `instanced_bg*`
+  +0.00 %. Fixed (2026-12-23) in the PR #718 review commit.
+- **200.C10 The `sgr_attributes` cell oracle accepted missing cells.** Found by PR #718 review.
+  `check_written` compared the found cells with the newest `found.len()` written ones, so an
+  empty or short result passed whenever nothing was wrong in what remained. The buffer's
+  scrollback limit (10 000) is never reached by the target's 600 steps, so no cell may be
+  missing. Fix: step `k` writes on row number `k`, so the rows dropped at the limit are
+  `row_base()`; `check_written` takes that count and requires exactly the rest, in order. Tests:
+  a missing visible cell, no cells after a write, and fewer cells than the dropped rows allow are
+  reported; dropped rows are excused. Verify: `fuzz-replay` (seeds still pass), a 120 s run.
+  Fixed (2026-12-23) in the PR #718 review commit.
+- **200.C11 The `sgr_attributes` target never compressed.** Found by PR #718 review.
+  Compression ran only when compaction returned 0, when there is nothing compact to compress.
+  Fix: compaction then compression, as the idle tick does. The cells are then read through
+  `scrollback_as_tchars_and_tags`, the decompress-on-read path, because rows moved into a
+  compressed block (`Row::is_evicted`) hold only a placeholder; the old filter that skipped them
+  would have hidden them. Test: a 600-step run compacts and compresses (`run_counting`). Verify:
+  `fuzz-replay`, a 120 s run. Fixed (2026-12-23) in the PR #718 review commit.
+- **200.C12 Right-to-left runs in the ordinary paths.** Found fixing 200.C9. The ordinary
+  foreground loop's colour lookup adds widths from the run's start (predates this task),
+  placement gives the last glyph in output order the rest of the run's text as its width, and
+  `BlockDecorationGeometry::character_spans` walks a right-to-left ligature's characters left to
+  right. Impact: wrong selection or extra-cursor colour on Hebrew or Arabic text; mirrored marks
+  on a right-to-left ligature inside a text-sizing block. Out of this task's scope (the first two
+  predate it, and the third needs a right-to-left ligature in a block). Scheduled:
+  `FUTURE_PLANS.md` B.73, which has the approach and the verification.
 
 ---
 
@@ -9824,7 +11165,7 @@ logs and the replay of new findings.
 
 - Whether the replay step runs in the nightly job, or as a job triggered by its findings.
 
-**Moved (241.C8, 2026-12-23).** The seeded random source for the clipboard fuzz harness is `FUTURE_PLANS.md` B.69.
+**Moved (241.C8, 2026-12-23).** The seeded random source for the clipboard fuzz harness is `FUTURE_PLANS.md` B.69, promoted to Task 247 the same day.
 
 **Verification.** A deliberately crashing test target, run with the nightly's flags in CI or
 locally, produces an issue body containing the panic message and a backtrace. A finding whose
@@ -10670,7 +12011,7 @@ after verification, no commit.
 
 ---
 
-## Task 220 — Line-Size Controls With Left/Right Margins (stub, v0.13.4)
+## Task 220 — Line-Size Controls With Left/Right Margins (v0.13.4; activated 2026-12-22)
 
 **Goal.** `ESC#3`, `ESC#4`, `ESC#5` and `ESC#6` do nothing while left/right margin mode
 (DECLRMM, `?69`) is set, as in xterm. Added on 2026-12-22 by maintainer ruling R194.9, from
@@ -10691,10 +12032,439 @@ line-width op under `?69`) that make a line double under DECLRMM.
 **Open at activation.** Whether any golden or seed changes meaning, and whether the
 `multicell_ops` oracle needs a rule for it.
 
+**Not in scope:** `FUTURE_PLANS.md` B.45 (command blocks and placements fuzzed through
+splices). It was absorbed into Task 193 as 193.7 (R193.4, 2026-12-22).
+
 **Verification.** A test per control under DECLRMM, each failing first; the existing
 double-size tests that set the size before DECLRMM unchanged.
 
-Decomposed at activation.
+### Task 220 — activation findings (2026-12-22, against `13852bda`)
+
+Sources read: the VT510 manual pages for DECLRMM, DECDWL, DECDHL, DECSWL, DECALN and DECCOLM
+(vt100.net); xterm patch 415 (2026-12-22): `doublechr.c` (`repaint_line`, `xterm_DECDHL`,
+`xterm_DECSWL`, `xterm_DECDWL`, `xterm_ResetDouble`), `charproc.c` (`CASE_DECALN`,
+`set_left_right_margin_mode`, `set_column_mode`, `resetMargins`, `resetRendition`, the
+`srm_DECLRMM` arms of `dpmodes`, `savemodes` and `restoremodes`); `ctlseqs.txt`, which says
+nothing about line size under DECLRMM.
+
+- **The stub's premise is half right.** `repaint_line` does nothing under DECLRMM, for all four
+  controls. But the VT510 DECLRMM page is explicit about more: "When DECLRMM is set, ... All
+  line attributes currently in page memory for the session are set to single width, single
+  height. The terminal ignores any sequences to change the line attributes to double width or
+  double height (DECDWL or DECDHL)." xterm does both: `set_left_right_margin_mode` (on every
+  `CSI ? 69 h`) and `restoremodes` (XTRESTORE restoring it set) call `xterm_ResetDouble`. So a
+  line made double before DECLRMM is set does **not** stay double. The stub said to keep it
+  reachable unless xterm says otherwise; xterm and the manual both say otherwise.
+- **Still reachable: the parked screen.** `xterm_ResetDouble` walks the current screen only, so
+  a double line on the other screen (parked by `?47`, kept by freminal's parked-screen model)
+  comes back under DECLRMM. The double-width-with-margins path ported from `dotext` (213.C6,
+  194.5) and the margin guard of 194.12 stay live through it.
+- **DECSWL under DECLRMM.** The manual names only DECDWL and DECDHL; `repaint_line` ignores
+  DECSWL too. Observable only on a line that is double under DECLRMM (the parked screen).
+- **xterm's reset skips the bottom row.** `xterm_ResetDouble` loops `row < screen->max_row`,
+  and `max_row` is the last row's index, so the bottom row keeps its size. The manual says
+  "all line attributes".
+- **DECALN** calls `xterm_ResetDouble` (citing DEC STD 070 pp D-19 to D-20), `resetMargins`
+  (top/bottom **and** left/right), clears origin mode and the wrap flag, and `resetRendition`
+  (clears bold, blink, underline, inverse, faint, italic, strikeout, double underline, invisible
+  and the direct-colour flags). The VT510 page: "DECALN sets the margins to the extremes of the
+  page, and moves the cursor to the home position." freminal's `screen_alignment_test` resets
+  top/bottom only, keeps line sizes (`Row::clear` leaves `line_width`), keeps DECOM and the SGR
+  state (220.C1).
+- **DECCOLM** (`set_column_mode`) calls `xterm_ResetDouble` and `resetMargins`. freminal's
+  `Buffer::set_column_mode` resets top/bottom and DECOM but keeps line sizes and left/right
+  margins (220.C2).
+- **Where the rule goes.** `Buffer::set_cursor_line_width` and `Buffer::set_declrmm` are called
+  by about 150 buffer-level tests and by the `multicell_ops` driver, many of which build a double
+  line with margins set. Every such state is reachable from the byte stream through the parked
+  screen, so the primitives stay as they are and the handler applies the controls' rules
+  (R220.4). This keeps every existing buffer-level double-size test unchanged.
+- **Tests, goldens and seeds that change meaning.** No vttest golden combines `?69` with a
+  line-size control or DECALN. Terminal-level tests: `pending_wrap_xterm.rs`
+  `text_right_of_the_margins_on_a_double_width_line_keeps_running_to_the_edge` makes the line
+  double after `?69h` (now ignored; rewritten through the parked screen) and
+  `with_margins_a_double_width_line_does_not_move_the_cursor` (its comment says the line still
+  changes size). Seeds (`terminal_state`): `decdwl_bottom_row_with_margins` (all its `ESC # 3/4/6`
+  come after `?69h`) and `pending_wrap_at_declrmm_right_margin` (`ESC # 8`, `ESC # 6`, `ESC # 5`
+  while `?69` is set). No seed or regression of any other target is affected.
+- **`multicell_ops` needs no oracle rule.** Its `LineWidth` op drives the raw primitive, and a
+  double line under DECLRMM is reachable from the byte stream (above), so no state it builds is
+  one the terminal cannot reach; its invariants hold for every line width. Its
+  `LeftRightMarginMode(Enabled)` op does call the reset, as the handler does (R220.5), so the
+  reset runs under the buffer oracle. Op decoding is unchanged, so `decoded_corpus.golden` is
+  unchanged.
+- **Performance.** The line-size arms gain one mode compare; `?69h`, DECALN and DECCOLM gain a
+  walk over the screen rows. `Buffer::set_cursor_line_width` and the print path are unchanged.
+  No benchmark covers mode sets; the 213 callgrind driver's `decdwl` mode covers the line-size
+  path.
+
+### Rulings (Task 220; orchestrator's delegation, spec rule: the DEC manual, then xterm's code)
+
+- **R220.1 — the four line-size controls do nothing while DECLRMM is set.** DECDWL and DECDHL:
+  the VT510 DECLRMM page. DECSWL: `repaint_line` (the manual is silent; xterm breaks the tie).
+- **R220.2 — setting DECLRMM makes every row of the active screen single width, single
+  height.** Every `CSI ? 69 h`, set or already set, and an XTRESTORE that restores it set. All
+  screen rows, including the bottom one: the manual says "all", and xterm's `row < max_row`
+  loop is a code slip against it (the manual wins; recorded). Scrollback rows keep their size
+  (not page memory; xterm walks screen rows only). The parked screen keeps its rows (xterm resets
+  the current screen only; the VT510 has no alternate screen). The cursor and its wrap state are
+  untouched (`xterm_ResetDouble` touches neither `cur_col` nor `do_wrap`). Resetting DECLRMM
+  changes no row.
+  - **Sources.** The VT510 manual, `DECLRMM.html`: "When DECLRMM is set, DECSLRM can set the
+    left and right margins. All line attributes currently in page memory for the session are
+    set to single width, single height. The terminal ignores any sequences to change the line
+    attributes to double width or double height (DECDWL or DECDHL)." xterm patch 415:
+    `set_left_right_margin_mode` (`charproc.c`, comment "DEC 070, pp 5-29 to 5-30"), called
+    from the `srm_DECLRMM` arm of `dpmodes` on every DECSET/DECRST of `?69`, calls
+    `xterm_ResetDouble` (`doublechr.c`) when the mode ends up set; the `srm_DECLRMM` arm of
+    `restoremodes` (`charproc.c`, XTRESTORE) does the same. `ctlseqs.txt` says nothing about
+    line attributes under DECLRMM.
+  - **Which rows.** Only the active screen's on-screen rows. `xterm_ResetDouble` walks
+    `ROW2INX(screen, row)` for the screen rows of the current screen; it never touches
+    scrollback or the other (alternate or primary) screen. `ROW2INX` is offset by `topline`,
+    so with the view scrolled back xterm resets the rows in view, which can be scrollback rows;
+    freminal resets the live window (`visible_window_start(0)`) whatever the view, the rows the
+    manual's "page memory" names. freminal includes the bottom row.
+  - **What it does to the ported double-width-with-margins path** (213.C6, 194.5: the halved
+    right margin and the run to the halved last column from `dotext`). It stays reachable,
+    so it is neither dead code nor dead tests. 194.12's margin condition in
+    `set_cursor_line_width` is different: it is no longer reachable from the byte stream
+    (220.C3). One way in is a double line on the parked screen (`?47`, `?1047` or `?1049`):
+    `?47h`, `ESC # 6`, `?47l`, `?69h` (which resets only the primary screen), `?47h`. The other
+    is a double row in the scrollback pulled back onto the screen by a resize that adds rows
+    and keeps the width. xterm reaches the path the same ways.
+    It also reaches it through its own bottom-row slip, which freminal does not copy. The
+    code and its buffer-level tests stay. The one terminal-level test that built the state
+    the old way is rewritten through the parked screen (220.1). No cleanup entry is needed.
+- **R220.3 — DECALN makes every screen row single width, single height** (`CASE_DECALN`),
+  the bottom row included (`xterm_ResetDouble`'s `row < max_row` slip is not copied, as in
+  R220.2).
+- **R220.4 — the raw buffer primitives keep their meaning.** `set_cursor_line_width` and
+  `set_declrmm` are unchanged; a new `Buffer::reset_line_sizes` resets the active screen's rows;
+  the handler gates the four controls and pairs `?69h` with the reset; DECALN and DECCOLM call
+  the reset inside their buffer operations.
+- **R220.5 — fuzzing.** `multicell_ops`: no oracle rule; the margin-mode op calls
+  `reset_line_sizes` after enabling, as the handler does; decoding unchanged. `terminal_state`:
+  the two seeds above are rewritten so each segment still does what its name says (the
+  double-width segments reach the line through the parked screen), plus seeds for the reset by
+  `?69h` and by DECALN.
+- **R220.6 — DECALN's other resets follow xterm** (220.C1): left and right margins (the VT510
+  page: "the margins to the extremes of the page"), origin mode, and the SGR rendition. For the
+  rendition, every attribute `resetRendition` clears is cleared (bold, faint, italic, every
+  underline style, blink, inverse, invisible, strikethrough) and the colours are kept. xterm
+  also clears its direct-colour flags while keeping the colour value, which turns a 24-bit
+  colour into an index into the palette. That is a side effect of how xterm stores colours, not
+  a rule, so it is not copied (recorded).
+- **R220.7 — DECCOLM resets line sizes and left/right margins** (220.C2; `set_column_mode`),
+  the bottom row included (as R220.3), on every switch, same width or not (xterm's `dpmodes`
+  calls `set_column_mode` unconditionally; the VT510 page's "If you change the DECCOLM
+  setting" does not say an unchanged one does nothing).
+- **R220.8 — DECCOLM turns DECLRMM off** (220.C7). The VT510 DECCOLM page is explicit: "DECCOLM
+  resets vertical split screen mode (DECLRMM) to unavailable." xterm's `set_column_mode` leaves
+  `LEFT_RIGHT` alone; its comment calls DEC STD 070's DECCOLM pseudo-code inconsistent with the
+  DECLRMM description. The manual is explicit, so it wins; the difference from xterm's code is
+  recorded here and in the `dec-mode-3` entry. Applied on every switch, as R220.7.
+- **R220.9 — XTRESTORE of `?3` follows xterm's `restoremodes`, not a DECCOLM** (220.C5).
+  XTRESTORE is xterm's, so xterm defines it: with `?40` set, clear the screen, home the cursor
+  (`CursorSet` with the current flags), and only if the restored width differs from the current
+  one, resize. The resize (`ScreenResize`) resets every margin and clears origin mode. No line-size
+  reset, no DECLRMM change. freminal replayed the `?3` arm, which also reset DECOM and the margins
+  at the same width, and after 220.3 line sizes; with R220.8 it would also turn DECLRMM off.
+- **R220.10 — a same-width DECCOLM keeps origin mode** (220.C6). xterm's `set_column_mode` does not
+  touch `ORIGIN`; only `ScreenResize`, on a width change, clears it. The VT510 page is silent.
+
+### Subtasks (Task 220)
+
+#### 220.1 — Line-size controls under DECLRMM, and the reset on setting it (R220.1, R220.2, R220.4, R220.5)
+
+- **Scope:** `freminal-buffer/src/buffer/` (new `reset_line_sizes`, next to
+  `set_cursor_line_width` in `cursor.rs`, with its unit tests); `freminal-terminal-emulator/src/terminal_handler/mod.rs`
+  (the four line-size arms and the `Declrmm::Enabled` arm) and `saved_modes.rs` if XTRESTORE does
+  not go through that arm; `freminal-terminal-emulator/tests/pending_wrap_xterm.rs` (the two
+  tests above) and a new test file for the controls under DECLRMM; `fuzz/src/multicell_ops/driver.rs`;
+  `fuzz/seeds/terminal_state/` (the two seeds, two new ones); the `esc-decdwl`,
+  `esc-decdhl-top`, `esc-decdhl-bottom`, `esc-decswl` (194.C7) and `dec-mode-69` entries and the
+  generated coverage files; one changelog fragment.
+- **Tests, each failing first:** `ESC # 3`, `ESC # 4`, `ESC # 6` under DECLRMM leave a single
+  line single (one test each); `ESC # 5` under DECLRMM leaves a double line (reached through the
+  parked screen) double; `?69h` resets every screen row including the bottom one, leaves a
+  scrollback row and a parked-screen row double, leaves the cursor and a pending wrap alone;
+  `?69h` while already set resets again; XTRESTORE restoring `?69` set resets; `?69l` changes
+  nothing. Guards: the controls without DECLRMM behave as before.
+- **Done when:** the per-control tests fail on the base and pass; every existing buffer-level
+  double-size test is unchanged; `cargo xtask test`, clippy, `vt check`, `changelog check`,
+  `fuzz-replay` green.
+- **Done (2026-12-22).** `Buffer::reset_line_sizes` (active screen's live window, bottom row
+  included; changed rows marked dirty as `set_cursor_line_width` does); the handler's
+  `set_line_size` gate and the reset on every `?69h` (XTRESTORE replays that arm through
+  `replay_mode`, so `saved_modes.rs` is unchanged); `set_cursor_line_width`'s doc states the
+  terminal never calls it under margins (220.C3). 15 terminal-level tests in
+  `tests/line_size_left_right_margins.rs` and 3 buffer unit tests. Fail-first tests, checked by
+  temporarily reverting the gate, the reset call, the bottom row and the scrollback bound: one
+  per control (`ESC # 3`, `4`, `5`, `6`), each reset case, and the scrollback bound. Guards: the
+  cursor, the parked screen, `?69l`, and no DECLRMM. The two `pending_wrap_xterm.rs` tests were
+  updated as planned, with expected values unchanged. Every other existing test is unchanged
+  (18422 pass). Seeds: `decdwl_bottom_row_with_margins` and the `ESC # 6`/`ESC # 5` part of
+  `pending_wrap_at_declrmm_right_margin` reach the double row through the parked screen; new
+  `declrmm_set_resets_double_lines` and `declrmm_ignores_line_size_controls`. `multicell_ops`
+  resets on enable, with decoding unchanged. Fuzz runs: `terminal_state` 60 s, 10,504 runs at
+  about 172 exec/s, cov 27425; `multicell_ops` 60 s, 22,896 runs at about 375 exec/s, cov 13986;
+  no findings; `fuzz-replay` and `cargo test` in `fuzz/` (250) green. Entries: `esc-decdwl`,
+  `esc-decdhl-*`, `esc-decswl` (194.C7, done), `dec-mode-69`. New fragment
+  `line-size-left-right-margins.toml`; a sentence in the unreleased `pending-wrap-xterm.toml`
+  corrected.
+
+#### 220.2 — DECALN resets line sizes, margins, origin mode and rendition (R220.3, R220.6, 220.C1)
+
+- **Scope:** `Buffer::screen_alignment_test` (`freminal-buffer/src/buffer/lines.rs`) and, if the
+  SGR state lives in the handler, the `ScreenAlignmentTest` arm; tests; the `esc-decaln` entry;
+  the changelog fragment.
+- **Tests, each failing first:** after DECALN every screen row is single width; with DECLRMM and
+  DECSLRM margins set, DECALN leaves the margins at the screen edges (text then wraps at the
+  right edge); DECALN clears DECOM (CUP 1;1 goes to the screen's top left); text after DECALN
+  carries none of the attributes set before it and keeps the colours.
+- **Done when:** as 220.1; vttest goldens unchanged or each change explained.
+- **Done (2026-12-22).** `screen_alignment_test` calls `reset_line_sizes`, resets the
+  left/right margins (DECLRMM itself kept) and clears DECOM without homing (DECOM lives only in
+  the buffer; DECRQM `?6` reports reset). The handler's `reset_rendition_attributes` clears
+  weight, italic, faint, every underline style, strikethrough, blink and reverse video, and
+  keeps the colours (24-bit included), the underline colour and the OSC 8 link. Conceal is not
+  stored (SGR 8 is a stub), and the format holds no DECSCA or text-sizing state. Tests: 9
+  terminal-level (`tests/decaln_resets.rs`) and 3 buffer tests. Each behaviour has a test that
+  fails when its part is reverted (line sizes, margins, origin mode, rendition); 4 guards. No
+  vttest golden changed. Seeds: `pending_wrap_at_declrmm_right_margin` sends `CSI 3;8 s` after
+  its `ESC # 8` (DECLRMM is already off there, so that is SCOSC; corrected in 220.5); new `decaln_resets_margins_origin_and_line_sizes`. `esc-decaln` entry; new
+  fragment `decaln-resets.toml`. 220.C1 fixed.
+
+#### 220.3 — DECCOLM resets line sizes and left/right margins (R220.7, 220.C2)
+
+- **Scope:** `Buffer::set_column_mode` (`freminal-buffer/src/buffer/resize_and_alt.rs`); tests;
+  the `dec-mode-3` entry; the changelog fragment.
+- **Tests, each failing first:** `?40h`, a double line, `?3h`: every row single; with DECLRMM
+  margins set, `?3h` leaves them at the screen edges.
+- **Done (2026-12-23).** `set_column_mode` calls `reset_scroll_region_left_right` and
+  `reset_line_sizes` after the resize and erase, so both apply at the new width; DECLRMM kept.
+  A switch that changes the width already lost the line sizes, because the reflow rebuilds the
+  rows (220.C4), so the line-size reset matters only when the width stays the same (`?3h` at 132
+  columns, `?3l` back to the current width, the DECCOLM restore of a full reset). Tests: 7
+  terminal-level (`tests/deccolm_resets.rs`) and 2 buffer tests. Fail-first tests checked by
+  revert: the same-width line-size cases and the margin cases. Guards: `?40l`, DECLRMM kept, and
+  the width-changing cases. New seed `deccolm_resets_line_sizes_and_margins`; `dec-mode-3` entry;
+  new fragment `deccolm-resets.toml`. 220.C2 fixed.
+
+#### 220.5 — Review fixes (R220.8–R220.10, 220.C5–220.C7)
+
+- **Scope:** `Buffer::set_column_mode`; the XTRESTORE path for `?3` (`state/internal.rs`
+  `restore_modes`, `terminal_handler/saved_modes.rs`, a handler method for the restore); tests;
+  the seeds `pending_wrap_at_declrmm_right_margin`, `decaln_resets_margins_origin_and_line_sizes`,
+  `declrmm_set_resets_double_lines`; the `dec-mode-3`, `dec-mode-69`, `esc-decswl`, `esc-decaln`,
+  `esc-decdwl`, `esc-decdhl-*` entries; the three new changelog fragments.
+- **Code:** DECCOLM turns DECLRMM off (R220.8) and keeps DECOM on a same-width switch (R220.10).
+  XTRESTORE of `?3` does what `restoremodes` does (R220.9).
+- **Tests, each failing first:** `?69h`, DECSLRM, `?40h`, `?3h`: DECLRMM reset (DECRQM `?69`),
+  a bare `CSI s` saves the cursor; a same-width `?3h` with DECOM set keeps DECOM; XTRESTORE of
+  `?3` at the same width keeps a double line, the left/right margins, DECLRMM and DECOM, clears
+  the screen and homes; XTRESTORE of `?3` to another width resizes and resets the margins and
+  DECOM. Guards: a pending wrap on a double row, `?69h`, then a print wraps to the next row (as
+  xterm's `do_wrap`); a reset of several rows bumps exactly those rows' epochs (flatten level);
+  the DECALN colour assertions use exact values.
+- **Seeds:** `pending_wrap_at_declrmm_right_margin` re-enables `?69` before each `CSI 3;8 s`
+  after the `CSI ! p`, `ESC # 8` and `ESC c` segments; `decaln_resets_margins_origin_and_line_sizes`
+  parks its double row before `?69h`; `declrmm_set_resets_double_lines` sends `?69s` while set.
+- **Docs:** the parked-screen wording names `?47`/`?1047`/`?1049` and the scrollback route; stale
+  line numbers in the touched entries go; `dec-mode-69`'s "(Task 20)" goes; the line-size fragment
+  says DEC terminals ignore the double-size controls and xterm also DECSWL; `dec-mode-3` and its
+  fragment state R220.8 and R220.10, with the xterm difference in `internal_notes`.
+- **Done (2026-12-23).** `set_column_mode` turns DECLRMM off and clears DECOM only on a width
+  change. New `Buffer::restore_column_mode` and `TerminalHandler::restore_column_mode`, which
+  `restore_modes` calls for the `?3` key instead of replaying the arm. With `?40` set it clears
+  and homes (origin-relative). On a width change it resizes, resets every margin and DECOM, refits
+  the multi-cursor, records the reflow and resizes the PTY. `pre_deccolm_width` is updated as the
+  DECCOLM arms update it. Tests failing first: DECLRMM off after a switch (DECRQM, and
+  `CSI 3;6 s` no longer sets margins); a same-width switch keeps DECOM; XTRESTORE of `?3` at the
+  same width and at another width. The planned "bare `CSI s` saves the cursor" test could not
+  fail: freminal always parses a bare `CSI s` as save cursor (220.C8). Guards: the pending wrap
+  through `?69h` wraps on the next print; a reset over several rows bumps exactly those rows'
+  epochs; exact DECALN colours. Seeds as listed, plus new
+  `xtrestore_column_mode_keeps_margins_and_line_sizes`. 220.C5, C6 and C7 fixed.
+
+#### 220.6 — `CSI s` follows DECLRMM, not its parameter count (220.C8)
+
+- **Scope:** `freminal-terminal-emulator/src/ansi_components/csi_dispatch.rs` (the `s` arm), the
+  `TerminalOutput` variant(s) it emits, the handler arm(s); tests; the `csi-scosc` and
+  `csi-decslrm` entries (or whatever the `CSI s` entries are called) and `dec-mode-69`; a
+  changelog fragment.
+- **Rule:** xterm `CASE_ANSI_SC` (`charproc.c`) and `ctlseqs.txt` ("CSI s — Save cursor,
+  available only when DECLRMM is disabled (SCOSC)"; "CSI Pl ; Pr s — Set left and right margins
+  (DECSLRM) ... available only when DECLRMM is enabled"). With DECLRMM set, `CSI s` with any
+  parameters, including none, is DECSLRM: left defaults to 1; right defaults to the screen width
+  when missing, 0 or past the width; only if right > left are the margins set and the cursor
+  homed (`CursorSet(0, 0, flags)`), otherwise nothing happens. With DECLRMM reset, only a bare
+  `CSI s` saves the cursor (`only_default()`); with parameters it does nothing, which is what
+  freminal already does. `ESC 7` (DECSC) is unaffected. (Corrected 2026-12-23: the first
+  wording said "a save cursor whatever its parameters", a misreading of `CASE_ANSI_SC`'s else
+  branch, which the implementer caught.)
+- **Tests, each failing first:** a bare `CSI s` with DECLRMM set resets the margins to full
+  width and homes the cursor, and saves nothing; an invalid DECSLRM (right <= left after
+  defaulting) under DECLRMM changes nothing and does not home, if freminal homes today. Guard:
+  `CSI 3;6 s` with DECLRMM reset saves nothing.
+- **Done (2026-12-23).** A bare `CSI s` emits the new `TerminalOutput::SaveCursorOrSetLeftAndRightMargins`.
+  The handler runs DECSLRM with both parameters defaulted under DECLRMM, and SCOSC otherwise.
+  `Buffer::set_left_right_margins` follows `CASE_ANSI_SC`: left 0 is 1; right 0 or past the width is
+  the width; margins are set and the cursor homed only if right > left. Before, an invalid pair
+  reset the margins and homed, and a right past the width counted as invalid. Tests: 6 in
+  `tests/csi_s_left_right_margin_mode.rs`, 2 new buffer tests, plus existing tests updated to the
+  xterm rule: the parser test for bare `s`, the `csi_dispatch_matrix` route, and three buffer
+  margin tests, all renamed for the new behaviour. Fail-first: the bare form under DECLRMM, and
+  invalid margins changing nothing. Guards: parameters with DECLRMM reset, and parameters under
+  DECLRMM. Entries `csi-decslrm` and `csi-scosc`; seed `csi_s_with_and_without_declrmm`; fragment
+  `csi-s-follows-left-right-margin-mode.toml`. 220.C8 fixed.
+
+#### 220.4 — Reviews and gates
+
+A spec-conformance review and an adversarial review of the branch; every finding fixed or
+recorded as 220.Cn; the full gate list.
+
+- **Done (2026-12-23).** After 220.3: the spec review (R1–R9) and the adversarial review (R1–R7).
+  Each finding was fixed in 220.5 or recorded: R1 became R220.8/220.C7, R3/R6 became
+  R220.9/220.C5, R4 became R220.10/220.C6, and the CSI s finding became 220.C8/220.6. The
+  final whole-branch review after 220.6 (R1–R11) was fixed in the last commit: wording in
+  `csi-decslrm`, `restore_left_right_margins`, `decslrm.rs`, `set_column_mode`, `dec-mode-3` and
+  `dec-mode-69`; `Buffer::restore_column_mode` returns `ColumnRestore` instead of a bool; a seed
+  re-enables `?69`; new tests for `pre_deccolm_width` on a restored 132, the cursor after a
+  width-changing restore, and `Display` of the new output; 220.C4 scheduled to B.67. Gates on the
+  final tree: `cargo xtask test` (18464), clippy `-D warnings`, fmt, machete, `check-docs`,
+  `check-windows`, `check-macos`, `lint-markdown`, `changelog check`, `vt check`, `site-data`,
+  `fuzz-replay` (`.#fuzz`), all green.
+
+### Cleanup entries (Task 220)
+
+Carried in: 194.C7 (220.1).
+
+- **220.C1 — DECALN keeps the left/right margins, origin mode, line sizes and SGR state.**
+  - **Surface:** activation, checking DECALN against xterm (`CASE_DECALN`) and the VT510 page.
+  - **Impact:** after `ESC # 8` with DECLRMM margins set, text still wraps at the old right
+    margin and CUP is still relative to the old origin; a double line stays double; text keeps
+    the attributes set before.
+  - **Scope of fix:** `screen_alignment_test` and its caller.
+  - **Approach:** R220.3 and R220.6.
+  - **Verification:** the 220.2 tests.
+  - **Status:** fixed in 220.2.
+- **220.C2 — DECCOLM keeps line sizes and left/right margins.**
+  - **Surface:** activation, checking `set_column_mode` in xterm.
+  - **Impact:** after a column switch the cleared screen can keep double rows (new text is drawn
+    double) and DECSLRM margins.
+  - **Scope of fix:** `Buffer::set_column_mode`.
+  - **Approach:** R220.7.
+  - **Verification:** the 220.3 tests.
+  - **Status:** fixed in 220.3.
+- **220.C3 — `set_cursor_line_width`'s DECLRMM condition is unreachable from the byte stream.**
+  - **Surface:** the orchestrator's question on R220.2, 2026-12-22. 194.12 made the cursor
+    clamp apply only when DECLRMM is off (`repaint_line`). After R220.1 the handler never calls
+    `set_cursor_line_width` with DECLRMM set, so the terminal cannot take the "margins set"
+    branch. Only the raw buffer API can: the `multicell_ops` `LineWidth` op, and the
+    buffer-level guard test.
+  - **Impact:** none on behaviour. The branch is reachable only by direct callers.
+  - **Scope of fix:** the condition and its guard test in `freminal-buffer`, or none.
+  - **Approach:** keep it. The primitive stays a faithful `repaint_line`, which skips the
+    clamp under margins. Removing the condition would make `multicell_ops` move the cursor
+    where xterm's primitive does not, and would change an existing double-size test, which
+    this task keeps unchanged. The doc comment on `set_cursor_line_width` says the terminal
+    does not call it under margins (220.1).
+  - **Verification:** the existing guard test; the 220.1 handler tests.
+  - **Status:** ruled no change (2026-12-22). The doc-comment line is part of 220.1's review.
+- **220.C4 — a resize that changes the width makes every line single size.**
+  - **Surface:** 220.3: the DECCOLM tests that change the width passed without the new reset.
+    The reflow in `Buffer::set_size` rebuilds rows and never carries `line_width` (no reference
+    to it in the reflow path). This predates the task.
+  - **Impact:** after a window resize that changes the column count, every double-width or
+    double-height line, on screen and in the scrollback, is drawn single size. xterm does not
+    reflow, so its line attributes survive a resize.
+  - **Scope of fix:** the reflow in `freminal-buffer` (`resize_and_alt.rs` and the row rebuild
+    it uses), and possibly `ReflowRemap`.
+  - **Approach:** decide how a double-size line reflows. Either keep it unwrapped as its own
+    logical line at half the width, or keep the attribute on the first rebuilt row. kitty has no
+    double-size lines to break the tie, and xterm does not reflow, so this is a design decision,
+    not a port.
+  - **Verification:** a narrowing and a widening resize keep a double line double, on screen
+    and in scrollback.
+  - **Status:** scheduled to `FUTURE_PLANS.md` B.67 (number from the orchestrator,
+    2026-12-23). Not this task: the reflow rule is an open design decision.
+- **220.C5 — XTRESTORE of `?3` replays a DECCOLM.**
+  - **Surface:** both 220.4 reviews. `restore_modes` replays the `?3` arm, so a restore runs
+    `set_column_mode`: margins, DECOM, line sizes and (R220.8) DECLRMM are reset even at the same
+    width. xterm's `restoremodes` `srm_DECCOLM` clears, homes and resizes only on a width change.
+    Predates the task; 220.3 widened it.
+  - **Impact:** an application that saves and restores `?3` loses its margins, origin mode,
+    double lines and left/right margin mode.
+  - **Scope of fix:** the restore path for `?3`.
+  - **Approach:** R220.9.
+  - **Verification:** the 220.5 tests.
+  - **Status:** fixed in 220.5.
+- **220.C6 — a same-width DECCOLM clears origin mode.**
+  - **Surface:** 220.4 spec review (R4). Predates the task.
+  - **Impact:** `?3h` at 132 columns with DECOM set turns DECOM off; xterm keeps it.
+  - **Scope of fix:** `Buffer::set_column_mode`.
+  - **Approach:** R220.10.
+  - **Verification:** the 220.5 test.
+  - **Status:** fixed in 220.5.
+- **220.C7 — DECCOLM keeps DECLRMM set.**
+  - **Surface:** 220.4 spec review (R1): the VT510 DECCOLM page sentence the activation missed.
+  - **Impact:** after a column switch, `CSI s` is still DECSLRM and margins can be set.
+  - **Scope of fix:** `Buffer::set_column_mode`.
+  - **Approach:** R220.8.
+  - **Verification:** the 220.5 test.
+  - **Status:** fixed in 220.5.
+- **220.C8 — `CSI s` is decided by its parameter count, not by DECLRMM.**
+  - **Surface:** 220.5: the planned bare `CSI s` test passed with the fix reverted.
+    `csi_dispatch.rs` always emits a save cursor for a bare `CSI s` and DECSLRM for one with
+    parameters, and the handler drops DECSLRM while DECLRMM is reset. xterm's `CASE_ANSI_SC`
+    decides the bare form by the mode. The `dec-mode-69` entry already claims xterm's behaviour. Predates the
+    task.
+  - **Impact:** with DECLRMM set, a bare `CSI s` saves the cursor instead of resetting the
+    margins. (With it reset, `CSI Pl;Pr s` is ignored, as in xterm.)
+  - **Scope of fix:** the `s` arm of the CSI dispatch and its handler; reference entries.
+  - **Approach:** 220.6.
+  - **Verification:** the 220.6 tests.
+  - **Status:** fixed in 220.6.
+- **220.C9 — `reset_line_sizes` returns `()`** (PR #717 review, CodeRabbit thread 5042044110).
+  - **Surface:** `freminal-buffer/src/buffer/cursor.rs` `Buffer::reset_line_sizes`. The finding cites
+    the crate rule "all mutations return a structured description of what changed".
+  - **Finding on the code:** the crate's line-size and screen-wide mutations, which are
+    `reset_line_sizes`'s siblings, all return `()` and report what changed through each row's
+    `dirty` flag. That flag feeds the per-row content epoch, which the snapshot and damage path
+    read. The siblings: `set_cursor_line_width` (`cursor.rs`, DECDWL/DECDHL/DECSWL),
+    `screen_alignment_test` (`lines.rs`, DECALN), `erase_display`, `erase_line`,
+    `erase_chars`, `set_declrmm`, `set_left_right_margins` (`erase.rs`) and `set_column_mode`
+    (`resize_and_alt.rs`). Only specialised operations whose caller needs the result return an
+    outcome (`restore_rows_at_top`, `reclaim_clusters`, `compress_scrollback_block`,
+    `restore_column_mode`). No caller of `reset_line_sizes` would use a return value: the handler's
+    `?69h` arm, DECALN and DECCOLM all repaint through the epochs.
+    `resetting_line_sizes_bumps_exactly_the_rows_that_changed` (`flatten.rs`) already covers both
+    outcomes, changed rows and unchanged rows, at the level that consumes them.
+  - **Status:** declined. `reset_line_sizes` follows the convention its siblings use. Changing the
+    crate-wide convention would be its own task and belongs to the orchestrator.
+- **220.C10 — a `?3` restore that changes the width clears the screen before it reflows**
+  (PR #717 review, CodeRabbit thread 5042044114).
+  - **Surface:** `Buffer::restore_column_mode` (220.5) ran `erase_display`, then `set_size`. When
+    the top visible row continued a scrollback line, the cleared row kept its join, and the reflow
+    put it back into that line, so the tail of the history line showed on the screen.
+  - **Reproduced on the unchanged code:**
+    - widening: a 60-letter line at 10 columns, restored to 80, left row 0 showing 20 letters;
+    - narrowing: a 500-letter line at 100 columns, restored to 80, left row 0 full.
+  - **Impact:** after XTRESTORE of `?3` at another width, the screen showed old text instead of
+    being blank.
+  - **Scope of fix:** the width-change path of `restore_column_mode`. The same-width path is
+    unchanged. Plain `?3h`/`?3l` (`set_column_mode`) already resized before it cleared; a guard
+    test confirms it.
+  - **Approach:** home with the old margins and origin mode and record that position. Then
+    resize, clear, reset the margins and DECOM, and put the cursor at the recorded home, clamped
+    to the new width. xterm clears first, but xterm does not reflow, and its resize does not move
+    the cursor. The handler records the `ReflowRemap` after the buffer call, as before.
+  - **Verification:** three tests in `tests/deccolm_resets.rs`: a wider and a narrower restore,
+    each failing on the old order, and the `?3h` guard. The existing cursor assertion (2,0) still
+    holds.
+  - **Status:** fixed (commit below).
 
 ---
 
@@ -11185,7 +12955,9 @@ Final whole-branch review (F), 2026-12-22, over `42a40761..1fb198ce`. No blockin
   configuration key. Approach: decide between xterm's character classes and kitty's
   `select_by_word_characters` list (a maintainer decision on behaviour and configuration).
   Verification: handler tests per class. Scheduling: `FUTURE_PLANS.md` B.56 (number from the
-  orchestrator, 2026-12-22), which records both references and the open decision.
+  orchestrator, 2026-12-22), which records both references and the open decision. Status:
+  B.56 was promoted to Task 244 on 2026-12-23; R244.1–R244.5 settled the decision (kitty's
+  model), and Task 244 fixes it.
 - **221.C2 — `build_snapshot` allocated the window's joins twice on every snapshot.** Surface:
   the orchestrator's callgrind comparison against `main` (`846b31a1`) after merging it,
   2026-12-23, Ir inside `Bencher::iter`: `build_snapshot_80x24_clean` 1,958 → 2,793 (+42.65 %),
@@ -11474,7 +13246,7 @@ paths.
   R3).** The issued paste password comes from the OS random source. Status: scheduled to
   `FUTURE_PLANS.md` B.69 (first routed to Task 217, which completed without it; moved after the
   PR #707 review); a seeded source behind `test-utils` is a production API change that needs the
-  maintainer's ruling at activation.
+  maintainer's ruling at activation. Promoted to Task 247 on 2026-12-23 (ruling R247.1).
 - **241.C9 — Review nits.** R5 (nothing enforces that every needle can hold a verbatim byte):
   fixed in 241.5 by a test per target. R6 (`pub fn` in a private module): kept, because
   `clippy::redundant_pub_crate` rejects `pub(crate)` there. R7 (no test for the untracked
@@ -11554,6 +13326,596 @@ doc comment claimed "typos / codespell (separate hook)", which was wrong.
   allow unnecessary. Impact: none today; the exclusion hides only that one escaped test
   script. Declined: the orchestrator directed a file exclusion for this file, and removing
   `hthe` is outside this task. The orchestrator may overturn this and schedule the swap.
+
+---
+
+## Task 244 — Double-Click Word Characters (v0.13.4; activated 2026-12-23)
+
+**Goal.** A double-click selects what kitty selects: a run of Unicode letters and numbers plus
+the characters of a configurable set, so a path or a URL selects whole. Promoted from
+`FUTURE_PLANS.md` B.56 (cleanup entry 221.C1) by the maintainer on 2026-12-23.
+
+**Before.** `TChar::is_selection_word_char` (`freminal-common/src/buffer_states/tchar.rs`)
+counted ASCII letters, digits and `_`, and every non-ASCII grapheme, as word characters, with
+no configuration. Since Task 221 both walks call it: the GUI's walk inside the snapshot window
+(`freminal/src/gui/selection_unit.rs`) and the buffer's whole-word walk
+(`freminal-buffer/src/buffer/selection_unit.rs`, `Buffer::resolve_word_around`), so they must
+keep agreeing.
+
+### Rulings (Task 244)
+
+- **R244.1 (maintainer, 2026-12-23): follow kitty's model.** A double-click word is a run of
+  alphanumerics plus the characters of a configurable set, default kitty's
+  `select_by_word_characters` default `@-./_~?&=%+#` (confirmed in kitty's
+  `kitty/options/definition.py`). New key `[selection] word_characters` with a Settings entry.
+  Clean room: kitty's docs and options first, its code only as a tie-breaker.
+- **R244.2 (maintainer, 2026-12-23): follow kitty exactly for non-ASCII.** Evidence: kitty's
+  option text says "any character that is marked as an alphanumeric character in the Unicode
+  database will be matched", and its generator (`gen/wcwidth.py`) defines that as General
+  Category L or N, tested on the cell's first code point (`screen.c`,
+  `is_char_ok_for_word_extension`). freminal counted every non-ASCII grapheme, so box drawing,
+  emoji, dashes and CJK punctuation joined words. Ruling: a word character is in the configured
+  set or is a Unicode L/N code point, tested on the cell's first code point; a generated
+  letter-or-number table through `cargo xtask unicode-tables` from the vendored UCD, at the
+  version the existing tables use; a cluster cell looks its first code point up through the
+  `ClusterTable`.
+- **R244.3 (maintainer, 2026-12-23): include `:` before `//`.** Evidence: kitty's code (not its
+  docs) also counts `:` as a word character when the next two cells of the same line are `/`,
+  so `https://host/path` selects whole (`is_char_ok_for_word_extension`, "pass : from :// so
+  that common URLs are matched"). B.56 said `https://` breaks the word; that was wrong.
+- **R244.4 (maintainer, 2026-12-23): add `[selection] word_characters_forward`.** Kitty's
+  `select_by_word_characters_forward`: "Characters considered part of a word when extending the
+  selection forward on double clicking … If empty (default) `select_by_word_characters` will be
+  used for both directions." Its code is the tie-breaker for which cells are "forward": the
+  cells right of the clicked cell and the rows a word continues down into use the forward set;
+  the clicked cell itself, the cells left of it and the rows above use the main set; a
+  non-empty forward set replaces the main set (it is not added to it). Letters and numbers
+  count in both directions. A full config option with a Settings entry.
+- **R244.5 (maintainer, 2026-12-23): keep freminal's behaviour on a non-word cell.** A
+  double-click on a non-word cell selects that one cell (R221.7). Kitty selects nothing there.
+
+### Design (Task 244)
+
+- **One rule, one type.** A new module `freminal-common/src/buffer_states/word_characters.rs`
+  holds `WordCharacterSet` (one set: the configured text, an ASCII bitmap and the sorted
+  non-ASCII characters; serialised as a TOML string; capped at
+  `WordCharacterSet::MAX_CHARACTERS` distinct characters, duplicates and control characters
+  dropped) and `WordCharacters` (the main and forward sets, with precomputed per-direction ASCII
+  bitmaps that include the letters and digits). Both config keys have type `WordCharacterSet`.
+  The predicate is one method family on `WordCharacters`, used by both walks: the per-cell
+  decision, the `://` rule with its two cells of lookahead, and a streaming adapter for the
+  buffer's per-row walks that holds back at most two cells after a candidate `:`.
+- **Transport (approved by the orchestrator, 2026-12-23).** The buffer keeps the rule as an
+  `Arc<WordCharacters>`. A pane gets it at start through `PtyTabInitialState` (the same seed
+  path `AutoDetectUrls` uses), and on Settings Apply or config reload through a new
+  `InputEvent::WordCharactersChange(Arc<WordCharacters>)`. Refinement by the task lead: the
+  snapshot carries the buffer's `Arc` (`TerminalSnapshot::word_characters`), and the GUI walk
+  reads it from there instead of from its own config, so both walks use the same set even while
+  an Apply is in flight. The event is classified `Repaint` (it changes a field the snapshot
+  publishes) and `Keep` (not typing), and touches no scrollback. No crate-direction change:
+  the type lives in `freminal-common`.
+- **Not a visual preview.** The keys change no pixel, so they are not part of `VisualPreview`;
+  they apply on Apply like `auto_detect_urls`.
+
+### Subtasks (Task 244)
+
+- **244.1 — Letter-or-number table.** The generator in `xtask/src/unicode_tables.rs` emits a
+  sixth table, `LETTER_OR_NUMBER` (General Category L or N, every subcategory, from the vendored
+  `DerivedGeneralCategory.txt`, Unicode 17.0.0; no new data file), and
+  `unicode_cells::is_letter_or_number(char)` reads it. Tests: generator unit tests, real-data
+  size counts, spot checks, the drift test.
+- **244.2 — The word-character rule.** `word_characters.rs` as designed and
+  `TChar::first_char_with`; no config key yet. Tests: the rule per default character, custom
+  and empty sets, the forward set, `://`, non-ASCII letters, numbers and symbols, clusters, the
+  streaming adapter against the indexed decision, the cap and serde.
+- **244.3 — Both walks use the rule.** The buffer field and setter, the snapshot field, the
+  input event and its handling and classifications, the pane seed (the default rule until
+  244.4), both walks, and `TChar::is_selection_word_char` removed. Tests: both walks agree for
+  every default character, a custom set, an empty set, a forward set and `://`, including words
+  that continue over a soft wrap; the event reaches the buffer and the snapshot.
+- **244.4 — The config keys and their Settings entries.** `[selection] word_characters` and
+  `word_characters_forward` wired per `freminal-config-options` (`config_example.toml`, the
+  home-manager module, the `config_reference` rows at `V0_13_4`), the pane seed and the
+  Apply/reload broadcast from the config, and two text fields in the UI tab's selection group.
+  Tests: the load path and partial merge, and the Settings Apply and reload round trip. The
+  keys land together with what makes them work, so no commit has a key that does nothing.
+- **244.5 — Changelog, benchmarks, B.56.** The changelog fragment, the callgrind comparison
+  against `main` (below), and B.56 replaced by a pointer here.
+
+### Done notes (Task 244)
+
+- **244.1** done (`12b2abe9`). `LETTER_OR_NUMBER` selects the explicit `DerivedGeneralCategory`
+  lines whose value starts with `L` or `N` (a prefix test, which is kitty's "top-level
+  category" rule and keeps the two-letter subcategory names, one of which the spelling hooks
+  reject, out of the source): 147,596 code points in 778 ranges, pinned.
+- **244.2** done (`946d6dcd`). `WordCharacterSet`, `WordScan`, `WordCharacters` and the
+  streaming `WordFlags` (it holds back only a candidate `:` and one `/`; the third cell decides
+  the colon without being stored), and `TChar::first_char_with`.
+- **244.3** done (`d1ed490b`). Both walks apply the rule with kitty's directions; the snapshot
+  carries the buffer's `Arc`; `InputEvent::WordCharactersChange` is classified `Repaint`, `Keep`
+  and `Untouched`; `TChar::is_selection_word_char` is gone. Two existing tests used `-` as a
+  delimiter, which is now a default word character, and use `,` instead. Benchmark gate
+  (callgrind Ir, one `--test` iteration, against `f9357e1d` built from a `git archive` export
+  with its own target directory):
+
+  | Bench (toggle)                                              | Base        | Head        | Change  |
+  | ----------------------------------------------------------- | ----------- | ----------- | ------- |
+  | `resolve_word_mid` (`resolve_selection_unit`)               | 75,837,072  | 77,230,333  | +1.84 % |
+  | `resolve_line_mid` (`resolve_selection_unit`)               | 78,804      | 78,804      | 0.00 %  |
+  | every `snapshot` bench (`TerminalEmulator::build_snapshot`) | 776,694,721 | 776,545,432 | −0.02 % |
+  | every `flatten` bench (`*flatten*`)                         | 104,652,183 | 104,628,095 | −0.02 % |
+
+  The first version was +51.6 % on `resolve_word_mid`: the streaming adapter's `push` and its
+  callback were not inlined, so each of the 800,000 cells paid calls and copies of the row
+  entry. The fix splits it into an inline `WordFlags::settled` (one bitmap test for an ASCII
+  cell, using the direction's table chosen once per row) and a cold `push_held`, called
+  directly from the walk's per-entry closure. The remaining +1.84 % is the per-direction table
+  in place of a fixed predicate.
+- **244.4** done (`7b7baaed`). Both keys, `SelectionConfig::word_characters()`, the pane seed at
+  all five spawn sites, the Apply/reload broadcast (one shared `Arc`, only when a key changed)
+  and the two Settings boxes. The boxes keep the text as typed and resynchronise from the draft
+  only when the draft differs from the set they last produced, so nothing is normalised per
+  frame. Four `selection_policy.rs` test literals gained `..SelectionConfig::default()` to
+  compile. `nix/nixos-module.nix` mirrors no per-key settings, so it is unchanged. No page
+  under `docs/` describes double-click selection; the keys reach users through the generated
+  configuration reference (`cargo xtask site-data` exports both with descriptions and
+  defaults).
+- **244.5** done. The changelog fragment (`double-click-word-characters.toml`, `changed`,
+  `selection`) landed with 244.4; the benchmark table is under 244.3; B.56 points here.
+
+### Final review (Task 244)
+
+The reviewer found two blocking issues, four should-fix and six nits. All are fixed in the review-fix commit
+except R12, which is resolved when the branch is merged.
+
+- **R1 (blocking).** The PTY-thread whole-word request probed the word's left end, so the
+  buffer decided the cells between it and the click with the forward rule. With a forward
+  set, the settled answer shrank the GUI's selection. Fixed: the probe is now the clicked
+  cell, and drag widening uses the same probe. The regression test resolves the buffer at
+  the cell `ask` returns; it failed before the fix.
+- **R2 (blocking).** `cargo xtask check-docs` failed on intra-doc links in the
+  `word_characters` module docs. Fixed with full-path links.
+- **R3.** A `Break` inside `WordFlags`' release left the held `/` for the next push. Both
+  slots are now taken before emitting. The test fails against the old code.
+- **R4.** The plan bookkeeping is done: Done notes, and 221.C1's status points here.
+- **R5.** The gap agreement cases also run under main `""` with forward `-`, and under a set
+  that contains a space.
+- **R6.** Opening the Settings window, a reload and a defaults restore now refill both boxes
+  with the saved, normalised set. An over-cap box shows a note. Edits use
+  `WordCharacterSet::new_counting`, which does not log, so only config load warns.
+- **R7.** `SelectionConfig::word_characters()` is renamed `word_rule()`.
+- **R8.** Tests check that the schema descriptions and `config_example.toml` state the real
+  limit.
+- **R9–R11.** Fixed the field order in the `Tables` literal, moved the test-module `use`
+  lines to the top, and made one `emulator_with` helper.
+- **R12.** The branch base is behind `main`, so the `MASTER_PLAN.md` and
+  `PLAN_VERSION_130.md` tables will conflict. The orchestrator resolves this at merge; the
+  branch changes none of the rows `main` changed.
+
+After the fixes, `resolve_word_mid` is at +1.37 % (76,105,140 → 77,147,833 Ir).
+
+### Cleanup entries (Task 244)
+
+Every finding in the task itself was fixed in the task. The entries below were found by CI on
+PR #722.
+
+- **244.C1 — Rust 1.101 clippy fails `main` on the stable toolchain.** Found by the
+  `Check * stable` jobs on PR #722: CI's stable toolchain moved to 1.101 while the dev shell's
+  `flake.lock` still resolves 1.100.1, and 1.101's new `clippy::new_instead_of_clear` rejects
+  three reassignments of a moved-from `Vec` in the reflow (`resize_and_alt.rs`). Pre-existing
+  code, so every pull request failed. `.clear()`, the lint's suggestion, cannot apply to a
+  moved-from value; the fix moves out with `std::mem::take`, which leaves the same empty,
+  unallocated `Vec` as before. CI stopped at the first failing crate, so the rest of the
+  workspace was checked with the 1.102 beta clippy (1.101 is not yet in rust-overlay), which
+  also flagged `unnecessary_to_owned`, `assert_is_empty`, `unnecessary_lazy_evaluations`,
+  `or_fun_call`, `empty_line_after_doc_comments`, `doc_markdown` and `ifs_as_logical_ops`;
+  all are fixed, each an identical-result rewrite, and only `placement.rs` and `interface.rs`
+  outside tests. The deliberate buffer releases in the ANSI parsers, the chunk assembler and
+  the multi-cursor store (`= Vec::new()` to free a capped buffer) are not flagged and are
+  unchanged. Rustdoc also changed: 1.101 resolves a module's intra-doc links inside the module
+  even when the module also has an outer `///` comment on its `pub mod` line, where 1.100
+  resolved them from the parent, so `check-docs` failed with `redundant_explicit_links` on
+  the full-path self-links in five modules (`cluster_table`, `kitty_clipboard`,
+  `word_characters`, `xtsave`, `config_reference`). No single link form satisfies both
+  versions while a module has docs in both places, so each module's one-line outer summary
+  moved to the top of its own `//!` block (the rendered text is unchanged) and its self-links
+  are now short. Verified: clippy `-D warnings` and `cargo doc` with `-D warnings` clean on
+  1.100.1 and on 1.102 beta, and the stable CI jobs. Status: fixed in this task.
+- **244.C2 — The example-config limit test fails on Windows.** Found by `Test windows-latest`
+  on PR #722: `the_example_config_states_the_word_character_size_limit` split
+  `config_example.toml` on `"\n[selection]\n"`, which a CRLF checkout never contains. Fix:
+  normalise CRLF to LF before searching. Verified by the Windows CI job. Status: fixed in this
+  task.
+- **244.C3 — `WordCharacterSet::new_counting` counted repeats of rejected characters.**
+  Found by CodeRabbit on PR #722. Once the set was full, every occurrence of a rejected
+  character counted, so 256 distinct characters followed by `→→` reported 2 dropped instead
+  of 1, and the Settings note and the load warning over-stated what was lost. Fix: rejected
+  ASCII is tracked in a second bitmap; rejected non-ASCII goes in a sorted list capped at
+  `MAX_TRACKED_REJECTED` (`4 * MAX_CHARACTERS`, 1024), so hostile input cannot grow it.
+  Past that bound each further untracked character is counted without being remembered,
+  and the docs say so. Verified by tests: a repeated reject counts once, repeated kept
+  characters count zero, mixed ASCII and non-ASCII rejects give the distinct count, and
+  input past the bound stays bounded. Status: fixed in this task.
+- **244.C4 — The streaming word adapter carried membership as a `bool`.** Found by
+  CodeRabbit on PR #722, against `freminal-state-representation`. `WordFlags`' emit callback
+  and `settled` passed `bool` / `Option<bool>`. Fix: a `WordMembership { Word, Boundary }`
+  enum in the callback type and in `start`, `release_undecided`, `push`, `settled`,
+  `push_held` and `finish`, and in the buffer walk's two closures. `is_word_char`,
+  `is_word_at`, `contains` and `is_empty` stay `bool`: they are plain predicates that never
+  cross the streaming interface. The GUI walk uses only those, so it is unchanged.
+  Benchmark: callgrind Ir on `resolve_word_mid`, head against `c1be92ae` built the same way
+  (profiling profile), interleaved: 76,193,004–76,579,872 before, 75,556,328–75,560,034
+  after (−0.8 % to −1.3 %). Status: fixed in this task.
+
+---
+
+## Task 245 — Notification Backend Errors Logged by Kind (v0.13.4; activated 2026-12-23)
+
+**Goal.** `freminal-notify` logs an error from its notification libraries (zbus on Linux/BSD,
+`notify-rust` on macOS, `tauri-winrt-notification` on Windows) by its kind, never by its
+`Display`, through one helper. A D-Bus error reply carries a name and a description that the
+notification daemon chooses, so a daemon that echoed a notification's title or body in either
+would put notification text in a freminal log line, against the payload-free-logs rule
+(`freminal-trust-boundary`). Promoted from `FUTURE_PLANS.md` B.59 (first recorded as cleanup
+entry 241.C3) by the maintainer on 2026-12-23; Lane F. Warn-level log lines a user can read
+change (they lose the daemon's description), so the change carries a changelog fragment
+(245.C2).
+
+### Rulings (Task 245)
+
+- **R245.1 (maintainer, 2026-12-23).** Log each error's kind (its variant), not its `Display`,
+  through one helper. Log a D-Bus error name only when it is on an allowlist of well-known
+  names (`org.freedesktop.DBus.Error.*`, plus any `org.freedesktop.Notifications.*` names the
+  Desktop Notifications specification defines); log a fixed fallback for any other name. Keep
+  the daemon's description, capped to a fixed length. The loss of diagnostic detail is
+  accepted. The description cap is **superseded by R245.2**, and the allowlist's shape is
+  settled by R245.3.
+- **R245.2 (maintainer, 2026-12-23): option (b), the description's length only.** The task
+  lead's evidence was that a cap bounds how much text is logged, not what it is: a daemon that
+  echoed a title would still put its first N characters in the log, which is exactly the case
+  B.59 is about, so a capped description does not meet the rule that notification text "is
+  logged as a length or a failure kind". The daemon sources read on 2026-12-23:
+  - mako (`dbus/xdg.c`) fails every method with an errno, which sd-bus turns into an
+    `org.freedesktop.DBus.Error.*` reply carrying the OS error text: no notification content.
+  - dunst (`src/dbus.c`) fails `Notify` with the fixed text "Cannot decode notification!" under
+    the name `org.freedesktop.Notifications.Error`, which no specification defines. Its own
+    control methods put the caller's argument into the description (`There is no rule named
+    "%s"`), so echoing caller input in a description is a pattern real daemons use.
+  - GNOME Shell (GJS) returns a JavaScript exception from a method handler as an
+    `org.gnome.gjs.JSError.*` reply whose description is the exception message, which can
+    quote values (from the task lead's knowledge of GJS, not read in source).
+
+  No daemon is known to echo notification text from `Notify` today, but nothing stops one.
+  The options put to the maintainer were (a) the cap as R245.1 said, as a documented exception
+  to `freminal-trust-boundary`; (b) the length only; (c) the description for bus-driver errors
+  only, which zbus cannot tell apart for its `FDO` errors. Ruled (b): the helper logs the
+  error kind, the allowlisted name or the fixed fallback, and the description's length.
+- **R245.3 (maintainer, 2026-12-23): the allowlist is an exact list.** Only the names the
+  D-Bus specification defines, which is the set zbus 6.8's `fdo::Error` maps (48 names under
+  `org.freedesktop.DBus.Error.`, the `Spawn.*` ones included). No prefix match: with one, a
+  daemon could choose `org.freedesktop.DBus.Error.SecretTitle`. The Desktop Notifications
+  Specification (version 1.3, 2024-08-18, section 9 "D-Bus Protocol") defines no error names;
+  for `CloseNotification` it says only that "an empty D-Bus Error message is sent back". So
+  the allowlist holds no `org.freedesktop.Notifications.*` name, and dunst's
+  `org.freedesktop.Notifications.Error` logs the fixed fallback.
+- **R245.4 (orchestrator, 2026-12-23): the notification libraries' own log records are
+  capped.** The same rule, notification text in the log at any level, covers what the
+  libraries log themselves through `tracing-log`. Fixed in this task (245.C6) rather than
+  scheduled: the log filter caps their records at a level that cannot carry a notification,
+  under any `RUST_LOG` and with `--show-all-debug`.
+- **R245.5 (orchestrator, 2026-12-24): the end-to-end log tests are done in this task.** Both
+  PR #719 review threads asked for them. Deferring them had been only about avoiding a new
+  dependency, and a dev-dependency is acceptable for a trust-boundary regression test. They
+  are 245.C7 and 245.C8, and the `FUTURE_PLANS.md` entry that held them is removed.
+
+### Audit (Task 245)
+
+Every log call in `freminal-notify` that formats an error was read (2026-12-23, `f9357e1d`).
+The audit scope was approved by the orchestrator on 2026-12-23.
+
+- **Changed: notification-library errors.** `linux/mod.rs` (the service failing to start or
+  reconnect, which logs `StartError`; closing a connection; `Notify`; closing a replaced
+  notification; `CloseNotification`; `GetCapabilities`; `GetNameOwner`), `linux/pump.rs` (the
+  signal stream failing, which B.59 did not list), `linux/plain.rs` (a plain `Notify`),
+  `plain_worker.rs` (the Windows and macOS plain show) and `untracked.rs` (the macOS and
+  Windows OSC 99 show).
+- **macOS.** `notify_rust::Error` keeps its kind private, so the helper logs a fixed kind.
+  `notify-rust`'s macOS `show()` does not fail in practice (the send happens when the handle
+  drops, and its error is discarded there).
+- **Windows.** `tauri_winrt_notification::Error` is `Os` (a Windows API error, logged as its
+  HRESULT) or `Io` (logged as its `std::io::ErrorKind` and OS error code).
+- **Unchanged, with reasons.** `std::io::Error` from spawning a thread (`linux/mod.rs`,
+  `plain_worker.rs`, `untracked.rs`, `icons/lookup.rs`): its text is the OS error message. The
+  icon temp-file sites (`icons/tempfiles.rs`, `untracked.rs`): the paths are freminal's own
+  temp directories and the error is an OS file error. The crossbeam send error in
+  `linux/mod.rs`'s `EventSink::emit`: its text is fixed. The Windows icon path that cannot be a
+  toast image source (`untracked.rs`): a temp file freminal wrote. None of these carries text
+  that a daemon or a program in the terminal chose.
+
+### Subtasks (Task 245)
+
+- **245.1 — Plan bookkeeping and rulings.** Task rows in `MASTER_PLAN.md`,
+  `PLAN_VERSION_130.md` and this document; this section; B.59 replaced by a pointer here.
+  **Done** (2026-12-23).
+- **245.2 — The helper and its callers.** A new module `freminal-notify/src/error_log.rs`
+  holds `LoggedError`, a `Display` value made only of fixed text and numbers: the error's
+  kind and, per kind, a well-known D-Bus error name or the fixed fallback, a description's or
+  message's length in bytes, a `std::io::ErrorKind` and OS error code, or an HRESULT. Its
+  constructors: one per zbus error (an `FDO` error under its name, an `fdo::Error::ZBus`
+  through the error it wraps, a `MethodError` or `DBus` error under its name when that is on
+  the allowlist), one for a `std::io::Error`, one for a Windows notification error, and a fixed
+  kind for `notify-rust`. Every changed site logs through it; `StartError` gains `for_log()`
+  and its `Display` no longer prints its source. Verification: a unit test per helper arm
+  (each error kind, an allowlisted name, a non-allowlisted name, dunst's name, a prefix-only
+  name, a long description logged as its length), a test that every allowlisted name arrives
+  from zbus as an `FDO` error and that every `fdo::Error` variant's name is on the list, none
+  needing a D-Bus daemon; `cargo xtask test`, clippy, `check-windows`. **Done** (2026-12-23):
+  review sent back an inaccurate module doc and inconsistent imports, both fixed. The
+  macOS-only lines (a fixed kind) are not compiled by any gate, because `check-macos` excludes
+  `freminal-notify`; they were checked by reading against `notify-rust` 4.19.1.
+
+### Cleanup entries (Task 245)
+
+- **245.C1 — Library logging can still carry notification text (final review R2).** Found by
+  the final review of the branch: `tracing-subscriber`'s default `tracing-log` feature
+  forwards the `log` crate into freminal's log (`freminal/src/main.rs`), and on macOS
+  `notify-rust` 4.19.1 logs the whole notification, title and body, at `log::trace!` when its
+  handle drops (`macos/nsusernotifications.rs`). It shows under `RUST_LOG=trace` or
+  `--show-all-debug`. First scheduled to `FUTURE_PLANS.md`; pulled into this task by R245.4.
+  Status: fixed in this task as 245.C6.
+- **245.C2 — The change is user-visible in the log (final review R1).** The goal first said
+  no user-visible change and no fragment; warn-level lines such as `OSC 99: Notify failed:`
+  lose the daemon's description, and `freminal-changelog` says to write the fragment when in
+  doubt. Fix: `changelog.d/notification-errors-by-kind.toml` (`kind = "changed"`,
+  `area = "notifications"`). Status: fixed in this task.
+- **245.C3 — Review test gaps and a field name (final review R3, R6, R8).** `LoggedError::winrt`
+  had no test; only three of the kind-only zbus arms were tested; `Detail::Io`'s field
+  `kind` read like `LoggedError::kind`. Fix: a Windows-only test of `winrt`, a test over every
+  kind-only arm (all 25), and the field renamed `io_kind`. The Windows test covers the `Io`
+  arm; the `Os` arm needs a `windows::core::Error`, which `freminal-notify` does not depend on
+  and `tauri-winrt-notification` does not re-export, so its formatting is pinned by the
+  `hresult` test. The Windows test is compiled locally by `check-windows` (`--workspace
+  --all-targets`) and runs on Windows CI. Status: fixed in this task.
+- **245.C4 — No test guards the log calls themselves (final review R7).** The tests pin
+  `LoggedError` and `StartError`, but nothing fails if a later change logs `{e}` again at one
+  of the changed sites. A log-capture test needs `tracing-subscriber` (or a capture layer) as
+  a `freminal-notify` dev-dependency and the fake daemon answering with an error that holds a
+  marker. First scheduled to `FUTURE_PLANS.md`; pulled into this task by R245.5. Status: fixed
+  in this task as 245.C7.
+- **245.C5 — The dependency column disagreed (final review R5).** `MASTER_PLAN.md` gave
+  "Task 241 (B.59)" where the version plans give none; B.59 is the task's origin, not a
+  dependency. Fix: "None". Status: fixed in this task.
+- **245.C6 — The notification libraries' own records are capped (R245.4, from 245.C1).** What
+  they log, read in source on 2026-12-23:
+  - `notify-rust` 4.19.1 is built on macOS only, with no features. It logs at trace the whole
+    notification when its handle drops and the system's response. Its one warn record is
+    fixed text, and its `error!` calls are behind `preview-macos-un`, which is off.
+  - `mac-notification-sys` 0.6.16 logs at trace and debug only, including the response,
+    which can carry an action button's label.
+  - zbus prints messages through `Message`'s `Debug`, which shows the body's signature, not
+    its contents. So zbus keeps its existing silencer, unchanged.
+  - `tracing-log` 0.2 checks a forwarded record with its real `log` target
+    (`notify_rust::macos::…`) before dispatching it, so a metadata-target filter sees it.
+
+  Fix: `freminal/src/notification_log_cap.rs` holds `notification_library_cap()`. It is a
+  per-layer filter that drops `notify_rust` and `mac_notification_sys` records (and their
+  submodules') below warn. `freminal/src/main.rs` combines it with both layers' `EnvFilter`s
+  in every branch. The framework silencers stay as they were: noise controls that
+  `--show-all-debug` lifts. The cap is deliberately different, a trust-boundary rule that is
+  never lifted. It is a separate filter rather than an `EnvFilter` directive, because a
+  `RUST_LOG` directive with a more specific target (`notify_rust::macos=trace`) would
+  override an added `notify_rust=warn`.
+
+  Verification: unit tests of the predicate (both targets bare and with a submodule, every
+  level, and a prefix-only target), and two tests that send events through a scoped
+  subscriber into an in-memory writer. One uses `EnvFilter::new("trace")`, the other
+  `trace,notify_rust::macos=trace`. Both drop the marker, keep the warn record and keep an
+  unrelated trace record. The `log` forwarding path itself is not exercised, since neither
+  `log` nor `tracing-log` is a dependency of `freminal`; it was checked in the `tracing-log`
+  source. Status: fixed in this task.
+- **245.C7 — Log-capture tests for the backend call sites (PR #719 review, R245.5).**
+  `freminal-notify/src/linux/log_capture_tests.rs` captures the crate's log lines in memory,
+  with a `tracing-subscriber` `fmt` layer under a thread-scoped subscriber. It drives each call
+  site on the test thread. Capture is per thread, so a line logged on the dispatcher or a pump
+  thread would not be seen.
+
+  The fake daemon (`linux/test_rig.rs`) can now refuse a chosen member with an error whose
+  name (`org.example.Error.SECRETMARKER`) and description hold a marker. Each test asserts
+  exactly one line, holding the fixed message and the kind, and neither marker.
+
+  Sites driven:
+  - a plain `Notify` and the OSC 99 `Notify`;
+  - closing a replaced notification, and `CloseNotification`;
+  - both `GetCapabilities` arms (no daemon, and another error);
+  - `GetNameOwner`;
+  - the service failing to start, and failing to reconnect (`StartError` through
+    `run_dispatcher` and `reconnect`);
+  - the signal stream failing (`pump.rs`, fed bytes that are not D-Bus, so its error is
+    `IncorrectEndian`, which holds no text).
+
+  Not driven, see 245.C9: the three connection-close failures and `StartError::PumpThread`.
+  The macOS and Windows sites call the operating system's notification APIs and run in no
+  test. Windows CI compiles them, and runs the Windows-only `winrt` test. macOS CI compiles
+  them.
+
+  Mutation check: logging `e` instead of `LoggedError::dbus(&e)` in `show_plain` fails the
+  plain test. Dev-dependency: `tracing-subscriber` (workspace 0.3.24, already in the lock
+  file) in `freminal-notify`. Status: fixed in this task.
+- **245.C8 — A real `log::Record` through `tracing-log` (PR #719 review, R245.5).** Two
+  tests in `freminal/src/notification_log_cap.rs` forward real records through
+  `tracing_log::format_trace`, under the filter composition `main.rs` builds (a permissive
+  `EnvFilter`, `trace` and `trace,notify_rust::macos=trace`, combined with
+  `notification_library_cap()`).
+
+  `format_trace` checks `enabled` against the record's own target before dispatching it. So
+  the marker record (`notify_rust::macos::nsusernotifications`, trace) is dropped, while a
+  fixed warning (`notify_rust::macos`, warn) and an unrelated trace record are kept. This
+  fails if the check moves to `event_enabled` or keys on the bridged event's `log` target.
+  Removing the cap fails all four cap tests.
+
+  Dev-dependencies: `log` (workspace 0.4.35) and `tracing-log` (workspace 0.2.0), both
+  already in the lock file, in `freminal`. Status: fixed in this task.
+- **245.C9 — Three close failures and `StartError::PumpThread` are not driven by a test.**
+  - The connection-close failures: in `connect_and_subscribe` after a pump-spawn failure,
+    and the two in `serve`.
+  - `StartError::PumpThread`.
+
+  zbus's `Connection::close` (a unix `shutdown`) returned `Ok` in every attempt, and a
+  pump-thread spawn failure cannot be forced. Reaching these sites needs a test-only seam in
+  production code (an injectable close or spawn).
+
+  They log through the same `LoggedError::dbus` and `LoggedError::io` calls that the driven
+  sites and the unit tests cover. `StartError::for_log` has its own unit test.
+
+  The same holds for the macOS and Windows show-failure branches (`plain_worker.rs`,
+  `untracked.rs`), raised in the PR #719 review: macOS logs a fixed kind with no error data,
+  and Windows logs only `LoggedError::winrt`, whose format the `hresult` and `winrt` tests pin.
+
+  Status: closed with no change (orchestrator, 2026-12-24): a production seam only for log
+  coverage of identical calls costs more than it protects.
+
+- **245.C10 — macOS-only clippy failure in the OSC 99 show path.** Found by CI (`Check macos-latest
+  stable`) on PR #719: `show_on_platform` in `untracked.rs` matched `Ok`/`Err(_)` on the macOS
+  `show()` result, which `clippy::single_match_else` rejects. Local gates cannot catch it:
+  `check-macos` excludes `freminal-notify` and the default dev shell has no macOS target. Fix:
+  `if let Ok(handle) … else`. Verified by the macOS CI job. Status: fixed in this task.
+
+---
+
+## Task 248 — File-Transfer Symlink mtime Panic (v0.13.4; activated 2026-12-23)
+
+**Goal.** A kitty file transfer (OSC 5113) whose symlink carries an extreme `mod=` value no
+longer panics the PTY thread. The modification time is handed to the system, which clamps or
+refuses a value its file system cannot store, and is skipped when the platform's `timespec`
+cannot hold it (a 32-bit `time_t`), the same way the regular-file and directory paths already skip a time
+`SystemTime` cannot hold. Added and activated by the orchestrator on 2026-12-23, from a CI
+fuzz-smoke crash in `file_transfer_session` (PR #715). The bug shipped in v0.13.3.
+
+**Evidence.** `apply_symlink_mtime` in
+`freminal-terminal-emulator/src/terminal_handler/file_transfer/fs_metadata.rs` built its
+timestamp with `nix::sys::time::TimeSpec::nanoseconds(nanos)`. nix 0.32 asserts that the
+floored seconds lie in `±(i64::MAX / 10^9 - 1)` (`sys/time.rs:303`), so a sender-supplied
+`mod=` at or beyond about ±9.22 × 10^18 ns panics. The call path is `send.rs` `finish` →
+`commit` → `commit.rs` `apply_metadata` → `apply_symlink_mtime`. The 90-byte reproducer
+(`crash-8695148c…`) picks `mtime = i64::MAX` for a symlink. Replayed before the fix,
+`fuzz-replay` fails in `every_regression_input_passes_every_oracle` with
+`TimeSpec out of bounds`.
+
+**Spec.** The kitty file-transfer page says only that a modification time is nanoseconds since
+the UNIX epoch and that a file system which cannot store that precision uses the closest
+approximation; `-1` means unspecified (already handled by the parser). It says nothing about
+out-of-range values, so skipping an unrepresentable time is not a protocol decision: no reply
+changes and the session still commits.
+
+**Bookkeeping.** The activation commit also added Task 237, which was missing, to the v0.13.4
+Tasks cell of `MASTER_PLAN.md`'s roadmap and to its References line.
+
+### Subtasks (Task 248)
+
+- **248.1 — Checked symlink timestamp, tests and reproducer.** Replace
+  `TimeSpec::nanoseconds` with a checked conversion: split `nanos` with
+  `div_euclid` / `rem_euclid` by 10^9, convert both parts to the platform `timespec` field
+  types with `conv2`, and build the value with the non-panicking `TimeSpec::new`. Gate it on
+  `system_time_from_nanos` so the symlink path accepts exactly the times the file and
+  directory paths accept. When either step fails, skip `utimensat` and log through `ignored`
+  (kind only). Unit tests on the conversion at `i64::MIN`, `i64::MAX`, nix's old bounds on
+  each side, zero, and a negative value with a sub-second part (for example
+  `-1_500_000_000` → seconds `-2`, nanoseconds `500_000_000`), plus a test that
+  `apply_symlink_mtime` on a real symlink with `i64::MAX` and `i64::MIN` returns without
+  panicking, and that a representable time is applied to the link and not its target.
+  Commit the reproducer as
+  `fuzz/regressions/file_transfer_session/symlink-mtime-out-of-timespec-range` in the same
+  commit. Changelog fragment (`kind = "fixed"`). Verification: the new tests fail (panic) on
+  the old code; `fuzz-replay` fails before and passes after; the full gate list. **Done**
+  (2026-12-23): `timespec_from_nanos` in `fs_metadata.rs`; three tests; the extreme-time test
+  panicked at nix `time.rs:303` with the old call restored; `fuzz-replay` failed before
+  (`TimeSpec out of bounds`) and passes after. The `None` branch is reachable only on a 32-bit
+  `time_t`, so it has no test on the 64-bit CI targets. Review fixes (comment, test names, a
+  1 s tolerance on the link-time check, changelog wording) in the review-fix commit.
+- **248.2 — Fuzz-coverage decision.** Record whether `file_transfer_session` reaches the fix
+  and whether it should assert more than "no panic" here. Verification: the decision is
+  written below and in the PR description; a 300 s `file_transfer_session` run when CPU
+  pressure allows.
+
+  **Decision (2026-12-23).** `file_transfer_session` reaches the fixed path: it builds send
+  sessions with symlink entries whose `mod=` is picked from a list that already contains
+  `i64::MAX` and `-1`, and drives them through `finish`. That is how the CI smoke found the bug
+  within 30 s, and the committed regression input replays it. No new oracle. The
+  meaningful invariant here (the session still ends with exactly one terminal status) is
+  already asserted by the target's status oracle. An oracle that the link's stored mtime
+  equals the request would depend on each file system's timestamp range and precision. The
+  spec allows the "closest possible approximation", so such an oracle would be flaky rather
+  than a check. The mtime pick list is left unchanged, because changing its length would
+  remap every committed seed, regression input and corpus entry. `i64::MIN` and the old nix
+  bounds are covered by the unit tests in `fs_metadata.rs`. Run on the fixed branch: 300 s of
+  `file_transfer_session` (sandboxed), 19,681 runs at about 65 exec/s, `cov` 11615, `ft`
+  47569, no findings. **Done** (2026-12-23).
+
+### Audit (248.1, sender-reachable time and duration constructors)
+
+Searched `freminal-terminal-emulator`, `freminal-buffer`, `freminal-common`, `freminal`,
+`freminal-notify`, `freminal-windowing`, `freminal-clipboard` and the vendored crates for
+`TimeSpec::` / `TimeVal::`, `Duration::from_secs_f*` / `try_from_secs_f*`, `mul_f*` /
+`div_f*`, `Duration::new`, `UNIX_EPOCH +/-`, `SystemTime +/-` and `Instant +`. Outside
+tests, the only sender-reachable panicking constructor was the symlink `TimeSpec`. The
+others are safe: `system_time_from_nanos` uses `checked_add` / `checked_sub`; `fs_read`'s
+`nanos_since_epoch` saturates; graphics-consent, draw-hold and OSC 99 expiry deadlines use
+`checked_add`; kitty animation gaps are `u32` milliseconds (`Duration::from_millis` cannot
+panic, and they are compared with `saturating_duration_since`); every other `Instant +` adds
+a named constant or a clamped repaint delay. One panic reachable from the config file, not
+from terminal output, was found and is 248.C1.
+
+### Cleanup entries (Task 248)
+
+- **248.C1 — Infinite command-block duration threshold panics the GUI.** Found by the 248.1
+  audit. Surface: `freminal/src/gui/terminal/widget.rs` builds the command-block threshold
+  with `Duration::from_secs_f32(duration_threshold_secs.max(0.0))`. TOML accepts `inf` (and
+  values above `u64::MAX` seconds overflow too), and `from_secs_f32` panics on both. Impact: a
+  config file with `duration_threshold_secs = inf` panics the GUI thread on the first frame
+  that draws a command-block gutter. Not reachable from terminal output. Scope: give the
+  conversion a home on `CommandBlocksConfig` in `freminal-common` (a method returning the
+  threshold as a `Duration`, using `Duration::try_from_secs_f32` on the value clamped at zero,
+  with an infinite or too-large value meaning `Duration::MAX`, so no block reaches it) and call
+  it from the widget. Verification: unit tests in `freminal-common` for `2.0`, `0.0`,
+  negative, NaN, `inf` and `f32::MAX`; the gate list. Scheduled: fixed in this task.
+  **Done** (2026-12-23): `CommandBlocksConfig::duration_threshold`; four tests, including
+  `inf` parsed from TOML; the old expression panicked on `inf`. The Settings slider is bounded
+  to 0–60 s, so only the file could reach it.
+
+---
+
+## Task 252 — Kitty Clipboard Debug Test Fails on Counter Values (v0.13.4; activated 2026-12-24)
+
+**Goal.** `debug_output_of_a_handler_with_an_unfinished_write_shows_no_content` in
+`freminal-terminal-emulator/tests/kitty_clipboard.rs` passes whatever the other tests in its
+binary have done. Added and activated by the orchestrator on 2026-12-24, from a failed
+`freminal` package build in the nixos flake update to `0a2edba3` (nixos PR #3469).
+
+**Evidence.** The test asserted that the pretty `Debug` output of the handler holds no
+`"83,\n"`, meaning no pretty-printed byte list of the payload `SECRET…` (S is 83). The handler's
+`Debug` output also prints `PlacementsGeneration` and `CommandBlocksGeneration`, whose values
+come from process-wide counters (`placement_store.rs`, `command_block_log.rs`) that every
+handler built in the same test binary advances. Running the whole binary twenty times printed
+values from 0 to 146; the Nix package build, which runs every test in the binary in parallel,
+landed on 83. Run alone the test always sees 0, so `cargo xtask test` did not catch it.
+
+**Fix.** Assert on the payload's byte run instead (`83,69,67,82,69,84`, "SECRET") with
+whitespace removed, which covers the compact and the pretty layout and cannot be produced by a
+lone counter value. The compact `"[83, 69"` check it replaces is covered by the same run. No
+production code changes.
+
+### 252 Subtasks
+
+- **252.1 — Assert on the payload's byte run.** Done: the assertion above. Verified by running
+  the whole `kitty_clipboard` binary repeatedly and confirming the generation counters still
+  vary while the test passes, and that the new check matches the payload in both `Debug`
+  layouts.
+- **252.C1 — The byte-list prefix check was dropped.** Raised in the PR #720 review: a `Debug`
+  output that printed only `[83, 69` would have passed. Fix: also reject `[83,69` in the
+  whitespace-free output; a counter prints as `Generation(83,)` and cannot match it. Status:
+  fixed in this task.
+- **252.C2 — The completion row said "PR pending".** Raised in the same review. Fix: the row
+  names PR #720. Status: fixed in this task.
 
 ---
 
@@ -11649,6 +14011,140 @@ Apple SDK).
 fragment.
 
 Decomposed at activation.
+
+---
+
+## Task 247 — Seeded Random Source for the Clipboard Fuzz Harness (v0.13.4; activated 2026-12-23)
+
+**Goal.** An input to the `kitty_clipboard_session` fuzz target that contains a paste event
+replays byte-identically, so a nightly finding that involves a paste event reproduces, and a
+replay that passes shows the bug is fixed. Promoted from `FUTURE_PLANS.md` B.69 (cleanup entry
+241.C8) by the maintainer on 2026-12-23. No user-visible change, so no changelog fragment (the
+PR takes the `no-changelog` label).
+
+**Ruling R247.1 (maintainer, 2026-12-23).**
+
+- The emulator's paste-password source
+  (`freminal-terminal-emulator/src/terminal_handler/kitty_paste_event.rs`) becomes injectable
+  behind the `test-utils` feature only.
+- Release builds keep the OS random source with no behaviour change, and the injectable seam
+  is not reachable without `test-utils`.
+- `kitty_clipboard_session` uses a seeded source derived deterministically from the fuzz
+  input.
+
+### 247 — Findings (2026-12-23, against `f9357e1d`)
+
+- **What the spec asks of the password.** The kitty clipboard specification ("Allowing
+  terminal applications to respond to paste events") says the terminal *should* send a one
+  time password with the listing, as the `pw` key, base64 encoded. It says nothing about how
+  the password is generated. freminal's own rules (the module documentation of
+  `kitty_paste_event.rs`) add that it is 16 bytes from the OS random source, single use,
+  scoped to its location, short lived and compared in constant time, and that no event is sent
+  when the random source fails. The release path keeps all of that; the seeded source exists
+  only with `test-utils` and is only used by the fuzz harness and tests.
+- **Where the source is used.** Two call sites take the OS source: `handle_kitty_paste_event`
+  (a `GuiReply::KittyPasteEvent`) and `release_held_kitty_paste_event` (a paste event held
+  while a read reply streamed). Both already go through a `fill` parameter that the unit tests
+  pin; only the two public-facing entry points name `system_random`.
+- **Where the source can live.** `PasteTokens` (one per pane, inside
+  `KittyClipboardReads`) is created once with the handler and never replaced: RIS, DECSTR and
+  `?5522 l` call `PasteTokens::clear`, which empties the live passwords and the held event. A
+  source stored there survives a reset, so a seeded harness stays seeded after an `Op::Ris`.
+- **How the harness reaches it.** The harness drives `TerminalEmulator` and already reaches
+  `emulator.internal.handler`; a paste event enters through `write_gui_reply`. The fuzz crate
+  enables the emulator's `test-utils`, so a `test-utils` method on `TerminalHandler` is
+  reachable from it and from nowhere in a release build.
+- **Seeds and regressions.** No committed input depends on a particular password: the harness
+  reads the issued password back from the written packets (`Ledger::latest_password`). The
+  existing seeds and regressions keep passing whatever the seed.
+
+### 247 — Subtasks
+
+#### 247.1 — An injectable paste-password source behind `test-utils`
+
+**Done (2026-12-23).** The seeded state is an `AtomicU64`, so `PasteTokens` stays `Send + Sync`
+in every feature set (lead review; a `Cell` made it `!Sync` only under `test-utils`). Seed 0
+pins `r80dezmoIOL0Zbmhap54bg==`. A lib-only build and clippy without dev-dependency features
+are clean, and `cargo tree -e normal,features -p freminal` shows no `test-utils` on the
+emulator.
+
+- **Scope.** `freminal-terminal-emulator/src/terminal_handler/kitty_paste_event.rs` only.
+- **Change.**
+  - A domain enum `PasteRandomSource` with a `System` variant (the OS source, the default)
+    and, only under `#[cfg(feature = "test-utils")]`, a `Seeded` variant holding a small
+    deterministic generator (SplitMix64, no new dependency). Drawing from `Seeded` never fails
+    and advances its state, so successive passwords differ.
+  - `PasteTokens` holds the source; `PasteTokens::clear` leaves it alone.
+  - `handle_kitty_paste_event` and `release_held_kitty_paste_event` draw from the stored
+    source instead of naming `system_random`.
+  - `TerminalHandler::seed_paste_passwords(&mut self, seed: u64)`, public and only under
+    `test-utils`, switches the pane to the seeded source.
+  - `Debug` for `PasteTokens` still shows only the count.
+- **Tests.** A new handler and `PasteTokens::default()` use `System`; the same seed gives the
+  same password twice on two handlers, and a pinned password for a pinned seed; successive
+  seeded passwords differ; the seed survives RIS; the existing pinned-source tests still pass.
+- **Verification.** `cargo xtask test`; clippy `-D warnings`; and, with dev-dependency
+  features off, `cargo check -p freminal-terminal-emulator --lib`,
+  `cargo clippy -p freminal-terminal-emulator --lib -- -D warnings` and
+  `cargo tree -e normal,features -p freminal` showing no `test-utils` on the emulator.
+
+#### 247.2 — The harness seeds its passwords from the fuzz input
+
+**Done (2026-12-23).** `Session::run_input` (decode, seed from `paste_seed`, run) is the one
+path the fuzz target and the library tests that replay committed seeds and regressions share
+(lead review: those tests used the fixed default seed, so a paste-event regression would have
+replayed under a different password than in the target). A committed paste seed replays to
+identical written bytes twice; seed 7 with the test ops pins `2iEeamY703MRqr7Lhr7aPw==`.
+Fuzzing: `kitty_clipboard_session` itself is the reaching target; 120 s smoke, 17,045 runs,
+cov 7270, ft 35223, about 154 exec/s, no findings; after the `run_input` change a 60 s run
+reached cov 7498, ft 36282, 235 exec/s, no findings.
+
+- **Scope.** `fuzz/src/kitty_clipboard_session/` (`mod.rs`, `ops.rs`, `session.rs`),
+  `fuzz/fuzz_targets/kitty_clipboard_session.rs`, `fuzz/README.md`.
+- **Change.**
+  - `paste_seed(data: &[u8]) -> u64`: FNV-1a over the whole fuzz input.
+  - `Session::with_paste_seed(seed)` seeds the emulator; `Session::new()` uses a fixed seed,
+    so no harness path draws from the OS source.
+  - `Session::run_input(data)` decodes the input, seeds from `paste_seed(data)` and runs it;
+    the fuzz target and the library tests that replay committed inputs both call it.
+  - `fuzz/README.md` says the target replays byte-identically, paste events included.
+- **Tests.** The same ops with a paste event and a password read, run twice in one process,
+  write the same bytes; a pinned password for a pinned input proves the value does not change
+  between processes; `paste_seed` is pinned for a fixed input.
+- **Verification.** The fuzz crate's tests (through `cargo xtask fuzz-replay`) and a short
+  `cargo xtask fuzz kitty_clipboard_session --time 120` smoke.
+
+#### 247.3 — Final-review fixes (247.C1–247.C6)
+
+- **Scope.** `kitty_paste_event.rs` (C1, C2, C3, C5) and
+  `fuzz/src/kitty_clipboard_session/session.rs` (C6).
+- **Change and tests.** As each cleanup entry below describes.
+- **Verification.** `cargo xtask test`, clippy, fmt, the lib-only clippy, `fuzz-replay`.
+
+### 247 — Cleanup entries
+
+All six are findings of the final branch review (2026-12-23).
+
+- **247.C1 — The source was taken out of the pane for a whole paste-event call (R1).** Both
+  entry points swapped the source out with `std::mem::take`, so `System` stood in while
+  `send_kitty_paste_event` pumped the paced replies. A held paste event released inside that
+  pump would have drawn from the OS source, breaking replay in the harness. An unwritten
+  invariant (nothing is held while no stream runs) kept it from happening. Fix: the draw reads
+  the pane's source in place at the draw point (`fill` takes `&PasteRandomSource`), with no
+  take and restore. Status: fixed (247.3).
+- **247.C2 — No test of the held-and-released paste event with a seed (R2).** Fix: a seeded
+  test holds a paste event behind a read reply, releases it through the production path, and
+  checks the first and then the second draw. Status: fixed (247.3).
+- **247.C3 — `?5522 l` not covered by the seed-survives tests (R3).** Fix: the test turns
+  the mode off and on through the mode handler. Status: fixed (247.3).
+- **247.C4 — The 247.2 contract named `with_paste_seed` for the target (R4).** Fix: the
+  bullet names `Session::run_input`. Status: fixed in the docs.
+- **247.C5 — The `SeededPasteRandom::state` doc comment named the wrong type (R5).** Fix:
+  it says the atomic keeps `PasteRandomSource` and `PasteTokens` `Send + Sync`. Status: fixed
+  (247.3).
+- **247.C6 — No cross-process pin through `run_input` (R6).** Fix: the committed
+  `paste_event_then_password_read` seed, run through `run_input`, pins its issued password.
+  Status: fixed (247.3).
 
 ---
 

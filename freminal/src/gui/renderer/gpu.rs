@@ -34,8 +34,8 @@ use super::shaders::{
     POST_VERT_SRC,
 };
 use super::vertex::{
-    BG_INSTANCE_FLOATS, DECO_VERTEX_FLOATS, FG_INSTANCE_FLOATS, IMG_VERTEX_FLOATS, VERTS_PER_QUAD,
-    extract_atlas_rect, pane_base_color, quad_vertices,
+    BG_INSTANCE_FLOATS, DECO_VERTEX_FLOATS, FG_INSTANCE_FLOATS, IMG_VERTEX_FLOATS,
+    ListedBackgrounds, VERTS_PER_QUAD, extract_atlas_rect, pane_base_color, quad_vertices,
 };
 use freminal_common::buffer_states::buffer_type::BufferType;
 use freminal_common::buffer_states::modes::decscnm::ScreenInversion;
@@ -91,11 +91,13 @@ type DrawUploadCounts = ();
 /// opacity.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PaneBackground {
-    /// Background opacity in `0.0..=1.0` (the `background_opacity` config
-    /// value). Applied to [`Self::base_fill`] only: default-background cells
-    /// emit no instance, so the fill (or the panel beneath, when there is
-    /// none) is what shows for them, and every other cell background is
-    /// drawn opaque over it, which also means nothing composites twice.
+    /// The opacity of [`Self::base_fill`] in `0.0..=1.0`: the
+    /// `background_opacity` config value, or the opacity a program listed for
+    /// the pane's default background colour. Applied to the fill only:
+    /// default-background cells emit no instance, so the fill (or the panel
+    /// beneath, when there is none) is what shows for them, and every other
+    /// cell background is drawn over it, which also means nothing composites
+    /// twice.
     pub opacity: f32,
     /// The base fill (the pane's effective default background when it is
     /// not the theme's: an OSC 11 override, or the foreground under DECSCNM)
@@ -134,6 +136,53 @@ impl PaneBackground {
             return None;
         }
         Some(Self::fill_channels(effective_background.into()))
+    }
+
+    /// What a pane draws under its cells, given the window's background
+    /// opacity and the colours a program listed as transparent.
+    ///
+    /// When the pane's effective default background is listed (and the
+    /// listed-colour gate is on), the base fill carries the **listed**
+    /// opacity, not the window's multiplied by it. The fill is then needed
+    /// whenever its colour or its opacity differs from what the panel beneath
+    /// already shows (the theme background at the window opacity), so a listed
+    /// default background that equals the theme background still draws.
+    ///
+    /// With the gate off this is exactly [`Self::base_fill_for`] at the window
+    /// opacity.
+    #[must_use]
+    pub fn resolve(
+        theme_background: (u8, u8, u8),
+        resolved: &ResolvedColors,
+        screen_inversion: ScreenInversion,
+        window_opacity: f32,
+        listed: ListedBackgrounds<'_>,
+    ) -> Self {
+        Self::for_effective_background(
+            theme_background,
+            resolved.rgb(pane_base_color(screen_inversion)),
+            window_opacity,
+            listed,
+        )
+    }
+
+    /// [`Self::resolve`] for a pane whose effective default background is
+    /// already known.
+    #[must_use]
+    pub fn for_effective_background(
+        theme_background: (u8, u8, u8),
+        effective_background: (u8, u8, u8),
+        window_opacity: f32,
+        listed: ListedBackgrounds<'_>,
+    ) -> Self {
+        let opacity = listed
+            .alpha_for(effective_background)
+            .unwrap_or(window_opacity);
+        let differs_from_panel = theme_background != effective_background
+            || opacity.to_bits() != window_opacity.to_bits();
+        let base_fill =
+            differs_from_panel.then(|| Self::fill_channels(effective_background.into()));
+        Self { opacity, base_fill }
     }
 
     /// 8-bit `[r, g, b]` channels as the normalised `[r, g, b]`
@@ -175,6 +224,10 @@ pub struct SceneImages<'a> {
 pub struct FrameDrawInputs<'a> {
     /// Cell-background instance data (one instance per painted cell run).
     pub bg_instances: &'a [f32],
+    /// How many floats at the end of `bg_instances` are cells drawn with a
+    /// listed transparent opacity (see
+    /// [`super::vertex::BackgroundBuild::listed_floats`]); `0` when none are.
+    pub listed_bg_floats: usize,
     /// Decoration vertices: underline, strikethrough, search, hover,
     /// selection and cursor quads.
     pub deco_verts: &'a [f32],
@@ -227,6 +280,9 @@ pub struct CursorOnlyDrawInputs<'a> {
     pub deco_verts: &'a [f32],
     /// Number of floats in the cell-background instance buffer last uploaded.
     pub bg_inst_total_floats: usize,
+    /// How many of those floats, at the end, are cells drawn with a listed
+    /// transparent opacity; `0` when none are.
+    pub listed_bg_floats: usize,
     /// Number of floats in the foreground instance buffer last uploaded.
     pub fg_total_floats: usize,
     /// Number of floats in the image vertex buffer last uploaded.
@@ -269,6 +325,29 @@ struct BackgroundInstanceUniforms {
     cell_height: f32,
 }
 
+/// How a range of instances is composited onto what is already drawn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RangeBlend {
+    /// Write the colour and alpha as they are, so the pixel shows exactly the
+    /// range's own opacity and nothing of what lies beneath.
+    Replace,
+    /// Composite with the pane's normal premultiplied-alpha blending.
+    Over,
+}
+
+/// The cell-background instance buffer's layout and how to draw its second
+/// range.
+#[derive(Debug, Clone, Copy)]
+struct BgInstanceRanges {
+    /// Floats in the whole buffer.
+    total_floats: usize,
+    /// Floats at the end of the buffer that are listed-opacity cells; the
+    /// floats before them are opaque cells.
+    listed_floats: usize,
+    /// How the listed range is composited.
+    listed_blend: RangeBlend,
+}
+
 /// One image pass: the slice of the draw order to draw and the size of the
 /// vertex buffer its quads sit in.
 struct ImagePass<'a> {
@@ -298,6 +377,9 @@ struct LayeredDraw<'a> {
     bg_image_mode: freminal_common::config::BackgroundImageMode,
     /// Floats in the cell-background instance buffer.
     bg_inst_floats: usize,
+    /// Floats at the end of the cell-background instance buffer that are
+    /// listed-opacity cells.
+    listed_bg_floats: usize,
     /// Floats in the decoration vertex buffer.
     deco_floats: usize,
     /// Floats in the foreground instance buffer.
@@ -806,7 +888,7 @@ impl TerminalRenderer {
         // Configure the instanced VAO.
         unsafe {
             gl.bind_vertex_array(Some(vao));
-            setup_bg_inst_attribs(gl, unit_quad_vbo, inst_vbo0);
+            setup_bg_inst_attribs(gl, unit_quad_vbo, inst_vbo0, 0);
             gl.bind_vertex_array(None);
         }
 
@@ -1032,6 +1114,7 @@ impl TerminalRenderer {
     ) -> DrawUploadCounts {
         let FrameDrawInputs {
             bg_instances,
+            listed_bg_floats,
             deco_verts,
             fg_instances,
             image_verts,
@@ -1132,6 +1215,7 @@ impl TerminalRenderer {
                 bg_image_opacity,
                 bg_image_mode,
                 bg_inst_floats: bg_instances.len(),
+                listed_bg_floats,
                 deco_floats: deco_verts.len(),
                 fg_floats: fg_instances.len(),
                 image_floats: image_verts.len(),
@@ -1223,6 +1307,7 @@ impl TerminalRenderer {
         let CursorOnlyDrawInputs {
             deco_verts,
             bg_inst_total_floats,
+            listed_bg_floats,
             fg_total_floats,
             image_total_floats,
             image_draw_order,
@@ -1294,6 +1379,7 @@ impl TerminalRenderer {
                 bg_image_opacity,
                 bg_image_mode,
                 bg_inst_floats: bg_inst_total_floats,
+                listed_bg_floats,
                 deco_floats: deco_verts.len(),
                 fg_floats: fg_total_floats,
                 image_floats: image_total_floats,
@@ -1678,12 +1764,20 @@ impl TerminalRenderer {
     ///
     /// Returns the bytes uploaded for the base fill and the background image
     /// quads, the only uploads this makes.
+    ///
+    /// Precondition: blending is enabled with the premultiplied-alpha
+    /// function when the pane callback starts, which is the state `egui_glow`'s
+    /// `prepare_painting` leaves for its paint callbacks. The passes that draw
+    /// with blending off (the base fill and the listed range, which replace
+    /// the pixels) switch it on again afterwards rather than restoring a state
+    /// they saved, so a caller that starts with blending off would leave it on.
     fn draw_pane_layers(&self, gl: &Gl<'_>, layers: LayeredDraw<'_>) -> u64 {
         let LayeredDraw {
             background,
             bg_image_opacity,
             bg_image_mode,
             bg_inst_floats,
+            listed_bg_floats,
             deco_floats,
             fg_floats,
             image_floats,
@@ -1724,7 +1818,28 @@ impl TerminalRenderer {
             vp_h,
             buf_idx,
         );
-        self.draw_background_instanced(gl, bg_inst_floats, uniforms, buf_idx);
+        // The choice is per pane, as in kitty, which blends every cell
+        // background once any layer is drawn. With a background image or any
+        // below-background image in the pane, every listed cell composites
+        // over what is beneath it, whether or not an image covers that cell.
+        // Otherwise a listed cell replaces what lies under it and shows
+        // exactly its listed opacity.
+        let listed_blend =
+            if self.bg_img_texture.is_some() || !image_layers.below_background.is_empty() {
+                RangeBlend::Over
+            } else {
+                RangeBlend::Replace
+            };
+        self.draw_background_instanced(
+            gl,
+            BgInstanceRanges {
+                total_floats: bg_inst_floats,
+                listed_floats: listed_bg_floats,
+                listed_blend,
+            },
+            uniforms,
+            buf_idx,
+        );
         self.draw_images(
             gl,
             image_pass(&image_layers.below_text),
@@ -1832,14 +1947,21 @@ impl TerminalRenderer {
     /// Execute the instanced background draw call.
     ///
     /// Each instance is one cell-sized quad; the instance buffer provides the
-    /// grid position and resolved RGBA color.  The colour is drawn as is:
-    /// only cells whose background differs from the pane's default have an
-    /// instance (see `BG_INSTANCE_FLOATS`), and those are opaque at any
-    /// `background_opacity`; the opacity applies to the base fill alone.
+    /// grid position and resolved RGBA color.  The alpha is final: only cells
+    /// whose background differs from the pane's default have an instance (see
+    /// `BG_INSTANCE_FLOATS`), and each is opaque unless a program listed its
+    /// colour as transparent, in which case it carries the listed opacity.
+    /// The default background's own opacity is the base fill's.
+    ///
+    /// The buffer holds the opaque cells first and the listed-opacity cells
+    /// after them (see [`BgInstanceRanges`]). The opaque cells are one draw
+    /// with the state the pane already has. The listed cells are a second draw
+    /// from the same buffer, started by moving the instance attribute pointer
+    /// to the range, and blended as `ranges.listed_blend` says.
     fn draw_background_instanced(
         &self,
         gl: &Gl<'_>,
-        instance_floats: usize,
+        ranges: BgInstanceRanges,
         uniforms: BackgroundInstanceUniforms,
         buf_idx: usize,
     ) {
@@ -1858,10 +1980,12 @@ impl TerminalRenderer {
             return;
         };
 
-        let instance_count = instance_floats / BG_INSTANCE_FLOATS;
-        if instance_count == 0 {
+        let total_count = ranges.total_floats / BG_INSTANCE_FLOATS;
+        if total_count == 0 {
             return;
         }
+        let listed_count = (ranges.listed_floats / BG_INSTANCE_FLOATS).min(total_count);
+        let opaque_count = total_count - listed_count;
 
         unsafe {
             gl.use_program(Some(prog));
@@ -1875,9 +1999,27 @@ impl TerminalRenderer {
                 gl.uniform_1_f32(Some(loc), cell_height);
             }
             gl.bind_vertex_array(Some(vao));
-            // Re-bind both buffers into the VAO for this draw call.
-            setup_bg_inst_attribs(gl, unit_vbo, inst_vbo);
-            gl.draw_arrays_instanced(glow::TRIANGLES, 0, 6, gl_i32(instance_count));
+            if opaque_count > 0 {
+                // Re-bind both buffers into the VAO for this draw call.
+                setup_bg_inst_attribs(gl, unit_vbo, inst_vbo, 0);
+                gl.draw_arrays_instanced(glow::TRIANGLES, 0, 6, gl_i32(opaque_count));
+            }
+            if listed_count > 0 {
+                // Start the instance attributes at the listed range: the
+                // portable way to draw part of an instance buffer (there is no
+                // base-instance parameter in GL ES 3 or GL 3.3).
+                setup_bg_inst_attribs(gl, unit_vbo, inst_vbo, opaque_count);
+                match ranges.listed_blend {
+                    RangeBlend::Replace => {
+                        gl.disable(glow::BLEND);
+                        gl.draw_arrays_instanced(glow::TRIANGLES, 0, 6, gl_i32(listed_count));
+                        gl.enable(glow::BLEND);
+                    }
+                    RangeBlend::Over => {
+                        gl.draw_arrays_instanced(glow::TRIANGLES, 0, 6, gl_i32(listed_count));
+                    }
+                }
+            }
             gl.bind_vertex_array(None);
             gl.use_program(None);
         }
@@ -2067,10 +2209,11 @@ impl TerminalRenderer {
     ///
     /// Reuses the decoration program and VAO, whose fragment stage emits
     /// `vec4(rgb * a, a)`, with `a` set to the pane's background opacity.
-    /// This is the only place the opacity is applied to the pane: cells with
-    /// the pane's default background emit no instance, and every other cell
-    /// background is drawn opaque over the fill, replacing it rather than
-    /// blending with it. The quad is uploaded to its own
+    /// This is where the pane's default-background opacity is applied: cells
+    /// with the pane's default background emit no instance, and every other
+    /// cell background is drawn over the fill (opaque, or with the opacity a
+    /// program listed for its colour). The fill itself is drawn with blending
+    /// off, so it shows its colour at exactly its opacity. The quad is uploaded to its own
     /// [`Self::base_fill_vbo`], never to `deco_vbo`, so the decoration
     /// buffer's double-buffer and orphan bookkeeping is untouched.
     ///
@@ -2106,7 +2249,13 @@ impl TerminalRenderer {
             gl.bind_vertex_array(Some(vao));
             gl.bind_buffer(glow::ARRAY_BUFFER, Some(vbo));
             setup_deco_attribs(gl);
+            // Replace, never blend: the fill shows its own colour at its own
+            // opacity. Blended over the panel fill beneath it (the theme
+            // background at the window opacity) the theme would bleed through
+            // in proportion to the fill's transparency.
+            gl.disable(glow::BLEND);
             gl.draw_arrays(glow::TRIANGLES, 0, gl_i32(VERTS_PER_QUAD));
+            gl.enable(glow::BLEND);
             gl.bind_vertex_array(None);
             gl.use_program(None);
         }
@@ -2337,13 +2486,18 @@ impl TerminalRenderer {
 /// - Location 0: `vec2 a_pos`       (unit quad)      — divisor 0
 /// - Location 1: `vec2 a_cell_pos`  (col, row)       — divisor 1
 /// - Location 2: `vec4 a_bg_color`  (r, g, b, a)     — divisor 1
+///
+/// The instance attributes start at instance `first_instance` of the buffer, so
+/// a draw of `n` instances covers `first_instance..first_instance + n`.
 unsafe fn setup_bg_inst_attribs(
     gl: &Gl<'_>,
     unit_quad_vbo: glow::Buffer,
     instance_vbo: glow::Buffer,
+    first_instance: usize,
 ) {
     let f = gl_i32(size_of::<f32>());
     let inst_stride = gl_i32(BG_INSTANCE_FLOATS * size_of::<f32>());
+    let start = gl_i32(first_instance * BG_INSTANCE_FLOATS * size_of::<f32>());
 
     unsafe {
         // Location 0: unit-quad vertex position (per-vertex).
@@ -2356,11 +2510,11 @@ unsafe fn setup_bg_inst_attribs(
         gl.bind_buffer(glow::ARRAY_BUFFER, Some(instance_vbo));
         // Location 1: vec2 a_cell_pos (col, row).
         gl.enable_vertex_attrib_array(1);
-        gl.vertex_attrib_pointer_f32(1, 2, glow::FLOAT, false, inst_stride, 0);
+        gl.vertex_attrib_pointer_f32(1, 2, glow::FLOAT, false, inst_stride, start);
         gl.vertex_attrib_divisor(1, 1);
         // Location 2: vec4 a_bg_color (r, g, b, a).
         gl.enable_vertex_attrib_array(2);
-        gl.vertex_attrib_pointer_f32(2, 4, glow::FLOAT, false, inst_stride, 2 * f);
+        gl.vertex_attrib_pointer_f32(2, 4, glow::FLOAT, false, inst_stride, start + 2 * f);
         gl.vertex_attrib_divisor(2, 1);
     }
 }
@@ -3511,7 +3665,7 @@ mod destroy_gl_tests;
 
 #[cfg(test)]
 mod tests {
-    use super::{PaneBackground, compute_bg_uvs};
+    use super::{ListedBackgrounds, PaneBackground, compute_bg_uvs};
     use freminal_common::buffer_states::modes::decscnm::ScreenInversion;
     use freminal_common::colors::{
         ColorPalette, ColorSetting, DynamicColorOverrides, DynamicColorSlot, ResolvedColors,
@@ -3531,6 +3685,126 @@ mod tests {
         dynamic.set(DynamicColorSlot::Foreground, ColorSetting::Fixed(fg));
         dynamic.set(DynamicColorSlot::Background, ColorSetting::Fixed(bg));
         ResolvedColors::resolve(&CATPPUCCIN_MOCHA, &ColorPalette::default(), &dynamic)
+    }
+
+    // ── PaneBackground::resolve ─────────────────
+
+    /// A list with `rgb` listed at `opacity`.
+    fn listed_at(
+        rgb: (u8, u8, u8),
+        opacity: freminal_common::colors::TransparentOpacity,
+    ) -> freminal_common::colors::TransparentBackgroundColors {
+        use freminal_common::colors::{
+            TransparentBackgroundColor, TransparentBackgroundColors, TransparentColorIndex,
+        };
+        TransparentBackgroundColors::empty().with(
+            TransparentColorIndex::new(1).unwrap(),
+            Some(TransparentBackgroundColor { rgb, opacity }),
+        )
+    }
+
+    fn fixed_opacity(value: f32) -> freminal_common::colors::TransparentOpacity {
+        freminal_common::colors::TransparentOpacity::Fixed(
+            freminal_common::colors::UnitOpacity::new(value).unwrap(),
+        )
+    }
+
+    #[test]
+    fn a_listed_default_background_is_filled_at_its_listed_opacity() {
+        let colors = colors_with((1, 2, 3), (30, 30, 46));
+        let list = listed_at((30, 30, 46), fixed_opacity(0.3));
+
+        let background = PaneBackground::resolve(
+            (30, 30, 46),
+            &colors,
+            ScreenInversion::Normal,
+            0.8,
+            ListedBackgrounds::gate(&list, 0.8),
+        );
+
+        assert!(
+            approx_eq(background.opacity, 0.3),
+            "the listed opacity replaces the window's, got {}",
+            background.opacity
+        );
+        assert_eq!(
+            background.base_fill,
+            Some(PaneBackground::fill_channels([30, 30, 46])),
+            "the theme's own colour is drawn when its opacity differs from the panel's"
+        );
+    }
+
+    #[test]
+    fn a_listed_default_background_following_the_window_needs_no_fill() {
+        let colors = colors_with((1, 2, 3), (30, 30, 46));
+        let list = listed_at(
+            (30, 30, 46),
+            freminal_common::colors::TransparentOpacity::Window,
+        );
+
+        let background = PaneBackground::resolve(
+            (30, 30, 46),
+            &colors,
+            ScreenInversion::Normal,
+            0.8,
+            ListedBackgrounds::gate(&list, 0.8),
+        );
+
+        assert_eq!(background.opacity.to_bits(), 0.8_f32.to_bits());
+        assert_eq!(background.base_fill, None);
+    }
+
+    #[test]
+    fn a_listed_overridden_default_background_uses_the_listed_opacity() {
+        let colors = colors_with((1, 2, 3), (255, 0, 51));
+        let list = listed_at((255, 0, 51), fixed_opacity(0.25));
+
+        let background = PaneBackground::resolve(
+            (30, 30, 46),
+            &colors,
+            ScreenInversion::Normal,
+            0.8,
+            ListedBackgrounds::gate(&list, 0.8),
+        );
+
+        assert!(approx_eq(background.opacity, 0.25));
+        assert_eq!(
+            background.base_fill,
+            Some(PaneBackground::fill_channels([255, 0, 51]))
+        );
+    }
+
+    #[test]
+    fn the_gate_off_resolves_exactly_as_the_window_opacity_fill_does() {
+        let colors = colors_with((1, 2, 3), (255, 0, 51));
+        let list = listed_at((30, 30, 46), fixed_opacity(0.3));
+
+        // An opaque window ignores the list.
+        let opaque = PaneBackground::resolve(
+            (30, 30, 46),
+            &colors,
+            ScreenInversion::Normal,
+            1.0,
+            ListedBackgrounds::gate(&list, 1.0),
+        );
+        // An unlisted default background in a translucent window.
+        let unlisted = PaneBackground::resolve(
+            (30, 30, 46),
+            &colors,
+            ScreenInversion::Normal,
+            0.8,
+            ListedBackgrounds::gate(&list, 0.8),
+        );
+
+        for (what, background, window) in [("opaque", opaque, 1.0_f32), ("unlisted", unlisted, 0.8)]
+        {
+            assert_eq!(background.opacity.to_bits(), window.to_bits(), "{what}");
+            assert_eq!(
+                background.base_fill,
+                PaneBackground::base_fill_for((30, 30, 46), &colors, ScreenInversion::Normal),
+                "{what}"
+            );
+        }
     }
 
     // ── PaneBackground::base_fill_for ───────────
@@ -3882,6 +4156,7 @@ mod upload_byte_attribution_tests {
     ) -> FrameDrawInputs<'a> {
         FrameDrawInputs {
             bg_instances: &[],
+            listed_bg_floats: 0,
             deco_verts: &[],
             fg_instances: &[],
             image_verts: &[],
@@ -3920,6 +4195,7 @@ mod upload_byte_attribution_tests {
         CursorOnlyDrawInputs {
             deco_verts: &[],
             bg_inst_total_floats: 0,
+            listed_bg_floats: 0,
             fg_total_floats: 0,
             image_total_floats: 0,
             image_draw_order: &[],
@@ -3957,6 +4233,7 @@ mod upload_byte_attribution_tests {
             &mut atlas,
             FrameDrawInputs {
                 bg_instances: &bg_instances,
+                listed_bg_floats: 0,
                 deco_verts: &deco_verts,
                 fg_instances: &fg_instances,
                 ..base_inputs(&snap_images, &colors)
@@ -4601,6 +4878,7 @@ mod upload_byte_attribution_tests {
             &mut atlas,
             FrameDrawInputs {
                 bg_instances: &bg_instances,
+                listed_bg_floats: 0,
                 ..base_inputs(&snap_images, &colors)
             },
         );
@@ -4656,6 +4934,7 @@ mod upload_byte_attribution_tests {
             &mut atlas,
             FrameDrawInputs {
                 bg_instances: &[1.0_f32; 8],
+                listed_bg_floats: 0,
                 fg_instances: &[1.0_f32; 4],
                 ..base_inputs(&HashMap::new(), &ImagePalette::default())
             },
@@ -4668,6 +4947,7 @@ mod upload_byte_attribution_tests {
             CursorOnlyDrawInputs {
                 deco_verts: &deco_verts,
                 bg_inst_total_floats: 8,
+                listed_bg_floats: 0,
                 fg_total_floats: 4,
                 ..base_cursor_only_inputs(opaque_without_base_fill())
             },
@@ -5245,5 +5525,370 @@ mod window_post_prepare_tests {
         wpr.request_shader_clear();
 
         assert_eq!(wpr.pending_shader, Some(None));
+    }
+}
+
+/// How the cell-background pass and the base fill choose their blend state,
+/// observed through the call-recording GL facade.
+///
+/// The recorder logs each call's method but not its arguments, so a blend
+/// toggle is read as an `enable` or `disable` call: nothing else in a pane
+/// draw issues either.
+#[cfg(all(test, feature = "gl-recording"))]
+mod listed_background_draw_tests {
+    use super::{
+        BufferType, CursorOnlyDrawInputs, FrameDrawInputs, GlyphAtlas, ImageDrawEntry,
+        ImageLayerRanges, ImagePalette, PaneBackground, SceneImages, TerminalRenderer,
+    };
+    use crate::gui::renderer::gl_facade::Gl;
+    use crate::gui::renderer::gl_facade::recording::{GlCallPayload, RecordingState};
+    use freminal_common::config::BackgroundImageMode;
+    use freminal_terminal_emulator::ImageLayer;
+    use std::collections::HashMap;
+    use std::sync::Arc;
+
+    /// Floats of one cell-background instance.
+    const CELL: usize = super::BG_INSTANCE_FLOATS;
+
+    static NO_IMAGES: std::sync::LazyLock<
+        HashMap<u64, Arc<freminal_terminal_emulator::InlineImage>>,
+    > = std::sync::LazyLock::new(HashMap::new);
+    static NO_SELECTED_PIXELS: std::sync::LazyLock<HashMap<u64, Arc<[u8]>>> =
+        std::sync::LazyLock::new(HashMap::new);
+
+    /// What sits under the cells of the frame being recorded.
+    #[derive(Clone, Copy)]
+    enum Under {
+        Nothing,
+        BackgroundImage,
+        BelowBackgroundImage,
+    }
+
+    /// The recorded calls of one frame, as `(method, payload)`.
+    type Calls = Vec<(&'static str, GlCallPayload)>;
+
+    fn recorded(gl: &Gl<'_>) -> Calls {
+        gl.recorded()
+            .map(RecordingState::calls)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|call| (call.method, call.payload))
+            .collect()
+    }
+
+    fn methods(calls: &Calls, wanted: &[&str]) -> Vec<&'static str> {
+        calls
+            .iter()
+            .map(|(method, _)| *method)
+            .filter(|method| wanted.contains(method))
+            .collect()
+    }
+
+    fn renderer(gl: &Gl<'_>) -> TerminalRenderer {
+        let mut renderer = TerminalRenderer::new();
+        assert!(renderer.init(gl).is_ok(), "recording init succeeds");
+        renderer
+    }
+
+    /// Give `renderer` a background image (a tiny PNG).
+    fn load_background_image(renderer: &mut TerminalRenderer, gl: &Gl<'_>) {
+        let loaded = freminal_common::test_temp::tempdir().is_ok_and(|dir| {
+            let path = dir.path().join("bg.png");
+            image::RgbaImage::from_pixel(2, 2, image::Rgba([10, 20, 30, 255]))
+                .save(&path)
+                .is_ok()
+                && renderer.update_background_image(gl, &path).is_ok()
+        });
+        assert!(loaded, "the background image loads against the recorder");
+    }
+
+    /// Record one full frame of `instances`, the last `listed_floats` of
+    /// which are listed cells.
+    fn full_frame(
+        instances: &[f32],
+        listed_floats: usize,
+        background: PaneBackground,
+        under: Under,
+    ) -> Calls {
+        let gl = Gl::recording();
+        let mut renderer = renderer(&gl);
+        if matches!(under, Under::BackgroundImage) {
+            load_background_image(&mut renderer, &gl);
+        }
+        let mut atlas = GlyphAtlas::new(32, 128);
+        let layers = ImageLayerRanges {
+            below_background: 0..1,
+            below_text: 1..1,
+            above_text: 1..1,
+        };
+        let order = [ImageDrawEntry {
+            instance_id: 1,
+            image_id: 1,
+            layer: ImageLayer::BelowBackground,
+        }];
+        let below = matches!(under, Under::BelowBackgroundImage);
+        if let Some(state) = gl.recorded() {
+            state.clear();
+        }
+        renderer.draw_with_verts(
+            &gl,
+            &mut atlas,
+            FrameDrawInputs {
+                bg_instances: instances,
+                listed_bg_floats: listed_floats,
+                deco_verts: &[],
+                fg_instances: &[],
+                image_verts: &[],
+                image_draw_order: if below { &order } else { &[] },
+                image_layers: if below {
+                    &layers
+                } else {
+                    &ImageLayerRanges::EMPTY
+                },
+                images: SceneImages {
+                    snap_images: &NO_IMAGES,
+                    selected_pixels: &NO_SELECTED_PIXELS,
+                },
+                active_screen: BufferType::Primary,
+                image_colors: &ImagePalette::default(),
+                viewport_width: 800,
+                viewport_height: 600,
+                cell_width: 10.0,
+                cell_height: 20.0,
+                background,
+                bg_image_opacity: 1.0,
+                bg_image_mode: BackgroundImageMode::default(),
+            },
+            None,
+        );
+        recorded(&gl)
+    }
+
+    const fn translucent_no_fill() -> PaneBackground {
+        PaneBackground {
+            opacity: 0.6,
+            base_fill: None,
+        }
+    }
+
+    const fn translucent_fill() -> PaneBackground {
+        PaneBackground {
+            opacity: 0.6,
+            base_fill: Some([0.25, 0.5, 0.75]),
+        }
+    }
+
+    const BLEND_AND_INSTANCED: &[&str] = &["enable", "disable", "draw_arrays_instanced"];
+
+    #[test]
+    fn an_unchanged_translucent_pane_makes_no_blend_call_and_no_base_fill_draw() {
+        for under in [Under::Nothing, Under::BackgroundImage] {
+            let calls = full_frame(&[], 0, translucent_no_fill(), under);
+
+            assert!(
+                methods(&calls, &["enable", "disable"]).is_empty(),
+                "no blend toggle without a base fill or a listed range"
+            );
+            let plain_draws = methods(&calls, &["draw_arrays"]).len();
+            let expected = usize::from(matches!(under, Under::BackgroundImage));
+            assert_eq!(
+                plain_draws, expected,
+                "the only quad is the background image itself, never a base fill"
+            );
+        }
+    }
+
+    #[test]
+    fn the_base_fill_is_drawn_with_blending_off_and_blending_restored() {
+        let calls = full_frame(&[], 0, translucent_fill(), Under::Nothing);
+
+        assert_eq!(
+            methods(&calls, &["disable", "draw_arrays", "enable"]),
+            ["disable", "draw_arrays", "enable"]
+        );
+        let fill = calls.iter().find(|(method, _)| *method == "draw_arrays");
+        assert_eq!(
+            fill.map(|(_, payload)| *payload),
+            Some(GlCallPayload::Draw {
+                vertices: 6,
+                instances: 1
+            })
+        );
+    }
+
+    #[test]
+    fn the_base_fill_replaces_over_a_background_image_too() {
+        let calls = full_frame(&[], 0, translucent_fill(), Under::BackgroundImage);
+
+        // The fill is the first quad: drawn replacing, before the image.
+        assert_eq!(
+            methods(&calls, &["disable", "draw_arrays", "enable"]),
+            ["disable", "draw_arrays", "enable", "draw_arrays"]
+        );
+    }
+
+    #[test]
+    fn a_listed_range_replaces_when_nothing_is_drawn_under_the_cells() {
+        let instances = vec![0.5_f32; 2 * CELL];
+        let calls = full_frame(&instances, CELL, translucent_no_fill(), Under::Nothing);
+
+        assert_eq!(
+            methods(&calls, BLEND_AND_INSTANCED),
+            [
+                "draw_arrays_instanced",
+                "disable",
+                "draw_arrays_instanced",
+                "enable"
+            ]
+        );
+        let counts: Vec<u32> = calls
+            .iter()
+            .filter_map(|(method, payload)| match (*method, payload) {
+                ("draw_arrays_instanced", GlCallPayload::Draw { instances, .. }) => {
+                    Some(*instances)
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(counts, [1, 1], "one opaque cell, then one listed cell");
+    }
+
+    #[test]
+    fn a_listed_range_blends_over_a_background_image() {
+        let instances = vec![0.5_f32; 2 * CELL];
+        let calls = full_frame(
+            &instances,
+            CELL,
+            translucent_no_fill(),
+            Under::BackgroundImage,
+        );
+
+        assert_eq!(
+            methods(&calls, BLEND_AND_INSTANCED),
+            ["draw_arrays_instanced", "draw_arrays_instanced"]
+        );
+    }
+
+    #[test]
+    fn a_listed_range_blends_over_an_image_below_the_backgrounds() {
+        let instances = vec![0.5_f32; 2 * CELL];
+        let calls = full_frame(
+            &instances,
+            CELL,
+            translucent_no_fill(),
+            Under::BelowBackgroundImage,
+        );
+
+        assert_eq!(
+            methods(&calls, BLEND_AND_INSTANCED),
+            ["draw_arrays_instanced", "draw_arrays_instanced"]
+        );
+    }
+
+    #[test]
+    fn an_empty_listed_range_is_one_draw_with_no_blend_call() {
+        let instances = vec![0.5_f32; 2 * CELL];
+        let calls = full_frame(&instances, 0, translucent_no_fill(), Under::Nothing);
+
+        assert_eq!(
+            methods(&calls, BLEND_AND_INSTANCED),
+            ["draw_arrays_instanced"]
+        );
+    }
+
+    #[test]
+    fn a_frame_of_only_listed_cells_draws_just_the_replacing_range() {
+        let instances = vec![0.5_f32; 2 * CELL];
+        let calls = full_frame(&instances, 2 * CELL, translucent_no_fill(), Under::Nothing);
+
+        assert_eq!(
+            methods(&calls, BLEND_AND_INSTANCED),
+            ["disable", "draw_arrays_instanced", "enable"]
+        );
+    }
+
+    #[test]
+    fn the_listed_range_starts_its_own_attribute_setup() {
+        let instances = vec![0.5_f32; 2 * CELL];
+        let without = full_frame(&instances, 0, translucent_no_fill(), Under::Nothing);
+        let with = full_frame(&instances, CELL, translucent_no_fill(), Under::Nothing);
+
+        let pointers = |calls: &Calls| methods(calls, &["vertex_attrib_pointer_f32"]).len();
+        assert_eq!(
+            pointers(&with),
+            2 * pointers(&without),
+            "the second range re-points the vertex and both instance attributes"
+        );
+    }
+
+    #[test]
+    fn a_cursor_only_frame_redraws_the_listed_range_replacing() {
+        let gl = Gl::recording();
+        let mut renderer = renderer(&gl);
+        let mut atlas = GlyphAtlas::new(32, 128);
+        let instances = vec![0.5_f32; 2 * CELL];
+        renderer.draw_with_verts(
+            &gl,
+            &mut atlas,
+            FrameDrawInputs {
+                bg_instances: &instances,
+                listed_bg_floats: CELL,
+                deco_verts: &[],
+                fg_instances: &[],
+                image_verts: &[],
+                image_draw_order: &[],
+                image_layers: &ImageLayerRanges::EMPTY,
+                images: SceneImages {
+                    snap_images: &NO_IMAGES,
+                    selected_pixels: &NO_SELECTED_PIXELS,
+                },
+                active_screen: BufferType::Primary,
+                image_colors: &ImagePalette::default(),
+                viewport_width: 800,
+                viewport_height: 600,
+                cell_width: 10.0,
+                cell_height: 20.0,
+                background: translucent_no_fill(),
+                bg_image_opacity: 1.0,
+                bg_image_mode: BackgroundImageMode::default(),
+            },
+            None,
+        );
+        if let Some(state) = gl.recorded() {
+            state.clear();
+        }
+
+        renderer.draw_with_cursor_only_update(
+            &gl,
+            &mut atlas,
+            CursorOnlyDrawInputs {
+                deco_verts: &[],
+                bg_inst_total_floats: instances.len(),
+                listed_bg_floats: CELL,
+                fg_total_floats: 0,
+                image_total_floats: 0,
+                image_draw_order: &[],
+                image_layers: &ImageLayerRanges::EMPTY,
+                active_screen: BufferType::Primary,
+                viewport_width: 800,
+                viewport_height: 600,
+                cell_width: 10.0,
+                cell_height: 20.0,
+                background: translucent_no_fill(),
+                bg_image_opacity: 1.0,
+                bg_image_mode: BackgroundImageMode::default(),
+            },
+            None,
+        );
+
+        assert_eq!(
+            methods(&recorded(&gl), BLEND_AND_INSTANCED),
+            [
+                "draw_arrays_instanced",
+                "disable",
+                "draw_arrays_instanced",
+                "enable"
+            ]
+        );
     }
 }

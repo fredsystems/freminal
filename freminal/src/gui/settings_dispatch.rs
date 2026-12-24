@@ -4,6 +4,7 @@
 // https://opensource.org/licenses/MIT.
 
 use std::cell::RefCell;
+use std::sync::Arc;
 
 use freminal_common::config::Config;
 use freminal_common::send_or_log;
@@ -12,6 +13,7 @@ use freminal_windowing::WindowId;
 use tracing::{error, warn};
 
 use super::FreminalGui;
+use super::host_capabilities::background_transparency;
 use super::menu_bar_visibility::{MenuBarSessionOverride, MenuBarVisibility};
 use super::osc99::{Osc99Filter, Osc99Registry};
 use super::settings::SettingsAction;
@@ -301,6 +303,37 @@ impl FreminalGui {
             }
         }
 
+        // Broadcast the double-click word rule to all panes when either key
+        // changed. One `Arc` is shared by every pane, so each pane's buffer
+        // and snapshots hold the same rule.
+        if new_cfg.selection.word_characters != self.config.selection.word_characters
+            || new_cfg.selection.word_characters_forward
+                != self.config.selection.word_characters_forward
+        {
+            let rule = Arc::new(new_cfg.selection.word_rule());
+            for win in with_current(self.windows.values(), current.as_deref()) {
+                for tab in &win.tabs {
+                    match tab.pane_tree.iter_panes() {
+                        Ok(panes) => {
+                            for pane in panes {
+                                send_or_log!(
+                                    pane.input_tx,
+                                    InputEvent::WordCharactersChange(Arc::clone(&rule)),
+                                    "Failed to send WordCharactersChange to PTY thread"
+                                );
+                            }
+                        }
+                        Err(e) => {
+                            error!(
+                                "iter_panes() failed on tab during word characters \
+                                 apply: {e}; skipping this tab"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+
         // Broadcast cursor shape/blink changes to all panes.
         // Like the initial pane-spawn seed, this only supplies the value in
         // effect until a running program's own DECSCUSR / `XTCBlink`
@@ -332,6 +365,16 @@ impl FreminalGui {
                         }
                     }
                 }
+            }
+        }
+
+        // Broadcast the background transparency settings to all panes when
+        // they changed (Reload Config; an Apply that was previewed already
+        // delivered the opacity).
+        let transparency = background_transparency(&new_cfg);
+        if transparency != background_transparency(&self.config) {
+            for win in with_current(self.windows.values(), current.as_deref()) {
+                win.send_background_transparency(transparency);
             }
         }
 
@@ -558,6 +601,7 @@ impl FreminalGui {
 
         self.apply_preview_theme(&diff, handle);
         self.apply_preview_background_opacity(&diff, handle);
+        self.apply_preview_transparent_background_colors(&diff, handle);
         self.apply_preview_profile(&diff, handle);
         self.apply_preview_cursor(&diff, next, handle);
         self.apply_preview_ligatures(&diff, handle);
@@ -690,7 +734,10 @@ impl FreminalGui {
         self.schedule_pty_roundtrip_repaint(handle);
     }
 
-    /// Preview a window background opacity change (GUI-side only).
+    /// Preview a window background opacity change: the GUI redraws with it
+    /// and every pane is told, so a transparent colour that follows the window
+    /// answers a query with the previewed value. A revert is a preview of the
+    /// committed value and takes the same path.
     fn apply_preview_background_opacity(
         &mut self,
         diff: &VisualPreviewDiff,
@@ -700,6 +747,40 @@ impl FreminalGui {
             return;
         };
         self.config.ui.background_opacity = opacity;
+        let transparency = background_transparency(&self.config);
+        for win in self.windows.values() {
+            win.send_background_transparency(transparency);
+        }
+        self.request_repaint_all_windows(handle);
+    }
+
+    /// Preview a change to the configured transparent background colours:
+    /// the list is written to the live config and every pane is told, so the
+    /// renderer and a bare-key `OSC 21` reset both see it. A revert is a
+    /// preview of the committed list and takes the same path.
+    ///
+    /// Nothing is sent when the edit leaves the resolved colours unchanged
+    /// (whitespace, or an entry that is skipped anyway).
+    fn apply_preview_transparent_background_colors(
+        &mut self,
+        diff: &VisualPreviewDiff,
+        handle: &freminal_windowing::WindowHandle<'_>,
+    ) {
+        let Some(colors) = &diff.transparent_background_colors else {
+            return;
+        };
+        let before = background_transparency(&self.config);
+        self.config
+            .ui
+            .transparent_background_colors
+            .clone_from(colors);
+        let transparency = background_transparency(&self.config);
+        if transparency == before {
+            return;
+        }
+        for win in self.windows.values() {
+            win.send_background_transparency(transparency);
+        }
         self.request_repaint_all_windows(handle);
     }
 
@@ -1408,6 +1489,7 @@ mod tests {
         Notification99Data, NotificationOccasion, NotificationUrgency, Osc99ActivationFocus,
         Osc99ActivationReporting, Osc99CloseReporting, Osc99Expiry, Osc99Sound,
     };
+    use freminal_common::buffer_states::word_characters::{WordCharacterSet, WordCharacters};
 
     use super::{
         Osc99FilterInstall, apply_pending_osc99_filter, install_osc99_filter, option_as_alt_for,
@@ -1733,6 +1815,212 @@ mod tests {
 
         for (_, rx) in windows.iter().flatten() {
             assert_eq!(capability_changes(rx), Vec::<HostCapabilities>::new());
+        }
+    }
+
+    // ── Word characters of `apply_config_state` ──────
+
+    /// The `WordCharactersChange` rules waiting on `rx`.
+    fn word_rule_changes(
+        rx: &crossbeam_channel::Receiver<InputEvent>,
+    ) -> Vec<std::sync::Arc<WordCharacters>> {
+        rx.try_iter()
+            .filter_map(|event| match event {
+                InputEvent::WordCharactersChange(rule) => Some(rule),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn applying_a_word_characters_change_sends_one_shared_rule_to_every_pane() {
+        let (mut gui, windows) = gui_with_windows(&Config::default(), &[2, 1]);
+        let mut new = Config::default();
+        new.selection.word_characters = WordCharacterSet::new(":,");
+        new.selection.word_characters_forward = WordCharacterSet::new("-");
+        let expected = new.selection.word_rule();
+
+        gui.apply_config_state(new, None);
+
+        let mut received = Vec::new();
+        for (pane, rx) in windows.iter().flatten() {
+            let rules = word_rule_changes(rx);
+            assert_eq!(rules.len(), 1, "pane {pane:?}");
+            assert_eq!(*rules[0], expected, "pane {pane:?}");
+            received.push(rules.into_iter().next().expect("one rule"));
+        }
+        assert!(
+            received
+                .windows(2)
+                .all(|pair| std::sync::Arc::ptr_eq(&pair[0], &pair[1])),
+            "every pane gets the same Arc"
+        );
+    }
+
+    #[test]
+    fn changing_only_the_forward_set_also_sends_the_rule() {
+        let (mut gui, windows) = gui_with_windows(&Config::default(), &[1]);
+        let mut new = Config::default();
+        new.selection.word_characters_forward = WordCharacterSet::new("-");
+
+        gui.apply_config_state(new, None);
+
+        for (_, rx) in windows.iter().flatten() {
+            assert_eq!(word_rule_changes(rx).len(), 1);
+        }
+    }
+
+    #[test]
+    fn applying_a_word_characters_change_reaches_the_in_flight_window_too() {
+        let (mut gui, windows) = gui_with_windows(&Config::default(), &[1, 2]);
+        let mut in_flight = gui
+            .windows
+            .remove(&WindowId::for_test(2))
+            .expect("window 2 exists");
+        let mut new = Config::default();
+        new.selection.word_characters = WordCharacterSet::empty();
+
+        gui.apply_config_state(new, Some(&mut in_flight));
+
+        for (pane, rx) in windows.iter().flatten() {
+            assert_eq!(word_rule_changes(rx).len(), 1, "pane {pane:?}");
+        }
+    }
+
+    #[test]
+    fn a_config_that_leaves_the_word_characters_alone_sends_no_rule() {
+        let (mut gui, windows) = gui_with_windows(&Config::default(), &[1]);
+        let mut new = Config::default();
+        new.cursor.blink = !new.cursor.blink;
+
+        gui.apply_config_state(new, None);
+
+        for (_, rx) in windows.iter().flatten() {
+            assert_eq!(word_rule_changes(rx).len(), 0);
+        }
+    }
+
+    // ── Window background opacity broadcast ──────
+
+    use freminal_common::colors::{BackgroundTransparency, TransparentBackgroundColors};
+
+    /// The window opacities of the `BackgroundTransparencyChange` events
+    /// waiting on `rx`.
+    fn opacity_changes(rx: &crossbeam_channel::Receiver<InputEvent>) -> Vec<f32> {
+        rx.try_iter()
+            .filter_map(|event| match event {
+                InputEvent::BackgroundTransparencyChange(transparency) => {
+                    Some(transparency.window_opacity)
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn config_with_opacity(opacity: f32) -> Config {
+        let mut config = Config::default();
+        config.ui.background_opacity = opacity;
+        config
+    }
+
+    #[test]
+    fn applying_a_new_background_opacity_sends_it_to_every_pane_of_every_window() {
+        let (mut gui, windows) = gui_with_windows(&Config::default(), &[2, 1]);
+
+        gui.apply_config_state(config_with_opacity(0.5), None);
+
+        for (pane, rx) in windows.iter().flatten() {
+            assert_eq!(opacity_changes(rx), vec![0.5], "pane {pane:?}");
+        }
+    }
+
+    #[test]
+    fn applying_a_new_background_opacity_reaches_the_in_flight_window_too() {
+        let (mut gui, windows) = gui_with_windows(&Config::default(), &[1, 2]);
+        let mut in_flight = gui
+            .windows
+            .remove(&WindowId::for_test(2))
+            .expect("window 2 exists");
+
+        gui.apply_config_state(config_with_opacity(0.25), Some(&mut in_flight));
+
+        for (pane, rx) in windows.iter().flatten() {
+            assert_eq!(opacity_changes(rx), vec![0.25], "pane {pane:?}");
+        }
+    }
+
+    #[test]
+    fn applying_an_unchanged_background_opacity_sends_nothing() {
+        let (mut gui, windows) = gui_with_windows(&config_with_opacity(0.5), &[1]);
+
+        gui.apply_config_state(config_with_opacity(0.5), None);
+
+        for (_, rx) in windows.iter().flatten() {
+            assert_eq!(opacity_changes(rx), Vec::<f32>::new());
+        }
+    }
+
+    /// The whole `BackgroundTransparencyChange` values waiting on `rx`.
+    fn transparency_changes(
+        rx: &crossbeam_channel::Receiver<InputEvent>,
+    ) -> Vec<BackgroundTransparency> {
+        rx.try_iter()
+            .filter_map(|event| match event {
+                InputEvent::BackgroundTransparencyChange(transparency) => Some(*transparency),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn config_with_transparent_colors(entries: &[&str]) -> Config {
+        let mut config = Config::default();
+        config.ui.transparent_background_colors =
+            entries.iter().map(|entry| (*entry).to_owned()).collect();
+        config
+    }
+
+    #[test]
+    fn applying_only_new_transparent_background_colors_sends_them_to_every_pane() {
+        let (mut gui, windows) = gui_with_windows(&Config::default(), &[2, 1]);
+        let new = config_with_transparent_colors(&["red@0.5", "#00ff00@0.3"]);
+        let expected = crate::gui::host_capabilities::background_transparency(&new);
+        assert!(
+            !expected.configured.is_empty(),
+            "setup: the new config configures colours"
+        );
+
+        gui.apply_config_state(new, None);
+
+        for (pane, rx) in windows.iter().flatten() {
+            assert_eq!(transparency_changes(rx), vec![expected], "pane {pane:?}");
+        }
+    }
+
+    #[test]
+    fn applying_unchanged_transparent_background_colors_sends_nothing() {
+        let config = config_with_transparent_colors(&["red@0.5"]);
+        let (mut gui, windows) = gui_with_windows(&config, &[1]);
+
+        gui.apply_config_state(config_with_transparent_colors(&["red@0.5"]), None);
+
+        for (_, rx) in windows.iter().flatten() {
+            assert_eq!(transparency_changes(rx), Vec::new());
+        }
+    }
+
+    #[test]
+    fn a_window_pushes_its_background_opacity_to_every_pane() {
+        let (gui, windows) = gui_with_windows(&Config::default(), &[2]);
+
+        for win in gui.windows.values() {
+            win.send_background_transparency(BackgroundTransparency {
+                window_opacity: 0.3,
+                configured: TransparentBackgroundColors::empty(),
+            });
+        }
+
+        for (pane, rx) in windows.iter().flatten() {
+            assert_eq!(opacity_changes(rx), vec![0.3], "pane {pane:?}");
         }
     }
 

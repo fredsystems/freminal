@@ -41,7 +41,6 @@ pub mod buffer_states;
 pub mod colors;
 /// Application configuration loaded from TOML and CLI arguments.
 pub mod config;
-/// Where each configuration option appears in the Settings window and the release that added it.
 pub mod config_reference;
 /// Writing the config file with an owner-only mode where it may hold a secret.
 pub(crate) mod config_write;

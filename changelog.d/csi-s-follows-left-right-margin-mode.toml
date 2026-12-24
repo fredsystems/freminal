@@ -1,0 +1,13 @@
+kind = "fixed"
+area = "terminal"
+summary = "CSI s now follows left and right margin mode as xterm does, and invalid margins no longer reset or move anything."
+details = """
+With `?69` (left and right margin mode) set, every `CSI s`, a bare one included, sets the margins:
+a bare `CSI s` puts them back to the full width and homes the cursor, and saves nothing. With the
+mode reset a bare `CSI s` still saves the cursor and `CSI s` with parameters does nothing.
+
+Setting the margins now follows xterm's validity rule: a missing, zero or too-large right margin is
+the last column and the left margin is kept, and a pair whose right margin is not right of its left
+changes nothing and does not move the cursor. Before, such a pair reset the margins to the full
+width and homed the cursor.
+"""

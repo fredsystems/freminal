@@ -6,7 +6,7 @@ summary = "Sets the background color to one of the eight standard ANSI colors."
 codes = "40-47"
 internal_notes = '''
 Black, red, green, yellow, blue, magenta, cyan, white respectively.
-`freminal-common/src/sgr.rs:124-131`; `terminal_handler/sgr.rs:230-232`
+`freminal-common/src/sgr.rs:124-131`; the `Background` arm of `apply_sgr` (`terminal_handler/sgr.rs`)
 applies `Background`.
 '''
 

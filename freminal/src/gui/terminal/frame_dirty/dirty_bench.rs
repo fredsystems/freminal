@@ -52,6 +52,7 @@ use super::{
     BackgroundImagePresence, BackgroundImageStyle, CursorFrameInputs, FrameDirtyContext,
     FrameDirtyGeometry, VertexRebuild, evaluate_frame_dirty_state,
 };
+use crate::gui::renderer::vertex::ListedBackgrounds;
 use crate::gui::renderer::{
     CursorBlinkPhase, CursorImageColors, CursorVertRange, WindowPostRenderer,
 };
@@ -168,6 +169,10 @@ impl DirtyFrame {
         let mut cache = PaneRenderCache::new();
         cache.previous_theme = Some(snap.theme);
         cache.previous_resolved_colors = Some(Arc::clone(&snap.resolved_colors));
+        cache.previous_transparent_background_colors = Some(ListedBackgrounds::effective_colors(
+            &snap.transparent_background_colors,
+            1.0,
+        ));
         cache.previous_screen_inversion = Some(snap.screen_inversion);
         cache.previous_bg_opacity = Some(1.0);
         cache.previous_bg_image = Some(image(scenario.recorded_image_opacity));

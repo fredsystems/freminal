@@ -69,6 +69,6 @@ mod session;
 #[cfg(test)]
 mod test_support;
 
-pub use ops::{LogCapture, Op, decode_input, decode_ops};
+pub use ops::{LogCapture, Op, decode_input, decode_ops, paste_seed};
 pub use oracles::OracleFailure;
 pub use session::Session;

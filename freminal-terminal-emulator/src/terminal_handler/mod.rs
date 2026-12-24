@@ -17,6 +17,7 @@ use freminal_common::{
         buffer_type::BufferType,
         cell_width::CellWidth,
         charset::CharsetState,
+        cluster_table::{ReclaimDue, ReclaimOutcome},
         command_block::CommandBlock,
         consent::{ConsentAnswer, ConsentId, ConsentProtocol, SessionChoice},
         cursor::CursorPos,
@@ -58,13 +59,16 @@ use freminal_common::{
         pointer_shape::PointerShape,
         progress::ProgressReport,
         prompt_click::PromptClickTarget,
-        tchar::TChar,
+        tchar::{ClusterId, TChar},
         terminal_output::{TabClearMode, TerminalOutput},
         terminal_sections::TerminalSections,
         unicode_cells::{self, Cluster},
         window_manipulation::WindowManipulation,
     },
-    colors::{ColorPalette, ColorSetting, CursorColors, DynamicColorSlot, ResolvedColors},
+    colors::{
+        BackgroundTransparency, ColorPalette, ColorSetting, CursorColors, DynamicColorSlot,
+        ResolvedColors, TransparentBackgroundColors,
+    },
     config::FileTransferPassword,
     cursor::CursorVisualStyle,
     host_capabilities::{FileTransferPolicy, HostCapabilities, Osc99Support},
@@ -89,6 +93,8 @@ mod batch_attention;
 pub use batch_attention::BatchAttention;
 mod chunk_assembler;
 use chunk_assembler::BoundedChunkAssembler;
+mod cluster_reclaim_work;
+use cluster_reclaim_work::{ReclaimWork, WorkBound};
 mod color_control;
 mod color_stack;
 use color_stack::ColorStack;
@@ -270,6 +276,49 @@ fn is_printable_ascii_run(bytes: &[u8]) -> bool {
     bytes.iter().all(|byte| matches!(byte, b' '..=b'~'))
 }
 
+/// Which caller is asking whether the cluster table is worth sweeping, and so
+/// how much pressure justifies the sweep.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReclaimTrigger {
+    /// The PTY thread's idle tick. Sweeps when the table reports `Pressure`
+    /// (at least half of one of its budgets is used and it has grown since
+    /// the last sweep), or when it turned away any entry since the last sweep
+    /// (`Refusal` or `RefusedBelowThreshold`), whatever the backoff says: the
+    /// backoff is exactly what would otherwise leave room unrecovered after a
+    /// clear or reset made every entry dead. The tick runs only at the idle
+    /// cadence (the PTY thread arms it while a sweep is due), so a stream can
+    /// get at most one sweep per pause that long, never one per call.
+    ///
+    /// The cost is one full sweep per idle pause. The worst case is a stream
+    /// that has the table refuse one entry and then pauses for about 100 ms:
+    /// a sweep each time, about ten a second in one pane. A program that is
+    /// not hostile can do the same by accident: with a table full of live
+    /// text, one that redraws a new long cluster in place every 200 ms or
+    /// more gets a sweep, and a fruitless one, per redraw. Both are accepted
+    /// as the idle cadence.
+    IdleTick,
+    /// The end of a call that processed program output. Sweeps only on
+    /// `Refusal`, once the refusals since the last sweep reach the backoff
+    /// threshold, and only once the bytes read since the last sweep are at
+    /// least `1 / RECLAIM_WORK_DIVISOR` of the work that sweep did:
+    /// the check is constant time, so a flood that never lets the idle tick
+    /// fire still recovers room instead of storing U+FFFD forever. The
+    /// threshold stops a stream that frees nothing from sweeping on every
+    /// refusal, and the work bound keeps the work these sweeps do
+    /// proportional to the input fed in, whatever the stream does.
+    AfterOutput,
+}
+
+/// Whether [`ReclaimTrigger::IdleTick`] has a sweep to do, as
+/// [`TerminalHandler::cluster_sweep_due`] reports it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClusterSweep {
+    /// The idle tick would sweep now.
+    Due,
+    /// The idle tick would leave the table alone.
+    NotDue,
+}
+
 /// Processes parsed terminal output sequences and drives mutations on the underlying [`Buffer`].
 ///
 /// `TerminalHandler` owns the buffer plus all terminal mode state (cursor style, color palette,
@@ -384,6 +433,9 @@ pub struct TerminalHandler {
     ///
     /// Stored with its width so REP repeats the cell as it was drawn.
     last_graphic_char: Option<Cluster>,
+    /// Input read since the last cluster-table sweep and the work that sweep
+    /// did, which bound how often the end-of-output check may sweep.
+    reclaim_work: ReclaimWork,
     /// Cells for a printable-ASCII chunk, kept between chunks so the common
     /// case of short text runs does not allocate one vector per chunk.
     ascii_cell_scratch: Vec<Cluster>,
@@ -746,6 +798,7 @@ impl TerminalHandler {
             shell_integration_presence: ShellIntegrationPresence::NotSeen,
             prompt_click: None,
             last_graphic_char: None,
+            reclaim_work: ReclaimWork::default(),
             ascii_cell_scratch: Vec::new(),
             current_working_directory: None,
             shell_histfile: None,
@@ -880,6 +933,31 @@ impl TerminalHandler {
     /// not terminal state. The value is never logged.
     pub fn set_file_transfer_password(&mut self, password: Option<FileTransferPassword>) {
         self.file_transfer_password = password;
+    }
+
+    /// Record the host's background transparency settings: the window
+    /// opacity (`[ui] background_opacity`) and the configured transparent
+    /// background colours.
+    ///
+    /// Called with the GUI's value at pane spawn and again whenever it
+    /// changes. The opacity is clamped to `0.0..=1.0` and a NaN is ignored.
+    /// Not touched by a terminal reset: it is host state, not terminal state.
+    pub const fn set_background_transparency(&mut self, transparency: BackgroundTransparency) {
+        self.color_state.set_background_transparency(transparency);
+    }
+
+    /// The window background opacity last delivered, in `0.0..=1.0`; `1.0`
+    /// before any is delivered.
+    #[must_use]
+    pub const fn window_background_opacity(&self) -> f32 {
+        self.color_state.window_background_opacity()
+    }
+
+    /// The transparent background colours in effect: the program's settings
+    /// folded over the configured colours.
+    #[must_use]
+    pub fn transparent_background_colors(&self) -> TransparentBackgroundColors {
+        self.color_state.transparent_background_colors()
     }
 
     /// The file-transfer bypass password, if one is configured. For the
@@ -1201,6 +1279,77 @@ impl TerminalHandler {
         &mut self.buffer
     }
 
+    /// Free every cluster-table entry no cell and no handler state still uses.
+    ///
+    /// The buffer sees every cell; the one holder it cannot see is the
+    /// character REP repeats, which outlives the cells that drew it, so its
+    /// id is passed as an extra root. A sweep never changes what any cell
+    /// resolves to.
+    pub fn reclaim_clusters(&mut self) -> ReclaimOutcome {
+        let rep_root: Option<ClusterId> = self.last_graphic_char.and_then(|cluster| match cluster
+            .text
+        {
+            TChar::Cluster(id) => Some(id),
+            TChar::Ascii(_) | TChar::Space | TChar::Utf8(..) | TChar::NewLine => None,
+        });
+        let outcome = self.buffer.reclaim_clusters(rep_root.as_slice());
+        self.reclaim_work.note_sweep(outcome.work);
+        outcome
+    }
+
+    /// Count `bytes` of program output toward the work bound on the
+    /// end-of-output sweep. Called once per read, never per byte.
+    pub const fn note_output_bytes(&mut self, bytes: usize) {
+        self.reclaim_work.note_input(bytes);
+    }
+
+    /// Work done by every cluster sweep this handler has run. Only for
+    /// tests that bound the work a stream can force.
+    #[cfg(any(test, feature = "test-utils"))]
+    #[must_use]
+    pub const fn cluster_sweep_work(&self) -> usize {
+        self.reclaim_work.work_total()
+    }
+
+    /// Sweep the cluster table when it is due for `trigger`.
+    ///
+    /// Constant time when it is not due: the table keeps the counters
+    /// [`Buffer::cluster_reclaim_due`] reads. What counts as due for each
+    /// trigger is on [`ReclaimTrigger`]. A table with no live entry is never
+    /// due, so one whose every slot has been retired is not swept on every
+    /// idle tick. The end-of-output trigger is also held back until enough
+    /// input has been read since the last sweep (see
+    /// [`RECLAIM_WORK_DIVISOR`](freminal_common::buffer_states::cluster_table::RECLAIM_WORK_DIVISOR));
+    /// the idle tick is not.
+    pub fn reclaim_clusters_if_due(&mut self, trigger: ReclaimTrigger) -> Option<ReclaimOutcome> {
+        let due = match trigger {
+            ReclaimTrigger::IdleTick => self.cluster_sweep_due() == ClusterSweep::Due,
+            ReclaimTrigger::AfterOutput => {
+                self.buffer.cluster_reclaim_due() == ReclaimDue::Refusal
+                    && self.reclaim_work.bound() == WorkBound::Met
+            }
+        };
+        due.then(|| self.reclaim_clusters())
+    }
+
+    /// Whether the idle tick would sweep the cluster table now. Constant time.
+    ///
+    /// The PTY thread arms its idle tick while this is [`ClusterSweep::Due`],
+    /// because a program that redraws in place never moves the scrollback and
+    /// so gives the tick no other reason to run. A sweep resets every counter
+    /// the answer is read from, and a table with no live entry is never due, so
+    /// the answer is [`ClusterSweep::NotDue`] right after a sweep and the tick
+    /// does not keep itself armed.
+    #[must_use]
+    pub const fn cluster_sweep_due(&self) -> ClusterSweep {
+        match self.buffer.cluster_reclaim_due() {
+            ReclaimDue::NotDue => ClusterSweep::NotDue,
+            ReclaimDue::Pressure | ReclaimDue::Refusal | ReclaimDue::RefusedBelowThreshold => {
+                ClusterSweep::Due
+            }
+        }
+    }
+
     /// Get a reference to the 256-color palette.
     #[must_use]
     pub const fn palette(&self) -> &ColorPalette {
@@ -1258,6 +1407,19 @@ impl TerminalHandler {
             return;
         }
         self.insert_decoded_text(&remapped);
+    }
+
+    /// Apply a line-size control (`ESC # 3`, `4`, `5`, `6`) to the cursor row.
+    ///
+    /// While left and right margin mode is set the control does nothing: the
+    /// VT510 DECLRMM page says "The terminal ignores any sequences to change
+    /// the line attributes to double width or double height", and xterm's
+    /// `repaint_line` (`doublechr.c`) also ignores DECSWL.
+    fn set_line_size(&mut self, size: freminal_buffer::row::LineWidth) {
+        if self.buffer.is_declrmm_enabled() == Declrmm::Enabled {
+            return;
+        }
+        self.buffer.set_cursor_line_width(size);
     }
 
     /// The general path of [`Self::handle_data`]: decode, segment against the
@@ -1440,6 +1602,27 @@ impl TerminalHandler {
         } else {
             self.buffer.insert_clusters(clusters);
         }
+    }
+
+    /// Clear every rendition attribute of the current format and keep the rest.
+    ///
+    /// DECALN does this in xterm (`resetRendition`): every SGR attribute the
+    /// terminal stores is cleared, which here is the weight, blink and every
+    /// decoration (italic, faint, underline styles, strikethrough, overline,
+    /// framing, the ideogram attributes, superscript and subscript), plus
+    /// reverse video. The foreground, background and underline colours are
+    /// kept, as is the OSC 8 hyperlink, which is not a rendition attribute.
+    /// xterm also drops its direct-colour flags, which turns a 24-bit colour
+    /// into a palette index; that is a side effect of how xterm stores colours
+    /// and is not copied.
+    fn reset_rendition_attributes(&mut self) {
+        use freminal_common::buffer_states::{
+            cursor::ReverseVideo, text_attributes::TextAttributes,
+        };
+        let mut format = self.current_format.clone();
+        format.attributes = TextAttributes::DEFAULT;
+        format.colors.reverse_video = ReverseVideo::Off;
+        self.set_format(format);
     }
 
     /// Update format tag directly
@@ -1949,6 +2132,14 @@ impl TerminalHandler {
             } => {
                 self.handle_set_left_right_margins(*left_margin, *right_margin);
             }
+            TerminalOutput::SaveCursorOrSetLeftAndRightMargins => {
+                if self.buffer.is_declrmm_enabled() == Declrmm::Enabled {
+                    // DECSLRM with both parameters defaulted.
+                    self.handle_set_left_right_margins(1, usize::MAX);
+                } else {
+                    self.handle_save_cursor();
+                }
+            }
 
             // === Bell, Tab Stops, and Miscellaneous ===
             TerminalOutput::Bell => {
@@ -2177,6 +2368,10 @@ impl TerminalHandler {
                 // ── DECLRMM — Left/Right Margin Mode (?69) ───────
                 Mode::Declrmm(Declrmm::Enabled) => {
                     self.buffer.set_declrmm(Declrmm::Enabled);
+                    // Every set, even when already set (and an XTRESTORE that
+                    // restores it set, which replays this arm): the VT510
+                    // DECLRMM page makes all line attributes single size.
+                    self.buffer.reset_line_sizes();
                 }
                 Mode::Declrmm(Declrmm::Disabled) => {
                     // set_declrmm(Disabled) resets margins as a side effect.
@@ -2525,23 +2720,20 @@ impl TerminalHandler {
                 tracing::warn!("AnsiConformanceLevelThree not yet implemented (ignored)");
             }
             TerminalOutput::DoubleLineHeightTop => {
-                self.buffer
-                    .set_cursor_line_width(freminal_buffer::row::LineWidth::DoubleHeightTop);
+                self.set_line_size(freminal_buffer::row::LineWidth::DoubleHeightTop);
             }
             TerminalOutput::DoubleLineHeightBottom => {
-                self.buffer
-                    .set_cursor_line_width(freminal_buffer::row::LineWidth::DoubleHeightBottom);
+                self.set_line_size(freminal_buffer::row::LineWidth::DoubleHeightBottom);
             }
             TerminalOutput::SingleWidthLine => {
-                self.buffer
-                    .set_cursor_line_width(freminal_buffer::row::LineWidth::Normal);
+                self.set_line_size(freminal_buffer::row::LineWidth::Normal);
             }
             TerminalOutput::DoubleWidthLine => {
-                self.buffer
-                    .set_cursor_line_width(freminal_buffer::row::LineWidth::DoubleWidth);
+                self.set_line_size(freminal_buffer::row::LineWidth::DoubleWidth);
             }
             TerminalOutput::ScreenAlignmentTest => {
                 self.buffer.screen_alignment_test();
+                self.reset_rendition_attributes();
             }
             TerminalOutput::CharsetDefault | TerminalOutput::CharsetUTF8 => {
                 tracing::debug!(
@@ -2691,7 +2883,7 @@ mod tests {
             TerminalOutput::Sgr(SelectGraphicRendition::SlowBlink),
             TerminalOutput::Data(b"Hello".to_vec()),
         ]);
-        assert_eq!(handler.current_format.blink, BlinkState::Slow);
+        assert_eq!(handler.current_format.attributes.blink(), BlinkState::Slow);
     }
 
     #[test]
@@ -2702,8 +2894,11 @@ mod tests {
             TerminalOutput::Sgr(SelectGraphicRendition::SlowBlink),
             TerminalOutput::Data(b"BoldBlink".to_vec()),
         ]);
-        assert_eq!(handler.current_format.font_weight, FontWeight::Bold);
-        assert_eq!(handler.current_format.blink, BlinkState::Slow);
+        assert_eq!(
+            handler.current_format.attributes.font_weight(),
+            FontWeight::Bold
+        );
+        assert_eq!(handler.current_format.attributes.blink(), BlinkState::Slow);
     }
 
     #[test]
@@ -2714,7 +2909,10 @@ mod tests {
             TerminalOutput::Data(b"A".to_vec()),
         ]);
         // After writing, current format should still be bold
-        assert_eq!(handler.current_format.font_weight, FontWeight::Bold);
+        assert_eq!(
+            handler.current_format.attributes.font_weight(),
+            FontWeight::Bold
+        );
     }
 
     #[test]
@@ -5294,7 +5492,10 @@ mod tests {
         assert_eq!(handler.buffer().is_decom_enabled(), Decom::OriginMode);
         assert_eq!(handler.insert_mode, Irm::Insert);
         assert_eq!(handler.buffer().is_lnm_enabled(), Lnm::NewLine);
-        assert_eq!(handler.current_format.font_weight, FontWeight::Bold);
+        assert_eq!(
+            handler.current_format.attributes.font_weight(),
+            FontWeight::Bold
+        );
         assert_eq!(handler.buffer().cursor_screen_pos(), cursor);
     }
 
@@ -5312,11 +5513,17 @@ mod tests {
 
         handler.process_outputs(&[TerminalOutput::Mode(Mode::Decanm(Decanm::Vt52))]);
         assert_eq!(handler.current_format.url, url);
-        assert_eq!(handler.current_format.font_weight, FontWeight::Normal);
+        assert_eq!(
+            handler.current_format.attributes.font_weight(),
+            FontWeight::Normal
+        );
 
         handler.process_outputs(&[TerminalOutput::Mode(Mode::Decanm(Decanm::Ansi))]);
         assert_eq!(handler.current_format.url, url);
-        assert_eq!(handler.current_format.font_weight, FontWeight::Bold);
+        assert_eq!(
+            handler.current_format.attributes.font_weight(),
+            FontWeight::Bold
+        );
     }
 
     #[test]

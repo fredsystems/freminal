@@ -211,11 +211,16 @@ freminal-terminal-emulator = { path = "../freminal-terminal-emulator", features 
 # `test-utils` exposes `WindowId::for_test`, so unit tests can construct a
 # `WindowId` (it wraps a winit handle and has no production constructor).
 freminal-windowing = { path = "../freminal-windowing", features = ["test-utils"] }
+# Builds the `log::Record`s the notification libraries emit, so the log-cap test
+# can forward them through `tracing-log` as the running program does.
+log.workspace = true
 # The shell-integration tests drive the real bash, zsh and fish through a
 # pseudo-terminal.
 portable-pty = { path = "../portable-pty" }
 proptest.workspace = true
 tempfile.workspace = true
+# Converts a `log::Record` into a tracing event (`format_trace`) in the log-cap test.
+tracing-log.workspace = true
 
 # Platform-specific: CWD readback for layout save / recording snapshots.
 # See freminal/src/gui/platform.rs::read_cwd.

@@ -16,7 +16,6 @@ pub mod buffer_type;
 /// `CellWidth` and `WidthSource` — the column span of a cell and where it came from.
 pub mod cell_width;
 pub mod charset;
-/// `ClusterTable` — the per-pane store of grapheme clusters too long to hold inline.
 pub mod cluster_table;
 /// Colour-stack slot selectors (`XTPUSHCOLORS` / `XTPOPCOLORS`).
 pub mod color_stack;
@@ -34,7 +33,6 @@ pub mod fonts;
 /// `FormatTag` — a half-open `[start, end)` range with its associated format.
 pub mod format_tag;
 pub mod ftcs;
-/// Typed packets of the kitty clipboard protocol (`OSC 5522`).
 pub mod kitty_clipboard;
 /// Kitty graphics protocol types and helpers.
 pub mod kitty_graphics;
@@ -68,6 +66,8 @@ pub mod tchar;
 pub mod terminal_output;
 /// `TerminalSections` — a scrollback/visible pair of slices.
 pub mod terminal_sections;
+/// `TextAttributes` — a cell's weight, decorations and blink state packed into three bytes.
+pub mod text_attributes;
 /// Typed values of the kitty text sizing protocol (OSC 66).
 pub mod text_sizing;
 /// Unicode width tables and the cell-level Unicode decisions built on them.
@@ -78,9 +78,9 @@ pub mod unicode_placeholder;
 pub mod url;
 /// `WindowManipulation` — window-level commands (resize, title, report queries).
 pub mod window_manipulation;
+pub mod word_characters;
 /// `wrap_gap_joins` — whether columns left unwritten before a soft wrap belong to the line.
 pub mod wrap_gap;
-/// XTSAVE / XTRESTORE (`CSI ? Pm s` / `CSI ? Pm r`) mode selection types.
 pub mod xtsave;
 /// XTSMGRAPHICS (`CSI ? Pi ; Pa ; Pv S`) item and action types.
 pub mod xtsmgraphics;

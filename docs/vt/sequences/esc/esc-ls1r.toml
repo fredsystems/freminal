@@ -11,7 +11,7 @@ either.
 '''
 internal_notes = '''
 `standard.rs:298` dispatches to `TerminalOutput::InvokeGr(CharsetSlot::G1)`;
-`terminal_handler/mod.rs:2072` records it via `CharsetState::invoke_gr`
+the `InvokeGr` arm of `process_output_in_batch` (`terminal_handler/mod.rs`) records it via `CharsetState::invoke_gr`
 (`freminal-common/src/buffer_states/charset.rs:183`), but nothing reads the
 GR half when decoding incoming bytes (xterm `ptydata.c:94`, Ghostty
 `Terminal.zig:1660`; Task 147.20).

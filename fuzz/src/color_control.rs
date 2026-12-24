@@ -14,6 +14,10 @@
 //! with the emulator by construction.
 
 use freminal_common::buffer_states::color_stack::COLOR_STACK_DEPTH;
+use freminal_common::colors::{
+    BackgroundTransparency, TransparentBackgroundColor, TransparentBackgroundColors,
+    TransparentColorIndex, TransparentOpacity,
+};
 use freminal_terminal_emulator::ansi_components::osc::MAX_OSC_COLOR_CONTROL_BYTES;
 
 use crate::reply_body;
@@ -48,6 +52,67 @@ const SLOT_NAMES: [&str; 7] = [
 
 /// The key of a field that echoes a key the emulator did not recognise.
 const UNKNOWN_KEY: &str = "unknown";
+
+/// Window opacities the harness delivers: the usual values, the bounds, and
+/// the ones the emulator must clamp or ignore (NaN, infinity, out of range).
+const WINDOW_OPACITIES: [f32; 10] = [
+    1.0,
+    0.0,
+    0.5,
+    f32::NAN,
+    0.8,
+    0.25,
+    -0.5,
+    2.0,
+    f32::INFINITY,
+    0.123_456,
+];
+
+/// Opacities of the configured transparent colours the harness delivers; a
+/// negative one follows the window.
+const CONFIGURED_OPACITIES: [f64; 6] = [-1.0, 0.0, 0.5, 1.0, 0.3333, 7.0];
+
+/// The background transparency the harness delivers as the host's
+/// `BackgroundTransparencyChange` value, from two bytes of the fuzz input.
+///
+/// `window` picks the window opacity from [`WINDOW_OPACITIES`]. Bit `n - 1`
+/// of `configured` sets slot `n` to a configured colour, and `window` also
+/// picks its opacity, so a slot may follow the window or be fixed.
+#[must_use]
+pub fn background_transparency(window: u8, configured: u8) -> BackgroundTransparency {
+    let window_opacity = WINDOW_OPACITIES
+        .get(usize::from(window) % WINDOW_OPACITIES.len())
+        .copied()
+        .unwrap_or(1.0);
+    let mut colors = TransparentBackgroundColors::empty();
+    for number in 1..=7u8 {
+        let Some(index) = TransparentColorIndex::new(number) else {
+            continue;
+        };
+        if (configured >> (number - 1)) & 1 == 0 {
+            continue;
+        }
+        let opacity = CONFIGURED_OPACITIES
+            .get((usize::from(window) + usize::from(number)) % CONFIGURED_OPACITIES.len())
+            .copied()
+            .unwrap_or(1.0);
+        colors = colors.with(
+            index,
+            Some(TransparentBackgroundColor {
+                rgb: (
+                    number.wrapping_mul(37),
+                    255 - number.wrapping_mul(29),
+                    number,
+                ),
+                opacity: TransparentOpacity::from_clamped(opacity),
+            }),
+        );
+    }
+    BackgroundTransparency {
+        window_opacity,
+        configured: colors,
+    }
+}
 
 /// Which rule an OSC 21 reply broke.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -129,6 +194,53 @@ fn is_color_value(value: &str) -> bool {
     count == 3
 }
 
+/// The stem of the seven transparent background colour keys.
+const TRANSPARENT_KEY_STEM: &str = "transparent_background_color";
+
+/// A transparent background colour key: the stem and ASCII digits whose value,
+/// once leading zeros are stripped, is `1..=7` (`007` is a key, as it is for a
+/// palette index). `0`, `00`, `8`, `10`, a non-digit and an empty suffix are
+/// not keys, so the emulator answers them as unknown keys.
+fn is_transparent_key(key: &str) -> bool {
+    key.strip_prefix(TRANSPARENT_KEY_STEM)
+        .is_some_and(|digits| {
+            digits.bytes().all(|byte| byte.is_ascii_digit())
+                && matches!(
+                    digits.trim_start_matches('0'),
+                    "1" | "2" | "3" | "4" | "5" | "6" | "7"
+                )
+        })
+}
+
+/// A transparent colour opacity: one digit, a point and exactly four decimals,
+/// in `0.0000..=1.0000`.
+fn is_transparent_opacity(opacity: &str) -> bool {
+    let bytes = opacity.as_bytes();
+    let [whole, b'.', decimals @ ..] = bytes else {
+        return false;
+    };
+    if decimals.len() != 4 || !decimals.iter().all(u8::is_ascii_digit) {
+        return false;
+    }
+    match whole {
+        b'0' => true,
+        b'1' => decimals.iter().all(|digit| *digit == b'0'),
+        _ => false,
+    }
+}
+
+/// A transparent colour value: empty (the slot is empty), or `rgb:rr/gg/bb`
+/// then `@` and the opacity to four decimals.
+fn is_transparent_value(value: &str) -> bool {
+    if value.is_empty() {
+        return true;
+    }
+    let Some((colour, opacity)) = value.split_once('@') else {
+        return false;
+    };
+    colour.starts_with("rgb:") && is_color_value(colour) && is_transparent_opacity(opacity)
+}
+
 /// An unpadded base64 value: non-empty, `[A-Za-z0-9+/]` only, and not one
 /// character past a whole quad (RFC 4648: a length of 1 mod 4 cannot occur).
 fn is_unpadded_base64(value: &str) -> bool {
@@ -143,7 +255,11 @@ fn is_unpadded_base64(value: &str) -> bool {
 ///
 /// The body is printable ASCII. Every `;`-separated field after `21` is
 /// `key=value`: the key is one of the seven slot names or a palette index
-/// (colour values), or `unknown` (a non-empty unpadded base64 value).
+/// (colour values), `transparent_background_color1` to `7`, the digit possibly
+/// with leading zeros (empty, or a colour and `@` and an opacity with four
+/// decimals in `0.0000..=1.0000`), or `unknown` (a non-empty unpadded base64
+/// value). Any other transparent key (`0`, `8`, a second significant digit) is
+/// not answered under its own name.
 ///
 /// # Errors
 ///
@@ -166,6 +282,8 @@ pub fn check_color_control_reply(reply: &[u8]) -> Result<(), ColorControlViolati
         };
         let value_ok = if key == UNKNOWN_KEY {
             is_unpadded_base64(value)
+        } else if is_transparent_key(key) {
+            is_transparent_value(value)
         } else if SLOT_NAMES.contains(&key) || is_palette_index(key) {
             is_color_value(value)
         } else {
@@ -568,6 +686,187 @@ mod tests {
     }
 
     #[test]
+    fn transparent_replies_are_accepted_in_their_exact_forms() {
+        for reply in [
+            &b"\x1b]21;transparent_background_color1=\x1b\\"[..],
+            b"\x1b]21;transparent_background_color7=rgb:ff/00/00@0.5000\x1b\\",
+            b"\x9d21;transparent_background_color3=rgb:0a/b0/5c@1.0000\x9c",
+            b"\x1b]21;transparent_background_color2=rgb:00/00/00@0.0000\x07",
+            b"\x1b]21;foreground=rgb:00/00/00;transparent_background_color4=;unknown=eA\x1b\\",
+            b"\x1b]21;transparent_background_color01=;transparent_background_color007=rgb:ff/00/00@0.5000\x1b\\",
+        ] {
+            assert_eq!(check_color_control_reply(reply), Ok(()), "{reply:?}");
+        }
+        let long = format!(
+            "\x1b]21;transparent_background_color{}7=\x1b\\",
+            "0".repeat(5000)
+        );
+        assert_eq!(check_color_control_reply(long.as_bytes()), Ok(()));
+    }
+
+    #[test]
+    fn transparent_keys_outside_one_to_seven_are_rejected() {
+        // Answered `unknown=<base64>` by the emulator, never by name.
+        for digits in ["0", "8", "10", "00", "08", "010", "1x", ""] {
+            let reply = format!("\x1b]21;transparent_background_color{digits}=\x1b\\");
+            assert_eq!(
+                check_color_control_reply(reply.as_bytes()),
+                Err(ColorControlViolation::BadKey { field: 0 }),
+                "{reply:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn transparent_replies_in_any_other_form_are_rejected() {
+        let key = |digit: &str| format!("transparent_background_color{digit}");
+        let rejected: Vec<(String, ColorControlViolation)> = vec![
+            // The value forms.
+            (
+                format!("{}=?", key("1")),
+                ColorControlViolation::BadValue { field: 0 },
+            ),
+            (
+                format!("{}=rgb:ff/00/00", key("1")),
+                ColorControlViolation::BadValue { field: 0 },
+            ),
+            (
+                format!("{}=@0.5000", key("1")),
+                ColorControlViolation::BadValue { field: 0 },
+            ),
+            (
+                format!("{}=red@0.5000", key("1")),
+                ColorControlViolation::BadValue { field: 0 },
+            ),
+            (
+                format!("{}=rgb:FF/00/00@0.5000", key("1")),
+                ColorControlViolation::BadValue { field: 0 },
+            ),
+            (
+                format!("{}=rgb:ff/00@0.5000", key("1")),
+                ColorControlViolation::BadValue { field: 0 },
+            ),
+            (
+                format!("{}=rgb:ff/00/00@", key("1")),
+                ColorControlViolation::BadValue { field: 0 },
+            ),
+            (
+                format!("{}=rgb:ff/00/00@0.5", key("1")),
+                ColorControlViolation::BadValue { field: 0 },
+            ),
+            (
+                format!("{}=rgb:ff/00/00@0.50000", key("1")),
+                ColorControlViolation::BadValue { field: 0 },
+            ),
+            (
+                format!("{}=rgb:ff/00/00@.5000", key("1")),
+                ColorControlViolation::BadValue { field: 0 },
+            ),
+            (
+                format!("{}=rgb:ff/00/00@-0.5000", key("1")),
+                ColorControlViolation::BadValue { field: 0 },
+            ),
+            (
+                format!("{}=rgb:ff/00/00@1.0001", key("1")),
+                ColorControlViolation::BadValue { field: 0 },
+            ),
+            (
+                format!("{}=rgb:ff/00/00@2.0000", key("1")),
+                ColorControlViolation::BadValue { field: 0 },
+            ),
+            (
+                format!("{}=rgb:ff/00/00@0.5e0", key("1")),
+                ColorControlViolation::BadValue { field: 0 },
+            ),
+            (
+                format!("{}=rgb:ff/00/00@NaN", key("1")),
+                ColorControlViolation::BadValue { field: 0 },
+            ),
+            (
+                format!("{}=rgb:ff/00/00@0.5000@0.5000", key("1")),
+                ColorControlViolation::BadValue { field: 0 },
+            ),
+        ];
+        for (field, violation) in rejected {
+            let reply = format!("\x1b]21;{field}\x1b\\");
+            assert_eq!(
+                check_color_control_reply(reply.as_bytes()),
+                Err(violation),
+                "{reply:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_emulator_answers_every_delivered_transparency_in_the_accepted_forms() {
+        use freminal_terminal_emulator::interface::TerminalEmulator;
+
+        let mut query = b"\x1b]21;".to_vec();
+        for number in 0..=9u8 {
+            query.extend_from_slice(format!("transparent_background_color{number}=?;").as_bytes());
+        }
+        query.extend_from_slice(b"transparent_background_color1=red@0.5;");
+        query.extend_from_slice(b"transparent_background_color2=red@-1;");
+        query.extend_from_slice(b"transparent_background_color3=;");
+        query.extend_from_slice(b"transparent_background_color4;");
+        for number in 1..=7u8 {
+            query.extend_from_slice(format!("transparent_background_color{number}=?;").as_bytes());
+        }
+        query.extend_from_slice(
+            b"transparent_background_color007=?;transparent_background_color01=?;transparent_background_color08=?;",
+        );
+        query.extend_from_slice(b"foreground=?\x1b\\");
+        let mut named = 0usize;
+        for window in 0..=u8::try_from(WINDOW_OPACITIES.len()).unwrap_or(0) {
+            for configured in [0u8, 0x7f, 0x55, 0x2a] {
+                let (mut emulator, write_rx) = TerminalEmulator::new_headless(None);
+                assert!(emulator.set_win_size(80, 24, 8, 16).is_ok());
+                emulator
+                    .internal
+                    .handler
+                    .set_background_transparency(background_transparency(window, configured));
+                emulator.handle_incoming_data(&query);
+                for write in write_rx.try_iter() {
+                    if let freminal_common::pty_write::PtyWrite::Write(reply) = write
+                        && is_color_control_reply(&reply)
+                    {
+                        assert_eq!(check_color_control_reply(&reply), Ok(()), "{reply:?}");
+                        named += String::from_utf8_lossy(&reply)
+                            .matches("transparent_background_color")
+                            .count();
+                    }
+                }
+            }
+        }
+        assert!(named > 0, "no reply named a transparent key");
+    }
+
+    #[test]
+    fn the_transparent_seeds_reach_replies_the_oracle_accepts() {
+        for name in [
+            "osc21_transparent_set_query_unset_reset",
+            "osc21_transparent_alpha_forms",
+            "osc21_transparent_index_out_of_range",
+            "osc21_transparent_mixed_with_existing_keys",
+            "osc21_transparent_with_colour_stack",
+            "osc21_transparent_s8c1t_framing",
+        ] {
+            let (replies, _) = run_seed(name);
+            assert!(!replies.is_empty(), "{name} produced no OSC 21 reply");
+            for reply in &replies {
+                assert_eq!(check_color_control_reply(reply), Ok(()), "{name}");
+            }
+            let named = replies
+                .iter()
+                .filter(|reply| {
+                    String::from_utf8_lossy(reply).contains("transparent_background_color")
+                })
+                .count();
+            assert!(named > 0, "{name} never got a transparent key answered");
+        }
+    }
+
+    #[test]
     fn an_unframed_reply_is_rejected() {
         assert_eq!(
             check_color_control_reply(b"21;foreground="),
@@ -590,6 +889,10 @@ mod tests {
         let (cols, rows) = crate::grid_size(*cols_byte, *rows_byte);
         let (mut emulator, write_rx) = TerminalEmulator::new_headless(None);
         assert!(emulator.set_win_size(cols, rows, 8, 16).is_ok());
+        emulator
+            .internal
+            .handler
+            .set_background_transparency(background_transparency(*seed, *cols_byte));
         let mut replies = Vec::new();
         let mut reports = Vec::new();
         for chunk in crate::split_chunks(*seed, 4, stream) {

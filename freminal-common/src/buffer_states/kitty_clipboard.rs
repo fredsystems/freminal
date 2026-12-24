@@ -5,9 +5,11 @@
 
 //! Typed packets of the kitty clipboard protocol (`OSC 5522`).
 //!
+//! Typed packets of the kitty clipboard protocol (`OSC 5522`).
+//!
 //! One `OSC 5522 ; metadata ; payload ST` sequence is one packet. The parser
 //! in `freminal-terminal-emulator` turns it into a
-//! [`KittyClipboardParse`](crate::buffer_states::kitty_clipboard::KittyClipboardParse); the
+//! [`KittyClipboardParse`]; the
 //! terminal handler decides what each outcome means for a read or a write in
 //! flight. The types here keep the outcomes the handler must tell apart
 //! distinct (a packet, a packet it must ignore, an unusable one) and keep every

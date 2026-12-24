@@ -58,8 +58,12 @@ use freminal_common::{
         prompt_click::PromptClickTarget,
         row_number::RowNumber,
         tchar::TChar,
+        word_characters::WordCharacters,
     },
-    colors::{ColorPalette, ColorSetting, CursorColors, DynamicColorOverrides, ResolvedColors},
+    colors::{
+        ColorPalette, ColorSetting, CursorColors, DynamicColorOverrides, ResolvedColors,
+        TransparentBackgroundColors,
+    },
     cursor::CursorVisualStyle,
     themes::ThemePalette,
 };
@@ -252,10 +256,18 @@ pub struct TerminalSnapshot {
     /// Resolves the `TChar::Cluster` cells in `visible_chars` to text.
     ///
     /// A cheap `Arc` clone of the pane's cluster table taken when the snapshot
-    /// was assembled. The table is append-only, so this view resolves every
-    /// id in `visible_chars` (including ones carried over from an earlier
-    /// snapshot on the clean path) and never changes under the GUI.
+    /// was assembled. The table frees entries no row holds and never reissues
+    /// an id, and the view is copy-on-write, so it resolves every id in
+    /// `visible_chars` (including ones carried over from an earlier snapshot
+    /// on the clean path) and never changes under the GUI.
     pub clusters: ClusterTableView,
+
+    /// The rule the buffer's double-click word walk uses, carried so the GUI's
+    /// walk inside its window applies the same one.
+    ///
+    /// The buffer's own `Arc`, so a rule replaced on the PTY thread reaches the
+    /// next snapshot and nothing is copied.
+    pub word_characters: Arc<WordCharacters>,
 
     /// Current scroll offset (rows from the bottom, 0 = live view).
     ///
@@ -616,6 +628,14 @@ pub struct TerminalSnapshot {
     /// automatic flash.
     pub visual_bell: ColorSetting,
 
+    /// The resolved `transparent_background_color1..7` slots: OSC 21
+    /// overrides layered over the configured list the GUI delivered.
+    ///
+    /// Cells whose background matches a slot are drawn with that slot's
+    /// alpha. The value is small and `Copy`, so the GUI detects a change by
+    /// comparing it with the value its last full rebuild baked.
+    pub transparent_background_colors: TransparentBackgroundColors,
+
     /// Pointer (mouse cursor) shape requested by the application via OSC 22:
     /// the top entry of the active screen's pointer-shape stack.
     ///
@@ -876,6 +896,7 @@ impl TerminalSnapshot {
             visible_widths: Arc::new(Vec::new()),
             visible_tags: Arc::new(Vec::new()),
             clusters: ClusterTableView::default(),
+            word_characters: Arc::new(WordCharacters::default()),
             scroll_offset: 0,
             max_scroll_offset: 0,
             window_extra_rows: 0,
@@ -940,6 +961,7 @@ impl TerminalSnapshot {
             history_epoch: HistoryEpoch::default(),
             cursor_colors: CursorColors::default(),
             visual_bell: ColorSetting::Default,
+            transparent_background_colors: TransparentBackgroundColors::empty(),
             pointer_shape: PointerShape::Default,
             progress: ProgressReport::default(),
             program_status: Arc::from([]),
@@ -1079,6 +1101,7 @@ mod tests {
         let snap = TerminalSnapshot::empty();
         assert_eq!(snap.cursor_colors, CursorColors::default());
         assert_eq!(snap.visual_bell, ColorSetting::Default);
+        assert!(snap.transparent_background_colors.is_empty());
     }
 
     #[test]

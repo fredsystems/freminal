@@ -7,7 +7,7 @@ codes = "28"
 internal_notes = '''
 SGR.md note: "Not concealed." Completion "not planned".
 `freminal-common/src/sgr.rs:107` (`28 => Self::Revealed`);
-`terminal_handler/sgr.rs:252` is the catch-all no-op arm.
+`apply_sgr` (`terminal_handler/sgr.rs`) ignores it in its catch-all no-op arm.
 '''
 
 [[reference]]

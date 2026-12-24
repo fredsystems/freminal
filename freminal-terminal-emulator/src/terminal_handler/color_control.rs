@@ -26,7 +26,7 @@ use freminal_common::{
         modes::decscnm::ScreenInversion,
         osc_color_control::{ColorControlItem, ColorControlKey, ColorControlOp},
     },
-    colors::{ColorSetting, DynamicColorSlot},
+    colors::{ColorSetting, DynamicColorSlot, TransparentColorSetting},
 };
 
 use super::{TerminalHandler, osc_colors::rgb_spec_8bit};
@@ -50,6 +50,7 @@ fn key_text(key: ColorControlKey) -> String {
     match key {
         ColorControlKey::Slot(slot) => slot_name(slot).to_owned(),
         ColorControlKey::Palette(key) => key.text(),
+        ColorControlKey::TransparentBackground(key) => key.text(),
     }
 }
 
@@ -76,6 +77,12 @@ impl TerminalHandler {
     ///   colour to report (dynamic, or `cursor_text` and `visual_bell` at
     ///   their defaults) adds `key=` with nothing after it. A palette key is
     ///   echoed as the sender wrote it, so `007=?` is answered `007=...`.
+    /// - `transparent_background_colorN=<colour>[@<opacity>]` sets a
+    ///   transparent background colour, `transparent_background_colorN=`
+    ///   empties it and the bare key returns it to the configured colour.
+    ///   Its query is answered `rgb:rr/gg/bb@opacity`, or with nothing after
+    ///   the `=` for an empty slot. The digit may carry leading zeros, which
+    ///   the reply echoes as written, like a palette key.
     /// - An unrecognised key adds `unknown=<base64 of the key>`; the key is
     ///   never echoed raw.
     pub(super) fn handle_osc_color_control(&mut self, items: &[ColorControlItem]) {
@@ -135,21 +142,56 @@ impl TerminalHandler {
             (ColorControlKey::Palette(key), ColorControlOp::Reset) => {
                 self.color_state.reset_palette(key.index);
             }
+            (
+                ColorControlKey::TransparentBackground(key),
+                ColorControlOp::SetTransparent(color),
+            ) => {
+                self.color_state
+                    .set_transparent_setting(key.index, TransparentColorSetting::Fixed(color));
+            }
+            // `key=` empties the slot, hiding any configured colour.
+            (ColorControlKey::TransparentBackground(key), ColorControlOp::Dynamic) => {
+                self.color_state
+                    .set_transparent_setting(key.index, TransparentColorSetting::Unset);
+            }
+            // A bare key returns the slot to its configured colour.
+            (ColorControlKey::TransparentBackground(key), ColorControlOp::Reset) => {
+                self.color_state.reset_transparent(key.index);
+            }
             (key, ColorControlOp::Query) => {
-                let value = self
-                    .color_control_value(key)
-                    .map_or_else(String::new, rgb_spec_8bit);
+                let value = self.color_control_query_value(key);
                 fields.push(format!("{}={value}", key_text(key)));
             }
+            // The parser pairs `SetTransparent` only with the transparent keys
+            // and `Set` only with the others.
+            (_, ColorControlOp::SetTransparent(_))
+            | (ColorControlKey::TransparentBackground(_), ColorControlOp::Set(_)) => {}
         }
     }
 
-    /// The colour `OSC 21` reports for `key`, or `None` when it has no single
-    /// colour: a dynamic slot, or `cursor_text` / `visual_bell` at their defaults.
-    fn color_control_value(&self, key: ColorControlKey) -> Option<(u8, u8, u8)> {
+    /// The value `OSC 21` reports for `key`: `rgb:rr/gg/bb`, empty when the key
+    /// has no single colour (a dynamic slot, `cursor_text` / `visual_bell` at
+    /// their defaults, or an empty transparent slot), or for a transparent
+    /// background colour `rgb:rr/gg/bb@opacity` with the opacity to four
+    /// decimals. A transparent colour that follows the window reports the
+    /// window background opacity last delivered to this pane.
+    fn color_control_query_value(&self, key: ColorControlKey) -> String {
         match key {
-            ColorControlKey::Palette(key) => Some(self.color_state.palette_rgb(key.index)),
-            ColorControlKey::Slot(slot) => self.color_state.effective_dynamic(slot),
+            ColorControlKey::Palette(key) => rgb_spec_8bit(self.color_state.palette_rgb(key.index)),
+            ColorControlKey::Slot(slot) => self
+                .color_state
+                .effective_dynamic(slot)
+                .map_or_else(String::new, rgb_spec_8bit),
+            ColorControlKey::TransparentBackground(key) => self
+                .color_state
+                .transparent_background_colors()
+                .get(key.index)
+                .map_or_else(String::new, |color| {
+                    let opacity = color
+                        .opacity
+                        .resolve(self.color_state.window_background_opacity());
+                    format!("{}@{opacity:.4}", rgb_spec_8bit(color.rgb))
+                }),
         }
     }
 
@@ -203,6 +245,10 @@ mod tests {
 
     use freminal_common::{
         buffer_states::modes::{decscnm::ScreenInversion, s8c1t::S8c1t},
+        colors::{
+            BackgroundTransparency, TransparentBackgroundColor, TransparentBackgroundColors,
+            TransparentColorIndex, TransparentOpacity,
+        },
         pty_write::PtyWrite,
         themes::CATPPUCCIN_MOCHA,
     };
@@ -249,6 +295,15 @@ mod tests {
 
     fn spec(rgb: (u8, u8, u8)) -> String {
         rgb_spec_8bit(rgb)
+    }
+
+    /// Deliver `window_opacity` the way the host does, with no configured
+    /// transparent colours.
+    fn deliver_opacity(handler: &mut TerminalHandler, window_opacity: f32) {
+        handler.set_background_transparency(BackgroundTransparency {
+            window_opacity,
+            configured: TransparentBackgroundColors::empty(),
+        });
     }
 
     // ------------------------------------------------------------------
@@ -508,6 +563,332 @@ mod tests {
     }
 
     #[test]
+    fn transparent_background_keys_outside_one_to_seven_are_unknown() {
+        let (mut handler, rx) = handler_with_rx();
+        let engine = freminal_common::base64::encode_unpadded;
+        feed(
+            &mut handler,
+            b"\x1b]21;transparent_background_color0=?;transparent_background_color8=red@0.5\x1b\\",
+        );
+        assert_eq!(
+            replies(&rx),
+            vec![reply(&format!(
+                "21;unknown={};unknown={}",
+                engine(b"transparent_background_color0"),
+                engine(b"transparent_background_color8"),
+            ))]
+        );
+    }
+
+    // ------------------------------------------------------------------
+    // Transparent background colours
+    // ------------------------------------------------------------------
+
+    #[test]
+    fn a_transparent_key_with_leading_zeros_is_echoed_as_sent_and_names_the_same_slot() {
+        let (mut handler, rx) = handler_with_rx();
+        feed(
+            &mut handler,
+            b"\x1b]21;transparent_background_color007=?;transparent_background_color07=red@0.5;transparent_background_color7=?;transparent_background_color007=?\x1b\\",
+        );
+        assert_eq!(
+            replies(&rx),
+            vec![reply(
+                "21;transparent_background_color007=;transparent_background_color7=rgb:ff/00/00@0.5000;transparent_background_color007=rgb:ff/00/00@0.5000"
+            )]
+        );
+    }
+
+    #[test]
+    fn a_zero_padded_out_of_range_transparent_key_is_unknown() {
+        let (mut handler, rx) = handler_with_rx();
+        let engine = freminal_common::base64::encode_unpadded;
+        feed(
+            &mut handler,
+            b"\x1b]21;transparent_background_color008=?;transparent_background_color00=?\x1b\\",
+        );
+        assert_eq!(
+            replies(&rx),
+            vec![reply(&format!(
+                "21;unknown={};unknown={}",
+                engine(b"transparent_background_color008"),
+                engine(b"transparent_background_color00"),
+            ))]
+        );
+    }
+
+    #[test]
+    fn a_set_transparent_colour_is_reported_with_its_colour_and_opacity() {
+        let (mut handler, rx) = handler_with_rx();
+        feed(
+            &mut handler,
+            b"\x1b]21;transparent_background_color1=red@0.5;transparent_background_color1=?\x1b\\",
+        );
+        assert_eq!(
+            replies(&rx),
+            vec![reply(
+                "21;transparent_background_color1=rgb:ff/00/00@0.5000"
+            )]
+        );
+    }
+
+    #[test]
+    fn a_set_transparent_colour_is_reported_in_eight_bit_framing_under_s8c1t() {
+        let (mut handler, rx) = handler_with_rx();
+        handler.set_s8c1t_mode(S8c1t::EightBit);
+        feed(
+            &mut handler,
+            b"\x1b]21;transparent_background_color7=red@0.5;transparent_background_color7=?\x07",
+        );
+        assert_eq!(
+            replies(&rx),
+            vec![b"\x9d21;transparent_background_color7=rgb:ff/00/00@0.5000\x9c".to_vec()]
+        );
+    }
+
+    #[test]
+    fn a_transparent_colour_without_an_opacity_follows_the_delivered_window_opacity() {
+        let (mut handler, rx) = handler_with_rx();
+        feed(
+            &mut handler,
+            b"\x1b]21;transparent_background_color2=blue;transparent_background_color2=?\x1b\\",
+        );
+        // Nothing delivered yet: the window is opaque.
+        assert_eq!(
+            replies(&rx),
+            vec![reply(
+                "21;transparent_background_color2=rgb:00/00/ff@1.0000"
+            )]
+        );
+
+        deliver_opacity(&mut handler, 0.8);
+        feed(
+            &mut handler,
+            b"\x1b]21;transparent_background_color2=?\x1b\\",
+        );
+        assert_eq!(
+            replies(&rx),
+            vec![reply(
+                "21;transparent_background_color2=rgb:00/00/ff@0.8000"
+            )]
+        );
+    }
+
+    #[test]
+    fn a_negative_opacity_follows_the_window_and_a_fixed_one_does_not() {
+        let (mut handler, rx) = handler_with_rx();
+        deliver_opacity(&mut handler, 0.25);
+        feed(
+            &mut handler,
+            b"\x1b]21;transparent_background_color1=red@-1;transparent_background_color2=red@0.5;transparent_background_color1=?;transparent_background_color2=?\x1b\\",
+        );
+        assert_eq!(
+            replies(&rx),
+            vec![reply(
+                "21;transparent_background_color1=rgb:ff/00/00@0.2500;transparent_background_color2=rgb:ff/00/00@0.5000"
+            )]
+        );
+    }
+
+    #[test]
+    fn an_emptied_transparent_slot_queries_as_empty() {
+        let (mut handler, rx) = handler_with_rx();
+        feed(
+            &mut handler,
+            b"\x1b]21;transparent_background_color3=red@0.5;transparent_background_color3=;transparent_background_color3=?\x1b\\",
+        );
+        assert_eq!(
+            replies(&rx),
+            vec![reply("21;transparent_background_color3=")]
+        );
+    }
+
+    #[test]
+    fn resetting_a_transparent_slot_returns_it_to_the_empty_configured_colour() {
+        let (mut handler, rx) = handler_with_rx();
+        feed(
+            &mut handler,
+            b"\x1b]21;transparent_background_color4=red@0.5;transparent_background_color4;transparent_background_color4=?\x1b\\",
+        );
+        assert_eq!(
+            replies(&rx),
+            vec![reply("21;transparent_background_color4=")]
+        );
+    }
+
+    #[test]
+    fn an_untouched_transparent_slot_queries_as_empty() {
+        let (mut handler, rx) = handler_with_rx();
+        feed(
+            &mut handler,
+            b"\x1b]21;transparent_background_color5=?\x1b\\",
+        );
+        assert_eq!(
+            replies(&rx),
+            vec![reply("21;transparent_background_color5=")]
+        );
+    }
+
+    #[test]
+    fn transparent_sets_and_resets_alone_send_nothing() {
+        let (mut handler, rx) = handler_with_rx();
+        feed(
+            &mut handler,
+            b"\x1b]21;transparent_background_color1=red@0.5;transparent_background_color1=;transparent_background_color1\x1b\\",
+        );
+        assert_eq!(replies(&rx), Vec::<Vec<u8>>::new());
+    }
+
+    #[test]
+    fn transparent_and_other_items_are_answered_in_one_reply_in_order() {
+        let (mut handler, rx) = handler_with_rx();
+        feed(
+            &mut handler,
+            b"\x1b]21;transparent_background_color1=red@0.5;foreground=?;transparent_background_color1=?\x1b\\",
+        );
+        let body = format!(
+            "21;foreground={};transparent_background_color1=rgb:ff/00/00@0.5000",
+            spec(CATPPUCCIN_MOCHA.foreground)
+        );
+        assert_eq!(replies(&rx), vec![reply(&body)]);
+    }
+
+    #[test]
+    fn a_delivered_configured_colour_answers_for_a_reset_or_untouched_slot_but_not_an_emptied_one()
+    {
+        let (mut handler, rx) = handler_with_rx();
+        let slot = |n: u8| TransparentColorIndex::new(n).expect("slot in 1..=7");
+        let configured = TransparentBackgroundColor {
+            rgb: (0x10, 0x20, 0x30),
+            opacity: TransparentOpacity::Window,
+        };
+        handler.set_background_transparency(BackgroundTransparency {
+            window_opacity: 0.5,
+            configured: TransparentBackgroundColors::empty()
+                .with(slot(1), Some(configured))
+                .with(slot(2), Some(configured))
+                .with(slot(3), Some(configured)),
+        });
+
+        // Slot 1 is untouched, slot 2 is set then reset with a bare key, slot 3
+        // is emptied with `key=`.
+        feed(
+            &mut handler,
+            b"\x1b]21;transparent_background_color2=red@0.25;transparent_background_color2;transparent_background_color3=;transparent_background_color1=?;transparent_background_color2=?;transparent_background_color3=?\x1b\\",
+        );
+        assert_eq!(
+            replies(&rx),
+            vec![reply(
+                "21;transparent_background_color1=rgb:10/20/30@0.5000;transparent_background_color2=rgb:10/20/30@0.5000;transparent_background_color3="
+            )]
+        );
+
+        // Delivering a new list replaces the configured colours.
+        handler.set_background_transparency(BackgroundTransparency::default());
+        feed(
+            &mut handler,
+            b"\x1b]21;transparent_background_color1=?\x1b\\",
+        );
+        assert_eq!(
+            replies(&rx),
+            vec![reply("21;transparent_background_color1=")]
+        );
+    }
+
+    #[test]
+    fn a_nan_window_opacity_is_ignored_and_others_are_clamped() {
+        let (mut handler, _rx) = handler_with_rx();
+        deliver_opacity(&mut handler, 0.4);
+        deliver_opacity(&mut handler, f32::NAN);
+        assert!((handler.window_background_opacity() - 0.4).abs() < f32::EPSILON);
+        deliver_opacity(&mut handler, 7.0);
+        assert!((handler.window_background_opacity() - 1.0).abs() < f32::EPSILON);
+        deliver_opacity(&mut handler, -3.0);
+        assert!(handler.window_background_opacity().abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn the_colour_stack_saves_and_restores_transparent_colours() {
+        let (mut handler, rx) = handler_with_rx();
+        feed(
+            &mut handler,
+            b"\x1b]21;transparent_background_color1=red@0.5\x1b\\\x1b[#P",
+        );
+        feed(
+            &mut handler,
+            b"\x1b]21;transparent_background_color1=blue@0.25;transparent_background_color2=green\x1b\\",
+        );
+        feed(
+            &mut handler,
+            b"\x1b[#Q\x1b]21;transparent_background_color1=?;transparent_background_color2=?\x1b\\",
+        );
+        assert_eq!(
+            replies(&rx),
+            vec![reply(
+                "21;transparent_background_color1=rgb:ff/00/00@0.5000;transparent_background_color2="
+            )]
+        );
+    }
+
+    #[test]
+    fn an_indexed_colour_stack_slot_keeps_transparent_colours() {
+        let (mut handler, rx) = handler_with_rx();
+        feed(
+            &mut handler,
+            b"\x1b]21;transparent_background_color3=red@0.5\x1b\\\x1b[3#P",
+        );
+        feed(
+            &mut handler,
+            b"\x1b]21;transparent_background_color3=\x1b\\",
+        );
+        feed(
+            &mut handler,
+            b"\x1b[3#Q\x1b]21;transparent_background_color3=?\x1b\\",
+        );
+        assert_eq!(
+            replies(&rx),
+            vec![reply(
+                "21;transparent_background_color3=rgb:ff/00/00@0.5000"
+            )]
+        );
+    }
+
+    #[test]
+    fn a_hard_reset_clears_transparent_colours_and_a_soft_reset_keeps_them() {
+        let (mut handler, rx) = handler_with_rx();
+        deliver_opacity(&mut handler, 0.6);
+        feed(
+            &mut handler,
+            b"\x1b]21;transparent_background_color1=red@-1\x1b\\\x1b[!p",
+        );
+        feed(
+            &mut handler,
+            b"\x1b]21;transparent_background_color1=?\x1b\\",
+        );
+        assert_eq!(
+            replies(&rx),
+            vec![reply(
+                "21;transparent_background_color1=rgb:ff/00/00@0.6000"
+            )],
+            "DECSTR keeps the colour and the window opacity"
+        );
+
+        feed(
+            &mut handler,
+            b"\x1bc\x1b]21;transparent_background_color1=?\x1b\\",
+        );
+        assert_eq!(
+            replies(&rx),
+            vec![reply("21;transparent_background_color1=")],
+            "RIS clears the colour"
+        );
+        assert!(
+            (handler.window_background_opacity() - 0.6).abs() < f32::EPSILON,
+            "RIS leaves the window opacity alone"
+        );
+    }
+
+    #[test]
     fn an_unknown_key_with_control_bytes_never_reaches_the_reply_raw() {
         let (mut handler, rx) = handler_with_rx();
         // The key holds BEL, a C1 byte and DEL; ESC is the sequence terminator's
@@ -745,6 +1126,44 @@ mod tests {
             b"\x1b[31mX\x1b[D\x1b[?5h\x1bPtmux;\x1b\x1b]12;?\x07\x1b\\",
         );
         assert_eq!(sent, vec![osc12(CATPPUCCIN_MOCHA.background)]);
+    }
+
+    #[test]
+    fn a_tmux_wrapped_transparent_colour_query_gets_one_plain_reply() {
+        let (mut state, rx) = state_with_rx();
+        let sent = state_feed(
+            &mut state,
+            &rx,
+            &tmux_wrapped(
+                b"\x1b]21;transparent_background_color1=red@0.5;transparent_background_color1=?\x07",
+            ),
+        );
+        assert_eq!(
+            sent,
+            vec![reply(
+                "21;transparent_background_color1=rgb:ff/00/00@0.5000"
+            )]
+        );
+    }
+
+    #[test]
+    fn a_transparent_colour_reply_precedes_a_following_da1_reply() {
+        let (mut state, rx) = state_with_rx();
+        let sent = state_feed(
+            &mut state,
+            &rx,
+            b"\x1b]21;transparent_background_color1=red@0.5;transparent_background_color1=?\x1b\\\x1b[c",
+        );
+        assert!(sent.len() >= 2, "expected an OSC reply then a DA1 reply");
+        assert_eq!(
+            sent[0],
+            reply("21;transparent_background_color1=rgb:ff/00/00@0.5000")
+        );
+        assert!(
+            sent[1].starts_with(b"\x1b[?"),
+            "second reply is DA1: {:?}",
+            sent[1]
+        );
     }
 
     #[test]

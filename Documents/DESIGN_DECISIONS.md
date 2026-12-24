@@ -109,8 +109,13 @@ for it. Every other background is drawn opaque, under DECSCNM and under an OSC 1
 Decorations and the cursor stay opaque. Nothing composites twice: the earlier design applied a
 `u_bg_opacity` uniform to every cell background, which tinted explicit backgrounds over the
 translucent base fill and made their alpha too high. The skip decision and the base-fill colour
-both read `pane_base_color`, so they cannot disagree. kitty's `transparent_background_colors`
-list (OSC 21) is not implemented.
+both read `pane_base_color`, so they cannot disagree.
+
+kitty's `transparent_background_colors` list (OSC 21 and `[ui] transparent_background_colors`) is
+drawn as a second contiguous instance range after the opaque ones. Each listed instance carries its
+own alpha. Without a background image or an image placed below the background the range is drawn
+with blending off, replacing the pixels so the cell shows exactly its opacity; with one, it blends
+over the image. Listed cells are translucent only below full window opacity.
 
 ---
 
@@ -2361,13 +2366,16 @@ version policy is in the `freminal-unicode-tables` skill.
 ### Long clusters: a per-pane cluster table, `TChar` stays `Copy`
 
 - `TChar` is 16 bytes: tag, 14 inline bytes, length. Cell text over 14 bytes is
-  `TChar::Cluster(ClusterId)`, an id into a per-pane, append-only, deduplicated table shared by both
+  `TChar::Cluster(ClusterId)`, an id into a per-pane, deduplicated table shared by both
   screens, read by a snapshot through a cheap view. The natural width is packed into the id's top
-  three bits, so code that writes cells without the tables (REP, DECALN) needs none. The table never
-  shrinks; RIS keeps it, because snapshot-side holders of ids outlive RIS.
+  three bits, so code that writes cells without the tables (REP, DECALN) needs none. The table was
+  built append-only and a reset keeps it, because snapshot-side holders of ids outlive RIS; entries
+  no row holds are now freed by a sweep ("Cluster Table Reclamation (Task 193)").
 - Caps: 256 bytes per cell, 1 MiB of cluster text per table, 65,536 entries (the entry cap binds for
   15- and 16-byte clusters). A full table costs 5–7 MiB per pane. Past a cap, new long clusters in
-  that pane are U+FFFD until it closes. Multicell text has its own budgets (Task 104).
+  that pane are drawn as U+FFFD, stored inline in the cell. A later sweep frees room for clusters
+  written afterwards; it cannot restore a cell already holding U+FFFD, which needs a redraw.
+  Multicell text has its own budgets (Task 104).
 - Copy-on-write copies the entry list once per snapshot cycle while the table grows: O(n) per cycle,
   bounded by the cap, accepted. Paged storage is `FUTURE_PLANS.md` B.17.
 - _Rejected: `TChar::Cluster(Arc<Box<str>>)`._ It removes `Copy`, and measured 2.5–5x on hot paths
@@ -4029,11 +4037,10 @@ palette slots, so OSC 4 affects them too.
 
 Default-background cells are skipped by the renderer, so an override had nothing to draw. One
 quad covers the whole terminal rectangle, sub-cell remainder included, drawn first and only when
-the resolved background differs from the theme's, so with no override no GL call is made. Known
-limit: at `background_opacity` below 1 the fill is blended over the theme panel fill, so a
-`(1 − opacity)` share of the theme background shows through. A replace blend would fix it, but
-blend state is outside the GL facade's surface; it is decided with transparent background
-colours (Task 225).
+the resolved background differs from the theme's, so with no override no GL call is made. The
+fill is drawn with blending off, so below full opacity it replaces the theme panel fill and shows
+its colour at exactly its opacity rather than letting a `(1 − opacity)` share of the theme
+background through.
 
 ### Colour-spec parser
 
@@ -5637,11 +5644,13 @@ ordinary path stayed within noise.
 Block text is interned under its own per-entry cap (`MAX_MULTICELL_TEXT_BYTES`, 4096) and
 its own table budget (`MAX_MULTICELL_TABLE_BYTES`, 256 KiB), counted apart from the
 ordinary cluster budget; without the split, 4096-byte entries would starve ordinary
-clusters after a few hundred distinct texts. A refused intern discards the whole sequence
-rather than drawing U+FFFD. The table never shrinks: a correct sweep would have to
-decompress all compressed scrollback and coordinate with snapshots the GUI still holds,
-which is an architectural change of its own (scheduled separately), not part of the
-protocol.
+clusters after a few hundred distinct texts. A text refused for want of room does not
+discard the sequence: the block is placed with its size and geometry and U+FFFD as its text,
+as a long cluster is (Task 193, "Exhausted block text"); only a text refused for itself, over
+the per-entry cap, is discarded. The table first shipped append-only, because a correct sweep
+had to see every holder (compressed scrollback, snapshots the GUI still holds) and was an
+architectural change of its own; it is now reclaimed under "Cluster Table Reclamation
+(Task 193)", and the budget is exhausted only by text still in use.
 
 ### Damage stays row-granular
 
@@ -6136,6 +6145,264 @@ toasts and the layout "Failed to start session" panel from the typed failure: "s
 "command", or "terminal" when the failure was not starting the program, and never "shell" for
 a command. The spawn path is not fuzzed, because the program comes from the command line,
 config or a layout, never from terminal output.
+
+## SGR Decoration Completion (Task 200)
+
+The user-facing geometry is on the concept page `docs/vt/concepts/sgr-decorations.md`; the
+per-code entries are under `docs/vt/sequences/sgr/`. This section records the decisions behind
+them. ECMA-48 8.3.117 settles the semantics of 51-55 and 60-65 and says nothing about drawing;
+73-75 are mintty extensions, taken from its documentation only (its source is GPLv3, so clean
+room). SGR 50 stays a no-op: freminal is monospace and does not implement SGR 26. The mintty
+private forms `CSI ? 4 m` and `CSI ? 5 m` are not implemented, because `CSI ? Ps m` is xterm's
+XTQMODKEYS.
+
+### Storage: one packed 3-byte word
+
+`FormatTag`'s `font_weight`, `font_decorations` and `blink` became one `TextAttributes`
+(`[u8; 3]`, align 1): bits 0-15 hold `FontDecorationFlags` (now `u16`), bit 16 the weight, bits
+17-18 the blink state, 19-23 spare. Measured in a scratch copy before the change: widening only
+the flags to `u16` took `FormatTag` from 40 to 48 bytes and `Cell` from 64 to 72, which a cell
+that is stored by the million cannot pay; folding the blink state into a `u16` was 16 of 16 bits
+and did not fit once the ideogram parts compose. The packed word keeps `FormatTag` 40, `Cell`
+64 and `Row` 128, asserted by tests. Accessors are plain bit operations, with hand-written
+`PartialEq` and `Hash`; two derived forms (`FormatTag::default` out of line, a derived `[u8; 3]`
+compare in `CompactRow::from_row`) cost 4 % in callgrind and were replaced. The compact-row
+encoding gains one byte per format run in memory only.
+
+### Semantics
+
+- **Framed and encircled share one state**; the last of 51 and 52 wins and 54 clears it.
+- **Ideogram attributes are three independent parts**: under (60/61), over (62/63) and stress
+  (64). Within a part the last code wins and 65 clears all three. They are separate from SGR 4,
+  SGR 53 and the other decorations, which is why 53 with 62 draws one overline.
+- **73 and 74 are independent flags** (mintty), 75 clears both, and both set draws half-size
+  characters vertically centred. WezTerm keeps a single vertical-align state; the independent
+  form is the one that can express mintty's documented "small characters at normal position".
+- **Colour:** SGR 58 colours only SGR 4 and 21; every new decoration uses the effective
+  foreground, so reverse video and faint treat them like text (a block cursor covers them, as it
+  covers an underline).
+
+### Geometry
+
+- **Overline** is a font-stroke line at the top of the cell box; double overline mirrors double
+  underline. The **ideogram lines** are drawn as single underline, double underline, overline and
+  double overline; there are no side lines because freminal writes horizontally only.
+- **Frame:** one rectangle per run of framed cells, with each side edge decided from the
+  neighbouring cell rather than from the run, so splitting the same row into runs differently
+  draws the same pixels (pinned by a test). **Circle:** an ellipse inscribed in each character's
+  cells, wide for a wide character, built from per-pixel-row spans merged into quads and mirrored
+  in whole pixels. **Stress mark:** one dot centred above each character, round,
+  diameter `max(2 * stroke, 2)`, at most a quarter of the box high and never wider than it is
+  high or than the character, a square under 3 px, one pixel below any overline (single or double) and otherwise one stroke below the box
+  top. **Over a ligature** both the circle and the dot are per character, each over that
+  character's own cells (Task 200 ruling R200.14): `ShapedGlyph` carries a one-byte
+  `GlyphCharacters` record of its characters' widths, in padding the glyph already had (40 bytes
+  before and after). It tracks the first seven characters of a ligature; a wide character after
+  the seventh would be drawn one column wide, which no font ligature reaches.
+- **Superscript and subscript** are half size, top- or bottom-aligned and left-aligned in the
+  cell (kitty's text-sizing default `h=0`, so a superscript sits against the character before
+  it). Decorations keep the cell's metrics.
+- **Inside a text-sizing block** the block's own scale wins and 73/74 are ignored. A frame is one
+  rectangle around the block's whole box, a circle one ellipse per character and a stress mark
+  one dot per character inside the top of the block (on its top row), all at the block's size; underline, overline,
+  strikethrough and the ideogram lines stay per row. Drawing them per row had put a line through
+  the middle of a framed block and a ring on every row. A block split across faces is still
+  marked whole, and one-row blocks on DECDWL/DECDHL rows follow the row's scale and clip.
+
+### Superscript and subscript are a cold path
+
+Superscript and subscript reuse the fractional-scale text-sizing drawing: each glyph is placed
+as a one-row `n=1:d=2` block in its own cells, so ordinary, fallback, colour and procedural
+glyphs share one geometry and the glyph key carries the half size, which keeps sizes from mixing
+in the atlas. The ordinary run loop pays one mask test per run and routes a scaled run to an
+out-of-line function; decoration drawing is the same, with a single `has_line_decorations` mask
+admitting overline, ideogram lines, framing and stress before any helper runs. An earlier cut
+without the mask cost +4.3 % on the decorated bench. Rule for future work: a decoration that
+must look at every run is admitted by one mask test and drawn out of line, so the undecorated
+path is unchanged.
+
+### Reporting
+
+DECRQSS reports 51/52/53/60-64/73/74 and blink (5/6, which it omitted), in an order that a
+replay into a fresh handler reproduces. `res/freminal.ti` declares tmux's `Smol=\E[53m` with a
+matching XTGETTCAP arm, tied by the table-of-truth test.
+
+### Measurement
+
+- **Gating:** callgrind against the previous subtask's commit, summing only the timed
+  `Bencher::iter*` frames. Instance-geometry tests pin the exact quads; gl-pixel tests
+  (`decoration_pixel_tests`) pin where the ink lands, at 99 % opacity because the harness draws
+  opaque frames with blending off, unlike production.
+- **Why the decorated bench warms its buffers.** The first measurement of the packed storage
+  showed +2.98 % on `instanced_bg_decorated`, all in `_int_malloc` and `memcpy`. The bench built
+  its vectors inside `bench_function`, so the one iteration of a `--test` pass grew them from
+  empty and the cost depended on glibc heap state; the reserve call counts were identical in both
+  builds. Production builds into the renderer's persistent buffers, which keep their capacity
+  between frames. Both `instanced_bg` groups now grow the buffers in one untimed build before
+  timing, and the timed region was then 5,439,290 Ir on both builds. A one-iteration allocation
+  difference is not a regression in the code under test.
+
+### Fuzzing
+
+The `sgr_attributes` target feeds each input byte as one SGR step through the real handler and
+compares an independent per-field model (`test_support::sgr_model`) after every step, field by
+field and as a whole packed word, so a code that bled into another field is caught. Written
+cells must survive eviction, idle compaction and compression, and the compact-row encoding;
+every eighth step a DECRQSS report is replayed into a fresh handler and must reproduce the
+attributes and colours. Neither byte-stream target could assert per-field state, which is why
+this one is direct. The same model drives `tests/sgr_packed_word.rs` in the normal test run.
+
+---
+
+## Cluster Table Reclamation (Task 193)
+
+The per-pane cluster table holds the text of grapheme clusters longer than a cell stores inline,
+and of text sizing (OSC 66) block text. It first shipped append-only, so a long session (a clock
+redrawn with OSC 66, many distinct long clusters) ran out of room: new clusters became U+FFFD and
+new blocks were dropped. Entries no row holds are now freed. What the budgets mean when they are
+genuinely full of live text changed for blocks only: see "Exhausted block text" below.
+
+### Exhausted block text keeps the block and draws U+FFFD
+
+When live content holds the whole block-text budget, a new text-sizing block with an explicit
+width keeps its size and geometry (scale, width, rows and columns, alignment) and draws U+FFFD as
+its text, the fallback a long grapheme cluster already got. The maintainer chose this over
+discarding the block because the layout a program asked for survives, the cursor moves as it
+would for a stored block, and clusters and blocks stop failing differently.
+
+- The table says why it refused (`MulticellRefusal`): `Room` (the budget or entry cap has no room;
+  the pressure counters already record exactly these) or `Text` (empty, or over the 4096-byte
+  per-entry cap). Only `Room` falls back; `Text` still discards, as do C1 controls and invalid
+  UTF-8 (refused before the table) and geometric refusals (a block taller than its region, a
+  scaled block on a DECDWL/DECDHL row).
+- The substitute is an inline `Utf8` U+FFFD, so it needs no table room and goes through the same
+  shaping path as any block text. Because it is stored in the cell, it is permanent: freeing room
+  later does not bring the original text back, and only blocks drawn after room is free keep
+  their text. `TChar::from_block_text` is the placement path's entry point;
+  `from_multicell_text` keeps returning `None` for any refusal, which the code that drops
+  characters joined onto an existing block relies on (it keeps the block's old text).
+- `multicell_ops` cannot hold 256 KiB of live block text on its small screen, so the room
+  fallback is covered by a unit test in the target's refused-block module and the oracle's
+  "nothing drawn" premise simply sees a drawn block.
+
+### Raw ids are never reissued; slots are
+
+- `ClusterId` is 3 width bits, 13 generation bits and 16 index bits. The entry cap is 65,536, so
+  every index fits. Freeing a slot bumps its generation, so a reused slot issues an id no holder
+  has seen. A slot whose generation is used up is retired and never reused (after 8,191 reuses; a
+  table needs about 5 × 10⁸ reuses before the entry cap could bind again). A stale id resolves to
+  nothing (U+FFFD in a cell), never to another entry's text.
+- The danger is not a view reading a freed entry: views are copy-on-write, so a published
+  snapshot keeps resolving its own cells whatever the table does later. The danger is **raw-id
+  equality across time**. Row epochs compare `TChar` by raw id, the snapshot flatten caches
+  (`previous_visible_snap`, `merge_cache`, the per-row cache entries) keep ids across snapshots,
+  and the GUI's `last_rendered_visible` is compared with each new snapshot, a hidden pane
+  keeping it for hours. A reused raw id would compare equal to an older holder's and hide a
+  change. With ids never reissued, every one of those comparisons stays exact, so none of those
+  caches is a root and none needs invalidating.
+- _Rejected: a snapshot epoch_, with a GUI acknowledgement like the reflow one, holding freed
+  slots in quarantine until every pane acknowledged. A hidden pane or a withheld frame stalls
+  it, and it adds an input event and GUI state. _Also rejected: quarantine on view liveness_
+  (a `Weak` of the slots), because `last_rendered_visible` carries no view. The GUI needed no
+  change.
+- No index is lost to the layout: both intern paths refuse once the slot count reaches 65,536,
+  so the largest index ever issued is 65,535. Raw ids never leave the process: the only
+  serialisation is a compact row's byte form, held in memory in compressed scrollback blocks
+  and read by fuzz targets, never in a recording, a layout or the site-data bundle.
+
+### The sweep and its triggers
+
+- A sweep runs on the PTY thread in one call, so no cell copy can move an id out of the scanned
+  region. It marks every id its roots hold in a 65,536-bit set, then frees each occupied slot
+  whose slot index is unmarked: the dedup entry goes, the bytes return to the budget they were
+  counted against (cluster or block text), the generation is bumped and the slot joins a FIFO
+  free list. Interning takes a free slot before it appends one, so the cost is on the intern
+  path only, never per cell. Marking is by slot, so a holder of an older generation keeps the
+  slot until the next sweep: conservative and harmless.
+- **Roots:** rows at every storage tier (live cells and compact rows' stored characters);
+  compressed scrollback blocks, which record the sorted ids they hold when they are made, so a
+  sweep never decompresses (a block's rows cannot change while it is compressed, because
+  touching one decompresses and removes it); both parked screens (the primary while the
+  alternate is up and the alternate while the primary is up); and REP's last character, which
+  survives every cell and lives in the emulator, passed as an extra root. Saved cursors, marks,
+  command blocks, placements, the image store and the reflow log hold no `TChar`.
+- **Triggers (pressure, with a backstop).** The idle tick, after compaction and compression,
+  sweeps when one budget (entries, cluster bytes, block-text bytes) is at least half used and
+  that same budget has grown by a sixteenth of its cap since the last sweep, or when anything
+  was refused since the last sweep, whatever the backoff says. The PTY thread arms the idle tick
+  while a sweep is due, not only when the scrollback moved: a program that redraws in place (a
+  clock, a status line) never changes the scrollback extent, so without this its pane would never
+  tick and the pressure and recovery triggers would be unreachable. A sweep resets every counter
+  the due state is read from, and a table with no live entry is never due, so the tick disarms
+  again after the sweep rather than spinning. A constant-time check after each batch of output
+  (and after resumed deferred output) sweeps only when the refusals since the last sweep reach a
+  backoff threshold _and_ the work bound below is met, for a flood that never lets the idle tick
+  fire. Neither trigger posts a snapshot: no cell's content changed. Eager sweeping on every
+  idle tick was rejected: it scans about 1.2 million cells at the default scrollback every
+  100 ms of idleness for no gain.
+- **The backoff recovers; the work bound limits the cost.** A sweep that followed refusals is
+  _fruitful_ only if it freed at least a sixteenth of the capacity of a budget that was refusing
+  (entries for the entry cap, bytes for a byte budget). A fruitful sweep returns the threshold
+  to 1; any other doubles it, up to the entry cap. Two failures shaped this. With a doubling-only
+  rule, a table that had been full of live text carried a large threshold into a clear, ED 3 or
+  RIS, and new long clusters stayed U+FFFD until that many refusals had piled up: the idle tick
+  now sweeps on any refusal. The idle tick can do that because it runs only at the idle cadence
+  (the PTY thread's 100 ms idle arm): a stream pausing just over that between bursts gets one
+  sweep per pause, never one per call. And with "anything freed" as the reset rule, a 32-byte
+  call that interned one entry, killed it and was refused made every end-of-output sweep free
+  exactly that entry and reset the threshold: a full sweep per call. A sweep with no refusal
+  behind it (due by pressure) keeps the older rule: it returns the threshold to 1 if it freed
+  anything and doubles it if it freed nothing. A table with no live entry is never due, since a
+  sweep frees only live entries.
+- **The end-of-output sweep is bounded by work, not by the backoff.** The backoff does not bound
+  the work a stream can make sweeps cost: a stream that keeps the block-text budget full of live
+  text and, on every call, erases a row of four 4 KiB texts, writes four new ones and is refused a
+  fifth made every call sweep (500 sweeps in 500 calls of about 20.5 KB), each scanning every
+  stored cell. The end-of-output check therefore sweeps only when the input processed since the
+  last sweep is at least a sixteenth (`RECLAIM_WORK_DIVISOR`) of the work that sweep did
+  (the first sweep has no previous sweep and is allowed). Work is everything a sweep walks: the
+  stored cells of every row of the active and both parked screens (a compact row counts its
+  stored characters, and a row with none counts 1), the ids recorded by every compressed block
+  (a block with none counts 1), the table's slots for each pass it makes over them, and the
+  words of the marks set it clears. The emulator adds the length of each read to a saturating
+  counter once per call, before any deferral, and a sweep restarts it. The backstop's sweep work
+  is therefore amortised O(1) per input byte (at most 16 units of work per byte, plus one
+  sweep), whatever the stream does; the sixteenth rule governs the backoff only. The bound uses
+  the previous sweep's cost, so after ED 3 or RIS shrinks the buffer the backstop can wait for up
+  to a sixteenth of that old sweep's work in bytes. The idle tick is not held to the bound, and
+  it stays armed while a sweep is due, so what the bound holds back at the end of a flood is
+  swept when the stream pauses.
+- **The idle tick's cost is accepted.** Sweeping on any refusal at the idle cadence costs one full
+  sweep per idle pause. The worst case is a stream that has the table refuse one entry and then
+  pauses for about 100 ms: a sweep each time, about ten a second in one pane. A program that is
+  not hostile can do the same by accident: with a table full of live text, one that redraws a new
+  long cluster in place every 200 ms or more gets a fruitless sweep per redraw. Both are accepted
+  as the idle cadence.
+- The 8 KiB mark set is a field of the buffer, allocated at the first sweep and cleared per sweep,
+  so a sweep allocates nothing after that. The buffer owns it because the buffer fills it from
+  its rows and blocks; the table only reads it. A buffer that never sweeps holds none.
+- **Generation exhaustion is an accepted limit.** A slot can be reused 8,191 times before it is
+  retired; a hostile stream that interns and frees every slot repeatedly retires them all after
+  about 8.6 GB of output. From then on long clusters in that pane show as U+FFFD and long
+  text-sizing block text is refused, through the same constant-time refusal path a full table
+  uses, with no sweep storm (a table with nothing live is never due, and with a live remnant the
+  backoff bounds end-of-output sweeps). Nothing crashes or leaks, other panes are unaffected, and
+  RIS does not recover it; a new pane does. A legitimate workload does not come near it (a clock
+  redrawn once a second would need centuries). Reusing a retired slot would break raw-id
+  uniqueness while a published snapshot can still name the id, so the fix is deferred.
+- RIS keeps the table, as before, for the same reason ids are never reissued; the sweep after it
+  frees what the discarded rows held.
+
+### How it is fuzzed
+
+The `multicell_ops` target gained operations for compressing scrollback, a forced sweep that
+ignores pressure, and long distinct cluster texts. Three oracles guard the design: **identity
+over time** (every raw id the run has ever seen resolves to the same text or to nothing,
+forever); **a sweep changes no text** (replay twins, because `Buffer` is not `Clone`: the run
+up to a sweep and through it are replayed and both screens are read in full, decompressed, so
+compressed rows and the parked screen are covered); and the **accounting self-check**, a debug
+assertion at the end of every sweep that the counters, lookup map and free list agree with the
+slots. Removing the compressed-block marking makes a seed fail.
 
 ---
 

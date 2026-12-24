@@ -3,14 +3,16 @@
 // license that can be found in the LICENSE file or at
 // https://opensource.org/licenses/MIT.
 
+//! Where each configuration option appears in the Settings window and the release that added it.
+//!
 //! Where each configuration option can be set in the Settings window, and the
 //! release that introduced it.
 //!
 //! This table is published in the configuration reference. Every
 //! configuration option needs a row in
-//! [`OPTION_REFERENCES`](crate::config_reference::OPTION_REFERENCES): either the
+//! [`OPTION_REFERENCES`]: either the
 //! place in the Settings window where it is edited, or
-//! [`SettingsControl::NotShown`](crate::config_reference::SettingsControl::NotShown)
+//! [`SettingsControl::NotShown`]
 //! when it deliberately has no control there.
 //!
 //! A new option declares the upcoming release as its `since` value: the
@@ -404,6 +406,7 @@ pub const OPTION_REFERENCES: &[OptionReference] = &[
     row("ui.background_image_mode", UI, V0_5_0),
     row("ui.background_image_opacity", UI, V0_5_0),
     row("ui.auto_detect_urls", UI, V0_8_0),
+    row("ui.transparent_background_colors", UI, V0_13_4),
     row("shader.path", UI, V0_5_0),
     row("shader.hot_reload", UI, V0_5_0),
     row("tabs.show_single_tab", TABS, V0_3_0),
@@ -491,6 +494,8 @@ pub const OPTION_REFERENCES: &[OptionReference] = &[
     row("keyboard.macos_option_as_alt", KEYBINDINGS, V0_13_1),
     row("selection.primary_on_select", UI, V0_13_2),
     row("selection.middle_click_paste", UI, V0_13_2),
+    row("selection.word_characters", UI, V0_13_4),
+    row("selection.word_characters_forward", UI, V0_13_4),
     row("startup.layout", DEFAULT_LAYOUT, V0_7_0),
     row("startup.restore_last_session", SESSION_RESTORE, V0_7_0),
     row("onboarding.first_run_complete", NOT_SHOWN, V0_8_0),

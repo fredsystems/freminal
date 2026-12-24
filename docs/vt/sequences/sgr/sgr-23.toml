@@ -6,7 +6,7 @@ summary = "Turns off italic and Fraktur rendering."
 codes = "23"
 internal_notes = '''
 `freminal-common/src/sgr.rs:102` (`23 => Self::NotItalic`);
-`terminal_handler/sgr.rs:190-194` clears the italic decoration.
+the `NotItalic` arm of `apply_sgr` (`terminal_handler/sgr.rs`) clears the italic decoration.
 '''
 
 [[reference]]

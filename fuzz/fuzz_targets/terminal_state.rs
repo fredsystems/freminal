@@ -122,6 +122,17 @@
 //! `check_color_stack_report`: `used <= last <= COLOR_STACK_DEPTH`. Both
 //! oracles read the reply only. The legacy path checks them too.
 //!
+//! A transparent background colour key (`transparent_background_color1` to
+//! `7`) is answered with an empty value or `rgb:rr/gg/bb@x.xxxx` (an opacity
+//! in `0.0000..=1.0000` to four decimals); any other index is answered as an
+//! unknown key. Before the first byte the harness delivers the host's
+//! background transparency (the `BackgroundTransparencyChange` value: a window
+//! opacity, NaN and out-of-range values included, and a list of configured
+//! colours), derived from the seed and column bytes, and again at the
+//! mid-stream resize, derived from the column and row bytes. Both bytes are
+//! already part of the input, so no input decodes any differently. The legacy
+//! path delivers nothing, as before.
+//!
 //! Invariants asserted: every reply passes `check_reply_bytes`, every OSC 21
 //! reply passes `check_color_control_reply`, every colour-stack report passes
 //! `check_color_stack_report`, every snapshot's command blocks pass
@@ -139,8 +150,8 @@ use freminal_common::host_capabilities::{
 };
 use freminal_common::pty_write::PtyWrite;
 use freminal_fuzz::color_control::{
-    check_color_control_reply, check_color_stack_report, is_color_control_reply,
-    is_color_stack_report,
+    background_transparency, check_color_control_reply, check_color_stack_report,
+    is_color_control_reply, is_color_stack_report,
 };
 use freminal_fuzz::command_blocks::check_command_blocks;
 use freminal_fuzz::{
@@ -322,6 +333,10 @@ fuzz_target!(|data: &[u8]| {
         .internal
         .handler
         .set_host_capabilities(HOST_CAPABILITIES);
+    emulator
+        .internal
+        .handler
+        .set_background_transparency(background_transparency(*seed, *cols_byte));
     if emulator
         .set_win_size(cols, rows, CELL_WIDTH_PX, CELL_HEIGHT_PX)
         .is_err()
@@ -342,6 +357,12 @@ fuzz_target!(|data: &[u8]| {
     let mut held: Option<ScrollTarget> = None;
     for (index, chunk) in chunks.into_iter().enumerate() {
         if index == resize_at {
+            // The GUI sends the transparency again when the window opacity or
+            // the configured colours change; here that happens at the resize.
+            emulator
+                .internal
+                .handler
+                .set_background_transparency(background_transparency(*cols_byte, *rows_byte));
             emulator.handle_resize_event(
                 resized_cols,
                 resized_rows,
