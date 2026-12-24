@@ -8425,6 +8425,50 @@ selects pager items) on such a click, and locates its prompt with a cursor posit
   proposal. The `FUTURE_PLANS.md` entry drafted for 211.C2 is withdrawn; B.72 belongs to
   Task 245.
 
+**R211.13 design (lead, 2026-12-23, from a design audit run in bash 5.3, zsh 5.9 and fish 3.1.2,
+3.7.1, 4.0.8 and 4.9.3; no third-party shell source read).** Within the ruling; nothing needs a
+new decision.
+
+- **Option.** `freminal_move_keys=1` on `A`/`N`, emitted last (the proposal's alternative reading
+  drops options after an unknown one). Honoured only on a freminal-marked marker
+  (`MarkerKey::freminal`) that also carries `cl=`: `PromptClickRequest::CursorKeys` gains a
+  `CursorKeySet { Arrows, FreminalPrivate }`. Ignored on a foreign marker, ignored with
+  `click_events` (which wins), and asks for nothing on its own (R211.1 stands). Any other value
+  is ignored, leaving room for a later set.
+- **Bytes.** Left `CSI 64976 u`, Right `CSI 64977 u` (U+FDD0/U+FDD1 are Unicode noncharacters,
+  so no layout produces them). No key encoding freminal has emits them (legacy, DECCKM,
+  modifyOtherKeys always carry a modifier, kitty `CSI cp u` only for a key whose base code point
+  is U+FDD0), no mouse, focus or paste report ends in `u`, and no terminfo key capability in
+  `res/freminal.ti` or xterm-256color ends in `u`. Sent raw in 7-bit form whatever DECCKM, the
+  kitty flags or S8C1T say, because the scripts bind those exact bytes (a deliberate exception to
+  the reply-path framing, documented). `CSI <unused n> ~` was rejected: fish 4 drops an unknown
+  `CSI n ~` before bindings see it.
+- **bash.** `bind -m <map> '"\e[64976u": backward-char'` / `forward-char` for `emacs`,
+  `vi-insert`, `vi-command`, errors discarded (a `--noediting` shell still applies the binding).
+  readline's own commands, not a function, so no user binding runs.
+- **zsh.** `bindkey -M <map> '\e[64976u' .backward-char` / `.forward-char` for `emacs`, `viins`,
+  `vicmd`: the dot-prefixed builtins cannot be redefined, so a plugin that wraps `forward-char`
+  (zsh-autosuggestions does) is bypassed; setting `CURSOR` directly was rejected (it splits
+  clusters under `COMBINING_CHARS`). Re-bound in the precmd hook, so a later `bindkey -e/-v` or
+  keymap rebuild cannot drop it. Guarded by `[[ -o interactive ]]`.
+- **fish.** 4.1 and later keep `click_events=1`. 4.0.x binds the documented move-only
+  `backward-char-passive` / `forward-char-passive`; 3.0–3.x binds two script functions that set
+  `commandline -C` (clamped at both ends; an unguarded negative position errors). Raw-sequence
+  `bind \e\[64976u` for modes `default`, `insert`, `visual`. Below 3.0 (`math` not a builtin) the
+  marker stays plain `cl=line`.
+- **Scripts stay at v8** (v8 is unreleased): the strippers remove the v7 `A` and the final v8 `A`.
+- **Residuals (documented):** third-party prompts asking with `cl=` keep arrows (the spec), so
+  the autosuggestion hazard remains there; fish below 3.0 keeps arrows; a user who deletes the
+  bindings after the script runs gets the bytes inserted on a click (zsh re-binds each prompt);
+  bash 3.2 and fish 4.0.0–4.0.5 were not run (bash 3.2's `bind -m` and `\e` predate it per the
+  manual).
+- **Tests.** The existing shell tests pipe input with `--noediting`; the new ones drive the real
+  scripts through a pty (`portable-pty`, a dev-dependency of `freminal`) with Right bound to a
+  widget that inserts text, answering DA1/CPR and synchronising on the script's own `B`/`D`
+  markers, asserting the private Right moves without inserting and plain `CSI C` inserts (the
+  control). They skip, like the existing shell tests, when a readline-capable bash, zsh or fish is
+  not on PATH (211.C3).
+
 #### 211 — Subtasks
 
 Strictly sequential; each leaves `cargo xtask test` green.
@@ -8610,6 +8654,42 @@ R6 the report column clamped to the grid. R7 doc comment moved back. R8 and R10 
 stale-cursor limitation documented (kitty shares it). R12 the fish-before-4.1 start clamp
 documented. R13 a text-sizing block's lower rows no longer count as glyphs.
 
+##### 211.10 — Private move keys: option, target and send path
+
+Scope: `freminal-common/src/buffer_states/{ftcs.rs,prompt_click.rs}`, the handler only if the
+request type change needs it, `freminal/src/gui/terminal/prompt_click.rs`, their tests,
+`fuzz/dict/ansi.dict`.
+
+What: R211.13 design "Option" and "Bytes": parse `freminal_move_keys=1` into
+`CursorKeySet::FreminalPrivate` only on a freminal-marked `A`/`N` with `cl=`; `Display`
+round-trips it (last); the GUI sends `CSI 64976 u` / `CSI 64977 u` raw for that set, the
+encoder's arrows otherwise.
+
+Deliverable: parser tests (freminal vs foreign marker, with and without `cl=`, with
+`click_events`, other values, order); GUI tests that a freminal private prompt sends the private
+pair whatever DECCKM, kitty flags or S8C1T, and a foreign `cl=` prompt still sends arrows.
+
+##### 211.11 — Private move keys in the scripts, and pty shell tests
+
+Scope: `shell-integration/` (bash, zsh, fish scripts), `freminal/src/shell_integration*` tests,
+`freminal/Cargo.toml` (dev-dependency on the workspace `portable-pty`).
+
+What: R211.13 design "bash", "zsh", "fish", "Scripts stay at v8": the `A` marker gains
+`;freminal_move_keys=1` after `cl=line`; the bindings; the strippers; fish's version branches.
+
+Deliverable: the marker tests updated; pty tests per shell with Right bound to insert text (the
+private Right moves, plain `CSI C` inserts); fish's branches tested with stubbed versions;
+shellcheck clean.
+
+##### 211.12 — Private move keys: documentation
+
+Scope: `docs/vt/sequences/osc/osc-133-a.toml`, `osc-133-n.toml`, `Documents/KITTY_PROTOCOL_REFERENCE.md`,
+`docs/shell-integration.md`, `shell-integration/README.md`, `Documents/DESIGN_DECISIONS.md`, the
+changelog fragment.
+
+What: the option, the byte pair as a freminal-private contract, the 7-bit exception, the
+residuals; R211.9's script options as amended.
+
 #### 211 — Cleanup entries
 
 - **211.C1 — Right prompts defeat the end clamp.** Found at activation (R211.8). Surface: the click
@@ -8628,6 +8708,15 @@ documented. R13 a text-sizing block's lower rows no longer count as glyphs.
   instead of Right. Verification: a zsh test with a widget bound to Right that would insert text,
   and a click that moves without running it. Scheduling: fixed in this task under R211.13
   (subtasks 211.10–211.12).
+- **211.C3 — Shell tests skip in CI and partly in the dev shell.** Found by the R211.13 design
+  audit. Surface: the shell tests under `freminal/src/shell_integration/`. Impact: the `ci` dev
+  shell has no zsh or fish, and the `default` dev shell's `bash` is built without readline and has
+  no zsh, so the existing shell tests and the new pty tests skip there and run only where the host
+  provides the shells. Scope of fix: add `pkgs.bashInteractive` and `pkgs.zsh` (and `pkgs.fish`
+  to `ci`) in `flake.nix`, which needs the maintainer's `nix develop` step
+  (`flake-dev-shell-discipline`). Verification: the shell tests report no `SKIP:` in CI.
+  Scheduling: proposed to the orchestrator for Task 237 (zsh and fish integration parity), which
+  owns the shell tests next; not done here because a flake change stops the lane.
 
 ---
 
