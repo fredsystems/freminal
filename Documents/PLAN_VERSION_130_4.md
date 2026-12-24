@@ -38,8 +38,14 @@ activation found that the injected bash reads no system startup file, and Task 2
 the same day (R218.1). Task 241 (a clipboard fuzz oracle false positive from a nightly run) was
 added and activated by the orchestrator on 2026-12-22. Task 242 (typos gate clean on `main`) was
 added and activated on 2026-12-22, after `cargo xtask ci` was found stopping at `lint_typos` on
+`main`. Task 245 (notification backend errors logged by kind) was promoted from
+`FUTURE_PLANS.md` B.59 and activated by the maintainer on 2026-12-23.
 `main`. Task 248 (file-transfer symlink mtime panic) was added and activated by the orchestrator
-on 2026-12-23, from a CI fuzz-smoke crash.
+on 2026-12-23, from a CI fuzz-smoke crash. Task 246 (erase the scrollback rows of a
+text-sizing block a scroll tears) was promoted from `FUTURE_PLANS.md` B.60 and activated by
+the maintainer on 2026-12-23. Tasks 249–251 were allocated by the orchestrator on 2026-12-24
+from Task 246's cleanup entries: 250 and 251 from two fuzz findings that predate it (246.C2,
+246.C4), and 249 from the maintainer's ruling on cell edits (246.C1, R246.5).
 Every task is an enriched stub, decomposed at activation.
 
 ## Scope (maintainer, 2026-12-21)
@@ -59,7 +65,7 @@ code as it then exists.
 
 | Lane | Area               | Order                                   | Note                                               |
 | ---- | ------------------ | --------------------------------------- | -------------------------------------------------- |
-| A    | Buffer correctness | 207 → 213 → 194 → 142 → 143 → 193 → 220 | Strictly sequential                                |
+| A    | Buffer correctness | 207 → 213 → 194 → 142 → 143 → 193 → 220 | Strictly sequential; then 246 → 250 → 251 → 249    |
 | B    | PTY                | 199                                     | Also closes 197.C3 and 102.C42                     |
 | C    | Parser and render  | 196 → 144 → 225 → 200                   | 200 waits for Lane A's 194                         |
 | D    | GUI and policy     | 203 → 221 → 202 → 201 → 214 → 215 → 180 | 180 last: it rewrites the strip                    |
@@ -122,7 +128,7 @@ Why each lane is ordered as it is:
 | 105 | Kitty Drag & Drop (OSC 72)                | v0.13.4   | XL    | Planned     | 102, 133; windowing DnD capability |
 | 189 | Kitty Keyboard: Lock-State Bits           | v0.13.4   | S     | Stub        | 137; winit lock state              |
 | 199 | Wakeable PTY Reader                       | v0.13.4   | M     | Complete    | 197                                |
-| 200 | SGR Decoration Completion                 | v0.13.4   | L     | In progress | 104, 140                           |
+| 200 | SGR Decoration Completion                 | v0.13.4   | L     | Complete    | 104, 140                           |
 | 201 | Program-Status Attention                  | v0.13.4   | M     | Complete    | 76, 186                            |
 | 202 | Kitty File Transmission Consent           | v0.13.4   | M     | Complete    | 133, 146, 148, 187                 |
 | 203 | Triple-Click Line Selection on Wide Words | v0.13.4   | S     | Complete    | 104                                |
@@ -136,7 +142,7 @@ Why each lane is ordered as it is:
 | 208 | Nix Binary Cache (Cachix)                 | v0.13.4   | S     | Stub        | None                               |
 | 209 | Website Config Reference (freminal side)  | v0.13.4   | M     | Complete    | 19                                 |
 | 210 | FREC Compression                          | v0.13.4   | M     | Complete    | 59                                 |
-| 211 | Click to Move the Cursor at a Prompt      | v0.13.4   | M     | Stub        | 145                                |
+| 211 | Click to Move the Cursor at a Prompt      | v0.13.4   | M     | Complete    | 145                                |
 | 212 | macOS Option-as-Alt Check (137.C17)       | v0.13.4   | S     | Stub        | 137, 152; maintainer macOS run     |
 | 213 | DECLRMM Full-Width Region Scroll          | v0.13.4   | M     | Complete    | 117, 177; Lane A after 207         |
 | 214 | OS Dark-Mode Preference as an Enum        | v0.13.4   | S     | Complete    | 52, 183                            |
@@ -153,6 +159,14 @@ Why each lane is ordered as it is:
 | 228 | Lib-Only Cross-Platform Check             | v0.13.4   | S     | Stub        | 201 (201.C25, 201.C26)             |
 | 242 | Typos Gate Clean on main                  | v0.13.4   | S     | Complete    | None; Lane F                       |
 | 248 | File-Transfer Symlink mtime Panic         | v0.13.4   | S     | Complete    | 102                                |
+| 252 | Kitty Clipboard Debug Test Counter Flake  | v0.13.4   | S     | Complete    | 146                                |
+| 245 | Notification Errors Logged by Kind        | v0.13.4   | S     | Complete    | None; Lane F; R245.1–R245.3 ruled  |
+| 247 | Seeded Random Source for Clipboard Fuzz   | v0.13.4   | S     | In progress | 241 (241.C8); R247.1 ruled         |
+| 244 | Double-Click Word Characters              | v0.13.4   | M     | Complete    | 221; R244.1–R244.5 ruled           |
+| 246 | Torn Text-Sizing Block's Scrollback Rows  | v0.13.4   | S     | In progress | 142; Lane A after 220              |
+| 250 | Fuzz: Placement Dropped at Unscroll       | v0.13.4   | S     | Stub        | 142; Lane A after 246              |
+| 251 | Fuzz: Text-Sizing Block Past the Bottom   | v0.13.4   | S     | Stub        | 104; Lane A after 250              |
+| 249 | Cell Edits Erase Torn Block's Scrollback  | v0.13.4   | S     | Stub        | 246; Lane A after 251              |
 
 ---
 
@@ -376,7 +390,7 @@ kitty's behaviour, read for behaviour only (clean room):
     does), then reuse `blank_tall_block_from`.
   - **Verification:** a test that SD under a block straddling the window top leaves no stub.
   - **Status:** scheduled to `FUTURE_PLANS.md` B.60 (a decision on main's tear policy; not
-    changed in this task).
+    changed in this task). B.60 was promoted to Task 246 on 2026-12-23 (R246.1).
 
 - **142.C6 — the unscroll docs promised that images, marks and blocks always follow their text.**
   - **Surface:** PR #702 review (CodeRabbit, `csi-unscroll.toml`).
@@ -10903,7 +10917,7 @@ fixes. All are fixed in the PR #704 review commit unless marked declined.
 
 ---
 
-## Task 211 — Click to Move the Cursor at a Prompt (stub, v0.13.4)
+## Task 211 — Click to Move the Cursor at a Prompt (v0.13.4; activated 2026-12-23)
 
 **Goal.** Clicking within the shell's prompt line moves the shell's cursor to the clicked
 position. Added on 2026-12-21 (maintainer), split out of Task 145's audit. Depends on Task 145,
@@ -10927,7 +10941,605 @@ whose command-block model it uses to know where the prompt and its input are.
   (`freminal-kitty-protocol-work`).
 - Which key sequences move the cursor, and how multi-line and wide-character input is handled.
 
-Decomposed at activation.
+Decomposed at activation (below).
+
+### 211 — Activation (2026-12-23)
+
+Branch `task-211/click-to-move-cursor` from `main` at `5395acb2` (Tasks 145, 203, 215, 219 and 221
+merged), worktree `/home/fred/GitHub/freminal-211`. Lane E, after 219. Task 243 (mouse reporting
+edge cases) follows in the same lane and also edits `input.rs`, so the click logic lives in its own
+module and `input.rs` gains one call site.
+
+#### 211 — What the sources say (read 2026-12-23)
+
+**The semantic-prompts proposal** (`proposals/semantic-prompts.md`, read in full through the
+GitLab files API, unchanged since 2019):
+
+- **`cl=<value>`** is defined for `A` and `N`. It asks the terminal to turn clicks in the input
+  area into cursor movement. The terminal may ignore it, **or treat any value as `line`**. Values:
+  `line` (left/right within one input line), `m` (left/right across lines of the group), `v`/`w`
+  (also up/down; `v` moves to the start of the line, then up/down, then right). The value may be a
+  comma-separated list.
+- **`move-keys=<left>,<right>[,<up>,<down>]`** overrides the keys (default `CSI D` / `CSI C`). The
+  proposal itself notes the value cannot hold control characters, so the default keys cannot be
+  written in it.
+- **The click** ("Cursor motion from mouse clicks"): a button-1 click with no modifiers, in the
+  input line containing the cursor. A click in the left prompt counts as the first character of
+  the input; a click right of the input (background or right prompt) counts as just after it. The
+  terminal sends (click position − cursor position) right keys, or that many left keys when
+  negative. **Character position is like column position, but a double-width character counts
+  once.**
+- The terminal cannot tell typed trailing spaces from background without a special input style,
+  which the proposal leaves optional ("Input vs background").
+
+**kitty** ("Notes for shell developers", documentation only):
+
+- **`click_events=1|2`** on `A`: the shell handles clicks itself. kitty sends it a click event,
+  "encoded in the SGR encoding from xterm", when the user clicks in the prompt; without the option,
+  kitty "generate[s] a number of fake key events" instead. `1` gives absolute y, `2` gives y
+  relative to the top line of the current prompt (the secondary prompt when it is at or above the
+  pointer, else the primary one).
+- **`special_key=1`**: kitty sends a special key instead of arrows; kitty's own scripts bind it.
+- The feature list says "Click with the mouse anywhere in the current command to move the cursor
+  there" (shell integration on, which in kitty means kitty's own scripts or any marking shell).
+
+**kitty's terminal side** (read as the tie-breaker for the click-event bytes and the gating, which
+the documentation leaves open; behaviour only, nothing copied):
+
+- The click event is a single SGR **press** of the left button, `CSI < 0 ; <col> ; <row> M`, 1-based;
+  no release is sent. In relative mode the row is (pointer row − prompt row) + 1.
+- It acts only when the main screen is active, the cursor is visible, the nearest prompt mark at
+  or above the cursor is a prompt start (primary or secondary) rather than an output start, and the
+  pointer is on or below that prompt row. It acts for every marked prompt; `click_events` only
+  chooses events over keys. `A` resets the prompt options each time it arrives.
+- Its fake keys are its ordinary encoding of an unmodified Left/Right press (so DECCKM gives
+  `SS3 D`), one per cell group, a wide character counting once; it counts across rows from the
+  pointer to the cursor.
+- It ignores a prompt click within 1.5 double-click intervals after the window gained focus, and
+  ignores bells for one second after it sent keys.
+- It is mapped to the left button's **click** (press and release, no drag), after selection
+  handling: a click that ends a selection does not move the cursor.
+
+**fish** (fishshell.com "Terminal compatibility", and the fish changelog): fish emits
+`133;A;click_events=1` itself. Since **fish 4.1.0** (released 2025-09-27) it moves its cursor (and
+selects pager items) on such a click, and locates its prompt with a cursor position report
+(`CSI 6 n`).
+
+**freminal on `main`** (`5395acb2`):
+
+- `scan_ftcs_body` (`freminal-common/src/buffer_states/ftcs.rs`) ignores `cl=`, `click_events=`,
+  `special_key=` and `move-keys=` (145 left them as ignored options).
+- `handle_osc_ftcs` (`terminal_handler/osc.rs`) ignores every foreign marker once freminal's latch
+  is `Active`, so fish's native `A;click_events=1` never acts in a pane running freminal's fish
+  integration. A repeated `A` and `A;k=s` are no-ops for command blocks.
+- `CommandBlock` stores rows only, no column, so the `B` position (where the input starts) is not
+  kept anywhere.
+- The snapshot's `cursor_pos` is the cell the cursor is drawn on; the pending-wrap state
+  (`freminal-buffer` `WrapState`) is not published, so a cursor that has just written the last
+  column of its row is indistinguishable from one on that column.
+- A single left click with mouse reporting off starts a point selection on press, and
+  `finalize_selection_drag` clears it on release when it did not move (`input.rs`). A click that
+  dismisses an existing selection returns before starting one. Left clicks open nothing (links
+  open from the context menu).
+- freminal's bash and zsh `A` is emitted from `PS1` / `PROMPT` right before the prompt text, and
+  `B` right after it. freminal's fish `A` and `B` are both emitted from the `fish_prompt` event,
+  **before** fish draws the prompt, so in fish the `B` position is the prompt's start, not the
+  input's.
+- The shell scripts are at `freminal-shell-integration v7`.
+
+#### 211 — Rulings (lead)
+
+- **R211.1 — Two click modes, chosen by the prompt's own `A` or `N`.** `cl=<any non-empty value>`
+  asks for cursor keys; `click_events=1` or `click_events=2` asks for a click event. When both are
+  present, `click_events` wins (the shell handles clicks itself). An `A` or `N` carrying neither
+  asks for nothing, and an empty `cl=` or any other `click_events` value is ignored.
+- **R211.2 — Every `cl=` value is treated as `line`**, as the proposal allows: keys move only
+  within the cursor's logical line (rows joined by soft wraps). `m`, `v`, `w` and up/down keys are
+  not implemented; `move-keys=` is ignored (its value cannot carry the control bytes the keys
+  need) and `special_key=1` is ignored (it needs kitty's own key binding in the shell). Each is a
+  documented difference.
+- **R211.3 — The click.** A left press and release on the same cell, with no modifier at either,
+  that did not dismiss a selection and is not part of a double or triple click (the first click of
+  a double click may already have moved the cursor, which is harmless; nothing is deferred). The
+  pane is active and its child running, mouse reporting is off for it (the existing effective
+  tracking, which is also off while scrolled back), the view is at the live bottom, the primary
+  screen is active, the cursor is shown, and the pane's prompt target is present (R211.5). A click
+  that does not qualify behaves exactly as today.
+- **R211.4 — Cursor keys (`cl=`).** The click acts only when it is on the cursor's logical line.
+  Positions count glyphs on that line: each cell that starts a glyph counts one (a wide character,
+  a grapheme cluster and a text-sizing span each count once; the proposal's rule, extended to
+  clusters as the cell model draws them). The click's position is clamped to the input: not before
+  the `B` position when `B` is on this logical line, and not after the later of the cursor and the
+  cell after the line's last non-blank glyph. A cursor holding a pending wrap is after its cell.
+  The difference is sent as that many unmodified Left or Right presses, encoded by the pane's own
+  key encoder under its current modes (DECCKM, the kitty keyboard flags, S8C1T), as one
+  `InputEvent::Key`. Nothing is sent for a difference of zero. They are not broadcast to other
+  panes (a click is never mirrored), are recorded like other input, and pass the pane's input gate.
+- **R211.5 — The prompt target lives on the PTY thread.** `TerminalHandler` holds
+  `prompt_click: Option<PromptClickTarget>` for the emitter whose markers act in the pane (the
+  latch decides which):
+  - An `A` or `N` whose kind is primary, secondary or continuation replaces the target with its
+    own request and its row as the prompt row, or clears it when it asks for nothing (kitty resets
+    the options on every `A`). A repeated `A` (a no-op for blocks) still does this, so a redrawn
+    prompt updates the row. `k=r` leaves the target alone.
+  - `B`/`I` records the cursor cell as the input start. `C`, `D`, RIS and the latch turning on
+    clear it; DECSTR keeps it.
+  - It is translated through every row remap the handler takes (reflow, blank-row drop, splice),
+    and cleared when its prompt row is gone. The GUI resolves its rows against the snapshot and
+    ignores a target whose prompt row is not retained (ED 3, eviction) or not on the primary screen.
+  - It is published in the snapshot as a `Copy` value, with the cursor's `WrapState`.
+- **R211.6 — Click events (`click_events=`).** The click acts when it is on or below the target's
+  prompt row. One SGR press, `CSI < 0 ; <col+1> ; <row+1> M`, through `Introducer::Csi` (S8C1T),
+  as `InputEvent::PointerInput`; `<row>` is the screen row, or (with `2`) the screen row minus the
+  target's prompt row. Sent whatever the pane's mouse encoding, as kitty does.
+- **R211.7 — No click right after the window gains focus** (kitty's tie-breaker): a press within
+  1.5 × `DOUBLE_CLICK_TIMEOUT` of the window gaining focus does not move the cursor.
+- **R211.8 — No bell suppression.** kitty mutes bells for a second because its count can overshoot;
+  freminal clamps to the input instead. The clamp cannot see a right prompt (zsh `RPROMPT`), so a
+  click between the input and a right prompt can overshoot to the end of the input, where the
+  shell may beep: recorded as 211.C1.
+- **R211.9 — freminal's scripts opt in, version marker v8.** bash and zsh add `cl=line` to their
+  `A`. fish adds `click_events=1` when `$version` is 4.1 or later (fish then places the cursor
+  itself, which is robust to its `B` being before the prompt text) and `cl=line` otherwise. All
+  three keep emitting `aid=freminal-<pid>` first.
+- **R211.10 — Fuzzing.** The new options are fixed tokens parsed by the shared tokenizer under the
+  existing `MAX_FTCS_ITEMS` cap, and the target is a `Copy` value with no allocation, so no new
+  cap. The OSC parser targets reach the options; the stateful emulator target reaches the handler
+  lifecycle (`fuzz/` seeds gain `A;cl=line`, `A;click_events=2`, `B`, `C`). The GUI click logic is
+  not reachable by a fuzzer and is covered by unit tests over real snapshots.
+
+#### 211 — Questions for the maintainer
+
+- **Q211.1 — Which prompts get click-to-move.** (a) Only prompts whose `A`/`N` asks for it
+  (`cl=` or `click_events=`), as the proposal specifies; freminal's own scripts ask (R211.9), fish
+  4.1+ asks natively, other integrations get it only if they ask. (b) As (a), plus every prompt
+  of freminal's own integration even without an option. (c) Every marked prompt from any emitter,
+  as kitty does, sending keys where nothing asked. **Recommendation: (a).** It is the spec; (c)
+  sends keystrokes to programs that never said arrows move their cursor (a REPL that uses OSC 133
+  and maps arrows to history), and (b) adds nothing over (a) once the scripts emit `cl=line`.
+  Under (a) freminal differs from kitty for unflagged prompts, documented as a difference.
+- **Q211.2 — A setting to turn it off.** (a) A new `[shell_integration] click_to_move_cursor`
+  (default `true`), applied live, checked by the GUI before it sends anything, covering every
+  emitter (fish's native request included). (b) No setting; users who dislike it turn shell
+  integration off or use a modifier. **Recommendation: (a).** The click sends keystrokes the user
+  did not type; kitty lets users remove it (`mouse_map`), and a missed click on a selection
+  attempt is the obvious complaint.
+
+**Rulings (maintainer, 2026-12-23).** R211.1–R211.10 and B.71 for 211.C1 approved.
+
+- **R211.11 (Q211.1): option (a).** Only prompts whose `A`/`N` asks (`cl=` or `click_events=`)
+  get click-to-move. The difference from kitty (which acts on every marked prompt) is documented
+  in `docs/` and in `KITTY_PROTOCOL_REFERENCE.md`.
+- **R211.12 (Q211.2): option (a).** A new `[shell_integration] click_to_move_cursor` option,
+  default `true`, applied live, covering every emitter, with a Settings entry, wired in full per
+  `freminal-config-options` (including the `config_reference` `OPTION_REFERENCES` row with
+  `V0_13_4`).
+
+**Open question from the final review (lead, 2026-12-23).**
+
+- **Q211.3 — Clicks over an autosuggestion (211.C2).** Greyed suggestion text after the cursor
+  (zsh-autosuggestions, fish before 4.1 under `cl=line`) is indistinguishable from typed input in
+  the snapshot, so the end clamp includes it, and a click right of the cursor over it sends Right
+  presses, which those shells bind to "accept the suggestion". With freminal's zsh script asking
+  by default, a stray click can insert text the user never typed. (a) Ship as built, documented as
+  a limitation (done in the review fixes), with the fix scheduled to `FUTURE_PLANS.md` B.72:
+  freminal's bash/zsh scripts bind a private key sequence to a plain cursor-motion widget and ask
+  for it on the `A` marker (the role kitty's `special_key=1` plays), so a click never runs the
+  user's own Right binding. (b) As (a), but do B.72 in this task before merge. (c) Clamp the end
+  of a `cl=` click to the cursor (no Right presses at all): safe, but a click right of the cursor
+  inside the input then does nothing. **Recommendation: (a).** fish 4.1+ is unaffected (it
+  places its own cursor), the insertion is visible and undoable, and (b) is a script-protocol
+  design pass of its own (a private sequence, its terminfo and key-encoding interaction, bash's
+  `bind -x` limits).
+
+**Ruling (maintainer, 2026-12-23).**
+
+- **R211.13 (Q211.3): option (b).** Fixed in Task 211 before merge. freminal's bash, zsh and
+  fish scripts bind a private, move-only cursor action, so a click never runs the user's own
+  Left/Right bindings. The private sequence is chosen through a freminal-private OSC 133 option
+  key, honoured only on prompts from freminal's own scripts (identified as the latch identifies
+  them); third-party prompts that ask through `cl=`/`click_events=` keep the spec's arrow keys
+  and click report unchanged. The sequence must not collide with any real key (terminfo, kitty
+  keyboard encodings, and what each shell's binder can match). Anything beyond this (a new
+  config option, a change for third-party prompts, no collision-free sequence) comes back as a
+  proposal. The `FUTURE_PLANS.md` entry drafted for 211.C2 is withdrawn; B.72 belongs to
+  Task 245.
+
+**R211.13 design (lead, 2026-12-23, from a design audit run in bash 5.3, zsh 5.9 and fish 3.1.2,
+3.7.1, 4.0.8 and 4.9.3; no third-party shell source read).** Within the ruling; nothing needs a
+new decision.
+
+- **Option.** `freminal_move_keys=1` on `A`/`N`, emitted last (the proposal's alternative reading
+  drops options after an unknown one). Honoured only on a freminal-marked marker
+  (`MarkerKey::freminal`) that also carries `cl=`: `PromptClickRequest::CursorKeys` gains a
+  `CursorKeySet { Arrows, FreminalPrivate }`. Ignored on a foreign marker, ignored with
+  `click_events` (which wins), and asks for nothing on its own (R211.1 stands). Any other value
+  is ignored, leaving room for a later set.
+- **Bytes.** Left `CSI 64976 u`, Right `CSI 64977 u` (U+FDD0/U+FDD1 are Unicode noncharacters,
+  so no layout produces them). No key encoding freminal has emits them (legacy, DECCKM,
+  modifyOtherKeys always carry a modifier, kitty `CSI cp u` only for a key whose base code point
+  is U+FDD0), no mouse, focus or paste report ends in `u`, and no terminfo key capability in
+  `res/freminal.ti` or xterm-256color ends in `u`. Sent raw in 7-bit form whatever DECCKM, the
+  kitty flags or S8C1T say, because the scripts bind those exact bytes (a deliberate exception to
+  the reply-path framing, documented). `CSI <unused n> ~` was rejected: fish 4 drops an unknown
+  `CSI n ~` before bindings see it.
+- **bash.** `bind -m <map> '"\e[64976u": backward-char'` / `forward-char` for `emacs`,
+  `vi-insert`, `vi-command`, errors discarded (a `--noediting` shell still applies the binding).
+  readline's own commands, not a function, so no user binding runs.
+- **zsh.** `bindkey -M <map> '\e[64976u' .backward-char` / `.forward-char` for `emacs`, `viins`,
+  `vicmd`: the dot-prefixed builtins cannot be redefined, so a plugin that wraps `forward-char`
+  (zsh-autosuggestions does) is bypassed; setting `CURSOR` directly was rejected (it splits
+  clusters under `COMBINING_CHARS`). Re-bound in the precmd hook, so a later `bindkey -e/-v` or
+  keymap rebuild cannot drop it. Guarded by `[[ -o interactive ]]`.
+- **fish.** 4.1 and later keep `click_events=1`. 4.0.x binds the documented move-only
+  `backward-char-passive` / `forward-char-passive`; 3.0–3.x binds two script functions that set
+  `commandline -C` (clamped at both ends; an unguarded negative position errors). Raw-sequence
+  `bind \e\[64976u` for modes `default`, `insert`, `visual`. Below 3.0 (`math` not a builtin) the
+  marker stays plain `cl=line`. *Amended by the second review:* the `commandline` variant starts
+  at 3.1 (fish 3.0 erases user binds when its defaults install), and `replace` / `replace_one`
+  are bound too; zsh also binds `main`. *Amended by 211.C8:* the passive functions move by code
+  point, so fish 3.1–4.0.x all use the `commandline` functions, which move by one grapheme cluster.
+- **Scripts stay at v8** (v8 is unreleased): the strippers remove the v7 `A` and the final v8 `A`.
+  *Amended by the second review:* bash writes the option through a prompt-time expansion of an
+  unexported variable, so a child bash that inherits `PS1` without the script sends arrows.
+- **Residuals (documented):** third-party prompts asking with `cl=` keep arrows (the spec), so
+  the autosuggestion hazard remains there; a zsh child that inherits an exported `PROMPT`
+  without the script gets stray bytes on a click; fish below 3.1 keeps arrows; a user who deletes the
+  bindings after the script runs gets the bytes inserted on a click (zsh re-binds each prompt);
+  bash 3.2 and fish 4.0.0–4.0.5 were not run (bash 3.2's `bind -m` and `\e` predate it per the
+  manual).
+- **Tests.** The existing shell tests pipe input with `--noediting`; the new ones drive the real
+  scripts through a pty (`portable-pty`, a dev-dependency of `freminal`) with Right bound to a
+  widget that inserts text, answering DA1/CPR and synchronising on the script's own `B`/`D`
+  markers, asserting the private Right moves without inserting and plain `CSI C` inserts (the
+  control). They skip, like the existing shell tests, when a readline-capable bash, zsh or fish is
+  not on PATH (211.C3).
+
+#### 211 — Subtasks
+
+Strictly sequential; each leaves `cargo xtask test` green.
+
+##### 211.1 — Click options: types and parser
+
+**Done (2026-12-23).** Review found nothing to send back. Callgrind Ir against `5395acb2`
+(scratch driver through `handle_incoming_data`): `osc_prompts` +0.17%, `osc_prompts_cl` +0.21%,
+`ascii` +0.04%.
+
+Scope: new `freminal-common/src/buffer_states/prompt_click.rs` (and its `mod` line in
+`buffer_states/mod.rs`); `freminal-common/src/buffer_states/ftcs.rs`; every constructor of
+`FtcsMarker::PromptStart` / `NewCommand` in the workspace's tests and benches (mechanical
+`click: None`).
+
+What: `pub enum PromptClickRequest { CursorKeys, ClickEvents(ClickEventRows) }` and
+`pub enum ClickEventRows { Absolute, PromptRelative }` (both `Copy`, `Eq`, `Debug`), with doc
+comments citing the proposal and kitty's notes. `FtcsMarker::PromptStart` and `NewCommand` gain
+`click: Option<PromptClickRequest>`. `scan_ftcs_body` records the last `cl` pair with a non-empty
+UTF-8 value and the last `click_events` pair whose value is `1` or `2`; `parse_ftcs_params`
+combines them per R211.1. `Display` writes `;click_events=1|2` or `;cl=line` after `aid`/`k`.
+
+Deliverable: parser tests for every R211.1 case (each option alone, both, order, empty `cl=`,
+`click_events=0|3|x`, non-UTF-8 values, on `A` and `N`, on a foreign and a freminal marker, past
+`MAX_FTCS_ITEMS`), a `Display` round trip, and the existing tests unchanged in substance.
+
+Verification: `cargo xtask test`; clippy `-D warnings`.
+
+##### 211.2 — The prompt target on the PTY thread and in the snapshot
+
+**Done (2026-12-23).** Review sent back one fix: a `B` with a pending wrap records the input start
+one past the last column (the input starts on the next row); `map_cell` translates such a cell by
+its offset in the logical line. C and D clear the whole target; an `A` on the alternate screen
+replaces it with an alternate-namespace row, which the GUI ignores. Callgrind Ir against
+`5395acb2`: `snapshot_clean` +0.35% (7 Ir per snapshot), `snapshot_dirty` +0.03%, `flood` +0.06%,
+`osc_prompts` +0.30%, `osc_prompts_cl` +0.37%, `ascii` +0.04%. The new reset-table field pushed
+`reset()` past clippy's line limit; the DECSTR input-mode assignments moved into a
+`reset_input_modes` helper (no behaviour change) rather than take an allow (final review R8).
+
+Scope: `freminal-common/src/buffer_states/prompt_click.rs`; `freminal-terminal-emulator/src/`
+`terminal_handler/{mod.rs,osc.rs,reset.rs}` and a new `terminal_handler/prompt_click.rs` for the
+lifecycle and remap helpers; `freminal-terminal-emulator/src/snapshot.rs` and the snapshot builder;
+tests under `freminal-terminal-emulator/tests/` (new `prompt_click.rs`).
+
+What: `pub struct PromptClickTarget { pub request: PromptClickRequest, pub prompt_row: RowNumber,
+pub input_start: Option<PromptCell> }` with `pub struct PromptCell { pub row: RowNumber, pub col:
+usize }` (in `prompt_click.rs`, `Copy`). Handler field and lifecycle per R211.5, the remap in
+`record_reflow_remap` and `record_scroll_reflow_remap` through `ReflowRemap::map_cell` (gone →
+`None`), RIS classified in the exhaustive `reset()` table (cleared; DECSTR kept). Snapshot fields
+`prompt_click: Option<PromptClickTarget>` and `cursor_wrap: WrapState`, both documented.
+
+Deliverable: handler tests for each lifecycle rule (A/N/repeated A/`k=s`/`k=r`/B/C/D/RIS/DECSTR,
+latch on and foreign markers ignored while latched, the foreign target replaced when the latch
+turns on), the target surviving a narrowing and a widening reflow that moves the prompt, eviction
+at full scrollback, ED 3 and the alternate screen, and the snapshot carrying `cursor_wrap` Pending
+after a print to the last column.
+
+Verification: `cargo xtask test`; clippy; callgrind (211.7).
+
+##### 211.3 — The setting (R211.12)
+
+**Done (2026-12-23).** The fourth bool on `ShellIntegrationConfig` takes the same
+`struct_excessive_bools` allow as the four other config sections (TOML toggles are a correct
+bool). `nixos-module.nix` does not mirror `[shell_integration]`; no dispatch arm is needed.
+
+Scope: per `freminal-config-options` (config struct, `ConfigPartial`/`apply_partial`,
+`config_example.toml`, Settings, Nix modules, the `config_reference` `OPTION_REFERENCES` row with
+`V0_13_4`, site data, tests).
+
+What: `[shell_integration] click_to_move_cursor: bool`, default `true`, read live by the GUI
+(211.5 checks it before sending anything).
+
+##### 211.4 — The click logic (GUI module)
+
+**Done (2026-12-23).** `WrapState` re-exported from `freminal-terminal-emulator` (the GUI does not
+depend on `freminal-buffer`); `collect_row_cells_at` used directly (`row_cells` is a private
+wrapper). Review added a test for a target numbered in the alternate namespace. The three items
+carry `expect(dead_code)` outside tests until 211.5 wires the call.
+
+Scope: new `freminal/src/gui/terminal/prompt_click.rs` (and its `mod` line); read-only use of
+`selection_unit.rs` helpers.
+
+What: `pub(super) enum PromptClickInput { CursorKeys(Vec<u8>), ClickReport(Vec<u8>) }` and
+`pub(super) fn prompt_click_input(snap: &TerminalSnapshot, click: LogicalCell, modes:
+&EncodeModes) -> Option<PromptClickInput>` implementing R211.4 and R211.6 over the snapshot (glyph
+heads via the existing `row_cells`, logical lines via `row_joins`), with no knowledge of events or
+`ViewState`.
+
+Deliverable: unit tests over snapshots from a headless emulator fed real bytes: left and right
+moves, zero difference, clicks in the prompt and past the input clamped, a click on another logical
+line ignored for keys and accepted below the prompt for events, soft-wrapped input across rows, a
+wide character and a cluster counting once, pending wrap, DECCKM (`SS3 D`), S8C1T, the kitty
+keyboard flags, `click_events=1` and `2` bytes, and every R211.3 snapshot-side precondition
+(alternate screen, hidden cursor, no target, evicted prompt row).
+
+##### 211.5 — Wiring the click into the input path
+
+**Done (2026-12-23).** One call (`PromptClickRelease::send`) before `finalize_selection_drag`, which
+clears the state that says the gesture was one click; the press is judged once into
+`PromptClickPress` (modifiers, focus grace). The input gate is asked of a copy of `PaneLife`, so
+a click on a held pane sends nothing and does not close it. Both kinds are recorded as
+`KeyboardInput` with no key name, as mouse reports are. The policy is cached in the widget like
+`macos_option_as_alt` and refreshed on every config apply (`widget.rs` plumbing). "One cell"
+is anchor == end, as R211.3 words it: a press dragged away and back to its cell is still a click
+(kitty treats any drag as no click; final review R10, conforms to the ruling).
+
+Scope: `freminal/src/gui/terminal/input.rs` (one call at the single-click release),
+`freminal/src/gui/view_state.rs` (the window-focus time for R211.7), and their tests.
+
+What: at the in-rect primary release that collapsed a single click (no selection kept, anchor ==
+end, `click_count == 1`, no modifiers at press or release), check the event-side preconditions of
+R211.3 and R211.7 and that `click_to_move_cursor` is on, call `prompt_click_input`, and send `CursorKeys` through the key path's input
+gate as `InputEvent::Key` or `ClickReport` as `InputEvent::PointerInput`, recording either.
+
+Deliverable: `ShowHarness`-style tests: a click sends the bytes; a drag, a double click, a
+modified click, a dismissing click, mouse reporting on, a scrolled-back view, an inactive pane, a
+held pane, and a click right after focus send nothing; broadcast targets receive nothing.
+
+##### 211.6 — Shell scripts opt in (v8)
+
+**Done (2026-12-23).** The lead added to the contract: the bash and zsh strippers of an inherited
+prompt remove both the v8 `A` and the v7 one (no `cl=`); a look-alike aid or another `cl=` value
+stays. fish's version test uses builtins only; an unparsable version gets `cl=line`. The
+version-marker mentions in `DESIGN_DECISIONS.md` move with 211.8.
+
+Scope: `shell-integration/{bash/freminal-init.bash,zsh/freminal-integration,fish/vendor_conf.d/`
+`freminal.fish,README.md}`, `freminal/src/shell_integration.rs` (version constant) and the script
+tests.
+
+What: R211.9 in the marker strings and the prompt-start functions of all three shells; version
+marker and constant to 8.
+
+Deliverable: the per-shell marker tests assert the new `A`; fish's version branch tested with a
+stubbed `$version` both ways; shellcheck clean.
+
+##### 211.7 — Benchmark gate
+
+**Done (2026-12-23, at `a4b92061`).** Callgrind Ir in `run_workload` of a scratch driver
+(80x24, `TerminalEmulator::handle_incoming_data` + `build_snapshot`) against `5395acb2`. Every
+mode is within +2%. The GUI click path runs once per click and is not a hot path.
+
+| Mode             | Base        | New         | Change |
+| ---------------- | ----------- | ----------- | ------ |
+| `snapshot_clean` | 3,996,035   | 4,010,035   | +0.35% |
+| `snapshot_dirty` | 142,744,115 | 142,783,783 | +0.03% |
+| `flood`          | 215,926,796 | 216,062,414 | +0.06% |
+| `ascii`          | 215,926,144 | 216,004,012 | +0.04% |
+| `osc_prompts`    | 13,859,350  | 13,900,148  | +0.29% |
+| `osc_prompts_cl` | 13,469,918  | 13,520,424  | +0.37% |
+
+`snapshot_clean` is 2,000 snapshots: 7 Ir each for the two new `Copy` fields.
+
+`build_snapshot` gains two `Copy` fields: callgrind on the emulator's snapshot benches
+(`freminal-bench-table`) against a base built from `/home/fred/GitHub/freminal-irbase`. Over +2%
+is explained; +5% stops the task.
+
+##### 211.8 — Documentation and changelog
+
+**Done (2026-12-23).** The lead added to the contract the R211.10 fuzz seeds (four in each of
+`ansi_parser` and `terminal_state`, new tokens in `fuzz/dict/ansi.dict`; `fuzz-replay` passes) and
+the v8 marker mention in `DESIGN_DECISIONS.md`. B.71 written for 211.C1. The coverage and gaps
+documents are regenerated by `cargo xtask vt render`.
+
+Scope: `docs/vt/sequences/osc/osc-133-a.toml` and `osc-133-n.toml` (the options, freminal's
+behaviour, the differences) then `cargo xtask vt check`; `Documents/KITTY_PROTOCOL_REFERENCE.md`
+(the roadmap row for shell integration and a short section with the differences: unflagged prompts
+under Q211.1 (a), `special_key`, `move-keys`, `cl` as `line`, no bell suppression);
+`docs/shell-integration.md`; `shell-integration/README.md`; a `changelog.d/` fragment; and
+`Documents/DESIGN_DECISIONS.md` "The OSC 133 marker convention" for the new `A` options; the
+`FUTURE_PLANS.md` B.71 entry for 211.C1.
+
+##### 211.9 — Final review
+
+A `reviewer` over the whole branch diff against this section; every finding fixed or scheduled.
+
+**Done (2026-12-23).** Two reviews, every finding fixed or recorded below; R211.13 ruled between
+them. Final gates at `5b1d9802`: `cargo xtask test` 19525 passed (2 skipped), clippy, fmt,
+machete, shellcheck, `check-windows`, `vt check`, `changelog check`, `lint-markdown`, `typos`,
+`fuzz-replay`; the pty tests ran locally with no skip (bash 1/1, zsh 1/1, fish 2/2). Final
+callgrind against `5395acb2`: `osc_prompts` +0.16%, `osc_prompts_cl` +0.25%, `snapshot_clean`
++0.35%, `snapshot_dirty` +0.03%, `flood` +0.06%, `ascii` +0.04%.
+
+**First review (2026-12-23), no blockers.** R1 focus arriving between press and release: the
+release is also checked against the focus grace (`FocusGrace`). R2 the report row and the keys
+use the live window and nothing is sent from a scrolled snapshot. R3 clicks over an
+autosuggestion: 211.C2, Q211.3, ruled R211.13 (subtasks 211.10–211.12). R4 fold-window unit and
+gesture tests. R5 the `click_events=2` row above the newest marker, documented as a difference.
+R6 the report column clamped to the grid. R7 doc comment moved back. R8 and R10 recorded in the
+211.2 and 211.5 Done notes. R9 `PaneLife::accepts_reports` replaces the gate-on-a-copy. R11 the
+stale-cursor limitation documented (kitty shares it). R12 the fish-before-4.1 start clamp
+documented. R13 a text-sizing block's lower rows no longer count as glyphs.
+
+**Second review (2026-12-23, whole branch after R211.13), no blockers.** R1 a child bash that
+inherits the exported `PS1` without the script emitted the private option: bash writes it through
+a prompt-time expansion of an unexported variable (a child gets arrows), tested; the zsh case
+(exported `PROMPT`, rare) is a documented residual. R2 fish before 3.1 erases user binds when its
+defaults install: the `commandline` variant starts at 3.1. R3 the zsh test now wraps
+`forward-char` as an autosuggestion plugin does and the fish tests show a live autosuggestion, so
+a script bound to the plain widgets fails them (mutation-checked). R4 the harness answers
+`CSI ? u`, so fish runs with kitty flags as under freminal. R5 a click over an autosuggestion
+moves to the end of the input and may beep: documented. R6 zsh also binds `main`. R7 an
+exhaustive direction enum replaces a wildcard. R8 the marker key is computed once. R9 "put it
+last" reworded as advice to emitters. R10 paragraphs rewrapped. R11 a skipped shell test passes
+silently unless run with `--no-capture` (the existing convention; the tests run in CI once
+211.C3 lands in Task 237, and Task 211's were run locally with every shell present). R12 a seed
+with `freminal_move_keys=1`. R13 fish also binds vi `replace` and `replace_one`. R14 (identity
+claims) needs no change: only a prompt claiming freminal's identity gets the pair, as ruled.
+R15 code-point movement in fish documented.
+
+##### 211.10 — Private move keys: option, target and send path
+
+**Done (2026-12-23).** Both freminal marker forms (`aid=freminal-…` and the legacy
+`freminal=1;fid=`) count as freminal's own; only the value `1` counts, and a later bad value
+does not cancel it. The handler needed no change. Review found nothing to send back.
+
+Scope: `freminal-common/src/buffer_states/{ftcs.rs,prompt_click.rs}`, the handler only if the
+request type change needs it, `freminal/src/gui/terminal/prompt_click.rs`, their tests,
+`fuzz/dict/ansi.dict`.
+
+What: R211.13 design "Option" and "Bytes": parse `freminal_move_keys=1` into
+`CursorKeySet::FreminalPrivate` only on a freminal-marked `A`/`N` with `cl=`; `Display`
+round-trips it (last); the GUI sends `CSI 64976 u` / `CSI 64977 u` raw for that set, the
+encoder's arrows otherwise.
+
+Deliverable: parser tests (freminal vs foreign marker, with and without `cl=`, with
+`click_events`, other values, order); GUI tests that a freminal private prompt sends the private
+pair whatever DECCKM, kitty flags or S8C1T, and a foreign `cl=` prompt still sends arrows.
+
+##### 211.11 — Private move keys in the scripts, and pty shell tests
+
+**Done (2026-12-23).** Four pty tests in `freminal/src/shell_integration/move_key_tests.rs` drive
+the real scripts with Right bound to insert text, synchronised on the scripts' `D`/`B` markers,
+answering DA1/CPR, skipping with a visible `SKIP:` line when no usable shell is on PATH (bash must
+pass a readline probe; the dev shell's own bash does not). Run locally with every shell present:
+bash 1/1, zsh 1/1, fish 2/2 (`passive` and `commandline` variants on fish 4.9.3), no `SKIP`. The
+lead broke the bash Right binding and the bash test failed. fish's version ranges print a variant
+(`native`, `passive`, `commandline`, `none`). Review fix: a `typos` hit in a test assertion.
+
+Scope: `shell-integration/` (bash, zsh, fish scripts), `freminal/src/shell_integration*` tests,
+`freminal/Cargo.toml` (dev-dependency on the workspace `portable-pty`).
+
+What: R211.13 design "bash", "zsh", "fish", "Scripts stay at v8": the `A` marker gains
+`;freminal_move_keys=1` after `cl=line`; the bindings; the strippers; fish's version branches.
+
+Deliverable: the marker tests updated; pty tests per shell with Right bound to insert text (the
+private Right moves, plain `CSI C` inserts); fish's branches tested with stubbed versions;
+shellcheck clean.
+
+##### 211.12 — Private move keys: documentation
+
+**Done (2026-12-23).** Option, byte pair, 7-bit exception and residuals documented; script
+options amended everywhere they are listed; the coverage and gaps documents regenerated. Callgrind
+re-run after 211.10's parser change (at `0d015503`, against `5395acb2`): `osc_prompts` +0.46%,
+`osc_prompts_cl` +0.56%, every other mode unchanged from the 211.7 table.
+
+Scope: `docs/vt/sequences/osc/osc-133-a.toml`, `osc-133-n.toml`, `Documents/KITTY_PROTOCOL_REFERENCE.md`,
+`docs/shell-integration.md`, `shell-integration/README.md`, `Documents/DESIGN_DECISIONS.md`, the
+changelog fragment.
+
+What: the option, the byte pair as a freminal-private contract, the 7-bit exception, the
+residuals; R211.9's script options as amended.
+
+#### 211 — Cleanup entries
+
+- **211.C1 — Right prompts defeat the end clamp.** Found at activation (R211.8). Surface: the click
+  clamp in 211.4. Impact: with zsh `RPROMPT` (or fish's right prompt under `cl=line`), a click
+  between the input and the right prompt sends extra Right keys; the shell stops at the end of the
+  input and may beep. Scope of fix: freminal's zsh script marks the right prompt (`OSC 133 ; P ;
+  k=r`), the target records its start, and the clamp stops before it. Verification: a zsh test with
+  `RPROMPT` and a GUI test whose click in the gap sends exactly the keys to the end. Scheduling:
+  `FUTURE_PLANS.md` B.71, written in 211.8, because wrapping `RPROMPT` interacts with prompt themes
+  that set it after freminal's script runs, which wants its own design pass.
+- **211.C2 — A click over an autosuggestion accepts it.** Found by the final review (R3).
+  Surface: the end clamp in `freminal/src/gui/terminal/prompt_click.rs`. Impact: with
+  zsh-autosuggestions (or fish before 4.1), a click right of the cursor over greyed suggestion
+  text sends Right presses, which accept the suggestion. Scope of fix: the scripts bind a private
+  key sequence to a plain motion widget and ask for it on `A`; the GUI sends that sequence
+  instead of Right. Verification: a zsh test with a widget bound to Right that would insert text,
+  and a click that moves without running it. Scheduling: fixed in this task under R211.13
+  (subtasks 211.10–211.12).
+- **211.C3 — Shell tests skip in CI and partly in the dev shell.** Found by the R211.13 design
+  audit. Surface: the shell tests under `freminal/src/shell_integration/`. Impact: the `ci` dev
+  shell has no zsh or fish, and the `default` dev shell's `bash` is built without readline and has
+  no zsh, so the existing shell tests and the new pty tests skip there and run only where the host
+  provides the shells. Scope of fix: add `pkgs.bashInteractive` and `pkgs.zsh` (and `pkgs.fish`
+  to `ci`) in `flake.nix`, which needs the maintainer's `nix develop` step
+  (`flake-dev-shell-discipline`). Verification: the shell tests report no `SKIP:` in CI.
+  Scheduling: Task 237 (orchestrator, 2026-12-23), recorded in its stub; not done here because a
+  flake change stops the lane. Task 211's pty tests skip visibly (`SKIP:` lines) and were run
+  locally with every shell present.
+- **211.C4 — The inherited-prompt test read the host's system bashrc.** Found by CI on PR #723
+  (Test ubuntu-latest and ubuntu-26.04-arm, Coverage, the macOS Nix package check phase):
+  `bash_child_without_the_script_does_not_ask_for_the_private_move_keys` saw no OSC 133 marker
+  from its child bash. Root cause: the child was started with `--rcfile`, and an interactive bash
+  reads the compile-time system bashrc before an rcfile (only `--norc` skips it). Ubuntu's
+  `/etc/bash.bashrc` and macOS's `/etc/bashrc` set `PS1` for every interactive shell, replacing
+  the inherited prompt; NixOS's `/etc/bashrc` does so unless `TERM` is `dumb`, which is why it
+  passed in the agent shell (`TERM=dumb`) and failed locally with `TERM=xterm-256color`. The fault
+  was the test's assumption, not the script: a child whose system bashrc replaces the prompt has
+  no markers and no click handling, which is harmless. Fix: the child runs with `--norc
+  --noprofile` and sets `promptvars` with `-O`/`+O`, which is the scenario the test models (a
+  shell that inherits `PS1` and loads nothing). Verification: the shell-integration tests (78)
+  pass under `TERM=xterm-256color`, `dumb` and unset, under `env -i` with the host's bash first on
+  `PATH`, and in the Linux Nix sandbox check phase (`nix build .#freminal`); the other shell tests
+  showed no `TERM` sensitivity. Status: fixed in this task.
+- **211.C5 — Kitty reference reversed the setting** (CodeRabbit on PR #723). The text said the
+  default-on setting disables the feature. Fix: `click_to_move_cursor = false` disables it; the
+  default is `true`. Status: fixed in this task.
+- **211.C6 — Inactive panes never recorded window focus** (CodeRabbit). The inactive-pane filter
+  `continue`d before the `WindowFocused` arm, so a pane that became active right after the window
+  regained focus skipped the focus grace that the active pane applied. Fix: every pane records the
+  focus gain before the filter; only the active pane forwards focus reports to the child. Tests:
+  an inactive pane records the gain and sends no report; once active, a click within the grace
+  sends nothing. Status: fixed in this task.
+- **211.C7 — Click and focus tests depended on wall-clock time** (CodeRabbit). The grace and
+  multi-click tests backdated `Instant::now()`, so a stall of about 200 ms could flip the result.
+  Fix: the input path takes `now` from its caller (`WriteInputParams::now`), and the tests set a
+  fixed `now` and place every earlier time relative to it. No margin was widened. Status: fixed in
+  this task.
+- **211.C8 — fish moved the private keys by code point, the GUI counts glyphs** (CodeRabbit).
+  Measured in real shells across `e` + U+0301: bash 5.3 readline `forward-char`/`backward-char`
+  moves the accented `e` as one unit (UTF-8 locale), and zsh with COMBINING_CHARS snaps the cursor
+  to whole clusters after any widget, so both agree with the GUI's one-per-glyph count. fish's
+  `*-char-passive` (4.0.8, 4.9.3) and the script's `commandline -C` functions (3.1.2 to 4.9.3)
+  moved one code point per key. (The lead's first measurement reported bash moving by code point;
+  the implementer's locale-checked probe refuted it, and the lead reproduced the refutation.)
+  Decision: the private pair moves one glyph per key, the GUI count is unchanged, and fish is fixed
+  on its side: the `commandline` functions move by one `\X` (extended grapheme cluster) and are
+  used from fish 3.1 to 4.0.x, replacing the passive variant. pty regressions in both directions
+  for bash, zsh and fish, plus a ZWJ sequence for fish. Residuals (documented): zsh without
+  COMBINING_CHARS draws a combining mark as `<0301>` markup, so a click past one lands too far
+  right; how bash and zsh move over a ZWJ sequence is recorded as measured. Status: fixed in this
+  task.
+- **211.C9 — The readline probe inherited `BASH_ENV`** (CodeRabbit). Fix: the probe runs with the
+  same isolation as the other shell tests. Status: fixed in this task.
+- **211.C10 — The fish variant tests ran on any fish** (CodeRabbit). The passive functions exist
+  from fish 4.0 (absent from 3.7.1's `bind --function-names`, present on 4.0.8). The script picked
+  its variant by version, so fish 3 never got the passive binds, and this was not a product bug.
+  The passive variant is gone with 211.C8. The `commandline` test needs fish 3.1 and otherwise
+  prints a `SKIP:` line naming the version (parser unit-tested). Status: fixed in this task.
+- **211.C11 — fish's `commandline` right move measured only the first line** (CodeRabbit).
+  `string length -- (string join \n -- (commandline -b))` splits the buffer per line again, so on a
+  later line of a multi-line command a right move did nothing (fish 3.7.1: 6 for `echo a\nbc`,
+  where 9 is right). Fix: the whole buffer is measured through `string collect -N` (fish 3.1 and
+  later). pty regression on a two-line command for both fish variants. Status: fixed in this task.
 
 ---
 
@@ -11988,7 +12600,7 @@ logs and the replay of new findings.
 
 - Whether the replay step runs in the nightly job, or as a job triggered by its findings.
 
-**Moved (241.C8, 2026-12-23).** The seeded random source for the clipboard fuzz harness is `FUTURE_PLANS.md` B.69.
+**Moved (241.C8, 2026-12-23).** The seeded random source for the clipboard fuzz harness is `FUTURE_PLANS.md` B.69, promoted to Task 247 the same day.
 
 **Verification.** A deliberately crashing test target, run with the nightly's flags in CI or
 locally, produces an issue body containing the panic message and a backtrace. A finding whose
@@ -13778,7 +14390,9 @@ Final whole-branch review (F), 2026-12-22, over `42a40761..1fb198ce`. No blockin
   configuration key. Approach: decide between xterm's character classes and kitty's
   `select_by_word_characters` list (a maintainer decision on behaviour and configuration).
   Verification: handler tests per class. Scheduling: `FUTURE_PLANS.md` B.56 (number from the
-  orchestrator, 2026-12-22), which records both references and the open decision.
+  orchestrator, 2026-12-22), which records both references and the open decision. Status:
+  B.56 was promoted to Task 244 on 2026-12-23; R244.1–R244.5 settled the decision (kitty's
+  model), and Task 244 fixes it.
 - **221.C2 — `build_snapshot` allocated the window's joins twice on every snapshot.** Surface:
   the orchestrator's callgrind comparison against `main` (`846b31a1`) after merging it,
   2026-12-23, Ir inside `Bencher::iter`: `build_snapshot_80x24_clean` 1,958 → 2,793 (+42.65 %),
@@ -14067,7 +14681,7 @@ paths.
   R3).** The issued paste password comes from the OS random source. Status: scheduled to
   `FUTURE_PLANS.md` B.69 (first routed to Task 217, which completed without it; moved after the
   PR #707 review); a seeded source behind `test-utils` is a production API change that needs the
-  maintainer's ruling at activation.
+  maintainer's ruling at activation. Promoted to Task 247 on 2026-12-23 (ruling R247.1).
 - **241.C9 — Review nits.** R5 (nothing enforces that every needle can hold a verbatim byte):
   fixed in 241.5 by a test per target. R6 (`pub fn` in a private module): kept, because
   `clippy::redundant_pub_crate` rejects `pub(crate)` there. R7 (no test for the untracked
@@ -14147,6 +14761,459 @@ doc comment claimed "typos / codespell (separate hook)", which was wrong.
   allow unnecessary. Impact: none today; the exclusion hides only that one escaped test
   script. Declined: the orchestrator directed a file exclusion for this file, and removing
   `hthe` is outside this task. The orchestrator may overturn this and schedule the swap.
+
+---
+
+## Task 244 — Double-Click Word Characters (v0.13.4; activated 2026-12-23)
+
+**Goal.** A double-click selects what kitty selects: a run of Unicode letters and numbers plus
+the characters of a configurable set, so a path or a URL selects whole. Promoted from
+`FUTURE_PLANS.md` B.56 (cleanup entry 221.C1) by the maintainer on 2026-12-23.
+
+**Before.** `TChar::is_selection_word_char` (`freminal-common/src/buffer_states/tchar.rs`)
+counted ASCII letters, digits and `_`, and every non-ASCII grapheme, as word characters, with
+no configuration. Since Task 221 both walks call it: the GUI's walk inside the snapshot window
+(`freminal/src/gui/selection_unit.rs`) and the buffer's whole-word walk
+(`freminal-buffer/src/buffer/selection_unit.rs`, `Buffer::resolve_word_around`), so they must
+keep agreeing.
+
+### Rulings (Task 244)
+
+- **R244.1 (maintainer, 2026-12-23): follow kitty's model.** A double-click word is a run of
+  alphanumerics plus the characters of a configurable set, default kitty's
+  `select_by_word_characters` default `@-./_~?&=%+#` (confirmed in kitty's
+  `kitty/options/definition.py`). New key `[selection] word_characters` with a Settings entry.
+  Clean room: kitty's docs and options first, its code only as a tie-breaker.
+- **R244.2 (maintainer, 2026-12-23): follow kitty exactly for non-ASCII.** Evidence: kitty's
+  option text says "any character that is marked as an alphanumeric character in the Unicode
+  database will be matched", and its generator (`gen/wcwidth.py`) defines that as General
+  Category L or N, tested on the cell's first code point (`screen.c`,
+  `is_char_ok_for_word_extension`). freminal counted every non-ASCII grapheme, so box drawing,
+  emoji, dashes and CJK punctuation joined words. Ruling: a word character is in the configured
+  set or is a Unicode L/N code point, tested on the cell's first code point; a generated
+  letter-or-number table through `cargo xtask unicode-tables` from the vendored UCD, at the
+  version the existing tables use; a cluster cell looks its first code point up through the
+  `ClusterTable`.
+- **R244.3 (maintainer, 2026-12-23): include `:` before `//`.** Evidence: kitty's code (not its
+  docs) also counts `:` as a word character when the next two cells of the same line are `/`,
+  so `https://host/path` selects whole (`is_char_ok_for_word_extension`, "pass : from :// so
+  that common URLs are matched"). B.56 said `https://` breaks the word; that was wrong.
+- **R244.4 (maintainer, 2026-12-23): add `[selection] word_characters_forward`.** Kitty's
+  `select_by_word_characters_forward`: "Characters considered part of a word when extending the
+  selection forward on double clicking … If empty (default) `select_by_word_characters` will be
+  used for both directions." Its code is the tie-breaker for which cells are "forward": the
+  cells right of the clicked cell and the rows a word continues down into use the forward set;
+  the clicked cell itself, the cells left of it and the rows above use the main set; a
+  non-empty forward set replaces the main set (it is not added to it). Letters and numbers
+  count in both directions. A full config option with a Settings entry.
+- **R244.5 (maintainer, 2026-12-23): keep freminal's behaviour on a non-word cell.** A
+  double-click on a non-word cell selects that one cell (R221.7). Kitty selects nothing there.
+
+### Design (Task 244)
+
+- **One rule, one type.** A new module `freminal-common/src/buffer_states/word_characters.rs`
+  holds `WordCharacterSet` (one set: the configured text, an ASCII bitmap and the sorted
+  non-ASCII characters; serialised as a TOML string; capped at
+  `WordCharacterSet::MAX_CHARACTERS` distinct characters, duplicates and control characters
+  dropped) and `WordCharacters` (the main and forward sets, with precomputed per-direction ASCII
+  bitmaps that include the letters and digits). Both config keys have type `WordCharacterSet`.
+  The predicate is one method family on `WordCharacters`, used by both walks: the per-cell
+  decision, the `://` rule with its two cells of lookahead, and a streaming adapter for the
+  buffer's per-row walks that holds back at most two cells after a candidate `:`.
+- **Transport (approved by the orchestrator, 2026-12-23).** The buffer keeps the rule as an
+  `Arc<WordCharacters>`. A pane gets it at start through `PtyTabInitialState` (the same seed
+  path `AutoDetectUrls` uses), and on Settings Apply or config reload through a new
+  `InputEvent::WordCharactersChange(Arc<WordCharacters>)`. Refinement by the task lead: the
+  snapshot carries the buffer's `Arc` (`TerminalSnapshot::word_characters`), and the GUI walk
+  reads it from there instead of from its own config, so both walks use the same set even while
+  an Apply is in flight. The event is classified `Repaint` (it changes a field the snapshot
+  publishes) and `Keep` (not typing), and touches no scrollback. No crate-direction change:
+  the type lives in `freminal-common`.
+- **Not a visual preview.** The keys change no pixel, so they are not part of `VisualPreview`;
+  they apply on Apply like `auto_detect_urls`.
+
+### Subtasks (Task 244)
+
+- **244.1 — Letter-or-number table.** The generator in `xtask/src/unicode_tables.rs` emits a
+  sixth table, `LETTER_OR_NUMBER` (General Category L or N, every subcategory, from the vendored
+  `DerivedGeneralCategory.txt`, Unicode 17.0.0; no new data file), and
+  `unicode_cells::is_letter_or_number(char)` reads it. Tests: generator unit tests, real-data
+  size counts, spot checks, the drift test.
+- **244.2 — The word-character rule.** `word_characters.rs` as designed and
+  `TChar::first_char_with`; no config key yet. Tests: the rule per default character, custom
+  and empty sets, the forward set, `://`, non-ASCII letters, numbers and symbols, clusters, the
+  streaming adapter against the indexed decision, the cap and serde.
+- **244.3 — Both walks use the rule.** The buffer field and setter, the snapshot field, the
+  input event and its handling and classifications, the pane seed (the default rule until
+  244.4), both walks, and `TChar::is_selection_word_char` removed. Tests: both walks agree for
+  every default character, a custom set, an empty set, a forward set and `://`, including words
+  that continue over a soft wrap; the event reaches the buffer and the snapshot.
+- **244.4 — The config keys and their Settings entries.** `[selection] word_characters` and
+  `word_characters_forward` wired per `freminal-config-options` (`config_example.toml`, the
+  home-manager module, the `config_reference` rows at `V0_13_4`), the pane seed and the
+  Apply/reload broadcast from the config, and two text fields in the UI tab's selection group.
+  Tests: the load path and partial merge, and the Settings Apply and reload round trip. The
+  keys land together with what makes them work, so no commit has a key that does nothing.
+- **244.5 — Changelog, benchmarks, B.56.** The changelog fragment, the callgrind comparison
+  against `main` (below), and B.56 replaced by a pointer here.
+
+### Done notes (Task 244)
+
+- **244.1** done (`12b2abe9`). `LETTER_OR_NUMBER` selects the explicit `DerivedGeneralCategory`
+  lines whose value starts with `L` or `N` (a prefix test, which is kitty's "top-level
+  category" rule and keeps the two-letter subcategory names, one of which the spelling hooks
+  reject, out of the source): 147,596 code points in 778 ranges, pinned.
+- **244.2** done (`946d6dcd`). `WordCharacterSet`, `WordScan`, `WordCharacters` and the
+  streaming `WordFlags` (it holds back only a candidate `:` and one `/`; the third cell decides
+  the colon without being stored), and `TChar::first_char_with`.
+- **244.3** done (`d1ed490b`). Both walks apply the rule with kitty's directions; the snapshot
+  carries the buffer's `Arc`; `InputEvent::WordCharactersChange` is classified `Repaint`, `Keep`
+  and `Untouched`; `TChar::is_selection_word_char` is gone. Two existing tests used `-` as a
+  delimiter, which is now a default word character, and use `,` instead. Benchmark gate
+  (callgrind Ir, one `--test` iteration, against `f9357e1d` built from a `git archive` export
+  with its own target directory):
+
+  | Bench (toggle)                                              | Base        | Head        | Change  |
+  | ----------------------------------------------------------- | ----------- | ----------- | ------- |
+  | `resolve_word_mid` (`resolve_selection_unit`)               | 75,837,072  | 77,230,333  | +1.84 % |
+  | `resolve_line_mid` (`resolve_selection_unit`)               | 78,804      | 78,804      | 0.00 %  |
+  | every `snapshot` bench (`TerminalEmulator::build_snapshot`) | 776,694,721 | 776,545,432 | −0.02 % |
+  | every `flatten` bench (`*flatten*`)                         | 104,652,183 | 104,628,095 | −0.02 % |
+
+  The first version was +51.6 % on `resolve_word_mid`: the streaming adapter's `push` and its
+  callback were not inlined, so each of the 800,000 cells paid calls and copies of the row
+  entry. The fix splits it into an inline `WordFlags::settled` (one bitmap test for an ASCII
+  cell, using the direction's table chosen once per row) and a cold `push_held`, called
+  directly from the walk's per-entry closure. The remaining +1.84 % is the per-direction table
+  in place of a fixed predicate.
+- **244.4** done (`7b7baaed`). Both keys, `SelectionConfig::word_characters()`, the pane seed at
+  all five spawn sites, the Apply/reload broadcast (one shared `Arc`, only when a key changed)
+  and the two Settings boxes. The boxes keep the text as typed and resynchronise from the draft
+  only when the draft differs from the set they last produced, so nothing is normalised per
+  frame. Four `selection_policy.rs` test literals gained `..SelectionConfig::default()` to
+  compile. `nix/nixos-module.nix` mirrors no per-key settings, so it is unchanged. No page
+  under `docs/` describes double-click selection; the keys reach users through the generated
+  configuration reference (`cargo xtask site-data` exports both with descriptions and
+  defaults).
+- **244.5** done. The changelog fragment (`double-click-word-characters.toml`, `changed`,
+  `selection`) landed with 244.4; the benchmark table is under 244.3; B.56 points here.
+
+### Final review (Task 244)
+
+The reviewer found two blocking issues, four should-fix and six nits. All are fixed in the review-fix commit
+except R12, which is resolved when the branch is merged.
+
+- **R1 (blocking).** The PTY-thread whole-word request probed the word's left end, so the
+  buffer decided the cells between it and the click with the forward rule. With a forward
+  set, the settled answer shrank the GUI's selection. Fixed: the probe is now the clicked
+  cell, and drag widening uses the same probe. The regression test resolves the buffer at
+  the cell `ask` returns; it failed before the fix.
+- **R2 (blocking).** `cargo xtask check-docs` failed on intra-doc links in the
+  `word_characters` module docs. Fixed with full-path links.
+- **R3.** A `Break` inside `WordFlags`' release left the held `/` for the next push. Both
+  slots are now taken before emitting. The test fails against the old code.
+- **R4.** The plan bookkeeping is done: Done notes, and 221.C1's status points here.
+- **R5.** The gap agreement cases also run under main `""` with forward `-`, and under a set
+  that contains a space.
+- **R6.** Opening the Settings window, a reload and a defaults restore now refill both boxes
+  with the saved, normalised set. An over-cap box shows a note. Edits use
+  `WordCharacterSet::new_counting`, which does not log, so only config load warns.
+- **R7.** `SelectionConfig::word_characters()` is renamed `word_rule()`.
+- **R8.** Tests check that the schema descriptions and `config_example.toml` state the real
+  limit.
+- **R9–R11.** Fixed the field order in the `Tables` literal, moved the test-module `use`
+  lines to the top, and made one `emulator_with` helper.
+- **R12.** The branch base is behind `main`, so the `MASTER_PLAN.md` and
+  `PLAN_VERSION_130.md` tables will conflict. The orchestrator resolves this at merge; the
+  branch changes none of the rows `main` changed.
+
+After the fixes, `resolve_word_mid` is at +1.37 % (76,105,140 → 77,147,833 Ir).
+
+### Cleanup entries (Task 244)
+
+Every finding in the task itself was fixed in the task. The entries below were found by CI on
+PR #722.
+
+- **244.C1 — Rust 1.101 clippy fails `main` on the stable toolchain.** Found by the
+  `Check * stable` jobs on PR #722: CI's stable toolchain moved to 1.101 while the dev shell's
+  `flake.lock` still resolves 1.100.1, and 1.101's new `clippy::new_instead_of_clear` rejects
+  three reassignments of a moved-from `Vec` in the reflow (`resize_and_alt.rs`). Pre-existing
+  code, so every pull request failed. `.clear()`, the lint's suggestion, cannot apply to a
+  moved-from value; the fix moves out with `std::mem::take`, which leaves the same empty,
+  unallocated `Vec` as before. CI stopped at the first failing crate, so the rest of the
+  workspace was checked with the 1.102 beta clippy (1.101 is not yet in rust-overlay), which
+  also flagged `unnecessary_to_owned`, `assert_is_empty`, `unnecessary_lazy_evaluations`,
+  `or_fun_call`, `empty_line_after_doc_comments`, `doc_markdown` and `ifs_as_logical_ops`;
+  all are fixed, each an identical-result rewrite, and only `placement.rs` and `interface.rs`
+  outside tests. The deliberate buffer releases in the ANSI parsers, the chunk assembler and
+  the multi-cursor store (`= Vec::new()` to free a capped buffer) are not flagged and are
+  unchanged. Rustdoc also changed: 1.101 resolves a module's intra-doc links inside the module
+  even when the module also has an outer `///` comment on its `pub mod` line, where 1.100
+  resolved them from the parent, so `check-docs` failed with `redundant_explicit_links` on
+  the full-path self-links in five modules (`cluster_table`, `kitty_clipboard`,
+  `word_characters`, `xtsave`, `config_reference`). No single link form satisfies both
+  versions while a module has docs in both places, so each module's one-line outer summary
+  moved to the top of its own `//!` block (the rendered text is unchanged) and its self-links
+  are now short. Verified: clippy `-D warnings` and `cargo doc` with `-D warnings` clean on
+  1.100.1 and on 1.102 beta, and the stable CI jobs. Status: fixed in this task.
+- **244.C2 — The example-config limit test fails on Windows.** Found by `Test windows-latest`
+  on PR #722: `the_example_config_states_the_word_character_size_limit` split
+  `config_example.toml` on `"\n[selection]\n"`, which a CRLF checkout never contains. Fix:
+  normalise CRLF to LF before searching. Verified by the Windows CI job. Status: fixed in this
+  task.
+- **244.C3 — `WordCharacterSet::new_counting` counted repeats of rejected characters.**
+  Found by CodeRabbit on PR #722. Once the set was full, every occurrence of a rejected
+  character counted, so 256 distinct characters followed by `→→` reported 2 dropped instead
+  of 1, and the Settings note and the load warning over-stated what was lost. Fix: rejected
+  ASCII is tracked in a second bitmap; rejected non-ASCII goes in a sorted list capped at
+  `MAX_TRACKED_REJECTED` (`4 * MAX_CHARACTERS`, 1024), so hostile input cannot grow it.
+  Past that bound each further untracked character is counted without being remembered,
+  and the docs say so. Verified by tests: a repeated reject counts once, repeated kept
+  characters count zero, mixed ASCII and non-ASCII rejects give the distinct count, and
+  input past the bound stays bounded. Status: fixed in this task.
+- **244.C4 — The streaming word adapter carried membership as a `bool`.** Found by
+  CodeRabbit on PR #722, against `freminal-state-representation`. `WordFlags`' emit callback
+  and `settled` passed `bool` / `Option<bool>`. Fix: a `WordMembership { Word, Boundary }`
+  enum in the callback type and in `start`, `release_undecided`, `push`, `settled`,
+  `push_held` and `finish`, and in the buffer walk's two closures. `is_word_char`,
+  `is_word_at`, `contains` and `is_empty` stay `bool`: they are plain predicates that never
+  cross the streaming interface. The GUI walk uses only those, so it is unchanged.
+  Benchmark: callgrind Ir on `resolve_word_mid`, head against `c1be92ae` built the same way
+  (profiling profile), interleaved: 76,193,004–76,579,872 before, 75,556,328–75,560,034
+  after (−0.8 % to −1.3 %). Status: fixed in this task.
+
+---
+
+## Task 245 — Notification Backend Errors Logged by Kind (v0.13.4; activated 2026-12-23)
+
+**Goal.** `freminal-notify` logs an error from its notification libraries (zbus on Linux/BSD,
+`notify-rust` on macOS, `tauri-winrt-notification` on Windows) by its kind, never by its
+`Display`, through one helper. A D-Bus error reply carries a name and a description that the
+notification daemon chooses, so a daemon that echoed a notification's title or body in either
+would put notification text in a freminal log line, against the payload-free-logs rule
+(`freminal-trust-boundary`). Promoted from `FUTURE_PLANS.md` B.59 (first recorded as cleanup
+entry 241.C3) by the maintainer on 2026-12-23; Lane F. Warn-level log lines a user can read
+change (they lose the daemon's description), so the change carries a changelog fragment
+(245.C2).
+
+### Rulings (Task 245)
+
+- **R245.1 (maintainer, 2026-12-23).** Log each error's kind (its variant), not its `Display`,
+  through one helper. Log a D-Bus error name only when it is on an allowlist of well-known
+  names (`org.freedesktop.DBus.Error.*`, plus any `org.freedesktop.Notifications.*` names the
+  Desktop Notifications specification defines); log a fixed fallback for any other name. Keep
+  the daemon's description, capped to a fixed length. The loss of diagnostic detail is
+  accepted. The description cap is **superseded by R245.2**, and the allowlist's shape is
+  settled by R245.3.
+- **R245.2 (maintainer, 2026-12-23): option (b), the description's length only.** The task
+  lead's evidence was that a cap bounds how much text is logged, not what it is: a daemon that
+  echoed a title would still put its first N characters in the log, which is exactly the case
+  B.59 is about, so a capped description does not meet the rule that notification text "is
+  logged as a length or a failure kind". The daemon sources read on 2026-12-23:
+  - mako (`dbus/xdg.c`) fails every method with an errno, which sd-bus turns into an
+    `org.freedesktop.DBus.Error.*` reply carrying the OS error text: no notification content.
+  - dunst (`src/dbus.c`) fails `Notify` with the fixed text "Cannot decode notification!" under
+    the name `org.freedesktop.Notifications.Error`, which no specification defines. Its own
+    control methods put the caller's argument into the description (`There is no rule named
+    "%s"`), so echoing caller input in a description is a pattern real daemons use.
+  - GNOME Shell (GJS) returns a JavaScript exception from a method handler as an
+    `org.gnome.gjs.JSError.*` reply whose description is the exception message, which can
+    quote values (from the task lead's knowledge of GJS, not read in source).
+
+  No daemon is known to echo notification text from `Notify` today, but nothing stops one.
+  The options put to the maintainer were (a) the cap as R245.1 said, as a documented exception
+  to `freminal-trust-boundary`; (b) the length only; (c) the description for bus-driver errors
+  only, which zbus cannot tell apart for its `FDO` errors. Ruled (b): the helper logs the
+  error kind, the allowlisted name or the fixed fallback, and the description's length.
+- **R245.3 (maintainer, 2026-12-23): the allowlist is an exact list.** Only the names the
+  D-Bus specification defines, which is the set zbus 6.8's `fdo::Error` maps (48 names under
+  `org.freedesktop.DBus.Error.`, the `Spawn.*` ones included). No prefix match: with one, a
+  daemon could choose `org.freedesktop.DBus.Error.SecretTitle`. The Desktop Notifications
+  Specification (version 1.3, 2024-08-18, section 9 "D-Bus Protocol") defines no error names;
+  for `CloseNotification` it says only that "an empty D-Bus Error message is sent back". So
+  the allowlist holds no `org.freedesktop.Notifications.*` name, and dunst's
+  `org.freedesktop.Notifications.Error` logs the fixed fallback.
+- **R245.4 (orchestrator, 2026-12-23): the notification libraries' own log records are
+  capped.** The same rule, notification text in the log at any level, covers what the
+  libraries log themselves through `tracing-log`. Fixed in this task (245.C6) rather than
+  scheduled: the log filter caps their records at a level that cannot carry a notification,
+  under any `RUST_LOG` and with `--show-all-debug`.
+- **R245.5 (orchestrator, 2026-12-24): the end-to-end log tests are done in this task.** Both
+  PR #719 review threads asked for them. Deferring them had been only about avoiding a new
+  dependency, and a dev-dependency is acceptable for a trust-boundary regression test. They
+  are 245.C7 and 245.C8, and the `FUTURE_PLANS.md` entry that held them is removed.
+
+### Audit (Task 245)
+
+Every log call in `freminal-notify` that formats an error was read (2026-12-23, `f9357e1d`).
+The audit scope was approved by the orchestrator on 2026-12-23.
+
+- **Changed: notification-library errors.** `linux/mod.rs` (the service failing to start or
+  reconnect, which logs `StartError`; closing a connection; `Notify`; closing a replaced
+  notification; `CloseNotification`; `GetCapabilities`; `GetNameOwner`), `linux/pump.rs` (the
+  signal stream failing, which B.59 did not list), `linux/plain.rs` (a plain `Notify`),
+  `plain_worker.rs` (the Windows and macOS plain show) and `untracked.rs` (the macOS and
+  Windows OSC 99 show).
+- **macOS.** `notify_rust::Error` keeps its kind private, so the helper logs a fixed kind.
+  `notify-rust`'s macOS `show()` does not fail in practice (the send happens when the handle
+  drops, and its error is discarded there).
+- **Windows.** `tauri_winrt_notification::Error` is `Os` (a Windows API error, logged as its
+  HRESULT) or `Io` (logged as its `std::io::ErrorKind` and OS error code).
+- **Unchanged, with reasons.** `std::io::Error` from spawning a thread (`linux/mod.rs`,
+  `plain_worker.rs`, `untracked.rs`, `icons/lookup.rs`): its text is the OS error message. The
+  icon temp-file sites (`icons/tempfiles.rs`, `untracked.rs`): the paths are freminal's own
+  temp directories and the error is an OS file error. The crossbeam send error in
+  `linux/mod.rs`'s `EventSink::emit`: its text is fixed. The Windows icon path that cannot be a
+  toast image source (`untracked.rs`): a temp file freminal wrote. None of these carries text
+  that a daemon or a program in the terminal chose.
+
+### Subtasks (Task 245)
+
+- **245.1 — Plan bookkeeping and rulings.** Task rows in `MASTER_PLAN.md`,
+  `PLAN_VERSION_130.md` and this document; this section; B.59 replaced by a pointer here.
+  **Done** (2026-12-23).
+- **245.2 — The helper and its callers.** A new module `freminal-notify/src/error_log.rs`
+  holds `LoggedError`, a `Display` value made only of fixed text and numbers: the error's
+  kind and, per kind, a well-known D-Bus error name or the fixed fallback, a description's or
+  message's length in bytes, a `std::io::ErrorKind` and OS error code, or an HRESULT. Its
+  constructors: one per zbus error (an `FDO` error under its name, an `fdo::Error::ZBus`
+  through the error it wraps, a `MethodError` or `DBus` error under its name when that is on
+  the allowlist), one for a `std::io::Error`, one for a Windows notification error, and a fixed
+  kind for `notify-rust`. Every changed site logs through it; `StartError` gains `for_log()`
+  and its `Display` no longer prints its source. Verification: a unit test per helper arm
+  (each error kind, an allowlisted name, a non-allowlisted name, dunst's name, a prefix-only
+  name, a long description logged as its length), a test that every allowlisted name arrives
+  from zbus as an `FDO` error and that every `fdo::Error` variant's name is on the list, none
+  needing a D-Bus daemon; `cargo xtask test`, clippy, `check-windows`. **Done** (2026-12-23):
+  review sent back an inaccurate module doc and inconsistent imports, both fixed. The
+  macOS-only lines (a fixed kind) are not compiled by any gate, because `check-macos` excludes
+  `freminal-notify`; they were checked by reading against `notify-rust` 4.19.1.
+
+### Cleanup entries (Task 245)
+
+- **245.C1 — Library logging can still carry notification text (final review R2).** Found by
+  the final review of the branch: `tracing-subscriber`'s default `tracing-log` feature
+  forwards the `log` crate into freminal's log (`freminal/src/main.rs`), and on macOS
+  `notify-rust` 4.19.1 logs the whole notification, title and body, at `log::trace!` when its
+  handle drops (`macos/nsusernotifications.rs`). It shows under `RUST_LOG=trace` or
+  `--show-all-debug`. First scheduled to `FUTURE_PLANS.md`; pulled into this task by R245.4.
+  Status: fixed in this task as 245.C6.
+- **245.C2 — The change is user-visible in the log (final review R1).** The goal first said
+  no user-visible change and no fragment; warn-level lines such as `OSC 99: Notify failed:`
+  lose the daemon's description, and `freminal-changelog` says to write the fragment when in
+  doubt. Fix: `changelog.d/notification-errors-by-kind.toml` (`kind = "changed"`,
+  `area = "notifications"`). Status: fixed in this task.
+- **245.C3 — Review test gaps and a field name (final review R3, R6, R8).** `LoggedError::winrt`
+  had no test; only three of the kind-only zbus arms were tested; `Detail::Io`'s field
+  `kind` read like `LoggedError::kind`. Fix: a Windows-only test of `winrt`, a test over every
+  kind-only arm (all 25), and the field renamed `io_kind`. The Windows test covers the `Io`
+  arm; the `Os` arm needs a `windows::core::Error`, which `freminal-notify` does not depend on
+  and `tauri-winrt-notification` does not re-export, so its formatting is pinned by the
+  `hresult` test. The Windows test is compiled locally by `check-windows` (`--workspace
+  --all-targets`) and runs on Windows CI. Status: fixed in this task.
+- **245.C4 — No test guards the log calls themselves (final review R7).** The tests pin
+  `LoggedError` and `StartError`, but nothing fails if a later change logs `{e}` again at one
+  of the changed sites. A log-capture test needs `tracing-subscriber` (or a capture layer) as
+  a `freminal-notify` dev-dependency and the fake daemon answering with an error that holds a
+  marker. First scheduled to `FUTURE_PLANS.md`; pulled into this task by R245.5. Status: fixed
+  in this task as 245.C7.
+- **245.C5 — The dependency column disagreed (final review R5).** `MASTER_PLAN.md` gave
+  "Task 241 (B.59)" where the version plans give none; B.59 is the task's origin, not a
+  dependency. Fix: "None". Status: fixed in this task.
+- **245.C6 — The notification libraries' own records are capped (R245.4, from 245.C1).** What
+  they log, read in source on 2026-12-23:
+  - `notify-rust` 4.19.1 is built on macOS only, with no features. It logs at trace the whole
+    notification when its handle drops and the system's response. Its one warn record is
+    fixed text, and its `error!` calls are behind `preview-macos-un`, which is off.
+  - `mac-notification-sys` 0.6.16 logs at trace and debug only, including the response,
+    which can carry an action button's label.
+  - zbus prints messages through `Message`'s `Debug`, which shows the body's signature, not
+    its contents. So zbus keeps its existing silencer, unchanged.
+  - `tracing-log` 0.2 checks a forwarded record with its real `log` target
+    (`notify_rust::macos::…`) before dispatching it, so a metadata-target filter sees it.
+
+  Fix: `freminal/src/notification_log_cap.rs` holds `notification_library_cap()`. It is a
+  per-layer filter that drops `notify_rust` and `mac_notification_sys` records (and their
+  submodules') below warn. `freminal/src/main.rs` combines it with both layers' `EnvFilter`s
+  in every branch. The framework silencers stay as they were: noise controls that
+  `--show-all-debug` lifts. The cap is deliberately different, a trust-boundary rule that is
+  never lifted. It is a separate filter rather than an `EnvFilter` directive, because a
+  `RUST_LOG` directive with a more specific target (`notify_rust::macos=trace`) would
+  override an added `notify_rust=warn`.
+
+  Verification: unit tests of the predicate (both targets bare and with a submodule, every
+  level, and a prefix-only target), and two tests that send events through a scoped
+  subscriber into an in-memory writer. One uses `EnvFilter::new("trace")`, the other
+  `trace,notify_rust::macos=trace`. Both drop the marker, keep the warn record and keep an
+  unrelated trace record. The `log` forwarding path itself is not exercised, since neither
+  `log` nor `tracing-log` is a dependency of `freminal`; it was checked in the `tracing-log`
+  source. Status: fixed in this task.
+- **245.C7 — Log-capture tests for the backend call sites (PR #719 review, R245.5).**
+  `freminal-notify/src/linux/log_capture_tests.rs` captures the crate's log lines in memory,
+  with a `tracing-subscriber` `fmt` layer under a thread-scoped subscriber. It drives each call
+  site on the test thread. Capture is per thread, so a line logged on the dispatcher or a pump
+  thread would not be seen.
+
+  The fake daemon (`linux/test_rig.rs`) can now refuse a chosen member with an error whose
+  name (`org.example.Error.SECRETMARKER`) and description hold a marker. Each test asserts
+  exactly one line, holding the fixed message and the kind, and neither marker.
+
+  Sites driven:
+  - a plain `Notify` and the OSC 99 `Notify`;
+  - closing a replaced notification, and `CloseNotification`;
+  - both `GetCapabilities` arms (no daemon, and another error);
+  - `GetNameOwner`;
+  - the service failing to start, and failing to reconnect (`StartError` through
+    `run_dispatcher` and `reconnect`);
+  - the signal stream failing (`pump.rs`, fed bytes that are not D-Bus, so its error is
+    `IncorrectEndian`, which holds no text).
+
+  Not driven, see 245.C9: the three connection-close failures and `StartError::PumpThread`.
+  The macOS and Windows sites call the operating system's notification APIs and run in no
+  test. Windows CI compiles them, and runs the Windows-only `winrt` test. macOS CI compiles
+  them.
+
+  Mutation check: logging `e` instead of `LoggedError::dbus(&e)` in `show_plain` fails the
+  plain test. Dev-dependency: `tracing-subscriber` (workspace 0.3.24, already in the lock
+  file) in `freminal-notify`. Status: fixed in this task.
+- **245.C8 — A real `log::Record` through `tracing-log` (PR #719 review, R245.5).** Two
+  tests in `freminal/src/notification_log_cap.rs` forward real records through
+  `tracing_log::format_trace`, under the filter composition `main.rs` builds (a permissive
+  `EnvFilter`, `trace` and `trace,notify_rust::macos=trace`, combined with
+  `notification_library_cap()`).
+
+  `format_trace` checks `enabled` against the record's own target before dispatching it. So
+  the marker record (`notify_rust::macos::nsusernotifications`, trace) is dropped, while a
+  fixed warning (`notify_rust::macos`, warn) and an unrelated trace record are kept. This
+  fails if the check moves to `event_enabled` or keys on the bridged event's `log` target.
+  Removing the cap fails all four cap tests.
+
+  Dev-dependencies: `log` (workspace 0.4.35) and `tracing-log` (workspace 0.2.0), both
+  already in the lock file, in `freminal`. Status: fixed in this task.
+- **245.C9 — Three close failures and `StartError::PumpThread` are not driven by a test.**
+  - The connection-close failures: in `connect_and_subscribe` after a pump-spawn failure,
+    and the two in `serve`.
+  - `StartError::PumpThread`.
+
+  zbus's `Connection::close` (a unix `shutdown`) returned `Ok` in every attempt, and a
+  pump-thread spawn failure cannot be forced. Reaching these sites needs a test-only seam in
+  production code (an injectable close or spawn).
+
+  They log through the same `LoggedError::dbus` and `LoggedError::io` calls that the driven
+  sites and the unit tests cover. `StartError::for_log` has its own unit test.
+
+  The same holds for the macOS and Windows show-failure branches (`plain_worker.rs`,
+  `untracked.rs`), raised in the PR #719 review: macOS logs a fixed kind with no error data,
+  and Windows logs only `LoggedError::winrt`, whose format the `hresult` and `winrt` tests pin.
+
+  Status: closed with no change (orchestrator, 2026-12-24): a production seam only for log
+  coverage of identical calls costs more than it protects.
+
+- **245.C10 — macOS-only clippy failure in the OSC 99 show path.** Found by CI (`Check macos-latest
+  stable`) on PR #719: `show_on_platform` in `untracked.rs` matched `Ok`/`Err(_)` on the macOS
+  `show()` result, which `clippy::single_match_else` rejects. Local gates cannot catch it:
+  `check-macos` excludes `freminal-notify` and the default dev shell has no macOS target. Fix:
+  `if let Ok(handle) … else`. Verified by the macOS CI job. Status: fixed in this task.
 
 ---
 
@@ -14252,6 +15319,342 @@ from terminal output, was found and is 248.C1.
 
 ---
 
+## Task 246 — Erase the Scrollback Rows of a Text-Sizing Block a Scroll Tears (v0.13.4; activated 2026-12-23)
+
+**Goal.** When a line move (a scroll, a reverse index, an insert or delete of lines, unscroll's
+plain-SD fallback) tears a multi-line text-sizing block whose top rows are in the scrollback,
+the block is erased whole, its scrollback rows included, instead of leaving a remnant in the
+history. Promoted from `FUTURE_PLANS.md` B.60 (cleanup entry 142.C5) by the maintainer on
+2026-12-23. Lane A, after Task 220. Worktree `freminal-246`, branch
+`task-246/torn-block-scrollback`, based on `main` `41c7f321`.
+
+### Activation findings (2026-12-23, against `41c7f321`)
+
+**Spec.** The kitty text-sizing page (version 0.51.1) is silent on SU, SD, RI, the scrollback
+and history. Its editing-control rules say a multi-line character that IL splits at line `y`
+"must be erased", and that DL erases "any multicell character that intersects the deleted
+lines"; erasing a character means the whole character. Nothing in the page keeps part of a
+torn character, so the ruling contradicts nothing. kitty deletes a character a scroll would
+tear (observed behaviour recorded in 142.C5); no kitty source was read for this task.
+
+**Code.** Every erasure of a block more than one row tall goes through `blank_tall_block` in
+`freminal-buffer/src/buffer/multicell/mod.rs`, which passes `visible_window_start(0)` as the
+first row it may edit, so rows of the block above the window (the scrollback) are never
+touched. `blank_tall_block_from` takes that first row as a parameter and decompresses each row
+before blanking it (`ensure_decompressed`); unscroll's splice already erases blocks whole
+through it (`erase_blocks_met_by_removed_rows`). The line-move tear paths that reach
+`blank_tall_block` are:
+
+- SD and RI at the top margin (primary): `scroll_region_down_n`, `scroll_region_down_primary`,
+  through `erase_blocks_torn_by_scroll` → `erase_blocks_met_by_lines`.
+- Unscroll's fallback and its short-scrollback tail: `unscroll_n` → `scroll_region_down_n`.
+- SU, LF, IND and the wrap scroll in a region not adjoining the scrollback:
+  `scroll_region_up_n`, `scroll_region_up_primary`, through the same functions.
+- IL and DL: `insert_lines`, `delete_lines`, through `erase_blocks_torn_by_lines` →
+  `erase_blocks_met_by_lines`.
+- A pure insertion in a region adjoining the scrollback (SU, LF):
+  `splice_below_region` → `erase_blocks_crossing_seam`.
+
+In `erase_blocks_met_by_lines` three sub-paths call `blank_tall_block`: the rows leaving the
+region (through `erase_tall_blocks_found_in`), a block crossing the region's opposite edge, and
+a block crossing a partial DECLRMM margin (`erase_blocks_crossing_margins`). A block reaches
+the scrollback only when it crosses the window's first row, which only a region whose top is
+row 0 (SD, RI, IL or DL at row 0, unscroll's fallback under partial margins) or a block tall
+enough to reach above a lower region top can meet. The alternate screen has no scrollback
+(`visible_window_start(0)` is 0), so its behaviour cannot change.
+
+Cell edits (ICH, DCH, ECH, EL, ED 0/1/2) and DECDWL/DECDHL also erase a straddling block only
+on the screen. They are not line moves and stay as they are (246.C1). Text cannot tear a
+straddling block: its on-screen rows are lower rows, and text meeting a lower row skips past
+it (overwrite rule 4).
+
+**Eviction and compression.** A block whose top row was evicted keeps only its lower rows;
+`blank_tall_block_from` skips the rows above index 0 (`checked_sub`), so erasing it whole erases
+what is left. A compressed scrollback row is decompressed by `blank_tall_block_from` before it
+is blanked, as unscroll does. A blanked row is marked dirty, so a view scrolled back over it is
+re-flattened.
+
+**Fuzzing.** `multicell_ops` reaches the paths (it has SD, RI, IL, DL, SU, LF, unscroll,
+margins and idle compression), but no seed builds a block straddling the window top and then
+tears it, and its oracles excuse every straddling block (`Exemption::StraddlesHistory`,
+`LowerRows::MayBeLost`) because erasing used to edit only the screen.
+
+### Rulings (Task 246)
+
+- **R246.1 (maintainer, 2026-12-23).** A block a scroll tears is erased whole, its scrollback
+  rows included.
+- **R246.2 (task lead, under R246.1).** "A scroll" means every line move that tears a block:
+  SD, RI, SU/LF/IND/wrap in a region not adjoining the scrollback, IL, DL, unscroll's fallback,
+  and the pure-insertion seam of `splice_below_region`. All five reach the same two functions,
+  and the spec's IL and DL rules erase the character whole. Cell edits and line-size changes
+  are not line moves and are recorded as 246.C1 for a separate maintainer decision.
+- **R246.3 (task lead).** No change to which blocks are torn, to the full-screen line feed
+  (which moves a block into the scrollback intact), or to unscroll's splice. Only how much of
+  a block that is already being erased gets erased changes.
+- **R246.4 (task lead, from the final review, R3 and R8).** Drawing an OSC 66 block cannot tear
+  a straddling block: the straddler covers every row from the scrollback down to its last screen
+  row, so a new block whose lower rows meet it meets it on its top row too, where
+  `skip_past_block` moves past it (overwrite rule 4). Erased scrollback cells take the erase tag
+  (the current background, BCE), as on-screen erasures and unscroll's splice already do; one
+  erase rule for every row of a block is kept rather than a default tag above the window.
+- **R246.5 (maintainer, 2026-12-24).** Cell edits (246.C1) erase a torn block whole, history
+  included, the same rule as line moves. Done as a follow-up task in v0.13.4: Task 249.
+
+### Subtasks (Task 246)
+
+- **246.1 — Erase torn blocks whole on every line-move path, with tests.** In
+  `multicell/mod.rs`, give the line-move erasures a whole-block erase that starts at the
+  block's top row (`blank_tall_block_from` with first row 0, which decompresses as it goes):
+  the leaving rows, the edge crossing and the margin crossing in `erase_blocks_met_by_lines`,
+  and `erase_blocks_crossing_seam`. Cell-edit callers keep `blank_tall_block`. Update the doc
+  comments that state the old policy. Tests (each failing on `41c7f321`): for SD, RI, IL, DL,
+  unscroll's fallback (partial margins) and SU in a region whose top is below row 0 with a
+  block tall enough to reach the scrollback, a block straddling the window top is erased on
+  every row, scrollback included; the same with the block's scrollback rows compressed; with
+  its top row evicted; the block's cluster is no longer held after the tear (a reclaim frees
+  it); a block not torn (outside partial margins) keeps its scrollback rows; the alternate
+  screen's behaviour is unchanged; a scrolled-back view over the erased rows reports dirty.
+  Verification: the new tests fail on the base; `cargo xtask test`; clippy. **Done**
+  (2026-12-23): `erase_torn_tall_block` / `erase_tall_blocks_torn_in`; 13 buffer tests in
+  `multicell/scrollback_tear_tests.rs` (the seam case needs a 4-row block under a two-row
+  top-anchored region) and four end-to-end tests in `tests/text_sizing.rs`, where the old SD
+  test asserting a kept scrollback row was turned around. With the first editable row put back
+  to the window start, every new test fails except the alternate-screen and not-torn ones.
+- **246.2 — Fuzz coverage.** Add `multicell_ops` seeds that build a straddling block and tear
+  it by each path (one with the scrollback compressed) and update `decoded_corpus.golden`.
+  Add an oracle: after a line move, a block whose top-left cell was in the scrollback before
+  the move is either still whole or gone from every row, with unit tests that fire on a
+  hand-made remnant. Verification: `fuzz-replay`; a 300 s `multicell_ops` run when CPU
+  pressure allows. **Done** (2026-12-23): oracle `straddling_tear.rs` (`TrackedBlockNotWhole`,
+  `TornBlockRemnant`), run after every row-moving op; it follows only blocks whose signature is
+  unique, and carries blocks across compaction and compression so a packed top row is still
+  judged. Seven `straddle_torn_*` seeds, one per path plus one compressed; with the first
+  editable row put back to the window start all seven fail the new oracle. Nine unit tests
+  fire on hand-made stubs. Runs at CPU `avg10` 0.00: two 300 s runs; the second 114,548 runs at
+  about 380 exec/s, `cov` 15063, `ft` 80643, no finding; the first found 246.C2, which
+  predates this task. After the final-review fixes, 300 s in fork mode (`--on-crash
+  keep-going`, two jobs, CPU `avg10` 1.58): about 102,000 runs at about 200 exec/s, `cov`
+  15358, `ft` 84191, one finding, 246.C4, which also fails on the base.
+- **246.3 — Docs and changelog.** `KITTY_PROTOCOL_REFERENCE.md` (text sizing, "Editing
+  controls, scrolling and the screen", reconciled against the code), the `osc-66.toml` entry,
+  and a changelog fragment (`kind = "fixed"`, `area = "scrollback"`). Verification:
+  `vt check`, `lint-markdown`, `changelog check`. **Done** (2026-12-23): the reference now
+  separates line moves (erase whole, scrollback included) from cell edits and DECDWL/DECDHL
+  (screen rows only; R246.5 later ruled they erase whole too, Task 249); its full-screen scroll-up note, which said SU
+  discards its top rows, was stale since SU began saving on the primary screen and now names
+  the alternate screen. `osc-66.toml` says the same in brief; fragment
+  `text-sizing-torn-block-scrollback.toml`. `site-data` still generates.
+- **246.4 — Gates and benchmarks.** The full gate list, and callgrind (`Ir`) against
+  `41c7f321` on `flood_pipeline/*` and the scroll and multicell benches; above +2% needs an
+  explanation, above 5% is a stop, and any growth of `Cell` or `Row` is a stop. **Done**
+  (2026-12-23): every `bench_region_scroll/*` and `bench_region_scroll_declrmm/*` id is
+  identical to the instruction (+0.000%; the changed code runs only when a tall block is torn).
+  `flood_pipeline/seq_batch1` is bimodal from run to run on both binaries (about 2.96 M and
+  3.38 M `Ir`); same-mode pairs differ by +0.03% and -0.02%, and `seq_batch64` by -1.8% in the
+  first pair, within that spread. No type changed, so `Cell` and `Row` are unchanged. Gates:
+  `cargo xtask test`, clippy, fmt, machete, `typos`, `lint-markdown`, `changelog check`,
+  `vt check`, `check-windows`, `fuzz-replay`, `site-data`, all clean.
+- **246.5 — Final review.** An adversarial review of the whole branch; every finding fixed or
+  recorded as a 246.Cn entry. **Done** (2026-12-23), no blocking finding. R1 (the oracle took
+  an older identical block decompressed by the move for a stub): fixed, each followed block
+  keeps the rows that were packed when it was judged unique and the remnant scan skips them,
+  with a unit test that fails without the skip. R2, R7 (doc comments): fixed. R3 (more paths
+  leave a stub: XTRESTORE `?3`, IRM's columns for a block; an OSC 66 block drawn over a
+  straddler): the first two added to 246.C1 and the reference; the third cannot happen
+  (R246.4). R4 (the fragment named the unreleased unscroll and omitted region scrolls): fixed.
+  R5, R6 (two compressed scrollback rows; LF and the wrap scroll in a lower region; SD in a
+  region ending above the last row): five buffer tests, all failing with the first editable row
+  put back to the window start. R8 (erase tag on history rows): kept, R246.4. R9 (stale search
+  matches): 246.C3, B.74. R10 (the compressed seed's top row is asserted packed), R11 (the
+  autowrap scroll is not followed by the oracle, documented), R12 (comment): fixed.
+
+### Cleanup entries (Task 246)
+
+- **246.C1 — Cell edits and line-size changes leave a straddling block's scrollback rows.**
+  Surface: 246 activation (call-site audit of `blank_tall_block`), widened by the final review
+  (R3). Impact: ICH, DCH, ECH, EL, ED 0/1/2, IRM insert (including `open_columns_for_block`),
+  XTRESTORE of saved screen rows (`restore_rows_at_top` → `erase_blocks_in_screen_rows`) and
+  DECDWL/DECDHL on a row holding a lower row of a block whose top is in the
+  scrollback erase the block on the screen only, leaving its scrollback rows as a remnant, as
+  line moves did before this task. The spec says these controls erase the character, but none
+  of them moves lines, and ED 22 keeps history as written, so whether they edit history is a
+  separate policy decision. Scope of fix: the cell-edit callers of `blank_tall_block`
+  (`erase_tall_blocks_found_in` from the shift, range, screen-row and line-size paths).
+  Approach: route them through the whole-block erase this task adds. Verification: one test per
+  control with a straddling block. Status: ruled by the maintainer (R246.5, erase whole,
+  history included) and allocated as Task 249 (Lane A, after Task 251).
+- **246.C2 — `multicell_ops` finds an image placement dropped while visible after an unscroll.**
+  Surface: the 246.2 300 s `multicell_ops` run. The input (local artifact
+  `crash-307b3cb0b901b73aef7d4433ad55126419ad172b`, not committed; copy in
+  `/tmp/opencode/t250/`) fails the row-holders
+  oracle with `PlacementDroppedWhileVisible` at op 60, an `Unscroll(1)`, after a
+  `PlaceImage` 1x2 and `ScrollRegion { top: 1, bottom: 3 }` earlier in the input. It fails
+  identically on the base `41c7f321` (replayed with `cargo fuzz run multicell_ops <input>
+  -- -runs=1` in both trees), so it predates this task and does not involve text-sizing
+  blocks. Impact: unknown until triaged: either unscroll drops a placement kitty's scroll with
+  margins keeps on screen, or the oracle's placement rule is wrong for this region shape; the
+  nightly run can find it too. Scope of fix: the placement remap of the unscroll splice
+  (`remap_placements_by_screen` in `freminal-buffer`) or the row-holders oracle in
+  `fuzz/src/multicell_ops/row_holders.rs`. Approach: minimise the input, decide against kitty's
+  image-scroll rule which side is wrong, fix it, and commit the reproducer under
+  `fuzz/regressions/multicell_ops/` with the fix. Verification: `fuzz-replay` with the
+  reproducer; a regression test in the owning crate. A second input,
+  `crash-750b09ea95ad23edf6a277733302372b9c53414e`, found after the final-review fixes, fails
+  the same way at op 59. Status: allocated as Task 250 (Lane A, after Task 246).
+- **246.C3 — An open search keeps matches on text edited in place.** Surface: final review
+  (R9). Impact: the GUI search corpus is refreshed only when the buffer extent changes
+  (`freminal/src/gui/search.rs`), so a match on text that an in-place edit removed stays
+  highlighted until the next refresh. Erasing a torn block's scrollback rows is one more such
+  edit; the behaviour predates this task (any on-screen erase or overwrite does the same).
+  Highlights only; nothing is written. Scope of fix: the search corpus refresh trigger in the
+  GUI. Approach: refresh when the buffer reports content changes in rows the corpus covers
+  (for example a content generation bumped by row edits), not only on an extent change.
+  Verification: a GUI test that searches, erases a matched row in place and checks the match
+  is gone after the next frame. Status: scheduled to `FUTURE_PLANS.md` B.74.
+- **246.C4 — `multicell_ops` finds a block reaching past the bottom of the buffer.** Surface:
+  the post-review 300 s `multicell_ops` run. The input (local artifact
+  `crash-2f9a516927de76b85bdab2bf5ddf420e004eee48`, not committed; copy in
+  `/tmp/opencode/t251/`) fails the structure oracle
+  with `BlockPastBottom { row: 1, rows: 4 }` at op 45. It fails identically on the base
+  `41c7f321`, so it predates this task. Impact: a tall block's top-left cell sits on a row with
+  fewer rows below it than the block is tall, a block the buffer should have refused or erased;
+  until triaged it is unknown which operation leaves it. Scope of fix: the operation the
+  minimised input ends on, in `freminal-buffer` (likely a resize, an alternate-screen switch or
+  a margin-confined scroll that keeps a block it should erase). Approach: minimise, find the
+  operation, fix it, and commit the reproducer under `fuzz/regressions/multicell_ops/` with the
+  fix. Verification: `fuzz-replay` with the reproducer; a regression test in
+  `freminal-buffer`. Status: allocated as Task 251 (Lane A, after Task 250).
+- **246.C5 — The straddling oracle dropped a carried block that shared its top row with
+  another.** Surface: PR review (CodeRabbit, `straddling_tear.rs` `absorb`). Impact: `absorb`
+  matched carried blocks by origin row alone, against a list it was growing, so when one packed
+  row held the top-left cells of two blocks (scale-2 `ab`), only the first stayed followed and
+  a tear of the second escaped the oracle (a false negative; production code unaffected).
+  Scope of fix: `absorb` only. Approach: identify a block by its top-left cell, origin row and
+  column. Verification: `two_blocks_sharing_a_packed_top_row_are_both_carried` (fails with the
+  origin-only match) and `absorbing_the_same_block_again_keeps_one_entry` (fails with no
+  dedup); fuzz crate tests, `fuzz-replay`, `cargo xtask test`, clippy; 300 s fork-mode
+  `multicell_ops` (CPU `avg10` 1.71 at start): about 60,500 runs, `cov` 15075, `ft` 82546, no
+  new finding. Status: fixed in this
+  task.
+
+---
+
+## Task 250 — Fuzz: Placement Dropped While Visible at Unscroll (stub, v0.13.4)
+
+**Goal.** The `multicell_ops` row-holders oracle no longer fails with
+`PlacementDroppedWhileVisible` at an unscroll (`CSI + T`): either the unscroll splice keeps an
+image placement that kitty keeps on screen, or the oracle's placement rule is corrected for the
+region shape the input builds. Lane A, after Task 246. Dependencies: Task 142.
+
+**Evidence (cleanup entry 246.C2).** Two 300 s `multicell_ops` runs during Task 246 found it:
+
+- `crash-307b3cb0b901b73aef7d4433ad55126419ad172b` fails at op 60, an `Unscroll(1)`. Earlier
+  in the input: a 1x2 `PlaceImage` and `ScrollRegion { top: 1, bottom: 3 }` at ops 37–39, then
+  a text-sizing block `文a~́`, `EraseChars(1)` and `CarriageReturn`.
+- `crash-750b09ea95ad23edf6a277733302372b9c53414e` fails the same way at op 59, an
+  `Unscroll(1)`.
+
+Both are in `/tmp/opencode/t250/`, and in Task 246's worktree under
+`fuzz/artifacts/multicell_ops/` (gitignored). They are not committed, because `fuzz-replay`
+would fail on them until the bug is fixed. Both fail identically on `main` at `41c7f321`,
+before Task 246, so the bug is older than that task. Replay with `nix develop .#fuzz --command
+sh -c 'cd fuzz && cargo fuzz run multicell_ops <input> -- -runs=1'`; the failing check is in
+`fuzz/src/multicell_ops/row_holders.rs`. The nightly fuzz run can find it as well.
+
+**Scope.** Minimise the inputs. Decide against kitty's image-scroll rule which side is wrong,
+then fix either the placement remap of the unscroll splice (`remap_placements_by_screen` in
+`freminal-buffer`) or the oracle. Commit the reproducers under `fuzz/regressions/multicell_ops/`
+with the fix, and a regression test in the owning crate. Other unscroll behaviour is out of
+scope. Verification: `fuzz-replay` with the reproducers, the regression test, and a 300 s
+`multicell_ops` run without this finding.
+
+---
+
+## Task 251 — Fuzz: Text-Sizing Block Past the Bottom (stub, v0.13.4)
+
+**Goal.** No operation leaves a text-sizing block whose top-left cell has fewer rows below it
+than the block is tall, so the `multicell_ops` structure oracle's `BlockPastBottom` no longer
+fires. Lane A, after Task 250. Dependencies: Task 104.
+
+**Evidence (cleanup entry 246.C4).** The post-review 300 s `multicell_ops` run of Task 246
+found `crash-2f9a516927de76b85bdab2bf5ddf420e004eee48`, which fails with
+`BlockPastBottom { row: 1, rows: 4 }` at op 45. A copy is in `/tmp/opencode/t251/`; it is also
+in Task 246's worktree under `fuzz/artifacts/multicell_ops/` (gitignored). It is not
+committed, because `fuzz-replay` would fail on it until the bug is fixed. It fails identically
+on `main` at `41c7f321`, before Task 246, so the bug is older than that task. Replay as for
+Task 250.
+
+**Scope.** Minimise the input and find the operation that leaves the block (candidates: a
+resize, an alternate-screen switch, or a margin-confined scroll that keeps a block it should
+erase or refuse). Fix it in `freminal-buffer`, commit the reproducer under
+`fuzz/regressions/multicell_ops/` with the fix, and add a regression test in `freminal-buffer`.
+If the fix needs a policy choice that kitty's text-sizing spec does not settle, stop for a
+ruling. Verification: `fuzz-replay`, the regression test, and a 300 s `multicell_ops` run
+without this finding.
+
+---
+
+## Task 249 — Cell Edits Erase a Torn Block's Scrollback Rows (stub, v0.13.4)
+
+**Goal.** A cell edit that erases a multi-line text-sizing block whose top rows are in the
+scrollback erases it whole, its scrollback rows included: the rule Task 246 gave line moves
+(maintainer ruling R246.5, 2026-12-24). Lane A, after Task 251. Dependencies: Task 246.
+
+**Evidence (cleanup entry 246.C1).** After Task 246 these controls still erase such a block
+only on the screen, through `blank_tall_block` in `freminal-buffer/src/buffer/multicell/mod.rs`
+(first editable row `visible_window_start(0)`), and leave its scrollback rows behind: ICH, DCH,
+ECH, EL, ED 0/1/2, IRM insert (including `open_columns_for_block` when a block is drawn in
+insert mode), XTRESTORE of the saved screen rows (`restore_rows_at_top` →
+`erase_blocks_in_screen_rows` in `buffer/row_restore.rs`) and DECDWL/DECDHL. The kitty spec
+says these controls erase the character, which supports erasing it whole.
+
+**Scope.** Route the cell-edit callers of `blank_tall_block` (`erase_tall_blocks_found_in` from
+the shift, range, screen-row and line-size paths, and the restore path) through
+`erase_torn_tall_block`. The ruling names cell edits; whether DECDWL/DECDHL and XTRESTORE fall
+under it is settled at activation, by the maintainer if it is not clear. Add one test per
+control with a straddling block. Extend `fuzz/src/multicell_ops/straddling_tear.rs` to follow
+these controls too (Task 246 excludes them by design). Update `KITTY_PROTOCOL_REFERENCE.md`'s
+text-sizing editing notes and `osc-66.toml`, and add a changelog fragment. Verification: the
+tests (each failing without the change), `fuzz-replay`, a 300 s `multicell_ops` run, and
+callgrind on the scroll and erase benches.
+
+---
+
+## Task 252 — Kitty Clipboard Debug Test Fails on Counter Values (v0.13.4; activated 2026-12-24)
+
+**Goal.** `debug_output_of_a_handler_with_an_unfinished_write_shows_no_content` in
+`freminal-terminal-emulator/tests/kitty_clipboard.rs` passes whatever the other tests in its
+binary have done. Added and activated by the orchestrator on 2026-12-24, from a failed
+`freminal` package build in the nixos flake update to `0a2edba3` (nixos PR #3469).
+
+**Evidence.** The test asserted that the pretty `Debug` output of the handler holds no
+`"83,\n"`, meaning no pretty-printed byte list of the payload `SECRET…` (S is 83). The handler's
+`Debug` output also prints `PlacementsGeneration` and `CommandBlocksGeneration`, whose values
+come from process-wide counters (`placement_store.rs`, `command_block_log.rs`) that every
+handler built in the same test binary advances. Running the whole binary twenty times printed
+values from 0 to 146; the Nix package build, which runs every test in the binary in parallel,
+landed on 83. Run alone the test always sees 0, so `cargo xtask test` did not catch it.
+
+**Fix.** Assert on the payload's byte run instead (`83,69,67,82,69,84`, "SECRET") with
+whitespace removed, which covers the compact and the pretty layout and cannot be produced by a
+lone counter value. The compact `"[83, 69"` check it replaces is covered by the same run. No
+production code changes.
+
+### 252 Subtasks
+
+- **252.1 — Assert on the payload's byte run.** Done: the assertion above. Verified by running
+  the whole `kitty_clipboard` binary repeatedly and confirming the generation counters still
+  vary while the test passes, and that the new check matches the payload in both `Debug`
+  layouts.
+- **252.C1 — The byte-list prefix check was dropped.** Raised in the PR #720 review: a `Debug`
+  output that printed only `[83, 69` would have passed. Fix: also reject `[83,69` in the
+  whitespace-free output; a counter prints as `Generation(83,)` and cannot match it. Status:
+  fixed in this task.
+- **252.C2 — The completion row said "PR pending".** Raised in the same review. Fix: the row
+  names PR #720. Status: fixed in this task.
+
+---
+
 ## Task 234 — Finish Recordings on Fatal Exits (stub, v0.13.4)
 
 **Goal.** A recording running when freminal leaves through `std::process::exit` gets the same
@@ -14347,6 +15750,140 @@ Decomposed at activation.
 
 ---
 
+## Task 247 — Seeded Random Source for the Clipboard Fuzz Harness (v0.13.4; activated 2026-12-23)
+
+**Goal.** An input to the `kitty_clipboard_session` fuzz target that contains a paste event
+replays byte-identically, so a nightly finding that involves a paste event reproduces, and a
+replay that passes shows the bug is fixed. Promoted from `FUTURE_PLANS.md` B.69 (cleanup entry
+241.C8) by the maintainer on 2026-12-23. No user-visible change, so no changelog fragment (the
+PR takes the `no-changelog` label).
+
+**Ruling R247.1 (maintainer, 2026-12-23).**
+
+- The emulator's paste-password source
+  (`freminal-terminal-emulator/src/terminal_handler/kitty_paste_event.rs`) becomes injectable
+  behind the `test-utils` feature only.
+- Release builds keep the OS random source with no behaviour change, and the injectable seam
+  is not reachable without `test-utils`.
+- `kitty_clipboard_session` uses a seeded source derived deterministically from the fuzz
+  input.
+
+### 247 — Findings (2026-12-23, against `f9357e1d`)
+
+- **What the spec asks of the password.** The kitty clipboard specification ("Allowing
+  terminal applications to respond to paste events") says the terminal *should* send a one
+  time password with the listing, as the `pw` key, base64 encoded. It says nothing about how
+  the password is generated. freminal's own rules (the module documentation of
+  `kitty_paste_event.rs`) add that it is 16 bytes from the OS random source, single use,
+  scoped to its location, short lived and compared in constant time, and that no event is sent
+  when the random source fails. The release path keeps all of that; the seeded source exists
+  only with `test-utils` and is only used by the fuzz harness and tests.
+- **Where the source is used.** Two call sites take the OS source: `handle_kitty_paste_event`
+  (a `GuiReply::KittyPasteEvent`) and `release_held_kitty_paste_event` (a paste event held
+  while a read reply streamed). Both already go through a `fill` parameter that the unit tests
+  pin; only the two public-facing entry points name `system_random`.
+- **Where the source can live.** `PasteTokens` (one per pane, inside
+  `KittyClipboardReads`) is created once with the handler and never replaced: RIS, DECSTR and
+  `?5522 l` call `PasteTokens::clear`, which empties the live passwords and the held event. A
+  source stored there survives a reset, so a seeded harness stays seeded after an `Op::Ris`.
+- **How the harness reaches it.** The harness drives `TerminalEmulator` and already reaches
+  `emulator.internal.handler`; a paste event enters through `write_gui_reply`. The fuzz crate
+  enables the emulator's `test-utils`, so a `test-utils` method on `TerminalHandler` is
+  reachable from it and from nowhere in a release build.
+- **Seeds and regressions.** No committed input depends on a particular password: the harness
+  reads the issued password back from the written packets (`Ledger::latest_password`). The
+  existing seeds and regressions keep passing whatever the seed.
+
+### 247 — Subtasks
+
+#### 247.1 — An injectable paste-password source behind `test-utils`
+
+**Done (2026-12-23).** The seeded state is an `AtomicU64`, so `PasteTokens` stays `Send + Sync`
+in every feature set (lead review; a `Cell` made it `!Sync` only under `test-utils`). Seed 0
+pins `r80dezmoIOL0Zbmhap54bg==`. A lib-only build and clippy without dev-dependency features
+are clean, and `cargo tree -e normal,features -p freminal` shows no `test-utils` on the
+emulator.
+
+- **Scope.** `freminal-terminal-emulator/src/terminal_handler/kitty_paste_event.rs` only.
+- **Change.**
+  - A domain enum `PasteRandomSource` with a `System` variant (the OS source, the default)
+    and, only under `#[cfg(feature = "test-utils")]`, a `Seeded` variant holding a small
+    deterministic generator (SplitMix64, no new dependency). Drawing from `Seeded` never fails
+    and advances its state, so successive passwords differ.
+  - `PasteTokens` holds the source; `PasteTokens::clear` leaves it alone.
+  - `handle_kitty_paste_event` and `release_held_kitty_paste_event` draw from the stored
+    source instead of naming `system_random`.
+  - `TerminalHandler::seed_paste_passwords(&mut self, seed: u64)`, public and only under
+    `test-utils`, switches the pane to the seeded source.
+  - `Debug` for `PasteTokens` still shows only the count.
+- **Tests.** A new handler and `PasteTokens::default()` use `System`; the same seed gives the
+  same password twice on two handlers, and a pinned password for a pinned seed; successive
+  seeded passwords differ; the seed survives RIS; the existing pinned-source tests still pass.
+- **Verification.** `cargo xtask test`; clippy `-D warnings`; and, with dev-dependency
+  features off, `cargo check -p freminal-terminal-emulator --lib`,
+  `cargo clippy -p freminal-terminal-emulator --lib -- -D warnings` and
+  `cargo tree -e normal,features -p freminal` showing no `test-utils` on the emulator.
+
+#### 247.2 — The harness seeds its passwords from the fuzz input
+
+**Done (2026-12-23).** `Session::run_input` (decode, seed from `paste_seed`, run) is the one
+path the fuzz target and the library tests that replay committed seeds and regressions share
+(lead review: those tests used the fixed default seed, so a paste-event regression would have
+replayed under a different password than in the target). A committed paste seed replays to
+identical written bytes twice; seed 7 with the test ops pins `2iEeamY703MRqr7Lhr7aPw==`.
+Fuzzing: `kitty_clipboard_session` itself is the reaching target; 120 s smoke, 17,045 runs,
+cov 7270, ft 35223, about 154 exec/s, no findings; after the `run_input` change a 60 s run
+reached cov 7498, ft 36282, 235 exec/s, no findings.
+
+- **Scope.** `fuzz/src/kitty_clipboard_session/` (`mod.rs`, `ops.rs`, `session.rs`),
+  `fuzz/fuzz_targets/kitty_clipboard_session.rs`, `fuzz/README.md`.
+- **Change.**
+  - `paste_seed(data: &[u8]) -> u64`: FNV-1a over the whole fuzz input.
+  - `Session::with_paste_seed(seed)` seeds the emulator; `Session::new()` uses a fixed seed,
+    so no harness path draws from the OS source.
+  - `Session::run_input(data)` decodes the input, seeds from `paste_seed(data)` and runs it;
+    the fuzz target and the library tests that replay committed inputs both call it.
+  - `fuzz/README.md` says the target replays byte-identically, paste events included.
+- **Tests.** The same ops with a paste event and a password read, run twice in one process,
+  write the same bytes; a pinned password for a pinned input proves the value does not change
+  between processes; `paste_seed` is pinned for a fixed input.
+- **Verification.** The fuzz crate's tests (through `cargo xtask fuzz-replay`) and a short
+  `cargo xtask fuzz kitty_clipboard_session --time 120` smoke.
+
+#### 247.3 — Final-review fixes (247.C1–247.C6)
+
+- **Scope.** `kitty_paste_event.rs` (C1, C2, C3, C5) and
+  `fuzz/src/kitty_clipboard_session/session.rs` (C6).
+- **Change and tests.** As each cleanup entry below describes.
+- **Verification.** `cargo xtask test`, clippy, fmt, the lib-only clippy, `fuzz-replay`.
+
+### 247 — Cleanup entries
+
+All six are findings of the final branch review (2026-12-23).
+
+- **247.C1 — The source was taken out of the pane for a whole paste-event call (R1).** Both
+  entry points swapped the source out with `std::mem::take`, so `System` stood in while
+  `send_kitty_paste_event` pumped the paced replies. A held paste event released inside that
+  pump would have drawn from the OS source, breaking replay in the harness. An unwritten
+  invariant (nothing is held while no stream runs) kept it from happening. Fix: the draw reads
+  the pane's source in place at the draw point (`fill` takes `&PasteRandomSource`), with no
+  take and restore. Status: fixed (247.3).
+- **247.C2 — No test of the held-and-released paste event with a seed (R2).** Fix: a seeded
+  test holds a paste event behind a read reply, releases it through the production path, and
+  checks the first and then the second draw. Status: fixed (247.3).
+- **247.C3 — `?5522 l` not covered by the seed-survives tests (R3).** Fix: the test turns
+  the mode off and on through the mode handler. Status: fixed (247.3).
+- **247.C4 — The 247.2 contract named `with_paste_seed` for the target (R4).** Fix: the
+  bullet names `Session::run_input`. Status: fixed in the docs.
+- **247.C5 — The `SeededPasteRandom::state` doc comment named the wrong type (R5).** Fix:
+  it says the atomic keeps `PasteRandomSource` and `PasteTokens` `Send + Sync`. Status: fixed
+  (247.3).
+- **247.C6 — No cross-process pin through `run_input` (R6).** Fix: the committed
+  `paste_event_then_password_read` seed, run through `run_input`, pins its issued password.
+  Status: fixed (247.3).
+
+---
+
 ## Task 237 — zsh and fish Integration Parity (stub, v0.13.4)
 
 **Goal.** With shell integration on, zsh and fish start the same kind of shell, reading the same
@@ -14376,6 +15913,13 @@ changelog fragment; version marker bump (`freminal-shell-integration`).
 **Open at activation.** How zsh can honour a global `ZDOTDIR` choice (for example, the shipped
 `.zshenv` re-reads it after the global file, or the injection stops using `ZDOTDIR`); whether
 fish removes its entry from `XDG_DATA_DIRS` after loading or restores the original.
+
+**Carried in: 211.C3 (orchestrator, 2026-12-23).** The shell tests (the existing ones and Task
+211's pty tests) skip in CI and partly in the dev shell: the `ci` dev shell has no zsh or fish,
+and the `default` shell's `bash` is built without readline and has no zsh. This task adds
+`pkgs.bashInteractive`, `pkgs.zsh` and `pkgs.fish` to the `default` and `ci` dev shells in
+`flake.nix` (a maintainer `nix develop` step, `flake-dev-shell-discipline`), so the shell tests
+run in CI. Verification: the CI test job's shell tests report no `SKIP:`.
 
 Decomposed at activation.
 

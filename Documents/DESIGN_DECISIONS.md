@@ -1035,7 +1035,7 @@ marker `freminal=1;fid=<pid>-<counter>` and dropped everything else. It was
 replaced because it used two options no other tool knows and a per-command
 counter the shells had to maintain, while the proposal already provides an
 identifier. A counter is not needed: a `D` closes the innermost open block
-with its `aid` (below), so one identifier per shell session is enough. The scripts are at `# freminal-shell-integration v7`; their marker
+with its `aid` (below), so one identifier per shell session is enough. The scripts are at `# freminal-shell-integration v8`; their marker
 functions are `__freminal_mark_prompt_start` and the `__FREMINAL_MARK_A` /
 `__FREMINAL_MARK_B` strings. The bash and zsh scripts also strip a prompt wrap
 left by the old form: the load guard returns early on a re-source, so this only
@@ -1091,6 +1091,66 @@ maintainer on 2026-12-21:
 - `N` and `I` are recognised. Fresh-line behaviour (`L`, and `A` starting on a
   fresh line) is not implemented; it is in `FUTURE_PLANS.md` B.39.
 - Program status (OSC 7501) counts a primary `A` or `N` as a prompt start.
+- **Click options on `A` and `N`.** `cl=<value>` (the proposal) asks for cursor
+  keys, `click_events=1|2` (kitty) asks for an SGR click press, and
+  `click_events` wins when both are present. An `A` or `N` carrying neither asks
+  for nothing: only prompts that ask are clickable, a deliberate difference from
+  kitty, which moves the cursor for every marked prompt, so a REPL that uses
+  OSC 133 and maps arrows to history is never sent keys it did not invite. Every
+  `cl=` value is treated as `line`, as the proposal allows; `move-keys=` and
+  `special_key=` are ignored. A freminal-private `freminal_move_keys=1`, last on
+  the marker, is honoured only on a freminal-marked `A`/`N` that also carries
+  `cl=`: the click then sends `CSI 64976 u` / `CSI 64977 u` (U+FDD0/U+FDD1,
+  Unicode noncharacters, so no layout or key encoding produces them) as raw
+  7-bit bytes whatever DECCKM, the kitty flags or S8C1T say, because freminal's
+  scripts bind those exact bytes to move-only cursor actions. A click therefore
+  never runs the user's own Left/Right bindings (an autosuggestion accept). It
+  is ignored with `click_events` and on foreign markers, so third-party prompts
+  that ask with `cl=` keep the spec's arrows. freminal's scripts send
+  `cl=line;freminal_move_keys=1` in bash, zsh and fish 3.1-4.0.x,
+  `click_events=1` in fish 4.1+, and `cl=line` in older fish (fish before 3.1
+  installs its default bindings after `vendor_conf.d` and erases ours).
+  Residuals:
+  - Foreign `cl=` prompts and fish below 3.1 keep arrows.
+  - Removing the script's bindings makes a click type stray characters.
+  - bash writes the option into `PS1` as a reference to an unexported variable,
+    so a child bash that inherits the exported `PS1` without the script asks for
+    arrows (with `promptvars` off the text is an unknown option, with the same
+    result). zsh's `PROMPT` is rarely exported and `PROMPT_SUBST` is off by
+    default, so its marker is literal: a child zsh that inherits an exported
+    `PROMPT` without the script gets stray characters on a click.
+  - A click over an autosuggestion moves the cursor to the end of the input
+    (the suggestion text is part of the snapshot's line, but is not accepted),
+    and the shell may beep.
+  - zsh without `setopt COMBINING_CHARS` draws a combining mark as
+    `<0301>`-style markup, so the line is wider on screen than freminal's grid
+    shows and a click after one lands too far right.
+  - Arrow keys (third-party prompts, older fish) are counted one per glyph, an
+    approximation: the real unit of that shell's line editor is unknown.
+  - A ZWJ sequence takes bash and zsh with `COMBINING_CHARS` more than one key:
+    measured on bash 5.3 and zsh 5.9, a man, a zero width joiner and a woman
+    takes two Left presses to cross (the editors move the woman, then the man
+    with the joiner; measured from the end of `a`, the sequence and `b`, three
+    presses reach before the sequence), where freminal counts one glyph. A click after such a sequence
+    lands one key off in those shells. Combining marks (`e` plus an accent) are
+    one key in both.
+
+  The private pair's contract is "one key moves one glyph" (a grapheme cluster),
+  the unit the GUI counts for arrows as well. bash's readline and zsh with
+  `COMBINING_CHARS` move a base character with its combining marks as one unit
+  already, so the pair is bound to their own `backward-char` / `forward-char`
+  (`.backward-char` / `.forward-char` in zsh). fish has no move by cluster
+  (`backward-char-passive` and `forward-char-passive`, fish 4.0 only, move by
+  code point), so the script binds the pair to its own functions that step over
+  the first or last `\X` match of the text beside the cursor.
+
+  The request is kept per prompt on the PTY thread (`PromptClickTarget`,
+  replaced by each `A`/`N`, set up with the `B` position, cleared by `C`, `D`
+  and RIS) for the emitter whose markers act in the pane, and published in the
+  snapshot; the GUI decides and sends the bytes.
+  `[shell_integration] click_to_move_cursor = false` (the default is `true`)
+  turns it off for every emitter. freminal does not copy kitty's one-second bell mute; it clamps the
+  click to the input, which a right prompt defeats (`FUTURE_PLANS.md` B.71).
 
 OSC 7 also accepts `kitty-shell-cwd://`, the scheme kitty's shell integration
 uses, with the path taken verbatim and the same host, absolute-path, control

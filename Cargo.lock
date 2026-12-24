@@ -1542,8 +1542,10 @@ dependencies = [
  "hashbrown 0.17.2",
  "image",
  "libc",
+ "log",
  "nix",
  "open",
+ "portable-pty",
  "proptest",
  "regex",
  "rustc-hash",
@@ -1553,6 +1555,7 @@ dependencies = [
  "thiserror 2.0.21",
  "tracing",
  "tracing-appender",
+ "tracing-log",
  "tracing-subscriber",
  "winit",
 ]
@@ -1630,6 +1633,7 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "tracing",
+ "tracing-subscriber",
  "zbus",
 ]
 

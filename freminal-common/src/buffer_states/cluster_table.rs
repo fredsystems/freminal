@@ -3,12 +3,14 @@
 // license that can be found in the LICENSE file or at
 // https://opensource.org/licenses/MIT.
 
+//! `ClusterTable` — the per-pane store of grapheme clusters too long to hold inline.
+//!
 //! The per-pane table of grapheme clusters too long to store inline in a cell.
 //!
 //! A [`TChar`](crate::buffer_states::tchar::TChar) holds a grapheme of up to
 //! [`TCHAR_MAX_UTF8_LEN`](crate::buffer_states::tchar::TCHAR_MAX_UTF8_LEN) bytes inline. A
-//! longer cluster is stored once in a [`ClusterTable`](crate::buffer_states::cluster_table::ClusterTable) and the cell holds a
-//! small copyable [`ClusterId`](crate::buffer_states::tchar::ClusterId) naming the entry, which keeps `TChar` `Copy`
+//! longer cluster is stored once in a [`ClusterTable`] and the cell holds a
+//! small copyable [`ClusterId`] naming the entry, which keeps `TChar` `Copy`
 //! and 16 bytes.
 //!
 //! The table is deduplicated: interning the same text twice yields the same
@@ -17,8 +19,8 @@
 //! # Reclaiming entries
 //!
 //! The table does not only grow. Its owner can sweep it: it marks the slot of
-//! every id a holder still uses in a [`ClusterMarks`](crate::buffer_states::cluster_table::ClusterMarks) and calls
-//! [`ClusterTable::reclaim`](crate::buffer_states::cluster_table::ClusterTable::reclaim),
+//! every id a holder still uses in a [`ClusterMarks`] and calls
+//! [`ClusterTable::reclaim`],
 //! which frees every entry whose slot nobody marked and returns the bytes to
 //! the budget the entry was counted against. Marks are per slot, not per id, so
 //! a holder of an older id of a slot keeps its current entry alive until a
@@ -32,17 +34,17 @@
 //! - a slot whose generation is used up is retired and never reused again;
 //! - an id from before the free resolves to nothing (U+FFFD in a cell), never
 //!   to whatever text now sits in the slot;
-//! - a [`ClusterTableView`](crate::buffer_states::cluster_table::ClusterTableView) resolves exactly the ids that were live when it was
+//! - a [`ClusterTableView`] resolves exactly the ids that were live when it was
 //!   taken, whatever the table does afterwards.
 //!
-//! [`ClusterTable::reclaim_due`](crate::buffer_states::cluster_table::ClusterTable::reclaim_due) says when a sweep is worth its cost; it is
+//! [`ClusterTable::reclaim_due`] says when a sweep is worth its cost; it is
 //! constant time and is updated only when entries are interned or refused,
 //! never per cell.
 //!
 //! # Sharing with the GUI
 //!
-//! The slots live in an `Arc<Vec<ClusterSlot>>`. [`ClusterTable::view`](crate::buffer_states::cluster_table::ClusterTable::view) clones
-//! that `Arc` into a read-only [`ClusterTableView`](crate::buffer_states::cluster_table::ClusterTableView), which is what a snapshot
+//! The slots live in an `Arc<Vec<ClusterSlot>>`. [`ClusterTable::view`] clones
+//! that `Arc` into a read-only [`ClusterTableView`], which is what a snapshot
 //! carries to the GUI thread. Interning a new entry or freeing one goes through
 //! [`Arc::make_mut`](std::sync::Arc::make_mut), so while a view is outstanding the first change copies
 //! the vector of slots (the text is shared `Arc<str>`, never copied) and leaves

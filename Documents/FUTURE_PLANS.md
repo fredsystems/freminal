@@ -897,19 +897,8 @@ keep a double line double, on screen and in the scrollback. **Scope:** Small to 
 
 ### B.60 — Erase the Scrollback Rows of a Text-Sizing Block a Scroll Tears
 
-**Severity: Low** | **Reference: Task 142 (cleanup entry 142.C5)**
-
-When a scroll (SD, RI, or unscroll's plain-SD fallback) tears a multi-line text-sizing block
-that straddles the top of the visible window, freminal erases the block only on the screen's
-rows (`blank_tall_block` in `freminal-buffer/src/buffer/multicell/mod.rs` starts at
-`visible_window_start(0)`), so its rows in the scrollback stay as a remnant. kitty deletes a
-character a scroll would tear. Unscroll's splice already erases met blocks whole, scrollback
-rows included, through `blank_tall_block_from` after decompressing them.
-
-**Approach:** erase the scrollback rows too, by passing the block's top row as the first editable
-row (decompressing it first), and update `KITTY_PROTOCOL_REFERENCE.md`'s text-sizing scrolling
-notes. **Trigger:** a maintainer decision on the tear policy, or a user report of a stub.
-**Scope:** Small (`erase_blocks_torn_by_scroll`, a test, docs).
+**Promoted to Task 246** (maintainer, 2026-12-23). See `PLAN_VERSION_130_4.md`, Task 246.
+Cell edits and line-size changes, which the task leaves alone, are Task 249 (R246.5).
 
 ### B.65 — Marks and Blocks Follow Text Through a Rotating Scroll
 
@@ -967,20 +956,8 @@ conformance pass. **Scope:** Small.
 
 ### B.69 — Seeded Random Source for the Clipboard Fuzz Harness
 
-**Severity: Low** | **Reference: Task 241 (cleanup entry 241.C8)**
-
-The `kitty_clipboard_session` harness gets its paste passwords from the OS random source
-(`freminal-terminal-emulator/src/terminal_handler/kitty_paste_event.rs`), so an input with a
-paste event does not replay byte-identically: the issued-password needles and the replies
-differ per run. A nightly finding that involves a paste event may then not reproduce, and a
-replay that does not crash cannot show that the bug is fixed.
-
-**Approach:** give the harness a seeded random source, so a finding replays identically. Doing
-it behind the `test-utils` feature is a production API change (the emulator's paste-password
-source becomes injectable), so it needs the maintainer's ruling at activation. **Trigger:** the
-next nightly finding that involves a paste event, or the next change to the harness.
-**Scope:** Small (the paste-password source, the harness, and a test that the same input
-replays to the same written bytes).
+**Promoted to Task 247 (2026-12-23).** See `PLAN_VERSION_130_4.md`, Task 247, for the
+maintainer's ruling (R247.1) and the work.
 
 ---
 
@@ -1002,6 +979,43 @@ because the shell would not be a login shell (`shopt login_shell` off, `logout` 
 principle. **Trigger:** user demand for integration in macOS's built-in bash, or a launch that
 makes Apple's bash a login shell while still loading the script. **Scope:** Small to medium
 (the launch choice, the script's login-file step for a non-login shell, macOS-only tests).
+
+---
+
+### B.74 — Refresh the Search Corpus After In-Place Edits
+
+**Severity: Low** | **Reference: Task 246 (cleanup entry 246.C3)**
+
+The GUI's search corpus is refreshed only when the buffer's extent changes
+(`freminal/src/gui/search.rs`), so while a search is open, a match on text that an in-place edit
+removed (an erase, an overwrite, or erasing a torn text-sizing block's scrollback rows) stays
+highlighted until something else triggers a refresh. Highlights only; nothing is written.
+
+**Approach:** refresh the corpus when rows it covers change content (for example through a
+content generation bumped by row edits), not only on an extent change, and check the cost with
+a large scrollback. **Trigger:** a user report of a stale match, or the next change to the
+search corpus. **Scope:** Small (the refresh trigger, a GUI test).
+
+---
+
+### B.71 — Click to Move the Cursor: Right Prompts Defeat the End Clamp
+
+**Severity: Low** | **Reference: Task 211 (cleanup entry 211.C1)**
+
+A click in a prompt asks for cursor keys (`cl=line`) and freminal clamps the click to the end of
+the input, because it does not mute the shell's bell the way kitty does. The clamp cannot see a
+right prompt: with zsh `RPROMPT` (or fish's right prompt under `cl=line`), a click between the
+input and the right prompt sends extra Right keys. The shell stops at the end of the input and
+may beep.
+
+**Approach:** freminal's zsh script marks the right prompt (`OSC 133 ; P ; k=r`), the click
+target records where it starts, and the clamp stops before it. Verified by a zsh test with
+`RPROMPT` and a GUI test whose click in the gap sends exactly the keys to the end of the input.
+It was not done in Task 211 because wrapping `RPROMPT` interacts with prompt themes that set it
+after freminal's script runs, which wants its own design pass. **Trigger:** a report of beeps
+from clicking beside a right prompt, or the next change to the zsh script's prompt wrapping.
+**Scope:** Small to medium (the zsh script, the prompt target and its remap, the clamp, a zsh
+test and a GUI test).
 
 ---
 
@@ -1080,24 +1094,8 @@ cap for both fields and both layout keys).
 
 **Severity: Low** | **Reference: Task 241 (cleanup entry 241.C3)**
 
-`freminal-notify` logs the `Display` of errors from `notify-rust` and `zbus`
-(`untracked.rs`, `plain_worker.rs`, `linux/plain.rs`, `linux/mod.rs`, for example
-`Notify failed: {e}`). A D-Bus method error carries the notification daemon's own
-description string, so a daemon that echoed a notification's title or body in an error would
-put notification text in a freminal log line. No daemon is known to do this, and the daemon
-is a local service rather than a program in the terminal, but the payload-free-logs rule
-(`freminal-trust-boundary`) holds at every level. The D-Bus error _name_ is not safe either:
-the daemon chooses it (for example `org.example.Error.SecretTitle`), and the D-Bus
-specification only restricts its syntax.
-
-**Approach:** log the error's variant rather than its `Display`, through one helper in
-`freminal-notify`. Log a D-Bus error name only when it is on an allowlist of well-known names
-(`org.freedesktop.DBus.Error.*`, plus any `org.freedesktop.Notifications.*` names the Desktop
-Notifications specification defines, checked at activation); log a fixed fallback for any
-other name, and keep the description behind a length. **Trigger:** the next change to the notification backends, or a report of a
-daemon whose errors echo content. **Scope:** Small (the backends' error log calls; a unit test
-per helper arm). The trade-off is diagnostic value: a daemon's description is often the only
-clue to why a notification failed, which is why this was not changed in Task 241.
+Promoted to Task 245 (2026-12-23). See `PLAN_VERSION_130_4.md`, "Task 245 — Notification
+Backend Errors Logged by Kind", for the rulings (R245.1–R245.3) and the work.
 
 ---
 
@@ -1199,30 +1197,10 @@ path); Large with drag-out.
 
 ### B.56 — Double-Click Word Class
 
-**Severity: Low** | **Reference: Task 221 (cleanup entry 221.C1)**
-
-freminal's double-click word is a run of `TChar::is_selection_word_char` cells
-(`freminal-common/src/buffer_states/tchar.rs`): ASCII letters, digits and `_`, and any
-non-ASCII grapheme. Everything else, whitespace and punctuation alike, is a word of one cell.
-Since Task 221 the same predicate decides words on both the GUI and the PTY side, including
-words continued over a soft wrap. Both references select more:
-
-- **xterm** (`button.c`, `ComputeSelect` `Select_WORD`, `CClassOf` / `CClassSelects`) selects
-  the run of cells in the clicked cell's _character class_. Whitespace is a class of its own,
-  so a double-click on a gap selects the whole run of spaces; the classes come from the
-  `charClass` resource.
-- **kitty** (`screen.c`, `is_opt_word_char` and the word arm of `screen_update_selection`)
-  treats alphanumerics plus the characters of its `select_by_word_characters` option as word
-  characters (default `@-./_~?&=%+#`, from `kitty/options/definition.py`, so a path or most of
-  a URL selects whole; `:` is not in the default, so `https://` breaks the word), with a
-  separate `select_by_word_characters_forward` list for extending forward.
-
-**Open decision (maintainer):** which behaviour freminal follows (xterm's classes, kitty's word
-characters, or a mix), and whether it becomes a configuration option (a `[selection]` key,
-wired per `freminal-config-options`). **Trigger:** a user report, or the next selection task.
-**Scope:** Small to medium: the predicate, possibly a config key and its Settings entry,
-handler tests per class on both sides (`freminal/src/gui/selection_unit.rs`,
-`freminal-buffer/src/buffer/selection_unit.rs`).
+**Status: Promoted to Task 244 (2026-12-23).** See `PLAN_VERSION_130_4.md`, Task 244, for the
+rulings (kitty's model: Unicode letters and numbers plus `[selection] word_characters` and
+`word_characters_forward`). One correction to what this entry said: kitty's code does keep
+`https://` together, because it counts a `:` followed by `//` as a word character (R244.3).
 
 ---
 

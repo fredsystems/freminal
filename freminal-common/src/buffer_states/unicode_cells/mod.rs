@@ -27,7 +27,9 @@ use super::text_sizing::TextScale;
 
 mod tables;
 
-use tables::{EMOJI_VS15_NARROWS, EMOJI_VS16_WIDENS, INVALID, WIDTH_TWO, WIDTH_ZERO};
+use tables::{
+    EMOJI_VS15_NARROWS, EMOJI_VS16_WIDENS, INVALID, LETTER_OR_NUMBER, WIDTH_TWO, WIDTH_ZERO,
+};
 
 pub use tables::UNICODE_VERSION;
 
@@ -115,6 +117,16 @@ pub fn is_discarded(c: char) -> bool {
         return c.is_ascii_control();
     }
     in_table(INVALID, u32::from(c))
+}
+
+/// Whether `c` is in Unicode General Category L (letters) or N (numbers), the
+/// rule kitty uses for the characters a double-click treats as part of a word.
+#[must_use]
+pub fn is_letter_or_number(c: char) -> bool {
+    if c.is_ascii() {
+        return c.is_ascii_alphanumeric();
+    }
+    in_table(LETTER_OR_NUMBER, u32::from(c))
 }
 
 /// Decode a chunk of terminal output into the text that may reach cells.
@@ -713,6 +725,46 @@ mod tests {
     }
 
     #[test]
+    fn letter_or_number_spot_checks() {
+        for c in [
+            'a', 'Z', '0', '9', 'é', 'ß', '中', 'λ', '٣', '\u{216B}', '²',
+        ] {
+            assert!(is_letter_or_number(c), "U+{:04X} is L or N", u32::from(c));
+        }
+        for c in [
+            '_',
+            '-',
+            '/',
+            ':',
+            '│',
+            '—',
+            '«',
+            '。',
+            '\u{1F600}',
+            '\u{0301}',
+            ' ',
+            '\u{FFFD}',
+        ] {
+            assert!(
+                !is_letter_or_number(c),
+                "U+{:04X} is not L or N",
+                u32::from(c)
+            );
+        }
+    }
+
+    #[test]
+    fn ascii_shortcut_agrees_with_the_table() {
+        for cp in 0..0x80_u32 {
+            assert_eq!(
+                in_table(LETTER_OR_NUMBER, cp),
+                char::from_u32(cp).is_some_and(is_letter_or_number),
+                "U+{cp:04X}"
+            );
+        }
+    }
+
+    #[test]
     fn in_table_handles_boundaries_and_empty_tables() {
         let table: &[(u32, u32)] = &[(5, 5), (10, 20), (30, 31)];
         for cp in [5, 10, 15, 20, 30, 31] {
@@ -732,6 +784,7 @@ mod tests {
             ("EMOJI_VS16_WIDENS", EMOJI_VS16_WIDENS),
             ("EMOJI_VS15_NARROWS", EMOJI_VS15_NARROWS),
             ("INVALID", INVALID),
+            ("LETTER_OR_NUMBER", LETTER_OR_NUMBER),
         ] {
             for &(start, end) in table {
                 assert!(start <= end, "{name}: ({start:X}, {end:X}) reversed");

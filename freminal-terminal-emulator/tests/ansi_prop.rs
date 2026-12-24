@@ -104,7 +104,7 @@ proptest! {
         prop_assert_eq!(out, vec![TerminalOutput::Data(bytes.to_vec())]);
     }
 
-    /// Property: Each control character should map to a distinct TerminalOutput variant.
+    /// Property: Each control character should map to a distinct `TerminalOutput` variant.
     #[test]
     fn known_control_chars_emit_expected_output(b in proptest::sample::select(vec![b'\r', b'\n', 0x07u8, 0x08u8])) {
         let mut parser = FreminalAnsiParser::new();

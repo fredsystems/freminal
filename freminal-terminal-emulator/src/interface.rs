@@ -317,7 +317,7 @@ impl DeferredChangeFlags {
     const fn resolve_for_frame(&mut self, skip_draw: bool, scroll_changed: bool) -> bool {
         let scroll = scroll_changed || self.scroll;
 
-        self.scroll = if skip_draw { scroll } else { false };
+        self.scroll = skip_draw && scroll;
 
         scroll
     }
@@ -1717,6 +1717,8 @@ impl TerminalEmulator {
         // previous snapshot.
         let clusters = self.internal.handler.buffer().clusters().view();
 
+        let word_characters = Arc::clone(self.internal.handler.buffer().word_characters());
+
         let (reflow_latest, reflow_log) = self.internal.handler.reflow_snapshot();
 
         TerminalSnapshot {
@@ -1724,11 +1726,14 @@ impl TerminalEmulator {
             visible_widths,
             visible_tags,
             clusters,
+            word_characters,
             scroll_offset,
             max_scroll_offset,
             window_extra_rows: extra_rows,
             height: term_height,
             cursor_pos,
+            cursor_wrap: self.internal.handler.buffer().wrap_state(),
+            prompt_click: self.internal.handler.prompt_click(),
             show_cursor,
             cursor_visual_style,
             active_screen,
@@ -2337,6 +2342,33 @@ mod tests {
             emu.internal.window_commands
         );
         assert_eq!(emu.internal.handler.take_window_commands(), vec![]);
+    }
+
+    // ── word characters ────────────────────────────────────────────────────────
+
+    #[test]
+    fn a_snapshot_carries_the_buffers_word_character_rule() {
+        use freminal_common::buffer_states::word_characters::{WordCharacterSet, WordCharacters};
+
+        let mut emu = make_headless();
+        let first = emu.build_snapshot();
+        assert_eq!(*first.word_characters, WordCharacters::default());
+
+        let rule = Arc::new(WordCharacters::new(
+            WordCharacterSet::new(":,"),
+            WordCharacterSet::empty(),
+        ));
+        emu.internal
+            .handler
+            .buffer_mut()
+            .set_word_characters(Arc::clone(&rule));
+        let next = emu.build_snapshot();
+        assert!(Arc::ptr_eq(&next.word_characters, &rule));
+        let again = emu.build_snapshot();
+        assert!(
+            Arc::ptr_eq(&again.word_characters, &rule),
+            "an unchanged rule is published again, not rebuilt"
+        );
     }
 
     // ── extract_selection_text ─────────────────────────────────────────────────

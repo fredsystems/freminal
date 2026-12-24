@@ -848,6 +848,22 @@ pub enum LogCapture {
     Skipped,
 }
 
+/// FNV-1a (64 bit) offset basis.
+const FNV_OFFSET_BASIS: u64 = 0xcbf2_9ce4_8422_2325;
+
+/// FNV-1a (64 bit) prime.
+const FNV_PRIME: u64 = 0x0000_0100_0000_01b3;
+
+/// The seed for the emulator's paste passwords: FNV-1a over the whole fuzz
+/// input, so the same input always draws the same passwords and a finding
+/// replays byte for byte.
+#[must_use]
+pub fn paste_seed(data: &[u8]) -> u64 {
+    data.iter().fold(FNV_OFFSET_BASIS, |hash, byte| {
+        (hash ^ u64::from(*byte)).wrapping_mul(FNV_PRIME)
+    })
+}
+
 /// Decode a whole fuzz input: the low bit of the first byte chooses whether
 /// the execution captures logs, and the rest is [`decode_ops`]'s input.
 ///
@@ -899,6 +915,13 @@ mod tests {
     use super::super::test_support::noise;
     use super::*;
     use freminal_terminal_emulator::terminal_handler::MAX_KITTY_CLIPBOARD_WRITE_TYPES;
+
+    #[test]
+    fn the_paste_seed_is_fnv_1a_64_of_the_whole_input() {
+        assert_eq!(paste_seed(b""), 0xcbf2_9ce4_8422_2325);
+        assert_eq!(paste_seed(b"a"), 0xaf63_dc4c_8601_ec8c);
+        assert_ne!(paste_seed(b"xy"), paste_seed(b"yx"));
+    }
 
     #[test]
     fn decoding_an_empty_input_gives_no_operations() {

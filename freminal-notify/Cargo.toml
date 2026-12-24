@@ -26,6 +26,10 @@ conv2.workspace = true
 freminal-common = { path = "../freminal-common", features = ["test-utils"] }
 swash.workspace = true
 tempfile.workspace = true
+# Captures the crate's own log lines in memory (a `fmt` layer over a shared
+# buffer, under a thread-scoped subscriber), so tests can assert what a failed
+# notification call logs.
+tracing-subscriber.workspace = true
 
 # Linux/BSD notification service: it carries every
 # Linux/BSD notification, OSC 99 and legacy alike.

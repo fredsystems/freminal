@@ -1,4 +1,4 @@
-# freminal-shell-integration v7
+# freminal-shell-integration v8
 #
 # Freminal fish integration — installed under `vendor_conf.d/` and loaded
 # automatically by fish when Freminal prepends our resources directory to
@@ -39,9 +39,140 @@ if __freminal_should_init
     # The identity every marker carries.
     set -g __freminal_aid "freminal-$fish_pid"
 
+    # How click-to-move is asked for, by fish version.  The version is the first
+    # argument (the running fish's `$version` by default); one that does not
+    # start with `<major>.<minor>` is treated as unknown.  Only fish builtins, so
+    # it works on fish 3 too.  Prints one of:
+    #   native       fish 4.1 and later place the cursor on a click themselves
+    #   commandline  fish 3.1 to 4.0.x: the script's cluster-aware `commandline -C`
+    #                functions below
+    #   none         anything older (fish before 3.1 installs its default key
+    #                bindings after `vendor_conf.d` and erases ours), or a
+    #                version that cannot be read
+    function __freminal_move_variant
+        set -l ver $version
+        if set -q argv[1]
+            set ver $argv[1]
+        end
+        set -l parts (string match -r '^(\d+)\.(\d+)' -- $ver)
+        if test (count $parts) -ne 3
+            echo none
+            return
+        end
+        set -l major $parts[2]
+        set -l minor $parts[3]
+        if test $major -gt 4; or begin
+                test $major -eq 4; and test $minor -ge 1
+            end
+            echo native
+        else if test $major -eq 4; or begin
+                test $major -eq 3; and test $minor -ge 1
+            end
+            echo commandline
+        else
+            echo none
+        end
+    end
+
+    # The option on the prompt-start marker that asks freminal for click-to-move:
+    # `click_events=1` from fish 4.1, which then places the cursor itself on a
+    # click; `cl=line;freminal_move_keys=1` where the private move keys can be
+    # bound (fish 3.1 to 4.0.x), and `cl=line` before that, where freminal sends
+    # the arrow keys.  The version is the first argument, as above.
+    function __freminal_click_option
+        switch (__freminal_move_variant $argv)
+            case native
+                echo click_events=1
+            case commandline
+                echo cl=line\;freminal_move_keys=1
+            case '*'
+                echo cl=line
+        end
+    end
+
+    # The move-only key actions of the `commandline` variant.  Each key moves the
+    # cursor over one glyph (a grapheme cluster, `\X`), the unit freminal counts
+    # when it works out how many keys a click needs: a letter with its combining
+    # accent, or a ZWJ emoji sequence, is one key.  fish's own
+    # `backward-char-passive` and `forward-char-passive` (4.0 only) move by code
+    # point, which is why they are not used.  The position is clamped to the
+    # buffer at both ends: an out-of-range position is an error.
+    #
+    # `commandline -b` prints one element per line, so the buffer is collected
+    # with `string collect -N` into one string that keeps its newlines;
+    # `commandline` adds one trailing newline of its own, which is not in the
+    # buffer.  `string sub` prints its result with a newline of its own, and
+    # a command substitution splits that on newlines, so the pieces are joined
+    # again with `\n`.  A match that is a newline reads back as an empty element.
+    function __freminal_cursor_left
+        set -l pos (commandline -C)
+        if test $pos -le 0
+            return
+        end
+        set -l buffer (commandline -b | string collect -N)
+        if test (count $buffer) -eq 0
+            return
+        end
+        set -l before (string join \n -- (string sub -l $pos -- $buffer[1]))
+        set -l clusters (string match -ra '\X' -- $before)
+        set -l step 1
+        if test (count $clusters) -gt 0; and test -n "$clusters[-1]"
+            set step (string length -- $clusters[-1])
+        end
+        if test $step -gt $pos
+            set step $pos
+        end
+        commandline -C (math $pos - $step)
+    end
+
+    function __freminal_cursor_right
+        set -l pos (commandline -C)
+        set -l buffer (commandline -b | string collect -N)
+        if test (count $buffer) -eq 0
+            return
+        end
+        set -l length (math (string length -- $buffer[1]) - 1)
+        if test $pos -ge $length
+            return
+        end
+        set -l after (string join \n -- (string sub -s (math $pos + 1) -l (math $length - $pos) -- $buffer[1]))
+        set -l first (string match -r '^\X' -- $after)
+        set -l step 1
+        if test (count $first) -gt 0; and test -n "$first[1]"
+            set step (string length -- $first[1])
+        end
+        if test (math $pos + $step) -gt $length
+            set step (math $length - $pos)
+        end
+        commandline -C (math $pos + $step)
+    end
+
+    # Binds the private cursor-move keys (CSI 64976 u and CSI 64977 u) to the
+    # move-only functions above for the `commandline` variant (the others bind
+    # nothing), in every key mode.  A click then only moves the cursor, whatever
+    # the user bound to Left and Right.
+    function __freminal_bind_move_keys
+        set -l left
+        set -l right
+        switch $argv[1]
+            case commandline
+                set left __freminal_cursor_left
+                set right __freminal_cursor_right
+            case '*'
+                return 0
+        end
+        for mode in default insert visual replace replace_one
+            bind -M $mode \e\[64976u $left
+            bind -M $mode \e\[64977u $right
+        end
+    end
+
+    set -g __freminal_click_opt (__freminal_click_option)
+    __freminal_bind_move_keys (__freminal_move_variant)
+
     # Print the prompt-start marker.
     function __freminal_mark_prompt_start
-        printf '\033]133;A;aid=%s\007' $__freminal_aid
+        printf '\033]133;A;aid=%s;%s\007' $__freminal_aid $__freminal_click_opt
     end
 
     # ── fish_prompt event (A and B markers) ──────────────────────────────────

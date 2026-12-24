@@ -16,6 +16,7 @@ use futures_lite::StreamExt;
 use zbus::message::{Message, Type as MessageType};
 use zbus::{MatchRule, MessageStream};
 
+use super::super::error_log::LoggedError;
 use super::{
     BUS_DRIVER_INTERFACE, BUS_DRIVER_NAME, NOTIFICATIONS_INTERFACE, NOTIFICATIONS_PATH,
     NOTIFICATIONS_SERVICE, StartError,
@@ -124,7 +125,10 @@ fn forward_signals(
             let message = match message {
                 Ok(message) => message,
                 Err(e) => {
-                    tracing::warn!("desktop notifications: notification signal stream failed: {e}");
+                    tracing::warn!(
+                        "desktop notifications: notification signal stream failed: {}",
+                        LoggedError::dbus(&e)
+                    );
                     return;
                 }
             };
@@ -190,6 +194,9 @@ pub(super) fn parse_owner_changed(message: &Message) -> Option<PumpSignal> {
 #[cfg(test)]
 mod tests {
     use super::super::BUS_DRIVER_PATH;
+    use super::super::log_capture_tests::{
+        SECRET_ERROR_TEXT, assert_logged_without_secrets, captured_log,
+    };
     use super::super::test_helpers::*;
     use super::super::test_rig::*;
     use super::*;
@@ -303,6 +310,24 @@ mod tests {
             notification_signals_rule()?
                 .to_string()
                 .contains("path='/org/freedesktop/Notifications'")
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_failed_signal_stream_logs_the_error_kind_only() -> TestResult {
+        let rig = rig(&["body"])?;
+        let messages = MessageStream::from(&rig.client);
+        // Bytes that are not a D-Bus message (the first is no byte order mark)
+        // and that carry the secret text, as a misbehaving peer could send.
+        rig.write_raw_to_client(format!("x{SECRET_ERROR_TEXT}").as_bytes())?;
+        let (signals, _received) = crossbeam_channel::unbounded();
+
+        let out = captured_log(|| forward_signals(messages, &signals, parse_signal));
+
+        assert_logged_without_secrets(
+            &out,
+            "desktop notifications: notification signal stream failed: IncorrectEndian",
         );
         Ok(())
     }

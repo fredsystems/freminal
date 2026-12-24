@@ -19,6 +19,10 @@
 //! small, sometimes tens of kilobytes and rarely multi-megabyte, which keeps an
 //! execution cheap yet still reaches the chunk and paced-stream limits.
 //!
+//! The paste passwords the emulator issues come from a seed derived from the
+//! whole input (`paste_seed`), not from the operating system, so an input
+//! replays byte for byte, paste events included.
+//!
 //! The target deliberately does not call the OSC 5522 parser or the writers on
 //! their own (`kitty_clipboard_parse` and `gui_reply` do), and it never
 //! touches the real clipboard: the GUI is a list of pending requests.
@@ -40,12 +44,10 @@
 
 #![no_main]
 
-use freminal_fuzz::kitty_clipboard_session::{Session, decode_input};
+use freminal_fuzz::kitty_clipboard_session::Session;
 use libfuzzer_sys::fuzz_target;
 
 fuzz_target!(|data: &[u8]| {
-    let (logs, ops) = decode_input(data);
-    let mut session = Session::new();
-    session.run(&ops, logs);
+    let session = Session::run_input(data);
     assert_eq!(session.verify(), Ok(()));
 });

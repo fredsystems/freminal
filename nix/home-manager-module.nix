@@ -159,6 +159,7 @@ let
           set_term_program
           sudo_preserve_terminfo
           reset_input_modes_on_command_end
+          click_to_move_cursor
           ;
       };
 
@@ -209,7 +210,12 @@ let
       };
 
       selectionSection = lib.filterAttrs (_: v: v != null) {
-        inherit (s.selection) primary_on_select middle_click_paste;
+        inherit (s.selection)
+          primary_on_select
+          middle_click_paste
+          word_characters
+          word_characters_forward
+          ;
       };
 
       keybindingsSection = s.keybindings;
@@ -1051,6 +1057,19 @@ in
             Null uses the default (true).
           '';
         };
+        click_to_move_cursor = mkOption {
+          type = types.nullOr types.bool;
+          default = null;
+          description = ''
+            When true, clicking in a shell prompt's input line moves the
+            shell's cursor there, for prompts whose shell asks for it through
+            OSC 133 (the cl= option on the prompt marker, or kitty's
+            click_events= which fish 4.1 and later sends). Takes a plain left
+            click with no modifier keys while mouse reporting is off, and
+            applies immediately.
+            Null uses the default (true).
+          '';
+        };
       };
 
       command_blocks = {
@@ -1556,6 +1575,28 @@ in
             Whether a middle-click pastes the X11/Wayland PRIMARY selection
             into the terminal. Has no effect on macOS or Windows.
             Null uses the default (true).
+          '';
+        };
+
+        word_characters = mkOption {
+          type = types.nullOr types.str;
+          default = null;
+          description = ''
+            Characters, besides letters and numbers, that a double-click
+            treats as part of a word. A ":" directly followed by "//" also
+            stays in the word. At most 256 distinct characters are used.
+            Null uses the default ("@-./_~?&=%+#").
+          '';
+        };
+
+        word_characters_forward = mkOption {
+          type = types.nullOr types.str;
+          default = null;
+          description = ''
+            Characters that are part of a word to the right of the clicked
+            character and on the lines below it. When not empty this replaces
+            word_characters there; empty means word_characters applies in both
+            directions. Null uses the default (empty).
           '';
         };
       };
