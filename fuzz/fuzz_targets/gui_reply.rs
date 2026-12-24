@@ -51,7 +51,7 @@ use freminal_common::host_capabilities::{
     ClipboardMimeSupport, HostCapabilities, KittyClipboardSupport, PrimarySelection,
 };
 use freminal_common::pty_write::PtyWrite;
-use freminal_fuzz::check_reply_text;
+use freminal_fuzz::{check_osc_reply_terminator, check_reply_text};
 use freminal_terminal_emulator::interface::TerminalEmulator;
 use freminal_terminal_emulator::io::{
     GuiReply, KittyClipboardReadOutcome, KittyClipboardStatus, KittyMimeListing,
@@ -178,6 +178,21 @@ fn build_reply(variant: u8, x: usize, y: usize, pieces: &[&[u8]]) -> GuiReply {
     }
 }
 
+/// The terminator `reply`'s OSC sequence must end with: the one an OSC 52
+/// answer carries from its query, and ST for the reports that answer no query.
+/// `None` for the replies that are not a single OSC sequence.
+const fn expected_terminator(reply: &GuiReply) -> Option<OscTerminator> {
+    match reply {
+        GuiReply::Clipboard { terminator, .. } => Some(*terminator),
+        GuiReply::IconLabel(_)
+        | GuiReply::WindowTitle(_)
+        | GuiReply::Osc99Activation { .. }
+        | GuiReply::Osc99Closed { .. }
+        | GuiReply::Osc99Alive { .. } => Some(OscTerminator::St),
+        _ => None,
+    }
+}
+
 /// The base64 of `text/plain`, the one type the armed read asks for.
 const READ_OF_TEXT: &[u8] = b"\x1b]5522;type=read:id=fuzz;dGV4dC9wbGFpbg==\x1b\\";
 
@@ -239,6 +254,13 @@ fuzz_target!(|data: &[u8]| {
                     Ok(()),
                     "{mode:?} reply to {reply:?} violates the reply rules: {bytes:?}"
                 );
+                if let Some(expected) = expected_terminator(&reply) {
+                    assert_eq!(
+                        check_osc_reply_terminator(&bytes, expected),
+                        Ok(()),
+                        "{mode:?} reply to {reply:?} must end with {expected:?}: {bytes:?}"
+                    );
+                }
             }
         }
     }

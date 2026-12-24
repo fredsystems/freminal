@@ -18,6 +18,8 @@ pub mod string_caps;
 #[cfg(test)]
 mod string_caps_osc52;
 
+use freminal_common::buffer_states::osc_terminator::OscTerminator;
+
 /// Reading the seed and regression directories in tests: an unreadable
 /// directory, entry or file fails the test with its path, rather than
 /// becoming an empty input that counts as seen.
@@ -105,6 +107,12 @@ pub enum ReplyViolation {
         /// byte, or the reply's length when the final byte is missing.
         offset: usize,
     },
+    /// An OSC reply ends with a different terminator than its query's: BEL
+    /// where the query ended with ST, ST where it ended with BEL, or BEL for a
+    /// report that is not a reply to a query. Only
+    /// [`check_osc_reply_terminator`] and [`check_unrequested_bel`] look for
+    /// this.
+    WrongTerminator,
 }
 
 /// What a reply's introducer opens.
@@ -162,6 +170,55 @@ fn reply_body(reply: &[u8]) -> Result<(usize, &[u8]), ReplyViolation> {
         return Err(ReplyViolation::Unterminated);
     };
     Ok((start, body))
+}
+
+/// Check that the OSC reply `reply` ends with `expected`: BEL for
+/// [`OscTerminator::Bel`], and either string terminator (`ESC \` or the C1
+/// byte `0x9C`, never BEL) for [`OscTerminator::St`].
+///
+/// This is the query-aware half of the terminator rule: [`check_reply_bytes`]
+/// accepts either terminator on any OSC reply because it cannot know the
+/// query. Use this where the expected terminator is known: a reply the
+/// emulator was handed a terminator for, or a report that always ends with ST.
+///
+/// # Errors
+/// [`ReplyViolation::Unframed`] when `reply` is not an OSC sequence, the
+/// framing violation [`check_reply_bytes`] finds, or
+/// [`ReplyViolation::WrongTerminator`].
+pub fn check_osc_reply_terminator(
+    reply: &[u8],
+    expected: OscTerminator,
+) -> Result<(), ReplyViolation> {
+    if !(reply.starts_with(b"\x1b]") || reply.starts_with(&[0x9d])) {
+        return Err(ReplyViolation::Unframed);
+    }
+    check_reply_bytes(reply)?;
+    let ends_with_bel = reply.last() == Some(&0x07);
+    match (expected, ends_with_bel) {
+        (OscTerminator::Bel, true) | (OscTerminator::St, false) => Ok(()),
+        (OscTerminator::Bel, false) | (OscTerminator::St, true) => {
+            Err(ReplyViolation::WrongTerminator)
+        }
+    }
+}
+
+/// Check that an OSC reply written while the emulator handled `fed` does not
+/// end with BEL unless `fed` holds a BEL.
+///
+/// A reply to a query is written as its terminator is parsed, so a reply that
+/// ends with BEL needs a BEL byte in the same read. This is deliberately not a
+/// count: one query (such as `OSC 4` with several indices) writes several
+/// replies. Replies that are not OSC are not looked at.
+///
+/// # Errors
+/// [`ReplyViolation::WrongTerminator`] when the reply ends with BEL and `fed`
+/// holds none.
+pub fn check_unrequested_bel(fed: &[u8], reply: &[u8]) -> Result<(), ReplyViolation> {
+    let is_osc = reply.starts_with(b"\x1b]") || reply.starts_with(&[0x9d]);
+    if is_osc && reply.last() == Some(&0x07) && !fed.contains(&0x07) {
+        return Err(ReplyViolation::WrongTerminator);
+    }
+    Ok(())
 }
 
 /// Check the bytes of one reply the emulator wrote back to the application.
@@ -332,6 +389,71 @@ mod tests {
             assert_eq!(check_reply_bytes(reply), Ok(()), "{reply:?}");
         }
         assert_eq!(check_reply_bytes(b"\x9dl\xe2\x81\x9c\x9c"), Ok(()));
+    }
+
+    #[test]
+    fn a_reply_must_end_with_the_terminator_it_is_expected_to() {
+        use super::check_osc_reply_terminator;
+        use freminal_common::buffer_states::osc_terminator::OscTerminator::{Bel, St};
+
+        for ok in [
+            (&b"\x1b]11;rgb:00/00/00\x07"[..], Bel),
+            (b"\x9d11;rgb:00/00/00\x07", Bel),
+            (b"\x1b]11;rgb:00/00/00\x1b\\", St),
+            (b"\x9d11;rgb:00/00/00\x9c", St),
+        ] {
+            assert_eq!(check_osc_reply_terminator(ok.0, ok.1), Ok(()), "{ok:?}");
+        }
+        // A BEL reply where ST was expected, as for a title report.
+        assert_eq!(
+            check_osc_reply_terminator(b"\x1b]lhello\x07", St),
+            Err(ReplyViolation::WrongTerminator)
+        );
+        assert_eq!(
+            check_osc_reply_terminator(b"\x9dlhello\x07", St),
+            Err(ReplyViolation::WrongTerminator)
+        );
+        // An ST reply where BEL was expected.
+        assert_eq!(
+            check_osc_reply_terminator(b"\x1b]52;c;\x1b\\", Bel),
+            Err(ReplyViolation::WrongTerminator)
+        );
+        assert_eq!(
+            check_osc_reply_terminator(b"\x9d52;c;\x9c", Bel),
+            Err(ReplyViolation::WrongTerminator)
+        );
+        // Not an OSC reply, and a framing violation, are reported as such.
+        assert_eq!(
+            check_osc_reply_terminator(b"\x1b[0n", St),
+            Err(ReplyViolation::Unframed)
+        );
+        assert_eq!(
+            check_osc_reply_terminator(b"\x1b]11;x", St),
+            Err(ReplyViolation::Unterminated)
+        );
+    }
+
+    #[test]
+    fn a_bel_osc_reply_needs_a_bel_in_what_was_fed() {
+        use super::check_unrequested_bel;
+
+        let bel_reply = b"\x1b]11;rgb:00/00/00\x07";
+        let st_reply = b"\x1b]11;rgb:00/00/00\x1b\\";
+        // No BEL was fed, so a BEL-terminated OSC reply is invented.
+        assert_eq!(
+            check_unrequested_bel(b"\x1b]11;?\x1b\\", bel_reply),
+            Err(ReplyViolation::WrongTerminator)
+        );
+        assert_eq!(
+            check_unrequested_bel(b"\x1b]11;?\x1b\\", b"\x9d11;rgb:00/00/00\x07"),
+            Err(ReplyViolation::WrongTerminator)
+        );
+        // A BEL in the read allows it, and several replies are not counted.
+        assert_eq!(check_unrequested_bel(b"\x1b]11;?\x07", bel_reply), Ok(()));
+        assert_eq!(check_unrequested_bel(b"\x1b]11;?\x07", bel_reply), Ok(()));
+        // ST replies and non-OSC replies are not looked at.
+        assert_eq!(check_unrequested_bel(b"\x1b]11;?\x1b\\", st_reply), Ok(()));
+        assert_eq!(check_unrequested_bel(b"", b"\x1b[0n"), Ok(()));
     }
 
     #[test]

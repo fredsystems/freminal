@@ -481,12 +481,12 @@ test_mode_type!(
     "Query Backarrow Key Mode (DECBKM)"
 );
 
-// AlternateScroll (?1007): default=Disabled, Set=Enabled, Reset=Disabled
+// AlternateScroll (?1007): default=Enabled, Set=Enabled, Reset=Disabled
 test_mode_type!(
     alternate_scroll_tests,
     AlternateScroll,
     1007,
-    AlternateScroll::Disabled,
+    AlternateScroll::Enabled,
     AlternateScroll::Enabled,
     AlternateScroll::Disabled,
     AlternateScroll::Query,

@@ -4,8 +4,21 @@ name = "Alternate Scroll Mode"
 syntax = "CSI ? 1007 h"
 status = "done"
 summary = "Translates the mouse wheel to cursor keys while on the alternate screen."
+description = '''
+Set by default. While set, and on the alternate screen with mouse tracking
+off, a wheel tick is sent as an Up or Down cursor key. `CSI ? 1007 l` turns
+that off: the wheel then does nothing on the alternate screen, which has no
+scrollback. The primary screen and mouse tracking are not affected.
+
+DECRQM reports the mode as set (`?1007;1$y`) until a program resets it
+(`?1007;2$y`). RIS restores it to set; DECSTR and the OSC 133 D input reset
+leave it as it is.
+'''
 internal_notes = """
-Mouse wheel translated to scroll keys in the alternate screen.
+Default `AlternateScroll::Enabled` (`modes.alternate_scroll`, copied into
+`TerminalSnapshot.alternate_scroll`). The GUI gate is in
+`handle_scroll_fallback` (`freminal/src/gui/terminal/input.rs`); the mouse
+tracking path does not read the mode. `apply_state_reset` restores the default.
 """
 
 [[reference]]

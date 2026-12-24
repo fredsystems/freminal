@@ -14049,28 +14049,47 @@ its entries updated and `cargo xtask vt render` run, before the next starts.
   `SOS/PM`; three seeds each for `ansi_parser` and `terminal_state`.
 - **254.2 — CAN and SUB cancel a CSI.** In the CSI state CAN and SUB end the sequence with
   nothing dispatched. The concept page and `c0-can` / `c0-sub` are updated; a seed for CAN and
-  SUB inside a CSI.
+  SUB inside a CSI. **Done** (`8267ac22`): the CSI, bare-ESC and ESC-intermediate states cancel
+  silently; tests in `ansi.rs` and `tests/csi_cancel.rs` (cursor, DECRQM of `?25`, a BS that still
+  executes); `c0-sub` records the deliberate difference from xterm (254.C2).
 - **254.3 — Clamped cursor counts.** CUU, CUD, CUF, CNL, CPL and the siblings with the same
   overflow (CUB, CUP/HVP, CHA/HPA, VPA) saturate a parameter at 65535 (xterm's `MAX_I_PARAM`)
-  instead of dropping the sequence.
+  instead of dropping the sequence. **Done** (`331da63b`): `parse_saturating_param` in
+  `csi_commands/util.rs` (a `u16` fold); REP included; HPR and VPR are not routed; `dsr.rs` keeps
+  its own two-field parser; end-to-end tests in `tests/csi_oversized_counts.rs`.
 - **254.4 — DECSTBM defaults.** A missing, zero or too-large bottom is the last line, a zero top
   is line 1, and R254.9. Buffer-level tests for `CSI 5 r`, `CSI 5;0 r`, `CSI 5;999 r` and an
-  inverted region.
+  inverted region. **Done** (`a10e6af6`): `Buffer::set_scroll_region` applies the defaults and
+  ignores an inverted region; buffer tests in `decstbm_default_tests`, end-to-end tests in
+  `tests/decstbm_defaults.rs`; no vttest golden output changed.
 - **254.5 — DA1 and DA2.** DA1 answers `?65;1;4;17;18;22c` (R254.3); DA2 answers only
-  `CSI > c` and `CSI > 0 c`, per xterm's `CASE_DA2`.
+  `CSI > c` and `CSI > 0 c`, per xterm's `CASE_DA2`. **Done** (`52cd1883`, with 254.6): attribute
+  18 stays, as xterm's "windowing capability" (XTWINOPS); the `csi-da1` entry lists each one.
 - **254.6 — DECSCUSR and ignored-mode logging.** DECSCUSR Ps above 6 changes nothing; DECSCLM
-  set/reset and the ANSI conformance levels log at debug, as deliberately ignored.
+  set/reset and the ANSI conformance levels log at debug, as deliberately ignored. **Done**
+  (`52cd1883`): `CursorVisualStyle::from_decscusr` returns `None` above 6 (the infallible
+  `From<usize>` is gone); a `log_capture` test asserts no warning.
 - **254.7 — OSC 777 ignores unknown extensions.** A payload without the `notify;` prefix is
-  dropped with a debug log carrying its length only. Changelog fragment.
+  dropped with a debug log carrying its length only. Changelog fragment. **Done** (`03fe8254`,
+  with 254.12): `Osc777Command`; `osc-777` is now `done`.
 - **254.8 — OSC replies echo the query's terminator (R254.2).** The OSC parser records the
   terminator; every synchronous OSC reply (4, 10–19, 21, 22, 52 denied, 99 `p=?`, 7501) and the
   asynchronous OSC 52 read reply end with it. R254.8 lists what keeps ST. Changelog fragment.
-- **254.9 — `?1007` honoured (R254.5).** Changelog fragment.
+  **Done** (`eb2a2e94`): `OscTerminator` in `freminal-common`, carried on the reply-capable
+  `AnsiOscType` variants, `WindowManipulation::QueryClipboard` and `GuiReply::Clipboard`
+  (whose `selection` became `Box<str>` to keep `InputEvent` within its 56-byte cap); tests in
+  `tests/osc_reply_terminator.rs` and `tests/osc52_query_policy.rs`. Fuzz oracle: 254.C3.
+- **254.9 — `?1007` honoured (R254.5).** Changelog fragment. **Done** (with 254.C3):
+  `AlternateScroll` defaults to `Enabled` (RIS restores it); `handle_scroll_fallback` sends
+  nothing on the alternate screen when it is reset; DECSTR and the input-reporting reset never
+  touched the mode and still do not.
 - **254.10 — SGR 8/28 conceal and reveal (R254.4, R254.6, R254.7).** Attribute bit, SGR, DECRQSS,
   DECCARA, renderer, terminfo `invis` and the `sgr` capability, XTGETTCAP. Changelog fragment.
 - **254.12 — Explicit ignore arms (from 255.C2).** DECLL (`CSI Ps q`), DECSMBV (`CSI Ps SP u`) and
   `?1015` (urxvt mouse encoding, which warn-logs today) get debug-level "intentionally ignored"
-  arms, and their entries become `stub` / `not-planned`.
+  arms, and their entries become `stub` / `not-planned`. **Done** (`03fe8254`): DECLL and DECSMBV
+  emit `Skipped`; `?1015` is `Mode::UrxvtMouse`, and DECRQM answers 4 (permanently reset), as for
+  DECSCLM; new entry `dec-mode-1015`.
 - **254.13 — CUU and CUD stop at the scroll margins.** xterm's `CursorUp` / `CursorDown`
   (`cursor.c`) stop at the top or bottom margin when the cursor is inside the region and at the
   screen edge otherwise; VT510 CUU/CUD say the same. freminal's `move_cursor_relative` clamps
@@ -14100,6 +14119,27 @@ its entries updated and `cargo xtask vt render` run, before the next starts.
   U+2426 (VT220 and later) for SUB, as the VT220 manual describes; freminal draws nothing.
   **Ruled (maintainer, 2026-12-24):** SUB draws nothing and still cancels; the `c0-sub` entry
   records this as a deliberate difference from xterm. Done in 254.2.
+- **254.C3 — The fuzz reply oracle does not tie a reply's terminator to its query's.**
+  Surface: orchestrator review of 254.8 (`eb2a2e94`). `reply_body` in `fuzz/src/lib.rs` is a
+  stateless framing check: before 254.8 it already accepted a 7-bit OSC reply ending in BEL
+  whatever the query, and 254.8 widened that to 8-bit. It cannot see the query. Impact: a
+  regression that answered an ST query with BEL, or put BEL on a kept-ST report, would pass the
+  `terminal_state` and `gui_reply` oracles (the `kitty_clipboard_session` packet check already
+  requires ST on OSC 5522). Fix: `gui_reply` asserts that a `Clipboard` reply ends with the
+  reply's own terminator and that title, icon and OSC 99 reports end with ST; `terminal_state`
+  asserts that no OSC reply written while handling a chunk with no BEL byte ends in BEL (a
+  query's replies are written when its terminator is parsed, so a BEL reply needs a BEL in the
+  same chunk; one OSC 4 query can produce several replies, so a count would be wrong; window
+  commands, and so the
+  asynchronous OSC 52 reply, are dropped in that target). The exact query-to-reply pairing stays
+  covered by `tests/osc_reply_terminator.rs`. Verification: oracle unit tests that fail on a
+  hand-made violation, and a deliberate breakage (every OSC reply written with BEL, then with
+  the terminators swapped) that `fuzz-replay` catches. Scheduled: folded into the 254.9 commit.
+  **Done:** `check_osc_reply_terminator` and `check_unrequested_bel` in `fuzz/src/lib.rs`, a
+  packet test in `kitty_clipboard_session`; both breakages failed `fuzz-replay` (`gui_reply` on
+  `icon_label_hostile` and `clipboard_denied_empty_payload`, `terminal_state` on
+  `color_queries_and_palette`) and the revert passes. A BEL query answered with ST is caught by
+  `gui_reply` and the integration tests, not by `terminal_state`.
 
 ---
 

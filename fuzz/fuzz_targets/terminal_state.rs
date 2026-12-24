@@ -155,7 +155,8 @@ use freminal_fuzz::color_control::{
 };
 use freminal_fuzz::command_blocks::check_command_blocks;
 use freminal_fuzz::{
-    check_reply_bytes, grid_size, legacy_grid_size, snapshot_spacing, split_chunks,
+    check_reply_bytes, check_unrequested_bel, grid_size, legacy_grid_size, snapshot_spacing,
+    split_chunks,
 };
 use freminal_terminal_emulator::interface::TerminalEmulator;
 use freminal_terminal_emulator::io::ScrollTarget;
@@ -226,9 +227,19 @@ const HOST_CAPABILITIES: HostCapabilities = HostCapabilities {
 };
 
 /// Assert the reply invariant on every reply written since the last call.
-fn check_replies(writes: impl Iterator<Item = PtyWrite>) {
+///
+/// `fed` is what was handed to the emulator since then. A reply to an OSC query
+/// ends with the query's terminator, so an OSC reply that ends with BEL needs a
+/// BEL in `fed`. Window commands are dropped after every chunk, so the OSC 52
+/// answer the GUI would send later never occurs here.
+fn check_replies(fed: &[u8], writes: impl Iterator<Item = PtyWrite>) {
     for write in writes {
         if let PtyWrite::Write(reply) = write {
+            assert_eq!(
+                check_unrequested_bel(fed, &reply),
+                Ok(()),
+                "OSC reply ends with BEL though no BEL was fed: {reply:?}"
+            );
             assert_eq!(
                 check_reply_bytes(&reply),
                 Ok(()),
@@ -302,7 +313,7 @@ fn run_legacy(seed: u8, cols_byte: u8, rows_byte: u8, stream: &[u8]) {
     for (index, chunk) in chunks.into_iter().enumerate() {
         emulator.handle_incoming_data(chunk);
         emulator.internal.window_commands.clear();
-        check_replies(write_rx.try_iter());
+        check_replies(chunk, write_rx.try_iter());
         if index % 4 == 3 || index == last {
             snapshot_and_check(&mut emulator);
         }
@@ -381,7 +392,7 @@ fuzz_target!(|data: &[u8]| {
         }
 
         emulator.internal.window_commands.clear();
-        check_replies(write_rx.try_iter());
+        check_replies(chunk, write_rx.try_iter());
 
         if index % IDLE_TICK_EVERY == IDLE_TICK_EVERY - 1 {
             // Compact first, compress second, as the PTY thread's idle tick does.
