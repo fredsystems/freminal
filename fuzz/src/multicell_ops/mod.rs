@@ -128,7 +128,9 @@
 //!   lower-row cell of it is left in any retained row. Cell edits and line size
 //!   changes still leave a stub on the screen's rows only and are not held to
 //!   this. A block that cannot be told from another (same size, text and left
-//!   column), or that has a packed row, is not followed.
+//!   column), or that has a packed row, is not followed. Text is not a line
+//!   move here, so the scroll an autowrap makes is covered by the buffer's
+//!   unit tests, not by this oracle.
 //! - The cluster table's own accounting (counters against slots, lookup map,
 //!   free list) is asserted by a debug assertion at the end of every sweep.
 //!

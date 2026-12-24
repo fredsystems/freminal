@@ -291,3 +291,59 @@ fn a_view_scrolled_back_over_the_erased_scrollback_rows_reports_dirty() {
 
     assert!(buf.any_visible_dirty(HEIGHT));
 }
+
+#[test]
+fn a_tear_erases_every_compressed_row_of_a_block_with_two_rows_in_the_scrollback() {
+    // Four rows: two in the scrollback and two on the screen.
+    let (mut buf, top) = straddling(scaled(4), &block(b'b', 1), 2);
+    let _ = buf.compact_idle_scrollback(usize::MAX);
+    let _ = buf.compress_idle_scrollback(usize::MAX);
+    assert!(
+        buf.rows[top].is_evicted() && buf.rows[top + 1].is_evicted(),
+        "setup: both scrollback rows of the block are compressed"
+    );
+
+    buf.scroll_region_down_n(1);
+
+    assert!(
+        !buf.rows[top].is_evicted() && !buf.rows[top + 1].is_evicted(),
+        "the packed rows were decompressed to be erased"
+    );
+    assert_eq!(block_rows(&buf), Vec::<usize>::new());
+}
+
+#[test]
+fn lf_at_the_bottom_of_a_region_below_the_first_row_erases_a_block_reaching_from_the_scrollback() {
+    // Three rows: one in the scrollback, the first screen row above the
+    // region, and the region's top row.
+    let (mut buf, _) = straddling(scaled(3), &block(b'b', 1), 1);
+    buf.set_scroll_region(2, 4);
+    buf.set_cursor_pos(Some(0), Some(3));
+
+    buf.handle_lf();
+
+    assert_eq!(block_rows(&buf), Vec::<usize>::new());
+}
+
+#[test]
+fn an_autowrap_scroll_at_a_region_bottom_erases_a_block_reaching_from_the_scrollback() {
+    let (mut buf, _) = straddling(scaled(3), &block(b'b', 1), 1);
+    buf.set_scroll_region(2, 4);
+    // The first character fills the last column of the region's bottom row
+    // and the second wraps, which scrolls the region.
+    buf.set_cursor_pos(Some(WIDTH - 1), Some(3));
+
+    buf.insert_text(&[TChar::Ascii(b'x'), TChar::Ascii(b'y')]);
+
+    assert_eq!(block_rows(&buf), Vec::<usize>::new());
+}
+
+#[test]
+fn sd_in_a_region_ending_above_the_last_row_erases_a_block_straddling_the_window_top() {
+    let (mut buf, _) = straddling_pair();
+    buf.set_scroll_region(1, 3);
+
+    buf.scroll_region_down_n(1);
+
+    assert_eq!(block_rows(&buf), Vec::<usize>::new());
+}

@@ -19,7 +19,9 @@
 //! is left in any retained row. Cell edits (insert, delete and erase of
 //! characters, EL, ED, insert mode) and line size changes edit only the screen
 //! and leave such a stub by design, so they are not line moves and are not
-//! checked here.
+//! checked here. Text is not a line move either (`moves_rows` leaves it out),
+//! so the scroll an autowrap makes is covered by the buffer's unit tests, not
+//! by this oracle.
 //!
 //! A block is followed by what it is (size, sizing, text, left column), as
 //! the structure oracle follows a remnant, because rows have no identity the
@@ -35,7 +37,10 @@
 //! them holds the block, the move erased the block there and left the packed
 //! top row behind.
 
-use std::collections::HashMap;
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+};
 
 use freminal_buffer::{
     buffer::{Buffer, MappedCell, ReflowRemap},
@@ -53,6 +58,14 @@ struct FollowedBlock {
     geometry: MulticellGeometry,
     /// What the block is.
     signature: BlockSignature,
+    /// The numbers of the rows the capture could not read because they were
+    /// packed. The block was judged unique among the rows it could read, so
+    /// a block with its signature may hide in these, and a later move that
+    /// decompresses them must not have it mistaken for a stub of this one.
+    /// It is the set of the capture that judged this block: a block carried
+    /// across compaction keeps its own, since rows packed after it was judged
+    /// were read then.
+    unread: Arc<HashSet<RowNumber>>,
 }
 
 impl FollowedBlock {
@@ -166,6 +179,13 @@ impl StraddlingBlocks {
         let rows = buffer.rows();
         let screen_start = rows.len().saturating_sub(buffer.terminal_height());
         let pieces = pieces_by_signature(rows);
+        let unread: Arc<HashSet<RowNumber>> = Arc::new(
+            rows.iter()
+                .enumerate()
+                .filter(|(_, row)| row.is_evicted())
+                .map(|(index, _)| buffer.row_number_at(index))
+                .collect(),
+        );
         let mut followed = Vec::new();
         for (index, row) in rows.iter().enumerate().take(screen_start) {
             if row.is_evicted() {
@@ -189,6 +209,7 @@ impl StraddlingBlocks {
                         origin: buffer.row_number_at(index),
                         geometry,
                         signature,
+                        unread: Arc::clone(&unread),
                     });
                 }
             }
@@ -266,23 +287,41 @@ impl StraddlingBlocks {
                     LowerRows::Required,
                 )
                 .map_err(|_| OracleFailure::TrackedBlockNotWhole { old_origin_number })?;
-            } else if Self::remnant_left(rows, block.signature) {
+            } else if Self::remnant_left(buffer, block, remap) {
                 return Err(OracleFailure::TornBlockRemnant { old_origin_number });
             }
         }
         Ok(())
     }
 
-    /// Whether any retained row still holds a lower-row cell of the block
-    /// `signature`.
-    fn remnant_left(rows: &[Row], signature: BlockSignature) -> bool {
-        rows.iter().filter(|row| !row.is_evicted()).any(|row| {
-            let cells = row.cells();
-            cells.iter().enumerate().any(|(col, cell)| {
-                cell.multicell().is_some_and(|geometry| geometry.dy() > 0)
-                    && BlockSignature::of_cell(cells, col) == Some(signature)
+    /// Whether any retained row still holds a lower-row cell of `block`,
+    /// leaving out the rows that were packed when the block was judged unique
+    /// (their numbers followed through `remap`).
+    fn remnant_left(buffer: &Buffer, block: &FollowedBlock, remap: Option<&ReflowRemap>) -> bool {
+        let unread: HashSet<RowNumber> = block
+            .unread
+            .iter()
+            .filter_map(|number| {
+                remap.map_or(Some(*number), |remap| match remap.follow_cell(*number, 0) {
+                    MappedCell::At(number, _) => Some(number),
+                    MappedCell::Gone => None,
+                })
             })
-        })
+            .collect();
+        buffer
+            .rows()
+            .iter()
+            .enumerate()
+            .filter(|(index, row)| {
+                !row.is_evicted() && !unread.contains(&buffer.row_number_at(*index))
+            })
+            .any(|(_, row)| {
+                let cells = row.cells();
+                cells.iter().enumerate().any(|(col, cell)| {
+                    cell.multicell().is_some_and(|geometry| geometry.dy() > 0)
+                        && BlockSignature::of_cell(cells, col) == Some(block.signature)
+                })
+            })
     }
 }
 
@@ -369,6 +408,7 @@ mod tests {
                 origin: buffer.row_number_at(origin),
                 geometry,
                 signature,
+                unread: Arc::default(),
             }],
         }
     }
@@ -489,5 +529,42 @@ mod tests {
         }
         let blocks = StraddlingBlocks::capture(session.buffer());
         assert_eq!(blocks.followed(), 0);
+    }
+
+    #[test]
+    fn an_older_identical_block_decompressed_after_the_move_is_not_a_stub_of_the_followed_one() {
+        let mut session = Session::new(Header {
+            columns: 10,
+            rows: 4,
+            scrollback_limit: 24,
+            snapshot_spacing: 1,
+        });
+        // B, an old block, scrolls wholly into the scrollback and is packed.
+        session.apply(&Op::CursorPosition { x: 0, y: 3 });
+        session.apply(&block(4));
+        for _ in 0..8 {
+            session.apply(&Op::LineFeed);
+        }
+        session.apply(&Op::CompactIdle(300));
+        session.apply(&Op::CompressIdle(300));
+        assert!(session.buffer().rows().iter().any(Row::is_evicted));
+        // A, identical, on the screen, with its top row pushed into history.
+        session.apply(&Op::CarriageReturn);
+        session.apply(&Op::CursorPosition { x: 0, y: 0 });
+        session.apply(&block(4));
+        session.apply(&Op::CursorPosition { x: 0, y: 3 });
+        session.apply(&Op::LineFeed);
+        let followed = StraddlingBlocks::capture(session.buffer());
+        assert_eq!(followed.followed(), 1, "setup: A is followed, B is hidden");
+        // A scroll down erases A whole. A move that also reads or erases rows
+        // of B's packed chunk decompresses them; reading the scrollback does
+        // the same to B's rows.
+        session.apply(&Op::ScrollDown(1));
+        let _ = session.buffer_mut().scrollback_as_tchars_tags_widths(0);
+        assert!(
+            !session.buffer().rows().iter().any(Row::is_evicted),
+            "setup: B's rows were decompressed"
+        );
+        assert_eq!(followed.check(None, session.buffer()), Ok(()));
     }
 }

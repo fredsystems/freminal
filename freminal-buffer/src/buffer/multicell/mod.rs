@@ -858,7 +858,9 @@ impl Buffer {
     /// Erase the block `hit` met on every row it covers, rows in the
     /// scrollback included (decompressed first), because a line move is about
     /// to tear it. A row above the first one the buffer holds (the block's top
-    /// was evicted) is skipped. History otherwise stays as it was written.
+    /// was evicted) is skipped. Rows of the scrollback the block does not
+    /// cover are untouched. A cell edit uses [`Self::blank_tall_block`]
+    /// instead, which leaves the block's scrollback rows alone.
     fn erase_torn_tall_block(&mut self, hit: TallBlockHit) {
         self.blank_tall_block_from(hit, BlockBlanking::Erase, 0);
     }
@@ -886,7 +888,8 @@ impl Buffer {
     /// above `first_row` are left as they are. A caller about to bring
     /// scrollback rows onto the screen passes the first of them, so a block
     /// reaching into those rows is erased there too instead of leaving a
-    /// stub of itself on the screen.
+    /// stub of itself on the screen. A torn block is erased with first row 0,
+    /// so every row it covers goes.
     fn blank_tall_block_from(
         &mut self,
         hit: TallBlockHit,
@@ -1001,14 +1004,15 @@ impl Buffer {
     /// would tear, before the scroll (SU, SD, LF, IND, RI, a wrap at the
     /// bottom margin). A torn block is erased on every row it covers,
     /// including rows in the scrollback. A scroll up of the whole screen is
-    /// left alone: on the primary screen the top row goes into the
-    /// scrollback, so a block that reaches it is kept whole (its top rows in
-    /// the scrollback, the rest on the screen). A primary-screen region that
-    /// adjoins the scrollback saves its top lines the same way without coming
-    /// through here (they stay where they are, and the rows below the region
-    /// are spliced). Everywhere else the top rows are dropped and a block that
-    /// reaches them is erased whole; the alternate screen has no scrollback at
-    /// all.
+    /// left alone on both screens: on the primary screen the top row goes
+    /// into the scrollback, so a block that reaches it is kept whole (its top
+    /// rows in the scrollback, the rest on the screen); on the alternate
+    /// screen, which has no scrollback, the top rows are dropped and the block
+    /// keeps its lower rows. A primary-screen region that adjoins the
+    /// scrollback saves its top lines the same way without coming through here
+    /// (they stay where they are, and the rows below the region are spliced).
+    /// A scroll of any other region erases a torn block whole, scrollback rows
+    /// included.
     #[inline]
     pub(in crate::buffer) fn erase_blocks_torn_by_scroll(
         &mut self,

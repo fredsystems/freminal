@@ -136,6 +136,13 @@ impl Session {
         &self.buffer
     }
 
+    /// The buffer, for tests that read what the operations made in ways that
+    /// change how it stores rows.
+    #[cfg(test)]
+    pub const fn buffer_mut(&mut self) -> &mut Buffer {
+        &mut self.buffer
+    }
+
     /// How many tall block operations the refused-block rule has compared so
     /// far: those that drew nothing, on a screen the rule applies to.
     #[must_use]
@@ -209,6 +216,9 @@ impl Session {
             }
             if let Some((numbered, holders, straddlers)) = numbered {
                 let remap = self.buffer.take_reflow_remap();
+                // Skipped, as for the row oracle: the restore's pending
+                // translation plus an in-place scroll-down tail cannot be
+                // followed.
                 if !rotates_after_restore {
                     Oracles::check_moved_rows(&numbered, remap.as_ref(), &self.buffer)
                         .map_err(fail)?;

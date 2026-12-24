@@ -2,8 +2,8 @@ kind = "fixed"
 area = "scrollback"
 summary = "A large text-sizing character cut in two by a scroll no longer leaves its top rows behind in the scrollback."
 details = """
-When scrolling down, a reverse index, inserting or deleting lines, or an unscroll that falls back to a
-plain scroll down splits a multi-line character (OSC 66) whose top rows are already in the scrollback,
-the character is now erased on every row, as it is when it is entirely on the screen. Erase and
-character-editing controls still clear only its rows on the screen.
+When a scroll down, a reverse index, an insert or delete of lines, or a scroll inside a scroll region
+splits a multi-line character (OSC 66) whose top rows are already in the scrollback, the character is
+now erased on every row, as it is when it is entirely on the screen. Erase and character-editing
+controls still clear only its rows on the screen.
 """

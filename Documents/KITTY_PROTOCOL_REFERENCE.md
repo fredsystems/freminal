@@ -3724,8 +3724,9 @@ decreasing precedence:
   DL, unscroll's plain scroll down) is erased on every row it covers, its rows in the
   scrollback included, so a block straddling the top of the window leaves no part of itself
   in the history. Unscroll's restore erases the blocks it cuts whole too.
-- A block erased by an edit of cells (ICH, DCH, ECH, EL, ED 0, 1 and 2, IRM insert) or by
-  DECDWL / DECDHL is cleared only on the rows it covers on screen; its scrollback rows are
+- A block erased by an edit of cells (ICH, DCH, ECH, EL, ED 0, 1 and 2, IRM insert, including
+  the columns a block opens in insert mode), by XTRESTORE of the saved screen rows, or by DECDWL /
+  DECDHL is cleared only on the rows it covers on screen; its scrollback rows are
   not edited. The spec says only that these controls erase the character; whether they may
   edit history is an open freminal decision.
 - Cursor movement stays in single cells and may place the cursor on any cell of a block.

@@ -643,6 +643,13 @@ fn the_straddle_seeds_tear_a_block_reaching_into_the_scrollback_with_their_last_
                 compressed_rows(&session) > 0,
                 "{name}: the scrollback is packed"
             );
+            // The block's one scrollback row is the last row above the window.
+            let buffer = session.buffer();
+            let window = buffer.rows().len() - buffer.terminal_height();
+            assert!(
+                buffer.rows()[window - 1].is_evicted(),
+                "{name}: the block's top row is packed before the tear"
+            );
         }
         let followed_before = session.straddling_blocks_followed();
         assert_eq!(

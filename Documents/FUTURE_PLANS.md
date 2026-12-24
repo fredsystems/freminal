@@ -995,8 +995,10 @@ makes Apple's bash a login shell while still loading the script. **Scope:** Smal
 
 Since Task 246, a line move (SD, RI, SU or a line feed in a region, IL, DL, unscroll's
 fallback) that tears a multi-line text-sizing block whose top rows are in the scrollback erases
-the block whole, scrollback rows included. The cell edits (ICH, DCH, ECH, EL, ED 0, 1 and 2)
-and the line-size controls (DECDWL, DECDHL) still erase such a block only on the screen, so its
+the block whole, scrollback rows included. The cell edits (ICH, DCH, ECH, EL, ED 0, 1 and 2,
+IRM insert including the columns a block opens in insert mode), the XTRESTORE of saved screen
+rows (`restore_rows_at_top`) and the line-size controls (DECDWL, DECDHL) still erase such a
+block only on the screen, so its
 scrollback rows stay as a remnant. The kitty spec says these controls erase the character, but
 none of them moves lines, and freminal otherwise never edits history for them (ED 22 keeps it
 as written), so whether they may is a policy decision of its own.
@@ -1025,6 +1027,22 @@ fix it, and commit the reproducer under `fuzz/regressions/multicell_ops/` with t
 regression test in the owning crate. **Trigger:** as soon as a task can be allocated; the input
 is reproducible with `cargo fuzz run multicell_ops <input> -- -runs=1`. **Scope:** Small to
 medium (the unscroll placement remap or `fuzz/src/multicell_ops/row_holders.rs`).
+
+---
+
+### B.73 — Refresh the Search Corpus After In-Place Edits
+
+**Severity: Low** | **Reference: Task 246 (cleanup entry 246.C3)**
+
+The GUI's search corpus is refreshed only when the buffer's extent changes
+(`freminal/src/gui/search.rs`), so while a search is open, a match on text that an in-place edit
+removed (an erase, an overwrite, or erasing a torn text-sizing block's scrollback rows) stays
+highlighted until something else triggers a refresh. Highlights only; nothing is written.
+
+**Approach:** refresh the corpus when rows it covers change content (for example through a
+content generation bumped by row edits), not only on an extent change, and check the cost with
+a large scrollback. **Trigger:** a user report of a stale match, or the next change to the
+search corpus. **Scope:** Small (the refresh trigger, a GUI test).
 
 ---
 

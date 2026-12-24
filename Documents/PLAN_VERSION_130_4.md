@@ -12514,6 +12514,12 @@ tears it, and its oracles excuse every straddling block (`Exemption::StraddlesHi
 - **R246.3 (task lead).** No change to which blocks are torn, to the full-screen line feed
   (which moves a block into the scrollback intact), or to unscroll's splice. Only how much of
   a block that is already being erased gets erased changes.
+- **R246.4 (task lead, from the final review, R3 and R8).** Drawing an OSC 66 block cannot tear
+  a straddling block: the straddler covers every row from the scrollback down to its last screen
+  row, so a new block whose lower rows meet it meets it on its top row too, where
+  `skip_past_block` moves past it (overwrite rule 4). Erased scrollback cells take the erase tag
+  (the current background, BCE), as on-screen erasures and unscroll's splice already do; one
+  erase rule for every row of a block is kept rather than a default tag above the window.
 
 ### Subtasks (Task 246)
 
@@ -12568,13 +12574,26 @@ tears it, and its oracles excuse every straddling block (`Exemption::StraddlesHi
   `cargo xtask test`, clippy, fmt, machete, `typos`, `lint-markdown`, `changelog check`,
   `vt check`, `check-windows`, `fuzz-replay`, `site-data`, all clean.
 - **246.5 — Final review.** An adversarial review of the whole branch; every finding fixed or
-  recorded as a 246.Cn entry.
+  recorded as a 246.Cn entry. **Done** (2026-12-23), no blocking finding. R1 (the oracle took
+  an older identical block decompressed by the move for a stub): fixed, each followed block
+  keeps the rows that were packed when it was judged unique and the remnant scan skips them,
+  with a unit test that fails without the skip. R2, R7 (doc comments): fixed. R3 (more paths
+  leave a stub: XTRESTORE `?3`, IRM's columns for a block; an OSC 66 block drawn over a
+  straddler): the first two added to 246.C1, B.71 and the reference; the third cannot happen
+  (R246.4). R4 (the fragment named the unreleased unscroll and omitted region scrolls): fixed.
+  R5, R6 (two compressed scrollback rows; LF and the wrap scroll in a lower region; SD in a
+  region ending above the last row): five buffer tests, all failing with the first editable row
+  put back to the window start. R8 (erase tag on history rows): kept, R246.4. R9 (stale search
+  matches): 246.C3, B.73. R10 (the compressed seed's top row is asserted packed), R11 (the
+  autowrap scroll is not followed by the oracle, documented), R12 (comment): fixed.
 
 ### Cleanup entries (Task 246)
 
 - **246.C1 — Cell edits and line-size changes leave a straddling block's scrollback rows.**
-  Surface: 246 activation (call-site audit of `blank_tall_block`). Impact: ICH, DCH, ECH, EL,
-  ED 0/1/2 and DECDWL/DECDHL on a row holding a lower row of a block whose top is in the
+  Surface: 246 activation (call-site audit of `blank_tall_block`), widened by the final review
+  (R3). Impact: ICH, DCH, ECH, EL, ED 0/1/2, IRM insert (including `open_columns_for_block`),
+  XTRESTORE of saved screen rows (`restore_rows_at_top` → `erase_blocks_in_screen_rows`) and
+  DECDWL/DECDHL on a row holding a lower row of a block whose top is in the
   scrollback erase the block on the screen only, leaving its scrollback rows as a remnant, as
   line moves did before this task. The spec says these controls erase the character, but none
   of them moves lines, and ED 22 keeps history as written, so whether they edit history is a
@@ -12599,6 +12618,16 @@ tears it, and its oracles excuse every straddling block (`Exemption::StraddlesHi
   `fuzz/regressions/multicell_ops/` with the fix. Verification: `fuzz-replay` with the
   reproducer; a regression test in the owning crate. Status: scheduled to `FUTURE_PLANS.md`
   B.72, for the orchestrator to allocate a task (outside this task's scroll-tear scope).
+- **246.C3 — An open search keeps matches on text edited in place.** Surface: final review
+  (R9). Impact: the GUI search corpus is refreshed only when the buffer extent changes
+  (`freminal/src/gui/search.rs`), so a match on text that an in-place edit removed stays
+  highlighted until the next refresh. Erasing a torn block's scrollback rows is one more such
+  edit; the behaviour predates this task (any on-screen erase or overwrite does the same).
+  Highlights only; nothing is written. Scope of fix: the search corpus refresh trigger in the
+  GUI. Approach: refresh when the buffer reports content changes in rows the corpus covers
+  (for example a content generation bumped by row edits), not only on an extent change.
+  Verification: a GUI test that searches, erases a matched row in place and checks the match
+  is gone after the next frame. Status: scheduled to `FUTURE_PLANS.md` B.73.
 
 ---
 
