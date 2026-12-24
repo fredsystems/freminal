@@ -3512,7 +3512,7 @@ Each is run as `cd /home/fred/GitHub/freminal-180 && nix develop . --command …
 | 180.7  | `TabBarAction` group variants, dispatch, Close Group through the guard          | Done        |
 | 180.8  | Tab context-menu entries and the group editor popup                             | Done        |
 | 180.9  | Three unbound `KeyAction`s                                                      | Done        |
-| 180.10 | Drag: a tab joins and leaves groups across chips                                | Not started |
+| 180.10 | Drag: a tab joins and leaves groups across chips                                | Done        |
 | 180.11 | Drag: a chip carries its whole group                                            | Not started |
 | 180.12 | Grouped overflow dropdown; `tab_bar` bench gains group IDs                      | Not started |
 | 180.13 | Pill geometry and shorter `Modern` bar; `chrome_gallery` (R180.1)               | Not started |
@@ -3850,6 +3850,19 @@ Each is run as `cd /home/fred/GitHub/freminal-180 && nix develop . --command …
     - a drop at the group's boundary keeps the tab's own group or leaves it;
     - a drop next to a collapsed chip never joins.
   - Bench gate (`mid_drag/8`).
+  - **Done (2026-12-24).** `TabDrag::geometry` is `DragGeometry::Tabs` for a window without
+    groups (today's uniform slots, nothing allocated) or `Items` (frozen chips and tabs with
+    chip widths).
+    - The gap passes an entry at the midpoint of the floating tab's centres either side of it.
+      With tabs alone that equals `gap_slot`, and a sweep test checks it.
+    - `drop_index_among` maps the gap to `move_tab`'s final index: before a chip means before
+      its group's first tab, and the end of the run means after a collapsed chip's hidden tabs.
+      `move_tab` decides the group.
+    - `follows` cancels the drag on any change to the frozen entries.
+    - The `TODO(180.10)` guard is removed.
+  - **Gate (callgrind against `0a2edba3`):** `tab_bar/mid_drag/8` +0.23%; the other IDs as
+    after 180.8.
+  - **Verification on a quiet tree,** together with `bed1e891`: suite and clippy green.
 - **180.11 — Chip drag.**
   - Scope: the same two files, and `tabs.rs` for `move_group(id, to_index)`.
   - Dragging a chip lifts the chip and its shown tabs as one block. It is allowed only when the

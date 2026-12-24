@@ -22,7 +22,10 @@ use super::hover_cursor::HoverAffordance;
 use super::icons::ChromeIcon;
 use super::program_status_badge::ProgramStatusBadge;
 use super::program_status_watch::ProgramStatusLook;
-use super::tab_drag::{CancelledPress, DragPlacement, Slots, TAB_SLIDE_SECONDS, TabDrag, slot_of};
+use super::tab_drag::{
+    CancelledPress, DragGeometry, DragPlacement, EntryLefts, Slots, TAB_SLIDE_SECONDS, TabDrag,
+    items_lead,
+};
 use super::tab_groups::{TabGroup, TabGroupId};
 use super::tab_strip_entries::{
     ChipAttention, CollapsedSummary, GroupInk, StripEntries, StripEntry,
@@ -213,6 +216,18 @@ struct ShownRun<'a> {
     entries: &'a StripEntries,
     /// The indices of the entries that are shown: a contiguous run.
     visible: &'a std::ops::Range<usize>,
+}
+
+/// What a dragged strip is drawn from, besides the window: the id the strip's
+/// widgets are scoped under, how the strip is laid out, and its entries.
+#[derive(Clone, Copy)]
+struct DragFrame<'a> {
+    /// The id every entry's scope is derived from.
+    row_id: egui::Id,
+    /// The widths of the frame.
+    plan: &'a TabStripPlan,
+    /// Every entry of the strip.
+    entries: &'a StripEntries,
 }
 
 /// Where a tab sits in its window.
@@ -938,6 +953,14 @@ impl super::FreminalGui {
     /// started; Escape cancels the drag and the tab returns to its slot.
     /// Nothing is reordered while the drag goes on.
     ///
+    /// In a window with groups the chips are among the slots, each at the
+    /// width it had at pickup, and the gap moves among the places between
+    /// them; the drop is a reorder like any other, and the tab list gives the
+    /// tab the group of its new neighbours. A chip cannot be dragged, and
+    /// stays where it is drawn. A change to the strip's chips (a group made,
+    /// removed, collapsed or expanded) cancels the drag, as a change to its
+    /// tabs does.
+    ///
     /// Returns what the user did (if anything), whether a popup the bar
     /// opened (a tab's right-click menu or the overflow menu) is expanded this
     /// frame, whether the pointer is over a widget that carries a tooltip (a
@@ -966,25 +989,24 @@ impl super::FreminalGui {
         let mid_drag = win.dragging_tab.is_some();
         let mut dragging = win.dragging_tab.take();
         let released = ui.input(|i| i.pointer.primary_released());
+        let shown = ShownRun {
+            entries: &entries,
+            visible: &visible,
+        };
 
         let output = ui
             .horizontal(|ui| {
                 let row_id = ui.scope_id();
                 let strip = match dragging.as_mut() {
                     Some(drag) => {
-                        self.show_dragged_strip(ui, win, row_id, &plan, drag, status_look)
-                    }
-                    None => self.show_natural_strip(
-                        ui,
-                        win,
-                        row_id,
-                        &plan,
-                        ShownRun {
+                        let frame = DragFrame {
+                            row_id,
+                            plan: &plan,
                             entries: &entries,
-                            visible: &visible,
-                        },
-                        status_look,
-                    ),
+                        };
+                        self.show_dragged_strip(ui, win, frame, drag, status_look)
+                    }
+                    None => self.show_natural_strip(ui, win, row_id, &plan, shown, status_look),
                 };
                 let StripOutcome {
                     mut action,
@@ -1028,11 +1050,11 @@ impl super::FreminalGui {
                         // whether or not the drop reorders anything.
                         ui.ctx().request_repaint();
                         if let Some(gap) = gap
-                            && gap != drag.start_slot()
+                            && let Some(to) = drag.drop_index(gap)
                         {
                             action = TabBarAction::Reorder {
                                 from: drag.from,
-                                to: drag.run.start + gap,
+                                to,
                             };
                         }
                     }
@@ -1041,14 +1063,9 @@ impl super::FreminalGui {
                         // A pickup and a release never share a frame: egui
                         // does not start a drag on a release frame. A later
                         // egui upgrade should re-check this.
-                        // TODO(180.10): a tab is not picked up while the window
-                        // has groups; dragging across chips is not built yet.
-                        if let Some((from, rect)) = pickup
-                            && !entries.has_groups()
-                        {
-                            win.dragging_tab = Some(Self::begin_drag(
-                                ui, &win.tabs, row_id, &plan, &visible, from, rect,
-                            ));
+                        if let Some((from, rect)) = pickup {
+                            win.dragging_tab =
+                                Self::begin_drag(ui, &win.tabs, row_id, &plan, shown, from, rect);
                         }
                     }
                 }
@@ -1225,34 +1242,38 @@ impl super::FreminalGui {
         outcome
     }
 
-    /// Draw the shown tabs while one of them is dragged, at absolute slots.
+    /// Draw the shown entries while one tab is dragged, at absolute slots.
     ///
     /// The strip's whole rect is allocated once, so that what follows it lays
-    /// out exactly as it does when no tab is dragged. Each tab but the dragged
-    /// one sits in its slot, sliding to it over [`TAB_SLIDE_SECONDS`]; the
-    /// slot the dragged tab left is empty or holds the neighbour that moved
-    /// into it. The dragged tab is drawn last, so it is above the others, at
-    /// the pointer, held inside the strip.
+    /// out exactly as it does when no tab is dragged. Each entry but the
+    /// dragged tab sits in its slot, sliding to it over [`TAB_SLIDE_SECONDS`];
+    /// the slot the dragged tab left is empty or holds the neighbour that
+    /// moved into it. The dragged tab is drawn last, so it is above the
+    /// others, at the pointer, held inside the strip.
     ///
-    /// Every tab keeps the scope id it has outside a drag, so the label egui
-    /// is dragging keeps its widget id and the drag goes on.
+    /// Every entry keeps the scope id it has outside a drag, so the label egui
+    /// is dragging keeps its widget id and the drag goes on. A chip is only
+    /// painted: it takes no clicks while a tab is dragged.
     fn show_dragged_strip(
         &self,
         ui: &mut egui::Ui,
         win: &mut PerWindowState,
-        row_id: egui::Id,
-        plan: &TabStripPlan,
+        frame: DragFrame<'_>,
         drag: &mut TabDrag,
         status_look: &ProgramStatusLook,
     ) -> StripOutcome {
+        let DragFrame {
+            row_id,
+            plan,
+            entries,
+        } = frame;
         let count = win.tabs.tab_count();
         let active = win.tabs.active_index();
         let renaming = win.renaming_tab;
         let style = self.tab_label_style(plan);
         let run_len = drag.run.len();
 
-        let (_, strip) =
-            ui.allocate_space(egui::vec2(drag.slots.strip_width(run_len), drag.height));
+        let (_, strip) = ui.allocate_space(egui::vec2(drag.strip_width(), drag.height));
         let slots = Slots {
             left: strip.left(),
             ..drag.slots
@@ -1264,52 +1285,87 @@ impl super::FreminalGui {
             floating_left: floating,
             gap,
         } = drag.placement(strip.left());
-        let from_pos = drag.start_slot();
+        let lefts = drag.lefts(slots, gap);
         let size = egui::vec2(slots.width, drag.height);
 
-        Self::draw_strip_dividers(ui, strip, slots, run_len);
+        Self::draw_strip_dividers(ui, strip, slots, &lefts, run_len);
 
-        // Where each tab goes, the dragged one last so that it is drawn above
-        // the others.
-        let mut placements: Vec<(usize, f32)> = Vec::with_capacity(run_len);
-        for (run_pos, index) in drag.run.clone().enumerate() {
-            if index == drag.from {
-                continue;
-            }
-            let Some(tab) = win.tabs.iter().nth(index) else {
+        // Where each entry goes, the dragged tab last so that it is drawn
+        // above the others.
+        let mut placements: Vec<(StripEntry, f32)> = Vec::with_capacity(run_len);
+        let mut lifted = None;
+        for run_pos in 0..run_len {
+            let Some(entry) = entries.entry(drag.run.start + run_pos) else {
                 continue;
             };
-            let target = slots.slot_left(slot_of(run_pos, from_pos, gap));
-            let slide = row_id.with(("tab_slide", tab.id));
-            let left = ui
-                .ctx()
-                .animate_value_with_time(slide, target, TAB_SLIDE_SECONDS);
-            placements.push((index, left));
+            let slide = match entry {
+                StripEntry::Tab { index, .. } if index == drag.from => {
+                    lifted = Some(entry);
+                    continue;
+                }
+                StripEntry::Tab { index, .. } => {
+                    let Some(tab) = win.tabs.iter().nth(index) else {
+                        continue;
+                    };
+                    row_id.with(("tab_slide", tab.id))
+                }
+                StripEntry::Chip { group, .. } => row_id.with(("chip_slide", group)),
+            };
+            let left =
+                ui.ctx()
+                    .animate_value_with_time(slide, lefts.of(run_pos), TAB_SLIDE_SECONDS);
+            placements.push((entry, left));
         }
-        placements.push((drag.from, floating));
+        if let Some(entry) = lifted {
+            placements.push((entry, floating));
+        }
 
         let mut outcome = StripOutcome::idle();
         outcome.gap = Some(gap);
-        for (index, left) in placements {
-            let Some(tab) = win.tabs.iter().nth(index) else {
-                continue;
-            };
-            let position = TabPosition {
-                index,
-                active,
-                count,
-            };
-            let facts = self.tab_facts(tab, position, None, status_look);
-            let mut edit = TabEditState {
-                renaming,
-                rename_buffer: &mut win.rename_buffer,
-                dragged: (index == drag.from).then_some(index),
-                hover: TabHover::Withheld,
-            };
-            let place = egui::Rect::from_min_size(egui::pos2(left, strip.top()), size);
-            let (interaction, rect) =
-                Self::show_strip_tab(ui, row_id, tab, facts, &mut edit, &style, Some(place));
-            outcome.absorb(index, rect, interaction);
+        for (entry, left) in placements {
+            match entry {
+                StripEntry::Tab { index, ink } => {
+                    let Some(tab) = win.tabs.iter().nth(index) else {
+                        continue;
+                    };
+                    let position = TabPosition {
+                        index,
+                        active,
+                        count,
+                    };
+                    let facts = self.tab_facts(tab, position, ink, status_look);
+                    let mut edit = TabEditState {
+                        renaming,
+                        rename_buffer: &mut win.rename_buffer,
+                        dragged: (index == drag.from).then_some(index),
+                        hover: TabHover::Withheld,
+                    };
+                    let place = egui::Rect::from_min_size(egui::pos2(left, strip.top()), size);
+                    let (interaction, rect) = Self::show_strip_tab(
+                        ui,
+                        row_id,
+                        tab,
+                        facts,
+                        &mut edit,
+                        &style,
+                        Some(place),
+                    );
+                    outcome.absorb(index, rect, interaction);
+                }
+                StripEntry::Chip { group, width, .. } => {
+                    let Some(facts) = Self::chip_facts(&win.tabs, entry) else {
+                        continue;
+                    };
+                    let place = egui::Rect::from_min_size(
+                        egui::pos2(left, strip.top()),
+                        egui::vec2(width, drag.height),
+                    );
+                    let rect = Self::paint_chip_at(ui, row_id, group, &facts, place);
+                    if win.group_editor.as_ref().is_some_and(|e| e.group == group) {
+                        outcome.editor_anchor = Some(rect);
+                    }
+                }
+            }
         }
         outcome
     }
@@ -1345,74 +1401,118 @@ impl super::FreminalGui {
         }
     }
 
+    /// Paint group `group`'s chip in `place`, which is as wide as the chip, with
+    /// no room taken in the layout and no click taken: how a chip is drawn
+    /// while a tab is dragged. It is under the id it has outside a drag.
+    /// Returns where it was drawn.
+    fn paint_chip_at(
+        ui: &mut egui::Ui,
+        row_id: egui::Id,
+        group: TabGroupId,
+        facts: &ChipFacts<'_>,
+        place: egui::Rect,
+    ) -> egui::Rect {
+        let scope = egui::UiBuilder::new().scope_id(row_id.with(("group_chip", group)));
+        let mut chip_ui = ui.new_child(scope.max_rect(place));
+        Self::paint_group_chip(&mut chip_ui, facts, ChipFit::Fixed(place.width())).rect
+    }
+
     /// Draw the dividers between the slots of a dragged strip, where the
     /// horizontal layout draws them: in the middle of the gap between two
-    /// tabs.
-    fn draw_strip_dividers(ui: &egui::Ui, strip: egui::Rect, slots: Slots, run_len: usize) {
+    /// entries. `lefts` says where the entries are, and `slots` has the gap.
+    fn draw_strip_dividers(
+        ui: &egui::Ui,
+        strip: egui::Rect,
+        slots: Slots,
+        lefts: &EntryLefts,
+        run_len: usize,
+    ) {
         let stroke = ui.visuals().widgets.noninteractive.bg_stroke;
         let half_height = ui.spacing().interact_size.y / 2.0;
         let half_gap = (slots.pitch - slots.width) / 2.0;
-        for slot in 1..run_len {
-            let x = slots.slot_left(slot) - half_gap;
+        lefts.for_each_slot_after_the_first(run_len, |slot_left| {
             ui.painter().vline(
-                x,
+                slot_left - half_gap,
                 (strip.center().y - half_height)..=(strip.center().y + half_height),
                 stroke,
             );
-        }
+        });
     }
 
     /// Start a drag of tab `from`, drawn in `rect` in the horizontal layout.
+    /// `None` if the strip does not draw the tab in the run it shows.
     ///
-    /// The slots are frozen as they are now. The slide positions are reset to
-    /// them, so that no slide left over from an earlier drag, or from a strip
-    /// of another width, plays when this drag starts: a tab is where it is.
+    /// The slots are frozen as they are now, a chip at the width it is drawn
+    /// at. The slide positions are reset to them, so that no slide left over
+    /// from an earlier drag, or from a strip of another width, plays when this
+    /// drag starts: an entry is where it is.
     fn begin_drag(
         ui: &egui::Ui,
         tabs: &TabManager,
         row_id: egui::Id,
         plan: &TabStripPlan,
-        visible: &std::ops::Range<usize>,
+        shown: ShownRun<'_>,
         from: usize,
         rect: egui::Rect,
-    ) -> TabDrag {
-        let pitch = plan.tab_width + Self::tab_strip_gap(ui);
-        let run_pos = from.saturating_sub(visible.start);
+    ) -> Option<TabDrag> {
+        let ShownRun { entries, visible } = shown;
+        let geometry = DragGeometry::freeze(entries, visible, from, tabs)?;
+        let spacing = Self::tab_strip_gap(ui);
+        let pitch = plan.tab_width + spacing;
+        let left = match &geometry {
+            DragGeometry::Tabs => {
+                let run_pos = from.saturating_sub(visible.start);
+                (-pitch).mul_add(run_pos.approx_as::<f32>().unwrap_or(f32::MAX), rect.left())
+            }
+            DragGeometry::Items {
+                entries: frozen,
+                from_pos,
+            } => rect.left() - items_lead(frozen, *from_pos, plan.tab_width, spacing),
+        };
         let slots = Slots {
-            left: (-pitch).mul_add(run_pos.approx_as::<f32>().unwrap_or(f32::MAX), rect.left()),
+            left,
             width: plan.tab_width,
             pitch,
         };
-        for (slot, tab) in tabs
-            .iter()
-            .skip(visible.start)
-            .take(visible.len())
-            .enumerate()
-        {
-            ui.ctx().animate_value_with_time(
-                row_id.with(("tab_slide", tab.id)),
-                slots.slot_left(slot),
-                0.0,
-            );
-        }
         // The press, not the pointer now: the pointer has already travelled
         // the distance egui waits for before it calls a press a drag.
         let pointer = ui.input(|i| (i.pointer.press_origin(), i.pointer.latest_pos()));
         let press_x = pointer.0.map_or_else(|| rect.center().x, |pos| pos.x);
-        TabDrag {
-            from,
-            grab_offset: press_x - rect.left(),
-            run: visible.clone(),
-            run_ids: tabs
+        let run_ids = match geometry {
+            DragGeometry::Tabs => tabs
                 .iter()
                 .skip(visible.start)
                 .take(visible.len())
                 .map(|tab| tab.id)
                 .collect(),
+            DragGeometry::Items { .. } => Vec::new(),
+        };
+        let drag = TabDrag {
+            from,
+            grab_offset: press_x - rect.left(),
+            run: visible.clone(),
+            run_ids,
             slots,
+            geometry,
             height: rect.height(),
             pointer_x: pointer.1.map_or(press_x, |pos| pos.x),
+        };
+        let home = drag.lefts(slots, drag.start_slot());
+        for run_pos in 0..visible.len() {
+            let slide = match entries.entry(visible.start + run_pos) {
+                Some(StripEntry::Tab { index, .. }) => tabs
+                    .iter()
+                    .nth(index)
+                    .map(|tab| row_id.with(("tab_slide", tab.id))),
+                Some(StripEntry::Chip { group, .. }) => Some(row_id.with(("chip_slide", group))),
+                None => None,
+            };
+            if let Some(slide) = slide {
+                ui.ctx()
+                    .animate_value_with_time(slide, home.of(run_pos), 0.0);
+            }
         }
+        Some(drag)
     }
 
     /// The state tab `index` of `count` is drawn in, `active` being the
@@ -1451,8 +1551,10 @@ impl super::FreminalGui {
     /// End a drag that cannot continue: Escape was pressed, the primary button
     /// is no longer held, or the strip changed under the drag. What cancels it
     /// is a change to the run's tabs (their ids: a tab was added, closed or
-    /// moved; the drag follows ids, not indices), to the shown range, or to the
-    /// tab width (the window was resized). A drag whose release was missed (the
+    /// moved; the drag follows ids, not indices), to its chips (a group was
+    /// made, removed, collapsed or expanded, or a chip's width changed), to
+    /// the shown range, or to the tab width (the window was resized). A drag
+    /// whose release was missed (the
     /// button was let go outside the window) would otherwise leave a tab
     /// floating after the pointer.
     ///
@@ -1477,19 +1579,27 @@ impl super::FreminalGui {
         };
         let escaped = ui.input(|i| i.key_pressed(egui::Key::Escape));
         let held = down || ui.input(|i| i.pointer.primary_released());
-        let same_tabs = win
-            .tabs
-            .iter()
-            .skip(drag.run.start)
-            .take(drag.run.len())
-            .map(|tab| tab.id)
-            .eq(drag.run_ids.iter().copied());
-        // A drag runs over a strip of tabs alone, where an entry is a tab. A
-        // window that has groups is not one, so a drag that was live when the
-        // first group appeared cannot go on.
-        let same_strip = !entries.has_groups()
+        let same_entries = match &drag.geometry {
+            // A drag frozen to a run of tabs alone runs over a strip where an
+            // entry is a tab. A window that has groups is not one, so a drag
+            // that was live when the first group appeared cannot go on.
+            DragGeometry::Tabs => {
+                !entries.has_groups()
+                    && win
+                        .tabs
+                        .iter()
+                        .skip(drag.run.start)
+                        .take(drag.run.len())
+                        .map(|tab| tab.id)
+                        .eq(drag.run_ids.iter().copied())
+            }
+            // One frozen with chips goes on while each of its entries is
+            // still what the strip draws: the same tabs, and the same groups'
+            // chips, collapsed or expanded as they were, and no wider.
+            DragGeometry::Items { .. } => drag.follows(entries, &win.tabs, SAME_WIDTH_TOLERANCE),
+        };
+        let same_strip = same_entries
             && drag.run == *visible
-            && same_tabs
             && (drag.slots.width - tab_width).abs() <= SAME_WIDTH_TOLERANCE
             && entries.is_drawn(drag.from, visible);
         if escaped || !held || !same_strip {
@@ -2733,7 +2843,7 @@ mod tests {
     use crate::gui::chrome_damage::{TabBarDragState, TabBarPopup, TabBarTooltip};
     use crate::gui::follow_up_frame::FollowUpFrame;
     use crate::gui::icons::ChromeIcon;
-    use crate::gui::tab_drag::{Slots, TabDrag};
+    use crate::gui::tab_drag::{DragGeometry, Slots, TabDrag};
     use crate::gui::tab_strip_layout::{OVERFLOW_MENU_MAX_WIDTH, TAB_MAX_WIDTH, TAB_MIN_WIDTH};
     use crate::gui::test_support::gui_with_windows;
     use crate::gui::window::PerWindowState;
@@ -4212,6 +4322,7 @@ mod tests {
                 width,
                 pitch: width + 24.0,
             },
+            geometry: DragGeometry::Tabs,
             height: 28.0,
             pointer_x: 5.0,
         }
@@ -5951,38 +6062,294 @@ mod tests {
         assert_eq!(chip_frames(&first, fill), chip_frames(&second, fill));
     }
 
-    #[test]
-    fn a_grouped_tab_is_not_picked_up() {
-        let (gui, mut win, _id) = grouped_window(4, 1..3, Some("work"));
-        let ctx = egui::Context::default();
-        let first = bar_frame(&ctx, &gui, &mut win, 1400.0, Vec::new());
-        let press = first.tab_frames[0].center() - egui::vec2(20.0, 0.0);
-        bar_frame(
-            &ctx,
-            &gui,
-            &mut win,
-            1400.0,
+    /// The group of every tab of the window, in tab order.
+    fn groups_of(win: &PerWindowState) -> Vec<Option<TabGroupId>> {
+        win.tabs.iter().map(|tab| tab.group).collect()
+    }
+
+    /// Press on `rect`, 20 pt left of its centre, and move a little: the
+    /// frames that pick the tab drawn there up. Returns the press position.
+    fn pick_up_rect(
+        ctx: &egui::Context,
+        gui: &FreminalGui,
+        win: &mut PerWindowState,
+        width: f32,
+        rect: egui::Rect,
+    ) -> egui::Pos2 {
+        let press = rect.center() - egui::vec2(20.0, 0.0);
+        let moved = press + egui::vec2(12.0, 0.0);
+        for events in [
             vec![egui::Event::PointerMoved(press)],
-        );
-        bar_frame(
+            vec![pointer_button(press, true)],
+            vec![egui::Event::PointerMoved(moved)],
+        ] {
+            let frame = bar_frame(ctx, gui, win, width, events);
+            assert!(matches!(frame.action, TabBarAction::None), "picking up");
+        }
+        press
+    }
+
+    /// Move the picked-up tab so that its centre is at `centre_x`, and release.
+    /// `press` is where `pick_up_rect` pressed, 20 pt left of the tab's
+    /// centre, so the floating tab's centre is 20 pt right of the pointer.
+    fn release_centred_at(
+        ctx: &egui::Context,
+        gui: &FreminalGui,
+        win: &mut PerWindowState,
+        width: f32,
+        press: egui::Pos2,
+        centre_x: f32,
+    ) -> TabBarAction {
+        let end = egui::pos2(centre_x - 20.0, press.y);
+        drag_to(ctx, gui, win, width, end);
+        drag_to(ctx, gui, win, width, end);
+        bar_frame(ctx, gui, win, width, vec![pointer_button(end, false)]).action
+    }
+
+    #[test]
+    fn a_tab_of_a_grouped_window_is_picked_up_with_the_chips_among_its_slots() {
+        let (gui, mut win, id) = grouped_window(4, 1..3, Some("work"));
+        let (ctx, natural) = first_frame(&gui, &mut win, 1400.0);
+        let chip = chip_frames(&natural, group_fill(&gui, &win, id))[0];
+        let (_press, frame) = pick_up(&natural, &ctx, &gui, &mut win, 1400.0, 3);
+
+        let drag = win.dragging_tab.clone().expect("the drag started");
+        assert!(matches!(drag.geometry, DragGeometry::Items { .. }));
+        assert_eq!(drag.start_slot(), 4, "after t0, the chip, t1 and t2");
+        assert_eq!(frame.drag, TabBarDragState::Dragging);
+
+        // Nothing moved at pickup, and the chip is drawn where it was, as wide
+        // as it was, with no tab sitting on it.
+        let chips = chip_frames(&frame, group_fill(&gui, &win, id));
+        assert_eq!(chips.len(), 1, "the chip is still drawn");
+        assert!(same_x(chips[0].left(), chip.left()), "{chips:?} {chip:?}");
+        assert!(same_x(chips[0].width(), chip.width()));
+        for (drawn, was) in frame.tab_frames.iter().zip(&natural.tab_frames).take(3) {
+            assert!(same_x(drawn.left(), was.left()));
+        }
+    }
+
+    #[test]
+    fn dropping_a_tab_between_two_tabs_of_a_group_joins_the_group() {
+        let (gui, mut win, id) = grouped_window(4, 1..3, Some("work"));
+        let (ctx, natural) = first_frame(&gui, &mut win, 1400.0);
+        let (press, _) = pick_up(&natural, &ctx, &gui, &mut win, 1400.0, 3);
+
+        // The slot between the group's two tabs is where tab 2 sits.
+        let action = release_centred_at(
             &ctx,
             &gui,
             &mut win,
             1400.0,
-            vec![pointer_button(press, true)],
+            press,
+            natural.tab_frames[2].center().x,
         );
-        let mut last = None;
-        for step in [12.0, 12.0, 30.0, 60.0] {
-            last = Some(drag_to(
-                &ctx,
-                &gui,
-                &mut win,
-                1400.0,
-                press + egui::vec2(step, 0.0),
-            ));
-        }
-        assert!(win.dragging_tab.is_none(), "no drag started");
-        assert_eq!(last.expect("frames ran").drag, TabBarDragState::Idle);
+        assert!(
+            matches!(action, TabBarAction::Reorder { from: 3, to: 2 }),
+            "one reorder, by whole-list index"
+        );
+        gui.dispatch_tab_bar_action(action, &mut win);
+        assert_eq!(
+            groups_of(&win),
+            [None, Some(id), Some(id), Some(id)],
+            "the tab joined the group"
+        );
+    }
+
+    #[test]
+    fn a_grouped_tab_dropped_at_its_groups_edge_keeps_its_group_and_one_dropped_past_it_leaves() {
+        // The group's tab 1 is dropped before tab 3, past the group's end:
+        // tab 2 of its group is still next to it.
+        let (gui, mut win, id) = grouped_window(4, 1..3, Some("work"));
+        let (ctx, natural) = first_frame(&gui, &mut win, 1400.0);
+        let (press, _) = pick_up(&natural, &ctx, &gui, &mut win, 1400.0, 1);
+        let action = release_centred_at(
+            &ctx,
+            &gui,
+            &mut win,
+            1400.0,
+            press,
+            natural.tab_frames[2].center().x,
+        );
+        assert!(matches!(action, TabBarAction::Reorder { from: 1, to: 2 }));
+        gui.dispatch_tab_bar_action(action, &mut win);
+        assert_eq!(groups_of(&win), [None, Some(id), Some(id), None]);
+
+        // Dropped after the last tab, no tab of its group is next to it.
+        let (gui, mut win, id) = grouped_window(4, 1..3, Some("work"));
+        let (ctx, natural) = first_frame(&gui, &mut win, 1400.0);
+        let (press, _) = pick_up(&natural, &ctx, &gui, &mut win, 1400.0, 1);
+        let action = release_centred_at(
+            &ctx,
+            &gui,
+            &mut win,
+            1400.0,
+            press,
+            natural.tab_frames[3].center().x,
+        );
+        assert!(matches!(action, TabBarAction::Reorder { from: 1, to: 3 }));
+        gui.dispatch_tab_bar_action(action, &mut win);
+        assert_eq!(groups_of(&win), [None, Some(id), None, None]);
+    }
+
+    #[test]
+    fn an_ungrouped_tab_dropped_at_a_groups_edge_stays_ungrouped() {
+        let (gui, mut win, id) = grouped_window(4, 1..3, Some("work"));
+        let (ctx, natural) = first_frame(&gui, &mut win, 1400.0);
+        let chip = chip_frames(&natural, group_fill(&gui, &win, id))[0];
+        let (press, _) = pick_up(&natural, &ctx, &gui, &mut win, 1400.0, 3);
+
+        // The slot of the chip's place: the tab's own width from the chip's
+        // left edge. The release is over the chip, which a drag does not click.
+        let centre = chip.left() + natural.tab_frames[0].width() / 2.0;
+        let action = release_centred_at(&ctx, &gui, &mut win, 1400.0, press, centre);
+        assert!(
+            matches!(action, TabBarAction::Reorder { from: 3, to: 1 }),
+            "a reorder, not a click on the chip"
+        );
+        gui.dispatch_tab_bar_action(action, &mut win);
+        assert_eq!(groups_of(&win), [None, None, Some(id), Some(id)]);
+    }
+
+    #[test]
+    fn a_tab_dropped_next_to_a_collapsed_chip_never_joins_its_group() {
+        // Tab 3 dropped before the chip.
+        let (gui, mut win, id) = grouped_window(4, 1..3, Some("work"));
+        win.tabs.toggle_group_collapse(id).expect("collapse");
+        let (ctx, natural) = first_frame(&gui, &mut win, 1400.0);
+        assert_eq!(natural.tab_frames.len(), 2, "tabs 0 and 3 are drawn");
+        let chip = chip_frames(&natural, group_fill(&gui, &win, id))[0];
+        let width = natural.tab_frames[0].width();
+        let press = pick_up_rect(&ctx, &gui, &mut win, 1400.0, natural.tab_frames[1]);
+        let action = release_centred_at(
+            &ctx,
+            &gui,
+            &mut win,
+            1400.0,
+            press,
+            chip.left() + width / 2.0,
+        );
+        assert!(matches!(action, TabBarAction::Reorder { from: 3, to: 1 }));
+        gui.dispatch_tab_bar_action(action, &mut win);
+        assert_eq!(groups_of(&win), [None, None, Some(id), Some(id)]);
+
+        // Tab 0 dropped just after the chip, past the group's hidden tabs.
+        let (gui, mut win, id) = grouped_window(4, 1..3, Some("work"));
+        win.tabs.toggle_group_collapse(id).expect("collapse");
+        let (ctx, natural) = first_frame(&gui, &mut win, 1400.0);
+        let chip = chip_frames(&natural, group_fill(&gui, &win, id))[0];
+        let press = pick_up_rect(&ctx, &gui, &mut win, 1400.0, natural.tab_frames[0]);
+        // With tab 0 lifted the chip is first, and the tab's slot follows it.
+        let spacing = chip.left() - natural.tab_frames[0].right();
+        let slot_left = natural.tab_frames[0].left() + chip.width() + spacing;
+        let action =
+            release_centred_at(&ctx, &gui, &mut win, 1400.0, press, slot_left + width / 2.0);
+        assert!(matches!(action, TabBarAction::Reorder { from: 0, to: 2 }));
+        gui.dispatch_tab_bar_action(action, &mut win);
+        assert_eq!(groups_of(&win), [Some(id), Some(id), None, None]);
+    }
+
+    #[test]
+    fn a_drop_where_the_tab_started_in_a_grouped_window_reorders_nothing() {
+        let (gui, mut win, _id) = grouped_window(4, 1..3, Some("work"));
+        let (ctx, natural) = first_frame(&gui, &mut win, 1400.0);
+        let (press, _) = pick_up(&natural, &ctx, &gui, &mut win, 1400.0, 2);
+        let release = bar_frame(
+            &ctx,
+            &gui,
+            &mut win,
+            1400.0,
+            vec![pointer_button(press + egui::vec2(12.0, 0.0), false)],
+        );
+        assert!(matches!(release.action, TabBarAction::None));
+    }
+
+    #[test]
+    fn a_neighbour_slides_across_a_chip_into_the_gap_by_the_chips_own_width() {
+        let (gui, mut win, id) = grouped_window(4, 1..3, Some("work"));
+        let (ctx, natural) = first_frame(&gui, &mut win, 1400.0);
+        let chip = chip_frames(&natural, group_fill(&gui, &win, id))[0];
+        let (press, _) = pick_up(&natural, &ctx, &gui, &mut win, 1400.0, 0);
+
+        // Tab 0 dragged to the slot after the chip: the chip moves into the
+        // slot tab 0 left, and tab 1 stays beside it.
+        let centre = natural.tab_frames[1].center().x;
+        drag_to(
+            &ctx,
+            &gui,
+            &mut win,
+            1400.0,
+            egui::pos2(centre - 20.0, press.y),
+        );
+        let frame = settle_drag(&ctx, &gui, &mut win, 1400.0);
+        let chips = chip_frames(&frame, group_fill(&gui, &win, id));
+        assert_eq!(chips.len(), 1);
+        assert!(
+            same_x(chips[0].width(), chip.width()),
+            "the chip's own width"
+        );
+        assert!(
+            same_x(chips[0].left(), natural.tab_frames[0].left()),
+            "the chip took tab 0's slot: {:?}",
+            chips[0]
+        );
+        assert!(
+            frame.tab_frames.iter().any(|tab| same_x(
+                tab.left(),
+                chips[0].right() + (natural.tab_frames[1].left() - chip.right())
+            )),
+            "tab 1 follows the chip"
+        );
+    }
+
+    #[test]
+    fn collapsing_a_group_under_a_live_drag_cancels_it() {
+        let (gui, mut win, id) = grouped_window(4, 1..3, Some("work"));
+        let (ctx, natural) = first_frame(&gui, &mut win, 1400.0);
+        let (press, _) = pick_up(&natural, &ctx, &gui, &mut win, 1400.0, 3);
+        assert!(win.dragging_tab.is_some(), "setup: tab 3 is dragged");
+
+        win.tabs.toggle_group_collapse(id).expect("collapse");
+        let frame = drag_to(&ctx, &gui, &mut win, 1400.0, press + egui::vec2(30.0, 0.0));
+        assert!(win.dragging_tab.is_none(), "the drag was cancelled");
+        assert!(matches!(frame.action, TabBarAction::None));
+        assert_eq!(frame.drag, TabBarDragState::Dragging, "the press is held");
+    }
+
+    #[test]
+    fn a_group_removed_or_made_under_a_live_drag_cancels_it() {
+        // A group removed.
+        let (gui, mut win, id) = grouped_window(4, 1..3, Some("work"));
+        let (ctx, natural) = first_frame(&gui, &mut win, 1400.0);
+        let (press, _) = pick_up(&natural, &ctx, &gui, &mut win, 1400.0, 3);
+        assert!(win.dragging_tab.is_some());
+        win.tabs.ungroup(id).expect("ungroup");
+        drag_to(&ctx, &gui, &mut win, 1400.0, press + egui::vec2(30.0, 0.0));
+        assert!(win.dragging_tab.is_none(), "a group removed");
+
+        // A group made in a window that had none: the drag was of tabs alone.
+        let (gui, mut win) = numbered_window(4);
+        let (ctx, natural) = first_frame(&gui, &mut win, 1400.0);
+        let (press, _) = pick_up(&natural, &ctx, &gui, &mut win, 1400.0, 3);
+        assert!(win.dragging_tab.is_some(), "setup: a plain drag");
+        win.tabs.create_group_from_tab(0).expect("a group");
+        drag_to(&ctx, &gui, &mut win, 1400.0, press + egui::vec2(30.0, 0.0));
+        assert!(win.dragging_tab.is_none(), "a group made");
+    }
+
+    #[test]
+    fn a_chip_that_changes_width_under_a_live_drag_cancels_it() {
+        let (gui, mut win, id) = grouped_window(4, 1..3, Some("work"));
+        let (ctx, natural) = first_frame(&gui, &mut win, 1400.0);
+        let (press, _) = pick_up(&natural, &ctx, &gui, &mut win, 1400.0, 3);
+        assert!(win.dragging_tab.is_some(), "setup: tab 3 is dragged");
+
+        // A rename that makes the chip several characters wider.
+        win.tabs
+            .set_group_name(id, Some("a much longer name".to_owned()))
+            .expect("the group");
+        drag_to(&ctx, &gui, &mut win, 1400.0, press + egui::vec2(30.0, 0.0));
+        assert!(win.dragging_tab.is_none(), "the chip is wider");
     }
 
     #[test]
