@@ -20,7 +20,7 @@ fg; TrueColor (2:R:G:B) and palette (5:IDX) forms; reset via SGR 59
 row (Task 132)." `freminal-common/src/sgr.rs:145-150` is unreachable in
 practice for the same reason as the SGR 38/48 bare-code arms: the
 shared extractor consumes the colour components first.
-`terminal_handler/sgr.rs:233-237` applies `UnderlineColor`.
+the `UnderlineColor` arm of `apply_sgr` (`terminal_handler/sgr.rs`) applies `UnderlineColor`.
 '''
 
 [[reference]]

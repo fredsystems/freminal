@@ -8,6 +8,7 @@
 //! such as `DarkSlateGray`, and the CSS Color 4 `oklch()` / `lab()` functions)
 //! as used by OSC colour-setting sequences.
 
+use super::transparent::TransparentOpacity;
 use super::wide_gamut;
 use super::x11_names::lookup_x11_name;
 use conv2::{ConvUtil, RoundToNearest};
@@ -134,6 +135,41 @@ pub fn parse_color_spec(spec: &str) -> Result<(u8, u8, u8), ColorSpecError> {
 pub fn parse_color_spec_ignoring_alpha(spec: &str) -> Result<(u8, u8, u8), ColorSpecError> {
     let colour = spec.split_once('@').map_or(spec, |(colour, _alpha)| colour);
     parse_color_spec(colour)
+}
+
+/// Parse a colour spec with kitty's optional `@alpha` suffix (`red@0.5`).
+///
+/// The text before the first `@` is parsed with [`parse_color_spec`]; an empty
+/// colour part is an error. The text after it is the opacity:
+///
+/// - no `@`, or an alpha that is not a number in the colour-spec float
+///   grammar (empty, `x`, `inf`, `nan`, `0.5@1`): the opacity follows the
+///   window ([`TransparentOpacity::Window`]). Spaces around the alpha are
+///   ignored, as kitty ignores them (`red@ 0.5 ` is `red@0.5`), but not tabs;
+/// - a number: clamped to `-1.0..=1.0`; a negative value follows the window,
+///   anything else is a fixed opacity. `1e999` overflows to infinity and
+///   clamps to fully opaque; `-1e999` follows the window.
+///
+/// # Errors
+///
+/// Returns a [`ColorSpecError`] when the part before the `@` is not a
+/// recognised colour spec.
+pub fn parse_color_spec_with_alpha(
+    spec: &str,
+) -> Result<((u8, u8, u8), TransparentOpacity), ColorSpecError> {
+    let Some((colour, alpha)) = spec.split_once('@') else {
+        return Ok((parse_color_spec(spec)?, TransparentOpacity::Window));
+    };
+    let rgb = parse_color_spec(colour)?;
+    let alpha = alpha.trim_matches(' ');
+    let opacity = if is_float_grammar(alpha) {
+        alpha
+            .parse::<f64>()
+            .map_or(TransparentOpacity::Window, TransparentOpacity::from_clamped)
+    } else {
+        TransparentOpacity::Window
+    };
+    Ok((rgb, opacity))
 }
 
 /// Strip `prefix` from the start of `s`, comparing ASCII case-insensitively.
@@ -290,7 +326,112 @@ fn scale_hex_channel(s: &str) -> Option<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::colors::UnitOpacity;
+
+    fn fixed(value: f32) -> TransparentOpacity {
+        TransparentOpacity::Fixed(UnitOpacity::new(value).expect("opacity in 0.0..=1.0"))
+    }
     use proptest::prelude::*;
+
+    const RED: (u8, u8, u8) = (255, 0, 0);
+
+    #[test]
+    fn with_alpha_no_suffix_follows_the_window() {
+        assert_eq!(
+            parse_color_spec_with_alpha("red"),
+            Ok((RED, TransparentOpacity::Window))
+        );
+    }
+
+    #[test]
+    fn with_alpha_numeric_suffix_is_a_fixed_opacity() {
+        assert_eq!(
+            parse_color_spec_with_alpha("red@0.5"),
+            Ok((RED, fixed(0.5)))
+        );
+        assert_eq!(
+            parse_color_spec_with_alpha("#00ff00@0.3"),
+            Ok(((0, 255, 0), fixed(0.3)))
+        );
+        assert_eq!(parse_color_spec_with_alpha("red@.5"), Ok((RED, fixed(0.5))));
+        assert_eq!(
+            parse_color_spec_with_alpha("red@1e-1"),
+            Ok((RED, fixed(0.1)))
+        );
+    }
+
+    #[test]
+    fn with_alpha_negative_follows_the_window() {
+        assert_eq!(
+            parse_color_spec_with_alpha("rgb:12/34/56@-1"),
+            Ok(((0x12, 0x34, 0x56), TransparentOpacity::Window))
+        );
+        assert_eq!(
+            parse_color_spec_with_alpha("red@-0.5"),
+            Ok((RED, TransparentOpacity::Window))
+        );
+        assert_eq!(
+            parse_color_spec_with_alpha("red@-1e999"),
+            Ok((RED, TransparentOpacity::Window))
+        );
+    }
+
+    #[test]
+    fn with_alpha_large_values_clamp_to_opaque() {
+        assert_eq!(parse_color_spec_with_alpha("red@2"), Ok((RED, fixed(1.0))));
+        assert_eq!(
+            parse_color_spec_with_alpha("red@1e999"),
+            Ok((RED, fixed(1.0)))
+        );
+    }
+
+    #[test]
+    fn with_alpha_non_numeric_suffix_follows_the_window() {
+        for spec in [
+            "red@",
+            "red@x",
+            "red@\t0.5",
+            "red@inf",
+            "red@nan",
+            "red@0.5@1",
+        ] {
+            assert_eq!(
+                parse_color_spec_with_alpha(spec),
+                Ok((RED, TransparentOpacity::Window)),
+                "{spec}"
+            );
+        }
+    }
+
+    #[test]
+    fn with_alpha_ignores_spaces_around_the_number_but_not_inside_it() {
+        for spec in ["red@ 0.5", "red@0.5 ", "red@   0.5  "] {
+            assert_eq!(
+                parse_color_spec_with_alpha(spec),
+                Ok((RED, fixed(0.5))),
+                "{spec:?}"
+            );
+        }
+        for spec in ["red@0. 5", "red@ ", "red@ x "] {
+            assert_eq!(
+                parse_color_spec_with_alpha(spec),
+                Ok((RED, TransparentOpacity::Window)),
+                "{spec:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn with_alpha_bad_colour_part_is_an_error() {
+        assert_eq!(
+            parse_color_spec_with_alpha("@0.5"),
+            Err(ColorSpecError::Empty)
+        );
+        assert_eq!(
+            parse_color_spec_with_alpha("nonsense@0.5"),
+            Err(ColorSpecError::UnknownName)
+        );
+    }
 
     #[test]
     fn alpha_suffix_is_discarded() {

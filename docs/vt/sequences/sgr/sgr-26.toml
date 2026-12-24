@@ -7,8 +7,7 @@ codes = "26"
 internal_notes = '''
 SGR.md note: "ITU T.61 and T.416, not known to be used on terminals."
 Completion "not planned". `freminal-common/src/sgr.rs:105`
-(`26 => Self::ProportionalSpacing`); `terminal_handler/sgr.rs:264` is
-the catch-all no-op arm.
+(`26 => Self::ProportionalSpacing`); `apply_sgr` (`terminal_handler/sgr.rs`) ignores it in its catch-all no-op arm.
 '''
 
 [[reference]]

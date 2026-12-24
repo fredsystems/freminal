@@ -120,7 +120,7 @@ fn detected_url_preserves_underlying_formatting() {
         .find(|t| t.url.is_some())
         .expect("at least one tag must carry a detected URL");
     assert_eq!(
-        overlap.font_weight,
+        overlap.attributes.font_weight(),
         FontWeight::Bold,
         "auto URL overlay must inherit bold from the base tag"
     );

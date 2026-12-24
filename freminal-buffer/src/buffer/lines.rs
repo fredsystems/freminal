@@ -327,8 +327,13 @@ impl Buffer {
 
     /// Fill the entire visible screen with 'E' characters (DECALN — ESC # 8).
     ///
-    /// Also resets the scroll region to full screen and moves the cursor
-    /// to the home position (0, 0).
+    /// Also makes every screen row single width, single height, resets the
+    /// top/bottom and the left/right margins to the screen edges (DECLRMM
+    /// itself stays as it is), turns origin mode off, and moves the cursor to
+    /// the home position (0, 0), settling a pending wrap. This follows xterm's
+    /// `CASE_DECALN` (`charproc.c`) and the VT510 DECALN page: "DECALN sets
+    /// the margins to the extremes of the page, and moves the cursor to the
+    /// home position." The SGR rendition is the handler's to reset.
     pub fn screen_alignment_test(&mut self) {
         use freminal_common::buffer_states::format_tag::FormatTag;
         use freminal_common::buffer_states::tchar::TChar;
@@ -345,6 +350,8 @@ impl Buffer {
         // over the screen goes whole, as it does for any text write.
         self.delete_overwritten_placements(&TouchedCells::whole_rows(visible_start..visible_end));
 
+        self.reset_line_sizes();
+
         let default_tag = FormatTag::default();
         let e_chars: Vec<TChar> = vec![TChar::Ascii(b'E'); self.width];
         for i in visible_start..visible_end.min(self.rows.len()) {
@@ -357,6 +364,13 @@ impl Buffer {
         // Reset scroll region to full screen
         self.scroll_region_top = 0;
         self.scroll_region_bottom = self.height.saturating_sub(1);
+        self.reset_scroll_region_left_right();
+
+        // The cursor goes home below, so origin mode is cleared without the
+        // homing `set_decom` does.
+        self.set_decom_without_homing(
+            freminal_common::buffer_states::modes::decom::Decom::NormalCursor,
+        );
 
         // Move cursor to home position
         self.cursor.pos.x = 0;

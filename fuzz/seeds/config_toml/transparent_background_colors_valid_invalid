@@ -1,0 +1,14 @@
+version = 1
+[ui]
+background_opacity = 0.8
+transparent_background_colors = [
+  "red@0.5",
+  "#00ff00@0.25",
+  "rgb:10/20/30",
+  "blue@-1",
+  "green@2",
+  "not-a-colour@0.5",
+  "",
+  "red@abc",
+  "rgb:ff/00/00@1e-1",
+]

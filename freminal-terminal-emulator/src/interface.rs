@@ -1595,9 +1595,9 @@ impl TerminalEmulator {
         let screen_inversion = self.internal.screen_inversion();
 
         // ── Blink detection ──────────────────────────────────────────────────
-        let has_blinking_text = visible_tags
-            .iter()
-            .any(|tag| tag.blink != freminal_common::buffer_states::fonts::BlinkState::None);
+        let has_blinking_text = visible_tags.iter().any(|tag| {
+            tag.attributes.blink() != freminal_common::buffer_states::fonts::BlinkState::None
+        });
 
         // ── URL presence detection ───────────────────────────────────────────
         // O(1) — `url_tag_indices` already enumerates exactly those tags with a
@@ -1711,9 +1711,10 @@ impl TerminalEmulator {
             image_placeholder_runs.as_deref().unwrap_or(&[]),
         );
 
-        // An `Arc` clone of the cluster table's entries. The table is
-        // append-only, so a fresh view resolves every id in `visible_chars`,
-        // including ids carried over unchanged from the previous snapshot.
+        // An `Arc` clone of the cluster table's entries. A sweep
+        // frees only entries no row holds, so a fresh view resolves every id in
+        // `visible_chars`, including ids carried over unchanged from the
+        // previous snapshot.
         let clusters = self.internal.handler.buffer().clusters().view();
 
         let (reflow_latest, reflow_log) = self.internal.handler.reflow_snapshot();
@@ -1781,6 +1782,7 @@ impl TerminalEmulator {
             history_epoch: self.internal.handler.buffer().history_epoch(),
             cursor_colors: self.internal.handler.cursor_colors(),
             visual_bell: self.internal.handler.visual_bell_color(),
+            transparent_background_colors: self.internal.handler.transparent_background_colors(),
             pointer_shape: self.internal.handler.pointer_shape(),
             progress: self.internal.handler.progress(),
             program_status,
@@ -3278,6 +3280,71 @@ mod tests {
 
         emu.handle_incoming_data(b"\x1b<");
         assert_eq!(emu.build_snapshot().vt52_mode, Decanm::Ansi);
+    }
+
+    // ── build_snapshot: transparent background colours ────────────────────────
+
+    /// The rgb in transparent slot 1 of a fresh snapshot, if the slot is set.
+    fn snapshot_slot_one_rgb(emu: &mut TerminalEmulator) -> Option<(u8, u8, u8)> {
+        let slot = freminal_common::colors::TransparentColorIndex::new(1)?;
+        emu.build_snapshot()
+            .transparent_background_colors
+            .get(slot)
+            .map(|color| color.rgb)
+    }
+
+    #[test]
+    fn build_snapshot_transparent_colours_follow_osc_21_and_the_colour_stack() {
+        use freminal_common::colors::{
+            BackgroundTransparency, TransparentBackgroundColor, TransparentBackgroundColors,
+            TransparentColorIndex, TransparentOpacity,
+        };
+
+        let (mut emu, _rx) = TerminalEmulator::new_headless(None);
+        assert!(
+            emu.build_snapshot()
+                .transparent_background_colors
+                .is_empty()
+        );
+
+        // A configured list delivered by the host reaches the snapshot.
+        let slot = TransparentColorIndex::new(1).expect("slot 1 exists");
+        let configured = TransparentBackgroundColors::empty().with(
+            slot,
+            Some(TransparentBackgroundColor {
+                rgb: (0x10, 0x20, 0x30),
+                opacity: TransparentOpacity::Window,
+            }),
+        );
+        emu.internal
+            .handler
+            .set_background_transparency(BackgroundTransparency {
+                window_opacity: 1.0,
+                configured,
+            });
+        assert_eq!(
+            emu.build_snapshot().transparent_background_colors,
+            configured
+        );
+
+        // An OSC 21 set overrides the configured colour.
+        emu.handle_incoming_data(b"\x1b]21;transparent_background_color1=red@0.5\x1b\\");
+        assert_eq!(snapshot_slot_one_rgb(&mut emu), Some((255, 0, 0)));
+
+        // `key=` empties the slot, hiding the configured colour.
+        emu.handle_incoming_data(b"\x1b]21;transparent_background_color1=\x1b\\");
+        assert_eq!(snapshot_slot_one_rgb(&mut emu), None);
+
+        // A bare key resets to the configured colour.
+        emu.handle_incoming_data(b"\x1b]21;transparent_background_color1\x1b\\");
+        assert_eq!(snapshot_slot_one_rgb(&mut emu), Some((0x10, 0x20, 0x30)));
+
+        // Push, change, pop: the pop restores the pushed colour.
+        emu.handle_incoming_data(b"\x1b]21;transparent_background_color1=red\x1b\\\x1b[#P");
+        emu.handle_incoming_data(b"\x1b]21;transparent_background_color1=blue\x1b\\");
+        assert_eq!(snapshot_slot_one_rgb(&mut emu), Some((0, 0, 255)));
+        emu.handle_incoming_data(b"\x1b[#Q");
+        assert_eq!(snapshot_slot_one_rgb(&mut emu), Some((255, 0, 0)));
     }
 
     // ── time_until_sync_updates_timeout ───────────────────────────────────────
@@ -5095,6 +5162,47 @@ mod tests {
         assert_eq!(new.clusters.cluster_str(new_id), Some(after));
         assert_eq!(new.clusters.cluster_str(old_id), Some(before));
         assert_eq!(old.clusters.cluster_str(old_id), Some(before));
+    }
+
+    /// A snapshot taken before a reclaim keeps resolving its cell to the
+    /// text it showed, even though the entry was freed and its slot reused;
+    /// the snapshot taken after resolves the new text, under a different id.
+    #[test]
+    fn a_snapshot_held_across_a_reclaim_keeps_its_text() {
+        use freminal_common::buffer_states::{cluster_table::ClusterLookup, tchar::TChar};
+
+        let first = "a\u{0301}\u{0301}\u{0301}\u{0301}\u{0301}\u{0301}\u{0301}";
+        let second = "o\u{0301}\u{0301}\u{0301}\u{0301}\u{0301}\u{0301}\u{0301}";
+        let (mut emu, _rx) = TerminalEmulator::new_headless(None);
+        let cluster_id = |snap: &TerminalSnapshot| {
+            snap.visible_chars
+                .iter()
+                .find_map(|c| match c {
+                    TChar::Cluster(id) => Some(*id),
+                    _ => None,
+                })
+                .expect("a Cluster cell in the window")
+        };
+
+        emu.handle_incoming_data(first.as_bytes());
+        let held = emu.build_snapshot();
+        let held_id = cluster_id(&held);
+
+        // Erase the cell and draw an ASCII character, so neither the grid nor
+        // REP's character holds the cluster, then sweep.
+        emu.handle_incoming_data(b"\x1b[H\x1b[2Kx");
+        let outcome = emu.internal.handler.reclaim_clusters();
+        assert_eq!(outcome.freed, 1);
+
+        emu.handle_incoming_data(format!("\x1b[H{second}").as_bytes());
+        let later = emu.build_snapshot();
+        let later_id = cluster_id(&later);
+
+        assert_eq!(held_id.index(), later_id.index(), "the slot is reused");
+        assert_ne!(held_id.raw(), later_id.raw(), "the id is not reissued");
+        assert_eq!(held.clusters.cluster_str(held_id), Some(first));
+        assert_eq!(later.clusters.cluster_str(later_id), Some(second));
+        assert_eq!(later.clusters.cluster_str(held_id), None);
     }
 
     // ── Unicode placeholder runs ─────────────────────────────────────────────

@@ -6,7 +6,7 @@ summary = "Turns off blinking (both slow and rapid)."
 codes = "25"
 internal_notes = '''
 SGR.md note: "Turn blinking off." `freminal-common/src/sgr.rs:104`
-(`25 => Self::NotBlinking`); `terminal_handler/sgr.rs:244-249`.
+(`25 => Self::NotBlinking`); the `NotBlinking` arm of `apply_sgr` (`terminal_handler/sgr.rs`).
 '''
 
 [[reference]]

@@ -55,7 +55,7 @@ use conv2::ValueFrom;
 use super::deferred_outputs::{DeferredOutputs, Pending, ResumedOutput};
 use crate::terminal_handler::{
     BatchAttention, CommandBlockClosure, InputHold, InputReportingReset, PacedProgress,
-    PumpTrigger, TerminalHandler as NewHandler,
+    PumpTrigger, ReclaimTrigger, TerminalHandler as NewHandler,
 };
 
 /// Deepest tmux DCS passthrough nesting `TerminalState` will process.
@@ -483,11 +483,19 @@ impl TerminalState {
     /// Each value is applied as if the application had sent it, side effects
     /// included: xterm's `restoremodes()` runs each mode's update hook, so
     /// restoring origin mode homes the cursor and restoring `?2048` sends a
-    /// size report.
+    /// size report. `?3` is the exception: `restoremodes()` does not run a
+    /// DECCOLM for it but clears the screen, homes the cursor and resizes only
+    /// when the width differs, so it goes to
+    /// `TerminalHandler::restore_column_mode`.
     fn restore_modes(&mut self, selection: &XtModeSelection) {
         for &key in selection.keys() {
             let mode = self.handler.mode_to_restore(key, selection);
-            self.replay_mode(mode);
+            match mode {
+                Mode::Deccolm(deccolm) if key == SavedModeKey::ColumnMode => {
+                    self.handler.restore_column_mode(&deccolm);
+                }
+                mode => self.replay_mode(mode),
+            }
         }
     }
 
@@ -840,6 +848,13 @@ impl TerminalState {
         self.handler.record_scroll_reflow_remap();
         self.window_commands
             .extend(self.handler.take_window_commands());
+        // Held output can turn entries away like a fresh read can, and the
+        // pump that resumes it is not a read, so it needs the same
+        // constant-time backstop `handle_incoming_data` ends with. Its bytes
+        // were counted toward the work bound when they were read, so none are
+        // added here.
+        self.handler
+            .reclaim_clusters_if_due(ReclaimTrigger::AfterOutput);
         self.deferred.note_resumed();
     }
 
@@ -1124,6 +1139,9 @@ impl TerminalState {
         // Only the length is logged: the bytes are program output and can
         // carry clipboard, title, notification or file content.
         trace!(bytes = incoming.len(), "PTY data received");
+        // Once per call: the end-of-output cluster sweep is held back until
+        // enough input has gone by since the last one.
+        self.handler.note_output_bytes(incoming.len());
         let now = Instant::now();
 
         // Reassemble with any leftover bytes from a split UTF-8 sequence.
@@ -1216,6 +1234,13 @@ impl TerminalState {
         // can consume them.
         self.window_commands
             .extend(self.handler.take_window_commands());
+
+        // Once per call, never per cell: a flood that never lets the idle
+        // tick fire must still recover table room once the table has turned
+        // an entry away. A sweep changes no cell's text, so no snapshot or
+        // dirty state follows from it.
+        self.handler
+            .reclaim_clusters_if_due(ReclaimTrigger::AfterOutput);
 
         let elapsed = now.elapsed();
         if elapsed.as_millis() > 0 {

@@ -40,7 +40,7 @@ use freminal_terminal_emulator::recording::{
 use freminal_terminal_emulator::snapshot::TerminalSnapshot;
 use freminal_terminal_emulator::state::ResumedOutput;
 use freminal_terminal_emulator::terminal_handler::{
-    ConsentReceipt, InputHold, PumpTrigger, TerminalHandler,
+    ClusterSweep, ConsentReceipt, InputHold, PumpTrigger, ReclaimTrigger, TerminalHandler,
 };
 use freminal_windowing::{RepaintProxy, WindowId};
 
@@ -233,6 +233,9 @@ enum InputOutcome {
 /// - `Resize`, `ScrollView`, `ThemeChange`, `CursorConfigChange`,
 ///   `AutoDetectUrls`, `ClearScrollback`, `ResetTerminal`:
 ///   all mutate snapshot-visible state.
+/// - `BackgroundTransparencyChange`: the configured transparent colours feed
+///   the resolved list the snapshot carries, so the pane must be woken to draw
+///   the new list.
 /// - `RequestSearchBuffer` / `ExtractSelection`: read-only, BUT the GUI POLLS
 ///   `search_buffer_rx` / `clipboard_rx` on a LATER frame (never a blocking
 ///   recv), so each needs a guaranteed wake or the result can stall while the
@@ -251,7 +254,8 @@ const fn input_event_needs_repaint(event: &InputEvent) -> bool {
         | InputEvent::ColorSchemeUpdate(_)
         | InputEvent::Consent { .. }
         | InputEvent::ReflowApplied(_) => false,
-        InputEvent::Resize(..)
+        InputEvent::BackgroundTransparencyChange(_)
+        | InputEvent::Resize(..)
         | InputEvent::ScrollView { .. }
         | InputEvent::ThemeChange(_)
         | InputEvent::RequestSearchBuffer
@@ -310,6 +314,7 @@ const fn input_event_view_effect(event: &InputEvent) -> InputViewEffect {
         | InputEvent::FileTransferBypassChange(_)
         | InputEvent::AutoDetectUrls(_)
         | InputEvent::ColorSchemeUpdate(_)
+        | InputEvent::BackgroundTransparencyChange(_)
         | InputEvent::ExtractSelection { .. }
         | InputEvent::ResolveSelectionUnit { .. }
         | InputEvent::Consent { .. }
@@ -755,16 +760,34 @@ fn idle_wake_delay(
     }
 }
 
+/// The backlog the idle arm acts on: `backlog`, or `Pending` while the cluster
+/// table has a sweep due.
+///
+/// A program that redraws in place never changes the scrollback extent, so
+/// without this the tick would stay disarmed while the table fills with dead
+/// text and the sweep it exists for would never run. Armed this way the tick
+/// re-arms at the compaction cadence until it sweeps; a sweep resets what
+/// [`TerminalHandler::cluster_sweep_due`] reads, so it does not spin.
+const fn backlog_with_cluster_sweep(
+    backlog: CompactionBacklog,
+    sweep: ClusterSweep,
+) -> CompactionBacklog {
+    match sweep {
+        ClusterSweep::Due => CompactionBacklog::Pending,
+        ClusterSweep::NotDue => backlog,
+    }
+}
+
 /// The idle-arm timer for the emulator's current state: [`idle_wake_delay`]
 /// applied to the live progress, synchronized-update, graphics-hold and
-/// image-consent deadlines.
+/// image-consent deadlines, with the backlog raised by [`backlog_with_cluster_sweep`].
 fn idle_deadline_for(
     emulator: &TerminalEmulator,
     backlog: CompactionBacklog,
     compaction_interval: std::time::Duration,
 ) -> Receiver<std::time::Instant> {
     idle_wake_delay(
-        backlog,
+        backlog_with_cluster_sweep(backlog, emulator.internal.handler.cluster_sweep_due()),
         compaction_interval,
         emulator.internal.handler.time_until_progress_stale(),
         emulator.time_until_sync_updates_timeout(),
@@ -1153,6 +1176,7 @@ const fn input_event_scrollback_touch(event: &InputEvent) -> ScrollbackTouch {
         | InputEvent::PointerInput(_)
         | InputEvent::FocusChange(_)
         | InputEvent::HostCapabilitiesChange(_)
+        | InputEvent::BackgroundTransparencyChange(_)
         | InputEvent::FileTransferBypassChange(_)
         | InputEvent::Reply(_)
         | InputEvent::ReflowApplied(_)
@@ -2045,6 +2069,11 @@ pub struct PtyTabInitialState {
     /// (`InputEvent::FileTransferBypassChange` is the live-apply equivalent).
     /// Kept apart from [`Self::host_capabilities`], which is `Copy` and logged.
     pub file_transfer_password: Option<freminal_common::config::FileTransferPassword>,
+    /// The background transparency settings: the window opacity from
+    /// `[ui] background_opacity` and the configured transparent colours
+    /// (`InputEvent::BackgroundTransparencyChange` is the live-apply
+    /// equivalent).
+    pub background_transparency: freminal_common::colors::BackgroundTransparency,
     /// The effective colour scheme (`InputEvent::ColorSchemeUpdate` is the
     /// live-apply equivalent).
     pub color_scheme: ColorScheme,
@@ -2076,6 +2105,11 @@ fn apply_initial_state(handler: &mut TerminalHandler, initial_state: PtyTabIniti
     handler.set_host_capabilities(initial_state.host_capabilities);
 
     handler.set_file_transfer_password(initial_state.file_transfer_password);
+
+    // Seed the background transparency so a transparent background colour
+    // that follows the window reports its opacity, and a reset slot its
+    // configured colour, from the first query.
+    handler.set_background_transparency(initial_state.background_transparency);
 }
 
 /// Per-pane configuration forwarded to the PTY child process.
@@ -2694,6 +2728,12 @@ fn spawn_pty_consumer_thread(
                         InputEvent::HostCapabilitiesChange(caps) => {
                             emulator.internal.handler.set_host_capabilities(caps);
                         }
+                        InputEvent::BackgroundTransparencyChange(transparency) => {
+                            emulator
+                                .internal
+                                .handler
+                                .set_background_transparency(*transparency);
+                        }
                         InputEvent::FileTransferBypassChange(password) => {
                             emulator
                                 .internal
@@ -3041,6 +3081,22 @@ fn spawn_pty_consumer_thread(
                             } else {
                                 0
                             };
+
+                            // Free cluster-table entries no cell still uses. A
+                            // sweep never changes what any cell resolves to, so
+                            // like compaction it posts nothing and leaves the
+                            // backlog decision below alone. This tick is what
+                            // recovers a table that a long-running redraw (a
+                            // clock) filled with dead text. It runs even though
+                            // such a redraw never changes the scrollback
+                            // extent, because `idle_deadline_for` keeps the arm
+                            // armed while `cluster_sweep_due` reports a sweep
+                            // due. The sweep resets that state, so the arm
+                            // disarms again after it.
+                            emulator
+                                .internal
+                                .handler
+                                .reclaim_clusters_if_due(ReclaimTrigger::IdleTick);
 
                             // OSC 9;4 staleness: `expire_stale_progress`
                             // (15s timeout) previously only ran from
@@ -3471,6 +3527,18 @@ mod tests {
             ..HostCapabilities::default()
         };
 
+        let seeded_slot =
+            freminal_common::colors::TransparentColorIndex::new(4).expect("slot 4 exists");
+        let seeded_color = freminal_common::colors::TransparentBackgroundColor {
+            rgb: (1, 2, 3),
+            opacity: freminal_common::colors::TransparentOpacity::Window,
+        };
+        let seeded_transparency = freminal_common::colors::BackgroundTransparency {
+            window_opacity: 0.8,
+            configured: freminal_common::colors::TransparentBackgroundColors::empty()
+                .with(seeded_slot, Some(seeded_color)),
+        };
+
         apply_initial_state(
             &mut handler,
             PtyTabInitialState {
@@ -3479,8 +3547,19 @@ mod tests {
                 cursor_style: CursorVisualStyle::VerticalLineCursorBlink,
                 host_capabilities: seeded_host_capabilities,
                 file_transfer_password: FileTransferPassword::new("seed-pw".to_owned()),
+                background_transparency: seeded_transparency,
                 color_scheme: ColorScheme::Light,
             },
+        );
+
+        assert!(
+            (handler.window_background_opacity() - 0.8).abs() < f32::EPSILON,
+            "the spawn seed carries the window background opacity"
+        );
+        assert_eq!(
+            handler.transparent_background_colors().get(seeded_slot),
+            Some(seeded_color),
+            "the spawn seed carries the configured transparent colours"
         );
 
         assert_eq!(
@@ -3580,6 +3659,11 @@ mod tests {
         assert!(input_event_needs_repaint(&InputEvent::ThemeChange(
             &DRACULA
         )));
+        // The configured transparent colours feed the resolved list the
+        // snapshot carries.
+        assert!(input_event_needs_repaint(
+            &InputEvent::BackgroundTransparencyChange(Box::default())
+        ));
         assert!(input_event_needs_repaint(&InputEvent::RequestSearchBuffer));
         assert!(input_event_needs_repaint(
             &InputEvent::ResolveSelectionUnit {
@@ -3636,6 +3720,7 @@ mod tests {
             InputEvent::Reply(GuiReply::WindowState(WindowStateReport::Normal)),
             InputEvent::AutoDetectUrls(true),
             InputEvent::ColorSchemeUpdate(ColorScheme::Light),
+            InputEvent::BackgroundTransparencyChange(Box::default()),
             InputEvent::ExtractSelection {
                 start_row: RowNumber::ZERO,
                 start_col: 0,
@@ -3676,6 +3761,7 @@ mod tests {
                 | InputEvent::Reply(_)
                 | InputEvent::AutoDetectUrls(_)
                 | InputEvent::ColorSchemeUpdate(_)
+                | InputEvent::BackgroundTransparencyChange(_)
                 | InputEvent::ExtractSelection { .. }
                 | InputEvent::ResolveSelectionUnit { .. }
                 | InputEvent::Consent { .. }
@@ -4960,6 +5046,78 @@ mod tests {
         );
     }
 
+    /// The next bytes the pane writes to the child, skipping resize traffic.
+    fn next_child_write(h: &ExitHarness) -> Vec<u8> {
+        loop {
+            match h.write_rx.recv_timeout(EXIT_WAIT) {
+                Ok(PtyWrite::Write(bytes)) => return bytes,
+                Ok(PtyWrite::Resize(_) | PtyWrite::ApplyPendingResize) => {}
+                other => panic!("expected a write to the child: {other:?}"),
+            }
+        }
+    }
+
+    /// The consumer thread applies a delivered `BackgroundTransparencyChange`
+    /// before the output behind it: the window opacity and the configured
+    /// colour both reach the next `OSC 21` query's reply.
+    #[test]
+    fn a_delivered_background_transparency_answers_the_next_osc_21_query() {
+        use freminal_common::colors::{
+            BackgroundTransparency, TransparentBackgroundColor, TransparentBackgroundColors,
+            TransparentColorIndex, TransparentOpacity,
+        };
+
+        let h = exit_harness(PaneExitPolicy::Close);
+        let slot = TransparentColorIndex::new(1).expect("slot 1 exists");
+        let configured = TransparentBackgroundColors::empty().with(
+            slot,
+            Some(TransparentBackgroundColor {
+                rgb: (0x10, 0x20, 0x30),
+                opacity: TransparentOpacity::Window,
+            }),
+        );
+        h.input_tx
+            .send(InputEvent::BackgroundTransparencyChange(Box::new(
+                BackgroundTransparency {
+                    window_opacity: 0.5,
+                    configured,
+                },
+            )))
+            .unwrap();
+        // The delivered list reaches a published snapshot, which is what the
+        // GUI draws from.
+        let published =
+            wait_for_snapshot(&h, |snap| snap.transparent_background_colors == configured);
+        assert_eq!(published.transparent_background_colors, configured);
+        // The key is written to the child only once every event queued before
+        // it has been applied, so it orders the delivery before the query.
+        h.input_tx.send(InputEvent::Key(b"sync".to_vec())).unwrap();
+        assert_eq!(next_child_write(&h), b"sync".to_vec());
+
+        h.pty_read_tx
+            .send(pty_read("\x1b]21;transparent_background_color1=?\x1b\\"))
+            .unwrap();
+        assert_eq!(
+            next_child_write(&h),
+            b"\x1b]21;transparent_background_color1=rgb:10/20/30@0.5000\x1b\\".to_vec()
+        );
+
+        // A second delivery replaces both.
+        h.input_tx
+            .send(InputEvent::BackgroundTransparencyChange(Box::default()))
+            .unwrap();
+        wait_for_snapshot(&h, |snap| snap.transparent_background_colors.is_empty());
+        h.input_tx.send(InputEvent::Key(b"sync".to_vec())).unwrap();
+        assert_eq!(next_child_write(&h), b"sync".to_vec());
+        h.pty_read_tx
+            .send(pty_read("\x1b]21;transparent_background_color1=?\x1b\\"))
+            .unwrap();
+        assert_eq!(
+            next_child_write(&h),
+            b"\x1b]21;transparent_background_color1=\x1b\\".to_vec()
+        );
+    }
+
     /// Wait until the published snapshot satisfies `done`, returning it.
     fn wait_for_snapshot(
         h: &ExitHarness,
@@ -5216,9 +5374,13 @@ mod tests {
                 .find(|t| t.start <= index && index < t.end)
                 .expect("every cell has a tag");
             assert_eq!(tag.colors, StateColors::default(), "cell {index}");
-            assert_eq!(tag.font_weight, FontWeight::Normal, "cell {index}");
-            assert_eq!(tag.font_decorations, dim, "cell {index}: only dim");
-            assert_eq!(tag.blink, BlinkState::None, "cell {index}");
+            assert_eq!(
+                tag.attributes.font_weight(),
+                FontWeight::Normal,
+                "cell {index}"
+            );
+            assert_eq!(tag.attributes.decorations(), dim, "cell {index}: only dim");
+            assert_eq!(tag.attributes.blink(), BlinkState::None, "cell {index}");
         }
     }
 
@@ -7810,6 +7972,7 @@ mod tests {
             InputEvent::Key(vec![b'a']),
             InputEvent::FocusChange(true),
             InputEvent::HostCapabilitiesChange(HostCapabilities::default()),
+            InputEvent::BackgroundTransparencyChange(Box::default()),
             InputEvent::Reply(GuiReply::WindowState(WindowStateReport::Normal)),
             InputEvent::ReflowApplied(ReflowGeneration::ZERO.next()),
             InputEvent::ThemeChange(&DRACULA),
@@ -7850,6 +8013,108 @@ mod tests {
         arming.ticked(CompactionBacklog::Drained);
         emu.handle_incoming_data(b"hi");
         assert_eq!(after_output(&mut arming, &emu), CompactionBacklog::Drained);
+    }
+
+    /// `count` distinct 4 KiB text-sizing blocks, two cells wide, each drawn
+    /// where the cursor is.
+    fn block_texts(first: usize, count: usize) -> Vec<u8> {
+        let mut out = Vec::new();
+        for seed in first..first + count {
+            let mut text = format!("{seed:08}-");
+            text.push_str(&"x".repeat(4096 - text.len()));
+            out.extend_from_slice(format!("\x1b]66;w=2;{text}\x1b\\").as_bytes());
+        }
+        out
+    }
+
+    #[test]
+    fn the_cluster_sweep_state_decides_the_backlog_the_idle_arm_acts_on() {
+        for backlog in [CompactionBacklog::Pending, CompactionBacklog::Drained] {
+            assert_eq!(
+                backlog_with_cluster_sweep(backlog, ClusterSweep::NotDue),
+                backlog,
+                "no sweep due leaves the backlog alone"
+            );
+        }
+        for backlog in [CompactionBacklog::Pending, CompactionBacklog::Drained] {
+            assert_eq!(
+                backlog_with_cluster_sweep(backlog, ClusterSweep::Due),
+                CompactionBacklog::Pending,
+                "a due sweep arms the tick whatever the backlog"
+            );
+        }
+    }
+
+    #[test]
+    fn an_in_place_redraw_that_leaves_a_cluster_sweep_due_arms_the_tick_until_it_sweeps() {
+        let (mut emu, mut arming, _write_rx) = settled_emulator();
+        assert!(!tick_is_armed(&emu, CompactionBacklog::Drained));
+
+        // Forty distinct 4 KiB blocks drawn at one spot: the table is more
+        // than half full of block text and has grown by far more than a
+        // sixteenth of it, with only the last block on screen. Nothing scrolls
+        // and no row is read, so the scrollback extent never moves.
+        let mut redraw = b"\x1b[1;1H".to_vec();
+        for seed in 0..40 {
+            redraw.extend_from_slice(&block_texts(seed, 1));
+            redraw.extend_from_slice(b"\x1b[1;1H");
+        }
+        emu.handle_incoming_data(&redraw);
+        assert_eq!(emu.internal.handler.cluster_sweep_due(), ClusterSweep::Due);
+
+        let backlog = after_output(&mut arming, &emu);
+        assert_eq!(
+            backlog,
+            CompactionBacklog::Drained,
+            "nothing about the scrollback changed"
+        );
+        assert!(
+            tick_is_armed(&emu, backlog),
+            "a sweep is due, so the idle arm is armed"
+        );
+
+        // The tick the arm brings sweeps, and the arm disarms again: the due
+        // state does not outlive the sweep it asks for.
+        assert!(
+            emu.internal
+                .handler
+                .reclaim_clusters_if_due(ReclaimTrigger::IdleTick)
+                .is_some()
+        );
+        assert_eq!(
+            emu.internal.handler.cluster_sweep_due(),
+            ClusterSweep::NotDue
+        );
+        arming.ticked(CompactionBacklog::Drained);
+        let backlog = after_output(&mut arming, &emu);
+        assert!(
+            !tick_is_armed(&emu, backlog),
+            "the arm disarms after the sweep"
+        );
+    }
+
+    #[test]
+    fn the_idle_arm_disarms_after_a_sweep() {
+        let (mut emu, mut arming, _write_rx) = settled_emulator();
+        // Draw enough blocks that the table has refused some, clear the
+        // screen so nothing live is left, and sweep once: the arm must not
+        // stay armed on the leftover counters.
+        emu.handle_incoming_data(&block_texts(0, 70));
+        emu.handle_incoming_data(b"\x1b[2J\x1b[H");
+        let _ = emu
+            .internal
+            .handler
+            .reclaim_clusters_if_due(ReclaimTrigger::IdleTick);
+        // The blocks scrolled, so the extent moved: take it in, then let the
+        // tick settle, so only the sweep state is left to arm the arm.
+        let _ = after_output(&mut arming, &emu);
+        arming.ticked(CompactionBacklog::Drained);
+        let backlog = after_output(&mut arming, &emu);
+        assert_eq!(
+            emu.internal.handler.cluster_sweep_due(),
+            ClusterSweep::NotDue
+        );
+        assert!(!tick_is_armed(&emu, backlog));
     }
 
     #[test]
@@ -8299,6 +8564,7 @@ mod tests {
                 cursor_style: freminal_common::cursor::CursorVisualStyle::default(),
                 host_capabilities: HostCapabilities::default(),
                 file_transfer_password: None,
+                background_transparency: freminal_common::colors::BackgroundTransparency::default(),
                 color_scheme: ColorScheme::Dark,
             },
             &Arc::new(OnceLock::new()),
@@ -8378,6 +8644,7 @@ mod tests {
                 cursor_style: freminal_common::cursor::CursorVisualStyle::default(),
                 host_capabilities: HostCapabilities::default(),
                 file_transfer_password: None,
+                background_transparency: freminal_common::colors::BackgroundTransparency::default(),
                 color_scheme: ColorScheme::Dark,
             },
             &Arc::new(OnceLock::new()),
@@ -8968,6 +9235,7 @@ mod tests {
                 host_capabilities: HostCapabilities::default(),
                 file_transfer_password: None,
                 color_scheme: ColorScheme::Dark,
+                background_transparency: freminal_common::colors::BackgroundTransparency::default(),
             },
             &Arc::new(OnceLock::new()),
             SpawnSize {

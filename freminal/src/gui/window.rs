@@ -7,6 +7,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use egui;
 use freminal_common::buffer_states::modes::theme::ColorScheme;
+use freminal_common::colors::BackgroundTransparency;
 use freminal_common::config::{ThemeConfig, ThemeMode};
 use freminal_common::send_or_log;
 use freminal_common::themes::ThemePalette;
@@ -803,6 +804,14 @@ impl PerWindowState {
     pub(super) fn send_color_scheme(&self, mode: ThemeMode) {
         let scheme = self.color_scheme(mode);
         self.send_to_every_pane(|| InputEvent::ColorSchemeUpdate(scheme));
+    }
+
+    /// Push the background transparency settings to every pane in every tab,
+    /// so an `OSC 21` query of a transparent colour is answered from them.
+    pub(super) fn send_background_transparency(&self, transparency: BackgroundTransparency) {
+        self.send_to_every_pane(|| {
+            InputEvent::BackgroundTransparencyChange(Box::new(transparency))
+        });
     }
 
     /// Push `palette` to every pane in every tab.

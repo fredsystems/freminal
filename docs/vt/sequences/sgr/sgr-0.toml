@@ -7,7 +7,7 @@ codes = "0"
 internal_notes = '''
 SGR.md: "All attributes become turned off". `CSI m` with no parameters is
 treated the same (`Ps` default value 0). `freminal-common/src/sgr.rs:79`
-(`0 => Self::Reset`); `freminal-terminal-emulator/src/terminal_handler/sgr.rs:166`
+(`0 => Self::Reset`); the `Reset` arm of `apply_sgr` (`terminal_handler/sgr.rs`)
 resets the format tag to its default.
 '''
 

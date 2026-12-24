@@ -13,6 +13,7 @@ use conv2::ValueFrom;
 
 use freminal_common::buffer_states::{
     cell_width::{CellWidth, WidthSource},
+    cluster_table::ClusterMarks,
     cursor::StateColors,
     format_tag::FormatTag,
     tchar::TChar,
@@ -683,6 +684,40 @@ impl Row {
     /// unreadable row) every time that row is next touched.
     pub(crate) const fn abandon_eviction(&mut self) {
         self.evicted_to_block = false;
+    }
+
+    /// Mark in `marks` every cluster id this row's cells hold.
+    ///
+    /// Reads the row's own storage and never materialises anything: a `Live`
+    /// row is read cell by cell, a `Compact` row through its stored characters
+    /// (the memoised decompaction is a copy of them and is not consulted, nor
+    /// warmed). A row whose content was moved into a compressed block holds
+    /// nothing itself and marks nothing; the block's own id list covers it.
+    /// A row without clusters costs one variant test per stored cell.
+    ///
+    /// Returns how many stored cells it looked at, so a sweep can report the
+    /// work it did.
+    pub(crate) fn mark_clusters(&self, marks: &mut ClusterMarks) -> usize {
+        let mut scanned = 0_usize;
+        match &self.storage {
+            RowStorage::Live(cells) => {
+                for cell in cells {
+                    scanned += 1;
+                    if let TChar::Cluster(id) = cell.tchar() {
+                        marks.mark(*id);
+                    }
+                }
+            }
+            RowStorage::Compact { compact, .. } => {
+                for text in compact.chars() {
+                    scanned += 1;
+                    if let TChar::Cluster(id) = text {
+                        marks.mark(*id);
+                    }
+                }
+            }
+        }
+        scanned
     }
 
     /// Release the memoized decompaction cache of a `Compact` row, freeing
@@ -4085,7 +4120,8 @@ mod tests {
             .set_color(freminal_common::colors::TerminalColor::Green);
         tag.colors
             .set_background_color(freminal_common::colors::TerminalColor::Red);
-        tag.font_weight = freminal_common::buffer_states::fonts::FontWeight::Bold;
+        tag.attributes
+            .set_font_weight(freminal_common::buffer_states::fonts::FontWeight::Bold);
         tag.url = Some(std::sync::Arc::new(
             freminal_common::buffer_states::url::Url {
                 id: Some("link".to_string()),
@@ -4225,7 +4261,9 @@ mod tests {
         continuation_tag
             .colors
             .set_background_color(freminal_common::colors::TerminalColor::Blue);
-        continuation_tag.font_weight = freminal_common::buffer_states::fonts::FontWeight::Bold;
+        continuation_tag
+            .attributes
+            .set_font_weight(freminal_common::buffer_states::fonts::FontWeight::Bold);
         let mut row = Row::new(8);
         let resp =
             row.insert_clusters_with_limit(2, &[natural_cluster(wide_tchar())], &head_tag, 8);
