@@ -108,7 +108,7 @@ impl CollapsedSummary {
         let members = || {
             tabs.iter()
                 .enumerate()
-                .filter(move |(_, tab)| tab.group == Some(group))
+                .filter(move |(_, tab)| tab.group() == Some(group))
         };
         let badge = strongest_badge(
             members().filter_map(|(_, tab)| TabBarSample::program_status_of(tab, look)),
@@ -215,7 +215,7 @@ impl StripEntries {
         let mut previous = None;
         let mut ink = None;
         for (index, tab) in tabs.iter().enumerate() {
-            let group = tab.group.and_then(|id| tabs.group(id));
+            let group = tab.group().and_then(|id| tabs.group(id));
             let id = group.map(|g| g.id);
             if id != previous {
                 previous = id;

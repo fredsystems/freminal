@@ -298,8 +298,8 @@ impl TabManager {
     /// `None` if the group has no tabs.
     #[must_use]
     pub fn group_tab_indices(&self, id: TabGroupId) -> Option<Range<usize>> {
-        let start = self.tabs.iter().position(|t| t.group == Some(id))?;
-        let last = self.tabs.iter().rposition(|t| t.group == Some(id))?;
+        let start = self.tabs.iter().position(|t| t.group() == Some(id))?;
+        let last = self.tabs.iter().rposition(|t| t.group() == Some(id))?;
         Some(start..last + 1)
     }
 
@@ -320,7 +320,7 @@ impl TabManager {
         self.next_group_id = self.next_group_id.saturating_add(1);
         let color = self.least_used_color();
         self.groups.push(TabGroup::new(id, color));
-        self.tabs[position].group = Some(id);
+        self.tabs[position].set_group_unchecked(Some(id));
         Ok(id)
     }
 
@@ -352,7 +352,7 @@ impl TabManager {
         let Some(members) = self.tabs.get(tabs.clone()).filter(|m| !m.is_empty()) else {
             return Err(invalid);
         };
-        if members.iter().any(|t| t.group.is_some()) {
+        if members.iter().any(|t| t.group().is_some()) {
             return Err(invalid);
         }
 
@@ -369,7 +369,7 @@ impl TabManager {
         restored.collapse = collapse;
         self.groups.push(restored);
         for tab in &mut self.tabs[tabs] {
-            tab.group = Some(id);
+            tab.set_group_unchecked(Some(id));
         }
         Ok(id)
     }
@@ -386,7 +386,7 @@ impl TabManager {
     pub fn add_tab_to_group(&mut self, index: usize, id: TabGroupId) -> Result<(), TabError> {
         self.check_index(index)?;
         let run = self.run_of(id)?;
-        if self.tabs[index].group == Some(id) {
+        if self.tabs[index].group() == Some(id) {
             return Ok(());
         }
 
@@ -396,7 +396,7 @@ impl TabManager {
             run.end
         };
         self.relocate(index, to);
-        self.tabs[to].group = Some(id);
+        self.tabs[to].set_group_unchecked(Some(id));
         self.prune_empty_groups();
         self.expand_group(id);
         Ok(())
@@ -427,8 +427,8 @@ impl TabManager {
             return Err(TabError::UnknownGroup(id));
         }
         for tab in &mut self.tabs {
-            if tab.group == Some(id) {
-                tab.group = None;
+            if tab.group() == Some(id) {
+                tab.set_group_unchecked(None);
             }
         }
         self.groups.retain(|g| g.id != id);
@@ -483,12 +483,9 @@ impl TabManager {
         id: TabGroupId,
         collapse: GroupCollapse,
     ) -> Result<(), TabError> {
-        let run = self.run_of(id)?;
-        if collapse == GroupCollapse::Collapsed && self.tabs[self.active].group == Some(id) {
-            let target = (run.end..self.tabs.len())
-                .chain((0..run.start).rev())
-                .find(|&i| !self.is_hidden(i))
-                .ok_or(TabError::NoTabOutsideGroup)?;
+        self.run_of(id)?;
+        if collapse == GroupCollapse::Collapsed && self.tabs[self.active].group() == Some(id) {
+            let target = self.tab_to_show_instead_of_group(id)?;
             self.active = target;
             self.tabs[target].has_pending_event = false;
         }
@@ -496,6 +493,23 @@ impl TabManager {
             group.collapse = collapse;
         }
         Ok(())
+    }
+
+    /// The tab to activate when group `id` collapses around the active tab:
+    /// the nearest tab outside it that is shown, to the right first, then to
+    /// the left.
+    ///
+    /// # Errors
+    ///
+    /// Returns `TabError::UnknownGroup` if there is no group `id`, and
+    /// `TabError::NoTabOutsideGroup` if every tab outside it is hidden or
+    /// there are none, so collapsing the group could not be done.
+    pub fn tab_to_show_instead_of_group(&self, id: TabGroupId) -> Result<usize, TabError> {
+        let run = self.run_of(id)?;
+        (run.end..self.tabs.len())
+            .chain((0..run.start).rev())
+            .find(|&i| !self.is_hidden(i))
+            .ok_or(TabError::NoTabOutsideGroup)
     }
 
     /// Flip group `id` between collapsed and expanded, returning the new state.
@@ -539,7 +553,7 @@ impl TabManager {
             }
         };
         self.next_id = self.next_id.max(tab.id.raw().saturating_add(1));
-        tab.group = Some(id);
+        tab.set_group_unchecked(Some(id));
         self.tabs.insert(run.end, tab);
         self.active = run.end;
         self.expand_group(id);
@@ -578,7 +592,7 @@ impl TabManager {
             .iter()
             .enumerate()
             .filter(|(i, _)| !run.contains(i))
-            .map(|(_, tab)| tab.group)
+            .map(|(_, tab)| tab.group())
             .collect();
         let at = snap_to_group_boundary(&others, to);
         if at == run.start {
@@ -599,7 +613,7 @@ impl TabManager {
     pub(super) fn is_hidden(&self, index: usize) -> bool {
         self.tabs
             .get(index)
-            .and_then(|t| t.group)
+            .and_then(super::tabs::Tab::group)
             .and_then(|g| self.group(g))
             .is_some_and(|g| g.collapse == GroupCollapse::Collapsed)
     }
@@ -613,7 +627,7 @@ impl TabManager {
 
     /// Expand the active tab's group if it is collapsed.
     pub(super) fn reveal_active(&mut self) {
-        if let Some(group) = self.tabs[self.active].group {
+        if let Some(group) = self.tabs[self.active].group() {
             self.expand_group(group);
         }
     }
@@ -622,7 +636,7 @@ impl TabManager {
     pub(super) fn prune_empty_groups(&mut self) {
         let tabs = &self.tabs;
         self.groups
-            .retain(|g| tabs.iter().any(|t| t.group == Some(g.id)));
+            .retain(|g| tabs.iter().any(|t| t.group() == Some(g.id)));
     }
 
     const fn check_index(&self, index: usize) -> Result<(), TabError> {
@@ -646,7 +660,7 @@ impl TabManager {
     /// Take the tab at `index` out of its group, returning where the tab is
     /// afterwards. See [`TabManager::remove_tab_from_group`].
     fn ungroup_tab(&mut self, index: usize) -> usize {
-        let Some(id) = self.tabs[index].group else {
+        let Some(id) = self.tabs[index].group() else {
             return index;
         };
         let run = self.group_tab_indices(id).unwrap_or(index..index + 1);
@@ -658,7 +672,7 @@ impl TabManager {
             self.relocate(index, to);
             to
         };
-        self.tabs[position].group = None;
+        self.tabs[position].set_group_unchecked(None);
         self.prune_empty_groups();
         position
     }
@@ -692,7 +706,7 @@ pub(super) mod test_support {
     pub(in crate::gui) fn manager_with(layout: &[Option<u64>]) -> TabManager {
         let mut tabs = layout.iter().enumerate().map(|(i, group)| {
             let mut tab = dummy_tab(u64::try_from(i).unwrap_or(0));
-            tab.group = group.map(TabGroupId::from_raw);
+            tab.set_group_unchecked(group.map(TabGroupId::from_raw));
             tab
         });
         let first = tabs.next().expect("layout has at least one tab");
@@ -723,7 +737,7 @@ pub(super) mod test_support {
     pub(in crate::gui) fn members(manager: &TabManager) -> Vec<Option<u64>> {
         manager
             .iter()
-            .map(|t| t.group.map(TabGroupId::raw))
+            .map(|t| t.group().map(TabGroupId::raw))
             .collect()
     }
 
@@ -745,7 +759,8 @@ pub(super) mod test_support {
 
     /// Assert every invariant a manager keeps after an operation.
     pub(in crate::gui) fn assert_invariants(manager: &TabManager) {
-        let members: Vec<Option<TabGroupId>> = manager.iter().map(|t| t.group).collect();
+        let members: Vec<Option<TabGroupId>> =
+            manager.iter().map(super::super::tabs::Tab::group).collect();
         assert!(is_contiguous(&members), "a group is not contiguous");
 
         for group in manager.groups() {
@@ -1471,7 +1486,7 @@ mod tests {
         assert!(matches!(rejected.error, TabError::UnknownGroup(id) if id == g(2)));
         // The tab comes back whole, not dropped, with its id and no group.
         assert_eq!(rejected.tab.id.raw(), 5);
-        assert_eq!(rejected.tab.group, None);
+        assert_eq!(rejected.tab.group(), None);
         assert_eq!(m.tab_count(), 1);
         assert_eq!(m.next_tab_id().raw(), 1);
     }

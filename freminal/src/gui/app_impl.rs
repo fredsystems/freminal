@@ -2548,7 +2548,7 @@ impl freminal_windowing::App for FreminalGui {
             // input from the terminal through `ui_overlay_open` below. It is
             // reached by the rename key, and by closing the other tabs while
             // one is being renamed.
-            Self::cancel_rename_of_hidden_tab_bar(&mut win);
+            Self::close_editors_of_hidden_tab_bar(&mut win);
         }
 
         win.published.publish_chrome_head_rects(head_rects);

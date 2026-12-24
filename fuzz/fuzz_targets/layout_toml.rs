@@ -26,8 +26,11 @@
 //! the check is an oracle on it, beyond the parse and round trip.
 //!
 //! Invariant asserted: a parsed layout serialises, the output re-parses, and
-//! the re-serialised document is byte-identical to the first. Beyond that, the
-//! target does not panic, hang or run out of memory.
+//! the re-serialised document is byte-identical to the first. A layout that
+//! resolves also has, in every window, only declared tab groups, each holding
+//! at least one tab, with each group's tabs in one unbroken run (the group
+//! oracle above). Beyond that, the target does not panic, hang or run out of
+//! memory.
 
 #![no_main]
 

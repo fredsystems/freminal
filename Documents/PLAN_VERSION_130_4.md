@@ -3491,6 +3491,11 @@ Each question below gives the options, a recommendation, and the reason for it.
     1.25, 1.5 and 2.0.
   - **The hover clear lands a frame late.** The leave frame itself must present the cleared bar,
     or request an immediate repaint if that is impossible in the same frame.
+- **R180.20 — maintainer, 2026-12-24, after the hands-on build at `6ddb3020` ("so, so
+  close").** The hover still clears late on the way into the terminal, most easily seen by
+  moving slowly from the × straight down into the buffer. The bar stays hovered until an
+  unrelated redraw. The event that crosses the bar boundary must itself request the frame that
+  presents the cleared bar, without continuous frames over the terminal. Subtask 180.13e.
 
 **Execution order (orchestrator).** Everything that does not depend on R180.1, R180.14 or
 R180.15 runs first, and group chips and colours are drawn with today's tab shapes. Pill geometry
@@ -3581,6 +3586,27 @@ the answers slot in without rework.
   - **Status: scheduled to `FUTURE_PLANS.md` B.75** (orchestrator, 2026-12-24): one entry for
     both names, because fixing groups alone would make the two names disagree.
 
+- **180.C4 — A belled tab's text on its bell tint is below contrast (pre-existing).**
+  - **Where found:** fixing final-review R7 (the close-button contrast test now uses the real
+    fills).
+  - **Impact:**
+    - A belled background tab draws its label in `warn_fg_color` on a fill blended halfway
+      toward that same colour. That is `main`'s behaviour (`menu.rs` on `0a2edba3`, the
+      `has_bell` label colour), not new in this task.
+    - Under R180.18 the close button's hovered circle takes the tab's text colour, so it
+      inherits the problem. Measured on a belled hovered tab, every bundled theme is below
+      3:1, from 1.12:1 (catppuccin-latte) to about 2.46:1 (dracula).
+    - The close-button test leaves the belled state out until this is ruled.
+  - **Scope:** the bell state's text colour, which feeds both the label and the close ink
+    (`tab_text_color`), or the bell tint (`tab_frame`). Plus tests for the label and the
+    close button on a belled tab over every theme.
+  - **Approach (recommended):** on a belled tab, draw the label and the close ink in the
+    normal inactive text colour. The warm tint and the bell icon remain the attention
+    signal, and both pairs then meet the floor on the tint, which a test checks. The
+    alternative, a lighter tint, keeps the warm text but weakens the signal.
+  - **Status:** escalated to the orchestrator for a ruling. It changes a look `main` already
+    ships. Once ruled it is fixed in this task, before the PR.
+
 #### 180 — Decomposition
 
 Every subtask that touches the bar runs the `tab_bar` bench gate (5%, `freminal-bench-table`)
@@ -3611,6 +3637,7 @@ Each is run as `cd /home/fred/GitHub/freminal-180 && nix develop . --command …
 | 180.13b | Close button only on the active and hovered tab under `Modern` (R180.17)        | Done        |
 | 180.13c | Close button: bigger target, inverted hover, stuck-hover fix (R180.18)          | Done        |
 | 180.13d | Close button: centred ×, hover cleared on the leave frame (R180.19)             | Done        |
+| 180.13e | Hover cleared on a slow move into the terminal (R180.20)                        | Not started |
 | 180.14  | Groups in saved layouts; `layout_toml` seeds (R180.14)                          | Done        |
 | 180.15  | `docs/tabs.md`, `LAYOUT_FORMAT.md`, changelog, site data (R180.15)              | Done        |
 | 180.16  | `DESIGN_DECISIONS.md`, final bench gate, final review                           | In progress |
@@ -4187,6 +4214,38 @@ Each is run as `cd /home/fred/GitHub/freminal-180 && nix develop . --command …
     `groups/12` 648,699 and `overflow_groups/40` 621,444, both below their 180.12 baselines;
     `stage_chrome_steady_frame` +2.08% (180.4's accepted cost); `build_visuals` and
     `chrome/*` 0.00%.
+- **180.13e — Slow exit into the terminal (R180.20).**
+  - **Cause found by inspection (task lead), to be confirmed by a test first:**
+    - egui 0.38's hit test counts a widget as hovered while the pointer is within
+      `style.interaction.interact_radius` of it. That radius is 5 pt by default, and freminal
+      does not change it.
+    - `point_in_chrome_rects` uses the bare chrome rects. It answers both the windowing
+      layer's pointer-motion gate (`pointer_motion_needs_repaint`) and the damage
+      (`PointerChrome`, `pointer_over_chrome`).
+    - So a slow exit has three steps:
+      1. An event 1–5 pt below the bar is "not chrome". It still gets a frame through the
+         gate's edge-detect, but egui still hovers the tab and the close button in that frame,
+         so the bar draws hovered and is presented that way.
+      2. The next event, further down, has both the previous and the current answer "not
+         needed", so the gate suppresses it.
+      3. No frame runs until an unrelated wakeup.
+    - A fast exit jumps the 5 pt band in one event, which is why it hid.
+  - **Approach:** the chrome hit test for hover purposes (the gate and `PointerChrome`) uses
+    the chrome rects grown by egui's `interact_radius`, so "over chrome" covers exactly where
+    egui can still report a hover. That gives one frame per crossing of the grown boundary and
+    none while moving over the terminal beyond it.
+  - Scope: `freminal/src/gui/chrome_damage.rs`, `freminal/src/gui/app_impl.rs`,
+    `freminal/src/gui/published_frame_state.rs` (if the radius is published for the gate,
+    which runs outside a frame), and their tests.
+  - **Tests:**
+    - a live egui test pinning the premise: the pointer a few points below a tab still hovers
+      it;
+    - the event → redraw decision through `pointer_motion_needs_repaint` and
+      `should_schedule_cursor_moved`, over a slow `CursorMoved` sequence from the × into the
+      terminal. A frame is scheduled at each step until the pointer is beyond the hover reach,
+      and the frame drawn there presents an unhovered bar;
+    - motion deeper in the terminal schedules nothing.
+  - Gates: callgrind on `tab_bar/*` and `stage_chrome_steady_frame` against `0a2edba3`.
 - **180.14 — Layout persistence (R180.14).** Types, validation, save and apply, the
   documented compatibility, tests, and `layout_toml` seeds and dictionary entries.
   - **Done (2026-12-24).**
@@ -4245,6 +4304,39 @@ Each is run as `cd /home/fred/GitHub/freminal-180 && nix develop . --command …
       - a window's last tab has no close button: `main`'s behaviour, noted at R180.17.
     - Verification: `lint-markdown`, `changelog check`, `site-data`, `check-docs` and the suite
       are all green.
+  - **Final review of `3a5d906e`: findings and dispositions.** Fixed in the review-fix commit
+    unless noted.
+    - **R1:** the menu bar's Next/Previous Tab go through `next_tab()`/`prev_tab()`, so they
+      skip collapsed groups.
+    - **R2:** "Collapse Tab's Group" is disabled when no other tab would stay shown
+      (`tab_to_show_instead_of_group`).
+    - **R3:** the published description of `toggle_tab_group_collapsed` says it collapses.
+    - **R4:** the gap right after an expanded chip is offered only to members of that group.
+    - **R5:** a replaced or orphaned group editor commits its name, and reopening the open
+      editor keeps the typed text.
+    - **R6:** `CloseScope::Group` carries the asked-about `TabId`s. Confirm closes those that
+      still exist, wherever they are, and never every tab in the window.
+    - **R7:** the contrast test uses each fill's own alpha. The belled state is below 3:1 in
+      every theme because of a pre-existing colour pair (180.C4).
+    - **R8:** `docs/tabs.md` names the right-clicked tab for the context menu.
+    - **R9:** the plan heading and the 180.16 status are fixed. The `MASTER_PLAN.md` row is
+      added by the orchestrator at merge.
+    - **R10, R11:** the cursor goes through `clickable()`, and redundant calls are gone.
+    - **R12:** the test helpers take no bool parameter.
+    - **R13:** the fuzz target's invariant doc covers the group oracle.
+    - **R14:** the property-test seed is neutral.
+    - **R15:** settling on an active-id change is an arrival everywhere, including
+      `ToggleGroupCollapsed`.
+    - **R16:** close markers are one table pruned on each draw, so nothing leaks.
+    - **R17:** `DESIGN_DECISIONS.md` describes the current close button and the leave-present.
+    - **R18:** `close_editors_of_hidden_tab_bar`.
+    - **R19:** 180.C3, scheduled to B.75.
+    - **R20:** `Tab::group` is private, with `group()` and `set_group_unchecked`.
+    - **R21:** the property test covers `restore_group` and `switch_to_without_reveal`.
+    - **R22:** the skill updates (the `docs/tabs.md` row, the two bench IDs) are handed to the
+      maintainer; nothing changes on the branch.
+  - **Gate after the fixes (callgrind against `0a2edba3`):** `tab_bar` IDs −27.06% to
+    −32.84%; `stage_chrome_steady_frame` +2.14%; the rest 0.00%.
 - **180.16 — Close-out.** A `DESIGN_DECISIONS.md` entry, the final bench gate against the 180.0
   baseline, and the final reviewer pass over the branch.
 

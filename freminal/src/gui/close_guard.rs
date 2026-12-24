@@ -164,7 +164,7 @@ pub(in crate::gui) fn gather_tab_running(
 }
 
 /// What close action a close prompt is guarding.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(in crate::gui) enum CloseScope {
     /// Close the focused pane.
     Pane,
@@ -172,14 +172,16 @@ pub(in crate::gui) enum CloseScope {
     Tab(usize),
     /// Close every tab of a tab group.
     ///
-    /// The group is named by id and its tabs are found when the close is
-    /// confirmed, since tabs move and close while the prompt is open.
-    /// `tab_count` is the number of tabs the prompt told the user would close.
+    /// The prompt names the tabs the user was told would close, and a
+    /// confirmation closes those that still exist, whichever group they are
+    /// in by then: a tab that joined the group while the prompt was open was
+    /// not covered by it and stays, and one that left it was covered and
+    /// closes.
     Group {
-        /// The group to close.
+        /// The group the prompt was opened for, for its text.
         id: TabGroupId,
-        /// How many tabs the group held when the prompt opened.
-        tab_count: usize,
+        /// The tabs the group held when the prompt opened, in tab order.
+        tabs: Vec<TabId>,
     },
     /// Close this window (and, if it is the last, quit).
     Window,
@@ -328,10 +330,15 @@ impl super::FreminalGui {
         let Some(range) = win.tabs.group_tab_indices(id) else {
             return;
         };
-        let tab_count = range.len();
-        if tab_count >= win.tabs.tab_count() {
+        if range.len() >= win.tabs.tab_count() {
             return;
         }
+        let tabs: Vec<TabId> = win
+            .tabs
+            .iter()
+            .filter(|tab| tab.group() == Some(id))
+            .map(|tab| tab.id)
+            .collect();
         let running: Vec<RunningCommandInfo> = range
             .flat_map(|index| self.gather_running_for_tab(win, index))
             .collect();
@@ -339,7 +346,7 @@ impl super::FreminalGui {
             win.close_group(id);
         } else {
             win.consent.open_close(ClosePrompt {
-                scope: CloseScope::Group { id, tab_count },
+                scope: CloseScope::Group { id, tabs },
                 running,
             });
         }

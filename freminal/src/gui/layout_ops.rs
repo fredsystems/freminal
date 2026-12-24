@@ -112,7 +112,7 @@ fn saved_tab_groups(manager: &tabs::TabManager) -> (Vec<LayoutTabGroup>, Vec<Opt
     let mut order: Vec<tab_groups::TabGroupId> = Vec::new();
     let mut membership: Vec<Option<String>> = Vec::with_capacity(manager.tab_count());
     for tab in manager {
-        membership.push(tab.group.map(|id| {
+        membership.push(tab.group().map(|id| {
             let position = order
                 .iter()
                 .position(|seen| *seen == id)
@@ -1346,13 +1346,19 @@ mod spawn_site_tests {
         }
     }
 
-    /// A tab of one leaf, in the layout group `group` if given, and the
-    /// active tab if `active` is set.
-    fn tab_in(group: Option<&str>, active: bool) -> ResolvedTab {
+    /// A tab of one leaf, in the layout group `group` if given.
+    fn tab_in(group: Option<&str>) -> ResolvedTab {
         ResolvedTab {
             group: group.map(str::to_owned),
-            active,
             ..single_tab("t")
+        }
+    }
+
+    /// [`tab_in`], and the active tab of its window.
+    fn active_tab_in(group: Option<&str>) -> ResolvedTab {
+        ResolvedTab {
+            active: true,
+            ..tab_in(group)
         }
     }
 
@@ -1393,7 +1399,13 @@ mod spawn_site_tests {
         let tabs: Vec<ResolvedTab> = [None, Some("a"), Some("a"), Some("b")]
             .into_iter()
             .enumerate()
-            .map(|(i, group)| tab_in(group, i == active))
+            .map(|(i, group)| {
+                if i == active {
+                    active_tab_in(group)
+                } else {
+                    tab_in(group)
+                }
+            })
             .collect();
         ResolvedWindow {
             tab_groups: vec![
@@ -1451,7 +1463,7 @@ mod spawn_site_tests {
         let (gui, _) = gui_with_windows(&Config::default(), &[1]);
         let rootless = |group: &str| ResolvedTab {
             root: None,
-            ..tab_in(Some(group), false)
+            ..tab_in(Some(group))
         };
         let window = ResolvedWindow {
             tab_groups: vec![
@@ -1459,11 +1471,11 @@ mod spawn_site_tests {
                 group_named("gone", None, TabGroupColor::Green, GroupCollapse::Expanded),
             ],
             ..window_of(vec![
-                tab_in(Some("a"), false),
+                tab_in(Some("a")),
                 rootless("a"),
-                tab_in(Some("a"), false),
+                tab_in(Some("a")),
                 rootless("gone"),
-                tab_in(None, false),
+                tab_in(None),
             ])
         };
         let tabs = build_tabs(&gui, &window);

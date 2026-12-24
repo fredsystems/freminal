@@ -124,6 +124,15 @@ pub(super) enum SelectAllOutcome {
     NoActivePane,
 }
 
+/// Whether a request to switch tabs brought a different tab into view.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TabArrival {
+    /// A different tab is now active.
+    Arrived,
+    /// The tab that was in view still is.
+    Stayed,
+}
+
 impl PerWindowState {
     /// Select the visible window of the active pane.
     ///
@@ -197,21 +206,35 @@ impl PerWindowState {
     /// to a tab that stays. A group that no longer exists, or that holds every
     /// tab of the window, changes nothing: the window is never closed here.
     pub(super) fn close_group(&mut self, id: TabGroupId) {
-        let Some(range) = self.tabs.group_tab_indices(id) else {
-            return;
-        };
-        if range.len() >= self.tabs.tab_count() {
+        let members: Vec<TabId> = self
+            .tabs
+            .iter()
+            .filter(|t| t.group() == Some(id))
+            .map(|t| t.id)
+            .collect();
+        self.close_tabs_by_id(&members);
+    }
+
+    /// Close the tabs `ids` that still exist, each the way
+    /// [`Self::close_tab`] closes a single tab.
+    ///
+    /// Indices shift as tabs close, so the tabs are looked up by id, and the
+    /// active tab goes last so only the final close hands focus to a tab that
+    /// stays. If that would close every tab of the window nothing changes: the
+    /// window is never closed here.
+    pub(super) fn close_tabs_by_id(&mut self, ids: &[TabId]) {
+        let mut present: Vec<TabId> = self
+            .tabs
+            .iter()
+            .filter(|t| ids.contains(&t.id))
+            .map(|t| t.id)
+            .collect();
+        if present.is_empty() || present.len() >= self.tabs.tab_count() {
             return;
         }
         let active = self.tabs.active_tab().id;
-        let mut members: Vec<TabId> = self
-            .tabs
-            .iter()
-            .filter(|t| t.group == Some(id))
-            .map(|t| t.id)
-            .collect();
-        members.sort_by_key(|tab| *tab == active);
-        for tab in members {
+        present.sort_by_key(|tab| *tab == active);
+        for tab in present {
             if let Some(index) = self.tabs.iter().position(|t| t.id == tab) {
                 self.close_tab(index);
             }
@@ -266,10 +289,11 @@ impl PerWindowState {
         change: impl FnOnce(&mut Self) -> T,
     ) -> T {
         let previous_id = self.tabs.active_tab().id;
-        let previous_index = self.tabs.active_index();
         let result = change(self);
         if self.tabs.active_tab().id != previous_id {
-            self.settle_tab_switch(previous_index, site);
+            // A different tab is in view, whatever index it has: a tab placed
+            // at the previous active tab's index is an arrival too.
+            self.settle_arrival(TabArrival::Arrived, site);
         }
         result
     }
@@ -306,15 +330,24 @@ impl PerWindowState {
     /// (or stepping to the next one in a window of one) arrives nowhere, so an
     /// unseen `done` or `error` stays showing.
     pub(super) fn settle_tab_switch(&mut self, previous: usize, site: &str) {
-        let arrived = self.tabs.active_index() != previous;
+        let arrival = if self.tabs.active_index() == previous {
+            TabArrival::Stayed
+        } else {
+            TabArrival::Arrived
+        };
+        self.settle_arrival(arrival, site);
+    }
+
+    /// Settle the active tab's pane after a request to switch tabs: marked
+    /// seen on an arrival, its bell cleared otherwise.
+    fn settle_arrival(&mut self, arrival: TabArrival, site: &str) {
         let Some(pane) = self.tabs.active_tab_mut().active_pane_mut() else {
             warn!("{site}: active tab has no active pane");
             return;
         };
-        if arrived {
-            pane.mark_seen();
-        } else {
-            pane.clear_bell();
+        match arrival {
+            TabArrival::Arrived => pane.mark_seen(),
+            TabArrival::Stayed => pane.clear_bell(),
         }
     }
 
@@ -580,6 +613,16 @@ impl super::FreminalGui {
                     win.settle_tab_switch(previous, "TabBarAction::SwitchTo");
                 }
             }
+            super::TabBarAction::NextTab => {
+                let previous = win.tabs.active_index();
+                win.tabs.next_tab();
+                win.settle_tab_switch(previous, "TabBarAction::NextTab");
+            }
+            super::TabBarAction::PrevTab => {
+                let previous = win.tabs.active_index();
+                win.tabs.prev_tab();
+                win.settle_tab_switch(previous, "TabBarAction::PrevTab");
+            }
             super::TabBarAction::Close(i) => self.guarded_close_tab(win, i),
             super::TabBarAction::BeginRename(i) => {
                 // Start inline rename: seed the buffer with the current
@@ -640,11 +683,11 @@ impl super::FreminalGui {
                 // active tab out of it, so the switch is settled like any
                 // other. A collapse that leaves no tab to show, or a group
                 // that no longer exists, changes nothing.
-                let previous = win.tabs.active_index();
-                if win.tabs.toggle_group_collapse(id).is_ok() && win.tabs.active_index() != previous
-                {
-                    win.settle_tab_switch(previous, "ToggleGroupCollapsed");
-                }
+                // The comparison is by tab id, as for every change that can move
+                // the active tab.
+                win.settling_active_tab_change("ToggleGroupCollapsed", |win| {
+                    drop(win.tabs.toggle_group_collapse(id));
+                });
             }
             super::TabBarAction::AddToNewGroup(i) => win.add_tab_to_new_group(i),
             super::TabBarAction::AddToGroup(i, id) => win.add_tab_to_existing_group(i, id),
@@ -1031,14 +1074,14 @@ impl super::FreminalGui {
             KeyAction::RemoveTabFromGroup => {
                 // An ungrouped tab has nothing to leave: stay quiet rather
                 // than log on every keypress.
-                if win.tabs.active_tab().group.is_none() {
+                if win.tabs.active_tab().group().is_none() {
                     return;
                 }
                 let index = win.tabs.active_index();
                 win.remove_tab_from_its_group(index);
             }
             KeyAction::ToggleTabGroupCollapsed => {
-                let Some(id) = win.tabs.active_tab().group else {
+                let Some(id) = win.tabs.active_tab().group() else {
                     return;
                 };
                 // The same path as the chip click: collapsing moves the
@@ -2524,8 +2567,10 @@ mod follow_up_tests {
             "an idle tab bar costs no frame"
         );
 
-        let actions: [(&str, TabBarAction); 6] = [
+        let actions: [(&str, TabBarAction); 8] = [
             ("SwitchTo", TabBarAction::SwitchTo(1)),
+            ("NextTab", TabBarAction::NextTab),
+            ("PrevTab", TabBarAction::PrevTab),
             ("BeginRename", TabBarAction::BeginRename(0)),
             (
                 "CommitRename",
@@ -2563,7 +2608,7 @@ mod follow_up_tests {
     fn memberships(win: &PerWindowState) -> Vec<Option<u64>> {
         win.tabs
             .iter()
-            .map(|t| t.group.map(TabGroupId::raw))
+            .map(|t| t.group().map(TabGroupId::raw))
             .collect()
     }
 
@@ -2876,7 +2921,13 @@ mod follow_up_tests {
 
         assert_eq!(win.tabs.tab_count(), 4, "nothing closes before the answer");
         let prompt = shown_close(&mut win).expect("one prompt");
-        assert_eq!(prompt.scope, CloseScope::Group { id, tab_count: 2 });
+        assert_eq!(
+            prompt.scope,
+            CloseScope::Group {
+                id,
+                tabs: vec![TabId::offset(1), TabId::offset(2)]
+            }
+        );
         let tabs: Vec<_> = prompt.running.iter().map(|r| r.tab_id).collect();
         assert_eq!(tabs, vec![TabId::offset(1), TabId::offset(2)]);
         assert!(shown_close(&mut win).is_none(), "and only one");
@@ -2920,21 +2971,71 @@ mod follow_up_tests {
         assert_eq!(tab_ids(&win), vec![0, 1], "nor does a confirmed close");
     }
 
-    #[test]
-    fn a_confirmed_close_group_for_a_vanished_group_does_nothing() {
-        let (mut gui, mut win, id) = window_with_group_in_the_middle();
+    /// Open the prompt of Close Group for the middle group of
+    /// [`window_with_group_in_the_middle`] (tabs 1 and 2, with a command
+    /// running in tab 1).
+    fn prompted_close_group() -> (FreminalGui, PerWindowState, TabGroupId, ClosePrompt) {
+        let (gui, mut win, id) = window_with_group_in_the_middle();
         run_command_in_tab(&win, 1);
         gui.dispatch_tab_bar_action(TabBarAction::CloseGroup(id), &mut win);
         let prompt = shown_close(&mut win).expect("a prompt");
-        gui.dispatch_tab_bar_action(TabBarAction::Ungroup(id), &mut win);
+        (gui, win, id, prompt)
+    }
 
+    fn confirm_close(gui: &mut FreminalGui, win: &mut PerWindowState, prompt: ClosePrompt) {
         answer_close(
-            &mut gui,
-            &mut win,
+            gui,
+            win,
             &ConsentOutcome::Confirmed(ConsentRequest::Close(prompt)),
         );
+    }
 
-        assert_eq!(tab_ids(&win), vec![0, 1, 2, 3]);
+    #[test]
+    fn a_tab_that_joined_the_group_while_the_prompt_was_open_is_not_closed() {
+        let (mut gui, mut win, id, prompt) = prompted_close_group();
+        win.tabs.add_tab_to_group(3, id).expect("tab 3 exists");
+        assert_eq!(memberships(&win), [None, Some(0), Some(0), Some(0)]);
+
+        confirm_close(&mut gui, &mut win, prompt);
+
+        assert_eq!(tab_ids(&win), vec![0, 3], "only the tabs the prompt named");
+    }
+
+    #[test]
+    fn a_tab_that_left_the_group_while_the_prompt_was_open_is_still_closed() {
+        let (mut gui, mut win, _id, prompt) = prompted_close_group();
+        win.tabs.remove_tab_from_group(2).expect("tab 2 exists");
+
+        confirm_close(&mut gui, &mut win, prompt);
+
+        assert_eq!(tab_ids(&win), vec![0, 3], "it was covered by the prompt");
+    }
+
+    #[test]
+    fn a_confirmed_close_group_for_a_vanished_group_closes_the_tabs_it_named() {
+        let (mut gui, mut win, id, prompt) = prompted_close_group();
+        gui.dispatch_tab_bar_action(TabBarAction::Ungroup(id), &mut win);
+
+        confirm_close(&mut gui, &mut win, prompt);
+
+        assert_eq!(tab_ids(&win), vec![0, 3]);
+    }
+
+    #[test]
+    fn a_confirmed_close_never_closes_every_tab_of_the_window() {
+        let (mut gui, mut win, id, prompt) = prompted_close_group();
+        // The other tabs closed meanwhile, so the named tabs are all there is.
+        win.close_tab(3);
+        win.close_tab(0);
+        assert_eq!(tab_ids(&win), vec![1, 2]);
+
+        confirm_close(&mut gui, &mut win, prompt);
+
+        assert_eq!(
+            tab_ids(&win),
+            vec![1, 2],
+            "{id:?}: the window is not closed"
+        );
     }
 
     // ── Program-status acknowledgement ─────────
@@ -2959,6 +3060,42 @@ mod follow_up_tests {
         tabs.iter()
             .map(|tab| crate::gui::chrome_damage::TabBarSample::program_status_of(tab, &look))
             .collect()
+    }
+
+    #[test]
+    fn a_new_tab_placed_at_the_previous_active_index_is_an_arrival() {
+        use crate::gui::program_status_badge::ProgramStatusBadge::Error;
+        use crate::gui::test_support::{publish_program_status, status_entry};
+        use freminal_common::buffer_states::program_status::ReportedState;
+
+        // Tab 0 is the group; tab 1, just after it, is active. A tab added at
+        // the end of the group takes index 1 and the old tab moves to 2.
+        let (_gui, mut win) = app_with_window(3);
+        let id = group_of(&mut win, &[0]);
+        win.tabs.switch_to(1).expect("tab exists");
+        report_error_on_every_tab(&win.tabs);
+        let added = crate::gui::tab_groups::test_support::dummy_tab(9);
+        publish_program_status(
+            added.active_pane().expect("a pane"),
+            vec![status_entry(ReportedState::Error, 4)],
+        );
+
+        win.settling_active_tab_change("NewTabInGroup", |win| {
+            win.tabs
+                .add_tab_to_group_end(added, id)
+                .expect("the group exists");
+        });
+
+        assert_eq!(
+            win.tabs.active_index(),
+            1,
+            "the new tab is at the old index"
+        );
+        assert_eq!(
+            badges_of_tabs(&mut win.tabs),
+            vec![Some(Error), None, Some(Error), Some(Error)],
+            "the tab arrived at is acknowledged, not just its bell cleared"
+        );
     }
 
     #[test]

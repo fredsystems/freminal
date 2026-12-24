@@ -514,7 +514,7 @@ impl TabBarSample {
         self.groups.extend_from_slice(&live[retained..]);
         self.tab_groups.clear();
         if !live.is_empty() {
-            self.tab_groups.extend(tabs.iter().map(|t| t.group));
+            self.tab_groups.extend(tabs.iter().map(Tab::group));
         }
     }
 
@@ -527,7 +527,11 @@ impl TabBarSample {
     fn groups_still_shown(&self, tabs: &TabManager) -> bool {
         self.groups.as_slice() == tabs.groups()
             && self.tab_groups.len() == tabs.tab_count()
-            && self.tab_groups.iter().eq(tabs.iter().map(|tab| &tab.group))
+            && self
+                .tab_groups
+                .iter()
+                .copied()
+                .eq(tabs.iter().map(Tab::group))
     }
 
     /// The password lock the bar draws for `tab`. This is the single

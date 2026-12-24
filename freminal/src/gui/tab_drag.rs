@@ -161,7 +161,7 @@ impl FrozenEntry {
                     && tabs
                         .iter()
                         .nth(now)
-                        .is_some_and(|tab| tab.id == *id && tab.group == *group)
+                        .is_some_and(|tab| tab.id == *id && tab.group() == *group)
             }
             (
                 Self::Chip {
@@ -380,7 +380,7 @@ fn freeze_run(
                 Some(FrozenEntry::Tab {
                     id: tab.id,
                     index,
-                    group: tab.group,
+                    group: tab.group(),
                 })
             }
         })
@@ -698,6 +698,9 @@ impl TabDrag {
 /// the one it has after the `n` entries (the dragged tab's own excluded) that
 /// come before it, and the gap moves on past an entry when the floating
 /// centre reaches the midpoint between that centre and the next.
+///
+/// The one exception is the gap right after the expanded chip of a group the
+/// dragged tab is not in, which is skipped.
 pub(super) fn item_gap(
     entries: &[FrozenEntry],
     from_pos: usize,
@@ -706,13 +709,15 @@ pub(super) fn item_gap(
 ) -> usize {
     let spacing = slots.pitch - slots.width;
     let mut centre = slots.left + slots.width / 2.0;
-    let mut gap = 0;
-    for entry in entries
-        .iter()
-        .enumerate()
-        .filter(|(pos, _)| *pos != from_pos)
-        .map(|(_, entry)| entry)
-    {
+    let mut gap: usize = 0;
+    let others = || {
+        entries
+            .iter()
+            .enumerate()
+            .filter(|(pos, _)| *pos != from_pos)
+            .map(|(_, entry)| entry)
+    };
+    for entry in others() {
         let step = entry.width(slots.width) + spacing;
         if floating_centre >= centre + step / 2.0 {
             centre += step;
@@ -721,7 +726,33 @@ pub(super) fn item_gap(
             break;
         }
     }
-    gap
+    // The gap right after the expanded chip of a group the dragged tab is not
+    // in is not offered: a tab dropped there would be placed before the chip,
+    // outside the group, while the gap is drawn inside the group's run. The
+    // nearer allowed gap is before the chip, or after the group's first tab.
+    let dragged_group = entries.get(from_pos).and_then(FrozenEntry::group);
+    let after_foreign_chip = gap
+        .checked_sub(1)
+        .and_then(|before| others().nth(before))
+        .is_some_and(|entry| {
+            matches!(
+                entry,
+                FrozenEntry::Chip {
+                    group,
+                    collapse: GroupCollapse::Expanded,
+                    ..
+                } if Some(group) != dragged_group.as_ref()
+            )
+        });
+    if after_foreign_chip {
+        if floating_centre < centre || gap >= others().count() {
+            gap - 1
+        } else {
+            gap + 1
+        }
+    } else {
+        gap
+    }
 }
 
 /// How far right of the strip's left edge the entry at `from_pos` sits when
@@ -1257,6 +1288,15 @@ mod tests {
         }
     }
 
+    /// A tab shown inside the group `raw`.
+    fn member(index: usize, raw: u64) -> FrozenEntry {
+        FrozenEntry::Tab {
+            id: TabId::offset(u64::try_from(index).expect("a small index")),
+            index,
+            group: Some(TabGroupId::from_raw(raw)),
+        }
+    }
+
     fn chip(raw: u64, collapse: GroupCollapse, width: f32, tabs: Range<usize>) -> FrozenEntry {
         FrozenEntry::Chip {
             group: TabGroupId::from_raw(raw),
@@ -1378,8 +1418,8 @@ mod tests {
         vec![
             tab(0),
             chip(0, GroupCollapse::Expanded, 60.0, 1..3),
-            tab(1),
-            tab(2),
+            member(1, 0),
+            member(2, 0),
         ]
     }
 
@@ -1492,6 +1532,61 @@ mod tests {
         // An expanded chip last in the run: after it is before its tabs.
         let cut = vec![tab(0), chip(0, GroupCollapse::Expanded, 60.0, 1..3)];
         assert_eq!(drop_index_among(&cut, 0, 1), None);
+    }
+
+    #[test]
+    fn the_gap_after_an_expanded_chip_is_not_offered_to_a_tab_outside_its_group() {
+        // t0, chip G, t1, t2, t3: tab 3 is not in G.
+        let entries = vec![
+            tab(0),
+            chip(0, GroupCollapse::Expanded, 60.0, 1..3),
+            tab(1),
+            tab(2),
+            tab(3),
+        ];
+        // The others are t0, chip, t1, t2. The gap after the chip is slot 2,
+        // whose floating centre is 250 (see the midpoint test above); the
+        // slots around it are 1 (before the chip) and 3 (after t1).
+        let gaps: Vec<usize> = (0..=40_u8)
+            .map(|step| item_gap(&entries, 4, SLOTS, f32::from(step) * 10.0))
+            .collect();
+        assert!(!gaps.contains(&2), "{gaps:?}");
+        assert!(gaps.contains(&1) && gaps.contains(&3), "{gaps:?}");
+        // At the chip's own slot the nearer neighbour is taken.
+        assert_eq!(item_gap(&entries, 4, SLOTS, 249.0), 1);
+        assert_eq!(item_gap(&entries, 4, SLOTS, 251.0), 3);
+        // A member of G keeps it: it lands as G's first tab, in G.
+        let mut member = entries;
+        member[2] = FrozenEntry::Tab {
+            id: TabId::offset(1),
+            index: 1,
+            group: Some(TabGroupId::from_raw(0)),
+        };
+        assert_eq!(item_gap(&member, 2, SLOTS, 251.0), 2);
+    }
+
+    #[test]
+    fn a_tab_from_outside_a_group_dragged_across_its_chip_never_has_the_gap_after_it() {
+        let (_tabs, drag) = frozen_drag(&[None, Some(0), Some(0), None], &[], 3);
+        let placed: Vec<usize> = (0..=60_u8)
+            .map(|step| {
+                let mut moving = drag.clone();
+                moving.pointer_x = f32::from(step) * 8.0;
+                moving.placement(0.0).gap
+            })
+            .collect();
+        assert!(!placed.contains(&2), "{placed:?}");
+        // Whatever gap is chosen, the drop leaves the tab out of the group,
+        // or inside it between two of its tabs.
+        for gap in placed {
+            let after = dropped(&[None, Some(0), Some(0), None], &[], 3, gap);
+            assert!(
+                after == [None, None, Some(0), Some(0)]
+                    || after == [None, Some(0), Some(0), Some(0)]
+                    || after == [None, Some(0), Some(0), None],
+                "gap {gap}: {after:?}"
+            );
+        }
     }
 
     #[test]

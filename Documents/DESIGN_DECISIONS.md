@@ -5527,6 +5527,10 @@ counter bumped by every operation was rejected: a missed bump leaves a stale bar
 fails. The comparison costs about 32 instructions on a steady chrome frame, about 2% of
 `damage_decision/stage_chrome_steady_frame`, and was accepted.
 
+When the pointer leaves the window from chrome, the close button's hover must be drawn away. The
+window tracks this as `PointerChrome` (`Away`, `Over`, `Gone`, `Settling`): a `Settling` frame
+presents once more and requests a repaint, so the bar does not keep a stale hover.
+
 ### Layout files
 
 Each window gets `[[tab_groups]]` (`id`, `name`, `color`, `collapsed`) and each tab
@@ -5551,7 +5555,10 @@ existed. Loading never puts the active tab inside a collapsed group.
 for both profiles, was rejected: the profile already is the style switch.
 
 Under `Modern` the close button shows only on the active tab, the tab under the pointer and a
-dragged tab, as a muted glyph with a round hover fill. That ruling came after the first hands-on
+dragged tab. The button is a 22 pt slot with a 22 x 24 pt hit rectangle, and its cross is two
+stroked segments about the slot's centre, snapped to whole physical pixels. At rest the cross is a
+muted glyph; under the pointer the colours invert: a circle in the tab's text colour with the cross
+in the fill that was under it. That ruling came after the first hands-on
 build, where the button on every pill looked out of place. An idle tab reserves the button's
 space, so nothing moves when it appears. A press on that reserved space acts on the tab, because
 a touch tap arrives and presses in one frame, before any hover. The button counts as a close

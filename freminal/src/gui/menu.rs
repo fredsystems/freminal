@@ -19,7 +19,6 @@ use super::chrome_damage::{
 };
 use super::chrome_preview::GalleryTabState;
 use super::colors::rgb_to_color32;
-use super::group_editor::GroupEditor;
 use super::hover_cursor::HoverAffordance;
 use super::icons::ChromeIcon;
 use super::program_status_badge::ProgramStatusBadge;
@@ -165,7 +164,7 @@ impl StripOutcome {
 /// How a tab's frame is coloured. Decided by the caller; the frame has the same
 /// geometry in all three.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum TabLook {
+pub(super) enum TabLook {
     /// The active tab: the accent fill and border.
     Active,
     /// A background tab under the pointer, or the one being dragged: the hover
@@ -207,10 +206,58 @@ struct TabFacts<'a> {
     menu: TabMenuFacts<'a>,
 }
 
-/// Marks a pill's close button as drawn in an earlier frame with no pointer
-/// button down.
-#[derive(Clone, Copy)]
-struct CloseDrawn;
+/// The pill close buttons that were drawn, and the pass each was last drawn
+/// in, kept in the context's temporary data under one key.
+///
+/// A button counts as drawn in an earlier frame once it has an entry made on
+/// a frame with no pointer button down. An entry is refreshed on every pass
+/// the button is drawn in and dropped when it was not drawn in the pass
+/// before, so the table holds the buttons on screen and nothing of a tab that
+/// has since closed.
+#[derive(Clone, Default)]
+struct CloseDrawn(std::collections::HashMap<egui::Id, u64>);
+
+impl CloseDrawn {
+    /// The key the table is stored under.
+    fn key() -> egui::Id {
+        egui::Id::NULL.with("tab_close_drawn")
+    }
+
+    /// Whether the button `id` was drawn in an earlier frame.
+    fn was_drawn(ui: &egui::Ui, id: egui::Id) -> bool {
+        ui.data(|data| {
+            data.get_temp::<Self>(Self::key())
+                .is_some_and(|table| table.0.contains_key(&id))
+        })
+    }
+
+    /// Note that the button `id` is drawn in this pass. A button not yet in
+    /// the table is added only on a frame with no pointer button down.
+    fn note_drawn(ui: &egui::Ui, id: egui::Id) {
+        let pass = ui.ctx().cumulative_pass_nr();
+        let button_down = ui.input(|i| i.pointer.any_down());
+        ui.data_mut(|data| {
+            let mut table = data.get_temp::<Self>(Self::key()).unwrap_or_default();
+            table.0.retain(|_, last| last.saturating_add(1) >= pass);
+            if let Some(last) = table.0.get_mut(&id) {
+                *last = pass;
+            } else if !button_down {
+                table.0.insert(id, pass);
+            }
+            data.insert_temp(Self::key(), table);
+        });
+    }
+
+    /// Forget the button `id`: it is not drawn, only its room is kept.
+    fn forget(ui: &egui::Ui, id: egui::Id) {
+        ui.data_mut(|data| {
+            if let Some(mut table) = data.get_temp::<Self>(Self::key()) {
+                table.0.remove(&id);
+                data.insert_temp(Self::key(), table);
+            }
+        });
+    }
+}
 
 /// The two colours a pill's close button is drawn with.
 #[derive(Debug, Clone, Copy)]
@@ -909,24 +956,21 @@ impl super::FreminalGui {
             .add(self.menu_button_for("Next Tab", KeyAction::NextTab))
             .clicked()
         {
-            let next = (active + 1) % win.tabs.tab_count();
             ui.close();
-            return TabBarAction::SwitchTo(next);
+            return TabBarAction::NextTab;
         }
 
         if ui
             .add(self.menu_button_for("Previous Tab", KeyAction::PrevTab))
             .clicked()
         {
-            let count = win.tabs.tab_count();
-            let prev = if active == 0 { count - 1 } else { active - 1 };
             ui.close();
-            return TabBarAction::SwitchTo(prev);
+            return TabBarAction::PrevTab;
         }
 
         ui.separator();
 
-        let active_group = win.tabs.active_tab().group;
+        let active_group = win.tabs.active_tab().group();
         if ui
             .add(self.menu_button_for("Add Tab to New Group", KeyAction::AddTabToNewGroup))
             .clicked()
@@ -947,8 +991,11 @@ impl super::FreminalGui {
         }
 
         if let Some(group) = active_group {
+            // Collapsing a group with no other shown tab would fail.
+            let can_collapse = win.tabs.tab_to_show_instead_of_group(group).is_ok();
             if ui
-                .add(
+                .add_enabled(
+                    can_collapse,
                     self.menu_button_for(
                         "Collapse Tab's Group",
                         KeyAction::ToggleTabGroupCollapsed,
@@ -1362,8 +1409,8 @@ impl super::FreminalGui {
                             outcome.chip_pickup = Some((group, shown.rect));
                         }
                         if shown.editor == ChipEditor::Requested {
-                            let name = facts.name.unwrap_or_default();
-                            win.group_editor = Some(GroupEditor::open(group, name));
+                            let name = facts.name.unwrap_or_default().to_owned();
+                            win.open_group_editor(group, &name);
                         }
                         if win.group_editor.as_ref().is_some_and(|e| e.group == group) {
                             outcome.editor_anchor = Some(shown.rect);
@@ -1816,13 +1863,14 @@ impl super::FreminalGui {
         }
     }
 
-    /// Cancel any rename when the tab bar is not drawn this frame (one tab and
-    /// `show_single_tab` off). The inline editor lives in the bar, so with the
-    /// bar hidden a rename could be neither finished nor cancelled, while it
-    /// keeps keyboard input away from the terminal. No tab is drawn.
-    pub(super) fn cancel_rename_of_hidden_tab_bar(win: &mut PerWindowState) {
+    /// Close the bar's editors when the tab bar is not drawn this frame (one
+    /// tab and `show_single_tab` off): cancel any rename, and close the group
+    /// editor, keeping the name typed into it. The editors live in the bar, so
+    /// with the bar hidden they could be neither finished nor cancelled, while
+    /// they keep keyboard input away from the terminal. No tab is drawn.
+    pub(super) fn close_editors_of_hidden_tab_bar(win: &mut PerWindowState) {
         // The group editor lives in the bar too.
-        win.group_editor = None;
+        win.close_group_editor();
         if win.renaming_tab.is_some() {
             win.renaming_tab = None;
             win.rename_buffer.clear();
@@ -2229,7 +2277,7 @@ impl super::FreminalGui {
                     .wrap_mode(egui::TextWrapMode::Extend);
                 let width = probe.add(entry).rect.width();
                 // An entry in a group is indented below its header.
-                if tab.group.is_some() {
+                if tab.group().is_some() {
                     width + indent
                 } else {
                     width
@@ -2335,7 +2383,7 @@ impl super::FreminalGui {
             }
             // A name that was cut shows in full on hover; one that fits needs
             // no tooltip.
-            let inset = if tab.group.is_some() { indent } else { 0.0 };
+            let inset = if tab.group().is_some() { indent } else { 0.0 };
             let was_cut = natural
                 .get(index)
                 .is_some_and(|width| *width > response.rect.width() + inset + ENTRY_CUT_TOLERANCE);
@@ -2354,7 +2402,7 @@ impl super::FreminalGui {
         } else {
             let mut header_of: Option<TabGroupId> = None;
             for (index, tab) in tabs.iter().enumerate() {
-                let Some(id) = tab.group else {
+                let Some(id) = tab.group() else {
                     continue;
                 };
                 if header_of != Some(id) {
@@ -2371,7 +2419,7 @@ impl super::FreminalGui {
                 });
             }
             for (index, tab) in tabs.iter().enumerate() {
-                if tab.group.is_none() {
+                if tab.group().is_none() {
                     show_entry(ui, index, tab);
                 }
             }
@@ -2448,7 +2496,7 @@ impl super::FreminalGui {
     ///   fill, so the tint shows on it. The caller passes `TabBellDot::Hidden`
     ///   for the dragged tab, so the tint gives way to the hovered look while
     ///   it is dragged.
-    fn tab_frame(
+    pub(super) fn tab_frame(
         ui: &egui::Ui,
         geometry: TabGeometry,
         look: TabLook,
@@ -2733,10 +2781,10 @@ impl super::FreminalGui {
             .clicked()
             .then_some(TabBarAction::AddToNewGroup(index));
         if let Some(palette) = menu.palette
-            && menu.groups.iter().any(|g| Some(g.id) != tab.group)
+            && menu.groups.iter().any(|g| Some(g.id) != tab.group())
         {
             ui.menu_button("Add Tab to Group", |ui| {
-                for group in menu.groups.iter().filter(|g| Some(g.id) != tab.group) {
+                for group in menu.groups.iter().filter(|g| Some(g.id) != tab.group()) {
                     let fill = rgb_to_color32(palette.tab_group_colors(group.color).fill);
                     let unnamed = format!("Unnamed {} group", group.color.label().to_lowercase());
                     let name = group.name.as_deref().unwrap_or(&unnamed);
@@ -2755,7 +2803,7 @@ impl super::FreminalGui {
                 }
             });
         }
-        if tab.group.is_some() && ui.button("Remove from Group").clicked() {
+        if tab.group().is_some() && ui.button("Remove from Group").clicked() {
             chosen = Some(TabBarAction::RemoveFromGroup(index));
         }
         chosen
@@ -3014,7 +3062,11 @@ impl super::FreminalGui {
 
     /// The text colour of a tab: legible `OnAccent` over the active tab's accent
     /// fill; otherwise the normal or bell colour.
-    fn tab_text_color(ui: &egui::Ui, activity: TabActivity, bell: TabBellDot) -> egui::Color32 {
+    pub(super) fn tab_text_color(
+        ui: &egui::Ui,
+        activity: TabActivity,
+        bell: TabBellDot,
+    ) -> egui::Color32 {
         if activity == TabActivity::Active {
             ui.visuals().selection.stroke.color
         } else if bell == TabBellDot::Shown {
@@ -3142,19 +3194,15 @@ impl super::FreminalGui {
             // caller joins it to the label's response), and shows no hand.
             (TabShape::Pill, CloseButton::Reserved) => {
                 let (_, response) = Self::allocate_close_hit(ui);
-                ui.data_mut(|data| data.remove::<CloseDrawn>(response.id));
+                CloseDrawn::forget(ui, response.id);
                 (response, CloseButton::Reserved)
             }
             (TabShape::Pill, CloseButton::Shown) => {
                 let (rect, response) = Self::allocate_close_hit(ui);
-                let was_drawn = ui
-                    .data_mut(|data| data.get_temp::<CloseDrawn>(response.id))
-                    .is_some();
+                let was_drawn = CloseDrawn::was_drawn(ui, response.id);
                 // Only frames with no button down count: a press that began in
                 // the frame the button first appeared is the tab's.
-                if !ui.input(|i| i.pointer.any_down()) {
-                    ui.data_mut(|data| data.insert_temp(response.id, CloseDrawn));
-                }
+                CloseDrawn::note_drawn(ui, response.id);
                 let hovered = response.hovered();
                 // Under the pointer the colours swap: a circle in the text
                 // colour, and the glyph in the fill that was under it.
@@ -3170,9 +3218,9 @@ impl super::FreminalGui {
                 for arm in mark.arms() {
                     ui.painter().line_segment(arm, stroke);
                 }
-                if hovered && let Some(cursor) = ui.visuals().interact_cursor {
-                    ui.ctx().set_cursor_icon(cursor);
-                }
+                // A hand-built target: the hand comes from the affordance
+                // vocabulary, as for any widget made with `ui.interact`.
+                let response = response.clickable();
                 let acts_as = if was_drawn {
                     CloseButton::Shown
                 } else {
@@ -4534,7 +4582,7 @@ mod tests {
         win.tabs.close_tab(1).expect("close the other tab");
         assert!(win.renaming_tab.is_some(), "setup: the rename is live");
 
-        FreminalGui::cancel_rename_of_hidden_tab_bar(&mut win);
+        FreminalGui::close_editors_of_hidden_tab_bar(&mut win);
         assert_eq!(win.renaming_tab, None, "no editor can be drawn");
         assert!(win.rename_buffer.is_empty(), "the buffer is cleared");
     }
@@ -4543,7 +4591,7 @@ mod tests {
     fn hiding_the_tab_bar_with_no_rename_changes_nothing() {
         let (_gui, mut win) = numbered_window(1);
         win.rename_buffer = "scratch".to_owned();
-        FreminalGui::cancel_rename_of_hidden_tab_bar(&mut win);
+        FreminalGui::close_editors_of_hidden_tab_bar(&mut win);
         assert_eq!(win.renaming_tab, None);
         assert_eq!(win.rename_buffer, "scratch", "no rename, nothing to clear");
     }
@@ -6118,6 +6166,33 @@ mod tests {
         assert_eq!(close_glyph_count(&idle), 3);
     }
 
+    /// How many close buttons the context remembers as drawn.
+    fn remembered_close_buttons(ctx: &egui::Context) -> usize {
+        ctx.data(|data| {
+            data.get_temp::<super::CloseDrawn>(super::CloseDrawn::key())
+                .map_or(0, |table| table.0.len())
+        })
+    }
+
+    #[test]
+    fn closing_a_tab_that_showed_its_close_button_leaves_no_marker() {
+        let (gui, mut win, ctx) = profile_bar(3, StyleProfile::Modern);
+        bar_frame(&ctx, &gui, &mut win, 1400.0, Vec::new());
+        let idle = bar_frame(&ctx, &gui, &mut win, 1400.0, Vec::new());
+        assert_eq!(remembered_close_buttons(&ctx), 1, "the active tab's");
+        // The pointer on tab 2 brings its button up.
+        frame_with_pointer(&ctx, &gui, &mut win, idle.tab_frames[2].center());
+        assert_eq!(remembered_close_buttons(&ctx), 2, "and the hovered tab's");
+
+        gui.dispatch_tab_bar_action(TabBarAction::Close(2), &mut win);
+        for _ in 0..4 {
+            bar_frame(&ctx, &gui, &mut win, 1400.0, Vec::new());
+        }
+
+        assert_eq!(win.tabs.tab_count(), 2);
+        assert_eq!(remembered_close_buttons(&ctx), 1, "only the active tab's");
+    }
+
     #[test]
     fn the_close_button_is_clickable_on_a_truncated_tab() {
         let (gui, mut win) = bar_window(&[LONG_TITLE, LONG_TITLE]);
@@ -7513,7 +7588,10 @@ mod tests {
 
     /// The group of every tab of the window, in tab order.
     fn groups_of(win: &PerWindowState) -> Vec<Option<TabGroupId>> {
-        win.tabs.iter().map(|tab| tab.group).collect()
+        win.tabs
+            .iter()
+            .map(super::super::tabs::Tab::group)
+            .collect()
     }
 
     /// Press on `rect`, 20 pt left of its centre, and move a little: the
@@ -8295,6 +8373,162 @@ mod tests {
         assert_eq!(win.group_editor, None, "the editor closed");
     }
 
+    /// A window of five tabs with groups "work" (tabs 1 and 2) and "play"
+    /// (tabs 3 and 4), tab 0 active, and the two groups.
+    fn window_with_two_groups() -> (FreminalGui, PerWindowState, TabGroupId, TabGroupId) {
+        let (gui, mut win, work) = grouped_window(5, 1..3, Some("work"));
+        let play = win.tabs.create_group_from_tab(3).expect("tab 3");
+        win.tabs.add_tab_to_group(4, play).expect("tab 4");
+        win.tabs
+            .set_group_name(play, Some("play".to_owned()))
+            .expect("the group");
+        win.tabs.switch_to(0).expect("tab 0");
+        (gui, win, work, play)
+    }
+
+    fn chip_of(
+        gui: &FreminalGui,
+        win: &PerWindowState,
+        frame: &BarFrame,
+        id: TabGroupId,
+    ) -> egui::Rect {
+        chip_frames(frame, group_fill(gui, win, id))[0]
+    }
+
+    /// A secondary click at `pos` whose press and release share one frame, as
+    /// a quick click does, applying what the bar asks for as the window does.
+    fn quick_right_click(
+        ctx: &egui::Context,
+        gui: &FreminalGui,
+        win: &mut PerWindowState,
+        pos: egui::Pos2,
+    ) {
+        bar_frame(ctx, gui, win, 1400.0, vec![egui::Event::PointerMoved(pos)]);
+        let frame = bar_frame(
+            ctx,
+            gui,
+            win,
+            1400.0,
+            vec![secondary_button(pos, true), secondary_button(pos, false)],
+        );
+        gui.dispatch_tab_bar_action(frame.action, win);
+    }
+
+    fn group_name(win: &PerWindowState, id: TabGroupId) -> Option<String> {
+        win.tabs.group(id).and_then(|g| g.name.clone())
+    }
+
+    #[test]
+    fn opening_another_groups_editor_commits_the_name_typed_into_the_first() {
+        let (gui, mut win, work, play) = window_with_two_groups();
+        let ctx = egui::Context::default();
+        let frame = bar_frame(&ctx, &gui, &mut win, 1400.0, Vec::new());
+        let at = chip_of(&gui, &win, &frame, work).center();
+        right_click(&ctx, &gui, &mut win, at);
+        settle(&ctx, &gui, &mut win, 1400.0);
+        bar_frame(
+            &ctx,
+            &gui,
+            &mut win,
+            1400.0,
+            vec![egui::Event::Text("!".to_owned())],
+        );
+        assert_eq!(group_name(&win, work).as_deref(), Some("work"), "not yet");
+
+        let frame = bar_frame(&ctx, &gui, &mut win, 1400.0, Vec::new());
+        let at = chip_of(&gui, &win, &frame, play).center();
+        quick_right_click(&ctx, &gui, &mut win, at);
+        assert_eq!(
+            group_name(&win, work).as_deref(),
+            Some("work!"),
+            "the first group keeps what was typed"
+        );
+    }
+
+    #[test]
+    fn an_editor_closed_because_its_chip_left_the_strip_commits_its_name() {
+        let (gui, mut win, id, ctx) = window_with_open_editor();
+        bar_frame(
+            &ctx,
+            &gui,
+            &mut win,
+            1400.0,
+            vec![egui::Event::Text("!".to_owned())],
+        );
+        // A frame in which the group's chip is not drawn: no anchor.
+        let output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let _ = gui.show_group_editor(ui, &mut win, None);
+        });
+        output.drop_without_applying_deltas();
+        assert_eq!(win.group_editor, None, "the editor closed");
+        assert_eq!(group_name(&win, id).as_deref(), Some("work!"));
+
+        // A group that no longer exists has nothing to name.
+        let (gui, mut win, id, ctx) = window_with_open_editor();
+        bar_frame(
+            &ctx,
+            &gui,
+            &mut win,
+            1400.0,
+            vec![egui::Event::Text("!".to_owned())],
+        );
+        win.tabs.ungroup(id).expect("ungroup");
+        let output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let _ = gui.show_group_editor(ui, &mut win, None);
+        });
+        output.drop_without_applying_deltas();
+        assert_eq!(win.group_editor, None);
+    }
+
+    #[test]
+    fn a_right_click_on_the_chip_of_the_open_editor_keeps_the_typed_name() {
+        let (gui, mut win, id, ctx) = window_with_open_editor();
+        bar_frame(
+            &ctx,
+            &gui,
+            &mut win,
+            1400.0,
+            vec![egui::Event::Text("!".to_owned())],
+        );
+        let frame = bar_frame(&ctx, &gui, &mut win, 1400.0, Vec::new());
+        let chip = chip_frames(&frame, group_fill(&gui, &win, id))[0];
+        quick_right_click(&ctx, &gui, &mut win, chip.center());
+        // The click presses outside the editor, so it closes and commits; the
+        // typed name is in the model, and a reopened editor shows it.
+        assert_eq!(group_name(&win, id).as_deref(), Some("work!"));
+        if let Some(open) = &win.group_editor {
+            assert_eq!(open.name, "work!");
+        }
+    }
+
+    #[test]
+    fn asking_for_the_editor_that_is_open_leaves_its_typed_name_alone() {
+        let (_gui, mut win, id, _ctx) = window_with_open_editor();
+        if let Some(editor) = win.group_editor.as_mut() {
+            editor.name.push('!');
+        }
+        win.open_group_editor(id, "work");
+        let editor = win.group_editor.as_ref().expect("still open");
+        assert_eq!(editor.name, "work!", "the typed text is kept");
+        assert_eq!(editor.original_name, "work");
+        assert_eq!(group_name(&win, id).as_deref(), Some("work"), "uncommitted");
+    }
+
+    #[test]
+    fn hiding_the_bar_closes_the_group_editor_and_keeps_its_name() {
+        let (gui, mut win, id, ctx) = window_with_open_editor();
+        bar_frame(
+            &ctx,
+            &gui,
+            &mut win,
+            1400.0,
+            vec![egui::Event::Text("!".to_owned())],
+        );
+        FreminalGui::close_editors_of_hidden_tab_bar(&mut win);
+        assert_eq!(win.group_editor, None);
+        assert_eq!(group_name(&win, id).as_deref(), Some("work!"));
+    }
+
     #[test]
     fn the_editor_closes_when_its_group_vanishes() {
         let (gui, mut win, id, ctx) = window_with_open_editor();
@@ -8343,6 +8577,85 @@ mod tests {
         let label = text_rect(&frame, title).expect("the tab is drawn");
         right_click(ctx, gui, win, label.center());
         settle(ctx, gui, win, 1400.0)
+    }
+
+    /// One frame of the menu bar's Tab menu drawn straight into the root ui,
+    /// returning what it chose and the text it drew.
+    fn tab_menu_frame(
+        ctx: &egui::Context,
+        gui: &FreminalGui,
+        win: &PerWindowState,
+        events: Vec<egui::Event>,
+    ) -> (TabBarAction, Vec<(String, egui::Rect)>) {
+        let raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(600.0, 600.0),
+            )),
+            events,
+            ..Default::default()
+        };
+        let mut action = TabBarAction::None;
+        let output = ctx.run_ui(raw, |ui| {
+            action = gui.show_tab_menu(ui, win);
+        });
+        let (mut all, mut shown) = (Vec::new(), Vec::new());
+        for clipped in &output.shapes {
+            collect_text_rects(&clipped.shape, clipped.clip_rect, &mut all, &mut shown);
+        }
+        output.drop_without_applying_deltas();
+        (action, shown)
+    }
+
+    /// Click the Tab menu's entry `label`, and return what the menu chose.
+    fn click_tab_menu_entry(gui: &FreminalGui, win: &PerWindowState, label: &str) -> TabBarAction {
+        let ctx = egui::Context::default();
+        tab_menu_frame(&ctx, gui, win, Vec::new());
+        let (_, texts) = tab_menu_frame(&ctx, gui, win, Vec::new());
+        let at = texts
+            .iter()
+            .find_map(|(text, rect)| (text == label).then(|| rect.center()))
+            .unwrap_or_else(|| panic!("the menu draws {label}: {texts:?}"));
+        tab_menu_frame(&ctx, gui, win, vec![egui::Event::PointerMoved(at)]);
+        tab_menu_frame(&ctx, gui, win, vec![pointer_button(at, true)]);
+        tab_menu_frame(&ctx, gui, win, vec![pointer_button(at, false)]).0
+    }
+
+    #[test]
+    fn the_menu_bars_next_and_previous_tab_skip_a_collapsed_group() {
+        // Tabs 1 and 2 are in a collapsed group; tab 0 is active.
+        let (gui, mut win, id) = grouped_window(4, 1..3, Some("work"));
+        win.tabs
+            .set_group_collapse(id, GroupCollapse::Collapsed)
+            .expect("collapses");
+        let next = click_tab_menu_entry(&gui, &win, "Next Tab");
+        assert!(matches!(next, TabBarAction::NextTab), "the key's action");
+        gui.dispatch_tab_bar_action(next, &mut win);
+        assert_eq!(win.tabs.active_index(), 3, "next skips the hidden tabs");
+        assert_eq!(
+            win.tabs.group(id).map(|g| g.collapse),
+            Some(GroupCollapse::Collapsed),
+            "and does not expand the group"
+        );
+        let previous = click_tab_menu_entry(&gui, &win, "Previous Tab");
+        assert!(matches!(previous, TabBarAction::PrevTab));
+        gui.dispatch_tab_bar_action(previous, &mut win);
+        assert_eq!(win.tabs.active_index(), 0, "previous skips them too");
+    }
+
+    #[test]
+    fn collapse_tabs_group_is_disabled_when_no_other_tab_is_shown() {
+        // The group holds every tab, and the active one is in it.
+        let (gui, mut win, _id) = grouped_window(3, 0..3, Some("all"));
+        win.tabs.switch_to(1).expect("tab 1");
+        let action = click_tab_menu_entry(&gui, &win, "Collapse Tab's Group");
+        assert!(matches!(action, TabBarAction::None), "a disabled entry");
+
+        // With a tab outside the group, it works.
+        let (gui, mut win, id) = grouped_window(4, 1..3, Some("some"));
+        win.tabs.switch_to(1).expect("tab 1");
+        let action = click_tab_menu_entry(&gui, &win, "Collapse Tab's Group");
+        assert!(matches!(action, TabBarAction::ToggleGroupCollapsed(group) if group == id));
     }
 
     #[test]

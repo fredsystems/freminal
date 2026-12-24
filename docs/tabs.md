@@ -62,8 +62,9 @@ come between them.
 ### Create a group
 
 Right-click a tab and choose **Add Tab to New Group**, or choose **Tab** > **Add Tab to New
-Group**, or press the `add_tab_to_new_group` key. The active tab becomes the only member of a new
-group, and the group editor opens under its chip with the name field ready for typing. If the tab
+Group**, or press the `add_tab_to_new_group` key. The tab becomes the only member of a new group
+(the tab you right-clicked for the context menu, the active tab for the menu bar and the key), and
+the group editor opens under its chip with the name field ready for typing. If the tab
 was already in a group, it leaves that group first.
 
 A new group is expanded and takes the colour that the window's other groups use least.
@@ -141,6 +142,8 @@ Drag a tab along the strip, and where you drop it decides its group:
 - Dropped at the edge of its own group, it stays in it.
 - Dropped at the edge of a different group, or between tabs that are not grouped, it leaves its
   group. Dropping next to a collapsed group's chip never puts the tab inside it.
+- The gap right after another group's chip is not offered to a tab that is not in that group: the
+  tab goes before the chip, outside the group, or further in, between the group's tabs.
 
 Drag a group's chip to move the whole group, with all of its tabs, as one block. It never lands
 inside another group, and a drop that would split one goes to the nearer end of that group. An

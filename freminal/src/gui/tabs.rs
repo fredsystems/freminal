@@ -109,10 +109,26 @@ pub struct Tab {
     ///
     /// A group's tabs are always contiguous in the window's tab order;
     /// `TabManager` maintains that.
-    pub group: Option<TabGroupId>,
+    group: Option<TabGroupId>,
 }
 
 impl Tab {
+    /// The group this tab belongs to, if any.
+    #[must_use]
+    pub const fn group(&self) -> Option<TabGroupId> {
+        self.group
+    }
+
+    /// Set the group this tab belongs to, with none of the checks that keep a
+    /// group contiguous and non-empty, that name an existing group, and that
+    /// keep the active tab shown.
+    ///
+    /// Only for the group operations of `TabManager` and the code that builds
+    /// a window's tabs, which restore those invariants themselves.
+    pub(super) const fn set_group_unchecked(&mut self, group: Option<TabGroupId>) {
+        self.group = group;
+    }
+
     /// Create a new tab containing a single pane.
     #[must_use]
     pub fn new(id: TabId, pane: Pane) -> Self {
@@ -1481,8 +1497,8 @@ mod tests {
 
     mod group_invariants {
         use super::*;
-        use crate::gui::tab_groups::TabGroupId;
         use crate::gui::tab_groups::test_support::assert_invariants;
+        use crate::gui::tab_groups::{RestoredGroup, TabGroupId};
         use freminal_common::tab_group::GroupCollapse;
         use freminal_common::tab_group::TabGroupColor;
         use proptest::prelude::*;
@@ -1490,6 +1506,12 @@ mod tests {
 
         /// The most tabs a sequence keeps open, so a case stays small.
         const MAX_TABS: usize = 10;
+
+        /// The fixed seed of the generator, so a failure reproduces.
+        const SEED: u64 = 0x5eed_cafe;
+
+        /// How many operations `apply` chooses from.
+        const OPERATIONS: usize = 19;
 
         /// A group chosen by `pick`: an existing one, or one that does not exist.
         fn pick_group(mgr: &TabManager, pick: usize) -> TabGroupId {
@@ -1565,6 +1587,31 @@ mod tests {
                     );
                     assert_eq!(mgr.active_tab().id, active, "the active tab is unchanged");
                 }
+                17 => {
+                    // A range that may be valid, empty, overlap a group or run
+                    // past the last tab, with any colour and collapse state.
+                    let start = a % (count + 2);
+                    let end = start + b % 4;
+                    let collapse = if (a + b).is_multiple_of(2) {
+                        GroupCollapse::Collapsed
+                    } else {
+                        GroupCollapse::Expanded
+                    };
+                    drop(mgr.restore_group(RestoredGroup {
+                        tabs: start..end,
+                        name: (b.is_multiple_of(3)).then(|| format!("g{a}")),
+                        color: TabGroupColor::ALL[b % TabGroupColor::ALL.len()],
+                        collapse,
+                    }));
+                }
+                18 => {
+                    // A switch that leaves a collapsed group collapsed, then
+                    // the switch back that the frame drain makes: the active
+                    // tab must be shown again afterwards.
+                    let previous = mgr.active_index();
+                    drop(mgr.switch_to_without_reveal(a % (count + 1)));
+                    drop(mgr.switch_to_without_reveal(previous));
+                }
                 _ => {}
             }
         }
@@ -1581,7 +1628,7 @@ mod tests {
             #![proptest_config(Config {
                 cases: 500,
                 rng_algorithm: RngAlgorithm::ChaCha,
-                rng_seed: RngSeed::Fixed(0x180),
+                rng_seed: RngSeed::Fixed(SEED),
                 failure_persistence: None,
                 ..Config::default()
             })]
@@ -1591,7 +1638,10 @@ mod tests {
             /// stay unique.
             #[test]
             fn invariants_hold_after_every_operation(
-                steps in proptest::collection::vec((0usize..17, 0usize..17, 0usize..17), 40),
+                steps in proptest::collection::vec(
+                    (0..OPERATIONS, 0usize..17, 0usize..17),
+                    40,
+                ),
             ) {
                 let mut mgr = TabManager::new(dummy_tab(TabId(0), "t0"));
                 for _ in 0..3 {

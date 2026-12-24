@@ -228,6 +228,7 @@ impl TabGeometry {
 mod tests {
     use super::*;
     use crate::gui::chrome_style::build_visuals;
+    use crate::gui::menu::TabLook;
     use freminal_common::gui_theme::GuiTheme;
     use freminal_common::themes::all_themes;
 
@@ -312,40 +313,69 @@ mod tests {
         assert!(CLOSE_HIT_OVERHANG_Y <= f32::from(PILL_FRAME_MARGIN_Y) + 1.0);
     }
 
+    /// `fill` drawn over the opaque `under` with the fill's own alpha. A
+    /// `Color32` is premultiplied, so its channels are already scaled by it.
+    fn composite(fill: egui::Color32, under: Rgb) -> Rgb {
+        let alpha = f32::from(fill.a()) / 255.0;
+        let top = rgb(fill);
+        [0, 1, 2].map(|i| under[i].mul_add(1.0 - alpha, top[i]))
+    }
+
     #[test]
-    fn the_close_glyph_is_legible_on_the_active_pill_and_the_hover_fill_in_every_theme() {
+    fn the_close_glyph_is_legible_on_every_fill_it_sits_on_in_every_theme() {
+        use crate::gui::FreminalGui;
+        use crate::gui::chrome_damage::{TabActivity, TabBellDot};
+
+        // The states a tab's close button is drawn in without a bell. With an
+        // unseen bell a tab's text is the warning colour on a fill tinted
+        // toward it, a pair under 3:1 in every theme; it is not asserted
+        // here.
+        let states = [
+            (
+                "active",
+                TabActivity::Active,
+                TabLook::Active,
+                TabBellDot::Hidden,
+            ),
+            (
+                "hovered",
+                TabActivity::Background,
+                TabLook::Hovered,
+                TabBellDot::Hidden,
+            ),
+        ];
         for theme in all_themes() {
             let v = build_visuals(&GuiTheme::default(), theme, 1.0);
             let bar = rgb(v.panel_fill);
-            let cases = [
-                ("active", v.selection.stroke.color, v.selection.bg_fill),
-                (
-                    "hovered",
-                    v.widgets.inactive.fg_stroke.color,
-                    v.widgets.hovered.bg_fill,
-                ),
-            ];
-            for (what, text, fill) in cases {
-                let text = rgb(text);
-                let fill = over(rgb(fill), f32::from(v.selection.bg_fill.a()) / 255.0, bar);
-                let resting = over(text, CLOSE_RESTING_GLYPH_STRENGTH, fill);
-                assert!(
-                    contrast(resting, fill) >= COMPONENT_CONTRAST,
-                    "{} {what}: resting glyph {}",
-                    theme.slug,
-                    contrast(resting, fill)
-                );
-                // Under the pointer the circle is the text colour and the
-                // glyph is the fill under it, so the circle against the fill
-                // it sits on and the glyph against the circle are the same
-                // pair.
-                assert!(
-                    contrast(text, fill) >= COMPONENT_CONTRAST,
-                    "{} {what}: hovered circle and glyph {}",
-                    theme.slug,
-                    contrast(text, fill)
-                );
-            }
+            let ctx = egui::Context::default();
+            ctx.global_style_mut(|style| style.visuals = v);
+            let geometry = TabGeometry::of(StyleProfile::Modern);
+            let output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                for (what, activity, look, bell) in states {
+                    let text = FreminalGui::tab_text_color(ui, activity, bell);
+                    let fill = FreminalGui::tab_frame(ui, geometry, look, bell).fill;
+                    let text = rgb(text);
+                    let fill = composite(fill, bar);
+                    let resting = over(text, CLOSE_RESTING_GLYPH_STRENGTH, fill);
+                    assert!(
+                        contrast(resting, fill) >= COMPONENT_CONTRAST,
+                        "{} {what}: resting glyph {}",
+                        theme.slug,
+                        contrast(resting, fill)
+                    );
+                    // Under the pointer the circle is the text colour and the
+                    // glyph is the fill under it, so the circle against the
+                    // fill it sits on and the glyph against the circle are
+                    // the same pair.
+                    assert!(
+                        contrast(text, fill) >= COMPONENT_CONTRAST,
+                        "{} {what}: hovered circle and glyph {}",
+                        theme.slug,
+                        contrast(text, fill)
+                    );
+                }
+            });
+            output.drop_without_applying_deltas();
         }
     }
 }

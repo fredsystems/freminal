@@ -709,7 +709,7 @@ pub enum KeyAction {
     AddTabToNewGroup,
     /// Take the active tab out of its group.
     RemoveTabFromGroup,
-    /// Collapse or expand the active tab's group.
+    /// Collapse the active tab's group (a collapsed group is expanded from its chip).
     ToggleTabGroupCollapsed,
 
     // -- Clipboard / selection ----------------------------------------------

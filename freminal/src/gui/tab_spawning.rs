@@ -604,7 +604,11 @@ mod spawn_site_tests {
         gui.dispatch_tab_bar_action(TabBarAction::NewTabInGroup(id), &mut win);
 
         assert_eq!(spawn_recorder::take(), vec![SHELL_AND_CLOSE]);
-        let groups: Vec<_> = win.tabs.iter().map(|t| t.group).collect();
+        let groups: Vec<_> = win
+            .tabs
+            .iter()
+            .map(super::super::tabs::Tab::group)
+            .collect();
         assert_eq!(groups, vec![Some(id), Some(id), None]);
         assert_eq!(win.tabs.active_index(), 1, "the new tab is in view");
         assert_eq!(
@@ -628,7 +632,7 @@ mod spawn_site_tests {
 
         assert_eq!(win.tabs.tab_count(), 2);
         assert_eq!(win.tabs.active_index(), 1);
-        assert!(win.tabs.iter().all(|t| t.group.is_none()));
+        assert!(win.tabs.iter().all(|t| t.group().is_none()));
     }
 
     /// A split opens the shell and closes with its child; it does not repeat

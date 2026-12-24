@@ -49,6 +49,47 @@ impl GroupEditor {
     fn changed_name(&self) -> Option<String> {
         (self.name != self.original_name).then(|| self.name.clone())
     }
+
+    /// Write the typed name to the model, when it was changed and the group
+    /// still exists. For an editor that closes without being drawn again: a
+    /// name typed into it is kept.
+    pub(super) fn commit_into(&self, win: &mut PerWindowState) {
+        let Some(name) = self.changed_name() else {
+            return;
+        };
+        if win.tabs.group(self.group).is_none() {
+            return;
+        }
+        if let Err(e) = win.tabs.set_group_name(self.group, Some(name)) {
+            tracing::debug!("group editor: set_group_name failed: {e}");
+        }
+    }
+}
+
+impl PerWindowState {
+    /// Open the group editor on `group`, named `name`.
+    ///
+    /// An editor already open on that group stays as it is, so a repeated
+    /// request does not reset what was typed. An editor open on another
+    /// group is closed first, and its typed name is committed.
+    pub(super) fn open_group_editor(&mut self, group: TabGroupId, name: &str) {
+        match self.group_editor.take() {
+            Some(open) if open.group == group => self.group_editor = Some(open),
+            other => {
+                if let Some(open) = other {
+                    open.commit_into(self);
+                }
+                self.group_editor = Some(GroupEditor::open(group, name));
+            }
+        }
+    }
+
+    /// Close the group editor, committing the name typed into it.
+    pub(super) fn close_group_editor(&mut self) {
+        if let Some(open) = self.group_editor.take() {
+            open.commit_into(self);
+        }
+    }
 }
 
 /// What the editor was asked to do this frame, apart from renaming.
@@ -136,6 +177,10 @@ impl FreminalGui {
             return EditorOutcome::closed();
         };
         let (Some(group), Some(anchor)) = (win.tabs.group(editor.group), anchor) else {
+            // The group is gone, or its chip is not drawn (it left the shown
+            // run): the editor closes, and a name typed into it is kept for
+            // a group that still exists.
+            editor.commit_into(win);
             return EditorOutcome::closed();
         };
         let facts = EditorFacts {
@@ -227,10 +272,10 @@ impl FreminalGui {
         });
         ui.add_space(4.0);
 
-        if ui.button("New Tab in Group").clickable().clicked() {
+        if ui.button("New Tab in Group").clicked() {
             *action = TabBarAction::NewTabInGroup(group);
         }
-        if ui.button("Ungroup").clickable().clicked() {
+        if ui.button("Ungroup").clicked() {
             *action = TabBarAction::Ungroup(group);
         }
         let can_close = facts.holds_every_tab == HoldsEveryTab::No;

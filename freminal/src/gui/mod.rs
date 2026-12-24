@@ -123,6 +123,12 @@ enum TabBarAction {
     NewTab,
     /// User clicked a tab label — switch to tab at `index`.
     SwitchTo(usize),
+    /// User chose Next Tab from the menu — the next tab that is shown, as the
+    /// key does.
+    NextTab,
+    /// User chose Previous Tab from the menu — the previous tab that is
+    /// shown, as the key does.
+    PrevTab,
     /// User clicked the "x" close button — close tab at `index`.
     Close(usize),
     /// User double-clicked a tab label — begin inline rename on tab at `index`.
