@@ -156,6 +156,7 @@ mod placement_rescale;
 mod pointer_shape_stack;
 mod program_status;
 pub use program_status::{ProgramStatusRecord, ProgramStatusRecords};
+mod presentation_state;
 mod prompt_click;
 mod prompt_restore;
 pub use prompt_restore::{PromptPhase, PromptRestore};
@@ -2792,6 +2793,9 @@ impl TerminalHandler {
             }
             TerminalOutput::GraphicsAttributeRequest { item, action } => {
                 self.handle_graphics_attribute_request(*item, *action);
+            }
+            TerminalOutput::RequestPresentationStateReport(report) => {
+                self.handle_presentation_state_report(*report);
             }
             TerminalOutput::RequestDeviceNameAndVersion => {
                 self.handle_device_name_and_version();

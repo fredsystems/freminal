@@ -70,6 +70,14 @@ impl Buffer {
         }
     }
 
+    /// The tab stops, one entry per column: `tab_stops()[c]` is `true` when
+    /// column `c` (0-based) holds a stop. Read-only; the table follows the
+    /// width through a resize.
+    #[must_use]
+    pub fn tab_stops(&self) -> &[bool] {
+        &self.tab_stops
+    }
+
     /// Clear all tab stops (TBC Ps=3).
     pub fn clear_all_tab_stops(&mut self) {
         self.tab_stops.iter_mut().for_each(|s| *s = false);
@@ -271,6 +279,16 @@ mod tests {
         buf.reset_tab_stops();
         let expected: Vec<bool> = (0..40).map(|c| c != 0 && c % 8 == 0).collect();
         assert_eq!(buf.tab_stops, expected);
+    }
+
+    #[test]
+    fn tab_stops_accessor_exposes_one_entry_per_column() {
+        let mut buf = Buffer::new(20, 5);
+        assert_eq!(buf.tab_stops().len(), 20);
+        assert!(buf.tab_stops()[8] && buf.tab_stops()[16]);
+        assert!(!buf.tab_stops()[0]);
+        buf.clear_all_tab_stops();
+        assert!(buf.tab_stops().iter().all(|&stop| !stop));
     }
 
     #[test]

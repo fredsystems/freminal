@@ -14395,6 +14395,11 @@ DECRSPS, DECRQTSR, DECTSR and DECRSTS; DEC STD 070 §5.13.2 "Terminal State Inte
   underline bit gives a single underline (R256.3).
 - **Commits.** 256.1–256.3 land as one commit: the new output variant, its parser route and its
   handler arm cannot compile apart.
+- **Done (256.1–256.3):** `decrqpsr.rs` routes `$ w` (first parameter only) and skips `$ u`;
+  `presentation_state.rs` builds DECCIR and DECTABSR from pure per-field helpers;
+  `CharacterSet::designator_final` and `Buffer::tab_stops` added; `tests/decrqpsr.rs` (23 tests,
+  including the 4000-column report as one reply through the byte-budgeted queue);
+  `csi_dispatch_matrix.rs` counts the two new routes.
 - **256.5 — Fuzz reach.** Dictionary entries for `$w`, `$u`, `$t`; seeds for each report and each
   restore; record the target, rate and run.
 - **256.6 — Reference data and changelog.** New entries `csi-decrqpsr`, `dcs-decrsps`,

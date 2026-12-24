@@ -35,7 +35,7 @@ use freminal_common::buffer_states::multi_cursor::{
     CursorTarget, MultiCursorAction, MultiCursorCommand, MultiCursorQuery,
 };
 use freminal_common::buffer_states::terminal_output::{
-    DeviceStatusForm, RectangleParams, TabClearMode, TerminalOutput,
+    DeviceStatusForm, PresentationStateReport, RectangleParams, TabClearMode, TerminalOutput,
 };
 use freminal_common::buffer_states::window_manipulation::{ResizeExtent, WindowManipulation};
 use freminal_common::buffer_states::xtsave::{SavedModeKey, XtModeSelection};
@@ -274,7 +274,7 @@ fn mode_and_report_routes() -> Vec<Route> {
     ]
 }
 
-/// Keys with an intermediate byte and no private-marker prefix (6 keys).
+/// Keys with an intermediate byte and no private-marker prefix (8 keys).
 fn intermediate_routes() -> Vec<Route> {
     vec![
         route(
@@ -308,6 +308,17 @@ fn intermediate_routes() -> Vec<Route> {
             b"4",
             vec![TerminalOutput::Mode(Mode::Irm(Irm::Query))],
         ),
+        route(
+            None,
+            b"$",
+            b'w',
+            b"2",
+            vec![TerminalOutput::RequestPresentationStateReport(
+                PresentationStateReport::TabStops,
+            )],
+        ),
+        // DECRQTSR: recognised and never answered.
+        route(None, b"$", b'u', b"1", vec![TerminalOutput::Skipped]),
         route(None, b"!", b'p', b"", vec![TerminalOutput::SoftReset]),
         route(None, b"+", b'T', b"3", vec![TerminalOutput::Unscroll(3)]),
         route(
@@ -587,10 +598,10 @@ fn matrix_prefix_x_intermediate_x_final() {
         }
     }
 
-    // 35 plain + 10 intermediate + 9 `?` + 6 `>` + 1 `<` + 2 `=` + 1 `> SP` = 64 keys.
-    assert_eq!(routes.len(), 64, "routed table size drifted");
+    // 35 plain + 12 intermediate + 9 `?` + 6 `>` + 1 `<` + 2 `=` + 1 `> SP` = 66 keys.
+    assert_eq!(routes.len(), 66, "routed table size drifted");
     assert_eq!(
-        routed_seen, 64,
+        routed_seen, 66,
         "a routed key was not reached by the matrix"
     );
     assert!(unrouted_count > 10_000, "matrix did not cover enough keys");

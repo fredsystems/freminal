@@ -20,7 +20,7 @@
 //! | Prefix | Intermediate | Finals                                                              |
 //! |--------|--------------|---------------------------------------------------------------------|
 //! | none   | none         | ``A B C D E F G H I J K L M P S T X Z @ ` b d f g m h l n c r s u t x`` |
-//! | none   | `$`          | `p` (DECRQM, ANSI), `r` (DECCARA)                                   |
+//! | none   | `$`          | `p` (DECRQM, ANSI), `r` (DECCARA), `w` (DECRQPSR), `u` (DECRQTSR)   |
 //! | none   | `*`          | `x` (DECSACE)                                                       |
 //! | none   | `!`          | `p` (DECSTR)                                                        |
 //! | none   | `#`          | `P Q R` (XTPUSHCOLORS, XTPOPCOLORS, XTREPORTCOLORS)                 |
@@ -53,6 +53,7 @@ use super::csi_commands::{
     deccara::ansi_parser_inner_csi_finished_deccara,
     decreqtparm::ansi_parser_inner_csi_finished_decreqtparm,
     decrqm::ansi_parser_inner_csi_finished_decrqm,
+    decrqpsr::{ansi_parser_inner_csi_finished_decrqpsr, ansi_parser_inner_csi_finished_decrqtsr},
     decsace::ansi_parser_inner_csi_finished_decsace,
     decscusr::ansi_parser_inner_csi_finished_decscusr,
     decslpp::ansi_parser_inner_csi_finished_decslpp,
@@ -415,6 +416,10 @@ fn dollar(
         b'p' => Some(ansi_parser_inner_csi_finished_decrqm(params, output)),
         // DECCARA. `CSI ? ... $ r` stays unhandled.
         b'r' => Some(ansi_parser_inner_csi_finished_deccara(params, output)),
+        // DECRQPSR (presentation state report) and DECRQTSR (recognised, never
+        // answered).
+        b'w' => Some(ansi_parser_inner_csi_finished_decrqpsr(params, output)),
+        b'u' => Some(ansi_parser_inner_csi_finished_decrqtsr(params, output)),
         _ => None,
     }
 }
