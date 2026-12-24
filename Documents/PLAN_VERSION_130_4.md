@@ -10741,19 +10741,21 @@ keep agreeing.
   `DerivedGeneralCategory.txt`, Unicode 17.0.0; no new data file), and
   `unicode_cells::is_letter_or_number(char)` reads it. Tests: generator unit tests, real-data
   size counts, spot checks, the drift test.
-- **244.2 — The word-character rule and the config keys.** `word_characters.rs` as designed,
-  `TChar::first_char_with`, and `[selection] word_characters` / `word_characters_forward`
-  wired per `freminal-config-options` (`config_example.toml`, the home-manager module, the
-  `config_reference` rows at `V0_13_4`). Tests: the rule per default character, custom and
-  empty sets, the forward set, `://`, non-ASCII letters, numbers and symbols, clusters, the cap,
-  serde and the load path.
+- **244.2 — The word-character rule.** `word_characters.rs` as designed and
+  `TChar::first_char_with`; no config key yet. Tests: the rule per default character, custom
+  and empty sets, the forward set, `://`, non-ASCII letters, numbers and symbols, clusters, the
+  streaming adapter against the indexed decision, the cap and serde.
 - **244.3 — Both walks use the rule.** The buffer field and setter, the snapshot field, the
-  input event and its handling and classifications, the pane seed, the Apply/reload broadcast,
-  both walks, and `TChar::is_selection_word_char` removed. Tests: both walks agree for every
-  default character, a custom set, an empty set, a forward set and `://`, including words that
-  continue over a soft wrap; the event reaches the buffer and the snapshot.
-- **244.4 — Settings entries.** Two text fields in the UI tab's selection group. Test: the
-  Apply and reload round trip.
+  input event and its handling and classifications, the pane seed (the default rule until
+  244.4), both walks, and `TChar::is_selection_word_char` removed. Tests: both walks agree for
+  every default character, a custom set, an empty set, a forward set and `://`, including words
+  that continue over a soft wrap; the event reaches the buffer and the snapshot.
+- **244.4 — The config keys and their Settings entries.** `[selection] word_characters` and
+  `word_characters_forward` wired per `freminal-config-options` (`config_example.toml`, the
+  home-manager module, the `config_reference` rows at `V0_13_4`), the pane seed and the
+  Apply/reload broadcast from the config, and two text fields in the UI tab's selection group.
+  Tests: the load path and partial merge, and the Settings Apply and reload round trip. The
+  keys land together with what makes them work, so no commit has a key that does nothing.
 - **244.5 — Changelog, benchmarks, B.56.** The changelog fragment, the callgrind comparison
   against `main` (below), and B.56 replaced by a pointer here.
 

@@ -246,6 +246,27 @@ impl TChar {
         }
     }
 
+    /// The first code point of this character's text, or `None` for
+    /// [`Self::NewLine`], which is a line break rather than text.
+    ///
+    /// A `Cluster` is resolved through `table`; an id the table does not
+    /// know, and inline bytes that are not valid UTF-8, yield U+FFFD, as
+    /// [`Self::as_bytes_with`] does.
+    #[must_use]
+    pub fn first_char_with(&self, table: &(impl ClusterLookup + ?Sized)) -> Option<char> {
+        match self {
+            Self::Ascii(b) => Some(char::from(*b)),
+            Self::Space => Some(' '),
+            Self::NewLine => None,
+            Self::Utf8(..) | Self::Cluster(_) => Some(
+                std::str::from_utf8(self.as_bytes_with(table))
+                    .ok()
+                    .and_then(|text| text.chars().next())
+                    .unwrap_or(char::REPLACEMENT_CHARACTER),
+            ),
+        }
+    }
+
     /// The bytes this character holds inline, or `None` for a `Cluster`,
     /// whose text lives in a [`ClusterTable`].
     #[must_use]
@@ -574,6 +595,43 @@ mod tests {
     /// A table to resolve text against in tests that need no cluster.
     fn no_table() -> ClusterTable {
         ClusterTable::new()
+    }
+
+    // ── first_char_with ─────────────────────────────────────────────
+
+    #[test]
+    fn first_char_covers_every_variant() {
+        let mut table = ClusterTable::new();
+        let cluster = TChar::from_cluster(
+            "e\u{0301}\u{0301}\u{0301}\u{0301}\u{0301}\u{0301}\u{0301}",
+            &mut table,
+        );
+        assert!(matches!(cluster, TChar::Cluster(_)));
+        assert_eq!(TChar::Ascii(b'a').first_char_with(&table), Some('a'));
+        assert_eq!(TChar::Space.first_char_with(&table), Some(' '));
+        assert_eq!(TChar::NewLine.first_char_with(&table), None);
+        assert_eq!(TChar::from('é').first_char_with(&table), Some('é'));
+        assert_eq!(cluster.first_char_with(&table), Some('e'));
+    }
+
+    #[test]
+    fn first_char_of_an_unknown_cluster_or_invalid_bytes_is_the_replacement() {
+        let mut table = ClusterTable::new();
+        let cluster = TChar::from_cluster(
+            "e\u{0301}\u{0301}\u{0301}\u{0301}\u{0301}\u{0301}\u{0301}",
+            &mut table,
+        );
+        assert_eq!(
+            cluster.first_char_with(&no_table()),
+            Some(char::REPLACEMENT_CHARACTER)
+        );
+        let mut buf = [0_u8; TCHAR_MAX_UTF8_LEN];
+        buf[0] = 0xFF;
+        let invalid = TChar::Utf8(buf, 1);
+        assert_eq!(
+            invalid.first_char_with(&no_table()),
+            Some(char::REPLACEMENT_CHARACTER)
+        );
     }
 
     // ── is_selection_word_char ──────────────────────────────────────
