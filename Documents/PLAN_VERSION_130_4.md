@@ -13454,7 +13454,22 @@ on 2026-12-24; reproduces on `main` (`dd62db30`).
   fragment: unscroll has not shipped in a tag, and its unreleased fragment says nothing about
   images. Keeping the image the way kitty does is `FUTURE_PLANS.md` B.76.
 - **253.2 — Sibling search.** `cargo xtask fuzz multicell_ops --time 600` after 253.1; record
-  time, exec/s, `cov`, `ft` and findings. Not started.
+  time, exec/s, `cov`, `ft` and findings. Done: 600 s on the fix commit, 235,023 runs, 391
+  exec/s at the end (585 early), `cov` 14505, `ft` 77583, corpus 6442 inputs; no findings.
+- **253.3 — Final review findings.** The reviewer reported nothing blocking. Dispositions:
+  - R1: B.76 now covers the alternate screen's limit at `ALTERNATE_BASE` (reflow and
+    placement) and requires either design to cover both screens. Fixed.
+  - R2: one phrase for the cut-off (the origin, clipped or not, before the first row ever
+    numbered). Fixed.
+  - R3: a buffer test pins the below-region case (top clipped, origin before row 0 after the
+    unscroll). Fixed.
+  - R4: a buffer test checks that a placement relative to the removed straddler goes with it
+    and both images are freed. Fixed.
+  - R5: the claim now says where the image was placed (an origin on the first rows the
+    session numbered), not when. Fixed.
+  - R6: the branch touches `freminal-buffer/src/` (a doc comment), so the PR needs the
+    `no-changelog` label. No fragment is correct: unscroll is unreleased. For the PR.
+  - R7: the oracle's `covered` helper is one function again. Fixed.
 
 ---
 

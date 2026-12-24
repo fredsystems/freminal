@@ -1025,10 +1025,12 @@ Arabic. **Scope:** Small (three call sites, tests with the Hebrew test face).
 
 **Severity: Low** | **Reference: Task 253 (ruling R253.1, 2026-12-24)**
 
-A placement's origin is a `RowNumber`, which cannot be negative, and the primary screen's
-numbers start at 0. kitty's image rows can be negative, so it keeps an image whose top lies above
-the first line the terminal ever had. freminal cannot, and three places handle that case
-differently, each documented in `KITTY_PROTOCOL_REFERENCE.md` as a difference from kitty:
+A placement's origin is a `RowNumber`. The primary screen's numbers start at 0 and the alternate
+screen's at `RowNumber::ALTERNATE_BASE`, and `RowNumber::checked_offset` refuses to go below
+either. kitty's image rows can be negative, so it keeps an image whose top lies above the first
+line the terminal ever had. freminal cannot, and three places handle that case differently, each
+documented in `KITTY_PROTOCOL_REFERENCE.md` as a difference from kitty. Unscroll exists only on
+the primary screen; reflow and placement hit the limit on both screens:
 
 - **Unscroll** (`Buffer::remap_placements_by_screen` in `freminal-buffer/src/buffer/images.rs`):
   an image straddling the window's top (or wholly below the region) keeps its screen rows by
@@ -1045,10 +1047,12 @@ differently, each documented in `KITTY_PROTOCOL_REFERENCE.md` as a difference fr
 **Approach (design open):** make such an origin representable, so all three keep the image where
 kitty does. Two candidates: a source-row offset on the placement (the origin stays at row 0 and
 the first rows of the image are skipped when drawn; it interacts with the row clip, the pixel
-conversion of the clip on a cell-size change, deletes by geometry and damage), or a primary
-namespace that does not start at 0 (a large base, so an origin can go below the first row ever
-numbered; it touches every place that assumes the primary screen starts at `RowNumber::ZERO`,
-and must keep the alternate namespace disjoint). Decide at activation. The oracle in
+conversion of the clip on a cell-size change, deletes by geometry and damage; it covers both
+screens at once), or namespaces that do not start at their first row (a large base for the
+primary screen and headroom above `ALTERNATE_BASE` for the alternate one, so an origin can go
+below the first row ever numbered on either; it touches every place that assumes the primary
+screen starts at `RowNumber::ZERO` or the alternate at `ALTERNATE_BASE`, and the two must stay
+disjoint). Decide at activation. The oracle in
 `fuzz/src/multicell_ops/row_holders.rs` excuses the unscroll removal only when the moved origin
 cannot be numbered; that excuse goes when this lands. **Trigger:** a report of an image vanishing
 or showing the wrong part early in a session, or other work on placement anchoring. **Scope:**

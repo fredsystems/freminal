@@ -29,7 +29,9 @@ use crate::{
         Buffer, WrapState, images::native_size, multicell::MulticellBlock, reflow_remap::MappedCell,
     },
     image_store::{AnimationControl, ImagePixelFormat, ImageProtocol, InlineImage, next_image_id},
-    placement_store::{PlacementAnchor, PlacementInstance},
+    placement_store::{
+        Placement, PlacementAnchor, PlacementInstance, PlacementKey, PlacementsGeneration, RowClip,
+    },
     row::RowJoin,
 };
 
@@ -904,6 +906,80 @@ fn a_straddler_whose_shifted_origin_is_row_zero_keeps_its_screen_rows() {
     );
     assert_eq!(clip_of(&buf, 1), (0, 0));
     assert!(buf.image_store.get(id).is_some(), "and the image is kept");
+}
+
+#[test]
+fn a_clipped_placement_below_the_region_whose_origin_would_be_before_row_zero_is_removed() {
+    // Two rows of scrollback (the window starts at row 2). A four-row image
+    // in the lower region is cut by three rows at the top, which leaves its
+    // origin on row 0, and moves down a row with its text. The origin is then
+    // above the one row it still shows, which lies below the region the
+    // unscroll works in.
+    let mut buf = written(6);
+    buf.set_scroll_region(2, HEIGHT);
+    let id = put_tall(&mut buf, 1, 3, 4);
+    buf.scroll_region_up_n(3);
+    buf.scroll_region_down_n(1);
+    assert_eq!(clip_of(&buf, 1), (3, 0));
+    assert_eq!(shown_screen_rows(&buf, 1), Some((2, 2)));
+    assert_eq!(placement_row(&buf, 1), Some(1));
+
+    buf.set_scroll_region(1, 2);
+    buf.unscroll_n(2);
+
+    assert_eq!(
+        shown_screen_rows(&buf, 1),
+        None,
+        "keeping its screen rows would put its origin before the first numbered row"
+    );
+    assert!(buf.image_store.get(id).is_none(), "no placement is left");
+}
+
+/// Store a one-cell image and put a placement of it relative to the placement
+/// `parent`. Returns the child's image id and instance.
+fn put_child(buf: &mut Buffer, parent: PlacementInstance) -> (u64, PlacementInstance) {
+    let id = next_image_id();
+    buf.insert_image(image(id));
+    let child = buf
+        .place_relative_image(Placement {
+            key: PlacementKey {
+                image_id: id,
+                placement_id: 0,
+            },
+            // Distinct from the raw instances the tests give `put_tall`.
+            instance: PlacementInstance::from_raw(1000),
+            protocol: ImageProtocol::Kitty,
+            image_number: None,
+            anchor: PlacementAnchor::RelativeToPlacement { parent, h: 1, v: 0 },
+            size: native_size(1, 1),
+            z_index: 0,
+            source_crop: None,
+            subcell_offset: None,
+            clip: RowClip::default(),
+            revision: PlacementsGeneration::default(),
+        })
+        .expect("the parent is stored");
+    (id, child.instance)
+}
+
+#[test]
+fn a_removed_straddlers_relative_placement_goes_with_it_and_its_image_is_freed() {
+    let mut buf = first_screenful_with_status_row();
+    let parent_image = put_tall(&mut buf, 1, 0, 2);
+    let parent = buf
+        .placements()
+        .iter()
+        .find(|p| p.key.image_id == parent_image)
+        .expect("the parent placement is recorded")
+        .instance;
+    let (child_image, child) = put_child(&mut buf, parent);
+
+    buf.unscroll_n(1);
+
+    assert_eq!(shown_screen_rows(&buf, 1), None, "the parent is removed");
+    assert!(buf.placements().get(child).is_none(), "and so is the child");
+    assert!(buf.image_store.get(parent_image).is_none());
+    assert!(buf.image_store.get(child_image).is_none());
 }
 
 #[test]

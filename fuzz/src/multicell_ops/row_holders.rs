@@ -93,14 +93,10 @@ pub struct RowHolders {
 }
 
 /// Where a placement is, as the rows it still shows: the first and last row,
-/// after what a scroll has clipped from its top and bottom, and its origin
-/// column. `None` for a placement positioned from another.
-fn covered(placement: &Placement) -> Option<(RowNumber, RowNumber, u32)> {
-    covered_from_origin(placement).map(|(first, last, column, _)| (first, last, column))
-}
-
-/// [`covered`], and the row of the placement's origin as the fourth value.
-fn covered_from_origin(placement: &Placement) -> Option<(RowNumber, RowNumber, u32, RowNumber)> {
+/// after what a scroll has clipped from its top and bottom, its origin
+/// column, and the row of its origin (above the first row when a scroll has
+/// clipped its top). `None` for a placement positioned from another.
+fn covered(placement: &Placement) -> Option<(RowNumber, RowNumber, u32, RowNumber)> {
     let PlacementAnchor::Absolute {
         origin_row,
         origin_col,
@@ -312,7 +308,7 @@ impl RowHolders {
             .placements()
             .iter()
             .filter_map(|placement| {
-                let (first, last, column, origin) = covered_from_origin(placement)?;
+                let (first, last, column, origin) = covered(placement)?;
                 Some(HeldPlacement {
                     instance: placement.instance,
                     first,
@@ -435,7 +431,7 @@ impl RowHolders {
                 .iter()
                 .find(|placement| placement.instance == held.instance)
                 .and_then(covered);
-            let Some((now_first, now_last, now_column)) = now else {
+            let Some((now_first, now_last, now_column, _)) = now else {
                 let kept = match fate {
                     Fate::FollowsText => {
                         let any_kept = (held.first.get()..=held.last.get()).any(|raw| {
@@ -608,7 +604,7 @@ mod tests {
             .iter()
             .next()
             .expect("one placement is left");
-        let (first, last, _) = covered(placement).expect("it is absolutely anchored");
+        let (first, last, _, _) = covered(placement).expect("it is absolutely anchored");
         let window = buffer.rows().len().saturating_sub(buffer.terminal_height());
         let at = |number: RowNumber| {
             buffer.row_index_of(number).expect("its rows are retained") - window
