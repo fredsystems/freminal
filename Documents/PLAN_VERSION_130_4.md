@@ -2306,6 +2306,19 @@ A spec-conformance review and an adversarial review; every finding fixed or a `2
   blend function; enabling blending everywhere fails three existing tests whose expectations were
   derived with blending off, which is outside this task. Fix, verification and trigger: FUTURE_PLANS
   B.46. Scheduled: B.46.
+- **225.C3 — the Settings field split multi-word colour names (PR #714 review, thread
+  5040379262).** `transparent_colors_from_text` split on whitespace, so editing the field turned
+  a configured `dark slate gray@0.5` (a valid X11 name) into three entries. Fixed: the Settings
+  form is one entry per line (a newline cannot occur in a colour spec); the TOML array is
+  unchanged. Round-trip tests for multi-word names, `oklch(...)` with spaces, CRLF and blank
+  lines, written failing first. Fixed in this task.
+- **225.C4 — listed cells outside a below-background image blend (PR #714 review, thread
+  5040379268).** Behaviour declined as a defect: R225.4 is per pane, as kitty is per OS window
+  (`needs_layers`; `draw_cells_with_layers` blends every cell background once any layer is
+  drawn), and the spec does not say what an uncovered cell composites over. The defect was the
+  code comment and the user docs, which claimed exactly the listed opacity with no exception;
+  both now state it, and a pixel test pins an uncovered listed cell blending while an image is in
+  the pane (and replacing without one). Fixed in this task.
 
 ## Task 145 — Kitty Shell-Integration Compatibility (activated 2026-12-21, v0.13.4)
 

@@ -3482,6 +3482,48 @@ mod transparent_background_pixel_tests {
         );
     }
 
+    /// The choice between replacing and blending is per pane: with an image
+    /// below the backgrounds anywhere in the pane, a listed cell the image does
+    /// not cover still composites over what lies beneath it.
+    #[test]
+    fn uncovered_listed_cells_blend_while_a_below_background_image_is_in_the_pane() {
+        // The image sits well away from CELL, so nothing covers the listed cell.
+        let image = SyntheticImage::stretched(BELOW_BACKGROUND, (15, 4), (1, 1), [0, 255, 0, 255]);
+        let with_image = listed_cell_frame(WINDOW_PERCENT, fixed(40)).with_image(image);
+        let without_image = listed_cell_frame(WINDOW_PERCENT, fixed(40));
+        let Some(with) =
+            capture_over_panel_or_skip(&with_image, theme_panel(WINDOW_PERCENT), "uncovered-image")
+        else {
+            return;
+        };
+        let Some(without) = capture_over_panel_or_skip(
+            &without_image,
+            theme_panel(WINDOW_PERCENT),
+            "uncovered-no-image",
+        ) else {
+            return;
+        };
+
+        let listed = translucent_at(40, explicit_rgb());
+        let beneath = translucent_at(WINDOW_PERCENT, CATPPUCCIN_MOCHA.background);
+        assert_close(
+            pixel_at(&without, CELL),
+            listed,
+            "with no image in the pane the listed cell replaces and shows exactly 40%",
+        );
+        let blended = over(listed, beneath);
+        assert_close(
+            pixel_at(&with, CELL),
+            blended,
+            "with an image in the pane the uncovered listed cell composites over the base",
+        );
+        assert_ne!(
+            pixel_at(&with, CELL),
+            pixel_at(&without, CELL),
+            "the image's presence changes how the listed cell is drawn"
+        );
+    }
+
     #[test]
     fn an_unchanged_translucent_pane_leaves_the_panel_fill_untouched() {
         let f = frame_at(WINDOW_PERCENT);

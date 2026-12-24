@@ -2489,6 +2489,10 @@ The placement model as built:
   background is exactly a listed `transparent_background_colors` colour (at that
   colour's opacity; see "Color control (OSC 21) and the colour stack"); every
   other background is opaque, under DECSCNM and under an OSC 11 override too.
+  The choice between replacing and blending is per pane, as in kitty: with a
+  background image or any below-background image in the pane, every listed cell
+  composites over what is beneath it, whether or not an image covers that cell;
+  otherwise a listed cell replaces it and shows exactly its listed opacity.
   See `DESIGN_DECISIONS.md`, "Why instanced rendering".
 - **Where it is implemented.** The key and reply types and the feature-query
   reply are in `freminal-common/src/buffer_states/kitty_graphics.rs`

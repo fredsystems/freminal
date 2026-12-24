@@ -1380,18 +1380,19 @@ impl SettingsModal {
     }
 
     /// Render the `[ui] transparent_background_colors` field: one text box
-    /// with the entries separated by spaces (as in `kitty.conf`), and the
-    /// entries that are not used listed beneath it.
+    /// with one entry per line, and the entries that are not used listed
+    /// beneath it.
     fn show_transparent_background_colors(&mut self, ui: &mut Ui) {
         self.sync_transparent_colors_text();
 
         ui.add_space(8.0);
         ui.label("Transparent background colours:");
         let response = ui.add(
-            egui::TextEdit::singleline(&mut self.transparent_colors_text)
+            egui::TextEdit::multiline(&mut self.transparent_colors_text)
                 .desired_width(f32::INFINITY)
+                .desired_rows(4)
                 .font(egui::TextStyle::Monospace)
-                .hint_text("red@0.5 #00ff00@0.3"),
+                .hint_text("red@0.5\n#00ff00@0.3"),
         );
         if response.changed() {
             self.apply_transparent_colors_text();
@@ -1405,14 +1406,13 @@ impl SettingsModal {
         ui.add_space(4.0);
         ui.colored_label(
             ui.visuals().weak_text_color(),
-            "Up to 7 colours separated by spaces, each as color@opacity \
+            "Up to 7 colours, one per line, each as color@opacity \
              (the @opacity is optional and then follows the background \
              opacity). A cell with exactly one of these backgrounds is drawn \
              with that opacity, which only shows while the background \
              opacity is below 1.0. Programs can change each slot at run \
              time. Invalid entries are ignored, and a colour listed again \
-             replaces the earlier entry's opacity. Write a colour name \
-             without its spaces (darkslategray, not dark slate gray).",
+             replaces the earlier entry's opacity.",
         );
     }
 
@@ -1421,7 +1421,8 @@ impl SettingsModal {
     ///
     /// The draft is compared with the list the text came from, not with the
     /// text split again, so a list the text form cannot hold (an entry with
-    /// spaces) is not rewritten until the user edits the box.
+    /// a newline, or a blank one) is not rewritten until the user edits the
+    /// box.
     fn sync_transparent_colors_text(&mut self) {
         if self.draft.ui.transparent_background_colors != self.transparent_colors_source {
             self.transparent_colors_source = self.draft.ui.transparent_background_colors.clone();
@@ -1451,11 +1452,11 @@ impl SettingsModal {
         issues.extend(
             entries
                 .iter()
-                .filter(|entry| entry.is_empty() || entry.contains(char::is_whitespace))
+                .filter(|entry| entry.trim().is_empty() || entry.contains(['\n', '\r']))
                 .map(|entry| {
                     format!(
-                        "entry {entry:?} holds spaces or nothing, and this box separates \
-                         entries by spaces: editing the box splits it up"
+                        "entry {entry:?} is blank or spans lines, and this box holds one \
+                         entry per line: editing the box drops or splits it"
                     )
                 }),
         );
@@ -4872,16 +4873,18 @@ mod tests {
         );
     }
 
-    /// A list from the config file that the text form cannot hold (an entry
-    /// with spaces, an empty one) is shown with a warning and is not rewritten
-    /// by showing it, however many frames draw it.
+    /// A list from the config file that the text form cannot hold (a blank
+    /// entry, one with a newline) is shown with a warning and is not rewritten
+    /// by showing it, however many frames draw it. Entries with spaces are
+    /// fine: the form is one entry per line.
     #[test]
-    fn transparent_colors_with_spaces_are_kept_and_warned_about_until_edited() {
+    fn transparent_colors_the_form_cannot_hold_are_kept_and_warned_about_until_edited() {
         let mut modal = SettingsModal::new(None);
         let list = vec![
             "dark slate gray@0.5".to_owned(),
             String::new(),
-            "red @0.5".to_owned(),
+            "   ".to_owned(),
+            "red\n@0.5".to_owned(),
             "blue".to_owned(),
         ];
         modal.draft.ui.transparent_background_colors = list.clone();
@@ -4890,38 +4893,68 @@ mod tests {
             modal.sync_transparent_colors_text();
             assert_eq!(modal.draft.ui.transparent_background_colors, list);
         }
-        // The empty entry is both unusable and unshowable.
-        assert_eq!(
-            modal.transparent_colors_issues.len(),
-            4,
-            "{:?}",
-            modal.transparent_colors_issues
-        );
-        for entry in ["dark slate gray@0.5", "\"\"", "red @0.5"] {
+        for entry in ["\"\"", "\"   \"", "red\\n@0.5"] {
             assert!(
                 modal
                     .transparent_colors_issues
                     .iter()
-                    .any(|issue| issue.contains(entry) && issue.contains("spaces")),
+                    .any(|issue| issue.contains(entry) && issue.contains("one entry per line")),
                 "{entry}: {:?}",
                 modal.transparent_colors_issues
             );
         }
+        assert!(
+            !modal
+                .transparent_colors_issues
+                .iter()
+                .any(|issue| issue.contains("one entry per line") && issue.contains("dark slate")),
+            "{:?}",
+            modal.transparent_colors_issues
+        );
 
         // An edit is what turns the box back into the draft.
-        modal.transparent_colors_text = "darkslategray@0.5 blue".to_owned();
+        modal.transparent_colors_text = "dark slate gray@0.5\nblue".to_owned();
         modal.apply_transparent_colors_text();
         assert_eq!(
             modal.draft.ui.transparent_background_colors,
-            vec!["darkslategray@0.5".to_owned(), "blue".to_owned()]
+            vec!["dark slate gray@0.5".to_owned(), "blue".to_owned()]
         );
         assert_eq!(modal.transparent_colors_issues, Vec::<String>::new());
         modal.sync_transparent_colors_text();
-        assert_eq!(modal.transparent_colors_text, "darkslategray@0.5 blue");
+        assert_eq!(modal.transparent_colors_text, "dark slate gray@0.5\nblue");
+    }
+
+    /// Editing one line must not split a multi-word entry on another line.
+    #[test]
+    fn editing_one_transparent_colour_line_keeps_a_multi_word_entry_intact() {
+        let mut modal = SettingsModal::new(None);
+        modal.draft.ui.transparent_background_colors = vec![
+            "dark slate gray@0.5".to_owned(),
+            "blue@0.3".to_owned(),
+            "oklch(0.7 0.1 200)@0.4".to_owned(),
+        ];
+        modal.sync_transparent_colors_text();
+        assert_eq!(
+            modal.transparent_colors_text,
+            "dark slate gray@0.5\nblue@0.3\noklch(0.7 0.1 200)@0.4"
+        );
+
+        modal.transparent_colors_text =
+            modal.transparent_colors_text.replace("blue@0.3", "red@0.9");
+        modal.apply_transparent_colors_text();
+        assert_eq!(
+            modal.draft.ui.transparent_background_colors,
+            vec![
+                "dark slate gray@0.5".to_owned(),
+                "red@0.9".to_owned(),
+                "oklch(0.7 0.1 200)@0.4".to_owned(),
+            ]
+        );
+        assert_eq!(modal.transparent_colors_issues, Vec::<String>::new());
     }
 
     /// A draft changed from outside (reload, defaults) replaces the text; the
-    /// user's own typing, spaces included, does not.
+    /// user's own typing, blank lines included, does not.
     #[test]
     fn transparent_colors_text_follows_an_outside_change_but_not_its_own_edits() {
         let mut modal = SettingsModal::new(None);
@@ -4929,10 +4962,10 @@ mod tests {
         modal.sync_transparent_colors_text();
         assert_eq!(modal.transparent_colors_text, "red@0.5");
 
-        modal.transparent_colors_text = "red@0.5   blue ".to_owned();
+        modal.transparent_colors_text = "red@0.5\n\n  blue \n".to_owned();
         modal.apply_transparent_colors_text();
         modal.sync_transparent_colors_text();
-        assert_eq!(modal.transparent_colors_text, "red@0.5   blue ");
+        assert_eq!(modal.transparent_colors_text, "red@0.5\n\n  blue \n");
 
         modal.draft.ui.transparent_background_colors = vec!["green".to_owned()];
         modal.sync_transparent_colors_text();

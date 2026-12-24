@@ -185,7 +185,10 @@ limit = 10000
 # a number, is ignored with a warning.
 #
 # The colours are only translucent while background_opacity is below 1.0 (and,
-# on X11, a compositor is running). A program can change each slot at run time
+# on X11, a compositor is running). While a background image, or an image
+# placed below the text, is shown in the pane, listed cells are blended over
+# whatever is beneath them instead of showing exactly their opacity.
+# A program can change each slot at run time
 # with the kitty colour-control sequence (OSC 21, keys
 # transparent_background_color1 to transparent_background_color7).
 # Default: none

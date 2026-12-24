@@ -480,7 +480,10 @@ pub struct UiConfig {
     /// number, is ignored with a warning and the rest still apply. Programs can
     /// change each slot at run time with the kitty colour-control sequence.
     /// The colours are only translucent while `background_opacity` is below
-    /// `1.0` and the window can show what is behind it. Default: none.
+    /// `1.0` and the window can show what is behind it. While a background
+    /// image, or an image placed below the text, is shown in the pane, listed
+    /// cells are blended over whatever is beneath them instead of showing
+    /// exactly their opacity. Default: none.
     pub transparent_background_colors: Vec<String>,
     /// Automatically detect plain URLs (http/https/file/ftp/mailto) in
     /// terminal output and make them clickable, in addition to OSC 8

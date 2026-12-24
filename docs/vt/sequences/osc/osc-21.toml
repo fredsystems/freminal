@@ -60,7 +60,9 @@ while `background_opacity` is below 1. A color listed twice multiplies its
 opacities, reverse-video cells stay opaque, and faint cells are drawn at half
 the listed opacity. If the listed color is the default background, the whole
 pane background uses the listed opacity alone, where kitty also multiplies it by
-the window opacity. The color stack saves and restores the slots; a full reset
+the window opacity. While a background image, or an image placed below the
+text, is shown in the pane, listed cells are blended over whatever is beneath
+them instead of showing exactly their opacity. The color stack saves and restores the slots; a full reset
 clears them and a soft reset keeps them.
 
 A sequence is limited to 16 KiB and 512 fields; the rest is dropped. A request
