@@ -159,6 +159,7 @@ Why each lane is ordered as it is:
 | 245 | Notification Errors Logged by Kind        | v0.13.4   | S     | Complete    | None; Lane F; R245.1–R245.3 ruled  |
 | 247 | Seeded Random Source for Clipboard Fuzz   | v0.13.4   | S     | In progress | 241 (241.C8); R247.1 ruled         |
 | 244 | Double-Click Word Characters              | v0.13.4   | M     | Complete    | 221; R244.1–R244.5 ruled           |
+| 254 | Escape-Sequence Audit: Code Fixes         | v0.13.4   | M     | In progress | None; R254.1–R254.4 ruled          |
 
 ---
 
@@ -13972,6 +13973,112 @@ production code changes.
   fixed in this task.
 - **252.C2 — The completion row said "PR pending".** Raised in the same review. Fix: the row
   names PR #720. Status: fixed in this task.
+
+---
+
+## Task 254 — Escape-Sequence Audit: Code Fixes (v0.13.4; activated 2026-12-24)
+
+**Goal.** Fix the behaviour the 2026-12-24 read-only audit of `docs/vt/` found wrong in the
+code, and the replies that claim more than freminal does. Each fix gets a regression test, and
+its `docs/vt/` entry is updated in the same commit. Reference-data-only corrections are Task 255,
+which runs in parallel and does not touch the entries this task changes. Worktree
+`/home/fred/GitHub/freminal-254`, branch `task-254/vt-audit-fixes`, from `main` `1fd15d4b`.
+
+**Rulings (maintainer, 2026-12-24).**
+
+- **R254.1:** code fixes and untruthful replies are this task; reference-data-only fixes are
+  Task 255. This task updates the `docs/vt/` entry of every sequence whose behaviour it changes.
+  OSC 133 fresh-line belongs to Task 237.
+- **R254.2:** an OSC query reply ends with the query's terminator, as xterm does: BEL is answered
+  with BEL and ST with ST. This covers OSC 4, 10–19 and 52 and every other OSC that replies.
+- **R254.3:** the DA1 reply drops printer (2) and selective erase (6).
+- **R254.4:** implement SGR 8/28 (conceal/reveal), with terminfo `invis`, in a spare
+  `TextAttributes` bit. Any growth of `Cell` or `Row` is a hard stop.
+
+**Task-lead decisions (2026-12-24, recorded for the orchestrator's review).**
+
+- **R254.5 (`?1007`):** xterm's `alternateScroll` and Ghostty's `mouse-alternate-scroll` exist so
+  that wheel-to-arrows on the alternate screen can be switched off. freminal translates
+  unconditionally, so the mode's reset was a no-op and DECRQM reported a state the terminal did
+  not have. Fix: the mode defaults to set (Ghostty's default), which keeps today's behaviour for
+  every program that never sends `?1007`, and the GUI honours a reset.
+- **R254.6 (conceal rendering):** a concealed cell draws its background (including reverse
+  video) and no glyph or text decoration, the "concealed characters" of ECMA-48 8.3.117. The
+  cursor, the selection highlight and the URL hover are unaffected.
+- **R254.7 (conceal and copy):** selecting concealed text copies it, as xterm does; only drawing
+  changes.
+- **R254.8 (paced streams):** OSC 5113 and OSC 5522 replies are paced streams that answer many
+  packets, and both kitty specifications write them with ST, so they keep ST. Unsolicited OSC 99
+  activation, close and alive reports are not query replies and keep ST.
+- **R254.9 (DECSTBM, invalid region):** after the defaults are applied, a region whose bottom is
+  not below its top is ignored (no margin change, no cursor move), as xterm's `CASE_DECSTBM`
+  does, instead of resetting to the full screen.
+
+**Spec findings for the two unconfirmed audit items (254.0).**
+
+- **DECSCUSR Ps above 6:** xterm's `CASE_DECSCUSR` (`charproc.c`) has arms for the default,
+  0 and 1–6 only, so any other Ps leaves the shape and blink unchanged. freminal maps it to a
+  blinking block. Code fix in 254.6.
+- **SGR 0 and an open OSC 8 hyperlink:** the OSC 8 specification (egmontkob's gist) says an OSC 8
+  sequence "just changes the hyperlink" and compares the link to a cell attribute, but never
+  mentions SGR 0. VTE, the reference implementation by the specification's author, keeps the
+  link (`VteCellAttr::reset_sgr_attributes` leaves `hyperlink_idx` alone), as do freminal's own
+  DECCARA and VT52 paths. The specification is silent, so this is a question for the
+  orchestrator: 254.C1.
+
+**CAN and SUB against the cited model.** xterm routes CAN and SUB to `CASE_CAN` / `CASE_SUB` in
+every parse table, including the CSI tables, and both end with `ResetState` (the sequence is
+cancelled). DEC STD 070 (cited in xterm's comment) says the control sequence in progress is
+cancelled. So freminal's CSI state is wrong and its entries are right. xterm also draws an error
+character for SUB (and for CAN in VT100 emulation); freminal draws nothing (254.C2).
+
+### Subtasks (Task 254)
+
+Strictly sequential, one implementer at a time. Each subtask is committed with the suite green,
+its entries updated and `cargo xtask vt render` run, before the next starts.
+
+- **254.1 — SOS and PM consumed to ST.** A discard-string parser state entered by `ESC X`,
+  `ESC ^` and (under S8C1T, like the other 8-bit introducers) `0x98` and `0x9E`. It stores
+  nothing, so it needs no cap; it ends at `ESC \`, at C1 ST under S8C1T, at a bare ESC (which
+  restarts an escape, as APC does) and at CAN or SUB (cancel). BEL is not a terminator, as for
+  APC. Entries `c1-sos`, `c1-pm` become `stub` / `not-planned` ("consumed and ignored"). Fuzz:
+  add `\x98` and `ESC X` to `ansi.dict`; seeds for 7-bit and 8-bit SOS and PM.
+- **254.2 — CAN and SUB cancel a CSI.** In the CSI state CAN and SUB end the sequence with
+  nothing dispatched. The concept page and `c0-can` / `c0-sub` are updated; a seed for CAN and
+  SUB inside a CSI.
+- **254.3 — Clamped cursor counts.** CUU, CUD, CUF, CNL, CPL and the siblings with the same
+  overflow (CUB, CUP/HVP, CHA/HPA, VPA) saturate a parameter at 65535 (xterm's `MAX_I_PARAM`)
+  instead of dropping the sequence.
+- **254.4 — DECSTBM defaults.** A missing, zero or too-large bottom is the last line, a zero top
+  is line 1, and R254.9. Buffer-level tests for `CSI 5 r`, `CSI 5;0 r`, `CSI 5;999 r` and an
+  inverted region.
+- **254.5 — DA1 and DA2.** DA1 answers `?65;1;4;17;18;22c` (R254.3); DA2 answers only
+  `CSI > c` and `CSI > 0 c`, per xterm's `CASE_DA2`.
+- **254.6 — DECSCUSR and ignored-mode logging.** DECSCUSR Ps above 6 changes nothing; DECSCLM
+  set/reset and the ANSI conformance levels log at debug, as deliberately ignored.
+- **254.7 — OSC 777 ignores unknown extensions.** A payload without the `notify;` prefix is
+  dropped with a debug log carrying its length only. Changelog fragment.
+- **254.8 — OSC replies echo the query's terminator (R254.2).** The OSC parser records the
+  terminator; every synchronous OSC reply (4, 10–19, 21, 22, 52 denied, 99 `p=?`, 7501) and the
+  asynchronous OSC 52 read reply end with it. R254.8 lists what keeps ST. Changelog fragment.
+- **254.9 — `?1007` honoured (R254.5).** Changelog fragment.
+- **254.10 — SGR 8/28 conceal and reveal (R254.4, R254.6, R254.7).** Attribute bit, SGR, DECRQSS,
+  DECCARA, renderer, terminfo `invis` and the `sgr` capability, XTGETTCAP. Changelog fragment.
+- **254.11 — Fuzz-coverage decision and benchmarks.** Record which targets reach 254.1, 254.2 and
+  254.8, the run, and the callgrind Ir deltas against `1fd15d4b`.
+
+### Cleanup entries (Task 254)
+
+- **254.C1 — SGR 0 and an open OSC 8 hyperlink (ORCHESTRATOR ACTION NEEDED).** Surface: the
+  254.0 spec check. `CSI 0 m` clears `current_format.url`, so text after it is no longer linked;
+  VTE, freminal's DECCARA and VT52 paths keep the link. The OSC 8 specification does not mention
+  SGR 0. Recommendation: keep the link across SGR 0 (one arm in `apply_sgr`, a test, `sgr-0`
+  entry). Scheduled: in this task once the orchestrator rules; otherwise the `sgr-0` entry
+  documents the current behaviour.
+- **254.C2 — SUB draws no error character (ORCHESTRATOR ACTION NEEDED).** Surface: the CAN/SUB
+  model check. xterm draws U+2426 (VT220 and later) for SUB, as the VT220 manual describes;
+  freminal draws nothing, which its entries already say. Product question; scheduled for a ruling
+  before this task reports.
 
 ---
 
