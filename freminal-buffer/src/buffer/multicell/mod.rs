@@ -855,10 +855,28 @@ impl Buffer {
         hits
     }
 
+    /// Erase the block `hit` met on every row it covers, rows in the
+    /// scrollback included (decompressed first), because a line move is about
+    /// to tear it. A row above the first one the buffer holds (the block's top
+    /// was evicted) is skipped. History otherwise stays as it was written.
+    fn erase_torn_tall_block(&mut self, hit: TallBlockHit) {
+        self.blank_tall_block_from(hit, BlockBlanking::Erase, 0);
+    }
+
+    /// [`Self::erase_torn_tall_block`] for every block more than one row tall
+    /// that has a cell in `cols` of `row_idx`.
+    fn erase_tall_blocks_torn_in(&mut self, row_idx: usize, cols: Range<usize>) {
+        for hit in self.tall_block_hits(row_idx, cols) {
+            self.erase_torn_tall_block(hit);
+        }
+    }
+
     /// Blank the whole of the block `hit` met, on every row it covers that is
-    /// on the screen. Rows of it in the scrollback are never edited: history
-    /// stays as it was written, and a compressed row is not decompressed for it.
-    /// Every erasure of a block goes through here.
+    /// on the screen: the erase for an edit of cells. Rows of it in the
+    /// scrollback are never edited, so history stays as it was written and a
+    /// compressed row is not decompressed for it. A line move that tears a
+    /// block uses [`Self::erase_torn_tall_block`] instead, which reaches the
+    /// scrollback rows too.
     fn blank_tall_block(&mut self, hit: TallBlockHit, blanking: BlockBlanking) {
         let first_row = self.visible_window_start(0);
         self.blank_tall_block_from(hit, blanking, first_row);
@@ -935,7 +953,8 @@ impl Buffer {
 
     /// Erase, whole, every block more than one row tall that has rows on both
     /// sides of the seam between the live rows `seam - 1` and `seam`, before
-    /// rows are put in at `seam`: the new rows would cut it in two.
+    /// rows are put in at `seam`: the new rows would cut it in two. The block
+    /// goes on every row it covers, rows in the scrollback included.
     pub(in crate::buffer) fn erase_blocks_crossing_seam(&mut self, seam: usize) {
         let above_is_tall = seam
             .checked_sub(1)
@@ -947,7 +966,7 @@ impl Buffer {
         for hit in self.tall_block_hits(seam, 0..self.width) {
             let top = hit.at_row.saturating_sub(usize::from(hit.geometry.dy()));
             if top < seam {
-                self.blank_tall_block(hit, BlockBlanking::Erase);
+                self.erase_torn_tall_block(hit);
             }
         }
     }
@@ -980,15 +999,16 @@ impl Buffer {
 
     /// Erase the blocks a scroll of the rows `first..=last` by `count` lines
     /// would tear, before the scroll (SU, SD, LF, IND, RI, a wrap at the
-    /// bottom margin). A scroll up of the whole screen is left alone: on the
-    /// primary screen the top row goes into the scrollback, so a block that
-    /// reaches it is kept whole (its top rows in the scrollback, the rest on
-    /// the screen). A primary-screen region that adjoins the scrollback saves
-    /// its top lines the same way without coming through here (they stay
-    /// where they are, and the rows below the region are spliced). Everywhere
-    /// else the top rows are dropped, and a block that reaches them keeps only
-    /// its lower rows, as it does when scrollback eviction removes its top
-    /// row; the alternate screen has no scrollback at all.
+    /// bottom margin). A torn block is erased on every row it covers,
+    /// including rows in the scrollback. A scroll up of the whole screen is
+    /// left alone: on the primary screen the top row goes into the
+    /// scrollback, so a block that reaches it is kept whole (its top rows in
+    /// the scrollback, the rest on the screen). A primary-screen region that
+    /// adjoins the scrollback saves its top lines the same way without coming
+    /// through here (they stay where they are, and the rows below the region
+    /// are spliced). Everywhere else the top rows are dropped and a block that
+    /// reaches them is erased whole; the alternate screen has no scrollback at
+    /// all.
     #[inline]
     pub(in crate::buffer) fn erase_blocks_torn_by_scroll(
         &mut self,
@@ -1013,7 +1033,8 @@ impl Buffer {
     ///
     /// The lines that leave the region are `first..first + count` going up and
     /// the last `count` going down. A block meeting them is erased whole, as is
-    /// a block crossing the region's other edge. Under partial DECLRMM margins
+    /// a block crossing the region's other edge, on every row it covers,
+    /// including rows in the scrollback. Under partial DECLRMM margins
     /// the move is confined to the margin columns, so a block crossing a margin
     /// on any of the rows is erased too. Rows that hold no block cost one
     /// comparison each, and only the edge rows and the leaving rows are looked
@@ -1135,7 +1156,7 @@ impl Buffer {
         let (leave_first, leave_last, edge) = Self::lines_leaving(first, last, direction, count);
 
         for row_idx in leave_first..=leave_last {
-            self.erase_tall_blocks_found_in(row_idx, cols.clone());
+            self.erase_tall_blocks_torn_in(row_idx, cols.clone());
         }
         // A block that reaches past the edge opposite the lines that leave.
         for hit in self.tall_block_hits(edge, cols) {
@@ -1146,7 +1167,7 @@ impl Buffer {
                 IndexDirection::Down => top < first,
             };
             if crosses {
-                self.blank_tall_block(hit, BlockBlanking::Erase);
+                self.erase_torn_tall_block(hit);
             }
         }
         if partial {
@@ -1168,12 +1189,12 @@ impl Buffer {
         }
         for hit in self.tall_block_hits(row_idx, left..left + 1) {
             if hit.geometry.dx() > 0 {
-                self.blank_tall_block(hit, BlockBlanking::Erase);
+                self.erase_torn_tall_block(hit);
             }
         }
         for hit in self.tall_block_hits(row_idx, right..right + 1) {
             if usize::from(hit.geometry.dx()) + 1 < hit.geometry.columns() {
-                self.blank_tall_block(hit, BlockBlanking::Erase);
+                self.erase_torn_tall_block(hit);
             }
         }
         let erase_tag = self.erase_tag();
@@ -1322,6 +1343,8 @@ mod overwrite_tests;
 mod resize;
 #[cfg(test)]
 mod scroll_room_tests;
+#[cfg(test)]
+mod scrollback_tear_tests;
 #[cfg(test)]
 mod shift_tests;
 pub(in crate::buffer) use resize::{

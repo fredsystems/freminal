@@ -12529,7 +12529,12 @@ tears it, and its oracles excuse every straddling block (`Exemption::StraddlesHi
   its top row evicted; the block's cluster is no longer held after the tear (a reclaim frees
   it); a block not torn (outside partial margins) keeps its scrollback rows; the alternate
   screen's behaviour is unchanged; a scrolled-back view over the erased rows reports dirty.
-  Verification: the new tests fail on the base; `cargo xtask test`; clippy.
+  Verification: the new tests fail on the base; `cargo xtask test`; clippy. **Done**
+  (2026-12-23): `erase_torn_tall_block` / `erase_tall_blocks_torn_in`; 13 buffer tests in
+  `multicell/scrollback_tear_tests.rs` (the seam case needs a 4-row block under a two-row
+  top-anchored region) and four end-to-end tests in `tests/text_sizing.rs`, where the old SD
+  test asserting a kept scrollback row was turned around. With the first editable row put back
+  to the window start, every new test fails except the alternate-screen and not-torn ones.
 - **246.2 — Fuzz coverage.** Add `multicell_ops` seeds that build a straddling block and tear
   it by each path (one with the scrollback compressed) and update `decoded_corpus.golden`.
   Add an oracle: after a line move, a block whose top-left cell was in the scrollback before

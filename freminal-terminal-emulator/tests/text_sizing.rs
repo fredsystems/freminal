@@ -2303,12 +2303,46 @@ fn double_width_erases_only_the_screen_rows_of_a_block_in_the_scrollback() {
     assert_history_kept_and_screen_row_erased(&state, "DECDWL");
 }
 
+// Line moves that cut a block in two erase it whole, its scrollback rows
+// included, while the cell edits above keep history as it was written.
+
+/// Assert that no cell of the half-scrolled block is left, on the screen or in
+/// the scrollback.
+fn assert_block_erased_whole(state: &TerminalState, what: &str) {
+    assert_eq!(screen_block_cells(state), 0, "{what}: the screen is clear");
+    assert_eq!(
+        block_cells_scrolled_back(state, 1, 0),
+        0,
+        "{what}: the scrollback row is erased too"
+    );
+}
+
 #[test]
-fn sd_of_the_whole_screen_erases_the_screen_rows_of_a_block_in_the_scrollback() {
+fn sd_of_the_whole_screen_erases_a_block_in_the_scrollback_whole() {
     let mut state = with_block_half_in_the_scrollback();
     feed(&mut state, "\x1b[T");
-    assert_eq!(screen_block_cells(&state), 0);
-    assert_eq!(block_cells_scrolled_back(&state, 1, 0), 2);
+    assert_block_erased_whole(&state, "SD");
+}
+
+#[test]
+fn ri_at_the_top_row_erases_a_block_in_the_scrollback_whole() {
+    let mut state = with_block_half_in_the_scrollback();
+    feed(&mut state, "\x1b[1;1H\x1bM");
+    assert_block_erased_whole(&state, "RI");
+}
+
+#[test]
+fn il_at_the_top_row_erases_a_block_in_the_scrollback_whole() {
+    let mut state = with_block_half_in_the_scrollback();
+    feed(&mut state, "\x1b[1;1H\x1b[L");
+    assert_block_erased_whole(&state, "IL");
+}
+
+#[test]
+fn dl_at_the_top_row_erases_a_block_in_the_scrollback_whole() {
+    let mut state = with_block_half_in_the_scrollback();
+    feed(&mut state, "\x1b[1;1H\x1b[M");
+    assert_block_erased_whole(&state, "DL");
 }
 
 // --- Resizing ---------------------------------------------------------------
