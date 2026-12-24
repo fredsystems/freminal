@@ -15625,6 +15625,35 @@ If the fix needs a policy choice that kitty's text-sizing spec does not settle, 
 ruling. Verification: `fuzz-replay`, the regression test, and a 300 s `multicell_ops` run
 without this finding.
 
+### 251 — Findings (2026-12-24, against `80574fb0`)
+
+- **Replay.** The input fails on `80574fb0` with `BlockPastBottom { row: 1, rows: 4 }` at op 45,
+  as recorded. `cargo fuzz tmin` takes the 173-byte input to 44 bytes (copy in
+  `/tmp/opencode/t251/work/min`; every extended selector is in range). Decoded (screen 10×4,
+  scrollback 10): two long clusters and `文Z` on row 0; a scale-4 block of three spaces from
+  column 5, which wraps, scrolls four rows into the scrollback and leaves block A (top-left cell
+  at row 1, column 0, rows 1–4) straddling the scrollback boundary; `EraseLine(All)` on the
+  cursor's row 4, which holds A's bottom row; a one-row block `文中`; `Unscroll(5)`; and the
+  combining mark U+0301. It fails at op 6, the mark.
+- **The operation that leaves the block is the EL**, not a resize, an alternate-screen switch or
+  a margin scroll. `Buffer::erase_line` (`buffer/erase.rs`) → `erase_blocks_in_range` →
+  `erase_blocks_met_in_range` → `erase_tall_blocks_found_in` → `blank_tall_block`
+  (`buffer/multicell/mod.rs`) blanks A on the screen row only (first editable row
+  `visible_window_start(0)`), leaving rows 1–3, its top-left cell included, in the scrollback.
+  That is exactly 246.C1, ruled by R246.5 (erase whole, history included) and allocated as
+  Task 249.
+- **Why the oracle fires later.** While A's remnant has its origin in the scrollback the
+  structure oracle excuses it (`StraddlesHistory`, then `AlreadyPartial` by signature). The
+  unscroll restores the four scrollback rows onto the screen and drops the bottom four, so the
+  remnant's top-left cell is on screen row 1 with three rows below it in a four-row buffer; the
+  oracle still excuses it by signature. The combining mark joins A's top-left cell, which
+  rewrites the block's text on every row it has, so its signature is new, the excuse no longer
+  applies, and the block is checked whole: it reaches past the last row. Nothing in the
+  unscroll or the attach creates the tear; they only move and rename a remnant the EL left.
+- **The fix is Task 249's.** Rerouting `erase_tall_blocks_found_in` through
+  `erase_torn_tall_block` (a throwaway experiment, reverted) makes both the minimised and the
+  original input pass. Task 249 reroutes that same function.
+
 ---
 
 ## Task 249 — Cell Edits Erase a Torn Block's Scrollback Rows (stub, v0.13.4)
