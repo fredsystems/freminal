@@ -13383,7 +13383,8 @@ production code changes.
 crashed on (PR #723, `fuzz_targets/multicell_ops.rs:36`, `RunFailure { op_index: 45, failure:
 PlacementDroppedWhileVisible }`), and the buffer and the oracle agree on what an unscroll does
 to an image whose screen position cannot be numbered. Added and activated by the orchestrator
-on 2026-12-24; reproduces on `main` (`dd62db30`).
+on 2026-12-24; reproduces on `main` (`dd62db30`). It also closes Task 250 (246.C2), the same
+failure found earlier on the `task-246` branch (253.4).
 
 ### 253 — Findings (2026-12-24, against `dd62db30`)
 
@@ -13470,6 +13471,17 @@ on 2026-12-24; reproduces on `main` (`dd62db30`).
   - R6: the branch touches `freminal-buffer/src/` (a doc comment), so the PR needs the
     `no-changelog` label. No fragment is correct: unscroll is unreleased. For the PR.
   - R7: the oracle's `covered` helper is one function again. Fixed.
+- **253.4 — Also closes Task 250 (246.C2).** Task 250 was allocated earlier on the unmerged
+  `task-246` branch for the same oracle failure, from two inputs:
+  `crash-307b3cb0b901b73aef7d4433ad55126419ad172b` (op 60, `Unscroll(1)`) and
+  `crash-750b09ea95ad23edf6a277733302372b9c53414e` (op 59). On this branch at `f7e40041`
+  both pass. With the oracle's excuse reverted, both fail with `PlacementDroppedWhileVisible`
+  at those same ops. Minimised with the excuse reverted, both reduce to the same 15-byte shape:
+  a 2×2 image at row 0, a line feed at the bottom that leaves it straddling the window's top
+  (scrollback limit 1), a region from row 1 to row 2 or 3, then `Unscroll(1)`. That is this
+  task's root cause, reached by a line feed rather than SU. Committed as
+  `fuzz/regressions/multicell_ops/placement_straddling_window_top_by_line_feed_region_1_2` and
+  `…_region_1_3`, with their golden lines. Done; Task 250 is fixed by this task.
 
 ---
 
