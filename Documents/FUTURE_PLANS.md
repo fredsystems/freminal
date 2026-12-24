@@ -984,22 +984,6 @@ replays to the same written bytes).
 
 ---
 
-### B.72 — Notification Backends: a Log-Capture Test
-
-**Severity: Low** | **Reference: Task 245 (cleanup entry 245.C4)**
-
-Task 245 made `freminal-notify` log its errors by kind, never by their `Display`, and pins
-that with unit tests of the helper. No test fails if a later change logs an error's `Display`
-again at one of the notification backends' log calls.
-
-**Approach:** add a log-capture test in `freminal-notify` (a capture layer as a dev-dependency)
-in which the fake notification daemon answers `Notify` with an error whose name and description
-hold a marker, asserting the marker is not logged. **Trigger:** the next change to the
-notification backends' error handling or logging. **Scope:** Small (one dev-dependency, one
-test).
-
----
-
 ### B.70 — Shell Integration for macOS's Built-in Bash as a Login Shell
 
 **Severity: Low** | **Reference: Task 219 (cleanup entry 219.C21, ruling R219.5)**

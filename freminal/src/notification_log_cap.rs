@@ -127,6 +127,63 @@ mod tests {
         buffer.contents()
     }
 
+    /// Forward real `log` records through `tracing-log` (no global
+    /// `LogTracer`) into a layer filtered as `main` filters its layers, and
+    /// return what was written. `format_trace` asks the dispatcher whether the
+    /// record is enabled, with the record's own target, before it dispatches
+    /// it, so the cap sees `notify_rust::...` and not the `log` target the
+    /// forwarded event carries.
+    fn forward_log_records_with_env_filter(env_filter: EnvFilter) -> String {
+        let buffer = SharedBuffer::default();
+        let subscriber = registry().with(
+            fmt::layer()
+                .with_ansi(false)
+                .with_writer(buffer.clone())
+                .with_filter(env_filter.and(notification_library_cap())),
+        );
+        let secret_args = format_args!("{MARKER}");
+        let warning_args = format_args!("fixed warning");
+        let kept_args = format_args!("kept");
+        let record = |target, level, args| {
+            log::Record::builder()
+                .target(target)
+                .level(level)
+                .args(args)
+                .build()
+        };
+        tracing::subscriber::with_default(subscriber, || {
+            for log_record in [
+                record(
+                    "notify_rust::macos::nsusernotifications",
+                    log::Level::Trace,
+                    secret_args,
+                ),
+                record("notify_rust::macos", log::Level::Warn, warning_args),
+                record("freminal::test", log::Level::Trace, kept_args),
+            ] {
+                assert!(tracing_log::format_trace(&log_record).is_ok());
+            }
+        });
+        buffer.contents()
+    }
+
+    #[test]
+    fn log_records_of_a_notification_library_are_dropped_under_a_permissive_env_filter() {
+        let out = forward_log_records_with_env_filter(EnvFilter::new("trace"));
+        assert!(!out.contains(MARKER), "{out}");
+        assert!(out.contains("fixed warning"), "{out}");
+        assert!(out.contains("kept"), "{out}");
+    }
+
+    #[test]
+    fn specific_env_filter_directive_cannot_lift_the_cap_on_log_records() {
+        let out =
+            forward_log_records_with_env_filter(EnvFilter::new("trace,notify_rust::macos=trace"));
+        assert!(!out.contains(MARKER), "{out}");
+        assert!(out.contains("fixed warning"), "{out}");
+        assert!(out.contains("kept"), "{out}");
+    }
+
     #[test]
     fn notification_libraries_are_rejected_below_warn() {
         for target in [

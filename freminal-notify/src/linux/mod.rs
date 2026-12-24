@@ -131,6 +131,8 @@
 
 #[cfg(test)]
 mod breaker_tests;
+#[cfg(test)]
+mod log_capture_tests;
 mod plain;
 mod pump;
 mod state;

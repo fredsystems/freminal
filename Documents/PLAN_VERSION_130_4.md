@@ -12836,6 +12836,10 @@ change (they lose the daemon's description), so the change carries a changelog f
   libraries log themselves through `tracing-log`. Fixed in this task (245.C6) rather than
   scheduled: the log filter caps their records at a level that cannot carry a notification,
   under any `RUST_LOG` and with `--show-all-debug`.
+- **R245.5 (orchestrator, 2026-12-24): the end-to-end log tests are done in this task.** Both
+  PR #719 review threads asked for them. Deferring them had been only about avoiding a new
+  dependency, and a dev-dependency is acceptable for a trust-boundary regression test. They
+  are 245.C7 and 245.C8, and the `FUTURE_PLANS.md` entry that held them is removed.
 
 ### Audit (Task 245)
 
@@ -12909,7 +12913,8 @@ The audit scope was approved by the orchestrator on 2026-12-23.
   `LoggedError` and `StartError`, but nothing fails if a later change logs `{e}` again at one
   of the changed sites. A log-capture test needs `tracing-subscriber` (or a capture layer) as
   a `freminal-notify` dev-dependency and the fake daemon answering with an error that holds a
-  marker. Status: scheduled to `FUTURE_PLANS.md` B.72.
+  marker. First scheduled to `FUTURE_PLANS.md`; pulled into this task by R245.5. Status: fixed
+  in this task as 245.C7.
 - **245.C5 — The dependency column disagreed (final review R5).** `MASTER_PLAN.md` gave
   "Task 241 (B.59)" where the version plans give none; B.59 is the task's origin, not a
   dependency. Fix: "None". Status: fixed in this task.
@@ -12941,6 +12946,63 @@ The audit scope was approved by the orchestrator on 2026-12-23.
   unrelated trace record. The `log` forwarding path itself is not exercised, since neither
   `log` nor `tracing-log` is a dependency of `freminal`; it was checked in the `tracing-log`
   source. Status: fixed in this task.
+- **245.C7 — Log-capture tests for the backend call sites (PR #719 review, R245.5).**
+  `freminal-notify/src/linux/log_capture_tests.rs` captures the crate's log lines in memory,
+  with a `tracing-subscriber` `fmt` layer under a thread-scoped subscriber. It drives each call
+  site on the test thread. Capture is per thread, so a line logged on the dispatcher or a pump
+  thread would not be seen.
+
+  The fake daemon (`linux/test_rig.rs`) can now refuse a chosen member with an error whose
+  name (`org.example.Error.SECRETMARKER`) and description hold a marker. Each test asserts
+  exactly one line, holding the fixed message and the kind, and neither marker.
+
+  Sites driven:
+  - a plain `Notify` and the OSC 99 `Notify`;
+  - closing a replaced notification, and `CloseNotification`;
+  - both `GetCapabilities` arms (no daemon, and another error);
+  - `GetNameOwner`;
+  - the service failing to start, and failing to reconnect (`StartError` through
+    `run_dispatcher` and `reconnect`);
+  - the signal stream failing (`pump.rs`, fed bytes that are not D-Bus, so its error is
+    `IncorrectEndian`, which holds no text).
+
+  Not driven, see 245.C9: the three connection-close failures and `StartError::PumpThread`.
+  The macOS and Windows sites call the operating system's notification APIs and run in no
+  test. Windows CI compiles them, and runs the Windows-only `winrt` test. macOS CI compiles
+  them.
+
+  Mutation check: logging `e` instead of `LoggedError::dbus(&e)` in `show_plain` fails the
+  plain test. Dev-dependency: `tracing-subscriber` (workspace 0.3.24, already in the lock
+  file) in `freminal-notify`. Status: fixed in this task.
+- **245.C8 — A real `log::Record` through `tracing-log` (PR #719 review, R245.5).** Two
+  tests in `freminal/src/notification_log_cap.rs` forward real records through
+  `tracing_log::format_trace`, under the filter composition `main.rs` builds (a permissive
+  `EnvFilter`, `trace` and `trace,notify_rust::macos=trace`, combined with
+  `notification_library_cap()`).
+
+  `format_trace` checks `enabled` against the record's own target before dispatching it. So
+  the marker record (`notify_rust::macos::nsusernotifications`, trace) is dropped, while a
+  fixed warning (`notify_rust::macos`, warn) and an unrelated trace record are kept. This
+  fails if the check moves to `event_enabled` or keys on the bridged event's `log` target.
+  Removing the cap fails all four cap tests.
+
+  Dev-dependencies: `log` (workspace 0.4.35) and `tracing-log` (workspace 0.2.0), both
+  already in the lock file, in `freminal`. Status: fixed in this task.
+- **245.C9 — Three close failures and `StartError::PumpThread` are not driven by a test.**
+  - The connection-close failures: in `connect_and_subscribe` after a pump-spawn failure,
+    and the two in `serve`.
+  - `StartError::PumpThread`.
+
+  zbus's `Connection::close` (a unix `shutdown`) returned `Ok` in every attempt, and a
+  pump-thread spawn failure cannot be forced. Reaching these sites needs a test-only seam in
+  production code (an injectable close or spawn).
+
+  They log through the same `LoggedError::dbus` and `LoggedError::io` calls that the driven
+  sites and the unit tests cover. `StartError::for_log` has its own unit test.
+
+  Status: open, awaiting the orchestrator's disposition. The task lead recommends closing it
+  with no change, because a production seam only for log coverage of identical calls costs
+  more than it protects.
 
 ---
 
