@@ -318,11 +318,11 @@ into v0.14.0–v0.16.0 and v0.20.0) and remaining Category C housekeeping (Task 
 | 212 | macOS Option-as-Alt Check (137.C17)         | `PLAN_VERSION_130_4.md` (Task 212)            | Stub        | Tasks 137, 152; macOS run     |
 | 213 | DECLRMM Full-Width Region Scroll            | `PLAN_VERSION_130_4.md` (Task 213)            | Complete    | Tasks 117, 177                |
 | 214 | OS Dark-Mode Preference as an Enum          | `PLAN_VERSION_130_4.md` (Task 214)            | Complete    | Tasks 52, 183                 |
-| 215 | Keep a Scrolled-Back View Through Output    | `PLAN_VERSION_130_4.md` (Task 215)            | In progress | Tasks 159, 177                |
+| 215 | Keep a Scrolled-Back View Through Output    | `PLAN_VERSION_130_4.md` (Task 215)            | Complete    | Tasks 159, 177                |
 | 216 | Website: Hide a Stale Nightly               | `PLAN_VERSION_130_4.md` (Task 216)            | Complete    | Task 19                       |
 | 217 | Nightly Fuzz Keeps Crash Details            | `PLAN_VERSION_130_4.md` (Task 217)            | Complete    | Tasks 165, 195                |
 | 218 | Shell Tests Isolated From the Host's /etc   | `PLAN_VERSION_130_4.md` (Task 218)            | Complete    | Task 145                      |
-| 219 | Bash Reads the System Startup Files         | `PLAN_VERSION_130_4.md` (Task 219)            | Stub        | Tasks 181, 218                |
+| 219 | Bash Reads the System Startup Files         | `PLAN_VERSION_130_4.md` (Task 219)            | In progress | Tasks 181, 218                |
 | 220 | Line-Size Controls With L/R Margins         | `PLAN_VERSION_130_4.md` (Task 220)            | Stub        | Task 194                      |
 | 221 | Triple-Click Selects the Logical Line       | `PLAN_VERSION_130_4.md` (Task 221)            | Complete    | Task 203                      |
 | 241 | Clipboard Fuzz Oracle False Positive        | `PLAN_VERSION_130_4.md` (Task 241)            | Complete    | Task 195                      |
@@ -330,6 +330,7 @@ into v0.14.0–v0.16.0 and v0.20.0) and remaining Category C housekeeping (Task 
 | 242 | Typos Gate Clean on main                    | `PLAN_VERSION_130_4.md` (Task 242)            | Complete    | None                          |
 | 234 | Finish Recordings on Fatal Exits            | `PLAN_VERSION_130_4.md` (Task 234)            | Stub        | Task 210                      |
 | 228 | Lib-Only Cross-Platform Check               | `PLAN_VERSION_130_4.md` (Task 228)            | Stub        | Task 201                      |
+| 237 | zsh and fish Integration Parity             | `PLAN_VERSION_130_4.md` (Task 237)            | Stub        | Task 219                      |
 | 206 | Spawn Error Details                         | See `DESIGN_DECISIONS.md`                     | Complete    | Task 198                      |
 | 146 | Kitty Clipboard (OSC 5522)                  | See `DESIGN_DECISIONS.md`                     | Complete    | Tasks 102.1-102.4, 133        |
 | 204 | Chunked Graphics Frame Hold                 | See `DESIGN_DECISIONS.md`                     | Complete    | Tasks 136, 187                |
@@ -1036,7 +1037,8 @@ Update this section as tasks complete:
 | 221  | 2026-12-22 | 2026-12-23 | R221.1-7; 221.1-221.9, C1-C8 (C1 B.56, C2 accepted); merged via PR #709 (`3f5b89ee`)                      |
 | 201  | 2026-12-22 | 2026-12-23 | R201.1-11; 201.1-201.5, C1-C26 (C25/C26 to 228); merged via PR #710 (`e99302cf`)                          |
 | 214  | 2026-12-22 | 2026-12-23 | R214.1 ruled (`ColorScheme`); os_dark_mode bool replaced; merged via PR #711 (`fe5b377c`)                 |
-| 215  | 2026-12-22 |            | Activated 2026-12-22; R215.2–R215.10 ruled; PR pending                                                    |
+| 215  | 2026-12-22 | 2026-12-23 | R215.1-10; 215.1-215.6, C1-C15 (C1 B.61, C10 B.62); merged via PR #712 (`f9357e1d`)                       |
+| 219  | 2026-12-22 |            | 219.1-219.9, C1-C11, C13-C15 (C11 ruled by maintainer, C12 to 237); PR pending                            |
 
 ---
 

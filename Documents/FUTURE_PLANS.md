@@ -916,6 +916,27 @@ replays to the same written bytes).
 
 ---
 
+### B.70 — Shell Integration for macOS's Built-in Bash as a Login Shell
+
+**Severity: Low** | **Reference: Task 219 (cleanup entry 219.C21, ruling R219.5)**
+
+Apple's `/bin/bash` (bash 3.2, `bash-144`) never reads `$ENV` when started as `bash --posix`:
+Apple's `run_startup_files` shadows `posixly_correct` with a local `0` around the interactive
+branch, so `$ENV` is read only when the shell is invoked as `sh`. freminal's login launch
+therefore cannot load the integration into it, and since Task 219 freminal starts that bash
+exactly as without integration. A user gets integration there only by naming `/bin/bash`
+explicitly (the non-login `--rcfile` launch).
+
+**Approach:** give Apple's bash the `--rcfile` launch with the script reading the login files
+itself (`/etc/profile`, then the first personal login file). It was declined for Task 219
+because the shell would not be a login shell (`shopt login_shell` off, `logout` refused,
+`~/.bash_logout` not run), breaking the "same kind of shell as without integration"
+principle. **Trigger:** user demand for integration in macOS's built-in bash, or a launch that
+makes Apple's bash a login shell while still loading the script. **Scope:** Small to medium
+(the launch choice, the script's login-file step for a non-login shell, macOS-only tests).
+
+---
+
 ### B.59 — Notification Backend Errors Logged by Kind
 
 **Severity: Low** | **Reference: Task 241 (cleanup entry 241.C3)**

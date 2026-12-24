@@ -139,11 +139,11 @@ Why each lane is ordered as it is:
 | 212 | macOS Option-as-Alt Check (137.C17)       | v0.13.4   | S     | Stub        | 137, 152; maintainer macOS run     |
 | 213 | DECLRMM Full-Width Region Scroll          | v0.13.4   | M     | Complete    | 117, 177; Lane A after 207         |
 | 214 | OS Dark-Mode Preference as an Enum        | v0.13.4   | S     | Complete    | 52, 183                            |
-| 215 | Keep a Scrolled-Back View Through Output  | v0.13.4   | M     | In progress | 159, 177; R215.1 ruled             |
+| 215 | Keep a Scrolled-Back View Through Output  | v0.13.4   | M     | Complete    | 159, 177; R215.1 ruled             |
 | 216 | Website: Hide a Stale Nightly             | v0.13.4   | S     | Complete    | 19; Lane F, after 208–210          |
 | 217 | Nightly Fuzz Keeps Crash Details          | v0.13.4   | S     | Complete    | 165, 195; Lane F, first            |
 | 218 | Shell Tests Isolated From the Host's /etc | v0.13.4   | S     | Complete    | 145; Lane F, after 217             |
-| 219 | Bash Reads the System Startup Files       | v0.13.4   | M     | Stub        | 218; Lane E, after 181             |
+| 219 | Bash Reads the System Startup Files       | v0.13.4   | M     | In progress | 218; Lane E, after 181             |
 | 220 | Line-Size Controls With L/R Margins       | v0.13.4   | M     | Stub        | 194; Lane A after 193              |
 | 221 | Triple-Click Selects the Logical Line     | v0.13.4   | M     | Complete    | 203; Lane D, after 203             |
 | 241 | Clipboard Fuzz Oracle False Positive      | v0.13.4   | S     | Complete    | 195; Lane F                        |
@@ -9740,7 +9740,7 @@ fish startup-file semantics) and an adversarial review, findings fixed or schedu
 
 ---
 
-## Task 219 — Bash Integration Reads the System Startup Files (stub, v0.13.4)
+## Task 219 — Bash Integration Reads the System Startup Files (activated 2026-12-22, v0.13.4)
 
 **Goal.** With shell integration on, bash reads the system interactive and login startup files
 that the same bash would read without freminal.
@@ -9774,7 +9774,357 @@ integration's system-file step at the fake file, so they stay hermetic. Shell-sc
 follow `freminal-shell-integration` (all three shells considered, version marker bumped); a
 user-visible change, so a changelog fragment.
 
-Decomposed at activation.
+### 219 — Activation (2026-12-22)
+
+Branch `task-219/bash-system-startup` from `main` at `ee713f8f` (Tasks 181 and 218 merged).
+
+#### 219 — What bash reads (bash 5.3 source, read 2026-12-22)
+
+From `shell.c` (`run_startup_files`, `execute_profile_file`, `execute_bashrc_file`),
+`builtins/evalfile.c` (`maybe_execute_file`), `builtins/exit.def` (`bash_logout`) and
+`config-top.h`; checked against the manual's INVOCATION section and with fixture files only.
+
+| Invocation                            | Files, in order                                                                    |
+| ------------------------------------- | ---------------------------------------------------------------------------------- |
+| Login (`--login`, `argv[0]` `-bash`)  | `/etc/profile`, then the first of `~/.bash_profile`, `~/.bash_login`, `~/.profile` |
+| Interactive non-login                 | `SYS_BASHRC` if compiled in, then `--rcfile` or `~/.bashrc`                        |
+| `--posix` (login or not), interactive | `$ENV` only                                                                        |
+| Login shell exit                      | `~/.bash_logout`, then `SYS_BASH_LOGOUT` if compiled in                            |
+
+- "The first of" is decided by the open, not by `-f`: `maybe_execute_file` returns 0 only when
+  the open fails with `ENOENT`, so an unreadable file or a directory ends the search (with an
+  error), and a dangling symlink does not.
+- `SYS_BASHRC` is a build option and absent upstream: Debian, Ubuntu and Arch build it as
+  `/etc/bash.bashrc`, nixpkgs as `/etc/bashrc`; Fedora and Apple's bash do not build it (their
+  `/etc/bashrc` is sourced by the skeleton `~/.bashrc` or by `/etc/profile`).
+- Startup files are run with `interactive` cleared (`FEVAL_NONINT`), as the `.` builtin runs a
+  file, so a file sourced by the script sees the same state.
+
+**What freminal does today.** portable-pty starts the default shell (Unix, no `[shell]`, no
+`--shell`) as a login shell (`argv[0]` `-bash`). With integration off that bash reads
+`/etc/profile` and the personal login file. With integration on, freminal starts
+`bash --posix` with `ENV=freminal-init.bash`: not a login shell, so the script's login branch
+never runs; the user gets `~/.bashrc` and no system file, no `~/.bash_profile` and no
+`~/.bash_logout`. zsh and fish keep the login shell (their injection only sets variables). An
+explicitly configured shell is a non-login shell with integration on or off. On Windows the
+default program is `cmd.exe`, so a bash there is always one the user named.
+
+The `--posix` flag was there only to make bash read `$ENV` (`DESIGN_DECISIONS.md`, "Shell
+Integration Architecture"; the script's Step 1 comment; "Startup Failure and Teardown" records
+only the `args[0]` trap). Tasks 145 and 181 record nothing that depends on it.
+
+#### 219 — Rulings (orchestrator, 2026-12-22)
+
+Governing principle: integration on starts the same kind of shell, reading the same files, as
+integration off.
+
+- **R219.1 — The injected bash is a login shell exactly when the spawn without integration
+  would be (option a).** Unix default program: `bash --posix --login` with `ENV`; the script
+  reads `/etc/profile`, then the first personal login file by bash's open rule (not `-f`).
+  An explicitly configured shell and Windows stay non-login. Logout files run at exit, natively.
+- **R219.2 — A non-login bash is started with `--rcfile freminal-init.bash` (option a)**, no
+  `--posix` and no `ENV`, so bash reads its own compiled-in `SYS_BASHRC` (or none); the script
+  then reads `~/.bashrc`. Rejected: probing a list of system paths, which reads files bash does
+  not (Fedora, macOS) and runs Fedora's `/etc/bashrc` twice. With R219.1 the script only does
+  what bash does, so a file runs twice only when it would without freminal; no guard is added.
+- **R219.3 — No startup file's errors are silenced (option a).** The `2>/dev/null` on each
+  sourced user file goes; bash shows startup-file errors and prompts, and after `set +o posix` a
+  failing `.` does not abort the script, so the silencing protected nothing.
+- Lead decisions accepted: 219.C1 fixed here, 218.C1 as subtask 219.3, the fake-`/etc` test
+  approach below (the login tests point the script's one `/etc/profile` reference at the fake
+  file; no test-only setting in the product script), and the matrix in 219.2.
+
+**zsh and fish: largely at parity; the gaps are Task 237.** zsh is started as a login shell and
+`ZDOTDIR` moves only the user's files: the global `zshenv`, `zprofile`, `zshrc` and `zlogin` are
+read as without freminal. fish is started as a login shell; prepending to `XDG_DATA_DIRS` adds a
+`vendor_conf.d` directory and keeps the existing ones (fish 4.9.3 with `XDG_DATA_DIRS` unset
+uses the same directories as freminal's fallback), and fish's system `config.fish` comes from
+its sysconf directory. The spec review (219.5) found four gaps: a `ZDOTDIR` set by
+`/etc/zshenv`, a pane `env` setting `ZDOTDIR` or `XDG_DATA_DIRS`, saved values read from
+freminal's own environment, and fish leaving its directory in `XDG_DATA_DIRS`. They are Task
+237 (orchestrator ruling, 2026-12-22). zsh's silenced `.zshenv` errors are fixed here (219.C9).
+
+- **R219.4 — The shell kind is decided from the program portable-pty will run (orchestrator,
+  2026-12-22).** *Unix: fix here (219.C10).* Today `detect_shell` reads freminal's own `$SHELL`,
+  while a default-program builder runs `get_shell()` (the builder's `SHELL`, including a pane
+  `env` `SHELL`, or the password database). *Windows: ruled by the maintainer on 2026-12-23
+  (219.C11): integration only for the program portable-pty runs, `cmd.exe` by default.* Before
+  the ruling, with no shell configured, integration off ran `ComSpec` (`cmd.exe`) and
+  integration on ran the bash named by freminal's `$SHELL`.
+- **R219.5 — Apple's `/bin/bash` starts as without integration (orchestrator, 2026-12-23).**
+  On macOS, when the program to run is Apple's bash (the canonical resolved path is
+  `/bin/bash`), freminal does not do the login injection: no `--posix`, no `ENV`, no sentinels.
+  An explicitly configured `/bin/bash` keeps the `--rcfile` launch, which works there. *Why:*
+  Apple's bash ignores `$ENV` under `--posix` (219.C21), so no Apple `/bin/bash` user had working
+  integration before, and this gives them exactly the shell they get with integration off rather
+  than a non-login or POSIX-mode one. The alternative, the `--rcfile` launch reading the login
+  files, breaks the "same kind of shell" principle and is `FUTURE_PLANS.md` B.70.
+- **Exported functions with non-identifier names (orchestrator, 2026-12-22): accepted and
+  documented (219.C14).** The login bash starts in POSIX mode, which does not import them; the
+  integration started bash with `--posix` before this task too, so it is not a regression.
+- **Justified, not fixed (orchestrator accepted):** the non-login tests source the script from a
+  generated rcfile instead of running `--rcfile <script>`, because the host's system bashrc runs
+  first and must be neutralised; a `POSIXLY_CORRECT` or `SHELLOPTS=posix` exported into
+  freminal's environment makes a non-login bash ignore `--rcfile` (documented in
+  `docs/shell-integration.md`).
+
+#### 219 — Subtasks
+
+Each: action class IMPLEMENTATION, scope the files named, verification `cargo xtask test`,
+`cargo clippy --workspace --all-targets --all-features -- -D warnings`, `cargo machete`, stop
+after verification, no commit.
+
+- **219.1 — Spawn by login kind (R219.1, R219.2, 219.C1 and 219.C2 spawn side).** *Scope:*
+  `freminal-terminal-emulator/src/io/pty.rs` (injection and its tests). Unix default-program
+  builder: argv `[shell, "--posix", "--login"]`, `ENV` = the script; the user's `ENV` (the
+  builder's value, or the pane `env` value, which is applied later) is kept in
+  `__FREMINAL_BASH_ENV` when set, and `__FREMINAL_BASH_RESTORE_ENV=1` tells the script to
+  restore it. Any other bash (explicit builder, Windows default program): `--rcfile <script>`
+  appended, `ENV` untouched, both sentinels removed. Tests for each case, including a pane `env`
+  `ENV`.
+- **219.2 — The script reads what bash reads (R219.1–R219.3, 219.C1 script side).** *Scope:*
+  the three scripts (version marker only for zsh and fish), `shell-integration/README.md`
+  (marker), `freminal/src/shell_integration.rs` (version constant, module doc), new
+  `freminal/src/shell_integration/startup_tests.rs`, `test_shells.rs`. First, when the restore
+  sentinel is set: restore or unset `ENV` and unset both sentinels. Login: `/etc/profile`, then
+  the first personal login file whose open does not fail with "no such file"; non-login:
+  `~/.bashrc`. No `2>/dev/null`. Version v6 to v7. *Tests (fake `/etc`):* login shells run the
+  product invocation (`bash --posix --login -i`, `ENV` = a copy whose single `/etc/profile`
+  reference is replaced by the fake file, asserted to occur once): order, each of the three
+  personal files chosen correctly, an unreadable `~/.bash_profile` stopping the search (skipped
+  as root), a dangling symlink not stopping it. Non-login shells (`--rcfile` with the 218 rcfile
+  that runs the fake system bashrc): with and without a system bashrc, a Fedora-style
+  `~/.bashrc` that sources it running it once, markers unchanged. A startup-file error is
+  visible on stderr. `ENV` restored or unset, and an interactive `sh` started inside the
+  session does not run the integration again.
+- **219.3 — 218.C1: markers with `functrace` or `extdebug` (Lead).** *Scope:* the bash script,
+  `marker_tests.rs`. The DEBUG trap returns at once when called from inside a function
+  (`FUNCNAME[1]` set and not `main`). Tests: `set -T` and `shopt -s extdebug` before the hooks,
+  markers equal to a bare bash's; each fails without the guard.
+- **219.4 — Docs and changelog.** *Scope:* `docs/shell-integration.md`,
+  `shell-integration/README.md`, `Documents/DESIGN_DECISIONS.md` ("Shell Integration
+  Architecture", "Startup Failure and Teardown"), comments in `pty.rs` that describe the launch,
+  a fragment in `changelog.d/`. Plainly: a bash user whose `~/.bash_profile` does not source
+  `~/.bashrc` now gets the same files as with integration off; startup-file errors now show.
+- **219.5 — Reviews.** A spec-conformance review against the bash manual and source (and the
+  zsh/fish parity claim above) and an adversarial review (startup files that `exit`, set
+  `PROMPT_COMMAND`/`PS0`/DEBUG traps or `set -u`, `--norc`, sudo, nested shells, an integration
+  already loaded, bash-preexec now that non-login bash is not in POSIX mode at startup).
+- **219.6 — Review fixes.** 219.C4–C9 and C13: POSIX-startup defaults reset on the login
+  launch, `BASH_ARGV0`, file choice outside the `.` (top-level `break`/`continue` in a user
+  file), `~` paths, an unexported recursion guard, a `nounset`-safe PS0 fragment, the `ENV`
+  path escaped for bash's expansion, zsh's `.zshenv` errors shown, comments and docs.
+- **219.7 — R219.4, Unix half (219.C10), and 219.C14 docs.** *Scope:* `pty.rs` (shell
+  detection for a default-program builder from `get_shell()` after the pane env), its tests,
+  `docs/shell-integration.md` and `DESIGN_DECISIONS.md` (the non-identifier function names).
+  The Windows half (219.C11) followed the maintainer's ruling as 219.9.
+- **219.9 — 219.C11, Windows.** *Scope:* `pty.rs` (`resolve_shell_program` uniform across
+  platforms, Windows tests), `docs/shell-integration.md`, `DESIGN_DECISIONS.md`.
+  **Done:** one `resolve_shell_program` applies the pane `env` to a copy of the builder with
+  `apply_extra_env` and asks `get_shell()` (`ComSpec` on Windows); `TODO(219.C11)` removed;
+  two `cfg(windows)` tests (default program gets no injection, explicit bash gets `--rcfile`).
+- **219.10 — PR #713 review fixes, 219.C17–C20.** *Scope:* the bash script, `pty.rs` (the
+  `BASHOPTS` sentinel), `startup_tests.rs`, and docs/changelog where they describe it.
+  **Done:** `__FREMINAL_BASH_OPTS` (login only, from the builder after the pane env) re-applied
+  by the script after the resets, then unset; `inherit_errexit` reset behind a feature test;
+  `--noediting` and run-time tags in the tests, `tagged` reads the last match; `BASH_VERSINFO`
+  skip below 4.4. The CI failure reproduced locally with a readline-enabled bash (nixpkgs'
+  plain `bash` has no readline, which is why the lead's check did not echo); the fixed tests
+  pass under it with and without `--noediting`.
+- **219.11 — R219.5, 219.C21.** *Scope:* `pty.rs` (the macOS system-bash decision, tested with the
+  OS as a parameter), `startup_tests.rs` (an echo-proof `$ENV` probe skipping the login tests),
+  `docs/shell-integration.md`, `shell-integration/README.md`, a changelog line.
+  **Done:** `HostOs` and a pure `is_apple_system_bash_login(os, launch, canonical)` (tested on
+  Linux for every OS), canonicalized only for the macOS login launch; `plan_shell_integration`
+  returns no plan and logs once at info. An explicit `/bin/bash` stays the `--rcfile` launch. A
+  skipped plan still sets `TERM_PROGRAM` (gated only on `set_term_program`, as for `sh`) and
+  clears `FREMINAL_SHELL_FEATURES`. The startup tests and the escaped-`ENV` test skip on an
+  echo-proof `$ENV` probe on macOS only; elsewhere a failed probe fails the test (lead review
+  fix, so the login tests cannot skip silently on Linux).
+
+#### 219 — Done
+
+- **219.1** — `BashLaunch` picks login for the Unix default program, otherwise `--rcfile`;
+  `BashLogin` keeps the user's (or the pane's) `ENV` in the sentinel; Windows-separator review fix.
+- **219.2** — the script restores `ENV`, reads the system profile and the first personal login
+  file (login) or `~/.bashrc` (non-login) by bash's open rule, unsilenced, before the
+  `TERM_PROGRAM` guard (219.C3); v7; `startup_tests.rs` (11 tests, each but the non-login
+  matrix failing on the old script). Lead decision: the `-e` test differs from bash's open only
+  when a directory on the path cannot be searched (bash stops with an error, the script goes
+  on); recorded in the script's comment.
+- **219.3** — 218.C1 fixed: the DEBUG trap returns inside a shell function (`FUNCNAME[1]` set,
+  not `main`); three marker tests (`set -T`, `extdebug`, a user function call) each failing
+  without the guard; shared test helpers moved to `test_shells.rs`.
+- **219.4** — `docs/shell-integration.md` (both launches, the login-shell `~/.bashrc` point and
+  its fix, the hidden-errors item replaced), `shell-integration/README.md`,
+  `DESIGN_DECISIONS.md`, fragments `bash-startup-files.toml` (changed, with migration) and
+  `bash-markers-functrace.toml` (fixed).
+- **219.6** — 219.C4–C9 and C13 fixed, each with a test failing without it. Lead decision:
+  `inherit_errexit` is reset unconditionally on the login launch, because an imported
+  `BASHOPTS` reads back as the live state and a user's own request cannot be told apart.
+- **219.7** — Unix half of R219.4 (219.C10): `resolve_shell_program` asks a copy of the builder,
+  with the pane's `SHELL`, for `get_shell()`; Windows unchanged behind `TODO(219.C11)` (must
+  go before merge). 219.C14 and the `POSIXLY_CORRECT` note documented (nested shells do import
+  the functions, checked with fixtures).
+- **219.8** — final-review fixes: `BashInjection` (`Login`/`NonLogin`) re-asserted after the pane
+  env, `plan_shell_integration` shared by `run_terminal` and the tests (probe only when
+  injecting), Windows-correct escaped `ENV` assertions, docs and changelog wording.
+
+#### 219 — Review findings
+
+- **Spec review (`20e840ec`)** S-R1–S-R14 and **adversarial review (`ef1285a7`)** A-R1–A-R11:
+  dispositioned as cleanup entries 219.C4–C15 below (C4–C9, C13 fixed in 219.6; C10 in 219.7;
+  C11 pending the maintainer; C12 to Task 237; C14 documented; C15 skill text for the
+  maintainer). S-R14 (bash 3.2 `FUNCNAME` unknown): the guard treats unset and `main` alike.
+- **Final branch review (`ecb8889f`).** R1 (a Windows unit test compares the unescaped `ENV`),
+  R5 and R6 (changelog), R7, R8 and R15 (docs), R9 (pane sentinels on a non-login launch), R10
+  and R11 (probe only when injecting; one helper shared by `run_terminal` and the tests), R12
+  (stronger fallback assertion), R14 (module doc): fixed in 219.8. R2 (`TODO(219.C11)`): goes
+  with the maintainer's Windows ruling. R4 (status rows): fixed, Task 219 `In progress`.
+  **R3 (login launch does not export `SHELL`): no change, the premise is wrong.** portable-pty's
+  `as_command` sets the child's `SHELL` to `get_shell()` for every spawn, default program or
+  not, before the builder's own variables (`cmdbuilder.rs`, `cmd.env("SHELL", shell)` then
+  `cmd.envs(...)`), so both launches export the same `SHELL`. **R13 (host files still run in
+  tests): accepted.** A login bash runs the host's `SYS_BASH_LOGOUT` at exit and zsh always
+  reads the global `zshenv` (zsh manual: "this cannot be overridden"); no assertion depends on
+  either, as Task 218 recorded for zsh.
+- **219.8 — Final-review fixes** (the items above marked fixed in 219.8).
+
+#### 219 — Cleanup entries
+
+- **219.C1 — The injected `ENV` leaks into every child (product).** *Surface:* activation. An
+  interactive `sh` (bash as `sh` on Fedora, macOS, NixOS) or `bash --posix` started inside a
+  session reads `ENV` and runs the integration again (second set of markers, literal `\[` `\]`
+  in its prompt); the user's own `ENV` is overwritten. *Fix:* 219.1 and 219.2.
+  *Verification:* the `sh` test in 219.2. *Scheduled:* this task.
+- **219.C2 — A pane `env` `ENV` turns the integration off (product).** *Surface:* activation.
+  The layout's per-pane `env` is applied after injection, so its `ENV` replaces the script's;
+  `bash --posix` then reads only that file. *Fix:* 219.1 keeps the pane value in the sentinel.
+  *Verification:* the pane-env test in 219.1. *Scheduled:* this task.
+- **219.C3 — A pane `TERM_PROGRAM` override skips every startup file (product).** *Surface:*
+  review of 219.2. The script's `TERM_PROGRAM` guard came before the startup-file step, and a
+  pane `env` is applied after `TERM_PROGRAM`, so an injected bash whose pane renames
+  `TERM_PROGRAM` read no startup file at all (a login bash in POSIX mode reads only `$ENV`).
+  *Fix:* the startup files are read before the guard, which now gates only the integration.
+  *Verification:* a login and a non-login test with another `TERM_PROGRAM`. *Scheduled:* this
+  task (219.2 review round).
+- **219.C4 — `set -u` in a startup file stops every command (product, since Task 145).**
+  *Surface:* adversarial review (A-R2). The PS0 fragment's `${#FUNCNAME[@]}` is unbound at top
+  level under `nounset`, so each submitted line errors in PS0 and never runs. *Fix:* a
+  `nounset`-safe depth test. *Verification:* a marker test with `set -u` in a startup file.
+  *Scheduled:* this task, 219.6.
+- **219.C5 — The login bash keeps POSIX-mode startup defaults (product).** *Surface:* spec
+  review S-R1 (blocking), adversarial A-R1. `--posix` at startup makes bash choose
+  `HISTFILE=~/.sh_history`, `MAILCHECK=600` and `inherit_errexit` on; `set +o posix` undoes none
+  of them, so history goes to another file and freminal's history palette reads nothing. It also
+  skips importing exported functions whose names are not identifiers (see 219.C14). *Fix:* on
+  the login launch only, reset each to bash's normal default unless it came from the
+  environment. *Verification:* tests per default. *Scheduled:* this task, 219.6.
+- **219.C6 — Sourcing the script by hand recurses (product).** *Surface:* A-R4. With startup
+  files read before the `TERM_PROGRAM` guard, a `~/.bashrc` that sources the script crashes bash
+  in any terminal (under freminal it already did). *Fix:* an unexported in-progress guard
+  around the startup-file step. *Verification:* a test with such a `~/.bashrc`. *Scheduled:*
+  this task, 219.6.
+- **219.C7 — `$0` is the shell's path, not `-bash`, in the login shell (product).** *Surface:*
+  S-R2, A-R5. Dot files testing `$0` for a leading `-`, the default prompt's `\s` and error
+  prefixes differ. *Fix:* `BASH_ARGV0="-${0##*/}"` on the login launch (bash 5.0+; a plain
+  variable before). `ps` still shows the path, and an unset `HOME` is not filled from the
+  password database as bash does for `-bash` (the script's `~` expansion finds the files
+  anyway): accepted, recorded in the script comment. *Scheduled:* this task, 219.6.
+- **219.C8 — The injected `ENV` path is expanded by bash (product, since `ENV` injection).**
+  *Surface:* S-R12. bash expands `$ENV` (parameter, command and arithmetic expansion) before
+  opening it, so a resources path holding `$`, `` ` `` or `\` names another file. *Fix:* escape
+  them for a double-quoted context in `BashLogin`. *Verification:* a unit test and a real bash
+  test with such a path. *Scheduled:* this task, 219.6.
+- **219.C9 — zsh hides errors from the user's `.zshenv` (product).** *Surface:* S-R5; R219.3
+  applies to every startup file. *Fix:* drop the `2>/dev/null`. *Verification:* a zsh test.
+  *Scheduled:* this task, 219.6.
+- **219.C10 — The shell kind comes from freminal's `$SHELL`, not the program run (product,
+  Unix).** *Surface:* S-R3, A-R11; R219.4. *Fix:* for a default-program builder, detect from
+  `cmd.get_shell()` after the pane env is known (a pane `env` `SHELL` counts). *Verification:*
+  tests with a builder or pane `SHELL` naming bash, zsh, fish and another shell while freminal's
+  own `$SHELL` differs. *Scheduled:* this task, 219.7.
+- **219.C11 — Windows: integration replaces `cmd.exe` with bash (product).** *Surface:* S-R3,
+  A-R11; R219.4. **Ruled (maintainer, 2026-12-23): integration applies only to the program
+  portable-pty runs, so with no shell configured Windows runs `cmd.exe` with integration on, as
+  with it off.** *Fix:* 219.9 (one `resolve_shell_program` for every platform; the
+  `TODO(219.C11)` goes).
+- **219.C12 — zsh/fish parity gaps.** *Surface:* S-R4, S-R6, S-R13. *Scheduled:* Task 237.
+- **219.C13 — Stale and imprecise comments and docs.** *Surface:* S-R7, S-R8, S-R10, A-R7,
+  A-R8, A-R10. *Fix:* 219.6.
+- **219.C14 — Exported functions with non-identifier names are not imported by the login
+  bash.** *Surface:* S-R1. *Disposition:* documented in `docs/shell-integration.md` and
+  `DESIGN_DECISIONS.md` (219.7).
+- **219.C15 — The `freminal-shell-integration` skill names the old argv.** *Surface:* A-R7.
+  `.opencode/skills/freminal-shell-integration/SKILL.md`, "Spawn-time injection", the second
+  bullet. *Replacement text (for the maintainer, who applies skill edits):* "- Bash injection
+  starts the same kind of shell as without integration. A login bash (the Unix default program)
+  is `replace_default_prog([shell, "--posix", "--login"])` with `ENV` set to the script, which
+  restores the user's `ENV` and reads the login files itself; any other bash gets
+  `--rcfile <script>` and no `ENV`. Keep the shell as `args[0]`: pushing a flag as the first
+  argument of a default-program builder makes bash unspawnable." *Scheduled:* the maintainer's
+  hand-over list (orchestrator).
+- **219.C16 — Invocation table padding (PR #713, thread 5039229749).** *Declined:* the table in
+  "What bash reads" is already aligned; all six rows, header and separator included, are 126
+  ASCII characters, and `cargo xtask lint-markdown` (MD060 enabled) passes.
+- **219.C17 — Test tags and nested-shell sentinels could match echoed input (PR #713, threads
+  5039229761, 5039229801).** **CI failure on `b027b449`** (Test on ubuntu-latest,
+  ubuntu-26.04-arm and macos-latest, and Coverage): on the runners bash 5.3 runs readline on the
+  piped stdin and echoes each typed line, with redraw noise, after the `133;B` marker (readline
+  sets `_rl_echoing_p` when `tcgetattr` fails with `ENOTTY`, `rltty.c` `rl_prep_terminal`), so
+  `tagged` read the command text (`%s\n' "$HISTFILE"`) and four or more startup tests failed.
+  The lead's local run did not echo, so that check did not show the tests were safe. A nested
+  shell that never ran could also have passed on the echoed sentinel. *Fix:* 219.10 starts the
+  test shells with `--noediting` (no test checks readline; the markers come from PS0,
+  `PROMPT_COMMAND` and the DEBUG trap, which run either way) and builds every parsed tag and
+  sentinel at run time, so only command output holds the expanded text. *Verification:* the
+  failure reproduced locally (or an injected echo), then passing; a scratch copy with the
+  nested shell replaced by `true` fails.
+- **219.C18 — The `inherit_errexit` tests fail on bash older than 4.4 (PR #713, thread
+  5039229817).** The macOS `test` job runs `cargo xtask test` outside the dev shell, so the
+  `bash` on `PATH` can be Apple's 3.2. That job failed on `b027b449`, through the echo defect
+  (219.C17); on a 3.2 bash this test would fail on its own as well. *Follow-up (CodeRabbit, same
+  thread):* `login_applies_exported_bashopts_before_the_startup_files` still typed the
+  `inherit_errexit` query on every bash, and on bash before 4.4 its "invalid shell option
+  name" fails the test's no-error assertion. The query is now typed only on 4.4 and later
+  (`SKIP:` otherwise), and the `shift_verbose`, unknown-name and sentinel checks run on every
+  bash. An audit of `startup_tests.rs` and `marker_tests.rs` found no other ungated use of a
+  4.4+ feature (`BASH_ARGV0` is gated on 5.0, `PS0` and `${PS0@P}` on 4.4). *Fix:* 219.10 skips those assertions (`SKIP:`) when the
+  bash's own `BASH_VERSINFO` is below 4.4; other tests stay active.
+- **219.C19 — The `inherit_errexit` reset errors on bash older than 4.4 (PR #713, thread
+  5039229827a).** *Fix:* 219.10 resets it only when the option exists (feature test).
+- **219.C20 — An exported `BASHOPTS` is not honoured by the login launch (PR #713, thread
+  5039229827b).** bash 5.3 runs `posix_initialize(1)` before `initialize_bashopts`, which only
+  turns listed options on; after startup `$BASHOPTS` is the live state. Plain bash with
+  `BASHOPTS=inherit_errexit` exported keeps it on (checked); the 219.6 reset turned it off, and
+  bash's own `set +o posix` also clears an exported `shift_verbose`. This reverses the 219.6
+  lead decision. *Fix:* 219.10: freminal passes the inherited `BASHOPTS` in a login-only
+  sentinel; the script re-applies the options it names after the POSIX-mode resets and unsets
+  the sentinel. *Verification:* a login test with `inherit_errexit:shift_verbose` exported, and
+  unit tests for the sentinel.
+- **219.C21 — Apple's bash 3.2 never reads `ENV` when started as `bash --posix` (product, since
+  `ENV` injection; CI macOS failure on `a5b6b078`).** Apple's `bash-144` source
+  (`bash-3.2/shell.c`, `run_startup_files`) wraps the interactive branch in
+  `{ int posixly_correct = 0; ... }`, so an interactive `bash --posix` reads the normal bash files
+  and reads `$ENV` only when invoked as `sh`. GNU bash 3.2.57 does read `$ENV` there. On `main`
+  the launch was `bash --posix -i` with `ENV`: under `/bin/bash` that read `~/.bashrc` only, left
+  the shell in POSIX mode and loaded no integration; `main`'s macOS job passed because no test
+  ran that launch (the marker tests source the script directly). Under 219's login launch,
+  Apple's bash reads `/etc/profile` and the first personal login file itself (as without
+  integration), stays in POSIX mode and loads no integration. The `--rcfile` launch (an
+  explicitly configured `/bin/bash`) works: the non-login tests pass on the runner. **Ruled
+  R219.5 (b).** *Fix:* 219.11. Option (c) is `FUTURE_PLANS.md` B.70.
+- **219.C22 — A flag-like name in an inherited `BASHOPTS` reaches `shopt` as a flag (PR #713,
+  thread 5039899362).** With `BASHOPTS=-p:shift_verbose`, the script's option check ran
+  `shopt -p -p` (prints the option list, so `-p` passed as known) and then `shopt -s -p`, which
+  printed the enabled options at startup; bash's own `BASHOPTS` parser skips the unknown name.
+  *Fix:* `shopt -p -- "$1"` and `shopt -s -- "$opt"`. `--` ends options in `internal_getopt`
+  (`builtins/bashgetopt.c`, the same in GNU 3.2.57 and Apple's `bash-144`) and `shopt` parses
+  with it, so it is safe on every bash; checked on bash 5.3 (`shopt -p -- -p` prints nothing,
+  status 1). Validating names against an identifier pattern was not needed: with `--` bash
+  itself decides what is a known option. *Verification:*
+  `login_skips_a_flag_like_name_in_exported_bashopts` (`shift_verbose` on, no option list;
+  fails on the old script in a scratch copy). The script is v7, unreleased: no marker bump.
 
 ---
 
@@ -10755,6 +11105,40 @@ Apple SDK).
 
 **Depends on.** Task 201 (201.C25 found it). Small; no user-visible change, so no changelog
 fragment.
+
+Decomposed at activation.
+
+---
+
+## Task 237 — zsh and fish Integration Parity (stub, v0.13.4)
+
+**Goal.** With shell integration on, zsh and fish start the same kind of shell, reading the same
+files, as with it off: the principle Task 219 applied to bash. Added on 2026-12-22 by the
+orchestrator (ruling on Task 219's spec review). Depends on Task 219. Lane E, after 219.
+
+**Findings (Task 219 spec review, fixture experiments).**
+
+- **`/etc/zshenv` setting `ZDOTDIR`.** With `: ${ZDOTDIR:=$HOME/.config/zsh}` in the global
+  zshenv, zsh without integration reads `~/.config/zsh/.zshenv`; with integration, `ZDOTDIR` is
+  still freminal's when the global file runs, so the default is not applied and the shipped
+  `.zshenv` then unsets it and reads `~/.zshenv`. An unconditional `export ZDOTDIR=…` there
+  turns the integration off without a message.
+- **A pane `env` setting `ZDOTDIR` or `XDG_DATA_DIRS`** replaces the injection, because the
+  pane env is applied after it (`run_terminal`), turning zsh or fish integration off (bash's
+  equivalent was 219.C2).
+- **Saved values come from freminal's own environment** (`std::env::var` for `ZDOTDIR` and
+  `XDG_DATA_DIRS`), not the spawned one, and a non-UTF-8 value counts as unset.
+- **fish leaves freminal's directory in `XDG_DATA_DIRS`** for every child process; bash now
+  restores `ENV` (219.C1) and zsh restores `ZDOTDIR`.
+
+**Scope.** `inject_shell_integration_env` and `run_terminal` in
+`freminal-terminal-emulator/src/io/pty.rs`; `shell-integration/zsh/.zshenv`, the fish script;
+tests with fixture system files only (Task 218's `HostStartup`); `docs/shell-integration.md`; a
+changelog fragment; version marker bump (`freminal-shell-integration`).
+
+**Open at activation.** How zsh can honour a global `ZDOTDIR` choice (for example, the shipped
+`.zshenv` re-reads it after the global file, or the injection stops using `ZDOTDIR`); whether
+fish removes its entry from `XDG_DATA_DIRS` after loading or restores the original.
 
 Decomposed at activation.
 

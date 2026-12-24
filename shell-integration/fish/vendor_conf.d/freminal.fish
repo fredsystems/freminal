@@ -1,4 +1,4 @@
-# freminal-shell-integration v6
+# freminal-shell-integration v7
 #
 # Freminal fish integration — installed under `vendor_conf.d/` and loaded
 # automatically by fish when Freminal prepends our resources directory to
