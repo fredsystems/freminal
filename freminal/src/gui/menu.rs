@@ -2185,7 +2185,7 @@ impl super::FreminalGui {
         }
         if bell == TabBellDot::Shown {
             // Unacknowledged bell on a non-focused tab.
-            ui.label(ChromeIcon::Bell.rich_text_colored(warn_color));
+            ui.label(ChromeIcon::Bell.rich_text_colored(label_color));
         }
         program_status.map(|badge| Self::show_program_status_badge(ui, badge, label_color))
     }
@@ -2218,8 +2218,7 @@ impl super::FreminalGui {
     ) -> egui::Atoms<'a> {
         let mut atoms = egui::Atoms::default();
         if bell == TabBellDot::Shown {
-            let warn_color = ui.visuals().warn_fg_color;
-            atoms.push_right(ChromeIcon::Bell.rich_text_colored(warn_color));
+            atoms.push_right(ChromeIcon::Bell.rich_text_colored(ui.visuals().text_color()));
         }
         if let Some(badge) = program_status {
             let color = Self::badge_color(ui, badge, ui.visuals().text_color());
@@ -2490,18 +2489,11 @@ impl super::FreminalGui {
     ///   under the pointer for the whole drag: the hovered look for a
     ///   background tab (the caller passes [`TabLook::Hovered`]), the active
     ///   look for the active tab.
-    /// - **bell-active (inactive)**: a warm tint blended toward the palette
-    ///   warning color so an unacked bell reads as attention-worthy. An
-    ///   unfilled pill blends toward the warning color from the bar's own
-    ///   fill, so the tint shows on it. The caller passes `TabBellDot::Hidden`
-    ///   for the dragged tab, so the tint gives way to the hovered look while
-    ///   it is dragged.
-    pub(super) fn tab_frame(
-        ui: &egui::Ui,
-        geometry: TabGeometry,
-        look: TabLook,
-        bell: TabBellDot,
-    ) -> egui::Frame {
+    /// - **bell-active (inactive)**: no change of fill. The bell is shown by
+    ///   its icon and by the underline [`Self::paint_bell_underline`] paints
+    ///   over the frame, so the fill keeps the contrast the text was chosen
+    ///   against.
+    pub(super) fn tab_frame(ui: &egui::Ui, geometry: TabGeometry, look: TabLook) -> egui::Frame {
         let v = ui.visuals();
         let stroke_width = Self::tab_stroke_width(ui);
 
@@ -2531,25 +2523,6 @@ impl super::FreminalGui {
                 (egui::Color32::TRANSPARENT, egui::Color32::TRANSPARENT)
             }
         };
-        let warn = v.warn_fg_color;
-
-        // Blend toward the warning color for an unacked bell on an inactive
-        // tab. An unfilled pill has nothing to blend from but the bar.
-        let fill = if bell == TabBellDot::Shown && look != TabLook::Active {
-            let base = if fill == egui::Color32::TRANSPARENT {
-                v.panel_fill
-            } else {
-                fill
-            };
-            egui::Color32::from_rgb(
-                u8::midpoint(base.r(), warn.r()),
-                u8::midpoint(base.g(), warn.g()),
-                u8::midpoint(base.b(), warn.b()),
-            )
-        } else {
-            fill
-        };
-
         egui::Frame::NONE
             .fill(fill)
             .stroke(egui::Stroke::new(stroke_width, border))
@@ -2576,19 +2549,20 @@ impl super::FreminalGui {
         let v = ui.visuals();
         let text = match state {
             GalleryTabState::Active => v.selection.stroke.color,
-            GalleryTabState::Belled => v.warn_fg_color,
-            GalleryTabState::Hovered | GalleryTabState::Idle => v.widgets.inactive.fg_stroke.color,
+            GalleryTabState::Hovered | GalleryTabState::Idle | GalleryTabState::Belled => {
+                v.widgets.inactive.fg_stroke.color
+            }
         };
         let close = match state {
             GalleryTabState::Active | GalleryTabState::Hovered => CloseButton::Shown,
             GalleryTabState::Idle | GalleryTabState::Belled => CloseButton::Reserved,
         };
-        let frame = Self::tab_frame(ui, geometry, look, bell);
+        let frame = Self::tab_frame(ui, geometry, look);
         let ink = CloseInk {
             text,
             under: frame.fill,
         };
-        frame
+        let response = frame
             .show(ui, |ui| {
                 ui.set_min_height(ui.spacing().interact_size.y);
                 ui.horizontal(|ui| {
@@ -2598,7 +2572,9 @@ impl super::FreminalGui {
                     let _ = Self::show_close_button(ui, geometry, close, ink);
                 });
             })
-            .response
+            .response;
+        Self::paint_bell_underline(ui, geometry, response.rect, (look, bell), 0.0);
+        response
     }
 
     /// Draw a group's chip named `name`, in `ink`, as the bar does, without
@@ -2623,6 +2599,31 @@ impl super::FreminalGui {
         ui.visuals().widgets.inactive.bg_stroke.width.max(1.0)
     }
 
+    /// Paint the underline that marks an unseen bell on a background tab, over
+    /// the tab's frame `outer`. `lift` raises it clear of anything else along
+    /// the bottom edge (the group's colour line). The active tab, which has
+    /// no bell, and a tab without one get none. The bar's size does not
+    /// change: the line is inside the tab's rect.
+    fn paint_bell_underline(
+        ui: &egui::Ui,
+        geometry: TabGeometry,
+        outer: egui::Rect,
+        (look, bell): (TabLook, TabBellDot),
+        lift: f32,
+    ) {
+        if bell != TabBellDot::Shown || look == TabLook::Active {
+            return;
+        }
+        let line = geometry.bell_underline(
+            outer,
+            Self::tab_stroke_width(ui),
+            ui.pixels_per_point(),
+            lift,
+        );
+        ui.painter()
+            .rect_filled(line, 0.0, ui.visuals().warn_fg_color);
+    }
+
     /// The line in a group's colour along the bottom edge of a tab of that
     /// group, inside the tab's frame: `frame` is the frame's outer rect and
     /// `stroke_width` the width of its stroke, which the line sits inside of.
@@ -2636,8 +2637,8 @@ impl super::FreminalGui {
         )
     }
 
-    /// The bell a tab's frame is tinted by. The floating tab is not tinted: it
-    /// takes the hovered look, which the tint would colour over.
+    /// The bell a tab's frame is marked by. The floating tab is not marked: it
+    /// takes the hovered look.
     fn frame_bell(bell: TabBellDot, edit: &TabEditState<'_>, index: usize) -> TabBellDot {
         if edit.dragged == Some(index) {
             TabBellDot::Hidden
@@ -2912,7 +2913,7 @@ impl super::FreminalGui {
         // tab bar (bug: tab bar grew on hover) and the label stays vertically
         // centered. The frame is begun in its final geometry so the content
         // starts where the painted frame will put it.
-        let frame = Self::tab_frame(ui, style.geometry, TabLook::resting(activity), frame_bell);
+        let frame = Self::tab_frame(ui, style.geometry, TabLook::resting(activity));
         let content_width = (style.width - frame.total_margin().sum().x).max(0.0);
         let mut prepared = frame.begin(ui);
 
@@ -2922,7 +2923,7 @@ impl super::FreminalGui {
         let rest_look = Self::rest_look(activity, edit.dragged, index);
         let tab_at = (&prepared, content_width);
         let close = Self::close_button_of(ui, style, (rest_look, edit.hover), tab_at);
-        let ink = Self::close_ink(ui, style, activity, (bell, frame_bell));
+        let ink = Self::close_ink(ui, style, activity);
 
         let mut tab_hovered = false;
         {
@@ -3061,16 +3062,12 @@ impl super::FreminalGui {
     }
 
     /// The text colour of a tab: legible `OnAccent` over the active tab's accent
-    /// fill; otherwise the normal or bell colour.
-    pub(super) fn tab_text_color(
-        ui: &egui::Ui,
-        activity: TabActivity,
-        bell: TabBellDot,
-    ) -> egui::Color32 {
+    /// fill; otherwise the normal inactive colour. A belled tab keeps it: the
+    /// warning colour is not legible on the tint that marks the bell, which
+    /// the tab's fill and the bell icon carry instead.
+    pub(super) fn tab_text_color(ui: &egui::Ui, activity: TabActivity) -> egui::Color32 {
         if activity == TabActivity::Active {
             ui.visuals().selection.stroke.color
-        } else if bell == TabBellDot::Shown {
-            ui.visuals().warn_fg_color
         } else {
             ui.visuals().widgets.inactive.fg_stroke.color
         }
@@ -3079,20 +3076,14 @@ impl super::FreminalGui {
     /// The colours of a tab's close button: its text colour, and the fill the
     /// button sits on, which is the active fill on the active tab and the hover
     /// fill (bell tint included) on any other tab that shows the button.
-    /// `bells` are the tab's bell dot and the one its frame is tinted by.
-    fn close_ink(
-        ui: &egui::Ui,
-        style: &TabLabelStyle<'_>,
-        activity: TabActivity,
-        bells: (TabBellDot, TabBellDot),
-    ) -> CloseInk {
+    fn close_ink(ui: &egui::Ui, style: &TabLabelStyle<'_>, activity: TabActivity) -> CloseInk {
         let look = match activity {
             TabActivity::Active => TabLook::Active,
             TabActivity::Background => TabLook::Hovered,
         };
         CloseInk {
-            text: Self::tab_text_color(ui, activity, bells.0),
-            under: Self::tab_frame(ui, style.geometry, look, bells.1).fill,
+            text: Self::tab_text_color(ui, activity),
+            under: Self::tab_frame(ui, style.geometry, look).fill,
         }
     }
 
@@ -3232,7 +3223,7 @@ impl super::FreminalGui {
     }
 
     /// Paint the frame of a tab whose content is laid out in `prepared`, in the
-    /// `look` and tinted by `bell`, and allocate its room. A tab in a group
+    /// `look` and marked by `bell`, and allocate its room. A tab in a group
     /// gets the group's colour line along its bottom edge, painted over the
     /// frame.
     fn paint_tab_frame(
@@ -3244,13 +3235,19 @@ impl super::FreminalGui {
         group_ink: Option<GroupInk>,
     ) -> egui::Response {
         let outer = prepared.frame.widget_rect(prepared.content_ui.min_rect());
-        prepared.frame = Self::tab_frame(ui, geometry, look, bell);
+        prepared.frame = Self::tab_frame(ui, geometry, look);
         prepared.paint(ui);
+        let lift = if group_ink.is_some() {
+            GROUP_LINE_THICKNESS
+        } else {
+            0.0
+        };
         if let Some(ink) = group_ink {
             let line =
                 Self::group_line_rect(outer, Self::tab_stroke_width(ui), geometry.line_inset());
             ui.painter().rect_filled(line, 0.0, ink.fill);
         }
+        Self::paint_bell_underline(ui, geometry, outer, (look, bell), lift);
         prepared.allocate_space(ui)
     }
 
@@ -3352,8 +3349,7 @@ impl super::FreminalGui {
     /// Draw a group's chip: a frame of a tab's geometry filled in the group's
     /// colour, holding its content. Returns the frame's response.
     fn paint_group_chip(ui: &mut egui::Ui, facts: &ChipFacts<'_>, fit: ChipFit) -> egui::Response {
-        let frame = Self::tab_frame(ui, facts.geometry, TabLook::Idle, TabBellDot::Hidden)
-            .fill(facts.ink.fill);
+        let frame = Self::tab_frame(ui, facts.geometry, TabLook::Idle).fill(facts.ink.fill);
         let margin = frame.total_margin().sum().x;
         let mut prepared = frame.begin(ui);
         {
@@ -3505,7 +3501,7 @@ mod tests {
     use super::ZOOM_MENU_ENTRIES;
     use crate::gui::FreminalGui;
     use crate::gui::TabBarAction;
-    use crate::gui::chrome_damage::{TabBarDragState, TabBarPopup, TabBarTooltip};
+    use crate::gui::chrome_damage::{TabBarDragState, TabBarPopup, TabBarTooltip, TabBellDot};
     use crate::gui::follow_up_frame::FollowUpFrame;
     use crate::gui::icons::ChromeIcon;
     use crate::gui::tab_drag::{DragGeometry, Slots, TabDrag};
@@ -7743,27 +7739,237 @@ mod tests {
         }
     }
 
+    /// The colour of the first section of the text shape that reads `text`.
+    fn text_colour_of(shape: &egui::epaint::Shape, text: &str) -> Option<egui::Color32> {
+        match shape {
+            egui::epaint::Shape::Text(shape) => (shape.galley.text() == text)
+                .then(|| shape.galley.job.sections.first().map(|s| s.format.color))
+                .flatten(),
+            egui::epaint::Shape::Vec(shapes) => {
+                shapes.iter().find_map(|inner| text_colour_of(inner, text))
+            }
+            _ => None,
+        }
+    }
+
     #[test]
-    fn a_belled_idle_modern_tab_is_tinted_against_the_bar() {
-        let (gui, mut win, ctx) = profile_bar(3, StyleProfile::Modern);
+    fn a_belled_tabs_label_is_drawn_in_the_normal_text_colour_under_both_profiles() {
+        for profile in [StyleProfile::Modern, StyleProfile::Retro] {
+            let (gui, mut win, ctx) = profile_bar(3, profile);
+            win.tabs
+                .iter_mut()
+                .nth(1)
+                .expect("tab 1")
+                .active_pane_mut()
+                .expect("a pane")
+                .bell_active = true;
+            let status_look =
+                crate::gui::program_status_watch::refresh_program_status(&mut win.tabs);
+            let raw = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1400.0, SCREEN_HEIGHT),
+                )),
+                ..Default::default()
+            };
+            let output = ctx.run_ui(raw, |ui| {
+                gui.show_tab_bar(&mut win, ui, &status_look);
+            });
+            let style = ctx.global_style();
+            let belled = output
+                .shapes
+                .iter()
+                .find_map(|clipped| text_colour_of(&clipped.shape, "tab-01"));
+            assert_eq!(
+                belled,
+                Some(style.visuals.widgets.inactive.fg_stroke.color),
+                "{profile:?}: not the warning colour"
+            );
+            assert_ne!(belled, Some(style.visuals.warn_fg_color));
+            output.drop_without_applying_deltas();
+        }
+    }
+
+    /// A bar of three tabs under `profile` with tab 1 belled (when `bell` is
+    /// shown), the pointer on it (when `hover` is set), after settling.
+    fn belled_bar(
+        profile: StyleProfile,
+        bell: TabBellDot,
+        hover: PointerOnTab,
+        group: GroupedTab,
+    ) -> (BarFrame, egui::Context) {
+        let (gui, mut win, ctx) = profile_bar(3, profile);
+        if group == GroupedTab::Yes {
+            win.tabs.create_group_from_tab(1).expect("group");
+        }
         win.tabs
             .iter_mut()
             .nth(1)
             .expect("tab 1")
             .active_pane_mut()
             .expect("a pane")
-            .bell_active = true;
-        let frame = bar_frame(&ctx, &gui, &mut win, 1400.0, Vec::new());
-        let style = ctx.global_style();
-        let (bar, warn) = (style.visuals.panel_fill, style.visuals.warn_fg_color);
-        let tint = egui::Color32::from_rgb(
-            u8::midpoint(bar.r(), warn.r()),
-            u8::midpoint(bar.g(), warn.g()),
-            u8::midpoint(bar.b(), warn.b()),
-        );
-        assert_eq!(frame.tab_looks[1].0, tint, "the bell tints the pill");
-        assert_ne!(tint, bar, "and the tint shows against the bar");
-        assert_eq!(frame.tab_looks[2].0, egui::Color32::TRANSPARENT);
+            .bell_active = bell == TabBellDot::Shown;
+        bar_frame(&ctx, &gui, &mut win, 1400.0, Vec::new());
+        let idle = bar_frame(&ctx, &gui, &mut win, 1400.0, Vec::new());
+        let frame = match hover {
+            PointerOnTab::On => {
+                let at = idle.tab_frames[1].center() - egui::vec2(20.0, 0.0);
+                frame_with_pointer(&ctx, &gui, &mut win, at)
+            }
+            PointerOnTab::Off => idle,
+        };
+        (frame, ctx)
+    }
+
+    /// Whether the pointer rests on the belled tab of [`belled_bar`].
+    #[derive(Clone, Copy)]
+    enum PointerOnTab {
+        Off,
+        On,
+    }
+
+    /// Whether the belled tab of [`belled_bar`] is in a group.
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum GroupedTab {
+        No,
+        Yes,
+    }
+
+    /// The painted rects in the warning colour.
+    fn warn_rects(frame: &BarFrame, ctx: &egui::Context) -> Vec<egui::Rect> {
+        let warn = ctx.global_style().visuals.warn_fg_color;
+        frame
+            .painted
+            .iter()
+            .filter(|(_, fill, _)| *fill == warn)
+            .map(|(rect, _, _)| *rect)
+            .collect()
+    }
+
+    #[test]
+    fn a_belled_background_tab_has_a_thin_underline_inside_its_frame_resting_and_hovered() {
+        for (profile, radius) in [(StyleProfile::Modern, 8.0_f32), (StyleProfile::Retro, 0.0)] {
+            for hover in [PointerOnTab::Off, PointerOnTab::On] {
+                let (frame, ctx) = belled_bar(profile, TabBellDot::Shown, hover, GroupedTab::No);
+                let tab = frame.tab_frames[1];
+                let lines = warn_rects(&frame, &ctx);
+                assert_eq!(lines.len(), 1, "{profile:?}: one underline");
+                let line = lines[0];
+                assert!(
+                    tab.contains_rect(line),
+                    "{profile:?}: inside the tab's rect"
+                );
+                assert!((line.height() - 2.0).abs() < 0.01, "{profile:?}");
+                assert!(
+                    line.left() - tab.left() >= radius && tab.right() - line.right() >= radius,
+                    "{profile:?}: clear of the corners"
+                );
+                assert!(
+                    tab.bottom() - line.bottom() <= 1.5,
+                    "{profile:?}: along the bottom edge"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_tab_without_an_unseen_bell_and_the_active_tab_have_no_underline() {
+        for profile in [StyleProfile::Modern, StyleProfile::Retro] {
+            let (frame, ctx) = belled_bar(
+                profile,
+                TabBellDot::Hidden,
+                PointerOnTab::On,
+                GroupedTab::No,
+            );
+            assert!(warn_rects(&frame, &ctx).is_empty(), "{profile:?}: no bell");
+
+            // A bell on the active tab is never shown.
+            let (gui, mut win, ctx) = profile_bar(3, profile);
+            win.tabs
+                .active_tab_mut()
+                .active_pane_mut()
+                .expect("a pane")
+                .bell_active = true;
+            bar_frame(&ctx, &gui, &mut win, 1400.0, Vec::new());
+            let frame = bar_frame(&ctx, &gui, &mut win, 1400.0, Vec::new());
+            assert!(warn_rects(&frame, &ctx).is_empty(), "{profile:?}: active");
+        }
+    }
+
+    #[test]
+    fn a_belled_tabs_underline_sits_above_its_groups_colour_line() {
+        for profile in [StyleProfile::Modern, StyleProfile::Retro] {
+            let (frame, ctx) = belled_bar(
+                profile,
+                TabBellDot::Shown,
+                PointerOnTab::Off,
+                GroupedTab::Yes,
+            );
+            let tab = frame.tab_frames[1];
+            let mut lines: Vec<egui::Rect> = frame
+                .painted
+                .iter()
+                .filter(|(rect, _, _)| {
+                    (rect.height() - 2.0).abs() < 0.01
+                        && tab.contains_rect(*rect)
+                        && tab.bottom() - rect.bottom() < 6.0
+                })
+                .map(|(rect, _, _)| *rect)
+                .collect();
+            lines.sort_by(|a, b| a.top().total_cmp(&b.top()));
+            assert_eq!(lines.len(), 2, "{profile:?}: the bell's and the group's");
+            assert!(lines[0].bottom() <= lines[1].top() + 0.01, "{profile:?}");
+            assert_eq!(warn_rects(&frame, &ctx), vec![lines[0]], "{profile:?}");
+        }
+    }
+
+    #[test]
+    fn a_bell_changes_neither_a_tabs_fill_nor_the_bars_layout() {
+        for profile in [StyleProfile::Modern, StyleProfile::Retro] {
+            for hover in [PointerOnTab::Off, PointerOnTab::On] {
+                let (with, _) = belled_bar(profile, TabBellDot::Shown, hover, GroupedTab::No);
+                let (without, _) = belled_bar(profile, TabBellDot::Hidden, hover, GroupedTab::No);
+                assert_eq!(with.tab_frames, without.tab_frames, "{profile:?}");
+                assert_eq!(with.drawn_right, without.drawn_right, "{profile:?}");
+                assert_eq!(with.tab_looks[1], without.tab_looks[1], "{profile:?}: fill");
+            }
+        }
+    }
+
+    #[test]
+    fn a_belled_tabs_bell_icon_is_drawn_in_the_text_colour() {
+        for profile in [StyleProfile::Modern, StyleProfile::Retro] {
+            let (gui, mut win, ctx) = profile_bar(3, profile);
+            win.tabs
+                .iter_mut()
+                .nth(1)
+                .expect("tab 1")
+                .active_pane_mut()
+                .expect("a pane")
+                .bell_active = true;
+            let status_look =
+                crate::gui::program_status_watch::refresh_program_status(&mut win.tabs);
+            let raw = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1400.0, SCREEN_HEIGHT),
+                )),
+                ..Default::default()
+            };
+            let output = ctx.run_ui(raw, |ui| {
+                gui.show_tab_bar(&mut win, ui, &status_look);
+            });
+            let style = ctx.global_style();
+            let icon = output.shapes.iter().find_map(|clipped| {
+                text_colour_of(&clipped.shape, &crate::gui::icons::ChromeIcon::Bell.glyph())
+            });
+            assert_eq!(
+                icon,
+                Some(style.visuals.widgets.inactive.fg_stroke.color),
+                "{profile:?}"
+            );
+            output.drop_without_applying_deltas();
+        }
     }
 
     #[test]

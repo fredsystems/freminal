@@ -3611,7 +3611,50 @@ the answers slot in without rework.
       close-button pair, resting and hovered, at 3:1.
     - The bell state goes back into the close-button contrast test.
     - The changelog fragment and `docs/tabs.md` cover the change if a user can see it.
-  - **Status:** scheduled in this task after 180.13e, and included in the focused review.
+  - **Finding on the first ruling:** with normal text on the 50% tint, belled tabs fall below
+    3:1 in up to 24 of 27 themes (worst about 1.5:1, one-dark). The bell icon in
+    `warn_fg_color` on the tint is below 3:1 in nearly every theme (`main`'s look too).
+  - **Re-ruling (maintainer, 2026-12-24): weaken the tint.** Normal inactive text stays. The
+    bell blend changes from 50% to the largest share of `warn_fg_color` for which the text, the
+    close-button pair and the bell icon all clear 3:1 on every bundled theme, in both profiles,
+    resting and hovered. The share is computed and reported first. If it is under about 15%, or
+    no share works for the bell icon on some theme, the maintainer picks between a border or
+    underline mark and a lower floor.
+  - **Sweep result (s = 0.00 to 0.50, every theme, both profiles, resting and hovered):**
+    - The bell icon in `warn_fg_color` fails 3:1 at s = 0 in 8 themes (ayu-light,
+      catppuccin-latte, everforest-light, gruvbox-dark, gruvbox-light, one-light,
+      rose-pine-dawn, solarized-light). The worst is 1.37:1 (gruvbox-light, hovered), so no
+      share works for the icon.
+    - The label and the hovered close pair pass up to s = 0.13 (binding: one-dark, Modern,
+      hovered). The resting close glyph passes up to s = 0.04 (same binding).
+    - Both stop conditions of the re-ruling fired, so it went back to the maintainer.
+  - **Final ruling (maintainer, 2026-12-24): underline plus a text-colour icon.** Under both
+    profiles, a belled background tab keeps the normal tab fill with no tint. Its label, close
+    button and bell icon use the normal inactive text colour, so the icon carries the meaning
+    and is tested at 3:1 on every theme. A `warn_fg_color` underline is a supplementary colour
+    cue and is not tested to 3:1, because the icon already signals the bell.
+    - Geometry: under a `Modern` pill, an inset bar at the pill's bottom edge, clear of the
+      rounded corners; under `Retro`, the tab's bottom edge. No reflow, no collision with the
+      active-tab indicator, resting and hovered.
+    - The 1.5:1 belled floor is removed: the test holds text, close pair and icon to 3:1.
+  - **Status:** fixed in this task (the 180.C4 commit).
+    - `tab_frame` has no bell input, so a belled tab's fill is the normal fill. The label,
+      close ink and bell icon (on the tab and in the overflow list) use the text colour. The
+      collapsed chip's bell already used the chip's own ink, so it is unchanged and 180.C2
+      stands.
+    - `TabGeometry::bell_underline`: 2 pt (`BELL_UNDERLINE_THICKNESS`, whole physical pixels,
+      at least 1 px), at the bottom edge inside the frame stroke, inset by the corner radius
+      under `Modern`. It is lifted above a group's colour line. It is not drawn on the active
+      tab (marked by its fill, with no bottom indicator under either profile) or on a dragged
+      tab. It is painted over the fill, so the layout is unchanged.
+    - The contrast test holds text, close pair and icon to 3:1 on every theme under both
+      profiles; it documents why the underline is not held to 3:1. The sweep test and the
+      1.5:1 floor are gone.
+    - Tests: the underline's geometry (scale factors 1.0–2.0) and presence, the group-line
+      lift, no layout or fill change from a bell, and the live icon colour. The existing
+      bell-dot damage tests cover the repaint.
+    - Gate (callgrind against `0a2edba3`): `tab_bar` −26.73% to −32.94%;
+      `stage_chrome_steady_frame` +2.14%; the rest 0.00%.
 
 #### 180 — Decomposition
 
@@ -4285,6 +4328,8 @@ Each is run as `cd /home/fred/GitHub/freminal-180 && nix develop . --command …
     - `pointer_gate_move_within_content` 2160 and `pointer_gate_move_into_fold_placeholder`
       2208, both 0.00%.
     - `check-windows` and `check-docs` are clean.
+  - **Maintainer check (2026-12-24):** the hands-on build at `8a47425e` confirmed the fix;
+    the slow exit into the terminal now clears the hover.
 - **180.14 — Layout persistence (R180.14).** Types, validation, save and apply, the
   documented compatibility, tests, and `layout_toml` seeds and dictionary entries.
   - **Done (2026-12-24).**

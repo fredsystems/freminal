@@ -115,6 +115,10 @@ impl CloseMark {
 /// the pointer is not on the button.
 pub(super) const CLOSE_RESTING_GLYPH_STRENGTH: f32 = 0.85;
 
+/// The thickness of the underline that marks an unseen bell, in points,
+/// rounded to whole physical pixels where it is drawn.
+pub(super) const BELL_UNDERLINE_THICKNESS: f32 = 2.0;
+
 /// Whether a tab's close button is drawn, or its room is only kept.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum CloseButton {
@@ -209,6 +213,31 @@ impl TabGeometry {
         }
     }
 
+    /// Where the bell underline of a tab whose frame is `frame` goes: along
+    /// the bottom edge inside the frame's stroke, `lift` above it, and kept in
+    /// from each side by the stroke and [`Self::line_inset`], so that it
+    /// stays clear of a pill's round corners. Its thickness is
+    /// [`BELL_UNDERLINE_THICKNESS`] rounded to whole physical pixels at
+    /// `pixels_per_point`, so it stays crisp at any scale factor.
+    pub(super) fn bell_underline(
+        self,
+        frame: egui::Rect,
+        stroke_width: f32,
+        pixels_per_point: f32,
+        lift: f32,
+    ) -> egui::Rect {
+        let thickness = (BELL_UNDERLINE_THICKNESS * pixels_per_point)
+            .round()
+            .max(1.0)
+            / pixels_per_point;
+        let bottom = frame.bottom() - stroke_width - lift;
+        let side = stroke_width + self.line_inset();
+        egui::Rect::from_min_max(
+            egui::pos2(frame.left() + side, bottom - thickness),
+            egui::pos2(frame.right() - side, bottom),
+        )
+    }
+
     /// The frame of the bar's panel: egui's own, with pills trimming its
     /// vertical margin.
     pub(super) fn panel_frame(self, style: &egui::Style) -> egui::Frame {
@@ -228,7 +257,6 @@ impl TabGeometry {
 mod tests {
     use super::*;
     use crate::gui::chrome_style::build_visuals;
-    use crate::gui::menu::TabLook;
     use freminal_common::gui_theme::GuiTheme;
     use freminal_common::themes::all_themes;
 
@@ -321,61 +349,94 @@ mod tests {
         [0, 1, 2].map(|i| under[i].mul_add(1.0 - alpha, top[i]))
     }
 
+    /// Label, close button and bell icon are legible on the fill they sit on,
+    /// in every state a tab is drawn in, under both profiles and in every
+    /// bundled theme, at the component floor of 3:1.
+    ///
+    /// A belled tab keeps the fill of its state, so the pairs are the same
+    /// with and without a bell. The bell icon is drawn in the text colour. The
+    /// underline in the warning colour is a supplementary colour cue and is
+    /// deliberately not held to 3:1: the icon in the text colour carries the
+    /// meaning.
     #[test]
-    fn the_close_glyph_is_legible_on_every_fill_it_sits_on_in_every_theme() {
+    fn text_close_button_and_bell_icon_are_legible_on_every_fill_in_every_theme() {
         use crate::gui::FreminalGui;
-        use crate::gui::chrome_damage::{TabActivity, TabBellDot};
+        use crate::gui::chrome_damage::TabActivity;
+        use crate::gui::menu::TabLook;
 
-        // The states a tab's close button is drawn in without a bell. With an
-        // unseen bell a tab's text is the warning colour on a fill tinted
-        // toward it, a pair under 3:1 in every theme; it is not asserted
-        // here.
         let states = [
-            (
-                "active",
-                TabActivity::Active,
-                TabLook::Active,
-                TabBellDot::Hidden,
-            ),
-            (
-                "hovered",
-                TabActivity::Background,
-                TabLook::Hovered,
-                TabBellDot::Hidden,
-            ),
+            ("active", TabActivity::Active, TabLook::Active),
+            ("hovered", TabActivity::Background, TabLook::Hovered),
+            ("resting", TabActivity::Background, TabLook::Idle),
         ];
-        for theme in all_themes() {
-            let v = build_visuals(&GuiTheme::default(), theme, 1.0);
-            let bar = rgb(v.panel_fill);
-            let ctx = egui::Context::default();
-            ctx.global_style_mut(|style| style.visuals = v);
-            let geometry = TabGeometry::of(StyleProfile::Modern);
-            let output = ctx.run_ui(egui::RawInput::default(), |ui| {
-                for (what, activity, look, bell) in states {
-                    let text = FreminalGui::tab_text_color(ui, activity, bell);
-                    let fill = FreminalGui::tab_frame(ui, geometry, look, bell).fill;
-                    let text = rgb(text);
-                    let fill = composite(fill, bar);
-                    let resting = over(text, CLOSE_RESTING_GLYPH_STRENGTH, fill);
-                    assert!(
-                        contrast(resting, fill) >= COMPONENT_CONTRAST,
-                        "{} {what}: resting glyph {}",
-                        theme.slug,
-                        contrast(resting, fill)
-                    );
-                    // Under the pointer the circle is the text colour and the
-                    // glyph is the fill under it, so the circle against the
-                    // fill it sits on and the glyph against the circle are
-                    // the same pair.
-                    assert!(
-                        contrast(text, fill) >= COMPONENT_CONTRAST,
-                        "{} {what}: hovered circle and glyph {}",
-                        theme.slug,
-                        contrast(text, fill)
-                    );
-                }
-            });
-            output.drop_without_applying_deltas();
+        for profile in [StyleProfile::Modern, StyleProfile::Retro] {
+            for theme in all_themes() {
+                let v = build_visuals(&GuiTheme::default(), theme, 1.0);
+                let bar = rgb(v.panel_fill);
+                let ctx = egui::Context::default();
+                ctx.global_style_mut(|style| style.visuals = v);
+                let geometry = TabGeometry::of(profile);
+                let output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                    for (what, activity, look) in states {
+                        let text = rgb(FreminalGui::tab_text_color(ui, activity));
+                        let fill = composite(FreminalGui::tab_frame(ui, geometry, look).fill, bar);
+                        let name = format!("{} {profile:?} {what}", theme.slug);
+                        // The label, the bell icon (the same colour), and under
+                        // the pointer the close button's circle in the text
+                        // colour against the fill under it (the cross in that
+                        // fill against the circle is the same pair).
+                        assert!(
+                            contrast(text, fill) >= COMPONENT_CONTRAST,
+                            "{name}: label, bell icon and hovered close button {}",
+                            contrast(text, fill)
+                        );
+                        // The close glyph at rest, where it is drawn: pills
+                        // draw the button on the active and hovered tab only,
+                        // square tabs on every tab.
+                        let resting = over(text, CLOSE_RESTING_GLYPH_STRENGTH, fill);
+                        if profile == StyleProfile::Retro || look != TabLook::Idle {
+                            assert!(
+                                contrast(resting, fill) >= COMPONENT_CONTRAST,
+                                "{name}: resting glyph {}",
+                                contrast(resting, fill)
+                            );
+                        }
+                    }
+                });
+                output.drop_without_applying_deltas();
+            }
         }
+    }
+
+    #[test]
+    fn the_bell_underline_is_inside_the_frame_clear_of_the_corners_and_whole_pixels() {
+        let frame = egui::Rect::from_min_size(egui::pos2(100.3, 4.1), egui::vec2(120.0, 27.0));
+        for ppp in [1.0_f32, 1.25, 1.5, 2.0] {
+            for profile in [StyleProfile::Modern, StyleProfile::Retro] {
+                let geometry = TabGeometry::of(profile);
+                let line = geometry.bell_underline(frame, 1.0, ppp, 0.0);
+                assert!(frame.contains_rect(line), "{profile:?} {ppp}");
+                let pixels = line.height() * ppp;
+                assert!((pixels - pixels.round()).abs() < 1e-3, "{ppp}: {pixels}");
+                assert!(pixels >= 1.0);
+                assert!((line.bottom() - (frame.bottom() - 1.0)).abs() < 1e-4);
+                let inset = 1.0 + geometry.line_inset();
+                assert!((line.left() - frame.left() - inset).abs() < 1e-4);
+                assert!((frame.right() - line.right() - inset).abs() < 1e-4);
+                if profile == StyleProfile::Modern {
+                    assert!(line.left() - frame.left() >= f32::from(PILL_CORNER_RADIUS));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_lifted_bell_underline_clears_what_it_is_lifted_over() {
+        let frame = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(100.0, 27.0));
+        let geometry = TabGeometry::of(StyleProfile::Modern);
+        let low = geometry.bell_underline(frame, 1.0, 1.0, 0.0);
+        let high = geometry.bell_underline(frame, 1.0, 1.0, 2.0);
+        assert!((low.bottom() - high.bottom() - 2.0).abs() < 1e-4);
+        assert!(high.bottom() <= low.top() + 0.01 || high.bottom() <= low.bottom() - 2.0 + 0.01);
     }
 }

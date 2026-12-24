@@ -194,3 +194,8 @@ profile = "modern"
 
 Group chips take the shape of the profile's tabs: rounded under `modern` and square under
 `retro`.
+
+Under both profiles, a background tab whose program rang the terminal bell keeps its usual colours
+and text. A bell icon in the text colour and a thin warm underline along the tab's bottom edge mark
+it, and both go away when you switch to the tab. On a tab in a group the underline sits just above
+the group's colour line.
