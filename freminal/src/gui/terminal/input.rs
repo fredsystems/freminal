@@ -53,6 +53,7 @@ pub use super::key_input::{BroadcastTarget, broadcast_targets};
 use super::key_input::{KeyInput, KeyOutcome, KeySender, encode_modes_for_pane};
 use super::middle_click::{MiddleClickPasteRequest, MiddleClickPolicy};
 use super::primary_selection::{PrimarySelectionPolicy, publish_settled_selection};
+use super::prompt_click::{PromptClickPolicy, PromptClickRelease};
 use super::shift_override::{ButtonPhase, ButtonRoute, route_pointer_button};
 use super::widget::hit_test_placeholder;
 use crate::gui::command_blocks::BlockRows;
@@ -1184,6 +1185,8 @@ pub(super) struct WriteInputParams<'a, 'rec> {
     /// Whether a middle press that the terminal keeps asks for a paste of the
     /// PRIMARY selection.
     pub(super) middle_click: MiddleClickPolicy,
+    /// Whether a click on a shell prompt may move the shell's cursor.
+    pub(super) prompt_click: PromptClickPolicy,
     pub(super) carry: InputCarryState,
 }
 
@@ -1652,6 +1655,7 @@ pub(super) fn write_input_to_terminal(params: WriteInputParams<'_, '_>) -> Write
         host_platform,
         primary_selection,
         middle_click,
+        prompt_click,
         carry:
             InputCarryState {
                 last_reported_mouse_pos,
@@ -1848,6 +1852,9 @@ pub(super) fn write_input_to_terminal(params: WriteInputParams<'_, '_>) -> Write
                 continue;
             }
             Event::WindowFocused(focused) => {
+                if *focused {
+                    view_state.note_window_focus_gained(Instant::now());
+                }
                 // Forward focus change to the PTY consumer thread so it can
                 // send the focus-reporting escape sequence if enabled. A held
                 // pane's child has ended, so there is nobody to tell.
@@ -2217,8 +2224,9 @@ pub(super) fn write_input_to_terminal(params: WriteInputParams<'_, '_>) -> Write
                             // rows are evicted.
                             let row = snap.row_number_at(abs_row);
                             let coord = LogicalCell { col: x, row };
-                            let click_count =
-                                view_state.register_click(coord, std::time::Instant::now());
+                            let now = Instant::now();
+                            let click_count = view_state.register_click(coord, now);
+                            view_state.note_primary_press(*modifiers, now);
 
                             // A single click on an existing selection ONLY
                             // clears it — it does not start a new one, and
@@ -2345,6 +2353,22 @@ pub(super) fn write_input_to_terminal(params: WriteInputParams<'_, '_>) -> Write
                             // with the out-of-rect split-pane-boundary
                             // release path above via
                             // `finalize_selection_drag`.
+                            //
+                            // A click on a shell prompt is decided first: the
+                            // finalize clears the selection state that says
+                            // the gesture was one click on one cell.
+                            PromptClickRelease {
+                                snap,
+                                view_state,
+                                release_modifiers: *modifiers,
+                                policy: prompt_click,
+                                pane_focus,
+                                pane_life: *keys.pane_life,
+                                mouse_tracking: effective_mouse_tracking,
+                                input_tx,
+                                recording_ctx,
+                            }
+                            .send();
                             finalize_selection_drag(
                                 view_state,
                                 snap,
@@ -3182,6 +3206,7 @@ mod mouse_report_scope_tests {
             host_platform: HostPlatform::CURRENT,
             primary_selection: PrimarySelectionPolicy::DISABLED,
             middle_click: MiddleClickPolicy::DISABLED,
+            prompt_click: PromptClickPolicy::Disabled,
             carry: InputCarryState {
                 last_reported_mouse_pos: None,
                 scroll_amount: 0.0,
@@ -4336,6 +4361,7 @@ mod primary_on_release_tests {
             host_platform: HostPlatform::CURRENT,
             primary_selection: policy,
             middle_click: MiddleClickPolicy::DISABLED,
+            prompt_click: PromptClickPolicy::Disabled,
             carry: InputCarryState {
                 last_reported_mouse_pos: None,
                 scroll_amount: 0.0,
@@ -4829,6 +4855,7 @@ mod multi_click_selection_tests {
             host_platform: HostPlatform::CURRENT,
             primary_selection: ENABLED,
             middle_click: MiddleClickPolicy::DISABLED,
+            prompt_click: PromptClickPolicy::Disabled,
             carry: InputCarryState {
                 last_reported_mouse_pos: None,
                 scroll_amount: 0.0,
@@ -7198,6 +7225,7 @@ mod pointer_moved_frame_path_tests {
             host_platform: HostPlatform::CURRENT,
             primary_selection: PrimarySelectionPolicy::DISABLED,
             middle_click: MiddleClickPolicy::DISABLED,
+            prompt_click: PromptClickPolicy::Disabled,
             carry: InputCarryState {
                 last_reported_mouse_pos: None,
                 scroll_amount: 0.0,
@@ -7270,6 +7298,7 @@ mod pointer_moved_frame_path_tests {
             host_platform: HostPlatform::CURRENT,
             primary_selection: PrimarySelectionPolicy::DISABLED,
             middle_click: MiddleClickPolicy::DISABLED,
+            prompt_click: PromptClickPolicy::Disabled,
             carry: InputCarryState {
                 last_reported_mouse_pos: None,
                 scroll_amount: 0.0,
@@ -7333,6 +7362,7 @@ mod pointer_moved_frame_path_tests {
             host_platform: HostPlatform::CURRENT,
             primary_selection: PrimarySelectionPolicy::DISABLED,
             middle_click: MiddleClickPolicy::DISABLED,
+            prompt_click: PromptClickPolicy::Disabled,
             carry: InputCarryState {
                 last_reported_mouse_pos: None,
                 scroll_amount: 0.0,
@@ -7375,6 +7405,7 @@ mod pointer_moved_frame_path_tests {
             host_platform: HostPlatform::CURRENT,
             primary_selection: PrimarySelectionPolicy::DISABLED,
             middle_click: MiddleClickPolicy::DISABLED,
+            prompt_click: PromptClickPolicy::Disabled,
             carry: result.carry,
         });
 
@@ -7585,6 +7616,7 @@ mod alt_text_tests {
             host_platform: rules.host_platform,
             primary_selection: PrimarySelectionPolicy::DISABLED,
             middle_click: MiddleClickPolicy::DISABLED,
+            prompt_click: PromptClickPolicy::Disabled,
             carry: InputCarryState {
                 last_reported_mouse_pos: None,
                 scroll_amount: 0.0,
@@ -8371,6 +8403,7 @@ mod mouse_report_raw_path_tests {
             host_platform: HostPlatform::CURRENT,
             primary_selection: PrimarySelectionPolicy::DISABLED,
             middle_click: MiddleClickPolicy::DISABLED,
+            prompt_click: PromptClickPolicy::Disabled,
             carry,
         });
         input_rx
@@ -8561,6 +8594,7 @@ mod logical_row_seam_tests {
             host_platform: HostPlatform::CURRENT,
             primary_selection: PrimarySelectionPolicy::DISABLED,
             middle_click: MiddleClickPolicy::DISABLED,
+            prompt_click: PromptClickPolicy::Disabled,
             carry: InputCarryState {
                 last_reported_mouse_pos: None,
                 scroll_amount: 0.0,
@@ -8903,6 +8937,7 @@ mod super_hold_state_tests {
             host_platform: HostPlatform::CURRENT,
             primary_selection: PrimarySelectionPolicy::DISABLED,
             middle_click: MiddleClickPolicy::DISABLED,
+            prompt_click: PromptClickPolicy::Disabled,
             carry: InputCarryState {
                 last_reported_mouse_pos: None,
                 scroll_amount: 0.0,
@@ -9315,6 +9350,7 @@ mod zoom_wheel_tests {
             host_platform: HostPlatform::CURRENT,
             primary_selection: PrimarySelectionPolicy::DISABLED,
             middle_click: MiddleClickPolicy::DISABLED,
+            prompt_click: PromptClickPolicy::Disabled,
             carry: InputCarryState {
                 last_reported_mouse_pos: Some(tracked_mouse()),
                 scroll_amount: 0.0,
@@ -9807,6 +9843,7 @@ mod held_pane_input_tests {
             host_platform: HostPlatform::CURRENT,
             primary_selection: PrimarySelectionPolicy::DISABLED,
             middle_click: MiddleClickPolicy::DISABLED,
+            prompt_click: PromptClickPolicy::Disabled,
             carry: InputCarryState {
                 last_reported_mouse_pos: None,
                 scroll_amount: 0.0,
@@ -10584,6 +10621,7 @@ mod shift_override_input_tests {
             host_platform: HostPlatform::CURRENT,
             primary_selection: PRIMARY_ON,
             middle_click: MIDDLE_ON,
+            prompt_click: PromptClickPolicy::Disabled,
             carry: InputCarryState {
                 last_reported_mouse_pos: None,
                 scroll_amount: 0.0,
@@ -11270,6 +11308,7 @@ mod middle_click_paste_input_tests {
             host_platform: HostPlatform::CURRENT,
             primary_selection: PrimarySelectionPolicy::DISABLED,
             middle_click: policy,
+            prompt_click: PromptClickPolicy::Disabled,
             carry: InputCarryState {
                 last_reported_mouse_pos: None,
                 scroll_amount: 0.0,
@@ -11600,6 +11639,7 @@ mod program_status_ack_tests {
             host_platform: HostPlatform::CURRENT,
             primary_selection: PrimarySelectionPolicy::DISABLED,
             middle_click: MiddleClickPolicy::DISABLED,
+            prompt_click: PromptClickPolicy::Disabled,
             carry: InputCarryState {
                 last_reported_mouse_pos: None,
                 scroll_amount: 0.0,
@@ -11729,6 +11769,7 @@ mod event_log_tests {
                 host_platform: HostPlatform::CURRENT,
                 primary_selection: PrimarySelectionPolicy::DISABLED,
                 middle_click: MiddleClickPolicy::DISABLED,
+                prompt_click: PromptClickPolicy::Disabled,
                 carry: InputCarryState {
                     last_reported_mouse_pos: None,
                     scroll_amount: 0.0,
@@ -11802,5 +11843,407 @@ mod event_log_tests {
         let described = describe_event_for_log(&action);
         assert_eq!(described, "AccessKitActionRequest");
         assert!(!described.contains(MARKER));
+    }
+}
+
+#[cfg(test)]
+mod prompt_click_input_tests {
+    //! A click on a shell prompt through `write_input_to_terminal`: the
+    //! gestures that send the shell its keys or the click report, and every
+    //! one that must send nothing.
+
+    use super::*;
+    use crate::gui::terminal::key_input::BroadcastTarget;
+    use crate::gui::view_state::DOUBLE_CLICK_TIMEOUT;
+    use freminal_terminal_emulator::interface::TerminalEmulator;
+    use freminal_terminal_emulator::recording;
+    use std::time::Duration;
+
+    const COLS: usize = 20;
+    const ROWS: usize = 6;
+    /// Three Left presses.
+    const LEFT_THREE: &[u8] = b"\x1b[D\x1b[D\x1b[D";
+
+    /// A terminal showing the prompt `$ hello` after an `A` carrying
+    /// `options`, with the cursor at the end of the input (column 7).
+    fn prompt_snapshot(options: &str) -> TerminalSnapshot {
+        let (mut emu, _rx) = TerminalEmulator::new_headless(None);
+        assert!(emu.set_win_size(COLS, ROWS, 8, 16).is_ok());
+        emu.handle_incoming_data(format!("\x1b]133;A;{options}\x1b\\$ ").as_bytes());
+        emu.handle_incoming_data(b"\x1b]133;B\x1b\\hello");
+        emu.build_snapshot()
+    }
+
+    /// The pointer position over the middle of column `col` of screen row 0
+    /// (cells are 8 by 16 points).
+    fn over(col: usize) -> egui::Pos2 {
+        egui::pos2(
+            f32::from(u16::try_from(col).unwrap_or(0)).mul_add(8.0, 4.0),
+            8.0,
+        )
+    }
+
+    fn button(col: usize, pressed: bool, modifiers: Modifiers) -> Event {
+        Event::PointerButton {
+            pos: over(col),
+            button: PointerButton::Primary,
+            pressed,
+            modifiers,
+        }
+    }
+
+    /// A press and release on `col`, nothing held.
+    fn click_on(col: usize) -> Vec<Event> {
+        vec![
+            button(col, true, Modifiers::NONE),
+            button(col, false, Modifiers::NONE),
+        ]
+    }
+
+    fn cell(snap: &TerminalSnapshot, col: usize) -> LogicalCell {
+        LogicalCell {
+            col,
+            row: snap.row_number_at(visible_window_start(snap)),
+        }
+    }
+
+    /// One frame of input for a pane, with every knob a click depends on.
+    struct Gesture {
+        snap: TerminalSnapshot,
+        events: Vec<Event>,
+        focus: PaneFocus,
+        life: PaneLife,
+        policy: PromptClickPolicy,
+        view_state: ViewState,
+    }
+
+    /// What the frame did.
+    struct Outcome {
+        sent: Vec<InputEvent>,
+        broadcast: Vec<InputEvent>,
+        life: PaneLife,
+        view_state: ViewState,
+    }
+
+    impl Outcome {
+        /// The payloads of the key messages the pane's child received.
+        fn keys(&self) -> Vec<Vec<u8>> {
+            self.sent
+                .iter()
+                .filter_map(|event| match event {
+                    InputEvent::Key(bytes) => Some(bytes.clone()),
+                    _ => None,
+                })
+                .collect()
+        }
+
+        /// The payloads of the pointer messages the pane's child received.
+        fn pointer(&self) -> Vec<Vec<u8>> {
+            self.sent
+                .iter()
+                .filter_map(|event| match event {
+                    InputEvent::PointerInput(bytes) => Some(bytes.clone()),
+                    _ => None,
+                })
+                .collect()
+        }
+    }
+
+    impl Gesture {
+        fn new(snap: TerminalSnapshot, events: Vec<Event>) -> Self {
+            Self {
+                snap,
+                events,
+                focus: PaneFocus::Active,
+                life: PaneLife::Running,
+                policy: PromptClickPolicy::Enabled,
+                view_state: ViewState::new(),
+            }
+        }
+
+        fn run(self) -> Outcome {
+            self.run_recorded(None)
+        }
+
+        fn run_recorded(mut self, recording_ctx: Option<&RecordingContext<'_>>) -> Outcome {
+            let table = KeyIdentityTable::build(&self.events, SideModifiers::default(), Vec::new());
+            let (input_tx, input_rx) = crossbeam_channel::unbounded();
+            let (target, target_rx) = BroadcastTarget::with_snapshot(self.snap.clone());
+            let mut input_state = InputState::default();
+            input_state.raw.events = std::mem::take(&mut self.events);
+            let binding_map = BindingMap::default();
+
+            let _ = write_input_to_terminal(WriteInputParams {
+                input: &input_state,
+                snap: &self.snap,
+                input_tx: &input_tx,
+                view_state: &mut self.view_state,
+                pane_life: &mut self.life,
+                character_size_x: 8.0,
+                character_size_y: 16.0,
+                pixels_per_point: 1.0,
+                terminal_rect: Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(800.0, 400.0)),
+                repeat_characters: Decarm::default(),
+                binding_map: &binding_map,
+                pane_focus: self.focus,
+                recording_ctx,
+                placeholder_rects: &[],
+                key_broadcast_targets: &[target],
+                key_identities: &table,
+                macos_option_as_alt: MacosOptionAsAlt::None,
+                host_platform: HostPlatform::CURRENT,
+                primary_selection: PrimarySelectionPolicy::DISABLED,
+                middle_click: MiddleClickPolicy::DISABLED,
+                prompt_click: self.policy,
+                carry: InputCarryState {
+                    last_reported_mouse_pos: None,
+                    scroll_amount: 0.0,
+                    bound_keys: Vec::new(),
+                },
+            });
+
+            Outcome {
+                sent: input_rx.try_iter().collect(),
+                broadcast: target_rx.try_iter().collect(),
+                life: self.life,
+                view_state: self.view_state,
+            }
+        }
+    }
+
+    /// No messages of a kind.
+    fn nothing() -> Vec<Vec<u8>> {
+        Vec::new()
+    }
+
+    fn cursor_keys_prompt(events: Vec<Event>) -> Gesture {
+        Gesture::new(prompt_snapshot("cl=line"), events)
+    }
+
+    #[test]
+    fn a_click_sends_the_keys_that_move_the_cursor_to_it() {
+        // `$ hello` with the cursor at column 7; column 4 is three cells back.
+        let out = cursor_keys_prompt(click_on(4)).run();
+        assert_eq!(out.keys(), vec![LEFT_THREE.to_vec()]);
+        assert_eq!(out.pointer(), nothing());
+    }
+
+    #[test]
+    fn a_click_is_never_broadcast_to_other_panes() {
+        let out = cursor_keys_prompt(click_on(4)).run();
+        assert!(!out.keys().is_empty(), "fixture: the click sent keys");
+        assert_eq!(out.broadcast.len(), 0, "{:?}", out.broadcast);
+
+        let out = Gesture::new(prompt_snapshot("click_events=1"), click_on(4)).run();
+        assert!(
+            !out.pointer().is_empty(),
+            "fixture: the click sent a report"
+        );
+        assert_eq!(out.broadcast.len(), 0, "{:?}", out.broadcast);
+    }
+
+    #[test]
+    fn a_click_events_prompt_gets_the_click_as_a_pointer_report() {
+        let out = Gesture::new(prompt_snapshot("click_events=1"), click_on(4)).run();
+        assert_eq!(out.pointer(), vec![b"\x1b[<0;5;1M".to_vec()]);
+        assert_eq!(out.keys(), nothing());
+    }
+
+    #[test]
+    fn a_click_is_recorded_as_the_bytes_it_sent() {
+        let dir = freminal_common::test_temp::tempdir().expect("temp dir");
+        let path = dir.path().join("click.frec");
+        let metadata = recording::RecordingMetadata {
+            freminal_version: "test".to_string(),
+            created_at: 0,
+            term: "xterm-freminal".to_string(),
+            initial_topology: recording::TopologySnapshot { windows: vec![] },
+            scrollback_limit: 100,
+        };
+        let (handle, mut join) = recording::start_recording(&path, metadata, 64).expect("start");
+        let echo_off = std::sync::atomic::AtomicBool::new(false);
+        let ctx = RecordingContext {
+            handle: &handle,
+            window_id: 0,
+            pane_id: 0,
+            echo_off: &echo_off,
+        };
+        let out = cursor_keys_prompt(click_on(4)).run_recorded(Some(&ctx));
+        assert_eq!(out.keys(), vec![LEFT_THREE.to_vec()]);
+        drop(handle);
+        join.join();
+        let recorded: Vec<Vec<u8>> = recording::parse_recording(&path)
+            .expect("parse")
+            .events
+            .into_iter()
+            .filter_map(|event| match event.payload {
+                EventPayload::KeyboardInput { encoded, .. } => Some(encoded),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(recorded, vec![LEFT_THREE.to_vec()]);
+    }
+
+    #[test]
+    fn a_click_that_does_not_move_the_cursor_sends_nothing() {
+        // Column 7 is where the cursor already is.
+        let out = cursor_keys_prompt(click_on(7)).run();
+        assert_eq!(out.keys(), nothing());
+    }
+
+    #[test]
+    fn a_drag_sends_nothing() {
+        let events = vec![
+            button(4, true, Modifiers::NONE),
+            Event::PointerMoved(over(6)),
+            button(6, false, Modifiers::NONE),
+        ];
+        let out = cursor_keys_prompt(events).run();
+        assert_eq!(out.keys(), nothing());
+        assert!(out.view_state.selection.has_selection(), "it selected");
+    }
+
+    #[test]
+    fn a_double_click_sends_nothing() {
+        let snap = prompt_snapshot("cl=line");
+        let mut gesture = Gesture::new(snap.clone(), click_on(4));
+        gesture.view_state.last_click_time = Some(Instant::now());
+        gesture.view_state.last_click_pos = Some(cell(&snap, 4));
+        gesture.view_state.click_count = 1;
+        let out = gesture.run();
+        assert_eq!(out.view_state.click_count, 2, "fixture: the second click");
+        assert_eq!(out.keys(), nothing());
+    }
+
+    #[test]
+    fn a_double_click_sends_only_what_its_first_click_asked_for() {
+        let mut events = click_on(4);
+        events.extend(click_on(4));
+        let out = cursor_keys_prompt(events).run();
+        assert_eq!(out.view_state.click_count, 2, "fixture: a double click");
+        assert_eq!(out.keys(), vec![LEFT_THREE.to_vec()]);
+    }
+
+    #[test]
+    fn a_click_with_a_modifier_at_the_press_or_the_release_sends_nothing() {
+        let held = [
+            Modifiers::CTRL,
+            Modifiers::ALT,
+            Modifiers::SHIFT,
+            Modifiers::MAC_CMD,
+        ];
+        for modifiers in held {
+            let at_press = vec![
+                button(4, true, modifiers),
+                button(4, false, Modifiers::NONE),
+            ];
+            let out = cursor_keys_prompt(at_press).run();
+            assert_eq!(out.keys(), nothing(), "{modifiers:?} at the press");
+
+            let at_release = vec![
+                button(4, true, Modifiers::NONE),
+                button(4, false, modifiers),
+            ];
+            let out = cursor_keys_prompt(at_release).run();
+            assert_eq!(out.keys(), nothing(), "{modifiers:?} at the release");
+        }
+    }
+
+    #[test]
+    fn a_click_that_dismisses_a_selection_sends_nothing() {
+        let snap = prompt_snapshot("cl=line");
+        let mut gesture = Gesture::new(snap.clone(), click_on(4));
+        gesture.view_state.selection.anchor = Some(cell(&snap, 0));
+        gesture.view_state.selection.end = Some(cell(&snap, 2));
+        let out = gesture.run();
+        assert!(!out.view_state.selection.has_selection(), "it dismissed");
+        assert_eq!(out.keys(), nothing());
+    }
+
+    #[test]
+    fn a_click_while_the_application_has_mouse_reporting_on_sends_no_keys() {
+        let mut snap = prompt_snapshot("cl=line");
+        snap.mouse_tracking = MouseTrack::XtMseBtn;
+        let out = Gesture::new(snap.clone(), click_on(4)).run();
+        assert_eq!(out.keys(), nothing());
+        assert_eq!(out.pointer().len(), 2, "the press and release reports");
+
+        // Shift takes the press from the application; it is a modified click.
+        let shifted = vec![
+            button(4, true, Modifiers::SHIFT),
+            button(4, false, Modifiers::SHIFT),
+        ];
+        let out = Gesture::new(snap, shifted).run();
+        assert_eq!(out.keys(), nothing());
+    }
+
+    #[test]
+    fn a_click_in_a_scrolled_back_view_sends_nothing() {
+        let mut gesture = cursor_keys_prompt(click_on(4));
+        gesture.view_state.scroll_offset = 3;
+        assert_eq!(gesture.run().keys(), nothing());
+    }
+
+    #[test]
+    fn a_click_in_an_inactive_pane_sends_nothing() {
+        let mut gesture = cursor_keys_prompt(click_on(4));
+        gesture.focus = PaneFocus::Inactive;
+        let out = gesture.run();
+        assert_eq!(out.keys(), nothing());
+        assert_eq!(out.pointer(), nothing());
+    }
+
+    #[test]
+    fn a_click_in_a_held_pane_sends_nothing_and_does_not_close_it() {
+        for life in [PaneLife::Held, PaneLife::CloseRequested] {
+            let mut gesture = cursor_keys_prompt(click_on(4));
+            gesture.life = life;
+            let out = gesture.run();
+            assert_eq!(out.keys(), nothing(), "{life:?}");
+            assert_eq!(out.pointer(), nothing(), "{life:?}");
+            assert_eq!(out.life, life, "a click does not close a held pane");
+        }
+    }
+
+    #[test]
+    fn a_click_right_after_the_window_gains_focus_sends_nothing() {
+        let mut events = vec![Event::WindowFocused(true)];
+        events.extend(click_on(4));
+        let out = cursor_keys_prompt(events).run();
+        assert!(out.view_state.window_focused_at.is_some(), "fixture");
+        assert_eq!(out.keys(), nothing());
+    }
+
+    #[test]
+    fn a_click_long_after_the_window_gained_focus_sends_keys() {
+        let mut gesture = cursor_keys_prompt(click_on(4));
+        gesture.view_state.window_focused_at = Instant::now().checked_sub(Duration::from_secs(10));
+        assert!(gesture.view_state.window_focused_at.is_some(), "fixture");
+        assert_eq!(gesture.run().keys(), vec![LEFT_THREE.to_vec()]);
+    }
+
+    #[test]
+    fn a_click_within_the_grace_of_the_focus_sends_nothing() {
+        let mut gesture = cursor_keys_prompt(click_on(4));
+        let just_inside = DOUBLE_CLICK_TIMEOUT;
+        gesture.view_state.window_focused_at = Instant::now().checked_sub(just_inside);
+        assert!(gesture.view_state.window_focused_at.is_some(), "fixture");
+        assert_eq!(gesture.run().keys(), nothing());
+    }
+
+    #[test]
+    fn the_setting_off_sends_nothing() {
+        let mut gesture = cursor_keys_prompt(click_on(4));
+        gesture.policy = PromptClickPolicy::Disabled;
+        let out = gesture.run();
+        assert_eq!(out.keys(), nothing());
+        assert_eq!(out.pointer(), nothing());
+    }
+
+    #[test]
+    fn a_prompt_that_asked_for_nothing_gets_nothing() {
+        let out = Gesture::new(prompt_snapshot("aid=freminal-1"), click_on(4)).run();
+        assert_eq!(out.keys(), nothing());
+        assert_eq!(out.pointer(), nothing());
     }
 }

@@ -8490,6 +8490,13 @@ keyboard flags, `click_events=1` and `2` bytes, and every R211.3 snapshot-side p
 
 ##### 211.5 — Wiring the click into the input path
 
+**Done (2026-12-23).** One call (`PromptClickRelease::send`) before `finalize_selection_drag`, which
+clears the state that says the gesture was one click; the press is judged once into
+`PromptClickPress` (modifiers, focus grace). The input gate is asked of a copy of `PaneLife`, so
+a click on a held pane sends nothing and does not close it. Both kinds are recorded as
+`KeyboardInput` with no key name, as mouse reports are. The policy is cached in the widget like
+`macos_option_as_alt` and refreshed on every config apply (`widget.rs` plumbing).
+
 Scope: `freminal/src/gui/terminal/input.rs` (one call at the single-click release),
 `freminal/src/gui/view_state.rs` (the window-focus time for R211.7), and their tests.
 

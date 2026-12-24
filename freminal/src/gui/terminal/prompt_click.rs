@@ -12,9 +12,10 @@
 //! `click_events=` asks for the click itself as an SGR mouse press (kitty's
 //! "Notes for shell developers").
 //!
-//! This module only decides *what* to send, from a snapshot and the clicked
-//! cell. Whether a click qualifies (modifiers, click count, mouse reporting,
-//! the live bottom, focus) is the caller's business.
+//! [`prompt_click_input`] decides *what* to send, from a snapshot and the
+//! clicked cell. [`PromptClickRelease`] decides *whether* the gesture was a
+//! click that may send it (modifiers, click count, mouse reporting, the live
+//! bottom, focus) and sends it.
 //!
 //! # Cursor keys
 //!
@@ -29,26 +30,149 @@
 
 use std::cmp::Ordering;
 
+use crossbeam_channel::Sender;
+use egui::Modifiers;
 use freminal_common::buffer_states::{
     buffer_type::BufferType,
+    modes::mouse::MouseTrack,
     prompt_click::{ClickEventRows, PromptClickRequest, PromptClickTarget},
 };
+use freminal_common::config::ShellIntegrationConfig;
+use freminal_common::send_or_log;
 use freminal_terminal_emulator::{
     UnitText, WrapState,
     input::{EncodeModes, FunctionalKey, Introducer, KeyEvent, KeyEventType, KeyId, KeyModifiers},
+    io::InputEvent,
+    recording::{EventPayload, RecordingContext},
     snapshot::TerminalSnapshot,
 };
 
 use super::coords::{cursor_buffer_row, visible_window_start};
-use super::input::payload_bytes;
+use super::input::{PaneFocus, payload_bytes};
+use crate::gui::panes::{PaneInputGate, PaneLife};
 use crate::gui::selection_unit::WindowUnit;
-use crate::gui::view_state::{LogicalCell, collect_row_cells_at};
+use crate::gui::view_state::{LogicalCell, PromptClickPress, ViewState, collect_row_cells_at};
+
+/// Whether a click in a prompt may send the shell anything (config
+/// `[shell_integration] click_to_move_cursor`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum PromptClickPolicy {
+    /// A qualifying click sends its keys or report.
+    Enabled,
+    /// A click is only a click.
+    Disabled,
+}
+
+impl PromptClickPolicy {
+    /// The policy the `[shell_integration]` section chooses.
+    pub(super) const fn from_config(config: &ShellIntegrationConfig) -> Self {
+        if config.click_to_move_cursor {
+            Self::Enabled
+        } else {
+            Self::Disabled
+        }
+    }
+}
+
+/// The release of a primary press in the terminal area, with what the click
+/// logic needs to know about the pane and the gesture.
+///
+/// Built before the selection logic finalizes the release, while the
+/// selection still holds the press and the cells it tracked: that is the
+/// state that says whether the gesture was one click on one cell.
+pub(super) struct PromptClickRelease<'a> {
+    pub(super) snap: &'a TerminalSnapshot,
+    pub(super) view_state: &'a ViewState,
+    /// The modifiers held at the release.
+    pub(super) release_modifiers: Modifiers,
+    pub(super) policy: PromptClickPolicy,
+    pub(super) pane_focus: PaneFocus,
+    pub(super) pane_life: PaneLife,
+    /// The mouse tracking in force for the pane: `NoTracking` while scrolled
+    /// back or held, as the rest of the input path sees it.
+    pub(super) mouse_tracking: &'a MouseTrack,
+    pub(super) input_tx: &'a Sender<InputEvent>,
+    pub(super) recording_ctx: Option<&'a RecordingContext<'a>>,
+}
+
+impl PromptClickRelease<'_> {
+    /// Send what the click asks of the shell, if it qualifies and asks for
+    /// anything.
+    ///
+    /// A click qualifies when it was one click on one cell (nothing dragged,
+    /// no double or triple click, no selection dismissed or kept), neither
+    /// the press nor the release held a modifier, and the press was not the
+    /// click that focused the window. The pane must be the active one with
+    /// its child running, reporting no mouse events, at the live bottom, and
+    /// the setting must be on. A click that does not qualify is left to the
+    /// selection logic alone.
+    ///
+    /// Keys and the click report are never broadcast to other panes: the
+    /// position and the shell's request mean nothing to them.
+    pub(super) fn send(self) {
+        let Some(cell) = self.clicked_cell() else {
+            return;
+        };
+        // The gate typed keys pass, asked of a copy: a held pane is not
+        // closed by a click, it simply receives nothing.
+        let mut life = self.pane_life;
+        if life.gate_input() != PaneInputGate::Send {
+            return;
+        }
+        let modes = EncodeModes::from_snapshot(self.snap);
+        let (event, bytes) = match prompt_click_input(self.snap, cell, &modes) {
+            Some(PromptClickInput::CursorKeys(bytes)) => (InputEvent::Key(bytes.clone()), bytes),
+            Some(PromptClickInput::ClickReport(bytes)) => {
+                (InputEvent::PointerInput(bytes.clone()), bytes)
+            }
+            None => return,
+        };
+        send_or_log!(
+            self.input_tx,
+            event,
+            "Failed to send prompt click to PTY consumer"
+        );
+        // Recorded as the mouse reports are: bytes the terminal made, not a
+        // key the user pressed, so the key has no name.
+        if let Some(ctx) = self.recording_ctx {
+            ctx.emit_input(EventPayload::KeyboardInput {
+                window_id: ctx.window_id,
+                pane_id: ctx.pane_id,
+                key_name: String::new(),
+                modifiers: 0,
+                encoded: bytes,
+            });
+        }
+    }
+
+    /// The cell the gesture clicked, when every event-side condition for a
+    /// prompt click holds.
+    fn clicked_cell(&self) -> Option<LogicalCell> {
+        let view = self.view_state;
+        let selection = &view.selection;
+        // One click that ended on the cell it began on and holds no selection
+        // and no word or line unit. `finalize_selection_drag` clears exactly
+        // this state afterwards, so it is read here, before that runs.
+        let cell = match (selection.anchor, selection.end) {
+            (Some(anchor), Some(end)) if anchor == end => end,
+            _ => return None,
+        };
+        let one_click = view.click_count == 1
+            && selection.unit.is_none()
+            && selection.pending_unit.is_none()
+            && !selection.has_selection();
+        let qualifies = self.policy == PromptClickPolicy::Enabled
+            && self.pane_focus == PaneFocus::Active
+            && one_click
+            && view.prompt_click_press == PromptClickPress::Eligible
+            && self.release_modifiers.is_none()
+            && *self.mouse_tracking == MouseTrack::NoTracking
+            && view.scroll_offset == 0;
+        qualifies.then_some(cell)
+    }
+}
 
 /// The bytes a prompt click sends, and the kind of input event they travel as.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the input path calls it once wired")
-)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum PromptClickInput {
     /// Cursor keys, as one key input.
@@ -63,10 +187,6 @@ pub(super) enum PromptClickInput {
 /// Acts only when the primary screen is showing, the cursor is shown, the
 /// pane has a prompt target whose prompt row is still retained, and the click
 /// is inside the visible window.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the input path calls it once wired")
-)]
 pub(super) fn prompt_click_input(
     snap: &TerminalSnapshot,
     click: LogicalCell,
@@ -106,10 +226,6 @@ pub(super) fn prompt_click_input(
 }
 
 /// The key presses that move the cursor to the click, if any.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the input path calls it once wired")
-)]
 fn cursor_keys(
     snap: &TerminalSnapshot,
     target: PromptClickTarget,
