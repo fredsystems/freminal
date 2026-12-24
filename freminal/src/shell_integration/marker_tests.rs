@@ -1348,6 +1348,12 @@ printf 'PID:%s\n' "$$"
 /// expands to nothing, leaving the plain `cl=line` (arrow keys); with it off the
 /// reference is printed as text, which is an option the terminal does not know,
 /// and the arrows are used then too.
+///
+/// The child is started with `--norc`: an interactive bash reads the host's
+/// system bashrc (`/etc/bash.bashrc` on Debian, `/etc/bashrc` on macOS and
+/// NixOS) even with `--rcfile`, and those files replace `PS1` (NixOS's only
+/// when `TERM` is not `dumb`), which would leave the child no inherited prompt
+/// to test.  `promptvars` is set on the command line instead.
 #[test]
 fn bash_child_without_the_script_does_not_ask_for_the_private_move_keys() {
     let shell = TestShell::Bash;
@@ -1361,12 +1367,10 @@ __freminal_prompt_command
 __freminal_wrap_prompt
 export PS1
 printf 'ENV:%s\n' "$(declare -p __FREMINAL_MOVE_OPT)"
-printf 'shopt -s promptvars\n' > "$HOME/rc-on"
-printf 'shopt -u promptvars\n' > "$HOME/rc-off"
 printf 'CHILD-ON\n'
-printf 'true\n' | bash --rcfile "$HOME/rc-on" --noediting -i 2>&1
+printf 'true\n' | bash --norc --noprofile --noediting -O promptvars -i 2>&1
 printf 'CHILD-OFF\n'
-printf 'true\n' | bash --rcfile "$HOME/rc-off" --noediting -i 2>&1
+printf 'true\n' | bash --norc --noprofile --noediting +O promptvars -i 2>&1
 printf 'END\n'
 "#;
     let output = run_shell(shell, "", body);

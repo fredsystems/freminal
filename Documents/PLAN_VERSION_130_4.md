@@ -10105,6 +10105,21 @@ residuals; R211.9's script options as amended.
   Scheduling: Task 237 (orchestrator, 2026-12-23), recorded in its stub; not done here because a
   flake change stops the lane. Task 211's pty tests skip visibly (`SKIP:` lines) and were run
   locally with every shell present.
+- **211.C4 — The inherited-prompt test read the host's system bashrc.** Found by CI on PR #723
+  (Test ubuntu-latest and ubuntu-26.04-arm, Coverage, the macOS Nix package check phase):
+  `bash_child_without_the_script_does_not_ask_for_the_private_move_keys` saw no OSC 133 marker
+  from its child bash. Root cause: the child was started with `--rcfile`, and an interactive bash
+  reads the compile-time system bashrc before an rcfile (only `--norc` skips it). Ubuntu's
+  `/etc/bash.bashrc` and macOS's `/etc/bashrc` set `PS1` for every interactive shell, replacing
+  the inherited prompt; NixOS's `/etc/bashrc` does so unless `TERM` is `dumb`, which is why it
+  passed in the agent shell (`TERM=dumb`) and failed locally with `TERM=xterm-256color`. The fault
+  was the test's assumption, not the script: a child whose system bashrc replaces the prompt has
+  no markers and no click handling, which is harmless. Fix: the child runs with `--norc
+  --noprofile` and sets `promptvars` with `-O`/`+O`, which is the scenario the test models (a
+  shell that inherits `PS1` and loads nothing). Verification: the shell-integration tests (78)
+  pass under `TERM=xterm-256color`, `dumb` and unset, under `env -i` with the host's bash first on
+  `PATH`, and in the Linux Nix sandbox check phase (`nix build .#freminal`); the other shell tests
+  showed no `TERM` sensitivity. Status: fixed in this task.
 
 ---
 
