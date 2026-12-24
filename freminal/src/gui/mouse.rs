@@ -285,11 +285,9 @@ pub fn handle_pointer_button(
         MouseTrack::XtMsex10 => {
             if current_state.button_pressed {
                 return Some(encode_x11_mouse_button(
-                    button,
-                    true,
+                    ButtonReport::Press(button),
                     current_state.modifiers,
                     &current_state.mouse_position,
-                    false,
                     encoding,
                     s8c1t,
                 ));
@@ -297,12 +295,15 @@ pub fn handle_pointer_button(
             None
         }
         MouseTrack::XtMseX11 | MouseTrack::XtMseBtn | MouseTrack::XtMseAny => {
+            let report = if current_state.button_pressed {
+                ButtonReport::Press(button)
+            } else {
+                ButtonReport::Release(button)
+            };
             Some(encode_x11_mouse_button(
-                button,
-                current_state.button_pressed,
+                report,
                 current_state.modifiers,
                 &current_state.mouse_position,
-                false,
                 encoding,
                 s8c1t,
             ))
@@ -393,12 +394,14 @@ pub fn handle_pointer_moved(
         return None;
     }
 
+    let report = match button_hold {
+        PointerButtonHold::Held => ButtonReport::DragMotion(current_state.button),
+        PointerButtonHold::NotHeld => ButtonReport::HoverMotion,
+    };
     Some(encode_x11_mouse_button(
-        current_state.button,
-        current_state.button_pressed,
+        report,
         current_state.modifiers,
         &current_state.mouse_position,
-        true,
         encoding,
         s8c1t,
     ))
@@ -674,12 +677,27 @@ pub fn encode_sgr_pixel_leave(
     )
 }
 
+/// What a button-or-motion mouse report describes.
+///
+/// `HoverMotion` is its own variant, with no button identity, because xterm
+/// reports motion with no button held as button code 3 ("no button") and an
+/// `M` final byte in every encoding (`button.c`, `EditorButton` / `BtnCode`).
+/// Carrying the last button here would let an SGR report use that button's
+/// identity and the release final byte `m`.
+#[derive(Debug, Clone, Copy)]
+enum ButtonReport {
+    Press(PointerButton),
+    Release(PointerButton),
+    /// Motion while `button` is held (`?1002` / `?1003` drag).
+    DragMotion(PointerButton),
+    /// Motion with no button held (`?1003`).
+    HoverMotion,
+}
+
 fn encode_x11_mouse_button(
-    button: PointerButton,
-    pressed: bool,
+    report: ButtonReport,
     modifiers: Modifiers,
     pos: &FreminalMousePosition,
-    report_motion: bool,
     encoding: &MouseEncoding,
     s8c1t: S8c1t,
 ) -> Vec<u8> {
@@ -691,11 +709,32 @@ fn encode_x11_mouse_button(
     let csi_m_framing = matches!(encoding, MouseEncoding::X11 | MouseEncoding::Utf8);
     let padding = if csi_m_framing { 32 } else { 0 };
 
-    let motion = if report_motion { 32 } else { 0 };
+    // Only a release is `m` in the SGR encodings; every motion report is `M`.
+    let (button_bits, motion, sgr_final) = match report {
+        ButtonReport::Press(button) => (
+            encode_mouse_for_x11(&MouseEvent::Button(button), true),
+            0,
+            'M',
+        ),
+        ButtonReport::Release(button) => (
+            if csi_m_framing {
+                encode_mouse_for_x11(&MouseEvent::Button(button), false)
+            } else {
+                encode_mouse_for_x11(&MouseEvent::Button(button), true)
+            },
+            0,
+            'm',
+        ),
+        ButtonReport::DragMotion(button) => (
+            encode_mouse_for_x11(&MouseEvent::Button(button), true),
+            MOTION_REPORT_BIT,
+            'M',
+        ),
+        // Button code 3 is "no button" (the same value a CSI M release uses).
+        ButtonReport::HoverMotion => (3, MOTION_REPORT_BIT, 'M'),
+    };
     let mut cb: usize = padding + motion;
-    let internal_pressed = if csi_m_framing { pressed } else { true };
-
-    cb += encode_mouse_for_x11(&MouseEvent::Button(button), internal_pressed);
+    cb += button_bits;
     cb += encode_modifiers_for_x11(modifiers);
 
     // Both X11 and SGR protocols use 1-based coordinates.
@@ -721,7 +760,7 @@ fn encode_x11_mouse_button(
             // terminal content area's top-left, not cell column/row.
             let x = pos.x_as_physical_pixel + 1;
             let y = pos.y_as_physical_pixel + 1;
-            csi_sgr_report(s8c1t, cb, x, y, if pressed { 'M' } else { 'm' })
+            csi_sgr_report(s8c1t, cb, x, y, sgr_final)
         }
         MouseEncoding::Sgr => {
             // SGR text encoding: coordinates are decimal — do NOT truncate to u8.
@@ -729,7 +768,7 @@ fn encode_x11_mouse_button(
             // output if we truncated before formatting.
             let x = pos.x_as_character_column + 1;
             let y = pos.y_as_character_row + 1;
-            csi_sgr_report(s8c1t, cb, x, y, if pressed { 'M' } else { 'm' })
+            csi_sgr_report(s8c1t, cb, x, y, sgr_final)
         }
     }
 }
@@ -1069,9 +1108,9 @@ mod tests {
             s.starts_with("\x1b[<"),
             "expected SGR format for motion, got: {s:?}"
         );
-        // motion bit = 32, button 0 (Primary, not held), cb = 32 + 0 = 32
-        // Lowercase 'm' because button_pressed is false (release suffix in SGR).
-        assert_eq!(s, "\x1b[<32;13;8m");
+        // Motion with no button held: xterm sends button code 3 plus the
+        // motion bit (35) and the final byte `M`, never a release `m`.
+        assert_eq!(s, "\x1b[<35;13;8M");
     }
 
     #[test]
@@ -1274,7 +1313,7 @@ mod tests {
     }
 
     #[test]
-    fn sgr_pixels_motion_uses_physical_pixel_coordinates_and_lowercase_m_when_not_pressed() {
+    fn sgr_pixels_motion_uses_physical_pixel_coordinates_and_uppercase_m_when_not_pressed() {
         let current_pos = FreminalMousePosition::new_with_pixels(12, 7, 200, 100);
         let current = PreviousMouseState::new(
             PointerButton::Primary,
@@ -1300,8 +1339,8 @@ mod tests {
 
         let bytes = result;
         let s = std::str::from_utf8(&bytes).expect("SGR sequence must be valid UTF-8");
-        // motion bit = 32, button 0 -> cb = 32; pixel coords 201, 101.
-        assert_eq!(s, "\x1b[<32;201;101m");
+        // No button held: code 3 + motion bit 32 = 35, final `M`; pixel coords 201, 101.
+        assert_eq!(s, "\x1b[<35;201;101M");
     }
 
     #[test]
@@ -1448,9 +1487,9 @@ mod tests {
         .expect("first motion at the cell origin must report under XtMseAny");
         let bytes = result;
         let s = std::str::from_utf8(&bytes).expect("SGR sequence must be valid UTF-8");
-        // motion bit 32, button 0 (Primary, not held) -> cb=32; 1-based
-        // coords (0+1, 0+1) = (1, 1). Lowercase 'm' since button not held.
-        assert_eq!(s, "\x1b[<32;1;1m");
+        // No button held: code 3 + motion bit 32 = 35, final `M`; 1-based
+        // coords (0+1, 0+1) = (1, 1).
+        assert_eq!(s, "\x1b[<35;1;1M");
     }
 
     #[test]
@@ -1472,7 +1511,7 @@ mod tests {
         .expect("first motion at the pixel origin must report under XtMseAny/SgrPixels");
         let bytes = result;
         let s = std::str::from_utf8(&bytes).expect("SGR sequence must be valid UTF-8");
-        assert_eq!(s, "\x1b[<32;1;1m");
+        assert_eq!(s, "\x1b[<35;1;1M");
     }
 
     #[test]
@@ -1620,14 +1659,14 @@ mod tests {
             MouseRow {
                 name: "SGR motion",
                 encoding: MouseEncoding::Sgr,
-                seven_bit: b"\x1b[<32;5;3m",
-                eight_bit: b"\x9b<32;5;3m",
+                seven_bit: b"\x1b[<35;5;3M",
+                eight_bit: b"\x9b<35;5;3M",
             },
             MouseRow {
                 name: "SGR-pixel motion",
                 encoding: MouseEncoding::SgrPixels,
-                seven_bit: b"\x1b[<32;41;31m",
-                eight_bit: b"\x9b<32;41;31m",
+                seven_bit: b"\x1b[<35;41;31M",
+                eight_bit: b"\x9b<35;41;31M",
             },
         ];
         assert_mouse_rows(&rows, |encoding, mode| {
@@ -2103,16 +2142,140 @@ mod tests {
         // The same position written by the SGR-pixel motion encoder.
         let pos = FreminalMousePosition::new_with_pixels(3, 2, 30, 45);
         let motion = encode_x11_mouse_button(
-            PointerButton::Primary,
-            false,
+            ButtonReport::HoverMotion,
             Modifiers::NONE,
             &pos,
-            true,
             &MouseEncoding::SgrPixels,
             S8c1t::SevenBit,
         );
         let leave = encode_sgr_pixel_leave(Modifiers::NONE, &pos, S8c1t::SevenBit);
-        assert!(motion.ends_with(b";31;46m"), "motion: {motion:?}");
+        assert!(motion.ends_with(b";31;46M"), "motion: {motion:?}");
         assert!(leave.ends_with(b";31;46M"), "leave: {leave:?}");
+    }
+
+    // ── Motion with no button held (xterm `EditorButton` / `BtnCode`) ──
+
+    /// `?1003` motion at cell (4, 2) / pixel (40, 30) with no button held,
+    /// after the pointer last used `last`.
+    fn hover_after(
+        last: PointerButton,
+        modifiers: Modifiers,
+        encoding: &MouseEncoding,
+        s8c1t: S8c1t,
+    ) -> Vec<u8> {
+        let current = PreviousMouseState::new(
+            last,
+            false,
+            FreminalMousePosition::new_with_pixels(4, 2, 40, 30),
+            modifiers,
+        );
+        handle_pointer_moved(&current, None, &MouseTrack::XtMseAny, encoding, s8c1t)
+            .expect("?1003 hover motion must report")
+    }
+
+    const ALL_MODS: Modifiers = Modifiers {
+        shift: true,
+        ctrl: true,
+        alt: true,
+        ..Modifiers::NONE
+    };
+
+    const LAST_BUTTONS: [PointerButton; 3] = [
+        PointerButton::Primary,
+        PointerButton::Middle,
+        PointerButton::Secondary,
+    ];
+
+    #[test]
+    fn hover_motion_is_button_code_3_with_uppercase_final_whatever_button_was_last() {
+        for last in LAST_BUTTONS {
+            let none = Modifiers::NONE;
+            assert_eq!(
+                hover_after(last, none, &MouseEncoding::Sgr, S8c1t::SevenBit),
+                b"\x1b[<35;5;3M",
+                "SGR after {last:?}"
+            );
+            assert_eq!(
+                hover_after(last, none, &MouseEncoding::SgrPixels, S8c1t::SevenBit),
+                b"\x1b[<35;41;31M",
+                "SGR-pixel after {last:?}"
+            );
+            // CSI M: Cb = 32 padding + 32 motion + 3 = 67 ('C').
+            assert_eq!(
+                hover_after(last, none, &MouseEncoding::X11, S8c1t::SevenBit),
+                b"\x1b[MC%#",
+                "X11 after {last:?}"
+            );
+            assert_eq!(
+                hover_after(last, none, &MouseEncoding::Utf8, S8c1t::SevenBit),
+                b"\x1b[MC%#",
+                "UTF-8 after {last:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn hover_motion_adds_the_modifier_bits_to_code_3() {
+        for last in LAST_BUTTONS {
+            // 35 + shift 4 + meta 8 + ctrl 16 = 63.
+            assert_eq!(
+                hover_after(last, ALL_MODS, &MouseEncoding::Sgr, S8c1t::SevenBit),
+                b"\x1b[<63;5;3M"
+            );
+            assert_eq!(
+                hover_after(last, ALL_MODS, &MouseEncoding::SgrPixels, S8c1t::SevenBit),
+                b"\x1b[<63;41;31M"
+            );
+            // 67 + 28 = 95 ('_').
+            assert_eq!(
+                hover_after(last, ALL_MODS, &MouseEncoding::X11, S8c1t::SevenBit),
+                b"\x1b[M_%#"
+            );
+        }
+    }
+
+    #[test]
+    fn hover_motion_follows_s8c1t() {
+        assert_eq!(
+            hover_after(
+                PointerButton::Secondary,
+                Modifiers::NONE,
+                &MouseEncoding::Sgr,
+                S8c1t::EightBit
+            ),
+            b"\x9b<35;5;3M"
+        );
+        assert_eq!(
+            hover_after(
+                PointerButton::Secondary,
+                Modifiers::NONE,
+                &MouseEncoding::SgrPixels,
+                S8c1t::EightBit
+            ),
+            b"\x9b<35;41;31M"
+        );
+    }
+
+    #[test]
+    fn button_held_motion_keeps_the_button_identity_in_sgr() {
+        let held = |button| {
+            let current = PreviousMouseState::new(
+                button,
+                true,
+                FreminalMousePosition::new(4, 2),
+                Modifiers::NONE,
+            );
+            handle_pointer_moved(
+                &current,
+                None,
+                &MouseTrack::XtMseAny,
+                &MouseEncoding::Sgr,
+                S8c1t::SevenBit,
+            )
+            .expect("drag motion must report")
+        };
+        assert_eq!(held(PointerButton::Primary), b"\x1b[<32;5;3M");
+        assert_eq!(held(PointerButton::Middle), b"\x1b[<33;5;3M");
+        assert_eq!(held(PointerButton::Secondary), b"\x1b[<34;5;3M");
     }
 }

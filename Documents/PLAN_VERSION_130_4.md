@@ -14346,6 +14346,12 @@ the maintainer on 2026-12-23; activated on 2026-12-24 against `7f8e9432`.
   SGR encodings; button-held motion, press and release encodings are unchanged. Tests: exact
   bytes for SGR, SGR-pixel, default and `?1005`, after each previous button, with modifiers and
   in 8-bit mode; the tests fail on the old code. Changelog fragment (`fixed`, `mouse`).
+  **Done** (2026-12-24): a private `ButtonReport { Press, Release, DragMotion, HoverMotion }`
+  replaces the encoder's two bool parameters; `HoverMotion` has no button identity and is code 3
+  with `M`. Four new tests; nine tests failed with the old encoding restored. Ten existing
+  assertions of the old `<32;…m` bytes (in `mouse.rs`, `pty_mouse_report.rs` and
+  `app_impl.rs`'s `press_origin_tests`) now expect `<35;…M`. The `dec-mode-1003` entry change
+  (243.6) landed in the same commit.
 - **243.3 — Report a release only for a press the pane reported (R243.1).** A per-pane,
   per-button record of reported presses on `ViewState`, set when the `PointerButton` arm sends
   a press report and cleared by that button's release wherever it lands (inside, outside, or
@@ -14367,7 +14373,9 @@ the maintainer on 2026-12-23; activated on 2026-12-24 against `7f8e9432`.
   fragment.
 - **243.6 — Escape-sequence reference.** Note the no-button motion encoding on the
   `dec-mode-1003` entry (and `-1006`/`-1016` where they describe the report), then `vt render`
-  and `vt check`.
+  and `vt check`. **Done** (2026-12-24, with 243.2): a `description` on `dec-mode-1003` giving
+  the bytes per encoding, and an `xterm-source` reference (`button.c`). `-1006` and `-1016`
+  describe only the coordinate format, so they are unchanged.
 - **243.7 — Fuzz and benchmark decisions.** Recorded below and in the PR description.
 
 ### Cleanup entries (Task 243)

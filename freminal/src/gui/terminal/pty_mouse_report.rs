@@ -748,8 +748,9 @@ mod tests {
         );
         let bytes = sent_bytes(&f.input_rx).expect("XtMseAny motion must report");
         let s = std::str::from_utf8(&bytes).expect("valid UTF-8");
-        // motion bit 32, button 0 (not held), cell (2+1=3, 1+1=2).
-        assert_eq!(s, "\x1b[<32;3;2m");
+        // No button held: code 3 + motion bit 32 = 35, final `M` (xterm
+        // `BtnCode`); cell (2+1=3, 1+1=2).
+        assert_eq!(s, "\x1b[<35;3;2M");
     }
 
     #[test]
@@ -859,7 +860,7 @@ mod tests {
         let bytes = sent_bytes(&f.input_rx)
             .expect("the first motion at the origin must report, not be suppressed");
         let s = std::str::from_utf8(&bytes).expect("valid UTF-8");
-        assert_eq!(s, "\x1b[<32;1;1m");
+        assert_eq!(s, "\x1b[<35;1;1M");
     }
 
     #[test]
@@ -877,7 +878,7 @@ mod tests {
         let bytes = sent_bytes(&f.input_rx)
             .expect("the first pixel-granular motion at the origin must report");
         let s = std::str::from_utf8(&bytes).expect("valid UTF-8");
-        assert_eq!(s, "\x1b[<32;1;1m");
+        assert_eq!(s, "\x1b[<35;1;1M");
     }
 
     // ── first report after a
@@ -950,8 +951,8 @@ mod tests {
     #[test]
     fn motion_report_is_sent_raw_under_kitty_report_all_keys() {
         for (flags, encoding, expected) in [
-            (8, MouseEncoding::Sgr, &b"\x1b[<32;2;1m"[..]),
-            (1 | 2 | 8, MouseEncoding::Sgr, b"\x1b[<32;2;1m"),
+            (8, MouseEncoding::Sgr, &b"\x1b[<35;2;1M"[..]),
+            (1 | 2 | 8, MouseEncoding::Sgr, b"\x1b[<35;2;1M"),
             (8, MouseEncoding::X11, b"\x1b[MC\"!"),
             (1 | 2 | 8, MouseEncoding::X11, b"\x1b[MC\"!"),
         ] {

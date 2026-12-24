@@ -9376,13 +9376,12 @@ mod press_origin_tests {
         f.move_to(OTHER_TERMINAL_POS);
         let sent = f.reports();
         let reports = mouse_reports(&sent);
-        // What matters here is that a motion report is sent again; the exact
-        // button code of a hover with no button held is the encoder's own
-        // business and is not pinned by this test.
+        // A hover with no button held is xterm's "no button" code 3 plus the
+        // motion bit (35), and the final byte is `M`, never a release `m`.
         assert!(
             reports
                 .last()
-                .is_some_and(|r| r.starts_with(b"\x1b[<32;") && r.ends_with(b"m")),
+                .is_some_and(|r| r.starts_with(b"\x1b[<35;") && r.ends_with(b"M")),
             "hover is reported again as an SGR motion report: {reports:?}"
         );
     }

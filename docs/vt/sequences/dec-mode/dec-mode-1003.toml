@@ -4,10 +4,23 @@ name = "X11 Mouse Tracking — Any Event Tracking"
 syntax = "CSI ? 1003 h"
 status = "done"
 summary = "Reports every mouse button and motion event, even with no button held."
+description = """
+Motion with no button held is reported as xterm reports it: button code 3 ("no button") plus the
+motion bit and any modifier bits. Under SGR (`?1006`) and SGR-pixel (`?1016`) coordinates that is
+`CSI < 35 ; x ; y M`, with the uppercase final byte of a press; under the default and UTF-8
+(`?1005`) encodings it is `CSI M` with `Cb` = 67.
+"""
 internal_notes = """
-Mode stored in `TerminalModes.mouse_tracking`.
+Mode stored in `TerminalModes.mouse_tracking`. The no-button encoding follows xterm's
+`button.c` (`EditorButton` emits `FirstBitN(mouse_button)`, which is -1 with no button held;
+`BtnCode` adds 3 for it and 32 for a motion event). Encoded by `ButtonReport::HoverMotion` in
+`freminal/src/gui/mouse.rs`.
 """
 
 [[reference]]
 source = "xterm-ctlseqs"
 anchor = "h4-Functions-using-CSI-_-ordered-by-the-final-character-lparen-s-rparen:CSI-?-Pm-h:Ps-=-1-0-0-3.1F7B"
+
+[[reference]]
+source = "xterm-source"
+section = "button.c, EditorButton and BtnCode"
