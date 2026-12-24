@@ -5089,6 +5089,27 @@ impl freminal_windowing::App for FreminalGui {
             event.modifiers,
             origin,
         );
+        // A release ends the drag at once, but the frame is what reports it.
+        // Until then a quick re-press leaves the slot `Reported`, which would
+        // let a motion in the gap pass the drag gate ahead of the new press's
+        // report. Only the shown tab's panes can hold `Reported`: every other
+        // pane's records are forgotten each frame.
+        if event.action == freminal_windowing::PointerButtonAction::Released {
+            let button = super::window::egui_button_from_windowing(event.button);
+            let walked = win
+                .tabs
+                .active_tab_mut()
+                .pane_tree
+                .try_for_each_pane_mut(|pane| {
+                    pane.view_state
+                        .reported_presses
+                        .note_release_pending(button);
+                    std::ops::ControlFlow::<()>::Continue(())
+                });
+            if let Err(err) = walked {
+                debug!("the active tab has no pane tree to note a release in: {err}");
+            }
+        }
     }
 
     /// Reset window-owned held-button
@@ -9264,7 +9285,10 @@ mod mouse_leave_tests {
         let _hover_before_the_drag = f.sent();
         f.move_to(IN_A_AGAIN);
         let (to_a, to_b) = f.sent();
-        assert!(!to_a.is_empty(), "the press pane's program sees the drag");
+        assert!(
+            !to_a.is_empty(),
+            "the program that saw the press sees the drag"
+        );
         assert_eq!(to_b, Vec::<Vec<u8>>::new());
     }
 
@@ -9499,6 +9523,31 @@ mod press_origin_tests {
                     crate::gui::terminal::reported_presses::PressReport::Reported,
                 );
         }
+
+        /// The frame that handles a release and a re-press has run: it took
+        /// the release owed for the first press, then reported the second.
+        fn frame_reports_release_and_press(&mut self) -> bool {
+            let win = self
+                .gui
+                .windows
+                .get_mut(&self.window_id)
+                .expect("window exists");
+            let pane_id = win.tabs.active_tab().active_pane;
+            let slots = &mut win
+                .tabs
+                .active_tab_mut()
+                .pane_tree
+                .find_mut(pane_id)
+                .expect("the pane exists")
+                .view_state
+                .reported_presses;
+            let owed = slots.take_release(egui::PointerButton::Primary);
+            slots.note_press(
+                egui::PointerButton::Primary,
+                crate::gui::terminal::reported_presses::PressReport::Reported,
+            );
+            owed == crate::gui::terminal::reported_presses::PressReport::Reported
+        }
     }
 
     /// The mouse reports among `sent`, as bytes. Anything else sent is a
@@ -9542,6 +9591,39 @@ mod press_origin_tests {
         assert!(
             reports.last().is_some_and(|r| is_primary_drag_report(r)),
             "the primary-held drag is reported as an SGR drag report: {reports:?}"
+        );
+    }
+
+    #[test]
+    fn a_motion_between_a_release_and_a_re_press_is_not_a_drag_ahead_of_the_press() {
+        let mut f = fixture();
+        f.move_to(TERMINAL_POS);
+        f.button(PointerButtonAction::Pressed);
+        f.frame_reports_press();
+        let _hover_and_first_press = f.reports();
+
+        // Out of frame: release, re-press, and a motion, all before the next
+        // frame reports either.
+        f.button(PointerButtonAction::Released);
+        f.button(PointerButtonAction::Pressed);
+        f.move_to(OTHER_TERMINAL_POS);
+        let sent = f.reports();
+        assert!(sent.is_empty(), "no drag ahead of press 2: {sent:?}");
+
+        // The frame reports the release, then press 2; the next motion is the
+        // drag.
+        assert!(
+            f.frame_reports_release_and_press(),
+            "the release stays owed to the program"
+        );
+        // The motion above was dropped, so the baseline is still where the
+        // program last saw the pointer: moving away from it is the drag.
+        f.move_to(OTHER_TERMINAL_POS);
+        let sent = f.reports();
+        let reports = mouse_reports(&sent);
+        assert!(
+            reports.last().is_some_and(|r| is_primary_drag_report(r)),
+            "the drag is reported once press 2 is: {reports:?}"
         );
     }
 

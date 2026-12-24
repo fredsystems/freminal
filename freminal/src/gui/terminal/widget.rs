@@ -3493,6 +3493,10 @@ fn terminal_rect_origin(
 pub struct PaneShowOutcome {
     /// A primary press landed inside this pane's terminal rect, so an inactive
     /// pane is focused by it.
+    ///
+    /// The same signal as `WriteInputResult::left_mouse_button_pressed`, kept
+    /// a named `bool` for the reason given there: it is an independent
+    /// simultaneous signal, not a state of a larger concept.
     pub left_clicked: bool,
     /// Whether a middle press the terminal kept asks for the PRIMARY selection
     /// to be pasted into this pane.
@@ -3726,7 +3730,7 @@ impl FreminalTerminalWidget {
     ///   text, dropped files) goes through its `gate_input`, so a held pane
     ///   (child ended) is marked to close instead of being sent anything.
     ///
-    /// Returns a [`PaneShowOutcome`]. Its `reset_refused` is
+    /// Returns a `PaneShowOutcome`. Its `reset_refused` is
     /// `ResetRefusal::PaneHeld` iff a Reset Terminal key was pressed in this
     /// pane after its program had exited (nothing was sent). `middle_click_paste` is
     /// `MiddleClickPasteRequest::Requested` iff a middle press inside this

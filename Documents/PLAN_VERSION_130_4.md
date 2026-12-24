@@ -167,7 +167,7 @@ Why each lane is ordered as it is:
 | 250 | Fuzz: Placement Dropped at Unscroll       | v0.13.4   | S     | Stub        | 142; Lane A after 246              |
 | 251 | Fuzz: Text-Sizing Block Past the Bottom   | v0.13.4   | S     | Stub        | 104; Lane A after 250              |
 | 249 | Cell Edits Erase Torn Block's Scrollback  | v0.13.4   | S     | Stub        | 246; Lane A after 251              |
-| 243 | Mouse Reporting Edge Cases                | v0.13.4   | S     | In progress | 97, 170; R243.1, R243.2 ruled      |
+| 243 | Mouse Reporting Edge Cases                | v0.13.4   | S     | Complete    | 97, 170; R243.1, R243.2 ruled      |
 
 ---
 
@@ -14513,6 +14513,20 @@ Entries 243.C3–243.C12 come from the branch reviews (spec and adversarial, 202
   (2026-12-24): all four, plus `FreminalTerminalWidget::show` returns a named
   `PaneShowOutcome` instead of a five-element tuple. The chrome-press test is in `input.rs`; the
   out-of-frame half is the existing `press_origin_tests` chrome tests.
+- **243.C13 — Confirmation-review findings on the fixes (2026-12-24).** (R1) A release and
+  re-press of one button before the next frame left the slot `Reported`, so a motion in that
+  gap still sent a drag ahead of the second press: a `ReleasePending` state, set by the
+  out-of-frame release and still owed to the frame, closes it. (R3) The press report now sets
+  the motion baseline to the press position, so no zero-movement drag is reported. (R2) The
+  hook's doc says a motion dropped before the frame settles the press is not replayed (the
+  release carries the final position). (R4–R6) The held-pane toast step requests a frame only
+  when it pushed a toast, explains why a failed borrow cannot stack toasts, and toasts only a
+  `Held` pane (a `CloseRequested` pane is about to close; its reset is still refused). (R7, R8)
+  A doc line on `PaneShowOutcome::left_clicked` pointing at the existing ruling that keeps it a
+  named bool, and a stale assert message. Also `cargo xtask check-docs` failed on a public doc
+  linking the private `PaneShowOutcome`. Scheduled: fixed in this task. **Done** (2026-12-24):
+  `PressReport::ReleasePending` with `note_release_pending` from `on_pointer_button`; the
+  intra-doc link became plain code. Tests for each item.
 
 ---
 

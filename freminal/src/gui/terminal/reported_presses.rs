@@ -20,6 +20,12 @@ use egui::PointerButton;
 pub(in crate::gui) enum PressReport {
     /// The press was encoded and sent; its release is owed.
     Reported,
+    /// The press was reported and the button has since been released out of
+    /// frame; the frame still owes the child that release. The gesture is
+    /// over, so a drag is no longer reported for it, which keeps a motion
+    /// between a release and a quick re-press of the same button from being
+    /// sent ahead of the new press's report.
+    ReleasePending,
     /// The press was not reported, or none was seen; its release is not owed.
     #[default]
     NotReported,
@@ -70,14 +76,28 @@ impl ReportedPresses {
         self == Self::default()
     }
 
-    /// Whether the release of `button` is owed to the child. Clears the record:
-    /// the gesture is over either way.
+    /// Whether the release of `button` is owed to the child (a pending release
+    /// counts, and is returned as [`PressReport::Reported`]). Clears the
+    /// record: the gesture is over either way.
     #[must_use]
     pub(in crate::gui) const fn take_release(&mut self, button: PointerButton) -> PressReport {
         let slot = self.slot(button);
-        let report = *slot;
+        let report = match *slot {
+            PressReport::Reported | PressReport::ReleasePending => PressReport::Reported,
+            PressReport::NotReported => PressReport::NotReported,
+        };
         *slot = PressReport::NotReported;
         report
+    }
+
+    /// Note that `button` was released out of frame: a reported press becomes
+    /// [`PressReport::ReleasePending`] (the release stays owed, the drag stops).
+    /// Any other record is left as it is.
+    pub(in crate::gui) const fn note_release_pending(&mut self, button: PointerButton) {
+        let slot = self.slot(button);
+        if matches!(*slot, PressReport::Reported) {
+            *slot = PressReport::ReleasePending;
+        }
     }
 
     /// Drop the record of `button` for a release that is not reported, so the
@@ -200,6 +220,67 @@ mod tests {
         assert!(held.is_empty());
         held.note_press(PointerButton::Extra2, PressReport::Reported);
         assert!(!held.is_empty());
+        held.clear();
+        assert!(held.is_empty());
+    }
+
+    #[test]
+    fn a_pending_release_is_still_owed_once() {
+        for button in ALL {
+            let mut held = ReportedPresses::default();
+            held.note_press(button, PressReport::Reported);
+            held.note_release_pending(button);
+            assert_eq!(held.press_of(button), PressReport::ReleasePending);
+            assert_eq!(
+                held.take_release(button),
+                PressReport::Reported,
+                "{button:?}"
+            );
+            assert_eq!(held.take_release(button), PressReport::NotReported);
+        }
+    }
+
+    #[test]
+    fn note_release_pending_only_moves_a_reported_press() {
+        let mut held = ReportedPresses::default();
+        held.note_release_pending(PointerButton::Primary);
+        assert!(held.is_empty(), "no record stays no record");
+        held.note_press(PointerButton::Middle, PressReport::Reported);
+        held.note_release_pending(PointerButton::Primary);
+        assert_eq!(
+            held.press_of(PointerButton::Middle),
+            PressReport::Reported,
+            "another button is untouched"
+        );
+    }
+
+    #[test]
+    fn a_new_press_overwrites_a_pending_release() {
+        let mut held = ReportedPresses::default();
+        held.note_press(PointerButton::Primary, PressReport::Reported);
+        held.note_release_pending(PointerButton::Primary);
+        held.note_press(PointerButton::Primary, PressReport::NotReported);
+        assert_eq!(
+            held.take_release(PointerButton::Primary),
+            PressReport::NotReported
+        );
+        held.note_press(PointerButton::Primary, PressReport::Reported);
+        held.note_release_pending(PointerButton::Primary);
+        held.note_press(PointerButton::Primary, PressReport::Reported);
+        assert_eq!(held.press_of(PointerButton::Primary), PressReport::Reported);
+    }
+
+    #[test]
+    fn forget_release_clear_and_is_empty_cover_a_pending_release() {
+        let mut held = ReportedPresses::default();
+        held.note_press(PointerButton::Primary, PressReport::Reported);
+        held.note_release_pending(PointerButton::Primary);
+        assert!(!held.is_empty());
+        held.forget_release(PointerButton::Primary);
+        assert!(held.is_empty());
+
+        held.note_press(PointerButton::Primary, PressReport::Reported);
+        held.note_release_pending(PointerButton::Primary);
         held.clear();
         assert!(held.is_empty());
     }

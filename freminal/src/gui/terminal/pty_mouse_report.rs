@@ -109,11 +109,16 @@ pub(in crate::gui) fn pointer_position_in_pane(
 /// took, one reported to another pane) never has its drag reported, and a
 /// motion that arrives before that frame sends nothing rather than a drag
 /// ahead of its own press. Nothing is sent in those cases and the position
-/// baseline is left alone, so the first motion after the frame settles the
-/// press is judged against the baseline from before the gesture and reports
-/// the drag at its new cell. That includes `?1003`: while a button is held
-/// whose press this pane did not report, not even a hover is sent; hover
-/// resumes with the release.
+/// baseline is left alone; the frame that reports a press sets the baseline to
+/// the press position, so the first motion after it is judged against where
+/// the program last saw the pointer. A motion dropped before the frame
+/// settles the press is not replayed: if the pointer then stops, that drag
+/// position is never reported (the release still carries the final position).
+/// A button released out of frame leaves its slot
+/// [`PressReport::ReleasePending`], which is not `Reported`, so a quick
+/// re-press cannot drag ahead of its own report either. That includes
+/// `?1003`: while a button is held whose press this pane did not report, not
+/// even a hover is sent; hover resumes with the release.
 ///
 /// `held_press` is the WINDOW-owned physical button state
 /// (`PerWindowState::held_pointer_button`) — see that field's doc for why

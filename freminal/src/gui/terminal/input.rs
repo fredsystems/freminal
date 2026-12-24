@@ -2306,6 +2306,13 @@ pub(super) fn write_input_to_terminal(params: WriteInputParams<'_, '_>) -> Write
                             PressReport::NotReported
                         },
                     );
+                    if response.is_some() {
+                        // The program has now seen the pointer at the press
+                        // position, so the first drag motion is judged against
+                        // it and a motion that has not left the press cell
+                        // reports nothing.
+                        view_state.immediate_mouse_report.position = Some(mouse_pos);
+                    }
                 }
 
                 if let Some(report) = response {
@@ -13069,6 +13076,60 @@ mod reported_press_input_tests {
         let mut vs = ViewState::new();
         let _ = active(&snap, &mut vs, vec![press(PointerButton::Primary)]);
         assert!(drag_is_reported(&snap, &mut vs));
+    }
+
+    #[test]
+    fn a_reported_press_is_the_baseline_for_the_first_drag_motion() {
+        use crate::gui::published_frame_state::PanePointerReportInputs;
+        use crate::gui::terminal::pty_mouse_report::maybe_send_immediate_motion_report;
+        use crate::gui::terminal::shift_override::{HeldPress, PressOrigin};
+
+        let snap = sgr();
+        let mut vs = ViewState::new();
+        let _ = active(&snap, &mut vs, vec![press(PointerButton::Primary)]);
+        assert!(vs.immediate_mouse_report.position.is_some());
+
+        // A motion that has not left the press cell is not a drag the program
+        // has not already seen: it is judged against the press position.
+        let (input_tx, input_rx) = crossbeam_channel::unbounded();
+        let inputs = PanePointerReportInputs {
+            terminal_rect: Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(800.0, 400.0)),
+            cell_size: egui::vec2(8.0, 16.0),
+            pixels_per_point: 1.0,
+            modal_or_drag: false,
+            context_menu: false,
+            search_overlay: false,
+            command_history: false,
+            scrollbar_drag: false,
+            scrollbar_hit_rect: None,
+        };
+        maybe_send_immediate_motion_report(
+            &mut vs,
+            &snap,
+            &input_tx,
+            Some(inputs),
+            Some(HeldPress::at_press(
+                PointerButton::Primary,
+                Modifiers::NONE,
+                PressOrigin::Terminal,
+            )),
+            freminal_windowing::PointerMotionEvent {
+                pos: CELL,
+                modifiers: Modifiers::NONE,
+            },
+        );
+        assert!(
+            input_rx.try_iter().next().is_none(),
+            "no zero-movement drag report"
+        );
+    }
+
+    #[test]
+    fn an_unreported_press_leaves_the_report_baseline_alone() {
+        let mut vs = ViewState::new();
+        let off = snapshot(MouseTrack::NoTracking, MouseEncoding::Sgr);
+        let _ = active(&off, &mut vs, vec![press(PointerButton::Primary)]);
+        assert_eq!(vs.immediate_mouse_report.position, None);
     }
 
     #[test]
