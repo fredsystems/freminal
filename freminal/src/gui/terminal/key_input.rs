@@ -59,7 +59,9 @@ use freminal_common::buffer_states::modes::decarm::Decarm;
 use freminal_common::config::MacosOptionAsAlt;
 use freminal_common::keybindings::{BindingKey, BindingMap, BindingModifiers, KeyAction, KeyCombo};
 use freminal_common::send_or_log;
-use freminal_terminal_emulator::input::{EncodeModes, KeyEvent, KeyEventType, KeyModifiers};
+use freminal_terminal_emulator::input::{
+    EncodeModes, FunctionalKey, KeyEvent, KeyEventType, KeyId, KeyModifiers,
+};
 use freminal_terminal_emulator::io::InputEvent;
 use freminal_terminal_emulator::recording::{EventPayload, RecordingContext};
 use freminal_terminal_emulator::snapshot::TerminalSnapshot;
@@ -364,6 +366,39 @@ pub(super) const fn encode_modes_for_pane(snap: &TerminalSnapshot, life: PaneLif
     }
 }
 
+/// Whether `key` is a modifier key (Shift, Control, Alt and the like) or a lock
+/// key (Caps Lock, Scroll Lock, Num Lock).
+///
+/// Lock keys count with the modifiers because they change state rather than
+/// type: pressing one produces no text for the program, as kitty also treats
+/// them.
+const fn is_modifier_or_lock_key(key: &KeyId) -> bool {
+    matches!(
+        key,
+        KeyId::Functional(
+            FunctionalKey::Modifier(_)
+                | FunctionalKey::CapsLock
+                | FunctionalKey::ScrollLock
+                | FunctionalKey::NumLock
+        )
+    )
+}
+
+/// The input event that carries `bytes`, the encoding of `key_event`.
+///
+/// A press or repeat of a key that is not a modifier is typing. A release, and
+/// anything a modifier or lock key does on its own, is only a report to the program
+/// (the kitty keyboard protocol asks for them), so it must not count as
+/// typing: releasing Shift after scrolling back with Shift+PageUp would
+/// otherwise return the view to the live bottom.
+fn key_input_event(key_event: &KeyEvent, bytes: Vec<u8>) -> InputEvent {
+    if is_modifier_or_lock_key(&key_event.key) || key_event.event == KeyEventType::Release {
+        InputEvent::KeyReport(bytes)
+    } else {
+        InputEvent::Key(bytes)
+    }
+}
+
 impl KeySender<'_> {
     /// Encode `key_event` under the pane's modes and send the bytes.
     ///
@@ -416,7 +451,7 @@ impl KeySender<'_> {
         }
         send_or_log!(
             self.input_tx,
-            InputEvent::Key(bytes),
+            key_input_event(key_event, bytes),
             "Failed to send key input to PTY consumer"
         );
         KeyOutcome::Sent
@@ -458,7 +493,7 @@ impl BroadcastTarget {
         }
         send_or_log!(
             self.input_tx,
-            InputEvent::Key(bytes),
+            key_input_event(key_event, bytes),
             "Failed to broadcast key input to a pane"
         );
     }
@@ -653,7 +688,6 @@ mod tests {
     use freminal_common::buffer_states::modes::{
         application_escape_key::ApplicationEscapeKey, decckm::Decckm, s8c1t::S8c1t,
     };
-    use freminal_terminal_emulator::input::{FunctionalKey, KeyId, KeyModifiers};
     use freminal_terminal_emulator::recording;
     use freminal_windowing::{
         ClipboardEvent, EmittedEvents, EventIndex, KeyRecord, KeyRepeat, ModifierSide,
@@ -803,7 +837,7 @@ mod tests {
             let sent = rx
                 .try_iter()
                 .filter_map(|event| match event {
-                    InputEvent::Key(bytes) => Some(bytes),
+                    InputEvent::Key(bytes) | InputEvent::KeyReport(bytes) => Some(bytes),
                     _ => None,
                 })
                 .collect();
@@ -2007,7 +2041,7 @@ mod tests {
         let _ = input.handle_unemitted(0);
         let received: Vec<_> = other_rx.try_iter().collect();
         assert_eq!(received.len(), 1, "one keystroke, one broadcast");
-        assert!(matches!(&received[0], InputEvent::Key(bytes) if bytes == b"\x1b[57445;17u"));
+        assert!(matches!(&received[0], InputEvent::KeyReport(bytes) if bytes == b"\x1b[57445;17u"));
     }
 
     #[test]
@@ -2082,7 +2116,7 @@ mod tests {
         let bytes_of = |rx: &crossbeam_channel::Receiver<InputEvent>| {
             rx.try_iter()
                 .filter_map(|event| match event {
-                    InputEvent::Key(bytes) => Some(bytes),
+                    InputEvent::Key(bytes) | InputEvent::KeyReport(bytes) => Some(bytes),
                     _ => None,
                 })
                 .flatten()
@@ -2219,6 +2253,140 @@ mod tests {
         };
         let _ = sender.send(&up(KeyEventType::Press), None);
         assert!(matches!(live_rx.try_recv(), Ok(InputEvent::Key(bytes)) if bytes == b"\x1b[A"));
+    }
+
+    fn letter_a(event: KeyEventType) -> KeyEvent {
+        KeyEvent {
+            key: KeyId::Text(freminal_terminal_emulator::input::TextKey {
+                unshifted: 'a',
+                shifted: None,
+                base_layout: None,
+            }),
+            mods: KeyModifiers::NONE,
+            event,
+            text: Some("a".into()),
+        }
+    }
+
+    fn shift_alone(event: KeyEventType) -> KeyEvent {
+        use freminal_terminal_emulator::input::{KeySide, ModifierKey};
+        KeyEvent {
+            key: KeyId::Functional(FunctionalKey::Modifier(ModifierKey::Shift(KeySide::Left))),
+            mods: KeyModifiers::NONE,
+            event,
+            text: None,
+        }
+    }
+
+    /// The events `event` sends to the active pane and to one broadcast
+    /// target, both in kitty `flags`.
+    fn events_sent(flags: u32, event: &KeyEvent) -> (Vec<InputEvent>, Vec<InputEvent>) {
+        let (tx, rx) = crossbeam_channel::unbounded();
+        let (target, target_rx) = BroadcastTarget::with_snapshot(snapshot_with_flags(flags));
+        let targets = [target];
+        let mut modes = ansi_modes();
+        modes.kitty_keyboard_flags = flags;
+        let mut sender = KeySender {
+            modes,
+            input_tx: &tx,
+            broadcast_targets: &targets,
+            recording_ctx: None,
+            repeat_characters: Decarm::RepeatKey,
+            pane_life: &mut PaneLife::Running,
+        };
+        let _ = sender.send(event, None);
+        (rx.try_iter().collect(), target_rx.try_iter().collect())
+    }
+
+    #[test]
+    fn only_a_press_or_repeat_of_a_typing_key_is_sent_as_typing() {
+        for flags in [0, 2, 8, 11] {
+            for kind in [KeyEventType::Press, KeyEventType::Repeat] {
+                let (own, broadcast) = events_sent(flags, &letter_a(kind));
+                assert!(
+                    matches!(own.as_slice(), [InputEvent::Key(_)]),
+                    "flags {flags} {kind:?} own: {own:?}"
+                );
+                assert!(
+                    matches!(broadcast.as_slice(), [InputEvent::Key(_)]),
+                    "flags {flags} {kind:?} broadcast: {broadcast:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_release_is_sent_as_a_key_report() {
+        for flags in [2, 11] {
+            let (own, broadcast) = events_sent(flags, &letter_a(KeyEventType::Release));
+            assert!(
+                matches!(own.as_slice(), [InputEvent::KeyReport(b)] if !b.is_empty()),
+                "flags {flags} own: {own:?}"
+            );
+            assert!(
+                matches!(broadcast.as_slice(), [InputEvent::KeyReport(b)] if !b.is_empty()),
+                "flags {flags} broadcast: {broadcast:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_modifier_key_alone_is_sent_as_a_key_report() {
+        for kind in [
+            KeyEventType::Press,
+            KeyEventType::Repeat,
+            KeyEventType::Release,
+        ] {
+            let (own, broadcast) = events_sent(10, &shift_alone(kind));
+            assert!(
+                matches!(own.as_slice(), [InputEvent::KeyReport(b)] if !b.is_empty()),
+                "{kind:?} own: {own:?}"
+            );
+            assert!(
+                matches!(broadcast.as_slice(), [InputEvent::KeyReport(b)] if !b.is_empty()),
+                "{kind:?} broadcast: {broadcast:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_lock_key_alone_is_sent_as_a_key_report() {
+        for lock in [
+            FunctionalKey::CapsLock,
+            FunctionalKey::ScrollLock,
+            FunctionalKey::NumLock,
+        ] {
+            for kind in [
+                KeyEventType::Press,
+                KeyEventType::Repeat,
+                KeyEventType::Release,
+            ] {
+                let event = KeyEvent {
+                    key: KeyId::Functional(lock),
+                    mods: KeyModifiers::NONE,
+                    event: kind,
+                    text: None,
+                };
+                let (own, broadcast) = events_sent(10, &event);
+                assert!(
+                    matches!(own.as_slice(), [InputEvent::KeyReport(b)] if !b.is_empty()),
+                    "{lock:?} {kind:?} own: {own:?}"
+                );
+                assert!(
+                    matches!(broadcast.as_slice(), [InputEvent::KeyReport(b)] if !b.is_empty()),
+                    "{lock:?} {kind:?} broadcast: {broadcast:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn legacy_mode_sends_a_press_as_typing_and_a_release_nothing() {
+        let (own, broadcast) = events_sent(0, &letter_a(KeyEventType::Press));
+        assert!(matches!(own.as_slice(), [InputEvent::Key(b)] if b == b"a"));
+        assert!(matches!(broadcast.as_slice(), [InputEvent::Key(b)] if b == b"a"));
+        let (own, broadcast) = events_sent(0, &letter_a(KeyEventType::Release));
+        assert!(own.is_empty() && broadcast.is_empty());
     }
 
     /// Held-pane tests: a pane whose child has ended has nobody to read a key,

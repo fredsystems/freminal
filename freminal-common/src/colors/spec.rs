@@ -8,6 +8,7 @@
 //! such as `DarkSlateGray`, and the CSS Color 4 `oklch()` / `lab()` functions)
 //! as used by OSC colour-setting sequences.
 
+use super::transparent::TransparentOpacity;
 use super::wide_gamut;
 use super::x11_names::lookup_x11_name;
 use conv2::{ConvUtil, RoundToNearest};
@@ -71,10 +72,14 @@ pub enum ColorSpecError {
 /// prefixes and hex digits are matched case-insensitively.
 ///
 /// Supported formats:
-/// - `rgb:R/G/B` where R, G, B are 1–4 hex digits each (`XParseColor` format)
-/// - `rgbi:R/G/B` where R, G, B are floating-point intensities, clamped to
-///   `0.0..=1.0`
-/// - `#RGB` (3 digits, each nibble doubled)
+/// - `rgb:R/G/B` where R, G, B are 1–4 hex digits each (`XParseColor` format);
+///   each channel is scaled to 8 bits with rounding (`f` and `ff` are both
+///   full intensity, `0ff` is `0x10`)
+/// - `rgbi:R/G/B` where R, G, B are floating-point intensities (optional sign,
+///   digits with an optional decimal point, optional exponent; `inf` and `nan`
+///   are rejected), clamped to `0.0..=1.0`
+/// - `#RGB` (3 digits; fewer than 16 bits per channel are the most
+///   significant bits, so `#3a7` is `30/a0/70`)
 /// - `#RRGGBB`, `#RRRGGGBBB`, `#RRRRGGGGBBBB` (6, 9 or 12 digits; the top
 ///   byte of each channel is kept)
 /// - `oklch(L C H)` and `lab(L a b)` (CSS Color 4): three components
@@ -115,6 +120,56 @@ pub fn parse_color_spec(spec: &str) -> Result<(u8, u8, u8), ColorSpecError> {
     }
     // Not a prefix form: the only remaining valid spec is a colour name.
     lookup_x11_name(spec).ok_or(ColorSpecError::UnknownName)
+}
+
+/// Parse a colour spec that may carry kitty's `@alpha` suffix (`red@0.5`).
+///
+/// The text before the first `@` is parsed with [`parse_color_spec`]; the
+/// suffix is discarded, because freminal draws these colours opaque. A spec
+/// with nothing before the `@` is an error.
+///
+/// # Errors
+///
+/// Returns a [`ColorSpecError`] when the part before the `@` is not a
+/// recognised colour spec.
+pub fn parse_color_spec_ignoring_alpha(spec: &str) -> Result<(u8, u8, u8), ColorSpecError> {
+    let colour = spec.split_once('@').map_or(spec, |(colour, _alpha)| colour);
+    parse_color_spec(colour)
+}
+
+/// Parse a colour spec with kitty's optional `@alpha` suffix (`red@0.5`).
+///
+/// The text before the first `@` is parsed with [`parse_color_spec`]; an empty
+/// colour part is an error. The text after it is the opacity:
+///
+/// - no `@`, or an alpha that is not a number in the colour-spec float
+///   grammar (empty, `x`, `inf`, `nan`, `0.5@1`): the opacity follows the
+///   window ([`TransparentOpacity::Window`]). Spaces around the alpha are
+///   ignored, as kitty ignores them (`red@ 0.5 ` is `red@0.5`), but not tabs;
+/// - a number: clamped to `-1.0..=1.0`; a negative value follows the window,
+///   anything else is a fixed opacity. `1e999` overflows to infinity and
+///   clamps to fully opaque; `-1e999` follows the window.
+///
+/// # Errors
+///
+/// Returns a [`ColorSpecError`] when the part before the `@` is not a
+/// recognised colour spec.
+pub fn parse_color_spec_with_alpha(
+    spec: &str,
+) -> Result<((u8, u8, u8), TransparentOpacity), ColorSpecError> {
+    let Some((colour, alpha)) = spec.split_once('@') else {
+        return Ok((parse_color_spec(spec)?, TransparentOpacity::Window));
+    };
+    let rgb = parse_color_spec(colour)?;
+    let alpha = alpha.trim_matches(' ');
+    let opacity = if is_float_grammar(alpha) {
+        alpha
+            .parse::<f64>()
+            .map_or(TransparentOpacity::Window, TransparentOpacity::from_clamped)
+    } else {
+        TransparentOpacity::Window
+    };
+    Ok((rgb, opacity))
 }
 
 /// Strip `prefix` from the start of `s`, comparing ASCII case-insensitively.
@@ -162,8 +217,37 @@ fn parse_rgbi(rest: &str) -> Result<(u8, u8, u8), ColorSpecError> {
     ))
 }
 
+/// Whether `s` is a floating-point number in the grammar the colour
+/// specification allows: an optional sign, digits with an optional decimal
+/// point (at least one digit), and an optional exponent.
+///
+/// Rust's `f64` parser also accepts `inf`, `infinity` and `nan`, which are not
+/// intensities, so the text is checked against the grammar first.
+fn is_float_grammar(s: &str) -> bool {
+    let unsigned = s.strip_prefix(['+', '-']).unwrap_or(s);
+    let (mantissa, exponent) = unsigned.find(['e', 'E']).map_or((unsigned, None), |at| {
+        (
+            unsigned.get(..at).unwrap_or_default(),
+            unsigned.get(at + 1..),
+        )
+    });
+    let (whole, fraction) = mantissa.split_once('.').unwrap_or((mantissa, ""));
+    let digits_only = |part: &str| part.bytes().all(|b| b.is_ascii_digit());
+    // A second '.' lands in `fraction` and fails `digits_only`.
+    let mantissa_ok =
+        digits_only(whole) && digits_only(fraction) && !(whole.is_empty() && fraction.is_empty());
+    let exponent_ok = exponent.is_none_or(|exp| {
+        let digits = exp.strip_prefix(['+', '-']).unwrap_or(exp);
+        !digits.is_empty() && digits_only(digits)
+    });
+    mantissa_ok && exponent_ok
+}
+
 /// Parse one `rgbi:` intensity, clamp to `0.0..=1.0`, and scale to 8 bits.
 fn intensity_channel(s: &str) -> Result<u8, ColorSpecError> {
+    if !is_float_grammar(s) {
+        return Err(ColorSpecError::InvalidIntensity);
+    }
     let value: f64 = s.parse().map_err(|_| ColorSpecError::InvalidIntensity)?;
     if value.is_nan() {
         return Err(ColorSpecError::InvalidIntensity);
@@ -191,8 +275,9 @@ fn parse_hash(hex: &str) -> Result<(u8, u8, u8), ColorSpecError> {
                     .get(i..=i)
                     .and_then(|d| u8::from_str_radix(d, 16).ok())
                     .ok_or(ColorSpecError::InvalidHexDigit)?;
-                // Expand: 0xA -> 0xAA
-                Ok((v << 4) | v)
+                // Fewer than 16 bits per channel are the most significant
+                // bits: 0xA -> 0xA0.
+                Ok(v << 4)
             };
             Ok((nibble(0)?, nibble(1)?, nibble(2)?))
         }
@@ -213,11 +298,11 @@ fn parse_hash(hex: &str) -> Result<(u8, u8, u8), ColorSpecError> {
 
 /// Scale a 1–4 hex-digit channel value to 8-bit.
 ///
-/// Follows the `XParseColor` convention:
-/// - 1 digit:  0xH   → (H << 4) | H  (e.g. `a` → 0xaa)
-/// - 2 digits: 0xHH  → HH as-is
-/// - 3 digits: 0xHHH → top 8 bits (shift right 4)
-/// - 4 digits: 0xHHHH → top 8 bits (shift right 8)
+/// An `rgb:` channel of `n` digits is a fraction of its own maximum
+/// (`16^n - 1`), so it is scaled to `0..=255` with rounding:
+/// `round(v * 255 / max)`, in integer arithmetic as `(v * 255 + max / 2) / max`.
+/// A 2-digit channel is its own 8-bit value. For example `f` → 0xff,
+/// `0ff` → 0x10, `8000` → 0x80.
 ///
 /// Returns `None` for any non-hex byte (a leading `+` or `-` included, which
 /// `from_str_radix` alone would accept or misreport), for an empty string and
@@ -226,26 +311,176 @@ fn scale_hex_channel(s: &str) -> Option<u8> {
     if !s.bytes().all(|b| b.is_ascii_hexdigit()) {
         return None;
     }
-    let v = u16::from_str_radix(s, 16).ok()?;
-    let scaled = match s.len() {
-        1 => (v << 4) | v,
-        2 => v,
-        3 => v >> 4,
-        4 => v >> 8,
+    let max: u32 = match s.len() {
+        1 => 0xf,
+        2 => 0xff,
+        3 => 0xfff,
+        4 => 0xffff,
         _ => return None,
     };
+    let v = u32::from_str_radix(s, 16).ok()?;
+    let scaled = (v * 255 + max / 2) / max;
     u8::try_from(scaled).ok()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::colors::UnitOpacity;
+
+    fn fixed(value: f32) -> TransparentOpacity {
+        TransparentOpacity::Fixed(UnitOpacity::new(value).expect("opacity in 0.0..=1.0"))
+    }
     use proptest::prelude::*;
+
+    const RED: (u8, u8, u8) = (255, 0, 0);
+
+    #[test]
+    fn with_alpha_no_suffix_follows_the_window() {
+        assert_eq!(
+            parse_color_spec_with_alpha("red"),
+            Ok((RED, TransparentOpacity::Window))
+        );
+    }
+
+    #[test]
+    fn with_alpha_numeric_suffix_is_a_fixed_opacity() {
+        assert_eq!(
+            parse_color_spec_with_alpha("red@0.5"),
+            Ok((RED, fixed(0.5)))
+        );
+        assert_eq!(
+            parse_color_spec_with_alpha("#00ff00@0.3"),
+            Ok(((0, 255, 0), fixed(0.3)))
+        );
+        assert_eq!(parse_color_spec_with_alpha("red@.5"), Ok((RED, fixed(0.5))));
+        assert_eq!(
+            parse_color_spec_with_alpha("red@1e-1"),
+            Ok((RED, fixed(0.1)))
+        );
+    }
+
+    #[test]
+    fn with_alpha_negative_follows_the_window() {
+        assert_eq!(
+            parse_color_spec_with_alpha("rgb:12/34/56@-1"),
+            Ok(((0x12, 0x34, 0x56), TransparentOpacity::Window))
+        );
+        assert_eq!(
+            parse_color_spec_with_alpha("red@-0.5"),
+            Ok((RED, TransparentOpacity::Window))
+        );
+        assert_eq!(
+            parse_color_spec_with_alpha("red@-1e999"),
+            Ok((RED, TransparentOpacity::Window))
+        );
+    }
+
+    #[test]
+    fn with_alpha_large_values_clamp_to_opaque() {
+        assert_eq!(parse_color_spec_with_alpha("red@2"), Ok((RED, fixed(1.0))));
+        assert_eq!(
+            parse_color_spec_with_alpha("red@1e999"),
+            Ok((RED, fixed(1.0)))
+        );
+    }
+
+    #[test]
+    fn with_alpha_non_numeric_suffix_follows_the_window() {
+        for spec in [
+            "red@",
+            "red@x",
+            "red@\t0.5",
+            "red@inf",
+            "red@nan",
+            "red@0.5@1",
+        ] {
+            assert_eq!(
+                parse_color_spec_with_alpha(spec),
+                Ok((RED, TransparentOpacity::Window)),
+                "{spec}"
+            );
+        }
+    }
+
+    #[test]
+    fn with_alpha_ignores_spaces_around_the_number_but_not_inside_it() {
+        for spec in ["red@ 0.5", "red@0.5 ", "red@   0.5  "] {
+            assert_eq!(
+                parse_color_spec_with_alpha(spec),
+                Ok((RED, fixed(0.5))),
+                "{spec:?}"
+            );
+        }
+        for spec in ["red@0. 5", "red@ ", "red@ x "] {
+            assert_eq!(
+                parse_color_spec_with_alpha(spec),
+                Ok((RED, TransparentOpacity::Window)),
+                "{spec:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn with_alpha_bad_colour_part_is_an_error() {
+        assert_eq!(
+            parse_color_spec_with_alpha("@0.5"),
+            Err(ColorSpecError::Empty)
+        );
+        assert_eq!(
+            parse_color_spec_with_alpha("nonsense@0.5"),
+            Err(ColorSpecError::UnknownName)
+        );
+    }
+
+    #[test]
+    fn alpha_suffix_is_discarded() {
+        assert_eq!(parse_color_spec_ignoring_alpha("red@0.5"), Ok((255, 0, 0)));
+        assert_eq!(
+            parse_color_spec_ignoring_alpha("#ff0000@0.3"),
+            Ok((255, 0, 0))
+        );
+        assert_eq!(
+            parse_color_spec_ignoring_alpha("rgb:ff/80/00@1"),
+            Ok((0xff, 0x80, 0x00))
+        );
+    }
+
+    #[test]
+    fn alpha_suffix_alone_is_an_error() {
+        assert_eq!(
+            parse_color_spec_ignoring_alpha("@0.5"),
+            Err(ColorSpecError::Empty)
+        );
+        assert_eq!(
+            parse_color_spec_ignoring_alpha("@"),
+            Err(ColorSpecError::Empty)
+        );
+    }
+
+    #[test]
+    fn no_alpha_suffix_behaves_like_parse_color_spec() {
+        for spec in ["red", "#ff8000", "rgb:f/8/0", "notacolor", "", "  ", "#12"] {
+            assert_eq!(
+                parse_color_spec_ignoring_alpha(spec),
+                parse_color_spec(spec),
+                "{spec:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn only_the_first_at_splits_the_spec() {
+        assert_eq!(
+            parse_color_spec_ignoring_alpha("red@0.5@x"),
+            Ok((255, 0, 0))
+        );
+    }
 
     #[test]
     fn parse_color_spec_valid_formats_still_parse() {
         assert_eq!(parse_color_spec("#ff8000"), Ok((0xff, 0x80, 0x00)));
-        assert_eq!(parse_color_spec("#abc"), Ok((0xaa, 0xbb, 0xcc)));
+        assert_eq!(parse_color_spec("#abc"), Ok((0xa0, 0xb0, 0xc0)));
         assert_eq!(parse_color_spec("rgb:ff/80/00"), Ok((0xff, 0x80, 0x00)));
         assert_eq!(parse_color_spec("rgb:f/8/0"), Ok((0xff, 0x88, 0x00)));
         assert_eq!(
@@ -261,8 +496,39 @@ mod tests {
     }
 
     #[test]
-    fn parse_color_spec_hash_three_digits_nibble_doubled() {
-        assert_eq!(parse_color_spec("#3a7"), Ok((0x33, 0xaa, 0x77)));
+    fn parse_color_spec_rgb_one_three_and_four_digit_channels_are_scaled_with_rounding() {
+        // 1 digit: v * 17.
+        assert_eq!(parse_color_spec("rgb:f/8/0"), Ok((0xff, 0x88, 0x00)));
+        // 3 digits: round(v * 255 / 4095).
+        assert_eq!(parse_color_spec("rgb:0ff/0/0"), Ok((0x10, 0, 0)));
+        assert_eq!(parse_color_spec("rgb:000/fff/800"), Ok((0, 0xff, 0x80)));
+        // 4 digits: round(v * 255 / 65535).
+        assert_eq!(parse_color_spec("rgb:0000/ffff/8000"), Ok((0, 0xff, 0x80)));
+        assert_eq!(parse_color_spec("rgb:00ff/0080/0001"), Ok((1, 0, 0)));
+    }
+
+    #[test]
+    fn scale_hex_channel_rounds_to_the_nearest_eight_bit_value() {
+        // 3 digits: 8 -> 0.49 rounds down, 9 -> 0.56 rounds up.
+        assert_eq!(scale_hex_channel("008"), Some(0));
+        assert_eq!(scale_hex_channel("009"), Some(1));
+        // 4 digits: 0x80 is exactly half a step.
+        assert_eq!(scale_hex_channel("0080"), Some(0));
+        assert_eq!(scale_hex_channel("0081"), Some(1));
+        // Every width maps its maximum to 255 and zero to zero.
+        for max in ["f", "ff", "fff", "ffff"] {
+            assert_eq!(scale_hex_channel(max), Some(0xff), "{max}");
+        }
+        for zero in ["0", "00", "000", "0000"] {
+            assert_eq!(scale_hex_channel(zero), Some(0), "{zero}");
+        }
+    }
+
+    #[test]
+    fn parse_color_spec_hash_three_digits_are_the_most_significant_bits() {
+        assert_eq!(parse_color_spec("#3a7"), Ok((0x30, 0xa0, 0x70)));
+        assert_eq!(parse_color_spec("#fff"), Ok((0xf0, 0xf0, 0xf0)));
+        assert_eq!(parse_color_spec("#000"), Ok((0, 0, 0)));
     }
 
     #[test]
@@ -306,7 +572,7 @@ mod tests {
     #[test]
     fn parse_color_spec_hex_digits_are_case_insensitive() {
         assert_eq!(parse_color_spec("#FF8000"), Ok((0xff, 0x80, 0x00)));
-        assert_eq!(parse_color_spec("#aBc"), Ok((0xaa, 0xbb, 0xcc)));
+        assert_eq!(parse_color_spec("#aBc"), Ok((0xa0, 0xb0, 0xc0)));
         assert_eq!(parse_color_spec("rgb:FF/Ab/cD"), Ok((0xff, 0xab, 0xcd)));
     }
 
@@ -401,8 +667,45 @@ mod tests {
     #[test]
     fn parse_color_spec_rgbi_clamps() {
         assert_eq!(parse_color_spec("rgbi:2/-1/0"), Ok((0xff, 0, 0)));
-        assert_eq!(parse_color_spec("rgbi:inf/0/0"), Ok((0xff, 0, 0)));
-        assert_eq!(parse_color_spec("rgbi:-inf/0/0"), Ok((0, 0, 0)));
+        // An exponent too large for f64 is still a number in the grammar.
+        assert_eq!(parse_color_spec("rgbi:1e999/-1e999/0"), Ok((0xff, 0, 0)));
+    }
+
+    #[test]
+    fn parse_color_spec_rgbi_accepts_the_float_grammar() {
+        for (text, value) in [
+            ("1", 0xff),
+            ("+1", 0xff),
+            ("0.", 0),
+            (".5", 0x80),
+            ("1.", 0xff),
+            ("+.5", 0x80),
+            ("5E-1", 0x80),
+            ("0.5e0", 0x80),
+            ("0.5e+0", 0x80),
+            ("-0", 0),
+        ] {
+            assert_eq!(
+                parse_color_spec(&format!("rgbi:{text}/0/0")),
+                Ok((value, 0, 0)),
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn parse_color_spec_rgbi_rejects_what_is_not_the_float_grammar() {
+        for text in [
+            "inf", "-inf", "+inf", "Inf", "infinity", "nan", "NaN", "-nan", "0x1p-1", "0x.8", "",
+            ".", "+", "-", "e1", ".e1", "1e", "1e+", "1e-", "1.2.3", "1,5", "1 ", " 1", "--1",
+            "+-1", "1e1.5", "1_0",
+        ] {
+            assert_eq!(
+                parse_color_spec(&format!("rgbi:{text}/0/0")),
+                Err(ColorSpecError::InvalidIntensity),
+                "{text:?}"
+            );
+        }
     }
 
     #[test]

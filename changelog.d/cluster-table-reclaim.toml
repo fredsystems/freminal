@@ -5,9 +5,11 @@ details = """
 Long grapheme clusters (more than 14 bytes of UTF-8) and the text of text-sizing blocks (OSC 66)
 are stored once per pane. That room used to be freed only when the pane closed, so a program that
 kept drawing new text, such as a clock redrawn with an explicit width, filled it after a few hours.
-New long clusters then showed as U+FFFD and new blocks were not drawn. Text that no row on screen
+New long clusters then showed as U+FFFD and new blocks were not drawn at all. Text that no row on screen
 or in scrollback holds any more is now freed when room runs low, and after a refusal.
 
-A pane can still turn text away if more distinct long text than its room allows is held on screen
-and in scrollback at once. What happens then is unchanged.
+A pane can still run short of room if more distinct long text than it allows is held on screen
+and in scrollback at once. A long grapheme cluster then shows as U+FFFD. A text-sizing block now
+keeps its size and position and shows U+FFFD as its text, instead of not being drawn at all. Text
+already drawn as U+FFFD stays that way when room is freed later; a program has to draw it again.
 """

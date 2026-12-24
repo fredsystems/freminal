@@ -1,0 +1,19 @@
+kind = "added"
+area = "rendering"
+summary = "Programs can draw chosen background colors at their own opacity with kitty's transparent background color keys."
+details = """
+OSC 21 accepts `transparent_background_color1` to `transparent_background_color7`. Setting one to
+`color@alpha` makes every cell whose background is exactly that color use that opacity (from `-1`
+to `1`); a negative, missing or non-numeric alpha follows `background_opacity`. A query answers
+`rgb:rr/gg/bb@x.xxxx`, or nothing when the slot is empty, and a bare key resets the slot to the
+configured color. Unlike kitty, `key=` with an empty value clears the slot, which also hides a
+configured color.
+
+The colors take effect only while `background_opacity` is below `1`. A color listed twice multiplies
+its opacities, reverse-video cells stay opaque and faint cells are at half the listed opacity. When
+the listed color is the default background, the whole pane background uses the listed opacity alone
+(kitty multiplies it by the window opacity). While a background image, or an image placed below the
+text, is shown in the pane, listed cells are blended over whatever is beneath them instead of
+showing exactly their opacity. The color stack saves and restores the slots, a full reset clears them and a soft reset
+keeps them.
+"""

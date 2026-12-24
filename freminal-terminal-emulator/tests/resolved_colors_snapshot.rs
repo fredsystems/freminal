@@ -10,7 +10,7 @@
 use std::sync::Arc;
 
 use freminal_common::{
-    colors::TerminalColor,
+    colors::{CellRelativeColor, ColorSetting, CursorColors, TerminalColor},
     pty_write::PtyWrite,
     themes::{CATPPUCCIN_MOCHA, DRACULA},
 };
@@ -120,7 +120,10 @@ fn ris_clears_palette_and_dynamic_overrides() {
     let set = emu.build_snapshot();
     assert_eq!(set.resolved_colors.palette[1], (255, 0, 0));
     assert_eq!(set.resolved_colors.foreground, (0x12, 0x34, 0x56));
-    assert_eq!(set.cursor_color_override, Some((0xaa, 0xbb, 0xcc)));
+    assert_eq!(
+        set.cursor_colors.cursor,
+        ColorSetting::Fixed((0xaa, 0xbb, 0xcc))
+    );
 
     emu.handle_incoming_data(RIS);
     let reset = emu.build_snapshot();
@@ -129,7 +132,7 @@ fn ris_clears_palette_and_dynamic_overrides() {
         reset.resolved_colors.foreground,
         CATPPUCCIN_MOCHA.foreground
     );
-    assert_eq!(reset.cursor_color_override, None);
+    assert_eq!(reset.cursor_colors.cursor, ColorSetting::Default);
 }
 
 #[test]
@@ -152,26 +155,32 @@ fn ris_clears_the_selection_overrides() {
     emu.handle_incoming_data(b"\x1b]17;rgb:11/22/33\x1b\\");
     emu.handle_incoming_data(b"\x1b]19;rgb:44/55/66\x1b\\");
     let set = emu.build_snapshot();
-    assert_eq!(set.resolved_colors.selection_background, (0x11, 0x22, 0x33));
-    assert_eq!(set.resolved_colors.selection_foreground, (0x44, 0x55, 0x66));
+    assert_eq!(
+        set.resolved_colors.selection_background,
+        CellRelativeColor::Fixed((0x11, 0x22, 0x33))
+    );
+    assert_eq!(
+        set.resolved_colors.selection_foreground,
+        CellRelativeColor::Fixed((0x44, 0x55, 0x66))
+    );
     assert_ne!(
         set.resolved_colors.selection_background,
-        CATPPUCCIN_MOCHA.selection_bg
+        CellRelativeColor::Fixed(CATPPUCCIN_MOCHA.selection_bg)
     );
     assert_ne!(
         set.resolved_colors.selection_foreground,
-        CATPPUCCIN_MOCHA.selection_fg
+        CellRelativeColor::Fixed(CATPPUCCIN_MOCHA.selection_fg)
     );
 
     emu.handle_incoming_data(RIS);
     let reset = emu.build_snapshot();
     assert_eq!(
         reset.resolved_colors.selection_background,
-        CATPPUCCIN_MOCHA.selection_bg
+        CellRelativeColor::Fixed(CATPPUCCIN_MOCHA.selection_bg)
     );
     assert_eq!(
         reset.resolved_colors.selection_foreground,
-        CATPPUCCIN_MOCHA.selection_fg
+        CellRelativeColor::Fixed(CATPPUCCIN_MOCHA.selection_fg)
     );
 }
 
@@ -185,11 +194,11 @@ fn decstr_keeps_the_selection_overrides() {
     let after = emu.build_snapshot();
     assert_eq!(
         after.resolved_colors.selection_background,
-        (0x11, 0x22, 0x33)
+        CellRelativeColor::Fixed((0x11, 0x22, 0x33))
     );
     assert_eq!(
         after.resolved_colors.selection_foreground,
-        (0x44, 0x55, 0x66)
+        CellRelativeColor::Fixed((0x44, 0x55, 0x66))
     );
 }
 
@@ -200,7 +209,7 @@ fn three_value_osc10_chain_sets_foreground_background_and_cursor() {
     let snap = emu.build_snapshot();
     assert_eq!(snap.resolved_colors.foreground, (1, 2, 3));
     assert_eq!(snap.resolved_colors.background, (4, 5, 6));
-    assert_eq!(snap.cursor_color_override, Some((7, 8, 9)));
+    assert_eq!(snap.cursor_colors.cursor, ColorSetting::Fixed((7, 8, 9)));
 }
 
 #[test]
@@ -211,14 +220,14 @@ fn four_value_osc10_chain_ignores_the_value_that_lands_on_code_13() {
     // The fourth value targets OSC 13 (pointer foreground), which is ignored.
     assert_eq!(snap.resolved_colors.foreground, (1, 2, 3));
     assert_eq!(snap.resolved_colors.background, (4, 5, 6));
-    assert_eq!(snap.cursor_color_override, Some((7, 8, 9)));
+    assert_eq!(snap.cursor_colors.cursor, ColorSetting::Fixed((7, 8, 9)));
     assert_eq!(
         snap.resolved_colors.selection_background,
-        CATPPUCCIN_MOCHA.selection_bg
+        CellRelativeColor::Fixed(CATPPUCCIN_MOCHA.selection_bg)
     );
     assert_eq!(
         snap.resolved_colors.selection_foreground,
-        CATPPUCCIN_MOCHA.selection_fg
+        CellRelativeColor::Fixed(CATPPUCCIN_MOCHA.selection_fg)
     );
 }
 
@@ -226,12 +235,60 @@ fn four_value_osc10_chain_ignores_the_value_that_lands_on_code_13() {
 fn osc12_changes_cursor_override_but_not_the_resolved_arc() {
     let (mut emu, _rx) = make_emulator();
     let before = emu.build_snapshot();
-    assert_eq!(before.cursor_color_override, None);
+    assert_eq!(before.cursor_colors, CursorColors::default());
+    assert_eq!(before.visual_bell, ColorSetting::Default);
 
     emu.handle_incoming_data(b"\x1b]12;rgb:aa/bb/cc\x1b\\");
     let after = emu.build_snapshot();
-    assert_eq!(after.cursor_color_override, Some((0xaa, 0xbb, 0xcc)));
+    assert_eq!(
+        after.cursor_colors.cursor,
+        ColorSetting::Fixed((0xaa, 0xbb, 0xcc))
+    );
     assert!(Arc::ptr_eq(&before.resolved_colors, &after.resolved_colors));
+
+    emu.handle_incoming_data(b"\x1b]112\x1b\\");
+    let reset = emu.build_snapshot();
+    assert_eq!(reset.cursor_colors, CursorColors::default());
+}
+
+#[test]
+fn osc21_cursor_text_and_visual_bell_reach_the_snapshot_without_touching_the_arc() {
+    let (mut emu, _rx) = make_emulator();
+    let before = emu.build_snapshot();
+
+    emu.handle_incoming_data(b"\x1b]21;cursor=;cursor_text=red;visual_bell=#00ff00\x1b\\");
+    let set = emu.build_snapshot();
+    assert_eq!(set.cursor_colors.cursor, ColorSetting::Dynamic);
+    assert_eq!(set.cursor_colors.text, ColorSetting::Fixed((255, 0, 0)));
+    assert_eq!(set.visual_bell, ColorSetting::Fixed((0, 255, 0)));
+    assert!(Arc::ptr_eq(&before.resolved_colors, &set.resolved_colors));
+
+    emu.handle_incoming_data(b"\x1b]21;cursor=#010203\x1b\\");
+    let fixed = emu.build_snapshot();
+    assert_eq!(fixed.cursor_colors.cursor, ColorSetting::Fixed((1, 2, 3)));
+
+    emu.handle_incoming_data(b"\x1b]21;cursor;cursor_text;visual_bell\x1b\\");
+    let reset = emu.build_snapshot();
+    assert_eq!(reset.cursor_colors, CursorColors::default());
+    assert_eq!(reset.visual_bell, ColorSetting::Default);
+}
+
+#[test]
+fn colour_stack_pop_restores_cursor_text_and_visual_bell() {
+    let (mut emu, _rx) = make_emulator();
+    emu.handle_incoming_data(b"\x1b]21;cursor=#010203;cursor_text=red;visual_bell=blue\x1b\\");
+    emu.handle_incoming_data(b"\x1b[#P");
+    emu.handle_incoming_data(b"\x1b]21;cursor=#040506;cursor_text;visual_bell=\x1b\\");
+    let changed = emu.build_snapshot();
+    assert_eq!(changed.cursor_colors.cursor, ColorSetting::Fixed((4, 5, 6)));
+    assert_eq!(changed.cursor_colors.text, ColorSetting::Default);
+    assert_eq!(changed.visual_bell, ColorSetting::Dynamic);
+
+    emu.handle_incoming_data(b"\x1b[#Q");
+    let popped = emu.build_snapshot();
+    assert_eq!(popped.cursor_colors.cursor, ColorSetting::Fixed((1, 2, 3)));
+    assert_eq!(popped.cursor_colors.text, ColorSetting::Fixed((255, 0, 0)));
+    assert_eq!(popped.visual_bell, ColorSetting::Fixed((0, 0, 255)));
 }
 
 // --- Palette-index cells keep the index; the renderer resolves it -----------

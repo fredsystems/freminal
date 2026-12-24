@@ -2696,17 +2696,43 @@ fn build_reclaim_buffer(rows: ReclaimRows) -> Buffer {
             let text = format!("{i:06}\u{0301}\u{0302}\u{0303}\u{0304}\u{0305}\u{0306}");
             line.push(TChar::from_cluster(&text, buf.clusters_mut()));
         }
-        line.push(TChar::NewLine);
+        // A `TChar::NewLine` passed to `insert_text` is only a stored cell; the
+        // row advances through the line-feed and carriage-return controls.
         buf.insert_text(&line);
+        buf.handle_cr();
+        buf.handle_lf();
     }
     buf.set_format(FormatTag::default());
     // Compact everything, then compress about half of it.
     let _ = buf.compact_idle_scrollback(usize::MAX);
-    let _ = buf.compress_idle_scrollback(if rows == ReclaimRows::WithClusters {
+    let compressed = buf.compress_idle_scrollback(if rows == ReclaimRows::WithClusters {
         RECLAIM_SCROLLBACK / 2
     } else {
         usize::MAX
     });
+
+    let scrollback = buf.heap_bytes().scrollback_lines;
+    assert!(
+        (RECLAIM_SCROLLBACK..=RECLAIM_SCROLLBACK + RECLAIM_HEIGHT).contains(&scrollback),
+        "setup: about {RECLAIM_SCROLLBACK} scrollback rows, got {scrollback}"
+    );
+    match rows {
+        ReclaimRows::Plain => assert!(
+            compressed >= RECLAIM_SCROLLBACK,
+            "setup: a plain buffer is compressed throughout, got {compressed} rows"
+        ),
+        ReclaimRows::WithClusters => {
+            assert_eq!(
+                compressed,
+                RECLAIM_SCROLLBACK / 2,
+                "setup: half the cluster scrollback is compressed"
+            );
+            assert!(
+                scrollback - compressed >= RECLAIM_SCROLLBACK / 2,
+                "setup: the other half stays compact"
+            );
+        }
+    }
     buf
 }
 

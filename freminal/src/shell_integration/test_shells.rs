@@ -44,6 +44,15 @@ impl TestShell {
     }
 }
 
+/// The bash option that turns line editing off for the tests' interactive
+/// shells.  The tests feed a shell its input through a pipe and none checks
+/// readline; where bash is built with readline (most distributions), readline
+/// echoes each piped line after the prompt and redraws it, so the typed text
+/// would land in the merged output next to the real output.  The integration's
+/// markers come from PS0, `PROMPT_COMMAND` and the DEBUG trap, which bash runs
+/// with or without line editing.
+pub(super) const BASH_NO_LINE_EDITING: &str = "--noediting";
+
 pub(super) fn quote(arg: &str) -> String {
     format!("'{}'", arg.replace('\'', "'\\''"))
 }
@@ -150,6 +159,58 @@ impl HostStartup<'_> {
             TestShell::Fish => format!("source {path}"),
         }
     }
+}
+
+/// Bash code that undoes what a host's system bashrc may leave behind in an
+/// interactive non-login bash (prompt hooks, `PS0`, DEBUG, ERR and RETURN traps,
+/// shell options, aliases), for an rcfile to run before the integration is
+/// sourced.  `shopt -u extdebug` also turns `functrace` off; a readonly variable
+/// cannot be reset, and a failing reset shows in the shell's merged stderr.
+pub(super) const BASH_STATE_RESET: &str = "\
+unset PROMPT_COMMAND PS0
+trap - DEBUG ERR RETURN
+set +o nounset +o errexit +o functrace +o errtrace +o posix
+shopt -u extdebug
+unalias -a
+";
+
+/// The payload of every OSC 133 sequence in `output`, in order
+/// (`A;aid=...`, `D;3;aid=...`).
+pub(super) fn osc133_payloads(output: &str) -> Vec<String> {
+    output
+        .split("\x1b]133;")
+        .skip(1)
+        .filter_map(|chunk| chunk.split('\x07').next().map(str::to_owned))
+        .collect()
+}
+
+/// Drops a repeated `A`, `B` pair.  Bash 3.2 redraws the prompt once when it
+/// reads typed lines, repeating the pair; a repeated `A` is the redraw freminal
+/// already treats as a no-op.
+pub(super) fn collapse_redraws(payloads: Vec<String>) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for payload in payloads {
+        out.push(payload);
+        if let [.., a1, b1, a2, b2] = out.as_slice()
+            && a1.starts_with("A;")
+            && b1.starts_with("B;")
+            && a1 == a2
+            && b1 == b2
+        {
+            out.truncate(out.len() - 2);
+        }
+    }
+    out
+}
+
+/// The pid the shell reported with `PID:<n>`.
+pub(super) fn reported_pid(output: &str) -> String {
+    output
+        .lines()
+        .find_map(|l| l.strip_prefix("PID:"))
+        .unwrap_or_else(|| panic!("no PID line in {output:?}"))
+        .trim()
+        .to_owned()
 }
 
 /// What a nix-darwin `/etc/bashrc` (through `set-environment`) does to a

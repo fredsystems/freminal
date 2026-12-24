@@ -11,7 +11,7 @@
 
 use crossbeam_channel::Receiver;
 use freminal_buffer::buffer::Buffer;
-use freminal_common::buffer_states::fonts::FontWeight;
+use freminal_common::buffer_states::fonts::{FontWeight, UnderlineStyle};
 use freminal_common::colors::TerminalColor;
 use freminal_common::pty_write::PtyWrite;
 use freminal_terminal_emulator::state::internal::TerminalState;
@@ -128,6 +128,25 @@ fn a_deccara_whose_attributes_are_all_rejected_changes_no_tag() {
         .collect();
     assert_eq!(tags_after, tags_before);
     assert_eq!(shapes(&state), before);
+}
+
+#[test]
+fn an_unknown_colour_type_in_deccara_keeps_the_attributes_around_it() {
+    let (mut state, _rx) = filled_state();
+    // `38;9` is dropped; bold and underline both still apply.
+    state.handle_incoming_data(b"\x1b[2*x\x1b[1;1;2;2;1;38;9;4$r");
+
+    for (row, col) in [(0, 0), (0, 1), (1, 0), (1, 1)] {
+        let tag = buffer(&state).rows()[row].resolve_cell(col).tag().clone();
+        assert_eq!(tag.font_weight, FontWeight::Bold, "({row},{col}) bold");
+        assert_eq!(
+            tag.font_decorations.underline_style(),
+            UnderlineStyle::Single,
+            "({row},{col}) underline"
+        );
+    }
+    let outside = buffer(&state).rows()[0].resolve_cell(2).tag().clone();
+    assert_eq!(outside.font_weight, FontWeight::Normal);
 }
 
 #[test]

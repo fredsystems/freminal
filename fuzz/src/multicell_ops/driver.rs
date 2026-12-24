@@ -294,7 +294,10 @@ impl Session {
     /// holds, and scrolls the screen down for what is left, which rewrites
     /// screen rows in place while the restore's translation is pending. Rows
     /// are then not expected to hold their content at the translation's
-    /// number. Any other unscroll is a plain scroll down, which is checked.
+    /// number. The oracle skip stays because the tail is plain SD: it rotates
+    /// rows without recording a remap, so the content under a row number
+    /// changes with no translation the oracle could follow.
+    /// Any other unscroll is a plain scroll down, which is checked.
     fn unscroll_rotates_after_restore(&self, n: usize, scrollback_rows: usize) -> bool {
         let (top, bottom) = self.buffer.scroll_region();
         let (left, right) = self.buffer.left_right_margins();
@@ -520,8 +523,7 @@ impl Session {
             return;
         }
         if !sizing.width.is_natural() {
-            let Some(text) = TChar::from_multicell_text(&decoded, self.buffer.clusters_mut())
-            else {
+            let Some(text) = TChar::from_block_text(&decoded, self.buffer.clusters_mut()) else {
                 return;
             };
             let block = MulticellBlock {

@@ -18,6 +18,9 @@ use crate::buffer_states::{mode::SetMode, modes::ReportMode};
 /// This is the scheme the user sees: the configured `[theme] mode` when it is
 /// `dark` or `light`, and the operating system's preference when it is `auto`.
 /// It is what `CSI ? 996 n` answers and what the `?2031` notification reports.
+///
+/// The same type also names the scheme the operating system asks for, which is
+/// the preference that `[theme] mode = "auto"` follows.
 #[derive(Debug, Default, Eq, PartialEq, Clone, Copy)]
 pub enum ColorScheme {
     /// A dark background with light text. Matches the default `[theme] mode`.

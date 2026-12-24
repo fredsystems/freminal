@@ -103,8 +103,19 @@ def emit_apc_silent(control: str, payload: bytes = b"") -> None:
     sys.stdout.buffer.flush()
 
 
-def read_response(timeout: float = 3.0) -> bytes:
+# How long a step that waits for the user's consent prompt listens for its
+# reply: freminal refuses a request that nobody answers after 30 seconds, so
+# this covers that window and the refusal that follows it.
+CONSENT_WAIT_SECONDS = 35.0
+
+
+def read_response(timeout: float = 3.0, stop_at_reply: bool = False) -> bytes:
     """Read whatever bytes are available on stdin within `timeout` seconds.
+
+    With `stop_at_reply`, returns as soon as a whole reply (ending in the
+    string terminator) has arrived instead of listening for the full
+    `timeout`; a step that waits for the user uses it so a quick answer does
+    not cost the whole wait.
 
     Puts the tty into raw mode so escape sequences freminal writes back
     (the `i=<id>[,I=<n>][,p=<p>] ; OK-or-ERROR` responses) arrive unmangled.
@@ -132,6 +143,8 @@ def read_response(timeout: float = 3.0) -> bytes:
             if not chunk:
                 break
             collected.extend(chunk)
+            if stop_at_reply and collected.endswith(ST.encode("ascii")):
+                break
             # Small grace period to catch the rest of a multi-byte sequence
             # that may arrive in a second read() burst.
             time.sleep(0.05)
@@ -450,10 +463,11 @@ def step_13_shared_memory() -> None:
         "object's name. Expect the orange square to appear and an OK "
         "response; freminal unlinks the shm object after a successful "
         "read, so our own unlink may report 'already gone' -- that's "
-        "expected and handled below. Needs `allow_kitty_file_transfer = "
-        "true` in the `[security]` section of freminal's config.toml: it is "
-        "off by default, and then freminal refuses every t=f/t=t/t=s "
-        "transmission with the same file-read error reply and draws nothing.",
+        "expected and handled below. With the default "
+        "`allow_kitty_file_transfer = \"ask\"` freminal shows a prompt first "
+        "and the image appears only once you allow it; with \"deny\" "
+        "freminal refuses every t=f/t=t/t=s transmission with the same "
+        "file-read error reply and draws nothing. \"allow\" skips the prompt.",
     )
     try:
         import multiprocessing.shared_memory as shm_module
@@ -472,7 +486,9 @@ def step_13_shared_memory() -> None:
         shm.buf[: len(raw)] = raw
         print(f"    created POSIX shm object {shm_name!r} ({len(raw)} bytes)")
         emit_apc(f"a=T,f=32,s=4,v=4,i=9,t=s,S={len(raw)}", shm_name.encode("ascii"))
-        print_response(read_response())
+        # Under "ask" the object has to outlive the prompt: unlinking it before
+        # the user answers would leave nothing to read.
+        print_response(read_response(CONSENT_WAIT_SECONDS, stop_at_reply=True))
     finally:
         shm.close()
         try:

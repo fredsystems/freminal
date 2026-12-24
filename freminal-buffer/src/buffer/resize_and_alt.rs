@@ -25,7 +25,7 @@ use super::command_block_log::{BlockRemap, CommandBlockLog};
 use super::cursor::SavedCursorPin;
 use super::multicell::{PlacedBlockCell, ScreenLimit, erase_unsound_blocks, placed_block_cells};
 use super::reflow_remap::{OldRowMeta, ReflowRemap};
-use super::{Buffer, ParkedScreen, RowStore, WrapState};
+use super::{Buffer, HistoryEpoch, ParkedScreen, RowStore, WrapState};
 use crate::image_store::ImageStore;
 
 /// What [`Buffer::restore_column_mode`] did.
@@ -443,6 +443,8 @@ impl Buffer {
             parked_primary: None,
             parked_alternate: None,
             next_alt_base: RowNumber::ALTERNATE_BASE,
+            // Throwaway, like the epoch counter above: nothing reads it.
+            history_epoch: HistoryEpoch::default(),
             pending_reflow_remap: None,
             saved_cursor: parked.saved_cursor,
             lnm_enabled: Lnm::LineFeed,
@@ -981,6 +983,10 @@ impl Buffer {
     ///   that can reach `at` the same way.
     /// - Placements are read without allocating, and are only remapped when
     ///   one can be affected.
+    ///
+    /// Placements here follow their first shown row through the splice. A
+    /// splice that only takes rows out or only puts rows in uses
+    /// [`Self::record_screen_splice_remap`] instead.
     pub(in crate::buffer) fn record_splice_remap(
         &mut self,
         at: RowNumber,
@@ -989,7 +995,38 @@ impl Buffer {
         old_end: RowNumber,
     ) {
         let remap = ReflowRemap::splice(at, removed, inserted, old_end);
+        self.remap_marks_and_blocks_for_splice(&remap, at);
 
+        if !self.splice_leaves_placements(at) {
+            self.remap_placements(&remap);
+        }
+
+        self.chain_pending_remap(remap);
+    }
+
+    /// Record a splice that only takes rows out (`inserted` is 0) or only puts
+    /// rows in (`removed` is 0): [`Self::record_splice_remap`] for the marks,
+    /// blocks and the remap handed to the GUI, with the placements following
+    /// the screen instead
+    /// ([`Self::remap_placements_by_screen`]). `old_window_start` is the
+    /// number of the window's first row before the splice.
+    pub(in crate::buffer) fn record_screen_splice_remap(
+        &mut self,
+        at: RowNumber,
+        removed: usize,
+        inserted: usize,
+        old_end: RowNumber,
+        old_window_start: RowNumber,
+    ) {
+        let remap = ReflowRemap::splice(at, removed, inserted, old_end);
+        self.remap_marks_and_blocks_for_splice(&remap, at);
+        self.remap_placements_by_screen(at, removed, inserted, old_end, old_window_start);
+        self.chain_pending_remap(remap);
+    }
+
+    /// Translate the prompt marks and command blocks that a splice at `at`
+    /// can reach through `remap`, leaving every one below `at` alone.
+    fn remap_marks_and_blocks_for_splice(&mut self, remap: &ReflowRemap, at: RowNumber) {
         // A mark below `at` maps to itself, so only the suffix is visited.
         // The survivors are compacted in place; they stay ascending because
         // the map is monotone.
@@ -1017,12 +1054,6 @@ impl Buffer {
             block.end_row = block.end_row.and_then(|row| remap.map_end(row));
             BlockRemap::Keep
         });
-
-        if !self.splice_leaves_placements(at) {
-            self.remap_placements(&remap);
-        }
-
-        self.chain_pending_remap(remap);
     }
 
     /// Remember `remap` for [`Self::take_reflow_remap`], after any already
@@ -1737,6 +1768,9 @@ impl Buffer {
         });
         self.parked_primary = Some(self.swap_active_screen(incoming));
         self.kind = BufferType::Alternate;
+        // The primary history is out of sight: a view scrolled into it has
+        // nothing to show.
+        self.history_epoch.advance();
 
         // No mark names an alternate row yet (they are all dropped when the
         // alternate screen is left), so `drop_alternate_marks` can skip its
@@ -1791,6 +1825,9 @@ impl Buffer {
 
         self.parked_alternate = Some(self.swap_active_screen(incoming));
         self.kind = BufferType::Primary;
+        // A view noted before the visit must not be resumed after it: the
+        // screen the user was looking at changed in between.
+        self.history_epoch.advance();
         self.drop_alternate_marks();
 
         // As in `switch_to_alternate`: the row cache was replaced wholesale.

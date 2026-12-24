@@ -436,6 +436,7 @@ mod tests {
             "base64",
             "compact_row",
             "config_toml",
+            "frec_blocks",
             "frec_parse",
             "kitty_graphics_parse",
             "layout_toml",

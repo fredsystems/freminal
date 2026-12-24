@@ -10,10 +10,19 @@ of the scroll region is the first row (the bottom margin can be anywhere),
 the region scrolls down Ps lines and the newly exposed top lines are
 restored from the newest lines of the scrollback, oldest of them first. The
 restored lines keep their wrapped-line continuation and double-width
-settings, and selections, prompt marks, command blocks and images on the
-lines that stay on screen move down with their text. Lines pushed off the
-bottom of the region are discarded. If the scrollback holds fewer lines than
-requested, the remaining new lines are blank and sit above the restored ones.
+settings, and selections, prompt marks and command blocks follow their text
+down through the restored lines. Lines pushed off the bottom of the region
+are discarded. If the scrollback holds fewer lines than requested, the
+remaining new lines are blank and sit above the restored ones; that part
+scrolls exactly like SD, which moves text without moving prompt marks and
+command blocks.
+
+Images follow kitty's scroll. When the bottom margin is above the last row,
+an image wholly inside the region moves down and is cut off where it leaves
+through the region's bottom, and is removed when nothing of it is left; an
+image that straddles the region's edge or the top of the screen stays on its
+screen rows. When the region is the whole screen, images move with their text
+and are not cut off.
 
 A missing or zero Ps means 1. The count is capped at the height of the
 region, so freminal never restores more lines than the region holds; kitty
@@ -31,7 +40,9 @@ internal_notes = '''
 `(CsiPrefix::None, CsiIntermediate::Plus)` arm. The restore path runs only
 while `region_adjoins_scrollback()` holds: primary screen, top margin on the
 first row, no partial DECLRMM margins; otherwise it calls
-`scroll_region_down_n`. The count is clamped to the region height before any
+`scroll_region_down_n`. When the scrollback runs out, the blank-line
+remainder is a plain `scroll_region_down_n` after the restore splice, so
+marks and blocks stay on their row numbers there, as in every SD. The count is clamped to the region height before any
 line is taken from the scrollback; kitty clamps to max(screen lines,
 history) and drops the surplus, which is the one deliberate difference.
 

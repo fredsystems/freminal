@@ -11,6 +11,14 @@
 //! scroll, no row pushed, no cursor motion. A refusal found only after the
 //! wrap has run leaves the cursor on a row it never wrote to.
 //!
+//! A block whose text the cluster table has no room for is not refused: it is
+//! drawn with U+FFFD as its text and its size and place unchanged, so it
+//! leaves lower-row cells on the screen and the rule counts it as drawn. Only
+//! a block discarded for its geometry, or for text that could never be a
+//! block's, draws nothing. The room fallback itself is covered by a unit test
+//! below, not by the fuzz target, which cannot hold 256 KiB of live block text
+//! on a screen this small.
+//!
 //! # What the rule covers
 //!
 //! The rule is checked only where it is sound, and says nothing elsewhere:
@@ -353,6 +361,59 @@ mod tests {
             "the block was moved past the other one before it was discarded"
         );
         assert_eq!(session.run(&[block_op()], 1), Ok(()));
+    }
+
+    #[test]
+    fn a_tall_block_the_table_has_no_room_for_is_drawn_whole_with_a_replacement_character() {
+        use freminal_common::buffer_states::{
+            cluster_table::{MAX_MULTICELL_TABLE_BYTES, MAX_MULTICELL_TEXT_BYTES},
+            text_sizing::ExplicitWidth,
+        };
+
+        let mut session = Session::new(Header {
+            columns: 12,
+            rows: 70,
+            scrollback_limit: 4,
+            snapshot_spacing: 1,
+        });
+        let wide = |scale| TextSizing {
+            scale: TextScale::clamped(scale),
+            width: ExplicitWidth::clamped(2),
+            ..TextSizing::default()
+        };
+        let text = |n: usize| {
+            let mut text = format!("{n:08}");
+            text.push_str(&"y".repeat(MAX_MULTICELL_TEXT_BYTES - text.len()));
+            text
+        };
+        // Live one-row blocks hold the whole budget.
+        let mut ops = Vec::new();
+        for n in 0..MAX_MULTICELL_TABLE_BYTES / MAX_MULTICELL_TEXT_BYTES {
+            ops.push(Op::CursorPosition { x: 0, y: 6 + n });
+            ops.push(Op::Block {
+                sizing: wide(1),
+                text: text(n),
+            });
+        }
+        ops.push(Op::CursorPosition { x: 0, y: 0 });
+        ops.push(Op::Block {
+            sizing: wide(2),
+            text: text(900_000),
+        });
+        // Every oracle runs after each operation, the refused-block rule among
+        // them: the block was drawn, so the rule does not hold it to "nothing
+        // changed".
+        assert_eq!(session.run(&ops, 1), Ok(()));
+
+        let buffer = session.buffer();
+        let rows = buffer.visible_rows(0);
+        for (y, row) in rows.iter().take(2).enumerate() {
+            let cells = row.cells();
+            assert_eq!(cells.len(), 4, "row {y} of a 4-column block");
+            assert!(cells.iter().all(|cell| cell.multicell().is_some()));
+        }
+        let head = rows[0].cells()[0].tchar();
+        assert_eq!(head.as_bytes_with(buffer.clusters()), "\u{FFFD}".as_bytes());
     }
 
     #[test]

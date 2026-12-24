@@ -92,12 +92,16 @@ impl NotificationRequest {
             NotificationKind::OscText => "Notification",
             NotificationKind::CommandFinished => "Command finished",
             NotificationKind::Error => "Error",
+            NotificationKind::ProgramBlocked => "Program waiting",
+            NotificationKind::ProgramDone => "Program done",
+            NotificationKind::ProgramError => "Program failed",
         })
     }
 
     /// This request as a [`PlainNotification`], on every platform: the
     /// summary (with its per-kind fallback) and the body, raw, and `Critical`
-    /// urgency for [`NotificationKind::Error`], `Normal` for everything else.
+    /// urgency for [`NotificationKind::Error`] and
+    /// [`NotificationKind::ProgramError`], `Normal` for everything else.
     ///
     /// The text is raw because what to do about markup depends on the
     /// platform: the Linux/BSD service escapes it as the daemon's capabilities
@@ -112,7 +116,10 @@ impl NotificationRequest {
         PlainNotification {
             summary: self.summary().to_owned(),
             body: self.body.clone(),
-            urgency: if matches!(self.kind, NotificationKind::Error) {
+            urgency: if matches!(
+                self.kind,
+                NotificationKind::Error | NotificationKind::ProgramError
+            ) {
                 NotificationUrgency::Critical
             } else {
                 NotificationUrgency::Normal
@@ -342,16 +349,35 @@ impl NotificationRouter {
             NotificationKind::Error => config.routing_error,
             NotificationKind::CommandFinished => config.routing_command_finished,
             NotificationKind::OscText => config.routing_osc_text,
+            NotificationKind::ProgramBlocked => config.routing_program_blocked,
+            NotificationKind::ProgramDone => config.routing_program_done,
+            NotificationKind::ProgramError => config.routing_program_error,
         }
     }
 
     /// Push the notification onto the in-app toast stack. Error-category
-    /// notifications use the error styling; everything else is informational.
+    /// notifications use the error styling, a blocked program the warning
+    /// styling; everything else is informational.
     fn push_toast(req: &NotificationRequest, toasts: &mut ToastStack) {
         let detail = (!req.body.is_empty()).then(|| req.body.clone());
         match req.kind {
-            NotificationKind::Error => toasts.error(req.summary().to_owned(), detail),
-            NotificationKind::OscText | NotificationKind::CommandFinished => {
+            NotificationKind::Error | NotificationKind::ProgramError => {
+                toasts.error(req.summary().to_owned(), detail);
+            }
+            // `ToastStack` has no warning helper by design: its `info` and
+            // `error` helpers fix the anchor, and `push_positioned` is the one
+            // way to pick a severity. `TOP_RIGHT` is the anchor those helpers
+            // use, so a blocked program's toast stacks with the other routed
+            // notifications.
+            NotificationKind::ProgramBlocked => toasts.push_positioned(
+                ToastKind::Warning,
+                req.summary().to_owned(),
+                detail,
+                super::toast::ToastPlacement::TOP_RIGHT,
+            ),
+            NotificationKind::OscText
+            | NotificationKind::CommandFinished
+            | NotificationKind::ProgramDone => {
                 toasts.info(req.summary().to_owned(), detail);
             }
         }
@@ -613,7 +639,10 @@ impl NotificationRouter {
         // kitty. A dropped notification is displayed nowhere, registered
         // nowhere and answered with nothing.
         if registry.filter_verdict(&data) == Osc99FilterVerdict::Drop {
-            tracing::debug!(id = ?data.id, "OSC 99 notification dropped by osc99_filters");
+            tracing::debug!(
+                id_len = ?data.id.as_deref().map(str::len),
+                "OSC 99 notification dropped by osc99_filters"
+            );
             return Vec::new();
         }
 
@@ -640,7 +669,11 @@ impl NotificationRouter {
         // Every displayed notification is registered, whether or not it
         // carries an `i=` id and whichever leg showed it.
         if !legs.is_empty() {
-            tracing::trace!(id = ?data.id, legs = ?legs, "registering OSC 99 notification");
+            tracing::trace!(
+                id_len = ?data.id.as_deref().map(str::len),
+                legs = ?legs,
+                "registering OSC 99 notification"
+            );
             return registry.register(origin, reply_tx, data, &legs, ctx.now);
         }
         Vec::new()
@@ -1000,6 +1033,64 @@ mod tests {
         );
     }
 
+    #[test]
+    fn routing_for_maps_each_program_status_kind() {
+        let config = NotificationsConfig {
+            routing_program_blocked: NotificationRouting::Both,
+            routing_program_done: NotificationRouting::Toast,
+            routing_program_error: NotificationRouting::System,
+            ..NotificationsConfig::default()
+        };
+        for (kind, routing) in [
+            (NotificationKind::ProgramBlocked, NotificationRouting::Both),
+            (NotificationKind::ProgramDone, NotificationRouting::Toast),
+            (NotificationKind::ProgramError, NotificationRouting::System),
+        ] {
+            assert_eq!(
+                NotificationRouter::routing_for(kind, &config),
+                routing,
+                "{kind:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn program_status_kinds_have_summaries_urgency_and_toast_styling() {
+        for (kind, summary, urgency, toast) in [
+            (
+                NotificationKind::ProgramBlocked,
+                "Program waiting",
+                NotificationUrgency::Normal,
+                ToastKind::Warning,
+            ),
+            (
+                NotificationKind::ProgramDone,
+                "Program done",
+                NotificationUrgency::Normal,
+                ToastKind::Info,
+            ),
+            (
+                NotificationKind::ProgramError,
+                "Program failed",
+                NotificationUrgency::Critical,
+                ToastKind::Error,
+            ),
+        ] {
+            let req = NotificationRequest {
+                kind,
+                source: None,
+                title: None,
+                body: "b".to_owned(),
+            };
+            assert_eq!(req.summary(), summary, "{kind:?}");
+            assert_eq!(req.plain_notification().urgency, urgency, "{kind:?}");
+
+            let mut toasts = ToastStack::default();
+            NotificationRouter::push_toast(&req, &mut toasts);
+            assert_eq!(toasts.last_kind(), Some(toast), "{kind:?}");
+        }
+    }
+
     /// Whether `routing` ever shows a desktop notification, at some focus
     /// state. An independent oracle for the plain gate: no wildcard, so a new
     /// routing variant must be classified here too.
@@ -1026,6 +1117,9 @@ mod tests {
             routing_osc_text: NotificationRouting::Toast,
             routing_command_finished: NotificationRouting::Toast,
             routing_error: NotificationRouting::Toast,
+            routing_program_blocked: NotificationRouting::Toast,
+            routing_program_done: NotificationRouting::Toast,
+            routing_program_error: NotificationRouting::Toast,
             ..NotificationsConfig::default()
         }
     }
@@ -1043,17 +1137,26 @@ mod tests {
                 NotificationKind::OscText => 0,
                 NotificationKind::CommandFinished => 1,
                 NotificationKind::Error => 2,
+                NotificationKind::ProgramBlocked => 3,
+                NotificationKind::ProgramDone => 4,
+                NotificationKind::ProgramError => 5,
             }
         }
-        const ALL_KINDS: [NotificationKind; 3] = [
+        const ALL_KINDS: [NotificationKind; 6] = [
             NotificationKind::OscText,
             NotificationKind::CommandFinished,
             NotificationKind::Error,
+            NotificationKind::ProgramBlocked,
+            NotificationKind::ProgramDone,
+            NotificationKind::ProgramError,
         ];
-        let setters: [Setter; 3] = [
+        let setters: [Setter; 6] = [
             |config, routing| config.routing_osc_text = routing,
             |config, routing| config.routing_command_finished = routing,
             |config, routing| config.routing_error = routing,
+            |config, routing| config.routing_program_blocked = routing,
+            |config, routing| config.routing_program_done = routing,
+            |config, routing| config.routing_program_error = routing,
         ];
 
         for (index, kind) in ALL_KINDS.into_iter().enumerate() {
@@ -2231,6 +2334,91 @@ mod tests {
             panic!("p=alive answers with exactly one alive reply: {alive:?}");
         };
         assert!(live_ids.is_empty(), "a filtered notification is not alive");
+    }
+
+    #[test]
+    fn route_osc99_filter_drop_logs_the_id_length_never_the_id() {
+        let config = enabled_config(0.0);
+        let mut icon_cache = Osc99IconCache::default();
+        let mut registry = Osc99Registry::default();
+        set_filter(&mut registry, &["title:^Spam"]);
+        let data = Notification99Data {
+            id: Some("secret-id-7f3a".to_owned()),
+            title: "Spam offer".to_owned(),
+            ..default_n99()
+        };
+
+        let logged = freminal_terminal_emulator::log_capture::capture(|| {
+            let _ = NotificationRouter::route_osc99(
+                osc99_request(&data),
+                &config,
+                focused_ctx(),
+                &mut icon_cache,
+                &mut registry,
+            );
+        });
+
+        let dropped: Vec<_> = logged
+            .iter()
+            .filter(|(_, text)| text.contains("dropped by osc99_filters"))
+            .collect();
+        assert!(!dropped.is_empty(), "the drop is logged: {logged:?}");
+        for (level, text) in &logged {
+            assert!(
+                !text.contains("secret-id-7f3a"),
+                "the id leaked into a {level} log line: {text}"
+            );
+        }
+        assert!(
+            dropped
+                .iter()
+                .all(|(_, text)| text.contains("id_len=Some(14)")),
+            "the id's byte length is logged: {dropped:?}"
+        );
+    }
+
+    #[test]
+    fn route_osc99_registration_logs_the_id_length_never_the_id() {
+        let config = enabled_config(0.0);
+        let mut toasts = ToastStack::default();
+        let mut icon_cache = Osc99IconCache::default();
+        let mut registry = Osc99Registry::default();
+        let data = Notification99Data {
+            id: Some("secret-id-7f3a".to_owned()),
+            ..default_n99()
+        };
+
+        let logged = freminal_terminal_emulator::log_capture::capture(|| {
+            route_osc99_into(
+                &osc99_request(&data),
+                &config,
+                focused_ctx(),
+                &mut toasts,
+                &mut icon_cache,
+                &mut registry,
+            );
+        });
+
+        let registering: Vec<_> = logged
+            .iter()
+            .filter(|(_, text)| text.contains("registering OSC 99 notification"))
+            .collect();
+        assert!(
+            !registering.is_empty(),
+            "registration is logged: {logged:?}"
+        );
+        for (level, text) in &logged {
+            assert!(
+                !text.contains("secret-id-7f3a"),
+                "the id leaked into a {level} log line: {text}"
+            );
+        }
+        assert!(
+            registering
+                .iter()
+                .all(|(_, text)| text.contains("id_len=Some(14)")),
+            "the id's byte length is logged: {registering:?}"
+        );
     }
 
     #[test]

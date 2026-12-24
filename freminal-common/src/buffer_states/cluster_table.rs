@@ -148,6 +148,16 @@ pub enum ClusterBudget {
     BlockText,
 }
 
+/// Why [`ClusterTable::try_intern_multicell`] refused a block's text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MulticellRefusal {
+    /// The text itself cannot be a block's: it is empty or longer than
+    /// [`MAX_MULTICELL_TEXT_BYTES`].
+    Text,
+    /// The text is acceptable but the table has no room for it now.
+    Room,
+}
+
 /// What a storage slot holds.
 #[derive(Debug, Clone)]
 enum SlotState {
@@ -415,17 +425,33 @@ impl ClusterTable {
     /// ever-changing text, such as a clock with an explicit width updating
     /// every second, therefore does not run the budget out: the superseded
     /// texts are freed. Only when more than the budget's worth of distinct
-    /// block text is on screen or in scrollback at once are new block texts
-    /// longer than an inline cluster dropped (an ordinary cluster falls back to
-    /// U+FFFD instead).
+    /// block text is on screen or in scrollback at once is a new block text
+    /// longer than an inline cluster refused, and the block is then drawn with
+    /// U+FFFD as its text (see `TChar::from_block_text`).
+    ///
+    /// [`ClusterTable::try_intern_multicell`] says why a text was refused.
     pub fn intern_multicell(&mut self, text: &str) -> Option<ClusterId> {
+        self.try_intern_multicell(text).ok()
+    }
+
+    /// As [`ClusterTable::intern_multicell`], saying why `text` was refused.
+    ///
+    /// # Errors
+    /// [`MulticellRefusal::Text`] when `text` is empty or longer than
+    /// [`MAX_MULTICELL_TEXT_BYTES`]: no amount of room would help.
+    /// [`MulticellRefusal::Room`] when the multicell byte budget or the entry
+    /// count has no room for it: a sweep, or text leaving the screen and the
+    /// scrollback, would make room. A room refusal is the one the pressure
+    /// counters record.
+    pub fn try_intern_multicell(&mut self, text: &str) -> Result<ClusterId, MulticellRefusal> {
         if let Some(id) = self.ids.get(text) {
-            return Some(*id);
+            return Ok(*id);
         }
         if text.is_empty() || text.len() > MAX_MULTICELL_TEXT_BYTES {
-            return None;
+            return Err(MulticellRefusal::Text);
         }
         self.admit(text, ClusterBudget::BlockText)
+            .ok_or(MulticellRefusal::Room)
     }
 
     /// Apply the budget and entry caps to a text that is not yet present and
@@ -1035,6 +1061,36 @@ mod tests {
         assert!(t.intern_multicell(&distinct(900_001, room + 1)).is_none());
         assert!(t.intern_multicell(&distinct(900_002, room)).is_some());
         assert_eq!(t.multicell_byte_len(), MAX_MULTICELL_TABLE_BYTES);
+    }
+
+    #[test]
+    fn a_multicell_refusal_says_whether_it_was_for_the_text_or_for_room() {
+        let mut t = ClusterTable::new();
+        assert_eq!(t.try_intern_multicell(""), Err(MulticellRefusal::Text));
+        assert_eq!(
+            t.try_intern_multicell(&distinct(1, MAX_MULTICELL_TEXT_BYTES + 1)),
+            Err(MulticellRefusal::Text)
+        );
+        for n in 0..MAX_MULTICELL_TABLE_BYTES / MAX_MULTICELL_TEXT_BYTES {
+            assert!(
+                t.try_intern_multicell(&distinct(n, MAX_MULTICELL_TEXT_BYTES))
+                    .is_ok()
+            );
+        }
+        assert_eq!(
+            t.try_intern_multicell("one more byte"),
+            Err(MulticellRefusal::Room)
+        );
+        // Over the cap is still the text's own fault when the table is full.
+        assert_eq!(
+            t.try_intern_multicell(&distinct(2, MAX_MULTICELL_TEXT_BYTES + 1)),
+            Err(MulticellRefusal::Text)
+        );
+        // A text already held is found whatever the room.
+        assert!(
+            t.try_intern_multicell(&distinct(0, MAX_MULTICELL_TEXT_BYTES))
+                .is_ok()
+        );
     }
 
     #[test]

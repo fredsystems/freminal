@@ -385,7 +385,7 @@ pub fn matches_to_highlights(
 /// centred (or at least visible) in the viewport.
 ///
 /// Returns `Some(new_offset)` when the scroll offset was updated (the caller
-/// should send `InputEvent::ScrollOffset` to the PTY thread), or `None` when
+/// should send `InputEvent::ScrollView` to the PTY thread), or `None` when
 /// no change was needed (no matches, or the offset did not change).
 pub fn scroll_to_match(view_state: &mut ViewState, snap: &TerminalSnapshot) -> Option<usize> {
     let span = view_state.search_state.current()?;
@@ -416,7 +416,7 @@ pub fn scroll_to_match(view_state: &mut ViewState, snap: &TerminalSnapshot) -> O
 /// send the new offset to the PTY thread.
 ///
 /// This is a convenience wrapper around [`scroll_to_match`] that eliminates
-/// the repeated `if let Some(offset) … send(ScrollOffset)` pattern at every
+/// the repeated `if let Some(offset) … send(ScrollView)` pattern at every
 /// call-site.
 pub fn scroll_to_match_and_send(
     view_state: &mut ViewState,

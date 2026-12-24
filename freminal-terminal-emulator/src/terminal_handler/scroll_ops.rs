@@ -265,7 +265,7 @@ impl TerminalHandler {
 
     /// The logical number of the row at the top of the view that is
     /// `scroll_offset` rows above the live bottom, for a view that has to be
-    /// found again after a resize.
+    /// found again after a resize or after output has moved the live bottom.
     ///
     /// The offset is clamped to what the scrollback allows. `None` on the
     /// alternate screen, which has no scrollback to be scrolled into.
@@ -282,17 +282,17 @@ impl TerminalHandler {
     }
 
     /// The scroll offset that puts the text that was at row `top` before the
-    /// resizes since `resized_from` back at the top of the view.
+    /// resizes or output since `resized_from` back at the top of the view.
     ///
     /// `top` is followed through every reflow and drop of blank rows the log
     /// recorded after `resized_from`, so it names the same text in the new
     /// row numbering. Where the text cannot be found the view goes to a
     /// nearby edge instead:
     ///
-    /// - A row the scrollback limit evicted during the resize has nothing
-    ///   left to show, and the view goes to the oldest row retained (the
-    ///   largest offset). This is the reachable case: the limit is enforced
-    ///   after the reflow.
+    /// - A row the scrollback limit evicted has nothing left to show, and the
+    ///   view goes to the oldest row retained (the largest offset). Output
+    ///   evicts rows one by one; a resize enforces the limit after the
+    ///   reflow.
     /// - A row dropped from the bottom as blank ([`MappedCell::Gone`]) goes to
     ///   the live bottom, the nearest surviving text. It cannot occur for a
     ///   scrolled view, because the drop removes only rows strictly below the
@@ -301,6 +301,13 @@ impl TerminalHandler {
     /// - A log with a gap ([`ReflowSince::Gap`]) says nothing about where the
     ///   row went, so the view goes to the live bottom. It cannot occur within
     ///   one resize, which adds at most two entries to a log that holds many.
+    ///   Output can cause one: a chunk that reflows more often than the log
+    ///   holds entries (many DECCOLM switches in one chunk, say) pushes the
+    ///   noted generation out of the log.
+    ///
+    /// A row whose history was erased or swapped away is not answered here:
+    /// the caller compares [`freminal_buffer::buffer::HistoryEpoch`]s first,
+    /// because after such a change the row's number looks like an eviction.
     ///
     /// A top row too near the bottom for a full window below it clamps to the
     /// live bottom.

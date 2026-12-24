@@ -7,6 +7,7 @@ use crate::{
     buffer_states::{
         attribute_change_extent::AttributeChangeExtent,
         charset::{CharacterSet, CharsetSlot},
+        color_stack::ColorStackIndex,
         mode::Mode,
         multi_cursor::MultiCursorCommand,
         osc::AnsiOscType,
@@ -345,6 +346,15 @@ pub enum TerminalOutput {
     /// `CSI > ... SP q` — a kitty multiple-cursors request: set or clear extra
     /// cursors, set the shared colour pair, or a query.
     MultiCursor(MultiCursorCommand),
+    /// `CSI Pm # P` (XTPUSHCOLORS) — push the dynamic and ANSI-palette colours
+    /// onto the colour stack, or store them into a slot without pushing.
+    PushColors(ColorStackIndex),
+    /// `CSI Pm # Q` (XTPOPCOLORS) — pop the colour stack, or restore from a
+    /// slot without popping.
+    PopColors(ColorStackIndex),
+    /// `CSI # R` (XTREPORTCOLORS) — report the colour stack's depth and
+    /// pointer.
+    ReportColorStack,
     /// DECCARA (`CSI Pt ; Pl ; Pb ; Pr ; Ps... $ r`): change the attributes of
     /// the cells in `area` by applying `attributes` (SGR values, in order)
     /// to each. The parser sends `[Reset]` when the sequence carries no
@@ -498,6 +508,9 @@ impl std::fmt::Display for TerminalOutput {
             }
             Self::Enq => write!(f, "Enq"),
             Self::MultiCursor(command) => write!(f, "MultiCursor({command:?})"),
+            Self::PushColors(index) => write!(f, "PushColors({index:?})"),
+            Self::PopColors(index) => write!(f, "PopColors({index:?})"),
+            Self::ReportColorStack => write!(f, "ReportColorStack"),
             Self::ChangeAttributesInRectangle { area, attributes } => {
                 write!(
                     f,

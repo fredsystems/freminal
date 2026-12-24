@@ -43,8 +43,8 @@ Recording starts with freminal and covers every window, tab and pane you open fr
 Freminal overwrites the file if it already exists and does not create missing folders. If it
 cannot create the file, it logs an error and starts without recording.
 
-Quit freminal normally to finish the file. See [`/docs/cli/`](/docs/cli/) for the other command
-line options.
+Quit freminal normally to finish the file: freminal waits a moment on exit for the recording to
+be completed. See [`/docs/cli/`](/docs/cli/) for the other command line options.
 
 ## Start and stop a recording while freminal runs
 
@@ -102,15 +102,19 @@ Tab changes, splits, focus changes, zooming, theme changes, window moves and win
 not written as events. Freminal does not play recordings back itself.
 
 If a pane produces output faster than freminal can write it, some events can be dropped rather
-than slowing the terminal down.
+than slowing the terminal down. Freminal counts them, and the decoder's summary reports how many
+(see below).
 
 ## The file at a glance
 
-A recording is one binary file in the FREC format: a header, a stream of timestamped events, and
-at the end an index with the total duration and event count. If freminal stops before it can
-write the closing index, for example when it is killed, the decoder reports the file as truncated
-and still reads the events that were written. You do not need to know the byte layout to use the
-decoder below.
+A recording is one binary file in the FREC format: a header, the timestamped events, and at the
+end an index with the total duration, the event count and the number of dropped events. The events
+are compressed, so a recording is typically several times smaller than the text it holds.
+
+If freminal stops before it can write the closing index, for example when it crashes or is killed,
+the file keeps everything recorded up to about the last two seconds, and the decoder reads it and
+reports that the file is truncated. You do not need to know the byte layout to use the decoder
+below.
 
 ## Decode a recording
 
@@ -129,7 +133,8 @@ It needs Python 3 and the `msgpack` package:
 pip install msgpack
 ```
 
-Run it with the recording's path. Write the path after an equals sign:
+It reads compressed recordings and the older, uncompressed ones. Run it with the recording's
+path. Write the path after an equals sign:
 
 ```sh
 python3 sequence_decoder.py --recording-path=session.frec
@@ -146,7 +151,7 @@ Add options to change what you see:
 
 | Option              | What it does                                                                  |
 | ------------------- | ----------------------------------------------------------------------------- |
-| `--summary`         | Print the header, duration, layout and a count of each event.                 |
+| `--summary`         | Print the header, duration, layout, a count of each event and dropped events. |
 | `--show-timing`     | Put the time since the start, in seconds, before each event.                  |
 | `--convert-escape`  | Show each escape character as `ESC` so control sequences are visible.         |
 | `--pane N`          | Show only the events for pane `N`.                                            |

@@ -23,7 +23,9 @@
 //! - `show_cursor = false` when `scroll_offset > 0`.
 //! - `scroll_changed` is `true` only on the first snapshot after the offset
 //!   changed, then `false` on the subsequent one.
-//! - New data while scrolled back auto-resets `scroll_offset` to 0.
+//! - New data while scrolled back keeps the view on the same text: the
+//!   offset grows by the rows the output added, and the fold extra-row
+//!   request is kept.
 //! - Arc pointer identity on the clean path (no extra allocation).
 //! - Cursor-only move does not bump any row's content epoch.
 //! - A content change survives snapshots the GUI never renders (`row_epochs`
@@ -302,10 +304,27 @@ fn scroll_changed_false_on_second_snapshot_at_same_offset() {
     );
 }
 
-// ─── 8. Auto-scroll on new data while scrolled back ──────────────────────────
+// ─── 8. New data while scrolled back ─────────────────────────────────────────
+
+/// The text of the first row a snapshot shows, trailing blanks trimmed.
+fn top_row_text(snap: &freminal_terminal_emulator::snapshot::TerminalSnapshot) -> String {
+    use freminal_common::buffer_states::tchar::TChar;
+
+    snap.visible_chars
+        .iter()
+        .take_while(|c| !matches!(c, TChar::NewLine))
+        .map(|c| match c {
+            TChar::Ascii(b) => char::from(*b),
+            TChar::Space => ' ',
+            _ => '?',
+        })
+        .collect::<String>()
+        .trim_end()
+        .to_string()
+}
 
 #[test]
-fn new_data_while_scrolled_back_resets_scroll_offset_to_zero() {
+fn new_data_while_scrolled_back_keeps_the_view_on_its_text() {
     let (mut emu, _rx) = make_emulator();
     fill_scrollback(&mut emu, 150);
 
@@ -322,13 +341,20 @@ fn new_data_while_scrolled_back_resets_scroll_offset_to_zero() {
         scrolled.scroll_offset, 10,
         "scroll_offset must reflect the requested value"
     );
+    let top_before = top_row_text(&scrolled);
 
-    // New PTY data arrives — auto-scroll should reset offset to 0.
-    emu.handle_incoming_data(b"new output\r\n");
+    // New PTY data arrives — the view stays on the same text, so the offset
+    // grows by the rows added and the top row is unchanged.
+    emu.handle_incoming_data(b"new output\r\nnewer output\r\nnewest output\r\n");
     let after_new_data = emu.build_snapshot();
     assert_eq!(
-        after_new_data.scroll_offset, 0,
-        "new PTY data must auto-reset scroll_offset to 0"
+        after_new_data.scroll_offset, 13,
+        "new PTY data must move the offset by the rows it added"
+    );
+    assert_eq!(top_row_text(&after_new_data), top_before);
+    assert!(
+        after_new_data.max_scroll_offset >= live.max_scroll_offset,
+        "scrollback must not shrink"
     );
 }
 
@@ -666,20 +692,19 @@ fn extra_rows_change_invalidates_cache() {
 // ─────────────────────────────────────────────────────────────────────────────
 // SMOKE TEST (permanent regression coverage).
 //
-// Bug E (amplifier): `handle_incoming_data` snaps the scroll offset to the live
-// bottom on new output (resets `requested_scroll_offset` to 0) but used to leave
-// `extra_flatten_rows` stale. A dedicated `reset_scroll_offset()` clears BOTH;
-// `handle_incoming_data` now calls it instead of only zeroing the offset. While
-// a fold is in view, a stale `extra_flatten_rows` left the flatten window extended
-// above the live bottom against a buffer that no longer had a fold there.
+// The fold extra-row request rides alongside the scroll offset and is kept
+// exactly as long as the view stays scrolled back. When the view ends at the
+// live bottom the request must go with the offset, or the flattened window
+// stays extended above the live bottom against a buffer that no longer has a
+// fold there.
 //
-//   cargo test -p freminal-terminal-emulator --test snapshot_build new_data_resets_extra_rows
+//   cargo test -p freminal-terminal-emulator --test snapshot_build new_data_
 //
 // See Documents/DESIGN_DECISIONS.md "Primary-Buffer Height Grow"
 // for the full diagnosis.
 // ─────────────────────────────────────────────────────────────────────────────
 #[test]
-fn new_data_resets_extra_rows() {
+fn new_data_keeps_extra_rows_while_scrolled_back_and_clears_them_at_the_bottom() {
     let (mut emu, _rx) = make_emulator();
     fill_scrollback(&mut emu, 150);
 
@@ -690,18 +715,21 @@ fn new_data_resets_extra_rows() {
     assert_eq!(scrolled.scroll_offset, 10);
     assert_eq!(scrolled.window_extra_rows, 5);
 
-    // New PTY output arrives → snap to the live bottom.
+    // New PTY output arrives: the view stays scrolled back, so the request
+    // stays too.
     emu.handle_incoming_data(b"new output\r\n");
     let after = emu.build_snapshot();
-    assert_eq!(after.scroll_offset, 0, "offset must snap to live bottom");
+    assert_eq!(after.scroll_offset, 11, "the view stays on its text");
+    assert_eq!(after.window_extra_rows, 5, "the fold request is kept");
 
-    // The fold-extra-row request must be cleared too, otherwise the flattened
-    // window stays extended above the live bottom against a buffer that no
-    // longer has a fold in view.
+    // Output that takes the view to the live bottom (the alternate screen)
+    // clears the request together with the offset.
+    emu.handle_incoming_data(b"\x1b[?1049h");
+    let alt = emu.build_snapshot();
+    assert_eq!(alt.scroll_offset, 0);
     assert_eq!(
-        after.window_extra_rows, 0,
-        "handle_incoming_data must clear extra_flatten_rows on new output \
-         (call reset_scroll_offset, not just zero the offset)"
+        alt.window_extra_rows, 0,
+        "the fold request must go with the offset when the view ends at the bottom"
     );
 }
 

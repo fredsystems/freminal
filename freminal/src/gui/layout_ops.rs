@@ -666,7 +666,7 @@ impl FreminalGui {
             let repaint_handle = Arc::clone(&win.repaint_handle);
             let window_post = Arc::clone(&win.window_post);
             let initial_size = self.runtime_layout_spawn_size(win);
-            let theme = self.layout_theme(win.os_color_scheme());
+            let theme = self.layout_theme(win.os_color_scheme);
             // `win` borrow ends here; we can now call &self methods.
 
             let (new_tabs_opt, cmds) = self.build_tabs_for_window(
@@ -792,16 +792,12 @@ impl FreminalGui {
         ctx: &egui::Context,
         proxy: Option<RepaintProxy>,
         inner_size: (u32, u32),
-        os_dark_mode: bool,
+        os_color_scheme: ColorScheme,
         prealloc: Option<FirstWindowPrealloc>,
     ) -> Option<Vec<(panes::PaneId, String)>> {
         let resolved_window = self.pending_layout_windows.pop_front()?;
 
-        let effective = self.layout_theme(if os_dark_mode {
-            ColorScheme::Dark
-        } else {
-            ColorScheme::Light
-        });
+        let effective = self.layout_theme(os_color_scheme);
         rendering::set_egui_options(
             ctx,
             effective.palette,
@@ -865,7 +861,7 @@ impl FreminalGui {
         let mut win = Self::new_per_window_state_with_tabs(
             tab_mgr,
             terminal_widget,
-            os_dark_mode,
+            os_color_scheme,
             window_post,
             repaint_handle,
         );
@@ -1427,7 +1423,7 @@ mod spawn_site_tests {
             &ctx,
             None,
             (800, 600),
-            true,
+            ColorScheme::Dark,
             Some(super::tests::startup_window_handles()),
         );
 
@@ -1491,7 +1487,7 @@ mod spawn_site_tests {
             &ctx,
             None,
             (800, 600),
-            true,
+            ColorScheme::Dark,
             Some(super::tests::startup_window_handles()),
         );
         assert!(startup.is_some(), "the startup window was built");
@@ -1506,7 +1502,7 @@ mod spawn_site_tests {
             &ctx,
             None,
             (800, 600),
-            true,
+            ColorScheme::Dark,
             None,
         );
         assert!(later.is_some(), "the later window was built");
@@ -1659,32 +1655,47 @@ mod spawn_site_tests {
         config
     }
 
-    /// `(mode, OS prefers dark, expected palette, expected scheme)` for the
+    /// `(mode, OS preference, expected palette, expected scheme)` for the
     /// default theme pair (Catppuccin Mocha dark, Catppuccin Latte light).
     const THEME_CASES: [(
         ThemeMode,
-        bool,
+        ColorScheme,
         &freminal_common::themes::ThemePalette,
         ColorScheme,
     ); 6] = [
-        (ThemeMode::Auto, true, &CATPPUCCIN_MOCHA, ColorScheme::Dark),
         (
             ThemeMode::Auto,
-            false,
-            &CATPPUCCIN_LATTE,
-            ColorScheme::Light,
+            ColorScheme::Dark,
+            &CATPPUCCIN_MOCHA,
+            ColorScheme::Dark,
         ),
-        (ThemeMode::Dark, true, &CATPPUCCIN_MOCHA, ColorScheme::Dark),
-        (ThemeMode::Dark, false, &CATPPUCCIN_MOCHA, ColorScheme::Dark),
         (
-            ThemeMode::Light,
-            true,
+            ThemeMode::Auto,
+            ColorScheme::Light,
             &CATPPUCCIN_LATTE,
             ColorScheme::Light,
         ),
         (
+            ThemeMode::Dark,
+            ColorScheme::Dark,
+            &CATPPUCCIN_MOCHA,
+            ColorScheme::Dark,
+        ),
+        (
+            ThemeMode::Dark,
+            ColorScheme::Light,
+            &CATPPUCCIN_MOCHA,
+            ColorScheme::Dark,
+        ),
+        (
             ThemeMode::Light,
-            false,
+            ColorScheme::Dark,
+            &CATPPUCCIN_LATTE,
+            ColorScheme::Light,
+        ),
+        (
+            ThemeMode::Light,
+            ColorScheme::Light,
             &CATPPUCCIN_LATTE,
             ColorScheme::Light,
         ),
@@ -1697,34 +1708,27 @@ mod spawn_site_tests {
     /// (the window's stored preference). Nothing is spawned.
     #[test]
     fn layout_panes_are_seeded_with_the_effective_theme() {
-        for (mode, os_dark_mode, palette, scheme) in THEME_CASES {
+        for (mode, os_scheme, palette, scheme) in THEME_CASES {
             let (mut gui, _) = gui_with_windows(&config_with_mode(mode), &[1]);
             let win = gui
                 .windows
                 .get_mut(&WindowId::for_test(1))
                 .unwrap_or_else(|| panic!("window 1 exists"));
-            win.os_dark_mode = os_dark_mode;
-            let running_window = win.os_color_scheme();
+            win.os_color_scheme = os_scheme;
+            let running_window = win.os_color_scheme;
 
             for (path, os_preference) in [
-                (
-                    "pending layout window",
-                    if os_dark_mode {
-                        ColorScheme::Dark
-                    } else {
-                        ColorScheme::Light
-                    },
-                ),
+                ("pending layout window", os_scheme),
                 ("layout loaded at runtime", running_window),
             ] {
                 let seed = gui.layout_pane_initial_state(gui.layout_theme(os_preference));
                 assert_eq!(
                     seed.theme.name, palette.name,
-                    "{path}, {mode:?}, OS dark {os_dark_mode}: palette"
+                    "{path}, {mode:?}, OS {os_scheme:?}: palette"
                 );
                 assert_eq!(
                     seed.color_scheme, scheme,
-                    "{path}, {mode:?}, OS dark {os_dark_mode}: scheme"
+                    "{path}, {mode:?}, OS {os_scheme:?}: scheme"
                 );
             }
         }
@@ -1746,7 +1750,7 @@ mod spawn_site_tests {
             .windows
             .get_mut(&WindowId::for_test(1))
             .unwrap_or_else(|| panic!("window 1 exists"));
-        win.os_dark_mode = true;
+        win.os_color_scheme = ColorScheme::Dark;
 
         win.send_effective_theme(&gui.config.theme);
 

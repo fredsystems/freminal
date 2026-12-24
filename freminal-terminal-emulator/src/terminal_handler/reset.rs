@@ -38,7 +38,8 @@ use freminal_common::buffer_states::{
 use super::{
     KittyClipboardReads, KittyClipboardWrite, KittyKeyboardStack, KittyTransfer,
     MultipartImageState, PointerShapeStack, ProgramStatusRecords, ScreenScoped, TerminalHandler,
-    Vt52SavedModes, cursor_ops::SavedDecscState, notify_99::PendingOsc99,
+    Vt52SavedModes, color_stack::ColorStack, color_state::ColorState, cursor_ops::SavedDecscState,
+    notify_99::PendingOsc99,
 };
 
 /// Which reset [`TerminalHandler::reset`] performs.
@@ -83,14 +84,20 @@ fn reset_sixel(
 /// RIS discards the transfers and accumulators the OSC and APC protocols were
 /// holding: the iTerm2 multipart transfer, the Kitty transfer and the OSC 99
 /// accumulators.
+///
+/// A kitty clipboard write being collected is dropped unanswered too: the
+/// packets that would complete it were sent to a terminal that no longer holds
+/// the state they continue. DECSTR keeps it.
 fn reset_in_flight_transfers(
     multipart_state: &mut Option<MultipartImageState>,
     kitty_transfer: &mut KittyTransfer,
     pending_osc99: &mut PendingOsc99,
+    kitty_clipboard_write: &mut KittyClipboardWrite,
 ) {
     *multipart_state = None;
     *kitty_transfer = KittyTransfer::Idle;
     pending_osc99.clear();
+    *kitty_clipboard_write = KittyClipboardWrite::Idle;
 }
 
 /// RIS re-enables column-mode switching and forgets the width saved before a
@@ -208,6 +215,28 @@ fn clear_saved_cursors(saved_decsc: &mut ScreenScoped<Option<SavedDecscState>>) 
     }
 }
 
+/// Reset the colour overrides.
+///
+/// Both kinds clear the palette overrides. RIS also clears the foreground,
+/// background, cursor and selection overrides, the transparent background
+/// colours (back to the configured ones; DECSTR keeps them), and the saved
+/// colour stack: a
+/// stack that survived would restore the colours from before the reset (xterm
+/// keeps its stack across RIS; kitty clears it). DECSTR keeps the stack, as
+/// xterm's soft reset does. The theme inside `color_state` is configuration:
+/// it survives both.
+fn reset_colors(color_state: &mut ColorState, color_stack: &mut ColorStack, kind: ResetKind) {
+    color_state.reset_palette_all();
+    match kind {
+        ResetKind::Hard => {
+            color_state.reset_dynamic_all();
+            color_state.reset_transparent_all();
+            color_stack.clear();
+        }
+        ResetKind::Soft => {}
+    }
+}
+
 /// RIS resets the buffers, forgets the cursors saved on either screen, and
 /// returns DECSACE to the stream (xterm clears it only in `ReallyReset`'s RIS
 /// branch).
@@ -228,16 +257,24 @@ fn reset_paste_events(paste_events: &mut PasteEvents, reads: &mut KittyClipboard
     reads.paste_tokens.clear();
 }
 
-/// RIS drops a kitty clipboard write being collected, unanswered, like the
-/// other in-flight transfers: the packets that would complete it were sent to
-/// a terminal that no longer holds the state they continue. DECSTR keeps it.
-/// It also removes every program-status record (Program Status Protocol,
-/// "Records and ids"); placements are emptied by `buffer.full_reset()`.
-fn reset_clipboard_write_and_records(
+/// RIS-only session state: the in-flight transfers (see
+/// [`reset_in_flight_transfers`]) and every program-status record.
+///
+/// Program Status Protocol, "Records and ids": RIS removes every record. The
+/// records' placements are emptied by `buffer.full_reset()`. DECSTR keeps both.
+fn reset_session_records(
+    multipart_state: &mut Option<MultipartImageState>,
+    kitty_transfer: &mut KittyTransfer,
+    pending_osc99: &mut PendingOsc99,
     kitty_clipboard_write: &mut KittyClipboardWrite,
     program_status: &mut ProgramStatusRecords,
 ) {
-    *kitty_clipboard_write = KittyClipboardWrite::Idle;
+    reset_in_flight_transfers(
+        multipart_state,
+        kitty_transfer,
+        pending_osc99,
+        kitty_clipboard_write,
+    );
     program_status.clear_all();
 }
 
@@ -276,6 +313,7 @@ impl TerminalHandler {
             ftcs_state,
             last_exit_code,
             color_state,
+            color_stack,
             allow_column_mode_switch,
             allow_alt_screen: _, // xterm does not reset it: survives both
             pre_deccolm_width,
@@ -286,8 +324,8 @@ impl TerminalHandler {
             pointer_shape_stack,
             progress,
             progress_updated_at,
-            multipart_state,
-            kitty_transfer,
+            multipart_state: multipart,
+            kitty_transfer: transfer,
             kitty_transfer_counter: _, // an identity source, not protocol state: survives both
             cell_pixel_width: _,       // font metrics, not terminal state: survives both
             cell_pixel_height: _,      // font metrics, not terminal state: survives both
@@ -310,14 +348,15 @@ impl TerminalHandler {
             sixel_shared_palette: shared_palette,
             s8c1t_mode,
             kitty_keyboard_stack,
-            pending_osc99,
+            pending_osc99: osc99,
             program_status,
             multi_cursor,
             consent_requests: _, // not screen state; a reset must not orphan a shown prompt: survives both
             paced_replies: _, // a transfer is not screen state; a reset must not truncate one: survives both
             file_transfers: _, // a transfer is not screen state; a reset must not abort one: survives both
-            kitty_clipboard_write,
+            kitty_clipboard_write: clip_write,
             kitty_clipboard_reads, // a read in flight and its allow-list survive both; paste passwords do not
+            image_consent: _,      // grant, denial, waiting request and refusal notice survive both
         } = self;
 
         // ── Reset by both kinds ──────────────────────────────────────────
@@ -325,8 +364,7 @@ impl TerminalHandler {
         *cursor_visual_style = configured_cursor_visual_style.clone();
         *charset = CharsetState::default();
         *current_format = FormatTag::default();
-        // The theme inside `color_state` is configuration: it survives both.
-        color_state.reset_palette_all();
+        reset_colors(color_state, color_stack, kind);
         clear_stacks(pointer_shape_stack, kitty_keyboard_stack);
         reset_progress(progress, progress_updated_at);
         *modify_other_keys_level = 0;
@@ -345,17 +383,15 @@ impl TerminalHandler {
                 *last_graphic_char = None;
                 reset_shell_state(ftcs_state, last_exit_code, running_command, presence);
                 reset_column_mode(allow_column_mode_switch, pre_deccolm_width);
-                // Foreground, background, cursor and selection overrides.
-                color_state.reset_dynamic_all();
-                reset_in_flight_transfers(multipart_state, kitty_transfer, pending_osc99);
-                reset_clipboard_write_and_records(kitty_clipboard_write, program_status);
+                reset_session_records(multipart, transfer, osc99, clip_write, program_status);
                 reset_report_toggles(application_escape_key, in_band_resize_enabled);
                 reset_sixel(sixel_mode, color_registers, shared_palette);
                 reset_parser_modes(vt52_mode, vt52_saved_charset, vt52_saved_modes, s8c1t_mode);
             }
             // Soft keeps (today's behaviour, no table row): the REP
             // character, FTCS state, the running command and the shell-integration
-            // latch (the command is still running), the colour overrides, ?40, the
+            // latch (the command is still running), the colour overrides, the
+            // saved colour stack (xterm's soft reset leaves it alone), ?40, the
             // sixel and S8C1T/DECANM state (and with it the pre-VT52
             // charset and modes, which leaving VT52 mode restores; DECSTR
             // is a CSI sequence, which VT52 mode never dispatches, so no

@@ -7,7 +7,11 @@ concepts = ["osc-parsing"]
 description = '''
 A set overrides the foreground used for selected text; `?` replies
 `OSC 19 ; rgb:RRRR/GGGG/BBBB ST` from the override, or the theme color when
-none is set.
+none is set. If OSC 21 has made the selection
+foreground dynamic, each selected glyph is drawn in that cell's own background
+color (reverse video, when the selection background is dynamic too), and `?`
+reports the theme color because this reply has no way to say "no single
+color".
 '''
 
 [[reference]]

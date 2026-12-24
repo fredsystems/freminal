@@ -29,7 +29,7 @@ use crate::{
 use super::command_block_log::CommandBlockLog;
 #[cfg(debug_assertions)]
 use crate::buffer::ParkedScreen;
-use crate::buffer::{Buffer, CommandBlocksGeneration, RowStore, WrapState};
+use crate::buffer::{Buffer, CommandBlocksGeneration, HistoryEpoch, RowStore, WrapState};
 #[cfg(debug_assertions)]
 use conv2::ValueFrom;
 
@@ -71,6 +71,7 @@ impl Buffer {
             parked_primary: None,
             parked_alternate: None,
             next_alt_base: RowNumber::ALTERNATE_BASE,
+            history_epoch: HistoryEpoch::default(),
             pending_reflow_remap: None,
             saved_cursor: None,
             lnm_enabled: Lnm::LineFeed,
@@ -152,6 +153,8 @@ impl Buffer {
             self.next_alt_base = self.next_alt_base.max(next);
         }
         self.rows = RowStore::from_rows_at(primary_next, [Row::new(self.width)]);
+        // Every row of the old history is gone, not evicted.
+        self.history_epoch.advance();
         // The row cache above was just replaced wholesale
         // with fresh, unrelated content — a stale `merge_cache` (even one
         // whose `fp` coincidentally still matches, e.g. an unchanged

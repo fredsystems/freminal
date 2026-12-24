@@ -14,6 +14,7 @@ use thiserror::Error;
 
 use crate::base_dirs::BaseDirs;
 use crate::buffer_states::modes::theme::ColorScheme;
+use crate::colors::resolve_transparent_background_colors;
 use crate::config_write::{ConfigContents, write_config_file};
 use crate::keybindings::{BindingMap, KeyAction, KeyCombo};
 use crate::term_name::{TermPlatform, validate_term_name};
@@ -316,20 +317,17 @@ impl ThemeConfig {
 
     /// Return the active theme slug based on `mode` and the OS preference.
     ///
-    /// `os_is_dark` reflects the current OS dark/light state; it is only
-    /// consulted when `mode = "auto"`.
+    /// `os_preference` is the colour scheme the operating system currently
+    /// asks for; it is only consulted when `mode = "auto"`.
     #[must_use]
-    pub fn active_slug(&self, os_is_dark: bool) -> &str {
+    pub fn active_slug(&self, os_preference: ColorScheme) -> &str {
         match self.mode {
             ThemeMode::Dark => self.effective_dark_name(),
             ThemeMode::Light => &self.light_name,
-            ThemeMode::Auto => {
-                if os_is_dark {
-                    self.effective_dark_name()
-                } else {
-                    &self.light_name
-                }
-            }
+            ThemeMode::Auto => match os_preference {
+                ColorScheme::Dark => self.effective_dark_name(),
+                ColorScheme::Light => &self.light_name,
+            },
         }
     }
 }
@@ -467,11 +465,48 @@ pub struct UiConfig {
     /// Opacity of the background image (0.0–1.0). Applied on top of the
     /// image itself; `background_opacity` then layers over that. Default: `0.5`.
     pub background_image_opacity: f32,
+    /// Background colours that are drawn semi-transparent, for interfaces
+    /// that use more than one background colour (a highlighted line or block
+    /// in an editor, for example). Each entry is a colour with an optional
+    /// opacity, written `color@opacity` as in kitty: `"red@0.5"` or
+    /// `"#00ff00@0.3"`. Without `@opacity` the colour follows
+    /// `background_opacity`. A cell whose background is exactly one of these
+    /// colours is drawn with that opacity.
+    ///
+    /// At most 7 colours are used, filling slots 1 to 7 in order; a colour
+    /// listed again replaces the earlier entry's opacity in its slot, and
+    /// anything beyond the seventh colour is ignored with a warning. An entry
+    /// that is not a valid colour, or whose opacity after the `@` is not a
+    /// number, is ignored with a warning and the rest still apply. Programs can
+    /// change each slot at run time with the kitty colour-control sequence.
+    /// The colours are only translucent while `background_opacity` is below
+    /// `1.0` and the window can show what is behind it. While a background
+    /// image, or an image placed below the text, is shown in the pane, listed
+    /// cells are blended over whatever is beneath them instead of showing
+    /// exactly their opacity. Default: none.
+    pub transparent_background_colors: Vec<String>,
     /// Automatically detect plain URLs (http/https/file/ftp/mailto) in
     /// terminal output and make them clickable, in addition to OSC 8
     /// hyperlinks. OSC 8 links always take precedence when they overlap
     /// with an auto-detected URL. Default: `true`.
     pub auto_detect_urls: bool,
+}
+
+impl UiConfig {
+    /// Push a warning for every part of `transparent_background_colors` that
+    /// is not used (an invalid colour or opacity, or more colours than there
+    /// are slots).
+    /// The list itself is left as written, so saving the config again does
+    /// not silently rewrite it.
+    fn warn_about_transparent_background_colors(&self, warnings: &mut Vec<String>) {
+        let resolved = resolve_transparent_background_colors(&self.transparent_background_colors);
+        warnings.extend(
+            resolved
+                .issues
+                .iter()
+                .map(|issue| format!("config key `[ui] transparent_background_colors`: {issue}")),
+        );
+    }
 }
 
 impl Default for UiConfig {
@@ -482,6 +517,7 @@ impl Default for UiConfig {
             background_image: None,
             background_image_mode: BackgroundImageMode::Cover,
             background_image_opacity: 0.5,
+            transparent_background_colors: Vec::new(),
             auto_detect_urls: true,
         }
     }
@@ -799,6 +835,86 @@ pub enum KittyClipboardReadPolicy {
     Off,
 }
 
+/// Whether programs may make the terminal read image files and shared-memory
+/// objects through the kitty graphics protocol (`t=f`, `t=t`, `t=s`).
+///
+/// A config written before this had three values holds `true` or `false`; both
+/// are still read, as `allow` and `deny`.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum KittyFileTransmissionPolicy {
+    /// Programs may make the terminal read image files and shared-memory
+    /// objects without asking.
+    Allow,
+    /// The terminal asks before reading such an image. You can allow that
+    /// image, allow every such image from that pane until it closes, or deny,
+    /// which also stops further prompts from that pane. Default.
+    #[default]
+    Ask,
+    /// Every such image is refused.
+    Deny,
+}
+
+impl<'de> Deserialize<'de> for KittyFileTransmissionPolicy {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        struct PolicyVisitor;
+
+        impl serde::de::Visitor<'_> for PolicyVisitor {
+            type Value = KittyFileTransmissionPolicy;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str(
+                    "\"allow\", \"ask\", \"deny\", or a boolean (true = allow, false = deny)",
+                )
+            }
+
+            fn visit_bool<E: serde::de::Error>(self, v: bool) -> Result<Self::Value, E> {
+                Ok(if v {
+                    KittyFileTransmissionPolicy::Allow
+                } else {
+                    KittyFileTransmissionPolicy::Deny
+                })
+            }
+
+            fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<Self::Value, E> {
+                match v {
+                    "allow" => Ok(KittyFileTransmissionPolicy::Allow),
+                    "ask" => Ok(KittyFileTransmissionPolicy::Ask),
+                    "deny" => Ok(KittyFileTransmissionPolicy::Deny),
+                    other => Err(E::unknown_variant(other, &["allow", "ask", "deny"])),
+                }
+            }
+        }
+
+        deserializer.deserialize_any(PolicyVisitor)
+    }
+}
+
+/// The schema of `[security] allow_kitty_file_transfer`: the policy's three
+/// strings, or a boolean.
+///
+/// The deserialiser accepts `true` and `false` for configs written before the
+/// option had three values, so the schema must too; the derived schema alone
+/// describes only the strings. The boolean is marked deprecated, so a reader of
+/// the schema can tell it is a legacy spelling and not the option's type.
+#[cfg(feature = "schema")]
+fn kitty_file_transmission_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+    schemars::json_schema!({
+        "anyOf": [
+            generator.subschema_for::<KittyFileTransmissionPolicy>(),
+            {
+                "type": "boolean",
+                "deprecated": true,
+                "description": "Deprecated: `true` means \"allow\" and `false` means \"deny\"."
+            }
+        ]
+    })
+}
+
 /// Security-related configuration.
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -840,18 +956,27 @@ pub struct SecurityConfig {
     /// never prompts.
     pub kitty_clipboard_read: KittyClipboardReadPolicy,
 
-    /// Allow applications to make the terminal read local files and shared
+    /// Whether programs may make the terminal read image files and shared
     /// memory objects via the kitty graphics protocol (`t=f`, `t=t`, `t=s`).
     ///
-    /// Default: `false` (such transmissions are refused with the same reply as
-    /// an unreadable file, and nothing is opened, read or deleted).
-    /// When `true`, any program writing to the terminal -- including a remote
-    /// host over `ssh` or untrusted `cat` output -- can make the terminal read
-    /// (and, for `t=t` temporary files and `t=s` shared memory, remove) a path
-    /// of its choosing, and can probe the reply to learn whether it succeeded.
-    /// Direct transmission (`t=d`) is unaffected. On OpenBSD, `t=s` is always
-    /// refused.
-    pub allow_kitty_file_transfer: bool,
+    /// - `"allow"` -- read them without asking
+    /// - `"ask"` -- ask before reading one (default)
+    /// - `"deny"` -- refuse every one
+    ///
+    /// A refused image gets the same reply as an unreadable file, and nothing
+    /// is opened, read or deleted. With `"allow"`, any program writing to the
+    /// terminal -- including a remote host over `ssh` or untrusted `cat`
+    /// output -- can make the terminal read (and, for `t=t` temporary files
+    /// and `t=s` shared memory, remove) a path of its choosing, and can probe
+    /// the reply to learn whether it succeeded. The old values `true` and
+    /// `false` are still accepted and mean `"allow"` and `"deny"`. Direct
+    /// transmission (`t=d`) is never affected. On OpenBSD, `t=s` is always
+    /// refused. This is separate from `kitty_file_transfer` (OSC 5113).
+    #[cfg_attr(
+        feature = "schema",
+        schemars(schema_with = "kitty_file_transmission_schema")
+    )]
+    pub allow_kitty_file_transfer: KittyFileTransmissionPolicy,
 
     /// Whether programs may copy files to or from this machine with the kitty
     /// file-transfer protocol (OSC 5113).  This is separate from
@@ -908,7 +1033,7 @@ impl Default for SecurityConfig {
             allow_clipboard_read: false,
             allow_clipboard_write: ClipboardWritePolicy::default(),
             kitty_clipboard_read: KittyClipboardReadPolicy::default(),
-            allow_kitty_file_transfer: false,
+            allow_kitty_file_transfer: KittyFileTransmissionPolicy::default(),
             kitty_file_transfer: KittyFileTransferPolicy::default(),
             kitty_file_transfer_password: None,
             allow_window_ops: false,
@@ -1258,6 +1383,22 @@ pub struct CommandBlocksConfig {
     pub gutter: GutterPosition,
 }
 
+impl CommandBlocksConfig {
+    /// [`duration_threshold_secs`](Self::duration_threshold_secs) as a
+    /// [`Duration`](std::time::Duration).
+    ///
+    /// A negative or NaN value is zero, so every finished command is
+    /// labelled. An infinite value, or one too large for a `Duration`, is
+    /// [`Duration::MAX`](std::time::Duration::MAX), which no command reaches,
+    /// so no label is shown. The config file accepts such values, so the
+    /// conversion must not panic on them.
+    #[must_use]
+    pub fn duration_threshold(&self) -> std::time::Duration {
+        std::time::Duration::try_from_secs_f32(self.duration_threshold_secs.max(0.0))
+            .unwrap_or(std::time::Duration::MAX)
+    }
+}
+
 impl Default for CommandBlocksConfig {
     fn default() -> Self {
         Self {
@@ -1354,6 +1495,29 @@ impl FreminalToastRouting {
     }
 }
 
+/// Which program-status reports ask the window manager for attention.
+///
+/// Asks the window manager for attention (a taskbar flash or an urgent
+/// workspace marker) when a program running in the terminal reports that it
+/// is blocked (or, with `blocked_or_error`, failed) while you are not looking
+/// at its pane and the window is unfocused or minimised. At most once every
+/// 10 seconds per pane, shared with that pane's notifications. Does not
+/// depend on `enabled`. This chooses which reports do that.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ProgramStatusUrgency {
+    /// Ask for attention only when a program reports it is blocked waiting
+    /// for you.
+    #[default]
+    Blocked,
+    /// Ask for attention when a program reports it is blocked, and also when
+    /// it reports that it failed.
+    BlockedOrError,
+    /// Never ask the window manager for attention for program status.
+    Off,
+}
+
 /// The category of a freminal-derived, toast-only notification.
 ///
 /// Each category routes independently via its own `routing_*` field on
@@ -1376,6 +1540,8 @@ pub enum FreminalToastCategory {
     PasteBlocked,
     /// The configuration was reloaded from disk.
     ConfigReload,
+    /// Images a program sent as files or shared memory were blocked in a pane.
+    KittyFileImages,
 }
 
 /// Configuration for the notification system.
@@ -1488,6 +1654,46 @@ pub struct NotificationsConfig {
     /// `"toast"`.
     pub routing_config_reload: FreminalToastRouting,
 
+    /// Routing for the toast shown when images a program sent as files or
+    /// shared memory were blocked in a pane. Default: `"toast"`.
+    pub routing_kitty_file_images: FreminalToastRouting,
+
+    /// Routing for the notification shown when a program running in the
+    /// terminal reports that it is blocked waiting for you (for example an
+    /// assistant asking for approval) and you are not looking at its pane,
+    /// meaning it is not the keyboard-focused pane of a focused window.
+    /// Obeys `enabled`. A notification from one pane is shown at most once
+    /// every 10 seconds. Values: `"toast"`, `"system"`, `"both"`,
+    /// `"system_when_unfocused"`, `"disabled"`. Default:
+    /// `"system_when_unfocused"`.
+    pub routing_program_blocked: NotificationRouting,
+
+    /// Routing for the notification shown when a program running in the
+    /// terminal reports that it is done and you are not looking at its pane,
+    /// meaning it is not the keyboard-focused pane of a focused window.
+    /// Obeys `enabled`. A notification from one pane is shown at most once
+    /// every 10 seconds. Values: `"toast"`, `"system"`, `"both"`,
+    /// `"system_when_unfocused"`, `"disabled"`. Default: `"disabled"`.
+    pub routing_program_done: NotificationRouting,
+
+    /// Routing for the notification shown when a program running in the
+    /// terminal reports that it failed and you are not looking at its pane,
+    /// meaning it is not the keyboard-focused pane of a focused window.
+    /// Obeys `enabled`. A notification from one pane is shown at most once
+    /// every 10 seconds. Values: `"toast"`, `"system"`, `"both"`,
+    /// `"system_when_unfocused"`, `"disabled"`. Default:
+    /// `"system_when_unfocused"`.
+    pub routing_program_error: NotificationRouting,
+
+    /// Ask the window manager for attention (a taskbar flash or an urgent
+    /// workspace marker) when a program running in the terminal reports that
+    /// it is blocked (or, with `blocked_or_error`, failed) while you are not
+    /// looking at its pane and the window is unfocused or minimised. At most
+    /// once every 10 seconds per pane, shared with that pane's notifications.
+    /// Does not depend on `enabled`. Values: `"blocked"`, `"blocked_or_error"`,
+    /// `"off"`. Default: `"blocked"`.
+    pub program_status_attention: ProgramStatusUrgency,
+
     /// Template for the body of command-finished notifications.
     ///
     /// Supported tokens, substituted at notification time:
@@ -1539,6 +1745,11 @@ impl Default for NotificationsConfig {
             routing_recording: FreminalToastRouting::Toast,
             routing_paste_blocked: FreminalToastRouting::Toast,
             routing_config_reload: FreminalToastRouting::Toast,
+            routing_kitty_file_images: FreminalToastRouting::Toast,
+            routing_program_blocked: NotificationRouting::SystemWhenUnfocused,
+            routing_program_done: NotificationRouting::Disabled,
+            routing_program_error: NotificationRouting::SystemWhenUnfocused,
+            program_status_attention: ProgramStatusUrgency::Blocked,
             command_finished_template: String::from(
                 "{command} finished in {duration} (exit {exit_code})",
             ),
@@ -1561,6 +1772,7 @@ impl NotificationsConfig {
             FreminalToastCategory::Recording => self.routing_recording,
             FreminalToastCategory::PasteBlocked => self.routing_paste_blocked,
             FreminalToastCategory::ConfigReload => self.routing_config_reload,
+            FreminalToastCategory::KittyFileImages => self.routing_kitty_file_images,
         }
     }
 }
@@ -2494,6 +2706,8 @@ pub fn load_config_layers(layers: &[PathBuf]) -> Result<(Config, Vec<String>), C
     }
 
     cfg.shell.sanitize_term(&mut warnings);
+    cfg.ui
+        .warn_about_transparent_background_colors(&mut warnings);
     cfg.validate()?;
     Ok((cfg, warnings))
 }
@@ -3159,6 +3373,47 @@ size = 14.0
         assert!(!parsed.command_blocks.show_duration);
         assert!((parsed.command_blocks.duration_threshold_secs - 5.5_f32).abs() < f32::EPSILON);
         assert_eq!(parsed.command_blocks.gutter, GutterPosition::Off);
+    }
+
+    fn threshold_of(secs: f32) -> std::time::Duration {
+        CommandBlocksConfig {
+            duration_threshold_secs: secs,
+            ..CommandBlocksConfig::default()
+        }
+        .duration_threshold()
+    }
+
+    #[test]
+    fn duration_threshold_converts_ordinary_values() {
+        use std::time::Duration;
+
+        assert_eq!(threshold_of(2.0), Duration::from_secs(2));
+        assert_eq!(threshold_of(0.0), Duration::ZERO);
+    }
+
+    #[test]
+    fn duration_threshold_of_a_negative_or_nan_value_is_zero() {
+        use std::time::Duration;
+
+        assert_eq!(threshold_of(-3.0), Duration::ZERO);
+        assert_eq!(threshold_of(f32::NEG_INFINITY), Duration::ZERO);
+        assert_eq!(threshold_of(f32::NAN), Duration::ZERO);
+    }
+
+    #[test]
+    fn duration_threshold_of_an_infinite_or_huge_value_is_the_maximum() {
+        use std::time::Duration;
+
+        assert_eq!(threshold_of(f32::INFINITY), Duration::MAX);
+        assert_eq!(threshold_of(f32::MAX), Duration::MAX);
+    }
+
+    #[test]
+    fn duration_threshold_infinity_parses_from_toml_and_does_not_panic() {
+        let parsed: CommandBlocksConfig =
+            toml::from_str("duration_threshold_secs = inf").expect("toml accepts inf");
+
+        assert_eq!(parsed.duration_threshold(), std::time::Duration::MAX);
     }
 
     #[test]
@@ -3967,6 +4222,115 @@ hide_menu_bar = false
     }
 
     // -----------------------------------------------------------------
+    //  transparent_background_colors
+    // -----------------------------------------------------------------
+
+    #[test]
+    fn transparent_background_colors_default_to_none() {
+        assert_eq!(
+            Config::default().ui.transparent_background_colors,
+            Vec::<String>::new()
+        );
+    }
+
+    #[test]
+    fn transparent_background_colors_round_trip_exactly() {
+        let mut cfg = Config::default();
+        cfg.ui.transparent_background_colors = vec![
+            "red@0.5".to_owned(),
+            "#00ff00@0.3".to_owned(),
+            "blue".to_owned(),
+        ];
+
+        let toml_str = toml::to_string_pretty(&cfg).expect("Config should serialize");
+        let loaded: Config = toml::from_str(&toml_str).expect("serialized TOML should parse");
+        assert_eq!(
+            loaded.ui.transparent_background_colors,
+            cfg.ui.transparent_background_colors
+        );
+
+        // Written again, the text is identical: nothing was normalised away.
+        let rewritten = toml::to_string_pretty(&loaded).expect("Config should serialize");
+        assert_eq!(rewritten, toml_str);
+    }
+
+    #[test]
+    fn a_partial_with_only_transparent_background_colors_applies_it() {
+        let toml_str = r##"
+[ui]
+transparent_background_colors = ["red@0.5", "#00ff00@0.3"]
+"##;
+        let partial: ConfigPartial = toml::from_str(toml_str).expect("valid TOML should parse");
+        let mut cfg = Config::default();
+        cfg.apply_partial(partial);
+        assert_eq!(
+            cfg.ui.transparent_background_colors,
+            vec!["red@0.5".to_owned(), "#00ff00@0.3".to_owned()]
+        );
+        // The other `[ui]` keys keep their defaults.
+        assert!((cfg.ui.background_opacity - 1.0).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn an_invalid_transparent_colour_is_reported_and_skipped_without_failing_the_load() {
+        let dir = crate::test_temp::tempdir().expect("failed to create temp dir");
+        let path = dir.path().join("config.toml");
+        std::fs::write(
+            &path,
+            "[font]\nsize = 18.0\n\n[ui]\nbackground_opacity = 0.6\n\
+             transparent_background_colors = [\"red@0.5\", \"notacolour@0.2\", \"blue\"]\n",
+        )
+        .expect("write config");
+
+        let (cfg, warnings) = load_config_layers(&[path]).expect("the config still loads");
+
+        assert!((cfg.font.size - 18.0).abs() < f32::EPSILON);
+        assert!((cfg.ui.background_opacity - 0.6).abs() < f32::EPSILON);
+        // The raw list is kept as written; the bad entry is skipped on resolution.
+        assert_eq!(cfg.ui.transparent_background_colors.len(), 3);
+        let resolved = resolve_transparent_background_colors(&cfg.ui.transparent_background_colors);
+        assert_eq!(resolved.colors.iter().count(), 2);
+        assert_eq!(warnings.len(), 1, "one warning expected: {warnings:?}");
+        assert!(
+            warnings[0].contains("transparent_background_colors")
+                && warnings[0].contains("notacolour@0.2"),
+            "the warning names the key and the entry: {warnings:?}"
+        );
+    }
+
+    #[test]
+    fn extra_transparent_colours_are_reported_when_loading() {
+        let dir = crate::test_temp::tempdir().expect("failed to create temp dir");
+        let path = dir.path().join("config.toml");
+        std::fs::write(
+            &path,
+            "[ui]\ntransparent_background_colors = [\"#000001\", \"#000002\", \"#000003\", \
+             \"#000004\", \"#000005\", \"#000006\", \"#000007\", \"#000008\"]\n",
+        )
+        .expect("write config");
+
+        let (_cfg, warnings) = load_config_layers(&[path]).expect("the config still loads");
+
+        assert_eq!(warnings.len(), 1, "one warning expected: {warnings:?}");
+        assert!(warnings[0].contains("at most 7"), "{warnings:?}");
+    }
+
+    #[test]
+    fn valid_transparent_colours_load_without_warnings() {
+        let dir = crate::test_temp::tempdir().expect("failed to create temp dir");
+        let path = dir.path().join("config.toml");
+        std::fs::write(
+            &path,
+            "[ui]\ntransparent_background_colors = [\"red@0.5\", \"#00ff00\"]\n",
+        )
+        .expect("write config");
+
+        let (_cfg, warnings) = load_config_layers(&[path]).expect("the config loads");
+
+        assert!(warnings.is_empty(), "{warnings:?}");
+    }
+
+    // -----------------------------------------------------------------
     //  keybindings
     // -----------------------------------------------------------------
 
@@ -4361,6 +4725,7 @@ mode = "none"
         original.logging.write_to_file = !Config::default().logging.write_to_file;
         original.scrollback.limit = 12_345;
         original.ui.hide_menu_bar = !Config::default().ui.hide_menu_bar;
+        original.ui.transparent_background_colors = vec!["red@0.5".to_owned()];
         original.shader.hot_reload = !Config::default().shader.hot_reload;
         original.tabs.show_single_tab = !Config::default().tabs.show_single_tab;
         original.tab_title.policy = TabTitlePolicy::OscWins;
@@ -4368,8 +4733,7 @@ mode = "none"
         original.security.allow_clipboard_read = !Config::default().security.allow_clipboard_read;
         original.security.allow_clipboard_write = ClipboardWritePolicy::Off;
         original.security.kitty_clipboard_read = KittyClipboardReadPolicy::Off;
-        original.security.allow_kitty_file_transfer =
-            !Config::default().security.allow_kitty_file_transfer;
+        original.security.allow_kitty_file_transfer = KittyFileTransmissionPolicy::Deny;
         original.security.kitty_file_transfer = KittyFileTransferPolicy::Ask;
         original.security.kitty_file_transfer_password =
             FileTransferPassword::new("guard-secret".to_owned());
@@ -4386,6 +4750,7 @@ mode = "none"
         original.command_blocks.enabled = !Config::default().command_blocks.enabled;
         original.notifications.enabled = !Config::default().notifications.enabled;
         original.notifications.osc99_filters = vec!["title:^build".to_owned()];
+        original.notifications.routing_kitty_file_images = FreminalToastRouting::Disabled;
         original.chrome.profile = crate::gui_theme::StyleProfile::Retro;
         original.progress.enabled = !Config::default().progress.enabled;
         original.keyboard.macos_option_as_alt = MacosOptionAsAlt::Both;
@@ -4437,6 +4802,11 @@ mode = "none"
         assert_eq!(
             loaded.ui.hide_menu_bar, original.ui.hide_menu_bar,
             "ui section dropped"
+        );
+        assert_eq!(
+            loaded.ui.transparent_background_colors,
+            vec!["red@0.5".to_owned()],
+            "ui.transparent_background_colors dropped"
         );
         assert_eq!(
             loaded.shader.hot_reload, original.shader.hot_reload,
@@ -4521,6 +4891,11 @@ mode = "none"
         assert_eq!(
             loaded.notifications.osc99_filters, original.notifications.osc99_filters,
             "notifications osc99_filters dropped"
+        );
+        assert_eq!(
+            loaded.notifications.routing_kitty_file_images,
+            FreminalToastRouting::Disabled,
+            "notifications routing_kitty_file_images dropped"
         );
         assert_eq!(
             loaded.chrome.profile,
@@ -5079,12 +5454,175 @@ mode = "both"
     }
 
     #[test]
-    fn security_config_kitty_file_transfer_defaults_to_false() {
-        assert!(
-            !SecurityConfig::default().allow_kitty_file_transfer,
-            "kitty file transfer must be off by default"
+    fn security_config_kitty_file_transfer_defaults_to_ask() {
+        assert_eq!(
+            SecurityConfig::default().allow_kitty_file_transfer,
+            KittyFileTransmissionPolicy::Ask
         );
-        assert!(!Config::default().security.allow_kitty_file_transfer);
+        assert_eq!(
+            Config::default().security.allow_kitty_file_transfer,
+            KittyFileTransmissionPolicy::Ask
+        );
+        let toml_str = toml::to_string_pretty(&Config::default()).expect("serialize");
+        assert!(toml_str.contains("allow_kitty_file_transfer = \"ask\""));
+    }
+
+    #[test]
+    fn file_transmission_policy_strings_and_bools_parse() {
+        use KittyFileTransmissionPolicy::{Allow, Ask, Deny};
+        #[derive(Deserialize)]
+        struct Wrapper {
+            policy: KittyFileTransmissionPolicy,
+        }
+        let parse = |v: &str| toml::from_str::<Wrapper>(&format!("policy = {v}")).map(|w| w.policy);
+        assert_eq!(parse("\"allow\"").expect("allow"), Allow);
+        assert_eq!(parse("\"ask\"").expect("ask"), Ask);
+        assert_eq!(parse("\"deny\"").expect("deny"), Deny);
+        assert_eq!(parse("true").expect("true"), Allow);
+        assert_eq!(parse("false").expect("false"), Deny);
+        let err = parse("\"maybe\"").expect_err("unknown string").to_string();
+        assert!(
+            err.contains("allow") && err.contains("ask") && err.contains("deny"),
+            "error should name the accepted values: {err}"
+        );
+        assert!(parse("3").is_err());
+    }
+
+    #[test]
+    fn file_transmission_policy_round_trips_each_value() {
+        use KittyFileTransmissionPolicy::{Allow, Ask, Deny};
+        for (value, text) in [(Allow, "allow"), (Ask, "ask"), (Deny, "deny")] {
+            let mut cfg = Config::default();
+            cfg.security.allow_kitty_file_transfer = value;
+            let toml_str = toml::to_string_pretty(&cfg).expect("serialize");
+            assert!(toml_str.contains(&format!("allow_kitty_file_transfer = \"{text}\"")));
+            let back: Config = toml::from_str(&toml_str).expect("round trip");
+            assert_eq!(back.security.allow_kitty_file_transfer, value);
+        }
+    }
+
+    #[test]
+    fn routing_kitty_file_images_defaults_and_round_trips() {
+        let cfg = NotificationsConfig::default();
+        assert_eq!(cfg.routing_kitty_file_images, FreminalToastRouting::Toast);
+        assert_eq!(
+            cfg.routing_for_category(FreminalToastCategory::KittyFileImages),
+            FreminalToastRouting::Toast
+        );
+
+        let mut cfg = Config::default();
+        cfg.notifications.routing_kitty_file_images = FreminalToastRouting::Disabled;
+        let toml_str = toml::to_string_pretty(&cfg).expect("serialize");
+        assert!(toml_str.contains("routing_kitty_file_images = \"disabled\""));
+        let back: Config = toml::from_str(&toml_str).expect("round trip");
+        assert_eq!(
+            back.notifications.routing_kitty_file_images,
+            FreminalToastRouting::Disabled
+        );
+        assert_eq!(
+            back.notifications
+                .routing_for_category(FreminalToastCategory::KittyFileImages),
+            FreminalToastRouting::Disabled
+        );
+    }
+
+    #[test]
+    fn program_status_keys_default() {
+        let cfg = NotificationsConfig::default();
+        assert_eq!(
+            cfg.routing_program_blocked,
+            NotificationRouting::SystemWhenUnfocused
+        );
+        assert_eq!(cfg.routing_program_done, NotificationRouting::Disabled);
+        assert_eq!(
+            cfg.routing_program_error,
+            NotificationRouting::SystemWhenUnfocused
+        );
+        assert_eq!(cfg.program_status_attention, ProgramStatusUrgency::Blocked);
+        assert_eq!(
+            ProgramStatusUrgency::default(),
+            ProgramStatusUrgency::Blocked
+        );
+    }
+
+    #[test]
+    fn program_status_routing_keys_round_trip() {
+        let mut cfg = Config::default();
+        cfg.notifications.routing_program_blocked = NotificationRouting::Both;
+        cfg.notifications.routing_program_done = NotificationRouting::Toast;
+        cfg.notifications.routing_program_error = NotificationRouting::Disabled;
+        let toml_str = toml::to_string_pretty(&cfg).expect("serialize");
+        assert!(toml_str.contains("routing_program_blocked = \"both\""));
+        assert!(toml_str.contains("routing_program_done = \"toast\""));
+        assert!(toml_str.contains("routing_program_error = \"disabled\""));
+        let back: Config = toml::from_str(&toml_str).expect("round trip");
+        assert_eq!(
+            back.notifications.routing_program_blocked,
+            NotificationRouting::Both
+        );
+        assert_eq!(
+            back.notifications.routing_program_done,
+            NotificationRouting::Toast
+        );
+        assert_eq!(
+            back.notifications.routing_program_error,
+            NotificationRouting::Disabled
+        );
+    }
+
+    #[test]
+    fn program_status_attention_serialises_and_parses_every_value() {
+        for (value, text) in [
+            (ProgramStatusUrgency::Blocked, "blocked"),
+            (ProgramStatusUrgency::BlockedOrError, "blocked_or_error"),
+            (ProgramStatusUrgency::Off, "off"),
+        ] {
+            let mut cfg = Config::default();
+            cfg.notifications.program_status_attention = value;
+            let toml_str = toml::to_string_pretty(&cfg).expect("serialize");
+            assert!(toml_str.contains(&format!("program_status_attention = \"{text}\"")));
+            let back: Config = toml::from_str(&toml_str).expect("round trip");
+            assert_eq!(back.notifications.program_status_attention, value);
+
+            let parsed = Config::from_toml_str(&format!(
+                "[notifications]\nprogram_status_attention = \"{text}\"\n"
+            ))
+            .expect("parse single value");
+            assert_eq!(parsed.notifications.program_status_attention, value);
+        }
+    }
+
+    #[test]
+    fn load_config_applies_program_status_keys() {
+        let dir = crate::test_temp::tempdir().expect("failed to create temp dir");
+        let path = dir.path().join("program_status.toml");
+        fs::write(
+            &path,
+            "[notifications]\n\
+             routing_program_blocked = \"toast\"\n\
+             routing_program_done = \"system\"\n\
+             routing_program_error = \"both\"\n\
+             program_status_attention = \"blocked_or_error\"\n",
+        )
+        .expect("write temp config");
+
+        let loaded = load_config(Some(&path)).expect("load should succeed");
+        assert_eq!(
+            loaded.notifications.routing_program_blocked,
+            NotificationRouting::Toast
+        );
+        assert_eq!(
+            loaded.notifications.routing_program_done,
+            NotificationRouting::System
+        );
+        assert_eq!(
+            loaded.notifications.routing_program_error,
+            NotificationRouting::Both
+        );
+        assert_eq!(
+            loaded.notifications.program_status_attention,
+            ProgramStatusUrgency::BlockedOrError
+        );
     }
 
     #[test]
@@ -5098,13 +5636,16 @@ allow_kitty_file_transfer = true
         )
         .expect("valid TOML");
         cfg.apply_partial(partial);
-        assert!(cfg.security.allow_kitty_file_transfer);
+        assert_eq!(
+            cfg.security.allow_kitty_file_transfer,
+            KittyFileTransmissionPolicy::Allow
+        );
         // An unrelated key in the same section keeps its default.
         assert!(!cfg.security.allow_clipboard_read);
     }
 
     #[test]
-    fn security_config_kitty_file_transfer_omitted_stays_false() {
+    fn security_config_kitty_file_transfer_omitted_stays_default() {
         let partial: ConfigPartial = toml::from_str(
             r"
 [security]
@@ -5113,19 +5654,25 @@ allow_clipboard_read = true
         )
         .expect("valid TOML");
         let security = partial.security.expect("security section present");
-        assert!(!security.allow_kitty_file_transfer);
+        assert_eq!(
+            security.allow_kitty_file_transfer,
+            KittyFileTransmissionPolicy::Ask
+        );
     }
 
     #[test]
     fn security_config_kitty_file_transfer_roundtrip() {
         let mut cfg = Config::default();
-        cfg.security.allow_kitty_file_transfer = true;
+        cfg.security.allow_kitty_file_transfer = KittyFileTransmissionPolicy::Allow;
 
         let toml_str = toml::to_string_pretty(&cfg).expect("Config should serialize");
-        assert!(toml_str.contains("allow_kitty_file_transfer = true"));
+        assert!(toml_str.contains("allow_kitty_file_transfer = \"allow\""));
         let deserialized: Config =
             toml::from_str(&toml_str).expect("serialized TOML should round-trip");
-        assert!(deserialized.security.allow_kitty_file_transfer);
+        assert_eq!(
+            deserialized.security.allow_kitty_file_transfer,
+            KittyFileTransmissionPolicy::Allow
+        );
     }
 
     #[test]
@@ -5754,8 +6301,8 @@ unfocused_style = "dotted"
             mode: ThemeMode::Dark,
             name: None,
         };
-        assert_eq!(cfg.active_slug(true), "solarized-dark");
-        assert_eq!(cfg.active_slug(false), "solarized-dark");
+        assert_eq!(cfg.active_slug(ColorScheme::Dark), "solarized-dark");
+        assert_eq!(cfg.active_slug(ColorScheme::Light), "solarized-dark");
     }
 
     #[test]
@@ -5766,8 +6313,8 @@ unfocused_style = "dotted"
             mode: ThemeMode::Light,
             name: None,
         };
-        assert_eq!(cfg.active_slug(true), "solarized-light");
-        assert_eq!(cfg.active_slug(false), "solarized-light");
+        assert_eq!(cfg.active_slug(ColorScheme::Dark), "solarized-light");
+        assert_eq!(cfg.active_slug(ColorScheme::Light), "solarized-light");
     }
 
     #[test]
@@ -5779,12 +6326,12 @@ unfocused_style = "dotted"
             name: None,
         };
         assert_eq!(
-            cfg.active_slug(true),
+            cfg.active_slug(ColorScheme::Dark),
             "catppuccin-mocha",
             "os dark => dark_name"
         );
         assert_eq!(
-            cfg.active_slug(false),
+            cfg.active_slug(ColorScheme::Light),
             "catppuccin-latte",
             "os light => light_name"
         );
@@ -5846,8 +6393,8 @@ unfocused_style = "dotted"
             mode: ThemeMode::Dark,
             name: Some("gruvbox-dark".to_string()),
         };
-        assert_eq!(cfg.active_slug(true), "gruvbox-dark");
-        assert_eq!(cfg.active_slug(false), "gruvbox-dark");
+        assert_eq!(cfg.active_slug(ColorScheme::Dark), "gruvbox-dark");
+        assert_eq!(cfg.active_slug(ColorScheme::Light), "gruvbox-dark");
     }
 
     // ── ThemeConfig validation ─────────────────────────────────────────
@@ -6433,6 +6980,55 @@ path = "/tmp/my.frag"
         let (cfg, _warnings) = load_config_layers(&[first, second]).expect("both layers load");
 
         assert!((cfg.font.size - 18.0).abs() < f32::EPSILON);
+    }
+
+    /// Load `layers` (each a TOML document) in order through the real layered
+    /// path and return the merged image-file policy.
+    fn file_policy_from_layers(layers: &[&str]) -> KittyFileTransmissionPolicy {
+        let dir = crate::test_temp::tempdir().expect("failed to create temp dir");
+        let paths: Vec<PathBuf> = layers
+            .iter()
+            .enumerate()
+            .map(|(i, text)| {
+                let path = dir.path().join(format!("layer{i}.toml"));
+                std::fs::write(&path, text).expect("write layer");
+                path
+            })
+            .collect();
+        let (cfg, _warnings) = load_config_layers(&paths).expect("layers load");
+        cfg.security.allow_kitty_file_transfer
+    }
+
+    #[test]
+    fn file_transmission_policy_loads_each_form_through_layers() {
+        use KittyFileTransmissionPolicy::{Allow, Ask, Deny};
+        let key = |v: &str| format!("[security]\nallow_kitty_file_transfer = {v}\n");
+        assert_eq!(file_policy_from_layers(&[&key("true")]), Allow);
+        assert_eq!(file_policy_from_layers(&[&key("false")]), Deny);
+        assert_eq!(file_policy_from_layers(&[&key("\"allow\"")]), Allow);
+        assert_eq!(file_policy_from_layers(&[&key("\"ask\"")]), Ask);
+        assert_eq!(file_policy_from_layers(&[&key("\"deny\"")]), Deny);
+        assert_eq!(file_policy_from_layers(&["[font]\nsize = 14.0\n"]), Ask);
+    }
+
+    #[test]
+    fn a_later_layer_bool_overrides_an_earlier_string() {
+        let first = "[security]\nallow_kitty_file_transfer = \"allow\"\n";
+        let second = "[security]\nallow_kitty_file_transfer = false\n";
+        assert_eq!(
+            file_policy_from_layers(&[first, second]),
+            KittyFileTransmissionPolicy::Deny
+        );
+    }
+
+    #[test]
+    fn a_later_layer_without_security_keeps_the_earlier_policy() {
+        let first = "[security]\nallow_kitty_file_transfer = true\n";
+        let second = "[font]\nsize = 18.0\n";
+        assert_eq!(
+            file_policy_from_layers(&[first, second]),
+            KittyFileTransmissionPolicy::Allow
+        );
     }
 
     #[test]

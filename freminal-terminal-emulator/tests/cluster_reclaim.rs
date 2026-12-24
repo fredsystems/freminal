@@ -450,3 +450,137 @@ fn a_refusing_flood_recovers_at_the_next_idle_tick() {
     state.handle_incoming_data(format!("\x1b[5;1H{}", small(9_999, 3)).as_bytes());
     assert_eq!(cell_text(&state, 4, 0), small(9_999, 3));
 }
+
+/// A text sizing sequence with `meta` as its metadata and the 4,096-byte text
+/// of `seed`, at the top left of the screen.
+fn sized_block(meta: &str, seed: usize) -> String {
+    format!("\x1b[H\x1b]66;{meta};{}\x1b\\", block_text(seed))
+}
+
+/// A 40-column, 70-row screen, so 64 blocks of 4 KiB fit below the top rows.
+fn tall_screen() -> TerminalState {
+    let mut state = TerminalState::default();
+    state.set_win_size(40, 70, 8, 16);
+    state
+}
+
+/// A screen whose block-text budget is held in full by live blocks (rows 6
+/// and below), leaving the top rows free for the block a test draws.
+fn screen_with_full_block_budget() -> TerminalState {
+    let mut state = tall_screen();
+    let live: String = (0..MAX_MULTICELL_TABLE_BYTES / 4096)
+        .map(|n| ["\x1b[", &(6 + n).to_string(), ";1H", &block(500_000 + n)].concat())
+        .collect();
+    state.handle_incoming_data(live.as_bytes());
+    assert_eq!(
+        state.handler.buffer().clusters().multicell_byte_len(),
+        MAX_MULTICELL_TABLE_BYTES,
+        "every byte of the budget is held by text on screen"
+    );
+    state
+}
+
+/// The block geometry of every cell in the top `rows` rows and `cols` columns.
+fn block_geometry(state: &TerminalState, rows: usize, cols: usize) -> Vec<String> {
+    let buffer = state.handler.buffer();
+    let mut grid = Vec::new();
+    for row in buffer.visible_rows(0).iter().take(rows) {
+        for cell in row.cells().iter().take(cols) {
+            grid.push(format!("{:?}", cell.multicell()));
+        }
+    }
+    grid
+}
+
+/// Draw `meta`'s block as a program does when the budget is full (`refused`)
+/// and on an empty table (`stored`), then write `after` on each.
+fn refused_and_stored(meta: &str, after: &str) -> (TerminalState, TerminalState) {
+    let mut refused = screen_with_full_block_budget();
+    let mut stored = tall_screen();
+    refused.handle_incoming_data(sized_block(meta, 900_000).as_bytes());
+    stored.handle_incoming_data(sized_block(meta, 900_000).as_bytes());
+    refused.handle_incoming_data(after.as_bytes());
+    stored.handle_incoming_data(after.as_bytes());
+    (refused, stored)
+}
+
+const fn cursor(state: &TerminalState) -> (usize, usize) {
+    let pos = state.handler.buffer().cursor().pos;
+    (pos.x, pos.y)
+}
+
+#[test]
+fn a_block_turned_away_for_room_keeps_its_size() {
+    let (refused, stored) = refused_and_stored("w=3", "");
+    assert_eq!(
+        block_geometry(&refused, 1, 6),
+        block_geometry(&stored, 1, 6),
+        "the same three block cells and nothing else"
+    );
+    assert!(
+        block_geometry(&refused, 1, 3)
+            .iter()
+            .all(|geometry| geometry != "None"),
+        "the cells are block cells"
+    );
+}
+
+#[test]
+fn a_block_turned_away_for_room_shows_a_replacement_character() {
+    let (refused, stored) = refused_and_stored("w=3", "");
+    assert_eq!(cell_text(&refused, 0, 0), "\u{FFFD}");
+    assert_eq!(cell_text(&stored, 0, 0), block_text(900_000));
+}
+
+#[test]
+fn a_block_turned_away_for_room_moves_the_cursor_as_a_stored_one_does() {
+    let (refused, stored) = refused_and_stored("w=3", "");
+    assert_eq!(cursor(&refused), cursor(&stored));
+    assert_eq!(cursor(&refused), (3, 0));
+}
+
+#[test]
+fn text_after_a_block_turned_away_for_room_lands_where_it_does_after_a_stored_one() {
+    let (refused, stored) = refused_and_stored("w=3", "Z");
+    assert_eq!(cell_text(&refused, 0, 3), "Z");
+    assert_eq!(cell_text(&stored, 0, 3), "Z");
+    assert_eq!(cursor(&refused), cursor(&stored));
+}
+
+#[test]
+fn a_tall_block_turned_away_for_room_keeps_all_its_rows() {
+    let (refused, stored) = refused_and_stored("s=3:w=2", "Z");
+    assert_eq!(
+        block_geometry(&refused, 4, 8),
+        block_geometry(&stored, 4, 8),
+        "a block 6 columns wide and 3 rows tall, and nothing around it"
+    );
+    let drawn = block_geometry(&refused, 3, 6)
+        .iter()
+        .filter(|geometry| geometry.as_str() != "None")
+        .count();
+    assert_eq!(drawn, 18, "all three rows of six cells are block cells");
+    assert_eq!(cell_text(&refused, 0, 0), "\u{FFFD}");
+    assert_eq!(cursor(&refused), cursor(&stored));
+    assert_eq!(cell_text(&refused, 0, 6), "Z");
+}
+
+/// A text the table would never hold, whatever room it had, is still
+/// discarded: nothing is drawn and the cursor stays.
+#[test]
+fn text_the_table_refuses_for_itself_is_still_discarded_when_the_budget_is_full() {
+    let too_long = format!("\x1b[H\x1b]66;w=3;{}\x1b\\", "x".repeat(4097));
+    let c1_control = "\x1b[H\x1b]66;w=3;\u{85}some text long enough to be interned\x1b\\";
+    for sequence in [too_long.as_str(), c1_control] {
+        let mut state = screen_with_full_block_budget();
+        state.handle_incoming_data(sequence.as_bytes());
+        assert_eq!(cursor(&state), (0, 0), "the cursor did not move");
+        assert_eq!(cell_text(&state, 0, 0), "", "nothing was drawn");
+        assert!(
+            block_geometry(&state, 1, 4)
+                .iter()
+                .all(|geometry| geometry == "None"),
+            "no block cells"
+        );
+    }
+}

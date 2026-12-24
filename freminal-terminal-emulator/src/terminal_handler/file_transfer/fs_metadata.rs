@@ -199,13 +199,16 @@ pub const fn apply_directory_metadata(
 pub fn apply_symlink_mtime(path: &Path, nanos: i64) {
     use nix::{
         fcntl::AT_FDCWD,
-        sys::{
-            stat::{UtimensatFlags, utimensat},
-            time::{TimeSpec, TimeValLike},
-        },
+        sys::stat::{UtimensatFlags, utimensat},
     };
 
-    let stamp = TimeSpec::nanoseconds(nanos);
+    let Some(stamp) = timespec_from_nanos(nanos) else {
+        ignored(
+            "set symlink modification time",
+            &std::io::Error::from(std::io::ErrorKind::InvalidInput),
+        );
+        return;
+    };
     if let Err(errno) = utimensat(
         AT_FDCWD,
         path,
@@ -218,6 +221,32 @@ pub fn apply_symlink_mtime(path: &Path, nanos: i64) {
             &std::io::Error::from(errno),
         );
     }
+}
+
+/// The `timespec` for `nanos` nanoseconds after the epoch (before it, when
+/// negative), or `None` when it is not a time the file and directory paths
+/// accept (see [`system_time_from_nanos`]) or the platform's `timespec` fields
+/// cannot hold it. On unix `SystemTime` holds every `i64` of nanoseconds, so
+/// in practice only the `timespec` conversion can fail, on a 32-bit `time_t`;
+/// on a 64-bit `time_t` every value converts, and a file system that cannot
+/// store it clamps it or refuses it. The split floors, so the nanosecond part
+/// is never negative and never one of the `UTIME_*` markers.
+/// nix's own nanosecond constructor panics on seconds near the `i64` limits,
+/// which a client controls, so it is not used.
+#[cfg(unix)]
+fn timespec_from_nanos(nanos: i64) -> Option<nix::sys::time::TimeSpec> {
+    use conv2::ValueInto;
+    use nix::sys::time::TimeSpec;
+
+    const NANOS_PER_SECOND: i64 = 1_000_000_000;
+
+    system_time_from_nanos(nanos)?;
+    let seconds = nanos.div_euclid(NANOS_PER_SECOND);
+    let sub_second = nanos.rem_euclid(NANOS_PER_SECOND);
+    Some(TimeSpec::new(
+        seconds.value_into().ok()?,
+        sub_second.value_into().ok()?,
+    ))
 }
 
 /// A symlink's modification time is not set on this platform.
@@ -457,5 +486,100 @@ mod tests {
         );
 
         assert_eq!(mode_of(&made), before);
+    }
+
+    // ---- symlink modification time ----
+
+    // The pointer-width gate stands in for a 64-bit `time_t`, where every
+    // value converts; it conservatively also skips x32.
+    #[cfg(all(unix, target_pointer_width = "64"))]
+    #[test]
+    fn the_timespec_split_floors_and_holds_the_whole_i64_range() {
+        use nix::sys::time::TimeSpec;
+
+        fn split(nanos: i64) -> (i64, i64) {
+            let stamp: TimeSpec = timespec_from_nanos(nanos).expect("representable");
+            (stamp.tv_sec(), stamp.tv_nsec())
+        }
+
+        assert_eq!(split(0), (0, 0));
+        assert_eq!(split(-1_500_000_000), (-2, 500_000_000));
+        assert_eq!(split(i64::MAX), (9_223_372_036, 854_775_807));
+        assert_eq!(split(i64::MIN), (-9_223_372_037, 145_224_192));
+        // The bounds nix's constructor used to accept, and the first values
+        // beyond each.
+        assert_eq!(
+            split(9_223_372_035_999_999_999),
+            (9_223_372_035, 999_999_999)
+        );
+        assert_eq!(split(9_223_372_036_000_000_000), (9_223_372_036, 0));
+        assert_eq!(split(-9_223_372_035_000_000_000), (-9_223_372_035, 0));
+        assert_eq!(
+            split(-9_223_372_035_000_000_001),
+            (-9_223_372_036, 999_999_999)
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn extreme_symlink_times_do_not_panic() {
+        let dir = freminal_common::test_temp::tempdir().expect("tempdir");
+        let target = dir.path().join("target");
+        let link = dir.path().join("link");
+        std::fs::write(&target, b"x").expect("write");
+        std::os::unix::fs::symlink(&target, &link).expect("symlink");
+        let target_before = std::fs::metadata(&target)
+            .expect("metadata")
+            .modified()
+            .expect("modified");
+
+        apply_symlink_mtime(&link, i64::MAX);
+        apply_symlink_mtime(&link, i64::MIN);
+
+        assert!(
+            std::fs::symlink_metadata(&link)
+                .expect("metadata")
+                .file_type()
+                .is_symlink()
+        );
+        let target_after = std::fs::metadata(&target)
+            .expect("metadata")
+            .modified()
+            .expect("modified");
+        assert_eq!(target_before, target_after);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_representable_symlink_time_is_set_on_the_link_not_its_target() {
+        let dir = freminal_common::test_temp::tempdir().expect("tempdir");
+        let target = dir.path().join("target");
+        let link = dir.path().join("link");
+        std::fs::write(&target, b"x").expect("write");
+        std::os::unix::fs::symlink(&target, &link).expect("symlink");
+        let target_before = std::fs::metadata(&target)
+            .expect("metadata")
+            .modified()
+            .expect("modified");
+
+        let nanos = 1_600_000_000_123_456_789;
+        apply_symlink_mtime(&link, nanos);
+
+        let link_time = std::fs::symlink_metadata(&link)
+            .expect("metadata")
+            .modified()
+            .expect("modified");
+        // Within a second, so a file system with coarser timestamps than
+        // nanoseconds still passes; a time left unset would be decades away.
+        let expected = system_time_from_nanos(nanos).expect("representable");
+        let gap = link_time
+            .duration_since(expected)
+            .unwrap_or_else(|before| before.duration());
+        assert!(gap < std::time::Duration::from_secs(1), "{gap:?}");
+        let target_after = std::fs::metadata(&target)
+            .expect("metadata")
+            .modified()
+            .expect("modified");
+        assert_eq!(target_before, target_after);
     }
 }

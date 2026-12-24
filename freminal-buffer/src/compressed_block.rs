@@ -214,10 +214,16 @@ impl CompressedBlock {
     /// Heap bytes retained by this block's backing allocation, computed
     /// from allocation *capacity* (the real resident cost), not `len()`.
     /// Mirrors the accounting style of [`CompactRow::heap_bytes`] and
-    /// `Buffer::heap_bytes`.
+    /// `Buffer::heap_bytes`. Includes the cluster-id summary when the block
+    /// has one (a boxed slice's length is its allocation), so a block of
+    /// cluster-heavy rows is not under-reported.
     #[must_use]
     pub const fn heap_bytes(&self) -> usize {
-        self.compressed.capacity()
+        let summary = match &self.cluster_ids {
+            Some(ids) => ids.len().saturating_mul(std::mem::size_of::<ClusterId>()),
+            None => 0,
+        };
+        self.compressed.capacity().saturating_add(summary)
     }
 }
 
@@ -546,6 +552,32 @@ mod tests {
         // `compressed_bytes()` (which reports `len()`).
         assert!(block.heap_bytes() >= block.compressed_bytes());
         assert!(block.compressed_bytes() > 0);
+    }
+
+    #[test]
+    fn heap_bytes_counts_the_cluster_summary() {
+        use freminal_common::buffer_states::cluster_table::ClusterTable;
+
+        let mut table = ClusterTable::new();
+        let a = long_cluster("e", 15, &mut table);
+        let b = long_cluster("o", 17, &mut table);
+        let block = CompressedBlock::from_rows(&[row_holding(&[a, b])]);
+
+        let ids = block.cluster_ids().len();
+        assert_eq!(ids, 2);
+        assert_eq!(
+            block.heap_bytes(),
+            block.compressed.capacity() + std::mem::size_of_val(block.cluster_ids()),
+            "the summary allocation is part of the block's heap cost"
+        );
+    }
+
+    #[test]
+    fn heap_bytes_of_an_ascii_block_is_only_the_compressed_payload() {
+        let compact = [CompactRow::from_row(&ascii_row(20, "hello"))];
+        let block = CompressedBlock::from_rows(&compact);
+        assert!(block.cluster_ids.is_none());
+        assert_eq!(block.heap_bytes(), block.compressed.capacity());
     }
 
     fn row_holding(chars: &[TChar]) -> CompactRow {

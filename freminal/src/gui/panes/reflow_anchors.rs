@@ -47,8 +47,11 @@ use freminal_terminal_emulator::{
 };
 use tracing::debug;
 
+use crate::gui::selection_unit::settle_resolved_units;
 use crate::gui::tabs::TabManager;
-use crate::gui::view_state::{LogicalCell, MatchSpan, SelectionState, ViewState};
+use crate::gui::view_state::{
+    LogicalCell, MatchSpan, PrimaryOffer, SelectionState, SelectionUnit, ViewState,
+};
 use freminal_common::buffer_states::row_number::RowNumber;
 
 /// The most match-through-stage steps one frame spends translating search
@@ -153,9 +156,18 @@ impl Translation<'_> {
         let carry = |endpoint: Option<LogicalCell>| {
             endpoint.map_or(Some(None), |cell| self.cell(cell).map(Some))
         };
+        // A unit whose text is gone is dropped; the selection itself is kept.
+        let unit = selection.unit.and_then(|unit| {
+            Some(SelectionUnit {
+                start: self.cell(unit.start)?,
+                end: self.cell(unit.end)?,
+                text: unit.text,
+            })
+        });
         Some(SelectionState {
             anchor: carry(selection.anchor)?,
             end: carry(selection.end)?,
+            unit,
             ..selection.clone()
         })
     }
@@ -223,7 +235,10 @@ pub fn follow_reflow(
     input_tx: &Sender<InputEvent>,
 ) -> ReflowFollow {
     let followed = match snap.reflow_since(view_state.applied_reflow) {
-        ReflowSince::Current => return ReflowFollow::Current,
+        ReflowSince::Current => {
+            settle_resolved_units(view_state, snap);
+            return ReflowFollow::Current;
+        }
         ReflowSince::Stages(stages) => {
             let translation = Translation {
                 stages: &stages,
@@ -252,6 +267,10 @@ pub fn follow_reflow(
     };
     let latest = snap.reflow_latest;
     view_state.applied_reflow = latest;
+    // The answer to a request is numbered in the generation it was resolved in.
+    // It is applied here, for the pane whether or not it is shown, before the
+    // acknowledgement lets the PTY thread drop the log that translates it.
+    settle_resolved_units(view_state, snap);
     if let Err(e) = input_tx.send(InputEvent::ReflowApplied(latest)) {
         debug!("could not acknowledge a reflow to the PTY thread: {e}");
     }
@@ -265,7 +284,10 @@ pub fn follow_reflow(
 /// reflow to follow.
 pub fn follow_reflows_in_tabs(tabs: &mut TabManager) -> usize {
     let mut followed: usize = 0;
-    for tab in tabs.iter_mut() {
+    let active_tab = tabs.active_index();
+    for (index, tab) in tabs.iter_mut().enumerate() {
+        let is_active_tab = index == active_tab;
+        let active_pane = tab.active_pane;
         let Ok(panes) = tab.pane_tree.iter_panes_mut() else {
             continue;
         };
@@ -273,6 +295,14 @@ pub fn follow_reflows_in_tabs(tabs: &mut TabManager) -> usize {
             let snap = pane.arc_swap.load();
             if follow_reflow(&mut pane.view_state, &snap, &pane.input_tx) != ReflowFollow::Current {
                 followed = followed.saturating_add(1);
+            }
+            // Only the pane that has the frame's input handling can offer its
+            // selection to PRIMARY, and it is the pane the user is looking at.
+            // For any other pane the answer widened a selection that was
+            // already offered on release; offering it later could overwrite a
+            // newer selection made elsewhere, or one the frame then clears.
+            if !(is_active_tab && pane.id == active_pane) {
+                pane.view_state.selection.primary_offer = PrimaryOffer::Settled;
             }
         }
     }
@@ -287,7 +317,8 @@ mod tests {
     use crossbeam_channel::Receiver;
     use freminal_common::buffer_states::row_number::RowNumber;
     use freminal_terminal_emulator::{
-        MAX_REFLOW_LOG_ENTRIES, interface::TerminalEmulator, io::SelectionShape,
+        MAX_REFLOW_LOG_ENTRIES, ReflowGeneration, UnitText, interface::TerminalEmulator,
+        io::SelectionShape,
     };
 
     use crate::gui::panes::PaneIdGenerator;
@@ -413,6 +444,10 @@ mod tests {
                 end: Some(at(&self.emu, SELECTION_END)),
                 is_selecting: false,
                 shape,
+                unit: None,
+                pending_unit: None,
+                edge_widening: None,
+                primary_offer: PrimaryOffer::Settled,
             };
             self.view.last_click_pos = Some(at(&self.emu, CLICK));
             self.view.context_menu_cell = Some(at(&self.emu, MENU));
@@ -472,6 +507,28 @@ mod tests {
             Some(char_of(SELECTION_END.0, SELECTION_END.1)),
             "fixture: the old row numbers name other text after the reflow"
         );
+    }
+
+    #[test]
+    fn a_selection_unit_follows_a_reflow_with_the_selection() {
+        let mut world = World::new(40);
+        world.hold_anchors(SelectionShape::Linear);
+        let (start, end) = (world.view.selection.anchor, world.view.selection.end);
+        world.view.selection.unit = start.zip(end).map(|(start, end)| SelectionUnit {
+            start,
+            end,
+            text: UnitText::Present,
+        });
+
+        world.resize(20);
+        let snap = world.snapshot();
+        assert_eq!(world.follow(&snap), ReflowFollow::Followed);
+
+        world.assert_anchors_on_their_text(&snap, SelectionShape::Linear);
+        let unit = world.view.selection.unit.expect("the unit is kept");
+        assert_eq!(Some(unit.start), world.view.selection.anchor);
+        assert_eq!(Some(unit.end), world.view.selection.end);
+        assert_ne!(Some(unit.end), end, "fixture: the reflow moved the cell");
     }
 
     #[test]
@@ -539,6 +596,10 @@ mod tests {
             end: Some(LogicalCell { row: blank, col: 4 }),
             is_selecting: false,
             shape: SelectionShape::Linear,
+            unit: None,
+            pending_unit: None,
+            edge_widening: None,
+            primary_offer: PrimaryOffer::Settled,
         };
         world.view.last_click_pos = Some(LogicalCell { row: blank, col: 1 });
         world.view.context_menu_cell = Some(LogicalCell {
@@ -564,6 +625,36 @@ mod tests {
     }
 
     #[test]
+    fn a_selection_unit_on_a_dropped_row_is_dropped_but_the_selection_is_kept() {
+        let (mut world, prompt, blank) = world_with_a_prompt_over_blank_rows();
+        let on_prompt = |col| LogicalCell { row: prompt, col };
+        // The endpoints are on the surviving prompt row; the unit's far cell
+        // is on a row the height-only resize removes.
+        world.view.selection = SelectionState {
+            anchor: Some(on_prompt(0)),
+            end: Some(on_prompt(4)),
+            is_selecting: false,
+            shape: SelectionShape::Linear,
+            unit: Some(SelectionUnit {
+                start: on_prompt(0),
+                end: LogicalCell { row: blank, col: 4 },
+                text: UnitText::Present,
+            }),
+            pending_unit: None,
+            edge_widening: None,
+            primary_offer: PrimaryOffer::Settled,
+        };
+
+        world.emu.handle_resize_event(40, 6, 8, 16);
+        let snap = world.snapshot();
+        assert_eq!(world.follow(&snap), ReflowFollow::Followed);
+
+        assert_eq!(world.view.selection.anchor, Some(on_prompt(0)));
+        assert_eq!(world.view.selection.end, Some(on_prompt(4)));
+        assert_eq!(world.view.selection.unit, None, "the unit's text is gone");
+    }
+
+    #[test]
     fn a_selection_on_kept_rows_survives_a_height_only_resize_unchanged() {
         let (mut world, prompt, _blank) = world_with_a_prompt_over_blank_rows();
         let held = SelectionState {
@@ -577,6 +668,10 @@ mod tests {
             }),
             is_selecting: false,
             shape: SelectionShape::Linear,
+            unit: None,
+            pending_unit: None,
+            edge_widening: None,
+            primary_offer: PrimaryOffer::Settled,
         };
         world.view.selection = held.clone();
 
@@ -913,6 +1008,42 @@ mod tests {
     }
 
     #[test]
+    fn a_pane_that_is_not_shown_owes_no_primary_offer_after_the_follow() {
+        let mut ids = PaneIdGenerator::new(0);
+        let mut hidden_emu = emulator_with_lines(40);
+        let mut shown_emu = emulator_with_lines(40);
+        let (hidden_tab, _hidden_rx) = tab_showing(&mut ids, TabId::first(), &mut hidden_emu);
+        let (shown_tab, _shown_rx) = tab_showing(&mut ids, TabId::offset(1), &mut shown_emu);
+        let mut tabs = TabManager::new(hidden_tab);
+        tabs.add_tab(shown_tab);
+        assert_eq!(tabs.active_index(), 1, "fixture");
+        for tab in tabs.iter_mut() {
+            let pane = tab
+                .pane_tree
+                .iter_panes_mut()
+                .ok()
+                .and_then(|panes| panes.into_iter().next())
+                .expect("one pane");
+            pane.view_state.selection.primary_offer = PrimaryOffer::Owed;
+        }
+
+        let _ = follow_reflows_in_tabs(&mut tabs);
+
+        let owed: Vec<PrimaryOffer> = tabs
+            .iter_mut()
+            .map(|tab| {
+                tab.pane_tree
+                    .iter_panes_mut()
+                    .ok()
+                    .and_then(|panes| panes.into_iter().next())
+                    .map(|pane| pane.view_state.selection.primary_offer)
+                    .expect("one pane")
+            })
+            .collect();
+        assert_eq!(owed, [PrimaryOffer::Settled, PrimaryOffer::Owed]);
+    }
+
+    #[test]
     fn panes_in_hidden_tabs_follow_reflows_too() {
         let mut ids = PaneIdGenerator::new(0);
         let mut hidden_emu = emulator_with_lines(40);
@@ -1011,7 +1142,7 @@ mod tests {
         snap: &TerminalSnapshot,
     ) -> Vec<crate::gui::view_state::MatchSpan> {
         let corpus = emu.internal.handler.search_corpus(0);
-        let _ = search.step_corpus(Some(corpus), snap.extent(), 10.0);
+        let _ = search.step_corpus(Some(corpus), snap.extent(), ReflowGeneration::ZERO, 10.0);
         assert!(
             search.needs_refresh(),
             "a new corpus makes the search re-run"
@@ -1068,7 +1199,7 @@ mod tests {
         );
         assert_eq!(search.matches, Vec::new());
         assert_eq!(
-            search.step_corpus(None, snap.extent(), 10.01),
+            search.step_corpus(None, snap.extent(), ReflowGeneration::ZERO, 10.01),
             crate::gui::view_state::CorpusRequest::Send,
             "a request goes out inside the throttle that follows the last one"
         );
@@ -1079,6 +1210,76 @@ mod tests {
             vec![row_of_line(&world.emu, &snap, 42)],
             "the re-run finds the text where it is now"
         );
+    }
+
+    /// A hidden pane is followed but never drawn, so a corpus reply cut before
+    /// the renumbering sits in its channel until the pane is shown again. Run
+    /// the exchange around `renumber`: a request is made, the reply is cut,
+    /// the renumbering is published and followed, then the stale reply arrives.
+    fn stale_corpus_reply_after(renumber: impl FnOnce(&mut World)) {
+        use crate::gui::view_state::CorpusRequest;
+
+        let mut world = world_with_a_search_match();
+        world.emu.handle_incoming_data(b"more output\r\n");
+        let snap = world.snapshot();
+        let applied = world.view.applied_reflow;
+        assert_eq!(
+            world
+                .view
+                .search_state
+                .step_corpus(None, snap.extent(), applied, 11.0),
+            CorpusRequest::Send,
+            "fixture: a request is in flight"
+        );
+        let stale = world.emu.internal.handler.search_corpus(0);
+
+        renumber(&mut world);
+        let snap = world.snapshot();
+        assert!(
+            snap.reflow_latest > stale.reflow,
+            "fixture: the renumbering was published"
+        );
+        assert_eq!(world.follow(&snap), ReflowFollow::Followed);
+        let applied = world.view.applied_reflow;
+
+        let first = world
+            .view
+            .search_state
+            .step_corpus(Some(stale), snap.extent(), applied, 11.01);
+        assert!(
+            world.view.search_state.cached_full_buffer.is_none(),
+            "the reply predates the followed renumbering and is not accepted"
+        );
+        assert_eq!(world.view.search_state.last_known_extent, None);
+        let request = match first {
+            CorpusRequest::RetryAfter(_) => {
+                world
+                    .view
+                    .search_state
+                    .step_corpus(None, snap.extent(), applied, 11.3)
+            }
+            other => other,
+        };
+        assert_eq!(request, CorpusRequest::Send, "a fresh request goes out");
+
+        let fresh = world.emu.internal.handler.search_corpus(0);
+        let extent = fresh.extent;
+        let _ = world
+            .view
+            .search_state
+            .step_corpus(Some(fresh), snap.extent(), applied, 11.31);
+        assert!(world.view.search_state.cached_full_buffer.is_some());
+        assert_eq!(world.view.search_state.last_known_extent, Some(extent));
+    }
+
+    #[test]
+    fn a_corpus_cut_before_a_followed_resize_reflow_is_dropped() {
+        stale_corpus_reply_after(|world| world.resize(20));
+    }
+
+    #[test]
+    fn a_corpus_cut_before_a_followed_scroll_splice_is_dropped() {
+        stale_corpus_reply_after(|world| world.emu.handle_incoming_data(b"\x1b[2+T"));
     }
 
     /// With no reflow to follow the search is untouched.
@@ -1136,7 +1337,7 @@ mod tests {
             "the reflow alone makes the cached corpus stale"
         );
         assert!(matches!(
-            search.step_corpus(None, after.extent(), 10.0),
+            search.step_corpus(None, after.extent(), ReflowGeneration::ZERO, 10.0),
             crate::gui::view_state::CorpusRequest::Send
         ));
 
@@ -1183,6 +1384,8 @@ mod tests {
             }),
             is_selecting: false,
             shape: SelectionShape::Linear,
+            unit: None,
+            ..SelectionState::default()
         };
         row
     }
@@ -1391,7 +1594,7 @@ mod tests {
             "a fresh search at once"
         );
         assert_eq!(
-            search.step_corpus(None, snap.extent(), 10.01),
+            search.step_corpus(None, snap.extent(), ReflowGeneration::ZERO, 10.01),
             crate::gui::view_state::CorpusRequest::Send
         );
     }
@@ -1426,13 +1629,13 @@ mod tests {
         assert_eq!(search.last_corpus_request_at, Some(10.0));
         assert!(
             matches!(
-                search.step_corpus(None, snap.extent(), 10.01),
+                search.step_corpus(None, snap.extent(), ReflowGeneration::ZERO, 10.01),
                 crate::gui::view_state::CorpusRequest::RetryAfter(_)
             ),
             "a request inside the throttle is held back"
         );
         assert!(matches!(
-            search.step_corpus(None, snap.extent(), 10.3),
+            search.step_corpus(None, snap.extent(), ReflowGeneration::ZERO, 10.3),
             crate::gui::view_state::CorpusRequest::Send
         ));
     }
@@ -1451,7 +1654,7 @@ mod tests {
         assert_eq!(search.current_match, 0);
         assert_eq!(search.last_corpus_request_at, None);
         assert_eq!(
-            search.step_corpus(None, snap.extent(), 10.01),
+            search.step_corpus(None, snap.extent(), ReflowGeneration::ZERO, 10.01),
             crate::gui::view_state::CorpusRequest::Send
         );
     }
