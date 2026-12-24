@@ -45,8 +45,10 @@ if __freminal_should_init
     # it works on fish 3 too.  Prints one of:
     #   native       fish 4.1 and later place the cursor on a click themselves
     #   passive      fish 4.0.x: the move-only `*-char-passive` bind functions exist
-    #   commandline  fish 3.0 to 3.x: move with `commandline -C`
-    #   none         anything older, or a version that cannot be read
+    #   commandline  fish 3.1 to 3.x: move with `commandline -C`
+    #   none         anything older (fish before 3.1 installs its default key
+    #                bindings after `vendor_conf.d` and erases ours), or a
+    #                version that cannot be read
     function __freminal_move_variant
         set -l ver $version
         if set -q argv[1]
@@ -65,7 +67,7 @@ if __freminal_should_init
             echo native
         else if test $major -eq 4
             echo passive
-        else if test $major -eq 3
+        else if test $major -eq 3; and test $minor -ge 1
             echo commandline
         else
             echo none
@@ -75,7 +77,7 @@ if __freminal_should_init
     # The option on the prompt-start marker that asks freminal for click-to-move:
     # `click_events=1` from fish 4.1, which then places the cursor itself on a
     # click; `cl=line;freminal_move_keys=1` where the private move keys can be
-    # bound (fish 3.0 to 4.0.x), and `cl=line` before that, where freminal sends
+    # bound (fish 3.1 to 4.0.x), and `cl=line` before that, where freminal sends
     # the arrow keys.  The version is the first argument, as above.
     function __freminal_click_option
         switch (__freminal_move_variant $argv)
@@ -125,7 +127,7 @@ if __freminal_should_init
             case '*'
                 return 0
         end
-        for mode in default insert visual
+        for mode in default insert visual replace replace_one
             bind -M $mode \e\[64976u $left
             bind -M $mode \e\[64977u $right
         end

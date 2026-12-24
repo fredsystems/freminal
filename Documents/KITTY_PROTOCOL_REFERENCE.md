@@ -1586,15 +1586,16 @@ within 1.5 double-click intervals of the window gaining focus (kitty's tie-break
 only on the cursor's logical line and count glyphs, a wide character or cluster once, held
 between the `B` position and the end of the input. They are unmodified Left or Right presses
 in the pane's own encoding (DECCKM, kitty keyboard flags, S8C1T), except under
-`freminal_move_keys=1` (above), sent as one input event to that pane only. `[shell_integration] click_to_move_cursor` (default on) disables the whole
-feature.
+`freminal_move_keys=1` (above), sent as one input event to that pane only.
+`[shell_integration] click_to_move_cursor` (default on) disables the whole feature.
 
 ### Documented differences from kitty (shell integration)
 
 - **Unflagged prompts.** kitty moves the cursor for every marked prompt. freminal does it only
   for a prompt whose `A` or `N` asks, so a REPL that uses OSC 133 and binds arrows to history
-  is never sent keys it did not invite. freminal's own scripts ask; fish 4.1 and later ask
-  natively.
+  is never sent keys it did not invite. freminal's own scripts ask: `click_events=1` in fish 4.1
+  and later, `cl=line;freminal_move_keys=1` in bash, zsh and fish 3.1 to 4.0.x, and plain
+  `cl=line` (arrows) in older fish.
 - **`cl=` is always `line`.** `m`, `v`, `w` and up/down keys are not implemented; a click on
   another logical line sends nothing.
 - **`move-keys=` is ignored.** Its value cannot hold the control bytes the keys need.
@@ -1603,7 +1604,12 @@ feature.
   `freminal_move_keys=1`, which is not kitty's option and is honoured only for freminal's scripts.
 - **Third-party prompts keep arrow keys.** A prompt from another tool that asks with `cl=` gets
   ordinary arrows, as the proposal says, so an arrow-key binding such as accepting an
-  autosuggestion can run on a click there.
+  autosuggestion can run on a click there. A zsh child that inherits an exported `PROMPT`
+  without freminal's script (rare) sends the private keys with nothing bound to them and types
+  stray characters on a click; bash does not have this problem.
+- **A click over an autosuggestion.** The suggestion is part of the line freminal sees, so the
+  click moves the cursor to the end of the input; it does not accept the suggestion, and the
+  shell may beep.
 - **No bell suppression.** kitty ignores bells for a second after sending keys. freminal
   clamps to the input instead, but the clamp cannot see a right prompt (zsh `RPROMPT`), so a
   click between the input and a right prompt can send extra Right keys and the shell may beep.

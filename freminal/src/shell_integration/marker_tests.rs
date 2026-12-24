@@ -89,13 +89,15 @@ fn run_shell(shell: TestShell, before_source: &str, body: &str) -> String {
 }
 
 /// Renders `$PS1` the way the prompt would be drawn, without `${PS1@P}` (bash
-/// 4.4+; macOS ships 3.2): drop the `\[` and `\]` readline markers, then expand
-/// the `\033` and `\007` escapes.
+/// 4.4+; macOS ships 3.2): drop the `\[` and `\]` readline markers, expand the
+/// prompt-start marker's option reference as `promptvars` would, then expand the
+/// `\033` and `\007` escapes.
 const BASH_RENDER_PS1: &str = r#"
 __render_ps1() {
-    local lb='\[' rb='\]' s="$PS1"
+    local lb='\[' rb='\]' ref='${__FREMINAL_MOVE_OPT}' s="$PS1"
     s="${s//"$lb"/}"
     s="${s//"$rb"/}"
+    s="${s//"$ref"/${__FREMINAL_MOVE_OPT-}}"
     printf '%b' "$s"
 }
 "#;
@@ -671,17 +673,20 @@ fn bash_with_promptvars_off_prints_no_fragment_and_still_marks_commands() {
         "PS0 fragment printed as text in {output:?}"
     );
     let aid = format!("aid=freminal-{}", reported_pid(&output));
+    // The prompt-start marker's option reference is printed as text too, which
+    // the terminal reads as an unknown option.
+    let a = format!("A;{aid};cl=line${{__FREMINAL_MOVE_OPT}}");
     assert_eq!(
         collapse_redraws(osc133_payloads(&output)),
         vec![
-            format!("A;{aid};cl=line;freminal_move_keys=1"),
+            a.clone(),
             format!("B;{aid}"),
             format!("C;{aid}"),
             format!("D;1;{aid}"),
-            format!("A;{aid};cl=line;freminal_move_keys=1"),
+            a.clone(),
             format!("B;{aid}"),
             format!("D;{aid}"),
-            format!("A;{aid};cl=line;freminal_move_keys=1"),
+            a,
             format!("B;{aid}"),
         ],
         "unexpected markers in {output:?}"
@@ -732,14 +737,19 @@ fn bash_promptvars_turned_on_again_restores_the_fragment_once() {
         "in {output:?}"
     );
     let aid = format!("aid=freminal-{}", reported_pid(&output));
-    let mut expected = vec![
-        format!("A;{aid};cl=line;freminal_move_keys=1"),
-        format!("B;{aid}"),
-    ];
-    for status in ["0", "0", "1", "0"] {
+    // While `promptvars` is off the prompt-start marker's option reference is
+    // printed as text (the first two prompts); once it is on again it expands.
+    let literal_a = format!("A;{aid};cl=line${{__FREMINAL_MOVE_OPT}}");
+    let expanded_a = format!("A;{aid};cl=line;freminal_move_keys=1");
+    let mut expected = vec![literal_a.clone(), format!("B;{aid}")];
+    for (index, status) in ["0", "0", "1", "0"].into_iter().enumerate() {
         expected.push(format!("C;{aid}"));
         expected.push(format!("D;{status};{aid}"));
-        expected.push(format!("A;{aid};cl=line;freminal_move_keys=1"));
+        expected.push(if index == 0 {
+            literal_a.clone()
+        } else {
+            expanded_a.clone()
+        });
         expected.push(format!("B;{aid}"));
     }
     assert_eq!(
@@ -1301,7 +1311,7 @@ printf 'OTHER:%s\n' "$PS1"
 PS1='\[\033]133;A;aid=freminal-0111\007\]old> \[\033]133;B;aid=freminal-0111\007\]'
 __freminal_strip_ps1_wrap
 printf 'V7:%s\n' "$PS1"
-PS1='\[\033]133;A;aid=freminal-0111;cl=line;freminal_move_keys=1\007\]new> \[\033]133;B;aid=freminal-0111\007\]'
+PS1='\[\033]133;A;aid=freminal-0111;cl=line${__FREMINAL_MOVE_OPT}\007\]new> \[\033]133;B;aid=freminal-0111\007\]'
 __freminal_strip_ps1_wrap
 printf 'V8:%s\n' "$PS1"
 PS1='\[\033]133;A;aid=freminal-0111;cl=word\007\]odd> '
@@ -1309,7 +1319,7 @@ __freminal_strip_ps1_wrap
 printf 'ODD:%s\n' "$PS1"
 
 # A prompt inherited from a parent freminal shell carries the parent's aid.
-PS1='\[\033]133;A;aid=freminal-0111;cl=line;freminal_move_keys=1\007\]parent> \[\033]133;B;aid=freminal-0111\007\]'
+PS1='\[\033]133;A;aid=freminal-0111;cl=line${__FREMINAL_MOVE_OPT}\007\]parent> \[\033]133;B;aid=freminal-0111\007\]'
 __freminal_prompt_command
 __freminal_wrap_prompt
 printf 'PARENT:%s\n' "$PS1"
@@ -1332,6 +1342,70 @@ printf 'PID:%s\n' "$$"
     );
 }
 
+/// A child bash that inherits the exported, wrapped `PS1` without loading the
+/// integration must not ask for the private move keys: it has no way to bind
+/// them.  With `promptvars` on the option's variable is unset in the child and
+/// expands to nothing, leaving the plain `cl=line` (arrow keys); with it off the
+/// reference is printed as text, which is an option the terminal does not know,
+/// and the arrows are used then too.
+#[test]
+fn bash_child_without_the_script_does_not_ask_for_the_private_move_keys() {
+    let shell = TestShell::Bash;
+    if !shell.is_installed() {
+        eprintln!("SKIP: bash is not installed");
+        return;
+    }
+    let body = r#"
+PS1='user> '
+__freminal_prompt_command
+__freminal_wrap_prompt
+export PS1
+printf 'ENV:%s\n' "$(declare -p __FREMINAL_MOVE_OPT)"
+printf 'shopt -s promptvars\n' > "$HOME/rc-on"
+printf 'shopt -u promptvars\n' > "$HOME/rc-off"
+printf 'CHILD-ON\n'
+printf 'true\n' | bash --rcfile "$HOME/rc-on" --noediting -i 2>&1
+printf 'CHILD-OFF\n'
+printf 'true\n' | bash --rcfile "$HOME/rc-off" --noediting -i 2>&1
+printf 'END\n'
+"#;
+    let output = run_shell(shell, "", body);
+    assert!(
+        !output.contains("declare -x __FREMINAL_MOVE_OPT"),
+        "the option variable was exported: {output:?}"
+    );
+    let section = |from: &str, to: &str| -> Vec<String> {
+        let start = output
+            .find(from)
+            .unwrap_or_else(|| panic!("no {from} in {output:?}"));
+        let end = output
+            .find(to)
+            .unwrap_or_else(|| panic!("no {to} in {output:?}"));
+        osc133_payloads(&output[start..end])
+    };
+    let on = section("CHILD-ON\n", "CHILD-OFF\n");
+    let off = section("CHILD-OFF\n", "END\n");
+    let a_payload = |payloads: &[String]| -> String {
+        payloads
+            .iter()
+            .find(|payload| payload.starts_with("A;"))
+            .unwrap_or_else(|| panic!("no A marker in {payloads:?}"))
+            .clone()
+    };
+    let on_a = a_payload(&on);
+    let off_a = a_payload(&off);
+    assert!(
+        on_a.starts_with("A;aid=freminal-") && on_a.ends_with(";cl=line"),
+        "promptvars on: {on_a:?}"
+    );
+    assert!(
+        off_a.starts_with("A;aid=freminal-") && off_a.contains(";cl=line"),
+        "promptvars off: {off_a:?}"
+    );
+    assert!(!on_a.contains("freminal_move_keys"), "{on_a:?}");
+    assert!(!off_a.contains("freminal_move_keys"), "{off_a:?}");
+}
+
 /// The option fish puts on the prompt-start marker for `version`, asked of the
 /// real function with a stubbed version.
 fn fish_click_option_for(version: &str) -> String {
@@ -1347,7 +1421,7 @@ fn fish_click_option_for(version: &str) -> String {
         .to_string()
 }
 
-/// fish 4.1 and later handle clicks themselves and are told so; 3.0 to 4.0.x
+/// fish 4.1 and later handle clicks themselves and are told so; 3.1 to 4.0.x
 /// get the private move keys; older fish, and a version string that cannot be
 /// read, get the plain `cl=line` option.
 #[test]
@@ -1363,14 +1437,14 @@ fn fish_click_option_follows_the_version() {
             "{version}"
         );
     }
-    for version in ["4.0.2", "4.0.0", "4.0.8", "3.7.1", "3.0.0", "3.1.2"] {
+    for version in ["4.0.2", "4.0.0", "4.0.8", "3.7.1", "3.1.0", "3.1.2"] {
         assert_eq!(
             fish_click_option_for(version),
             "cl=line;freminal_move_keys=1",
             "{version}"
         );
     }
-    for version in ["2.7.1", "", "garbage", "4"] {
+    for version in ["3.0.0", "3.0.2", "2.7.1", "", "garbage", "4"] {
         assert_eq!(fish_click_option_for(version), "cl=line", "{version}");
     }
 }
@@ -1391,8 +1465,9 @@ fn fish_move_variant_for(version: &str) -> String {
 }
 
 /// fish 4.1 and later place the cursor themselves, 4.0.x has the move-only
-/// `*-char-passive` functions, 3.x moves with `commandline -C`, and anything
-/// older or unreadable binds nothing.
+/// `*-char-passive` functions, 3.1 and later 3.x move with `commandline -C`, and
+/// anything older (fish before 3.1 erases bindings made before its defaults
+/// install) or unreadable binds nothing.
 #[test]
 fn fish_move_variant_follows_the_version() {
     if !TestShell::Fish.is_installed() {
@@ -1406,7 +1481,9 @@ fn fish_move_variant_follows_the_version() {
         ("4.0.8", "passive"),
         ("4.0.0", "passive"),
         ("3.7.1", "commandline"),
-        ("3.0.0", "commandline"),
+        ("3.1.0", "commandline"),
+        ("3.0.2", "none"),
+        ("3.0.0", "none"),
         ("2.7.1", "none"),
         ("", "none"),
         ("garbage", "none"),

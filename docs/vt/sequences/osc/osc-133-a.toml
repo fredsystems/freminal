@@ -48,8 +48,9 @@ which keys `cl=` sends.
 
 - `freminal_move_keys=1` is a freminal-private option. It is honoured only on a
   marker from freminal's own integration (the `aid=freminal-<pid>` form, or the
-  legacy `freminal=1 ; fid=` form) that also carries `cl=`; put it last, after
-  the other options. Instead of arrow keys, freminal then sends `CSI 64976 u` for
+  legacy `freminal=1 ; fid=` form) that also carries `cl=`. Emitters should put
+  it last: another terminal may drop the options that follow one it does not
+  know. Freminal accepts any order. Instead of arrow keys, freminal then sends `CSI 64976 u` for
   a move left and `CSI 64977 u` for a move right. These two byte pairs are a
   private contract between freminal and its own shell scripts, which bind them to
   move-only cursor actions; U+FDD0 and U+FDD1 are Unicode noncharacters, so no
@@ -87,8 +88,16 @@ reported, while kitty reports it relative to the primary prompt.
 
 Freminal's own scripts send `cl=line;freminal_move_keys=1` after `aid` in bash
 and zsh. In fish they send `click_events=1` from fish 4.1, `cl=line;freminal_move_keys=1`
-for fish 3.0 to 4.0.x, and plain `cl=line` for older fish, which then gets arrow
-keys.
+for fish 3.1 to 4.0.x, and plain `cl=line` for older fish, which then gets arrow
+keys. bash writes the option as a reference to a variable it does not export, so a
+child bash that inherits the exported prompt without the script asks for arrows. zsh
+writes it literally, so a child zsh that inherits an exported `PROMPT` without the
+script sends the private keys with nothing bound to them and types stray characters
+on a click.
+
+A click over a greyed autosuggestion moves the cursor to the end of the input: the
+suggestion is part of the line Freminal sees, but it is not accepted, and the shell
+may beep.
 '''
 internal_notes = '''
 Parser: `freminal-common/src/buffer_states/ftcs.rs` and

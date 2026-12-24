@@ -244,9 +244,13 @@ pub(super) fn prompt_click_input(
             ))
         }
         PromptClickRequest::CursorKeys(set) => cursor_keys(snap, target, click, click_index)
-            .map(|(key, count)| {
+            .map(|(direction, count)| {
                 let bytes = match set {
                     CursorKeySet::Arrows => {
+                        let key = match direction {
+                            MoveDirection::Left => FunctionalKey::Left,
+                            MoveDirection::Right => FunctionalKey::Right,
+                        };
                         let press = KeyEvent {
                             key: KeyId::Functional(key),
                             mods: KeyModifiers::NONE,
@@ -255,9 +259,9 @@ pub(super) fn prompt_click_input(
                         };
                         payload_bytes(press.encode(modes))
                     }
-                    CursorKeySet::FreminalPrivate => match key {
-                        FunctionalKey::Left => PRIVATE_MOVE_LEFT.to_vec(),
-                        _ => PRIVATE_MOVE_RIGHT.to_vec(),
+                    CursorKeySet::FreminalPrivate => match direction {
+                        MoveDirection::Left => PRIVATE_MOVE_LEFT.to_vec(),
+                        MoveDirection::Right => PRIVATE_MOVE_RIGHT.to_vec(),
                     },
                 };
                 (bytes, count)
@@ -267,14 +271,21 @@ pub(super) fn prompt_click_input(
     }
 }
 
-/// The key, and how many presses of it, that move the cursor to the click,
+/// Which way a click moves the cursor along the input line.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum MoveDirection {
+    Left,
+    Right,
+}
+
+/// The direction, and how many moves of it, that take the cursor to the click,
 /// if any.
 fn cursor_keys(
     snap: &TerminalSnapshot,
     target: PromptClickTarget,
     click: LogicalCell,
     click_index: usize,
-) -> Option<(FunctionalKey, usize)> {
+) -> Option<(MoveDirection, usize)> {
     let top = visible_window_start(snap);
     let flat_start = top.saturating_sub(snap.window_extra_rows);
     let cursor_index = cursor_buffer_row(snap);
@@ -361,12 +372,12 @@ fn cursor_keys(
     let highest = cursor_position.max(after_text).max(lowest);
     let wanted = position(click_flat, click.col)?.max(lowest).min(highest);
 
-    let (key, count) = match wanted.cmp(&cursor_position) {
+    let (direction, count) = match wanted.cmp(&cursor_position) {
         Ordering::Equal => return None,
-        Ordering::Less => (FunctionalKey::Left, cursor_position - wanted),
-        Ordering::Greater => (FunctionalKey::Right, wanted - cursor_position),
+        Ordering::Less => (MoveDirection::Left, cursor_position - wanted),
+        Ordering::Greater => (MoveDirection::Right, wanted - cursor_position),
     };
-    Some((key, count))
+    Some((direction, count))
 }
 
 #[cfg(test)]

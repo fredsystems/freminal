@@ -35,7 +35,7 @@ sequences to the shell's own move-only cursor commands, so a click never runs
 the user's own Left/Right bindings (accepting an autosuggestion, for example).
 The option is honoured only on markers from these scripts. fish 4.1 and later
 add `click_events=1` instead, so Freminal reports the click to fish and fish
-places its own cursor; fish 3.0 to 4.0.x use `cl=line;freminal_move_keys=1`
+places its own cursor; fish 3.1 to 4.0.x use `cl=line;freminal_move_keys=1`
 like bash and zsh; older fish gets plain `cl=line` and ordinary arrow keys. The
 `[shell_integration] click_to_move_cursor` setting turns the feature off.
 

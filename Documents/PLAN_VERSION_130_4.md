@@ -8455,10 +8455,15 @@ new decision.
   `backward-char-passive` / `forward-char-passive`; 3.0–3.x binds two script functions that set
   `commandline -C` (clamped at both ends; an unguarded negative position errors). Raw-sequence
   `bind \e\[64976u` for modes `default`, `insert`, `visual`. Below 3.0 (`math` not a builtin) the
-  marker stays plain `cl=line`.
+  marker stays plain `cl=line`. *Amended by the second review:* the `commandline` variant starts
+  at 3.1 (fish 3.0 erases user binds when its defaults install), and `replace` / `replace_one`
+  are bound too; zsh also binds `main`.
 - **Scripts stay at v8** (v8 is unreleased): the strippers remove the v7 `A` and the final v8 `A`.
+  *Amended by the second review:* bash writes the option through a prompt-time expansion of an
+  unexported variable, so a child bash that inherits `PS1` without the script sends arrows.
 - **Residuals (documented):** third-party prompts asking with `cl=` keep arrows (the spec), so
-  the autosuggestion hazard remains there; fish below 3.0 keeps arrows; a user who deletes the
+  the autosuggestion hazard remains there; a zsh child that inherits an exported `PROMPT`
+  without the script gets stray bytes on a click; fish below 3.1 keeps arrows; a user who deletes the
   bindings after the script runs gets the bytes inserted on a click (zsh re-binds each prompt);
   bash 3.2 and fish 4.0.0–4.0.5 were not run (bash 3.2's `bind -m` and `\e` predate it per the
   manual).
@@ -8653,6 +8658,23 @@ R6 the report column clamped to the grid. R7 doc comment moved back. R8 and R10 
 211.2 and 211.5 Done notes. R9 `PaneLife::accepts_reports` replaces the gate-on-a-copy. R11 the
 stale-cursor limitation documented (kitty shares it). R12 the fish-before-4.1 start clamp
 documented. R13 a text-sizing block's lower rows no longer count as glyphs.
+
+**Second review (2026-12-23, whole branch after R211.13), no blockers.** R1 a child bash that
+inherits the exported `PS1` without the script emitted the private option: bash writes it through
+a prompt-time expansion of an unexported variable (a child gets arrows), tested; the zsh case
+(exported `PROMPT`, rare) is a documented residual. R2 fish before 3.1 erases user binds when its
+defaults install: the `commandline` variant starts at 3.1. R3 the zsh test now wraps
+`forward-char` as an autosuggestion plugin does and the fish tests show a live autosuggestion, so
+a script bound to the plain widgets fails them (mutation-checked). R4 the harness answers
+`CSI ? u`, so fish runs with kitty flags as under freminal. R5 a click over an autosuggestion
+moves to the end of the input and may beep: documented. R6 zsh also binds `main`. R7 an
+exhaustive direction enum replaces a wildcard. R8 the marker key is computed once. R9 "put it
+last" reworded as advice to emitters. R10 paragraphs rewrapped. R11 a skipped shell test passes
+silently unless run with `--no-capture` (the existing convention; the tests run in CI once
+211.C3 lands in Task 237, and Task 211's were run locally with every shell present). R12 a seed
+with `freminal_move_keys=1`. R13 fish also binds vi `replace` and `replace_one`. R14 (identity
+claims) needs no change: only a prompt claiming freminal's identity gets the pair, as ruled.
+R15 code-point movement in fish documented.
 
 ##### 211.10 — Private move keys: option, target and send path
 

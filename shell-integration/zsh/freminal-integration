@@ -45,6 +45,11 @@ typeset -g __FREMINAL_AID="freminal-$$"
 # The prompt-start and prompt-end markers as they are stored in PROMPT (inside
 # `%{...%}` so zsh counts them as zero-width).  They are built once here and
 # embedded in PROMPT (a `$(...)` in PROMPT would fork on every prompt).
+#
+# The marker holds the private-move-keys option as plain text.  A child zsh that
+# inherits an exported PROMPT without loading this script would send it too;
+# that is rare (PROMPT is seldom exported) and `PROMPT_SUBST`, which a
+# reference would need, is off by default, so the text is left literal.
 typeset -g __FREMINAL_MARK_A=$'%{\033]133;A;aid='"${__FREMINAL_AID}"$';cl=line;freminal_move_keys=1\007%}'
 typeset -g __FREMINAL_MARK_B=$'%{\033]133;B;aid='"${__FREMINAL_AID}"$'\007%}'
 
@@ -68,7 +73,7 @@ __freminal_bind_move_keys() {
 	emulate -L zsh
 	[[ -o interactive ]] || return 0
 	local map
-	for map in emacs viins vicmd; do
+	for map in emacs viins vicmd main; do
 		bindkey -M "${map}" '\e[64976u' .backward-char 2>/dev/null
 		bindkey -M "${map}" '\e[64977u' .forward-char 2>/dev/null
 	done

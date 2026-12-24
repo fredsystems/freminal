@@ -122,7 +122,9 @@ With freminal's integration, a click moves the cursor without triggering what yo
 
 - A shell that asks for clicks without freminal's integration gets ordinary Left and Right arrow keys, so there an arrow-key binding such as accepting a suggestion can run.
 - If you remove freminal's key bindings after the integration has loaded (zsh puts them back at every prompt), a click types stray characters into your command line.
-- fish older than 3.0 gets ordinary arrow keys.
+- fish older than 3.1 gets ordinary arrow keys.
+- A zsh that does not load freminal's integration but inherits an exported `PROMPT` from a freminal zsh (rare) types stray characters on a click. bash does not have this problem.
+- A click over a greyed autosuggestion moves the cursor to the end of your input. The suggestion is not accepted, and the shell may beep.
 
 This differs from kitty in a few ways:
 

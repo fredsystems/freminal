@@ -17,7 +17,8 @@
 //! is read from what the typed command prints.
 //!
 //! The shell is synchronised on the script's own OSC 133 `D` and `B` markers, and
-//! the terminal queries it sends (DA1, CPR) are answered; nothing waits a fixed
+//! the terminal queries it sends (DA1, CPR, and the kitty keyboard flags query,
+//! which freminal answers with no flags set) are answered; nothing waits a fixed
 //! time.  A wait that does not finish within [`STEP_TIMEOUT`] fails with the
 //! screen so far rather than hanging.
 //!
@@ -145,9 +146,11 @@ struct PtyShell {
     chunks: Receiver<Vec<u8>>,
     /// Everything the shell has written so far.
     output: Vec<u8>,
-    /// Device-attributes and cursor-position queries already answered.
+    /// Device-attributes, cursor-position and keyboard-flag queries already
+    /// answered.
     answered_da1: usize,
     answered_cpr: usize,
+    answered_keyboard: usize,
 }
 
 impl PtyShell {
@@ -184,6 +187,7 @@ impl PtyShell {
             output: Vec::new(),
             answered_da1: 0,
             answered_cpr: 0,
+            answered_keyboard: 0,
         }
     }
 
@@ -193,7 +197,9 @@ impl PtyShell {
     }
 
     /// Answers the terminal queries seen so far that have not been answered:
-    /// primary device attributes (`CSI c`) and cursor position (`CSI 6 n`).
+    /// primary device attributes (`CSI c`), cursor position (`CSI 6 n`) and the
+    /// kitty keyboard flags (`CSI ? u`, answered `CSI ? 0 u` as freminal does,
+    /// so fish then pushes its keyboard flags as it would under freminal).
     fn answer_queries(&mut self) {
         let da1 = count_of(&self.output, b"\x1b[c") + count_of(&self.output, b"\x1b[0c");
         while self.answered_da1 < da1 {
@@ -204,6 +210,11 @@ impl PtyShell {
         while self.answered_cpr < cpr {
             self.answered_cpr += 1;
             self.send(b"\x1b[1;1R");
+        }
+        let keyboard = count_of(&self.output, b"\x1b[?u");
+        while self.answered_keyboard < keyboard {
+            self.answered_keyboard += 1;
+            self.send(b"\x1b[?0u");
         }
     }
 
@@ -251,9 +262,20 @@ impl PtyShell {
     /// after it.
     fn run_line(&mut self, parts: &[&[u8]]) {
         let start = self.output.len();
+        self.type_parts(parts);
+        self.submit(start);
+    }
+
+    /// Types `parts` in order without pressing Enter.
+    fn type_parts(&mut self, parts: &[&[u8]]) {
         for part in parts {
             self.send(part);
         }
+    }
+
+    /// Presses Enter and waits for the command to finish and the next prompt to
+    /// be drawn; `start` is where the output of the line began.
+    fn submit(&mut self, start: usize) {
         self.send(b"\r");
         self.wait_until("the command to finish", |out| {
             find_from(out, b"\x1b]133;D;", start)
@@ -286,9 +308,23 @@ fn result_lines(screen: &str) -> Vec<&str> {
         .collect()
 }
 
+/// What the shell is expected to show after the text of the "right at the end of
+/// the line" step: nothing, or a history suggestion that plain `forward-char`
+/// would accept.
+#[derive(Clone, Copy)]
+enum Suggestion<'a> {
+    /// No suggestion is expected.
+    Absent,
+    /// This text is expected to be drawn as a suggestion before the keys are
+    /// sent.
+    Shown(&'a [u8]),
+}
+
 /// Types the five command lines that exercise the move keys, in a shell where
-/// plain Right inserts `Q`, and checks what they printed.
-fn drive_move_keys(shell: &mut PtyShell) {
+/// plain Right inserts `Q`, and checks what they printed.  With a
+/// [`Suggestion::Shown`] the fourth line has a suggestion on screen when the
+/// private right is pressed at its end; the key must not accept it.
+fn drive_move_keys(shell: &mut PtyShell, suggestion: Suggestion<'_>) {
     shell.wait_for_first_prompt();
     // The shell has now read a full line, so the typed lines below are not lost
     // to start-up.
@@ -299,8 +335,17 @@ fn drive_move_keys(shell: &mut PtyShell) {
     shell.run_line(&[b"echo R2:ab", PLAIN_LEFT, PLAIN_LEFT, PRIVATE_RIGHT, b"Z"]);
     // Private left moves back from the end past `b`.
     shell.run_line(&[b"echo R3:ab", PRIVATE_LEFT, b"Z"]);
-    // Private right at the end of the line moves nothing and inserts nothing.
-    shell.run_line(&[b"echo R4:ab", PRIVATE_RIGHT, PRIVATE_RIGHT, b"Z"]);
+    // Private right at the end of the line moves nothing and inserts nothing,
+    // and does not accept a suggestion drawn after the cursor.
+    let start = shell.output.len();
+    shell.type_parts(&[b"echo R4:ab"]);
+    if let Suggestion::Shown(text) = suggestion {
+        shell.wait_until("the autosuggestion", |out| {
+            find_from(out, text, start).is_some()
+        });
+    }
+    shell.type_parts(&[PRIVATE_RIGHT, PRIVATE_RIGHT, b"Z"]);
+    shell.submit(start);
     // Private left at the start of the line moves nothing.
     shell.run_line(&[b"echo R5:ab", LINE_START, PRIVATE_LEFT, b"true; "]);
 
@@ -382,7 +427,7 @@ fn bash_private_move_keys_move_without_running_the_users_right_binding() {
             std::ffi::OsStr::new("-i"),
         ])
         .expect("bash arguments");
-    drive_move_keys(&mut PtyShell::spawn(command));
+    drive_move_keys(&mut PtyShell::spawn(command), Suggestion::Absent);
 }
 
 /// zsh started the way freminal starts it (`ZDOTDIR` holding the real
@@ -409,6 +454,12 @@ bindkey -e
 ins-q() { LBUFFER+=Q }
 zle -N ins-q
 for map in emacs viins; do bindkey -M $map '\\e[C' ins-q; done
+# What an autosuggestion plugin does: the widgets a click must not run are
+# replaced by one that inserts text.
+zle -N forward-char ins-q
+zle -N backward-char ins-q
+# The test's own plain Left still moves: it is bound to the builtin.
+for map in emacs viins; do bindkey -M $map '\\e[D' .backward-char; done
 ",
     )
     .expect("write .zshrc");
@@ -417,7 +468,7 @@ for map in emacs viins; do bindkey -M $map '\\e[C' ins-q; done
     command.env("ZDOTDIR", session.resources().join("zsh"));
     command.env("__FREMINAL_ZSH_ZDOTDIR", &user_dir);
     command.arg("-i").expect("zsh arguments");
-    drive_move_keys(&mut PtyShell::spawn(command));
+    drive_move_keys(&mut PtyShell::spawn(command), Suggestion::Absent);
 }
 
 /// fish with the real script loaded the way freminal loads it (`vendor_conf.d`
@@ -440,14 +491,23 @@ __freminal_bind_move_keys {variant}
         ),
     )
     .expect("write config.fish");
+    // A history entry that continues the fourth test line, so fish shows an
+    // autosuggestion there; `forward-char` would accept it.
+    let data_home = session.home().join(".local/share");
+    std::fs::create_dir_all(data_home.join("fish")).expect("mkdir fish data");
+    std::fs::write(
+        data_home.join("fish").join("fish_history"),
+        "- cmd: echo R4:abSUGGESTED\n  when: 1700000000\n",
+    )
+    .expect("write fish history");
 
     let mut command = session.command(fish);
     command.env("XDG_CONFIG_HOME", &config_home);
-    command.env("XDG_DATA_HOME", session.home().join(".local/share"));
+    command.env("XDG_DATA_HOME", &data_home);
     command.env("XDG_DATA_DIRS", session.resources());
     command.arg("-i").expect("fish arguments");
     let mut shell = PtyShell::spawn(command);
-    drive_move_keys(&mut shell);
+    drive_move_keys(&mut shell, Suggestion::Shown(b"SUGGESTED"));
     let screen = shell.screen();
     assert!(
         !screen.contains("commandline:") && !screen.to_lowercase().contains("error"),

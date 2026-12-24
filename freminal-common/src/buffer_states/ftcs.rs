@@ -465,12 +465,6 @@ fn marker_key(fields: &FtcsFields<'_>) -> Option<MarkerKey> {
     ))
 }
 
-/// Whether the options name a marker as freminal's own, by the same rule
-/// [`marker_key`] applies.
-fn own_marker(fields: &FtcsFields<'_>) -> bool {
-    marker_key(fields).is_some_and(|key| key.origin == MarkerOrigin::Freminal)
-}
-
 /// The status a `D` marker reports, following the semantic-prompts proposal.
 ///
 /// An `err=` option takes precedence over the positional code: an empty value
@@ -518,11 +512,17 @@ fn finish_status(fields: &FtcsFields<'_>) -> FinishStatus {
 pub fn parse_ftcs_params(body: &[u8]) -> Option<FtcsMarker> {
     let fields = scan_ftcs_body(body);
     let kind = || fields.prompt_kind.unwrap_or(PromptKind::Initial);
+    // The key is derived once: it is the marker's identity and also decides
+    // whether the private key set may be honoured.
+    let key = marker_key(&fields);
+    let own = key
+        .as_ref()
+        .is_some_and(|key| key.origin == MarkerOrigin::Freminal);
     // A shell that handles clicks itself wins over one that asks for keys.
     // The private key set is honoured only on freminal's own marker.
     let click = fields.click_events.or_else(|| {
         let set = match (fields.cursor_keys, fields.move_keys) {
-            (Some(_), Some(private)) if own_marker(&fields) => private,
+            (Some(_), Some(private)) if own => private,
             (Some(arrows), _) => arrows,
             (None, _) => return None,
         };
@@ -531,23 +531,19 @@ pub fn parse_ftcs_params(body: &[u8]) -> Option<FtcsMarker> {
 
     match fields.marker? {
         "A" => Some(FtcsMarker::PromptStart {
-            key: marker_key(&fields)?,
+            key: key?,
             kind: kind(),
             click,
         }),
         "N" => Some(FtcsMarker::NewCommand {
-            key: marker_key(&fields)?,
+            key: key?,
             kind: kind(),
             click,
         }),
-        "B" | "I" => Some(FtcsMarker::CommandStart {
-            key: marker_key(&fields)?,
-        }),
-        "C" => Some(FtcsMarker::OutputStart {
-            key: marker_key(&fields)?,
-        }),
+        "B" | "I" => Some(FtcsMarker::CommandStart { key: key? }),
+        "C" => Some(FtcsMarker::OutputStart { key: key? }),
         "D" => Some(FtcsMarker::CommandFinished {
-            key: marker_key(&fields)?,
+            key: key?,
             status: finish_status(&fields),
         }),
         "P" => Some(FtcsMarker::PromptProperty(kind())),
