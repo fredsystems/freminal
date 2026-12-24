@@ -14062,6 +14062,14 @@ cannot be checked is left out and listed in the subtask's note.
 - **255.7 — Other missing entries.** Unknown OSC numbers, unassigned 8-bit C1 bytes, OSC 1337
   sub-commands other than file transfer, SR, DECSED and DECSEL, DECCRA, DECERA, DECFRA and
   DECSERA, and `?1015` as `not-planned`, each with the status the code supports.
+  **Done** (2026-12-24): twelve entries. `osc-other` and `osc-1337-other` are `stub` / `low`;
+  `c1-other` is `stub` / `not-planned`, following `c0-other`'s precedent; SR, DECSED, DECSEL,
+  DECCRA, DECERA, DECFRA and DECSERA are `missing` / `low`, with the rectangle and protection
+  entries pointing at B.54; `dec-mode-1015` is `missing` / `not-planned` (it answers DECRQM with
+  0). ECMA-48 5.3 and 8.3.135, the six VT510 pages and every ctlseqs anchor were confirmed.
+  This also settles 255.5's unused sources: `xterm-source` (its URL is the xterm home page, not
+  the source) and `dec-std-070` (the PDF could not be fetched or read) were removed, because no
+  entry cites them.
 
 ---
 

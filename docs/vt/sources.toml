@@ -14,12 +14,6 @@ kind = "specification"
 url = "https://ecma-international.org/publications-and-standards/standards/ecma-48/"
 
 [[source]]
-id = "dec-std-070"
-title = "DEC STD 070 Video Systems Reference Manual (EL-SM070-00, Rev. H, December 1991)"
-kind = "specification"
-url = "https://bitsavers.org/pdf/dec/standards/EL-SM070-00_DEC_STD_070_Video_Systems_Reference_Manual_Dec91.pdf"
-
-[[source]]
 id = "vt510"
 title = "VT510 Video Terminal Programmer Information (EK-VT510-RM, 1st edition, November 1993)"
 kind = "specification"
@@ -38,12 +32,6 @@ id = "xterm-ctlseqs"
 title = "XTerm Control Sequences (ctlseqs.txt)"
 kind = "de-facto"
 url = "https://invisible-island.net/xterm/ctlseqs/ctlseqs.html"
-
-[[source]]
-id = "xterm-source"
-title = "XTerm — Terminal Emulator for the X Window System (source distribution)"
-kind = "de-facto"
-url = "https://invisible-island.net/xterm/xterm.html"
 
 [[source]]
 id = "kitty-keyboard"
