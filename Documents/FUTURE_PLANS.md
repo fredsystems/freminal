@@ -1040,6 +1040,25 @@ Arabic. **Scope:** Small (three call sites, tests with the Hebrew test face).
 
 ---
 
+### B.77 — Fish on Windows: the XDG_DATA_DIRS Separator
+
+**Severity: Low** | **Reference: Task 237 (cleanup entry 237.C13)**
+
+freminal's fish injection joins its resources directory to `XDG_DATA_DIRS` with `:` on every
+platform. On Windows the directory starts with a drive letter (`C:\...`), so a fish that splits the
+variable on `:` would see `C` and `\...` instead of one path. This predates Task 237 and was not
+introduced by it.
+
+**Open question:** which separator a Windows fish (MSYS2, Cygwin, native builds) expects in
+`XDG_DATA_DIRS`, and whether it converts paths.
+
+**Approach:** check on a real Windows fish, then pick the separator per platform in the injection
+and in the fish restore's fallback branch, with tests. **Why deferred:** no user report, and the
+semantics need a Windows fish to check. **Trigger:** a report of fish integration not loading on
+Windows. **Scope:** Small (the separator in the injection and the restore script, plus tests).
+
+---
+
 ### B.59 — Notification Backend Errors Logged by Kind
 
 **Severity: Low** | **Reference: Task 241 (cleanup entry 241.C3)**

@@ -13,7 +13,8 @@ reads the same startup files it reads without shell integration.
 
 For fish, Freminal adds its directory to `XDG_DATA_DIRS` only until the fish
 script has run; the script then restores the user's own value (or leaves it
-unset), so programs started from fish do not see Freminal's directory. A
+unset), so programs started from fish after startup do not see Freminal's
+directory. A
 `ZDOTDIR` or `XDG_DATA_DIRS` set in a layout pane's `env` is treated as the
 user's own value by zsh and fish. zsh cannot honour a `ZDOTDIR` set by the
 global zshenv, because zsh reads that file before this directory's `.zshenv`.

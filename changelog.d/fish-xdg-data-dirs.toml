@@ -1,6 +1,6 @@
 kind = "fixed"
 area = "shell-integration"
-summary = "Programs started from fish no longer inherit freminal's directory in `XDG_DATA_DIRS`."
+summary = "Programs started from fish after startup no longer inherit freminal's directory in `XDG_DATA_DIRS`."
 details = """
 Fish now gets your own `XDG_DATA_DIRS` back once the integration has loaded, or has it unset again
 if you had none. A fish started from inside a freminal fish loads no integration, as with bash and

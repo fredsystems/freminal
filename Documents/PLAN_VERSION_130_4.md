@@ -14746,6 +14746,53 @@ after verification, no commit.
   which the move-key test's autosuggestion needs). *Verify:* the fish pty tests pass with no
   `SKIP:`. *Status:* fixed in 237.4.
 
+Final reviews (2026-12-24): a spec review (S1–S8) and an adversarial review (A1–A8), both
+over `7f8e9432..d010bead`; nothing blocking. Each finding is an entry below or in this list.
+
+- **237.C2 — Windows: a pane `env` key in another letter case is lost (A1, S7).** *Surface:*
+  `effective_env_value` in `pty.rs` matches the pane key exactly, while `CommandBuilder` folds
+  key case on Windows, so a pane `zdotdir` is written, then overwritten, and not saved. *Fix:*
+  read the effective value back from the builder when the pane names the key (case-insensitive
+  on Windows, as `TermName::is_env_key`); the same for bash's `ENV`. *Verify:* a test for both
+  platforms. *Status:* fixed in `ec685447`.
+- **237.C3 — Inherited sentinels pass through a spawn without injection (A3).** *Surface:* a
+  zsh whose global zshenv exported `ZDOTDIR` never runs freminal's `.zshenv`, so
+  `__FREMINAL_ZSH_ZDOTDIR` stays exported into a freminal started from it, and on to its bash
+  panes and commands. *Fix:* remove every sentinel before planning, and again after the pane
+  `env` when nothing was injected. *Verify:* tests for a command, `Omit`, and a zsh pane's fish
+  sentinels. *Status:* fixed in `ec685447`.
+- **237.C4 — The injection tests copy `run_terminal`'s order (S6).** *Fix:* one function holds
+  the order; `run_terminal` and the tests call it. *Status:* fixed in `ec685447`.
+- **237.C5 — `L` untested on the alternate screen, with DECAWM off and with LNM (A5).** *Fix:*
+  three handler tests. *Status:* fixed in `ec685447`.
+- **237.C6 — Undocumented test and script limits (A4, A6).** The zsh pty tests read the host's
+  global zshenv (no option skips it); the fish fallback branch splits on `:`. *Fix:* comments.
+  *Status:* fixed in `ec685447`.
+- **237.C7 — The CI log misses the emulator crate's shell-test skips (S2).** *Fix:* the nextest
+  override also matches `shell_integration_injection_tests` in `freminal-terminal-emulator`.
+  *Status:* fixed in `ec685447`.
+- **237.C8 — `brew install` updates Homebrew first (A7).** *Fix:*
+  `HOMEBREW_NO_AUTO_UPDATE=1`. *Status:* fixed in `ec685447`.
+- **237.C9 — `osc-133-n` marked `done` with the click gap `A` has (S1).** *Fix:* back to
+  `partial` with its gap; the 237.6 note was wrong. *Status:* fixed in the docs review-fix commit.
+- **237.C10 — The non-UTF-8 sentence is on the pane `env`, which is always UTF-8 (S4, A2).**
+  The change keeps an inherited non-UTF-8 value. *Fix:* reword the user page, and a changelog
+  line of its own. *Status:* fixed in the docs review-fix commit.
+- **237.C11 — "never see freminal's directory" is too strong (S5).** A `conf.d` snippet that
+  runs before the vendor one can start a program that sees it. *Fix:* "after startup".
+  *Status:* fixed in the docs review-fix commit.
+- **237.C12 — No automated test that a real fish finds the script through `XDG_DATA_DIRS`,
+  restores it after computing its vendor directories, and that a nested fish loads none (S8,
+  A5).** fish cannot skip only its system configuration, so a real startup reads the host's
+  `/etc/fish`, against the fixture rule. *Status:* closed: verified by hand in the adversarial
+  review on fish 3.7.1 and 4.9.3 (fake home, real startup), and in the PR's manual checks 1–3.
+- **237.C13 — Windows fish: `XDG_DATA_DIRS` joined with `:` after a `C:\…` path (A8).**
+  Pre-existing (the injection always joined with `:`). How a Windows fish (MSYS2, Cygwin) reads
+  the list is not settled here. *Status:* scheduled as `FUTURE_PLANS.md` B.77 (a later version:
+  no user report, and the semantics need a Windows fish to check).
+- **S3 — `MASTER_PLAN.md` still says Stub.** Not changed on this branch: the orchestrator adds
+  the Task 237 rows at merge.
+
 ---
 
 ## Unicode 18 (out of scope)
