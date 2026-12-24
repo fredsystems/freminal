@@ -38,19 +38,27 @@ const PILL_BUTTON_PADDING_Y: f32 = 4.0;
 /// The vertical margin of the bar's panel under pills, per side, in points.
 const PILL_PANEL_MARGIN_Y: i8 = 0;
 
-/// The side of a pill's close button, in points: a round hit target.
-pub(super) const CLOSE_BUTTON_SIZE: f32 = 16.0;
+/// The width of a pill's close button, in points: the room kept for it on
+/// every tab, and the width of its hit area.
+pub(super) const CLOSE_HIT_WIDTH: f32 = 22.0;
+
+/// How far a pill's close button's hit area reaches above and below the room
+/// kept for it, into the frame's own margin and stroke, in points. The room
+/// is an interaction row tall (18 points), so the hit area is that plus twice
+/// this, 24 points, without the layout growing. Not more than the pill
+/// frame's vertical margin plus its stroke.
+pub(super) const CLOSE_HIT_OVERHANG_Y: f32 = 3.0;
+
+/// The diameter of the round fill under a pill's close button while the
+/// pointer is on it, in points.
+pub(super) const CLOSE_CIRCLE_DIAMETER: f32 = 18.0;
 
 /// The font size of a pill's close glyph, in points.
 pub(super) const CLOSE_GLYPH_SIZE: f32 = 10.0;
 
 /// How much of the tab's text colour a pill's close glyph is drawn with while
 /// the pointer is not on the button.
-pub(super) const CLOSE_GLYPH_STRENGTH: f32 = 0.85;
-
-/// How much of the tab's text colour the round fill under a pill's close
-/// button is drawn with while the pointer is on the button.
-pub(super) const CLOSE_HOVER_STRENGTH: f32 = 0.12;
+pub(super) const CLOSE_RESTING_GLYPH_STRENGTH: f32 = 0.85;
 
 /// Whether a tab's close button is drawn, or its room is only kept.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -208,6 +216,12 @@ mod tests {
     }
 
     #[test]
+    fn the_close_hit_area_stays_inside_the_pill_frames_margin_and_stroke() {
+        // The frame's stroke is one point wide.
+        assert!(CLOSE_HIT_OVERHANG_Y <= f32::from(PILL_FRAME_MARGIN_Y) + 1.0);
+    }
+
+    #[test]
     fn the_close_glyph_is_legible_on_the_active_pill_and_the_hover_fill_in_every_theme() {
         for theme in all_themes() {
             let v = build_visuals(&GuiTheme::default(), theme, 1.0);
@@ -223,19 +237,22 @@ mod tests {
             for (what, text, fill) in cases {
                 let text = rgb(text);
                 let fill = over(rgb(fill), f32::from(v.selection.bg_fill.a()) / 255.0, bar);
-                let resting = over(text, CLOSE_GLYPH_STRENGTH, fill);
-                let ring = over(text, CLOSE_HOVER_STRENGTH, fill);
+                let resting = over(text, CLOSE_RESTING_GLYPH_STRENGTH, fill);
                 assert!(
                     contrast(resting, fill) >= COMPONENT_CONTRAST,
                     "{} {what}: resting glyph {}",
                     theme.slug,
                     contrast(resting, fill)
                 );
+                // Under the pointer the circle is the text colour and the
+                // glyph is the fill under it, so the circle against the fill
+                // it sits on and the glyph against the circle are the same
+                // pair.
                 assert!(
-                    contrast(text, ring) >= COMPONENT_CONTRAST,
-                    "{} {what}: glyph on the round fill {}",
+                    contrast(text, fill) >= COMPONENT_CONTRAST,
+                    "{} {what}: hovered circle and glyph {}",
                     theme.slug,
-                    contrast(text, ring)
+                    contrast(text, fill)
                 );
             }
         }

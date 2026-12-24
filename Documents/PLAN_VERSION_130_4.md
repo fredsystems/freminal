@@ -3444,7 +3444,10 @@ Each question below gives the options, a recommendation, and the reason for it.
 - **R180.5 – R180.9 (Q180.5 – Q180.9) — as recommended.**
 - **R180.10 (Q180.10).** Groups are per window. Moving tabs and groups between windows is
   `FUTURE_PLANS.md` B.63. "Reopen closed groups" is not recorded.
-- **R180.11 (Q180.11) — as recommended:** three unbound `KeyAction`s.
+- **R180.11 (Q180.11) — as recommended:** three unbound `KeyAction`s. Under the accepted
+  invariant that the active tab is never inside a collapsed group, `ToggleTabGroupCollapsed`
+  can only collapse the active tab's group, so its label reads "Collapse Tab's Group". Expanding
+  stays with the chip click. This clarifies the ruling; the code implements it as written.
 - **R180.12 (Q180.12) — as recommended, including Close Group.** Close Group asks for one
   confirmation through the existing close guard. The group-name field follows
   `freminal-modal-input-suppression`.
@@ -3466,7 +3469,20 @@ Each question below gives the options, a recommendation, and the reason for it.
   - `Retro` is unchanged.
 
   Subtask 180.13b. The orchestrator relayed it as "R180.16"; it is recorded as R180.17 because
-  R180.16 was already taken.
+  R180.16 was already taken. A window's only tab shows no close button. That is `main`'s existing behaviour
+  (`count > 1`), unchanged under both profiles; R180.17 narrows which tabs show the button and
+  adds none.
+- **R180.18 — maintainer, 2026-12-24, after the hands-on build at `34412391` ("trending
+  right").** Subtask 180.13c:
+  - **A bigger target.** The close button's click and hover area grows to a hit square of about
+    20–24 pt within the reserved slot, or a larger slot, still with no reflow. The glyph need not
+    grow.
+  - **Inverted hover.** While the pointer is on the button, the circle is filled with the tab's
+    own text colour at full strength, and the glyph is drawn in the colour actually under the
+    button (the active pill fill, or the inactive hover fill). This one rule replaces the 0.12
+    fill and 0.85 glyph constants. The resting glyph is unchanged.
+  - **Stuck hover (bug).** After resting on a close button, long enough for a tooltip, and then
+    moving straight out of the tab into the terminal, the hover look stays.
 
 **Execution order (orchestrator).** Everything that does not depend on R180.1, R180.14 or
 R180.15 runs first, and group chips and colours are drawn with today's tab shapes. Pill geometry
@@ -3499,6 +3515,43 @@ the answers slot in without rework.
   - The 2 pt colour line runs below the chip and the group's tabs, on a top or a bottom bar
     alike.
 
+#### 180 — Cleanup entries
+
+- **180.C1 — The collapsed chip ranks badges in `main`'s order, not R180.7's.**
+  - **Where found:** the orchestrator's check of the plan/code disagreements listed in 180.15.
+  - **Impact:** Q180.7, accepted under R180.5–R180.9, ranks a collapsed chip's attention error,
+    blocked, done, working. `CollapsedSummary::of` (`tab_strip_entries.rs`) uses
+    `ProgramStatusBadge::outranks`, which is `main`'s Task 201 urgency (error, blocked,
+    working, done). A group holding one finished tab and one working tab therefore shows the
+    working mark, where the ruling says done. `docs/tabs.md` describes the code. Class (b): the
+    code deviates from an accepted ruling.
+  - **Scope:**
+    - `CollapsedSummary::of` and its tests;
+    - the chip-ranking sentence in `docs/tabs.md` and the `DESIGN_DECISIONS.md` entry, if it
+      states the order.
+
+    `ProgramStatusBadge::urgency` is not changed: it orders the per-tab badge and other Task
+    201 paths outside this task.
+  - **Approach:** a chip-specific ranking (error, blocked, done, working) in
+    `tab_strip_entries.rs`, named and documented as the collapsed chip's order.
+  - **Verification:** unit tests covering every pair of badges in a collapsed group, plus the
+    suite.
+  - **Ruling (maintainer, 2026-12-24): follow Q180.7 as written.** The chip ranks error >
+    blocked > done > working. `ProgramStatusBadge::urgency` stays.
+  - **Status:** scheduled in this task, after 180.13c and before the final review.
+- **180.C2 — The bell versus badges on a collapsed chip (undecided).**
+  - **Where found:** as 180.C1.
+  - **Impact:** Q180.7 says the chip shows "the bell, and the program-status badge, highest
+    first", but ranks only the badges and never places the bell. The implementer chose: any
+    badge wins, and the bell shows only when no tab has one. Class (c): the plan was silent.
+  - **Recommendation:** keep the build's choice, any badge before the bell.
+    - A badge names what happened, while the bell only says something did.
+    - A per-tab bell is acknowledged by visiting the tab, which expands the group anyway.
+    - It keeps the chip to one mark.
+  - **Ruling (maintainer, 2026-12-24): keep "any badge wins".** The bell shows only when no
+    hidden tab has a badge.
+  - **Status:** scheduled with 180.C1: a test pins the rule if none does yet.
+
 #### 180 — Decomposition
 
 Every subtask that touches the bar runs the `tab_bar` bench gate (5%, `freminal-bench-table`)
@@ -3527,6 +3580,7 @@ Each is run as `cd /home/fred/GitHub/freminal-180 && nix develop . --command …
 | 180.12  | Grouped overflow dropdown; `tab_bar` bench gains group IDs                      | Done        |
 | 180.13  | Pill geometry and shorter `Modern` bar; `chrome_gallery` (R180.1)               | Done        |
 | 180.13b | Close button only on the active and hovered tab under `Modern` (R180.17)        | Done        |
+| 180.13c | Close button: bigger target, inverted hover, stuck-hover fix (R180.18)          | Done        |
 | 180.14  | Groups in saved layouts; `layout_toml` seeds (R180.14)                          | Done        |
 | 180.15  | `docs/tabs.md`, `LAYOUT_FORMAT.md`, changelog, site data (R180.15)              | Done        |
 | 180.16  | `DESIGN_DECISIONS.md`, final bench gate, final review                           | Not started |
@@ -4003,6 +4057,60 @@ Each is run as `cd /home/fred/GitHub/freminal-180 && nix develop . --command …
     - `stage_chrome_steady_frame` +2.14% (1524 Ir): 180.4's accepted `still_shows` cost,
       unchanged by this subtask.
     - `build_visuals` and `chrome/*` 0.00%.
+- **180.13c — Close button follow-up (R180.18; after 180.15).**
+  - Scope: `freminal/src/gui/menu.rs` (the close button and its tests),
+    `freminal/src/gui/tab_geometry.rs`, `freminal/src/gui/chrome_preview.rs`, and wherever the
+    stuck-hover root cause lives (named in the Done note).
+  - **Hit area:** about 20–24 pt, inside the reserved slot or a larger one. Kept: no reflow, the
+    button centred, clickable on a truncated tab, stable during a drag, and the touch-tap
+    behaviour.
+  - **Inverted hover:** the circle in the tab's resolved text colour, the glyph in the resolved
+    fill under the button. A contrast test covers every bundled theme in both states: the circle
+    against the surface it sits on, and the glyph against the circle. A theme under 3:1 is
+    reported, not tuned.
+  - **Stuck hover:** root-caused and fixed, with regression tests for leaving into the terminal
+    area with and without a tooltip having opened. The same leave path is checked for the tab
+    hover fill and the chip hover.
+  - Gates: callgrind on `tab_bar/*` and `stage_chrome_steady_frame` against `0a2edba3`.
+  - **Done (2026-12-24).**
+    - **Hit area:** a 22 pt slot on every tab, so truncation moves by the same 6 pt in every
+      state. The hit rect is 22 × 24 pt and reaches 3 pt above and below the 18 pt row, into
+      the 2 pt frame margin and the 1 pt transparent stroke, so the bar stays 27 pt.
+      - The tab content's clip is widened for that one `interact`.
+      - A test pins the overhang at no more than the margin plus the stroke.
+      - The glyph stays 10 pt.
+    - **Hover prediction fixed on the way:** before layout, the hover prediction used the
+      cursor's height before the row is centred, which put it 10 pt too low. It now uses the
+      tab's span and the bar's vertical range.
+    - **Inverted hover:** an 18 pt circle in the tab's resolved text colour, with the glyph in
+      the fill under it (the active fill, or the hover fill including the bell tint).
+      - The 0.12 constant is gone.
+      - The resting glyph's 0.85 stays as `CLOSE_RESTING_GLYPH_STRENGTH`.
+      - The contrast test checks the pair at 3:1 on every bundled theme in both states. No
+        theme falls under it.
+    - **Stuck hover, root cause:** the bar's widgets cleared their hover on the next frame, as a
+      live test shows. The fault was the damage decision.
+      - `pointer_forces_full_present` forced a full present only while the pointer is over
+        chrome.
+      - The frame that takes the pointer off the bar has it outside the chrome rects, so only
+        the terminal was presented and the cleared bar never reached the screen. A
+        `PointerGone` was missed the same way.
+      - The close button has no tooltip, so the tooltip was not involved.
+    - **Fix:** `PointerChrome::{Away, Over}` (`chrome_damage.rs`) is kept per window
+      (`window.rs`). A frame that goes from `Over` to `Away` presents in full, the same
+      classification as the arrival.
+      - Pointer motion over the terminal still presents nothing, and a test pins it.
+      - The chip has no hover look; the same leave path covers it.
+    - **Regression tests:** leaving for the terminal, or the window, each with and without a
+      tooltip. With the leave term disabled, three of the four fail. The fourth (leaving the
+      window with a tooltip) is already presented because the popup presence changes, and is
+      kept as a guard.
+  - **Gate (callgrind against `0a2edba3`):**
+    - `few_tabs/4` −30.61%, `overflow/40` −28.37%, `long_titles/8` −34.16%, `mid_drag/8`
+      −32.87%.
+    - `groups/12` 646,395 and `overflow_groups/40` 619,284, both below their 180.12 baselines.
+    - `stage_chrome_steady_frame` +2.41% (1528): 180.4's accepted +31 Ir in `still_shows`
+      and 4 Ir of `memcmp`. The new leave check is not on this bench's path.
 - **180.14 — Layout persistence (R180.14).** Types, validation, save and apply, the
   documented compatibility, tests, and `layout_toml` seeds and dictionary entries.
   - **Done (2026-12-24).**
@@ -4053,11 +4161,12 @@ Each is run as `cd /home/fred/GitHub/freminal-180 && nix develop . --command …
     - Changelog fragments: `tab-groups.toml` (added; it names the three unbound actions) and
       `modern-tab-bar-pills.toml` (changed).
     - `site-data` picks the new page up by itself, with no registration.
-    - **Where the docs follow the code over the plan:**
-      - a collapsed chip ranks badges error, blocked, working, done, as `urgency` does;
-      - the bell shows only when no tab has a badge;
-      - the collapse key only collapses;
-      - a window's last tab has no close button.
+    - **Where the docs followed the code over the plan** (classified afterwards at the
+      orchestrator's request):
+      - the chip's badge order: the code deviates from R180.7 (180.C1);
+      - the bell only when no tab has a badge: undecided (180.C2);
+      - the collapse key only collapses: plan text clarified at R180.11;
+      - a window's last tab has no close button: `main`'s behaviour, noted at R180.17.
     - Verification: `lint-markdown`, `changelog check`, `site-data`, `check-docs` and the suite
       are all green.
 - **180.16 — Close-out.** A `DESIGN_DECISIONS.md` entry, the final bench gate against the 180.0

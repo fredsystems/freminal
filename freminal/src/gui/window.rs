@@ -388,6 +388,11 @@ pub(super) struct PerWindowState {
     /// is a fact about the one pointer, seen by no single pane.
     pub(super) pointer_hover: super::panes::pointer_hover::PointerHover,
 
+    /// Whether the pointer was over chrome when the last frame's damage was
+    /// decided, so the frame that takes it off the chrome presents the
+    /// cleared hover.
+    pub(super) pointer_chrome: super::chrome_damage::PointerChrome,
+
     /// Published frame state: cached rects, staged chrome signals, and the
     /// resize-overlay HUD — everything written once per completing
     /// `App::update` and read only from `is_chrome_interactive_at` /

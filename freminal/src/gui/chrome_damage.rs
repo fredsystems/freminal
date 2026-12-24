@@ -1270,6 +1270,57 @@ pub fn point_in_chrome_rects(
         || toast_rects.iter().any(|r| r.contains(pos))
 }
 
+/// Whether the pointer was over chrome the last time the frame's damage was
+/// decided.
+///
+/// Pointer motion forces a full present while the pointer is over chrome,
+/// because the hover fills the plain painter draws change under it. The frame
+/// that takes the pointer *off* the chrome changes those same pixels (the
+/// hover is cleared), yet the pointer is outside the chrome rects on that
+/// frame, so the position alone cannot see it: the previous frame's
+/// [`PointerChrome`] is what says the chrome was hovered a frame ago.
+///
+/// **Classification: BOUNDABLE-NOW** in principle (the cleared hover is one
+/// widget's rect), but chrome pixels have no bounded present form, so the
+/// leave is presented in full, exactly as the arrival is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PointerChrome {
+    /// The pointer is not in the window, or is over the terminal.
+    #[default]
+    Away,
+    /// The pointer is over chrome (the menu bar, tab bar, pane borders or a
+    /// toast).
+    Over,
+}
+
+impl PointerChrome {
+    /// Where the pointer at `pos` is, given the chrome rects. A pointer that
+    /// has left the window (`None`) is [`Self::Away`], and so is one with no
+    /// chrome rects known yet to test against.
+    #[must_use]
+    pub fn of(
+        pos: Option<egui::Pos2>,
+        head_rects: Option<&[egui::Rect]>,
+        border_rects: &[egui::Rect],
+        toast_rects: &[egui::Rect],
+    ) -> Self {
+        match pos {
+            Some(pos) if point_in_chrome_rects(pos, head_rects, border_rects, toast_rects) => {
+                Self::Over
+            }
+            _ => Self::Away,
+        }
+    }
+
+    /// Whether going from `self` (the previous frame) to `now` takes the
+    /// pointer off the chrome, which clears a hover drawn on the previous
+    /// frame.
+    #[must_use]
+    pub const fn is_left_by(self, now: Self) -> bool {
+        matches!((self, now), (Self::Over, Self::Away))
+    }
+}
+
 /// Per-pane inputs to the OR-accumulated `foreground_overlay_open` scan in
 /// `app_impl.rs::stage_frame_damage`. Extracted as a pure,
 /// named-input decision -- rather than re-implementing `stage_frame_damage`'s

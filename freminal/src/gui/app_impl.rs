@@ -395,6 +395,9 @@ struct FrameDamageObservations {
     /// the panes were drawn, in layout order. Reused as
     /// `ChromeSignalInputs::pane_popups`.
     pane_popups: Vec<chrome_damage::OpenPopup>,
+    /// Where the pointer was relative to the chrome this frame, kept as the
+    /// next frame's previous.
+    pointer_chrome: chrome_damage::PointerChrome,
 }
 
 /// Decide this frame's partial-present [`freminal_windowing::FrameDamage`], extracted
@@ -486,7 +489,17 @@ fn stage_frame_damage(
             win.published.chrome_toast_rects(),
         )
     });
+    // The frame that takes the pointer off the chrome clears a hover the
+    // previous frame drew, but the pointer is outside the chrome rects by
+    // then, so `pointer_over_chrome` cannot see it.
+    let pointer_chrome = chrome_damage::PointerChrome::of(
+        ctx.input(|i| i.pointer.latest_pos()),
+        win.published.chrome_head_rects(),
+        win.published.chrome_border_rects(),
+        win.published.chrome_toast_rects(),
+    );
     let force_full = inputs.ui_overlay_open
+        || win.pointer_chrome.is_left_by(pointer_chrome)
         || shader_recomposites
         || inputs.active_pane_changed
         || pointer_forces_full_present(
@@ -602,6 +615,7 @@ fn stage_frame_damage(
             per_pane_damage,
             active_pane_damage,
             pane_popups,
+            pointer_chrome,
         },
     )
 }
@@ -3848,6 +3862,7 @@ impl freminal_windowing::App for FreminalGui {
             let per_pane_damage = damage_obs.per_pane_damage;
             let active_pane_damage = damage_obs.active_pane_damage;
             let pane_popups = damage_obs.pane_popups;
+            win.pointer_chrome = damage_obs.pointer_chrome;
 
             // Frame-profiling harness (feature-gated).
             //
@@ -5738,6 +5753,7 @@ impl FreminalGui {
             held_pointer_button: None,
             last_pointer_pos: None,
             pointer_hover: panes::pointer_hover::PointerHover::default(),
+            pointer_chrome: chrome_damage::PointerChrome::default(),
             published: super::published_frame_state::PublishedFrameState::new(),
             shader_last_mtime: None,
             window_post,
@@ -7695,11 +7711,21 @@ mod popup_and_geometry_damage_tests {
     /// One frame's final damage, staged exactly as `update()` stages it, with
     /// the snapshot made next frame's baseline.
     fn composed(gui: &FreminalGui, win: &mut PerWindowState, frame: &Frame) -> FrameDamage {
-        let ctx = egui::Context::default();
+        composed_in(&egui::Context::default(), gui, win, frame)
+    }
+
+    /// [`composed`] in `ctx`, so the pointer's history carries from frame to
+    /// frame.
+    fn composed_in(
+        ctx: &egui::Context,
+        gui: &FreminalGui,
+        win: &mut PerWindowState,
+        frame: &Frame,
+    ) -> FrameDamage {
         let active = win.tabs.active_tab().active_pane;
         let (decided, observed) = stage_frame_damage(
             win,
-            &ctx,
+            ctx,
             &frame.layout,
             active,
             &FrameDamageInputs {
@@ -7709,6 +7735,7 @@ mod popup_and_geometry_damage_tests {
             },
             &gui.toasts,
         );
+        win.pointer_chrome = observed.pointer_chrome;
         let look = refresh_program_status(&mut win.tabs);
         let (snapshot, signals) = stage_chrome_signals(
             win,
@@ -7791,6 +7818,146 @@ mod popup_and_geometry_damage_tests {
             matches!(damage, FrameDamage::None),
             "{what}: expected no damage, got {damage:?}"
         );
+    }
+
+    // ── the pointer leaving the chrome ───────────────────────────────────
+
+    /// One pointer frame at `time` seconds in `ctx`: the events, and nothing
+    /// else.
+    fn pointer_frame(ctx: &egui::Context, time: f64, events: Vec<egui::Event>) {
+        let raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(800.0, 600.0),
+            )),
+            time: Some(time),
+            events,
+            ..Default::default()
+        };
+        ctx.run_ui(raw, |_| {}).drop_without_applying_deltas();
+    }
+
+    /// A settled window whose tab bar is the top 30 points, and a context that
+    /// has seen the pointer rest on it for two seconds with `tooltip` showing.
+    fn window_with_pointer_on_the_bar(
+        tooltip: TabBarTooltip,
+    ) -> (FreminalGui, PerWindowState, egui::Context) {
+        let (gui, mut win) = settled();
+        win.published
+            .publish_chrome_head_rects(vec![rect((0.0, 0.0), (800.0, 30.0))]);
+        let ctx = egui::Context::default();
+        let mut frame = quiet_frame(&win);
+        frame.tab_bar_tooltip = tooltip;
+        for step in 0..6_u8 {
+            let at = egui::pos2(10.0f32.mul_add(f32::from(step), 60.0), 15.0);
+            pointer_frame(
+                &ctx,
+                f64::from(step) * 0.016,
+                vec![egui::Event::PointerMoved(at)],
+            );
+            composed_in(&ctx, &gui, &mut win, &frame);
+        }
+        pointer_frame(
+            &ctx,
+            0.1,
+            vec![egui::Event::PointerMoved(egui::pos2(120.0, 15.0))],
+        );
+        assert_presents(
+            &composed_in(&ctx, &gui, &mut win, &frame),
+            "the pointer arrives on the bar",
+        );
+        // The pointer rests there for a while: no more hover to draw.
+        for step in 1..=20_u8 {
+            pointer_frame(&ctx, f64::from(step) * 0.1, Vec::new());
+            composed_in(&ctx, &gui, &mut win, &frame);
+        }
+        (gui, win, ctx)
+    }
+
+    /// Take the pointer down through the bar's edge at 30 points, as a quick
+    /// drag of the mouse would, and return the damage of the first frame with
+    /// the pointer outside the chrome. The bar is drawn without a tooltip.
+    fn leave_for_the_terminal(
+        ctx: &egui::Context,
+        gui: &FreminalGui,
+        win: &mut PerWindowState,
+    ) -> FrameDamage {
+        let frame = quiet_frame(win);
+        let mut last = FrameDamage::None;
+        for (step, y) in [20.0_f32, 26.0, 34.0].into_iter().enumerate() {
+            let time = f64::from(u8::try_from(step).unwrap_or(0)).mul_add(0.016, 2.1);
+            pointer_frame(
+                ctx,
+                time,
+                vec![egui::Event::PointerMoved(egui::pos2(120.0, y))],
+            );
+            last = composed_in(ctx, gui, win, &frame);
+        }
+        assert!(ctx.input(|i| i.pointer.is_moving()), "setup: it is a move");
+        last
+    }
+
+    #[test]
+    fn the_frame_the_pointer_leaves_the_bar_for_the_terminal_presents() {
+        let (gui, mut win, ctx) = window_with_pointer_on_the_bar(TabBarTooltip::Idle);
+        let left = leave_for_the_terminal(&ctx, &gui, &mut win);
+        assert_presents(&left, "the frame that takes the hover the bar drew away");
+        let frame = quiet_frame(&win);
+        pointer_frame(&ctx, 2.2, Vec::new());
+        assert_nothing_presented(
+            &composed_in(&ctx, &gui, &mut win, &frame),
+            "the idle frame after the pointer left",
+        );
+    }
+
+    #[test]
+    fn the_frame_the_pointer_leaves_a_bar_whose_tooltip_was_up_for_the_terminal_presents() {
+        let (gui, mut win, ctx) = window_with_pointer_on_the_bar(TabBarTooltip::MayShow);
+        let left = leave_for_the_terminal(&ctx, &gui, &mut win);
+        assert_presents(&left, "the frame that takes the hover and tooltip away");
+    }
+
+    #[test]
+    fn the_frame_the_pointer_leaves_the_window_from_the_bar_presents() {
+        let (gui, mut win, ctx) = window_with_pointer_on_the_bar(TabBarTooltip::Idle);
+        let frame = quiet_frame(&win);
+        pointer_frame(&ctx, 2.1, vec![egui::Event::PointerGone]);
+        assert_presents(
+            &composed_in(&ctx, &gui, &mut win, &frame),
+            "the hover the bar drew is gone",
+        );
+    }
+
+    #[test]
+    fn the_frame_the_pointer_leaves_the_window_from_a_bar_with_a_tooltip_presents() {
+        let (gui, mut win, ctx) = window_with_pointer_on_the_bar(TabBarTooltip::MayShow);
+        let frame = quiet_frame(&win);
+        pointer_frame(&ctx, 2.1, vec![egui::Event::PointerGone]);
+        assert_presents(
+            &composed_in(&ctx, &gui, &mut win, &frame),
+            "the hover and tooltip are gone",
+        );
+    }
+
+    #[test]
+    fn a_pointer_moving_over_the_terminal_presents_nothing() {
+        let (gui, mut win) = settled();
+        win.published
+            .publish_chrome_head_rects(vec![rect((0.0, 0.0), (800.0, 30.0))]);
+        let ctx = egui::Context::default();
+        let frame = quiet_frame(&win);
+        for step in 0..12_u8 {
+            let at = egui::pos2(20.0f32.mul_add(f32::from(step), 100.0), 300.0);
+            pointer_frame(
+                &ctx,
+                f64::from(step) * 0.016,
+                vec![egui::Event::PointerMoved(at)],
+            );
+            assert_nothing_presented(
+                &composed_in(&ctx, &gui, &mut win, &frame),
+                "motion over the terminal",
+            );
+        }
     }
 
     // ── a popup closing ──────────────────────────────────────────────────
