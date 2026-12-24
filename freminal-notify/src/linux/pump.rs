@@ -16,6 +16,7 @@ use futures_lite::StreamExt;
 use zbus::message::{Message, Type as MessageType};
 use zbus::{MatchRule, MessageStream};
 
+use super::super::error_log::LoggedError;
 use super::{
     BUS_DRIVER_INTERFACE, BUS_DRIVER_NAME, NOTIFICATIONS_INTERFACE, NOTIFICATIONS_PATH,
     NOTIFICATIONS_SERVICE, StartError,
@@ -124,7 +125,10 @@ fn forward_signals(
             let message = match message {
                 Ok(message) => message,
                 Err(e) => {
-                    tracing::warn!("desktop notifications: notification signal stream failed: {e}");
+                    tracing::warn!(
+                        "desktop notifications: notification signal stream failed: {}",
+                        LoggedError::dbus(&e)
+                    );
                     return;
                 }
             };

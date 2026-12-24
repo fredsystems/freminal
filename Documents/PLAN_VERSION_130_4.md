@@ -10757,7 +10757,10 @@ The audit scope was approved by the orchestrator on 2026-12-23.
   (each error kind, an allowlisted name, a non-allowlisted name, dunst's name, a prefix-only
   name, a long description logged as its length), a test that every allowlisted name arrives
   from zbus as an `FDO` error and that every `fdo::Error` variant's name is on the list, none
-  needing a D-Bus daemon; `cargo xtask test`, clippy, `check-windows`.
+  needing a D-Bus daemon; `cargo xtask test`, clippy, `check-windows`. **Done** (2026-12-23):
+  review sent back an inaccurate module doc and inconsistent imports, both fixed. The
+  macOS-only lines (a fixed kind) are not compiled by any gate, because `check-macos` excludes
+  `freminal-notify`; they were checked by reading against `notify-rust` 4.19.1.
 
 ---
 

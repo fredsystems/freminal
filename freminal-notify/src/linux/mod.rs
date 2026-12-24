@@ -150,6 +150,7 @@ use freminal_common::buffer_states::osc99_notification::Notification99Data;
 use freminal_common::send_or_log;
 use zbus::{Connection, MessageStream};
 
+use super::error_log::LoggedError;
 use super::icons::lookup::XdgIconLookup;
 use super::presentation::IconLookup;
 use super::{
@@ -389,11 +390,23 @@ impl TrackedBackend for LinuxNotifyHandle {
 #[derive(Debug, thiserror::Error)]
 enum StartError {
     /// The bus connection or the signal subscription failed.
-    #[error("session bus unavailable: {0}")]
+    #[error("session bus unavailable")]
     Bus(#[from] zbus::Error),
     /// A signal pump thread could not be spawned.
-    #[error("could not spawn the signal pump thread: {0}")]
+    #[error("could not spawn the signal pump thread")]
     PumpThread(#[source] std::io::Error),
+}
+
+impl StartError {
+    /// The error as it may be logged. `Display` leaves the source out because
+    /// a D-Bus error's name and description are chosen by a peer; this keeps
+    /// only what [`LoggedError`] allows.
+    fn for_log(&self) -> LoggedError {
+        match self {
+            Self::Bus(e) => LoggedError::dbus(e),
+            Self::PumpThread(e) => LoggedError::io("PumpThread", e),
+        }
+    }
 }
 
 /// The dispatcher's way back to the GUI: an event channel plus the repaint
@@ -592,7 +605,10 @@ fn run_dispatcher<C>(
     let mut first = match connect_and_subscribe(&mut connect) {
         Ok(session) => Some(session),
         Err(e) => {
-            tracing::warn!("desktop notifications: system notifications are unavailable: {e}");
+            tracing::warn!(
+                "desktop notifications: system notifications are unavailable: {}",
+                e.for_log()
+            );
             sink.emit(SystemNotifyEvent::Unavailable);
             None
         }
@@ -643,7 +659,8 @@ where
             Ok(session) => return Some(session),
             Err(e) => {
                 tracing::debug!(
-                    "desktop notifications: reconnecting to the notification service failed: {e}"
+                    "desktop notifications: reconnecting to the notification service failed: {}",
+                    e.for_log()
                 );
             }
         }
@@ -712,7 +729,8 @@ where
     if let Err(e) = spawned {
         if let Err(close_error) = close_connection(&connection) {
             tracing::debug!(
-                "desktop notifications: closing the unused connection failed: {close_error}"
+                "desktop notifications: closing the unused connection failed: {}",
+                LoggedError::dbus(&close_error)
             );
         }
         return Err(e);
@@ -786,7 +804,8 @@ fn serve(
                 let Ok(command) = command else {
                     if let Err(e) = close_connection(&connection) {
                         tracing::debug!(
-                            "desktop notifications: closing the connection failed: {e}"
+                            "desktop notifications: closing the connection failed: {}",
+                            LoggedError::dbus(&e)
                         );
                     }
                     return ServeEnd::GuiGone;
@@ -796,7 +815,10 @@ fn serve(
             recv(signals) -> signal => {
                 if let Some(end) = handle_signal(&connection, state, sink, signal.ok()) {
                     if let Err(e) = close_connection(&connection) {
-                        tracing::debug!("desktop notifications: closing the lost connection failed: {e}");
+                        tracing::debug!(
+                            "desktop notifications: closing the lost connection failed: {}",
+                            LoggedError::dbus(&e)
+                        );
                     }
                     return end;
                 }
@@ -899,7 +921,7 @@ fn show_notification(
             sink.emit(SystemNotifyEvent::Shown { instance });
         }
         Err(e) => {
-            tracing::warn!("OSC 99: Notify failed: {e}");
+            tracing::warn!("OSC 99: Notify failed: {}", LoggedError::dbus(&e));
             fail_show(connection, state, sink, instance, replaces);
         }
     }
@@ -935,7 +957,10 @@ fn close_replaced(connection: &Connection, state: &mut DispatcherState, dbus_id:
     let outcome = close_notification(connection, dbus_id);
     state.note_call(&outcome, Instant::now());
     if let Err(e) = outcome {
-        tracing::debug!("OSC 99: closing the replaced notification failed: {e}");
+        tracing::debug!(
+            "OSC 99: closing the replaced notification failed: {}",
+            LoggedError::dbus(&e)
+        );
     }
 }
 
@@ -971,7 +996,10 @@ fn close_instance(
         let outcome = close_notification(connection, dbus_id);
         state.note_call(&outcome, Instant::now());
         if let Err(e) = outcome {
-            tracing::debug!("OSC 99: CloseNotification failed: {e}");
+            tracing::debug!(
+                "OSC 99: CloseNotification failed: {}",
+                LoggedError::dbus(&e)
+            );
         }
     }
     state.forget_instance(instance);
@@ -1014,12 +1042,16 @@ fn refresh_capabilities(
         }
         Err(e) if is_no_daemon(&e) => {
             tracing::debug!(
-                "desktop notifications: no notification daemon to ask for its capabilities: {e}"
+                "desktop notifications: no notification daemon to ask for its capabilities: {}",
+                LoggedError::dbus(&e)
             );
             CapabilitiesReport::Withheld
         }
         Err(e) => {
-            tracing::warn!("desktop notifications: GetCapabilities failed; assuming defaults: {e}");
+            tracing::warn!(
+                "desktop notifications: GetCapabilities failed; assuming defaults: {}",
+                LoggedError::dbus(&e)
+            );
             CapabilitiesReport::Withheld
         }
     }
@@ -1050,7 +1082,8 @@ fn resolve_daemon_owner(connection: &Connection, tracking: OwnerTracking) -> Sig
             }
             Err(e) => {
                 tracing::warn!(
-                    "desktop notifications: GetNameOwner failed ({e}); the next Notify reply names the daemon"
+                    "desktop notifications: GetNameOwner failed ({}); the next Notify reply names the daemon",
+                    LoggedError::dbus(&e)
                 );
                 SignalSender::NoOwner
             }
@@ -1075,6 +1108,23 @@ mod tests {
     use super::test_helpers::*;
     use super::test_rig::*;
     use super::*;
+
+    #[test]
+    fn a_start_error_logs_without_the_texts_its_source_carries() {
+        let marker = "SECRET-NOTIFICATION-TEXT";
+
+        let bus = StartError::Bus(zbus::Error::Failure(marker.to_owned()));
+        assert_eq!(bus.to_string(), "session bus unavailable");
+        assert_eq!(
+            bus.for_log().to_string(),
+            format!("Failure (message {} bytes)", marker.len())
+        );
+
+        let pump =
+            StartError::PumpThread(std::io::Error::new(std::io::ErrorKind::OutOfMemory, marker));
+        assert_eq!(pump.to_string(), "could not spawn the signal pump thread");
+        assert_eq!(pump.for_log().to_string(), "PumpThread (io OutOfMemory)");
+    }
 
     #[test]
     fn show_calls_notify_then_activation_and_close_signals_become_events() -> TestResult {
