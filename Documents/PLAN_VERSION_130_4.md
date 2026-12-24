@@ -8528,6 +8528,21 @@ stubbed `$version` both ways; shellcheck clean.
 
 ##### 211.7 — Benchmark gate
 
+**Done (2026-12-23, at `a4b92061`).** Callgrind Ir in `run_workload` of a scratch driver
+(80x24, `TerminalEmulator::handle_incoming_data` + `build_snapshot`) against `5395acb2`. Every
+mode is within +2%. The GUI click path runs once per click and is not a hot path.
+
+| Mode             | Base        | New         | Change |
+| ---------------- | ----------- | ----------- | ------ |
+| `snapshot_clean` | 3,996,035   | 4,010,035   | +0.35% |
+| `snapshot_dirty` | 142,744,115 | 142,783,783 | +0.03% |
+| `flood`          | 215,926,796 | 216,062,414 | +0.06% |
+| `ascii`          | 215,926,144 | 216,004,012 | +0.04% |
+| `osc_prompts`    | 13,859,350  | 13,900,148  | +0.29% |
+| `osc_prompts_cl` | 13,469,918  | 13,520,424  | +0.37% |
+
+`snapshot_clean` is 2,000 snapshots: 7 Ir each for the two new `Copy` fields.
+
 `build_snapshot` gains two `Copy` fields: callgrind on the emulator's snapshot benches
 (`freminal-bench-table`) against a base built from `/home/fred/GitHub/freminal-irbase`. Over +2%
 is explained; +5% stops the task.
