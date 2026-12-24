@@ -78,10 +78,12 @@ mod tests {
         let on = SelectionConfig {
             primary_on_select: true,
             middle_click_paste: false,
+            ..SelectionConfig::default()
         };
         let off = SelectionConfig {
             primary_on_select: false,
             middle_click_paste: true,
+            ..SelectionConfig::default()
         };
         assert_eq!(PrimaryOnSelect::from_config(&on), PrimaryOnSelect::Enabled);
         assert_eq!(
@@ -95,10 +97,12 @@ mod tests {
         let on = SelectionConfig {
             primary_on_select: false,
             middle_click_paste: true,
+            ..SelectionConfig::default()
         };
         let off = SelectionConfig {
             primary_on_select: true,
             middle_click_paste: false,
+            ..SelectionConfig::default()
         };
         assert_eq!(
             MiddleClickPaste::from_config(&on),

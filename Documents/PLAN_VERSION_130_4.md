@@ -10761,7 +10761,33 @@ keep agreeing.
 
 ### Done notes (Task 244)
 
-(Filled in as subtasks land.)
+- **244.1** done (`12b2abe9`). `LETTER_OR_NUMBER` selects the explicit `DerivedGeneralCategory`
+  lines whose value starts with `L` or `N` (a prefix test, which is kitty's "top-level
+  category" rule and keeps the two-letter subcategory names, one of which the spelling hooks
+  reject, out of the source): 147,596 code points in 778 ranges, pinned.
+- **244.2** done (`946d6dcd`). `WordCharacterSet`, `WordScan`, `WordCharacters` and the
+  streaming `WordFlags` (it holds back only a candidate `:` and one `/`; the third cell decides
+  the colon without being stored), and `TChar::first_char_with`.
+- **244.3** done (`d1ed490b`). Both walks apply the rule with kitty's directions; the snapshot
+  carries the buffer's `Arc`; `InputEvent::WordCharactersChange` is classified `Repaint`, `Keep`
+  and `Untouched`; `TChar::is_selection_word_char` is gone. Two existing tests used `-` as a
+  delimiter, which is now a default word character, and use `,` instead. Benchmark gate
+  (callgrind Ir, one `--test` iteration, against `f9357e1d` built from a `git archive` export
+  with its own target directory):
+
+  | Bench (toggle)                                              | Base        | Head        | Change  |
+  | ----------------------------------------------------------- | ----------- | ----------- | ------- |
+  | `resolve_word_mid` (`resolve_selection_unit`)               | 75,837,072  | 77,230,333  | +1.84 % |
+  | `resolve_line_mid` (`resolve_selection_unit`)               | 78,804      | 78,804      | 0.00 %  |
+  | every `snapshot` bench (`TerminalEmulator::build_snapshot`) | 776,694,721 | 776,545,432 | −0.02 % |
+  | every `flatten` bench (`*flatten*`)                         | 104,652,183 | 104,628,095 | −0.02 % |
+
+  The first version was +51.6 % on `resolve_word_mid`: the streaming adapter's `push` and its
+  callback were not inlined, so each of the 800,000 cells paid calls and copies of the row
+  entry. The fix splits it into an inline `WordFlags::settled` (one bitmap test for an ASCII
+  cell, using the direction's table chosen once per row) and a cold `push_held`, called
+  directly from the walk's per-entry closure. The remaining +1.84 % is the per-direction table
+  in place of a fixed predicate.
 
 ### Cleanup entries (Task 244)
 

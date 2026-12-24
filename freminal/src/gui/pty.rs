@@ -25,6 +25,7 @@ use freminal_common::buffer_states::modes::theme::ColorScheme;
 use freminal_common::buffer_states::progress::ProgressReport;
 use freminal_common::buffer_states::row_number::RowNumber;
 use freminal_common::buffer_states::window_manipulation::WindowManipulation;
+use freminal_common::buffer_states::word_characters::WordCharacters;
 use freminal_common::config::ShellIntegrationConfig;
 use freminal_common::pty_write::FreminalTerminalSize;
 use freminal_common::send_or_log;
@@ -2053,6 +2054,9 @@ pub struct PtyTabInitialState {
     /// The effective colour scheme (`InputEvent::ColorSchemeUpdate` is the
     /// live-apply equivalent).
     pub color_scheme: ColorScheme,
+    /// The double-click word-character rule, from `[selection]`
+    /// (`InputEvent::WordCharactersChange` is the live-apply equivalent).
+    pub word_characters: Arc<WordCharacters>,
 }
 
 /// Apply `initial_state` to a freshly constructed pane's handler.
@@ -2069,6 +2073,12 @@ fn apply_initial_state(handler: &mut TerminalHandler, initial_state: PtyTabIniti
     handler
         .buffer_mut()
         .set_auto_detect_urls(initial_state.auto_detect_urls);
+
+    // Seed the double-click word rule; the live equivalent replaces it the
+    // same way.
+    handler
+        .buffer_mut()
+        .set_word_characters(initial_state.word_characters);
 
     // Seed the cursor's initial shape/blink from `config.cursor`. Like `theme`, this is only the *starting* state: a running
     // program's own DECSCUSR / XTCBlink request still overrides it
@@ -3483,6 +3493,16 @@ mod tests {
             ..HostCapabilities::default()
         };
 
+        let seeded_word_characters = Arc::new(WordCharacters::new(
+            freminal_common::buffer_states::word_characters::WordCharacterSet::new(":,"),
+            freminal_common::buffer_states::word_characters::WordCharacterSet::empty(),
+        ));
+        assert_eq!(
+            **handler.buffer_mut().word_characters(),
+            WordCharacters::default(),
+            "sanity: a fresh buffer starts with the default rule"
+        );
+
         apply_initial_state(
             &mut handler,
             PtyTabInitialState {
@@ -3492,6 +3512,7 @@ mod tests {
                 host_capabilities: seeded_host_capabilities,
                 file_transfer_password: FileTransferPassword::new("seed-pw".to_owned()),
                 color_scheme: ColorScheme::Light,
+                word_characters: Arc::clone(&seeded_word_characters),
             },
         );
 
@@ -3503,6 +3524,10 @@ mod tests {
             "the spawn seed reaches the handler"
         );
         assert_eq!(handler.theme(), &DRACULA);
+        assert!(Arc::ptr_eq(
+            handler.buffer_mut().word_characters(),
+            &seeded_word_characters
+        ));
         assert_eq!(
             handler.buffer_mut().auto_detect_urls(),
             seeded_auto_detect_urls
@@ -8338,6 +8363,7 @@ mod tests {
                 host_capabilities: HostCapabilities::default(),
                 file_transfer_password: None,
                 color_scheme: ColorScheme::Dark,
+                word_characters: Arc::default(),
             },
             &Arc::new(OnceLock::new()),
             SpawnSize {
@@ -8417,6 +8443,7 @@ mod tests {
                 host_capabilities: HostCapabilities::default(),
                 file_transfer_password: None,
                 color_scheme: ColorScheme::Dark,
+                word_characters: Arc::default(),
             },
             &Arc::new(OnceLock::new()),
             initial_size,
@@ -9006,6 +9033,7 @@ mod tests {
                 host_capabilities: HostCapabilities::default(),
                 file_transfer_password: None,
                 color_scheme: ColorScheme::Dark,
+                word_characters: Arc::default(),
             },
             &Arc::new(OnceLock::new()),
             SpawnSize {

@@ -14,6 +14,7 @@ use thiserror::Error;
 
 use crate::base_dirs::BaseDirs;
 use crate::buffer_states::modes::theme::ColorScheme;
+use crate::buffer_states::word_characters::{WordCharacterSet, WordCharacters};
 use crate::config_write::{ConfigContents, write_config_file};
 use crate::keybindings::{BindingMap, KeyAction, KeyCombo};
 use crate::term_name::{TermPlatform, validate_term_name};
@@ -2157,10 +2158,12 @@ impl Default for KeyboardConfig {
 //  Selection
 // ------------------------------------------------------------------------------------------------
 
-/// Configuration for the X11/Wayland PRIMARY selection.
+/// Configuration for text selection: which characters a double-click treats
+/// as part of a word, and the X11/Wayland PRIMARY selection.
 ///
-/// Both keys are plain TOML toggles; the rest of the program reads them
-/// through [`crate::selection_policy::PrimaryOnSelect`] and
+/// `primary_on_select` and `middle_click_paste` are plain TOML toggles; the
+/// rest of the program reads them through
+/// [`crate::selection_policy::PrimaryOnSelect`] and
 /// [`crate::selection_policy::MiddleClickPaste`].  PRIMARY does not exist on
 /// macOS or Windows, where both keys are accepted and ignored.
 ///
@@ -2168,6 +2171,8 @@ impl Default for KeyboardConfig {
 /// [selection]
 /// primary_on_select = true
 /// middle_click_paste = true
+/// word_characters = "@-./_~?&=%+#"
+/// word_characters_forward = ""
 /// ```
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -2178,6 +2183,29 @@ pub struct SelectionConfig {
     pub primary_on_select: bool,
     /// Paste the PRIMARY selection on a middle-click.  Default: `true`.
     pub middle_click_paste: bool,
+    /// The characters a double-click counts as part of a word, besides
+    /// letters and numbers.
+    ///
+    /// A double-click selects the run of word characters around the clicked
+    /// one. Every Unicode letter and number is always a word character; the
+    /// characters in this setting are too. A `:` that is directly followed by
+    /// `//` also stays in the word, so a URL such as `https://example.com/a`
+    /// is selected whole. A backslash or a double quote must be escaped in
+    /// the TOML string. At most 256 distinct characters are used; control
+    /// characters and repeats are ignored.
+    ///
+    /// The part of the word to the right of the clicked character, and the
+    /// lines below it, use `word_characters_forward` instead when that is not
+    /// empty. Default: `"@-./_~?&=%+#"`.
+    pub word_characters: WordCharacterSet,
+    /// The characters that count as part of a word to the right of the
+    /// clicked character and on the lines below it.
+    ///
+    /// When not empty, this replaces `word_characters` for that part of the
+    /// word (it does not add to it); letters and numbers always count. Empty
+    /// means `word_characters` applies in both directions. At most 256
+    /// distinct characters are used. Default: `""`.
+    pub word_characters_forward: WordCharacterSet,
 }
 
 impl Default for SelectionConfig {
@@ -2185,7 +2213,20 @@ impl Default for SelectionConfig {
         Self {
             primary_on_select: true,
             middle_click_paste: true,
+            word_characters: WordCharacterSet::kitty_default(),
+            word_characters_forward: WordCharacterSet::empty(),
         }
+    }
+}
+
+impl SelectionConfig {
+    /// The double-click word rule these settings describe.
+    #[must_use]
+    pub fn word_characters(&self) -> WordCharacters {
+        WordCharacters::new(
+            self.word_characters.clone(),
+            self.word_characters_forward.clone(),
+        )
     }
 }
 
@@ -4548,6 +4589,8 @@ mode = "none"
         original.keyboard.macos_option_as_alt = MacosOptionAsAlt::Both;
         original.selection.primary_on_select = !Config::default().selection.primary_on_select;
         original.selection.middle_click_paste = !Config::default().selection.middle_click_paste;
+        original.selection.word_characters = WordCharacterSet::new(":,→");
+        original.selection.word_characters_forward = WordCharacterSet::new("-");
         original
             .keybindings
             .overrides
@@ -4705,6 +4748,14 @@ mode = "none"
         assert_eq!(
             loaded.selection.middle_click_paste, original.selection.middle_click_paste,
             "selection.middle_click_paste dropped"
+        );
+        assert_eq!(
+            loaded.selection.word_characters, original.selection.word_characters,
+            "selection.word_characters dropped"
+        );
+        assert_eq!(
+            loaded.selection.word_characters_forward, original.selection.word_characters_forward,
+            "selection.word_characters_forward dropped"
         );
         assert_eq!(
             loaded.keybindings.overrides.get("copy").map(String::as_str),
@@ -5227,6 +5278,79 @@ mode = "both"
             toml::from_str(&toml_str).expect("serialized TOML should round-trip");
         assert!(!deserialized.selection.primary_on_select);
         assert!(!deserialized.selection.middle_click_paste);
+    }
+
+    #[test]
+    fn word_characters_default_to_kitty_s_set_and_an_empty_forward_set() {
+        let selection = SelectionConfig::default();
+        assert_eq!(selection.word_characters.as_str(), "@-./_~?&=%+#");
+        assert!(selection.word_characters_forward.is_empty());
+        assert_eq!(selection.word_characters(), WordCharacters::default());
+    }
+
+    #[test]
+    fn word_characters_absent_section_gives_defaults() {
+        let cfg = Config::from_toml_str("").expect("empty config should load");
+        assert_eq!(cfg.selection.word_characters.as_str(), "@-./_~?&=%+#");
+        assert!(cfg.selection.word_characters_forward.is_empty());
+    }
+
+    #[test]
+    fn word_characters_keys_parse_through_the_load_path() {
+        let cfg = Config::from_toml_str(
+            "[selection]\nword_characters = \":,\\\\\"\nword_characters_forward = \"-→\"\n",
+        )
+        .expect("config should load");
+        assert_eq!(cfg.selection.word_characters.as_str(), ":,\\");
+        assert_eq!(cfg.selection.word_characters_forward.as_str(), "-→");
+        let rule = cfg.selection.word_characters();
+        assert_eq!(rule.main().as_str(), ":,\\");
+        assert_eq!(rule.forward().as_str(), "-→");
+    }
+
+    #[test]
+    fn a_selection_section_with_one_word_key_keeps_the_other_default() {
+        let cfg = Config::from_toml_str("[selection]\nword_characters = \"_\"\n")
+            .expect("config should load");
+        assert_eq!(cfg.selection.word_characters.as_str(), "_");
+        assert!(cfg.selection.word_characters_forward.is_empty());
+        assert!(cfg.selection.primary_on_select);
+
+        let cfg = Config::from_toml_str("[selection]\nword_characters_forward = \"-\"\n")
+            .expect("config should load");
+        assert_eq!(cfg.selection.word_characters.as_str(), "@-./_~?&=%+#");
+        assert_eq!(cfg.selection.word_characters_forward.as_str(), "-");
+    }
+
+    #[test]
+    fn an_empty_word_characters_string_gives_an_empty_set() {
+        let cfg = Config::from_toml_str("[selection]\nword_characters = \"\"\n")
+            .expect("config should load");
+        assert!(cfg.selection.word_characters.is_empty());
+        assert!(cfg.selection.word_characters().main().is_empty());
+    }
+
+    #[test]
+    fn word_characters_are_normalised_on_load() {
+        let cfg = Config::from_toml_str("[selection]\nword_characters = \"aab\"\n")
+            .expect("config should load");
+        assert_eq!(cfg.selection.word_characters.as_str(), "ab");
+    }
+
+    #[test]
+    fn word_characters_roundtrip_through_toml() {
+        let mut cfg = Config::default();
+        cfg.selection.word_characters = WordCharacterSet::new("a\"\\→");
+        cfg.selection.word_characters_forward = WordCharacterSet::empty();
+
+        let toml_str = toml::to_string_pretty(&cfg).expect("Config should serialize");
+        assert!(
+            toml_str.contains("word_characters_forward = \"\""),
+            "the empty forward set is written out:\n{toml_str}"
+        );
+        let back: Config = toml::from_str(&toml_str).expect("serialized TOML should round-trip");
+        assert_eq!(back.selection.word_characters.as_str(), "a\"\\→");
+        assert!(back.selection.word_characters_forward.is_empty());
     }
 
     // ── Security config tests ────────────────────────────────────────

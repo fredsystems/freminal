@@ -4,6 +4,7 @@
 // https://opensource.org/licenses/MIT.
 
 use std::cell::RefCell;
+use std::sync::Arc;
 
 use freminal_common::config::Config;
 use freminal_common::send_or_log;
@@ -293,6 +294,37 @@ impl FreminalGui {
                         Err(e) => {
                             error!(
                                 "iter_panes() failed on tab during auto URL \
+                                 apply: {e}; skipping this tab"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+
+        // Broadcast the double-click word rule to all panes when either key
+        // changed. One `Arc` is shared by every pane, so each pane's buffer
+        // and snapshots hold the same rule.
+        if new_cfg.selection.word_characters != self.config.selection.word_characters
+            || new_cfg.selection.word_characters_forward
+                != self.config.selection.word_characters_forward
+        {
+            let rule = Arc::new(new_cfg.selection.word_characters());
+            for win in with_current(self.windows.values(), current.as_deref()) {
+                for tab in &win.tabs {
+                    match tab.pane_tree.iter_panes() {
+                        Ok(panes) => {
+                            for pane in panes {
+                                send_or_log!(
+                                    pane.input_tx,
+                                    InputEvent::WordCharactersChange(Arc::clone(&rule)),
+                                    "Failed to send WordCharactersChange to PTY thread"
+                                );
+                            }
+                        }
+                        Err(e) => {
+                            error!(
+                                "iter_panes() failed on tab during word characters \
                                  apply: {e}; skipping this tab"
                             );
                         }
@@ -1733,6 +1765,90 @@ mod tests {
 
         for (_, rx) in windows.iter().flatten() {
             assert_eq!(capability_changes(rx), Vec::<HostCapabilities>::new());
+        }
+    }
+
+    // ── Word characters of `apply_config_state` ──────
+
+    use freminal_common::buffer_states::word_characters::{WordCharacterSet, WordCharacters};
+
+    /// The `WordCharactersChange` rules waiting on `rx`.
+    fn word_rule_changes(
+        rx: &crossbeam_channel::Receiver<InputEvent>,
+    ) -> Vec<std::sync::Arc<WordCharacters>> {
+        rx.try_iter()
+            .filter_map(|event| match event {
+                InputEvent::WordCharactersChange(rule) => Some(rule),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn applying_a_word_characters_change_sends_one_shared_rule_to_every_pane() {
+        let (mut gui, windows) = gui_with_windows(&Config::default(), &[2, 1]);
+        let mut new = Config::default();
+        new.selection.word_characters = WordCharacterSet::new(":,");
+        new.selection.word_characters_forward = WordCharacterSet::new("-");
+        let expected = new.selection.word_characters();
+
+        gui.apply_config_state(new, None);
+
+        let mut received = Vec::new();
+        for (pane, rx) in windows.iter().flatten() {
+            let rules = word_rule_changes(rx);
+            assert_eq!(rules.len(), 1, "pane {pane:?}");
+            assert_eq!(*rules[0], expected, "pane {pane:?}");
+            received.push(rules.into_iter().next().expect("one rule"));
+        }
+        assert!(
+            received
+                .windows(2)
+                .all(|pair| std::sync::Arc::ptr_eq(&pair[0], &pair[1])),
+            "every pane gets the same Arc"
+        );
+    }
+
+    #[test]
+    fn changing_only_the_forward_set_also_sends_the_rule() {
+        let (mut gui, windows) = gui_with_windows(&Config::default(), &[1]);
+        let mut new = Config::default();
+        new.selection.word_characters_forward = WordCharacterSet::new("-");
+
+        gui.apply_config_state(new, None);
+
+        for (_, rx) in windows.iter().flatten() {
+            assert_eq!(word_rule_changes(rx).len(), 1);
+        }
+    }
+
+    #[test]
+    fn applying_a_word_characters_change_reaches_the_in_flight_window_too() {
+        let (mut gui, windows) = gui_with_windows(&Config::default(), &[1, 2]);
+        let mut in_flight = gui
+            .windows
+            .remove(&WindowId::for_test(2))
+            .expect("window 2 exists");
+        let mut new = Config::default();
+        new.selection.word_characters = WordCharacterSet::empty();
+
+        gui.apply_config_state(new, Some(&mut in_flight));
+
+        for (pane, rx) in windows.iter().flatten() {
+            assert_eq!(word_rule_changes(rx).len(), 1, "pane {pane:?}");
+        }
+    }
+
+    #[test]
+    fn a_config_that_leaves_the_word_characters_alone_sends_no_rule() {
+        let (mut gui, windows) = gui_with_windows(&Config::default(), &[1]);
+        let mut new = Config::default();
+        new.cursor.blink = !new.cursor.blink;
+
+        gui.apply_config_state(new, None);
+
+        for (_, rx) in windows.iter().flatten() {
+            assert_eq!(word_rule_changes(rx).len(), 0);
         }
     }
 

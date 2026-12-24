@@ -486,6 +486,8 @@ pub const OPTION_REFERENCES: &[OptionReference] = &[
     row("keyboard.macos_option_as_alt", KEYBINDINGS, V0_13_1),
     row("selection.primary_on_select", UI, V0_13_2),
     row("selection.middle_click_paste", UI, V0_13_2),
+    row("selection.word_characters", UI, V0_13_4),
+    row("selection.word_characters_forward", UI, V0_13_4),
     row("startup.layout", DEFAULT_LAYOUT, V0_7_0),
     row("startup.restore_last_session", SESSION_RESTORE, V0_7_0),
     row("onboarding.first_run_complete", NOT_SHOWN, V0_8_0),

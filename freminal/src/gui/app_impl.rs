@@ -1260,6 +1260,7 @@ impl freminal_windowing::App for FreminalGui {
                         .kitty_file_transfer_password
                         .clone(),
                     color_scheme: self.config.theme.mode.color_scheme(os_scheme),
+                    word_characters: Arc::new(self.config.selection.word_characters()),
                 },
                 &repaint_handle,
                 initial_size,
@@ -5574,6 +5575,7 @@ impl FreminalGui {
                 ),
                 file_transfer_password: self.config.security.kitty_file_transfer_password.clone(),
                 color_scheme: self.config.theme.mode.color_scheme(os_color_scheme),
+                word_characters: Arc::new(self.config.selection.word_characters()),
             },
             &repaint_handle,
             initial_size,

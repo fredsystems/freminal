@@ -119,6 +119,7 @@ impl FreminalGui {
                 ),
                 file_transfer_password: self.config.security.kitty_file_transfer_password.clone(),
                 color_scheme: win.color_scheme(self.config.theme.mode),
+                word_characters: Arc::new(self.config.selection.word_characters()),
             },
             &win.repaint_handle,
             initial_size,
@@ -241,6 +242,7 @@ impl FreminalGui {
                 ),
                 file_transfer_password: self.config.security.kitty_file_transfer_password.clone(),
                 color_scheme: win.color_scheme(self.config.theme.mode),
+                word_characters: Arc::new(self.config.selection.word_characters()),
             },
             &win.repaint_handle,
             initial_size,
@@ -357,6 +359,7 @@ impl FreminalGui {
             ),
             file_transfer_password: self.config.security.kitty_file_transfer_password.clone(),
             color_scheme: theme.color_scheme,
+            word_characters: Arc::new(self.config.selection.word_characters()),
         }
     }
 
