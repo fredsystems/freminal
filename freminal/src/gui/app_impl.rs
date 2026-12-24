@@ -4995,13 +4995,13 @@ impl freminal_windowing::App for FreminalGui {
         }
         let snap = pane.arc_swap.load();
         crate::gui::terminal::pty_mouse_report::maybe_send_immediate_motion_report(
+            pane_id,
             &mut pane.view_state,
             &snap,
             &pane.input_tx,
             report_inputs,
             held_button,
-            event.pos,
-            event.modifiers,
+            event,
         );
     }
 
@@ -5019,7 +5019,9 @@ impl freminal_windowing::App for FreminalGui {
     /// frame has seen the press, and the previous frame's published inputs
     /// know nothing of it. A press with no known position counts as a
     /// terminal press, which keeps the terminal's ordinary handling for a
-    /// press the window never saw a motion for.
+    /// press the window never saw a motion for. A terminal press also records
+    /// the pane under the pointer, so the drag stays with the pane the press
+    /// went to.
     fn on_pointer_button(
         &mut self,
         window_id: WindowId,
@@ -5030,12 +5032,19 @@ impl freminal_windowing::App for FreminalGui {
             .get(&window_id)
             .and_then(|win| win.last_pointer_pos)
             .map(|pos| self.is_chrome_interactive_at(window_id, pos));
-        let origin = match over_chrome {
-            Some(true) => PressOrigin::Chrome,
-            Some(false) | None => PressOrigin::Terminal,
-        };
         let Some(win) = self.windows.get_mut(&window_id) else {
             return;
+        };
+        // The pane under the pointer at the press: the press is delivered to
+        // that pane's program, so its drag is that pane's alone even if the
+        // active pane changes before the button comes up.
+        let press_pane = win
+            .last_pointer_pos
+            .and_then(|pos| win.published.pane_at(pos))
+            .map(|hit| hit.pane_id);
+        let origin = match over_chrome {
+            Some(true) => PressOrigin::Chrome,
+            Some(false) | None => PressOrigin::Terminal(press_pane),
         };
         win.held_pointer_button = super::window::next_held_pointer_button(
             win.held_pointer_button,
@@ -9156,6 +9165,69 @@ mod mouse_leave_tests {
         f.button(PointerButtonAction::Pressed);
         f.move_to(IN_B);
         assert_eq!(f.sent(), (vec![], vec![]));
+    }
+
+    /// Both panes' programs asked for all-motion reports.
+    fn track_all_motion(f: &mut Fixture) {
+        let mut snap = snapshot(&MouseEncoding::Sgr);
+        snap.mouse_tracking = MouseTrack::XtMseAny;
+        for id in [f.a, f.b] {
+            pane_mut(&mut f.gui, f.window_id, id)
+                .arc_swap
+                .store(Arc::new(snap.clone()));
+        }
+    }
+
+    fn focus(f: &mut Fixture, pane_id: PaneId) {
+        f.gui
+            .windows
+            .get_mut(&f.window_id)
+            .expect("window exists")
+            .tabs
+            .active_tab_mut()
+            .active_pane = pane_id;
+    }
+
+    #[test]
+    fn a_drag_that_began_in_pane_a_is_not_reported_to_pane_b_once_b_is_active() {
+        let mut f = fixture();
+        track_all_motion(&mut f);
+        f.move_to(IN_A);
+        f.button(PointerButtonAction::Pressed);
+        let _hover_before_the_focus_change = f.sent();
+        // A pane-focus key moves the active pane while the button is held.
+        let b = f.b;
+        focus(&mut f, b);
+        f.move_to(IN_B);
+        assert_eq!(f.sent(), (vec![], vec![]));
+    }
+
+    #[test]
+    fn a_drag_that_began_in_pane_a_is_reported_to_pane_a_while_it_is_active() {
+        let mut f = fixture();
+        track_all_motion(&mut f);
+        f.move_to(IN_A);
+        f.button(PointerButtonAction::Pressed);
+        f.move_to(IN_A_AGAIN);
+        let (to_a, to_b) = f.sent();
+        assert!(!to_a.is_empty(), "the press pane's program sees the drag");
+        assert_eq!(to_b, Vec::<Vec<u8>>::new());
+    }
+
+    #[test]
+    fn hover_in_pane_b_is_reported_after_the_press_is_released() {
+        let mut f = fixture();
+        track_all_motion(&mut f);
+        f.move_to(IN_A);
+        f.button(PointerButtonAction::Pressed);
+        f.button(PointerButtonAction::Released);
+        let _reports_while_a_was_active = f.sent();
+        let b = f.b;
+        focus(&mut f, b);
+        f.move_to(IN_B);
+        let (to_a, to_b) = f.sent();
+        assert_eq!(to_a, Vec::<Vec<u8>>::new());
+        assert!(!to_b.is_empty(), "no button held: hover is reported");
     }
 
     #[test]

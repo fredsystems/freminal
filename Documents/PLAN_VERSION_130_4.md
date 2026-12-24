@@ -14370,7 +14370,13 @@ the maintainer on 2026-12-23; activated on 2026-12-24 against `7f8e9432`.
   bypassed. One existing test sent a lone release and now sends the press first.
 - **243.4 — Drag motion only in the pane the press began in (R243.1).** `HeldPress` records
   the pane under the pointer at the press; out-of-frame drag motion is reported only to that
-  pane. Tests in `pty_mouse_report.rs` and the `next_held_pointer_button` tests.
+  pane. Tests in `pty_mouse_report.rs` and the `next_held_pointer_button` tests. **Done**
+  (2026-12-24): `PressOrigin::Terminal(Option<PaneId>)` (the pane under the pointer at the press,
+  from the published pane layout) and `PressOrigin::belongs_to_another_pane`;
+  `maybe_send_immediate_motion_report` takes the reported pane's id and the
+  `PointerMotionEvent` (folded to stay within clippy's argument limit). Unit tests, gate tests
+  under `?1002`/`?1003`, and three two-pane end-to-end tests in `app_impl.rs`'s
+  `mouse_leave_tests`; the gate tests fail without the gate. Covered by 243.3's fragment.
 - **243.5 — Toast when Reset Terminal meets a held pane (R243.2).** `request_terminal_reset`
   returns whether it sent the request; for a held pane it does not, and both callers defer
   `KeyAction::ResetTerminal`, whose `apply_deferred_action` arm raises a pane-centered toast

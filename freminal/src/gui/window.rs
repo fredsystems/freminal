@@ -241,8 +241,9 @@ pub(super) const fn egui_button_from_windowing(
 ///   never armed must not blank out an unrelated button that IS
 ///   genuinely held (e.g. the user is chording left+shift-right).
 ///
-/// `origin` is what was under the pointer at this event, classified by the
-/// caller (this function does not know where the pointer is). It is recorded
+/// `origin` is what was under the pointer at this event (chrome, or the
+/// terminal and which pane), classified by the caller (this function does not
+/// know where the pointer is). It is recorded
 /// on a press that arms the state and ignored on a release, so a press keeps
 /// the origin it began with until its matching release (or a loss of pointer
 /// presence) ends it.
@@ -358,7 +359,10 @@ pub(super) struct PerWindowState {
     /// an ordinary drag that Shift joined later. And it records whether the
     /// press began over window chrome: a press that begins on a tab label or
     /// the menu bar is the chrome's gesture, so its motion is not reported to
-    /// the application even once the pointer crosses into the terminal.
+    /// the application even once the pointer crosses into the terminal. A
+    /// press over the terminal also records the pane it began in (when
+    /// known), so its drag motion is reported only to that pane even if the
+    /// active pane changes while the button is held.
     pub(super) held_pointer_button: Option<HeldPress>,
 
     /// The last pointer position `App::on_pointer_moved` observed, in egui
@@ -1916,7 +1920,11 @@ mod held_pointer_button_tests {
 
     /// A press of `button` that began without Shift.
     fn plain_held(button: egui::PointerButton) -> HeldPress {
-        HeldPress::at_press(button, egui::Modifiers::default(), PressOrigin::Terminal)
+        HeldPress::at_press(
+            button,
+            egui::Modifiers::default(),
+            PressOrigin::Terminal(None),
+        )
     }
 
     /// No modifiers held — the ordinary case.
@@ -1971,7 +1979,7 @@ mod held_pointer_button_tests {
             PointerButton::Left,
             PointerButtonAction::Pressed,
             plain_modifiers(),
-            PressOrigin::Terminal,
+            PressOrigin::Terminal(None),
         );
         assert_eq!(held, Some(plain_held(egui::PointerButton::Primary)));
 
@@ -1980,7 +1988,7 @@ mod held_pointer_button_tests {
             PointerButton::Left,
             PointerButtonAction::Released,
             plain_modifiers(),
-            PressOrigin::Terminal,
+            PressOrigin::Terminal(None),
         );
         assert_eq!(
             held, None,
@@ -2001,7 +2009,7 @@ mod held_pointer_button_tests {
             PointerButton::Right,
             PointerButtonAction::Pressed,
             plain_modifiers(),
-            PressOrigin::Terminal,
+            PressOrigin::Terminal(None),
         );
         assert_eq!(held, Some(plain_held(egui::PointerButton::Secondary)));
     }
@@ -2014,7 +2022,7 @@ mod held_pointer_button_tests {
             PointerButton::Left,
             PointerButtonAction::Released,
             plain_modifiers(),
-            PressOrigin::Terminal,
+            PressOrigin::Terminal(None),
         );
         assert_eq!(
             next, held,
@@ -2030,7 +2038,7 @@ mod held_pointer_button_tests {
             PointerButton::Left,
             PointerButtonAction::Released,
             plain_modifiers(),
-            PressOrigin::Terminal,
+            PressOrigin::Terminal(None),
         );
         assert_eq!(next, None);
     }
@@ -2045,7 +2053,7 @@ mod held_pointer_button_tests {
             PointerButton::Left,
             PointerButtonAction::Pressed,
             shift_modifiers(),
-            PressOrigin::Terminal,
+            PressOrigin::Terminal(None),
         );
         assert_eq!(shifted.map(|h| h.shift), Some(PressShift::Held));
 
@@ -2054,7 +2062,7 @@ mod held_pointer_button_tests {
             PointerButton::Left,
             PointerButtonAction::Pressed,
             plain_modifiers(),
-            PressOrigin::Terminal,
+            PressOrigin::Terminal(None),
         );
         assert_eq!(plain.map(|h| h.shift), Some(PressShift::NotHeld));
     }
@@ -2067,7 +2075,7 @@ mod held_pointer_button_tests {
             PointerButton::Left,
             PointerButtonAction::Pressed,
             plain_modifiers(),
-            PressOrigin::Terminal,
+            PressOrigin::Terminal(None),
         );
         // A release of another button, with Shift down, leaves the left press
         // exactly as it began.
@@ -2076,7 +2084,7 @@ mod held_pointer_button_tests {
             PointerButton::Middle,
             PointerButtonAction::Released,
             shift_modifiers(),
-            PressOrigin::Terminal,
+            PressOrigin::Terminal(None),
         );
         assert_eq!(held.map(|h| h.shift), Some(PressShift::NotHeld));
     }
@@ -2090,7 +2098,7 @@ mod held_pointer_button_tests {
             PointerButton::Right,
             PointerButtonAction::Pressed,
             shift_modifiers(),
-            PressOrigin::Terminal,
+            PressOrigin::Terminal(None),
         );
         assert_eq!(
             held, None,
@@ -2109,7 +2117,7 @@ mod held_pointer_button_tests {
             PointerButton::Right,
             PointerButtonAction::Pressed,
             plain_modifiers(),
-            PressOrigin::Terminal,
+            PressOrigin::Terminal(None),
         );
         assert_eq!(held, Some(plain_held(egui::PointerButton::Secondary)));
     }
@@ -2125,7 +2133,7 @@ mod held_pointer_button_tests {
             PointerButton::Left,
             PointerButtonAction::Pressed,
             plain_modifiers(),
-            PressOrigin::Terminal,
+            PressOrigin::Terminal(None),
         );
         assert_eq!(
             held_after_left_press,
@@ -2137,7 +2145,7 @@ mod held_pointer_button_tests {
             PointerButton::Right,
             PointerButtonAction::Pressed,
             shift_modifiers(),
-            PressOrigin::Terminal,
+            PressOrigin::Terminal(None),
         );
         assert_eq!(
             held_after_shift_right_press,
@@ -2150,7 +2158,7 @@ mod held_pointer_button_tests {
             PointerButton::Right,
             PointerButtonAction::Released,
             plain_modifiers(), // modifiers may have changed by release time
-            PressOrigin::Terminal,
+            PressOrigin::Terminal(None),
         );
         assert_eq!(
             held_after_shift_right_release,
@@ -2167,7 +2175,7 @@ mod held_pointer_button_tests {
             PointerButton::Right,
             PointerButtonAction::Pressed,
             shift_modifiers(),
-            PressOrigin::Terminal,
+            PressOrigin::Terminal(None),
         );
         assert_eq!(held, None);
 
@@ -2176,7 +2184,7 @@ mod held_pointer_button_tests {
             PointerButton::Right,
             PointerButtonAction::Released,
             plain_modifiers(),
-            PressOrigin::Terminal,
+            PressOrigin::Terminal(None),
         );
         assert_eq!(
             held, None,
@@ -2189,7 +2197,7 @@ mod held_pointer_button_tests {
 
     #[test]
     fn a_press_keeps_the_origin_it_was_given_until_its_release() {
-        for origin in [PressOrigin::Terminal, PressOrigin::Chrome] {
+        for origin in [PressOrigin::Terminal(None), PressOrigin::Chrome] {
             let held = next_held_pointer_button(
                 None,
                 PointerButton::Left,
@@ -2207,7 +2215,7 @@ mod held_pointer_button_tests {
                 PointerButton::Middle,
                 PointerButtonAction::Released,
                 plain_modifiers(),
-                PressOrigin::Terminal,
+                PressOrigin::Terminal(None),
             );
             assert_eq!(other_released.map(|h| h.origin), Some(origin));
 
@@ -2216,7 +2224,7 @@ mod held_pointer_button_tests {
                 PointerButton::Left,
                 PointerButtonAction::Released,
                 plain_modifiers(),
-                PressOrigin::Terminal,
+                PressOrigin::Terminal(None),
             );
             assert_eq!(released, None, "the matching release clears the press");
         }
@@ -2236,9 +2244,35 @@ mod held_pointer_button_tests {
             PointerButton::Middle,
             PointerButtonAction::Pressed,
             plain_modifiers(),
-            PressOrigin::Terminal,
+            PressOrigin::Terminal(None),
         );
-        assert_eq!(terminal.map(|h| h.origin), Some(PressOrigin::Terminal));
+        assert_eq!(
+            terminal.map(|h| h.origin),
+            Some(PressOrigin::Terminal(None))
+        );
+    }
+
+    #[test]
+    fn a_press_records_the_pane_it_began_in_and_its_release_clears_it() {
+        let began_in = crate::gui::panes::PaneIdGenerator::new(7).next_id();
+        let origin = PressOrigin::Terminal(Some(began_in));
+        let held = next_held_pointer_button(
+            None,
+            PointerButton::Left,
+            PointerButtonAction::Pressed,
+            plain_modifiers(),
+            origin,
+        );
+        assert_eq!(held.map(|h| h.origin), Some(origin));
+
+        let released = next_held_pointer_button(
+            held,
+            PointerButton::Left,
+            PointerButtonAction::Released,
+            plain_modifiers(),
+            PressOrigin::Terminal(None),
+        );
+        assert_eq!(released, None, "the release forgets the press pane");
     }
 }
 

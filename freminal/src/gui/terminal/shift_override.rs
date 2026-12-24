@@ -25,10 +25,13 @@
 //! The out-of-frame motion path decides before the frame has recorded the
 //! press, so the window-owned held-button state also remembers whether Shift was
 //! down when the press began, and whether the press began over the terminal or
-//! over window chrome ([`HeldPress`], [`PressOrigin`]).
+//! over window chrome and, over the terminal, which pane ([`HeldPress`],
+//! [`PressOrigin`]).
 
 use egui::{Modifiers, PointerButton};
 use freminal_common::buffer_states::modes::mouse::MouseTrack;
+
+use crate::gui::panes::PaneId;
 
 /// Which half of a button's press/release pair an event is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -114,14 +117,31 @@ impl PressShift {
 /// A chrome origin takes precedence over the Shift override: a Shift+primary
 /// (or Shift+middle) press that begins on chrome is the chrome's, so it is
 /// never reported and never treated as an override press.
+///
+/// A terminal press also names the pane it began in, when that is known: the
+/// press was delivered to that pane's program only, so the drag that follows
+/// belongs to that pane even if another pane becomes active mid-press. Chrome
+/// has no pane, so the pane exists only on the terminal origin.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PressOrigin {
     /// The press began over the terminal, or where the pointer was is not
     /// known. An unknown position counts as the terminal so that a press the
     /// window never saw a motion for keeps the terminal's ordinary handling.
-    Terminal,
+    /// The payload is the pane the pointer was over at the press, `None` when
+    /// that is unknown (no pane was resolvable under the pointer).
+    Terminal(Option<PaneId>),
     /// The press began over window chrome.
     Chrome,
+}
+
+impl PressOrigin {
+    /// Whether the drag of a press with this origin belongs to some pane
+    /// other than `pane`. An unknown press pane belongs to no other pane, and
+    /// chrome is decided separately.
+    #[must_use]
+    pub fn belongs_to_another_pane(self, pane: PaneId) -> bool {
+        matches!(self, Self::Terminal(Some(began_in)) if began_in != pane)
+    }
 }
 
 /// A button that is physically down, and how its press began.
@@ -607,7 +627,8 @@ mod tests {
     #[test]
     fn a_held_press_remembers_shift_at_the_press_only() {
         let tracking = MouseTrack::XtMseBtn;
-        let shifted = HeldPress::at_press(PointerButton::Primary, SHIFT, PressOrigin::Terminal);
+        let shifted =
+            HeldPress::at_press(PointerButton::Primary, SHIFT, PressOrigin::Terminal(None));
         assert_eq!(shifted.shift, PressShift::Held);
         assert!(shifted.is_override_press(&tracking));
         assert!(!shifted.is_override_press(&MouseTrack::NoTracking));
@@ -615,13 +636,24 @@ mod tests {
         let plain = HeldPress::at_press(
             PointerButton::Primary,
             Modifiers::NONE,
-            PressOrigin::Terminal,
+            PressOrigin::Terminal(None),
         );
         assert_eq!(plain.shift, PressShift::NotHeld);
         assert!(!plain.is_override_press(&tracking));
 
-        let right = HeldPress::at_press(PointerButton::Secondary, SHIFT, PressOrigin::Terminal);
+        let right =
+            HeldPress::at_press(PointerButton::Secondary, SHIFT, PressOrigin::Terminal(None));
         assert!(!right.is_override_press(&tracking));
+    }
+
+    #[test]
+    fn a_press_belongs_to_another_pane_only_when_its_pane_is_known_and_differs() {
+        let mut ids = crate::gui::panes::PaneIdGenerator::new(1);
+        let (a, b) = (ids.next_id(), ids.next_id());
+        assert!(PressOrigin::Terminal(Some(a)).belongs_to_another_pane(b));
+        assert!(!PressOrigin::Terminal(Some(a)).belongs_to_another_pane(a));
+        assert!(!PressOrigin::Terminal(None).belongs_to_another_pane(a));
+        assert!(!PressOrigin::Chrome.belongs_to_another_pane(a));
     }
 
     #[test]

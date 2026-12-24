@@ -27,11 +27,13 @@
 //! motion and PTY mouse reports are separate axes".
 
 use crossbeam_channel::Sender;
+use freminal_windowing::PointerMotionEvent;
 
 use freminal_common::buffer_states::modes::mouse::MouseTrack;
 use freminal_terminal_emulator::{io::InputEvent, snapshot::TerminalSnapshot};
 
 use crate::gui::mouse::{FreminalMousePosition, PreviousMouseState, handle_pointer_moved};
+use crate::gui::panes::PaneId;
 use crate::gui::published_frame_state::PanePointerReportInputs;
 use crate::gui::view_state::ViewState;
 
@@ -99,6 +101,10 @@ pub(in crate::gui) fn pointer_position_in_pane(
 /// yet say so, so a motion that carries a tab or menu press into the terminal
 /// before the next frame would otherwise be reported.
 ///
+/// `pane_id` is the pane being reported to. A held press that began in a
+/// different known pane (its [`PressOrigin`]) sends nothing here: the drag
+/// belongs to the pane whose program saw the press.
+///
 /// `held_press` is the WINDOW-owned physical button state
 /// (`PerWindowState::held_pointer_button`) — see that field's doc for why
 /// button identity is not tracked per-pane. It also records whether Shift was
@@ -108,14 +114,15 @@ pub(in crate::gui) fn pointer_position_in_pane(
 /// defaults to `Primary` for (matching its own `Default` impl) since the
 /// identity is meaningless when nothing is held.
 pub(in crate::gui) fn maybe_send_immediate_motion_report(
+    pane_id: PaneId,
     view_state: &mut ViewState,
     snap: &TerminalSnapshot,
     input_tx: &Sender<InputEvent>,
     report_inputs: Option<PanePointerReportInputs>,
     held_press: Option<HeldPress>,
-    pos: egui::Pos2,
-    modifiers: egui::Modifiers,
+    motion: PointerMotionEvent,
 ) {
+    let PointerMotionEvent { pos, modifiers } = motion;
     let Some(report_inputs) = report_inputs else {
         return;
     };
@@ -149,6 +156,15 @@ pub(in crate::gui) fn maybe_send_immediate_motion_report(
     // suppressors cannot know it yet (they are set by a frame that has seen
     // the press), so the press's own recorded origin gates it here.
     if held_press.is_some_and(|held| held.origin == PressOrigin::Chrome) {
+        return;
+    }
+
+    // A press that began in another pane was delivered to that pane's program
+    // only, and its drag stays that pane's even when this pane has since become
+    // the active one (a pane-focus key while the button is held). This pane's
+    // program never saw the press, so it is not told of a drag. A press whose
+    // pane is unknown keeps the ordinary handling.
+    if held_press.is_some_and(|held| held.origin.belongs_to_another_pane(pane_id)) {
         return;
     }
 
@@ -207,6 +223,11 @@ mod tests {
     use super::*;
     use freminal_common::buffer_states::modes::mouse::MouseEncoding;
 
+    /// The pane numbered `n`, as the window would name it.
+    fn pane(n: u64) -> PaneId {
+        crate::gui::panes::PaneIdGenerator::new(n).next_id()
+    }
+
     /// A minimal live `Receiver`/`Sender` pair plus the pieces
     /// `maybe_send_immediate_motion_report` needs, constructible headlessly
     /// (no `FreminalGui`/windowing types required).
@@ -263,13 +284,16 @@ mod tests {
     fn unpublished_geometry_sends_nothing() {
         let mut f = fixture(MouseTrack::XtMseAny, MouseEncoding::Sgr);
         maybe_send_immediate_motion_report(
+            pane(1),
             &mut f.view_state,
             &f.snap,
             &f.input_tx,
             None,
             None,
-            egui::pos2(10.0, 10.0),
-            egui::Modifiers::default(),
+            PointerMotionEvent {
+                pos: egui::pos2(10.0, 10.0),
+                modifiers: egui::Modifiers::default(),
+            },
         );
         assert_eq!(sent_bytes(&f.input_rx), None);
     }
@@ -279,13 +303,16 @@ mod tests {
         let mut f = fixture(MouseTrack::XtMseAny, MouseEncoding::Sgr);
         f.view_state.scroll_offset = 1;
         maybe_send_immediate_motion_report(
+            pane(1),
             &mut f.view_state,
             &f.snap,
             &f.input_tx,
             Some(clean_report_inputs()),
             None,
-            egui::pos2(10.0, 10.0),
-            egui::Modifiers::default(),
+            PointerMotionEvent {
+                pos: egui::pos2(10.0, 10.0),
+                modifiers: egui::Modifiers::default(),
+            },
         );
         assert_eq!(sent_bytes(&f.input_rx), None);
     }
@@ -310,13 +337,16 @@ mod tests {
                 _ => unreachable!(),
             }
             maybe_send_immediate_motion_report(
+                pane(1),
                 &mut f.view_state,
                 &f.snap,
                 &f.input_tx,
                 Some(inputs),
                 None,
-                egui::pos2(10.0, 10.0),
-                egui::Modifiers::default(),
+                PointerMotionEvent {
+                    pos: egui::pos2(10.0, 10.0),
+                    modifiers: egui::Modifiers::default(),
+                },
             );
             assert_eq!(
                 sent_bytes(&f.input_rx),
@@ -330,13 +360,16 @@ mod tests {
     fn position_outside_terminal_rect_sends_nothing() {
         let mut f = fixture(MouseTrack::XtMseAny, MouseEncoding::Sgr);
         maybe_send_immediate_motion_report(
+            pane(1),
             &mut f.view_state,
             &f.snap,
             &f.input_tx,
             Some(clean_report_inputs()),
             None,
-            egui::pos2(500.0, 500.0),
-            egui::Modifiers::default(),
+            PointerMotionEvent {
+                pos: egui::pos2(500.0, 500.0),
+                modifiers: egui::Modifiers::default(),
+            },
         );
         assert_eq!(sent_bytes(&f.input_rx), None);
     }
@@ -345,13 +378,16 @@ mod tests {
     fn no_tracking_sends_nothing() {
         let mut f = fixture(MouseTrack::NoTracking, MouseEncoding::Sgr);
         maybe_send_immediate_motion_report(
+            pane(1),
             &mut f.view_state,
             &f.snap,
             &f.input_tx,
             Some(clean_report_inputs()),
             None,
-            egui::pos2(10.0, 10.0),
-            egui::Modifiers::default(),
+            PointerMotionEvent {
+                pos: egui::pos2(10.0, 10.0),
+                modifiers: egui::Modifiers::default(),
+            },
         );
         assert_eq!(sent_bytes(&f.input_rx), None);
     }
@@ -366,7 +402,7 @@ mod tests {
     /// A held press of `button` that began with `at_press` modifiers over the
     /// terminal.
     fn held(button: egui::PointerButton, at_press: egui::Modifiers) -> HeldPress {
-        HeldPress::at_press(button, at_press, PressOrigin::Terminal)
+        HeldPress::at_press(button, at_press, PressOrigin::Terminal(None))
     }
 
     /// Feed one motion at a fixed position and say whether it sent a report.
@@ -375,14 +411,27 @@ mod tests {
         held_press: Option<HeldPress>,
         modifiers: egui::Modifiers,
     ) -> bool {
+        motion_sends_bytes_for(f, pane(1), held_press, modifiers)
+    }
+
+    /// Feed one motion reported for `reported_pane`.
+    fn motion_sends_bytes_for(
+        f: &mut Fixture,
+        reported_pane: PaneId,
+        held_press: Option<HeldPress>,
+        modifiers: egui::Modifiers,
+    ) -> bool {
         maybe_send_immediate_motion_report(
+            reported_pane,
             &mut f.view_state,
             &f.snap,
             &f.input_tx,
             Some(clean_report_inputs()),
             held_press,
-            egui::pos2(10.0, 10.0),
-            modifiers,
+            PointerMotionEvent {
+                pos: egui::pos2(10.0, 10.0),
+                modifiers,
+            },
         );
         sent_bytes(&f.input_rx).is_some()
     }
@@ -535,11 +584,68 @@ mod tests {
         let press = HeldPress::at_press(
             egui::PointerButton::Primary,
             egui::Modifiers::NONE,
-            PressOrigin::Terminal,
+            PressOrigin::Terminal(None),
         );
         assert!(motion_sends_bytes(
             &mut f,
             Some(press),
+            egui::Modifiers::NONE
+        ));
+    }
+
+    // ── Press pane ─────────────────────────────────────────────────
+
+    #[test]
+    fn a_drag_that_began_in_another_pane_is_not_reported_to_this_one() {
+        for tracking in [MouseTrack::XtMseBtn, MouseTrack::XtMseAny] {
+            let mut f = fixture(tracking.clone(), MouseEncoding::Sgr);
+            let press = HeldPress::at_press(
+                egui::PointerButton::Primary,
+                egui::Modifiers::NONE,
+                PressOrigin::Terminal(Some(pane(1))),
+            );
+            assert!(
+                !motion_sends_bytes_for(&mut f, pane(2), Some(press), egui::Modifiers::NONE),
+                "{tracking:?}"
+            );
+            assert_eq!(f.view_state.immediate_mouse_report.position, None);
+        }
+    }
+
+    #[test]
+    fn a_drag_is_still_reported_to_the_pane_the_press_began_in() {
+        for tracking in [MouseTrack::XtMseBtn, MouseTrack::XtMseAny] {
+            let mut f = fixture(tracking.clone(), MouseEncoding::Sgr);
+            let press = HeldPress::at_press(
+                egui::PointerButton::Primary,
+                egui::Modifiers::NONE,
+                PressOrigin::Terminal(Some(pane(1))),
+            );
+            assert!(
+                motion_sends_bytes_for(&mut f, pane(1), Some(press), egui::Modifiers::NONE),
+                "{tracking:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_drag_with_an_unknown_press_pane_is_still_reported() {
+        let mut f = fixture(MouseTrack::XtMseBtn, MouseEncoding::Sgr);
+        assert!(motion_sends_bytes_for(
+            &mut f,
+            pane(2),
+            Some(held(egui::PointerButton::Primary, egui::Modifiers::NONE)),
+            egui::Modifiers::NONE
+        ));
+    }
+
+    #[test]
+    fn hover_in_another_pane_is_still_reported_with_no_button_held() {
+        let mut f = fixture(MouseTrack::XtMseAny, MouseEncoding::Sgr);
+        assert!(motion_sends_bytes_for(
+            &mut f,
+            pane(2),
+            None,
             egui::Modifiers::NONE
         ));
     }
@@ -570,13 +676,16 @@ mod tests {
             ..clean_report_inputs()
         };
         maybe_send_immediate_motion_report(
+            pane(1),
             &mut f.view_state,
             &f.snap,
             &f.input_tx,
             Some(inputs),
             None,
-            egui::pos2(10.0, 10.0),
-            egui::Modifiers::default(),
+            PointerMotionEvent {
+                pos: egui::pos2(10.0, 10.0),
+                modifiers: egui::Modifiers::default(),
+            },
         );
         assert_eq!(sent_bytes(&f.input_rx), None);
     }
@@ -589,13 +698,16 @@ mod tests {
             ..clean_report_inputs()
         };
         maybe_send_immediate_motion_report(
+            pane(1),
             &mut f.view_state,
             &f.snap,
             &f.input_tx,
             Some(inputs),
             None,
-            egui::pos2(10.0, 10.0),
-            egui::Modifiers::default(),
+            PointerMotionEvent {
+                pos: egui::pos2(10.0, 10.0),
+                modifiers: egui::Modifiers::default(),
+            },
         );
         assert_eq!(sent_bytes(&f.input_rx), None);
     }
@@ -608,13 +720,16 @@ mod tests {
             ..clean_report_inputs()
         };
         maybe_send_immediate_motion_report(
+            pane(1),
             &mut f.view_state,
             &f.snap,
             &f.input_tx,
             Some(inputs),
             None,
-            egui::pos2(10.0, 10.0),
-            egui::Modifiers::default(),
+            PointerMotionEvent {
+                pos: egui::pos2(10.0, 10.0),
+                modifiers: egui::Modifiers::default(),
+            },
         );
         assert_eq!(sent_bytes(&f.input_rx), None);
     }
@@ -627,13 +742,16 @@ mod tests {
             ..clean_report_inputs()
         };
         maybe_send_immediate_motion_report(
+            pane(1),
             &mut f.view_state,
             &f.snap,
             &f.input_tx,
             Some(inputs),
             None,
-            egui::pos2(10.0, 10.0),
-            egui::Modifiers::default(),
+            PointerMotionEvent {
+                pos: egui::pos2(10.0, 10.0),
+                modifiers: egui::Modifiers::default(),
+            },
         );
         assert_eq!(sent_bytes(&f.input_rx), None);
     }
@@ -646,13 +764,16 @@ mod tests {
             ..clean_report_inputs()
         };
         maybe_send_immediate_motion_report(
+            pane(1),
             &mut f.view_state,
             &f.snap,
             &f.input_tx,
             Some(inputs),
             None,
-            egui::pos2(10.0, 10.0),
-            egui::Modifiers::default(),
+            PointerMotionEvent {
+                pos: egui::pos2(10.0, 10.0),
+                modifiers: egui::Modifiers::default(),
+            },
         );
         assert_eq!(sent_bytes(&f.input_rx), None);
     }
@@ -665,13 +786,16 @@ mod tests {
             ..clean_report_inputs()
         };
         maybe_send_immediate_motion_report(
+            pane(1),
             &mut f.view_state,
             &f.snap,
             &f.input_tx,
             Some(inputs),
             None,
-            egui::pos2(10.0, 10.0),
-            egui::Modifiers::default(),
+            PointerMotionEvent {
+                pos: egui::pos2(10.0, 10.0),
+                modifiers: egui::Modifiers::default(),
+            },
         );
         assert_eq!(sent_bytes(&f.input_rx), None);
     }
@@ -684,13 +808,16 @@ mod tests {
             ..clean_report_inputs()
         };
         maybe_send_immediate_motion_report(
+            pane(1),
             &mut f.view_state,
             &f.snap,
             &f.input_tx,
             Some(inputs),
             None,
-            egui::pos2(10.0, 10.0),
-            egui::Modifiers::default(),
+            PointerMotionEvent {
+                pos: egui::pos2(10.0, 10.0),
+                modifiers: egui::Modifiers::default(),
+            },
         );
         assert_eq!(sent_bytes(&f.input_rx), None);
     }
@@ -703,13 +830,16 @@ mod tests {
             ..clean_report_inputs()
         };
         maybe_send_immediate_motion_report(
+            pane(1),
             &mut f.view_state,
             &f.snap,
             &f.input_tx,
             Some(inputs),
             None,
-            egui::pos2(10.0, 10.0),
-            egui::Modifiers::default(),
+            PointerMotionEvent {
+                pos: egui::pos2(10.0, 10.0),
+                modifiers: egui::Modifiers::default(),
+            },
         );
         assert_eq!(sent_bytes(&f.input_rx), None);
     }
@@ -721,13 +851,16 @@ mod tests {
         // not be caught by the new finite/positive checks.
         let mut f = fixture(MouseTrack::XtMseAny, MouseEncoding::Sgr);
         maybe_send_immediate_motion_report(
+            pane(1),
             &mut f.view_state,
             &f.snap,
             &f.input_tx,
             Some(clean_report_inputs()),
             None,
-            egui::pos2(10.0, 10.0),
-            egui::Modifiers::default(),
+            PointerMotionEvent {
+                pos: egui::pos2(10.0, 10.0),
+                modifiers: egui::Modifiers::default(),
+            },
         );
         assert!(sent_bytes(&f.input_rx).is_some());
     }
@@ -738,13 +871,16 @@ mod tests {
     fn xtmseany_reports_plain_motion_regardless_of_button_state() {
         let mut f = fixture(MouseTrack::XtMseAny, MouseEncoding::Sgr);
         maybe_send_immediate_motion_report(
+            pane(1),
             &mut f.view_state,
             &f.snap,
             &f.input_tx,
             Some(clean_report_inputs()),
             None,
-            egui::pos2(16.0, 16.0), // cell (2, 1) at 8x16 cells
-            egui::Modifiers::default(),
+            PointerMotionEvent {
+                pos: egui::pos2(16.0, 16.0), // cell (2, 1) at 8x16 cells
+                modifiers: egui::Modifiers::default(),
+            },
         );
         let bytes = sent_bytes(&f.input_rx).expect("XtMseAny motion must report");
         let s = std::str::from_utf8(&bytes).expect("valid UTF-8");
@@ -759,13 +895,16 @@ mod tests {
 
         // No button held -> no report.
         maybe_send_immediate_motion_report(
+            pane(1),
             &mut f.view_state,
             &f.snap,
             &f.input_tx,
             Some(clean_report_inputs()),
             None,
-            egui::pos2(16.0, 16.0),
-            egui::Modifiers::default(),
+            PointerMotionEvent {
+                pos: egui::pos2(16.0, 16.0),
+                modifiers: egui::Modifiers::default(),
+            },
         );
         assert_eq!(
             sent_bytes(&f.input_rx),
@@ -776,13 +915,16 @@ mod tests {
         // Hold the primary button (as `app_impl.rs` would pass in from
         // `PerWindowState::held_pointer_button`), then move again.
         maybe_send_immediate_motion_report(
+            pane(1),
             &mut f.view_state,
             &f.snap,
             &f.input_tx,
             Some(clean_report_inputs()),
             Some(held(egui::PointerButton::Primary, egui::Modifiers::NONE)),
-            egui::pos2(24.0, 16.0), // moved one cell right
-            egui::Modifiers::default(),
+            PointerMotionEvent {
+                pos: egui::pos2(24.0, 16.0), // moved one cell right
+                modifiers: egui::Modifiers::default(),
+            },
         );
         let bytes = sent_bytes(&f.input_rx).expect("?1002 must report while a button is held");
         let s = std::str::from_utf8(&bytes).expect("valid UTF-8");
@@ -794,24 +936,30 @@ mod tests {
         let mut f = fixture(MouseTrack::XtMseAny, MouseEncoding::SgrPixels);
 
         maybe_send_immediate_motion_report(
+            pane(1),
             &mut f.view_state,
             &f.snap,
             &f.input_tx,
             Some(clean_report_inputs()),
             None,
-            egui::pos2(10.0, 10.0),
-            egui::Modifiers::default(),
+            PointerMotionEvent {
+                pos: egui::pos2(10.0, 10.0),
+                modifiers: egui::Modifiers::default(),
+            },
         );
         let first = sent_bytes(&f.input_rx).expect("first sub-cell move should report");
 
         maybe_send_immediate_motion_report(
+            pane(1),
             &mut f.view_state,
             &f.snap,
             &f.input_tx,
             Some(clean_report_inputs()),
             None,
-            egui::pos2(11.0, 10.0), // same cell (8x16), different pixel
-            egui::Modifiers::default(),
+            PointerMotionEvent {
+                pos: egui::pos2(11.0, 10.0), // same cell (8x16), different pixel
+                modifiers: egui::Modifiers::default(),
+            },
         );
         let second = sent_bytes(&f.input_rx).expect("second sub-cell move should also report");
         assert_ne!(
@@ -822,13 +970,16 @@ mod tests {
         // Repeating the exact same position produces no third report (no
         // spurious duplicate at a stationary pointer).
         maybe_send_immediate_motion_report(
+            pane(1),
             &mut f.view_state,
             &f.snap,
             &f.input_tx,
             Some(clean_report_inputs()),
             None,
-            egui::pos2(11.0, 10.0),
-            egui::Modifiers::default(),
+            PointerMotionEvent {
+                pos: egui::pos2(11.0, 10.0),
+                modifiers: egui::Modifiers::default(),
+            },
         );
         assert_eq!(
             sent_bytes(&f.input_rx),
@@ -849,13 +1000,16 @@ mod tests {
         assert_eq!(f.view_state.immediate_mouse_report.position, None);
 
         maybe_send_immediate_motion_report(
+            pane(1),
             &mut f.view_state,
             &f.snap,
             &f.input_tx,
             Some(clean_report_inputs()),
             None,
-            egui::pos2(0.0, 0.0),
-            egui::Modifiers::default(),
+            PointerMotionEvent {
+                pos: egui::pos2(0.0, 0.0),
+                modifiers: egui::Modifiers::default(),
+            },
         );
         let bytes = sent_bytes(&f.input_rx)
             .expect("the first motion at the origin must report, not be suppressed");
@@ -867,13 +1021,16 @@ mod tests {
     fn first_motion_landing_at_the_pixel_origin_still_reports() {
         let mut f = fixture(MouseTrack::XtMseAny, MouseEncoding::SgrPixels);
         maybe_send_immediate_motion_report(
+            pane(1),
             &mut f.view_state,
             &f.snap,
             &f.input_tx,
             Some(clean_report_inputs()),
             None,
-            egui::pos2(0.0, 0.0),
-            egui::Modifiers::default(),
+            PointerMotionEvent {
+                pos: egui::pos2(0.0, 0.0),
+                modifiers: egui::Modifiers::default(),
+            },
         );
         let bytes = sent_bytes(&f.input_rx)
             .expect("the first pixel-granular motion at the origin must report");
@@ -897,13 +1054,16 @@ mod tests {
         let pos = egui::pos2(16.0, 16.0);
 
         maybe_send_immediate_motion_report(
+            pane(1),
             &mut f.view_state,
             &f.snap,
             &f.input_tx,
             Some(clean_report_inputs()),
             None,
-            pos,
-            egui::Modifiers::default(),
+            PointerMotionEvent {
+                pos,
+                modifiers: egui::Modifiers::default(),
+            },
         );
         assert!(
             sent_bytes(&f.input_rx).is_some(),
@@ -911,13 +1071,16 @@ mod tests {
         );
 
         maybe_send_immediate_motion_report(
+            pane(1),
             &mut f.view_state,
             &f.snap,
             &f.input_tx,
             Some(clean_report_inputs()),
             None,
-            pos,
-            egui::Modifiers::default(),
+            PointerMotionEvent {
+                pos,
+                modifiers: egui::Modifiers::default(),
+            },
         );
         assert_eq!(
             sent_bytes(&f.input_rx),
@@ -930,13 +1093,16 @@ mod tests {
         f.view_state.immediate_mouse_report.reset();
 
         maybe_send_immediate_motion_report(
+            pane(1),
             &mut f.view_state,
             &f.snap,
             &f.input_tx,
             Some(clean_report_inputs()),
             None,
-            pos,
-            egui::Modifiers::default(),
+            PointerMotionEvent {
+                pos,
+                modifiers: egui::Modifiers::default(),
+            },
         );
         assert!(
             sent_bytes(&f.input_rx).is_some(),
@@ -959,13 +1125,16 @@ mod tests {
             let mut f = fixture(MouseTrack::XtMseAny, encoding.clone());
             f.snap.kitty_keyboard_flags = flags;
             maybe_send_immediate_motion_report(
+                pane(1),
                 &mut f.view_state,
                 &f.snap,
                 &f.input_tx,
                 Some(clean_report_inputs()),
                 None,
-                egui::pos2(10.0, 10.0),
-                egui::Modifiers::default(),
+                PointerMotionEvent {
+                    pos: egui::pos2(10.0, 10.0),
+                    modifiers: egui::Modifiers::default(),
+                },
             );
             assert_eq!(
                 sent_bytes(&f.input_rx).as_deref(),
