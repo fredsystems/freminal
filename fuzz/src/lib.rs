@@ -304,7 +304,7 @@ mod tests {
     fn replies_of_every_framing_are_accepted() {
         let accepted: [&[u8]; 14] = [
             b"",
-            b"\x1b[?65;1;2;4;6;17;18;22c",
+            b"\x1b[?65;1;4;17;18;22c",
             b"\x1b[0n",
             b"\x1b]11;rgb:0000/0000/0000\x1b\\",
             b"\x1b]99;i=1:p=?;a=focus\x07",

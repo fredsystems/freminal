@@ -2667,10 +2667,14 @@ impl TerminalHandler {
                     self.write_csi_response(&Decsclm::Query.report(None));
                 }
 
+                // Set and reset change nothing: smooth scrolling is not
+                // implemented, and DECRQM reports the mode permanently reset.
+                Mode::Decsclm(Decsclm::SmoothScroll | Decsclm::FastScroll) => {
+                    tracing::debug!("DECSCLM set/reset intentionally ignored: {mode}");
+                }
+
                 // ── Modes parsed but not yet acted on ─────────────────
-                Mode::NoOp
-                | Mode::Decsclm(Decsclm::SmoothScroll | Decsclm::FastScroll)
-                | Mode::Unknown(_) => {
+                Mode::NoOp | Mode::Unknown(_) => {
                     tracing::warn!("Mode not acted on by TerminalHandler: {mode}");
                 }
             },
@@ -2711,13 +2715,13 @@ impl TerminalHandler {
                 tracing::debug!("SevenBitControl (S7C1T) — mode sync handled by TerminalState");
             }
             TerminalOutput::AnsiConformanceLevelOne => {
-                tracing::warn!("AnsiConformanceLevelOne not yet implemented (ignored)");
+                tracing::debug!("AnsiConformanceLevelOne intentionally ignored");
             }
             TerminalOutput::AnsiConformanceLevelTwo => {
-                tracing::warn!("AnsiConformanceLevelTwo not yet implemented (ignored)");
+                tracing::debug!("AnsiConformanceLevelTwo intentionally ignored");
             }
             TerminalOutput::AnsiConformanceLevelThree => {
-                tracing::warn!("AnsiConformanceLevelThree not yet implemented (ignored)");
+                tracing::debug!("AnsiConformanceLevelThree intentionally ignored");
             }
             TerminalOutput::DoubleLineHeightTop => {
                 self.set_line_size(freminal_buffer::row::LineWidth::DoubleHeightTop);
@@ -2783,8 +2787,8 @@ impl TerminalHandler {
             TerminalOutput::RequestDeviceNameAndVersion => {
                 self.handle_device_name_and_version();
             }
-            TerminalOutput::RequestSecondaryDeviceAttributes { param: _param } => {
-                self.handle_secondary_device_attributes();
+            TerminalOutput::RequestSecondaryDeviceAttributes { param } => {
+                self.handle_secondary_device_attributes(*param);
             }
             TerminalOutput::KittyKeyboardQuery => {
                 let flags = self.kitty_keyboard_flags();
@@ -4512,10 +4516,7 @@ mod tests {
         let (mut handler, rx) = handler_with_pty();
         handler.process_outputs(&[TerminalOutput::RequestDeviceAttributes]);
         let resp = recv_pty_string(&rx);
-        assert!(
-            resp.contains("?65;"),
-            "DA1 ANSI response should contain '?65;'"
-        );
+        assert_eq!(resp, "\x1b[?65;1;4;17;18;22c");
     }
 
     #[test]
@@ -4530,12 +4531,19 @@ mod tests {
     #[test]
     fn da2_response() {
         let (mut handler, rx) = handler_with_pty();
-        handler.handle_secondary_device_attributes();
+        handler.handle_secondary_device_attributes(0);
         let resp = recv_pty_string(&rx);
-        assert!(
-            resp.contains(">65;0;0c"),
-            "DA2 should respond with >65;0;0c"
-        );
+        assert_eq!(resp, "\x1b[>65;0;0c");
+    }
+
+    #[test]
+    fn da2_with_a_non_zero_parameter_is_not_answered() {
+        let (mut handler, rx) = handler_with_pty();
+        handler.process_outputs(&[
+            TerminalOutput::RequestSecondaryDeviceAttributes { param: 1 },
+            TerminalOutput::RequestSecondaryDeviceAttributes { param: 5 },
+        ]);
+        assert!(rx.try_recv().is_err(), "no reply expected");
     }
 
     #[test]
@@ -5323,6 +5331,24 @@ mod tests {
         handler.process_outputs(&[TerminalOutput::AnsiConformanceLevelTwo]);
         handler.process_outputs(&[TerminalOutput::AnsiConformanceLevelThree]);
         // All are logged-only
+    }
+
+    #[test]
+    fn deliberately_ignored_requests_do_not_warn() {
+        let mut handler = TerminalHandler::new(80, 24);
+        let events = crate::log_capture::capture(|| {
+            handler.process_outputs(&[
+                TerminalOutput::Mode(Mode::Decsclm(Decsclm::SmoothScroll)),
+                TerminalOutput::Mode(Mode::Decsclm(Decsclm::FastScroll)),
+                TerminalOutput::AnsiConformanceLevelOne,
+                TerminalOutput::AnsiConformanceLevelTwo,
+                TerminalOutput::AnsiConformanceLevelThree,
+            ]);
+        });
+        assert!(
+            crate::log_capture::warnings(&events).is_empty(),
+            "an intentionally ignored request is not a fault: {events:?}"
+        );
     }
 
     #[test]

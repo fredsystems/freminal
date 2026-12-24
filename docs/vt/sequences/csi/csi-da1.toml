@@ -6,7 +6,17 @@ status = "done"
 summary = "Reports the terminal's primary device-attributes string."
 description = """
 A bare `CSI c` or `CSI 0 c` requests the report; any other parameter is
-ignored. The reply identifies the terminal and the feature set it claims.
+ignored. The reply is `CSI ? 65 ; 1 ; 4 ; 17 ; 18 ; 22 c`: a VT500-level
+terminal (65) that claims these features:
+
+- 1: 132 columns
+- 4: sixel graphics
+- 17: terminal state interrogation
+- 18: windowing capability
+- 22: ANSI color
+
+It does not claim a printer port (2) or selective erase (6), which freminal does not
+implement. In VT52 mode `ESC Z` answers `ESC / Z` instead.
 """
 internal_notes = """
 See freminal-terminal-emulator/src/ansi_components/csi_commands/da.rs; routed

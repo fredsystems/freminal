@@ -14068,6 +14068,23 @@ its entries updated and `cargo xtask vt render` run, before the next starts.
 - **254.9 — `?1007` honoured (R254.5).** Changelog fragment.
 - **254.10 — SGR 8/28 conceal and reveal (R254.4, R254.6, R254.7).** Attribute bit, SGR, DECRQSS,
   DECCARA, renderer, terminfo `invis` and the `sgr` capability, XTGETTCAP. Changelog fragment.
+- **254.12 — Explicit ignore arms (from 255.C2).** DECLL (`CSI Ps q`), DECSMBV (`CSI Ps SP u`) and
+  `?1015` (urxvt mouse encoding, which warn-logs today) get debug-level "intentionally ignored"
+  arms, and their entries become `stub` / `not-planned`.
+- **254.13 — CUU and CUD stop at the scroll margins.** xterm's `CursorUp` / `CursorDown`
+  (`cursor.c`) stop at the top or bottom margin when the cursor is inside the region and at the
+  screen edge otherwise; VT510 CUU/CUD say the same. freminal's `move_cursor_relative` clamps
+  to the screen only (reported by Task 255; verify, then fix with tests; CNL and CPL share the
+  path).
+- **254.14 — Reference data for this task's entries (handed over by Task 255).** Per-number
+  xterm anchors on the replying OSC entries (4, 10–12, 17, 19, 52), following 255's `f25e8b64`;
+  `osc-99` internal notes no longer point at the generated file; `osc-22`'s `?` reply
+  description and its 64-name cap, checked against the code; symbol names instead of line
+  numbers in `c0-can`, `c1-sos`, `c1-pm`, `csi-decll`, `csi-decsmbv`,
+  `esc-ansi-conformance-1/2/3`, `sgr-0`, `sgr-8` and `sgr-28`; CAN/SUB wording in
+  `c0-in-sequences.md`, the reply-terminator and CAN/SUB parts of `osc-parsing.md` (outside its
+  "Size limits" section, which 255 edited) and `esc-vt52-other` (verified); `esc-s8c1t` no
+  longer lists SOS and PM as ignored; `esc-vt52-identify` re-checked after 254.5.
 - **254.11 — Fuzz-coverage decision and benchmarks.** Record which targets reach 254.1, 254.2 and
   254.8, the run, and the callgrind Ir deltas against `1fd15d4b`.
 
