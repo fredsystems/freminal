@@ -44,19 +44,32 @@ pub fn gallery_tab(
 
 /// Draw a group's real chip named `name` in `color`, under `profile`'s
 /// geometry and `palette`'s colours, without the bar's interaction.
+///
+/// With `hidden` set the chip is a collapsed group's, showing that many hidden tabs.
 pub fn gallery_chip(
     ui: &mut egui::Ui,
     profile: freminal_common::gui_theme::StyleProfile,
     palette: &freminal_common::themes::ThemePalette,
     color: freminal_common::tab_group::TabGroupColor,
     name: &str,
+    hidden: Option<usize>,
 ) -> egui::Response {
     let colors = palette.tab_group_colors(color);
     let ink = super::tab_strip_entries::GroupInk {
         fill: super::colors::rgb_to_color32(colors.fill),
         on_fill: super::colors::rgb_to_color32(colors.on_fill),
     };
-    FreminalGui::gallery_chip(ui, super::tab_geometry::TabGeometry::of(profile), ink, name)
+    let summary = hidden.map(|count| super::tab_strip_entries::CollapsedSummary {
+        count,
+        attention: super::tab_strip_entries::ChipAttention::Quiet,
+    });
+    FreminalGui::gallery_chip(
+        ui,
+        super::tab_geometry::TabGeometry::of(profile),
+        ink,
+        name,
+        summary,
+    )
 }
 
 /// Draw a group as the bar does, without the bar's interaction.
@@ -175,6 +188,7 @@ mod tests {
                             &freminal_common::themes::CATPPUCCIN_MOCHA,
                             freminal_common::tab_group::TabGroupColor::Blue,
                             "group",
+                            None,
                         )
                         .rect
                         .height(),

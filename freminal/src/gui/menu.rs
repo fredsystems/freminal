@@ -403,6 +403,14 @@ struct TabPosition {
     count: usize,
 }
 
+/// The size of the text on a chip: the group's name and the count of a
+/// collapsed group, which share it so that they cannot drift apart.
+const CHIP_TEXT_SIZE: f32 = 13.0;
+
+/// The room, in points, either side of the digits of a collapsed chip's count
+/// inside its pill.
+const CHIP_COUNT_PADDING: f32 = 4.0;
+
 /// What a group's chip is drawn from, besides its width.
 struct ChipFacts<'a> {
     /// The group's name; `None` for an unnamed group, whose chip is a dot.
@@ -2640,11 +2648,12 @@ impl super::FreminalGui {
         geometry: TabGeometry,
         ink: GroupInk,
         name: &str,
+        summary: Option<CollapsedSummary>,
     ) -> egui::Response {
         let facts = ChipFacts {
             name: Some(name),
             ink,
-            summary: None,
+            summary,
             geometry,
         };
         Self::paint_group_chip(ui, &facts, ChipFit::Natural)
@@ -2670,7 +2679,7 @@ impl super::FreminalGui {
             geometry.apply_spacing(ui);
             let mut line = Vec::new();
             let row = ui.horizontal(|ui| {
-                let chip = Self::gallery_chip(ui, geometry, ink, name);
+                let chip = Self::gallery_chip(ui, geometry, ink, name, None);
                 line.push(LineEntry {
                     member,
                     frame: chip.rect,
@@ -3462,21 +3471,42 @@ impl super::FreminalGui {
                 }
                 ChipAttention::Quiet => {}
             }
-            ui.label(
-                egui::RichText::new(summary.count.to_string())
-                    .size(11.0)
-                    .color(on_fill),
-            );
+            Self::show_chip_count(ui, summary.count, facts.ink);
         }
         match facts.name {
             Some(name) => {
-                let text = egui::RichText::new(name).size(13.0).color(on_fill);
+                let text = egui::RichText::new(name)
+                    .size(CHIP_TEXT_SIZE)
+                    .color(on_fill);
                 ui.add(egui::Label::new(text).truncate().selectable(false));
             }
             None => {
                 ui.label(ChromeIcon::RecordDot.rich_text_colored(on_fill));
             }
         }
+    }
+
+    /// Draw the count of a collapsed group: its digits at the name's size in a
+    /// round pill. The pill is filled with the chip's text colour and the
+    /// digits take the chip's fill, so the pair is the name's own
+    /// contrast-checked pair swapped, and the count stands out from the name.
+    ///
+    /// The pill is never taller than the content row, is at least as wide as
+    /// it is tall (one digit reads as a circle), and senses nothing, so a click
+    /// or drag on it belongs to the chip.
+    fn show_chip_count(ui: &mut egui::Ui, count: usize, ink: GroupInk) {
+        let galley = ui.painter().layout_no_wrap(
+            count.to_string(),
+            egui::FontId::proportional(CHIP_TEXT_SIZE),
+            ink.fill,
+        );
+        let text = galley.size();
+        let height = text.y.min(ui.spacing().interact_size.y);
+        let width = 2.0_f32.mul_add(CHIP_COUNT_PADDING, text.x).max(height);
+        let (rect, _) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::hover());
+        let painter = ui.painter();
+        painter.rect_filled(rect, egui::CornerRadius::from(height / 2.0), ink.on_fill);
+        painter.galley(rect.center() - text / 2.0, galley, ink.fill);
     }
 
     /// Draw a group's chip: a frame of a tab's geometry filled in the group's
@@ -3632,14 +3662,20 @@ mod tests {
     use freminal_windowing::WindowId;
 
     use super::ZOOM_MENU_ENTRIES;
+    use super::{ChipFacts, ChipFit};
     use crate::gui::FreminalGui;
     use crate::gui::TabBarAction;
     use crate::gui::chrome_damage::{TabBarDragState, TabBarPopup, TabBarTooltip, TabBellDot};
     use crate::gui::follow_up_frame::FollowUpFrame;
     use crate::gui::icons::ChromeIcon;
+    use crate::gui::program_status_badge::ProgramStatusBadge;
     use crate::gui::tab_drag::{DragGeometry, Slots, TabDrag};
+    use crate::gui::tab_geometry::TabGeometry;
     use crate::gui::tab_geometry::TabShape;
-    use crate::gui::tab_strip_layout::{OVERFLOW_MENU_MAX_WIDTH, TAB_MAX_WIDTH, TAB_MIN_WIDTH};
+    use crate::gui::tab_strip_entries::{ChipAttention, CollapsedSummary, GroupInk, chip_width};
+    use crate::gui::tab_strip_layout::{
+        CHIP_MIN_WIDTH, OVERFLOW_MENU_MAX_WIDTH, TAB_MAX_WIDTH, TAB_MIN_WIDTH,
+    };
     use crate::gui::test_support::gui_with_windows;
     use crate::gui::window::PerWindowState;
 
@@ -8519,6 +8555,248 @@ mod tests {
                 && t.len() < LONG_TITLE.len()),
             "the name is cut with an ellipsis: {:?}",
             frame.texts
+        );
+    }
+
+    /// What one collapsed chip painted: the chip's frame, every unstroked
+    /// filled rectangle with its fill, and every text with its rect and colour.
+    struct PaintedChip {
+        frame: egui::Rect,
+        frame_fill: egui::Color32,
+        pills: Vec<(egui::Rect, egui::Color32)>,
+        texts: Vec<(String, egui::Rect, egui::Color32)>,
+    }
+
+    fn collect_chip_shapes(shape: &egui::epaint::Shape, out: &mut PaintedChip) {
+        match shape {
+            egui::epaint::Shape::Rect(rect) if rect.stroke.width > 0.0 => {
+                out.frame = rect.rect;
+                out.frame_fill = rect.fill;
+            }
+            egui::epaint::Shape::Rect(rect) => out.pills.push((rect.rect, rect.fill)),
+            egui::epaint::Shape::Text(text) => {
+                let colour = text
+                    .galley
+                    .job
+                    .sections
+                    .first()
+                    .map_or(egui::Color32::TRANSPARENT, |s| s.format.color);
+                // The rows are what is displayed: a cut name reads with its
+                // ellipsis there, while the galley's own text stays whole.
+                let shown: Vec<String> = text.galley.rows.iter().map(|row| row.text()).collect();
+                out.texts
+                    .push((shown.join("\n"), text.visual_bounding_rect(), colour));
+            }
+            egui::epaint::Shape::Vec(shapes) => {
+                for inner in shapes {
+                    collect_chip_shapes(inner, out);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Draw one chip through the real chip painter and report what it painted.
+    fn paint_chip(profile: StyleProfile, facts: &ChipFacts<'_>, fit: ChipFit) -> PaintedChip {
+        let ctx = egui::Context::default();
+        let mut painted = PaintedChip {
+            frame: egui::Rect::NOTHING,
+            frame_fill: egui::Color32::TRANSPARENT,
+            pills: Vec::new(),
+            texts: Vec::new(),
+        };
+        let facts = ChipFacts {
+            name: facts.name,
+            ink: facts.ink,
+            summary: facts.summary,
+            geometry: TabGeometry::of(profile),
+        };
+        let output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            // In a row, as the strip draws it: a bare ui would give the
+            // chip the whole screen's height.
+            ui.horizontal(|ui| {
+                let _ = FreminalGui::paint_group_chip(ui, &facts, fit);
+            });
+        });
+        for clipped in &output.shapes {
+            collect_chip_shapes(&clipped.shape, &mut painted);
+        }
+        output.drop_without_applying_deltas();
+        painted
+    }
+
+    /// WCAG contrast ratio between two opaque colours.
+    fn wcag_contrast(a: egui::Color32, b: egui::Color32) -> f32 {
+        let linear = |c: u8| {
+            let c = f32::from(c) / 255.0;
+            if c <= 0.039_28 {
+                c / 12.92
+            } else {
+                ((c + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        let luminance = |c: egui::Color32| {
+            0.0722_f32.mul_add(
+                linear(c.b()),
+                0.2126_f32.mul_add(linear(c.r()), 0.7152 * linear(c.g())),
+            )
+        };
+        let (hi, lo) = (
+            luminance(a).max(luminance(b)),
+            luminance(a).min(luminance(b)),
+        );
+        (hi + 0.05) / (lo + 0.05)
+    }
+
+    const fn collapsed_summary(count: usize, attention: ChipAttention) -> CollapsedSummary {
+        CollapsedSummary { count, attention }
+    }
+
+    #[test]
+    fn a_collapsed_chips_count_is_the_names_pair_swapped_and_legible_in_every_theme() {
+        const FLOOR: f32 = 3.0;
+        let mut failures = Vec::new();
+        for palette in freminal_common::themes::all_themes() {
+            for color in TabGroupColor::ALL {
+                let colors = palette.tab_group_colors(color);
+                let ink = GroupInk {
+                    fill: crate::gui::colors::rgb_to_color32(colors.fill),
+                    on_fill: crate::gui::colors::rgb_to_color32(colors.on_fill),
+                };
+                for profile in [StyleProfile::Modern, StyleProfile::Retro] {
+                    let facts = ChipFacts {
+                        name: Some("g"),
+                        ink,
+                        summary: Some(collapsed_summary(7, ChipAttention::Quiet)),
+                        geometry: TabGeometry::of(profile),
+                    };
+                    let chip = paint_chip(profile, &facts, ChipFit::Natural);
+                    let label = format!("{} {color:?} {profile:?}", palette.name);
+                    let digits = chip.texts.iter().find(|(text, _, _)| text == "7");
+                    let name = chip.texts.iter().find(|(text, _, _)| text == "g");
+                    let (Some((_, digits_rect, digits_colour)), Some((_, _, name_colour))) =
+                        (digits, name)
+                    else {
+                        failures.push(format!("{label}: count or name not painted"));
+                        continue;
+                    };
+                    let Some((pill, pill_fill)) = chip.pills.first().copied() else {
+                        failures.push(format!("{label}: no pill"));
+                        continue;
+                    };
+                    if pill_fill != ink.on_fill || *digits_colour != ink.fill {
+                        failures.push(format!(
+                            "{label}: pill {pill_fill:?} digits {digits_colour:?}, want {:?} and {:?}",
+                            ink.on_fill, ink.fill
+                        ));
+                    }
+                    if *name_colour != ink.on_fill || chip.frame_fill != ink.fill {
+                        failures.push(format!("{label}: the name or the chip lost its pair"));
+                    }
+                    if !pill.contains_rect(*digits_rect) {
+                        failures.push(format!("{label}: digits {digits_rect:?} not in {pill:?}"));
+                    }
+                    let on_pill = wcag_contrast(*digits_colour, pill_fill);
+                    let pill_on_chip = wcag_contrast(pill_fill, chip.frame_fill);
+                    if on_pill < FLOOR || pill_on_chip < FLOOR {
+                        failures.push(format!(
+                            "{label}: digits on pill {on_pill:.2}, pill on chip {pill_on_chip:.2}"
+                        ));
+                    }
+                }
+            }
+        }
+        assert!(failures.is_empty(), "{failures:#?}");
+    }
+
+    #[test]
+    fn a_collapsed_chip_keeps_its_pill_and_digits_whole_for_every_count_and_name() {
+        let palette = &freminal_common::themes::CATPPUCCIN_MOCHA;
+        let colors = palette.tab_group_colors(TabGroupColor::Blue);
+        let ink = GroupInk {
+            fill: crate::gui::colors::rgb_to_color32(colors.fill),
+            on_fill: crate::gui::colors::rgb_to_color32(colors.on_fill),
+        };
+        let long_name = "a group name far too long to fit in any chip at all, however wide";
+        let names = [Some("g"), Some(long_name), None];
+        let attentions = [
+            ChipAttention::Quiet,
+            ChipAttention::Bell,
+            ChipAttention::Badge(ProgramStatusBadge::Error),
+        ];
+        for profile in [StyleProfile::Modern, StyleProfile::Retro] {
+            let mut widths = Vec::new();
+            for count in [1_usize, 12, 128] {
+                for name in names {
+                    for attention in attentions {
+                        let facts = ChipFacts {
+                            name,
+                            ink,
+                            summary: Some(collapsed_summary(count, attention)),
+                            geometry: TabGeometry::of(profile),
+                        };
+                        let label = format!("{profile:?} {count} {name:?} {attention:?}");
+                        let natural = paint_chip(profile, &facts, ChipFit::Natural);
+                        let width = chip_width(natural.frame.width());
+                        let drawn = paint_chip(profile, &facts, ChipFit::Fixed(width));
+                        assert!(
+                            drawn.frame.width() >= CHIP_MIN_WIDTH - EPS
+                                && drawn.frame.width() <= TAB_MIN_WIDTH + EPS,
+                            "{label}: chip {} wide",
+                            drawn.frame.width()
+                        );
+                        let pill = drawn.pills.first().expect("the pill").0;
+                        assert!(drawn.frame.contains_rect(pill), "{label}: pill {pill:?}");
+                        let digits = drawn
+                            .texts
+                            .iter()
+                            .find(|(text, _, _)| *text == count.to_string())
+                            .unwrap_or_else(|| panic!("{label}: the count is cut or missing"));
+                        assert!(
+                            pill.contains_rect(digits.1),
+                            "{label}: digits {:?}",
+                            digits.1
+                        );
+                        assert!(pill.width() >= pill.height() - EPS, "{label}");
+                        if name == Some(long_name) {
+                            assert!(
+                                drawn.texts.iter().any(
+                                    |(t, _, _)| t.starts_with("a g") && t.ends_with('\u{2026}')
+                                ),
+                                "{label}: the name is the part cut: {:?} frame {:?}",
+                                drawn.texts,
+                                drawn.frame
+                            );
+                        }
+                        if matches!(attention, ChipAttention::Quiet) && name == Some("g") {
+                            widths.push((count, drawn.frame.width()));
+                        }
+                    }
+                }
+            }
+            assert!(
+                widths.windows(2).all(|pair| pair[0].1 < pair[1].1),
+                "{profile:?}: more digits make a wider chip: {widths:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_click_on_a_collapsed_chips_count_belongs_to_the_chip() {
+        let (gui, mut win, id) = grouped_window(4, 1..3, Some("work"));
+        win.tabs.toggle_group_collapse(id).expect("collapse");
+        let ctx = egui::Context::default();
+        let frame = bar_frame(&ctx, &gui, &mut win, 1400.0, Vec::new());
+        let digits = frame
+            .text_rects
+            .iter()
+            .find(|(text, _)| text == "2")
+            .expect("the count is drawn")
+            .1;
+        let action = click_at(&ctx, &gui, &mut win, 1400.0, digits.center());
+        assert!(
+            matches!(action, TabBarAction::ToggleGroupCollapsed(clicked) if clicked == id),
+            "the count's pill passes the click to the chip"
         );
     }
 

@@ -154,6 +154,26 @@ impl ChromeGallery {
         ));
     }
 
+    /// Draw collapsed group chips with one-, two- and three-digit counts.
+    fn collapsed_chips(&self, ui: &mut egui::Ui, profile: StyleProfile) {
+        ui.horizontal(|ui| {
+            for (color, hidden) in [
+                (TabGroupColor::Green, 3),
+                (TabGroupColor::Orange, 12),
+                (TabGroupColor::Magenta, 128),
+            ] {
+                let _ = gallery_chip(
+                    ui,
+                    profile,
+                    self.palette(),
+                    color,
+                    "Collapsed",
+                    Some(hidden),
+                );
+            }
+        });
+    }
+
     /// Draw the previewed chrome (right).
     ///
     /// The previewed style is applied as the window's **global** `Visuals` in
@@ -211,8 +231,18 @@ impl ChromeGallery {
                     let _ = gallery_tab(ui, profile, GalleryTabState::Hovered, "Hovered tab");
                     let _ = gallery_tab(ui, profile, GalleryTabState::Idle, "Inactive tab");
                     let _ = gallery_tab(ui, profile, GalleryTabState::Belled, "Bell tab");
-                    let _ = gallery_chip(ui, profile, self.palette(), TabGroupColor::Blue, "Group");
+                    let _ = gallery_chip(
+                        ui,
+                        profile,
+                        self.palette(),
+                        TabGroupColor::Blue,
+                        "Group",
+                        None,
+                    );
                 });
+                ui.add_space(6.0);
+                ui.label("Collapsed chips (one, two and three digit counts)");
+                self.collapsed_chips(ui, profile);
                 ui.add_space(6.0);
                 ui.label("Group (chip, tabs and the line under them)");
                 let _ = gallery_group(

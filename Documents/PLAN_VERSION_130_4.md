@@ -16101,7 +16101,7 @@ against the base build (`c0db8bac`) before the next one starts.
 |-------|-----------------------------------------------------------------------|-------------|
 | 257.0 | Bench baseline at the base commit                                     | Done        |
 | 257.1 | Group line below the tab frames, continuous per group (R257.1)        | Done        |
-| 257.2 | Collapsed chip count in an inverted pill (R257.2)                     | Planned     |
+| 257.2 | Collapsed chip count in an inverted pill (R257.2)                     | Done        |
 | 257.3 | `docs/tabs.md`, `DESIGN_DECISIONS.md`, changelog fragment, site data  | Planned     |
 | 257.4 | Hands-on build, gates, spec and adversarial reviews                   | Planned     |
 
@@ -16164,6 +16164,26 @@ against the base build (`c0db8bac`) before the next one starts.
     unnamed group and an attention badge, keep the chip between `CHIP_MIN_WIDTH` and
     `TAB_MIN_WIDTH`, the pill whole inside the chip and the digits inside the pill.
   - `chrome_gallery` shows collapsed chips with one-, two- and three-digit counts.
+  - **Done (2026-12-24).**
+    - `show_chip_count` (`menu.rs`) lays the digits out at `CHIP_TEXT_SIZE` (13 pt, shared with the
+      name) and paints a pill `CHIP_COUNT_PADDING` (4 pt) wider than them each side, at least as
+      wide as tall, never taller than the content row, with a half-height radius. It senses only
+      hover, so a click on the digits still toggles the chip (tested).
+    - Chip widths with the name `g`: 48.78 pt (one digit), 56.09 (two), 63.44 (three), the same
+      under both profiles.
+    - The contrast test draws a collapsed chip live for every theme, colour and profile and reads
+      the painted pill fill and digit colour back. It checks the roles (pill `on_fill`, digits
+      `fill`) and both pairs at 3:1. No combination failed. With the two colours swapped in
+      production, it fails (checked by the implementer, then reverted).
+    - The layout test covers counts 1, 12 and 128, with a short name, a long name and no name, each
+      with no mark, a bell and an error badge. It checks the chip stays between `CHIP_MIN_WIDTH`
+      and `TAB_MIN_WIDTH`, the pill sits inside the chip and the digits inside the pill, and only
+      the name is cut.
+    - Gate (callgrind Ir per call against `c0db8bac`): `few_tabs/4` +0.29%, `groups/12` +0.35%,
+      `overflow_groups/40` −5.75%, `long_titles/8` −0.06%; `overflow/40` +0.37% and `mid_drag/8`
+      −0.05% on 3-second runs. The 1-second runs read +6.0% and +1.7%; the per-call figure counts
+      the fixture's warm-up frames, so a short run is skewed. `stage_chrome_steady_frame` 518
+      (+0.2%).
 - **257.3 — Docs.** `docs/tabs.md` (the line's place, the count), the Task 180 entry in
   `DESIGN_DECISIONS.md`, the unreleased `changelog.d/tab-groups.toml` fragment (the feature has
   not shipped in a tag, so the fragment is corrected rather than a new one added, per
