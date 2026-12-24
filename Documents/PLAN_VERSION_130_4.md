@@ -9427,8 +9427,10 @@ worktree.
     the event-loop exit, or call a shared finish or flush helper before `exit`.
   - *Verification:* a test on that helper, plus a manual run of the fatal-error window with
     recording on.
-  - *Status:* scheduled to Task 234 (v0.13.4). `FREC_FORMAT.md` documents the current behaviour
-    until then.
+  - *Status:* fixed in Task 234 (234.3, `df2da06d`; R234.1), with the helper tests in
+    `recording_exit.rs`. `FREC_FORMAT.md` describes the new behaviour. The manual run of the
+    fatal-error window opens a window on the maintainer's desktop, so it is left to the
+    maintainer before merge.
 
 PR #704 review (CodeRabbit, 2026-12-23): each finding was verified against the code. 210.C4 to
 210.C12 are those findings; 210.C13 and 210.C14 were found while fixing and reviewing the
@@ -9509,7 +9511,8 @@ fixes. All are fixed in the PR #704 review commit unless marked declined.
     - The quit-time `WriterFailed` is a log line too.
     - Showing a notice needs GUI files outside this task's scope, so it is added to Task 234,
       which already covers how recordings end in the GUI.
-  - *Status:* the counter fix is in the 210.C15 commit; the UI notice is scheduled to Task 234.
+  - *Status:* the counter fix is in the 210.C15 commit; the UI notice is fixed in Task 234
+    (234.2 `1b04eac1`, 234.4 `c16d402c`, review fixes 234.C1 and 234.C2 `31f0e62a`).
   - **Amendment (CodeRabbit follow-up): ordering.**
     - *The race:* the exit guard deregistered before it incremented the count, so a
       `finish_recordings` could snapshot the registry and read the count between those two
@@ -14440,12 +14443,15 @@ target are untouched.
   `cargo xtask changelog check`, `cargo xtask lint-markdown`, `cargo xtask site-data`.
   **Done** (2026-12-24): `config_example.toml` only lists the key, so it is unchanged.
 - **234.6 — Branch reviews.** A spec review and an adversarial review of the whole branch;
-  every finding fixed or recorded as a 234.C entry.
+  every finding fixed or recorded as a 234.C entry. **Done** (2026-12-24): one blocking finding
+  (234.C1, raised by both reviews) and eleven more, recorded below as 234.C1–234.C12, all
+  fixed; the full gate list re-run on the final commit.
 
 ### Cleanup entries (Task 234)
 
-Findings of the 234.6 spec review (S) and adversarial review (A), 2026-12-24. Each is fixed in
-this task unless its status says otherwise.
+Findings of the 234.6 spec review (S) and adversarial review (A), 2026-12-24. All are fixed in
+this task: C1, C2, C4–C9 in `31f0e62a` (C8's audit row with them); C3, C10 and C11 in
+`d4d9b2c6`; C12 in the `docs:` commit after it.
 
 - **234.C1 — The GUI froze when a block write failed (S R1, A R1; blocking).**
   - *Found:* both reviews, in `handle_recording_failure` (234.4, `c16d402c`).
