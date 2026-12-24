@@ -52,8 +52,9 @@ impl TerminalHandler {
     /// They ignore DECOM and DECLRMM, unlike CPR: the report describes the
     /// state DECSC saves, which is the absolute position (xterm sends the
     /// screen row and column). A cursor holding a pending wrap is on the
-    /// column last written, which is the column reported (under DECLRMM, the
-    /// right margin).
+    /// column last written, which is the column reported: the line's last
+    /// column, which is the right margin, or the screen edge for text written
+    /// right of the margin.
     fn report_cursor_information(&self) {
         let position = self.buffer.cursor_screen_pos();
         let format = self.current_format();

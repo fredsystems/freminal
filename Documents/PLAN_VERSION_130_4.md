@@ -14405,7 +14405,8 @@ DECRSPS, DECRQTSR, DECTSR and DECRSTS; DEC STD 070 §5.13.2 "Terminal State Inte
   design: a pending wrap was restored only on the wrap column (withdrawn by 256.C13);
   tab restore accepts column 1 and every column of the width (xterm refuses column 1 and columns
   past 1024), so freminal's own report round-trips. New buffer setters
-  `set_cursor_screen_pos_absolute`, `set_pending_wrap_at_wrap_column`, `set_tab_stop_at_column`,
+  `set_cursor_screen_pos_absolute`, `set_pending_wrap_at_wrap_column` (removed by 256.C13),
+  `set_tab_stop_at_column`,
   and `CharsetState::clear_single_shift`; `tests/decrsps.rs` (39 tests).
 - **Done (256.5):** `terminal_state` reaches the change (no policy gate closes it); new oracle
   `fuzz/src/presentation_state.rs` checks every DECCIR and DECTABSR reply against its grammar
@@ -14462,6 +14463,17 @@ fixed in one commit after 256.6.
   pending wrap elsewhere; it does. Fix: restore the wrap flag at any column, as xterm's
   `restore_DECCIR` does; drop the guard and its setter; the minimised fuzz artifact goes under
   `fuzz/regressions/terminal_state/`. This replaces 256.C2's line-end comparison.
+- **256.C14 — Re-review nits (N1–N3) and an observation.** N1: the 256.C1 and 256.C6 tests pass on
+  the old code too, since both fixes change only what is allocated, which no test sees without a
+  counting allocator. The code shape guards them (`for_each_tab_column` has no collecting form;
+  the budget check returns before the body is built), and the tests pin the observable behaviour.
+  So "regression test" in C1 means behaviour pinning, not a test that fails on the old code. N2:
+  the pending-wrap column wording in `presentation_state.rs` and `csi-decrqpsr` now covers text
+  written right of the margin. N3: the 256.4 Done note marks the removed setter; the oracle's cap
+  is the named `POSITION_CAP`. Observation, no change: the `fuzz` crate's lib tests do not compile
+  under the default shell's stable toolchain (a pre-existing `const fn` in
+  `kitty_clipboard_session/session.rs`). That crate is built only in `.#fuzz` (pinned nightly), in
+  CI and in xtask, so this is the toolchain split working as intended.
 - **Done (256.C1–C13, one commit):** all fixed as described. The 256.C13 regression input is the
   fuzzer's 295-byte artifact as found (it no longer fails, so `tmin` had nothing to reduce).
   `terminal_state` after the fixes: 300 s, about 170 exec/s, `cov` 32156, `ft` 145007, no findings.
@@ -14472,6 +14484,9 @@ fixed in one commit after 256.6.
   a changelog fragment.
 - **256.7 — Spec review and adversarial review** of the branch; findings fixed or recorded as
   256.C entries.
+- **Done (256.7):** both reviews of `de10377c..596c6151`, then an adversarial re-review of the
+  fix commit (no blocking or should-fix findings); every finding is 256.C1–C14, all fixed in this
+  task.
 
 **Why (R254.10, maintainer, 2026-12-24).** Task 254's spec review (254.C7) found that DA1's 17
 claims an extension freminal only half implements: DECRQSS and DECRQM exist, DECRQPSR and DECRQTSR

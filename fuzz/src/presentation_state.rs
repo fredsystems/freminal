@@ -19,11 +19,17 @@
 //! positive decimal numbers without a leading zero but not against the grid:
 //! DECCOLM can change the width inside a chunk, so the size the harness knows
 //! after the chunk is not always the size the report was built at. They are
-//! checked against the widest row the buffer can hold instead.
+//! checked against a fixed cap instead: the widest row the buffer can hold,
+//! which bounds a column exactly and serves as a generous cap for a row.
 
 use freminal_buffer::compact_row::MAX_COMPACT_ROW_WIDTH;
 
 use crate::reply_body;
+
+/// The largest row, column or tab column a report may carry: the widest row
+/// the buffer can hold. It bounds a column exactly; for a row it is only a
+/// generous sanity cap.
+const POSITION_CAP: usize = MAX_COMPACT_ROW_WIDTH;
 
 /// The rule a presentation-state report broke.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -75,11 +81,11 @@ pub fn is_tab_stop_report(reply: &[u8]) -> bool {
 }
 
 /// A positive decimal number written without a leading zero, and no larger
-/// than the widest row the buffer holds.
-fn positive_decimal(field: &[u8]) -> bool {
+/// than [`POSITION_CAP`].
+fn capped_position(field: &[u8]) -> bool {
     matches!(field.first(), Some(b'1'..=b'9'))
         && field.iter().all(u8::is_ascii_digit)
-        && decimal_value(field).is_some_and(|value| value <= MAX_COMPACT_ROW_WIDTH)
+        && decimal_value(field).is_some_and(|value| value <= POSITION_CAP)
 }
 
 /// The value of a run of decimal digits, `None` on overflow.
@@ -116,7 +122,7 @@ pub fn check_cursor_information_report(reply: &[u8]) -> Result<(), PresentationV
     else {
         return Err(PresentationViolation::FieldCount);
     };
-    if !positive_decimal(row) || !positive_decimal(column) {
+    if !capped_position(row) || !capped_position(column) {
         return Err(PresentationViolation::Position);
     }
     if *page != b"1" {
@@ -157,7 +163,7 @@ pub fn check_tab_stop_report(reply: &[u8]) -> Result<(), PresentationViolation> 
     }
     let mut previous = 0usize;
     for field in body.split(|&byte| byte == b'/') {
-        if !positive_decimal(field) {
+        if !capped_position(field) {
             return Err(PresentationViolation::TabColumn);
         }
         let column = decimal_value(field).ok_or(PresentationViolation::TabColumn)?;
