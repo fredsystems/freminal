@@ -151,6 +151,7 @@ Why each lane is ordered as it is:
 | 234 | Finish Recordings on Fatal Exits          | v0.13.4   | S     | Stub        | 210                                |
 | 228 | Lib-Only Cross-Platform Check             | v0.13.4   | S     | Stub        | 201 (201.C25, 201.C26)             |
 | 242 | Typos Gate Clean on main                  | v0.13.4   | S     | Complete    | None; Lane F                       |
+| 244 | Double-Click Word Characters              | v0.13.4   | M     | In progress | 221; R244.1–R244.5 ruled           |
 
 ---
 
@@ -10662,6 +10663,107 @@ doc comment claimed "typos / codespell (separate hook)", which was wrong.
   allow unnecessary. Impact: none today; the exclusion hides only that one escaped test
   script. Declined: the orchestrator directed a file exclusion for this file, and removing
   `hthe` is outside this task. The orchestrator may overturn this and schedule the swap.
+
+---
+
+## Task 244 — Double-Click Word Characters (v0.13.4; activated 2026-12-23)
+
+**Goal.** A double-click selects what kitty selects: a run of Unicode letters and numbers plus
+the characters of a configurable set, so a path or a URL selects whole. Promoted from
+`FUTURE_PLANS.md` B.56 (cleanup entry 221.C1) by the maintainer on 2026-12-23.
+
+**Before.** `TChar::is_selection_word_char` (`freminal-common/src/buffer_states/tchar.rs`)
+counted ASCII letters, digits and `_`, and every non-ASCII grapheme, as word characters, with
+no configuration. Since Task 221 both walks call it: the GUI's walk inside the snapshot window
+(`freminal/src/gui/selection_unit.rs`) and the buffer's whole-word walk
+(`freminal-buffer/src/buffer/selection_unit.rs`, `Buffer::resolve_word_around`), so they must
+keep agreeing.
+
+### Rulings (Task 244)
+
+- **R244.1 (maintainer, 2026-12-23): follow kitty's model.** A double-click word is a run of
+  alphanumerics plus the characters of a configurable set, default kitty's
+  `select_by_word_characters` default `@-./_~?&=%+#` (confirmed in kitty's
+  `kitty/options/definition.py`). New key `[selection] word_characters` with a Settings entry.
+  Clean room: kitty's docs and options first, its code only as a tie-breaker.
+- **R244.2 (maintainer, 2026-12-23): follow kitty exactly for non-ASCII.** Evidence: kitty's
+  option text says "any character that is marked as an alphanumeric character in the Unicode
+  database will be matched", and its generator (`gen/wcwidth.py`) defines that as General
+  Category L or N, tested on the cell's first code point (`screen.c`,
+  `is_char_ok_for_word_extension`). freminal counted every non-ASCII grapheme, so box drawing,
+  emoji, dashes and CJK punctuation joined words. Ruling: a word character is in the configured
+  set or is a Unicode L/N code point, tested on the cell's first code point; a generated
+  letter-or-number table through `cargo xtask unicode-tables` from the vendored UCD, at the
+  version the existing tables use; a cluster cell looks its first code point up through the
+  `ClusterTable`.
+- **R244.3 (maintainer, 2026-12-23): include `:` before `//`.** Evidence: kitty's code (not its
+  docs) also counts `:` as a word character when the next two cells of the same line are `/`,
+  so `https://host/path` selects whole (`is_char_ok_for_word_extension`, "pass : from :// so
+  that common URLs are matched"). B.56 said `https://` breaks the word; that was wrong.
+- **R244.4 (maintainer, 2026-12-23): add `[selection] word_characters_forward`.** Kitty's
+  `select_by_word_characters_forward`: "Characters considered part of a word when extending the
+  selection forward on double clicking … If empty (default) `select_by_word_characters` will be
+  used for both directions." Its code is the tie-breaker for which cells are "forward": the
+  cells right of the clicked cell and the rows a word continues down into use the forward set;
+  the clicked cell itself, the cells left of it and the rows above use the main set; a
+  non-empty forward set replaces the main set (it is not added to it). Letters and numbers
+  count in both directions. A full config option with a Settings entry.
+- **R244.5 (maintainer, 2026-12-23): keep freminal's behaviour on a non-word cell.** A
+  double-click on a non-word cell selects that one cell (R221.7). Kitty selects nothing there.
+
+### Design (Task 244)
+
+- **One rule, one type.** A new module `freminal-common/src/buffer_states/word_characters.rs`
+  holds `WordCharacterSet` (one set: the configured text, an ASCII bitmap and the sorted
+  non-ASCII characters; serialised as a TOML string; capped at
+  `WordCharacterSet::MAX_CHARACTERS` distinct characters, duplicates and control characters
+  dropped) and `WordCharacters` (the main and forward sets, with precomputed per-direction ASCII
+  bitmaps that include the letters and digits). Both config keys have type `WordCharacterSet`.
+  The predicate is one method family on `WordCharacters`, used by both walks: the per-cell
+  decision, the `://` rule with its two cells of lookahead, and a streaming adapter for the
+  buffer's per-row walks that holds back at most two cells after a candidate `:`.
+- **Transport (approved by the orchestrator, 2026-12-23).** The buffer keeps the rule as an
+  `Arc<WordCharacters>`. A pane gets it at start through `PtyTabInitialState` (the same seed
+  path `AutoDetectUrls` uses), and on Settings Apply or config reload through a new
+  `InputEvent::WordCharactersChange(Arc<WordCharacters>)`. Refinement by the task lead: the
+  snapshot carries the buffer's `Arc` (`TerminalSnapshot::word_characters`), and the GUI walk
+  reads it from there instead of from its own config, so both walks use the same set even while
+  an Apply is in flight. The event is classified `Repaint` (it changes a field the snapshot
+  publishes) and `Keep` (not typing), and touches no scrollback. No crate-direction change:
+  the type lives in `freminal-common`.
+- **Not a visual preview.** The keys change no pixel, so they are not part of `VisualPreview`;
+  they apply on Apply like `auto_detect_urls`.
+
+### Subtasks (Task 244)
+
+- **244.1 — Letter-or-number table.** The generator in `xtask/src/unicode_tables.rs` emits a
+  sixth table, `LETTER_OR_NUMBER` (General Category L or N, every subcategory, from the vendored
+  `DerivedGeneralCategory.txt`, Unicode 17.0.0; no new data file), and
+  `unicode_cells::is_letter_or_number(char)` reads it. Tests: generator unit tests, real-data
+  size counts, spot checks, the drift test.
+- **244.2 — The word-character rule and the config keys.** `word_characters.rs` as designed,
+  `TChar::first_char_with`, and `[selection] word_characters` / `word_characters_forward`
+  wired per `freminal-config-options` (`config_example.toml`, the home-manager module, the
+  `config_reference` rows at `V0_13_4`). Tests: the rule per default character, custom and
+  empty sets, the forward set, `://`, non-ASCII letters, numbers and symbols, clusters, the cap,
+  serde and the load path.
+- **244.3 — Both walks use the rule.** The buffer field and setter, the snapshot field, the
+  input event and its handling and classifications, the pane seed, the Apply/reload broadcast,
+  both walks, and `TChar::is_selection_word_char` removed. Tests: both walks agree for every
+  default character, a custom set, an empty set, a forward set and `://`, including words that
+  continue over a soft wrap; the event reaches the buffer and the snapshot.
+- **244.4 — Settings entries.** Two text fields in the UI tab's selection group. Test: the
+  Apply and reload round trip.
+- **244.5 — Changelog, benchmarks, B.56.** The changelog fragment, the callgrind comparison
+  against `main` (below), and B.56 replaced by a pointer here.
+
+### Done notes (Task 244)
+
+(Filled in as subtasks land.)
+
+### Cleanup entries (Task 244)
+
+(None yet.)
 
 ---
 

@@ -1020,30 +1020,10 @@ test with a fold, a full scrollback and a pinned view).
 
 ### B.56 — Double-Click Word Class
 
-**Severity: Low** | **Reference: Task 221 (cleanup entry 221.C1)**
-
-freminal's double-click word is a run of `TChar::is_selection_word_char` cells
-(`freminal-common/src/buffer_states/tchar.rs`): ASCII letters, digits and `_`, and any
-non-ASCII grapheme. Everything else, whitespace and punctuation alike, is a word of one cell.
-Since Task 221 the same predicate decides words on both the GUI and the PTY side, including
-words continued over a soft wrap. Both references select more:
-
-- **xterm** (`button.c`, `ComputeSelect` `Select_WORD`, `CClassOf` / `CClassSelects`) selects
-  the run of cells in the clicked cell's _character class_. Whitespace is a class of its own,
-  so a double-click on a gap selects the whole run of spaces; the classes come from the
-  `charClass` resource.
-- **kitty** (`screen.c`, `is_opt_word_char` and the word arm of `screen_update_selection`)
-  treats alphanumerics plus the characters of its `select_by_word_characters` option as word
-  characters (default `@-./_~?&=%+#`, from `kitty/options/definition.py`, so a path or most of
-  a URL selects whole; `:` is not in the default, so `https://` breaks the word), with a
-  separate `select_by_word_characters_forward` list for extending forward.
-
-**Open decision (maintainer):** which behaviour freminal follows (xterm's classes, kitty's word
-characters, or a mix), and whether it becomes a configuration option (a `[selection]` key,
-wired per `freminal-config-options`). **Trigger:** a user report, or the next selection task.
-**Scope:** Small to medium: the predicate, possibly a config key and its Settings entry,
-handler tests per class on both sides (`freminal/src/gui/selection_unit.rs`,
-`freminal-buffer/src/buffer/selection_unit.rs`).
+**Status: Promoted to Task 244 (2026-12-23).** See `PLAN_VERSION_130_4.md`, Task 244, for the
+rulings (kitty's model: Unicode letters and numbers plus `[selection] word_characters` and
+`word_characters_forward`). One correction to what this entry said: kitty's code does keep
+`https://` together, because it counts a `:` followed by `//` as a word character (R244.3).
 
 ---
 
