@@ -139,6 +139,11 @@ jobs:
   # for a function whose only non-test caller is behind `#[cfg(...)]` on
   # another platform) that would otherwise only surface downstream.
   #
+  # `cargo xtask check` also runs a lib/bin-only clippy pass with default
+  # features, so on the Windows and macOS legs it catches non-test code that
+  # reaches an item existing only under `test-utils` or `cfg(test)` (macOS:
+  # including `freminal` and `freminal-notify`, which no local gate checks).
+  #
   # MSRV: `cargo xtask check-msrv` runs plain `cargo check` (no clippy, warnings
   # not denied). The MSRV contract is "it builds on `rust-version`"; linting
   # with the MSRV clippy as well forced code to satisfy two drifting lint sets

@@ -14373,9 +14373,94 @@ apart.
 Apple SDK).
 
 **Depends on.** Task 201 (201.C25 found it). Small; no user-visible change, so no changelog
-fragment.
+fragment (the PR takes the `no-changelog` label).
 
-Decomposed at activation.
+### 228 — Activation (2026-12-24, against `7f8e9432`)
+
+**Findings.**
+
+- The baseline lib-only run (`clippy --workspace --lib --target x86_64-pc-windows-gnu -D
+  warnings`) fails on exactly the two 201.C26 items and nothing else.
+- Why Windows has no caller: the only non-test caller of `default_block_size` is
+  `RsyncBasis::block_size` in `file_transfer/send_rsync.rs`, which is `#[cfg(unix)]`. An rsync
+  basis needs a link count and the device and inode of an open handle, which `std` offers on
+  unix only, so off unix no basis exists and nothing signs a file. Every other caller is a test,
+  a bench, the fuzz harness or `freminal`'s tests, all through `test-utils` or `cfg(test)`.
+- No workspace member enables a `test-utils` feature through a normal dependency (only through
+  `[dev-dependencies]`), so a `--workspace` build without test targets unifies none of them on.
+- CI's `check` matrix already runs `cargo xtask check` natively on `windows-latest` and
+  `macos-latest`, inside "CI Success", with `--all-targets --all-features`.
+
+**Rulings (task lead, at activation).**
+
+- **R228.1 — scope `--workspace --lib --bins`, default features.** Not `-p freminal --lib`: the
+  bug class is non-test code in any library reaching a test-only item, and a library deeper in
+  the graph (`freminal-terminal-emulator`, as 201.C26 shows) can have it too. `--workspace` is
+  safe because no member turns a `test-utils` feature on outside dev-dependencies (findings).
+  `--bins` is added to the stub's `--lib`: `freminal`'s binary is non-test code a release
+  package builds, and it is the same class. No `--all-features`: that would turn each crate's
+  own `test-utils` feature on and hide the class again; default features are what a release
+  package builds. The non-default feature combinations stay covered by the existing
+  `--all-targets --all-features` and `gl-pixel`-only passes.
+- **R228.2 — CI gets the matching pass through `cargo xtask check`.** The lib-only pass is
+  added to `check` (native target) as well as to `check-windows` (cross target), from one shared
+  argument builder. CI's existing `check` matrix then runs it natively on Linux, Windows and
+  macOS. On `macos-latest` it covers `freminal` and `freminal-notify` with the real SDK, which
+  no local gate can. No new job and no new required check: the step is in a job "CI Success"
+  already needs.
+- **R228.3 — `check-macos` is unchanged.** Its excluded packages are the ones the class bit;
+  CI's native macOS `check` leg (R228.2) covers the whole workspace there.
+
+**Subtasks.**
+
+- **228.1 — gate the `rsync.rs` dead items (201.C26).** Give `UNKNOWN_SIZE_BLOCK_SIZE` and
+  `default_block_size` the gate `#[cfg(any(unix, test, feature = "test-utils"))]`, with a
+  comment saying why (the only non-test caller is the unix rsync basis). No
+  `#[allow(dead_code)]`. Verification: the lib-only Windows run is clean; tests, clippy,
+  `fuzz-replay`.
+- **228.2 — the lib-only pass.** In `xtask/src/main.rs` add `lib_only_clippy_args(target)`
+  (the R228.1 arguments, `-D warnings`), run it from `check_windows` (with the target) and
+  from `check` (without), with unit tests pinning both argument lists. Update the doc comments
+  of `check_windows` and `check`, the `agents.md` command table rows for `check-windows` and
+  `xtask ci` / `check` where they describe clippy, and the comment on CI's `check` matrix.
+  Before landing, prove the gate catches the class (below).
+
+**Done notes.**
+
+- **228.1 — Done (2026-12-24, `4ec6e9f8`).** Both items carry
+  `#[cfg(any(unix, test, feature = "test-utils"))]` with the reason inline; the lib-only
+  Windows run is clean. `fuzz-replay` passes.
+- **228.2 — Done (2026-12-24).** `lib_only_clippy_args` runs from `check_windows` (third
+  pass) and `check` (second pass), pinned by two unit tests. The `agents.md` row for
+  `check-windows` and the comment on CI's `check` matrix describe the pass. The `xtask ci` row
+  needed no change: it does not list the clippy passes.
+  - **The gate catches the class (proof, not committed).** `live_system_sink` in
+    `freminal/src/gui/app_impl.rs` was made to return `PlainSink::nowhere()` when
+    notifications are enabled, the call PR #710 made. `cargo xtask check-windows`: the
+    `--all-targets --all-features` pass and the `gl-pixel`-only pass both passed; the lib/bin
+    pass failed with `E0599: no associated function or constant named nowhere found for
+    struct freminal_notify::PlainSink` in `freminal` (lib). The probe was reverted.
+  - Gates on the combined tree: `cargo xtask test`, workspace clippy (all targets, all
+    features), machete, fmt, `check-docs`, `check-windows` (three passes), `check-macos`,
+    `check`, `lint-markdown`, `fuzz-replay`: all pass.
+
+**Cleanup entries.**
+
+- **228.C1 — `portable-pty`'s unused `bitflags` dependency (pre-existing; fixed in this
+  task).**
+  - *Surface:* the new lib/bin pass in `check-windows` (228.2) prints cargo's
+    `unused_dependencies` manifest warning: `bitflags` under `portable-pty`'s
+    `[target."cfg(windows)".dependencies]` is used nowhere in the crate. It is a warning
+    cargo, not rustc, emits, so `-D warnings` does not fail on it and `cargo machete` does
+    not report it.
+  - *Impact:* an extra dependency compiled into every Windows build, and noise in the new
+    pass that trains readers to ignore its output.
+  - *Fix:* remove the dependency, bump `portable-pty`'s patch version with `Cargo.lock`, and
+    add a numbered `portable-pty/vendored.md` entry (`freminal-vendored-crates`). Drop the
+    workspace `bitflags` entry too if no other member uses it.
+  - *Verification:* the lib/bin pass prints no manifest warning; `check-windows`,
+    `cargo machete`, `cargo deny check`, workspace clippy and `cargo xtask test` pass.
+  - *Scheduling:* this task, after 228.2.
 
 ---
 
