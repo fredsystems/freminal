@@ -159,6 +159,7 @@ let
           set_term_program
           sudo_preserve_terminfo
           reset_input_modes_on_command_end
+          click_to_move_cursor
           ;
       };
 
@@ -1053,6 +1054,19 @@ in
             escape key. Bracketed paste, DECCKM, keypad mode, DECBKM and
             alternate scroll are left alone. Does not depend on
             set_term_program.
+            Null uses the default (true).
+          '';
+        };
+        click_to_move_cursor = mkOption {
+          type = types.nullOr types.bool;
+          default = null;
+          description = ''
+            When true, clicking in a shell prompt's input line moves the
+            shell's cursor there, for prompts whose shell asks for it through
+            OSC 133 (the cl= option on the prompt marker, or kitty's
+            click_events= which fish 4.1 and later sends). Takes a plain left
+            click with no modifier keys while mouse reporting is off, and
+            applies immediately.
             Null uses the default (true).
           '';
         };

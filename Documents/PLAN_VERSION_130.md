@@ -113,7 +113,7 @@ re-decomposed at activation.
 | 208 | Nix Binary Cache (Cachix)                   | v0.13.4   | S     | Stub        | None                               |
 | 209 | Website Config Reference (freminal side)    | v0.13.4   | M     | Complete    | 19                                 |
 | 210 | FREC Compression                            | v0.13.4   | M     | Complete    | 59                                 |
-| 211 | Click to Move the Cursor at a Prompt        | v0.13.4   | M     | Stub        | 145                                |
+| 211 | Click to Move the Cursor at a Prompt        | v0.13.4   | M     | In progress | 145                                |
 | 212 | macOS Option-as-Alt Check (137.C17)         | v0.13.4   | S     | Stub        | 137, 152; maintainer macOS run     |
 | 213 | DECLRMM Full-Width Region Scroll            | v0.13.4   | M     | Complete    | 117, 177; Lane A after 207         |
 | 214 | OS Dark-Mode Preference as an Enum          | v0.13.4   | S     | Complete    | 52, 183                            |
@@ -134,7 +134,7 @@ re-decomposed at activation.
 | 252 | Kitty Clipboard Debug Test Counter Flake    | v0.13.4   | S     | Complete    | 146                                |
 | 245 | Notification Errors Logged by Kind          | v0.13.4   | S     | Complete    | None; Lane F; R245.1–R245.3 ruled  |
 | 247 | Seeded Random Source for Clipboard Fuzz     | v0.13.4   | S     | In progress | 241 (241.C8); R247.1 ruled         |
-| 244 | Double-Click Word Characters                | v0.13.4   | M     | In progress | 221; R244.1–R244.5 ruled           |
+| 244 | Double-Click Word Characters                | v0.13.4   | M     | Complete    | 221; R244.1–R244.5 ruled           |
 
 **Numbering.** Task numbers here are **allocation order, not execution order**, following the
 freminal convention recorded in `MASTER_PLAN.md`. Milestones carry execution order. Tasks

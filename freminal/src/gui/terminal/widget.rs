@@ -87,6 +87,7 @@ use super::{
     key_identity::KeyIdentityTable,
     middle_click::{MiddleClickPasteRequest, MiddleClickPolicy},
     primary_selection::{PrimarySelectionPolicy, PrimarySupport, publish_settled_selection},
+    prompt_click::PromptClickPolicy,
 };
 
 use conv2::{ApproxFrom, ConvUtil};
@@ -3403,6 +3404,10 @@ pub struct FreminalTerminalWidget {
     /// Whether a middle-click pastes the PRIMARY selection (config
     /// `[selection] middle_click_paste`). Cached like `macos_option_as_alt`.
     middle_click_paste: MiddleClickPaste,
+    /// Whether a click on a shell prompt may move the shell's cursor (config
+    /// `[shell_integration] click_to_move_cursor`). Cached like
+    /// `macos_option_as_alt` and handed to the input path each frame.
+    prompt_click: PromptClickPolicy,
     /// Whether the clipboard can set PRIMARY on this window, refreshed by the
     /// app each frame from the windowing layer. [`PrimarySupport::Unavailable`]
     /// until the first answer.
@@ -3553,6 +3558,7 @@ impl FreminalTerminalWidget {
             macos_option_as_alt: config.keyboard.macos_option_as_alt,
             primary_on_select: PrimaryOnSelect::from_config(&config.selection),
             middle_click_paste: MiddleClickPaste::from_config(&config.selection),
+            prompt_click: PromptClickPolicy::from_config(&config.shell_integration),
             primary_support: PrimarySupport::default(),
             chrome_fonts,
             egui_fonts_dirty: false,
@@ -4147,6 +4153,8 @@ impl FreminalTerminalWidget {
                     host_platform: HostPlatform::CURRENT,
                     primary_selection,
                     middle_click: self.middle_click_policy(),
+                    prompt_click: self.prompt_click,
+                    now: std::time::Instant::now(),
                     carry: InputCarryState {
                         last_reported_mouse_pos: cache.previous_mouse_state.clone(),
                         scroll_amount: cache.previous_scroll_amount,
@@ -6452,6 +6460,7 @@ impl FreminalTerminalWidget {
         self.macos_option_as_alt = new_config.keyboard.macos_option_as_alt;
         self.primary_on_select = PrimaryOnSelect::from_config(&new_config.selection);
         self.middle_click_paste = MiddleClickPaste::from_config(&new_config.selection);
+        self.prompt_click = PromptClickPolicy::from_config(&new_config.shell_integration);
 
         // Keep the egui chrome fonts (menu bar, settings modal) on the
         // configured family. Only a family change rebuilds them; the size does
@@ -6494,6 +6503,7 @@ impl FreminalTerminalWidget {
         self.macos_option_as_alt = new_config.keyboard.macos_option_as_alt;
         self.primary_on_select = PrimaryOnSelect::from_config(&new_config.selection);
         self.middle_click_paste = MiddleClickPaste::from_config(&new_config.selection);
+        self.prompt_click = PromptClickPolicy::from_config(&new_config.shell_integration);
 
         // Mark egui chrome fonts as needing update — will be applied on the
         // next frame when this window's update() runs with a real ctx. Only a
@@ -11682,6 +11692,7 @@ mod pane_cursor_focus_geometry_tests {
     };
     use crate::gui::terminal::cursor_appearance::{CursorFocus, CursorVisibility, EchoState};
     use crate::gui::terminal::input::PaneFocus;
+    use crate::gui::terminal::prompt_click::PromptClickPolicy;
     use freminal_common::config::{Config, MacosOptionAsAlt, UnfocusedCursorStyle};
     use freminal_common::cursor::CursorVisualStyle;
     use freminal_common::selection_policy::{MiddleClickPaste, PrimaryOnSelect};
@@ -11889,6 +11900,28 @@ mod pane_cursor_focus_geometry_tests {
         widget.apply_config_changes(&ctx, &paste_off, &both_on);
         assert_eq!(widget.primary_on_select, PrimaryOnSelect::Enabled);
         assert_eq!(widget.middle_click_paste, MiddleClickPaste::Enabled);
+    }
+
+    #[test]
+    fn the_prompt_click_policy_is_cached_at_construction_and_on_every_config_apply() {
+        let ctx = egui::Context::default();
+        let mut configured = Config::default();
+        configured.shell_integration.click_to_move_cursor = false;
+        let mut widget = FreminalTerminalWidget::new_for_tests(
+            &ctx,
+            &configured,
+            crate::gui::font_fallback_index::FallbackIndexHandle::empty(),
+        )
+        .expect("widget construction must succeed with the bundled default font");
+        assert_eq!(widget.prompt_click, PromptClickPolicy::Disabled);
+
+        let mut on = configured.clone();
+        on.shell_integration.click_to_move_cursor = true;
+        widget.apply_config_changes_no_ctx(&configured, &on);
+        assert_eq!(widget.prompt_click, PromptClickPolicy::Enabled);
+
+        widget.apply_config_changes(&ctx, &on, &configured);
+        assert_eq!(widget.prompt_click, PromptClickPolicy::Disabled);
     }
 
     #[test]

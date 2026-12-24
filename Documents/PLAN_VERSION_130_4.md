@@ -138,7 +138,7 @@ Why each lane is ordered as it is:
 | 208 | Nix Binary Cache (Cachix)                 | v0.13.4   | S     | Stub        | None                               |
 | 209 | Website Config Reference (freminal side)  | v0.13.4   | M     | Complete    | 19                                 |
 | 210 | FREC Compression                          | v0.13.4   | M     | Complete    | 59                                 |
-| 211 | Click to Move the Cursor at a Prompt      | v0.13.4   | M     | Stub        | 145                                |
+| 211 | Click to Move the Cursor at a Prompt      | v0.13.4   | M     | In progress | 145                                |
 | 212 | macOS Option-as-Alt Check (137.C17)       | v0.13.4   | S     | Stub        | 137, 152; maintainer macOS run     |
 | 213 | DECLRMM Full-Width Region Scroll          | v0.13.4   | M     | Complete    | 117, 177; Lane A after 207         |
 | 214 | OS Dark-Mode Preference as an Enum        | v0.13.4   | S     | Complete    | 52, 183                            |
@@ -158,7 +158,7 @@ Why each lane is ordered as it is:
 | 252 | Kitty Clipboard Debug Test Counter Flake  | v0.13.4   | S     | Complete    | 146                                |
 | 245 | Notification Errors Logged by Kind        | v0.13.4   | S     | Complete    | None; Lane F; R245.1–R245.3 ruled  |
 | 247 | Seeded Random Source for Clipboard Fuzz   | v0.13.4   | S     | In progress | 241 (241.C8); R247.1 ruled         |
-| 244 | Double-Click Word Characters              | v0.13.4   | M     | In progress | 221; R244.1–R244.5 ruled           |
+| 244 | Double-Click Word Characters              | v0.13.4   | M     | Complete    | 221; R244.1–R244.5 ruled           |
 
 ---
 
@@ -9538,7 +9538,7 @@ fixes. All are fixed in the PR #704 review commit unless marked declined.
 
 ---
 
-## Task 211 — Click to Move the Cursor at a Prompt (stub, v0.13.4)
+## Task 211 — Click to Move the Cursor at a Prompt (v0.13.4; activated 2026-12-23)
 
 **Goal.** Clicking within the shell's prompt line moves the shell's cursor to the clicked
 position. Added on 2026-12-21 (maintainer), split out of Task 145's audit. Depends on Task 145,
@@ -9562,7 +9562,605 @@ whose command-block model it uses to know where the prompt and its input are.
   (`freminal-kitty-protocol-work`).
 - Which key sequences move the cursor, and how multi-line and wide-character input is handled.
 
-Decomposed at activation.
+Decomposed at activation (below).
+
+### 211 — Activation (2026-12-23)
+
+Branch `task-211/click-to-move-cursor` from `main` at `5395acb2` (Tasks 145, 203, 215, 219 and 221
+merged), worktree `/home/fred/GitHub/freminal-211`. Lane E, after 219. Task 243 (mouse reporting
+edge cases) follows in the same lane and also edits `input.rs`, so the click logic lives in its own
+module and `input.rs` gains one call site.
+
+#### 211 — What the sources say (read 2026-12-23)
+
+**The semantic-prompts proposal** (`proposals/semantic-prompts.md`, read in full through the
+GitLab files API, unchanged since 2019):
+
+- **`cl=<value>`** is defined for `A` and `N`. It asks the terminal to turn clicks in the input
+  area into cursor movement. The terminal may ignore it, **or treat any value as `line`**. Values:
+  `line` (left/right within one input line), `m` (left/right across lines of the group), `v`/`w`
+  (also up/down; `v` moves to the start of the line, then up/down, then right). The value may be a
+  comma-separated list.
+- **`move-keys=<left>,<right>[,<up>,<down>]`** overrides the keys (default `CSI D` / `CSI C`). The
+  proposal itself notes the value cannot hold control characters, so the default keys cannot be
+  written in it.
+- **The click** ("Cursor motion from mouse clicks"): a button-1 click with no modifiers, in the
+  input line containing the cursor. A click in the left prompt counts as the first character of
+  the input; a click right of the input (background or right prompt) counts as just after it. The
+  terminal sends (click position − cursor position) right keys, or that many left keys when
+  negative. **Character position is like column position, but a double-width character counts
+  once.**
+- The terminal cannot tell typed trailing spaces from background without a special input style,
+  which the proposal leaves optional ("Input vs background").
+
+**kitty** ("Notes for shell developers", documentation only):
+
+- **`click_events=1|2`** on `A`: the shell handles clicks itself. kitty sends it a click event,
+  "encoded in the SGR encoding from xterm", when the user clicks in the prompt; without the option,
+  kitty "generate[s] a number of fake key events" instead. `1` gives absolute y, `2` gives y
+  relative to the top line of the current prompt (the secondary prompt when it is at or above the
+  pointer, else the primary one).
+- **`special_key=1`**: kitty sends a special key instead of arrows; kitty's own scripts bind it.
+- The feature list says "Click with the mouse anywhere in the current command to move the cursor
+  there" (shell integration on, which in kitty means kitty's own scripts or any marking shell).
+
+**kitty's terminal side** (read as the tie-breaker for the click-event bytes and the gating, which
+the documentation leaves open; behaviour only, nothing copied):
+
+- The click event is a single SGR **press** of the left button, `CSI < 0 ; <col> ; <row> M`, 1-based;
+  no release is sent. In relative mode the row is (pointer row − prompt row) + 1.
+- It acts only when the main screen is active, the cursor is visible, the nearest prompt mark at
+  or above the cursor is a prompt start (primary or secondary) rather than an output start, and the
+  pointer is on or below that prompt row. It acts for every marked prompt; `click_events` only
+  chooses events over keys. `A` resets the prompt options each time it arrives.
+- Its fake keys are its ordinary encoding of an unmodified Left/Right press (so DECCKM gives
+  `SS3 D`), one per cell group, a wide character counting once; it counts across rows from the
+  pointer to the cursor.
+- It ignores a prompt click within 1.5 double-click intervals after the window gained focus, and
+  ignores bells for one second after it sent keys.
+- It is mapped to the left button's **click** (press and release, no drag), after selection
+  handling: a click that ends a selection does not move the cursor.
+
+**fish** (fishshell.com "Terminal compatibility", and the fish changelog): fish emits
+`133;A;click_events=1` itself. Since **fish 4.1.0** (released 2025-09-27) it moves its cursor (and
+selects pager items) on such a click, and locates its prompt with a cursor position report
+(`CSI 6 n`).
+
+**freminal on `main`** (`5395acb2`):
+
+- `scan_ftcs_body` (`freminal-common/src/buffer_states/ftcs.rs`) ignores `cl=`, `click_events=`,
+  `special_key=` and `move-keys=` (145 left them as ignored options).
+- `handle_osc_ftcs` (`terminal_handler/osc.rs`) ignores every foreign marker once freminal's latch
+  is `Active`, so fish's native `A;click_events=1` never acts in a pane running freminal's fish
+  integration. A repeated `A` and `A;k=s` are no-ops for command blocks.
+- `CommandBlock` stores rows only, no column, so the `B` position (where the input starts) is not
+  kept anywhere.
+- The snapshot's `cursor_pos` is the cell the cursor is drawn on; the pending-wrap state
+  (`freminal-buffer` `WrapState`) is not published, so a cursor that has just written the last
+  column of its row is indistinguishable from one on that column.
+- A single left click with mouse reporting off starts a point selection on press, and
+  `finalize_selection_drag` clears it on release when it did not move (`input.rs`). A click that
+  dismisses an existing selection returns before starting one. Left clicks open nothing (links
+  open from the context menu).
+- freminal's bash and zsh `A` is emitted from `PS1` / `PROMPT` right before the prompt text, and
+  `B` right after it. freminal's fish `A` and `B` are both emitted from the `fish_prompt` event,
+  **before** fish draws the prompt, so in fish the `B` position is the prompt's start, not the
+  input's.
+- The shell scripts are at `freminal-shell-integration v7`.
+
+#### 211 — Rulings (lead)
+
+- **R211.1 — Two click modes, chosen by the prompt's own `A` or `N`.** `cl=<any non-empty value>`
+  asks for cursor keys; `click_events=1` or `click_events=2` asks for a click event. When both are
+  present, `click_events` wins (the shell handles clicks itself). An `A` or `N` carrying neither
+  asks for nothing, and an empty `cl=` or any other `click_events` value is ignored.
+- **R211.2 — Every `cl=` value is treated as `line`**, as the proposal allows: keys move only
+  within the cursor's logical line (rows joined by soft wraps). `m`, `v`, `w` and up/down keys are
+  not implemented; `move-keys=` is ignored (its value cannot carry the control bytes the keys
+  need) and `special_key=1` is ignored (it needs kitty's own key binding in the shell). Each is a
+  documented difference.
+- **R211.3 — The click.** A left press and release on the same cell, with no modifier at either,
+  that did not dismiss a selection and is not part of a double or triple click (the first click of
+  a double click may already have moved the cursor, which is harmless; nothing is deferred). The
+  pane is active and its child running, mouse reporting is off for it (the existing effective
+  tracking, which is also off while scrolled back), the view is at the live bottom, the primary
+  screen is active, the cursor is shown, and the pane's prompt target is present (R211.5). A click
+  that does not qualify behaves exactly as today.
+- **R211.4 — Cursor keys (`cl=`).** The click acts only when it is on the cursor's logical line.
+  Positions count glyphs on that line: each cell that starts a glyph counts one (a wide character,
+  a grapheme cluster and a text-sizing span each count once; the proposal's rule, extended to
+  clusters as the cell model draws them). The click's position is clamped to the input: not before
+  the `B` position when `B` is on this logical line, and not after the later of the cursor and the
+  cell after the line's last non-blank glyph. A cursor holding a pending wrap is after its cell.
+  The difference is sent as that many unmodified Left or Right presses, encoded by the pane's own
+  key encoder under its current modes (DECCKM, the kitty keyboard flags, S8C1T), as one
+  `InputEvent::Key`. Nothing is sent for a difference of zero. They are not broadcast to other
+  panes (a click is never mirrored), are recorded like other input, and pass the pane's input gate.
+- **R211.5 — The prompt target lives on the PTY thread.** `TerminalHandler` holds
+  `prompt_click: Option<PromptClickTarget>` for the emitter whose markers act in the pane (the
+  latch decides which):
+  - An `A` or `N` whose kind is primary, secondary or continuation replaces the target with its
+    own request and its row as the prompt row, or clears it when it asks for nothing (kitty resets
+    the options on every `A`). A repeated `A` (a no-op for blocks) still does this, so a redrawn
+    prompt updates the row. `k=r` leaves the target alone.
+  - `B`/`I` records the cursor cell as the input start. `C`, `D`, RIS and the latch turning on
+    clear it; DECSTR keeps it.
+  - It is translated through every row remap the handler takes (reflow, blank-row drop, splice),
+    and cleared when its prompt row is gone. The GUI resolves its rows against the snapshot and
+    ignores a target whose prompt row is not retained (ED 3, eviction) or not on the primary screen.
+  - It is published in the snapshot as a `Copy` value, with the cursor's `WrapState`.
+- **R211.6 — Click events (`click_events=`).** The click acts when it is on or below the target's
+  prompt row. One SGR press, `CSI < 0 ; <col+1> ; <row+1> M`, through `Introducer::Csi` (S8C1T),
+  as `InputEvent::PointerInput`; `<row>` is the screen row, or (with `2`) the screen row minus the
+  target's prompt row. Sent whatever the pane's mouse encoding, as kitty does.
+- **R211.7 — No click right after the window gains focus** (kitty's tie-breaker): a press within
+  1.5 × `DOUBLE_CLICK_TIMEOUT` of the window gaining focus does not move the cursor.
+- **R211.8 — No bell suppression.** kitty mutes bells for a second because its count can overshoot;
+  freminal clamps to the input instead. The clamp cannot see a right prompt (zsh `RPROMPT`), so a
+  click between the input and a right prompt can overshoot to the end of the input, where the
+  shell may beep: recorded as 211.C1.
+- **R211.9 — freminal's scripts opt in, version marker v8.** bash and zsh add `cl=line` to their
+  `A`. fish adds `click_events=1` when `$version` is 4.1 or later (fish then places the cursor
+  itself, which is robust to its `B` being before the prompt text) and `cl=line` otherwise. All
+  three keep emitting `aid=freminal-<pid>` first.
+- **R211.10 — Fuzzing.** The new options are fixed tokens parsed by the shared tokenizer under the
+  existing `MAX_FTCS_ITEMS` cap, and the target is a `Copy` value with no allocation, so no new
+  cap. The OSC parser targets reach the options; the stateful emulator target reaches the handler
+  lifecycle (`fuzz/` seeds gain `A;cl=line`, `A;click_events=2`, `B`, `C`). The GUI click logic is
+  not reachable by a fuzzer and is covered by unit tests over real snapshots.
+
+#### 211 — Questions for the maintainer
+
+- **Q211.1 — Which prompts get click-to-move.** (a) Only prompts whose `A`/`N` asks for it
+  (`cl=` or `click_events=`), as the proposal specifies; freminal's own scripts ask (R211.9), fish
+  4.1+ asks natively, other integrations get it only if they ask. (b) As (a), plus every prompt
+  of freminal's own integration even without an option. (c) Every marked prompt from any emitter,
+  as kitty does, sending keys where nothing asked. **Recommendation: (a).** It is the spec; (c)
+  sends keystrokes to programs that never said arrows move their cursor (a REPL that uses OSC 133
+  and maps arrows to history), and (b) adds nothing over (a) once the scripts emit `cl=line`.
+  Under (a) freminal differs from kitty for unflagged prompts, documented as a difference.
+- **Q211.2 — A setting to turn it off.** (a) A new `[shell_integration] click_to_move_cursor`
+  (default `true`), applied live, checked by the GUI before it sends anything, covering every
+  emitter (fish's native request included). (b) No setting; users who dislike it turn shell
+  integration off or use a modifier. **Recommendation: (a).** The click sends keystrokes the user
+  did not type; kitty lets users remove it (`mouse_map`), and a missed click on a selection
+  attempt is the obvious complaint.
+
+**Rulings (maintainer, 2026-12-23).** R211.1–R211.10 and B.71 for 211.C1 approved.
+
+- **R211.11 (Q211.1): option (a).** Only prompts whose `A`/`N` asks (`cl=` or `click_events=`)
+  get click-to-move. The difference from kitty (which acts on every marked prompt) is documented
+  in `docs/` and in `KITTY_PROTOCOL_REFERENCE.md`.
+- **R211.12 (Q211.2): option (a).** A new `[shell_integration] click_to_move_cursor` option,
+  default `true`, applied live, covering every emitter, with a Settings entry, wired in full per
+  `freminal-config-options` (including the `config_reference` `OPTION_REFERENCES` row with
+  `V0_13_4`).
+
+**Open question from the final review (lead, 2026-12-23).**
+
+- **Q211.3 — Clicks over an autosuggestion (211.C2).** Greyed suggestion text after the cursor
+  (zsh-autosuggestions, fish before 4.1 under `cl=line`) is indistinguishable from typed input in
+  the snapshot, so the end clamp includes it, and a click right of the cursor over it sends Right
+  presses, which those shells bind to "accept the suggestion". With freminal's zsh script asking
+  by default, a stray click can insert text the user never typed. (a) Ship as built, documented as
+  a limitation (done in the review fixes), with the fix scheduled to `FUTURE_PLANS.md` B.72:
+  freminal's bash/zsh scripts bind a private key sequence to a plain cursor-motion widget and ask
+  for it on the `A` marker (the role kitty's `special_key=1` plays), so a click never runs the
+  user's own Right binding. (b) As (a), but do B.72 in this task before merge. (c) Clamp the end
+  of a `cl=` click to the cursor (no Right presses at all): safe, but a click right of the cursor
+  inside the input then does nothing. **Recommendation: (a).** fish 4.1+ is unaffected (it
+  places its own cursor), the insertion is visible and undoable, and (b) is a script-protocol
+  design pass of its own (a private sequence, its terminfo and key-encoding interaction, bash's
+  `bind -x` limits).
+
+**Ruling (maintainer, 2026-12-23).**
+
+- **R211.13 (Q211.3): option (b).** Fixed in Task 211 before merge. freminal's bash, zsh and
+  fish scripts bind a private, move-only cursor action, so a click never runs the user's own
+  Left/Right bindings. The private sequence is chosen through a freminal-private OSC 133 option
+  key, honoured only on prompts from freminal's own scripts (identified as the latch identifies
+  them); third-party prompts that ask through `cl=`/`click_events=` keep the spec's arrow keys
+  and click report unchanged. The sequence must not collide with any real key (terminfo, kitty
+  keyboard encodings, and what each shell's binder can match). Anything beyond this (a new
+  config option, a change for third-party prompts, no collision-free sequence) comes back as a
+  proposal. The `FUTURE_PLANS.md` entry drafted for 211.C2 is withdrawn; B.72 belongs to
+  Task 245.
+
+**R211.13 design (lead, 2026-12-23, from a design audit run in bash 5.3, zsh 5.9 and fish 3.1.2,
+3.7.1, 4.0.8 and 4.9.3; no third-party shell source read).** Within the ruling; nothing needs a
+new decision.
+
+- **Option.** `freminal_move_keys=1` on `A`/`N`, emitted last (the proposal's alternative reading
+  drops options after an unknown one). Honoured only on a freminal-marked marker
+  (`MarkerKey::freminal`) that also carries `cl=`: `PromptClickRequest::CursorKeys` gains a
+  `CursorKeySet { Arrows, FreminalPrivate }`. Ignored on a foreign marker, ignored with
+  `click_events` (which wins), and asks for nothing on its own (R211.1 stands). Any other value
+  is ignored, leaving room for a later set.
+- **Bytes.** Left `CSI 64976 u`, Right `CSI 64977 u` (U+FDD0/U+FDD1 are Unicode noncharacters,
+  so no layout produces them). No key encoding freminal has emits them (legacy, DECCKM,
+  modifyOtherKeys always carry a modifier, kitty `CSI cp u` only for a key whose base code point
+  is U+FDD0), no mouse, focus or paste report ends in `u`, and no terminfo key capability in
+  `res/freminal.ti` or xterm-256color ends in `u`. Sent raw in 7-bit form whatever DECCKM, the
+  kitty flags or S8C1T say, because the scripts bind those exact bytes (a deliberate exception to
+  the reply-path framing, documented). `CSI <unused n> ~` was rejected: fish 4 drops an unknown
+  `CSI n ~` before bindings see it.
+- **bash.** `bind -m <map> '"\e[64976u": backward-char'` / `forward-char` for `emacs`,
+  `vi-insert`, `vi-command`, errors discarded (a `--noediting` shell still applies the binding).
+  readline's own commands, not a function, so no user binding runs.
+- **zsh.** `bindkey -M <map> '\e[64976u' .backward-char` / `.forward-char` for `emacs`, `viins`,
+  `vicmd`: the dot-prefixed builtins cannot be redefined, so a plugin that wraps `forward-char`
+  (zsh-autosuggestions does) is bypassed; setting `CURSOR` directly was rejected (it splits
+  clusters under `COMBINING_CHARS`). Re-bound in the precmd hook, so a later `bindkey -e/-v` or
+  keymap rebuild cannot drop it. Guarded by `[[ -o interactive ]]`.
+- **fish.** 4.1 and later keep `click_events=1`. 4.0.x binds the documented move-only
+  `backward-char-passive` / `forward-char-passive`; 3.0–3.x binds two script functions that set
+  `commandline -C` (clamped at both ends; an unguarded negative position errors). Raw-sequence
+  `bind \e\[64976u` for modes `default`, `insert`, `visual`. Below 3.0 (`math` not a builtin) the
+  marker stays plain `cl=line`. *Amended by the second review:* the `commandline` variant starts
+  at 3.1 (fish 3.0 erases user binds when its defaults install), and `replace` / `replace_one`
+  are bound too; zsh also binds `main`. *Amended by 211.C8:* the passive functions move by code
+  point, so fish 3.1–4.0.x all use the `commandline` functions, which move by one grapheme cluster.
+- **Scripts stay at v8** (v8 is unreleased): the strippers remove the v7 `A` and the final v8 `A`.
+  *Amended by the second review:* bash writes the option through a prompt-time expansion of an
+  unexported variable, so a child bash that inherits `PS1` without the script sends arrows.
+- **Residuals (documented):** third-party prompts asking with `cl=` keep arrows (the spec), so
+  the autosuggestion hazard remains there; a zsh child that inherits an exported `PROMPT`
+  without the script gets stray bytes on a click; fish below 3.1 keeps arrows; a user who deletes the
+  bindings after the script runs gets the bytes inserted on a click (zsh re-binds each prompt);
+  bash 3.2 and fish 4.0.0–4.0.5 were not run (bash 3.2's `bind -m` and `\e` predate it per the
+  manual).
+- **Tests.** The existing shell tests pipe input with `--noediting`; the new ones drive the real
+  scripts through a pty (`portable-pty`, a dev-dependency of `freminal`) with Right bound to a
+  widget that inserts text, answering DA1/CPR and synchronising on the script's own `B`/`D`
+  markers, asserting the private Right moves without inserting and plain `CSI C` inserts (the
+  control). They skip, like the existing shell tests, when a readline-capable bash, zsh or fish is
+  not on PATH (211.C3).
+
+#### 211 — Subtasks
+
+Strictly sequential; each leaves `cargo xtask test` green.
+
+##### 211.1 — Click options: types and parser
+
+**Done (2026-12-23).** Review found nothing to send back. Callgrind Ir against `5395acb2`
+(scratch driver through `handle_incoming_data`): `osc_prompts` +0.17%, `osc_prompts_cl` +0.21%,
+`ascii` +0.04%.
+
+Scope: new `freminal-common/src/buffer_states/prompt_click.rs` (and its `mod` line in
+`buffer_states/mod.rs`); `freminal-common/src/buffer_states/ftcs.rs`; every constructor of
+`FtcsMarker::PromptStart` / `NewCommand` in the workspace's tests and benches (mechanical
+`click: None`).
+
+What: `pub enum PromptClickRequest { CursorKeys, ClickEvents(ClickEventRows) }` and
+`pub enum ClickEventRows { Absolute, PromptRelative }` (both `Copy`, `Eq`, `Debug`), with doc
+comments citing the proposal and kitty's notes. `FtcsMarker::PromptStart` and `NewCommand` gain
+`click: Option<PromptClickRequest>`. `scan_ftcs_body` records the last `cl` pair with a non-empty
+UTF-8 value and the last `click_events` pair whose value is `1` or `2`; `parse_ftcs_params`
+combines them per R211.1. `Display` writes `;click_events=1|2` or `;cl=line` after `aid`/`k`.
+
+Deliverable: parser tests for every R211.1 case (each option alone, both, order, empty `cl=`,
+`click_events=0|3|x`, non-UTF-8 values, on `A` and `N`, on a foreign and a freminal marker, past
+`MAX_FTCS_ITEMS`), a `Display` round trip, and the existing tests unchanged in substance.
+
+Verification: `cargo xtask test`; clippy `-D warnings`.
+
+##### 211.2 — The prompt target on the PTY thread and in the snapshot
+
+**Done (2026-12-23).** Review sent back one fix: a `B` with a pending wrap records the input start
+one past the last column (the input starts on the next row); `map_cell` translates such a cell by
+its offset in the logical line. C and D clear the whole target; an `A` on the alternate screen
+replaces it with an alternate-namespace row, which the GUI ignores. Callgrind Ir against
+`5395acb2`: `snapshot_clean` +0.35% (7 Ir per snapshot), `snapshot_dirty` +0.03%, `flood` +0.06%,
+`osc_prompts` +0.30%, `osc_prompts_cl` +0.37%, `ascii` +0.04%. The new reset-table field pushed
+`reset()` past clippy's line limit; the DECSTR input-mode assignments moved into a
+`reset_input_modes` helper (no behaviour change) rather than take an allow (final review R8).
+
+Scope: `freminal-common/src/buffer_states/prompt_click.rs`; `freminal-terminal-emulator/src/`
+`terminal_handler/{mod.rs,osc.rs,reset.rs}` and a new `terminal_handler/prompt_click.rs` for the
+lifecycle and remap helpers; `freminal-terminal-emulator/src/snapshot.rs` and the snapshot builder;
+tests under `freminal-terminal-emulator/tests/` (new `prompt_click.rs`).
+
+What: `pub struct PromptClickTarget { pub request: PromptClickRequest, pub prompt_row: RowNumber,
+pub input_start: Option<PromptCell> }` with `pub struct PromptCell { pub row: RowNumber, pub col:
+usize }` (in `prompt_click.rs`, `Copy`). Handler field and lifecycle per R211.5, the remap in
+`record_reflow_remap` and `record_scroll_reflow_remap` through `ReflowRemap::map_cell` (gone →
+`None`), RIS classified in the exhaustive `reset()` table (cleared; DECSTR kept). Snapshot fields
+`prompt_click: Option<PromptClickTarget>` and `cursor_wrap: WrapState`, both documented.
+
+Deliverable: handler tests for each lifecycle rule (A/N/repeated A/`k=s`/`k=r`/B/C/D/RIS/DECSTR,
+latch on and foreign markers ignored while latched, the foreign target replaced when the latch
+turns on), the target surviving a narrowing and a widening reflow that moves the prompt, eviction
+at full scrollback, ED 3 and the alternate screen, and the snapshot carrying `cursor_wrap` Pending
+after a print to the last column.
+
+Verification: `cargo xtask test`; clippy; callgrind (211.7).
+
+##### 211.3 — The setting (R211.12)
+
+**Done (2026-12-23).** The fourth bool on `ShellIntegrationConfig` takes the same
+`struct_excessive_bools` allow as the four other config sections (TOML toggles are a correct
+bool). `nixos-module.nix` does not mirror `[shell_integration]`; no dispatch arm is needed.
+
+Scope: per `freminal-config-options` (config struct, `ConfigPartial`/`apply_partial`,
+`config_example.toml`, Settings, Nix modules, the `config_reference` `OPTION_REFERENCES` row with
+`V0_13_4`, site data, tests).
+
+What: `[shell_integration] click_to_move_cursor: bool`, default `true`, read live by the GUI
+(211.5 checks it before sending anything).
+
+##### 211.4 — The click logic (GUI module)
+
+**Done (2026-12-23).** `WrapState` re-exported from `freminal-terminal-emulator` (the GUI does not
+depend on `freminal-buffer`); `collect_row_cells_at` used directly (`row_cells` is a private
+wrapper). Review added a test for a target numbered in the alternate namespace. The three items
+carry `expect(dead_code)` outside tests until 211.5 wires the call.
+
+Scope: new `freminal/src/gui/terminal/prompt_click.rs` (and its `mod` line); read-only use of
+`selection_unit.rs` helpers.
+
+What: `pub(super) enum PromptClickInput { CursorKeys(Vec<u8>), ClickReport(Vec<u8>) }` and
+`pub(super) fn prompt_click_input(snap: &TerminalSnapshot, click: LogicalCell, modes:
+&EncodeModes) -> Option<PromptClickInput>` implementing R211.4 and R211.6 over the snapshot (glyph
+heads via the existing `row_cells`, logical lines via `row_joins`), with no knowledge of events or
+`ViewState`.
+
+Deliverable: unit tests over snapshots from a headless emulator fed real bytes: left and right
+moves, zero difference, clicks in the prompt and past the input clamped, a click on another logical
+line ignored for keys and accepted below the prompt for events, soft-wrapped input across rows, a
+wide character and a cluster counting once, pending wrap, DECCKM (`SS3 D`), S8C1T, the kitty
+keyboard flags, `click_events=1` and `2` bytes, and every R211.3 snapshot-side precondition
+(alternate screen, hidden cursor, no target, evicted prompt row).
+
+##### 211.5 — Wiring the click into the input path
+
+**Done (2026-12-23).** One call (`PromptClickRelease::send`) before `finalize_selection_drag`, which
+clears the state that says the gesture was one click; the press is judged once into
+`PromptClickPress` (modifiers, focus grace). The input gate is asked of a copy of `PaneLife`, so
+a click on a held pane sends nothing and does not close it. Both kinds are recorded as
+`KeyboardInput` with no key name, as mouse reports are. The policy is cached in the widget like
+`macos_option_as_alt` and refreshed on every config apply (`widget.rs` plumbing). "One cell"
+is anchor == end, as R211.3 words it: a press dragged away and back to its cell is still a click
+(kitty treats any drag as no click; final review R10, conforms to the ruling).
+
+Scope: `freminal/src/gui/terminal/input.rs` (one call at the single-click release),
+`freminal/src/gui/view_state.rs` (the window-focus time for R211.7), and their tests.
+
+What: at the in-rect primary release that collapsed a single click (no selection kept, anchor ==
+end, `click_count == 1`, no modifiers at press or release), check the event-side preconditions of
+R211.3 and R211.7 and that `click_to_move_cursor` is on, call `prompt_click_input`, and send `CursorKeys` through the key path's input
+gate as `InputEvent::Key` or `ClickReport` as `InputEvent::PointerInput`, recording either.
+
+Deliverable: `ShowHarness`-style tests: a click sends the bytes; a drag, a double click, a
+modified click, a dismissing click, mouse reporting on, a scrolled-back view, an inactive pane, a
+held pane, and a click right after focus send nothing; broadcast targets receive nothing.
+
+##### 211.6 — Shell scripts opt in (v8)
+
+**Done (2026-12-23).** The lead added to the contract: the bash and zsh strippers of an inherited
+prompt remove both the v8 `A` and the v7 one (no `cl=`); a look-alike aid or another `cl=` value
+stays. fish's version test uses builtins only; an unparsable version gets `cl=line`. The
+version-marker mentions in `DESIGN_DECISIONS.md` move with 211.8.
+
+Scope: `shell-integration/{bash/freminal-init.bash,zsh/freminal-integration,fish/vendor_conf.d/`
+`freminal.fish,README.md}`, `freminal/src/shell_integration.rs` (version constant) and the script
+tests.
+
+What: R211.9 in the marker strings and the prompt-start functions of all three shells; version
+marker and constant to 8.
+
+Deliverable: the per-shell marker tests assert the new `A`; fish's version branch tested with a
+stubbed `$version` both ways; shellcheck clean.
+
+##### 211.7 — Benchmark gate
+
+**Done (2026-12-23, at `a4b92061`).** Callgrind Ir in `run_workload` of a scratch driver
+(80x24, `TerminalEmulator::handle_incoming_data` + `build_snapshot`) against `5395acb2`. Every
+mode is within +2%. The GUI click path runs once per click and is not a hot path.
+
+| Mode             | Base        | New         | Change |
+| ---------------- | ----------- | ----------- | ------ |
+| `snapshot_clean` | 3,996,035   | 4,010,035   | +0.35% |
+| `snapshot_dirty` | 142,744,115 | 142,783,783 | +0.03% |
+| `flood`          | 215,926,796 | 216,062,414 | +0.06% |
+| `ascii`          | 215,926,144 | 216,004,012 | +0.04% |
+| `osc_prompts`    | 13,859,350  | 13,900,148  | +0.29% |
+| `osc_prompts_cl` | 13,469,918  | 13,520,424  | +0.37% |
+
+`snapshot_clean` is 2,000 snapshots: 7 Ir each for the two new `Copy` fields.
+
+`build_snapshot` gains two `Copy` fields: callgrind on the emulator's snapshot benches
+(`freminal-bench-table`) against a base built from `/home/fred/GitHub/freminal-irbase`. Over +2%
+is explained; +5% stops the task.
+
+##### 211.8 — Documentation and changelog
+
+**Done (2026-12-23).** The lead added to the contract the R211.10 fuzz seeds (four in each of
+`ansi_parser` and `terminal_state`, new tokens in `fuzz/dict/ansi.dict`; `fuzz-replay` passes) and
+the v8 marker mention in `DESIGN_DECISIONS.md`. B.71 written for 211.C1. The coverage and gaps
+documents are regenerated by `cargo xtask vt render`.
+
+Scope: `docs/vt/sequences/osc/osc-133-a.toml` and `osc-133-n.toml` (the options, freminal's
+behaviour, the differences) then `cargo xtask vt check`; `Documents/KITTY_PROTOCOL_REFERENCE.md`
+(the roadmap row for shell integration and a short section with the differences: unflagged prompts
+under Q211.1 (a), `special_key`, `move-keys`, `cl` as `line`, no bell suppression);
+`docs/shell-integration.md`; `shell-integration/README.md`; a `changelog.d/` fragment; and
+`Documents/DESIGN_DECISIONS.md` "The OSC 133 marker convention" for the new `A` options; the
+`FUTURE_PLANS.md` B.71 entry for 211.C1.
+
+##### 211.9 — Final review
+
+A `reviewer` over the whole branch diff against this section; every finding fixed or scheduled.
+
+**Done (2026-12-23).** Two reviews, every finding fixed or recorded below; R211.13 ruled between
+them. Final gates at `5b1d9802`: `cargo xtask test` 19525 passed (2 skipped), clippy, fmt,
+machete, shellcheck, `check-windows`, `vt check`, `changelog check`, `lint-markdown`, `typos`,
+`fuzz-replay`; the pty tests ran locally with no skip (bash 1/1, zsh 1/1, fish 2/2). Final
+callgrind against `5395acb2`: `osc_prompts` +0.16%, `osc_prompts_cl` +0.25%, `snapshot_clean`
++0.35%, `snapshot_dirty` +0.03%, `flood` +0.06%, `ascii` +0.04%.
+
+**First review (2026-12-23), no blockers.** R1 focus arriving between press and release: the
+release is also checked against the focus grace (`FocusGrace`). R2 the report row and the keys
+use the live window and nothing is sent from a scrolled snapshot. R3 clicks over an
+autosuggestion: 211.C2, Q211.3, ruled R211.13 (subtasks 211.10–211.12). R4 fold-window unit and
+gesture tests. R5 the `click_events=2` row above the newest marker, documented as a difference.
+R6 the report column clamped to the grid. R7 doc comment moved back. R8 and R10 recorded in the
+211.2 and 211.5 Done notes. R9 `PaneLife::accepts_reports` replaces the gate-on-a-copy. R11 the
+stale-cursor limitation documented (kitty shares it). R12 the fish-before-4.1 start clamp
+documented. R13 a text-sizing block's lower rows no longer count as glyphs.
+
+**Second review (2026-12-23, whole branch after R211.13), no blockers.** R1 a child bash that
+inherits the exported `PS1` without the script emitted the private option: bash writes it through
+a prompt-time expansion of an unexported variable (a child gets arrows), tested; the zsh case
+(exported `PROMPT`, rare) is a documented residual. R2 fish before 3.1 erases user binds when its
+defaults install: the `commandline` variant starts at 3.1. R3 the zsh test now wraps
+`forward-char` as an autosuggestion plugin does and the fish tests show a live autosuggestion, so
+a script bound to the plain widgets fails them (mutation-checked). R4 the harness answers
+`CSI ? u`, so fish runs with kitty flags as under freminal. R5 a click over an autosuggestion
+moves to the end of the input and may beep: documented. R6 zsh also binds `main`. R7 an
+exhaustive direction enum replaces a wildcard. R8 the marker key is computed once. R9 "put it
+last" reworded as advice to emitters. R10 paragraphs rewrapped. R11 a skipped shell test passes
+silently unless run with `--no-capture` (the existing convention; the tests run in CI once
+211.C3 lands in Task 237, and Task 211's were run locally with every shell present). R12 a seed
+with `freminal_move_keys=1`. R13 fish also binds vi `replace` and `replace_one`. R14 (identity
+claims) needs no change: only a prompt claiming freminal's identity gets the pair, as ruled.
+R15 code-point movement in fish documented.
+
+##### 211.10 — Private move keys: option, target and send path
+
+**Done (2026-12-23).** Both freminal marker forms (`aid=freminal-…` and the legacy
+`freminal=1;fid=`) count as freminal's own; only the value `1` counts, and a later bad value
+does not cancel it. The handler needed no change. Review found nothing to send back.
+
+Scope: `freminal-common/src/buffer_states/{ftcs.rs,prompt_click.rs}`, the handler only if the
+request type change needs it, `freminal/src/gui/terminal/prompt_click.rs`, their tests,
+`fuzz/dict/ansi.dict`.
+
+What: R211.13 design "Option" and "Bytes": parse `freminal_move_keys=1` into
+`CursorKeySet::FreminalPrivate` only on a freminal-marked `A`/`N` with `cl=`; `Display`
+round-trips it (last); the GUI sends `CSI 64976 u` / `CSI 64977 u` raw for that set, the
+encoder's arrows otherwise.
+
+Deliverable: parser tests (freminal vs foreign marker, with and without `cl=`, with
+`click_events`, other values, order); GUI tests that a freminal private prompt sends the private
+pair whatever DECCKM, kitty flags or S8C1T, and a foreign `cl=` prompt still sends arrows.
+
+##### 211.11 — Private move keys in the scripts, and pty shell tests
+
+**Done (2026-12-23).** Four pty tests in `freminal/src/shell_integration/move_key_tests.rs` drive
+the real scripts with Right bound to insert text, synchronised on the scripts' `D`/`B` markers,
+answering DA1/CPR, skipping with a visible `SKIP:` line when no usable shell is on PATH (bash must
+pass a readline probe; the dev shell's own bash does not). Run locally with every shell present:
+bash 1/1, zsh 1/1, fish 2/2 (`passive` and `commandline` variants on fish 4.9.3), no `SKIP`. The
+lead broke the bash Right binding and the bash test failed. fish's version ranges print a variant
+(`native`, `passive`, `commandline`, `none`). Review fix: a `typos` hit in a test assertion.
+
+Scope: `shell-integration/` (bash, zsh, fish scripts), `freminal/src/shell_integration*` tests,
+`freminal/Cargo.toml` (dev-dependency on the workspace `portable-pty`).
+
+What: R211.13 design "bash", "zsh", "fish", "Scripts stay at v8": the `A` marker gains
+`;freminal_move_keys=1` after `cl=line`; the bindings; the strippers; fish's version branches.
+
+Deliverable: the marker tests updated; pty tests per shell with Right bound to insert text (the
+private Right moves, plain `CSI C` inserts); fish's branches tested with stubbed versions;
+shellcheck clean.
+
+##### 211.12 — Private move keys: documentation
+
+**Done (2026-12-23).** Option, byte pair, 7-bit exception and residuals documented; script
+options amended everywhere they are listed; the coverage and gaps documents regenerated. Callgrind
+re-run after 211.10's parser change (at `0d015503`, against `5395acb2`): `osc_prompts` +0.46%,
+`osc_prompts_cl` +0.56%, every other mode unchanged from the 211.7 table.
+
+Scope: `docs/vt/sequences/osc/osc-133-a.toml`, `osc-133-n.toml`, `Documents/KITTY_PROTOCOL_REFERENCE.md`,
+`docs/shell-integration.md`, `shell-integration/README.md`, `Documents/DESIGN_DECISIONS.md`, the
+changelog fragment.
+
+What: the option, the byte pair as a freminal-private contract, the 7-bit exception, the
+residuals; R211.9's script options as amended.
+
+#### 211 — Cleanup entries
+
+- **211.C1 — Right prompts defeat the end clamp.** Found at activation (R211.8). Surface: the click
+  clamp in 211.4. Impact: with zsh `RPROMPT` (or fish's right prompt under `cl=line`), a click
+  between the input and the right prompt sends extra Right keys; the shell stops at the end of the
+  input and may beep. Scope of fix: freminal's zsh script marks the right prompt (`OSC 133 ; P ;
+  k=r`), the target records its start, and the clamp stops before it. Verification: a zsh test with
+  `RPROMPT` and a GUI test whose click in the gap sends exactly the keys to the end. Scheduling:
+  `FUTURE_PLANS.md` B.71, written in 211.8, because wrapping `RPROMPT` interacts with prompt themes
+  that set it after freminal's script runs, which wants its own design pass.
+- **211.C2 — A click over an autosuggestion accepts it.** Found by the final review (R3).
+  Surface: the end clamp in `freminal/src/gui/terminal/prompt_click.rs`. Impact: with
+  zsh-autosuggestions (or fish before 4.1), a click right of the cursor over greyed suggestion
+  text sends Right presses, which accept the suggestion. Scope of fix: the scripts bind a private
+  key sequence to a plain motion widget and ask for it on `A`; the GUI sends that sequence
+  instead of Right. Verification: a zsh test with a widget bound to Right that would insert text,
+  and a click that moves without running it. Scheduling: fixed in this task under R211.13
+  (subtasks 211.10–211.12).
+- **211.C3 — Shell tests skip in CI and partly in the dev shell.** Found by the R211.13 design
+  audit. Surface: the shell tests under `freminal/src/shell_integration/`. Impact: the `ci` dev
+  shell has no zsh or fish, and the `default` dev shell's `bash` is built without readline and has
+  no zsh, so the existing shell tests and the new pty tests skip there and run only where the host
+  provides the shells. Scope of fix: add `pkgs.bashInteractive` and `pkgs.zsh` (and `pkgs.fish`
+  to `ci`) in `flake.nix`, which needs the maintainer's `nix develop` step
+  (`flake-dev-shell-discipline`). Verification: the shell tests report no `SKIP:` in CI.
+  Scheduling: Task 237 (orchestrator, 2026-12-23), recorded in its stub; not done here because a
+  flake change stops the lane. Task 211's pty tests skip visibly (`SKIP:` lines) and were run
+  locally with every shell present.
+- **211.C4 — The inherited-prompt test read the host's system bashrc.** Found by CI on PR #723
+  (Test ubuntu-latest and ubuntu-26.04-arm, Coverage, the macOS Nix package check phase):
+  `bash_child_without_the_script_does_not_ask_for_the_private_move_keys` saw no OSC 133 marker
+  from its child bash. Root cause: the child was started with `--rcfile`, and an interactive bash
+  reads the compile-time system bashrc before an rcfile (only `--norc` skips it). Ubuntu's
+  `/etc/bash.bashrc` and macOS's `/etc/bashrc` set `PS1` for every interactive shell, replacing
+  the inherited prompt; NixOS's `/etc/bashrc` does so unless `TERM` is `dumb`, which is why it
+  passed in the agent shell (`TERM=dumb`) and failed locally with `TERM=xterm-256color`. The fault
+  was the test's assumption, not the script: a child whose system bashrc replaces the prompt has
+  no markers and no click handling, which is harmless. Fix: the child runs with `--norc
+  --noprofile` and sets `promptvars` with `-O`/`+O`, which is the scenario the test models (a
+  shell that inherits `PS1` and loads nothing). Verification: the shell-integration tests (78)
+  pass under `TERM=xterm-256color`, `dumb` and unset, under `env -i` with the host's bash first on
+  `PATH`, and in the Linux Nix sandbox check phase (`nix build .#freminal`); the other shell tests
+  showed no `TERM` sensitivity. Status: fixed in this task.
+- **211.C5 — Kitty reference reversed the setting** (CodeRabbit on PR #723). The text said the
+  default-on setting disables the feature. Fix: `click_to_move_cursor = false` disables it; the
+  default is `true`. Status: fixed in this task.
+- **211.C6 — Inactive panes never recorded window focus** (CodeRabbit). The inactive-pane filter
+  `continue`d before the `WindowFocused` arm, so a pane that became active right after the window
+  regained focus skipped the focus grace that the active pane applied. Fix: every pane records the
+  focus gain before the filter; only the active pane forwards focus reports to the child. Tests:
+  an inactive pane records the gain and sends no report; once active, a click within the grace
+  sends nothing. Status: fixed in this task.
+- **211.C7 — Click and focus tests depended on wall-clock time** (CodeRabbit). The grace and
+  multi-click tests backdated `Instant::now()`, so a stall of about 200 ms could flip the result.
+  Fix: the input path takes `now` from its caller (`WriteInputParams::now`), and the tests set a
+  fixed `now` and place every earlier time relative to it. No margin was widened. Status: fixed in
+  this task.
+- **211.C8 — fish moved the private keys by code point, the GUI counts glyphs** (CodeRabbit).
+  Measured in real shells across `e` + U+0301: bash 5.3 readline `forward-char`/`backward-char`
+  moves the accented `e` as one unit (UTF-8 locale), and zsh with COMBINING_CHARS snaps the cursor
+  to whole clusters after any widget, so both agree with the GUI's one-per-glyph count. fish's
+  `*-char-passive` (4.0.8, 4.9.3) and the script's `commandline -C` functions (3.1.2 to 4.9.3)
+  moved one code point per key. (The lead's first measurement reported bash moving by code point;
+  the implementer's locale-checked probe refuted it, and the lead reproduced the refutation.)
+  Decision: the private pair moves one glyph per key, the GUI count is unchanged, and fish is fixed
+  on its side: the `commandline` functions move by one `\X` (extended grapheme cluster) and are
+  used from fish 3.1 to 4.0.x, replacing the passive variant. pty regressions in both directions
+  for bash, zsh and fish, plus a ZWJ sequence for fish. Residuals (documented): zsh without
+  COMBINING_CHARS draws a combining mark as `<0301>` markup, so a click past one lands too far
+  right; how bash and zsh move over a ZWJ sequence is recorded as measured. Status: fixed in this
+  task.
+- **211.C9 — The readline probe inherited `BASH_ENV`** (CodeRabbit). Fix: the probe runs with the
+  same isolation as the other shell tests. Status: fixed in this task.
+- **211.C10 — The fish variant tests ran on any fish** (CodeRabbit). The passive functions exist
+  from fish 4.0 (absent from 3.7.1's `bind --function-names`, present on 4.0.8). The script picked
+  its variant by version, so fish 3 never got the passive binds, and this was not a product bug.
+  The passive variant is gone with 211.C8. The `commandline` test needs fish 3.1 and otherwise
+  prints a `SKIP:` line naming the version (parser unit-tested). Status: fixed in this task.
+- **211.C11 — fish's `commandline` right move measured only the first line** (CodeRabbit).
+  `string length -- (string join \n -- (commandline -b))` splits the buffer per line again, so on a
+  later line of a multi-line command a right move did nothing (fish 3.7.1: 6 for `echo a\nbc`,
+  where 9 is right). Fix: the whole buffer is measured through `string collect -N` (fish 3.1 and
+  later). pty regression on a two-line command for both fish variants. Status: fixed in this task.
 
 ---
 
@@ -13635,6 +14233,13 @@ changelog fragment; version marker bump (`freminal-shell-integration`).
 **Open at activation.** How zsh can honour a global `ZDOTDIR` choice (for example, the shipped
 `.zshenv` re-reads it after the global file, or the injection stops using `ZDOTDIR`); whether
 fish removes its entry from `XDG_DATA_DIRS` after loading or restores the original.
+
+**Carried in: 211.C3 (orchestrator, 2026-12-23).** The shell tests (the existing ones and Task
+211's pty tests) skip in CI and partly in the dev shell: the `ci` dev shell has no zsh or fish,
+and the `default` shell's `bash` is built without readline and has no zsh. This task adds
+`pkgs.bashInteractive`, `pkgs.zsh` and `pkgs.fish` to the `default` and `ci` dev shells in
+`flake.nix` (a maintainer `nix develop` step, `flake-dev-shell-discipline`), so the shell tests
+run in CI. Verification: the CI test job's shell tests report no `SKIP:`.
 
 Decomposed at activation.
 

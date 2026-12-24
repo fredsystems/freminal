@@ -1,6 +1,10 @@
 # Kitty Protocol Reference (freminal implementation notes)
 
-Last updated: 2026-12-22 — "Program status (OSC 7501)": presentation now covers a tab badge
+Last updated: 2026-12-23 — Task 211 — new "Shell integration: click to move the cursor"
+section (the `cl=` and `click_events=` options on OSC 133 `A` and `N`, what freminal sends,
+and the differences from kitty), and the shell-integration roadmap row. No other section changed.
+
+Earlier: 2026-12-22 — "Program status (OSC 7501)": presentation now covers a tab badge
 across every pane of the tab with an icon per blocked kind, notifications and a window
 attention hint for a program that becomes blocked, done or failed while the user is not
 looking at its pane, and a ten-second per-pane rate limit. Difference 4 and "Where it
@@ -223,7 +227,7 @@ achievable and verifiable.
 | Unscroll (`CSI Ps + T`)                 | v0.13.4   | 142                                                   | Filled in; conformant (differences listed below)      |
 | DECCARA / DECSACE                       | v0.13.4   | 143                                                   | Filled in; conformant (differences listed below)      |
 | Color control (OSC 21) and colour stack | v0.13.4   | 144                                                   | Filled in; conformant                                 |
-| Shell integration compatibility         | v0.13.2   | 145                                                   | Not covered                                           |
+| Shell integration compatibility         | v0.13.4   | 145, 211                                              | Click to move filled in (differences listed below)    |
 | File transfer over TTY (OSC 5113)       | v0.13.3   | 102                                                   | Filled in; conformant, with the differences listed    |
 | Text sizing (OSC 66)                    | v0.13.3   | 104                                                   | Filled in; visual check passed (2026-12-21)           |
 | Clipboard (OSC 5522)                    | v0.13.3   | 146                                                   | Filled in; conformant (differences listed below)      |
@@ -1548,6 +1552,90 @@ Known differences from xterm:
 Implemented with the differences above. Reference data:
 `docs/vt/sequences/csi/csi-deccara.toml`, `csi-decsace.toml` and `dcs/dcs-decrqss.toml`. DECRARA
 is not planned.
+
+---
+
+## Shell integration: click to move the cursor
+
+Spec: the semantic-prompts proposal ("Cursor motion from mouse clicks") and the "Notes for
+shell developers" of kitty's shell-integration documentation (kitty 0.51.1 read for behaviour
+only). Reference data: `docs/vt/sequences/osc/osc-133-a.toml` and `osc-133-n.toml`.
+
+A shell asks for a click on the OSC 133 `A` or `N` marker that starts its prompt:
+
+- `cl=<value>` (proposal): freminal sends cursor keys. Every non-empty value is treated as
+  `line`, which the proposal allows.
+- `click_events=1|2` (kitty): freminal sends one SGR press, `CSI < 0 ; col ; row M`
+  (1-based), through `Introducer::Csi`. `1` gives the screen row, `2` the row relative to the
+  top line of the prompt. Sent whatever the pane's mouse encoding. Any other value is ignored.
+- `freminal_move_keys=1` (freminal-private, not kitty's): with `cl=`, on a marker from freminal's
+  own integration only, freminal sends `CSI 64976 u` (left) and `CSI 64977 u` (right) instead of
+  arrows. The pair is a private contract with freminal's own scripts, which bind it to move-only
+  cursor actions so a click never runs the user's own Left/Right bindings (an autosuggestion
+  accept, for example). U+FDD0 and U+FDD1 are Unicode noncharacters, so no layout or freminal key
+  encoding produces them. Sent as raw 7-bit `CSI` whatever DECCKM, the kitty flags or S8C1T say,
+  because the scripts bind those exact bytes. Ignored with `click_events` and on a foreign marker;
+  asks for nothing on its own.
+- Both present: `click_events` wins. Neither: the prompt is not clickable. Each `A` or `N`
+  replaces the previous request (`k=r` leaves it alone), and `C`, `D` and RIS clear it.
+
+The click is a left press and release on one cell with no modifier, not part of a double or
+triple click and not the click that dismisses a selection. It needs the primary screen at the
+live bottom, a running active pane with the cursor shown and mouse reporting off, and not
+within 1.5 double-click intervals of the window gaining focus (kitty's tie-breaker). Keys act
+only on the cursor's logical line, held between the `B` position and the end of the input. With
+presses they count one per glyph (a wide character or cluster once). Under
+`freminal_move_keys=1` that is exact, because the private keys move by one glyph in freminal's
+scripts; with arrows it is an approximation, because a third-party shell's unit is unknown. They are unmodified Left or Right presses in the pane's own encoding
+(DECCKM, kitty keyboard flags, S8C1T), except under `freminal_move_keys=1` (above), sent as
+one input event to that pane only. Setting `[shell_integration] click_to_move_cursor = false`
+disables the whole feature; the default is `true`.
+
+### Documented differences from kitty (shell integration)
+
+- **Unflagged prompts.** kitty moves the cursor for every marked prompt. freminal does it only
+  for a prompt whose `A` or `N` asks, so a REPL that uses OSC 133 and binds arrows to history
+  is never sent keys it did not invite. freminal's own scripts ask: `click_events=1` in fish 4.1
+  and later, `cl=line;freminal_move_keys=1` in bash, zsh and fish 3.1 to 4.0.x, and plain
+  `cl=line` (arrows) in older fish.
+- **`cl=` is always `line`.** `m`, `v`, `w` and up/down keys are not implemented; a click on
+  another logical line sends nothing.
+- **`move-keys=` is ignored.** Its value cannot hold the control bytes the keys need.
+- **`special_key=1` is ignored.** It needs kitty's own key binding in the shell. freminal's
+  answer to the same problem (a click that must not run the user's key bindings) is its own
+  `freminal_move_keys=1`, which is not kitty's option and is honoured only for freminal's scripts.
+- **Third-party prompts keep arrow keys.** A prompt from another tool that asks with `cl=` gets
+  ordinary arrows, as the proposal says, so an arrow-key binding such as accepting an
+  autosuggestion can run on a click there. A zsh child that inherits an exported `PROMPT`
+  without freminal's script (rare) sends the private keys with nothing bound to them and types
+  stray characters on a click; bash does not have this problem.
+- **Arrow keys count one per glyph.** A third-party prompt's arrows move over a unit freminal
+  cannot know, so a click on text with a combining mark may land one position off there.
+- **Combining marks in zsh.** Without `setopt COMBINING_CHARS`, zsh draws a combining mark as
+  `<0301>`-style markup rather than combining it, so the line is wider on screen than freminal's
+  grid shows and a click after one lands too far right. zsh also moves by code point then, so
+  the keys land inside the accent.
+- **ZWJ sequences in bash and zsh.** With `setopt COMBINING_CHARS` zsh, and bash, move a man, a
+  zero width joiner and a woman in two keys (the man with the joiner, then the woman), where
+  freminal counts one glyph, so a click after such a sequence lands one key off. A combining mark
+  is one key in both. fish's script steps by `\X`, so it moves the whole sequence in one key.
+- **A click over an autosuggestion.** The suggestion is part of the line freminal sees, so the
+  click moves the cursor to the end of the input; it does not accept the suggestion, and the
+  shell may beep.
+- **No bell suppression.** kitty ignores bells for a second after sending keys. freminal
+  clamps to the input instead, but the clamp cannot see a right prompt (zsh `RPROMPT`), so a
+  click between the input and a right prompt can send extra Right keys and the shell may beep.
+- **Stale cursor.** The key count is worked out from the cursor position freminal last saw, so
+  a second click before the shell has redrawn (a slow ssh link) can land off by the first move.
+  kitty has the same limitation.
+- **`click_events=2` above the newest prompt.** A click above the newest prompt marker (for
+  example on the primary prompt's rows while a secondary `k=s` prompt is showing) is not
+  reported; kitty reports it relative to the primary prompt.
+- **Setting.** `click_to_move_cursor` has no kitty equivalent (kitty removes the mouse mapping).
+
+### freminal current-state: shell integration click — conformant (v0.13.4)
+
+Implemented with the differences above.
 
 ## Graphics protocol completion
 

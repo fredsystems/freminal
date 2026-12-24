@@ -1,4 +1,4 @@
-# freminal-shell-integration v7
+# freminal-shell-integration v8
 # shellcheck shell=bash
 #
 # Freminal bash integration — loaded automatically when Freminal spawns bash.
@@ -251,15 +251,42 @@ __FREMINAL_AID="freminal-$$"
 # literal characters `\[`, `\033`, `\007`, `\]` that bash interprets when it
 # draws the prompt.  They are built once here and embedded in PS1 (a `$(...)`
 # in PS1 would fork on every prompt).
-__FREMINAL_MARK_A='\[\033]133;A;aid='"${__FREMINAL_AID}"'\007\]'
+#
+# The private-move-keys option is not written into the marker: the marker holds
+# a reference to __FREMINAL_MOVE_OPT, which bash expands each time it draws the
+# prompt.  PS1 is often exported, and a child bash that inherits it without
+# loading this script (a plain `bash --norc`) has no such variable, so the
+# reference expands to nothing and that child asks for the arrow keys it can
+# handle.  With `promptvars` off the reference is printed as text, which the
+# terminal reads as an option it does not know, so the child gets arrows then
+# too.  The variable is deliberately not exported.
+__FREMINAL_MOVE_OPT=';freminal_move_keys=1'
+export -n __FREMINAL_MOVE_OPT
+# shellcheck disable=SC2016
+__FREMINAL_MARK_A='\[\033]133;A;aid='"${__FREMINAL_AID}"';cl=line${__FREMINAL_MOVE_OPT}\007\]'
 __FREMINAL_MARK_B='\[\033]133;B;aid='"${__FREMINAL_AID}"'\007\]'
 
 # Print the prompt-start marker.  For a caller that has to announce a prompt
 # start outside the PS1 wrap.  It carries the same marker as
-# __FREMINAL_MARK_A above; the two must change together.
+# __FREMINAL_MARK_A above, with the option's value written out; the two must
+# change together.
 __freminal_mark_prompt_start() {
-	printf '\033]133;A;aid=%s\007' "${__FREMINAL_AID}"
+	printf '\033]133;A;aid=%s;cl=line%s\007' "${__FREMINAL_AID}" "${__FREMINAL_MOVE_OPT}"
 }
+
+# ── Private cursor-move keys ─────────────────────────────────────────────────
+# The `freminal_move_keys=1` option on the prompt-start marker tells freminal to
+# move the cursor on a click with these two private key sequences (CSI 64976 u
+# and CSI 64977 u) instead of the arrow keys.  They are bound to readline's own
+# `backward-char` / `forward-char`, which no user binding of Left or Right can
+# change, so a click only ever moves the cursor.  Every map the line editor can
+# be in is bound.  Errors are discarded: a bash without line editing support
+# has nothing to bind.
+for __freminal_map in emacs vi-insert vi-command; do
+	bind -m "${__freminal_map}" '"\e[64976u": backward-char' 2>/dev/null
+	bind -m "${__freminal_map}" '"\e[64977u": forward-char' 2>/dev/null
+done
+unset __freminal_map
 
 # ── OSC 1338 HISTFILE report ────────────────────────────────────
 # Report the shell-evaluated $HISTFILE so freminal can seed the Quick
@@ -553,12 +580,20 @@ __freminal_strip_ps1_wrap() {
 # whatever shell's pid its aid names: a prompt exported by another freminal
 # shell (a parent that started this one) carries that shell's aid, and left in
 # place it would stack with the wrap this shell adds.  The marker is exactly
-# `\[\033]133;<kind>;aid=freminal-<digits>\007\]`; anything else, a look-alike
-# aid included, stays.  Written with plain pattern removal so it runs on
-# bash 3.2.
+# `\[\033]133;<kind>;aid=freminal-<digits>\007\]`; the prompt-start marker also
+# carries `;cl=line${__FREMINAL_MOVE_OPT}` after the aid (stored unexpanded,
+# see where __FREMINAL_MARK_A is built), and a prompt exported by a shell
+# started by an older freminal has it without, so both forms of `A` go.
+# Anything else, a look-alike aid included, stays.  Written with plain pattern
+# removal so it runs on bash 3.2.
 __freminal_strip_ps1_marker() {
 	local head='\[\033]133;'"$1"';aid=freminal-'
 	local tail='\007\]'
+	local tail_cl='\007\]'
+	if [ "$1" = A ]; then
+		# shellcheck disable=SC2016
+		tail_cl=';cl=line${__FREMINAL_MOVE_OPT}\007\]'
+	fi
 	local kept="" before rest digits after
 	local remaining="${PS1}"
 	while :; do
@@ -571,7 +606,9 @@ __freminal_strip_ps1_marker() {
 		digits="${rest%%[!0123456789]*}"
 		after="${rest#"${digits}"}"
 		kept="${kept}${before}"
-		if [ -n "${digits}" ] && [ "${after#"${tail}"}" != "${after}" ]; then
+		if [ -n "${digits}" ] && [ "${after#"${tail_cl}"}" != "${after}" ]; then
+			remaining="${after#"${tail_cl}"}"
+		elif [ -n "${digits}" ] && [ "${after#"${tail}"}" != "${after}" ]; then
 			remaining="${after#"${tail}"}"
 		else
 			kept="${kept}${head}"
