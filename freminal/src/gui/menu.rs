@@ -28,7 +28,10 @@ use super::tab_drag::{
     CancelledPress, ChipGrab, DragDrop, DragGeometry, DragPlacement, EntryLefts, Slots,
     TAB_SLIDE_SECONDS, TabDrag, chip_grab, items_lead,
 };
-use super::tab_geometry::{TabGeometry, TabShape};
+use super::tab_geometry::{
+    CLOSE_BUTTON_SIZE, CLOSE_GLYPH_SIZE, CLOSE_GLYPH_STRENGTH, CLOSE_HOVER_STRENGTH, CloseButton,
+    TabGeometry, TabShape,
+};
 use super::tab_groups::{TabGroup, TabGroupId};
 use super::tab_strip_entries::{
     ChipAttention, CollapsedSummary, GroupInk, StripEntries, StripEntry,
@@ -204,6 +207,11 @@ struct TabFacts<'a> {
     menu: TabMenuFacts<'a>,
 }
 
+/// Marks a pill's close button as drawn in an earlier frame with no pointer
+/// button down.
+#[derive(Clone, Copy)]
+struct CloseDrawn;
+
 /// What the user did to a group's chip this frame.
 struct ChipOutcome {
     /// The action the chip asks for, if any.
@@ -223,6 +231,37 @@ enum ChipEditor {
     Requested,
     /// It was not.
     Idle,
+}
+
+/// What [`FreminalGui::show_tab_label`] draws a tab's label from.
+struct TabLabelFacts<'a> {
+    /// The tab's index in the window.
+    index: usize,
+    /// Whether the tab is the active one or a background tab.
+    activity: TabActivity,
+    /// What the tab's right-click menu offers about groups.
+    menu: TabMenuFacts<'a>,
+    /// The tab's kept close-button room, when it answers the pointer as part
+    /// of the label.
+    slot: Option<egui::Response>,
+}
+
+impl<'a> TabLabelFacts<'a> {
+    /// The facts for tab `index` of `activity`, with its group `menu` and the
+    /// kept close-button room `slot`, if any.
+    const fn new(
+        index: usize,
+        activity: TabActivity,
+        menu: TabMenuFacts<'a>,
+        slot: Option<egui::Response>,
+    ) -> Self {
+        Self {
+            index,
+            activity,
+            menu,
+            slot,
+        }
+    }
 }
 
 /// What a tab's right-click menu offers about groups.
@@ -2481,10 +2520,19 @@ impl super::FreminalGui {
             GalleryTabState::Belled => v.warn_fg_color,
             GalleryTabState::Hovered | GalleryTabState::Idle => v.widgets.inactive.fg_stroke.color,
         };
+        let close = match state {
+            GalleryTabState::Active | GalleryTabState::Hovered => CloseButton::Shown,
+            GalleryTabState::Idle | GalleryTabState::Belled => CloseButton::Reserved,
+        };
         Self::tab_frame(ui, geometry, look, bell)
             .show(ui, |ui| {
                 ui.set_min_height(ui.spacing().interact_size.y);
-                ui.label(egui::RichText::new(label).size(13.0).color(text));
+                ui.horizontal(|ui| {
+                    ui.label(egui::RichText::new(label).size(13.0).color(text));
+                    // The bar's own button: the round target on pills, kept
+                    // empty where the tab is not active or hovered.
+                    let _ = Self::show_close_button(ui, geometry, close, text);
+                });
             })
             .response
     }
@@ -2586,11 +2634,15 @@ impl super::FreminalGui {
     fn show_tab_label(
         ui: &mut egui::Ui,
         tab: &Tab,
-        index: usize,
-        activity: TabActivity,
         label: egui::RichText,
-        menu: TabMenuFacts<'_>,
+        facts: TabLabelFacts<'_>,
     ) -> (TabInteraction, egui::Response) {
+        let TabLabelFacts {
+            index,
+            activity,
+            menu,
+            slot,
+        } = facts;
         let mut interaction = TabInteraction::idle();
 
         // Frameless button: the tab frame owns the visual, so the button must
@@ -2607,6 +2659,12 @@ impl super::FreminalGui {
                 .min_size(room)
                 .sense(egui::Sense::click_and_drag()),
         );
+        // A tab's kept close-button room is part of the tab: a press there is
+        // a press on the label.
+        let response = match slot {
+            Some(slot) => response.union(slot),
+            None => response,
+        };
         if response.double_clicked() {
             interaction.action = TabBarAction::BeginRename(index);
         } else if response.clicked() && activity == TabActivity::Background {
@@ -2769,7 +2827,6 @@ impl super::FreminalGui {
         } = facts;
         let is_active = activity == TabActivity::Active;
         let is_renaming = edit.renaming == Some(tab.id);
-        let is_floating = edit.dragged == Some(index);
         let mut interaction = TabInteraction::idle();
         // Resolve the tab label under the configured title policy, combining
         // the user-assigned custom name with the shell-asserted OSC title.
@@ -2795,6 +2852,14 @@ impl super::FreminalGui {
         let frame = Self::tab_frame(ui, style.geometry, TabLook::resting(activity), frame_bell);
         let content_width = (style.width - frame.total_margin().sum().x).max(0.0);
         let mut prepared = frame.begin(ui);
+
+        // Under pills the close button is drawn only on the active, floating and
+        // hovered tab; hover is read from where the tab is about to be, so it
+        // has no frame of lag.
+        let rest_look = Self::rest_look(activity, edit.dragged, index);
+        let tab_at = (&prepared, content_width);
+        let close = Self::close_button_of(ui, style, (rest_look, edit.hover), tab_at);
+        let text_color = Self::tab_text_color(ui, is_active, bell);
 
         let mut tab_hovered = false;
         {
@@ -2824,39 +2889,33 @@ impl super::FreminalGui {
                     return;
                 }
                 // Show close button when more than one tab is open.
-                if count > 1 && ui.small_button(ChromeIcon::Close.rich_text()).clicked() {
-                    interaction.action = TabBarAction::Close(index);
-                }
+                let slot = Self::show_tab_close(
+                    ui,
+                    (style, text_color),
+                    (close, index, count),
+                    &mut interaction.action,
+                );
                 Self::show_clipped_row(
                     ui,
                     egui::Layout::left_to_right(egui::Align::Center),
                     |ui| {
-                        let warn_color = ui.visuals().warn_fg_color;
-                        // Text color: legible OnAccent over the active tab's
-                        // accent fill; otherwise the normal/bell color.
-                        let label_color = if is_active {
-                            ui.visuals().selection.stroke.color
-                        } else if bell == TabBellDot::Shown {
-                            warn_color
-                        } else {
-                            ui.visuals().widgets.inactive.fg_stroke.color
-                        };
                         // The badge's tooltip is attached below, once it is known
                         // whether the label is being dragged.
                         let badge_response = Self::show_status_icons(
                             ui,
                             tab,
                             (echo, bell, program_status),
-                            label_color,
+                            text_color,
                         );
 
                         // The status indicators are separate icon glyphs, not
                         // embedded in the label string: the label uses the
                         // proportional UI font, which carries no Nerd Font icon
                         // glyphs.
-                        let rich_label = egui::RichText::new(label).size(13.0).color(label_color);
+                        let label_facts = TabLabelFacts::new(index, activity, menu, slot);
+                        let rich_label = egui::RichText::new(label).size(13.0).color(text_color);
                         let (label_interaction, response) =
-                            Self::show_tab_label(ui, tab, index, activity, rich_label, menu);
+                            Self::show_tab_label(ui, tab, rich_label, label_facts);
                         if !matches!(label_interaction.action, TabBarAction::None) {
                             interaction.action = label_interaction.action;
                         }
@@ -2902,16 +2961,176 @@ impl super::FreminalGui {
         // The floating tab keeps the hovered look for the whole drag, whether
         // or not the pointer is over it.
         // A tab the floating tab passes over is not hovered by it (`edit.hover`).
-        let look = match TabLook::resting(activity) {
-            TabLook::Idle if is_floating || (tab_hovered && edit.hover == TabHover::Allowed) => {
-                TabLook::Hovered
-            }
+        let look = match rest_look {
+            TabLook::Idle if tab_hovered && edit.hover == TabHover::Allowed => TabLook::Hovered,
             resting => resting,
         };
         let frame_response =
             Self::paint_tab_frame(ui, style.geometry, prepared, look, frame_bell, group_ink);
 
         (interaction, frame_response.rect)
+    }
+
+    /// The look tab `index` rests in: its activity's, except that the floating
+    /// tab (`dragged`) keeps the hovered look for the whole drag.
+    fn rest_look(activity: TabActivity, dragged: Option<usize>, index: usize) -> TabLook {
+        match TabLook::resting(activity) {
+            TabLook::Idle if dragged == Some(index) => TabLook::Hovered,
+            resting => resting,
+        }
+    }
+
+    /// Where the frame of the tab begun in `prepared` will be once its content
+    /// of `content_width` is laid out, known before the content is.
+    fn coming_frame(
+        ui: &egui::Ui,
+        prepared: &egui::containers::frame::Prepared,
+        content_width: f32,
+    ) -> egui::Rect {
+        prepared.frame.widget_rect(egui::Rect::from_min_size(
+            prepared.content_ui.min_rect().min,
+            egui::vec2(content_width, ui.spacing().interact_size.y),
+        ))
+    }
+
+    /// The text colour of a tab: legible `OnAccent` over the active tab's accent
+    /// fill; otherwise the normal or bell colour.
+    fn tab_text_color(ui: &egui::Ui, is_active: bool, bell: TabBellDot) -> egui::Color32 {
+        if is_active {
+            ui.visuals().selection.stroke.color
+        } else if bell == TabBellDot::Shown {
+            ui.visuals().warn_fg_color
+        } else {
+            ui.visuals().widgets.inactive.fg_stroke.color
+        }
+    }
+
+    /// Whether a tab's close button is drawn. Square tabs always draw it.
+    /// Pills draw it on every tab that is not idle (the active tab and the floating one) and
+    /// on a tab the pointer is over when `hover` allows it; `outer` is where
+    /// the tab's frame will be.
+    fn close_button_of(
+        ui: &egui::Ui,
+        style: &TabLabelStyle<'_>,
+        resting: (TabLook, TabHover),
+        tab_at: (&egui::containers::frame::Prepared, f32),
+    ) -> CloseButton {
+        let (resting, hover) = resting;
+        let outer = Self::coming_frame(ui, tab_at.0, tab_at.1);
+        match style.geometry.shape() {
+            TabShape::Square => CloseButton::Shown,
+            TabShape::Pill => {
+                if resting != TabLook::Idle
+                    || (hover == TabHover::Allowed && ui.rect_contains_pointer(outer))
+                {
+                    CloseButton::Shown
+                } else {
+                    CloseButton::Reserved
+                }
+            }
+        }
+    }
+
+    /// Draw tab `index`'s close button (of `count` tabs), or keep its room. Sets `action` to
+    /// the close if the button was clicked; otherwise returns the response of
+    /// the room that belongs to the tab, if any.
+    fn show_tab_close(
+        ui: &mut egui::Ui,
+        (style, text): (&TabLabelStyle<'_>, egui::Color32),
+        (close, index, count): (CloseButton, usize, usize),
+        action: &mut TabBarAction,
+    ) -> Option<egui::Response> {
+        let geometry = style.geometry;
+        // The last tab has no button: closing it would close the window.
+        if count <= 1 {
+            return None;
+        }
+        let (button, acts_as) = Self::show_close_button(ui, geometry, close, text);
+        match acts_as {
+            CloseButton::Reserved => Some(button),
+            CloseButton::Shown => {
+                if button.clicked() {
+                    *action = TabBarAction::Close(index);
+                }
+                None
+            }
+        }
+    }
+
+    /// Draw a tab's close button, or keep its room, and return its response
+    /// and whether it acts as a close button.
+    ///
+    /// Square tabs have egui's small button; pills have a round target with a
+    /// small glyph in a muted shade of the tab's text colour and a round fill
+    /// while the pointer is on it. A pill's button closes only once it has
+    /// been drawn for a frame: a press that began on the kept room, before the
+    /// button appeared, belongs to the tab (the caller joins the response to
+    /// the label's), however the button looks when the press is released.
+    fn show_close_button(
+        ui: &mut egui::Ui,
+        geometry: TabGeometry,
+        close: CloseButton,
+        text: egui::Color32,
+    ) -> (egui::Response, CloseButton) {
+        match (geometry.shape(), close) {
+            (TabShape::Square, _) => (
+                ui.small_button(ChromeIcon::Close.rich_text()),
+                CloseButton::Shown,
+            ),
+            // The kept room answers the pointer like the rest of the tab (the
+            // caller joins it to the label's response), and shows no hand.
+            (TabShape::Pill, CloseButton::Reserved) => {
+                let (_, response) = ui.allocate_exact_size(
+                    egui::Vec2::splat(CLOSE_BUTTON_SIZE),
+                    egui::Sense::click_and_drag(),
+                );
+                ui.data_mut(|data| data.remove::<CloseDrawn>(response.id));
+                (response, CloseButton::Reserved)
+            }
+            (TabShape::Pill, CloseButton::Shown) => {
+                let (rect, response) = ui.allocate_exact_size(
+                    egui::Vec2::splat(CLOSE_BUTTON_SIZE),
+                    egui::Sense::click_and_drag(),
+                );
+                let was_drawn = ui
+                    .data_mut(|data| data.get_temp::<CloseDrawn>(response.id))
+                    .is_some();
+                // Only frames with no button down count: a press that began in
+                // the frame the button first appeared is the tab's.
+                if !ui.input(|i| i.pointer.any_down()) {
+                    ui.data_mut(|data| data.insert_temp(response.id, CloseDrawn));
+                }
+                let hovered = response.hovered();
+                if hovered {
+                    ui.painter().circle_filled(
+                        rect.center(),
+                        CLOSE_BUTTON_SIZE / 2.0,
+                        text.gamma_multiply(CLOSE_HOVER_STRENGTH),
+                    );
+                }
+                let glyph = if hovered {
+                    text
+                } else {
+                    text.gamma_multiply(CLOSE_GLYPH_STRENGTH)
+                };
+                ui.painter().text(
+                    rect.center(),
+                    egui::Align2::CENTER_CENTER,
+                    ChromeIcon::Close.glyph(),
+                    egui::FontId::monospace(CLOSE_GLYPH_SIZE),
+                    glyph,
+                );
+                if hovered && let Some(cursor) = ui.visuals().interact_cursor {
+                    ui.ctx().set_cursor_icon(cursor);
+                }
+                let acts_as = if was_drawn {
+                    CloseButton::Shown
+                } else {
+                    CloseButton::Reserved
+                };
+                (response, acts_as)
+            }
+        }
     }
 
     /// Paint the frame of a tab whose content is laid out in `prepared`, in the
@@ -3316,6 +3535,8 @@ mod tests {
         painted: Vec<(egui::Rect, egui::Color32, f32)>,
         /// Every rectangle painted with its corner radius.
         corners: Vec<(egui::Rect, egui::CornerRadius)>,
+        /// Every circle painted: its centre and fill.
+        circles: Vec<(egui::Pos2, egui::Color32)>,
         /// How many filled rectangles were painted in the selection colour.
         selected_fills: usize,
     }
@@ -3368,6 +3589,19 @@ mod tests {
             egui::epaint::Shape::Vec(shapes) => {
                 for inner in shapes {
                     collect_rects(inner, out);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Collect the centre and fill of every circle in `shape`.
+    fn collect_circles(shape: &egui::epaint::Shape, out: &mut Vec<(egui::Pos2, egui::Color32)>) {
+        match shape {
+            egui::epaint::Shape::Circle(circle) => out.push((circle.center, circle.fill)),
+            egui::epaint::Shape::Vec(shapes) => {
+                for inner in shapes {
+                    collect_circles(inner, out);
                 }
             }
             _ => {}
@@ -3534,6 +3768,7 @@ mod tests {
                     rects: Vec::new(),
                     painted: Vec::new(),
                     corners: Vec::new(),
+                    circles: Vec::new(),
                     selected_fills: 0,
                 });
             };
@@ -3560,6 +3795,7 @@ mod tests {
         let mut rects = Vec::new();
         let mut painted = Vec::new();
         let mut corners = Vec::new();
+        let mut circles = Vec::new();
         let mut selected_fills = 0;
         let mut stroked: Vec<StrokedRect> = Vec::new();
         for clipped in &output.shapes {
@@ -3574,6 +3810,7 @@ mod tests {
             collect_rects(&clipped.shape, &mut rects);
             collect_painted(&clipped.shape, &mut painted);
             collect_corners(&clipped.shape, &mut corners);
+            collect_circles(&clipped.shape, &mut circles);
             selected_fills += count_fills(&clipped.shape, selection);
         }
         let cursor = output.platform_output.cursor_icon;
@@ -3594,6 +3831,7 @@ mod tests {
         frame.rects = rects;
         frame.painted = painted;
         frame.corners = corners;
+        frame.circles = circles;
         frame.selected_fills = selected_fills;
         frame
     }
@@ -5197,14 +5435,13 @@ mod tests {
         frame
             .tab_frames
             .iter()
-            .map(|tab| {
+            .filter_map(|tab| {
                 let close = frame
                     .text_rects
                     .iter()
                     .find(|(text, rect)| *text == glyph && tab.contains_rect(*rect))
-                    .map(|(_, rect)| *rect)
-                    .expect("the tab has a close glyph");
-                close.center().y - tab.center().y
+                    .map(|(_, rect)| *rect)?;
+                Some(close.center().y - tab.center().y)
             })
             .collect()
     }
@@ -5222,16 +5459,25 @@ mod tests {
         // into the ui, in a top panel as the window does, and in a bottom one.
         for profile in [None, Some(StyleProfile::Modern), Some(StyleProfile::Retro)] {
             for side in [BarSide::Top, BarSide::TopPanel, BarSide::Bottom] {
-                let (gui, mut win) = numbered_window(3);
+                let (mut gui, mut win) = numbered_window(3);
                 let ctx = egui::Context::default();
                 if let Some(profile) = profile {
+                    gui.gui_theme = profile.defaults();
                     ctx.global_style_mut(|style| apply_chrome_spacing(style, &profile.defaults()));
                 }
+                // Pills draw the button on the active tab only; square tabs
+                // on every tab.
+                let shown = if profile == Some(StyleProfile::Retro) {
+                    3
+                } else {
+                    1
+                };
                 for step in 0..3 {
                     let screen = egui::vec2(1400.0, SCREEN_HEIGHT);
                     let frame = bar_frame_at(side, &ctx, &gui, &mut win, screen, Vec::new());
                     assert_close_buttons_centred(
                         &frame,
+                        shown,
                         &format!("{profile:?} {side:?} frame {step}"),
                     );
                 }
@@ -5241,9 +5487,9 @@ mod tests {
 
     /// Every tab of `frame` has its close glyph in the same place, near the
     /// middle of the tab.
-    fn assert_close_buttons_centred(frame: &BarFrame, what: &str) {
+    fn assert_close_buttons_centred(frame: &BarFrame, shown: usize, what: &str) {
         let offsets = close_glyph_offsets(frame);
-        assert_eq!(offsets.len(), 3, "{what}");
+        assert_eq!(offsets.len(), shown, "{what}");
         let last = offsets[offsets.len() - 1];
         for (index, offset) in offsets.iter().enumerate() {
             assert!(
@@ -5264,8 +5510,195 @@ mod tests {
         let (press, _) = pick_up(&natural, &ctx, &gui, &mut win, 1400.0, 1);
         for (step, shift) in [30.0_f32, 40.0, 50.0].into_iter().enumerate() {
             let frame = drag_to(&ctx, &gui, &mut win, 1400.0, press + egui::vec2(shift, 0.0));
-            assert_close_buttons_centred(&frame, &format!("drag frame {step}"));
+            // The active tab and the floating tab show a button.
+            assert_close_buttons_centred(&frame, 2, &format!("drag frame {step}"));
         }
+    }
+
+    /// Where a tab's close button is: the centre of its reserved room at the
+    /// tab's right edge, inside the frame margin.
+    fn close_button_centre(tab: egui::Rect) -> egui::Pos2 {
+        egui::pos2(
+            tab.right() - 9.0 - crate::gui::tab_geometry::CLOSE_BUTTON_SIZE / 2.0,
+            tab.center().y,
+        )
+    }
+
+    /// How many tab frames of `frame` contain a close glyph.
+    fn close_glyph_count(frame: &BarFrame) -> usize {
+        close_glyph_offsets(frame).len()
+    }
+
+    /// A settled frame of `count` tabs under `profile` with the pointer at
+    /// `pos`.
+    fn frame_with_pointer(
+        ctx: &egui::Context,
+        gui: &FreminalGui,
+        win: &mut PerWindowState,
+        pos: egui::Pos2,
+    ) -> BarFrame {
+        bar_frame(ctx, gui, win, 1400.0, vec![egui::Event::PointerMoved(pos)]);
+        bar_frame(ctx, gui, win, 1400.0, Vec::new())
+    }
+
+    #[test]
+    fn a_modern_close_button_is_on_the_active_and_hovered_tabs_only() {
+        let (gui, mut win, ctx) = profile_bar(3, StyleProfile::Modern);
+        bar_frame(&ctx, &gui, &mut win, 1400.0, Vec::new());
+        let idle = bar_frame(&ctx, &gui, &mut win, 1400.0, Vec::new());
+        assert_eq!(close_glyph_count(&idle), 1, "only the active tab");
+        let active = idle.tab_frames[0];
+        assert!(
+            idle.text_rects
+                .iter()
+                .any(|(text, rect)| *text == ChromeIcon::Close.glyph()
+                    && active.contains_rect(*rect))
+        );
+
+        // The pointer on the body of a tab, then on the place of its button.
+        let tab = idle.tab_frames[1];
+        let body = frame_with_pointer(&ctx, &gui, &mut win, tab.center() - egui::vec2(20.0, 0.0));
+        assert_eq!(close_glyph_count(&body), 2, "the hovered tab shows one");
+        assert!(body.circles.is_empty(), "no round fill off the button");
+        let on_button = frame_with_pointer(&ctx, &gui, &mut win, close_button_centre(tab));
+        assert_eq!(
+            close_glyph_count(&on_button),
+            2,
+            "and keeps it under the pointer"
+        );
+        assert_eq!(
+            on_button.circles.len(),
+            1,
+            "the round fill is under the pointer"
+        );
+        assert!(on_button.circles[0].0.distance(close_button_centre(tab)) < EPS);
+    }
+
+    #[test]
+    fn the_label_and_the_tab_do_not_move_when_a_modern_close_button_appears() {
+        let (gui, mut win, ctx) = profile_bar(3, StyleProfile::Modern);
+        bar_frame(&ctx, &gui, &mut win, 1400.0, Vec::new());
+        let idle = bar_frame(&ctx, &gui, &mut win, 1400.0, Vec::new());
+        let title = numbered_titles(3)[1].clone();
+        let label = text_rect(&idle, &title).expect("the label");
+        let hovered = frame_with_pointer(
+            &ctx,
+            &gui,
+            &mut win,
+            idle.tab_frames[1].center() - egui::vec2(20.0, 0.0),
+        );
+        assert_eq!(close_glyph_count(&hovered), 2, "setup: the button appeared");
+        assert_eq!(text_rect(&hovered, &title), Some(label));
+        assert_eq!(hovered.tab_frames, idle.tab_frames);
+    }
+
+    #[test]
+    fn a_label_is_cut_at_the_same_place_with_and_without_a_close_button() {
+        let (mut gui, mut win) = bar_window(&[LONG_TITLE, LONG_TITLE]);
+        gui.gui_theme = StyleProfile::Modern.defaults();
+        let ctx = egui::Context::default();
+        bar_frame(&ctx, &gui, &mut win, 1400.0, Vec::new());
+        let idle = bar_frame(&ctx, &gui, &mut win, 1400.0, Vec::new());
+        let hovered = frame_with_pointer(&ctx, &gui, &mut win, idle.tab_frames[1].center());
+        assert_eq!(idle.texts, hovered.texts, "the same cut label");
+    }
+
+    #[test]
+    fn a_click_on_the_button_of_a_hovered_idle_tab_closes_it() {
+        let (gui, mut win, ctx) = profile_bar(3, StyleProfile::Modern);
+        bar_frame(&ctx, &gui, &mut win, 1400.0, Vec::new());
+        let idle = bar_frame(&ctx, &gui, &mut win, 1400.0, Vec::new());
+        let at = close_button_centre(idle.tab_frames[2]);
+        let action = click_at(&ctx, &gui, &mut win, 1400.0, at);
+        assert!(matches!(action, TabBarAction::Close(2)));
+    }
+
+    /// A settled `Modern` bar of three tabs, and where the close button of its
+    /// idle last tab would be.
+    fn bar_and_idle_slot() -> (FreminalGui, PerWindowState, egui::Context, egui::Pos2) {
+        let (gui, mut win, ctx) = profile_bar(3, StyleProfile::Modern);
+        bar_frame(&ctx, &gui, &mut win, 1400.0, Vec::new());
+        let idle = bar_frame(&ctx, &gui, &mut win, 1400.0, Vec::new());
+        let at = close_button_centre(idle.tab_frames[2]);
+        (gui, win, ctx, at)
+    }
+
+    #[test]
+    fn a_press_in_the_frame_the_pointer_arrives_on_an_idle_tabs_button_slot_selects_it() {
+        let (gui, mut win, ctx, at) = bar_and_idle_slot();
+        // Move and press in one frame, as a tap does: the button is not drawn
+        // until the tab has been hovered for a frame, so the press lands on
+        // the kept room, which acts as part of the tab.
+        bar_frame(
+            &ctx,
+            &gui,
+            &mut win,
+            1400.0,
+            vec![egui::Event::PointerMoved(at), pointer_button(at, true)],
+        );
+        let released = bar_frame(
+            &ctx,
+            &gui,
+            &mut win,
+            1400.0,
+            vec![pointer_button(at, false)],
+        );
+        assert!(
+            matches!(released.action, TabBarAction::SwitchTo(2)),
+            "the tab is selected, not closed: close={}",
+            matches!(released.action, TabBarAction::Close(_))
+        );
+    }
+
+    #[test]
+    fn a_secondary_press_in_the_arrival_frame_on_an_idle_tabs_slot_opens_its_menu() {
+        let (gui, mut win, ctx, at) = bar_and_idle_slot();
+        bar_frame(
+            &ctx,
+            &gui,
+            &mut win,
+            1400.0,
+            vec![
+                egui::Event::PointerMoved(at),
+                secondary_button(at, true),
+                secondary_button(at, false),
+            ],
+        );
+        let open = bar_frame(&ctx, &gui, &mut win, 1400.0, Vec::new());
+        assert_eq!(open.popup, TabBarPopup::Open, "the context menu is open");
+    }
+
+    #[test]
+    fn a_press_and_drag_from_an_idle_tabs_slot_picks_the_tab_up() {
+        let (gui, mut win, ctx, at) = bar_and_idle_slot();
+        bar_frame(
+            &ctx,
+            &gui,
+            &mut win,
+            1400.0,
+            vec![egui::Event::PointerMoved(at), pointer_button(at, true)],
+        );
+        let mut grabbing = false;
+        for step in 1..=3_u8 {
+            let to = at - egui::vec2(20.0 * f32::from(step), 0.0);
+            let frame = bar_frame(
+                &ctx,
+                &gui,
+                &mut win,
+                1400.0,
+                vec![egui::Event::PointerMoved(to)],
+            );
+            grabbing |= frame.cursor == egui::CursorIcon::Grabbing;
+        }
+        assert!(grabbing, "the drag began");
+    }
+
+    #[test]
+    fn every_retro_tab_shows_its_close_button() {
+        let (gui, mut win, ctx) = profile_bar(3, StyleProfile::Retro);
+        bar_frame(&ctx, &gui, &mut win, 1400.0, Vec::new());
+        let idle = bar_frame(&ctx, &gui, &mut win, 1400.0, Vec::new());
+        assert_eq!(close_glyph_count(&idle), 3);
     }
 
     #[test]

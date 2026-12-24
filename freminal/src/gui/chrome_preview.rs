@@ -15,11 +15,11 @@ use super::FreminalGui;
 /// The states of a tab the style gallery draws.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GalleryTabState {
-    /// The active tab.
+    /// The active tab, with its close button.
     Active,
-    /// A background tab under the pointer.
+    /// A background tab under the pointer, with its close button.
     Hovered,
-    /// A background tab at rest.
+    /// A background tab at rest, its close button's room kept empty.
     Idle,
     /// A background tab at rest with an unacknowledged bell.
     Belled,
@@ -98,6 +98,58 @@ mod tests {
                     .windows(2)
                     .all(|pair| (pair[0] - pair[1]).abs() < 0.01),
                 "{profile:?}: every state and the chip are as tall as a tab: {heights:?}"
+            );
+        }
+    }
+
+    /// The text of every text shape in `shapes`.
+    fn texts(shape: &egui::epaint::Shape, out: &mut Vec<String>) {
+        match shape {
+            egui::epaint::Shape::Text(text) => out.push(text.galley.text().to_owned()),
+            egui::epaint::Shape::Vec(shapes) => {
+                for inner in shapes {
+                    texts(inner, out);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    #[test]
+    fn the_gallery_draws_the_close_button_on_the_active_and_hovered_tabs_only_under_modern() {
+        use crate::gui::icons::ChromeIcon;
+        use freminal_common::gui_theme::StyleProfile;
+        let glyph = ChromeIcon::Close.glyph();
+        for (profile, shown) in [
+            (StyleProfile::Modern, [true, true, false]),
+            (StyleProfile::Retro, [true, true, true]),
+        ] {
+            let mut widths = Vec::new();
+            let mut painted = Vec::new();
+            for state in [
+                GalleryTabState::Active,
+                GalleryTabState::Hovered,
+                GalleryTabState::Idle,
+            ] {
+                let ctx = egui::Context::default();
+                let mut width = 0.0;
+                let output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                    width = gallery_tab(ui, profile, state, "tab").rect.width();
+                });
+                let mut found = Vec::new();
+                for clipped in &output.shapes {
+                    texts(&clipped.shape, &mut found);
+                }
+                output.drop_without_applying_deltas();
+                painted.push(found.contains(&glyph));
+                widths.push(width);
+            }
+            assert_eq!(painted, shown, "{profile:?}");
+            assert!(
+                widths
+                    .windows(2)
+                    .all(|pair| (pair[0] - pair[1]).abs() < 0.01),
+                "{profile:?}: the button's room is kept, so the tabs are as wide: {widths:?}"
             );
         }
     }

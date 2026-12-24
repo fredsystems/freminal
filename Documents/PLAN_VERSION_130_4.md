@@ -3526,7 +3526,7 @@ Each is run as `cd /home/fred/GitHub/freminal-180 && nix develop . --command …
 | 180.11  | Drag: a chip carries its whole group                                            | Done        |
 | 180.12  | Grouped overflow dropdown; `tab_bar` bench gains group IDs                      | Done        |
 | 180.13  | Pill geometry and shorter `Modern` bar; `chrome_gallery` (R180.1)               | Done        |
-| 180.13b | Close button only on the active and hovered tab under `Modern` (R180.17)        | Not started |
+| 180.13b | Close button only on the active and hovered tab under `Modern` (R180.17)        | Done        |
 | 180.14  | Groups in saved layouts; `layout_toml` seeds (R180.14)                          | Done        |
 | 180.15  | `docs/tabs.md`, `LAYOUT_FORMAT.md`, changelog, site data (R180.15)              | Not started |
 | 180.16  | `DESIGN_DECISIONS.md`, final bench gate, final review                           | Not started |
@@ -3970,6 +3970,39 @@ Each is run as `cd /home/fred/GitHub/freminal-180 && nix develop . --command …
   - Gates: the contrast floor (glyph on the active pill and on the hover fill), and callgrind on
     `tab_bar/*` against `0a2edba3`.
   - `chrome_gallery` shows the button on the active and hovered tabs and none on the idle tab.
+  - **Done (2026-12-24).** `CloseButton::{Shown, Reserved}` lives in `tab_geometry.rs`.
+    - **Visibility:** under `Modern`, a tab draws its button when it is active or floating,
+      or when the pointer is over where the tab's frame will be. Hover is read from the
+      coming frame rect, so the button and the hover fill appear in the same frame. An idle
+      tab allocates the same 16 pt slot with no button, so the label and tab rects never move.
+    - **Look:** the same glyph at 10 pt, in the tab's text colour at 0.85 strength. Under the
+      pointer it is drawn at full strength over a round fill of the text colour at 0.12. With
+      the implementer's first strengths (0.75 and 0.2), `ayu-light` (2.73) and
+      `everforest-dark` (2.94) fell under the 3:1 floor. These are our own constants, not
+      theme colours, and with the adjusted ones every bundled theme passes; a test checks it.
+    - `Retro` is unchanged, and every `Retro` tab still shows its button.
+    - **Press on the slot:** a press on an idle tab's reserved slot acts as a press on the tab:
+      it selects, starts a drag, or opens the context menu. That covers a touch tap, where the
+      pointer arrives and presses in one frame.
+    - **A button that appears mid-press:** it counts as a close button only once it has been
+      drawn in an earlier frame with no button down (a `CloseDrawn` marker), so a press that
+      began before it belongs to the tab.
+    - **Hand cursor:** the shown button sets `interact_cursor` itself, because outside egui's
+      `Button` it had lost the hand.
+    - **Middle-click close:** the contract lists it to keep, but the tab bar never had it, so
+      there was nothing to keep or test.
+  - **Review sent back:**
+    - the dead slot on a same-frame press;
+    - tuple parameters became `TabLabelFacts`. The task lead removed the last tuple in its
+      constructor.
+  - **Gate (callgrind against `0a2edba3`):**
+    - `few_tabs/4` −31.70%, `overflow/40` −29.50%, `long_titles/8` −34.85%, `mid_drag/8`
+      −34.36%: idle tabs build no close-button widget.
+    - `groups/12` 639,040 and `overflow_groups/40` 611,947, both lower than their 180.12
+      baselines.
+    - `stage_chrome_steady_frame` +2.14% (1524 Ir): 180.4's accepted `still_shows` cost,
+      unchanged by this subtask.
+    - `build_visuals` and `chrome/*` 0.00%.
 - **180.14 — Layout persistence (R180.14).** Types, validation, save and apply, the
   documented compatibility, tests, and `layout_toml` seeds and dictionary entries.
   - **Done (2026-12-24).**

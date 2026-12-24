@@ -38,6 +38,30 @@ const PILL_BUTTON_PADDING_Y: f32 = 4.0;
 /// The vertical margin of the bar's panel under pills, per side, in points.
 const PILL_PANEL_MARGIN_Y: i8 = 0;
 
+/// The side of a pill's close button, in points: a round hit target.
+pub(super) const CLOSE_BUTTON_SIZE: f32 = 16.0;
+
+/// The font size of a pill's close glyph, in points.
+pub(super) const CLOSE_GLYPH_SIZE: f32 = 10.0;
+
+/// How much of the tab's text colour a pill's close glyph is drawn with while
+/// the pointer is not on the button.
+pub(super) const CLOSE_GLYPH_STRENGTH: f32 = 0.85;
+
+/// How much of the tab's text colour the round fill under a pill's close
+/// button is drawn with while the pointer is on the button.
+pub(super) const CLOSE_HOVER_STRENGTH: f32 = 0.12;
+
+/// Whether a tab's close button is drawn, or its room is only kept.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum CloseButton {
+    /// The button is drawn and can be clicked.
+    Shown,
+    /// Nothing is drawn, but the button's room is kept so the label does not
+    /// move when the button appears.
+    Reserved,
+}
+
 /// How tabs are drawn.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum TabShape {
@@ -133,6 +157,87 @@ impl TabGeometry {
                 ..frame.inner_margin
             }),
             TabShape::Square => frame,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::gui::chrome_style::build_visuals;
+    use freminal_common::gui_theme::GuiTheme;
+    use freminal_common::themes::all_themes;
+
+    /// The contrast a non-text interface component needs against what it sits
+    /// on.
+    const COMPONENT_CONTRAST: f32 = 3.0;
+
+    /// A colour as linear-light-free sRGB channels in `0.0..=1.0`.
+    type Rgb = [f32; 3];
+
+    fn rgb(color: egui::Color32) -> Rgb {
+        [color.r(), color.g(), color.b()].map(|c| f32::from(c) / 255.0)
+    }
+
+    fn linear(c: f32) -> f32 {
+        if c <= 0.039_28 {
+            c / 12.92
+        } else {
+            ((c + 0.055) / 1.055).powf(2.4)
+        }
+    }
+
+    fn luminance(c: Rgb) -> f32 {
+        0.0722f32.mul_add(
+            linear(c[2]),
+            0.2126f32.mul_add(linear(c[0]), 0.7152 * linear(c[1])),
+        )
+    }
+
+    fn contrast(a: Rgb, b: Rgb) -> f32 {
+        let (hi, lo) = (
+            luminance(a).max(luminance(b)),
+            luminance(a).min(luminance(b)),
+        );
+        (hi + 0.05) / (lo + 0.05)
+    }
+
+    /// `top` at `strength` drawn over the opaque `under`.
+    fn over(top: Rgb, strength: f32, under: Rgb) -> Rgb {
+        [0, 1, 2].map(|i| top[i].mul_add(strength, under[i] * (1.0 - strength)))
+    }
+
+    #[test]
+    fn the_close_glyph_is_legible_on_the_active_pill_and_the_hover_fill_in_every_theme() {
+        for theme in all_themes() {
+            let v = build_visuals(&GuiTheme::default(), theme, 1.0);
+            let bar = rgb(v.panel_fill);
+            let cases = [
+                ("active", v.selection.stroke.color, v.selection.bg_fill),
+                (
+                    "hovered",
+                    v.widgets.inactive.fg_stroke.color,
+                    v.widgets.hovered.bg_fill,
+                ),
+            ];
+            for (what, text, fill) in cases {
+                let text = rgb(text);
+                let fill = over(rgb(fill), f32::from(v.selection.bg_fill.a()) / 255.0, bar);
+                let resting = over(text, CLOSE_GLYPH_STRENGTH, fill);
+                let ring = over(text, CLOSE_HOVER_STRENGTH, fill);
+                assert!(
+                    contrast(resting, fill) >= COMPONENT_CONTRAST,
+                    "{} {what}: resting glyph {}",
+                    theme.slug,
+                    contrast(resting, fill)
+                );
+                assert!(
+                    contrast(text, ring) >= COMPONENT_CONTRAST,
+                    "{} {what}: glyph on the round fill {}",
+                    theme.slug,
+                    contrast(text, ring)
+                );
+            }
         }
     }
 }
