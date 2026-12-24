@@ -1093,7 +1093,18 @@ maintainer on 2026-12-21:
   kitty, which moves the cursor for every marked prompt, so a REPL that uses
   OSC 133 and maps arrows to history is never sent keys it did not invite. Every
   `cl=` value is treated as `line`, as the proposal allows; `move-keys=` and
-  `special_key=` are ignored. The request is kept per prompt on the PTY thread
+  `special_key=` are ignored. A freminal-private `freminal_move_keys=1`, last on
+  the marker, is honoured only on a freminal-marked `A`/`N` that also carries
+  `cl=`: the click then sends `CSI 64976 u` / `CSI 64977 u` (U+FDD0/U+FDD1, Unicode
+  noncharacters, so no layout or key encoding produces them) as raw 7-bit bytes
+  whatever DECCKM, the kitty flags or S8C1T say, because freminal's scripts bind
+  those exact bytes to move-only cursor actions. A click therefore never runs the
+  user's own Left/Right bindings (an autosuggestion accept). It is ignored with
+  `click_events` and on foreign markers, so third-party prompts that ask with
+  `cl=` keep the spec's arrows. freminal's scripts send `cl=line;freminal_move_keys=1`
+  in bash, zsh and fish 3.0–4.0.x, `click_events=1` in fish 4.1+, and `cl=line` in
+  older fish. Residuals: foreign `cl=` prompts and fish below 3.0 keep arrows, and
+  removing the script's bindings makes a click type stray characters. The request is kept per prompt on the PTY thread
   (`PromptClickTarget`, replaced by each `A`/`N`, set up with the `B` position,
   cleared by `C`, `D` and RIS) for the emitter whose markers act in the pane,
   and published in the snapshot; the GUI decides and sends the bytes.

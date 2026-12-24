@@ -1,7 +1,7 @@
 family = "osc"
 mnemonic = "FTCS_PROMPT"
 name = "Prompt Start"
-syntax = "OSC 133 ; A [ ; aid=id ] [ ; k=kind ] [ ; cl=value ] [ ; click_events=1|2 ] ST"
+syntax = "OSC 133 ; A [ ; aid=id ] [ ; k=kind ] [ ; cl=value ] [ ; click_events=1|2 ] [ ; freminal_move_keys=1 ] ST"
 status = "partial"
 summary = "Marks the start of a shell prompt for command-block tracking."
 concepts = ["osc-parsing", "osc-133-freminal"]
@@ -28,7 +28,8 @@ The proposal's fresh-line behaviour (moving to a new line first when the cursor
 is not in the first column) is not implemented.
 
 Two options ask freminal to act on a click in the prompt. A prompt that carries
-neither gets no click handling.
+neither gets no click handling. A third, `freminal_move_keys=1`, only changes
+which keys `cl=` sends.
 
 - `cl=<value>` asks for cursor keys. Any non-empty value is treated as `line`,
   as the proposal allows: a click on the input line the cursor is on is
@@ -45,10 +46,24 @@ neither gets no click handling.
   on or below the prompt row is reported. Any other `click_events` value is
   ignored.
 
-When both are present, `click_events` wins. Each `A` replaces what the previous
-one asked for, so a prompt that stops asking stops being clickable. A `k=r`
-prompt leaves the request alone. `move-keys=` and `special_key=` are not
-implemented and are ignored.
+- `freminal_move_keys=1` is a freminal-private option. It is honoured only on a
+  marker from freminal's own integration (the `aid=freminal-<pid>` form, or the
+  legacy `freminal=1 ; fid=` form) that also carries `cl=`; put it last, after
+  the other options. Instead of arrow keys, freminal then sends `CSI 64976 u` for
+  a move left and `CSI 64977 u` for a move right. These two byte pairs are a
+  private contract between freminal and its own shell scripts, which bind them to
+  move-only cursor actions; U+FDD0 and U+FDD1 are Unicode noncharacters, so no
+  keyboard layout produces them and no key encoding freminal has emits them. They
+  are sent as plain 7-bit `CSI` whatever DECCKM, the kitty keyboard flags or S8C1T
+  say, because the scripts bind those exact bytes. The point is that a click never
+  runs the user's own Left or Right bindings, such as accepting an autosuggestion.
+  It asks for nothing on its own, is ignored together with `click_events` (which
+  wins) and on a marker from any other tool, and any value but `1` is ignored.
+
+When both `cl=` and `click_events=` are present, `click_events` wins. Each `A`
+replaces what the previous one asked for, so a prompt that stops asking stops
+being clickable. A `k=r` prompt leaves the request alone. `move-keys=` and
+`special_key=` are not implemented and are ignored.
 
 The click is a left press and release on one cell, with no modifier, that did
 not dismiss a selection and is not part of a double or triple click. It acts
@@ -70,8 +85,10 @@ limitation. With `click_events=2`, a click above the newest prompt marker (the
 primary prompt's rows while a secondary `k=s` prompt is showing) is not
 reported, while kitty reports it relative to the primary prompt.
 
-Freminal's own scripts send `cl=line` after `aid` in bash and zsh, and in fish
-`click_events=1` from fish 4.1 and `cl=line` before it.
+Freminal's own scripts send `cl=line;freminal_move_keys=1` after `aid` in bash
+and zsh. In fish they send `click_events=1` from fish 4.1, `cl=line;freminal_move_keys=1`
+for fish 3.0 to 4.0.x, and plain `cl=line` for older fish, which then gets arrow
+keys.
 '''
 internal_notes = '''
 Parser: `freminal-common/src/buffer_states/ftcs.rs` and

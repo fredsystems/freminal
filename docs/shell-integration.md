@@ -118,7 +118,13 @@ To turn it off, set `click_to_move_cursor` to `false` under `[shell_integration]
 click_to_move_cursor = false
 ```
 
-Freminal moves the cursor by sending the shell the same Left and Right arrow keys you would press, so the shell's own line editor does the moving. This differs from kitty in a few ways:
+With freminal's integration, a click moves the cursor without triggering what your own arrow keys are bound to. In zsh or fish, for example, a click does not accept an autosuggestion the way pressing Right at the end of the line would. Freminal sends the shell a private pair of keys that the integration binds to plain "move one character" actions, and the shell's own line editor does the moving. A few limits apply:
+
+- A shell that asks for clicks without freminal's integration gets ordinary Left and Right arrow keys, so there an arrow-key binding such as accepting a suggestion can run.
+- If you remove freminal's key bindings after the integration has loaded (zsh puts them back at every prompt), a click types stray characters into your command line.
+- fish older than 3.0 gets ordinary arrow keys.
+
+This differs from kitty in a few ways:
 
 - kitty moves the cursor for every prompt that is marked; freminal only does for prompts that ask for it.
 - kitty ignores the terminal bell for a second after a click. Freminal does not. It stops at the end of your input instead.

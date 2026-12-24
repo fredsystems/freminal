@@ -8695,6 +8695,11 @@ shellcheck clean.
 
 ##### 211.12 — Private move keys: documentation
 
+**Done (2026-12-23).** Option, byte pair, 7-bit exception and residuals documented; script
+options amended everywhere they are listed; the coverage and gaps documents regenerated. Callgrind
+re-run after 211.10's parser change (at `0d015503`, against `5395acb2`): `osc_prompts` +0.46%,
+`osc_prompts_cl` +0.56%, every other mode unchanged from the 211.7 table.
+
 Scope: `docs/vt/sequences/osc/osc-133-a.toml`, `osc-133-n.toml`, `Documents/KITTY_PROTOCOL_REFERENCE.md`,
 `docs/shell-integration.md`, `shell-integration/README.md`, `Documents/DESIGN_DECISIONS.md`, the
 changelog fragment.

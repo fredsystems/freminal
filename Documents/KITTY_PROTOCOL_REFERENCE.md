@@ -1568,6 +1568,14 @@ A shell asks for a click on the OSC 133 `A` or `N` marker that starts its prompt
 - `click_events=1|2` (kitty): freminal sends one SGR press, `CSI < 0 ; col ; row M`
   (1-based), through `Introducer::Csi`. `1` gives the screen row, `2` the row relative to the
   top line of the prompt. Sent whatever the pane's mouse encoding. Any other value is ignored.
+- `freminal_move_keys=1` (freminal-private, not kitty's): with `cl=`, on a marker from freminal's
+  own integration only, freminal sends `CSI 64976 u` (left) and `CSI 64977 u` (right) instead of
+  arrows. The pair is a private contract with freminal's own scripts, which bind it to move-only
+  cursor actions so a click never runs the user's own Left/Right bindings (an autosuggestion
+  accept, for example). U+FDD0 and U+FDD1 are Unicode noncharacters, so no layout or freminal key
+  encoding produces them. Sent as raw 7-bit `CSI` whatever DECCKM, the kitty flags or S8C1T say,
+  because the scripts bind those exact bytes. Ignored with `click_events` and on a foreign marker;
+  asks for nothing on its own.
 - Both present: `click_events` wins. Neither: the prompt is not clickable. Each `A` or `N`
   replaces the previous request (`k=r` leaves it alone), and `C`, `D` and RIS clear it.
 
@@ -1577,8 +1585,8 @@ live bottom, a running active pane with the cursor shown and mouse reporting off
 within 1.5 double-click intervals of the window gaining focus (kitty's tie-breaker). Keys act
 only on the cursor's logical line and count glyphs, a wide character or cluster once, held
 between the `B` position and the end of the input. They are unmodified Left or Right presses
-in the pane's own encoding (DECCKM, kitty keyboard flags, S8C1T), sent as one input event to
-that pane only. `[shell_integration] click_to_move_cursor` (default on) disables the whole
+in the pane's own encoding (DECCKM, kitty keyboard flags, S8C1T), except under
+`freminal_move_keys=1` (above), sent as one input event to that pane only. `[shell_integration] click_to_move_cursor` (default on) disables the whole
 feature.
 
 ### Documented differences from kitty (shell integration)
@@ -1590,7 +1598,12 @@ feature.
 - **`cl=` is always `line`.** `m`, `v`, `w` and up/down keys are not implemented; a click on
   another logical line sends nothing.
 - **`move-keys=` is ignored.** Its value cannot hold the control bytes the keys need.
-- **`special_key=1` is ignored.** It needs kitty's own key binding in the shell.
+- **`special_key=1` is ignored.** It needs kitty's own key binding in the shell. freminal's
+  answer to the same problem (a click that must not run the user's key bindings) is its own
+  `freminal_move_keys=1`, which is not kitty's option and is honoured only for freminal's scripts.
+- **Third-party prompts keep arrow keys.** A prompt from another tool that asks with `cl=` gets
+  ordinary arrows, as the proposal says, so an arrow-key binding such as accepting an
+  autosuggestion can run on a click there.
 - **No bell suppression.** kitty ignores bells for a second after sending keys. freminal
   clamps to the input instead, but the clamp cannot see a right prompt (zsh `RPROMPT`), so a
   click between the input and a right prompt can send extra Right keys and the shell may beep.
