@@ -49,6 +49,8 @@ mod app_impl;
 #[doc(hidden)]
 pub use app_impl::window_bench;
 mod chrome_damage;
+#[doc(hidden)]
+pub mod chrome_preview;
 pub mod chrome_style;
 mod clipboard_reads;
 mod close_guard;
@@ -94,6 +96,7 @@ mod spawn_error;
 #[doc(hidden)]
 pub mod tab_bar_bench;
 mod tab_drag;
+mod tab_geometry;
 mod tab_spawning;
 mod tab_strip_entries;
 mod tab_strip_layout;

@@ -17,6 +17,7 @@ use super::chrome_damage::{
     PasswordIndicator, RecordingDot, TabActivity, TabBarDragState, TabBarPopup, TabBarSample,
     TabBarTooltip, TabBellDot,
 };
+use super::chrome_preview::GalleryTabState;
 use super::colors::rgb_to_color32;
 use super::group_editor::GroupEditor;
 use super::hover_cursor::HoverAffordance;
@@ -27,6 +28,7 @@ use super::tab_drag::{
     CancelledPress, ChipGrab, DragDrop, DragGeometry, DragPlacement, EntryLefts, Slots,
     TAB_SLIDE_SECONDS, TabDrag, chip_grab, items_lead,
 };
+use super::tab_geometry::{TabGeometry, TabShape};
 use super::tab_groups::{GroupCollapse, TabGroup, TabGroupId};
 use super::tab_strip_entries::{
     ChipAttention, CollapsedSummary, GroupInk, StripEntries, StripEntry,
@@ -71,6 +73,8 @@ struct TabStripPlan {
     /// icons, the label and the close button together. The gap between tabs
     /// is not part of it.
     tab_width: f32,
+    /// The geometry the strip is laid out and drawn in.
+    geometry: TabGeometry,
 }
 
 /// Whether a tab was picked up this frame.
@@ -299,6 +303,8 @@ struct ChipFacts<'a> {
     ink: GroupInk,
     /// The count and attention mark of a collapsed group.
     summary: Option<CollapsedSummary>,
+    /// The geometry the chip's frame has, a tab's.
+    geometry: TabGeometry,
 }
 
 /// How wide a chip is drawn.
@@ -344,6 +350,8 @@ struct TabLabelStyle<'a> {
     separator: &'a str,
     /// The outer width of the tab, in points.
     width: f32,
+    /// The geometry the tab's frame has.
+    geometry: TabGeometry,
 }
 
 /// Thickness of the line in a group's colour along the bottom edge of each of
@@ -1028,6 +1036,7 @@ impl super::FreminalGui {
         // What the strip draws, which entries of it are shown, and how wide
         // the tabs are. When entries overflow, the room of the overflow button
         // is taken out of the strip.
+        self.tab_geometry().apply_spacing(ui);
         let (entries, plan) = self.plan_strip(ui, win, status_look);
         let visible = plan.layout.visible();
         Self::cancel_stale_drag(ui, win, &entries, &visible, plan.tab_width);
@@ -1201,13 +1210,24 @@ impl super::FreminalGui {
         // goes back where it was.
         win.tab_strip_buffers = spare;
         let win = &*win;
-        entries.measure_chips(Self::tab_strip_gap(ui), |chip| {
-            Self::measure_group_chip(ui, &win.tabs, chip)
+        let geometry = self.tab_geometry();
+        entries.measure_chips(geometry.gap(ui), |chip| {
+            Self::measure_group_chip(ui, geometry, &win.tabs, chip)
         });
         let active_item = entries.item_of_tab(win.tabs.active_index()).unwrap_or(0);
-        let plan =
-            Self::tab_strip_plan_with_overflow(ui, &entries, active_item, win.tab_strip_start);
+        let plan = Self::tab_strip_plan_with_overflow(
+            ui,
+            geometry,
+            &entries,
+            active_item,
+            win.tab_strip_start,
+        );
         (entries, plan)
+    }
+
+    /// The geometry the tab bar is drawn in under the current style profile.
+    pub(super) const fn tab_geometry(&self) -> TabGeometry {
+        TabGeometry::of(self.gui_theme.profile)
     }
 
     /// The text and sizing every tab of the frame is drawn with.
@@ -1216,6 +1236,7 @@ impl super::FreminalGui {
             policy: self.config.tab_title.policy,
             separator: &self.config.tab_title.separator,
             width: plan.tab_width,
+            geometry: plan.geometry,
         }
     }
 
@@ -1252,7 +1273,7 @@ impl super::FreminalGui {
 
         for (run_pos, item) in visible.clone().enumerate() {
             if run_pos > 0 {
-                Self::tab_separator(ui);
+                Self::tab_separator(ui, plan.geometry);
             }
             match entries.entry(item) {
                 Some(StripEntry::Tab { index, ink }) => {
@@ -1280,7 +1301,7 @@ impl super::FreminalGui {
                     outcome.absorb(index, rect, interaction);
                 }
                 Some(chip @ StripEntry::Chip { group, width, .. }) => {
-                    if let Some(facts) = Self::chip_facts(&win.tabs, chip) {
+                    if let Some(facts) = Self::chip_facts(&win.tabs, chip, plan.geometry) {
                         let grab = chip_grab(entries, visible, chip, &win.tabs);
                         let shown = Self::show_group_chip(ui, row_id, group, &facts, width, grab);
                         if !matches!(shown.action, TabBarAction::None) {
@@ -1324,11 +1345,7 @@ impl super::FreminalGui {
         drag: &mut TabDrag,
         status_look: &ProgramStatusLook,
     ) -> StripOutcome {
-        let DragFrame {
-            row_id,
-            plan,
-            entries,
-        } = frame;
+        let (row_id, plan, entries) = (frame.row_id, frame.plan, frame.entries);
         let count = win.tabs.tab_count();
         let active = win.tabs.active_index();
         let renaming = win.renaming_tab;
@@ -1350,7 +1367,7 @@ impl super::FreminalGui {
         let lefts = drag.lefts(slots, gap);
         let size = egui::vec2(slots.width, drag.height);
 
-        Self::draw_strip_dividers(ui, strip, slots, &lefts, run_len);
+        Self::draw_strip_dividers(ui, plan.geometry, strip, slots, &lefts, run_len);
 
         // Where each entry goes, the dragged tab last so that it is drawn
         // above the others.
@@ -1421,7 +1438,8 @@ impl super::FreminalGui {
                         egui::pos2(left, strip.top()),
                         egui::vec2(width, drag.height),
                     );
-                    if let Some(rect) = Self::paint_dragged_chip(ui, win, row_id, entry, place)
+                    if let Some(rect) =
+                        Self::paint_dragged_chip(ui, win, row_id, plan.geometry, entry, place)
                         && win.group_editor.as_ref().is_some_and(|e| e.group == group)
                     {
                         outcome.editor_anchor = Some(rect);
@@ -1438,13 +1456,14 @@ impl super::FreminalGui {
         ui: &mut egui::Ui,
         win: &PerWindowState,
         row_id: egui::Id,
+        geometry: TabGeometry,
         entry: StripEntry,
         place: egui::Rect,
     ) -> Option<egui::Rect> {
         let StripEntry::Chip { group, .. } = entry else {
             return None;
         };
-        let facts = Self::chip_facts(&win.tabs, entry)?;
+        let facts = Self::chip_facts(&win.tabs, entry, geometry)?;
         Some(Self::paint_chip_at(ui, row_id, group, &facts, place))
     }
 
@@ -1500,11 +1519,16 @@ impl super::FreminalGui {
     /// entries. `lefts` says where the entries are, and `slots` has the gap.
     fn draw_strip_dividers(
         ui: &egui::Ui,
+        geometry: TabGeometry,
         strip: egui::Rect,
         slots: Slots,
         lefts: &EntryLefts,
         run_len: usize,
     ) {
+        // Pills have no dividers.
+        if geometry.shape() == TabShape::Pill {
+            return;
+        }
         let stroke = ui.visuals().widgets.noninteractive.bg_stroke;
         let half_height = ui.spacing().interact_size.y / 2.0;
         let half_gap = (slots.pitch - slots.width) / 2.0;
@@ -1554,7 +1578,7 @@ impl super::FreminalGui {
                 tabs.group_tab_indices(group)?.start,
             ),
         };
-        let spacing = Self::tab_strip_gap(ui);
+        let spacing = plan.geometry.gap(ui);
         let pitch = plan.tab_width + spacing;
         let strip_left = match &geometry {
             DragGeometry::Tabs => {
@@ -1754,20 +1778,13 @@ impl super::FreminalGui {
         }
     }
 
-    /// The gap between one shown tab and the next, and between the last tab
-    /// and the "+" button: the item spacing after the tab, the separator, and
-    /// the item spacing after the separator.
-    ///
-    /// [`Self::tab_separator`] draws the separator one item-spacing wide, so
-    /// the gap is known exactly from the live spacing.
-    fn tab_strip_gap(ui: &egui::Ui) -> f32 {
-        3.0 * ui.spacing().item_spacing.x
-    }
-
     /// Draw the divider between tabs, one item-spacing wide so that
-    /// [`Self::tab_strip_gap`] is exact. (egui's own separator width is a
-    /// fixed constant that does not follow the spacing.)
-    fn tab_separator(ui: &mut egui::Ui) {
+    /// [`TabGeometry::gap`] is exact. (egui's own separator width is a fixed
+    /// constant that does not follow the spacing.) Pills have no divider.
+    fn tab_separator(ui: &mut egui::Ui, geometry: TabGeometry) {
+        if geometry.shape() == TabShape::Pill {
+            return;
+        }
         let width = ui.spacing().item_spacing.x;
         ui.add(egui::Separator::default().spacing(width));
     }
@@ -1810,16 +1827,17 @@ impl super::FreminalGui {
     /// never fit in less room, so a plan that overflowed still overflows.
     fn tab_strip_plan_with_overflow(
         ui: &mut egui::Ui,
+        geometry: TabGeometry,
         entries: &StripEntries,
         active_item: usize,
         start_hint: usize,
     ) -> TabStripPlan {
-        let plan = Self::tab_strip_plan(ui, entries, active_item, start_hint, 0.0);
+        let plan = Self::tab_strip_plan(ui, geometry, entries, active_item, start_hint, 0.0);
         if !plan.layout.has_overflow() {
             return plan;
         }
-        let reserve = Self::overflow_button_width(ui) + Self::tab_strip_gap(ui);
-        Self::tab_strip_plan(ui, entries, active_item, start_hint, reserve)
+        let reserve = Self::overflow_button_width(ui) + geometry.gap(ui);
+        Self::tab_strip_plan(ui, geometry, entries, active_item, start_hint, reserve)
     }
 
     /// Draw what follows the last shown tab: a divider, the overflow button
@@ -1843,10 +1861,11 @@ impl super::FreminalGui {
             drag: TabBarDragState::Idle,
         };
 
-        Self::tab_separator(ui);
+        let geometry = self.tab_geometry();
+        Self::tab_separator(ui, geometry);
         if layout.has_overflow() {
             output = self.show_overflow_menu(ui, tabs, status_look, palette);
-            Self::tab_separator(ui);
+            Self::tab_separator(ui, geometry);
         }
 
         // "+" button to create a new tab.
@@ -2319,12 +2338,13 @@ impl super::FreminalGui {
     /// width carries its gap the same way, so chips fill it exactly too.
     fn tab_strip_plan(
         ui: &mut egui::Ui,
+        geometry: TabGeometry,
         entries: &StripEntries,
         active_item: usize,
         start_hint: usize,
         reserve: f32,
     ) -> TabStripPlan {
-        let gap = Self::tab_strip_gap(ui);
+        let gap = geometry.gap(ui);
         let strip = ui.available_width() - Self::plus_button_width(ui) - reserve;
         let layout = entries.layout(
             strip,
@@ -2334,7 +2354,11 @@ impl super::FreminalGui {
             TAB_MAX_WIDTH + gap,
         );
         let tab_width = layout.tab_width() - gap;
-        TabStripPlan { layout, tab_width }
+        TabStripPlan {
+            layout,
+            tab_width,
+            geometry,
+        }
     }
 
     /// Build the [`egui::Frame`] for a single tab.
@@ -2347,24 +2371,39 @@ impl super::FreminalGui {
     /// the terminal buffer below it). Only the *colors* change between states.
     ///
     /// Colors come from the active theme's [`ChromeRole`] palette so the tab
-    /// bar follows the selected theme + profile — no hard-coded hues:
+    /// bar follows the selected theme + profile — no hard-coded hues. Square
+    /// tabs (`geometry` is [`TabShape::Square`]):
     ///
     /// - **active**: the saturated `Accent` fill with an `Accent`-colored
     ///   border, so the focused tab pops.
     /// - **hovered (inactive)**: the `SurfaceHover` fill with a `Border` stroke.
     /// - **inactive**: the `SurfaceVariant` fill with a `Border` stroke, so
     ///   non-active tabs always carry a visible outline in every theme.
+    ///
+    /// Pills ([`TabShape::Pill`]) have no border in any state; the stroke keeps
+    /// its width but is transparent. The active pill is the `Accent` fill, a
+    /// hovered one the `SurfaceHover` fill, and an inactive one has no fill, so
+    /// its label sits on the bar.
+    ///
+    /// In both shapes:
+    ///
     /// - **dragged**: the floating tab is fully opaque and keeps the look it had
     ///   under the pointer for the whole drag: the hovered look for a
     ///   background tab (the caller passes [`TabLook::Hovered`]), the active
     ///   look for the active tab.
     /// - **bell-active (inactive)**: a warm tint blended toward the palette
-    ///   warning color so an unacked bell reads as attention-worthy. The caller
-    ///   passes `TabBellDot::Hidden` for the dragged tab, so the tint gives way
-    ///   to the hovered look while it is dragged.
-    fn tab_frame(ui: &egui::Ui, look: TabLook, bell: TabBellDot) -> egui::Frame {
+    ///   warning color so an unacked bell reads as attention-worthy. An
+    ///   unfilled pill blends toward the warning color from the bar's own
+    ///   fill, so the tint shows on it. The caller passes `TabBellDot::Hidden`
+    ///   for the dragged tab, so the tint gives way to the hovered look while
+    ///   it is dragged.
+    fn tab_frame(
+        ui: &egui::Ui,
+        geometry: TabGeometry,
+        look: TabLook,
+        bell: TabBellDot,
+    ) -> egui::Frame {
         let v = ui.visuals();
-        let corner = v.menu_corner_radius;
         let stroke_width = Self::tab_stroke_width(ui);
 
         // Fill + border colors per state, read from the themed `Visuals`
@@ -2375,25 +2414,38 @@ impl super::FreminalGui {
         //   SurfaceHover    = widgets.hovered.bg_fill
         //   Border          = widgets.inactive.bg_stroke.color
         // Geometry is identical in all cases — only colors change.
-        let (fill, border) = match look {
-            TabLook::Active => (v.selection.bg_fill, v.selection.stroke.color),
-            TabLook::Hovered => (
+        let (fill, border) = match (geometry.shape(), look) {
+            (TabShape::Square, TabLook::Active) => (v.selection.bg_fill, v.selection.stroke.color),
+            (TabShape::Square, TabLook::Hovered) => (
                 v.widgets.hovered.bg_fill,
                 v.widgets.inactive.bg_stroke.color,
             ),
-            TabLook::Idle => (
+            (TabShape::Square, TabLook::Idle) => (
                 v.widgets.inactive.bg_fill,
                 v.widgets.inactive.bg_stroke.color,
             ),
+            (TabShape::Pill, TabLook::Active) => (v.selection.bg_fill, egui::Color32::TRANSPARENT),
+            (TabShape::Pill, TabLook::Hovered) => {
+                (v.widgets.hovered.bg_fill, egui::Color32::TRANSPARENT)
+            }
+            (TabShape::Pill, TabLook::Idle) => {
+                (egui::Color32::TRANSPARENT, egui::Color32::TRANSPARENT)
+            }
         };
         let warn = v.warn_fg_color;
 
-        // Blend toward the warning color for an unacked bell on an inactive tab.
+        // Blend toward the warning color for an unacked bell on an inactive
+        // tab. An unfilled pill has nothing to blend from but the bar.
         let fill = if bell == TabBellDot::Shown && look != TabLook::Active {
+            let base = if fill == egui::Color32::TRANSPARENT {
+                v.panel_fill
+            } else {
+                fill
+            };
             egui::Color32::from_rgb(
-                u8::midpoint(fill.r(), warn.r()),
-                u8::midpoint(fill.g(), warn.g()),
-                u8::midpoint(fill.b(), warn.b()),
+                u8::midpoint(base.r(), warn.r()),
+                u8::midpoint(base.g(), warn.g()),
+                u8::midpoint(base.b(), warn.b()),
             )
         } else {
             fill
@@ -2402,10 +2454,55 @@ impl super::FreminalGui {
         egui::Frame::NONE
             .fill(fill)
             .stroke(egui::Stroke::new(stroke_width, border))
-            .corner_radius(corner)
+            .corner_radius(geometry.corner_radius(ui))
             // Uniform padding for every state keeps the tab a constant height,
             // so the label is vertically centered and hover never reflows.
-            .inner_margin(egui::Margin::symmetric(8, 4))
+            .inner_margin(geometry.frame_margin())
+    }
+
+    /// Draw a tab's frame around `label` in `state`, as the bar does, without
+    /// the bar's interaction: for the style gallery.
+    pub(super) fn gallery_tab(
+        ui: &mut egui::Ui,
+        geometry: TabGeometry,
+        state: GalleryTabState,
+        label: &str,
+    ) -> egui::Response {
+        let (look, bell) = match state {
+            GalleryTabState::Active => (TabLook::Active, TabBellDot::Hidden),
+            GalleryTabState::Hovered => (TabLook::Hovered, TabBellDot::Hidden),
+            GalleryTabState::Idle => (TabLook::Idle, TabBellDot::Hidden),
+            GalleryTabState::Belled => (TabLook::Idle, TabBellDot::Shown),
+        };
+        let v = ui.visuals();
+        let text = match state {
+            GalleryTabState::Active => v.selection.stroke.color,
+            GalleryTabState::Belled => v.warn_fg_color,
+            GalleryTabState::Hovered | GalleryTabState::Idle => v.widgets.inactive.fg_stroke.color,
+        };
+        Self::tab_frame(ui, geometry, look, bell)
+            .show(ui, |ui| {
+                ui.set_min_height(ui.spacing().interact_size.y);
+                ui.label(egui::RichText::new(label).size(13.0).color(text));
+            })
+            .response
+    }
+
+    /// Draw a group's chip named `name`, in `ink`, as the bar does, without
+    /// the bar's interaction: for the style gallery.
+    pub(super) fn gallery_chip(
+        ui: &mut egui::Ui,
+        geometry: TabGeometry,
+        ink: GroupInk,
+        name: &str,
+    ) -> egui::Response {
+        let facts = ChipFacts {
+            name: Some(name),
+            ink,
+            summary: None,
+            geometry,
+        };
+        Self::paint_group_chip(ui, &facts, ChipFit::Natural)
     }
 
     /// The stroke width of a tab's frame, the same in every state.
@@ -2416,11 +2513,13 @@ impl super::FreminalGui {
     /// The line in a group's colour along the bottom edge of a tab of that
     /// group, inside the tab's frame: `frame` is the frame's outer rect and
     /// `stroke_width` the width of its stroke, which the line sits inside of.
-    fn group_line_rect(frame: egui::Rect, stroke_width: f32) -> egui::Rect {
+    /// The line is also kept `inset` in from each side, clear of round corners.
+    fn group_line_rect(frame: egui::Rect, stroke_width: f32, inset: f32) -> egui::Rect {
         let bottom = frame.bottom() - stroke_width;
+        let side = stroke_width + inset;
         egui::Rect::from_min_max(
-            egui::pos2(frame.left() + stroke_width, bottom - GROUP_LINE_THICKNESS),
-            egui::pos2(frame.right() - stroke_width, bottom),
+            egui::pos2(frame.left() + side, bottom - GROUP_LINE_THICKNESS),
+            egui::pos2(frame.right() - side, bottom),
         )
     }
 
@@ -2682,7 +2781,6 @@ impl super::FreminalGui {
         };
 
         let bell = TabBellDot::of(tab, activity);
-        let has_bell = bell == TabBellDot::Shown;
         let frame_bell = Self::frame_bell(bell, edit, index);
 
         // Two-phase frame: lay the content out first (so we know the tab's
@@ -2693,7 +2791,7 @@ impl super::FreminalGui {
         // tab bar (bug: tab bar grew on hover) and the label stays vertically
         // centered. The frame is begun in its final geometry so the content
         // starts where the painted frame will put it.
-        let frame = Self::tab_frame(ui, TabLook::resting(activity), frame_bell);
+        let frame = Self::tab_frame(ui, style.geometry, TabLook::resting(activity), frame_bell);
         let content_width = (style.width - frame.total_margin().sum().x).max(0.0);
         let mut prepared = frame.begin(ui);
 
@@ -2737,7 +2835,7 @@ impl super::FreminalGui {
                         // accent fill; otherwise the normal/bell color.
                         let label_color = if is_active {
                             ui.visuals().selection.stroke.color
-                        } else if has_bell {
+                        } else if bell == TabBellDot::Shown {
                             warn_color
                         } else {
                             ui.visuals().widgets.inactive.fg_stroke.color
@@ -2809,7 +2907,8 @@ impl super::FreminalGui {
             }
             resting => resting,
         };
-        let frame_response = Self::paint_tab_frame(ui, prepared, look, frame_bell, group_ink);
+        let frame_response =
+            Self::paint_tab_frame(ui, style.geometry, prepared, look, frame_bell, group_ink);
 
         (interaction, frame_response.rect)
     }
@@ -2820,16 +2919,18 @@ impl super::FreminalGui {
     /// frame.
     fn paint_tab_frame(
         ui: &mut egui::Ui,
+        geometry: TabGeometry,
         mut prepared: egui::containers::frame::Prepared,
         look: TabLook,
         bell: TabBellDot,
         group_ink: Option<GroupInk>,
     ) -> egui::Response {
         let outer = prepared.frame.widget_rect(prepared.content_ui.min_rect());
-        prepared.frame = Self::tab_frame(ui, look, bell);
+        prepared.frame = Self::tab_frame(ui, geometry, look, bell);
         prepared.paint(ui);
         if let Some(ink) = group_ink {
-            let line = Self::group_line_rect(outer, Self::tab_stroke_width(ui));
+            let line =
+                Self::group_line_rect(outer, Self::tab_stroke_width(ui), geometry.line_inset());
             ui.painter().rect_filled(line, 0.0, ink.fill);
         }
         prepared.allocate_space(ui)
@@ -2837,7 +2938,11 @@ impl super::FreminalGui {
 
     /// What the chip entry `chip` is drawn from, or `None` for an entry that
     /// is not a chip or whose group no longer exists.
-    fn chip_facts(tabs: &TabManager, chip: StripEntry) -> Option<ChipFacts<'_>> {
+    fn chip_facts(
+        tabs: &TabManager,
+        chip: StripEntry,
+        geometry: TabGeometry,
+    ) -> Option<ChipFacts<'_>> {
         let StripEntry::Chip {
             group,
             ink,
@@ -2852,6 +2957,7 @@ impl super::FreminalGui {
             name: group.name.as_deref(),
             ink,
             summary,
+            geometry,
         })
     }
 
@@ -2861,11 +2967,16 @@ impl super::FreminalGui {
     ///
     /// The chip is drawn by the same [`Self::paint_group_chip`], so the width
     /// the strip is laid out with is the width the chip has when drawn.
-    fn measure_group_chip(ui: &mut egui::Ui, tabs: &TabManager, chip: &StripEntry) -> f32 {
+    fn measure_group_chip(
+        ui: &mut egui::Ui,
+        geometry: TabGeometry,
+        tabs: &TabManager,
+        chip: &StripEntry,
+    ) -> f32 {
         let StripEntry::Chip { group, .. } = *chip else {
             return 0.0;
         };
-        let Some(facts) = Self::chip_facts(tabs, *chip) else {
+        let Some(facts) = Self::chip_facts(tabs, *chip, geometry) else {
             return 0.0;
         };
         // Room for a chip twice as wide as the widest it is ever drawn, so
@@ -2923,7 +3034,8 @@ impl super::FreminalGui {
     /// Draw a group's chip: a frame of a tab's geometry filled in the group's
     /// colour, holding its content. Returns the frame's response.
     fn paint_group_chip(ui: &mut egui::Ui, facts: &ChipFacts<'_>, fit: ChipFit) -> egui::Response {
-        let frame = Self::tab_frame(ui, TabLook::Idle, TabBellDot::Hidden).fill(facts.ink.fill);
+        let frame = Self::tab_frame(ui, facts.geometry, TabLook::Idle, TabBellDot::Hidden)
+            .fill(facts.ink.fill);
         let margin = frame.total_margin().sum().x;
         let mut prepared = frame.begin(ui);
         {
@@ -3079,6 +3191,7 @@ mod tests {
     use crate::gui::follow_up_frame::FollowUpFrame;
     use crate::gui::icons::ChromeIcon;
     use crate::gui::tab_drag::{DragGeometry, Slots, TabDrag};
+    use crate::gui::tab_geometry::TabShape;
     use crate::gui::tab_strip_layout::{OVERFLOW_MENU_MAX_WIDTH, TAB_MAX_WIDTH, TAB_MIN_WIDTH};
     use crate::gui::test_support::gui_with_windows;
     use crate::gui::window::PerWindowState;
@@ -3200,6 +3313,8 @@ mod tests {
         rects: Vec<egui::Rect>,
         /// Every rectangle painted with its fill and stroke width.
         painted: Vec<(egui::Rect, egui::Color32, f32)>,
+        /// Every rectangle painted with its corner radius.
+        corners: Vec<(egui::Rect, egui::CornerRadius)>,
         /// How many filled rectangles were painted in the selection colour.
         selected_fills: usize,
     }
@@ -3252,6 +3367,22 @@ mod tests {
             egui::epaint::Shape::Vec(shapes) => {
                 for inner in shapes {
                     collect_rects(inner, out);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Collect the rect and corner radius of every rectangle in `shape`.
+    fn collect_corners(
+        shape: &egui::epaint::Shape,
+        out: &mut Vec<(egui::Rect, egui::CornerRadius)>,
+    ) {
+        match shape {
+            egui::epaint::Shape::Rect(rect) => out.push((rect.rect, rect.corner_radius)),
+            egui::epaint::Shape::Vec(shapes) => {
+                for inner in shapes {
+                    collect_corners(inner, out);
                 }
             }
             _ => {}
@@ -3401,16 +3532,23 @@ mod tests {
                     shown_text_rects: Vec::new(),
                     rects: Vec::new(),
                     painted: Vec::new(),
+                    corners: Vec::new(),
                     selected_fills: 0,
                 });
             };
             match side {
                 BarSide::Top => draw(ui),
                 BarSide::TopPanel => {
-                    egui::Panel::top("tab_bar").show(ui, |ui| draw(ui));
+                    let frame = gui.tab_geometry().panel_frame(&ui.ctx().global_style());
+                    egui::Panel::top("tab_bar")
+                        .frame(frame)
+                        .show(ui, |ui| draw(ui));
                 }
                 BarSide::Bottom => {
-                    egui::Panel::bottom("tab_bar").show(ui, |ui| draw(ui));
+                    let frame = gui.tab_geometry().panel_frame(&ui.ctx().global_style());
+                    egui::Panel::bottom("tab_bar")
+                        .frame(frame)
+                        .show(ui, |ui| draw(ui));
                 }
             }
         });
@@ -3420,6 +3558,7 @@ mod tests {
         let mut shown_text_rects = Vec::new();
         let mut rects = Vec::new();
         let mut painted = Vec::new();
+        let mut corners = Vec::new();
         let mut selected_fills = 0;
         let mut stroked: Vec<StrokedRect> = Vec::new();
         for clipped in &output.shapes {
@@ -3433,6 +3572,7 @@ mod tests {
             );
             collect_rects(&clipped.shape, &mut rects);
             collect_painted(&clipped.shape, &mut painted);
+            collect_corners(&clipped.shape, &mut corners);
             selected_fills += count_fills(&clipped.shape, selection);
         }
         let cursor = output.platform_output.cursor_icon;
@@ -3452,6 +3592,7 @@ mod tests {
         frame.shown_text_rects = shown_text_rects;
         frame.rects = rects;
         frame.painted = painted;
+        frame.corners = corners;
         frame.selected_fills = selected_fills;
         frame
     }
@@ -4738,13 +4879,17 @@ mod tests {
         (gui, win, ctx, open)
     }
 
+    /// The height of the `Modern` bar the tests draw, which an open menu hangs
+    /// below.
+    const MODERN_BAR_HEIGHT: f32 = 27.0;
+
     /// The rect of every entry of the open menu: the rectangles painted below
     /// the bar that are one row high.
     fn entry_rects(frame: &BarFrame) -> Vec<egui::Rect> {
         frame
             .rects
             .iter()
-            .filter(|rect| rect.top() > 30.0 && rect.height() < 40.0)
+            .filter(|rect| rect.top() > MODERN_BAR_HEIGHT && rect.height() < 40.0)
             .copied()
             .collect()
     }
@@ -5722,19 +5867,26 @@ mod tests {
         idle: (egui::Color32, egui::Color32),
     }
 
-    fn tab_looks_of(ctx: &egui::Context) -> TabLooks {
+    fn tab_looks_of(ctx: &egui::Context, gui: &FreminalGui) -> TabLooks {
         let style = ctx.global_style();
         let v = &style.visuals;
-        TabLooks {
-            active: (v.selection.bg_fill, v.selection.stroke.color),
-            hovered: (
-                v.widgets.hovered.bg_fill,
-                v.widgets.inactive.bg_stroke.color,
-            ),
-            idle: (
-                v.widgets.inactive.bg_fill,
-                v.widgets.inactive.bg_stroke.color,
-            ),
+        match gui.tab_geometry().shape() {
+            TabShape::Square => TabLooks {
+                active: (v.selection.bg_fill, v.selection.stroke.color),
+                hovered: (
+                    v.widgets.hovered.bg_fill,
+                    v.widgets.inactive.bg_stroke.color,
+                ),
+                idle: (
+                    v.widgets.inactive.bg_fill,
+                    v.widgets.inactive.bg_stroke.color,
+                ),
+            },
+            TabShape::Pill => TabLooks {
+                active: (v.selection.bg_fill, egui::Color32::TRANSPARENT),
+                hovered: (v.widgets.hovered.bg_fill, egui::Color32::TRANSPARENT),
+                idle: (egui::Color32::TRANSPARENT, egui::Color32::TRANSPARENT),
+            },
         }
     }
 
@@ -5760,7 +5912,7 @@ mod tests {
                 .bell_active = true;
         }
         let ctx = egui::Context::default();
-        let looks = tab_looks_of(&ctx);
+        let looks = tab_looks_of(&ctx, &gui);
         let natural = bar_frame(&ctx, &gui, &mut win, 1400.0, Vec::new());
         let (press, _) = pick_up(&natural, &ctx, &gui, &mut win, 1400.0, from);
 
@@ -5826,7 +5978,7 @@ mod tests {
         let (gui, mut win) = numbered_window(3);
         win.tabs.switch_to(active).expect("switch");
         let ctx = egui::Context::default();
-        let looks = tab_looks_of(&ctx);
+        let looks = tab_looks_of(&ctx, &gui);
         let natural = bar_frame(&ctx, &gui, &mut win, 1400.0, Vec::new());
         let (press, _) = pick_up(&natural, &ctx, &gui, &mut win, 1400.0, 1);
 
@@ -5879,7 +6031,7 @@ mod tests {
         let (gui, mut win) = numbered_window(3);
         win.tabs.switch_to(0).expect("switch");
         let ctx = egui::Context::default();
-        let looks = tab_looks_of(&ctx);
+        let looks = tab_looks_of(&ctx, &gui);
         let natural = bar_frame(&ctx, &gui, &mut win, 1400.0, Vec::new());
         let (_, _) = pick_up(&natural, &ctx, &gui, &mut win, 1400.0, 1);
         bar_frame(&ctx, &gui, &mut win, 1400.0, vec![key(egui::Key::Escape)]);
@@ -6238,10 +6390,220 @@ mod tests {
         }
     }
 
+    // ---- the profile's tab geometry ----
+
+    use freminal_common::gui_theme::StyleProfile;
+
+    /// A window of `count` tabs drawn in `profile`: the app's geometry, and a
+    /// context with that profile's visuals and spacing.
+    fn profile_bar(
+        count: usize,
+        profile: StyleProfile,
+    ) -> (FreminalGui, PerWindowState, egui::Context) {
+        let (mut gui, mut win) = numbered_window(count);
+        win.tabs.switch_to(0).expect("tab 0");
+        gui.gui_theme = profile.defaults();
+        let ctx = egui::Context::default();
+        ctx.global_style_mut(|style| {
+            style.visuals = crate::gui::chrome_style::build_visuals(
+                &gui.gui_theme,
+                &freminal_common::themes::CATPPUCCIN_MOCHA,
+                1.0,
+            );
+            crate::gui::chrome_style::apply_chrome_spacing(style, &gui.gui_theme);
+        });
+        (gui, win, ctx)
+    }
+
+    /// The height of the bar's panel, drawn the way the window draws it.
+    fn panel_height(ctx: &egui::Context, gui: &FreminalGui, win: &mut PerWindowState) -> f32 {
+        let status_look = crate::gui::program_status_watch::refresh_program_status(&mut win.tabs);
+        let mut height = 0.0;
+        for _ in 0..3 {
+            let raw = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1400.0, SCREEN_HEIGHT),
+                )),
+                ..Default::default()
+            };
+            let output = ctx.run_ui(raw, |ui| {
+                let frame = gui.tab_geometry().panel_frame(&ui.ctx().global_style());
+                let panel = egui::Panel::top("tab_bar")
+                    .frame(frame)
+                    .show(ui, |ui| gui.show_tab_bar(win, ui, &status_look));
+                height = panel.response.rect.height();
+            });
+            output.drop_without_applying_deltas();
+        }
+        height
+    }
+
+    #[test]
+    fn the_modern_bar_is_27_points_tall_and_the_retro_bar_37() {
+        for (profile, expected) in [(StyleProfile::Modern, 27.0), (StyleProfile::Retro, 37.0)] {
+            let (gui, mut win, ctx) = profile_bar(3, profile);
+            let height = panel_height(&ctx, &gui, &mut win);
+            assert!(
+                (height - expected).abs() < 0.6,
+                "{profile:?}: the bar is {height} tall, not {expected}"
+            );
+        }
+    }
+
+    #[test]
+    fn tabs_are_four_points_apart_under_modern_and_three_item_spacings_under_retro() {
+        for (profile, expected) in [(StyleProfile::Modern, 4.0), (StyleProfile::Retro, 18.0)] {
+            let (gui, mut win, ctx) = profile_bar(3, profile);
+            bar_frame(&ctx, &gui, &mut win, 1400.0, Vec::new());
+            let frame = bar_frame(&ctx, &gui, &mut win, 1400.0, Vec::new());
+            let gap = frame.tab_frames[1].left() - frame.tab_frames[0].right();
+            assert!(
+                (gap - expected).abs() < EPS,
+                "{profile:?}: tabs are {gap} apart, not {expected}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_inactive_modern_tab_has_no_fill_or_border_and_a_hovered_one_has_a_fill() {
+        let (gui, mut win, ctx) = profile_bar(3, StyleProfile::Modern);
+        let looks = tab_looks_of(&ctx, &gui);
+        let idle = bar_frame(&ctx, &gui, &mut win, 1400.0, Vec::new());
+        assert_eq!(
+            idle.tab_looks[1],
+            (egui::Color32::TRANSPARENT, egui::Color32::TRANSPARENT),
+            "an inactive pill paints neither"
+        );
+
+        let over = idle.tab_frames[1].center() - egui::vec2(20.0, 0.0);
+        bar_frame(
+            &ctx,
+            &gui,
+            &mut win,
+            1400.0,
+            vec![egui::Event::PointerMoved(over)],
+        );
+        let hovered = bar_frame(&ctx, &gui, &mut win, 1400.0, Vec::new());
+        assert_eq!(hovered.tab_looks[1], looks.hovered);
+        assert_ne!(hovered.tab_looks[1].0, egui::Color32::TRANSPARENT);
+        assert_eq!(hovered.tab_looks[1].1, egui::Color32::TRANSPARENT);
+    }
+
+    #[test]
+    fn retro_tabs_keep_their_fill_and_border_in_every_state() {
+        let (gui, mut win, ctx) = profile_bar(3, StyleProfile::Retro);
+        let looks = tab_looks_of(&ctx, &gui);
+        let idle = bar_frame(&ctx, &gui, &mut win, 1400.0, Vec::new());
+        assert_eq!(idle.tab_looks[0], looks.active);
+        assert_eq!(idle.tab_looks[1], looks.idle);
+        assert_ne!(looks.idle.0, egui::Color32::TRANSPARENT, "outlined, filled");
+        assert_ne!(looks.idle.1, egui::Color32::TRANSPARENT);
+    }
+
+    #[test]
+    fn the_active_modern_tab_has_an_eight_point_corner_and_retro_has_none() {
+        for (profile, radius) in [(StyleProfile::Modern, 8), (StyleProfile::Retro, 0)] {
+            let (gui, mut win, ctx) = profile_bar(3, profile);
+            bar_frame(&ctx, &gui, &mut win, 1400.0, Vec::new());
+            let frame = bar_frame(&ctx, &gui, &mut win, 1400.0, Vec::new());
+            let active = frame.tab_frames[0];
+            let corner = frame
+                .corners
+                .iter()
+                .find_map(|(rect, corner)| (*rect == active).then_some(*corner))
+                .expect("the active tab's frame is painted");
+            assert_eq!(corner, egui::CornerRadius::same(radius), "{profile:?}");
+        }
+    }
+
+    #[test]
+    fn hovering_changes_no_tab_rect_and_no_bar_height_in_either_profile() {
+        for profile in [StyleProfile::Modern, StyleProfile::Retro] {
+            let (gui, mut win, ctx) = profile_bar(3, profile);
+            bar_frame(&ctx, &gui, &mut win, 1400.0, Vec::new());
+            let before = bar_frame(&ctx, &gui, &mut win, 1400.0, Vec::new());
+            let height = panel_height(&ctx, &gui, &mut win);
+
+            let over = before.tab_frames[1].center() - egui::vec2(20.0, 0.0);
+            bar_frame(
+                &ctx,
+                &gui,
+                &mut win,
+                1400.0,
+                vec![egui::Event::PointerMoved(over)],
+            );
+            let after = bar_frame(&ctx, &gui, &mut win, 1400.0, Vec::new());
+            assert_ne!(after.tab_looks[1], before.tab_looks[1], "setup: hovered");
+            assert_eq!(after.tab_frames, before.tab_frames, "{profile:?}");
+            assert!((panel_height(&ctx, &gui, &mut win) - height).abs() < EPS);
+        }
+    }
+
+    #[test]
+    fn a_belled_idle_modern_tab_is_tinted_against_the_bar() {
+        let (gui, mut win, ctx) = profile_bar(3, StyleProfile::Modern);
+        win.tabs
+            .iter_mut()
+            .nth(1)
+            .expect("tab 1")
+            .active_pane_mut()
+            .expect("a pane")
+            .bell_active = true;
+        let frame = bar_frame(&ctx, &gui, &mut win, 1400.0, Vec::new());
+        let style = ctx.global_style();
+        let (bar, warn) = (style.visuals.panel_fill, style.visuals.warn_fg_color);
+        let tint = egui::Color32::from_rgb(
+            u8::midpoint(bar.r(), warn.r()),
+            u8::midpoint(bar.g(), warn.g()),
+            u8::midpoint(bar.b(), warn.b()),
+        );
+        assert_eq!(frame.tab_looks[1].0, tint, "the bell tints the pill");
+        assert_ne!(tint, bar, "and the tint shows against the bar");
+        assert_eq!(frame.tab_looks[2].0, egui::Color32::TRANSPARENT);
+    }
+
+    #[test]
+    fn a_modern_chip_is_a_pill_as_tall_as_the_tabs() {
+        for (profile, radius) in [(StyleProfile::Modern, 8), (StyleProfile::Retro, 0)] {
+            let (gui, mut win, ctx) = profile_bar(4, profile);
+            let id = win.tabs.create_group_from_tab(1).expect("group");
+            win.tabs
+                .set_group_name(id, Some("g".to_owned()))
+                .expect("name");
+            bar_frame(&ctx, &gui, &mut win, 1400.0, Vec::new());
+            let frame = bar_frame(&ctx, &gui, &mut win, 1400.0, Vec::new());
+            let chip = chip_frames(&frame, group_fill(&gui, &win, id))[0];
+            let tab = frame.tab_frames[0];
+            assert!(
+                (chip.height() - tab.height()).abs() < EPS,
+                "{profile:?}: chip {} tab {}",
+                chip.height(),
+                tab.height()
+            );
+            let corner = frame
+                .corners
+                .iter()
+                .find_map(|(rect, corner)| (*rect == chip).then_some(*corner))
+                .expect("the chip is painted");
+            assert_eq!(corner, egui::CornerRadius::same(radius), "{profile:?}");
+        }
+    }
+
+    #[test]
+    fn the_colour_line_keeps_clear_of_round_corners() {
+        let outer = egui::Rect::from_min_max(egui::pos2(10.0, 0.0), egui::pos2(110.0, 30.0));
+        let line = FreminalGui::group_line_rect(outer, 1.0, 8.0);
+        assert_eq!(
+            line,
+            egui::Rect::from_min_max(egui::pos2(19.0, 27.0), egui::pos2(101.0, 29.0))
+        );
+    }
+
     #[test]
     fn the_colour_line_runs_inside_the_stroke_along_the_bottom() {
         let outer = egui::Rect::from_min_max(egui::pos2(10.0, 0.0), egui::pos2(110.0, 30.0));
-        let line = FreminalGui::group_line_rect(outer, 1.0);
+        let line = FreminalGui::group_line_rect(outer, 1.0, 0.0);
         assert_eq!(
             line,
             egui::Rect::from_min_max(egui::pos2(11.0, 27.0), egui::pos2(109.0, 29.0))

@@ -2508,6 +2508,10 @@ impl freminal_windowing::App for FreminalGui {
                 freminal_common::config::TabBarPosition::Top => Panel::top("tab_bar"),
                 freminal_common::config::TabBarPosition::Bottom => Panel::bottom("tab_bar"),
             };
+            let panel = panel.frame(
+                self.tab_geometry()
+                    .panel_frame(&chrome_root_ui.ctx().global_style()),
+            );
             let tab_response = panel.show(&mut chrome_root_ui, |ui| {
                 self.show_tab_bar(&mut win, ui, &status_look)
             });

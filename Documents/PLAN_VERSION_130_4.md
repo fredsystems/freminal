@@ -3515,7 +3515,7 @@ Each is run as `cd /home/fred/GitHub/freminal-180 && nix develop . --command …
 | 180.10 | Drag: a tab joins and leaves groups across chips                                | Done        |
 | 180.11 | Drag: a chip carries its whole group                                            | Done        |
 | 180.12 | Grouped overflow dropdown; `tab_bar` bench gains group IDs                      | Done        |
-| 180.13 | Pill geometry and shorter `Modern` bar; `chrome_gallery` (R180.1)               | Not started |
+| 180.13 | Pill geometry and shorter `Modern` bar; `chrome_gallery` (R180.1)               | Done        |
 | 180.14 | Groups in saved layouts; `layout_toml` seeds (R180.14)                          | Not started |
 | 180.15 | `docs/tabs.md`, `LAYOUT_FORMAT.md`, changelog, site data (R180.15)              | Not started |
 | 180.16 | `DESIGN_DECISIONS.md`, final bench gate, final review                           | Not started |
@@ -3914,6 +3914,35 @@ Each is run as `cd /home/fred/GitHub/freminal-180 && nix develop . --command …
 - **180.13 — Pill geometry (R180.1; lands after the 180.0 height report).** Q180.2 geometry on
   the `Modern` profile only (`Retro` unchanged), live-egui guard tests re-measured, and `chrome_gallery` drawing the real tab
   frame and a chip.
+  - **Done (2026-12-24).** `tab_geometry.rs` (new) holds `TabGeometry::of(StyleProfile)` with
+    `TabShape::{Pill, Square}` and the named constants.
+    - **Pills (`Modern`):** 4 pt gap, 8 pt corners, frame margin 2 pt, panel margin 0, no
+      dividers. Idle tabs are unfilled with a transparent 1 pt stroke, so no state reflows.
+      Hovered tabs fill with `widgets.hovered.bg_fill`; the active pill keeps `selection.bg_fill`
+      (no `chrome_surface_active` role exists).
+    - **Bar:** 27 pt under `Modern`, 37 pt under `Retro`. The "+" and overflow buttons'
+      vertical padding is trimmed to 4 pt under pills; at the default 6 pt they made the bar
+      28 pt.
+    - A belled idle pill blends the bar's fill toward the warning colour. Chips use the tab
+      frame, so they match its height and corners. The colour line keeps 8 pt clear of round
+      corners.
+    - `Retro` keeps square tabs, dividers, margins and the `3 × item_spacing.x` gap.
+    - `chrome_gallery` draws the real tab frame in four states and a chip, through the hidden
+      `chrome_preview` seam.
+    - A `themes.rs` test (outside the listed scope) checks inactive tab text at 4.5:1 and chip
+      fills at 3:1 on the bar background for every bundled theme. Every theme passes.
+  - **Review sent back:** the gallery wrappers moved out of the bench seam into
+    `chrome_preview.rs`.
+  - **Gate (callgrind against `0a2edba3`):**
+    - `few_tabs/4` −13.33%, `overflow/40` −7.49%, `long_titles/8` −14.27%, `mid_drag/8`
+      −13.21%: pills tessellate no dividers and no idle fills.
+    - `stage_chrome_steady_frame` +1.26%; `build_visuals` and `chrome/*` 0.00%.
+    - Against their 180.12 baselines, `groups/12` is +2.73% (756,321 → 776,952) and
+      `overflow_groups/40` +1.23% (754,937 → 764,238). By function, the tessellation saving
+      (`stroke_and_fill_path`, `add_line_loop`, `fill_closed_path`) is outweighed by more
+      widgets (`Ui::new_child`, `Context::create_widget`, `ContainerAtom::measure`, and
+      `memcpy`): with a 4 pt gap more of the tabs fit and are drawn. The workload grew, not the
+      cost per tab.
 - **180.14 — Layout persistence (R180.14).** Types, validation, save and apply, the
   documented compatibility, tests, and `layout_toml` seeds and dictionary entries.
 - **180.15 — Docs (R180.15).** A new `docs/tabs.md`,

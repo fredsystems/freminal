@@ -268,9 +268,14 @@ impl TabBarFixture {
         let status_look = &self.status_look;
         let mut bar_middle = self.bar_middle;
         let mut full = ctx.run_ui(raw_input, |root_ui| {
-            let bar = egui::Panel::top("tab_bar").show(root_ui, |ui| {
-                std::hint::black_box(gui.show_tab_bar(win, ui, status_look));
-            });
+            let frame = gui
+                .tab_geometry()
+                .panel_frame(&root_ui.ctx().global_style());
+            let bar = egui::Panel::top("tab_bar")
+                .frame(frame)
+                .show(root_ui, |ui| {
+                    std::hint::black_box(gui.show_tab_bar(win, ui, status_look));
+                });
             bar_middle = bar.response.rect.center().y;
         });
         self.bar_middle = bar_middle;

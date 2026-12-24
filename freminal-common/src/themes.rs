@@ -2669,6 +2669,32 @@ mod tests {
         }
     }
 
+    /// Under the pill tab bar an inactive tab has no fill: its text, and a
+    /// group's chip, sit directly on the bar, which is the theme's background.
+    #[test]
+    fn every_theme_legible_text_and_chips_sit_on_the_bar_background() {
+        for theme in all_themes() {
+            let bar = theme.background;
+            let tab_fill = theme.chrome_role(ChromeRole::SurfaceVariant);
+            let text = theme.chrome_text_on(tab_fill);
+            let text_contrast = contrast_ratio(text, bar);
+            assert!(
+                text_contrast >= WCAG_AA_TEXT,
+                "{}: inactive tab text contrast {text_contrast} on the bar",
+                theme.slug
+            );
+            for color in TabGroupColor::ALL {
+                let fill = theme.tab_group_colors(color).fill;
+                let chip_contrast = contrast_ratio(fill, bar);
+                assert!(
+                    chip_contrast >= GROUP_FILL_MIN_CONTRAST,
+                    "{} {color:?}: chip contrast {chip_contrast} on the bar",
+                    theme.slug
+                );
+            }
+        }
+    }
+
     /// Informational: lists the theme and colour pairs that did not use their
     /// normal slot. It asserts nothing.
     #[test]
