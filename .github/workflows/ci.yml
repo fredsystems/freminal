@@ -237,6 +237,16 @@ jobs:
         with:
           tool: cargo-nextest
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      # The shell-integration tests run the real shells and print `SKIP:` for
+      # one that is missing. Windows runs none of them (they are `cfg(unix)`).
+      - name: Install the shells the shell-integration tests run
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends zsh fish
+      # bash too: macOS's /bin/bash is 3.2, which lacks features several shell
+      # tests need; Homebrew's bin comes first on the runner's PATH.
+      - name: Install the shells the shell-integration tests run
+        if: runner.os == 'macOS'
+        run: brew install fish bash
       # The clipboard crate's live tests run against the runner's own
       # clipboard, which belongs to the job. They skip unless the variable is
       # exactly `1`, so every other row leaves it empty.

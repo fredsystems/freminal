@@ -197,7 +197,7 @@ fn drive_move_keys(shell: &mut PtyShell, steps: Steps<'_>) {
             expected.push("R7:e\u{301}Zx");
         }
         Combining::ZshDefaultOptions => eprintln!(
-            "SKIP: zsh without COMBINING_CHARS moves by code point and draws combining marks as markup: the combining-mark steps (R6, R7) run in the COMBINING_CHARS variant"
+            "NOTE: the combining-mark steps (R6, R7) run in the zsh COMBINING_CHARS variant, not here: zsh without that option moves by code point and draws combining marks as markup"
         ),
         Combining::NoLocale => eprintln!(
             "SKIP: no UTF-8 locale among {LOCALE_CANDIDATES:?}: the combining-mark steps (R6, R7) did not run"

@@ -14720,6 +14720,12 @@ after verification, no commit.
   `pkgs.zsh`, `pkgs.fish` in `default` and `ci`), `.github/workflows/ci.yml` (`test` job), and
   the skip messages in `freminal/src/shell_integration/*_tests.rs` where one does not name the
   missing shell.
+  *Done:* `shellTestTools` in `mkFreminalShell` (the duplicate `pkgs.fish` removed); the `test`
+  job installs zsh and fish (apt) on Linux and fish and bash (brew) on macOS, bash because
+  `/bin/bash` 3.2 lacks features several tests need; `.config/nextest.toml` prints passing
+  shell-integration tests' stderr so a skip shows in the CI log. Every skip already named its
+  shell; the zsh default-options line, which skips nothing (the `COMBINING_CHARS` variant runs
+  those steps), became a `NOTE:`. Local run: no `SKIP:` line. Unconfirmed until the PR's CI run.
 - **237.6 — Docs, data and changelog.** *Scope:* `docs/shell-integration.md` (fish restore,
   pane `env`, R237.6), `shell-integration/README.md`, `docs/vt/sequences/osc/osc-133-{a,n,l}.toml`
   and `docs/vt/concepts/osc-133-freminal.md`, `Documents/DESIGN_DECISIONS.md` (the B.39 line),

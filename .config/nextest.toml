@@ -20,3 +20,10 @@ slow-timeout = { period = "30s", terminate-after = 4 }
 
 # Report every failure in the run, not just the first.
 fail-fast = false
+
+# The shell-integration tests print `SKIP: ...` to stderr when a shell or a
+# shell feature is missing, and still pass. nextest hides the output of passing
+# tests, so show it: a skip must be visible in the CI log.
+[[profile.default.overrides]]
+filter = 'package(freminal) and test(/^shell_integration::/)'
+success-output = "immediate"
