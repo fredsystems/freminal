@@ -71,7 +71,7 @@ impl FreminalGui {
     /// Logs an error and does nothing if the PTY fails to start.
     pub(super) fn spawn_new_tab(&self, win: &mut PerWindowState) {
         let theme =
-            freminal_common::themes::by_slug(self.config.theme.active_slug(win.os_dark_mode))
+            freminal_common::themes::by_slug(self.config.theme.active_slug(win.os_color_scheme))
                 .unwrap_or(&freminal_common::themes::CATPPUCCIN_MOCHA);
 
         let (cell_w, cell_h) = win.terminal_widget.cell_size();
@@ -208,7 +208,7 @@ impl FreminalGui {
         direction: panes::SplitDirection,
     ) {
         let theme =
-            freminal_common::themes::by_slug(self.config.theme.active_slug(win.os_dark_mode))
+            freminal_common::themes::by_slug(self.config.theme.active_slug(win.os_color_scheme))
                 .unwrap_or(&freminal_common::themes::CATPPUCCIN_MOCHA);
 
         let initial_size = Self::initial_size_for_split(win, direction);

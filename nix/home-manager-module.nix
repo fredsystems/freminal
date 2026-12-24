@@ -190,6 +190,11 @@ let
           routing_recording
           routing_paste_blocked
           routing_config_reload
+          routing_kitty_file_images
+          routing_program_blocked
+          routing_program_done
+          routing_program_error
+          program_status_attention
           command_finished_template
           osc99_filters
           ;
@@ -789,16 +794,28 @@ in
         };
 
         allow_kitty_file_transfer = mkOption {
-          type = types.nullOr types.bool;
+          type = types.nullOr (
+            types.either types.bool (
+              types.enum [
+                "allow"
+                "ask"
+                "deny"
+              ]
+            )
+          );
           default = null;
           description = ''
-            Allow applications to make the terminal read local files and shared
+            Whether programs may make the terminal read image files and shared
             memory objects via the kitty graphics protocol (t=f, t=t, t=s).
-            When true, any program writing to the terminal, including a remote
+            "allow" reads them without asking; "ask" asks before reading one;
+            "deny" refuses every one. With
+            "allow", any program writing to the terminal, including a remote
             host over ssh, can make the terminal read (and for t=t and t=s,
             remove) a path of its choosing and probe the reply to learn whether
-            it succeeded. Direct transmission (t=d) is unaffected.
-            Null uses the default (false).
+            it succeeded. Direct transmission (t=d) is never affected.
+            The old values true and false are still accepted and mean "allow"
+            and "deny".
+            Null uses the default ("ask").
           '';
         };
 
@@ -1316,6 +1333,100 @@ in
             Routing for the "config reloaded" toast: "toast" (in-app only)
             or "disabled" (suppress).
             Null uses the default ("toast").
+          '';
+        };
+
+        routing_kitty_file_images = mkOption {
+          type = types.nullOr (
+            types.enum [
+              "toast"
+              "disabled"
+            ]
+          );
+          default = null;
+          description = ''
+            Routing for the toast shown when images a program sent as files
+            or shared memory were blocked in a pane: "toast" (in-app only)
+            or "disabled" (suppress).
+            Null uses the default ("toast").
+          '';
+        };
+
+        routing_program_blocked = mkOption {
+          type = types.nullOr (
+            types.enum [
+              "toast"
+              "system"
+              "both"
+              "system_when_unfocused"
+              "disabled"
+            ]
+          );
+          default = null;
+          description = ''
+            Routing for the notification shown when a program running in the
+            terminal reports that it is blocked waiting for you and you are
+            not looking at its pane. Obeys `enabled`.
+            Null uses the default ("system_when_unfocused").
+          '';
+        };
+
+        routing_program_done = mkOption {
+          type = types.nullOr (
+            types.enum [
+              "toast"
+              "system"
+              "both"
+              "system_when_unfocused"
+              "disabled"
+            ]
+          );
+          default = null;
+          description = ''
+            Routing for the notification shown when a program running in the
+            terminal reports that it is done and you are not looking at its
+            pane. Obeys `enabled`.
+            Null uses the default ("disabled").
+          '';
+        };
+
+        routing_program_error = mkOption {
+          type = types.nullOr (
+            types.enum [
+              "toast"
+              "system"
+              "both"
+              "system_when_unfocused"
+              "disabled"
+            ]
+          );
+          default = null;
+          description = ''
+            Routing for the notification shown when a program running in the
+            terminal reports that it failed and you are not looking at its
+            pane. Obeys `enabled`.
+            Null uses the default ("system_when_unfocused").
+          '';
+        };
+
+        program_status_attention = mkOption {
+          type = types.nullOr (
+            types.enum [
+              "blocked"
+              "blocked_or_error"
+              "off"
+            ]
+          );
+          default = null;
+          description = ''
+            Ask the window manager for attention (a taskbar flash or an
+            urgent workspace marker) when a program running in the terminal
+            reports that it is blocked (or, with "blocked_or_error", failed)
+            while you are not looking at its pane and the window is unfocused
+            or minimised. At most once every 10 seconds per pane, shared with
+            that pane's notifications. Values: "blocked", "blocked_or_error",
+            "off". Does not depend on `enabled`.
+            Null uses the default ("blocked").
           '';
         };
 

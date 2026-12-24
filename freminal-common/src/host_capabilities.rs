@@ -168,6 +168,9 @@ pub enum KittyFileTransmission {
     /// failure reply as for an unreadable file.
     #[default]
     Refused,
+    /// The user is asked before each file or shared-memory image; see the
+    /// emulator's consent handling.
+    Ask,
     /// File-backed transmission is honoured.
     Allowed,
 }

@@ -51,6 +51,7 @@ use freminal_terminal_emulator::{
     interface::TerminalEmulator,
     state::internal::TerminalState,
 };
+use std::fmt::Write as _;
 use std::time::Duration;
 
 // ---------------------------------------------------------------
@@ -595,8 +596,10 @@ fn bench_parse_osc_heavy(c: &mut Criterion) {
 const OSC_BULK_1MIB: usize = 1024 * 1024;
 /// Number of OSC 5113 data packets in the `osc5113_packets` stream.
 const OSC_BULK_PACKETS: usize = 64;
-/// Base64 bytes per OSC 5113 data packet.
-const OSC_BULK_PACKET_BODY: usize = 5464;
+/// Base64 bytes per OSC 5113 data packet: unpadded base64 of exactly
+/// `MAX_FT_DATA_BYTES` (4096) decoded bytes, so each packet is a valid,
+/// full-size data chunk rather than one the decoder rejects as over the cap.
+const OSC_BULK_PACKET_BODY: usize = 5462;
 /// Number of OSC 2 titles in the `osc2_utf8_titles` stream.
 const OSC_BULK_TITLES: usize = 2000;
 /// Exact byte length of each OSC 2 title body.
@@ -1184,6 +1187,99 @@ fn bench_handle_sgr_indexed(c: &mut Criterion) {
 }
 
 // ---------------------------------------------------------------
+// bench_handle_deccara — parse + handle of a rectangular attribute change
+// ---------------------------------------------------------------
+
+/// A DECCARA carrying 256 values: the four rectangle parameters followed by 252
+/// attribute values, repeating `1`, `38;5;n` and `48;2;r;g;b` (1 + 3 + 5 = 9
+/// values per cycle, 28 cycles).
+fn deccara_max_params_payload() -> Vec<u8> {
+    let mut values: Vec<String> = ["1", "1", "24", "80"].map(String::from).to_vec();
+    for i in 0..28usize {
+        values.push("1".to_owned());
+        values.extend(["38".to_owned(), "5".to_owned(), (i * 9 % 256).to_string()]);
+        values.extend([
+            "48".to_owned(),
+            "2".to_owned(),
+            (i * 7 % 256).to_string(),
+            (i * 11 % 256).to_string(),
+            (i * 13 % 256).to_string(),
+        ]);
+    }
+    assert_eq!(values.len(), 256, "payload must carry exactly 256 values");
+    format!("\x1b[{}$r", values.join(";")).into_bytes()
+}
+
+/// An 80x24 screen of text where every cell carries a different foreground and
+/// background, so no two neighbours share a tag and the attribute change's memo
+/// never hits.
+fn mixed_tag_fill() -> Vec<u8> {
+    let mut fill = String::new();
+    for i in 0..80 * 24usize {
+        let letter = char::from(b'a' + u8::try_from(i % 26).unwrap());
+        write!(
+            fill,
+            "\x1b[38;5;{};48;5;{}m{letter}",
+            i % 256,
+            (i / 3 + 1) % 256
+        )
+        .unwrap();
+    }
+    fill.push_str("\x1b[0m");
+    fill.into_bytes()
+}
+
+// IDs: full_screen_one_attribute | max_params | max_params_mixed_tags. Each
+// parses and handles one
+// DECCARA on an 80x24 terminal already filled with text. The terminal is built
+// fresh in untimed setup for every iteration, so the attribute change is never
+// a no-op against already-changed cells, and it is returned so it is dropped
+// outside the timed span.
+fn bench_handle_deccara(c: &mut Criterion) {
+    let fill: Vec<u8> = (0..80 * 24)
+        .map(|i| b'a' + u8::try_from(i % 26).unwrap())
+        .collect();
+    let mixed_fill = mixed_tag_fill();
+    let cases = [
+        (
+            "full_screen_one_attribute",
+            b"\x1b[1;1;24;80;41$r".to_vec(),
+            &fill,
+        ),
+        ("max_params", deccara_max_params_payload(), &fill),
+        (
+            "max_params_mixed_tags",
+            deccara_max_params_payload(),
+            &mixed_fill,
+        ),
+    ];
+
+    let mut group = c.benchmark_group("bench_handle_deccara");
+
+    for (name, payload, fill) in &cases {
+        group.throughput(Throughput::Bytes(u64::try_from(payload.len()).unwrap()));
+        group.bench_function(*name, |b| {
+            b.iter_batched(
+                || {
+                    let mut state = TerminalState::default();
+                    state.set_win_size(80, 24, 8, 16);
+                    state.handle_incoming_data(fill);
+                    state
+                },
+                |mut state| {
+                    let parsed = state.parser.push(payload);
+                    state.handler.process_outputs(&parsed);
+                    state
+                },
+                BatchSize::SmallInput,
+            );
+        });
+    }
+
+    group.finish();
+}
+
+// ---------------------------------------------------------------
 // bench_data_and_format_for_gui — flatten cost on pre-populated handler
 // ---------------------------------------------------------------
 fn bench_data_and_format_for_gui(c: &mut Criterion) {
@@ -1451,6 +1547,129 @@ fn bench_build_snapshot_with_scrollback(c: &mut Criterion) {
                 std::hint::black_box(emulator.build_snapshot());
             });
         });
+    }
+
+    group.finish();
+}
+
+// ---------------------------------------------------------------
+// bench_build_snapshot_wrapped_line — a window inside one huge soft-wrapped line
+//
+// One logical line, soft-wrapped over the whole 10,000-row scrollback, with
+// the view scrolled to its middle: the window's top row continues the line
+// above it and its bottom row continues below. A snapshot publishes only the
+// per-row joins and the join below the window, so it must cost the same as any
+// other snapshot; the walks over the line run only for a click. Idle
+// compaction and compression have run, as on the PTY thread, so the rows a
+// walk reads are compressed. Both snapshot fixtures acknowledge their setup
+// resize's reflow.
+//
+//   snapshot_10k_wrapped_line_mid_dirty
+//     First snapshot after the data feed (every window row dirty).
+//
+//   snapshot_10k_wrapped_line_mid_clean
+//     Repeated snapshots with nothing changed.
+//
+//   resolve_line_mid / resolve_word_mid
+//     One whole-unit resolution of a click in the window's middle row: the
+//     per-request cost of `resolve_selection_unit`. The word is all word
+//     characters, so its walk reads every row of the line.
+//
+//     The line walk reads only each row's `join` to find the line's rows
+//     (10k of them, no decompression) and the cells of the one row it ends
+//     on. The word walk must read every cell of every row it continues over,
+//     so it is O(cells): one decompression of each compressed block it
+//     touches, then each compacted row is read in place, as runs of text
+//     slices, without building a `Row` or a `Cell` and without leaving a
+//     decompaction behind. Per request that is dominated by the block
+//     decompression (a `CompactRow` per row) and by one visit per cell.
+// ---------------------------------------------------------------
+fn bench_build_snapshot_wrapped_line(c: &mut Criterion) {
+    let mut group = c.benchmark_group("bench_build_snapshot_wrapped_line");
+    group.throughput(Throughput::Elements((80 * 24) as u64));
+
+    // 10,024 rows of 80 word characters and no line break: one logical line.
+    let payload: Vec<u8> = (0..10_024 * 80)
+        .map(|i| b'a' + u8::try_from(i % 26).unwrap())
+        .collect();
+
+    let build = || {
+        let mut emulator = TerminalEmulator::dummy_for_bench();
+        emulator.internal.set_win_size(80, 24, 8, 16);
+        emulator.internal.handle_incoming_data(&payload);
+        let buffer = emulator.internal.handler.buffer_mut();
+        let _ = buffer.compact_idle_scrollback(usize::MAX);
+        let _ = buffer.compress_idle_scrollback(usize::MAX);
+        settle_setup_reflow(&mut emulator);
+        emulator.set_requested_scroll_offset(5_000);
+        emulator
+    };
+
+    group.bench_function("snapshot_10k_wrapped_line_mid_dirty", |b| {
+        b.iter_batched(
+            build,
+            |mut emulator| {
+                // The emulator (a 10k-row buffer) and the snapshot are returned,
+                // so criterion drops them outside the measured interval.
+                let snapshot = emulator.build_snapshot();
+                (emulator, snapshot)
+            },
+            criterion::BatchSize::LargeInput,
+        );
+    });
+
+    {
+        let mut emulator = build();
+        // Warm the cache, and check the fixture is the worst case: the window
+        // sits inside the line, so both of its edges continue past it.
+        let warm = emulator.build_snapshot();
+        assert_eq!(
+            warm.row_joins.first(),
+            Some(&freminal_terminal_emulator::RowJoin::ContinueLogicalLine),
+            "the window's top row must continue the line above it"
+        );
+        assert_eq!(
+            warm.join_below_window,
+            freminal_terminal_emulator::RowJoin::ContinueLogicalLine,
+            "the row below the window must continue the window's line"
+        );
+        drop(warm);
+
+        group.bench_function("snapshot_10k_wrapped_line_mid_clean", |b| {
+            b.iter(|| {
+                std::hint::black_box(emulator.build_snapshot());
+            });
+        });
+    }
+
+    // ── One on-demand resolution of the whole line or word ──────────────────
+    {
+        use freminal_common::buffer_states::row_number::RowNumber;
+        use freminal_terminal_emulator::io::{SelectionUnitKind, UnitRequestId, UnitRequestSlot};
+
+        let mut emulator = build();
+        let snap = emulator.build_snapshot();
+        let middle = RowNumber::new(snap.row_base.get() + 5_012);
+        let reflow = snap.reflow_latest;
+        drop(snap);
+
+        for (id, kind) in [
+            ("resolve_line_mid", SelectionUnitKind::Line),
+            ("resolve_word_mid", SelectionUnitKind::Word),
+        ] {
+            group.bench_function(id, |b| {
+                b.iter(|| {
+                    emulator.resolve_selection_unit(
+                        UnitRequestId::FIRST,
+                        UnitRequestSlot::ClickedUnit,
+                        kind,
+                        std::hint::black_box(middle),
+                        40,
+                        reflow,
+                    );
+                });
+            });
+        }
     }
 
     group.finish();
@@ -2186,6 +2405,72 @@ fn bench_sustained_output_at_capacity(c: &mut Criterion) {
 }
 
 // ---------------------------------------------------------------
+// Shared flood fixture, used by `bench_flood_pipeline` and
+// `bench_scrolled_back_output` so both measure the same input on the same
+// emulator state.
+// ---------------------------------------------------------------
+const FLOOD_WIDTH: usize = 124;
+const FLOOD_HEIGHT: usize = 31;
+const FLOOD_DEFAULT_LIMIT: usize = 10_000;
+const FLOOD_FILL_LINES: usize = 10_100;
+const FLOOD_CHUNK_BYTES: usize = 4096;
+/// A multiple of every batch size the flood groups use, so a ring pass is a
+/// whole number of batches.
+const FLOOD_RING_CHUNKS: usize = 256;
+
+/// Pre-fill payload: dense 80-column-ish lines as shell output would be.
+fn flood_fill_payload() -> Vec<u8> {
+    let mut fill = Vec::with_capacity(FLOOD_FILL_LINES * 82);
+    for row in 0..FLOOD_FILL_LINES {
+        for col in 0..80 {
+            fill.push(b'a' + u8::try_from((row + col) % 26).unwrap());
+        }
+        fill.extend_from_slice(b"\r\n");
+    }
+    fill
+}
+
+/// A continuous `seq` stream, long enough for the ring.
+fn flood_seq_stream() -> Vec<u8> {
+    let mut stream = Vec::with_capacity(FLOOD_RING_CHUNKS * FLOOD_CHUNK_BYTES + 16);
+    let mut n: usize = 1;
+    while stream.len() < FLOOD_RING_CHUNKS * FLOOD_CHUNK_BYTES {
+        stream.extend_from_slice(n.to_string().as_bytes());
+        stream.extend_from_slice(b"\r\n");
+        n += 1;
+    }
+    stream
+}
+
+/// The stream cut into the ring of whole chunks.
+fn flood_ring(stream: &[u8]) -> &[[u8; FLOOD_CHUNK_BYTES]] {
+    let (whole_chunks, _) = stream.as_chunks::<FLOOD_CHUNK_BYTES>();
+    &whole_chunks[..FLOOD_RING_CHUNKS]
+}
+
+fn flood_emulator_at_capacity(fill: &[u8]) -> TerminalEmulator {
+    let mut emulator = TerminalEmulator::dummy_for_bench();
+    emulator
+        .internal
+        .set_win_size(FLOOD_WIDTH, FLOOD_HEIGHT, 8, 16);
+    emulator.handle_incoming_data(fill);
+    // The PTY thread has published a snapshot before any flood starts.
+    let _ = emulator.build_snapshot();
+    settle_setup_reflow(&mut emulator);
+    emulator
+}
+
+fn assert_flood_at_capacity(emulator: &TerminalEmulator) {
+    let buffer = emulator.internal.handler.buffer();
+    assert_eq!(buffer.scrollback_limit(), FLOOD_DEFAULT_LIMIT);
+    assert_eq!(
+        buffer.heap_bytes().total_rows,
+        FLOOD_HEIGHT + FLOOD_DEFAULT_LIMIT,
+        "emulator must sit exactly at the default scrollback capacity"
+    );
+}
+
+// ---------------------------------------------------------------
 // bench_flood_pipeline
 //
 // The PTY consumer thread takes the first received chunk of a wake and then
@@ -2228,69 +2513,24 @@ fn bench_sustained_output_at_capacity(c: &mut Criterion) {
 // measurement.
 // ---------------------------------------------------------------
 fn bench_flood_pipeline(c: &mut Criterion) {
-    const WIDTH: usize = 124;
-    const HEIGHT: usize = 31;
-    const DEFAULT_LIMIT: usize = 10_000;
-    const FILL_LINES: usize = 10_100;
-    const CHUNK_BYTES: usize = 4096;
-    // A multiple of every batch size below, so a ring pass is a whole number
-    // of batches.
-    const RING_CHUNKS: usize = 256;
-
-    // Pre-fill payload: dense 80-column-ish lines as shell output would be.
-    let mut fill = Vec::with_capacity(FILL_LINES * 82);
-    for row in 0..FILL_LINES {
-        for col in 0..80 {
-            fill.push(b'a' + u8::try_from((row + col) % 26).unwrap());
-        }
-        fill.extend_from_slice(b"\r\n");
-    }
-
-    // A continuous `seq` stream, long enough for the ring, cut to whole chunks.
-    let mut stream = Vec::with_capacity(RING_CHUNKS * CHUNK_BYTES + 16);
-    let mut n: usize = 1;
-    while stream.len() < RING_CHUNKS * CHUNK_BYTES {
-        stream.extend_from_slice(n.to_string().as_bytes());
-        stream.extend_from_slice(b"\r\n");
-        n += 1;
-    }
-    let (whole_chunks, _) = stream.as_chunks::<CHUNK_BYTES>();
-    let ring = &whole_chunks[..RING_CHUNKS];
-
-    let build_at_capacity = || {
-        let mut emulator = TerminalEmulator::dummy_for_bench();
-        emulator.internal.set_win_size(WIDTH, HEIGHT, 8, 16);
-        emulator.handle_incoming_data(&fill);
-        // The PTY thread has published a snapshot before any flood starts.
-        let _ = emulator.build_snapshot();
-        settle_setup_reflow(&mut emulator);
-        emulator
-    };
-
-    let assert_at_capacity = |emulator: &TerminalEmulator| {
-        let buffer = emulator.internal.handler.buffer();
-        assert_eq!(buffer.scrollback_limit(), DEFAULT_LIMIT);
-        assert_eq!(
-            buffer.heap_bytes().total_rows,
-            HEIGHT + DEFAULT_LIMIT,
-            "emulator must sit exactly at the default scrollback capacity"
-        );
-    };
+    let fill = flood_fill_payload();
+    let stream = flood_seq_stream();
+    let ring = flood_ring(&stream);
 
     let mut group = c.benchmark_group("flood_pipeline");
     for (id, chunks_per_batch) in [("seq_batch64", 64_usize), ("seq_batch1", 1_usize)] {
-        let mut emulator = build_at_capacity();
-        assert_at_capacity(&emulator);
+        let mut emulator = flood_emulator_at_capacity(&fill);
+        assert_flood_at_capacity(&emulator);
 
         group.throughput(Throughput::Bytes(
-            u64::try_from(chunks_per_batch * CHUNK_BYTES).unwrap(),
+            u64::try_from(chunks_per_batch * FLOOD_CHUNK_BYTES).unwrap(),
         ));
         let mut next = 0_usize;
         group.bench_function(id, |b| {
             b.iter(|| {
                 for _ in 0..chunks_per_batch {
                     emulator.handle_incoming_data(&ring[next]);
-                    next = (next + 1) % RING_CHUNKS;
+                    next = (next + 1) % FLOOD_RING_CHUNKS;
                 }
                 // Dropped inside the timed region, as the publish drops the
                 // previous snapshot.
@@ -2299,7 +2539,61 @@ fn bench_flood_pipeline(c: &mut Criterion) {
         });
 
         // Outside the timed spans: drains kept the emulator at capacity.
-        assert_at_capacity(&emulator);
+        assert_flood_at_capacity(&emulator);
+    }
+    group.finish();
+}
+
+// ---------------------------------------------------------------
+// bench_scrolled_back_output
+//
+// The `bench_flood_pipeline` drain (124x31, scrollback at the default
+// 10,000-row capacity, a continuous `seq` stream in 4,096-byte chunks, parse
+// plus one `build_snapshot()` per drain), measured while the user is scrolled
+// back into history. The scroll offset is requested before every drain with
+// `set_requested_scroll_offset`.
+//
+// The offset is requested again on every drain so the same input measures the
+// same scenario on every build. On a build where output resets the view to
+// the live screen, the request is cleared by the drain and this group measures
+// the live path; on a build that keeps a scrolled-back view through output,
+// it measures the scrolled-back path. Comparing the two across versions shows
+// what keeping the view costs.
+//
+//   seq_batch64  64 chunks, then one `build_snapshot()`.
+//   seq_batch1   1 chunk, then one `build_snapshot()`.
+//
+// Throughput is the bytes fed per iteration.
+// ---------------------------------------------------------------
+fn bench_scrolled_back_output(c: &mut Criterion) {
+    // Rows back from the live screen, well inside the scrollback.
+    const SCROLLED_BACK_ROWS: usize = 200;
+
+    let fill = flood_fill_payload();
+    let stream = flood_seq_stream();
+    let ring = flood_ring(&stream);
+
+    let mut group = c.benchmark_group("scrolled_back_output");
+    for (id, chunks_per_batch) in [("seq_batch64", 64_usize), ("seq_batch1", 1_usize)] {
+        let mut emulator = flood_emulator_at_capacity(&fill);
+        assert_flood_at_capacity(&emulator);
+
+        group.throughput(Throughput::Bytes(
+            u64::try_from(chunks_per_batch * FLOOD_CHUNK_BYTES).unwrap(),
+        ));
+        let mut next = 0_usize;
+        group.bench_function(id, |b| {
+            b.iter(|| {
+                emulator.set_requested_scroll_offset(SCROLLED_BACK_ROWS);
+                for _ in 0..chunks_per_batch {
+                    emulator.handle_incoming_data(&ring[next]);
+                    next = (next + 1) % FLOOD_RING_CHUNKS;
+                }
+                std::hint::black_box(emulator.build_snapshot());
+            });
+        });
+
+        assert_flood_at_capacity(&emulator);
     }
     group.finish();
 }
@@ -2681,9 +2975,11 @@ criterion_group!(
         bench_parse_cursor_back,
         bench_handle_incoming_data,
         bench_handle_sgr_indexed,
+        bench_handle_deccara,
         bench_data_and_format_for_gui,
         bench_build_snapshot,
         bench_build_snapshot_with_scrollback,
+        bench_build_snapshot_wrapped_line,
         bench_build_snapshot_command_blocks,
         bench_build_snapshot_images,
         bench_kitty_place,
@@ -2693,6 +2989,7 @@ criterion_group!(
         bench_insert_text_over_images,
         bench_sustained_output_at_capacity,
         bench_flood_pipeline,
+        bench_scrolled_back_output,
         bench_alt_screen_transition_e2e,
         bench_scrollback_memory_realworld,
 );

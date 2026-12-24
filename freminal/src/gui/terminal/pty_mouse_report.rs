@@ -252,7 +252,7 @@ mod tests {
 
     fn sent_bytes(rx: &crossbeam_channel::Receiver<InputEvent>) -> Option<Vec<u8>> {
         match rx.try_recv() {
-            Ok(InputEvent::Key(bytes)) => Some(bytes),
+            Ok(InputEvent::PointerInput(bytes)) => Some(bytes),
             Ok(_) | Err(_) => None,
         }
     }

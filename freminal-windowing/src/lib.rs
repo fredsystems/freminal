@@ -486,6 +486,18 @@ pub trait App {
     ) {
     }
 
+    /// The event loop is exiting, after every window's [`App::on_window_destroying`]
+    /// has run and the windows are gone.
+    ///
+    /// This is the one place the app hears of a shutdown the platform does not
+    /// return from: macOS Cmd+Q ends in `exit()` once the exit notification has been
+    /// handled, so code after the event loop's `run` call never runs. It runs after
+    /// the windows are torn down so that whatever that teardown produces (a final
+    /// event for a recording, say) is still seen, and it is given no GL context: none
+    /// is current. It may block briefly; the event loop is already stopping. The
+    /// default does nothing.
+    fn on_exiting(&mut self) {}
+
     /// GL clear color for the given window (supports transparency via alpha).
     fn clear_color(&self, window_id: WindowId) -> [f32; 4];
 
@@ -1399,6 +1411,8 @@ mod tests {
         /// Every `App::on_pointer_presence_lost` call this instance has
         /// received, in order.
         pub pointer_presence_loss_calls: Vec<PointerPresenceLoss>,
+        /// How many times [`App::on_exiting`] ran.
+        pub exiting_calls: u32,
     }
 
     impl Default for DummyApp {
@@ -1412,6 +1426,7 @@ mod tests {
                 pointer_moved_calls: Vec::new(),
                 pointer_button_calls: Vec::new(),
                 pointer_presence_loss_calls: Vec::new(),
+                exiting_calls: 0,
             }
         }
     }
@@ -1465,6 +1480,10 @@ mod tests {
 
         fn on_pointer_presence_lost(&mut self, _window_id: WindowId, reason: PointerPresenceLoss) {
             self.pointer_presence_loss_calls.push(reason);
+        }
+
+        fn on_exiting(&mut self) {
+            self.exiting_calls += 1;
         }
     }
 

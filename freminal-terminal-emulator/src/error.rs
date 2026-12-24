@@ -146,6 +146,8 @@ pub enum ParserFailures {
     UnhandledSUCommand(String),
     #[error("Invalid scroll down (SD) sequence: {0}")]
     UnhandledSDCommand(String),
+    #[error("Invalid unscroll (CSI + T) sequence: {0}")]
+    UnhandledUnscrollCommand(String),
     #[error("Invalid device status report (DSR) sequence: {0}")]
     UnhandledDSRCommand(String),
     #[error("Invalid tab clear (TBC) sequence: {0}")]

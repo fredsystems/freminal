@@ -118,6 +118,7 @@ mod tests {
     use crate::gui::settings::SettingsModal;
     use crate::gui::test_support::gui_with_windows;
     use crate::gui::visual_preview::VisualPreview;
+    use freminal_common::buffer_states::modes::theme::ColorScheme;
     use freminal_common::config::Config;
 
     fn config_hiding(visibility: MenuBarVisibility) -> Config {
@@ -185,13 +186,13 @@ mod tests {
     fn a_toggle_while_settings_is_open_is_not_reverted_by_a_later_preview() {
         let (mut gui, _panes) = gui_with_windows(&config_hiding(MenuBarVisibility::Shown), &[1]);
         let mut modal = SettingsModal::new(None);
-        modal.open(&gui.config, Vec::new(), false);
+        modal.open(&gui.config, Vec::new(), ColorScheme::Light);
 
         gui.toggle_menu_bar();
 
         // The draft predates the toggle; previewing it reports no menu bar
         // change, so nothing rewrites the toggled state.
-        let diff = VisualPreview::from_config(modal.applied_config(), false)
+        let diff = VisualPreview::from_config(modal.applied_config(), ColorScheme::Light)
             .diff_from(&gui.applied_preview);
         assert_eq!(diff.hide_menu_bar, None);
         assert_eq!(gui.menu_bar_visibility(), MenuBarVisibility::Hidden);

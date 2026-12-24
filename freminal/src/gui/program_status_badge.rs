@@ -73,12 +73,23 @@ impl ProgramStatusBadge {
         }
     }
 
+    /// Whether this badge is strictly more urgent than `other`.
+    #[must_use]
+    pub const fn outranks(self, other: Self) -> bool {
+        self.urgency() > other.urgency()
+    }
+
     /// The icon the tab bar draws for this badge.
     #[must_use]
     pub const fn icon(self) -> ChromeIcon {
         match self {
             Self::Working { .. } => ChromeIcon::Hourglass,
-            Self::Blocked { .. } => ChromeIcon::Hand,
+            Self::Blocked { kind } => match kind {
+                Some(BlockedKind::Question) => ChromeIcon::Question,
+                Some(BlockedKind::Permission) => ChromeIcon::Shield,
+                Some(BlockedKind::Auth) => ChromeIcon::Lock,
+                None => ChromeIcon::Hand,
+            },
             Self::Done => ChromeIcon::Check,
             Self::Error => ChromeIcon::Error,
         }
@@ -145,8 +156,9 @@ pub fn shown_badge(
 
 /// The tooltip for the badge `entries` shows under `ack`, or `None` when no
 /// badge shows. Plain text, one fact per line, already sanitised.
+#[cfg(test)]
 #[must_use]
-pub fn tooltip_for(entries: &[ProgramStatusEntry], ack: ProgramStatusAck) -> Option<String> {
+fn tooltip_for(entries: &[ProgramStatusEntry], ack: ProgramStatusAck) -> Option<String> {
     badge_for(entries, ack).map(|(badge, entry)| tooltip_text(entry, badge))
 }
 
@@ -436,6 +448,13 @@ mod tests {
             ProgramStatusBadge::Blocked { kind: None }.icon(),
             ChromeIcon::Hand
         );
+        for (kind, icon) in [
+            (Some(BlockedKind::Question), ChromeIcon::Question),
+            (Some(BlockedKind::Permission), ChromeIcon::Shield),
+            (Some(BlockedKind::Auth), ChromeIcon::Lock),
+        ] {
+            assert_eq!(ProgramStatusBadge::Blocked { kind }.icon(), icon);
+        }
         assert_eq!(ProgramStatusBadge::Done.icon(), ChromeIcon::Check);
         assert_eq!(ProgramStatusBadge::Error.icon(), ChromeIcon::Error);
         assert_eq!(ProgramStatusBadge::Done.caption(), None);

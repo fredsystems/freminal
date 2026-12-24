@@ -981,11 +981,11 @@ pub(super) fn evaluate_frame_dirty_state(
     // epoch.
     //
     // We also exclude scroll events (`scroll_changed`) — when the
-    // visible window moves (user scrolling OR auto-scroll-to-bottom on
-    // new PTY output), the flat content changes but the underlying
-    // buffer text at the selected rows has not mutated.  Selection
-    // coordinates are stable logical row numbers, so they remain valid
-    // across scroll offset changes.
+    // visible window moves (user scrolling, new PTY output moving the live
+    // bottom, or the view returning to the bottom), the flat content changes
+    // but the underlying buffer text at the selected rows has not mutated.
+    // Selection coordinates are stable logical row numbers, so they remain
+    // valid across scroll offset changes.
     //
     // Eviction: at scrollback capacity
     // `enforce_scrollback_limit` drops rows from the top of the buffer and
@@ -1049,9 +1049,11 @@ pub(super) fn evaluate_frame_dirty_state(
     // `has_selection()` first: with nothing selected the clear is a no-op, so
     // this skips the comparison below on every frame of continuous PTY output.
     // Equivalent, not merely cheaper -- a degenerate selection (`anchor ==
-    // end`, or `end == None`) reports `false` here and `clear()` would have
-    // done nothing to it either, so a later primary press still starts a
-    // fresh drag rather than being consumed dismissing a phantom.
+    // end` on a plain click, a unit of blanks, or `end == None`) reports
+    // `false` here and `clear()` would have done nothing to it either, so a
+    // later primary press still starts a fresh drag rather than being consumed
+    // dismissing a phantom. A one-cell unit that holds text (a one-letter
+    // word) reports `true` and is cleared like any other selection.
     if view_state.selection.has_selection()
         && rows_changed.any()
         && !snap.scroll_changed
@@ -3465,6 +3467,50 @@ mod evaluate_frame_dirty_state_tests {
         assert!(view_state.selection.has_selection());
     }
 
+    /// A view held at the oldest retained row keeps its scroll offset (at the
+    /// maximum) while output evicts rows, so no scroll change is reported, yet
+    /// the visible text slides: the selected rows are being evicted and the
+    /// highlight would sit over different text, so the selection is cleared.
+    #[test]
+    fn output_sliding_the_text_of_a_view_held_at_the_oldest_row_clears_the_selection() {
+        let snap_a = snapshot_at_base(100);
+        let mut view_state = ViewState::new();
+        select_rows(&mut view_state, (2, 102), (5, 103));
+        let render_state = render_state_with_deco_verts(true);
+        let first = call(
+            &snap_a,
+            &mut view_state,
+            &settled_cache(&snap_a, true, solid()),
+            &render_state,
+            true,
+            solid(),
+        );
+        assert!(view_state.selection.has_selection(), "setup: selected");
+        let cache = cache_after(&snap_a, &first);
+
+        // One row evicted, the offset unchanged at the maximum, and the rows
+        // now hold different text.
+        let mut snap_b = snapshot_at_base(101);
+        snap_b.row_epochs = Arc::from(vec![2_u64, 3, 4, 5, 6]);
+        snap_b.scroll_changed = false;
+        snap_b.visible_chars = Arc::new(vec![freminal_common::buffer_states::tchar::TChar::Ascii(
+            b'z',
+        )]);
+        let _ = call(
+            &snap_b,
+            &mut view_state,
+            &cache,
+            &render_state,
+            true,
+            solid(),
+        );
+
+        assert!(
+            !view_state.selection.has_selection(),
+            "the selected text is being evicted from under a held view"
+        );
+    }
+
     /// An endpoint whose own row was evicted clamps to the oldest retained
     /// row, at column 0 for a linear selection; the rest of the selection is
     /// kept and still highlights.
@@ -5182,6 +5228,38 @@ mod evaluate_frame_dirty_state_tests {
             !view_state.selection.has_selection(),
             "a real content change must still clear the selection"
         );
+    }
+
+    /// A one-letter word from a double click is a selection; a real content
+    /// change clears it like any other.
+    #[test]
+    fn genuine_content_change_discards_a_one_cell_unit_holding_text() {
+        let mut snap = base_snapshot();
+        let mut cache = settled_cache(&snap, true, solid());
+        bump_one_row_epoch(&mut snap);
+        snap.scroll_changed = false;
+        cache.last_rendered_visible = Some(Arc::new(vec![
+            freminal_common::buffer_states::tchar::TChar::Ascii(b'z'),
+        ]));
+        let mut view_state = ViewState::new();
+        let cell = LogicalCell {
+            col: 2,
+            row: RowNumber::new(1),
+        };
+        view_state.selection.anchor = Some(cell);
+        view_state.selection.end = Some(cell);
+        view_state.selection.unit = Some(crate::gui::view_state::SelectionUnit {
+            start: cell,
+            end: cell,
+            text: freminal_terminal_emulator::UnitText::Present,
+        });
+        assert!(view_state.selection.has_selection(), "setup");
+        let render_state = render_state_with_deco_verts(true);
+
+        let _ = call(&snap, &mut view_state, &cache, &render_state, true, solid());
+
+        assert!(!view_state.selection.has_selection());
+        assert_eq!(view_state.selection.anchor, None);
     }
 
     /// A pure scroll never invalidates a selection: coordinates are

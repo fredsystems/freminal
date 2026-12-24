@@ -23,8 +23,10 @@ A palette key may be written with leading zeros (`007` is entry 7), and so may
 the digit of a transparent background key (`transparent_background_color007` is
 slot 7); the reply repeats the key exactly as it was sent.
 
-A dynamic slot follows the screen: the selection colors draw selected text in
-reverse video, the cursor takes the color of the text under it, and the text
+A dynamic slot follows the screen: a dynamic `selection_background` is the
+cell's own text color and a dynamic `selection_foreground` is the cell's own
+background color (reverse video when both are dynamic; a color you set stays
+that color whatever the cell, and a default is the theme color), the cursor takes the color of the text under it, and the text
 under the cursor takes the color of the cell's background. A dynamic
 `visual_bell` keeps the usual flash, as the default does; only a color you set
 tints it. `cursor_text` and `visual_bell` have no color by default, so the text

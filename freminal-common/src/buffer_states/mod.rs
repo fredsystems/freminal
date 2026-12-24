@@ -9,6 +9,8 @@
 //! character format, cursor, colors, SGR, DEC modes, OSC handlers, and output
 //! command enums.
 
+/// DECSACE's selection of which cells a rectangular attribute change touches.
+pub mod attribute_change_extent;
 /// Which of the two terminal buffers is currently active.
 pub mod buffer_type;
 /// `CellWidth` and `WidthSource` — the column span of a cell and where it came from.
@@ -75,6 +77,8 @@ pub mod unicode_placeholder;
 pub mod url;
 /// `WindowManipulation` — window-level commands (resize, title, report queries).
 pub mod window_manipulation;
+/// `wrap_gap_joins` — whether columns left unwritten before a soft wrap belong to the line.
+pub mod wrap_gap;
 /// XTSAVE / XTRESTORE (`CSI ? Pm s` / `CSI ? Pm r`) mode selection types.
 pub mod xtsave;
 /// XTSMGRAPHICS (`CSI ? Pi ; Pa ; Pv S`) item and action types.

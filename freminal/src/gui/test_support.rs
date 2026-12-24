@@ -19,6 +19,7 @@ use conv2::ConvUtil;
 use crossbeam_channel::{Receiver, Sender};
 use freminal_common::args::Args;
 use freminal_common::buffer_states::fonts::{BlinkState, FontDecorationFlags, FontWeight};
+use freminal_common::buffer_states::modes::theme::ColorScheme;
 use freminal_common::config::Config;
 use freminal_terminal_emulator::io::{InputEvent, SearchCorpus, SelectionShape, WindowCommand};
 use freminal_terminal_emulator::snapshot::TerminalSnapshot;
@@ -235,7 +236,7 @@ pub(super) fn gui_with_startup(
         let mut window = FreminalGui::new_per_window_state(
             first,
             widget,
-            false,
+            ColorScheme::Light,
             Arc::clone(&window_post),
             Arc::clone(&repaint_handle),
         );

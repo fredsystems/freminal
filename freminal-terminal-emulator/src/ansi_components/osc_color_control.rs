@@ -409,7 +409,7 @@ mod tests {
     }
 
     #[test]
-    fn non_digit_palette_look_alikes_are_unknown() {
+    fn non_digit_palette_lookalikes_are_unknown() {
         assert_eq!(
             feed_osc(b"21;+1=?;-1=?;1a=?;0x1=?\x07"),
             items(vec![

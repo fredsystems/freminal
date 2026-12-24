@@ -27,15 +27,34 @@ When freminal starts your shell in a pane, it recognises bash, zsh and fish by t
 
 | Shell | What freminal does                                                                          |
 | ----- | ------------------------------------------------------------------------------------------- |
-| bash  | Starts bash with `--posix` and `ENV` pointing at the script, which then leaves posix mode   |
+| bash  | Starts bash with `--posix --login` or `--rcfile` so the script loads first, as below        |
 | zsh   | Sets `ZDOTDIR` to the script's directory and restores your own `ZDOTDIR` afterwards         |
 | fish  | Puts the script's directory first in `XDG_DATA_DIRS` so fish loads its `vendor_conf.d` file |
 
-After that your normal startup files run: for bash `~/.bash_profile`, `~/.bash_login` or `~/.profile` in a login shell and `~/.bashrc` otherwise, for zsh `~/.zshenv` and the rest of your usual files, and for fish its usual configuration. Your prompt theme, aliases and functions keep working. Prompt frameworks such as Starship are fine: the scripts re-attach their markers around whatever prompt you have.
+Bash starts the same kind of shell it would without shell integration:
+
+- **Your default shell** (no `--shell` and no `[shell] path`, and no `shell` in a layout) is a login bash. Freminal starts it with `--posix --login` and sets `ENV` to the script. In posix mode bash reads only `ENV`, so the script leaves posix mode, puts your own `ENV` back (an interactive `sh` you start later does not load the script again) and then reads your startup files itself.
+- **A shell you set explicitly** (`--shell`, `[shell] path` or a layout's `shell`) is a non-login bash. Freminal starts it with the script as its `--rcfile`. Bash reads its system bashrc first, if your bash was built with one, and the script then reads `~/.bashrc`.
+
+Either way, bash reads the same startup files it reads without shell integration. A login shell reads `/etc/profile`, then the first of `~/.bash_profile`, `~/.bash_login` and `~/.profile` that exists. A non-login shell reads your system's bashrc (for example `/etc/bash.bashrc` on Debian and Ubuntu) and then `~/.bashrc`. Your default shell is a login shell, so if your `~/.bash_profile` does not source `~/.bashrc`, `~/.bashrc` is not read. That is the same as with shell integration off and in other terminals that start login shells. To have it read, source it from `~/.bash_profile`:
+
+```bash
+if [ -f ~/.bashrc ]; then . ~/.bashrc; fi
+```
+
+For zsh your usual files run after the script, `~/.zshenv` and the rest, and for fish its usual configuration. Your prompt theme, aliases and functions keep working. Prompt frameworks such as Starship are fine: the scripts re-attach their markers around whatever prompt you have.
 
 The scripts are only loaded for a shell that freminal starts itself. They are not loaded when the pane runs a command instead of a shell (for example `freminal -- htop`), when the shell is anything other than bash, zsh or fish, or over `ssh` on a remote machine.
 
-Freminal looks at the shell the pane runs: a [layout](layouts.md) pane's own `shell`, else `--shell` or `[shell] path`, else your `$SHELL`.
+Freminal looks at the shell the pane runs: a [layout](layouts.md) pane's own `shell`, else `--shell` or `[shell] path`, else your default shell. On Linux and macOS, your default shell is the program named by `SHELL` (a pane's `env` can set it), or your account's login shell when `SHELL` is unset or does not name an executable file. On Windows, your default program is `cmd.exe` (from `ComSpec`), so shell integration applies only to a bash, zsh or fish you set with `--shell`, `[shell] path` or a layout's `shell`.
+
+**macOS's built-in bash starts without shell integration.** When your default shell is Apple's `/bin/bash` (version 3.2), Freminal starts it exactly as it does with shell integration off, because that bash never reads `ENV` in posix mode, which is how the login launch loads the script. You get your normal login shell, without command blocks from the integration. To get the integration, install a newer bash (Homebrew or Nix) and make it your shell, or set `[shell] path = "/bin/bash"`: an explicitly set shell is a non-login bash started with `--rcfile`, which works with Apple's bash.
+
+Three limits come from bash's posix mode:
+
+- Exported functions whose names are not valid identifiers (for example `my-func`) are not available in that bash. Bash does not import them in posix mode. Shells you start from it do get them.
+- If `POSIXLY_CORRECT`, or `SHELLOPTS` containing `posix`, is exported into freminal's environment, a bash you named explicitly starts in posix mode and does not load the integration script. It still reads the same startup files as it does without shell integration.
+- If `POSIXLY_CORRECT` is exported into freminal's environment, your default (login) bash leaves posix mode and reads your login files. Without shell integration it would stay in posix mode and read only `ENV`.
 
 ## Where the scripts are kept
 
@@ -118,7 +137,7 @@ end
 
 ## Load the scripts by hand
 
-Use this only for a shell that freminal started without the scripts, for example one inside a pane whose command is a wrapper script. The scripts do nothing unless `TERM_PROGRAM` is `freminal`.
+Use this only for a shell that freminal started without the scripts, for example one inside a pane whose command is a wrapper script. The zsh and fish scripts do nothing unless `TERM_PROGRAM` is `freminal`. The bash script installs nothing unless `TERM_PROGRAM` is `freminal`, but it still reads your startup files first, as bash would.
 
 For zsh, add this to `~/.zshrc`, using the folder from [Where the scripts are kept](#where-the-scripts-are-kept) (the examples assume `~/.config`):
 
@@ -132,7 +151,21 @@ For fish, add this to `~/.config/fish/config.fish`:
 source ~/.config/freminal/shell-integration/fish/vendor_conf.d/freminal.fish
 ```
 
-Do not source the bash script from `~/.bashrc`. It loads your startup files itself, so sourcing it from them loops until bash crashes. Bash is supported only through freminal's own loading.
+Do not source the bash script from `~/.bashrc` or `~/.bash_profile`. When freminal starts bash, a startup file that sources the script returns at once. Anywhere else, the script re-reads your startup files, so they are read a second time (it does not loop). Bash is supported only through freminal's own loading.
+
+## Reset Terminal and your prompt
+
+The Reset Terminal action (`Ctrl+Shift+Delete` by default, or the Edit menu) clears the screen and the scrollback and puts the pane back to its power-on state.
+
+With shell integration, either freminal's own or another prompt that sends OSC 133 markers, a reset at an open prompt keeps the prompt. Once everything is cleared, freminal puts the prompt, whatever you had typed after it, and everything the shell had drawn below it (the rest of a multi-line command, a list of completions) back at the top of the screen with the cursor where it was, so you can carry on editing the line. Nothing is sent to the shell, and a reset from a program (`ESC c`) is not affected.
+
+Without shell integration, the screen is left blank and the prompt comes back when you press Enter. While a command is running, the screen is left blank too, and the prompt comes back when the command finishes.
+
+The prompt is also left out when it has scrolled off the screen, when the screen's width changed, on the alternate screen (a full-screen program such as an editor), when a scroll region or left and right margins are set, when the cursor is above the prompt, or when output is being held back, for example during a file transfer.
+
+The modes the shell had set stay reset until its next prompt. For example, a paste is not bracketed until the shell draws its next prompt.
+
+When freminal's own prompt is put back, the pane stays tied to freminal's integration, as it was before the reset. When no freminal prompt is put back, for any of the reasons above, the reset makes the pane forget it, as described under [Troubleshooting](#troubleshooting).
 
 ## Troubleshooting
 
@@ -142,12 +175,12 @@ Gutters and blocks do not appear:
 2. Run `echo $0` or `ps -p $$`. Only bash, zsh and fish are supported.
 3. In bash or zsh, run `echo $__FREMINAL_SHELL_INTEGRATION_LOADED`. It prints `1` once the script has run. In fish, run `echo $__freminal_shell_integration_loaded`.
 4. Check `[command_blocks]` is not disabled and `gutter` is not `"off"`.
-5. The scripts load automatically only in a shell freminal itself starts. A pane that runs a command instead of a shell loads none, and neither does a shell you start from inside one. Open a new pane with a shell, or [load the scripts by hand](#load-the-scripts-by-hand) in the shell you are using. In a shell freminal did not load its scripts into, the prompt markers the shell or another tool sends natively (fish 4, for example) give you command blocks only while that pane has not seen freminal's integration. Once it has, the pane ignores native markers, even from a nested shell without freminal's scripts, until a full reset (RIS or the Reset Terminal action).
+5. The scripts load automatically only in a shell freminal itself starts. A pane that runs a command instead of a shell loads none, and neither does a shell you start from inside one. Open a new pane with a shell, or [load the scripts by hand](#load-the-scripts-by-hand) in the shell you are using. In a shell freminal did not load its scripts into, the prompt markers the shell or another tool sends natively (fish 4, for example) give you command blocks only while that pane has not seen freminal's integration. Once it has, the pane ignores native markers, even from a nested shell without freminal's scripts, until the pane is fully reset: a program sending RIS, or the Reset Terminal action when no freminal prompt is put back (see [Reset Terminal and your prompt](#reset-terminal-and-your-prompt)).
 
 Other points:
 
-- **Two tools mark the same prompt.** Once a pane has seen freminal's own scripts, freminal ignores other tools' OSC 133 markers (Starship, fish's built-in ones, kitty's) in that pane, so they cannot create duplicate blocks. This holds even in a nested shell that does not run freminal's scripts, until a full reset (RIS or the Reset Terminal action). In a pane that has never seen freminal's scripts, those tools' markers drive command blocks instead. Reporting your directory twice (OSC 7) is harmless.
-- **Errors in `~/.bashrc` are hidden.** Freminal's bash loader silences the error messages of your startup files (their normal output still shows) so that a broken one cannot stop the integration from loading. Run `source ~/.bashrc` in the pane to see the messages.
+- **Two tools mark the same prompt.** Once a pane has seen freminal's own scripts, freminal ignores other tools' OSC 133 markers (Starship, fish's built-in ones, kitty's) in that pane, so they cannot create duplicate blocks. This holds even in a nested shell that does not run freminal's scripts, until the pane is fully reset (see above). In a pane that has never seen freminal's scripts, those tools' markers drive command blocks instead. Reporting your directory twice (OSC 7) is harmless.
+- **`~/.bashrc` is not read.** Your default shell is a login bash, which reads `~/.bash_profile` (or `~/.bash_login`, or `~/.profile`) and not `~/.bashrc`, just as it does without shell integration. Source `~/.bashrc` from `~/.bash_profile`, as shown in [How it is turned on](#how-it-is-turned-on).
 - **`sudo` refuses to run.** Turn off `sudo_preserve_terminfo`, as above.
 - **Changes have no effect.** Settings that change how a pane is started apply to new panes only.
 

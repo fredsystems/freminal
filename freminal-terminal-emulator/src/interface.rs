@@ -136,15 +136,23 @@ use crate::draw_hold::{DrawHold, FrameHold, SYNC_UPDATES_TIMEOUT_MS, SyncHold};
 use crate::error::InterfaceError;
 use crate::io::pane_spawn_env::ResolvedProgram;
 use crate::io::{FreminalPtyInputOutput, GuiReply, PaneSpawnEnv, PtySpawnConfig, ReplyQueue};
-use crate::io::{FreminalTerminalSize, PtyRead, PtyWrite, SelectionShape};
+use crate::io::{
+    FreminalTerminalSize, PtyRead, PtyWrite, ScrollTarget, SelectionShape, SelectionUnitKind,
+    UnitRequestId, UnitRequestSlot,
+};
 use crate::reflow_log::{ReflowGeneration, ReflowSince};
-use crate::snapshot::{ProgramStatusEntry, TerminalSnapshot};
+use crate::snapshot::{
+    ProgramStatusEntry, ResolvedSelectionUnit, ResolvedUnits, TerminalSnapshot, UnitResolution,
+};
 use crate::state::{ResumedOutput, TerminalSections, internal::TerminalState};
-use crate::terminal_handler::{ConsentReceipt, PacedProgress, PtyResizeSend, PumpTrigger};
+use crate::terminal_handler::{
+    ConsentReceipt, InputHold, PacedProgress, PromptRestore, PtyResizeSend, PumpTrigger,
+};
 use crossbeam_channel::{Receiver, unbounded};
-use freminal_buffer::buffer::{CommandBlocksGeneration, MappedCell};
+use freminal_buffer::buffer::{CommandBlocksGeneration, HistoryEpoch, MappedCell};
 use freminal_buffer::image_store::InlineImage;
 use freminal_buffer::placement_store::{PlaceholderRun, PlacementsGeneration, ResolvedPlacement};
+use freminal_buffer::row::RowJoin;
 
 use freminal_common::buffer_states::buffer_type::BufferType;
 use freminal_common::buffer_states::command_block::CommandBlock;
@@ -315,6 +323,50 @@ impl DeferredChangeFlags {
     }
 }
 
+/// Whether [`TerminalEmulator::return_to_live_bottom`] changed the view.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ViewMove {
+    /// The view was scrolled back and now sits at the live bottom, so the
+    /// published snapshot is out of date.
+    Moved,
+    /// The view was already at the live bottom; nothing changed.
+    Unchanged,
+}
+
+/// The row at the top of a scrolled-back view, named so it can be found again
+/// after a resize or output has moved the live bottom.
+#[derive(Debug, Clone, Copy)]
+struct ScrolledViewTop {
+    /// The row's logical number when it was noted.
+    row: RowNumber,
+    /// The reflow generation `row` was numbered in; reflows after it are
+    /// followed to find where the row's text went.
+    numbered_in: ReflowGeneration,
+    /// The history `row` was taken from. When the buffer's history has since
+    /// been erased or swapped away, the row names nothing and the view goes to
+    /// the live bottom instead of being treated as evicted.
+    history: HistoryEpoch,
+}
+
+/// The view as it was before output was applied.
+#[derive(Debug, Clone, Copy)]
+enum ViewBeforeOutput {
+    /// Following the live bottom.
+    AtLiveBottom,
+    /// Scrolled back onto this row, to find again afterwards.
+    OnRow(ScrolledViewTop),
+    /// Scrolled back with no row to keep: the alternate screen was showing.
+    OnNoRow,
+}
+
+/// Whether output applied at the live bottom drops a command-block fold
+/// extension of the flatten window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FoldAtBottom {
+    ClearIfExtended,
+    Leave,
+}
+
 pub struct TerminalEmulator {
     pub internal: TerminalState,
     /// PTY I/O layer (holds the terminfo `TempDir` and child-exit receiver).
@@ -343,6 +395,17 @@ pub struct TerminalEmulator {
     /// while the generation is unchanged the same `Arc` is handed out again
     /// and the GUI can tell "nothing new" with `Arc::ptr_eq`.
     program_status_cache: Option<(u64, Arc<[ProgramStatusEntry]>)>,
+    /// The `Arc<[RowJoin]>` handed to the last snapshot.
+    ///
+    /// Joins change rarely, so each snapshot compares the window's joins with
+    /// these without allocating and hands the same `Arc` out again when they
+    /// are equal; see [`Self::snapshot_row_joins`].
+    row_joins_cache: Option<Arc<[RowJoin]>>,
+
+    /// The newest answer to a selection-unit request of each slot, published by
+    /// every snapshot until a newer request of the same slot replaces it. See
+    /// [`Self::resolve_selection_unit`].
+    resolved_units: ResolvedUnits,
     /// The `Arc<ExtraCursors>` handed to the last snapshot, with the key it
     /// was built for: the extras' generation, the resolved-colour `Arc` the
     /// palette lookup used, and whether the view was scrolled back.
@@ -391,24 +454,29 @@ pub struct TerminalEmulator {
     previous_screen: BufferType,
     /// Scroll offset requested by the GUI (rows from the bottom, 0 = live).
     ///
-    /// Updated when an `InputEvent::ScrollOffset(n)` is received.  Reset to 0
-    /// when new PTY output arrives (auto-scroll to bottom).
+    /// Updated when an `InputEvent::ScrollView` is received, by resolving the
+    /// row it names (`set_requested_scroll_target`).
     ///
-    /// A resize translates a nonzero offset instead of keeping it: the offset
-    /// counts rows from the live bottom, which a resize moves, so
-    /// [`TerminalEmulator::handle_resize_event`] notes the row at the top of
-    /// the view before the resize and recomputes the offset from where that
-    /// text lands afterwards.
+    /// A resize or new PTY output translates a nonzero offset instead of
+    /// keeping it: the offset counts rows from the live bottom, which both
+    /// move, so [`TerminalEmulator::handle_resize_event`] and
+    /// [`TerminalEmulator::handle_incoming_data`] note the row at the top of
+    /// the view before and recompute the offset from where that text lands
+    /// afterwards. An offset of 0 follows the live bottom. Output that
+    /// switches to or from the alternate screen returns the view to 0.
     requested_scroll_offset: usize,
     /// Number of extra rows the GUI wants flattened **above** the normal
     /// visible window (command-block fold support).
     ///
     /// Updated alongside `requested_scroll_offset` when an
-    /// `InputEvent::ScrollOffset` is received. When the GUI has folds active
+    /// `InputEvent::ScrollView` is received. When the GUI has folds active
     /// in the visible window, it requests extra rows so the renderer can fill
     /// the screen after collapsing folds (keeping the live bottom pinned).
-    /// `0` for the common case (no folds). Reset to 0 on new PTY output along
-    /// with the scroll offset.
+    /// `0` for the common case (no folds). Kept while new PTY output leaves
+    /// the view scrolled back; cleared together with the scroll offset
+    /// whenever the view ends at the live bottom (including on the alternate
+    /// screen), because leaving it stale would extend the flatten window
+    /// above the live bottom against a buffer with no fold there.
     extra_flatten_rows: usize,
     /// The **effective** scroll offset used for the previous snapshot — i.e.
     /// `requested_scroll_offset` after clamping to `max_scroll_offset`, and
@@ -419,6 +487,12 @@ pub struct TerminalEmulator {
     /// cache. When it differs, the visible window has moved and the cached
     /// snapshot must be invalidated.
     previous_effective_scroll_offset: usize,
+    /// The logical number of the row at the top of the window the previous
+    /// snapshot flattened. Eviction renumbers nothing but moves the window's
+    /// first row, so a view that keeps the same offset over different rows
+    /// (pinned to the oldest retained row while output evicts) is told apart
+    /// from an unchanged one by this, which the offset alone cannot do.
+    previous_window_top: RowNumber,
     /// The **effective** extra-row count used for the previous snapshot — i.e.
     /// `extra_flatten_rows` after clamping to the rows actually available
     /// above the window, and forced to `0` on the alternate screen. Same
@@ -475,6 +549,8 @@ impl TerminalEmulator {
             previous_visible_snap: None,
             command_blocks_cache: None,
             program_status_cache: None,
+            row_joins_cache: None,
+            resolved_units: ResolvedUnits::default(),
             extra_cursors_cache: None,
             image_placements_cache: None,
             multicells_cache: None,
@@ -483,6 +559,7 @@ impl TerminalEmulator {
             requested_scroll_offset: 0,
             extra_flatten_rows: 0,
             previous_effective_scroll_offset: 0,
+            previous_window_top: RowNumber::ZERO,
             previous_effective_extra_rows: 0,
             previous_term_size: (0, 0),
             dont_draw_entered_at: None,
@@ -519,6 +596,8 @@ impl TerminalEmulator {
             previous_visible_snap: None,
             command_blocks_cache: None,
             program_status_cache: None,
+            row_joins_cache: None,
+            resolved_units: ResolvedUnits::default(),
             extra_cursors_cache: None,
             image_placements_cache: None,
             multicells_cache: None,
@@ -527,6 +606,7 @@ impl TerminalEmulator {
             requested_scroll_offset: 0,
             extra_flatten_rows: 0,
             previous_effective_scroll_offset: 0,
+            previous_window_top: RowNumber::ZERO,
             previous_effective_extra_rows: 0,
             previous_term_size: (0, 0),
             dont_draw_entered_at: None,
@@ -582,7 +662,9 @@ impl TerminalEmulator {
         // and the PTY writer thread (takes), so repeated column-mode toggles
         // cannot grow the unbounded `write_tx` channel.
         let pending_resize = Arc::new(arc_swap::ArcSwapOption::const_empty());
-        let (pty_tx, pty_rx) = unbounded();
+        // Bounded: a held pane stalls the reader on this channel and so, through
+        // the kernel's buffer, the program (see `PTY_READ_QUEUE_CAPACITY`).
+        let (pty_tx, pty_rx) = crate::io::pty_read_channel();
 
         // A command runs only when the caller's `program` is one; the shell
         // chain (pane override, then `--shell`) applies otherwise.  The
@@ -641,6 +723,8 @@ impl TerminalEmulator {
             previous_visible_snap: None,
             command_blocks_cache: None,
             program_status_cache: None,
+            row_joins_cache: None,
+            resolved_units: ResolvedUnits::default(),
             extra_cursors_cache: None,
             image_placements_cache: None,
             multicells_cache: None,
@@ -649,6 +733,7 @@ impl TerminalEmulator {
             requested_scroll_offset: 0,
             extra_flatten_rows: 0,
             previous_effective_scroll_offset: 0,
+            previous_window_top: RowNumber::ZERO,
             previous_effective_extra_rows: 0,
             previous_term_size: (0, 0),
             dont_draw_entered_at: None,
@@ -782,25 +867,146 @@ impl TerminalEmulator {
     /// Process a chunk of raw PTY bytes.
     ///
     /// This wraps `TerminalState::handle_incoming_data` for the consumer thread.
-    /// When the user is scrolled back (`requested_scroll_offset > 0`) or a
-    /// command-block fold has extended the flatten window above the live bottom
-    /// (`extra_flatten_rows > 0`), new output auto-scrolls fully to the live bottom.
+    /// A view scrolled back into the primary screen's history stays on the
+    /// same text while output arrives: the offset counts rows from the live
+    /// bottom, which output moves, so the row at the top of the view is noted
+    /// by number first and the offset recomputed from it afterwards. That
+    /// holds through new lines, scrollback eviction (the view pins to the
+    /// oldest retained row) and a reflow the output causes (such as a shell's
+    /// redraw after a resize). A view at the live bottom keeps following it.
+    ///
+    /// The view returns to the live bottom when the output switches to or from
+    /// the alternate screen, or erases the scrollback (the row it showed is
+    /// gone). It also drops any command-block fold extension of the flatten
+    /// window (`extra_flatten_rows`) at that point, or when output arrives at
+    /// the live bottom: a fold extension is measured against a buffer that
+    /// output has changed.
     pub fn handle_incoming_data(&mut self, incoming: &[u8]) {
+        let view = self.note_view_before_output();
         self.internal.handle_incoming_data(incoming);
-        // Auto-scroll to the live bottom on new output, matching standard
-        // terminal behavior.  This must clear BOTH the scroll offset AND the
-        // fold extra-rows request: leaving `extra_flatten_rows` stale keeps the
-        // flattened window extended above the live bottom against a buffer that
-        // no longer has a fold there (stale extra rows).  `reset_scroll_offset`
-        // clears both; the next snapshot then carries scroll_offset = 0 and
-        // window_extra_rows = 0 so the GUI's ViewState is synced automatically.
-        //
-        // Only reset when actually scrolled back or extended, so that ordinary
-        // output at the live bottom (the common case) does not needlessly
-        // invalidate the snapshot cache.
-        if self.requested_scroll_offset > 0 || self.extra_flatten_rows > 0 {
-            self.reset_scroll_offset();
+        self.settle_view_after_output(view, FoldAtBottom::ClearIfExtended);
+    }
+
+    /// Run `apply`, which may act on output that waited behind a partly
+    /// applied file-transfer packet, and keep the scrolled-back view on its
+    /// row through it, as [`Self::handle_incoming_data`] does for fresh bytes.
+    ///
+    /// Held output reaches the buffer from the pump, a consent answer's
+    /// expiry and the end of the program, not only from a read, so each of
+    /// those goes through here. With nothing waiting, `apply` can change no
+    /// row and runs as it is, which keeps the idle pump free of the noting.
+    fn resume_keeping_view<R>(&mut self, apply: impl FnOnce(&mut TerminalState) -> R) -> R {
+        if !self.internal.has_deferred_outputs() {
+            return apply(&mut self.internal);
         }
+        let view = self.note_view_before_output();
+        let result = apply(&mut self.internal);
+        // A resume that stopped again at another held packet has applied
+        // some output but not necessarily at the live bottom; the fold
+        // extension is dropped only once the output has really flowed.
+        let fold_at_bottom = match self.internal.handler.input_hold() {
+            InputHold::Held => FoldAtBottom::Leave,
+            InputHold::Flowing => FoldAtBottom::ClearIfExtended,
+        };
+        self.settle_view_after_output(view, fold_at_bottom);
+        result
+    }
+
+    /// What the view was before output that is about to be applied.
+    fn note_view_before_output(&self) -> ViewBeforeOutput {
+        match self.note_scrolled_view_top() {
+            Some(top) => ViewBeforeOutput::OnRow(top),
+            None if self.requested_scroll_offset > 0 => ViewBeforeOutput::OnNoRow,
+            None => ViewBeforeOutput::AtLiveBottom,
+        }
+    }
+
+    /// Put the view back on the row it showed before the output, or at the
+    /// live bottom when there is no such row any more.
+    fn settle_view_after_output(&mut self, view: ViewBeforeOutput, fold_at_bottom: FoldAtBottom) {
+        match view {
+            ViewBeforeOutput::OnRow(top) => {
+                self.requested_scroll_offset = self.scroll_offset_below(top);
+                if self.requested_scroll_offset == 0 {
+                    self.reset_scroll_offset();
+                }
+            }
+            ViewBeforeOutput::OnNoRow => self.reset_scroll_offset(),
+            // At the live bottom: only touch the state when there is a fold
+            // extension to clear, so ordinary output (the common case) does
+            // not needlessly invalidate the snapshot cache.
+            ViewBeforeOutput::AtLiveBottom => {
+                if fold_at_bottom == FoldAtBottom::ClearIfExtended && self.extra_flatten_rows > 0 {
+                    self.reset_scroll_offset();
+                }
+            }
+        }
+    }
+
+    /// The row at the top of the scrolled-back view, to find again after the
+    /// buffer has changed under it. `None` at the live bottom and on the
+    /// alternate screen, where there is nothing to keep.
+    ///
+    /// A requested offset that clamps to 0 (there is no scrollback to scroll
+    /// into) is a view at the live bottom, and gets `None` too: noting the
+    /// live top row would pin a view that is really following the output.
+    ///
+    /// The reflow generation is recorded with the row so that a reflow in
+    /// between can be followed.
+    fn note_scrolled_view_top(&self) -> Option<ScrolledViewTop> {
+        if self.requested_scroll_offset == 0
+            || self.internal.handler.buffer().max_scroll_offset() == 0
+        {
+            return None;
+        }
+        self.internal
+            .handler
+            .scrolled_view_top_row(self.requested_scroll_offset)
+            .map(|row| ScrolledViewTop {
+                row,
+                numbered_in: self.internal.handler.reflow_log().latest(),
+                history: self.internal.handler.buffer().history_epoch(),
+            })
+    }
+
+    /// The scroll offset that puts the noted row back at the top of the view
+    /// in the buffer as it is now. Also the answer when the screen has become
+    /// the alternate one, which has no scrollback to be scrolled into, and
+    /// when the history the row came from has been erased or swapped away
+    /// (even if the screen is primary again by now): the view goes to the live
+    /// bottom.
+    fn scroll_offset_below(&self, top: ScrolledViewTop) -> usize {
+        let buffer = self.internal.handler.buffer();
+        if buffer.is_alternate_screen() || buffer.history_epoch() != top.history {
+            return 0;
+        }
+        self.internal
+            .handler
+            .scroll_offset_for_top_row(top.row, top.numbered_in)
+    }
+
+    /// Copy out the shell prompt that is open, to keep across a full reset.
+    ///
+    /// Returns `None` while output is held behind a partly applied
+    /// file-transfer packet. See
+    /// [`TerminalHandler::capture_prompt_for_reset`](crate::terminal_handler::TerminalHandler::capture_prompt_for_reset).
+    #[must_use]
+    pub fn capture_prompt_for_reset(&self) -> Option<PromptRestore> {
+        // Bytes fed while output is held are kept unparsed, so a reset fed now
+        // would take effect after the restore instead of before it.
+        if self.internal.defers_new_input() {
+            return None;
+        }
+        self.internal.handler.capture_prompt_for_reset()
+    }
+
+    /// Put a captured prompt back after a full reset.
+    ///
+    /// The rows it writes are marked dirty in the buffer, which is what the
+    /// next [`Self::build_snapshot`] reads, so no other signal needs setting.
+    /// See [`TerminalHandler::restore_prompt_after_reset`](crate::terminal_handler::TerminalHandler::restore_prompt_after_reset).
+    pub fn restore_prompt_after_reset(&mut self, restore: PromptRestore) {
+        self.internal.handler.restore_prompt_after_reset(restore);
     }
 
     pub const fn win_size(&mut self) -> (usize, usize) {
@@ -875,14 +1081,7 @@ impl TerminalEmulator {
         // resize changes the meaning of: note the row at its top now, by
         // number, and find it again once the resize has been applied. A view
         // at the live bottom (and the alternate screen) has nothing to keep.
-        let view_top = if self.requested_scroll_offset > 0 {
-            self.internal
-                .handler
-                .scrolled_view_top_row(self.requested_scroll_offset)
-                .map(|row| (row, self.internal.handler.reflow_log().latest()))
-        } else {
-            None
-        };
+        let view_top = self.note_scrolled_view_top();
 
         self.internal.set_win_size(
             width_chars,
@@ -891,11 +1090,8 @@ impl TerminalEmulator {
             u32::value_from(font_pixel_height).unwrap_or(0),
         );
 
-        if let Some((top_row, resized_from)) = view_top {
-            self.requested_scroll_offset = self
-                .internal
-                .handler
-                .scroll_offset_for_top_row(top_row, resized_from);
+        if let Some(top) = view_top {
+            self.requested_scroll_offset = self.scroll_offset_below(top);
         }
 
         // The PTY's TIOCGWINSZ expects the *total* window pixel dimensions
@@ -918,11 +1114,12 @@ impl TerminalEmulator {
         }
     }
 
-    /// Update the GUI-requested scroll offset.
+    /// Update the requested scroll offset, a distance in rows from the
+    /// current live bottom.
     ///
-    /// Called by the PTY consumer thread when it receives
-    /// `InputEvent::ScrollOffset(n)`.  The value is clamped to
-    /// `max_scroll_offset()` during the next `build_snapshot()` call.
+    /// The value is clamped to `max_scroll_offset()` during the next
+    /// `build_snapshot()` call. A request that names a row (the GUI's) goes
+    /// through [`Self::set_requested_scroll_target`] instead.
     ///
     /// Leaves `extra_flatten_rows` unchanged; use
     /// [`Self::set_requested_scroll_window`] to update both at once.
@@ -934,28 +1131,72 @@ impl TerminalEmulator {
     /// extra rows to flatten above the visible window (command-block fold
     /// support).
     ///
-    /// Called by the PTY consumer thread when it receives an
-    /// `InputEvent::ScrollOffset`. Both values are clamped during the next
-    /// `build_snapshot()` call (`offset` to `max_scroll_offset()`, and the
-    /// effective `extra_rows` to the available scrollback above the window).
+    /// `offset` is a distance in rows from the current live bottom. Both
+    /// values are clamped during the next `build_snapshot()` call (`offset` to
+    /// `max_scroll_offset()`, and the effective `extra_rows` to the available
+    /// scrollback above the window).
     pub const fn set_requested_scroll_window(&mut self, offset: usize, extra_rows: usize) {
         self.requested_scroll_offset = offset;
         self.extra_flatten_rows = extra_rows;
     }
 
+    /// Apply a scroll request from the GUI, resolving the row it names against
+    /// the buffer as it is now.
+    ///
+    /// Called by the PTY consumer thread when it receives an
+    /// `InputEvent::ScrollView`. The GUI computed `target` from an older
+    /// snapshot, and output, eviction or a reflow may have moved rows since;
+    /// resolving the named row here (rather than trusting a distance from the
+    /// bottom) lands the view on the rows the user was looking at.
+    pub fn set_requested_scroll_target(&mut self, target: ScrollTarget, extra_rows: usize) {
+        let offset = match target {
+            ScrollTarget::LiveBottom => 0,
+            ScrollTarget::TopRow {
+                row,
+                numbered_in,
+                history,
+            } => self.scroll_offset_below(ScrolledViewTop {
+                row,
+                numbered_in,
+                history,
+            }),
+        };
+        self.set_requested_scroll_window(offset, extra_rows);
+    }
+
     /// Reset the scroll offset to 0 (live bottom) and clear any extra-row
     /// fold request.
     ///
-    /// Called when new PTY data arrives while the user is scrolled back.
+    /// Called whenever the view must end at the live bottom: output after
+    /// which the alternate screen is active, output that erases or replaces
+    /// the history the view was showing, a view that was already at the live
+    /// bottom with a fold extension to drop, and a return to the live bottom
+    /// ([`Self::return_to_live_bottom`]).
     pub const fn reset_scroll_offset(&mut self) {
         self.requested_scroll_offset = 0;
         self.extra_flatten_rows = 0;
     }
 
+    /// Return a scrolled-back view to the live bottom, reporting whether the
+    /// view moved.
+    ///
+    /// Typing goes to the live bottom, where the cursor is, so the PTY thread
+    /// calls this before it writes typed bytes to the child. At the live bottom
+    /// nothing changes: a fold that extends the window there is kept, and the
+    /// caller has no new snapshot to publish.
+    pub const fn return_to_live_bottom(&mut self) -> ViewMove {
+        if self.requested_scroll_offset == 0 {
+            return ViewMove::Unchanged;
+        }
+        self.reset_scroll_offset();
+        ViewMove::Moved
+    }
+
     /// Write raw bytes directly to the PTY write channel.
     ///
-    /// Used by the PTY consumer thread to forward keyboard input bytes that
-    /// arrived via `InputEvent::Key(bytes)`, already encoded by the GUI.
+    /// Used by the PTY consumer thread to forward input bytes that arrived via
+    /// `InputEvent::Key`, `InputEvent::KeyReport` or `InputEvent::PointerInput`,
+    /// already encoded by the GUI.
     ///
     /// # Errors
     /// Returns an error if the send to the PTY write channel fails.
@@ -1006,7 +1247,7 @@ impl TerminalEmulator {
     fn pump_paced_replies_busy(&mut self, trigger: PumpTrigger) -> PacedProgress {
         // The pump gives a partly applied packet its next step; if that
         // finished it, the output that waited behind it is acted on now.
-        let progress = self.internal.pump_paced_replies(trigger);
+        let progress = self.resume_keeping_view(|internal| internal.pump_paced_replies(trigger));
         if self.internal.handler.has_window_commands() {
             self.move_handler_window_commands();
         }
@@ -1027,7 +1268,45 @@ impl TerminalEmulator {
     /// ignored from here on, and the program's last output reaches the screen
     /// before the pane is closed or held.
     pub fn finish_deferred_output(&mut self) {
-        self.internal.finish_deferred_work();
+        self.resume_keeping_view(TerminalState::finish_deferred_work);
+        if self.internal.handler.has_window_commands() {
+            self.move_handler_window_commands();
+        }
+    }
+
+    /// Time until the image request waiting for the user, if any, is refused
+    /// for want of an answer, so the PTY consumer can arm its idle deadline for
+    /// exactly that instant.
+    ///
+    /// `None` when no request waits; `Some(Duration::ZERO)` once its time is
+    /// up and [`Self::expire_image_consent`] has not run yet.
+    #[must_use]
+    pub fn time_until_image_consent_expires(&self) -> Option<Duration> {
+        self.internal
+            .handler
+            .time_until_image_consent_expires_at(Instant::now())
+    }
+
+    /// Refuse the waiting image request if its time is up: its prompt is taken
+    /// back, the program is answered as for any refusal, and the output that
+    /// waited behind it is applied. Does nothing otherwise.
+    pub fn expire_image_consent(&mut self) {
+        self.settle_expired_image_consent(Instant::now());
+    }
+
+    /// [`Self::expire_image_consent`] as of `now`, so a test can age a request
+    /// without waiting. Compiled only for this crate's tests and the
+    /// `test-utils` feature.
+    #[cfg(any(test, feature = "test-utils"))]
+    pub fn expire_image_consent_at(&mut self, now: Instant) {
+        self.settle_expired_image_consent(now);
+    }
+
+    fn settle_expired_image_consent(&mut self, now: Instant) {
+        self.resume_keeping_view(|internal| {
+            internal.handler.expire_image_consent_at(now);
+            internal.resume_deferred_outputs();
+        });
         if self.internal.handler.has_window_commands() {
             self.move_handler_window_commands();
         }
@@ -1045,11 +1324,13 @@ impl TerminalEmulator {
     /// tests and the `test-utils` feature.
     #[cfg(any(test, feature = "test-utils"))]
     pub fn pump_paced_replies_at(&mut self, trigger: PumpTrigger, now: Instant) -> PacedProgress {
-        let progress = self
-            .internal
-            .handler
-            .pump_paced_replies_with_clock(trigger, || now);
-        self.internal.resume_deferred_outputs();
+        let progress = self.resume_keeping_view(|internal| {
+            let progress = internal
+                .handler
+                .pump_paced_replies_with_clock(trigger, || now);
+            internal.resume_deferred_outputs();
+            progress
+        });
         if self.internal.handler.has_window_commands() {
             self.move_handler_window_commands();
         }
@@ -1179,7 +1460,8 @@ impl TerminalEmulator {
         // baseline (or `None` if we've never rendered it), and the buffer we
         // just left is stashed for when we return. This preserves same-buffer
         // change detection across the switch.
-        if active_screen != self.previous_screen {
+        let screen_switched = active_screen != self.previous_screen;
+        if screen_switched {
             std::mem::swap(
                 &mut self.previous_visible_snap,
                 &mut self.stashed_visible_snap_other_buffer,
@@ -1187,12 +1469,27 @@ impl TerminalEmulator {
             self.previous_screen = active_screen;
         }
 
-        // ── Invalidate the snap cache when scroll offset changes ─────────
+        // ── Invalidate the snap cache when the window's rows change ──────────
         //
         // The visible window moved — the cached flat content is from a
-        // different set of rows and must not be reused.
+        // different set of rows and must not be reused. That is either a new
+        // scroll offset, or the same offset over different rows: at scrollback
+        // capacity every new line evicts the oldest row, so a view pinned to
+        // the oldest retained row keeps its offset while the rows under it
+        // slide, and none of the rows in the window need be dirty. The number
+        // of the row at the window's top says which rows it covers. A screen
+        // switch compares numbers from two different namespaces, so it does
+        // not count as a slide (its own cache swap and offset check above and
+        // below handle it).
+        let window_top = self.internal.handler.buffer().row_base().saturating_add(
+            total_rows
+                .saturating_sub(term_height)
+                .saturating_sub(scroll_offset),
+        );
+        let window_slid = !screen_switched && window_top != self.previous_window_top;
+        self.previous_window_top = window_top;
         let scroll_changed = scroll_offset != self.previous_effective_scroll_offset;
-        if scroll_changed {
+        if scroll_changed || window_slid {
             self.previous_visible_snap = None;
             // The stashed other-buffer cache also covers a specific viewport.
             // A primary snapshot stashed while scrolled back must not be
@@ -1337,6 +1634,18 @@ impl TerminalEmulator {
                 .visible_line_widths_extended(scroll_offset, extra_rows),
         );
 
+        // ── Per-row soft-wrap state and the wrap at the window's edges ───────
+        //
+        // Compared against the last snapshot's by value every time: a
+        // join-only change leaves a row's epoch alone, so this cannot ride the
+        // epoch-keyed reuse below.
+        let row_joins = self.snapshot_row_joins(scroll_offset, extra_rows);
+        let join_below_window = self
+            .internal
+            .handler
+            .buffer()
+            .join_below_window(scroll_offset, extra_rows);
+
         // ── Per-row content epochs ───────────────────────────────────────────
         //
         // Must run after `flatten_visible` above and with the same
@@ -1464,8 +1773,12 @@ impl TerminalEmulator {
             multicells,
             image_placeholder_runs,
             visible_line_widths,
+            row_joins,
+            join_below_window,
+            resolved_units: self.resolved_units,
             reflow_latest,
             reflow_log,
+            history_epoch: self.internal.handler.buffer().history_epoch(),
             cursor_colors: self.internal.handler.cursor_colors(),
             visual_bell: self.internal.handler.visual_bell_color(),
             transparent_background_colors: self.internal.handler.transparent_background_colors(),
@@ -1473,6 +1786,53 @@ impl TerminalEmulator {
             progress: self.internal.handler.progress(),
             program_status,
         }
+    }
+
+    /// Resolve the unit around the cell `(row, col)`, numbered as of the
+    /// reflow generation `reflow`, and keep the answer for the snapshots that
+    /// follow. The answer is kept in `slot`: the newest answer of each slot is
+    /// kept, so a request of one slot never replaces the other slot's answer.
+    ///
+    /// The cell is carried through every reflow since `reflow` exactly as
+    /// [`Self::extract_selection_text_since`] carries its corners. A cell whose
+    /// row was evicted or dropped before a later entry, a log that no longer
+    /// reaches back to `reflow`, and a row the active screen does not hold all
+    /// answer [`UnitResolution::Gone`], so the requester can stop waiting.
+    pub fn resolve_selection_unit(
+        &mut self,
+        request: UnitRequestId,
+        slot: UnitRequestSlot,
+        kind: SelectionUnitKind,
+        row: RowNumber,
+        col: usize,
+        reflow: ReflowGeneration,
+    ) {
+        let log = self.internal.handler.reflow_log();
+        let current = log.latest();
+        let cell = match log.since(reflow) {
+            ReflowSince::Current => Some((row, col)),
+            ReflowSince::Stages(stages) => {
+                stages.iter().try_fold((row, col), |(row, col), stage| {
+                    match stage.follow_cell(row, col) {
+                        MappedCell::At(row, col) => Some((row, col)),
+                        MappedCell::Gone => None,
+                    }
+                })
+            }
+            ReflowSince::Gap => None,
+        };
+        let buffer = self.internal.handler.buffer();
+        let extent = cell.and_then(|(row, col)| match kind {
+            SelectionUnitKind::Word => buffer.resolve_word_around(row, col),
+            SelectionUnitKind::Line => buffer.resolve_line_around(row),
+        });
+        self.resolved_units.set(ResolvedSelectionUnit {
+            request,
+            slot,
+            kind,
+            reflow: current,
+            resolution: extent.map_or(UnitResolution::Gone, UnitResolution::Resolved),
+        });
     }
 
     /// The program-status entries for a snapshot, reusing the previous slice
@@ -1500,6 +1860,24 @@ impl TerminalEmulator {
             .into();
         self.program_status_cache = Some((generation, Arc::clone(&entries)));
         entries
+    }
+
+    /// The window's row joins for a snapshot, reusing the previous slice when
+    /// the joins have not changed. See [`Self::row_joins_cache`].
+    ///
+    /// Equal by value, so scrolling, a fold, a resize, a screen switch and a
+    /// change of one row's join are each seen: the length or a value differs
+    /// and a new slice is built, in one allocation.
+    fn snapshot_row_joins(&mut self, scroll_offset: usize, extra_rows: usize) -> Arc<[RowJoin]> {
+        let buffer = self.internal.handler.buffer();
+        if let Some(cached) = &self.row_joins_cache
+            && buffer.window_row_joins_equal(scroll_offset, extra_rows, cached)
+        {
+            return Arc::clone(cached);
+        }
+        let joins: Arc<[RowJoin]> = buffer.window_row_joins(scroll_offset, extra_rows).collect();
+        self.row_joins_cache = Some(Arc::clone(&joins));
+        joins
     }
 
     /// The command blocks for a snapshot, reusing the previous slice when the
@@ -2071,17 +2449,723 @@ mod tests {
 
     // ── handle_incoming_data ───────────────────────────────────────────────────
 
+    /// The text of the row at the top of the view `emu`'s next snapshot shows,
+    /// with trailing blanks trimmed.
+    fn top_of_view(emu: &mut TerminalEmulator) -> String {
+        let snap = emu.build_snapshot();
+        first_visible_row(&snap.visible_chars)
+            .iter()
+            .map(|c| match c {
+                TChar::Ascii(b) => char::from(*b),
+                TChar::Space => ' ',
+                _ => '?',
+            })
+            .collect::<String>()
+            .trim_end()
+            .to_string()
+    }
+
+    /// A 20x5 emulator with `lines` numbered lines ("row0", "row1", ...)
+    /// written, so there is scrollback to scroll into.
+    fn scrollable_emulator(scrollback_limit: Option<usize>, lines: usize) -> TerminalEmulator {
+        let (mut emu, _rx) = TerminalEmulator::new_headless(scrollback_limit);
+        let _ = emu.set_win_size(20, 5, 8, 16);
+        for i in 0..lines {
+            emu.handle_incoming_data(format!("row{i}\r\n").as_bytes());
+        }
+        emu
+    }
+
     #[test]
-    fn handle_incoming_data_resets_scroll_offset() {
-        let (mut emu, _rx) = TerminalEmulator::new_headless(None);
-        // Manually set a non-zero scroll offset.
-        emu.requested_scroll_offset = 5;
-        // Receiving new data should auto-scroll back to bottom (offset = 0).
-        emu.handle_incoming_data(b"new data");
-        assert_eq!(
-            emu.requested_scroll_offset, 0,
-            "scroll offset should reset to 0 on new data"
+    fn handle_incoming_data_keeps_a_scrolled_back_view_on_the_same_row() {
+        let mut emu = scrollable_emulator(None, 40);
+        emu.set_requested_scroll_offset(10);
+        let before = top_of_view(&mut emu);
+        let max_before = emu.build_snapshot().max_scroll_offset;
+
+        emu.handle_incoming_data(b"a\r\nb\r\nc\r\n");
+
+        let snap = emu.build_snapshot();
+        assert_eq!(top_of_view(&mut emu), before, "same text at the top");
+        assert_eq!(snap.scroll_offset, 13, "offset grew by the rows added");
+        assert_eq!(snap.max_scroll_offset, max_before + 3);
+    }
+
+    #[test]
+    fn handle_incoming_data_near_the_bottom_view_keeps_its_row() {
+        let mut emu = scrollable_emulator(None, 40);
+        emu.set_requested_scroll_offset(1);
+        let before = top_of_view(&mut emu);
+
+        emu.handle_incoming_data(b"more\r\n");
+
+        assert_eq!(emu.requested_scroll_offset, 2);
+        assert_eq!(top_of_view(&mut emu), before);
+    }
+
+    #[test]
+    fn handle_incoming_data_pins_the_view_to_the_oldest_row_once_its_row_is_evicted() {
+        let mut emu = scrollable_emulator(Some(10), 6);
+        let middle = emu.build_snapshot().max_scroll_offset / 2;
+        assert!(middle > 0, "setup: there is scrollback to scroll into");
+        emu.set_requested_scroll_offset(middle);
+        let before = top_of_view(&mut emu);
+        let top_row = emu
+            .internal
+            .handler
+            .scrolled_view_top_row(emu.requested_scroll_offset)
+            .expect("primary screen");
+
+        let mut kept_while_evicting = false;
+        let mut pinned = false;
+        for i in 0..40 {
+            emu.handle_incoming_data(format!("new{i}\r\n").as_bytes());
+            let snap = emu.build_snapshot();
+            if snap.row_base <= top_row {
+                assert_eq!(top_of_view(&mut emu), before, "retained row stays on top");
+                kept_while_evicting |= snap.row_base > RowNumber::ZERO;
+            } else {
+                assert_eq!(
+                    snap.scroll_offset, snap.max_scroll_offset,
+                    "an evicted top row pins the view to the oldest retained row"
+                );
+                pinned = true;
+            }
+        }
+        assert!(
+            kept_while_evicting,
+            "setup: the row must stay through some eviction"
         );
+        assert!(pinned, "setup: the row must eventually be evicted");
+    }
+
+    #[test]
+    fn handle_incoming_data_keeps_the_view_through_a_resize_and_the_redraw_after_it() {
+        let (mut emu, _rx) = TerminalEmulator::new_headless(None);
+        let _ = emu.set_win_size(20, 5, 8, 16);
+        for i in 0..30 {
+            emu.handle_incoming_data(format!("L{i:02}-xxxxxxxxxxxx\r\n").as_bytes());
+        }
+        emu.set_requested_scroll_offset(12);
+        let before = top_of_view(&mut emu);
+
+        emu.handle_resize_event(10, 5, 8, 16);
+        let resized = top_of_view(&mut emu);
+        assert!(
+            before.starts_with(&resized),
+            "the resize keeps the text: {before:?} vs {resized:?}"
+        );
+
+        // The shell's redraw after SIGWINCH.
+        emu.handle_incoming_data(b"\r\x1b[K$ ");
+        assert!(emu.requested_scroll_offset > 0);
+        assert_eq!(top_of_view(&mut emu), resized);
+    }
+
+    #[test]
+    fn handle_incoming_data_follows_the_top_row_through_a_deccolm_reflow() {
+        let (mut emu, _rx) = TerminalEmulator::new_headless(None);
+        let _ = emu.set_win_size(20, 5, 8, 16);
+        // Each line wraps onto a second row at 20 columns.
+        for i in 0..30 {
+            emu.handle_incoming_data(format!("L{i:02}-aaaaaaaaaaaaaaaaaaaaaaaa\r\n").as_bytes());
+        }
+        // Put a line's first row at the top of the view.
+        let offset = (6..20)
+            .find(|&o| {
+                emu.set_requested_scroll_offset(o);
+                top_of_view(&mut emu).starts_with('L')
+            })
+            .expect("a line start within reach");
+        emu.set_requested_scroll_offset(offset);
+        let label: String = top_of_view(&mut emu).chars().take(4).collect();
+
+        // Allow DECCOLM, then switch to 132 columns: the wrapped lines rejoin.
+        emu.handle_incoming_data(b"\x1b[?40h\x1b[?3h");
+
+        assert!(emu.requested_scroll_offset > 0, "view stays scrolled back");
+        let after = top_of_view(&mut emu);
+        assert!(
+            after.starts_with(&label),
+            "view follows the text: wanted {label:?}, got {after:?}"
+        );
+        assert!(after.ends_with("aaaa"), "the line has rejoined: {after:?}");
+    }
+
+    /// Every row of the view `emu`'s next snapshot shows, trailing blanks
+    /// trimmed, joined with newlines.
+    fn view_text(emu: &mut TerminalEmulator) -> String {
+        use freminal_common::buffer_states::tchar::TChar;
+        let snap = emu.build_snapshot();
+        let mut text = String::new();
+        for c in snap.visible_chars.iter() {
+            match c {
+                TChar::Ascii(b) => text.push(char::from(*b)),
+                TChar::NewLine => text.push('\n'),
+                TChar::Space => text.push(' '),
+                _ => text.push('?'),
+            }
+        }
+        text.lines()
+            .map(str::trim_end)
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    #[test]
+    fn a_view_held_at_the_oldest_row_shows_the_new_oldest_rows_as_output_evicts() {
+        // At capacity every new line evicts the oldest row, so a view pinned
+        // to the oldest retained row has different text under it each time
+        // even though its offset does not change.
+        // Each line is rendered at the live bottom as it arrives, as a window
+        // on screen does, so every row that has since scrolled up is clean.
+        let (mut emu, _rx) = TerminalEmulator::new_headless(Some(10));
+        let _ = emu.set_win_size(20, 5, 8, 16);
+        for i in 0..30 {
+            emu.handle_incoming_data(format!("row{i}\r\n").as_bytes());
+            let _ = emu.build_snapshot();
+        }
+        emu.set_requested_scroll_offset(usize::MAX);
+        let _ = emu.build_snapshot();
+        let at_max = emu.build_snapshot();
+        assert_eq!(at_max.scroll_offset, at_max.max_scroll_offset);
+        let base_before = at_max.row_base;
+
+        for i in 0..12 {
+            let line = format!("extra{i}\r\n");
+            emu.handle_incoming_data(line.as_bytes());
+            let after = emu.build_snapshot();
+            assert!(after.row_base > base_before, "setup: a row was evicted");
+            assert_eq!(after.scroll_offset, after.max_scroll_offset, "still pinned");
+            let shown = view_text(&mut emu);
+
+            // The same bytes on an emulator that never cached the old window.
+            let mut fresh = scrollable_emulator(Some(10), 30);
+            for j in 0..=i {
+                fresh.handle_incoming_data(format!("extra{j}\r\n").as_bytes());
+            }
+            fresh.set_requested_scroll_offset(usize::MAX);
+            assert_eq!(shown, view_text(&mut fresh), "after line {i}");
+        }
+    }
+
+    #[test]
+    fn a_view_held_mid_history_at_capacity_shows_the_same_rows_as_output_evicts() {
+        let mut emu = scrollable_emulator(Some(10), 30);
+        emu.set_requested_scroll_offset(4);
+        let before = view_text(&mut emu);
+
+        emu.handle_incoming_data(b"extra\r\n");
+
+        assert_eq!(view_text(&mut emu), before);
+        assert_eq!(emu.build_snapshot().scroll_offset, 5);
+    }
+
+    /// The ways output held behind a pending image-file consent can be acted
+    /// on.
+    #[derive(Clone, Copy, Debug)]
+    enum Resume {
+        AnswerThenPump,
+        AnswerThenPumpAt,
+        ConsentExpires,
+        ProgramEnds,
+    }
+
+    const ALL_RESUMES: [Resume; 4] = [
+        Resume::AnswerThenPump,
+        Resume::AnswerThenPumpAt,
+        Resume::ConsentExpires,
+        Resume::ProgramEnds,
+    ];
+
+    /// A scrolled-back emulator holding `tail` behind an image-file request
+    /// that waits for the user, with the request's id.
+    fn emulator_holding_output_behind_a_consent(
+        tail: &[u8],
+    ) -> (
+        TerminalEmulator,
+        freminal_common::buffer_states::consent::ConsentId,
+    ) {
+        use freminal_common::buffer_states::window_manipulation::WindowManipulation;
+        use freminal_common::host_capabilities::{HostCapabilities, KittyFileTransmission};
+
+        let mut emu = scrollable_emulator(None, 40);
+        emu.internal
+            .handler
+            .set_host_capabilities(HostCapabilities {
+                kitty_file_transmission: KittyFileTransmission::Ask,
+                ..HostCapabilities::default()
+            });
+        emu.set_requested_scroll_offset(10);
+        let mut bytes = format!(
+            "\x1b_Ga=T,t=f,f=100,i=7;{}\x1b\\",
+            freminal_common::base64::encode(b"/nonexistent/scrolled-view.png")
+        )
+        .into_bytes();
+        bytes.extend_from_slice(tail);
+        emu.handle_incoming_data(&bytes);
+        assert!(emu.has_deferred_output(), "setup: output is held");
+        let id = std::mem::take(&mut emu.internal.window_commands)
+            .into_iter()
+            .find_map(|command| match command {
+                WindowManipulation::RequestConsent { id, .. } => Some(id),
+                _ => None,
+            })
+            .expect("setup: the request is waiting for the user");
+        (emu, id)
+    }
+
+    /// Act on the held output the way `how` does.
+    fn resume(
+        emu: &mut TerminalEmulator,
+        id: freminal_common::buffer_states::consent::ConsentId,
+        how: Resume,
+    ) {
+        use freminal_common::buffer_states::consent::{ConsentAnswer, ConsentDecision};
+
+        let denied = ConsentAnswer::Decided(ConsentDecision::Denied);
+        match how {
+            Resume::AnswerThenPump => {
+                let _ = emu.receive_consent_answer(id, denied);
+                let _ = emu.pump_paced_replies(PumpTrigger::Activity);
+            }
+            Resume::AnswerThenPumpAt => {
+                let _ = emu.receive_consent_answer(id, denied);
+                let _ = emu.pump_paced_replies_at(PumpTrigger::Activity, Instant::now());
+            }
+            Resume::ConsentExpires => {
+                emu.expire_image_consent_at(Instant::now() + Duration::from_secs(3600));
+            }
+            Resume::ProgramEnds => emu.finish_deferred_output(),
+        }
+        assert!(
+            !emu.has_deferred_output(),
+            "{how:?}: the held output was acted on"
+        );
+    }
+
+    #[test]
+    fn output_held_behind_a_consent_keeps_a_scrolled_back_view_on_its_row_when_resumed() {
+        for how in ALL_RESUMES {
+            let (mut emu, id) = emulator_holding_output_behind_a_consent(b"a\r\nb\r\nc\r\n");
+            let before = top_of_view(&mut emu);
+
+            resume(&mut emu, id, how);
+
+            assert_eq!(top_of_view(&mut emu), before, "{how:?}: same row on top");
+            assert_eq!(emu.requested_scroll_offset, 13, "{how:?}: offset followed");
+        }
+    }
+
+    #[test]
+    fn held_ed3_returns_a_scrolled_back_view_to_the_bottom_when_resumed() {
+        for how in ALL_RESUMES {
+            let (mut emu, id) =
+                emulator_holding_output_behind_a_consent(b"\x1b[H\x1b[2J\x1b[3Jnew\r\nmore\r\n");
+
+            resume(&mut emu, id, how);
+
+            assert_eq!(emu.requested_scroll_offset, 0, "{how:?}");
+            assert_eq!(emu.build_snapshot().scroll_offset, 0, "{how:?}");
+        }
+    }
+
+    #[test]
+    fn held_alternate_screen_switch_returns_a_scrolled_back_view_to_the_bottom_when_resumed() {
+        for how in ALL_RESUMES {
+            let (mut emu, id) = emulator_holding_output_behind_a_consent(b"\x1b[?1049h");
+
+            resume(&mut emu, id, how);
+
+            assert_eq!(emu.requested_scroll_offset, 0, "{how:?}");
+        }
+    }
+
+    #[test]
+    fn handle_incoming_data_entering_the_alternate_screen_returns_to_the_bottom() {
+        let mut emu = scrollable_emulator(None, 40);
+        emu.set_requested_scroll_window(10, 3);
+
+        emu.handle_incoming_data(b"\x1b[?1049h");
+        assert_eq!(emu.requested_scroll_offset, 0);
+        assert_eq!(emu.extra_flatten_rows, 0, "extra rows go with the offset");
+
+        emu.handle_incoming_data(b"\x1b[?1049l");
+        assert_eq!(emu.requested_scroll_offset, 0, "leaving keeps the bottom");
+    }
+
+    // ── set_requested_scroll_target ────────────────────────────────────────────
+
+    /// The target the GUI builds for a view `offset` rows above the bottom of
+    /// `snap`: the logical number of the top row and the generation it is
+    /// numbered in.
+    fn target_for(snap: &TerminalSnapshot, offset: usize) -> ScrollTarget {
+        let offset = offset.min(snap.max_scroll_offset);
+        let top_index = snap
+            .total_rows
+            .saturating_sub(snap.term_height)
+            .saturating_sub(offset);
+        ScrollTarget::TopRow {
+            row: snap.row_base.saturating_add(top_index),
+            numbered_in: snap.reflow_latest,
+            history: snap.history_epoch,
+        }
+    }
+
+    #[test]
+    fn scroll_target_built_before_the_scrollback_was_erased_goes_to_the_bottom() {
+        let mut emu = scrollable_emulator(None, 40);
+        let target = target_for(&emu.build_snapshot(), 10);
+
+        emu.handle_incoming_data(b"\x1b[H\x1b[2J\x1b[3J");
+        for i in 0..20 {
+            emu.handle_incoming_data(format!("new{i}\r\n").as_bytes());
+        }
+        emu.set_requested_scroll_target(target, 0);
+
+        assert_eq!(emu.requested_scroll_offset, 0);
+        assert_eq!(emu.build_snapshot().scroll_offset, 0);
+    }
+
+    #[test]
+    fn scroll_target_built_before_a_reset_goes_to_the_bottom() {
+        let mut emu = scrollable_emulator(None, 40);
+        let target = target_for(&emu.build_snapshot(), 10);
+
+        emu.handle_incoming_data(b"\x1bc");
+        for i in 0..20 {
+            emu.handle_incoming_data(format!("new{i}\r\n").as_bytes());
+        }
+        emu.set_requested_scroll_target(target, 0);
+
+        assert_eq!(emu.requested_scroll_offset, 0);
+    }
+
+    #[test]
+    fn scroll_target_built_before_a_visit_to_the_alternate_screen_goes_to_the_bottom() {
+        let mut emu = scrollable_emulator(None, 40);
+        let target = target_for(&emu.build_snapshot(), 10);
+
+        emu.handle_incoming_data(b"\x1b[?1049hhello\x1b[?1049l");
+        emu.set_requested_scroll_target(target, 0);
+
+        assert_eq!(emu.requested_scroll_offset, 0);
+    }
+
+    #[test]
+    fn scroll_target_lands_on_the_named_row_after_later_output() {
+        let mut emu = scrollable_emulator(None, 40);
+        let older = emu.build_snapshot();
+        let target = target_for(&older, 10);
+        emu.set_requested_scroll_offset(10);
+        let wanted = top_of_view(&mut emu);
+        emu.reset_scroll_offset();
+
+        // Output the GUI had not seen when it computed the request.
+        for i in 0..7 {
+            emu.handle_incoming_data(format!("late{i}\r\n").as_bytes());
+        }
+        emu.set_requested_scroll_target(target, 0);
+
+        assert_eq!(top_of_view(&mut emu), wanted, "the named row, not 10 up");
+        assert_eq!(emu.build_snapshot().scroll_offset, 17);
+    }
+
+    #[test]
+    fn scroll_target_lands_on_the_named_row_when_it_survives_eviction() {
+        // Filled well past the scrollback limit, so every later line evicts.
+        let mut emu = scrollable_emulator(Some(10), 30);
+        let older = emu.build_snapshot();
+        assert!(
+            older.row_base > RowNumber::ZERO,
+            "setup: already at capacity, evicting"
+        );
+        let target = target_for(&older, 4);
+        let ScrollTarget::TopRow { row, .. } = target else {
+            panic!("target_for names a row");
+        };
+        emu.set_requested_scroll_offset(4);
+        let wanted = top_of_view(&mut emu);
+        emu.reset_scroll_offset();
+
+        emu.handle_incoming_data(b"late0\r\nlate1\r\n");
+        let after = emu.build_snapshot();
+        assert!(
+            after.row_base > older.row_base,
+            "setup: the new lines evicted rows"
+        );
+        assert!(row >= after.row_base, "setup: the target row is retained");
+        emu.set_requested_scroll_target(target, 0);
+
+        assert_eq!(top_of_view(&mut emu), wanted, "the named row is on top");
+        assert_eq!(emu.requested_scroll_offset, 6, "two lines further up");
+    }
+
+    #[test]
+    fn scroll_target_for_an_evicted_row_pins_to_the_oldest_retained_row() {
+        let mut emu = scrollable_emulator(Some(10), 6);
+        let older = emu.build_snapshot();
+        let target = target_for(&older, older.max_scroll_offset / 2);
+
+        for i in 0..40 {
+            emu.handle_incoming_data(format!("late{i}\r\n").as_bytes());
+        }
+        emu.set_requested_scroll_target(target, 0);
+
+        let snap = emu.build_snapshot();
+        assert!(snap.max_scroll_offset > 0);
+        assert_eq!(snap.scroll_offset, snap.max_scroll_offset);
+    }
+
+    #[test]
+    fn scroll_target_follows_the_text_through_a_resize_after_it_was_built() {
+        let (mut emu, _rx) = TerminalEmulator::new_headless(None);
+        let _ = emu.set_win_size(20, 5, 8, 16);
+        for i in 0..30 {
+            emu.handle_incoming_data(format!("L{i:02}-xxxxxxxxxxxx\r\n").as_bytes());
+        }
+        let older = emu.build_snapshot();
+        let target = target_for(&older, 12);
+        emu.set_requested_scroll_offset(12);
+        let wanted = top_of_view(&mut emu);
+        emu.reset_scroll_offset();
+
+        // Narrower: every line wraps, so a distance from the bottom is wrong.
+        emu.handle_resize_event(10, 5, 8, 16);
+        emu.set_requested_scroll_target(target, 0);
+
+        let after = top_of_view(&mut emu);
+        assert!(
+            wanted.starts_with(&after) && after.starts_with('L'),
+            "follows the text: wanted {wanted:?}, got {after:?}"
+        );
+    }
+
+    #[test]
+    fn scroll_target_live_bottom_requests_offset_zero_and_keeps_extra_rows() {
+        let mut emu = scrollable_emulator(None, 40);
+        emu.set_requested_scroll_window(10, 0);
+
+        emu.set_requested_scroll_target(ScrollTarget::LiveBottom, 3);
+
+        assert_eq!(emu.requested_scroll_offset, 0);
+        assert_eq!(emu.extra_flatten_rows, 3);
+    }
+
+    #[test]
+    fn scroll_target_top_row_on_the_alternate_screen_requests_offset_zero() {
+        let mut emu = scrollable_emulator(None, 40);
+        let target = target_for(&emu.build_snapshot(), 10);
+        emu.handle_incoming_data(b"\x1b[?1049h");
+
+        emu.set_requested_scroll_target(target, 0);
+
+        assert_eq!(emu.requested_scroll_offset, 0);
+    }
+
+    #[test]
+    fn handle_incoming_data_on_the_alternate_screen_resets_a_requested_offset() {
+        let mut emu = scrollable_emulator(None, 40);
+        emu.handle_incoming_data(b"\x1b[?1049h");
+        emu.set_requested_scroll_window(5, 2);
+
+        emu.handle_incoming_data(b"x");
+
+        assert_eq!(emu.requested_scroll_offset, 0);
+        assert_eq!(emu.extra_flatten_rows, 0);
+    }
+
+    #[test]
+    fn handle_incoming_data_leaving_the_alternate_screen_in_one_chunk_returns_to_the_bottom() {
+        let mut emu = scrollable_emulator(None, 40);
+        emu.handle_incoming_data(b"\x1b[?1049h");
+        emu.set_requested_scroll_offset(5);
+
+        emu.handle_incoming_data(b"\x1b[?1049lx");
+
+        assert_eq!(emu.requested_scroll_offset, 0);
+    }
+
+    #[test]
+    fn handle_incoming_data_ed3_returns_to_the_bottom() {
+        let mut emu = scrollable_emulator(None, 40);
+        emu.set_requested_scroll_offset(10);
+
+        emu.handle_incoming_data(b"\x1b[3J");
+
+        assert_eq!(emu.requested_scroll_offset, 0);
+        assert_eq!(emu.build_snapshot().scroll_offset, 0);
+    }
+
+    #[test]
+    fn handle_incoming_data_ris_returns_to_the_bottom() {
+        let mut emu = scrollable_emulator(None, 40);
+        emu.set_requested_scroll_offset(10);
+
+        emu.handle_incoming_data(b"\x1bc");
+
+        assert_eq!(emu.requested_scroll_offset, 0);
+        assert_eq!(emu.build_snapshot().scroll_offset, 0);
+    }
+
+    #[test]
+    fn handle_incoming_data_ed3_then_output_in_one_chunk_returns_to_the_bottom() {
+        let mut emu = scrollable_emulator(None, 40);
+        emu.set_requested_scroll_offset(10);
+
+        let mut chunk = b"\x1b[H\x1b[2J\x1b[3J".to_vec();
+        for i in 0..20 {
+            chunk.extend_from_slice(format!("new{i}\r\n").as_bytes());
+        }
+        emu.handle_incoming_data(&chunk);
+
+        assert_eq!(emu.requested_scroll_offset, 0);
+        assert_eq!(emu.build_snapshot().scroll_offset, 0);
+    }
+
+    #[test]
+    fn handle_incoming_data_ris_then_output_in_one_chunk_returns_to_the_bottom() {
+        let mut emu = scrollable_emulator(None, 40);
+        emu.set_requested_scroll_offset(10);
+
+        let mut chunk = b"\x1bc".to_vec();
+        for i in 0..20 {
+            chunk.extend_from_slice(format!("new{i}\r\n").as_bytes());
+        }
+        emu.handle_incoming_data(&chunk);
+
+        assert_eq!(emu.requested_scroll_offset, 0);
+        assert_eq!(emu.build_snapshot().scroll_offset, 0);
+    }
+
+    #[test]
+    fn handle_incoming_data_a_visit_to_the_alternate_screen_in_one_chunk_returns_to_the_bottom() {
+        for (enter, leave) in [
+            (&b"\x1b[?1049h"[..], &b"\x1b[?1049l"[..]),
+            (&b"\x1b[?47h"[..], &b"\x1b[?47l"[..]),
+            (&b"\x1b[?1047h"[..], &b"\x1b[?1047l"[..]),
+        ] {
+            let mut emu = scrollable_emulator(None, 40);
+            emu.set_requested_scroll_offset(10);
+
+            let mut chunk = enter.to_vec();
+            chunk.extend_from_slice(b"hello");
+            chunk.extend_from_slice(leave);
+            emu.handle_incoming_data(&chunk);
+
+            assert_eq!(
+                emu.requested_scroll_offset,
+                0,
+                "{}",
+                String::from_utf8_lossy(enter).escape_debug()
+            );
+        }
+    }
+
+    #[test]
+    fn eviction_does_not_advance_the_history_epoch() {
+        let mut emu = scrollable_emulator(Some(10), 6);
+        let before = emu.internal.handler.buffer().history_epoch();
+
+        for i in 0..40 {
+            emu.handle_incoming_data(format!("new{i}\r\n").as_bytes());
+        }
+
+        assert!(emu.build_snapshot().row_base > RowNumber::ZERO, "evicted");
+        assert_eq!(emu.internal.handler.buffer().history_epoch(), before);
+    }
+
+    #[test]
+    fn handle_incoming_data_requested_offset_that_clamps_to_zero_keeps_following_output() {
+        // No scrollback yet: the requested offset clamps to 0, so the view is
+        // at the live bottom and must not be pinned to the row that was on top.
+        let (mut emu, _rx) = TerminalEmulator::new_headless(None);
+        let _ = emu.set_win_size(20, 5, 8, 16);
+        // Fill the screen exactly: every row exists, none is scrollback.
+        emu.handle_incoming_data(b"a\r\nb\r\nc\r\nd\r\ne");
+        assert_eq!(emu.build_snapshot().max_scroll_offset, 0, "setup");
+        emu.set_requested_scroll_offset(5);
+
+        for i in 0..20 {
+            emu.handle_incoming_data(format!("line{i}\r\n").as_bytes());
+        }
+
+        assert_eq!(emu.requested_scroll_offset, 0);
+        assert_eq!(emu.build_snapshot().scroll_offset, 0);
+    }
+
+    #[test]
+    fn handle_incoming_data_ed22_keeps_a_scrolled_back_view() {
+        // ED 22 pushes the screen into the scrollback; the history stays, so
+        // the view stays on its row.
+        let mut emu = scrollable_emulator(None, 40);
+        emu.set_requested_scroll_offset(10);
+        let before = top_of_view(&mut emu);
+
+        emu.handle_incoming_data(b"\x1b[22J");
+
+        assert!(emu.requested_scroll_offset > 0);
+        assert_eq!(top_of_view(&mut emu), before);
+    }
+
+    #[test]
+    fn handle_incoming_data_a_query_keeps_the_view_and_is_answered() {
+        let (mut emu, rx) = TerminalEmulator::new_headless(None);
+        let _ = emu.set_win_size(20, 5, 8, 16);
+        for i in 0..40 {
+            emu.handle_incoming_data(format!("row{i}\r\n").as_bytes());
+        }
+        emu.set_requested_scroll_offset(10);
+        let before = top_of_view(&mut emu);
+        while rx.try_recv().is_ok() {}
+
+        // Device attributes, then a cursor position report: neither adds a
+        // row, so the view must not move.
+        for query in [&b"\x1b[c"[..], &b"\x1b[6n"[..]] {
+            emu.handle_incoming_data(query);
+
+            assert_eq!(emu.requested_scroll_offset, 10);
+            assert_eq!(top_of_view(&mut emu), before);
+            assert!(
+                matches!(rx.try_recv(), Ok(PtyWrite::Write(_))),
+                "the query was answered"
+            );
+        }
+    }
+
+    #[test]
+    fn clearing_the_scrollback_leaves_nothing_to_stay_scrolled_into() {
+        let mut emu = scrollable_emulator(None, 40);
+        emu.set_requested_scroll_offset(10);
+
+        emu.internal.handler.buffer_mut().erase_scrollback();
+        emu.handle_incoming_data(b"x");
+
+        assert_eq!(emu.requested_scroll_offset, 0);
+        assert_eq!(emu.build_snapshot().scroll_offset, 0);
+        assert_eq!(emu.build_snapshot().max_scroll_offset, 0);
+    }
+
+    #[test]
+    fn handle_incoming_data_at_the_live_bottom_keeps_following_it() {
+        let mut emu = scrollable_emulator(None, 40);
+        assert_eq!(emu.requested_scroll_offset, 0);
+
+        emu.handle_incoming_data(b"a\r\nb\r\n");
+
+        assert_eq!(emu.requested_scroll_offset, 0);
+        assert_eq!(emu.build_snapshot().scroll_offset, 0);
+    }
+
+    #[test]
+    fn handle_incoming_data_keeps_extra_rows_while_the_view_stays_scrolled_back() {
+        let mut emu = scrollable_emulator(None, 40);
+        emu.set_requested_scroll_window(10, 3);
+
+        emu.handle_incoming_data(b"a\r\n");
+
+        assert_eq!(emu.requested_scroll_offset, 11);
+        assert_eq!(emu.extra_flatten_rows, 3);
     }
 
     #[test]
@@ -2112,8 +3196,9 @@ mod tests {
     }
 
     #[test]
-    fn handle_incoming_data_resets_both_offset_and_extra_rows() {
-        // Both scrolled back AND a fold in view → new output clears both.
+    fn handle_incoming_data_clears_extra_rows_with_an_offset_the_scrollback_cannot_hold() {
+        // No scrollback: the requested offset clamps to the live bottom, so
+        // the view ends there and the fold request goes with it.
         let (mut emu, _rx) = TerminalEmulator::new_headless(None);
         emu.set_requested_scroll_window(7, 3);
         emu.handle_incoming_data(b"new data");
@@ -2568,6 +3653,28 @@ mod tests {
         assert_eq!(emu.requested_scroll_offset, 7);
         emu.reset_scroll_offset();
         assert_eq!(emu.requested_scroll_offset, 0);
+    }
+
+    #[test]
+    fn return_to_live_bottom_returns_a_scrolled_back_view_and_reports_the_move() {
+        let mut emu = scrollable_emulator(None, 40);
+        emu.set_requested_scroll_window(10, 3);
+
+        assert_eq!(emu.return_to_live_bottom(), ViewMove::Moved);
+
+        assert_eq!(emu.requested_scroll_offset, 0);
+        assert_eq!(emu.extra_flatten_rows, 0);
+    }
+
+    #[test]
+    fn return_to_live_bottom_at_the_bottom_changes_nothing() {
+        let mut emu = scrollable_emulator(None, 40);
+        emu.set_requested_scroll_window(0, 3);
+
+        assert_eq!(emu.return_to_live_bottom(), ViewMove::Unchanged);
+
+        assert_eq!(emu.requested_scroll_offset, 0);
+        assert_eq!(emu.extra_flatten_rows, 3, "a fold at the bottom is kept");
     }
 
     // ── write_gui_reply ───────────────────────────────────────────────────────
@@ -3460,6 +4567,108 @@ mod tests {
             (132, 43),
             "the first snapshot must carry the spawn grid, not the default one"
         );
+    }
+
+    // ── PTY read backpressure ────────────────────────────────────────────────
+
+    /// A held image-file request stalls a flooding child: with the consumer not
+    /// receiving, the read channel stops at its bound instead of growing, and
+    /// once the request is allowed the flood goes on, in order.
+    #[cfg(unix)]
+    #[test]
+    fn a_held_image_request_leaves_a_flooding_child_at_the_read_bound() {
+        use crate::io::PTY_READ_QUEUE_CAPACITY;
+        use crate::terminal_handler::InputHold;
+        use freminal_common::base64;
+        use freminal_common::buffer_states::consent::{ConsentAnswer, ConsentDecision};
+        use freminal_common::buffer_states::window_manipulation::WindowManipulation;
+        use freminal_common::host_capabilities::{HostCapabilities, KittyFileTransmission};
+        use std::path::Path;
+        use std::time::{Duration, Instant};
+
+        const HANG_GUARD: Duration = Duration::from_secs(30);
+
+        // Dropped, and so removed, even when an assertion fails.
+        let dir = tempfile::tempdir().expect("create a temp dir");
+        let image = dir.path().join("held-flood.rgba");
+        std::fs::write(&image, [255, 0, 0, 255]).expect("write the pixel file");
+        let apc = format!(
+            "\x1b_Ga=T,t=f,f=32,s=1,v=1,i=7;{}\x1b\\",
+            base64::encode(image.to_string_lossy().as_bytes())
+        );
+        // The request first, then a flood of numbered lines.
+        let command = [
+            String::from("/bin/sh"),
+            String::from("-c"),
+            String::from("printf '%s' \"$1\"; i=0; while :; do echo $i; i=$((i+1)); done"),
+            String::from("sh"),
+            apc,
+        ];
+        let term = freminal_common::term_name::TermName::default();
+        let spawn_env = PaneSpawnEnv {
+            program: crate::io::PaneProgram::Command(&command),
+            cwd: Some(Path::new("/")),
+            extra_env: None,
+            shell_override: None,
+            term_program: crate::io::TermProgramEnv::Omit,
+            sudo_terminfo: crate::io::SudoTerminfo::Unchanged,
+            term: &term,
+        };
+        let initial_size = FreminalTerminalSize {
+            width: 80,
+            height: 24,
+            pixel_width: 0,
+            pixel_height: 0,
+        };
+        let (mut emu, rx) =
+            TerminalEmulator::new(&Args::default(), None, initial_size, 0, spawn_env)
+                .expect("spawn a PTY child");
+        emu.internal
+            .handler
+            .set_host_capabilities(HostCapabilities {
+                kitty_file_transmission: KittyFileTransmission::Ask,
+                ..HostCapabilities::default()
+            });
+
+        // Receive as the consumer does, until the request holds the output.
+        let deadline = Instant::now() + HANG_GUARD;
+        while emu.internal.handler.input_hold() != InputHold::Held {
+            let read = rx.recv_deadline(deadline).expect("the request arrives");
+            emu.handle_incoming_data(&read.buf[..read.read_amount]);
+        }
+
+        assert_eq!(rx.capacity(), Some(PTY_READ_QUEUE_CAPACITY));
+        // Not receiving now: the flood fills the channel and stops there.
+        while rx.len() < PTY_READ_QUEUE_CAPACITY {
+            assert!(
+                Instant::now() < deadline,
+                "the flood never filled the channel"
+            );
+            std::thread::yield_now();
+        }
+        assert_eq!(rx.len(), PTY_READ_QUEUE_CAPACITY);
+
+        // Allow it: the consumer receives again and the flood goes on.
+        let mut commands = std::mem::take(&mut emu.internal.window_commands);
+        commands.extend(emu.internal.handler.take_window_commands());
+        let id = commands
+            .into_iter()
+            .find_map(|command| match command {
+                WindowManipulation::RequestConsent { id, .. } => Some(id),
+                _ => None,
+            })
+            .expect("the held request was put to the user");
+        let _ = emu.receive_consent_answer(id, ConsentAnswer::Decided(ConsentDecision::Allowed));
+        assert_eq!(emu.internal.handler.input_hold(), InputHold::Flowing);
+        for _ in 0..2 * PTY_READ_QUEUE_CAPACITY {
+            let read = rx.recv_deadline(deadline).expect("the flood goes on");
+            assert!(rx.len() <= PTY_READ_QUEUE_CAPACITY);
+            emu.handle_incoming_data(&read.buf[..read.read_amount]);
+        }
+
+        // The pane ends: the child is hung up once the receiver is gone.
+        drop(rx);
+        drop(emu);
     }
 
     // ── scrollback limit ─────────────────────────────────────────────────────

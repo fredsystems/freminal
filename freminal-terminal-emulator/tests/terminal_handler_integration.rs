@@ -1111,11 +1111,15 @@ fn wrap_disabled_overwrites_last_column() {
         0,
         "cursor must remain on row 0 when wrap is disabled"
     );
-    // Cursor must be pending-wrap, past the last column.
+    // Cursor must hold a pending wrap on the last column.
     assert_eq!(
         handler.buffer().cursor().pos.x,
-        80,
-        "cursor x must be pending-wrap (80) when wrap is disabled"
+        79,
+        "cursor x must stay on the last column when wrap is disabled"
+    );
+    assert_eq!(
+        handler.buffer().wrap_state(),
+        freminal_buffer::buffer::WrapState::Pending
     );
 }
 

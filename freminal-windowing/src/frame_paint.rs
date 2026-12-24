@@ -2633,7 +2633,7 @@ mod tests {
     /// pass of a frame that changed something reports nothing. The frame's
     /// damage is still what the first pass reported.
     #[test]
-    fn a_later_pass_that_reports_nothing_does_not_discard_the_first_passs_damage() {
+    fn a_later_pass_that_reports_nothing_does_not_discard_the_damage_of_the_first_pass() {
         let ctx = egui::Context::default();
         let mut calls = 0_u32;
         let (output, signals) = run_ui_pass(&(), &ctx, egui::RawInput::default(), |ctx, ()| {

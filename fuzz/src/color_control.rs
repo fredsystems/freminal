@@ -241,9 +241,11 @@ fn is_transparent_value(value: &str) -> bool {
     colour.starts_with("rgb:") && is_color_value(colour) && is_transparent_opacity(opacity)
 }
 
-/// An unpadded base64 value: non-empty, `[A-Za-z0-9+/]` only.
+/// An unpadded base64 value: non-empty, `[A-Za-z0-9+/]` only, and not one
+/// character past a whole quad (RFC 4648: a length of 1 mod 4 cannot occur).
 fn is_unpadded_base64(value: &str) -> bool {
     !value.is_empty()
+        && value.len() % 4 != 1
         && value
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'/'))
@@ -397,21 +399,47 @@ mod tests {
 
     #[test]
     fn a_body_over_the_bound_is_rejected() {
-        let ok = format!(
-            "\x1b]21;unknown={}\x1b\\",
-            "A".repeat(MAX_COLOR_CONTROL_REPLY_BODY - "21;unknown=".len())
-        );
+        // Two fields so both base64 values have a valid length (a multiple of
+        // 4) while the body sits exactly at the bound.
+        let overhead = "21;unknown=;unknown=".len();
+        let first = 4;
+        let second = MAX_COLOR_CONTROL_REPLY_BODY - overhead - first;
+        let build = |second: usize| {
+            format!(
+                "\x1b]21;unknown={};unknown={}\x1b\\",
+                "A".repeat(first),
+                "A".repeat(second)
+            )
+        };
+        let ok = build(second);
         assert_eq!(check_color_control_reply(ok.as_bytes()), Ok(()));
-        let long = format!(
-            "\x1b]21;unknown={}\x1b\\",
-            "A".repeat(MAX_COLOR_CONTROL_REPLY_BODY - "21;unknown=".len() + 1)
-        );
+        let long = build(second + 4);
         assert_eq!(
             check_color_control_reply(long.as_bytes()),
             Err(ColorControlViolation::TooLong {
-                len: MAX_COLOR_CONTROL_REPLY_BODY + 1
+                len: MAX_COLOR_CONTROL_REPLY_BODY + 4
             })
         );
+    }
+
+    #[test]
+    fn an_unpadded_base64_length_of_one_mod_four_is_rejected() {
+        for reply in [
+            &b"\x1b]21;unknown=A\x1b\\"[..],
+            b"\x1b]21;unknown=AAAAA\x1b\\",
+        ] {
+            assert_eq!(
+                check_color_control_reply(reply),
+                Err(ColorControlViolation::BadValue { field: 0 }),
+                "{reply:?}"
+            );
+        }
+        for reply in [
+            &b"\x1b]21;unknown=eA\x1b\\"[..],
+            b"\x1b]21;unknown=a+/Z\x07",
+        ] {
+            assert_eq!(check_color_control_reply(reply), Ok(()), "{reply:?}");
+        }
     }
 
     /// The reply body to an OSC 21 sequence made of `fields`, through the

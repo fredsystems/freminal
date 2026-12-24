@@ -8,9 +8,6 @@ Every sequence freminal does not fully support, most important first, then in th
 
 | Sequence                                      | Name                                                        | Family    | Status  | Importance  | Planned |
 | --------------------------------------------- | ----------------------------------------------------------- | --------- | ------- | ----------- | ------- |
-| `CSI Pt ; Pl ; Pb ; Pr ; Pm $ r`              | DECCARA — Change Attributes in Rectangular Area             | csi       | missing | medium      | v0.13.4 |
-| `CSI Ps * x`                                  | DECSACE — Select Attribute Change Extent                    | csi       | missing | medium      | v0.13.4 |
-| `CSI Ps + T`                                  | Unscroll                                                    | csi       | missing | medium      | v0.13.4 |
 | `ESC W (0x97)`                                | EPA — End of Guarded Area                                   | c1        | missing | low         | —       |
 | `ESC ^ (0x9E)`                                | PM — Privacy Message                                        | c1        | missing | low         | —       |
 | `ESC X (0x98)`                                | SOS — Start of String                                       | c1        | missing | low         | —       |

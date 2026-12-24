@@ -24,7 +24,8 @@ overwriting the top-left cell erases it, overwriting another cell of its top
 row turns it into spaces, and text meeting a lower row skips past the block.
 Insert, delete and erase controls (ICH, DCH, ECH, EL, ED, IL, DL) and scrolling
 inside margins erase the blocks they would split. Copying a selection copies a
-block's text once, and a search finds it once. A window resize keeps a block
+block's text once, and the columns a wrapped block left empty at the end of the
+line above are not copied as spaces. A search finds a block once. A window resize keeps a block
 only if every row of it keeps its columns.
 
 Text wider than its `w` cells is shrunk to fit and centred vertically. When the cursor is on any cell
@@ -40,6 +41,9 @@ in the same columns, where kitty moves it; the large cursor shows on every
 cell of a block, where kitty shows it on the top-left cell only; and a scaled
 block on a double-width line is ignored. Freminal follows the version 0.51.1
 specification, not kitty's unreleased 1.0 additions such as partial draw.
+
+After a block that reaches the last column of the line the cursor stays on that column and a wrap
+is pending, as it does for ordinary text.
 '''
 example = 'printf "\e]66;s=2;Big\a\n\n"'
 concepts = ["osc-parsing", "text-and-width"]
