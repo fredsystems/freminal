@@ -14100,7 +14100,12 @@ cannot be checked is left out and listed in the subtask's note.
   decision. `osc-other` is `low`, and some unmapped OSC numbers could be implemented later.
   `csi-da2-sp-intermediate` is `missing` / `low` but names no feature. Scope: one ruling per
   entry; data-only. Scheduled: the orchestrator puts them to the maintainer before Task 255
-  merges, and any change lands on this branch.
+  merges, and any change lands on this branch. **Resolved** (maintainer ruling, 2026-12-24,
+  every recommendation accepted): `c1-other`, `esc-vt52-other` and `osc-other` are
+  `not-planned`; the `csi-da2-sp-intermediate` entry is removed (the combination has no meaning
+  in any source, so it is not a gap). The parser's handling of `CSI > SP c` is unchanged. Its
+  only remaining mention is a pointer in `csi-da2`'s `internal_notes`, which is on the
+  hands-off list, so Task 254 drops that pointer when it edits DA2.
 - **255.C4 — `MASTER_PLAN.md` has no Task 255 rows.** Surface: review R5. Scope: Task Summary
   and Completion Tracking rows, and the v0.13.4 task list. Scheduled: the orchestrator, who owns
   `MASTER_PLAN.md` for this task.

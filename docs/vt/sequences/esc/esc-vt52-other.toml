@@ -22,7 +22,7 @@ sequence, U+0080-U+00FF are swallowed and the state stays).
 '''
 
 [gap]
-importance = "low"
+importance = "not-planned"
 
 [[reference]]
 source = "xterm-ctlseqs"

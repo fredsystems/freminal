@@ -19,4 +19,4 @@ source = "ecma-48"
 section = "5.3"
 
 [gap]
-importance = "low"
+importance = "not-planned"
