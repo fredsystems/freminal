@@ -557,10 +557,10 @@ fn text_in_vt52_has_the_default_rendition_and_the_saved_one_returns_after() {
     state.handle_incoming_data(b"b");
 
     let in_vt52 = tag_at(&state, 0);
-    assert_eq!(in_vt52.font_weight, FontWeight::Normal);
+    assert_eq!(in_vt52.attributes.font_weight(), FontWeight::Normal);
     assert_eq!(in_vt52.colors.color, TerminalColor::Default);
     let after = tag_at(&state, 1);
-    assert_eq!(after.font_weight, FontWeight::Bold);
+    assert_eq!(after.attributes.font_weight(), FontWeight::Bold);
     assert_eq!(after.colors.color, TerminalColor::Red);
 }
 
@@ -574,7 +574,11 @@ fn the_rendition_saved_on_entering_vt52_comes_back_on_leaving_it() {
     state.handle_incoming_data(b"a");
 
     let tag = tag_at(&state, 0);
-    assert_eq!(tag.font_weight, FontWeight::Bold, "the saved rendition");
+    assert_eq!(
+        tag.attributes.font_weight(),
+        FontWeight::Bold,
+        "the saved rendition"
+    );
     assert_eq!(tag.colors.color, TerminalColor::Red);
 }
 

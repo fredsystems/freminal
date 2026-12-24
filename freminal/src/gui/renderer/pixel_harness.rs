@@ -171,18 +171,23 @@ fn setup_capture(
 
 /// Set the blend state `frame` is drawn with.
 ///
-/// Production draws into egui's blend state (premultiplied alpha); the
-/// offscreen context enables none, so quads overwrite. That is identical while
-/// everything is opaque, so only a translucent frame, whose pixels depend on
-/// the blend, opts in. Called before **every** drawn frame, not once per
-/// context: a capture that draws frames of different opacities on one context
-/// would otherwise draw the later ones with the first one's state.
+/// Production draws into egui's blend state, which `prepare_painting` leaves
+/// on with the premultiplied-alpha function before every pane callback, and the
+/// renderer relies on that (the passes that draw with blending off switch it
+/// back on afterwards). The blend function is therefore set explicitly for
+/// every frame, opaque ones too. Blending itself is enabled only for a
+/// translucent frame, whose pixels depend on it: the committed opaque-frame
+/// results were captured with the offscreen context's overwrite, and with an
+/// opaque frame the two agree except where antialiased glyph edges and
+/// partly transparent images composite. Called before **every** drawn frame,
+/// not once per context, so a capture of frames of different opacities on one
+/// context does not draw a later frame with an earlier one's state.
 fn set_blend_for(off: &OffscreenGl, frame: &SyntheticFrame) {
     // SAFETY: plain state calls on the context `off` owns.
     unsafe {
+        off.gl().blend_func(glow::ONE, glow::ONE_MINUS_SRC_ALPHA);
         if frame.opacity_percent < 100 {
             off.gl().enable(glow::BLEND);
-            off.gl().blend_func(glow::ONE, glow::ONE_MINUS_SRC_ALPHA);
         } else {
             off.gl().disable(glow::BLEND);
         }
@@ -313,6 +318,153 @@ pub fn capture_scissored_overdraw(
 
     let after = read_back(off.gl(), width, height);
     Ok((before, after))
+}
+
+/// The fill the window's panel paints under a pane: the theme background at the
+/// window's opacity.
+///
+/// The offscreen context has no panel, so a test that depends on what a pane
+/// is composited over supplies one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PanelFill {
+    /// The panel's colour.
+    pub rgb: (u8, u8, u8),
+    /// The panel's opacity as a percentage (`100` is opaque).
+    pub opacity_percent: u8,
+}
+
+/// Render `frame` over `panel`, in the blend state a pane is drawn in.
+///
+/// The framebuffer is first cleared to the panel's premultiplied colour (what
+/// a panel fill drawn onto a transparent window clear produces), then blending
+/// is set to egui's premultiplied-alpha state, with the separate alpha
+/// function it uses, and the frame is drawn. A pass that draws with blending
+/// off therefore replaces the panel, and one that draws blended composites
+/// over it, exactly as in a window.
+///
+/// # Errors
+///
+/// As [`capture`].
+pub fn capture_over_panel_fill(
+    frame: &SyntheticFrame,
+    panel: PanelFill,
+) -> Result<PixelFrame, PixelHarnessError> {
+    let (mut driver, off, width, height) = setup_capture(frame)?;
+    let gl = Gl::real(off.gl());
+
+    let alpha = f32::from(panel.opacity_percent) / 100.0;
+    let channel = |c: u8| f32::from(c) / 255.0 * alpha;
+    let (r, g, b) = panel.rgb;
+    // SAFETY: plain state calls on the context `off` owns.
+    unsafe {
+        off.gl()
+            .clear_color(channel(r), channel(g), channel(b), alpha);
+        off.gl().clear(glow::COLOR_BUFFER_BIT);
+        off.gl().enable(glow::BLEND);
+        off.gl().blend_func_separate(
+            glow::ONE,
+            glow::ONE_MINUS_SRC_ALPHA,
+            glow::ONE_MINUS_DST_ALPHA,
+            glow::ONE,
+        );
+    }
+    driver.draw_frame(&gl, frame);
+
+    Ok(read_back(off.gl(), width, height))
+}
+
+/// Render the old base-fill behaviour on the GPU: over `panel`, draw one
+/// full-viewport quad of `fill_rgb` at `fill_opacity_percent` with blending ON,
+/// in the blend state a pane is drawn in.
+///
+/// The quad's fragment output matches the decoration shader the base fill is
+/// drawn with (`vec4(rgb * a, a)`). `frame` only sizes the viewport. Before
+/// the base fill was drawn with blending off, this is the pixel it produced.
+///
+/// # Errors
+///
+/// As [`capture`].
+pub fn capture_blended_fill_over_panel(
+    frame: &SyntheticFrame,
+    panel: PanelFill,
+    fill_rgb: (u8, u8, u8),
+    fill_opacity_percent: u8,
+) -> Result<PixelFrame, PixelHarnessError> {
+    const VERT: &str = "#version 330 core\n\
+        void main() {\n\
+            vec2 p = vec2(float((gl_VertexID << 1) & 2), float(gl_VertexID & 2));\n\
+            gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0);\n\
+        }\n";
+    const FRAG: &str = "#version 330 core\n\
+        uniform vec4 u_color;\n\
+        out vec4 frag_color;\n\
+        void main() { frag_color = vec4(u_color.rgb * u_color.a, u_color.a); }\n";
+
+    let (_driver, off, width, height) = setup_capture(frame)?;
+    let gl = off.gl();
+    let channel = |c: u8| f32::from(c) / 255.0;
+    let panel_alpha = f32::from(panel.opacity_percent) / 100.0;
+    let fill_alpha = f32::from(fill_opacity_percent) / 100.0;
+    let (pr, pg, pb) = panel.rgb;
+    let (fr, fg, fb) = fill_rgb;
+
+    // SAFETY: plain GL calls on the context `off` owns; every object created
+    // here is deleted before returning.
+    unsafe {
+        gl.clear_color(
+            channel(pr) * panel_alpha,
+            channel(pg) * panel_alpha,
+            channel(pb) * panel_alpha,
+            panel_alpha,
+        );
+        gl.clear(glow::COLOR_BUFFER_BIT);
+        gl.enable(glow::BLEND);
+        gl.blend_func_separate(
+            glow::ONE,
+            glow::ONE_MINUS_SRC_ALPHA,
+            glow::ONE_MINUS_DST_ALPHA,
+            glow::ONE,
+        );
+
+        let program = gl.create_program().ok();
+        let vao = gl.create_vertex_array().ok();
+        let shaders: Vec<glow::Shader> =
+            [(glow::VERTEX_SHADER, VERT), (glow::FRAGMENT_SHADER, FRAG)]
+                .into_iter()
+                .filter_map(|(kind, source)| {
+                    let shader = gl.create_shader(kind).ok()?;
+                    gl.shader_source(shader, source);
+                    gl.compile_shader(shader);
+                    Some(shader)
+                })
+                .collect();
+        if let (Some(program), Some(vao)) = (program, vao) {
+            for &shader in &shaders {
+                gl.attach_shader(program, shader);
+            }
+            gl.link_program(program);
+            gl.use_program(Some(program));
+            let color = gl.get_uniform_location(program, "u_color");
+            gl.uniform_4_f32(
+                color.as_ref(),
+                channel(fr),
+                channel(fg),
+                channel(fb),
+                fill_alpha,
+            );
+            gl.bind_vertex_array(Some(vao));
+            gl.draw_arrays(glow::TRIANGLES, 0, 3);
+            gl.bind_vertex_array(None);
+            gl.use_program(None);
+            gl.delete_vertex_array(vao);
+            gl.delete_program(program);
+        }
+        for shader in shaders {
+            gl.delete_shader(shader);
+        }
+    }
+
+    Ok(read_back(gl, width, height))
 }
 
 /// How one step of [`capture_damage_scissored_sequence`] repaints.
@@ -655,6 +807,26 @@ pub(crate) mod tests {
                     "SKIP {what}: no GL context ({e})\n  (run under `xvfb-run -a \
                      cargo test -p freminal --features gl-pixel`)"
                 );
+                None
+            }
+            Err(other) => panic!("{what}: pixel harness failed: {other}"),
+        }
+    }
+
+    /// [`capture_or_skip`] for a frame drawn over a panel fill.
+    pub fn capture_over_panel_or_skip(
+        frame: &SyntheticFrame,
+        panel: super::PanelFill,
+        what: &str,
+    ) -> Option<PixelFrame> {
+        match super::capture_over_panel_fill(frame, panel) {
+            Ok(f) => Some(f),
+            Err(PixelHarnessError::NoContext(e)) => {
+                assert!(
+                    !gl_context_required(),
+                    "{what}: no offscreen GL context ({e}) despite FREMINAL_REQUIRE_GL being set"
+                );
+                eprintln!("SKIP {what}: no GL context ({e})");
                 None
             }
             Err(other) => panic!("{what}: pixel harness failed: {other}"),
@@ -1909,7 +2081,8 @@ mod decscnm_pixel_tests {
 /// With `background_opacity < 1` only the pane's default background follows
 /// the opacity (a default-background cell emits no instance, so what shows is
 /// the base fill or the panel beneath); every other cell background is drawn
-/// opaque.
+/// opaque (a colour a program lists as transparent is the exception, covered
+/// by `transparent_background_pixel_tests`).
 ///
 /// * Normal video draws no base fill. A default cell shows what lies beneath
 ///   the pane; an explicit background is the colour itself, alpha 1.
@@ -1967,21 +2140,6 @@ mod translucent_base_fill_pixel_tests {
             scale(g),
             scale(b),
             u8::try_from((255 * u32::from(percent) + 50) / 100).unwrap(),
-        ]
-    }
-
-    /// `src` composited over `dst` (premultiplied alpha), as the GL blend
-    /// does.
-    fn over(src: [u8; 4], dst: [u8; 4]) -> [u8; 4] {
-        let keep = 255 - u32::from(src[3]);
-        let mix = |s: u8, d: u8| {
-            u8::try_from((u32::from(s) * 255 + u32::from(d) * keep + 127) / 255).unwrap()
-        };
-        [
-            mix(src[0], dst[0]),
-            mix(src[1], dst[1]),
-            mix(src[2], dst[2]),
-            mix(src[3], dst[3]),
         ]
     }
 
@@ -2132,12 +2290,12 @@ mod translucent_base_fill_pixel_tests {
         );
     }
 
-    /// R17: the blend state follows each drawn frame. An opaque first frame
-    /// (an OSC 11 fill) and a translucent second frame inside a scissor: the
-    /// second frame's translucent fill composites over the first
-    /// frame's pixels, and nothing outside the scissor changes.
+    /// An opaque first frame (an OSC 11 fill) and a translucent second frame
+    /// inside a scissor: the second frame's translucent base fill replaces the
+    /// first frame's pixels (it shows its own colour at its own opacity, with
+    /// nothing of what was under it), and nothing outside the scissor changes.
     #[test]
-    fn a_translucent_second_frame_blends_over_an_opaque_first_frame() {
+    fn a_translucent_second_frame_replaces_an_opaque_first_frame_inside_the_scissor() {
         const SCISSOR_CELL: (usize, usize) = (14, 2);
         const FILL: [u8; 3] = [10, 200, 30];
         let first = SyntheticFrame::new(COLS, ROWS)
@@ -2161,8 +2319,8 @@ mod translucent_base_fill_pixel_tests {
         assert_eq!(pixel_at(&before, SCISSOR_CELL), fill, "premise");
         assert_close(
             pixel_at(&after, SCISSOR_CELL),
-            over(translucent(CATPPUCCIN_MOCHA.foreground), fill),
-            "inside the scissor the translucent fill blends with the first frame",
+            translucent(CATPPUCCIN_MOCHA.foreground),
+            "inside the scissor the translucent fill replaces the first frame's pixels",
         );
         let ix0 = u32::try_from(sx).unwrap();
         for y in 0..h {
@@ -3048,6 +3206,739 @@ mod text_sizing_block_pixel_tests {
         assert!(
             height > ch,
             "the glyph is taller than one cell: {height} px"
+        );
+    }
+}
+
+/// Backgrounds a program listed as transparent, and the pane base fill, read
+/// back as pixels over a simulated panel fill (the theme background at the
+/// window opacity, which is what lies under a pane in a window).
+///
+/// Colours are premultiplied RGBA8, as the framebuffer holds them.
+#[cfg(test)]
+mod transparent_background_pixel_tests {
+    use super::super::headless::{
+        CursorPresence, EXPLICIT_BACKGROUND, SyntheticFrame, SyntheticImage,
+    };
+    use super::tests::capture_over_panel_or_skip;
+    use super::{PanelFill, PixelFrame, capture_blended_fill_over_panel};
+    use freminal_common::buffer_states::modes::decscnm::ScreenInversion;
+    use freminal_common::colors::{
+        ColorPalette, DynamicColorOverrides, ResolvedColors, TransparentBackgroundColor,
+        TransparentBackgroundColors, TransparentColorIndex, TransparentOpacity, UnitOpacity,
+    };
+    use freminal_common::themes::CATPPUCCIN_MOCHA;
+
+    const COLS: usize = 20;
+    const ROWS: usize = 6;
+    const CELL: (usize, usize) = (3, 2);
+    const WINDOW_PERCENT: u8 = 50;
+    const BELOW_BACKGROUND: i32 = i32::MIN;
+    const FILL: [u8; 3] = [10, 200, 30];
+
+    fn theme_panel(opacity_percent: u8) -> PanelFill {
+        PanelFill {
+            rgb: CATPPUCCIN_MOCHA.background,
+            opacity_percent,
+        }
+    }
+
+    fn frame_at(opacity_percent: u8) -> SyntheticFrame {
+        SyntheticFrame::new(COLS, ROWS)
+            .with_cursor(CursorPresence::Hidden)
+            .with_opacity_percent(opacity_percent)
+    }
+
+    fn explicit_rgb() -> (u8, u8, u8) {
+        ResolvedColors::resolve(
+            &CATPPUCCIN_MOCHA,
+            &ColorPalette::default(),
+            &DynamicColorOverrides::default(),
+        )
+        .rgb(EXPLICIT_BACKGROUND)
+    }
+
+    /// `rgb` listed in slot 1 at `opacity`.
+    fn listing(rgb: (u8, u8, u8), opacity: TransparentOpacity) -> TransparentBackgroundColors {
+        TransparentBackgroundColors::empty().with(
+            TransparentColorIndex::new(1).unwrap(),
+            Some(TransparentBackgroundColor { rgb, opacity }),
+        )
+    }
+
+    fn fixed(percent: u8) -> TransparentOpacity {
+        TransparentOpacity::Fixed(UnitOpacity::new(f32::from(percent) / 100.0).unwrap())
+    }
+
+    /// A frame with the explicit-background cell at [`CELL`], whose colour is
+    /// listed at `opacity`, at `window_percent`.
+    fn listed_cell_frame(window_percent: u8, opacity: TransparentOpacity) -> SyntheticFrame {
+        frame_at(window_percent)
+            .with_explicit_background_cell(CELL.0, CELL.1)
+            .with_transparent_colors(listing(explicit_rgb(), opacity))
+    }
+
+    fn pixel_at(captured: &PixelFrame, (col, row): (usize, usize)) -> [u8; 4] {
+        let x = u32::try_from(col).unwrap() * (captured.width / u32::try_from(COLS).unwrap());
+        let y = u32::try_from(row).unwrap() * (captured.height / u32::try_from(ROWS).unwrap());
+        captured.pixel(x, y).expect("pixel inside the frame")
+    }
+
+    /// The premultiplied RGBA8 of `rgb` at `percent` over a transparent
+    /// framebuffer.
+    fn translucent_at(percent: u8, (r, g, b): (u8, u8, u8)) -> [u8; 4] {
+        let scale = |c: u8| u8::try_from((u32::from(c) * u32::from(percent) + 50) / 100).unwrap();
+        [
+            scale(r),
+            scale(g),
+            scale(b),
+            u8::try_from((255 * u32::from(percent) + 50) / 100).unwrap(),
+        ]
+    }
+
+    /// `src` composited over `dst`, both premultiplied, in the blend state a
+    /// pane is drawn in: `ONE, ONE_MINUS_SRC_ALPHA` for the colour and
+    /// `ONE_MINUS_DST_ALPHA, ONE` for the alpha.
+    fn over(src: [u8; 4], dst: [u8; 4]) -> [u8; 4] {
+        let mix = |s: u8, d: u8, keep: u8| {
+            u8::try_from((u32::from(s) * 255 + u32::from(d) * u32::from(keep) + 127) / 255).unwrap()
+        };
+        let keep = 255 - src[3];
+        [
+            mix(src[0], dst[0], keep),
+            mix(src[1], dst[1], keep),
+            mix(src[2], dst[2], keep),
+            u8::try_from(
+                (u32::from(src[3]) * u32::from(255 - dst[3]) + u32::from(dst[3]) * 255 + 127) / 255,
+            )
+            .unwrap(),
+        ]
+    }
+
+    /// The pixel a translucent fill of `rgb` gave **before** the fill was
+    /// drawn with blending off: composited over the panel, so the theme
+    /// showed through in proportion to the fill's transparency.
+    fn blended_over_panel(percent: u8, rgb: (u8, u8, u8)) -> [u8; 4] {
+        over(
+            translucent_at(percent, rgb),
+            translucent_at(percent, CATPPUCCIN_MOCHA.background),
+        )
+    }
+
+    fn assert_close(actual: [u8; 4], expected: [u8; 4], what: &str) {
+        let close = actual
+            .iter()
+            .zip(expected)
+            .all(|(&a, e)| a.abs_diff(e) <= 1);
+        assert!(close, "{what}: expected {expected:?} (+-1), got {actual:?}");
+    }
+
+    #[test]
+    fn a_listed_colour_more_transparent_than_the_window_reads_back_at_its_alpha() {
+        let f = listed_cell_frame(WINDOW_PERCENT, fixed(20));
+        let Some(captured) =
+            capture_over_panel_or_skip(&f, theme_panel(WINDOW_PERCENT), "listed-more")
+        else {
+            return;
+        };
+
+        assert_close(
+            pixel_at(&captured, CELL),
+            translucent_at(20, explicit_rgb()),
+            "the cell shows its listed 20% alone, not blended over the 50% panel",
+        );
+    }
+
+    #[test]
+    fn a_listed_colour_less_transparent_than_the_window_reads_back_at_its_alpha() {
+        let f = listed_cell_frame(WINDOW_PERCENT, fixed(80));
+        let Some(captured) =
+            capture_over_panel_or_skip(&f, theme_panel(WINDOW_PERCENT), "listed-less")
+        else {
+            return;
+        };
+
+        assert_close(
+            pixel_at(&captured, CELL),
+            translucent_at(80, explicit_rgb()),
+            "the cell shows its listed 80%",
+        );
+    }
+
+    #[test]
+    fn a_listed_colour_following_the_window_reads_back_at_the_window_opacity() {
+        let f = listed_cell_frame(WINDOW_PERCENT, TransparentOpacity::Window);
+        let Some(captured) =
+            capture_over_panel_or_skip(&f, theme_panel(WINDOW_PERCENT), "listed-window")
+        else {
+            return;
+        };
+
+        assert_close(
+            pixel_at(&captured, CELL),
+            translucent_at(WINDOW_PERCENT, explicit_rgb()),
+            "a window-following cell is the window's opacity",
+        );
+    }
+
+    #[test]
+    fn a_faint_listed_colour_reads_back_at_half_its_alpha() {
+        let f = listed_cell_frame(WINDOW_PERCENT, fixed(80)).with_faint_cell(CELL.0, CELL.1);
+        let Some(captured) =
+            capture_over_panel_or_skip(&f, theme_panel(WINDOW_PERCENT), "listed-faint")
+        else {
+            return;
+        };
+
+        assert_close(
+            pixel_at(&captured, CELL),
+            translucent_at(40, explicit_rgb()),
+            "a faint cell is drawn at half the listed opacity",
+        );
+    }
+
+    /// The listed range is drawn from a non-zero instance offset: an opaque
+    /// non-default cell comes first in the buffer, and both it and the listed
+    /// cell after it read back correctly. A listed range read from offset zero
+    /// would draw the opaque cell's instance at the listed alpha, or the listed
+    /// cell from the opaque one.
+    #[test]
+    fn a_listed_cell_after_an_opaque_cell_is_drawn_from_its_own_offset() {
+        const OPAQUE_CELL: (usize, usize) = (1, 1);
+        let f = listed_cell_frame(WINDOW_PERCENT, fixed(20))
+            .with_reversed_cell(OPAQUE_CELL.0, OPAQUE_CELL.1);
+        let Some(captured) =
+            capture_over_panel_or_skip(&f, theme_panel(WINDOW_PERCENT), "listed-offset")
+        else {
+            return;
+        };
+
+        let (r, g, b) = CATPPUCCIN_MOCHA.foreground;
+        assert_eq!(
+            pixel_at(&captured, OPAQUE_CELL),
+            [r, g, b, 255],
+            "the opaque cell ahead of the listed range is exact"
+        );
+        assert_close(
+            pixel_at(&captured, CELL),
+            translucent_at(20, explicit_rgb()),
+            "the listed cell is at its listed opacity",
+        );
+    }
+
+    /// Listing a colour no cell has changes nothing: an explicit background
+    /// that is not the listed colour stays opaque.
+    #[test]
+    fn an_explicit_background_stays_opaque_when_another_colour_is_listed() {
+        let other = (1, 2, 3);
+        let f = frame_at(WINDOW_PERCENT)
+            .with_explicit_background_cell(CELL.0, CELL.1)
+            .with_transparent_colors(listing(other, fixed(20)));
+        let Some(captured) =
+            capture_over_panel_or_skip(&f, theme_panel(WINDOW_PERCENT), "unlisted")
+        else {
+            return;
+        };
+
+        let (r, g, b) = explicit_rgb();
+        assert_eq!(pixel_at(&captured, CELL), [r, g, b, 255]);
+    }
+
+    #[test]
+    fn at_full_window_opacity_a_listed_colour_is_drawn_exactly_as_if_unlisted() {
+        let listed = listed_cell_frame(100, fixed(20));
+        let unlisted = frame_at(100).with_explicit_background_cell(CELL.0, CELL.1);
+        let Some(with) = capture_over_panel_or_skip(&listed, theme_panel(100), "listed-opaque")
+        else {
+            return;
+        };
+        let Some(without) =
+            capture_over_panel_or_skip(&unlisted, theme_panel(100), "unlisted-opaque")
+        else {
+            return;
+        };
+
+        let (r, g, b) = explicit_rgb();
+        assert_eq!(pixel_at(&with, CELL), [r, g, b, 255]);
+        assert_eq!(with.differing_pixels(&without, 0), Some(0));
+    }
+
+    #[test]
+    fn a_listed_colour_over_an_image_below_the_backgrounds_blends_over_it() {
+        // A green image under the cell: the listed cell composites over it
+        // instead of replacing it.
+        let image = SyntheticImage::stretched(BELOW_BACKGROUND, CELL, (1, 1), [0, 255, 0, 255]);
+        let f = listed_cell_frame(WINDOW_PERCENT, fixed(40)).with_image(image);
+        let Some(captured) =
+            capture_over_panel_or_skip(&f, theme_panel(WINDOW_PERCENT), "listed-image")
+        else {
+            return;
+        };
+
+        assert_close(
+            pixel_at(&captured, CELL),
+            over(translucent_at(40, explicit_rgb()), [0, 255, 0, 255]),
+            "the listed cell is composited over the image",
+        );
+    }
+
+    /// The choice between replacing and blending is per pane: with an image
+    /// below the backgrounds anywhere in the pane, a listed cell the image does
+    /// not cover still composites over what lies beneath it.
+    #[test]
+    fn uncovered_listed_cells_blend_while_a_below_background_image_is_in_the_pane() {
+        // The image sits well away from CELL, so nothing covers the listed cell.
+        let image = SyntheticImage::stretched(BELOW_BACKGROUND, (15, 4), (1, 1), [0, 255, 0, 255]);
+        let with_image = listed_cell_frame(WINDOW_PERCENT, fixed(40)).with_image(image);
+        let without_image = listed_cell_frame(WINDOW_PERCENT, fixed(40));
+        let Some(with) =
+            capture_over_panel_or_skip(&with_image, theme_panel(WINDOW_PERCENT), "uncovered-image")
+        else {
+            return;
+        };
+        let Some(without) = capture_over_panel_or_skip(
+            &without_image,
+            theme_panel(WINDOW_PERCENT),
+            "uncovered-no-image",
+        ) else {
+            return;
+        };
+
+        let listed = translucent_at(40, explicit_rgb());
+        let beneath = translucent_at(WINDOW_PERCENT, CATPPUCCIN_MOCHA.background);
+        assert_close(
+            pixel_at(&without, CELL),
+            listed,
+            "with no image in the pane the listed cell replaces and shows exactly 40%",
+        );
+        let blended = over(listed, beneath);
+        assert_close(
+            pixel_at(&with, CELL),
+            blended,
+            "with an image in the pane the uncovered listed cell composites over the base",
+        );
+        assert_ne!(
+            pixel_at(&with, CELL),
+            pixel_at(&without, CELL),
+            "the image's presence changes how the listed cell is drawn"
+        );
+    }
+
+    #[test]
+    fn an_unchanged_translucent_pane_leaves_the_panel_fill_untouched() {
+        let f = frame_at(WINDOW_PERCENT);
+        let Some(captured) =
+            capture_over_panel_or_skip(&f, theme_panel(WINDOW_PERCENT), "unchanged")
+        else {
+            return;
+        };
+
+        assert_eq!(
+            pixel_at(&captured, (0, 0)),
+            translucent_at(WINDOW_PERCENT, CATPPUCCIN_MOCHA.background),
+            "a pane with no override draws nothing over the panel"
+        );
+    }
+
+    #[test]
+    fn a_listed_default_background_is_filled_at_its_listed_opacity_without_theme_bleed() {
+        let f = frame_at(WINDOW_PERCENT)
+            .with_transparent_colors(listing(CATPPUCCIN_MOCHA.background, fixed(30)));
+        let Some(captured) =
+            capture_over_panel_or_skip(&f, theme_panel(WINDOW_PERCENT), "listed-default")
+        else {
+            return;
+        };
+
+        assert_close(
+            pixel_at(&captured, (0, 0)),
+            translucent_at(30, CATPPUCCIN_MOCHA.background),
+            "the default background shows its listed 30%, not blended over the 50% panel",
+        );
+    }
+
+    /// The before-and-after of drawing the base fill with blending off, for a
+    /// fill of `rgb`. `old` is a quad of the fill drawn on the GPU with
+    /// blending ON over the panel (what the fill did before); `new` is the
+    /// real draw path.
+    fn assert_fill_has_no_theme_bleed(old: &PixelFrame, new: &PixelFrame, rgb: (u8, u8, u8)) {
+        let (old, new) = (pixel_at(old, (0, 0)), pixel_at(new, (0, 0)));
+
+        // The expected old result is c*a + theme*a*(1-a), alpha a*(2-a): the
+        // theme bleeds through. Integer arithmetic at the window's percentage
+        // keeps the formula free of float casts.
+        let p = u32::from(WINDOW_PERCENT);
+        let model = |c: u8, t: u8| {
+            let value = (u32::from(c) * p * 100 + u32::from(t) * p * (100 - p) + 5000) / 10_000;
+            u8::try_from(value).unwrap()
+        };
+        // The blended alpha is a*(2-a), as a percentage of 255.
+        let alpha = u8::try_from((255 * (10_000 - (100 - p) * (100 - p)) + 5000) / 10_000).unwrap();
+        let (r, g, b) = rgb;
+        let (tr, tg, tb) = CATPPUCCIN_MOCHA.background;
+        assert_close(
+            old,
+            [model(r, tr), model(g, tg), model(b, tb), alpha],
+            "the blended GPU draw is c*a + theme*a*(1-a), alpha a*(2-a)",
+        );
+        assert_close(
+            new,
+            translucent_at(WINDOW_PERCENT, rgb),
+            "the real fill shows its colour at exactly its opacity: c*a, alpha a",
+        );
+        assert_ne!(new, old, "the bleed is gone");
+    }
+
+    /// Both draws of a fill of `rgb` for `new_frame`, over the theme panel.
+    fn assert_real_fill_replaces_the_blended_one(
+        new_frame: &SyntheticFrame,
+        rgb: (u8, u8, u8),
+        what: &str,
+    ) {
+        let panel = theme_panel(WINDOW_PERCENT);
+        let Some(new) = capture_over_panel_or_skip(new_frame, panel, what) else {
+            return;
+        };
+        let old = capture_blended_fill_over_panel(new_frame, panel, rgb, WINDOW_PERCENT)
+            .expect("blended fill capture");
+        assert_fill_has_no_theme_bleed(&old, &new, rgb);
+    }
+
+    #[test]
+    fn the_osc_11_fill_shows_no_theme_bleed_below_full_opacity() {
+        let f = frame_at(WINDOW_PERCENT).with_base_fill(Some(FILL));
+        assert_real_fill_replaces_the_blended_one(&f, <(u8, u8, u8)>::from(FILL), "osc11-bleed");
+    }
+
+    #[test]
+    fn the_decscnm_fill_shows_no_theme_bleed_below_full_opacity() {
+        let f = frame_at(WINDOW_PERCENT).with_screen_inversion(ScreenInversion::Reversed);
+        assert_real_fill_replaces_the_blended_one(&f, CATPPUCCIN_MOCHA.foreground, "decscnm-bleed");
+    }
+
+    #[test]
+    fn an_image_over_the_base_fill_sees_no_theme_in_it() {
+        // A half-transparent image over the cell, drawn over the base fill.
+        let image = SyntheticImage::stretched(BELOW_BACKGROUND, CELL, (1, 1), [255, 0, 0, 128]);
+        let f = frame_at(WINDOW_PERCENT)
+            .with_base_fill(Some(FILL))
+            .with_image(image);
+        let Some(captured) =
+            capture_over_panel_or_skip(&f, theme_panel(WINDOW_PERCENT), "fill-image")
+        else {
+            return;
+        };
+
+        let fill = <(u8, u8, u8)>::from(FILL);
+        assert_close(
+            pixel_at(&captured, CELL),
+            over([128, 0, 0, 128], translucent_at(WINDOW_PERCENT, fill)),
+            "the image composites over the fill alone",
+        );
+        let with_theme = over([128, 0, 0, 128], blended_over_panel(WINDOW_PERCENT, fill));
+        assert_ne!(
+            pixel_at(&captured, CELL),
+            with_theme,
+            "none of the panel's theme colour is in the result"
+        );
+    }
+
+    #[test]
+    fn an_opaque_osc_11_fill_matches_the_old_blended_result() {
+        // Source alpha 1 makes ONE_MINUS_SRC_ALPHA zero, so replacing and
+        // blending agree.
+        let f = frame_at(100).with_base_fill(Some(FILL));
+        let Some(captured) = capture_over_panel_or_skip(&f, theme_panel(100), "osc11-opaque")
+        else {
+            return;
+        };
+
+        let fill = [FILL[0], FILL[1], FILL[2], 255];
+        let old = over(fill, translucent_at(100, CATPPUCCIN_MOCHA.background));
+        assert_eq!(old, fill, "premise: blending an opaque fill is the fill");
+        assert_eq!(pixel_at(&captured, (0, 0)), old);
+    }
+}
+
+/// Placement of the decoration attributes read back as pixels: which part of
+/// its cell each one inks.
+///
+/// The grid's letters are the foreground ink; every decoration is measured as
+/// the pixels it adds to an undecorated capture of the same frame, or (for
+/// the half-size scripts, which replace the glyph) as the ink inside the
+/// cell. Bounds carry a stroke or two of slack rather than exact pixels, so a
+/// change of font rasteriser does not break them.
+#[cfg(test)]
+mod decoration_pixel_tests {
+    use super::super::headless::{CursorPresence, SyntheticFrame};
+    use super::PixelFrame;
+    use freminal_common::buffer_states::fonts::{
+        FontDecorationFlags, Framing, IdeogramStress, Overline, Subscript, Superscript,
+    };
+
+    const COLS: usize = 12;
+    const ROWS: usize = 6;
+    /// The first cell of every decorated run.
+    const CELL: (usize, usize) = (4, 2);
+
+    /// The frame under test. The opacity is just under 100 because the harness
+    /// leaves blending off at exactly 100, and a glyph quad would then
+    /// overwrite the decorations under it with its transparent texels, which a
+    /// real, blended draw never does.
+    fn plain() -> SyntheticFrame {
+        SyntheticFrame::new(COLS, ROWS)
+            .with_cursor(CursorPresence::Hidden)
+            .with_opacity_percent(99)
+    }
+
+    /// A cell's pixel box: `(left, top, width, height)`.
+    type CellBox = (u32, u32, u32, u32);
+
+    fn cell_box(frame: &PixelFrame, (col, row): (usize, usize), cells: usize) -> CellBox {
+        let cw = frame.width / u32::try_from(COLS).unwrap();
+        let ch = frame.height / u32::try_from(ROWS).unwrap();
+        (
+            u32::try_from(col).unwrap() * cw,
+            u32::try_from(row).unwrap() * ch,
+            u32::try_from(cells).unwrap() * cw,
+            ch,
+        )
+    }
+
+    /// The inclusive bounding box `(x0, y0, x1, y1)` of the pixels inside
+    /// `area` that `is_ink` accepts, or `None` if there are none.
+    fn bounds(
+        (left, top, w, h): CellBox,
+        is_ink: impl Fn(u32, u32) -> bool,
+    ) -> Option<(u32, u32, u32, u32)> {
+        let mut found: Option<(u32, u32, u32, u32)> = None;
+        for y in top..top + h {
+            for x in left..left + w {
+                if is_ink(x, y) {
+                    found = Some(match found {
+                        None => (x, y, x, y),
+                        Some((x0, y0, x1, y1)) => (x0.min(x), y0.min(y), x1.max(x), y1.max(y)),
+                    });
+                }
+            }
+        }
+        found
+    }
+
+    /// Ink of `decorated` inside `area` that the same pixel of `bare` lacks.
+    fn added(
+        decorated: &PixelFrame,
+        bare: &PixelFrame,
+        area: CellBox,
+    ) -> Option<(u32, u32, u32, u32)> {
+        bounds(area, |x, y| decorated.pixel(x, y) != bare.pixel(x, y))
+    }
+
+    /// Ink of `frame` inside `area`: anything but the cell background.
+    fn ink(frame: &PixelFrame, area: CellBox) -> Option<(u32, u32, u32, u32)> {
+        let background = frame.pixel(0, 0);
+        bounds(area, |x, y| frame.pixel(x, y) != background)
+    }
+
+    fn decorated(flags: FontDecorationFlags, cells: usize) -> Option<(PixelFrame, PixelFrame)> {
+        let bare = super::tests::capture_or_skip(&plain(), "decoration-bare")?;
+        let with = super::tests::capture_or_skip(
+            &plain().with_decorated_run(CELL.0, CELL.1, cells, flags),
+            "decoration-run",
+        )?;
+        Some((bare, with))
+    }
+
+    fn script(flags: impl FnOnce(&mut FontDecorationFlags)) -> FontDecorationFlags {
+        let mut set = FontDecorationFlags::empty();
+        flags(&mut set);
+        set
+    }
+
+    /// A one-cell run's capture and its cell, or `None` with no GL context.
+    fn one_cell(flags: FontDecorationFlags) -> Option<(PixelFrame, PixelFrame, CellBox)> {
+        let (bare, with) = decorated(flags, 1)?;
+        let area = cell_box(&with, CELL, 1);
+        Some((bare, with, area))
+    }
+
+    /// Superscript is a half-size glyph in the top half of its cell, at the
+    /// cell's left; it replaces the full-size glyph, so every ink pixel of the
+    /// cell is measured.
+    #[test]
+    fn superscript_ink_lies_in_the_top_left_of_its_cell() {
+        let Some((bare, with, area)) = one_cell(script(|f| f.set_superscript(Superscript::On)))
+        else {
+            return;
+        };
+        let (left, top, w, h) = area;
+        let (x0, y0, x1, y1) = ink(&with, area).expect("the glyph is drawn");
+        assert!(
+            y1 < top + h / 2,
+            "ink ends in the top half: {y1} of {top}+{h}"
+        );
+        assert!(
+            x0 <= left + 1,
+            "ink starts at the cell's left: {x0} of {left}"
+        );
+        assert!(
+            x1 < left + w / 2 + 1,
+            "a half-width glyph: {x1} of {left}+{w}"
+        );
+        assert!(y0 >= top, "ink stays inside the cell");
+        let full = ink(&bare, area).expect("the plain glyph is drawn");
+        assert!(
+            full.3 > top + h / 2,
+            "premise: the plain glyph reaches the lower half"
+        );
+    }
+
+    /// Subscript is the mirror: the bottom half of the cell, at the left.
+    #[test]
+    fn subscript_ink_lies_in_the_bottom_left_of_its_cell() {
+        let Some((_, with, area)) = one_cell(script(|f| f.set_subscript(Subscript::On))) else {
+            return;
+        };
+        let (left, top, w, h) = area;
+        let (x0, y0, x1, y1) = ink(&with, area).expect("the glyph is drawn");
+        assert!(
+            y0 >= top + h / 2,
+            "ink starts in the bottom half: {y0} of {top}+{h}"
+        );
+        assert!(y1 < top + h, "ink stays inside the cell");
+        assert!(
+            x0 <= left + 1,
+            "ink starts at the cell's left: {x0} of {left}"
+        );
+        assert!(
+            x1 < left + w / 2 + 1,
+            "a half-width glyph: {x1} of {left}+{w}"
+        );
+    }
+
+    /// Both together centre a half-size glyph in the cell.
+    #[test]
+    fn superscript_with_subscript_is_centred_vertically() {
+        let both = script(|f| {
+            f.set_superscript(Superscript::On);
+            f.set_subscript(Subscript::On);
+        });
+        let Some((_, with, area)) = one_cell(both) else {
+            return;
+        };
+        let (_, top, _, h) = area;
+        let (_, y0, _, y1) = ink(&with, area).expect("the glyph is drawn");
+        assert!(y0 > top, "clear of the top edge: {y0}");
+        assert!(y1 < top + h - 1, "clear of the bottom edge: {y1}");
+        let middle = y0.midpoint(y1);
+        assert!(
+            middle.abs_diff(top + h / 2) <= h / 6,
+            "centred on the cell's middle: {middle} of {top}+{h}"
+        );
+    }
+
+    /// The overline is a stroke-thick line along the top of the cell box
+    /// across its whole width, and adds nothing below the top stroke rows.
+    #[test]
+    fn overline_ink_is_the_top_stroke_rows_across_the_cell() {
+        let Some((bare, with, area)) = one_cell(script(|f| f.set_overline(Overline::On))) else {
+            return;
+        };
+        let (left, top, w, h) = area;
+        let (x0, y0, x1, y1) = added(&with, &bare, area).expect("the overline is drawn");
+        assert_eq!(y0, top, "starts at the top of the cell box");
+        assert!(y1 < top + h / 5, "no thicker than a stroke or two: {y1}");
+        assert_eq!((x0, x1), (left, left + w - 1), "spans the full cell width");
+    }
+
+    /// A framed run is one rectangle: its outer edges are inked at the run's
+    /// ends, and there is no side stroke between two adjacent framed cells.
+    #[test]
+    fn a_framed_run_has_sides_only_at_its_ends() {
+        let framed = script(|f| f.set_framing(Framing::Framed));
+        let Some((bare, with)) = decorated(framed, 3) else {
+            return;
+        };
+        let area = cell_box(&with, CELL, 3);
+        let (left, top, w, h) = area;
+        let right = left + w - 1;
+        let is_added = |x: u32, y: u32| with.pixel(x, y) != bare.pixel(x, y);
+        let mid = top + h / 2;
+        for y in mid - 2..=mid + 2 {
+            assert!(is_added(left, y), "left edge inked at row {y}");
+            assert!(is_added(right, y), "right edge inked at row {y}");
+            // The two joins between the three cells.
+            for join in [left + w / 3, left + 2 * w / 3] {
+                for x in join - 1..=join {
+                    assert!(
+                        !is_added(x, y),
+                        "no side stroke at ({x}, {y}) between cells"
+                    );
+                }
+            }
+        }
+        for x in left..=right {
+            assert!(is_added(x, top), "top edge inked at column {x}");
+            assert!(is_added(x, top + h - 1), "bottom edge inked at column {x}");
+        }
+    }
+
+    /// An encircled cell has an ellipse inside it: inked at the left and
+    /// right at its mid-height, empty at the centre.
+    #[test]
+    fn an_encircled_cell_is_inked_at_the_sides_and_empty_in_the_middle() {
+        let Some((bare, with, area)) = one_cell(script(|f| f.set_framing(Framing::Encircled)))
+        else {
+            return;
+        };
+        let (left, top, w, h) = area;
+        let (x0, y0, x1, y1) = added(&with, &bare, area).expect("the ellipse is drawn");
+        assert!(
+            x0 <= left + 1 && x1 >= left + w - 2,
+            "reaches both sides: {x0}..{x1}"
+        );
+        assert!(
+            y0 < top + h / 3 && y1 > top + h / 2,
+            "spans the cell's height: {y0}..{y1}"
+        );
+        let is_added = |x: u32, y: u32| with.pixel(x, y) != bare.pixel(x, y);
+        let mid = y0.midpoint(y1);
+        assert!(
+            (mid - 2..=mid + 2).any(|y| is_added(x0, y) || is_added(x0 + 1, y)),
+            "left side inked at mid-height"
+        );
+        assert!(
+            (mid - 2..=mid + 2).any(|y| is_added(x1, y) || is_added(x1 - 1, y)),
+            "right side inked at mid-height"
+        );
+        for y in mid - 2..=mid + 2 {
+            for x in left + w / 2 - 1..=left + w / 2 {
+                assert!(!is_added(x, y), "the centre ({x}, {y}) is empty");
+            }
+        }
+    }
+
+    /// The stress mark is a small dot centred over the character, inside the
+    /// top of the cell.
+    #[test]
+    fn a_stress_dot_is_centred_near_the_top_of_its_cell() {
+        let Some((bare, with, area)) =
+            one_cell(script(|f| f.set_ideogram_stress(IdeogramStress::Marked)))
+        else {
+            return;
+        };
+        let (left, top, w, h) = area;
+        let (x0, y0, x1, y1) = added(&with, &bare, area).expect("the dot is drawn");
+        assert!(y1 < top + h / 4, "inside the top of the cell: {y1}");
+        assert!(y0 > top, "one stroke below the top edge: {y0}");
+        assert!(
+            x1 - x0 < w / 2 && y1 - y0 < h / 4,
+            "small: {x0}..{x1} x {y0}..{y1}"
+        );
+        let centre = x0.midpoint(x1);
+        assert!(
+            centre.abs_diff(left + w / 2) <= 1,
+            "centred horizontally: {centre} of {left}+{w}"
         );
     }
 }

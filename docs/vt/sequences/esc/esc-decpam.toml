@@ -6,7 +6,7 @@ status = "done"
 summary = "Switches the numeric keypad to application mode, so its keys send escape sequences instead of digits."
 internal_notes = '''
 `standard.rs:287` dispatches to `TerminalOutput::ApplicationKeypadMode`;
-`terminal_handler/mod.rs:1582` records it in `TerminalModes.keypad_mode`
+the `ApplicationKeypadMode` arm of `process_output_in_batch` (`terminal_handler/mod.rs`) records it in `TerminalModes.keypad_mode`
 (debug-logged, no further action there). The legacy (non-kitty) keypad
 encoder reads this mode when producing key output.
 '''

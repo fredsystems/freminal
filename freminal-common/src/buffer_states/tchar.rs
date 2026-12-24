@@ -7,7 +7,7 @@ use core::fmt;
 use core::hash::{Hash, Hasher};
 
 use crate::buffer_states::cell_width::CellWidth;
-use crate::buffer_states::cluster_table::{ClusterLookup, ClusterTable};
+use crate::buffer_states::cluster_table::{ClusterLookup, ClusterTable, MulticellRefusal};
 use crate::buffer_states::error::TCharError;
 use crate::buffer_states::unicode_cells;
 
@@ -22,11 +22,31 @@ use crate::buffer_states::unicode_cells;
 /// `U+1D185..U+1D244`) are 4 bytes each; such a placeholder is a `Cluster`.
 pub const TCHAR_MAX_UTF8_LEN: usize = 14;
 
-/// Number of low bits of a [`ClusterId`] that hold the table index.
-const CLUSTER_INDEX_BITS: u32 = 29;
+/// Number of low bits of a [`ClusterId`] that hold the slot index.
+///
+/// The table's entry cap
+/// ([`MAX_CLUSTER_TABLE_ENTRIES`](crate::buffer_states::cluster_table::MAX_CLUSTER_TABLE_ENTRIES),
+/// 65,536) never needs more than 16 bits, so nothing is lost by this width.
+const CLUSTER_INDEX_BITS: u32 = 16;
 
-/// Largest table index a [`ClusterId`] can hold.
+/// Number of bits of a [`ClusterId`] that hold the slot generation, directly
+/// above the index.
+const CLUSTER_GENERATION_BITS: u32 = 13;
+
+/// Bit position of the width field: the index and generation bits fill
+/// everything below it.
+const CLUSTER_WIDTH_SHIFT: u32 = 29;
+
+const _: () = assert!(CLUSTER_INDEX_BITS + CLUSTER_GENERATION_BITS == CLUSTER_WIDTH_SHIFT);
+
+/// Largest slot index a [`ClusterId`] can hold.
 pub(crate) const CLUSTER_MAX_INDEX: u32 = (1 << CLUSTER_INDEX_BITS) - 1;
+
+/// Number of distinct slot indices a [`ClusterId`] can address.
+pub(crate) const CLUSTER_SLOT_COUNT: usize = 1 << CLUSTER_INDEX_BITS;
+
+/// Largest slot generation a [`ClusterId`] can hold.
+pub(crate) const CLUSTER_MAX_GENERATION: u32 = (1 << CLUSTER_GENERATION_BITS) - 1;
 
 /// The smallest value of the width bits of a [`ClusterId`] that records a
 /// double-width cluster. The bits hold the column count (1 or 2); the field
@@ -36,28 +56,33 @@ const CLUSTER_DOUBLE_WIDTH_BITS: u32 = 2;
 
 /// A handle to one entry of a [`ClusterTable`].
 ///
-/// The low 29 bits are the table index. The top three bits are the cluster's
-/// natural width under the terminal's width rules
+/// The low 16 bits are the slot index in the table. The next 13 bits are the
+/// slot's generation: a slot whose entry was freed and reused carries a higher
+/// generation, so an id held from before the reuse no longer matches the slot
+/// and resolves to nothing instead of to the new text. The top three bits are
+/// the cluster's natural width under the terminal's width rules
 /// ([`unicode_cells::natural_width`], the width a cell holding the cluster
 /// gets from segmentation), recorded when the entry was interned so that
 /// [`TChar::natural_width`] needs no table. A cell's stored width, not this
 /// field, is what a row lays out.
 ///
 /// An id only has meaning relative to the table that issued it; resolve it
-/// through that table or a view of it. An id that names no entry resolves to
-/// U+FFFD.
+/// through that table or a view of it. An id that names no entry, or names a
+/// slot of a different generation, resolves to U+FFFD.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ClusterId(u32);
 
 impl ClusterId {
-    /// Pack a table index and a natural width. `None` when the index does not
-    /// fit 29 bits.
-    pub(crate) fn new(index: u32, width: CellWidth) -> Option<Self> {
-        if index > CLUSTER_MAX_INDEX {
+    /// Pack a slot index, a slot generation and a natural width. `None` when
+    /// the index does not fit 16 bits or the generation does not fit 13.
+    pub(crate) fn new(index: u32, generation: u32, width: CellWidth) -> Option<Self> {
+        if index > CLUSTER_MAX_INDEX || generation > CLUSTER_MAX_GENERATION {
             return None;
         }
         let width_bits = u32::try_from(width.columns()).ok()?;
-        Some(Self((width_bits << CLUSTER_INDEX_BITS) | index))
+        Some(Self(
+            (width_bits << CLUSTER_WIDTH_SHIFT) | (generation << CLUSTER_INDEX_BITS) | index,
+        ))
     }
 
     /// Rebuild an id from the `u32` returned by [`Self::raw`].
@@ -69,13 +94,13 @@ impl ClusterId {
         Self(raw)
     }
 
-    /// The packed `u32` (index and width), for serialisation.
+    /// The packed `u32` (index, generation and width), for serialisation.
     #[must_use]
     pub const fn raw(self) -> u32 {
         self.0
     }
 
-    /// The table index of the entry.
+    /// The slot index of the entry.
     #[must_use]
     pub fn index(self) -> usize {
         // A `u32` always fits `usize` on every supported target; saturate
@@ -83,10 +108,16 @@ impl ClusterId {
         usize::try_from(self.0 & CLUSTER_MAX_INDEX).unwrap_or(usize::MAX)
     }
 
+    /// The generation of the slot at the time the entry was interned.
+    #[must_use]
+    pub const fn generation(self) -> u32 {
+        (self.0 >> CLUSTER_INDEX_BITS) & CLUSTER_MAX_GENERATION
+    }
+
     /// The natural width recorded at intern time.
     #[must_use]
     pub const fn width(self) -> CellWidth {
-        if self.0 >> CLUSTER_INDEX_BITS >= CLUSTER_DOUBLE_WIDTH_BITS {
+        if self.0 >> CLUSTER_WIDTH_SHIFT >= CLUSTER_DOUBLE_WIDTH_BITS {
             CellWidth::Double
         } else {
             CellWidth::Single
@@ -208,22 +239,56 @@ impl TChar {
     /// it (an empty string is `Space`). Longer text is interned in `table`
     /// under the multicell caps ([`ClusterTable::intern_multicell`]).
     ///
-    /// `None` when `table` refuses the text. There is no U+FFFD substitute: a
-    /// block whose text cannot be kept is not drawn at all, and the caller
-    /// discards the sequence.
+    /// `None` when `table` refuses the text, for either reason. A caller that
+    /// must draw the block anyway when only room is lacking uses
+    /// [`Self::from_block_text`].
     #[must_use]
     pub fn from_multicell_text(s: &str, table: &mut ClusterTable) -> Option<Self> {
+        Self::try_from_multicell_text(s, table).ok()
+    }
+
+    /// Build a `TChar` for the text of a text sizing block that is being
+    /// placed.
+    ///
+    /// As [`Self::from_multicell_text`], except that when `table` refuses the
+    /// text for want of room the result is U+FFFD as an inline `Utf8`, the
+    /// substitute a long grapheme cluster gets, so the block keeps its size and
+    /// shows a replacement character. A debug event records the byte length
+    /// only.
+    ///
+    /// `None` when the text itself cannot be a block's (it is longer than
+    /// [`MAX_MULTICELL_TEXT_BYTES`](crate::buffer_states::cluster_table::MAX_MULTICELL_TEXT_BYTES)):
+    /// the caller discards the sequence, as no room would have helped.
+    #[must_use]
+    pub fn from_block_text(s: &str, table: &mut ClusterTable) -> Option<Self> {
+        match Self::try_from_multicell_text(s, table) {
+            Ok(text) => Some(text),
+            Err(MulticellRefusal::Text) => None,
+            Err(MulticellRefusal::Room) => {
+                tracing::debug!(
+                    bytes = s.len(),
+                    "block text not stored in the cluster table; substituting U+FFFD"
+                );
+                Some(Self::replacement())
+            }
+        }
+    }
+
+    fn try_from_multicell_text(
+        s: &str,
+        table: &mut ClusterTable,
+    ) -> Result<Self, MulticellRefusal> {
         let bytes = s.as_bytes();
         match bytes.len() {
-            0 => Some(Self::Space),
-            1 => Some(Self::new_from_single_char(bytes[0])),
+            0 => Ok(Self::Space),
+            1 => Ok(Self::new_from_single_char(bytes[0])),
             len if len <= TCHAR_MAX_UTF8_LEN => {
                 let mut buf = [0u8; TCHAR_MAX_UTF8_LEN];
                 buf[..len].copy_from_slice(bytes);
                 // `len` is at most `TCHAR_MAX_UTF8_LEN` (14), so `u8::try_from` always succeeds.
-                Some(Self::Utf8(buf, u8::try_from(len).unwrap_or(0)))
+                Ok(Self::Utf8(buf, u8::try_from(len).unwrap_or(0)))
             }
-            _ => table.intern_multicell(s).map(Self::Cluster),
+            _ => table.try_intern_multicell(s).map(Self::Cluster),
         }
     }
 
@@ -1140,6 +1205,54 @@ mod tests {
         );
     }
 
+    /// A table whose block-text budget is held in full.
+    fn table_with_full_block_budget() -> ClusterTable {
+        use crate::buffer_states::cluster_table::{
+            MAX_MULTICELL_TABLE_BYTES, MAX_MULTICELL_TEXT_BYTES,
+        };
+        let mut table = ClusterTable::new();
+        for n in 0..MAX_MULTICELL_TABLE_BYTES / MAX_MULTICELL_TEXT_BYTES {
+            let mut text = format!("{n:08}");
+            text.push_str(&"y".repeat(MAX_MULTICELL_TEXT_BYTES - text.len()));
+            assert!(TChar::from_multicell_text(&text, &mut table).is_some());
+        }
+        table
+    }
+
+    #[test]
+    fn block_text_the_table_has_no_room_for_is_replaced_not_refused() {
+        let mut table = table_with_full_block_budget();
+        let replaced = TChar::from_block_text(&"z".repeat(64), &mut table).unwrap();
+        assert_eq!(replaced.as_bytes_with(&table), "\u{FFFD}".as_bytes());
+        assert!(
+            matches!(replaced, TChar::Utf8(..)),
+            "the substitute is inline, so it needs no room"
+        );
+    }
+
+    #[test]
+    fn block_text_that_the_table_refuses_for_itself_is_still_refused() {
+        use crate::buffer_states::cluster_table::MAX_MULTICELL_TEXT_BYTES;
+        let mut table = table_with_full_block_budget();
+        let past_cap = "x".repeat(MAX_MULTICELL_TEXT_BYTES + 1);
+        assert_eq!(TChar::from_block_text(&past_cap, &mut table), None);
+        let mut empty_table = ClusterTable::new();
+        assert_eq!(TChar::from_block_text(&past_cap, &mut empty_table), None);
+    }
+
+    #[test]
+    fn block_text_with_room_is_stored_exactly_as_multicell_text_is() {
+        let mut a = ClusterTable::new();
+        let mut b = ClusterTable::new();
+        for text in ["", "a", "\u{e9}", &"q".repeat(64)] {
+            assert_eq!(
+                TChar::from_block_text(text, &mut a),
+                TChar::from_multicell_text(text, &mut b),
+                "{text:?}"
+            );
+        }
+    }
+
     #[test]
     fn from_cluster_empty_is_space() {
         assert_eq!(TChar::from_cluster("", &mut no_table()), TChar::Space);
@@ -1291,16 +1404,38 @@ mod tests {
     }
 
     #[test]
-    fn cluster_id_packs_index_and_width() {
-        let id = ClusterId::new(1234, CellWidth::Double).unwrap();
+    fn cluster_id_packs_index_generation_and_width() {
+        let id = ClusterId::new(1234, 77, CellWidth::Double).unwrap();
         assert_eq!(id.index(), 1234);
+        assert_eq!(id.generation(), 77);
         assert_eq!(id.width(), CellWidth::Double);
         assert_eq!(ClusterId::from_raw(id.raw()), id);
-        let narrow = ClusterId::new(1234, CellWidth::Single).unwrap();
+        let narrow = ClusterId::new(1234, 77, CellWidth::Single).unwrap();
         assert_eq!(narrow.width(), CellWidth::Single);
         assert_eq!(narrow.index(), 1234);
-        assert!(ClusterId::new(CLUSTER_MAX_INDEX, CellWidth::Single).is_some());
-        assert!(ClusterId::new(CLUSTER_MAX_INDEX + 1, CellWidth::Single).is_none());
+        assert_eq!(narrow.generation(), 77);
+        assert!(ClusterId::new(CLUSTER_MAX_INDEX, 0, CellWidth::Single).is_some());
+        assert!(ClusterId::new(CLUSTER_MAX_INDEX + 1, 0, CellWidth::Single).is_none());
+    }
+
+    #[test]
+    fn cluster_id_generation_round_trips_and_is_bounded() {
+        for generation in [0, 1, 2, 4095, CLUSTER_MAX_GENERATION] {
+            let id = ClusterId::new(CLUSTER_MAX_INDEX, generation, CellWidth::Double).unwrap();
+            assert_eq!(id.generation(), generation);
+            assert_eq!(id.index(), usize::try_from(CLUSTER_MAX_INDEX).unwrap());
+            assert_eq!(id.width(), CellWidth::Double);
+        }
+        assert!(ClusterId::new(0, CLUSTER_MAX_GENERATION + 1, CellWidth::Single).is_none());
+    }
+
+    #[test]
+    fn cluster_id_generation_changes_the_raw_value() {
+        let a = ClusterId::new(9, 0, CellWidth::Single).unwrap();
+        let b = ClusterId::new(9, 1, CellWidth::Single).unwrap();
+        assert_ne!(a, b);
+        assert_ne!(a.raw(), b.raw());
+        assert_eq!(a.index(), b.index());
     }
 
     #[test]
@@ -1308,7 +1443,7 @@ mod tests {
         // A raw id may carry any value in the width bits; none may panic or
         // read as narrower than it is.
         for bits in 0u32..8 {
-            let id = ClusterId::from_raw((bits << CLUSTER_INDEX_BITS) | 5);
+            let id = ClusterId::from_raw((bits << CLUSTER_WIDTH_SHIFT) | 5);
             let expected = if bits >= 2 {
                 CellWidth::Double
             } else {

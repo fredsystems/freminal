@@ -53,16 +53,10 @@ fn same_rendition(a: &FormatTag, b: &FormatTag) -> bool {
         start: _,
         end: _,
         colors,
-        font_weight,
-        font_decorations,
+        attributes,
         url,
-        blink,
     } = a;
-    *colors == b.colors
-        && *font_weight == b.font_weight
-        && *font_decorations == b.font_decorations
-        && *url == b.url
-        && *blink == b.blink
+    *colors == b.colors && *attributes == b.attributes && *url == b.url
 }
 
 impl<F: Fn(&mut FormatTag)> MemoisedChange<'_, F> {

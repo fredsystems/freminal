@@ -244,9 +244,16 @@ fn mode_and_report_routes() -> Vec<Route> {
                 bottom_margin: 9,
             }],
         ),
-        // With no parameters `CSI s` is SCOSC; with parameters it is DECSLRM
-        // (covered by `csi_s_with_parameters_is_decslrm`).
-        route(None, b"", b's', b"", vec![TerminalOutput::SaveCursor]),
+        // With no parameters `CSI s` is SCOSC or DECSLRM, decided by the
+        // handler from DECLRMM; with parameters it is DECSLRM (covered by
+        // `csi_s_with_parameters_is_decslrm`).
+        route(
+            None,
+            b"",
+            b's',
+            b"",
+            vec![TerminalOutput::SaveCursorOrSetLeftAndRightMargins],
+        ),
         route(None, b"", b'u', b"", vec![TerminalOutput::RestoreCursor]),
         route(
             None,
@@ -617,8 +624,8 @@ fn csi_22_j_is_ed_to_scrollback_not_invalid() {
 
 #[test]
 fn csi_s_with_parameters_is_decslrm() {
-    // The one routed key with two handlers: `CSI s` is SCOSC, `CSI Pl ; Pr s`
-    // is DECSLRM.
+    // The one routed key with two handlers: a bare `CSI s` is SCOSC or DECSLRM
+    // by mode, `CSI Pl ; Pr s` is DECSLRM.
     let (output, outcome) = parse(b"3;7s");
     assert_eq!(
         output,
@@ -897,7 +904,10 @@ fn csi_misplaced_private_marker_is_unhandled() {
 fn csi_routed_keys_still_dispatch() {
     // Spot checks that the strict router did not drop real sequences.
     assert_eq!(parse(b"3T").0, [TerminalOutput::ScrollDown(3)]);
-    assert_eq!(parse(b"s").0, [TerminalOutput::SaveCursor]);
+    assert_eq!(
+        parse(b"s").0,
+        [TerminalOutput::SaveCursorOrSetLeftAndRightMargins]
+    );
     assert_eq!(parse(b"u").0, [TerminalOutput::RestoreCursor]);
     assert_eq!(
         parse(b">q").0,

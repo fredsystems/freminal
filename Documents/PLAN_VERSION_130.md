@@ -96,7 +96,7 @@ re-decomposed at activation.
 | 190 | Kitty 1.0 Input Protocols                   | v0.13.4   | L     | Tentative   | kitty 1.0; 128–130, 141            |
 | 191 | Kitty 1.0 Text and Rendering                | v0.13.4   | XL    | Tentative   | kitty 1.0; 104                     |
 | 192 | Kitty 1.0 Small Additions                   | v0.13.4   | M     | Tentative   | kitty 1.0; 105, 135                |
-| 193 | Cluster and Block-Text Table Reclamation    | v0.13.4   | L     | Stub        | 104                                |
+| 193 | Cluster and Block-Text Table Reclamation    | v0.13.4   | L     | Complete    | 104                                |
 | 194 | Pending-Wrap Cursor State                   | v0.13.4   | M     | Complete    | 104                                |
 | 195 | v0.13.3 Fuzz Coverage                       | v0.13.3   | L     | Complete    | 102, 104, 146                      |
 | 196 | OSC Parser Bulk Terminator Scan             | v0.13.4   | M     | Complete    | 102                                |
@@ -105,7 +105,7 @@ re-decomposed at activation.
 | 205 | Text Sizing Review Follow-Ups               | v0.13.3   | S     | Complete    | 104                                |
 | 206 | Spawn Error Details                         | v0.13.3   | S     | Complete    | 198                                |
 | 199 | Wakeable PTY Reader                         | v0.13.4   | M     | Complete    | 197                                |
-| 200 | SGR Decoration Completion                   | v0.13.4   | L     | Stub        | 104, 140                           |
+| 200 | SGR Decoration Completion                   | v0.13.4   | L     | Complete    | 104, 140                           |
 | 201 | Program-Status Attention                    | v0.13.4   | M     | Complete    | 76, 186                            |
 | 202 | Kitty File Transmission Consent             | v0.13.4   | M     | Complete    | 133, 146, 148, 187                 |
 | 203 | Triple-Click Line Selection on Wide Words   | v0.13.4   | S     | Complete    | 104                                |
@@ -117,18 +117,22 @@ re-decomposed at activation.
 | 212 | macOS Option-as-Alt Check (137.C17)         | v0.13.4   | S     | Stub        | 137, 152; maintainer macOS run     |
 | 213 | DECLRMM Full-Width Region Scroll            | v0.13.4   | M     | Complete    | 117, 177; Lane A after 207         |
 | 214 | OS Dark-Mode Preference as an Enum          | v0.13.4   | S     | Complete    | 52, 183                            |
-| 215 | Keep a Scrolled-Back View Through Output    | v0.13.4   | M     | In progress | 159, 177; R215.1 ruled             |
+| 215 | Keep a Scrolled-Back View Through Output    | v0.13.4   | M     | Complete    | 159, 177; R215.1 ruled             |
 | 216 | Website: Hide a Stale Nightly               | v0.13.4   | S     | Complete    | 19; Lane F, after 208–210          |
 | 217 | Nightly Fuzz Keeps Crash Details            | v0.13.4   | S     | Complete    | 165, 195; Lane F, first            |
 | 218 | Shell Tests Isolated From the Host's /etc   | v0.13.4   | S     | Complete    | 145; Lane F, after 217             |
-| 219 | Bash Reads the System Startup Files         | v0.13.4   | M     | Stub        | 218; Lane E, after 181             |
-| 220 | Line-Size Controls With L/R Margins         | v0.13.4   | M     | Stub        | 194; Lane A after 193              |
+| 219 | Bash Reads the System Startup Files         | v0.13.4   | M     | Complete    | 218; Lane E, after 181             |
+| 220 | Line-Size Controls With L/R Margins         | v0.13.4   | M     | Complete    | 194; Lane A after 193              |
 | 221 | Triple-Click Selects the Logical Line       | v0.13.4   | M     | Complete    | 203; Lane D, after 203             |
 | 241 | Clipboard Fuzz Oracle False Positive        | v0.13.4   | S     | Complete    | 195; Lane F                        |
-| 225 | Transparent Background Colours              | v0.13.4   | M     | Stub        | 144; Lane C, after 144             |
+| 225 | Transparent Background Colours              | v0.13.4   | M     | Complete    | 144; Lane C, after 144             |
 | 234 | Finish Recordings on Fatal Exits            | v0.13.4   | S     | Stub        | 210                                |
 | 228 | Lib-Only Cross-Platform Check               | v0.13.4   | S     | Stub        | 201 (201.C25, 201.C26)             |
 | 242 | Typos Gate Clean on main                    | v0.13.4   | S     | Complete    | None; Lane F                       |
+| 237 | zsh and fish Integration Parity             | v0.13.4   | M     | Stub        | 219; Lane E, after 219             |
+| 248 | File-Transfer Symlink mtime Panic           | v0.13.4   | S     | Complete    | 102                                |
+| 252 | Kitty Clipboard Debug Test Counter Flake    | v0.13.4   | S     | Complete    | 146                                |
+| 245 | Notification Errors Logged by Kind          | v0.13.4   | S     | Complete    | None; Lane F; R245.1–R245.3 ruled  |
 | 247 | Seeded Random Source for Clipboard Fuzz     | v0.13.4   | S     | In progress | 241 (241.C8); R247.1 ruled         |
 
 **Numbering.** Task numbers here are **allocation order, not execution order**, following the

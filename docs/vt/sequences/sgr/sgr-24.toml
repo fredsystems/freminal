@@ -8,7 +8,7 @@ internal_notes = '''
 SGR.md note: "Neither singly nor doubly underlined; clears every
 underline style (single, double, curly, dotted, dashed)." (Task 140.1)
 `freminal-common/src/sgr.rs:103` (`24 => Self::NotUnderlined`);
-`terminal_handler/sgr.rs:206-210`.
+the `NotUnderlined` arm of `apply_sgr` (`terminal_handler/sgr.rs`).
 '''
 
 [[reference]]

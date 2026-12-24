@@ -1259,6 +1259,9 @@ impl freminal_windowing::App for FreminalGui {
                         .security
                         .kitty_file_transfer_password
                         .clone(),
+                    background_transparency: super::host_capabilities::background_transparency(
+                        &self.config,
+                    ),
                     color_scheme: self.config.theme.mode.color_scheme(os_scheme),
                 },
                 &repaint_handle,
@@ -5573,6 +5576,9 @@ impl FreminalGui {
                     self.clipboard_backend.get(),
                 ),
                 file_transfer_password: self.config.security.kitty_file_transfer_password.clone(),
+                background_transparency: super::host_capabilities::background_transparency(
+                    &self.config,
+                ),
                 color_scheme: self.config.theme.mode.color_scheme(os_color_scheme),
             },
             &repaint_handle,

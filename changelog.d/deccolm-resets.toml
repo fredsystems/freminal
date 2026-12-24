@@ -1,0 +1,12 @@
+kind = "fixed"
+area = "terminal"
+summary = "Switching between 80 and 132 columns now also turns left and right margin mode off and makes every line single width."
+details = """
+`CSI ? 3 h` and `CSI ? 3 l` (with `?40` set) already cleared the screen, reset the top and bottom
+margins and origin mode, and homed the cursor. They now also put the left and right margins back
+to the edges of the new width, turn left and right margin mode off (as the VT510 manual says; xterm
+leaves it on), and make every line on the screen single width, single height. Origin mode is cleared
+only when the width changes. Restoring `?3` with `XTRESTORE` now clears the screen, homes the
+cursor and resizes only when the saved width differs, as xterm does, instead of acting as a full
+column switch.
+"""

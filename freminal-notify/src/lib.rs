@@ -24,6 +24,7 @@
 mod assets;
 mod backend;
 mod capabilities;
+mod error_log;
 mod icons;
 #[cfg(all(unix, not(target_os = "macos")))]
 mod linux;

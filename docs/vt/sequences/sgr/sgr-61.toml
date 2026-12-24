@@ -1,18 +1,17 @@
 family = "sgr"
 name = "Ideogram Double Underline, or Double Line on the Right Side"
 syntax = "CSI 61 m"
-status = "stub"
-summary = "Draws an ideogram double underline or double right-side line; freminal recognises this but does not render it."
+status = "done"
+summary = "Draws a double underline, as SGR 21 does."
 codes = "61"
+concepts = ["sgr-decorations"]
+description = '''
+In horizontal text, ECMA-48 describes this as a double underline; freminal draws it as one. Horizontal writing only: freminal draws no side lines. The line uses the foreground color, not the underline color from SGR 58. SGR 65 and SGR 0 clear it. Last of SGR 60 and 61 wins.
+'''
 internal_notes = '''
-Completion "not planned" in SGR.md. `freminal-common/src/sgr.rs:153`
-(`61 => Self::IdeogramDoubleUnderline`); `terminal_handler/sgr.rs:272`
-is the catch-all no-op arm.
+`IdeogramUnderline::Double`. Reported by DECRQSS as 61.
 '''
 
 [[reference]]
 source = "ecma-48"
 section = "8.3.117"
-
-[gap]
-importance = "not-planned"

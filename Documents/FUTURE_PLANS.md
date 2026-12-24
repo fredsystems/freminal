@@ -759,6 +759,31 @@ clipboard throughput becoming a user-visible limit, or the next pass over `base6
 
 ---
 
+### B.46 — Pixel Harness Opaque Frames Blend Like Production
+
+**Severity: Low** | **Reference: Task 225 (cleanup entry 225.C2)**
+
+The `gl-pixel` harness draws opaque frames with blending off (`set_blend_for` in
+`freminal/src/gui/renderer/pixel_harness.rs`), but production always enters a pane's paint
+callback with blending on (egui_glow's `prepare_painting`: `ONE, ONE_MINUS_SRC_ALPHA` for colour).
+Content with fractional alpha (glyph edges, images with alpha, decorations) is therefore checked
+under a different blend state than it is drawn with. Task 225 made the harness always set the
+blend function, but enabling blending for opaque frames too fails three existing tests (an
+image-below-text golden, a Region-versus-Full comparison and a decoration-buffer reuse check),
+whose expectations were derived with blending off.
+
+**Approach:** enable blending for every harness frame, then re-derive the affected goldens and
+expectations one by one, confirming each new value is what production draws (a translucent and an
+opaque window at the same pixel). **Trigger:** the next change to the renderer's blend handling or
+to those three tests. **Scope:** Small (`pixel_harness.rs` and the three tests' expectations).
+
+The SGR decoration pixel tests (`decoration_pixel_tests` in `pixel_harness.rs`, Task 200 cleanup
+entry 200.C4) render at 99 % opacity to get blending on, because with it off a glyph quad
+overwrites the frame and circle under its bounding box. Once blending is on for every frame,
+return their `plain()` frame to the default opacity.
+
+---
+
 ### B.44 — Should DL at the Top of the Screen Save to the Scrollback (xterm)
 
 **Severity: Low** | **Reference: Task 142 (cleanup entry 142.C2)**
@@ -780,6 +805,9 @@ the scrollback becomes a save splice (`splice_below_region`) of the deleted coun
 ### B.45 — Fuzz Command Blocks and Placements Through Row Splices
 
 **Severity: Low** | **Reference: Task 142 (cleanup entry 142.C4)**
+
+**Status: absorbed into Task 193 as subtask 193.7 (R193.4, 2026-12-22).** Task 220 no longer
+carries it.
 
 The `multicell_ops` target's differential oracle follows row content and prompt marks through
 every remap a scroll splice records, but it has no operation that creates a command block or an
@@ -826,6 +854,46 @@ rows); check kitty's rewrap of trailing coloured blanks for behaviour. DECCARA's
 mode stores blanks out to the rectangle's right edge, so it makes this easier to hit.
 **Verification:** the reproduction keeps its block through the narrowing. **Scope:** Small to
 medium (`freminal-buffer` reflow).
+
+### B.57 — Recover a Cluster Table Whose Slots Are All Retired
+
+**Severity: Low** | **Reference: Task 193 (ruling R193.7)**
+
+Each slot of a pane's cluster table can be reused 8,191 times; after that it is retired so a
+raw id is never issued twice. A hostile stream that interns and frees every slot repeatedly
+(about 8.6 GB of output) retires them all. From then on that pane shows long grapheme clusters
+and long text-sizing block text as U+FFFD (the block keeps its size), through the ordinary
+refusal path. Nothing
+crashes or leaks, other panes are unaffected, and a new pane recovers. RIS does not, because it
+keeps the table.
+
+**Approach:** rebuild the table once no published view can name an old id. For example, when
+every slot is retired and no `ClusterTableView` but the table's own is alive (an `Arc` count
+check on the PTY thread), re-intern the live entries into a fresh table, rewrite the ids in
+rows and block summaries (decompressing blocks that hold clusters), and start generations
+again. Alternatively widen the generation by taking bits from the width field, if a layout
+change is cheaper. **Trigger:** a maintainer decision, or a report of a pane that stopped
+drawing long clusters. **Scope:** Medium (`freminal-common` cluster table, `freminal-buffer`
+id rewrite, fuzzing).
+
+### B.67 — A Width-Changing Resize Makes Every Line Single Size
+
+**Severity: Low** | **Reference: Task 220 (cleanup entry 220.C4)**
+
+Make a line double width (`ESC # 6`) or double height (`ESC # 3` / `ESC # 4`), then resize the
+window so the column count changes (or switch columns with `?3`): every double-size line, on
+screen and in the scrollback, is drawn single size afterwards. The reflow in `Buffer::set_size`
+rebuilds the rows and never carries `line_width`. A resize that keeps the width keeps the sizes.
+xterm does not reflow, so its line attributes survive a resize.
+
+**Approach:** decide how a double-size line reflows. Either keep it as its own unwrapped
+logical line at half the width (its cells past half the new width are lost, as when a line is
+made double), or carry the attribute to the first rebuilt row of its logical line. kitty has no
+double-size lines and xterm does not reflow, so neither breaks the tie: this is a design
+decision. Anything that keys on line width across a reflow (the halved wrap column, block
+scale limits, `ReflowRemap`) must agree. **Verification:** a narrowing and a widening resize
+keep a double line double, on screen and in the scrollback. **Scope:** Small to medium
+(`freminal-buffer` reflow).
 
 ### B.60 — Erase the Scrollback Rows of a Text-Sizing Block a Scroll Tears
 
@@ -904,28 +972,61 @@ maintainer's ruling (R247.1) and the work.
 
 ---
 
+### B.70 — Shell Integration for macOS's Built-in Bash as a Login Shell
+
+**Severity: Low** | **Reference: Task 219 (cleanup entry 219.C21, ruling R219.5)**
+
+Apple's `/bin/bash` (bash 3.2, `bash-144`) never reads `$ENV` when started as `bash --posix`:
+Apple's `run_startup_files` shadows `posixly_correct` with a local `0` around the interactive
+branch, so `$ENV` is read only when the shell is invoked as `sh`. freminal's login launch
+therefore cannot load the integration into it, and since Task 219 freminal starts that bash
+exactly as without integration. A user gets integration there only by naming `/bin/bash`
+explicitly (the non-login `--rcfile` launch).
+
+**Approach:** give Apple's bash the `--rcfile` launch with the script reading the login files
+itself (`/etc/profile`, then the first personal login file). It was declined for Task 219
+because the shell would not be a login shell (`shopt login_shell` off, `logout` refused,
+`~/.bash_logout` not run), breaking the "same kind of shell as without integration"
+principle. **Trigger:** user demand for integration in macOS's built-in bash, or a launch that
+makes Apple's bash a login shell while still loading the script. **Scope:** Small to medium
+(the launch choice, the script's login-file step for a non-login shell, macOS-only tests).
+
+---
+
+### B.73 — Right-to-Left Runs: Glyph Cells in the Ordinary Paths
+
+**Severity: Low** | **Reference: Task 200 (cleanup entry 200.C12, PR #718 review)**
+
+A run whose first strong character is right to left is shaped right to left, so its glyphs
+arrive in visual order. Placement puts each glyph's `x_px` at its own source cell, so text is
+drawn where it belongs, but three things still assume increasing column order:
+
+- The ordinary foreground loop (`build_foreground_instances` in `renderer/vertex.rs`) gives each
+  glyph a column by adding `cell_width` from the run's start, so the selection, extra-cursor and
+  per-cell colour lookups read the wrong cell (a selected Hebrew letter can show another's
+  colour).
+- Placement measures the last glyph in output order to the end of the run's text
+  (`place_single_code_point_cells` and `place_glyphs_by_cell` in `shaping/placement.rs`), so in a
+  right-to-left run that glyph's `cell_width` is the whole run's and the sum of a run's widths is
+  too large. The renderer's `glyph_cells` (`renderer/vertex/glyph_cells.rs`) works around it.
+- A text-sizing block's per-character marks (`BlockDecorationGeometry::character_spans`) walk a
+  ligature's characters left to right, so a right-to-left ligature in a block gets its marks in
+  mirrored order.
+
+**Approach:** route the foreground loop through `glyph_cells`, give placement a glyph's width up
+to the next cell in source order, and walk `character_spans` in the run's order; then drop the
+workaround in `glyph_cells`. Callgrind `instanced_fg` and `shaping_*` before and after.
+**Trigger:** any right-to-left text work, or a report of wrong selection colour in Hebrew or
+Arabic. **Scope:** Small (three call sites, tests with the Hebrew test face).
+
+---
+
 ### B.59 — Notification Backend Errors Logged by Kind
 
 **Severity: Low** | **Reference: Task 241 (cleanup entry 241.C3)**
 
-`freminal-notify` logs the `Display` of errors from `notify-rust` and `zbus`
-(`untracked.rs`, `plain_worker.rs`, `linux/plain.rs`, `linux/mod.rs`, for example
-`Notify failed: {e}`). A D-Bus method error carries the notification daemon's own
-description string, so a daemon that echoed a notification's title or body in an error would
-put notification text in a freminal log line. No daemon is known to do this, and the daemon
-is a local service rather than a program in the terminal, but the payload-free-logs rule
-(`freminal-trust-boundary`) holds at every level. The D-Bus error _name_ is not safe either:
-the daemon chooses it (for example `org.example.Error.SecretTitle`), and the D-Bus
-specification only restricts its syntax.
-
-**Approach:** log the error's variant rather than its `Display`, through one helper in
-`freminal-notify`. Log a D-Bus error name only when it is on an allowlist of well-known names
-(`org.freedesktop.DBus.Error.*`, plus any `org.freedesktop.Notifications.*` names the Desktop
-Notifications specification defines, checked at activation); log a fixed fallback for any
-other name, and keep the description behind a length. **Trigger:** the next change to the notification backends, or a report of a
-daemon whose errors echo content. **Scope:** Small (the backends' error log calls; a unit test
-per helper arm). The trade-off is diagnostic value: a daemon's description is often the only
-clue to why a notification failed, which is why this was not changed in Task 241.
+Promoted to Task 245 (2026-12-23). See `PLAN_VERSION_130_4.md`, "Task 245 — Notification
+Backend Errors Logged by Kind", for the rulings (R245.1–R245.3) and the work.
 
 ---
 

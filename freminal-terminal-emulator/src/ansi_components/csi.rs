@@ -503,10 +503,14 @@ mod tests {
     // ── CSI s routing: SCOSC vs DECSLRM ────────────────────────────────
 
     #[test]
-    fn csi_s_no_params_is_save_cursor() {
-        // CSI s with no params → SCOSC (save cursor)
+    fn csi_s_no_params_is_save_cursor_or_decslrm() {
+        // CSI s with no params → SCOSC or DECSLRM, which the handler decides
+        // by left and right margin mode.
         let out = parse_csi_sequence(b"s");
-        assert_eq!(out, vec![TerminalOutput::SaveCursor]);
+        assert_eq!(
+            out,
+            vec![TerminalOutput::SaveCursorOrSetLeftAndRightMargins]
+        );
     }
 
     #[test]

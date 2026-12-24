@@ -14,6 +14,6 @@ keeps the usual flash.
 
 The color stack works through both kitty's `OSC 30001` and `OSC 30101` and xterm's `CSI Ps # P`,
 `CSI Ps # Q` and `CSI # R`. It holds ten entries, shared by the main and alternate screens of a
-pane. `transparent_background_color1` to `transparent_background_color7` are not supported yet
-and are answered as unknown.
+pane. The `transparent_background_color1` to `transparent_background_color7` keys are described in
+their own entry.
 """

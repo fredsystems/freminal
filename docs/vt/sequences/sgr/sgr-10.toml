@@ -6,8 +6,7 @@ summary = "Selects the primary font; freminal recognises this but has no alterna
 codes = "10"
 internal_notes = '''
 SGR.md completion: "not planned". `freminal-common/src/sgr.rs:89`
-(`10 => Self::PrimaryFont`); `terminal_handler/sgr.rs:253` is the
-catch-all no-op arm that ignores `PrimaryFont`.
+(`10 => Self::PrimaryFont`); `apply_sgr` (`terminal_handler/sgr.rs`) ignores it in its catch-all no-op arm `PrimaryFont`.
 '''
 
 [[reference]]

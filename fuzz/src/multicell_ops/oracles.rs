@@ -16,6 +16,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
+use super::{refused_block::RefusedBlockChange, row_holders::BlockBoundary};
 use freminal_buffer::{
     buffer::{Buffer, MappedCell, ReflowRemap},
     cell::Cell,
@@ -101,6 +102,25 @@ pub enum OracleFailure {
     FlattenDiffers(FlattenVector),
     /// Compaction changed what a row holds.
     CompactionChangedRow { row: usize },
+    /// A cell holds a cluster id that now names other text than it did when
+    /// it was first seen: a freed slot's id was handed out again while a
+    /// holder could still name it.
+    ClusterIdReissued { raw: u32 },
+    /// A cell holds a cluster id that names no text: the entry was freed
+    /// while the cell still held it.
+    ClusterIdDangling { raw: u32 },
+    /// A sweep of the cluster table changed the text of a cell: the text of a
+    /// screen read just before the sweep differs from the text read just
+    /// after it, first at this character of the flattened screen.
+    ReclaimChangedText {
+        screen: BufferType,
+        first_difference: usize,
+    },
+    /// The replay of the operations so far does not match the buffer the run
+    /// has, so the reclaim oracle cannot be trusted. A fault in the harness
+    /// or a non-deterministic buffer operation, not a finding about the
+    /// cluster table.
+    ReplayDiverged,
     /// The visible window is not the last `height` retained rows (all of them
     /// while the store holds fewer than that).
     VisibleWindowWrongSize { visible: usize, expected: usize },
@@ -120,6 +140,33 @@ pub enum OracleFailure {
     /// by the remap the operation recorded, or a surviving mark's row holds
     /// other content than its old row did.
     PromptMarksDiffer,
+    /// A command block the translation keeps is gone from the buffer.
+    CommandBlockDropped,
+    /// A row a command block names, which the translation keeps, does not
+    /// hold what the row it named before held (or the block lost the row).
+    CommandBlockBoundaryMoved { boundary: BlockBoundary },
+    /// A command block whose prompt row the translation removes is still there.
+    CommandBlockSurvivedLoss,
+    /// A placement that still covers a row the translation keeps is gone,
+    /// after a splice that leaves placements on their text.
+    PlacementDropped,
+    /// A placement that keeps a row on the screen (it straddles the scroll
+    /// region's edge, lies below it, or is inside it with rows left after the
+    /// clip) is gone after a splice that follows the screen.
+    PlacementDroppedWhileVisible,
+    /// A placement that straddles the scroll region's edge or lies below it
+    /// is not on the screen rows it was on before a splice that follows the
+    /// screen.
+    PlacementLeftScreenRows,
+    /// A placement wholly inside the scroll region does not show exactly the
+    /// rows left after the rows leaving through the region's edge are cut
+    /// away, or is there when no row is left.
+    PlacementClipWrong,
+    /// A placement's first row does not hold what its first row held before.
+    PlacementRowMoved,
+    /// A placement's column changed across a translation that renumbers rows
+    /// and leaves columns alone.
+    PlacementColumnChanged,
     /// An attribute change made a different number of rows than the extent
     /// names: a stream makes none, a rectangle only the screen rows down to its
     /// bottom that did not exist.
@@ -147,6 +194,9 @@ pub enum OracleFailure {
     /// at the first row's number and end at the first visible row's number,
     /// and the alternate screen has none.
     ScrollbackExtentWrong,
+    /// A tall block that drew nothing changed the screen it was refused on:
+    /// a refusal must come before any wrap, scroll or cursor motion.
+    RefusedBlockChangedScreen { what: RefusedBlockChange },
 }
 
 /// Why a block is not held to being whole.
@@ -167,6 +217,16 @@ enum Exemption {
     /// buffer, and scrolling carries a straddling block wholly into history),
     /// so the block is followed by what it is.
     AlreadyPartial,
+}
+
+/// Whether a check was over rows some of which are packed into compressed
+/// blocks and so were not read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PackedRows {
+    /// At least one retained row is packed.
+    Present,
+    /// Every retained row was read.
+    Absent,
 }
 
 /// Whether a block is held to being whole.
@@ -213,6 +273,17 @@ pub struct NumberedRows {
 type NumberedRow = (RowNumber, RowContent, RowBlocks);
 
 impl NumberedRows {
+    /// The number of the oldest row that was retained when the rows were
+    /// captured, `None` when none was.
+    pub(super) fn first_number(&self) -> Option<RowNumber> {
+        self.rows.first().map(|row| row.0)
+    }
+
+    /// How many rows were retained when the rows were captured.
+    pub(super) const fn retained_rows(&self) -> usize {
+        self.rows.len()
+    }
+
     /// How many retained rows were scrollback when the rows were captured.
     #[must_use]
     pub const fn scrollback_rows(&self) -> usize {
@@ -221,7 +292,7 @@ impl NumberedRows {
 
     /// The row numbered `number` and its index, `None` when it was not
     /// captured.
-    fn row_numbered(&self, number: RowNumber) -> Option<(usize, &NumberedRow)> {
+    pub(super) fn row_numbered(&self, number: RowNumber) -> Option<(usize, &NumberedRow)> {
         let first = self.rows.first()?.0;
         let index = number.rows_after(first)?;
         self.rows.get(index).map(|row| (index, row))
@@ -238,7 +309,7 @@ fn active_marks(buffer: &Buffer) -> Vec<RowNumber> {
         .collect()
 }
 
-fn content_of(row: &Row) -> RowContent {
+pub(super) fn content_of(row: &Row) -> RowContent {
     (!row.is_evicted()).then(|| (row.cells().to_vec(), row.line_width))
 }
 
@@ -348,11 +419,7 @@ fn cells_render_alike(a: &Cell, b: &Cell) -> bool {
 }
 
 fn tags_alike(a: &FormatTag, b: &FormatTag) -> bool {
-    a.colors == b.colors
-        && a.font_weight == b.font_weight
-        && a.font_decorations == b.font_decorations
-        && a.url == b.url
-        && a.blink == b.blink
+    a.colors == b.colors && a.attributes == b.attributes && a.url == b.url
 }
 
 /// The cells of `row` the flatten draws: all but the fillers.
@@ -460,12 +527,37 @@ impl Oracles {
                 }
             }
         }
-        // Every check scans every row a remnant can be on, so a signature not
-        // met above has no remnant left, and a fresh block like it is held to
-        // being whole again.
-        self.partial
-            .insert(self.screen, std::mem::take(&mut self.observed));
+        let packed = if rows.iter().any(Row::is_evicted) {
+            PackedRows::Present
+        } else {
+            PackedRows::Absent
+        };
+        self.remember_partials(packed);
         Ok(())
+    }
+
+    /// Replace the memory of partial blocks with the ones this check met.
+    ///
+    /// With no packed row, every check scans every row a remnant can be on, so
+    /// a signature not met has no remnant left, and a fresh block like it is
+    /// held to being whole again.
+    ///
+    /// A packed row cannot be read without decompressing it, so a block whose
+    /// top row is packed is invisible to the scan. An edit can tear such a
+    /// block (its lower rows, on the screen, are erased while the top row sits
+    /// in history), and an unscroll can later restore the top row on its own.
+    /// While any row is packed, the signatures remembered from earlier checks
+    /// are therefore kept alongside the ones just met: no new signature is
+    /// excused, and the memory is dropped again as soon as no row is packed,
+    /// when the scan is authoritative once more.
+    fn remember_partials(&mut self, packed: PackedRows) {
+        let mut kept = std::mem::take(&mut self.observed);
+        if packed == PackedRows::Present
+            && let Some(earlier) = self.partial.get(&self.screen)
+        {
+            kept.extend(earlier.iter().copied());
+        }
+        self.partial.insert(self.screen, kept);
     }
 
     /// Whether the block `signature` of which a cell at index `row` is the
@@ -1521,5 +1613,54 @@ mod tests {
         after[1] = (cells(b'c'), LineWidth::Normal);
         assert_eq!(first_changed_row(&before, &after), Some(1));
         assert_eq!(first_changed_row(&before, &after[..1]), Some(1));
+    }
+
+    fn signature() -> BlockSignature {
+        BlockSignature {
+            geometry_bits: 3,
+            text: TChar::Ascii(b'a'),
+            column: 0,
+        }
+    }
+
+    fn remembers(oracles: &Oracles) -> bool {
+        oracles
+            .partial
+            .get(&oracles.screen)
+            .is_some_and(|set| set.contains(&signature()))
+    }
+
+    #[test]
+    fn a_remembered_partial_block_is_dropped_when_no_row_is_packed() {
+        let mut oracles = Oracles::new();
+        oracles
+            .partial
+            .insert(oracles.screen, HashSet::from([signature()]));
+        oracles.remember_partials(PackedRows::Absent);
+        assert!(!remembers(&oracles));
+    }
+
+    #[test]
+    fn a_remembered_partial_block_outlives_checks_while_a_row_is_packed() {
+        let mut oracles = Oracles::new();
+        oracles
+            .partial
+            .insert(oracles.screen, HashSet::from([signature()]));
+        // Its lower rows were erased, so this check met nothing of it, but a
+        // packed row may hold its top row.
+        oracles.remember_partials(PackedRows::Present);
+        assert!(remembers(&oracles));
+        oracles.remember_partials(PackedRows::Present);
+        assert!(remembers(&oracles));
+        // Once nothing is packed the scan is authoritative again.
+        oracles.remember_partials(PackedRows::Absent);
+        assert!(!remembers(&oracles));
+    }
+
+    #[test]
+    fn packed_rows_excuse_no_signature_that_was_never_remembered() {
+        let mut oracles = Oracles::new();
+        oracles.remember_partials(PackedRows::Present);
+        assert!(!remembers(&oracles));
     }
 }

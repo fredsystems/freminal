@@ -8,7 +8,8 @@
 //! `OSC 30101`, for [`TerminalHandler`].
 //!
 //! The stack saves the colour **overrides** (the OSC 4 palette entries and the
-//! OSC 10/11/12/17/19/21 dynamic settings), not the colours they resolve to,
+//! OSC 10/11/12/17/19/21 dynamic settings and the OSC 21 transparent
+//! background colours), not the colours they resolve to,
 //! so an entry saved as "default" follows whatever theme is current when it is
 //! restored. The theme itself and the screen-wide reverse-video state are not
 //! part of an entry.
@@ -36,7 +37,7 @@
 
 use freminal_common::{
     buffer_states::color_stack::{COLOR_STACK_DEPTH, ColorStackIndex},
-    colors::{ColorPalette, DynamicColorOverrides},
+    colors::{ColorPalette, DynamicColorOverrides, TransparentColorOverrides},
 };
 
 use super::TerminalHandler;
@@ -49,6 +50,8 @@ pub(super) struct ColorStackEntry {
     /// Every dynamic-colour setting, the cursor, cursor-text and visual-bell
     /// slots included.
     pub(super) dynamic: DynamicColorOverrides,
+    /// Every transparent background colour setting.
+    pub(super) transparent: TransparentColorOverrides,
 }
 
 /// The saved colour entries and the stack pointer.
@@ -177,6 +180,7 @@ mod tests {
         ColorStackEntry {
             palette,
             dynamic: DynamicColorOverrides::default(),
+            transparent: TransparentColorOverrides::default(),
         }
     }
 

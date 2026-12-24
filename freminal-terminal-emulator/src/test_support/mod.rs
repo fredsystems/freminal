@@ -9,3 +9,4 @@
 //! feature, so no production build carries any of it.
 
 pub mod kitty_key_vectors;
+pub mod sgr_model;
