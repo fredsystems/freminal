@@ -164,7 +164,8 @@ A group has these keys:
 The tabs of a group must sit next to each other in the list, and every group needs at least one
 tab. A layout that breaks these rules, names a group that does not exist, repeats an `id` in one
 window, or uses a colour that is not in the list is not loaded, and freminal says why. Group
-names are taken as written; variables are not filled in.
+names lose any whitespace at either end, and a name that is empty or only whitespace counts as no name;
+variables are not filled in.
 
 With the single-window shorthand, write `[[tab_groups]]` at the top level next to `[[tabs]]`.
 

@@ -3673,6 +3673,38 @@ the answers slot in without rework.
       look ("bell test is good"). The focused review's N1 (the lifted underline crossing a
       hovered close circle on a grouped tab) is still fixed.
 
+- **180.C5–C11 — CodeRabbit review of PR #725 (2026-12-24).** Each finding was checked
+  against the code first.
+  - **180.C5 (thread 5050148121, `docs/tabs.md` has no H1): declined.** `freminal-user-docs`
+    forbids a `#` heading on `docs/` pages: the site renders the front matter `title` as the
+    page's `h1`, and markdownlint counts it as the first heading. Every page in `docs/` starts
+    with prose.
+  - **180.C6 (5050148126, "taken as written" versus the trimming in `restore_group`): fixed.**
+    `LAYOUT_FORMAT.md` and `docs/layouts.md` state that names are trimmed and that an empty or
+    whitespace-only name loads unnamed. Two existing `restore_group` tests already pin it.
+  - **180.C7 (5050148131, byte-for-byte round-trip overstated): fixed.** `LAYOUT_FORMAT.md`
+    states what is guaranteed: saving a session twice gives the same bytes, and a layout already
+    in saved form is written back unchanged. A hand-written layout is normalised the first time
+    (ids renumbered, names trimmed, a collapsed group holding the active tab expanded).
+  - **180.C8 (5050148136, a colour swatch commits the typed group name): fixed.** It was real:
+    after a swatch click, Escape kept the new name, and retyping the original then Enter left
+    the wrong name. The name is now committed with an action only when that action closes the
+    editor. Four live-editor tests cover it; the Escape and retype cases fail without the fix.
+  - **180.C9 (5050148143, gallery belled tab without its bell icon): fixed.** `gallery_tab`
+    draws the icon in the label colour for `Belled` only, and a test checks every state under
+    both profiles.
+  - **180.C10 (5050148150, the gap after a foreign chip chose by the skipped gap's centre):
+    fixed.** It was real: with the allowed centres at 180 and 360, a floating centre of 251
+    joined the group. `item_gap` now picks the nearer allowed gap, and the assertions are
+    corrected (251 and 269 → outside, 271 → inside).
+  - **180.C11 (5050148156, `drop` of a `Copy` `TabMove` fails clippy): declined.** rustc's
+    `dropping_copy_types` does not fire for a `drop(..)` that is a whole match arm, which is
+    this case. Clippy with `-D warnings` is clean on rustc 1.100.1 and 1.101.0. `drop(..)` is
+    kept because the same idiom discards every other result in that property test.
+  - **Review of the fixes (adversarial reviewer):** no blockers. Its two doc nits are fixed in the
+    same commit: the round-trip guarantee covers the groups only, and the user page names the
+    empty string as well as whitespace-only names.
+
 #### 180 — Decomposition
 
 Every subtask that touches the bar runs the `tab_bar` bench gate (5%, `freminal-bench-table`)

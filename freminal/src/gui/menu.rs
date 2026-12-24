@@ -2574,6 +2574,9 @@ impl super::FreminalGui {
                 ui.set_min_height(ui.spacing().interact_size.y);
                 ui.horizontal(|ui| {
                     ui.label(egui::RichText::new(label).size(13.0).color(text));
+                    if bell == TabBellDot::Shown {
+                        ui.label(ChromeIcon::Bell.rich_text_colored(text));
+                    }
                     // The bar's own button: the round target on pills, kept
                     // empty where the tab is not active or hovered.
                     let _ = Self::show_close_button(ui, geometry, close, ink);
@@ -8962,6 +8965,116 @@ mod tests {
             matches!(action, TabBarAction::SetGroupColor(group, TabGroupColor::Cyan) if group == id)
         );
         assert!(win.group_editor.is_some(), "the editor stays open");
+    }
+
+    /// Type `text` into the open editor of `win`.
+    fn type_into_editor(
+        ctx: &egui::Context,
+        gui: &FreminalGui,
+        win: &mut PerWindowState,
+        text: &str,
+    ) {
+        bar_frame(
+            ctx,
+            gui,
+            win,
+            1400.0,
+            vec![egui::Event::Text(text.to_owned())],
+        );
+    }
+
+    /// Click the cyan swatch of the open editor and apply the colour it
+    /// chooses, as the window does.
+    fn click_cyan_swatch(
+        ctx: &egui::Context,
+        gui: &FreminalGui,
+        win: &mut PerWindowState,
+        id: TabGroupId,
+    ) {
+        let frame = bar_frame(ctx, gui, win, 1400.0, Vec::new());
+        let palette = win.effective_theme(&gui.config.theme).palette;
+        let fill =
+            crate::gui::colors::rgb_to_color32(palette.tab_group_colors(TabGroupColor::Cyan).fill);
+        let swatch = frame
+            .painted
+            .iter()
+            .find(|(rect, painted, stroke)| {
+                *painted == fill && *stroke <= 0.0 && (rect.width() - 18.0).abs() < EPS
+            })
+            .map(|(rect, _, _)| *rect)
+            .expect("the cyan swatch is drawn");
+        let action = click_at(ctx, gui, win, 1400.0, swatch.center());
+        assert!(
+            matches!(action, TabBarAction::SetGroupColor(group, TabGroupColor::Cyan) if group == id)
+        );
+        gui.dispatch_tab_bar_action(action, win);
+    }
+
+    #[test]
+    fn a_swatch_click_keeps_the_typed_name_out_of_the_model_so_escape_restores_it() {
+        let (gui, mut win, id, ctx) = window_with_open_editor();
+        type_into_editor(&ctx, &gui, &mut win, "!");
+        click_cyan_swatch(&ctx, &gui, &mut win, id);
+        assert_eq!(
+            group_name(&win, id).as_deref(),
+            Some("work"),
+            "not committed"
+        );
+        assert_eq!(
+            win.tabs.group(id).map(|g| g.color),
+            Some(TabGroupColor::Cyan)
+        );
+
+        bar_frame(&ctx, &gui, &mut win, 1400.0, vec![key(egui::Key::Escape)]);
+        assert_eq!(win.group_editor, None);
+        assert_eq!(group_name(&win, id).as_deref(), Some("work"), "restored");
+        assert_eq!(
+            win.tabs.group(id).map(|g| g.color),
+            Some(TabGroupColor::Cyan)
+        );
+    }
+
+    #[test]
+    fn retyping_the_original_name_after_a_swatch_click_keeps_it() {
+        let (gui, mut win, id, ctx) = window_with_open_editor();
+        type_into_editor(&ctx, &gui, &mut win, "!");
+        click_cyan_swatch(&ctx, &gui, &mut win, id);
+        bar_frame(
+            &ctx,
+            &gui,
+            &mut win,
+            1400.0,
+            vec![key(egui::Key::Backspace)],
+        );
+        let frame = bar_frame(&ctx, &gui, &mut win, 1400.0, vec![key(egui::Key::Enter)]);
+        assert!(
+            matches!(frame.action, TabBarAction::None),
+            "nothing changed"
+        );
+        assert_eq!(group_name(&win, id).as_deref(), Some("work"));
+    }
+
+    #[test]
+    fn enter_after_a_swatch_click_commits_the_typed_name() {
+        let (gui, mut win, id, ctx) = window_with_open_editor();
+        type_into_editor(&ctx, &gui, &mut win, "!");
+        click_cyan_swatch(&ctx, &gui, &mut win, id);
+        let frame = bar_frame(&ctx, &gui, &mut win, 1400.0, vec![key(egui::Key::Enter)]);
+        gui.dispatch_tab_bar_action(frame.action, &mut win);
+        assert_eq!(group_name(&win, id).as_deref(), Some("work!"));
+        assert_eq!(win.group_editor, None);
+    }
+
+    #[test]
+    fn a_closing_action_commits_the_typed_name() {
+        let (gui, mut win, id, ctx) = window_with_open_editor();
+        type_into_editor(&ctx, &gui, &mut win, "!");
+        let frame = bar_frame(&ctx, &gui, &mut win, 1400.0, Vec::new());
+        let button = text_rect(&frame, "New Tab in Group").expect("the button is drawn");
+        let action = click_at(&ctx, &gui, &mut win, 1400.0, button.center());
+        assert!(matches!(action, TabBarAction::NewTabInGroup(group) if group == id));
+        assert_eq!(group_name(&win, id).as_deref(), Some("work!"));
+        assert_eq!(win.group_editor, None);
     }
 
     #[test]

@@ -107,8 +107,8 @@ enum EditorExit {
 pub(super) struct EditorOutcome {
     /// The action the editor asks for, if any.
     pub(super) action: TabBarAction,
-    /// The name to commit, when the editor closed with a changed name or an
-    /// action was chosen while the name was changed.
+    /// The name to commit, when the editor closed with a changed name or a
+    /// closing action was chosen while the name was changed.
     pub(super) rename: Option<(TabGroupId, String)>,
     /// Whether the editor was drawn this frame, the frame it closed included.
     pub(super) popup: TabBarPopup,
@@ -220,10 +220,12 @@ impl FreminalGui {
             exit = EditorExit::CommitAndClose;
         }
 
-        let acted = !matches!(action, TabBarAction::None);
+        // The typed name is committed only when the editor closes. An action
+        // that leaves it open (a colour swatch) keeps the typed text in the
+        // editor, so Escape still restores the original name.
         let rename = match exit {
             EditorExit::CommitAndClose => editor.changed_name(),
-            EditorExit::Stay if acted => editor.changed_name(),
+            EditorExit::Stay if closing_action(&action) => editor.changed_name(),
             EditorExit::Restore | EditorExit::Stay => None,
         }
         .map(|name| (editor.group, name));

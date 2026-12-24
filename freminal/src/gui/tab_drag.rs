@@ -744,14 +744,17 @@ pub(super) fn item_gap(
                 } if Some(group) != dragged_group.as_ref()
             )
         });
-    if after_foreign_chip {
-        if floating_centre < centre || gap >= others().count() {
-            gap - 1
-        } else {
-            gap + 1
-        }
-    } else {
-        gap
+    if !after_foreign_chip {
+        return gap;
+    }
+    // The floating centre of the allowed gap before the chip is a step of the
+    // chip left of `centre`; that of the gap after it is a step of the next
+    // entry right of it. The floating centre goes to the nearer.
+    let step_of = |entry: &FrozenEntry| entry.width(slots.width) + spacing;
+    let before_step = others().nth(gap - 1).map_or(0.0, step_of);
+    match others().nth(gap).map(step_of) {
+        Some(after_step) if floating_centre >= centre + (after_step - before_step) / 2.0 => gap + 1,
+        _ => gap - 1,
     }
 }
 
@@ -1552,9 +1555,12 @@ mod tests {
             .collect();
         assert!(!gaps.contains(&2), "{gaps:?}");
         assert!(gaps.contains(&1) && gaps.contains(&3), "{gaps:?}");
-        // At the chip's own slot the nearer neighbour is taken.
-        assert_eq!(item_gap(&entries, 4, SLOTS, 249.0), 1);
-        assert_eq!(item_gap(&entries, 4, SLOTS, 251.0), 3);
+        // At the chip's own slot the nearer allowed neighbour is taken: their
+        // floating centres are 180 (slot 1) and 360 (slot 3), so the midpoint
+        // between them is 270, not the skipped slot's own 250.
+        assert_eq!(item_gap(&entries, 4, SLOTS, 251.0), 1);
+        assert_eq!(item_gap(&entries, 4, SLOTS, 269.0), 1);
+        assert_eq!(item_gap(&entries, 4, SLOTS, 271.0), 3);
         // A member of G keeps it: it lands as G's first tab, in G.
         let mut member = entries;
         member[2] = FrozenEntry::Tab {

@@ -224,8 +224,9 @@ top-level `tab_groups` are ignored together with the top-level `tabs`.
 `color` is one of `red`, `green`, `yellow`, `blue`, `magenta`, `cyan`, `grey`
 or `orange`, in lowercase. A colour is a name, never an RGB value: it is
 resolved from the active theme's palette when drawn, so a group follows a
-theme change. `name` is taken as written; variable substitution does not touch
-group keys.
+theme change. Variable substitution does not touch group keys. On load,
+surrounding whitespace is trimmed from `name`, and a name that is empty or only
+whitespace loads as no name.
 
 ### Validation
 
@@ -255,8 +256,13 @@ know, so they load a grouped layout without its groups.
 ### Save and load
 
 Saving writes groups under their window, with the ids `g1`, `g2`, ... in the
-order each group's first tab appears, whatever ids the running window held. A
-layout with groups round-trips byte for byte.
+order each group's first tab appears, whatever ids the running window held.
+Saving the same session twice gives the same bytes. When a layout's groups are
+already in saved form (ids `g1`, `g2`, ... listed in first-tab order, trimmed
+names, and no collapsed group holding the active tab), loading and saving it
+writes its groups back unchanged. Otherwise its groups may change the first
+time it is loaded and saved again: ids are renumbered, names trimmed, and a
+collapsed group that holds the active tab comes back expanded.
 
 Loading rebuilds the groups after the tabs are built and the active tab is
 chosen. A group that is saved `collapsed = true` but holds the active tab

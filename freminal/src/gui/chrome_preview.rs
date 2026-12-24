@@ -161,4 +161,32 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn the_gallery_draws_the_bell_icon_on_the_belled_tab_only() {
+        use crate::gui::icons::ChromeIcon;
+        use freminal_common::gui_theme::StyleProfile;
+        let glyph = ChromeIcon::Bell.glyph();
+        for profile in [StyleProfile::Modern, StyleProfile::Retro] {
+            let mut painted = Vec::new();
+            for state in [
+                GalleryTabState::Active,
+                GalleryTabState::Hovered,
+                GalleryTabState::Idle,
+                GalleryTabState::Belled,
+            ] {
+                let ctx = egui::Context::default();
+                let output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                    gallery_tab(ui, profile, state, "tab");
+                });
+                let mut found = Vec::new();
+                for clipped in &output.shapes {
+                    texts(&clipped.shape, &mut found);
+                }
+                output.drop_without_applying_deltas();
+                painted.push(found.contains(&glyph));
+            }
+            assert_eq!(painted, [false, false, false, true], "{profile:?}");
+        }
+    }
 }
