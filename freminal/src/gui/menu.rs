@@ -29,8 +29,8 @@ use super::tab_drag::{
     TAB_SLIDE_SECONDS, TabDrag, chip_grab, items_lead,
 };
 use super::tab_geometry::{
-    CLOSE_CIRCLE_DIAMETER, CLOSE_GLYPH_SIZE, CLOSE_HIT_OVERHANG_Y, CLOSE_HIT_WIDTH,
-    CLOSE_RESTING_GLYPH_STRENGTH, CloseButton, TabGeometry, TabShape,
+    CLOSE_CIRCLE_DIAMETER, CLOSE_HIT_OVERHANG_Y, CLOSE_HIT_WIDTH, CLOSE_RESTING_GLYPH_STRENGTH,
+    CloseButton, CloseMark, TabGeometry, TabShape,
 };
 use super::tab_groups::{TabGroup, TabGroupId};
 use super::tab_strip_entries::{
@@ -3158,23 +3158,18 @@ impl super::FreminalGui {
                 let hovered = response.hovered();
                 // Under the pointer the colours swap: a circle in the text
                 // colour, and the glyph in the fill that was under it.
-                let glyph = if hovered {
-                    ui.painter().circle_filled(
-                        rect.center(),
-                        CLOSE_CIRCLE_DIAMETER / 2.0,
-                        ink.text,
-                    );
+                let mark = CloseMark::of(rect, ui.ctx().pixels_per_point());
+                let ink_colour = if hovered {
+                    ui.painter()
+                        .circle_filled(mark.centre, CLOSE_CIRCLE_DIAMETER / 2.0, ink.text);
                     ink.under
                 } else {
                     ink.text.gamma_multiply(CLOSE_RESTING_GLYPH_STRENGTH)
                 };
-                ui.painter().text(
-                    rect.center(),
-                    egui::Align2::CENTER_CENTER,
-                    ChromeIcon::Close.glyph(),
-                    egui::FontId::monospace(CLOSE_GLYPH_SIZE),
-                    glyph,
-                );
+                let stroke = egui::Stroke::new(mark.stroke_width, ink_colour);
+                for arm in mark.arms() {
+                    ui.painter().line_segment(arm, stroke);
+                }
                 if hovered && let Some(cursor) = ui.visuals().interact_cursor {
                     ui.ctx().set_cursor_icon(cursor);
                 }
@@ -3592,8 +3587,8 @@ mod tests {
         corners: Vec<(egui::Rect, egui::CornerRadius)>,
         /// Every circle painted: its centre and fill.
         circles: Vec<(egui::Pos2, egui::Color32)>,
-        /// The colour of every close glyph painted.
-        close_glyphs: Vec<egui::Color32>,
+        /// Every segment of a close cross painted, with its colour.
+        close_glyphs: Vec<([egui::Pos2; 2], egui::Color32)>,
         /// How many filled rectangles were painted in the selection colour.
         selected_fills: usize,
     }
@@ -3652,17 +3647,23 @@ mod tests {
         }
     }
 
-    /// Collect the colour of every close glyph in `shape`.
-    fn collect_close_glyphs(shape: &egui::epaint::Shape, out: &mut Vec<egui::Color32>) {
+    /// Collect every segment of a close cross in `shape`: the diagonals as
+    /// long as the cross's arms.
+    fn collect_close_arms(
+        shape: &egui::epaint::Shape,
+        out: &mut Vec<([egui::Pos2; 2], egui::Color32)>,
+    ) {
         match shape {
-            egui::epaint::Shape::Text(text) if text.galley.text() == ChromeIcon::Close.glyph() => {
-                if let Some(section) = text.galley.job.sections.first() {
-                    out.push(section.format.color);
+            egui::epaint::Shape::LineSegment { points, stroke } => {
+                let span = points[1] - points[0];
+                let arm = 2.0 * crate::gui::tab_geometry::CLOSE_CROSS_ARM;
+                if (span.x.abs() - arm).abs() < 1e-3 && (span.y.abs() - arm).abs() < 1e-3 {
+                    out.push((*points, stroke.color));
                 }
             }
             egui::epaint::Shape::Vec(shapes) => {
                 for inner in shapes {
-                    collect_close_glyphs(inner, out);
+                    collect_close_arms(inner, out);
                 }
             }
             _ => {}
@@ -3900,7 +3901,7 @@ mod tests {
             collect_painted(&clipped.shape, &mut painted);
             collect_corners(&clipped.shape, &mut corners);
             collect_circles(&clipped.shape, &mut circles);
-            collect_close_glyphs(&clipped.shape, &mut close_glyphs);
+            collect_close_arms(&clipped.shape, &mut close_glyphs);
             selected_fills += count_fills(&clipped.shape, selection);
         }
         let cursor = output.platform_output.cursor_icon;
@@ -5519,19 +5520,34 @@ mod tests {
     /// points: the glyph's own bearings, and rounding to whole pixels.
     const CLOSE_CENTRE_TOLERANCE: f32 = 1.5;
 
-    /// For each tab frame of `frame`, how far the centre of the close glyph
+    /// The rect of the close mark inside `tab`: the glyph's text of a square
+    /// tab, or the bounding box of the two segments of a pill's cross.
+    fn close_mark_rect(frame: &BarFrame, tab: egui::Rect) -> Option<egui::Rect> {
+        let glyph = ChromeIcon::Close.glyph();
+        let text = frame
+            .text_rects
+            .iter()
+            .find(|(text, rect)| *text == glyph && tab.contains_rect(*rect))
+            .map(|(_, rect)| *rect);
+        text.or_else(|| {
+            let points: Vec<egui::Pos2> = frame
+                .close_glyphs
+                .iter()
+                .flat_map(|(arm, _)| arm.iter().copied())
+                .filter(|point| tab.contains(*point))
+                .collect();
+            (!points.is_empty()).then(|| egui::Rect::from_points(&points))
+        })
+    }
+
+    /// For each tab frame of `frame`, how far the centre of the close mark
     /// inside it lies below the middle of the frame (negative: above).
     fn close_glyph_offsets(frame: &BarFrame) -> Vec<f32> {
-        let glyph = ChromeIcon::Close.glyph();
         frame
             .tab_frames
             .iter()
             .filter_map(|tab| {
-                let close = frame
-                    .text_rects
-                    .iter()
-                    .find(|(text, rect)| *text == glyph && tab.contains_rect(*rect))
-                    .map(|(_, rect)| *rect)?;
+                let close = close_mark_rect(frame, *tab)?;
                 Some(close.center().y - tab.center().y)
             })
             .collect()
@@ -5639,12 +5655,7 @@ mod tests {
         let idle = bar_frame(&ctx, &gui, &mut win, 1400.0, Vec::new());
         assert_eq!(close_glyph_count(&idle), 1, "only the active tab");
         let active = idle.tab_frames[0];
-        assert!(
-            idle.text_rects
-                .iter()
-                .any(|(text, rect)| *text == ChromeIcon::Close.glyph()
-                    && active.contains_rect(*rect))
-        );
+        assert!(close_mark_rect(&idle, active).is_some());
 
         // The pointer on the body of a tab, then on the place of its button.
         let tab = idle.tab_frames[1];
@@ -5851,6 +5862,57 @@ mod tests {
         Window,
     }
 
+    /// What the bar draws on each of the frames after the pointer, resting on
+    /// it, leaves: whether the tab's hover fill and the button's circle are
+    /// gone, frame by frame, with no input after the leave event.
+    fn cleared_frame_by_frame(rest: RestOn, leave: LeaveTo) -> [bool; 3] {
+        let (gui, mut win, ctx) = profile_bar(3, StyleProfile::Modern);
+        let (_, t) = run_timed(&ctx, (&gui, &mut win), Vec::new(), (0.0, 3));
+        let idle = bar_frame(&ctx, &gui, &mut win, 1400.0, Vec::new());
+        let at = match rest {
+            RestOn::Label => idle.tab_frames[2].center() - egui::vec2(20.0, 0.0),
+            RestOn::CloseButton => close_button_centre(idle.tab_frames[2]),
+        };
+        let (_, mut t) = run_timed(
+            &ctx,
+            (&gui, &mut win),
+            vec![egui::Event::PointerMoved(at)],
+            (t, 40),
+        );
+        let mut events = vec![match leave {
+            LeaveTo::Terminal => egui::Event::PointerMoved(egui::pos2(300.0, 300.0)),
+            LeaveTo::Window => egui::Event::PointerGone,
+        }];
+        let mut cleared = [false; 3];
+        for slot in &mut cleared {
+            let (frame, next) =
+                run_timed(&ctx, (&gui, &mut win), std::mem::take(&mut events), (t, 1));
+            t = next;
+            *slot = frame.tab_looks[2].0 == egui::Color32::TRANSPARENT && frame.circles.is_empty();
+        }
+        cleared
+    }
+
+    /// A pointer that moves down to the terminal clears the hover on the frame
+    /// it moves. One that goes out of the window leaves egui's hover standing
+    /// for that frame and clears it on the next, which the window presents
+    /// because the damage staging asks for it.
+    #[test]
+    fn the_bar_clears_its_hover_on_the_leave_frame_or_the_one_after_with_no_more_input() {
+        for rest in [RestOn::Label, RestOn::CloseButton] {
+            assert_eq!(
+                cleared_frame_by_frame(rest, LeaveTo::Terminal),
+                [true, true, true],
+                "{rest:?} to the terminal"
+            );
+            assert_eq!(
+                cleared_frame_by_frame(rest, LeaveTo::Window),
+                [false, true, true],
+                "{rest:?} out of the window"
+            );
+        }
+    }
+
     #[test]
     fn the_bar_draws_no_hover_once_the_pointer_has_left_it_for_good() {
         for (rest, leave) in [
@@ -5893,8 +5955,8 @@ mod tests {
             );
             assert_eq!(
                 left.close_glyphs.len(),
-                1,
-                "{what}: only the active tab's button"
+                2,
+                "{what}: only the active tab's button, two segments"
             );
         }
     }
@@ -5959,10 +6021,68 @@ mod tests {
                 "tab {tab}: the circle is the text colour"
             );
             assert!(
-                on.close_glyphs.contains(&under),
+                on.close_glyphs.iter().any(|(_, colour)| *colour == under),
                 "tab {tab}: the glyph is the fill under the button: {:?}",
                 on.close_glyphs
             );
+        }
+    }
+
+    /// The centre of the close cross in `tab` of `frame`: the middle of the
+    /// bounding box of its two segments.
+    fn cross_centre(frame: &BarFrame, tab: egui::Rect) -> egui::Pos2 {
+        close_mark_rect(frame, tab)
+            .expect("the tab draws a close cross")
+            .center()
+    }
+
+    #[test]
+    fn the_cross_and_the_circle_share_one_centre_on_the_pill_at_every_scale_factor() {
+        for ppp in [1.0_f32, 1.25, 1.5, 2.0] {
+            let tolerance = 0.5 / ppp + 1e-3;
+            // The active tab, and an inactive one the pointer is over.
+            for tab in [0_usize, 2] {
+                for hovered in [false, true] {
+                    let what = format!("ppp {ppp}, tab {tab}, hovered {hovered}");
+                    let (gui, mut win, ctx) = profile_bar(3, StyleProfile::Modern);
+                    ctx.set_pixels_per_point(ppp);
+                    bar_frame(&ctx, &gui, &mut win, 1400.0, Vec::new());
+                    let idle = bar_frame(&ctx, &gui, &mut win, 1400.0, Vec::new());
+                    let pill = idle.tab_frames[tab];
+                    let slot = close_button_centre(pill);
+                    let at = if hovered {
+                        slot
+                    } else {
+                        pill.center() - egui::vec2(20.0, 0.0)
+                    };
+                    let frame = frame_with_pointer(&ctx, &gui, &mut win, at);
+                    let cross = cross_centre(&frame, pill);
+                    assert!(
+                        (cross.y - pill.center().y).abs() <= tolerance,
+                        "{what}: the cross is {} off the pill's middle",
+                        cross.y - pill.center().y
+                    );
+                    assert!(
+                        (cross.x - slot.x).abs() <= tolerance,
+                        "{what}: the cross is {} off the room's middle",
+                        cross.x - slot.x
+                    );
+                    if hovered {
+                        assert_eq!(frame.circles.len(), 1, "{what}");
+                        let circle = frame.circles[0].0;
+                        assert!(
+                            (circle - cross).abs().max_elem() <= tolerance,
+                            "{what}: the circle {circle:?} and the cross {cross:?} differ"
+                        );
+                        assert!(
+                            (circle.y - pill.center().y).abs() <= tolerance,
+                            "{what}: the circle is off the pill's middle"
+                        );
+                    } else {
+                        assert_eq!(frame.circles, [], "{what}");
+                    }
+                }
+            }
         }
     }
 
@@ -5981,7 +6101,10 @@ mod tests {
         let text = ctx.global_style().visuals.widgets.inactive.fg_stroke.color;
         let muted = text.gamma_multiply(crate::gui::tab_geometry::CLOSE_RESTING_GLYPH_STRENGTH);
         assert!(
-            on_body.close_glyphs.contains(&muted),
+            on_body
+                .close_glyphs
+                .iter()
+                .any(|(_, colour)| *colour == muted),
             "{:?}",
             on_body.close_glyphs
         );

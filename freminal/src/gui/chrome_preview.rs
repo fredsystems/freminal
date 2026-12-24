@@ -102,10 +102,18 @@ mod tests {
         }
     }
 
-    /// The text of every text shape in `shapes`.
+    /// The text of every text shape in `shapes`, and the close glyph for every
+    /// segment of a pill's close cross (which is drawn as strokes).
     fn texts(shape: &egui::epaint::Shape, out: &mut Vec<String>) {
         match shape {
             egui::epaint::Shape::Text(text) => out.push(text.galley.text().to_owned()),
+            egui::epaint::Shape::LineSegment { points, .. } => {
+                let span = points[1] - points[0];
+                let arm = 2.0 * crate::gui::tab_geometry::CLOSE_CROSS_ARM;
+                if (span.x.abs() - arm).abs() < 1e-3 && (span.y.abs() - arm).abs() < 1e-3 {
+                    out.push(crate::gui::icons::ChromeIcon::Close.glyph());
+                }
+            }
             egui::epaint::Shape::Vec(shapes) => {
                 for inner in shapes {
                     texts(inner, out);

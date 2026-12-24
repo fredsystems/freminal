@@ -1033,6 +1033,49 @@ Arabic. **Scope:** Small (three call sites, tests with the Hebrew test face).
 
 ---
 
+### B.75 — Length Caps for Tab Custom Names and Group Names
+
+**Severity: Low** | **Reference: Task 180 (cleanup entry 180.C3, final review R19)**
+
+Two names a user types are not capped:
+
+- a tab's custom name, entered in the rename field and saved as `custom_name` in layouts;
+- a tab group's name, entered in the group editor and saved as `name` in `[[tab_groups]]`.
+
+Neither text field sets a `char_limit`, and layout loading accepts either name at any length.
+
+**Impact:**
+
+- **UI.** The tab bar and the overflow menu cut a name at the tab's width, so a long name looks
+  the same as a medium one. But the whole string is laid out and measured on every drawn
+  frame, so a very long name costs frame time. The same applies to a group chip and the
+  overflow menu's group header.
+- **Layout files.** A layout can carry an arbitrarily long name, which is kept and saved back
+  unchanged.
+- **Trust boundary.** None new. Both names come only from the user: the UI fields, or layout
+  files the user writes or saves. A title set by a program through OSC 0/1/2 is already capped
+  at `MAX_TITLE_BYTES` (4096 bytes, cut at a UTF-8 boundary) in
+  `freminal-terminal-emulator/src/ansi_components/osc.rs`, so the shell-set title shown in a tab,
+  and saved as a layout `title`, is bounded today.
+
+**Approach:** one shared cap for both names, so they behave alike.
+
+- **Suggested value:** 256 characters. That is well above what a tab (about 32 average
+  characters at `TAB_MAX_WIDTH`) or the overflow menu (about 64) can show, and it bounds the
+  per-frame layout cost.
+- **Fields:** the rename and group-editor fields stop accepting input at the cap
+  (`char_limit`).
+- **Layout files:** decide whether a longer name is a validation error, like other broken
+  layout files, or is truncated on load at a character boundary. Truncation is kinder to a
+  hand-edited file; rejection matches `validate()`'s "reject rather than guess". The choice
+  needs a ruling.
+
+**Trigger:** a report of a slow tab bar with a long name, or the next change to either rename
+field. **Scope:** Small (one constant, the two fields, the layout load path, and tests at the
+cap for both fields and both layout keys).
+
+---
+
 ### B.59 — Notification Backend Errors Logged by Kind
 
 **Severity: Low** | **Reference: Task 241 (cleanup entry 241.C3)**

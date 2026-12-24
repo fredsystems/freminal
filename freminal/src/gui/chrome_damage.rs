@@ -1285,18 +1285,25 @@ pub fn point_in_chrome_rects(
 /// leave is presented in full, exactly as the arrival is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum PointerChrome {
-    /// The pointer is not in the window, or is over the terminal.
+    /// The pointer is over the terminal, or no chrome rects are known yet.
     #[default]
     Away,
     /// The pointer is over chrome (the menu bar, tab bar, pane borders or a
     /// toast).
     Over,
+    /// The pointer is not in the window.
+    Gone,
+    /// The pointer left the window from the chrome on the previous frame.
+    /// egui clears the hover of a pointer that has gone one frame late, so
+    /// that frame still drew it; this frame presents the chrome again, and a
+    /// repaint is requested so it comes without more input. (A pointer that
+    /// moves to the terminal clears the hover on the frame it moves.)
+    Settling,
 }
 
 impl PointerChrome {
     /// Where the pointer at `pos` is, given the chrome rects. A pointer that
-    /// has left the window (`None`) is [`Self::Away`], and so is one with no
-    /// chrome rects known yet to test against.
+    /// has left the window (`None`) is [`Self::Gone`].
     #[must_use]
     pub fn of(
         pos: Option<egui::Pos2>,
@@ -1305,19 +1312,33 @@ impl PointerChrome {
         toast_rects: &[egui::Rect],
     ) -> Self {
         match pos {
+            None => Self::Gone,
             Some(pos) if point_in_chrome_rects(pos, head_rects, border_rects, toast_rects) => {
                 Self::Over
             }
-            _ => Self::Away,
+            Some(_) => Self::Away,
         }
     }
 
-    /// Whether going from `self` (the previous frame) to `now` takes the
-    /// pointer off the chrome, which clears a hover drawn on the previous
-    /// frame.
+    /// Whether going from `self` (the previous frame) to `now`, an
+    /// observation from [`Self::of`], takes the pointer off the chrome (which
+    /// clears a hover drawn on the previous frame) or follows a frame that
+    /// may have drawn the hover still.
     #[must_use]
     pub const fn is_left_by(self, now: Self) -> bool {
-        matches!((self, now), (Self::Over, Self::Away))
+        matches!(
+            (self, now),
+            (Self::Over, Self::Away | Self::Gone) | (Self::Settling, _)
+        )
+    }
+
+    /// What to remember after a frame that observed `now`.
+    #[must_use]
+    pub const fn after(self, now: Self) -> Self {
+        match (self, now) {
+            (Self::Over, Self::Gone) => Self::Settling,
+            (_, now) => now,
+        }
     }
 }
 

@@ -498,6 +498,12 @@ fn stage_frame_damage(
         win.published.chrome_border_rects(),
         win.published.chrome_toast_rects(),
     );
+    let pointer_chrome_after = win.pointer_chrome.after(pointer_chrome);
+    // The frame after the pointer left the chrome presents it again, so it
+    // must come without further input.
+    if pointer_chrome_after == chrome_damage::PointerChrome::Settling {
+        ctx.request_repaint();
+    }
     let force_full = inputs.ui_overlay_open
         || win.pointer_chrome.is_left_by(pointer_chrome)
         || shader_recomposites
@@ -615,7 +621,7 @@ fn stage_frame_damage(
             per_pane_damage,
             active_pane_damage,
             pane_popups,
-            pointer_chrome,
+            pointer_chrome: pointer_chrome_after,
         },
     )
 }
@@ -7917,26 +7923,76 @@ mod popup_and_geometry_damage_tests {
         assert_presents(&left, "the frame that takes the hover and tooltip away");
     }
 
-    #[test]
-    fn the_frame_the_pointer_leaves_the_window_from_the_bar_presents() {
-        let (gui, mut win, ctx) = window_with_pointer_on_the_bar(TabBarTooltip::Idle);
-        let frame = quiet_frame(&win);
-        pointer_frame(&ctx, 2.1, vec![egui::Event::PointerGone]);
-        assert_presents(
-            &composed_in(&ctx, &gui, &mut win, &frame),
-            "the hover the bar drew is gone",
-        );
+    /// Whether a frame's damage staging asked `ctx` for another frame.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum Repaint {
+        Asked,
+        NotAsked,
     }
 
+    /// Whether the damage staging of the frame before the last pass asked
+    /// for another frame: egui reports the causes of a pass once the next one
+    /// has begun, and egui's own requests (for input) come from other files.
+    fn staging_asked_for_a_repaint(ctx: &egui::Context) -> Repaint {
+        if ctx
+            .repaint_causes()
+            .iter()
+            .any(|cause| cause.file.ends_with("app_impl.rs"))
+        {
+            Repaint::Asked
+        } else {
+            Repaint::NotAsked
+        }
+    }
+
+    /// The pointer goes out of the window from a bar it rested on, with and
+    /// without a tooltip up. egui clears the hover of a pointer that has gone
+    /// one frame late, so the frame that sees it go may still draw the hover:
+    /// that frame presents, asks for another frame, and that frame presents
+    /// the cleared bar with no further input; the frame after presents
+    /// nothing.
     #[test]
-    fn the_frame_the_pointer_leaves_the_window_from_a_bar_with_a_tooltip_presents() {
-        let (gui, mut win, ctx) = window_with_pointer_on_the_bar(TabBarTooltip::MayShow);
-        let frame = quiet_frame(&win);
-        pointer_frame(&ctx, 2.1, vec![egui::Event::PointerGone]);
-        assert_presents(
-            &composed_in(&ctx, &gui, &mut win, &frame),
-            "the hover and tooltip are gone",
-        );
+    fn the_pointer_leaving_the_window_from_the_bar_presents_twice_and_asks_for_the_second() {
+        for tooltip in [TabBarTooltip::Idle, TabBarTooltip::MayShow] {
+            let (gui, mut win, ctx) = window_with_pointer_on_the_bar(tooltip);
+            let frame = quiet_frame(&win);
+            pointer_frame(&ctx, 2.1, vec![egui::Event::PointerGone]);
+            assert_presents(
+                &composed_in(&ctx, &gui, &mut win, &frame),
+                "the frame that sees the pointer go",
+            );
+            pointer_frame(&ctx, 2.116, Vec::new());
+            assert_eq!(
+                staging_asked_for_a_repaint(&ctx),
+                Repaint::Asked,
+                "{tooltip:?}: it asks for the frame that clears the hover"
+            );
+            assert_presents(
+                &composed_in(&ctx, &gui, &mut win, &frame),
+                "the frame after, which draws the cleared bar",
+            );
+            pointer_frame(&ctx, 2.132, Vec::new());
+            assert_eq!(
+                staging_asked_for_a_repaint(&ctx),
+                Repaint::NotAsked,
+                "{tooltip:?}: and asks for no more"
+            );
+            assert_nothing_presented(
+                &composed_in(&ctx, &gui, &mut win, &frame),
+                "the frame after that",
+            );
+        }
+    }
+
+    /// A pointer that moves down to the terminal clears the hover on the
+    /// frame it moves, so that frame presents and no more is asked for.
+    #[test]
+    fn the_pointer_leaving_the_bar_for_the_terminal_asks_for_no_more_frames() {
+        let (gui, mut win, ctx) = window_with_pointer_on_the_bar(TabBarTooltip::Idle);
+        let left = leave_for_the_terminal(&ctx, &gui, &mut win);
+        assert_presents(&left, "the leave");
+        pointer_frame(&ctx, 2.2, Vec::new());
+        assert_eq!(staging_asked_for_a_repaint(&ctx), Repaint::NotAsked);
     }
 
     #[test]

@@ -3063,7 +3063,7 @@ scripts' new form must be accepted end to end before the scripts emit it. Then 1
 - **Lane D (Tasks 201, 202) and Lane C:** no shared files found. Task 203 and 211 share
   `input.rs`, as recorded above; 145.4 touches only test constructors there.
 
-## Task 180 — Tab groups and tab bar visual revamp (stub, v0.13.4)
+## Task 180 — Tab groups and tab bar visual revamp (activated 2026-12-22, v0.13.4)
 
 **Goal.** Chromium-style tab groups, and a complete visual revamp of the tab bar. Added on
 2026-12-13 (maintainer request) while testing Task 97. It builds on Task 97's bounded
@@ -3483,6 +3483,14 @@ Each question below gives the options, a recommendation, and the reason for it.
     fill and 0.85 glyph constants. The resting glyph is unchanged.
   - **Stuck hover (bug).** After resting on a close button, long enough for a tooltip, and then
     moving straight out of the tab into the terminal, the hover look stays.
+- **R180.19 — maintainer, 2026-12-24, after the hands-on build at `7cb4d818` ("almost
+  there").** Subtask 180.13d:
+  - **The × does not look centred,** most visibly on the active tab. Find why: glyph bearing or
+    baseline, centring against the row instead of the hit rect, or pixel snapping. Consider
+    drawing it as two stroked segments about a computed centre. Check it at scale factors 1.0,
+    1.25, 1.5 and 2.0.
+  - **The hover clear lands a frame late.** The leave frame itself must present the cleared bar,
+    or request an immediate repaint if that is impossible in the same frame.
 
 **Execution order (orchestrator).** Everything that does not depend on R180.1, R180.14 or
 R180.15 runs first, and group chips and colours are drawn with today's tab shapes. Pill geometry
@@ -3559,6 +3567,20 @@ the answers slot in without rework.
     pure inputs (any badge, even `Working`, beats the bell; a bell alone shows; neither shows
     nothing) and end to end: a belled tab and a working tab show the working badge.
 
+- **180.C3 — No length cap on group names (final review R19).**
+  - **Where found:** final review of `3a5d906e`.
+  - **Impact:** neither the group editor's field nor the layout file limits a group name, and a
+    very long name is laid out every frame. Tab custom names (`custom_name`) have the same gap,
+    so this is not new with groups. Layout files are the user's own, so it is not a trust
+    boundary.
+  - **Scope:** one cap for tab custom names and group names: the rename and group-editor
+    fields (`char_limit`), and either layout validation or truncation on load.
+  - **Approach:** decide the cap and whether a long name in a layout is rejected or truncated.
+    Both names should behave the same.
+  - **Verification:** a field test at the cap, and a layout-load test.
+  - **Status: scheduled to `FUTURE_PLANS.md` B.75** (orchestrator, 2026-12-24): one entry for
+    both names, because fixing groups alone would make the two names disagree.
+
 #### 180 — Decomposition
 
 Every subtask that touches the bar runs the `tab_bar` bench gate (5%, `freminal-bench-table`)
@@ -3588,9 +3610,10 @@ Each is run as `cd /home/fred/GitHub/freminal-180 && nix develop . --command …
 | 180.13  | Pill geometry and shorter `Modern` bar; `chrome_gallery` (R180.1)               | Done        |
 | 180.13b | Close button only on the active and hovered tab under `Modern` (R180.17)        | Done        |
 | 180.13c | Close button: bigger target, inverted hover, stuck-hover fix (R180.18)          | Done        |
+| 180.13d | Close button: centred ×, hover cleared on the leave frame (R180.19)             | Done        |
 | 180.14  | Groups in saved layouts; `layout_toml` seeds (R180.14)                          | Done        |
 | 180.15  | `docs/tabs.md`, `LAYOUT_FORMAT.md`, changelog, site data (R180.15)              | Done        |
-| 180.16  | `DESIGN_DECISIONS.md`, final bench gate, final review                           | Not started |
+| 180.16  | `DESIGN_DECISIONS.md`, final bench gate, final review                           | In progress |
 
 - **180.0 — Baseline and measurement.**
   - Capture these bench IDs before any change, with the machine quiet:
@@ -4118,6 +4141,52 @@ Each is run as `cd /home/fred/GitHub/freminal-180 && nix develop . --command …
     - `groups/12` 646,395 and `overflow_groups/40` 619,284, both below their 180.12 baselines.
     - `stage_chrome_steady_frame` +2.41% (1528): 180.4's accepted +31 Ir in `still_shows`
       and 4 Ir of `memcmp`. The new leave check is not on this bench's path.
+- **180.13d — Close button follow-up (R180.19).**
+  - Scope: `freminal/src/gui/menu.rs` (the close button and its tests),
+    `freminal/src/gui/tab_geometry.rs`, `freminal/src/gui/chrome_damage.rs`,
+    `freminal/src/gui/app_impl.rs` (damage staging, repaint request), and `freminal-windowing`
+    only if the repaint request needs it (named in the Done note).
+  - **Centring:** the cause is found and fixed. A test asserts that the ink centre and the
+    circle centre agree within half a physical pixel in both states, at scale factors 1.0,
+    1.25, 1.5 and 2.0, and that the circle is centred on the visible pill. Screenshots stay in
+    `/tmp/opencode`.
+  - **Leave lag:** root-caused. The leave frame presents the cleared bar, or an immediate repaint
+    is requested. Regression tests assert the cleared bar is presented on the leave frame, with
+    no later input or wakeup.
+  - Gates: callgrind on `tab_bar/*` and `stage_chrome_steady_frame` against `0a2edba3`.
+  - **Done (2026-12-24).**
+    - **Centring cause, measured:** the circle and the slot already agreed on the pill's
+      centre. The × glyph's ink sat low in its 12 pt galley: about 1.0 pt at scale 1.0, 0.8 pt
+      at 1.25 and 2.0, and centred only by chance at 1.5. That is the glyph's bearing and
+      baseline plus text-position rounding; the hit rect was not the cause.
+    - **Fix:** under `Modern` the × is two stroked diagonals (`CloseMark` in
+      `tab_geometry.rs`), with arms of 3.5 pt per axis and a 1.5 pt stroke.
+      - The stroke is rounded to whole physical pixels. The centre is the slot's centre
+        snapped to the pixel grid (even stroke) or a pixel middle (odd stroke).
+      - The circle and both segments share that centre.
+      - `Retro` keeps its text glyph; its ink was not measured.
+      - A test at scale factors 1.0, 1.25, 1.5 and 2.0, active and inactive, resting and
+        hovered, holds the cross and circle centres within half a physical pixel of each
+        other and of the pill's vertical centre. It fails with a 1 pt offset. No screenshots:
+        there is no cheap software rasteriser.
+    - **Leave lag, cause frame by frame:**
+      - **Pointer to the terminal:** the leave frame already draws the bar cleared. The
+        windowing layer's pointer-motion gate repaints the transition frame (its
+        `previous_needed || current_needed` edge-detect), and 180.13c presents it.
+      - **Pointer out of the window:** after `PointerGone`, egui still reports the hover on the
+        leave frame, which draws it. The next frame draws it cleared, but nothing asked for that
+        frame, so it waited for an unrelated wakeup.
+    - **Fix:** `PointerChrome` gains `Gone` and `Settling`. Leaving the window from over the
+      bar enters `Settling`: that frame presents and asks for a repaint, and the next frame
+      presents the cleared bar.
+      - One extra present per leave out of the window; nothing on frames where the chrome did
+        not change.
+      - `freminal-windowing` is untouched.
+      - The regression test (with and without a tooltip) fails without `Settling`.
+  - **Gate (callgrind against `0a2edba3`):** `tab_bar` IDs −28.19% to −33.75%;
+    `groups/12` 648,699 and `overflow_groups/40` 621,444, both below their 180.12 baselines;
+    `stage_chrome_steady_frame` +2.08% (180.4's accepted cost); `build_visuals` and
+    `chrome/*` 0.00%.
 - **180.14 — Layout persistence (R180.14).** Types, validation, save and apply, the
   documented compatibility, tests, and `layout_toml` seeds and dictionary entries.
   - **Done (2026-12-24).**
