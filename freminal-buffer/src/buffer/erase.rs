@@ -116,29 +116,25 @@ impl Buffer {
     ///
     /// Only effective when DECLRMM (`?69`) is active; the caller
     /// (`TerminalHandler::handle_set_left_right_margins`) must gate on that flag.
-    /// If parameters are invalid, resets to full-width.
+    ///
+    /// Follows xterm's `CASE_ANSI_SC` (`charproc.c`): a left of 0 is 1, and a
+    /// right of 0 or past the width is the width, so `usize::MAX` means "the
+    /// right edge". Only when the right margin is then greater than the left
+    /// are the margins set and the cursor homed (with the current origin
+    /// mode, as DECSTBM does); otherwise nothing changes and the cursor stays.
     pub fn set_left_right_margins(&mut self, left1: usize, right1: usize) {
-        // 0 → treat as 1 (reset)
-        if left1 == 0 || right1 == 0 {
-            self.reset_scroll_region_left_right();
+        let left = left1.max(1);
+        let right = if right1 == 0 || right1 > self.width {
+            self.width
+        } else {
+            right1
+        };
+
+        if right > left {
+            self.scroll_region_left = left - 1;
+            self.scroll_region_right = right - 1;
             self.set_cursor_pos(Some(0), Some(0));
-            return;
         }
-
-        let left = left1.saturating_sub(1);
-        let right = right1.saturating_sub(1);
-
-        if left >= right || right >= self.width {
-            self.reset_scroll_region_left_right();
-            self.set_cursor_pos(Some(0), Some(0));
-            return;
-        }
-
-        self.scroll_region_left = left;
-        self.scroll_region_right = right;
-
-        // DECSLRM homes the cursor to (col 0, row 0) — just like DECSTBM.
-        self.set_cursor_pos(Some(0), Some(0));
     }
 
     /// Put back left/right margins that were in force earlier, as 0-based
@@ -147,7 +143,8 @@ impl Buffer {
     /// [`Self::set_left_right_margins`] (DECSLRM) homes the cursor, which a
     /// restore must not do. Margins that no longer fit the width (a resize
     /// since they were captured) or are not a valid pair fall back to the full
-    /// width, as DECSLRM does for invalid parameters.
+    /// width; this fallback exists only for a restore, DECSLRM itself ignores
+    /// an invalid pair.
     ///
     /// Does nothing unless DECLRMM (`?69`) is enabled: with it off the margins
     /// are full width by construction ([`Self::set_declrmm`]).

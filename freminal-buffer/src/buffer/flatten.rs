@@ -5375,6 +5375,29 @@ mod row_epoch_tests {
     // ────────────────────────────────────────────────────────────────
 
     #[test]
+    fn resetting_line_sizes_bumps_exactly_the_rows_that_changed() {
+        let mut buf = build_plain_buffer(20, 6);
+        for row in [1, 2, 4] {
+            buf.set_cursor_pos(Some(0), Some(row));
+            buf.set_cursor_line_width(LineWidth::DoubleWidth);
+        }
+        let _ = buf.visible_as_tchars_and_tags(0);
+        let before = buf.visible_row_epochs(0, 0).to_vec();
+
+        buf.reset_line_sizes();
+
+        let _ = buf.visible_as_tchars_and_tags(0);
+        let after = buf.visible_row_epochs(0, 0).to_vec();
+        for row in 0..6 {
+            if [1, 2, 4].contains(&row) {
+                assert_ne!(before[row], after[row], "row {row} changed size");
+            } else {
+                assert_eq!(before[row], after[row], "row {row} did not change size");
+            }
+        }
+    }
+
+    #[test]
     fn a_line_width_change_bumps_the_row_epoch() {
         let mut buf = build_plain_buffer(20, 6);
         let _ = buf.visible_as_tchars_and_tags(0);

@@ -195,12 +195,13 @@ fn plain_modes_and_reports(
         b'n' => ansi_parser_inner_csi_finished_dsr(params, output),
         b'c' => ansi_parser_inner_csi_finished_da(params, output),
         b'r' => ansi_parser_inner_csi_finished_decstbm(params, output),
-        // With params this is DECSLRM (set left/right margins); empty it is
-        // SCOSC (save cursor). The handler (`process_outputs`) ignores
-        // SetLeftAndRightMargins when DECLRMM is not active, so the parse is
-        // always safe.
+        // With params this is DECSLRM (set left/right margins), which the
+        // handler (`process_outputs`) ignores while DECLRMM is not active.
+        // Empty it is SCOSC (save cursor) with DECLRMM reset and DECSLRM with
+        // every parameter defaulted with it set (xterm `CASE_ANSI_SC`); the
+        // parser cannot see the mode, so the handler decides.
         b's' if params.is_empty() => {
-            output.push(TerminalOutput::SaveCursor);
+            output.push(TerminalOutput::SaveCursorOrSetLeftAndRightMargins);
             ParserOutcome::Finished
         }
         b's' => ansi_parser_inner_csi_finished_decslrm(params, output),

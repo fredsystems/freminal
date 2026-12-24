@@ -483,11 +483,19 @@ impl TerminalState {
     /// Each value is applied as if the application had sent it, side effects
     /// included: xterm's `restoremodes()` runs each mode's update hook, so
     /// restoring origin mode homes the cursor and restoring `?2048` sends a
-    /// size report.
+    /// size report. `?3` is the exception: `restoremodes()` does not run a
+    /// DECCOLM for it but clears the screen, homes the cursor and resizes only
+    /// when the width differs, so it goes to
+    /// `TerminalHandler::restore_column_mode`.
     fn restore_modes(&mut self, selection: &XtModeSelection) {
         for &key in selection.keys() {
             let mode = self.handler.mode_to_restore(key, selection);
-            self.replay_mode(mode);
+            match mode {
+                Mode::Deccolm(deccolm) if key == SavedModeKey::ColumnMode => {
+                    self.handler.restore_column_mode(&deccolm);
+                }
+                mode => self.replay_mode(mode),
+            }
         }
     }
 

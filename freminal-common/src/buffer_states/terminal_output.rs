@@ -225,6 +225,13 @@ pub enum TerminalOutput {
         left_margin: usize,
         right_margin: usize,
     },
+    /// A bare `CSI s`. The parser cannot see left and right margin mode, so
+    /// the handler decides: with DECLRMM set it is DECSLRM with every
+    /// parameter defaulted (the margins go to the full width and the cursor
+    /// homes); with it reset it is SCOSC, a save cursor (xterm
+    /// `CASE_ANSI_SC`). `CSI Pl ; Pr s` is [`Self::SetLeftAndRightMargins`],
+    /// which does nothing while DECLRMM is reset.
+    SaveCursorOrSetLeftAndRightMargins,
     SetTopAndBottomMargins {
         top_margin: usize,
         bottom_margin: usize,
@@ -428,6 +435,9 @@ impl std::fmt::Display for TerminalOutput {
                 right_margin,
             } => {
                 write!(f, "SetLeftAndRightMargins({left_margin}, {right_margin})")
+            }
+            Self::SaveCursorOrSetLeftAndRightMargins => {
+                write!(f, "SaveCursorOrSetLeftAndRightMargins")
             }
             Self::SetTopAndBottomMargins {
                 top_margin,
@@ -775,6 +785,14 @@ mod tests {
         }
         .to_string();
         assert_eq!(s, "SetLeftAndRightMargins(2, 10)");
+    }
+
+    #[test]
+    fn display_save_cursor_or_set_left_and_right_margins() {
+        assert_eq!(
+            TerminalOutput::SaveCursorOrSetLeftAndRightMargins.to_string(),
+            "SaveCursorOrSetLeftAndRightMargins"
+        );
     }
 
     #[test]

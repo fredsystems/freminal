@@ -323,7 +323,7 @@ into v0.14.0–v0.16.0 and v0.20.0) and remaining Category C housekeeping (Task 
 | 217 | Nightly Fuzz Keeps Crash Details            | `PLAN_VERSION_130_4.md` (Task 217)            | Complete    | Tasks 165, 195                |
 | 218 | Shell Tests Isolated From the Host's /etc   | `PLAN_VERSION_130_4.md` (Task 218)            | Complete    | Task 145                      |
 | 219 | Bash Reads the System Startup Files         | `PLAN_VERSION_130_4.md` (Task 219)            | Complete    | Tasks 181, 218                |
-| 220 | Line-Size Controls With L/R Margins         | `PLAN_VERSION_130_4.md` (Task 220)            | Stub        | Task 194                      |
+| 220 | Line-Size Controls With L/R Margins         | `PLAN_VERSION_130_4.md` (Task 220)            | In progress | Task 194                      |
 | 221 | Triple-Click Selects the Logical Line       | `PLAN_VERSION_130_4.md` (Task 221)            | Complete    | Task 203                      |
 | 241 | Clipboard Fuzz Oracle False Positive        | `PLAN_VERSION_130_4.md` (Task 241)            | Complete    | Task 195                      |
 | 225 | Transparent Background Colours              | `PLAN_VERSION_130_4.md` (Task 225)            | Complete    | Task 144                      |
@@ -331,7 +331,7 @@ into v0.14.0–v0.16.0 and v0.20.0) and remaining Category C housekeeping (Task 
 | 234 | Finish Recordings on Fatal Exits            | `PLAN_VERSION_130_4.md` (Task 234)            | Stub        | Task 210                      |
 | 228 | Lib-Only Cross-Platform Check               | `PLAN_VERSION_130_4.md` (Task 228)            | Stub        | Task 201                      |
 | 237 | zsh and fish Integration Parity             | `PLAN_VERSION_130_4.md` (Task 237)            | Stub        | Task 219                      |
-| 248 | File-Transfer Symlink mtime Panic           | `PLAN_VERSION_130_4.md` (Task 248)            | In progress | Task 102                      |
+| 248 | File-Transfer Symlink mtime Panic           | `PLAN_VERSION_130_4.md` (Task 248)            | Complete    | Task 102                      |
 | 206 | Spawn Error Details                         | See `DESIGN_DECISIONS.md`                     | Complete    | Task 198                      |
 | 146 | Kitty Clipboard (OSC 5522)                  | See `DESIGN_DECISIONS.md`                     | Complete    | Tasks 102.1-102.4, 133        |
 | 204 | Chunked Graphics Frame Hold                 | See `DESIGN_DECISIONS.md`                     | Complete    | Tasks 136, 187                |
@@ -1042,7 +1042,8 @@ Update this section as tasks complete:
 | 219  | 2026-12-22 | 2026-12-23 | 219.1-219.11, C1-C22 (C11 maintainer, C12 to 237, C21 R219.5, B.70); PR #713 (`5395acb2`)                 |
 | 225  | 2026-12-22 | 2026-12-23 | 225.1-225.9, C1-C4 (C4 declined, docs); Q225.3, R225.10; PR #714 (`aac3ad97`)                             |
 | 193  | 2026-12-22 | 2026-12-23 | 193.0-193.10, C1-C9 (C4 fixed in 142); R193.3 (b), R193.7; PR #715 (`190e1193`)                           |
-| 248  | 2026-12-23 |            | Activated 2026-12-23 from a CI fuzz-smoke crash (PR #715)                                                 |
+| 248  | 2026-12-23 | 2026-12-23 | 248.1-248.2, C1 (config duration panic); PR #716 (`1a5959d2`)                                             |
+| 220  | 2026-12-22 |            | R220.1-R220.10; 220.1-220.3, 220.5-220.6, C1-C8 (C3 no change, C4 B.67); PR pending                       |
 
 ---
 

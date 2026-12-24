@@ -339,7 +339,13 @@ impl Session {
                     self.buffer.set_left_right_margins(*left, *right);
                 }
             }
-            Op::LeftRightMarginMode(mode) => self.buffer.set_declrmm(*mode),
+            Op::LeftRightMarginMode(mode) => {
+                self.buffer.set_declrmm(*mode);
+                // The handler resets every line size on each set of the mode.
+                if *mode == Declrmm::Enabled {
+                    self.buffer.reset_line_sizes();
+                }
+            }
             Op::Autowrap(mode) => self.buffer.set_wrap(*mode),
             Op::InsertMode(mode) => self.insert_mode = *mode,
             Op::LineWidth(width) => self.set_line_width(*width),

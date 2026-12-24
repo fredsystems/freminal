@@ -1402,6 +1402,19 @@ impl TerminalHandler {
         self.insert_decoded_text(&remapped);
     }
 
+    /// Apply a line-size control (`ESC # 3`, `4`, `5`, `6`) to the cursor row.
+    ///
+    /// While left and right margin mode is set the control does nothing: the
+    /// VT510 DECLRMM page says "The terminal ignores any sequences to change
+    /// the line attributes to double width or double height", and xterm's
+    /// `repaint_line` (`doublechr.c`) also ignores DECSWL.
+    fn set_line_size(&mut self, size: freminal_buffer::row::LineWidth) {
+        if self.buffer.is_declrmm_enabled() == Declrmm::Enabled {
+            return;
+        }
+        self.buffer.set_cursor_line_width(size);
+    }
+
     /// The general path of [`Self::handle_data`]: decode, segment against the
     /// previous cell, attach and insert. Correct for any chunk; the
     /// printable-ASCII shortcut produces what this produces for the chunks it
@@ -1582,6 +1595,28 @@ impl TerminalHandler {
         } else {
             self.buffer.insert_clusters(clusters);
         }
+    }
+
+    /// Clear every rendition attribute of the current format and keep the rest.
+    ///
+    /// DECALN does this in xterm (`resetRendition`): bold, faint, italic, every
+    /// underline style, blink, reverse video and strikethrough are cleared.
+    /// The foreground, background and underline colours are kept, as is the
+    /// OSC 8 hyperlink, which is not a rendition attribute. xterm also drops
+    /// its direct-colour flags, which turns a 24-bit colour into a palette
+    /// index; that is a side effect of how xterm stores colours and is not
+    /// copied.
+    fn reset_rendition_attributes(&mut self) {
+        use freminal_common::buffer_states::{
+            cursor::ReverseVideo,
+            fonts::{BlinkState, FontDecorationFlags, FontWeight},
+        };
+        let mut format = self.current_format.clone();
+        format.font_weight = FontWeight::Normal;
+        format.font_decorations = FontDecorationFlags::empty();
+        format.blink = BlinkState::None;
+        format.colors.reverse_video = ReverseVideo::Off;
+        self.set_format(format);
     }
 
     /// Update format tag directly
@@ -2089,6 +2124,14 @@ impl TerminalHandler {
             } => {
                 self.handle_set_left_right_margins(*left_margin, *right_margin);
             }
+            TerminalOutput::SaveCursorOrSetLeftAndRightMargins => {
+                if self.buffer.is_declrmm_enabled() == Declrmm::Enabled {
+                    // DECSLRM with both parameters defaulted.
+                    self.handle_set_left_right_margins(1, usize::MAX);
+                } else {
+                    self.handle_save_cursor();
+                }
+            }
 
             // === Bell, Tab Stops, and Miscellaneous ===
             TerminalOutput::Bell => {
@@ -2317,6 +2360,10 @@ impl TerminalHandler {
                 // ── DECLRMM — Left/Right Margin Mode (?69) ───────
                 Mode::Declrmm(Declrmm::Enabled) => {
                     self.buffer.set_declrmm(Declrmm::Enabled);
+                    // Every set, even when already set (and an XTRESTORE that
+                    // restores it set, which replays this arm): the VT510
+                    // DECLRMM page makes all line attributes single size.
+                    self.buffer.reset_line_sizes();
                 }
                 Mode::Declrmm(Declrmm::Disabled) => {
                     // set_declrmm(Disabled) resets margins as a side effect.
@@ -2665,23 +2712,20 @@ impl TerminalHandler {
                 tracing::warn!("AnsiConformanceLevelThree not yet implemented (ignored)");
             }
             TerminalOutput::DoubleLineHeightTop => {
-                self.buffer
-                    .set_cursor_line_width(freminal_buffer::row::LineWidth::DoubleHeightTop);
+                self.set_line_size(freminal_buffer::row::LineWidth::DoubleHeightTop);
             }
             TerminalOutput::DoubleLineHeightBottom => {
-                self.buffer
-                    .set_cursor_line_width(freminal_buffer::row::LineWidth::DoubleHeightBottom);
+                self.set_line_size(freminal_buffer::row::LineWidth::DoubleHeightBottom);
             }
             TerminalOutput::SingleWidthLine => {
-                self.buffer
-                    .set_cursor_line_width(freminal_buffer::row::LineWidth::Normal);
+                self.set_line_size(freminal_buffer::row::LineWidth::Normal);
             }
             TerminalOutput::DoubleWidthLine => {
-                self.buffer
-                    .set_cursor_line_width(freminal_buffer::row::LineWidth::DoubleWidth);
+                self.set_line_size(freminal_buffer::row::LineWidth::DoubleWidth);
             }
             TerminalOutput::ScreenAlignmentTest => {
                 self.buffer.screen_alignment_test();
+                self.reset_rendition_attributes();
             }
             TerminalOutput::CharsetDefault | TerminalOutput::CharsetUTF8 => {
                 tracing::debug!(
