@@ -1383,6 +1383,22 @@ pub struct CommandBlocksConfig {
     pub gutter: GutterPosition,
 }
 
+impl CommandBlocksConfig {
+    /// [`duration_threshold_secs`](Self::duration_threshold_secs) as a
+    /// [`Duration`](std::time::Duration).
+    ///
+    /// A negative or NaN value is zero, so every finished command is
+    /// labelled. An infinite value, or one too large for a `Duration`, is
+    /// [`Duration::MAX`](std::time::Duration::MAX), which no command reaches,
+    /// so no label is shown. The config file accepts such values, so the
+    /// conversion must not panic on them.
+    #[must_use]
+    pub fn duration_threshold(&self) -> std::time::Duration {
+        std::time::Duration::try_from_secs_f32(self.duration_threshold_secs.max(0.0))
+            .unwrap_or(std::time::Duration::MAX)
+    }
+}
+
 impl Default for CommandBlocksConfig {
     fn default() -> Self {
         Self {
@@ -3357,6 +3373,47 @@ size = 14.0
         assert!(!parsed.command_blocks.show_duration);
         assert!((parsed.command_blocks.duration_threshold_secs - 5.5_f32).abs() < f32::EPSILON);
         assert_eq!(parsed.command_blocks.gutter, GutterPosition::Off);
+    }
+
+    fn threshold_of(secs: f32) -> std::time::Duration {
+        CommandBlocksConfig {
+            duration_threshold_secs: secs,
+            ..CommandBlocksConfig::default()
+        }
+        .duration_threshold()
+    }
+
+    #[test]
+    fn duration_threshold_converts_ordinary_values() {
+        use std::time::Duration;
+
+        assert_eq!(threshold_of(2.0), Duration::from_secs(2));
+        assert_eq!(threshold_of(0.0), Duration::ZERO);
+    }
+
+    #[test]
+    fn duration_threshold_of_a_negative_or_nan_value_is_zero() {
+        use std::time::Duration;
+
+        assert_eq!(threshold_of(-3.0), Duration::ZERO);
+        assert_eq!(threshold_of(f32::NEG_INFINITY), Duration::ZERO);
+        assert_eq!(threshold_of(f32::NAN), Duration::ZERO);
+    }
+
+    #[test]
+    fn duration_threshold_of_an_infinite_or_huge_value_is_the_maximum() {
+        use std::time::Duration;
+
+        assert_eq!(threshold_of(f32::INFINITY), Duration::MAX);
+        assert_eq!(threshold_of(f32::MAX), Duration::MAX);
+    }
+
+    #[test]
+    fn duration_threshold_infinity_parses_from_toml_and_does_not_panic() {
+        let parsed: CommandBlocksConfig =
+            toml::from_str("duration_threshold_secs = inf").expect("toml accepts inf");
+
+        assert_eq!(parsed.duration_threshold(), std::time::Duration::MAX);
     }
 
     #[test]

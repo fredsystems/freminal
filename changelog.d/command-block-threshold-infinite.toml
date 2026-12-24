@@ -1,0 +1,8 @@
+kind = "fixed"
+area = "config"
+summary = "Setting `command_blocks.duration_threshold_secs` to an infinite or very large value no longer crashes freminal."
+details = """
+The config file accepts `inf` and huge numbers for this option, and freminal stopped with a panic the
+first time it drew a command-block gutter. Such a value now means no command is long enough, so no
+duration labels are shown. A negative value labels every finished command, as zero does.
+"""

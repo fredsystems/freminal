@@ -38,7 +38,8 @@ activation found that the injected bash reads no system startup file, and Task 2
 the same day (R218.1). Task 241 (a clipboard fuzz oracle false positive from a nightly run) was
 added and activated by the orchestrator on 2026-12-22. Task 242 (typos gate clean on `main`) was
 added and activated on 2026-12-22, after `cargo xtask ci` was found stopping at `lint_typos` on
-`main`.
+`main`. Task 248 (file-transfer symlink mtime panic) was added and activated by the orchestrator
+on 2026-12-23, from a CI fuzz-smoke crash.
 Every task is an enriched stub, decomposed at activation.
 
 ## Scope (maintainer, 2026-12-21)
@@ -129,7 +130,7 @@ Why each lane is ordered as it is:
 | 190 | Kitty 1.0 Input Protocols                 | v0.13.4   | L     | Tentative   | kitty 1.0; 128–130, 141            |
 | 191 | Kitty 1.0 Text and Rendering              | v0.13.4   | XL    | Tentative   | kitty 1.0; 104                     |
 | 192 | Kitty 1.0 Small Additions                 | v0.13.4   | M     | Tentative   | kitty 1.0; 105, 135                |
-| 193 | Cluster and Block-Text Reclamation        | v0.13.4   | L     | In progress | 104                                |
+| 193 | Cluster and Block-Text Reclamation        | v0.13.4   | L     | Complete    | 104                                |
 | 194 | Pending-Wrap Cursor State                 | v0.13.4   | M     | Complete    | 104                                |
 | 196 | OSC Parser Bulk Terminator Scan           | v0.13.4   | M     | Complete    | 102                                |
 | 208 | Nix Binary Cache (Cachix)                 | v0.13.4   | S     | Stub        | None                               |
@@ -151,6 +152,7 @@ Why each lane is ordered as it is:
 | 234 | Finish Recordings on Fatal Exits          | v0.13.4   | S     | Stub        | 210                                |
 | 228 | Lib-Only Cross-Platform Check             | v0.13.4   | S     | Stub        | 201 (201.C25, 201.C26)             |
 | 242 | Typos Gate Clean on main                  | v0.13.4   | S     | Complete    | None; Lane F                       |
+| 248 | File-Transfer Symlink mtime Panic         | v0.13.4   | S     | In progress | 102                                |
 
 ---
 
@@ -11906,6 +11908,108 @@ doc comment claimed "typos / codespell (separate hook)", which was wrong.
   allow unnecessary. Impact: none today; the exclusion hides only that one escaped test
   script. Declined: the orchestrator directed a file exclusion for this file, and removing
   `hthe` is outside this task. The orchestrator may overturn this and schedule the swap.
+
+---
+
+## Task 248 — File-Transfer Symlink mtime Panic (v0.13.4; activated 2026-12-23)
+
+**Goal.** A kitty file transfer (OSC 5113) whose symlink carries an extreme `mod=` value no
+longer panics the PTY thread. The modification time is handed to the system, which clamps or
+refuses a value its file system cannot store, and is skipped when the platform's `timespec`
+cannot hold it (a 32-bit `time_t`), the same way the regular-file and directory paths already skip a time
+`SystemTime` cannot hold. Added and activated by the orchestrator on 2026-12-23, from a CI
+fuzz-smoke crash in `file_transfer_session` (PR #715). The bug shipped in v0.13.3.
+
+**Evidence.** `apply_symlink_mtime` in
+`freminal-terminal-emulator/src/terminal_handler/file_transfer/fs_metadata.rs` built its
+timestamp with `nix::sys::time::TimeSpec::nanoseconds(nanos)`. nix 0.32 asserts that the
+floored seconds lie in `±(i64::MAX / 10^9 - 1)` (`sys/time.rs:303`), so a sender-supplied
+`mod=` at or beyond about ±9.22 × 10^18 ns panics. The call path is `send.rs` `finish` →
+`commit` → `commit.rs` `apply_metadata` → `apply_symlink_mtime`. The 90-byte reproducer
+(`crash-8695148c…`) picks `mtime = i64::MAX` for a symlink. Replayed before the fix,
+`fuzz-replay` fails in `every_regression_input_passes_every_oracle` with
+`TimeSpec out of bounds`.
+
+**Spec.** The kitty file-transfer page says only that a modification time is nanoseconds since
+the UNIX epoch and that a file system which cannot store that precision uses the closest
+approximation; `-1` means unspecified (already handled by the parser). It says nothing about
+out-of-range values, so skipping an unrepresentable time is not a protocol decision: no reply
+changes and the session still commits.
+
+**Bookkeeping.** The activation commit also added Task 237, which was missing, to the v0.13.4
+Tasks cell of `MASTER_PLAN.md`'s roadmap and to its References line.
+
+### Subtasks (Task 248)
+
+- **248.1 — Checked symlink timestamp, tests and reproducer.** Replace
+  `TimeSpec::nanoseconds` with a checked conversion: split `nanos` with
+  `div_euclid` / `rem_euclid` by 10^9, convert both parts to the platform `timespec` field
+  types with `conv2`, and build the value with the non-panicking `TimeSpec::new`. Gate it on
+  `system_time_from_nanos` so the symlink path accepts exactly the times the file and
+  directory paths accept. When either step fails, skip `utimensat` and log through `ignored`
+  (kind only). Unit tests on the conversion at `i64::MIN`, `i64::MAX`, nix's old bounds on
+  each side, zero, and a negative value with a sub-second part (for example
+  `-1_500_000_000` → seconds `-2`, nanoseconds `500_000_000`), plus a test that
+  `apply_symlink_mtime` on a real symlink with `i64::MAX` and `i64::MIN` returns without
+  panicking, and that a representable time is applied to the link and not its target.
+  Commit the reproducer as
+  `fuzz/regressions/file_transfer_session/symlink-mtime-out-of-timespec-range` in the same
+  commit. Changelog fragment (`kind = "fixed"`). Verification: the new tests fail (panic) on
+  the old code; `fuzz-replay` fails before and passes after; the full gate list. **Done**
+  (2026-12-23): `timespec_from_nanos` in `fs_metadata.rs`; three tests; the extreme-time test
+  panicked at nix `time.rs:303` with the old call restored; `fuzz-replay` failed before
+  (`TimeSpec out of bounds`) and passes after. The `None` branch is reachable only on a 32-bit
+  `time_t`, so it has no test on the 64-bit CI targets. Review fixes (comment, test names, a
+  1 s tolerance on the link-time check, changelog wording) in the review-fix commit.
+- **248.2 — Fuzz-coverage decision.** Record whether `file_transfer_session` reaches the fix
+  and whether it should assert more than "no panic" here. Verification: the decision is
+  written below and in the PR description; a 300 s `file_transfer_session` run when CPU
+  pressure allows.
+
+  **Decision (2026-12-23).** `file_transfer_session` reaches the fixed path: it builds send
+  sessions with symlink entries whose `mod=` is picked from a list that already contains
+  `i64::MAX` and `-1`, and drives them through `finish`. That is how the CI smoke found the bug
+  within 30 s, and the committed regression input replays it. No new oracle. The
+  meaningful invariant here (the session still ends with exactly one terminal status) is
+  already asserted by the target's status oracle. An oracle that the link's stored mtime
+  equals the request would depend on each file system's timestamp range and precision. The
+  spec allows the "closest possible approximation", so such an oracle would be flaky rather
+  than a check. The mtime pick list is left unchanged, because changing its length would
+  remap every committed seed, regression input and corpus entry. `i64::MIN` and the old nix
+  bounds are covered by the unit tests in `fs_metadata.rs`. Run on the fixed branch: 300 s of
+  `file_transfer_session` (sandboxed), 19,681 runs at about 65 exec/s, `cov` 11615, `ft`
+  47569, no findings. **Done** (2026-12-23).
+
+### Audit (248.1, sender-reachable time and duration constructors)
+
+Searched `freminal-terminal-emulator`, `freminal-buffer`, `freminal-common`, `freminal`,
+`freminal-notify`, `freminal-windowing`, `freminal-clipboard` and the vendored crates for
+`TimeSpec::` / `TimeVal::`, `Duration::from_secs_f*` / `try_from_secs_f*`, `mul_f*` /
+`div_f*`, `Duration::new`, `UNIX_EPOCH +/-`, `SystemTime +/-` and `Instant +`. Outside
+tests, the only sender-reachable panicking constructor was the symlink `TimeSpec`. The
+others are safe: `system_time_from_nanos` uses `checked_add` / `checked_sub`; `fs_read`'s
+`nanos_since_epoch` saturates; graphics-consent, draw-hold and OSC 99 expiry deadlines use
+`checked_add`; kitty animation gaps are `u32` milliseconds (`Duration::from_millis` cannot
+panic, and they are compared with `saturating_duration_since`); every other `Instant +` adds
+a named constant or a clamped repaint delay. One panic reachable from the config file, not
+from terminal output, was found and is 248.C1.
+
+### Cleanup entries (Task 248)
+
+- **248.C1 — Infinite command-block duration threshold panics the GUI.** Found by the 248.1
+  audit. Surface: `freminal/src/gui/terminal/widget.rs` builds the command-block threshold
+  with `Duration::from_secs_f32(duration_threshold_secs.max(0.0))`. TOML accepts `inf` (and
+  values above `u64::MAX` seconds overflow too), and `from_secs_f32` panics on both. Impact: a
+  config file with `duration_threshold_secs = inf` panics the GUI thread on the first frame
+  that draws a command-block gutter. Not reachable from terminal output. Scope: give the
+  conversion a home on `CommandBlocksConfig` in `freminal-common` (a method returning the
+  threshold as a `Duration`, using `Duration::try_from_secs_f32` on the value clamped at zero,
+  with an infinite or too-large value meaning `Duration::MAX`, so no block reaches it) and call
+  it from the widget. Verification: unit tests in `freminal-common` for `2.0`, `0.0`,
+  negative, NaN, `inf` and `f32::MAX`; the gate list. Scheduled: fixed in this task.
+  **Done** (2026-12-23): `CommandBlocksConfig::duration_threshold`; four tests, including
+  `inf` parsed from TOML; the old expression panicked on `inf`. The Settings slider is bounded
+  to 0–60 s, so only the file could reach it.
 
 ---
 

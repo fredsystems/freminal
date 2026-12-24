@@ -5929,8 +5929,7 @@ impl FreminalTerminalWidget {
                 !snap.command_blocks.is_empty(),
             )
         {
-            let threshold =
-                Duration::from_secs_f32(command_blocks_config.duration_threshold_secs.max(0.0));
+            let threshold = command_blocks_config.duration_threshold();
             let win_start = flat_window_start;
             let win_end = win_start + snap.term_height.saturating_add(snap.window_extra_rows);
             let running_extent = running_block_extent(snap);
