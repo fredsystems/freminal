@@ -1058,15 +1058,23 @@ fn declines_bash_injection(os: HostOs, launch: BashLaunch, program: &str) -> boo
 ///   passed as `--rcfile`.  `ENV` is untouched and all sentinels are removed,
 ///   so bash reads its own system bashrc and then the script.
 ///
-/// The returned [`BashInjection`] lets the caller re-assert the bash
-/// environment after the per-pane environment (which may name `ENV` or the
-/// sentinels) is applied.
+/// # zsh and fish
+///
+/// zsh gets `ZDOTDIR` set to freminal's directory and the user's own value in
+/// `__FREMINAL_ZSH_ZDOTDIR`.  fish gets freminal's resources directory first in
+/// `XDG_DATA_DIRS`, that directory in `__FREMINAL_FISH_DATA_DIR` and the user's
+/// own value in `__FREMINAL_FISH_XDG_DATA_DIRS`.  The user's value is read from
+/// the builder as an `OsStr`, so bytes that are not UTF-8 survive.
+///
+/// The returned [`ShellInjection`] lets the caller re-assert the environment
+/// after the per-pane environment (which may name `ENV`, `ZDOTDIR`,
+/// `XDG_DATA_DIRS` or the sentinels) is applied.
 fn inject_shell_integration_env(
     cmd: &mut CommandBuilder,
     shell: Shell,
     resources: &Path,
     shell_program: &str,
-) -> Option<BashInjection> {
+) -> ShellInjection {
     match shell {
         Shell::Bash => {
             let script = resources.join("bash").join("freminal-init.bash");
@@ -1082,7 +1090,7 @@ fn inject_shell_integration_env(
                     {
                         error!("failed to set bash shell-integration argv: {e}");
                     }
-                    Some(BashInjection::Login(login))
+                    ShellInjection::Bash(BashInjection::Login(login))
                 }
                 BashLaunch::NonLogin => {
                     BashInjection::NonLogin.apply(cmd, None);
@@ -1097,32 +1105,134 @@ fn inject_shell_integration_env(
                     } else if let Err(e) = cmd.args([OsStr::new("--rcfile"), script.as_os_str()]) {
                         error!("failed to append --rcfile to bash argv: {e}");
                     }
-                    Some(BashInjection::NonLogin)
+                    ShellInjection::Bash(BashInjection::NonLogin)
                 }
             }
         }
         Shell::Zsh => {
-            // Preserve any existing $ZDOTDIR via a sentinel env var.
-            // The `.zshenv` we ship restores it before sourcing the
-            // user's real `.zshenv`.  We only set the sentinel if
-            // ZDOTDIR is currently set (including to empty); if it's
-            // unset, leaving the sentinel unset tells our script to
-            // `unset ZDOTDIR` rather than restore an empty value.
-            if let Ok(existing) = std::env::var("ZDOTDIR") {
-                cmd.env("__FREMINAL_ZSH_ZDOTDIR", existing);
-            }
-            cmd.env("ZDOTDIR", resources.join("zsh"));
-            None
+            // The user's `ZDOTDIR` travels in a sentinel; the `.zshenv` we
+            // ship restores it before sourcing the user's real `.zshenv`.
+            // The sentinel is set only when there is a value (an empty one
+            // counts); when there is none it is removed, which tells the
+            // script to `unset ZDOTDIR` rather than restore an empty value.
+            let injection = ZshInjection {
+                zsh_dir: resources.join("zsh"),
+                user_zdotdir: cmd.get_env("ZDOTDIR").map(OsStr::to_os_string),
+            };
+            injection.apply(cmd, None);
+            ShellInjection::Zsh(injection)
         }
         Shell::Fish => {
-            // Prepend our resources directory to $XDG_DATA_DIRS so fish
-            // finds our `fish/vendor_conf.d/freminal.fish` first.
-            let existing = std::env::var("XDG_DATA_DIRS")
-                .unwrap_or_else(|_| String::from("/usr/local/share:/usr/share"));
-            let combined = format!("{}:{existing}", resources.display());
-            cmd.env("XDG_DATA_DIRS", combined);
-            None
+            // Our resources directory goes first in `XDG_DATA_DIRS` so fish
+            // finds our `fish/vendor_conf.d/freminal.fish` before the others.
+            // The user's value travels in a sentinel so the script can put it
+            // back.
+            let injection = FishInjection {
+                resources: resources.to_path_buf(),
+                user_xdg_data_dirs: cmd.get_env("XDG_DATA_DIRS").map(OsStr::to_os_string),
+            };
+            injection.apply(cmd, None);
+            ShellInjection::Fish(injection)
         }
+    }
+}
+
+/// Env var holding the user's own `ZDOTDIR` while `ZDOTDIR` is freminal's.
+const ZSH_SAVED_ZDOTDIR: &str = "__FREMINAL_ZSH_ZDOTDIR";
+/// Env var carrying freminal's entry in `XDG_DATA_DIRS`, so the fish script can
+/// recognise it.
+const FISH_DATA_DIR: &str = "__FREMINAL_FISH_DATA_DIR";
+/// Env var holding the user's own `XDG_DATA_DIRS` while it is freminal's.
+const FISH_SAVED_XDG_DATA_DIRS: &str = "__FREMINAL_FISH_XDG_DATA_DIRS";
+/// The XDG Base Directory default for `XDG_DATA_DIRS`, and the directories fish
+/// uses when the variable is unset or empty (fish's `config.fish`).
+const FISH_DEFAULT_XDG_DATA_DIRS: &str = "/usr/local/share:/usr/share";
+
+/// What a shell integration injection set up, so it can be re-asserted after
+/// the per-pane environment (which may name the same variables) is applied.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum ShellInjection {
+    Bash(BashInjection),
+    Zsh(ZshInjection),
+    Fish(FishInjection),
+}
+
+impl ShellInjection {
+    /// Re-establish the injected environment over the pane's own `env`.
+    fn apply(&self, cmd: &mut CommandBuilder, pane_env: Option<&HashMap<String, String>>) {
+        match self {
+            Self::Bash(injection) => injection.apply(cmd, pane_env),
+            Self::Zsh(injection) => injection.apply(cmd, pane_env),
+            Self::Fish(injection) => injection.apply(cmd, pane_env),
+        }
+    }
+}
+
+/// The value `key` has for the child: the pane's own when it sets one,
+/// otherwise `builder_value`.  An empty value counts as set.
+fn effective_env_value(
+    key: &str,
+    builder_value: Option<&OsString>,
+    pane_env: Option<&HashMap<String, String>>,
+) -> Option<OsString> {
+    pane_env
+        .and_then(|env| env.get(key))
+        .map(OsString::from)
+        .or_else(|| builder_value.cloned())
+}
+
+/// What a zsh injection set up.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ZshInjection {
+    /// The directory holding freminal's `.zshenv`.
+    zsh_dir: PathBuf,
+    /// The user's `ZDOTDIR` before injection, if any (an empty value counts).
+    user_zdotdir: Option<OsString>,
+}
+
+impl ZshInjection {
+    /// Make `ZDOTDIR` freminal's directory and the sentinel the effective user
+    /// `ZDOTDIR`: the pane's own value when it sets one, otherwise the value the
+    /// builder had before injection.  The sentinel is removed when there is none.
+    fn apply(&self, cmd: &mut CommandBuilder, pane_env: Option<&HashMap<String, String>>) {
+        match effective_env_value("ZDOTDIR", self.user_zdotdir.as_ref(), pane_env) {
+            Some(value) => cmd.env(ZSH_SAVED_ZDOTDIR, value),
+            None => cmd.env_remove(ZSH_SAVED_ZDOTDIR),
+        }
+        cmd.env("ZDOTDIR", &self.zsh_dir);
+    }
+}
+
+/// What a fish injection set up.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct FishInjection {
+    /// The resources directory fish must find first.
+    resources: PathBuf,
+    /// The user's `XDG_DATA_DIRS` before injection, if any (an empty value counts).
+    user_xdg_data_dirs: Option<OsString>,
+}
+
+impl FishInjection {
+    /// Make `XDG_DATA_DIRS` freminal's directory followed by the effective user
+    /// value (the pane's own when it sets one, otherwise the builder's), or by
+    /// the XDG default when that is unset or empty.  The sentinels carry
+    /// freminal's entry and the effective user value (removed when there is
+    /// none).  The separator is `:` on every platform, as in the XDG spec.
+    fn apply(&self, cmd: &mut CommandBuilder, pane_env: Option<&HashMap<String, String>>) {
+        let effective =
+            effective_env_value("XDG_DATA_DIRS", self.user_xdg_data_dirs.as_ref(), pane_env);
+        let mut combined = OsString::from(self.resources.as_os_str());
+        combined.push(":");
+        match effective.as_deref().filter(|value| !value.is_empty()) {
+            Some(value) => combined.push(value),
+            None => combined.push(FISH_DEFAULT_XDG_DATA_DIRS),
+        }
+        cmd.env(FISH_DATA_DIR, &self.resources);
+        match effective {
+            Some(value) => cmd.env(FISH_SAVED_XDG_DATA_DIRS, value),
+            None => cmd.env_remove(FISH_SAVED_XDG_DATA_DIRS),
+        }
+        cmd.env("XDG_DATA_DIRS", combined);
     }
 }
 
@@ -1388,8 +1498,9 @@ pub fn run_terminal(
     // argv is built from the resolved shell rather than by appending a bare
     // flag, which would make `portable_pty` spawn a program literally named
     // after the flag (see the function's docs).  A bash injection is returned
-    // so it can be re-asserted after the per-pane env is applied.
-    let (injected_shell, bash_injection) = if let Some((shell, prog)) = plan_shell_integration(
+    // so it can be re-asserted after the per-pane env is applied.  zsh and fish
+    // return theirs for the same reason.
+    let (injected_shell, shell_injection) = if let Some((shell, prog)) = plan_shell_integration(
         &cmd,
         program_kind,
         term_program,
@@ -1400,7 +1511,12 @@ pub fn run_terminal(
     {
         (
             Some(shell),
-            inject_shell_integration_env(&mut cmd, shell, resources.path(), &prog),
+            Some(inject_shell_integration_env(
+                &mut cmd,
+                shell,
+                resources.path(),
+                &prog,
+            )),
         )
     } else {
         (None, None)
@@ -1468,9 +1584,10 @@ pub fn run_terminal(
     if let Some(env) = extra_env {
         apply_extra_env(&mut cmd, env);
     }
-    // A pane `env` naming `ENV` or the bash sentinels must not replace the
-    // integration script; its `ENV` becomes the user's, restored by the script.
-    if let Some(injection) = &bash_injection {
+    // A pane `env` naming `ENV`, `ZDOTDIR`, `XDG_DATA_DIRS` or a sentinel must
+    // not replace the integration: its value becomes the user's, which the
+    // script restores.
+    if let Some(injection) = &shell_injection {
         injection.apply(&mut cmd, extra_env);
     }
 
@@ -2633,8 +2750,8 @@ mod shell_integration_injection_tests {
     #[cfg(unix)]
     use super::resolve_shell_program;
     use super::{
-        BashInjection, BashLaunch, BashLogin, HostOs, Shell, SpawnedProgramKind, SudoTerminfo,
-        TermPlatform, TermProgramEnv, apply_extra_env, apply_spawn_shell_features,
+        BashInjection, BashLaunch, BashLogin, HostOs, Shell, ShellInjection, SpawnedProgramKind,
+        SudoTerminfo, TermPlatform, TermProgramEnv, apply_extra_env, apply_spawn_shell_features,
         declines_bash_injection, detect_shell, escape_env_path, inject_shell_integration_env,
         is_apple_system_bash_login, plan_shell_integration,
     };
@@ -2927,7 +3044,11 @@ mod shell_integration_injection_tests {
     }
 
     fn inject_bash(cmd: &mut CommandBuilder) -> Option<BashInjection> {
-        inject_shell_integration_env(cmd, Shell::Bash, Path::new(RESOURCES), "/usr/bin/bash")
+        match inject_shell_integration_env(cmd, Shell::Bash, Path::new(RESOURCES), "/usr/bin/bash")
+        {
+            ShellInjection::Bash(injection) => Some(injection),
+            ShellInjection::Zsh(_) | ShellInjection::Fish(_) => None,
+        }
     }
 
     /// The Unix default program is a login shell; the saved `ENV` mirrors the
@@ -3082,7 +3203,7 @@ mod shell_integration_injection_tests {
         assert_eq!(plan, Some((Shell::Bash, program.to_owned())));
         assert_eq!(
             inject_shell_integration_env(&mut cmd, Shell::Bash, Path::new(RESOURCES), program),
-            Some(BashInjection::NonLogin)
+            ShellInjection::Bash(BashInjection::NonLogin)
         );
         assert_eq!(argv_of(&cmd), [program, "--rcfile", &script()]);
         assert_eq!(env_of(&cmd, "__FREMINAL_BASH_RESTORE_ENV"), None);
@@ -3405,6 +3526,207 @@ mod shell_integration_injection_tests {
         assert!(
             cmd.get_env("XDG_DATA_DIRS").is_some(),
             "fish integration must set $XDG_DATA_DIRS"
+        );
+    }
+
+    const ZSH_SENTINEL: &str = "__FREMINAL_ZSH_ZDOTDIR";
+    const FISH_DIR_SENTINEL: &str = "__FREMINAL_FISH_DATA_DIR";
+    const FISH_SAVED_SENTINEL: &str = "__FREMINAL_FISH_XDG_DATA_DIRS";
+    const SPAWN_RESOURCES: &str = "/tmp/freminal-resources";
+
+    /// The `ZDOTDIR` the zsh injection sets, joined the way the injection joins it.
+    fn injected_zsh_dir() -> std::path::PathBuf {
+        Path::new(SPAWN_RESOURCES).join("zsh")
+    }
+
+    /// What `run_terminal` does for a shell: inject, apply the pane env, then
+    /// re-assert the injection over it.
+    fn spawn_env(
+        shell: Shell,
+        mut cmd: CommandBuilder,
+        pane: Option<&HashMap<String, String>>,
+    ) -> CommandBuilder {
+        let injection = inject_shell_integration_env(
+            &mut cmd,
+            shell,
+            Path::new(SPAWN_RESOURCES),
+            "/usr/bin/shell",
+        );
+        if let Some(env) = pane {
+            apply_extra_env(&mut cmd, env);
+        }
+        injection.apply(&mut cmd, pane);
+        cmd
+    }
+
+    fn zsh_builder(zdotdir: Option<&str>) -> CommandBuilder {
+        let mut cmd = CommandBuilder::new_default_prog();
+        cmd.env_remove("ZDOTDIR");
+        cmd.env_remove(ZSH_SENTINEL);
+        if let Some(value) = zdotdir {
+            cmd.env("ZDOTDIR", value);
+        }
+        cmd
+    }
+
+    fn fish_builder(xdg: Option<&str>) -> CommandBuilder {
+        let mut cmd = CommandBuilder::new_default_prog();
+        cmd.env_remove("XDG_DATA_DIRS");
+        cmd.env_remove(FISH_DIR_SENTINEL);
+        cmd.env_remove(FISH_SAVED_SENTINEL);
+        if let Some(value) = xdg {
+            cmd.env("XDG_DATA_DIRS", value);
+        }
+        cmd
+    }
+
+    #[test]
+    fn zsh_saves_the_builders_zdotdir_and_points_zdotdir_at_the_resources() {
+        for (before, saved) in [
+            (Some("/home/u/zdot"), Some("/home/u/zdot")),
+            (Some(""), Some("")),
+            (None, None),
+        ] {
+            let mut cmd = zsh_builder(before);
+            cmd.env(ZSH_SENTINEL, "stale");
+            let cmd = spawn_env(Shell::Zsh, cmd, None);
+            assert_eq!(env_of(&cmd, ZSH_SENTINEL).as_deref(), saved);
+            assert_eq!(cmd.get_env("ZDOTDIR"), Some(injected_zsh_dir().as_os_str()));
+        }
+    }
+
+    #[test]
+    fn zsh_pane_zdotdir_wins_and_is_saved_without_replacing_the_injected_one() {
+        let pane = HashMap::from([("ZDOTDIR".to_owned(), "/pane/zdot".to_owned())]);
+        let cmd = spawn_env(Shell::Zsh, zsh_builder(Some("/home/u/zdot")), Some(&pane));
+        assert_eq!(env_of(&cmd, ZSH_SENTINEL).as_deref(), Some("/pane/zdot"));
+        assert_eq!(cmd.get_env("ZDOTDIR"), Some(injected_zsh_dir().as_os_str()));
+
+        let pane = HashMap::from([("ZDOTDIR".to_owned(), String::new())]);
+        let cmd = spawn_env(Shell::Zsh, zsh_builder(Some("/home/u/zdot")), Some(&pane));
+        assert_eq!(env_of(&cmd, ZSH_SENTINEL).as_deref(), Some(""));
+    }
+
+    #[test]
+    fn zsh_pane_env_naming_the_sentinel_cannot_set_or_keep_it() {
+        let pane = HashMap::from([(ZSH_SENTINEL.to_owned(), "/evil".to_owned())]);
+        let cmd = spawn_env(Shell::Zsh, zsh_builder(Some("/home/u/zdot")), Some(&pane));
+        assert_eq!(env_of(&cmd, ZSH_SENTINEL).as_deref(), Some("/home/u/zdot"));
+        let cmd = spawn_env(Shell::Zsh, zsh_builder(None), Some(&pane));
+        assert_eq!(env_of(&cmd, ZSH_SENTINEL), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn zsh_keeps_a_zdotdir_that_is_not_utf8() {
+        use std::os::unix::ffi::OsStrExt;
+
+        let raw = OsStr::from_bytes(b"/home/\xff/zdot");
+        let mut cmd = CommandBuilder::new_default_prog();
+        cmd.env("ZDOTDIR", raw);
+        let cmd = spawn_env(Shell::Zsh, cmd, None);
+        assert_eq!(cmd.get_env(ZSH_SENTINEL), Some(raw));
+    }
+
+    #[test]
+    fn fish_saves_the_builders_xdg_data_dirs_and_prepends_the_resources() {
+        for (before, saved, full) in [
+            (
+                Some("/home/u/share:/usr/share"),
+                Some("/home/u/share:/usr/share"),
+                "/tmp/freminal-resources:/home/u/share:/usr/share",
+            ),
+            (
+                Some(""),
+                Some(""),
+                "/tmp/freminal-resources:/usr/local/share:/usr/share",
+            ),
+            (
+                None,
+                None,
+                "/tmp/freminal-resources:/usr/local/share:/usr/share",
+            ),
+        ] {
+            let mut cmd = fish_builder(before);
+            cmd.env(FISH_SAVED_SENTINEL, "stale");
+            let cmd = spawn_env(Shell::Fish, cmd, None);
+            assert_eq!(env_of(&cmd, FISH_SAVED_SENTINEL).as_deref(), saved);
+            assert_eq!(
+                env_of(&cmd, FISH_DIR_SENTINEL).as_deref(),
+                Some(SPAWN_RESOURCES)
+            );
+            assert_eq!(env_of(&cmd, "XDG_DATA_DIRS").as_deref(), Some(full));
+        }
+    }
+
+    #[test]
+    fn fish_pane_xdg_data_dirs_wins_and_is_saved_without_replacing_the_injected_one() {
+        let pane = HashMap::from([("XDG_DATA_DIRS".to_owned(), "/pane/share".to_owned())]);
+        let cmd = spawn_env(
+            Shell::Fish,
+            fish_builder(Some("/home/u/share")),
+            Some(&pane),
+        );
+        assert_eq!(
+            env_of(&cmd, FISH_SAVED_SENTINEL).as_deref(),
+            Some("/pane/share")
+        );
+        assert_eq!(
+            env_of(&cmd, "XDG_DATA_DIRS").as_deref(),
+            Some("/tmp/freminal-resources:/pane/share")
+        );
+
+        let pane = HashMap::from([("XDG_DATA_DIRS".to_owned(), String::new())]);
+        let cmd = spawn_env(
+            Shell::Fish,
+            fish_builder(Some("/home/u/share")),
+            Some(&pane),
+        );
+        assert_eq!(env_of(&cmd, FISH_SAVED_SENTINEL).as_deref(), Some(""));
+        assert_eq!(
+            env_of(&cmd, "XDG_DATA_DIRS").as_deref(),
+            Some("/tmp/freminal-resources:/usr/local/share:/usr/share")
+        );
+    }
+
+    #[test]
+    fn fish_pane_env_naming_a_sentinel_cannot_set_or_keep_it() {
+        let pane = HashMap::from([
+            (FISH_DIR_SENTINEL.to_owned(), "/evil".to_owned()),
+            (FISH_SAVED_SENTINEL.to_owned(), "/evil".to_owned()),
+        ]);
+        let cmd = spawn_env(
+            Shell::Fish,
+            fish_builder(Some("/home/u/share")),
+            Some(&pane),
+        );
+        assert_eq!(
+            env_of(&cmd, FISH_DIR_SENTINEL).as_deref(),
+            Some(SPAWN_RESOURCES)
+        );
+        assert_eq!(
+            env_of(&cmd, FISH_SAVED_SENTINEL).as_deref(),
+            Some("/home/u/share")
+        );
+        let cmd = spawn_env(Shell::Fish, fish_builder(None), Some(&pane));
+        assert_eq!(env_of(&cmd, FISH_SAVED_SENTINEL), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn fish_keeps_an_xdg_data_dirs_that_is_not_utf8() {
+        use std::os::unix::ffi::OsStrExt;
+
+        let raw = OsStr::from_bytes(b"/home/\xff/share");
+        let mut cmd = CommandBuilder::new_default_prog();
+        cmd.env("XDG_DATA_DIRS", raw);
+        let cmd = spawn_env(Shell::Fish, cmd, None);
+        assert_eq!(cmd.get_env(FISH_SAVED_SENTINEL), Some(raw));
+        assert_eq!(
+            cmd.get_env("XDG_DATA_DIRS"),
+            Some(OsStr::from_bytes(
+                b"/tmp/freminal-resources:/home/\xff/share"
+            ))
         );
     }
 }

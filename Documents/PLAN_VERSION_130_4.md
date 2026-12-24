@@ -14600,8 +14600,8 @@ Branch `task-237/zsh-fish-parity` from `main` at `7f8e9432` (Task 246 merged).
   cursor; `L` and `N` are ignored.
 - **Others:** Contour's OSC 133 page says it does `L` but no fresh-line on `A`, and that kitty,
   foot and Konsole do none on `A` either, because "a line break the shell did not print would
-  change what it drew". The spec is unambiguous, so the tie-breaker does not apply, and R254.1
-  stands; the difference from kitty is documented on the entries.
+  change what it drew". The task lead first read R254.1 as standing (the spec is
+  unambiguous); the maintainer ruled `L` only (R237.5).
 
 #### 237 — Rulings (task lead, technical)
 
@@ -14623,7 +14623,8 @@ Branch `task-237/zsh-fish-parity` from `main` at `7f8e9432` (Task 246 merged).
   freminal adds the defaults after its entry, and the empty value is what is restored.
   Consequence: a nested fish no longer loads the integration, as nested bash and zsh already
   do not.
-- **R237.3 — Fresh-line: where and when.** `L` acts from any emitter (it carries no `aid`, so
+- **R237.3 — Fresh-line: where and when** (the `A`/`N` half superseded by R237.5). `L` acts
+  from any emitter (it carries no `aid`, so
   the latch does not apply). `A` and `N` do the fresh-line only when the marker acts (it passes
   the latch) and is a primary prompt (`k=i`, the default): freminal already reads the other
   kinds as `P`, which does none. It is done first, before the redraw check and before anything
@@ -14635,7 +14636,23 @@ Branch `task-237/zsh-fish-parity` from `main` at `7f8e9432` (Task 246 merged).
   effect; the env injection is not reachable from terminal output. Seeds: one stream seed with
   text, then `A`, `L` and `N` markers.
 
-#### 237 — Open (orchestrator)
+#### 237 — Maintainer rulings (2026-12-24)
+
+- **R237.5 — Fresh-line on `L` only, like Contour (supersedes R237.3's `A`/`N` half and the
+  `A`/`N` part of R254.1).** `OSC 133 ; L` does the fresh-line from any emitter. `A` and `N` do
+  not, matching kitty, foot and Konsole, so a prompt renders exactly as the shell drew it. The
+  `osc-133-a`, `-n` and `-l` entries document the difference from the proposal and the reason.
+  freminal's own scripts emit no `L` and none is added.
+- **R237.6 — Q237.1 → (a).** Document both global-zshenv patterns, the silent-off case and the
+  workarounds (the login environment, the pane `env`, `~/.zshenv`). No re-sourcing of guessed
+  paths.
+- **R237.7 — Q237.2 → (a).** `ci.yml`'s `test` job installs zsh and fish (apt on the Linux legs,
+  `brew install fish` on macOS; skipped on Windows), and the dev-shell additions stay for local
+  and nightly runs. `ci.yml` is in scope; `ci-workflow-setup` applies (pinned actions with exact
+  tag comments, no new required check). Verification: the `test` job's shell tests report no
+  `SKIP:`, and each skip message names the missing shell.
+
+#### 237 — Open (orchestrator, answered by R237.6 and R237.7)
 
 - **Q237.1 — zsh and a global `ZDOTDIR` (product).** No injection can honour it. zsh reads only
   `$ZDOTDIR/.zshenv`, and the global zshenv runs first with `ZDOTDIR` set to freminal's
@@ -14672,6 +14689,8 @@ after verification, no commit.
   `/usr/local/share:/usr/share`. Built as `OsString`. *Tests:* builder value, pane value, a
   non-UTF-8 value (Unix), unset with a stale inherited sentinel, a pane `env` naming a sentinel,
   an empty value.
+  *Done:* `ShellInjection` (`Bash`, `Zsh`, `Fish`), re-applied once after the pane `env`; eight
+  tests. Review: a joined-path assertion that failed on Windows, fixed.
 - **237.2 — fish restores `XDG_DATA_DIRS` (R237.2 script side); version v8 to v9.** *Scope:* the
   fish script; the version marker in the other scripts, `shell-integration/README.md` and
   `freminal/src/shell_integration.rs`; `freminal/src/shell_integration/startup_tests.rs`. *Tests*
@@ -14679,19 +14698,21 @@ after verification, no commit.
   original erased; set and empty originals restored; a value changed before the script keeps the
   change minus freminal's entry; both sentinels gone; the restore runs when `TERM_PROGRAM` is
   not `freminal`.
-- **237.3 — Fresh-line (R237.3).** *Scope:* `ansi_components/osc.rs` (pass `L` on),
-  `terminal_handler/osc.rs` and its tests, a fuzz seed. *Tests:* text then `A` puts the prompt
-  and the block on the next row; at the CR column nothing moves; a pending wrap moves; `L` acts
-  from any emitter; `N` acts; a `k=s` `A` and a foreign `A` after the latch do not move.
-- **237.4 — Real-shell fresh-line checks.** *Scope:* a new test module under
-  `freminal/src/shell_integration/` driving bash, zsh and fish in a pty, feeding the output to
-  freminal's emulator. After `printf foo` (no newline) the prompt starts on the next row with no
-  blank row between, and after a command ending in a newline the prompt follows directly (zsh
-  with `PROMPT_SP` on, its default).
-- **237.5 — CI and dev shells (Q237.2).** *Scope:* `flake.nix` (`pkgs.bashInteractive`,
-  `pkgs.zsh`, `pkgs.fish` in `default` and `ci`), and per Q237.2, `.github/workflows/ci.yml`.
+- **237.3 — Fresh-line on `L` (R237.3, R237.5).** *Scope:* `ansi_components/osc.rs` (pass `L`
+  on), `terminal_handler/osc.rs` and its tests, a fuzz seed. *Tests:* text then `L` moves to
+  column 0 of the next row; at the CR column nothing moves; a pending wrap moves; `L` acts from
+  a foreign emitter after the latch; `A` and `N` after text move nothing.
+- **237.4 — Real-shell checks: no prompt moves (R237.5).** *Scope:* a new test module under
+  `freminal/src/shell_integration/` driving bash, zsh (with `PROMPT_SP`, its default) and fish in
+  a pty, feeding the output to freminal's emulator. After `printf foo` (no newline) and after a
+  command ending in a newline, the prompt is where the shell drew it: bash on the row of `foo`,
+  zsh and fish on the next row after their own omitted-newline mark.
+- **237.5 — CI and dev shells (R237.7).** *Scope:* `flake.nix` (`pkgs.bashInteractive`,
+  `pkgs.zsh`, `pkgs.fish` in `default` and `ci`), `.github/workflows/ci.yml` (`test` job), and
+  the skip messages in `freminal/src/shell_integration/*_tests.rs` where one does not name the
+  missing shell.
 - **237.6 — Docs, data and changelog.** *Scope:* `docs/shell-integration.md` (fish restore,
-  pane `env`, Q237.1), `shell-integration/README.md`, `docs/vt/sequences/osc/osc-133-{a,n,l}.toml`
+  pane `env`, R237.6), `shell-integration/README.md`, `docs/vt/sequences/osc/osc-133-{a,n,l}.toml`
   and `docs/vt/concepts/osc-133-freminal.md`, `Documents/DESIGN_DECISIONS.md` (the B.39 line),
   `Documents/FUTURE_PLANS.md` (B.39 becomes a pointer), a `changelog.d/` fragment.
 
