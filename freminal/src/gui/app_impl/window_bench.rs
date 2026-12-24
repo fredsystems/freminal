@@ -339,6 +339,10 @@ impl WindowFixture {
             .collect();
 
         win.published.publish_chrome_head_rects(vec![tab_bar]);
+        // The reach egui hovers a widget from, as a drawn frame publishes it,
+        // so the pointer gate runs the grown hit test.
+        win.published
+            .publish_chrome_hover_reach(ctx.global_style().interaction.interact_radius);
         win.published.publish_cached_central_rect(central_rect);
         for (id, rect) in &pane_layout {
             win.published.publish_pane_pointer_report_inputs(
@@ -1473,6 +1477,22 @@ mod tests {
 
     fn fixture() -> WindowFixture {
         WindowFixture::new(SHAPE).expect("the bundled font loads")
+    }
+
+    #[test]
+    fn the_pointer_gate_counts_the_hover_reach_below_the_bar_as_chrome() {
+        let fixture = fixture();
+        let at = |y: f32| PointerPx { x: 100.0, y };
+        let just_below = TAB_BAR_HEIGHT + 3.0;
+        assert!(
+            fixture.pointer_needs_repaint(Some(at(just_below + 1.0)), at(just_below)),
+            "within egui's reach of the bar the pointer still hovers it"
+        );
+        assert!(
+            !fixture
+                .pointer_needs_repaint(Some(at(TAB_BAR_HEIGHT + 40.0)), at(TAB_BAR_HEIGHT + 43.0)),
+            "beyond it the pointer is over the terminal"
+        );
     }
 
     /// Two positions in the first pane's content, in the same cell.

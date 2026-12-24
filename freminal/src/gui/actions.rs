@@ -681,12 +681,10 @@ impl super::FreminalGui {
             super::TabBarAction::ToggleGroupCollapsed(id) => {
                 // Collapsing the group that holds the active tab moves the
                 // active tab out of it, so the switch is settled like any
-                // other. A collapse that leaves no tab to show, or a group
-                // that no longer exists, changes nothing.
-                // The comparison is by tab id, as for every change that can move
-                // the active tab.
+                // other (compared by tab id). A collapse that leaves no tab to
+                // show, or a group that no longer exists, changes nothing.
                 win.settling_active_tab_change("ToggleGroupCollapsed", |win| {
-                    drop(win.tabs.toggle_group_collapse(id));
+                    toggle_group_collapsed(win, id);
                 });
             }
             super::TabBarAction::AddToNewGroup(i) => win.add_tab_to_new_group(i),
@@ -1483,6 +1481,14 @@ impl super::FreminalGui {
         if let Err(e) = pane.input_tx.send(InputEvent::Key(wrapped)) {
             error!("Paste: failed to send paste to PTY: {e}");
         }
+    }
+}
+
+/// Collapse or expand group `id`, logging a refusal (no such group, or no tab
+/// left to show) without its payload.
+fn toggle_group_collapsed(win: &mut PerWindowState, id: TabGroupId) {
+    if let Err(e) = win.tabs.toggle_group_collapse(id) {
+        debug!("tab bar: toggle_group_collapse failed: {e}");
     }
 }
 

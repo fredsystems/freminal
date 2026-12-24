@@ -322,6 +322,41 @@ fn pane_repaint_need(
     PaneRepaintNeed { delay, blink_wake }
 }
 
+/// Ask for the frame that presents the cleared chrome after the pointer left
+/// the window from it. egui clears that hover one frame late, so the frame
+/// that saw the pointer go still drew it.
+fn request_settle_frame(ctx: &egui::Context) {
+    ctx.request_repaint();
+}
+
+/// The damage `update()` decides for one frame of `win` over one pane
+/// filling `central`, staged by the same [`stage_frame_damage`], with the
+/// window remembering where the pointer was for the next frame. For tests
+/// that drive the event-to-present path against the real bar.
+#[cfg(test)]
+pub(super) fn stage_pointer_frame_for_test(
+    gui: &FreminalGui,
+    win: &mut PerWindowState,
+    ctx: &egui::Context,
+    central: egui::Rect,
+) -> freminal_windowing::FrameDamage {
+    let active = win.tabs.active_tab().active_pane;
+    let (decided, observed) = stage_frame_damage(
+        win,
+        ctx,
+        &[(active, central)],
+        active,
+        &FrameDamageInputs {
+            ui_overlay_open: false,
+            active_pane_changed: false,
+            border_drag_active: false,
+        },
+        &gui.toasts,
+    );
+    win.pointer_chrome = observed.pointer_chrome;
+    decided
+}
+
 /// Whether pointer motion this frame must force a full present.
 /// Motion only changes plain-egui-painter chrome pixels when over a
 /// chrome-interactive region, or while a pane-border drag is latched (the
@@ -495,7 +530,7 @@ fn stage_frame_damage(
     // The frame after the pointer left the chrome presents it again, so it
     // must come without further input.
     if pointer_chrome_after == chrome_damage::PointerChrome::Settling {
-        ctx.request_repaint();
+        request_settle_frame(ctx);
     }
     let force_full = inputs.ui_overlay_open
         || win.pointer_chrome.is_left_by(pointer_chrome)
@@ -7921,14 +7956,36 @@ mod popup_and_geometry_damage_tests {
         NotAsked,
     }
 
+    /// The source line of the request [`request_settle_frame`] makes,
+    /// learned by making it in a context of its own.
+    fn settle_request_line() -> u32 {
+        let probe = egui::Context::default();
+        probe
+            .run_ui(egui::RawInput::default(), |ui| {
+                super::request_settle_frame(ui.ctx());
+            })
+            .drop_without_applying_deltas();
+        probe
+            .run_ui(egui::RawInput::default(), |_| {})
+            .drop_without_applying_deltas();
+        probe
+            .repaint_causes()
+            .iter()
+            .find(|cause| cause.file.ends_with("app_impl.rs"))
+            .map(|cause| cause.line)
+            .expect("the request is reported with its call site")
+    }
+
     /// Whether the damage staging of the frame before the last pass asked
-    /// for another frame: egui reports the causes of a pass once the next one
-    /// has begun, and egui's own requests (for input) come from other files.
+    /// for the frame that presents the cleared chrome: egui reports the
+    /// causes of a pass once the next one has begun, and egui's own requests
+    /// (for input) come from other files.
     fn staging_asked_for_a_repaint(ctx: &egui::Context) -> Repaint {
+        let line = settle_request_line();
         if ctx
             .repaint_causes()
             .iter()
-            .any(|cause| cause.file.ends_with("app_impl.rs"))
+            .any(|cause| cause.file.ends_with("app_impl.rs") && cause.line == line)
         {
             Repaint::Asked
         } else {

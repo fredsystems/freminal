@@ -115,8 +115,7 @@ impl CloseMark {
 /// the pointer is not on the button.
 pub(super) const CLOSE_RESTING_GLYPH_STRENGTH: f32 = 0.85;
 
-/// The thickness of the underline that marks an unseen bell, in points,
-/// rounded to whole physical pixels where it is drawn.
+/// The thickness of the underline that marks an unseen bell, in points.
 pub(super) const BELL_UNDERLINE_THICKNESS: f32 = 2.0;
 
 /// Whether a tab's close button is drawn, or its room is only kept.
@@ -217,23 +216,17 @@ impl TabGeometry {
     /// the bottom edge inside the frame's stroke, `lift` above it, and kept in
     /// from each side by the stroke and [`Self::line_inset`], so that it
     /// stays clear of a pill's round corners. Its thickness is
-    /// [`BELL_UNDERLINE_THICKNESS`] rounded to whole physical pixels at
-    /// `pixels_per_point`, so it stays crisp at any scale factor.
+    /// [`BELL_UNDERLINE_THICKNESS`].
     pub(super) fn bell_underline(
         self,
         frame: egui::Rect,
         stroke_width: f32,
-        pixels_per_point: f32,
         lift: f32,
     ) -> egui::Rect {
-        let thickness = (BELL_UNDERLINE_THICKNESS * pixels_per_point)
-            .round()
-            .max(1.0)
-            / pixels_per_point;
         let bottom = frame.bottom() - stroke_width - lift;
         let side = stroke_width + self.line_inset();
         egui::Rect::from_min_max(
-            egui::pos2(frame.left() + side, bottom - thickness),
+            egui::pos2(frame.left() + side, bottom - BELL_UNDERLINE_THICKNESS),
             egui::pos2(frame.right() - side, bottom),
         )
     }
@@ -409,23 +402,19 @@ mod tests {
     }
 
     #[test]
-    fn the_bell_underline_is_inside_the_frame_clear_of_the_corners_and_whole_pixels() {
+    fn the_bell_underline_is_inside_the_frame_and_clear_of_the_corners() {
         let frame = egui::Rect::from_min_size(egui::pos2(100.3, 4.1), egui::vec2(120.0, 27.0));
-        for ppp in [1.0_f32, 1.25, 1.5, 2.0] {
-            for profile in [StyleProfile::Modern, StyleProfile::Retro] {
-                let geometry = TabGeometry::of(profile);
-                let line = geometry.bell_underline(frame, 1.0, ppp, 0.0);
-                assert!(frame.contains_rect(line), "{profile:?} {ppp}");
-                let pixels = line.height() * ppp;
-                assert!((pixels - pixels.round()).abs() < 1e-3, "{ppp}: {pixels}");
-                assert!(pixels >= 1.0);
-                assert!((line.bottom() - (frame.bottom() - 1.0)).abs() < 1e-4);
-                let inset = 1.0 + geometry.line_inset();
-                assert!((line.left() - frame.left() - inset).abs() < 1e-4);
-                assert!((frame.right() - line.right() - inset).abs() < 1e-4);
-                if profile == StyleProfile::Modern {
-                    assert!(line.left() - frame.left() >= f32::from(PILL_CORNER_RADIUS));
-                }
+        for profile in [StyleProfile::Modern, StyleProfile::Retro] {
+            let geometry = TabGeometry::of(profile);
+            let line = geometry.bell_underline(frame, 1.0, 0.0);
+            assert!(frame.contains_rect(line), "{profile:?}");
+            assert!((line.height() - BELL_UNDERLINE_THICKNESS).abs() < 1e-4);
+            assert!((line.bottom() - (frame.bottom() - 1.0)).abs() < 1e-4);
+            let inset = 1.0 + geometry.line_inset();
+            assert!((line.left() - frame.left() - inset).abs() < 1e-4);
+            assert!((frame.right() - line.right() - inset).abs() < 1e-4);
+            if profile == StyleProfile::Modern {
+                assert!(line.left() - frame.left() >= f32::from(PILL_CORNER_RADIUS));
             }
         }
     }
@@ -434,9 +423,10 @@ mod tests {
     fn a_lifted_bell_underline_clears_what_it_is_lifted_over() {
         let frame = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(100.0, 27.0));
         let geometry = TabGeometry::of(StyleProfile::Modern);
-        let low = geometry.bell_underline(frame, 1.0, 1.0, 0.0);
-        let high = geometry.bell_underline(frame, 1.0, 1.0, 2.0);
-        assert!((low.bottom() - high.bottom() - 2.0).abs() < 1e-4);
-        assert!(high.bottom() <= low.top() + 0.01 || high.bottom() <= low.bottom() - 2.0 + 0.01);
+        let lift = 2.0;
+        let low = geometry.bell_underline(frame, 1.0, 0.0);
+        let high = geometry.bell_underline(frame, 1.0, lift);
+        assert!((low.bottom() - high.bottom() - lift).abs() < 1e-4);
+        assert!(high.bottom() <= low.top());
     }
 }

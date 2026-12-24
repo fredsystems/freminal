@@ -5377,7 +5377,7 @@ The drag behaves like a browser's:
 - The picked-up tab floats with the pointer, held inside the strip, and the slot it left
   stays empty.
 - The floating tab is fully opaque. A background tab keeps its hovered look for the whole
-  drag, with no bell tint, and the active tab keeps its active look.
+  drag, with no bell underline, and the active tab keeps its active look.
 - When the floating tab's centre crosses the midpoint between two slots, the neighbour
   slides into the gap. The floating tab's position decides this, not the raw pointer, so a
   tab never moves while the pointer is still over it.
@@ -5530,6 +5530,39 @@ fails. The comparison costs about 32 instructions on a steady chrome frame, abou
 When the pointer leaves the window from chrome, the close button's hover must be drawn away. The
 window tracks this as `PointerChrome` (`Away`, `Over`, `Gone`, `Settling`): a `Settling` frame
 presents once more and requests a repaint, so the bar does not keep a stale hover.
+
+### Hover reach
+
+egui counts a widget as hovered while the pointer is within `style.interaction.interact_radius` of
+it (5 pt by default). A hit test on the bare chrome rects therefore disagrees with what egui
+draws: a slow move off the tab bar leaves the tab drawn hovered while the pointer already counts
+as over the terminal, and the next event is suppressed, so the hover stays until an unrelated
+repaint. The hover hit test grows every chrome rect (menu and tab bars, pane-divider sensors,
+toasts) by that radius. It is one function, `PublishedFrameState::pointer_over_chrome`, read by
+both the pointer-motion gate and the frame's damage decision, so the two cannot disagree. The
+radius is published with the head rects every frame, for the gate, which runs outside a frame.
+Setting the radius to 0 instead was rejected, because it changes hit testing for all chrome,
+touch included.
+
+The cost is a 5 pt band around the chrome, and around pane dividers and toasts, where pointer
+motion now counts as chrome and forces a full present. Beyond the band, motion over the terminal
+schedules nothing. A slow exit crosses the band, and the event that leaves it is the one that
+presents the cleared bar.
+
+### The bell on a tab
+
+A background tab with an unseen bell keeps the fill and the text colour of its state. Its mark is
+the bell icon, drawn in the text colour, and a thin underline in the warning colour along the
+bottom edge of the tab, inside its rect, so the bar does not reflow. Under pills the underline is
+inset by the corner radius; a tab in a group has it lifted above the group's colour line. The
+underline is painted beneath the tab's content, so the close button's round fill stays on top.
+
+An earlier design tinted the fill toward the warning colour and drew the text in it. That failed
+the 3:1 component floor in most bundled themes, and no tint weak enough to pass left a visible
+signal (the warning-coloured icon fails 3:1 on the untinted fill in several light themes). The
+text, the close button and the icon are therefore held to 3:1 on the real fill in every theme. The
+underline is deliberately not held to 3:1: it is a supplementary colour cue, and the icon in the
+text colour carries the meaning.
 
 ### Layout files
 

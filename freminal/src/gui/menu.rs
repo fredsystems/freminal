@@ -223,11 +223,18 @@ impl CloseDrawn {
         egui::Id::NULL.with("tab_close_drawn")
     }
 
-    /// Whether the button `id` was drawn in an earlier frame.
+    /// Whether the button `id` was drawn in an earlier frame: an entry counts
+    /// only if it was refreshed in the pass before this one, as
+    /// [`Self::note_drawn`] drops older ones.
     fn was_drawn(ui: &egui::Ui, id: egui::Id) -> bool {
+        let pass = ui.ctx().cumulative_pass_nr();
         ui.data(|data| {
-            data.get_temp::<Self>(Self::key())
-                .is_some_and(|table| table.0.contains_key(&id))
+            data.get_temp::<Self>(Self::key()).is_some_and(|table| {
+                table
+                    .0
+                    .get(&id)
+                    .is_some_and(|last| last.saturating_add(1) >= pass)
+            })
         })
     }
 
@@ -2490,7 +2497,7 @@ impl super::FreminalGui {
     ///   background tab (the caller passes [`TabLook::Hovered`]), the active
     ///   look for the active tab.
     /// - **bell-active (inactive)**: no change of fill. The bell is shown by
-    ///   its icon and by the underline [`Self::paint_bell_underline`] paints
+    ///   its icon and by the underline [`Self::bell_underline_shape`] draws
     ///   over the frame, so the fill keeps the contrast the text was chosen
     ///   against.
     pub(super) fn tab_frame(ui: &egui::Ui, geometry: TabGeometry, look: TabLook) -> egui::Frame {
@@ -2573,7 +2580,11 @@ impl super::FreminalGui {
                 });
             })
             .response;
-        Self::paint_bell_underline(ui, geometry, response.rect, (look, bell), 0.0);
+        if let Some(line) =
+            Self::bell_underline_shape(ui, geometry, response.rect, (look, bell), 0.0)
+        {
+            ui.painter().add(line);
+        }
         response
     }
 
@@ -2599,29 +2610,29 @@ impl super::FreminalGui {
         ui.visuals().widgets.inactive.bg_stroke.width.max(1.0)
     }
 
-    /// Paint the underline that marks an unseen bell on a background tab, over
-    /// the tab's frame `outer`. `lift` raises it clear of anything else along
-    /// the bottom edge (the group's colour line). The active tab, which has
-    /// no bell, and a tab without one get none. The bar's size does not
-    /// change: the line is inside the tab's rect.
-    fn paint_bell_underline(
+    /// The underline that marks an unseen bell on a background tab whose
+    /// frame is `outer`, or `None` for the active tab and a tab without a
+    /// bell. `lift` raises it clear of anything else along the bottom edge
+    /// (the group's colour line). The bar's size does not change: the line is
+    /// inside the tab's rect. The bar paints it in a slot reserved before the
+    /// tab's content, so that the content (the close button's round fill)
+    /// stays on top of it.
+    fn bell_underline_shape(
         ui: &egui::Ui,
         geometry: TabGeometry,
         outer: egui::Rect,
         (look, bell): (TabLook, TabBellDot),
         lift: f32,
-    ) {
+    ) -> Option<egui::Shape> {
         if bell != TabBellDot::Shown || look == TabLook::Active {
-            return;
+            return None;
         }
-        let line = geometry.bell_underline(
-            outer,
-            Self::tab_stroke_width(ui),
-            ui.pixels_per_point(),
-            lift,
-        );
-        ui.painter()
-            .rect_filled(line, 0.0, ui.visuals().warn_fg_color);
+        let line = geometry.bell_underline(outer, Self::tab_stroke_width(ui), lift);
+        Some(egui::Shape::rect_filled(
+            line,
+            0.0,
+            ui.visuals().warn_fg_color,
+        ))
     }
 
     /// The line in a group's colour along the bottom edge of a tab of that
@@ -2892,9 +2903,8 @@ impl super::FreminalGui {
         } = facts;
         let is_renaming = edit.renaming == Some(tab.id);
         let mut interaction = TabInteraction::idle();
-        // Resolve the tab label under the configured title policy, combining
-        // the user-assigned custom name with the shell-asserted OSC title.
-        // An empty result falls back to a "Shell" placeholder.
+        // The label under the title policy (custom name and OSC title);
+        // an empty result falls back to "Shell".
         let resolved = tab.display_name(style.policy, style.separator);
         let label = if resolved.is_empty() {
             "Shell"
@@ -2915,7 +2925,7 @@ impl super::FreminalGui {
         // starts where the painted frame will put it.
         let frame = Self::tab_frame(ui, style.geometry, TabLook::resting(activity));
         let content_width = (style.width - frame.total_margin().sum().x).max(0.0);
-        let mut prepared = frame.begin(ui);
+        let (mut prepared, underline_slot) = Self::begin_with_underline_slot(ui, frame);
 
         // Under pills the close button is drawn only on the active, floating and
         // hovered tab; hover is read from where the tab is about to be, so it
@@ -3029,10 +3039,21 @@ impl super::FreminalGui {
             TabLook::Idle if tab_hovered && edit.hover == TabHover::Allowed => TabLook::Hovered,
             resting => resting,
         };
-        let frame_response =
-            Self::paint_tab_frame(ui, style.geometry, prepared, look, frame_bell, group_ink);
+        let slotted = (prepared, underline_slot);
+        let outer =
+            Self::paint_tab_frame(ui, style.geometry, slotted, (look, frame_bell), group_ink);
+        (interaction, outer.rect)
+    }
 
-        (interaction, frame_response.rect)
+    /// Begin `frame` and reserve the paint slot of the bell underline: under
+    /// the content, over the fill.
+    fn begin_with_underline_slot(
+        ui: &mut egui::Ui,
+        frame: egui::Frame,
+    ) -> (egui::containers::frame::Prepared, egui::layers::ShapeIdx) {
+        let prepared = frame.begin(ui);
+        let slot = ui.painter().add(egui::Shape::Noop);
+        (prepared, slot)
     }
 
     /// The look tab `index` rests in: its activity's, except that the floating
@@ -3229,9 +3250,8 @@ impl super::FreminalGui {
     fn paint_tab_frame(
         ui: &mut egui::Ui,
         geometry: TabGeometry,
-        mut prepared: egui::containers::frame::Prepared,
-        look: TabLook,
-        bell: TabBellDot,
+        (mut prepared, underline_slot): (egui::containers::frame::Prepared, egui::layers::ShapeIdx),
+        (look, bell): (TabLook, TabBellDot),
         group_ink: Option<GroupInk>,
     ) -> egui::Response {
         let outer = prepared.frame.widget_rect(prepared.content_ui.min_rect());
@@ -3247,7 +3267,9 @@ impl super::FreminalGui {
                 Self::group_line_rect(outer, Self::tab_stroke_width(ui), geometry.line_inset());
             ui.painter().rect_filled(line, 0.0, ink.fill);
         }
-        Self::paint_bell_underline(ui, geometry, outer, (look, bell), lift);
+        if let Some(line) = Self::bell_underline_shape(ui, geometry, outer, (look, bell), lift) {
+            ui.painter().set(underline_slot, line);
+        }
         prepared.allocate_space(ui)
     }
 
@@ -6171,6 +6193,28 @@ mod tests {
     }
 
     #[test]
+    fn a_close_button_not_drawn_in_the_previous_pass_does_not_count_as_drawn() {
+        use super::CloseDrawn;
+
+        let ctx = egui::Context::default();
+        for _ in 0..5 {
+            ctx.run_ui(egui::RawInput::default(), |_| {})
+                .drop_without_applying_deltas();
+        }
+        let (fresh, stale) = (egui::Id::NULL.with("fresh"), egui::Id::NULL.with("stale"));
+        ctx.run_ui(egui::RawInput::default(), |ui| {
+            let pass = ui.ctx().cumulative_pass_nr();
+            let mut table = CloseDrawn::default();
+            table.0.insert(fresh, pass - 1);
+            table.0.insert(stale, pass - 3);
+            ui.data_mut(|data| data.insert_temp(CloseDrawn::key(), table));
+            assert!(CloseDrawn::was_drawn(ui, fresh), "refreshed last pass");
+            assert!(!CloseDrawn::was_drawn(ui, stale), "an old entry is stale");
+        })
+        .drop_without_applying_deltas();
+    }
+
+    #[test]
     fn closing_a_tab_that_showed_its_close_button_leaves_no_marker() {
         let (gui, mut win, ctx) = profile_bar(3, StyleProfile::Modern);
         bar_frame(&ctx, &gui, &mut win, 1400.0, Vec::new());
@@ -6313,7 +6357,6 @@ mod tests {
         tab: egui::Rect,
         ys: &[f32],
     ) -> Vec<MotionStep> {
-        use crate::gui::chrome_damage::PointerChrome;
         use freminal_windowing::{App, PointerMotionPositions};
 
         let id = window_id();
@@ -6322,7 +6365,6 @@ mod tests {
         let x = close_button_centre(tab).x;
         let mut previous: Option<egui::Pos2> = None;
         let mut previous_needed = true;
-        let mut remembered = PointerChrome::Away;
         let mut steps = Vec::new();
         for &y in ys {
             let at = egui::pos2(x, y);
@@ -6347,7 +6389,11 @@ mod tests {
             // scheduled frame then draws it.
             let size = egui::vec2(1400.0, SCREEN_HEIGHT);
             let panel_side = BarSide::TopPanel;
-            let (tab_hovered, chrome, presents_chrome) = if scheduled {
+            let central = egui::Rect::from_min_max(
+                egui::pos2(0.0, panel.bottom()),
+                egui::pos2(1400.0, SCREEN_HEIGHT),
+            );
+            let (tab_hovered, presents_chrome) = if scheduled {
                 let frame = bar_frame_at(
                     panel_side,
                     ctx,
@@ -6356,22 +6402,26 @@ mod tests {
                     size,
                     vec![egui::Event::PointerMoved(at)],
                 );
-                let now = PointerChrome::of(Some(at), |pos| win.published.pointer_over_chrome(pos));
-                let presents = remembered.is_left_by(now);
-                remembered = remembered.after(now);
+                // The frame's real damage decision, which also moves the
+                // window's memory of where the pointer was.
+                let damage =
+                    crate::gui::app_impl::stage_pointer_frame_for_test(gui, &mut win, ctx, central);
                 (
                     frame.tab_looks[1].0 != egui::Color32::TRANSPARENT,
-                    now,
-                    presents,
+                    matches!(
+                        damage,
+                        freminal_windowing::FrameDamage::Full
+                            | freminal_windowing::FrameDamage::Partial(_)
+                    ),
                 )
             } else {
                 // Egui sees the motion with the next frame: not drawn here.
-                (false, remembered, false)
+                (false, false)
             };
             steps.push(MotionStep {
                 scheduled,
                 tab_hovered,
-                chrome,
+                chrome: win.pointer_chrome,
                 presents_chrome,
             });
         }
@@ -6452,9 +6502,6 @@ mod tests {
             let over = |d: f32| {
                 PointerChrome::of(Some(at(d)), |pos| win.published.pointer_over_chrome(pos))
             };
-            for (a, b) in [(7.0, 25.0), (25.0, 40.0), (40.0, 60.0)] {
-                eprintln!("DBG {what} {a}->{b}: {}", needed(&gui, a, b));
-            }
             assert_eq!(over(reach), PointerChrome::Over, "{what} at the reach");
             assert_eq!(over(reach + 2.0), PointerChrome::Away, "{what} beyond it");
             assert!(needed(&gui, 1.0, reach), "{what} within the reach");
@@ -7923,6 +7970,89 @@ mod tests {
         }
     }
 
+    /// Every shape of `shape` in paint order, nested lists flattened.
+    fn flatten_shapes<'a>(shape: &'a egui::epaint::Shape, out: &mut Vec<&'a egui::epaint::Shape>) {
+        if let egui::epaint::Shape::Vec(inner) = shape {
+            for shape in inner {
+                flatten_shapes(shape, out);
+            }
+        } else {
+            out.push(shape);
+        }
+    }
+
+    #[test]
+    fn the_hovered_close_circle_is_painted_over_the_bell_underline() {
+        // Only pills have the round fill.
+        let profile = StyleProfile::Modern;
+        for group in [GroupedTab::No, GroupedTab::Yes] {
+            let (gui, mut win, ctx) = profile_bar(3, profile);
+            if group == GroupedTab::Yes {
+                win.tabs.create_group_from_tab(1).expect("group");
+            }
+            win.tabs
+                .iter_mut()
+                .nth(1)
+                .expect("tab 1")
+                .active_pane_mut()
+                .expect("a pane")
+                .bell_active = true;
+            let status_look =
+                crate::gui::program_status_watch::refresh_program_status(&mut win.tabs);
+            let draw = |ctx: &egui::Context, win: &mut PerWindowState, events: Vec<egui::Event>| {
+                let raw = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1400.0, SCREEN_HEIGHT),
+                    )),
+                    events,
+                    ..Default::default()
+                };
+                ctx.run_ui(raw, |ui| {
+                    gui.show_tab_bar(win, ui, &status_look);
+                })
+            };
+            let settled = draw(&ctx, &mut win, Vec::new());
+            settled.drop_without_applying_deltas();
+            let tab = bar_frame(&ctx, &gui, &mut win, 1400.0, Vec::new()).tab_frames[1];
+            let on_close = close_button_centre(tab);
+            draw(&ctx, &mut win, vec![egui::Event::PointerMoved(on_close)])
+                .drop_without_applying_deltas();
+            draw(&ctx, &mut win, Vec::new()).drop_without_applying_deltas();
+            let output = draw(&ctx, &mut win, Vec::new());
+
+            let mut shapes = Vec::new();
+            for clipped in &output.shapes {
+                flatten_shapes(&clipped.shape, &mut shapes);
+            }
+            let warn = ctx.global_style().visuals.warn_fg_color;
+            let underline = shapes.iter().position(
+                |shape| matches!(shape, egui::epaint::Shape::Rect(rect) if rect.fill == warn),
+            );
+            let circle = shapes
+                .iter()
+                .position(|shape| matches!(shape, egui::epaint::Shape::Circle(_)));
+            let (underline, circle) = (
+                underline.expect("an underline"),
+                circle.expect("the hovered close circle"),
+            );
+            assert!(underline < circle, "{profile:?}: the circle is on top");
+            if group == GroupedTab::Yes {
+                let (egui::epaint::Shape::Rect(line), egui::epaint::Shape::Circle(round)) =
+                    (shapes[underline], shapes[circle])
+                else {
+                    panic!("an underline and a circle");
+                };
+                assert!(
+                    line.visual_bounding_rect()
+                        .intersects(round.visual_bounding_rect()),
+                    "the lifted underline does cross the circle, so the order matters"
+                );
+            }
+            output.drop_without_applying_deltas();
+        }
+    }
+
     #[test]
     fn a_bell_changes_neither_a_tabs_fill_nor_the_bars_layout() {
         for profile in [StyleProfile::Modern, StyleProfile::Retro] {
@@ -8978,9 +9108,10 @@ mod tests {
         // The click presses outside the editor, so it closes and commits; the
         // typed name is in the model, and a reopened editor shows it.
         assert_eq!(group_name(&win, id).as_deref(), Some("work!"));
-        if let Some(open) = &win.group_editor {
-            assert_eq!(open.name, "work!");
-        }
+        assert!(
+            win.group_editor.is_none(),
+            "the click outside the editor closed it"
+        );
     }
 
     #[test]

@@ -1295,11 +1295,14 @@ pub fn point_in_chrome_rects(
 /// leave is presented in full, exactly as the arrival is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum PointerChrome {
-    /// The pointer is over the terminal, or no chrome rects are known yet.
+    /// The pointer is over the terminal, outside the chrome and the reach
+    /// from which egui still hovers it.
     #[default]
     Away,
     /// The pointer is over chrome (the menu bar, tab bar, pane borders or a
-    /// toast).
+    /// toast), or within egui's hover reach of it. Before any frame has
+    /// published the chrome rects, the pointer is conservatively over chrome
+    /// wherever it is.
     Over,
     /// The pointer is not in the window.
     Gone,

@@ -3655,6 +3655,9 @@ the answers slot in without rework.
       bell-dot damage tests cover the repaint.
     - Gate (callgrind against `0a2edba3`): `tab_bar` −26.73% to −32.94%;
       `stage_chrome_steady_frame` +2.14%; the rest 0.00%.
+    - **Maintainer check (2026-12-24):** the hands-on build at `3b6cd82c` confirmed the bell
+      look ("bell test is good"). The focused review's N1 (the lifted underline crossing a
+      hovered close circle on a grouped tab) is still fixed.
 
 #### 180 — Decomposition
 
@@ -4421,6 +4424,37 @@ Each is run as `cd /home/fred/GitHub/freminal-180 && nix develop . --command …
       maintainer; nothing changes on the branch.
   - **Gate after the fixes (callgrind against `0a2edba3`):** `tab_bar` IDs −27.06% to
     −32.84%; `stage_chrome_steady_frame` +2.14%; the rest 0.00%.
+  - **Focused review of `3a5d906e..3b6cd82c` (180.13d, the review fixes, 180.13e, 180.C4):** no
+    blockers. Every finding is fixed in the focused-review commit.
+    - **N1:** the bell underline is painted beneath the tab's content, so a hovered close circle
+      on a grouped belled tab sits on top of it (paint-order test, grouped and ungrouped).
+    - **N2:** `should_schedule_cursor_moved` is re-exported only under `test-utils`, like
+      `DamageHistory`; it is not production API.
+    - **N3:** a leftover debug print is removed from a test.
+    - **N4:** `DESIGN_DECISIONS.md` records the hover reach (including the 5 pt band at pane
+      dividers and toasts) and the bell look, and drops the stale "no bell tint".
+    - **N5:** `CloseDrawn::was_drawn` applies the freshness test its doc states.
+    - **N6:** the `PointerChrome` docs say that no published rects count as `Over`.
+    - **N7:** the slow-exit test takes the presented damage from the real `stage_frame_damage`.
+    - **N8:** the `Settling` repaint goes through `request_settle_frame`, and the test matches
+      that call.
+    - **N9, N10:** two assertions that could not fail now can. A right-click on the open
+      editor's chip is a click outside the editor, so it closes and commits the typed name
+      (R5's requirement that the text is not lost).
+    - **N11:** the pointer-gate bench fixture publishes egui's hover reach.
+    - **N12:** a refused collapse is logged at `debug!`.
+    - **N13:** the underline's own pixel rounding is dropped (egui snaps rect edges).
+  - **Gate after the focused-review fixes (callgrind against `0a2edba3`):**
+    - `tab_bar` IDs −26.29% to −32.15%.
+    - `stage_chrome_steady_frame` 1492 → 1528 Ir (+2.41%):
+      - `TabBarSample::still_shows` +31, 180.4's accepted cost;
+      - `stage_chrome_frame` +1;
+      - `memcmp` −4;
+      - the rest is spread below the annotation threshold.
+    - `pointer_gate_move_within_content` 2160 and `pointer_gate_move_into_fold_placeholder`
+      2208, both 0.00% with the reach published. Neither position is near chrome, so the
+      grown test costs only one `expand` per rect.
+    - `build_visuals` −0.02%; `chrome/*` 0.00%.
 - **180.16 — Close-out.** A `DESIGN_DECISIONS.md` entry, the final bench gate against the 180.0
   baseline, and the final reviewer pass over the branch.
 
