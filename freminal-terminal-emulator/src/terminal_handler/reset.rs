@@ -218,7 +218,9 @@ fn clear_saved_cursors(saved_decsc: &mut ScreenScoped<Option<SavedDecscState>>) 
 /// Reset the colour overrides.
 ///
 /// Both kinds clear the palette overrides. RIS also clears the foreground,
-/// background, cursor and selection overrides, and the saved colour stack: a
+/// background, cursor and selection overrides, the transparent background
+/// colours (back to the configured ones; DECSTR keeps them), and the saved
+/// colour stack: a
 /// stack that survived would restore the colours from before the reset (xterm
 /// keeps its stack across RIS; kitty clears it). DECSTR keeps the stack, as
 /// xterm's soft reset does. The theme inside `color_state` is configuration:
@@ -228,6 +230,7 @@ fn reset_colors(color_state: &mut ColorState, color_stack: &mut ColorStack, kind
     match kind {
         ResetKind::Hard => {
             color_state.reset_dynamic_all();
+            color_state.reset_transparent_all();
             color_stack.clear();
         }
         ResetKind::Soft => {}

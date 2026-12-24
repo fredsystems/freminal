@@ -233,6 +233,9 @@ enum InputOutcome {
 /// - `Resize`, `ScrollView`, `ThemeChange`, `CursorConfigChange`,
 ///   `AutoDetectUrls`, `ClearScrollback`, `ResetTerminal`:
 ///   all mutate snapshot-visible state.
+/// - `BackgroundTransparencyChange`: the configured transparent colours feed
+///   the resolved list the snapshot carries, so the pane must be woken to draw
+///   the new list.
 /// - `RequestSearchBuffer` / `ExtractSelection`: read-only, BUT the GUI POLLS
 ///   `search_buffer_rx` / `clipboard_rx` on a LATER frame (never a blocking
 ///   recv), so each needs a guaranteed wake or the result can stall while the
@@ -251,7 +254,8 @@ const fn input_event_needs_repaint(event: &InputEvent) -> bool {
         | InputEvent::ColorSchemeUpdate(_)
         | InputEvent::Consent { .. }
         | InputEvent::ReflowApplied(_) => false,
-        InputEvent::Resize(..)
+        InputEvent::BackgroundTransparencyChange(_)
+        | InputEvent::Resize(..)
         | InputEvent::ScrollView { .. }
         | InputEvent::ThemeChange(_)
         | InputEvent::RequestSearchBuffer
@@ -310,6 +314,7 @@ const fn input_event_view_effect(event: &InputEvent) -> InputViewEffect {
         | InputEvent::FileTransferBypassChange(_)
         | InputEvent::AutoDetectUrls(_)
         | InputEvent::ColorSchemeUpdate(_)
+        | InputEvent::BackgroundTransparencyChange(_)
         | InputEvent::ExtractSelection { .. }
         | InputEvent::ResolveSelectionUnit { .. }
         | InputEvent::Consent { .. }
@@ -1153,6 +1158,7 @@ const fn input_event_scrollback_touch(event: &InputEvent) -> ScrollbackTouch {
         | InputEvent::PointerInput(_)
         | InputEvent::FocusChange(_)
         | InputEvent::HostCapabilitiesChange(_)
+        | InputEvent::BackgroundTransparencyChange(_)
         | InputEvent::FileTransferBypassChange(_)
         | InputEvent::Reply(_)
         | InputEvent::ReflowApplied(_)
@@ -2045,6 +2051,11 @@ pub struct PtyTabInitialState {
     /// (`InputEvent::FileTransferBypassChange` is the live-apply equivalent).
     /// Kept apart from [`Self::host_capabilities`], which is `Copy` and logged.
     pub file_transfer_password: Option<freminal_common::config::FileTransferPassword>,
+    /// The background transparency settings: the window opacity from
+    /// `[ui] background_opacity` and the configured transparent colours
+    /// (`InputEvent::BackgroundTransparencyChange` is the live-apply
+    /// equivalent).
+    pub background_transparency: freminal_common::colors::BackgroundTransparency,
     /// The effective colour scheme (`InputEvent::ColorSchemeUpdate` is the
     /// live-apply equivalent).
     pub color_scheme: ColorScheme,
@@ -2076,6 +2087,11 @@ fn apply_initial_state(handler: &mut TerminalHandler, initial_state: PtyTabIniti
     handler.set_host_capabilities(initial_state.host_capabilities);
 
     handler.set_file_transfer_password(initial_state.file_transfer_password);
+
+    // Seed the background transparency so a transparent background colour
+    // that follows the window reports its opacity, and a reset slot its
+    // configured colour, from the first query.
+    handler.set_background_transparency(initial_state.background_transparency);
 }
 
 /// Per-pane configuration forwarded to the PTY child process.
@@ -2693,6 +2709,12 @@ fn spawn_pty_consumer_thread(
                         }
                         InputEvent::HostCapabilitiesChange(caps) => {
                             emulator.internal.handler.set_host_capabilities(caps);
+                        }
+                        InputEvent::BackgroundTransparencyChange(transparency) => {
+                            emulator
+                                .internal
+                                .handler
+                                .set_background_transparency(*transparency);
                         }
                         InputEvent::FileTransferBypassChange(password) => {
                             emulator
@@ -3471,6 +3493,18 @@ mod tests {
             ..HostCapabilities::default()
         };
 
+        let seeded_slot =
+            freminal_common::colors::TransparentColorIndex::new(4).expect("slot 4 exists");
+        let seeded_color = freminal_common::colors::TransparentBackgroundColor {
+            rgb: (1, 2, 3),
+            opacity: freminal_common::colors::TransparentOpacity::Window,
+        };
+        let seeded_transparency = freminal_common::colors::BackgroundTransparency {
+            window_opacity: 0.8,
+            configured: freminal_common::colors::TransparentBackgroundColors::empty()
+                .with(seeded_slot, Some(seeded_color)),
+        };
+
         apply_initial_state(
             &mut handler,
             PtyTabInitialState {
@@ -3479,8 +3513,19 @@ mod tests {
                 cursor_style: CursorVisualStyle::VerticalLineCursorBlink,
                 host_capabilities: seeded_host_capabilities,
                 file_transfer_password: FileTransferPassword::new("seed-pw".to_owned()),
+                background_transparency: seeded_transparency,
                 color_scheme: ColorScheme::Light,
             },
+        );
+
+        assert!(
+            (handler.window_background_opacity() - 0.8).abs() < f32::EPSILON,
+            "the spawn seed carries the window background opacity"
+        );
+        assert_eq!(
+            handler.transparent_background_colors().get(seeded_slot),
+            Some(seeded_color),
+            "the spawn seed carries the configured transparent colours"
         );
 
         assert_eq!(
@@ -3580,6 +3625,11 @@ mod tests {
         assert!(input_event_needs_repaint(&InputEvent::ThemeChange(
             &DRACULA
         )));
+        // The configured transparent colours feed the resolved list the
+        // snapshot carries.
+        assert!(input_event_needs_repaint(
+            &InputEvent::BackgroundTransparencyChange(Box::default())
+        ));
         assert!(input_event_needs_repaint(&InputEvent::RequestSearchBuffer));
         assert!(input_event_needs_repaint(
             &InputEvent::ResolveSelectionUnit {
@@ -3636,6 +3686,7 @@ mod tests {
             InputEvent::Reply(GuiReply::WindowState(WindowStateReport::Normal)),
             InputEvent::AutoDetectUrls(true),
             InputEvent::ColorSchemeUpdate(ColorScheme::Light),
+            InputEvent::BackgroundTransparencyChange(Box::default()),
             InputEvent::ExtractSelection {
                 start_row: RowNumber::ZERO,
                 start_col: 0,
@@ -3676,6 +3727,7 @@ mod tests {
                 | InputEvent::Reply(_)
                 | InputEvent::AutoDetectUrls(_)
                 | InputEvent::ColorSchemeUpdate(_)
+                | InputEvent::BackgroundTransparencyChange(_)
                 | InputEvent::ExtractSelection { .. }
                 | InputEvent::ResolveSelectionUnit { .. }
                 | InputEvent::Consent { .. }
@@ -4957,6 +5009,78 @@ mod tests {
         assert!(
             h.pty_dead_rx.try_recv().is_err(),
             "the pane is not closed by a dropped key"
+        );
+    }
+
+    /// The next bytes the pane writes to the child, skipping resize traffic.
+    fn next_child_write(h: &ExitHarness) -> Vec<u8> {
+        loop {
+            match h.write_rx.recv_timeout(EXIT_WAIT) {
+                Ok(PtyWrite::Write(bytes)) => return bytes,
+                Ok(PtyWrite::Resize(_) | PtyWrite::ApplyPendingResize) => {}
+                other => panic!("expected a write to the child: {other:?}"),
+            }
+        }
+    }
+
+    /// The consumer thread applies a delivered `BackgroundTransparencyChange`
+    /// before the output behind it: the window opacity and the configured
+    /// colour both reach the next `OSC 21` query's reply.
+    #[test]
+    fn a_delivered_background_transparency_answers_the_next_osc_21_query() {
+        use freminal_common::colors::{
+            BackgroundTransparency, TransparentBackgroundColor, TransparentBackgroundColors,
+            TransparentColorIndex, TransparentOpacity,
+        };
+
+        let h = exit_harness(PaneExitPolicy::Close);
+        let slot = TransparentColorIndex::new(1).expect("slot 1 exists");
+        let configured = TransparentBackgroundColors::empty().with(
+            slot,
+            Some(TransparentBackgroundColor {
+                rgb: (0x10, 0x20, 0x30),
+                opacity: TransparentOpacity::Window,
+            }),
+        );
+        h.input_tx
+            .send(InputEvent::BackgroundTransparencyChange(Box::new(
+                BackgroundTransparency {
+                    window_opacity: 0.5,
+                    configured,
+                },
+            )))
+            .unwrap();
+        // The delivered list reaches a published snapshot, which is what the
+        // GUI draws from.
+        let published =
+            wait_for_snapshot(&h, |snap| snap.transparent_background_colors == configured);
+        assert_eq!(published.transparent_background_colors, configured);
+        // The key is written to the child only once every event queued before
+        // it has been applied, so it orders the delivery before the query.
+        h.input_tx.send(InputEvent::Key(b"sync".to_vec())).unwrap();
+        assert_eq!(next_child_write(&h), b"sync".to_vec());
+
+        h.pty_read_tx
+            .send(pty_read("\x1b]21;transparent_background_color1=?\x1b\\"))
+            .unwrap();
+        assert_eq!(
+            next_child_write(&h),
+            b"\x1b]21;transparent_background_color1=rgb:10/20/30@0.5000\x1b\\".to_vec()
+        );
+
+        // A second delivery replaces both.
+        h.input_tx
+            .send(InputEvent::BackgroundTransparencyChange(Box::default()))
+            .unwrap();
+        wait_for_snapshot(&h, |snap| snap.transparent_background_colors.is_empty());
+        h.input_tx.send(InputEvent::Key(b"sync".to_vec())).unwrap();
+        assert_eq!(next_child_write(&h), b"sync".to_vec());
+        h.pty_read_tx
+            .send(pty_read("\x1b]21;transparent_background_color1=?\x1b\\"))
+            .unwrap();
+        assert_eq!(
+            next_child_write(&h),
+            b"\x1b]21;transparent_background_color1=\x1b\\".to_vec()
         );
     }
 
@@ -7810,6 +7934,7 @@ mod tests {
             InputEvent::Key(vec![b'a']),
             InputEvent::FocusChange(true),
             InputEvent::HostCapabilitiesChange(HostCapabilities::default()),
+            InputEvent::BackgroundTransparencyChange(Box::default()),
             InputEvent::Reply(GuiReply::WindowState(WindowStateReport::Normal)),
             InputEvent::ReflowApplied(ReflowGeneration::ZERO.next()),
             InputEvent::ThemeChange(&DRACULA),
@@ -8299,6 +8424,7 @@ mod tests {
                 cursor_style: freminal_common::cursor::CursorVisualStyle::default(),
                 host_capabilities: HostCapabilities::default(),
                 file_transfer_password: None,
+                background_transparency: freminal_common::colors::BackgroundTransparency::default(),
                 color_scheme: ColorScheme::Dark,
             },
             &Arc::new(OnceLock::new()),
@@ -8378,6 +8504,7 @@ mod tests {
                 cursor_style: freminal_common::cursor::CursorVisualStyle::default(),
                 host_capabilities: HostCapabilities::default(),
                 file_transfer_password: None,
+                background_transparency: freminal_common::colors::BackgroundTransparency::default(),
                 color_scheme: ColorScheme::Dark,
             },
             &Arc::new(OnceLock::new()),
@@ -8968,6 +9095,7 @@ mod tests {
                 host_capabilities: HostCapabilities::default(),
                 file_transfer_password: None,
                 color_scheme: ColorScheme::Dark,
+                background_transparency: freminal_common::colors::BackgroundTransparency::default(),
             },
             &Arc::new(OnceLock::new()),
             SpawnSize {

@@ -24,7 +24,7 @@ use freminal_terminal_emulator::snapshot::TerminalSnapshot;
 
 use crate::gui::colors::{cursor_f, rgb_to_f32};
 use crate::gui::renderer::extra_cursor_look::ExtraCursorCover;
-use crate::gui::renderer::vertex::cell_effective_bg_undimmed;
+use crate::gui::renderer::vertex::{ListedBackgrounds, cell_effective_bg_undimmed};
 use crate::gui::renderer::{
     CursorBlinkPhase, CursorBlockExtent, CursorDrawParams, CursorImageColors, CursorVertRange,
     ExtraCursorTextColor, ExtraCursorTextRun, cell_effective_fg, cursor_appearance_is_drawn,
@@ -837,6 +837,26 @@ pub(super) fn evaluate_frame_dirty_state(
         .previous_resolved_colors
         .as_ref()
         .is_none_or(|prev| !Arc::ptr_eq(prev, &snap.resolved_colors));
+    // The transparent background colour list (OSC 21
+    // `transparent_background_color1..7` over the configured list) decides the
+    // alpha baked into every cell instance, so a change stales every cell of
+    // THIS pane. The list is a small `Copy` value, so it is compared by value
+    // against the baseline the last full rebuild recorded. The list that
+    // counts is the effective one: in an opaque window the colours are drawn
+    // like every other background, so a change to the list alone is not a
+    // change to the pane. The opacity crossing 1 is a rebuild of its own
+    // (`bg_opacity_changed`).
+    //
+    // Damage classification (`freminal-damage-model`): BOUNDABLE-NOW at pane
+    // level, same shape as `resolved_colors_changed`: the pane's own rect is
+    // the complete extent, so the pane full-rebuild path reports
+    // `PaneFrameDamage::Region(pane rect)`, never `Full`, and siblings and
+    // chrome are untouched.
+    let transparent_colors_changed = cache.previous_transparent_background_colors
+        != Some(ListedBackgrounds::effective_colors(
+            &snap.transparent_background_colors,
+            bg_opacity,
+        ));
     // DECSCNM (`CSI ? 5 h/l`) is composed into every baked vertex colour
     // (`effective_fg` / `effective_bg`), so toggling it stales every vertex of
     // THIS pane even though no row content, theme or palette changed. Without
@@ -853,10 +873,12 @@ pub(super) fn evaluate_frame_dirty_state(
     let screen_inversion_changed = cache.previous_screen_inversion != Some(snap.screen_inversion);
     // The pane's stored `RenderState.bg_opacity` is the alpha of the base
     // fill (`PaneBackground::opacity`), and the full-rebuild block is what
-    // refreshes it, so a change must take that path. No cell background
-    // depends on the opacity: default-background cells emit no instance and
-    // every other background is opaque. Compared by bits: the value is copied
-    // from config, never computed, so equal means bit-identical.
+    // refreshes it, so a change must take that path. Cell backgrounds depend
+    // on the opacity too when a program listed transparent background
+    // colours: the window opacity and the gate (translucent window, non-empty
+    // list) are baked into each listed instance's alpha, so this same trigger
+    // rebuilds those instances. Compared by bits: the value is copied from
+    // config, never computed, so equal means bit-identical.
     //
     // Damage classification (`freminal-damage-model`): BOUNDABLE-NOW at pane
     // level, same shape as `screen_inversion_changed`: the pane full-rebuild
@@ -936,6 +958,7 @@ pub(super) fn evaluate_frame_dirty_state(
     let rows_changed = diff_row_epochs(cache.last_rendered_row_epochs.as_ref(), &snap.row_epochs);
     let content_changed = theme_changed
         || resolved_colors_changed
+        || transparent_colors_changed
         || screen_inversion_changed
         || bg_opacity_changed
         || bg_image_changed
@@ -1446,6 +1469,7 @@ pub(super) fn evaluate_frame_dirty_state(
         && !never_built
         && !theme_changed
         && !resolved_colors_changed
+        && !transparent_colors_changed
         && !screen_inversion_changed
         && !bg_opacity_changed
         && !bg_image_changed
@@ -1767,6 +1791,10 @@ mod evaluate_frame_dirty_state_tests {
         let mut cache = PaneRenderCache::new();
         cache.previous_theme = Some(snap.theme);
         cache.previous_resolved_colors = Some(Arc::clone(&snap.resolved_colors));
+        cache.previous_transparent_background_colors = Some(ListedBackgrounds::effective_colors(
+            &snap.transparent_background_colors,
+            1.0,
+        ));
         cache.previous_screen_inversion = Some(snap.screen_inversion);
         cache.previous_bg_opacity = Some(1.0);
         cache.previous_bg_image = Some(settled_bg_image_style());
@@ -1900,6 +1928,31 @@ mod evaluate_frame_dirty_state_tests {
         )
     }
 
+    /// [`call`] in a window whose background opacity is `bg_opacity`.
+    fn call_at_opacity(
+        snap: &TerminalSnapshot,
+        view_state: &mut ViewState,
+        cache: &PaneRenderCache,
+        render_state: &Arc<Mutex<RenderState>>,
+        bg_opacity: f32,
+    ) -> DirtyTrackingOutcome {
+        call_with_text_at(
+            snap,
+            view_state,
+            cache,
+            render_state,
+            (true, solid()),
+            (
+                TrailProbe {
+                    focus: CursorFocus::Focused,
+                    trail_enabled: false,
+                },
+                TextOverrideChange::Unchanged,
+            ),
+            bg_opacity,
+        )
+    }
+
     /// [`call_with_trail`] with the extras' recoloured text reported as
     /// `extra_text`.
     fn call_with_text(
@@ -1909,6 +1962,20 @@ mod evaluate_frame_dirty_state_tests {
         render_state: &Arc<Mutex<RenderState>>,
         cursor: (bool, CursorAppearance),
         probe: (TrailProbe, TextOverrideChange),
+    ) -> DirtyTrackingOutcome {
+        call_with_text_at(snap, view_state, cache, render_state, cursor, probe, 1.0)
+    }
+
+    /// [`call_with_text`] in a window whose background opacity is
+    /// `bg_opacity`.
+    fn call_with_text_at(
+        snap: &TerminalSnapshot,
+        view_state: &mut ViewState,
+        cache: &PaneRenderCache,
+        render_state: &Arc<Mutex<RenderState>>,
+        cursor: (bool, CursorAppearance),
+        probe: (TrailProbe, TextOverrideChange),
+        bg_opacity: f32,
     ) -> DirtyTrackingOutcome {
         let (cursor_blink_on, cursor_appearance) = cursor;
         let (probe, extra_text) = probe;
@@ -1928,7 +1995,7 @@ mod evaluate_frame_dirty_state_tests {
                 layout: &layout,
                 fold_epoch: 0,
                 command_blocks_config: &command_blocks_config,
-                bg_opacity: 1.0,
+                bg_opacity,
                 bg_image: settled_bg_image_style(),
             },
             view_state,
@@ -4182,6 +4249,239 @@ mod evaluate_frame_dirty_state_tests {
         cache.invalidate_theme_cache();
         assert!(cache.previous_resolved_colors.is_none());
         assert!(cache.previous_theme.is_none());
+    }
+
+    // ── transparent background colour list trigger ─────────
+
+    /// The window background opacity the translucent-window tests draw at.
+    const TRANSLUCENT: f32 = 0.5;
+
+    /// `snap` with slot 1 set to `rgb` at the window-following opacity.
+    fn with_transparent_colour(snap: &TerminalSnapshot, rgb: (u8, u8, u8)) -> TerminalSnapshot {
+        use freminal_common::colors::{
+            TransparentBackgroundColor, TransparentColorIndex, TransparentOpacity,
+        };
+
+        let mut changed = snap.clone();
+        if let Some(slot) = TransparentColorIndex::new(1) {
+            changed.transparent_background_colors = snap.transparent_background_colors.with(
+                slot,
+                Some(TransparentBackgroundColor {
+                    rgb,
+                    opacity: TransparentOpacity::Window,
+                }),
+            );
+        }
+        changed
+    }
+
+    /// [`settled_cache`] for a frame the last full rebuild drew at
+    /// [`TRANSLUCENT`] opacity, which is when the list takes part.
+    fn settled_translucent_cache(snap: &TerminalSnapshot) -> PaneRenderCache {
+        let mut cache = settled_cache(snap, true, solid());
+        cache.previous_bg_opacity = Some(TRANSLUCENT);
+        cache.previous_transparent_background_colors = Some(ListedBackgrounds::effective_colors(
+            &snap.transparent_background_colors,
+            TRANSLUCENT,
+        ));
+        cache
+    }
+
+    #[test]
+    fn unchanged_transparent_colours_report_no_change() {
+        let snap = with_transparent_colour(&base_snapshot(), (1, 2, 3));
+        let cache = settled_translucent_cache(&snap);
+        let mut view_state = ViewState::new();
+        let render_state = render_state_with_deco_verts(true);
+
+        let outcome = call_at_opacity(&snap, &mut view_state, &cache, &render_state, TRANSLUCENT);
+
+        assert!(
+            !outcome.observations.content_changed,
+            "an equal transparent colour list must not register as a content change"
+        );
+    }
+
+    #[test]
+    fn changed_transparent_colours_force_full_rebuild() {
+        let snap = base_snapshot();
+        let cache = settled_translucent_cache(&snap);
+        let changed = with_transparent_colour(&snap, (1, 2, 3));
+        assert_ne!(
+            changed.transparent_background_colors,
+            snap.transparent_background_colors
+        );
+        let mut view_state = ViewState::new();
+        let render_state = render_state_with_deco_verts(true);
+
+        let outcome = call_at_opacity(
+            &changed,
+            &mut view_state,
+            &cache,
+            &render_state,
+            TRANSLUCENT,
+        );
+
+        assert!(outcome.observations.content_changed);
+        assert_eq!(outcome.rebuild, VertexRebuild::ReevaluateFullRebuild);
+    }
+
+    /// In an opaque window the list is not drawn, so changing it rebuilds
+    /// nothing.
+    #[test]
+    fn a_transparent_colours_change_in_an_opaque_window_does_not_rebuild_the_pane() {
+        let snap = base_snapshot();
+        let cache = settled_cache(&snap, true, solid());
+        let changed = with_transparent_colour(&snap, (1, 2, 3));
+        let mut view_state = ViewState::new();
+        let render_state = render_state_with_deco_verts(true);
+
+        let outcome = call_at_opacity(&changed, &mut view_state, &cache, &render_state, 1.0);
+
+        assert!(!outcome.observations.content_changed);
+    }
+
+    /// The opacity crossing below 1 rebuilds a pane that has a list, through
+    /// the opacity trigger, even though the list itself did not change.
+    #[test]
+    fn the_opacity_leaving_one_rebuilds_a_pane_that_has_a_list() {
+        let snap = with_transparent_colour(&base_snapshot(), (1, 2, 3));
+        let cache = settled_cache(&snap, true, solid());
+        let mut view_state = ViewState::new();
+        let render_state = render_state_with_deco_verts(true);
+
+        let outcome = call_at_opacity(&snap, &mut view_state, &cache, &render_state, TRANSLUCENT);
+
+        assert!(outcome.observations.content_changed);
+        assert_eq!(outcome.rebuild, VertexRebuild::ReevaluateFullRebuild);
+    }
+
+    #[test]
+    fn transparent_colours_change_beats_cursor_change() {
+        let snap = base_snapshot();
+        let cache = settled_translucent_cache(&snap);
+        let changed = with_transparent_colour(&snap, (1, 2, 3));
+        let mut view_state = ViewState::new();
+        let render_state = render_state_with_deco_verts(true);
+
+        let outcome = call_with_text_at(
+            &changed,
+            &mut view_state,
+            &cache,
+            &render_state,
+            (false, solid()),
+            (
+                TrailProbe {
+                    focus: CursorFocus::Focused,
+                    trail_enabled: false,
+                },
+                TextOverrideChange::Unchanged,
+            ),
+            TRANSLUCENT,
+        );
+
+        assert_eq!(outcome.rebuild, VertexRebuild::ReevaluateFullRebuild);
+        assert!(outcome.observations.content_changed);
+    }
+
+    #[test]
+    fn transparent_colours_change_vetoes_bounded_rebuild() {
+        let snap = base_snapshot();
+        let cache = settled_translucent_cache(&snap);
+        let mut view_state = ViewState::new();
+        let render_state = render_state_built_with_empty_deco_verts();
+
+        let mut rows_only = snap.clone();
+        bump_one_row_epoch(&mut rows_only);
+        let control = call_at_opacity(
+            &rows_only,
+            &mut view_state,
+            &cache,
+            &render_state,
+            TRANSLUCENT,
+        );
+        assert_eq!(control.rebuild, VertexRebuild::Bounded);
+
+        let mut changed = with_transparent_colour(&snap, (1, 2, 3));
+        bump_one_row_epoch(&mut changed);
+        let outcome = call_at_opacity(
+            &changed,
+            &mut view_state,
+            &cache,
+            &render_state,
+            TRANSLUCENT,
+        );
+
+        assert_eq!(outcome.rebuild, VertexRebuild::ReevaluateFullRebuild);
+        assert!(outcome.observations.content_changed);
+    }
+
+    #[test]
+    fn missing_transparent_colours_baseline_reports_changed() {
+        let snap = base_snapshot();
+        let mut cache = settled_cache(&snap, true, solid());
+        cache.previous_transparent_background_colors = None;
+        let mut view_state = ViewState::new();
+        let render_state = render_state_with_deco_verts(true);
+
+        let outcome = call(&snap, &mut view_state, &cache, &render_state, true, solid());
+
+        assert!(outcome.observations.content_changed);
+        assert_eq!(outcome.rebuild, VertexRebuild::ReevaluateFullRebuild);
+    }
+
+    #[test]
+    fn invalidate_theme_cache_clears_transparent_colours_baseline() {
+        let snap = base_snapshot();
+        let mut cache = settled_cache(&snap, true, solid());
+        assert!(cache.previous_transparent_background_colors.is_some());
+        cache.invalidate_theme_cache();
+        assert!(cache.previous_transparent_background_colors.is_none());
+    }
+
+    /// A list change in ONE pane of two rebuilds only that pane; the rect it
+    /// damages is the pane's own, by the full-rebuild damage path shared with
+    /// every other whole-pane trigger.
+    #[test]
+    fn transparent_colours_change_in_one_of_two_panes_damages_only_that_pane() {
+        use super::super::widget::{FullRebuildDamage, PriorVertexState, decide_full_rebuild};
+
+        let settled = base_snapshot();
+        let cache_a = settled_translucent_cache(&settled);
+        let cache_b = settled_translucent_cache(&settled);
+        let render_state_a = render_state_with_deco_verts(true);
+        let render_state_b = render_state_with_deco_verts(true);
+        let mut view_a = ViewState::new();
+        let mut view_b = ViewState::new();
+
+        let snap_a = with_transparent_colour(&settled, (1, 2, 3));
+        let outcome_a =
+            call_at_opacity(&snap_a, &mut view_a, &cache_a, &render_state_a, TRANSLUCENT);
+        let outcome_b = call_at_opacity(
+            &settled,
+            &mut view_b,
+            &cache_b,
+            &render_state_b,
+            TRANSLUCENT,
+        );
+
+        assert_eq!(
+            decide_full_rebuild(
+                outcome_a.rebuild,
+                outcome_a.observations,
+                PriorVertexState::of(&render_state_a),
+            ),
+            Some(FullRebuildDamage::Full)
+        );
+        assert!(!outcome_b.observations.content_changed);
+        assert_eq!(
+            decide_full_rebuild(
+                outcome_b.rebuild,
+                outcome_b.observations,
+                PriorVertexState::of(&render_state_b),
+            ),
+            None
+        );
     }
 
     // ── screen-inversion (DECSCNM) trigger ──────────────────

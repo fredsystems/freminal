@@ -109,8 +109,13 @@ for it. Every other background is drawn opaque, under DECSCNM and under an OSC 1
 Decorations and the cursor stay opaque. Nothing composites twice: the earlier design applied a
 `u_bg_opacity` uniform to every cell background, which tinted explicit backgrounds over the
 translucent base fill and made their alpha too high. The skip decision and the base-fill colour
-both read `pane_base_color`, so they cannot disagree. kitty's `transparent_background_colors`
-list (OSC 21) is not implemented.
+both read `pane_base_color`, so they cannot disagree.
+
+kitty's `transparent_background_colors` list (OSC 21 and `[ui] transparent_background_colors`) is
+drawn as a second contiguous instance range after the opaque ones. Each listed instance carries its
+own alpha. Without a background image or an image placed below the background the range is drawn
+with blending off, replacing the pixels so the cell shows exactly its opacity; with one, it blends
+over the image. Listed cells are translucent only below full window opacity.
 
 ---
 
@@ -3988,11 +3993,10 @@ palette slots, so OSC 4 affects them too.
 
 Default-background cells are skipped by the renderer, so an override had nothing to draw. One
 quad covers the whole terminal rectangle, sub-cell remainder included, drawn first and only when
-the resolved background differs from the theme's, so with no override no GL call is made. Known
-limit: at `background_opacity` below 1 the fill is blended over the theme panel fill, so a
-`(1 − opacity)` share of the theme background shows through. A replace blend would fix it, but
-blend state is outside the GL facade's surface; it is decided with transparent background
-colours (Task 225).
+the resolved background differs from the theme's, so with no override no GL call is made. The
+fill is drawn with blending off, so below full opacity it replaces the theme panel fill and shows
+its colour at exactly its opacity rather than letting a `(1 − opacity)` share of the theme
+background through.
 
 ### Colour-spec parser
 

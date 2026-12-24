@@ -38,6 +38,7 @@ use freminal::gui::renderer::{
     BackgroundFrame, CursorBlinkPhase, CursorDrawParams, ExtraCursorDraw, ExtraCursorTextColor,
     ExtraCursorTextOverrides, ExtraCursorTextRun, FgRenderOptions, PaneDamageRect, PaneFrameDamage,
     build_background_instances, build_foreground_instances,
+    vertex::{ListedBackgrounds, build_background_instances_listed},
 };
 use freminal::gui::shaping::{ShapingCache, VisibleContent, VisibleRowKeys};
 use freminal::gui::terminal::cursor_appearance::CursorAppearance;
@@ -59,7 +60,8 @@ use freminal_common::buffer_states::row_number::RowNumber;
 use freminal_common::buffer_states::tchar::TChar;
 use freminal_common::colors::{
     CellRelativeColor, ColorPalette, ColorSetting, DynamicColorOverrides, ResolvedColors,
-    TerminalColor,
+    TerminalColor, TransparentBackgroundColor, TransparentBackgroundColors, TransparentColorIndex,
+    TransparentOpacity, UnitOpacity,
 };
 use freminal_common::config::Config;
 use freminal_common::cursor::CursorVisualStyle;
@@ -2008,6 +2010,64 @@ fn bench_fg_instances(c: &mut Criterion) {
     group.finish();
 }
 
+/// Build the background instances for `frame`: with the listed transparent
+/// colours when `listed` is given, and through the default entry point
+/// otherwise.
+fn build_bg_with_listed(
+    frame: &BackgroundFrame<'_>,
+    listed: Option<ListedBackgrounds<'_>>,
+    instances: &mut Vec<f32>,
+    deco: &mut Vec<f32>,
+) {
+    match listed {
+        None => {
+            let _cursor_range = build_background_instances(frame, instances, deco);
+        }
+        Some(listed) => {
+            let build = build_background_instances_listed(frame, listed, instances, deco);
+            std::hint::black_box(build.listed_floats);
+        }
+    }
+}
+
+/// Two distinct non-default background colours that occur in `lines`, listed as
+/// transparent at an opacity the window does not have, so the bench's listed
+/// frame has cells in both instance ranges.
+fn listed_corpus_backgrounds(
+    lines: &[std::sync::Arc<freminal::gui::shaping::ShapedLine>],
+    colors: &ResolvedColors,
+) -> TransparentBackgroundColors {
+    let mut found: Vec<(u8, u8, u8)> = Vec::new();
+    for run in lines.iter().flat_map(|line| line.runs.iter()) {
+        let background = run.colors.background_color();
+        if background == TerminalColor::DefaultBackground {
+            continue;
+        }
+        let rgb = colors.rgb(background);
+        if !found.contains(&rgb) {
+            found.push(rgb);
+        }
+        if found.len() == 2 {
+            break;
+        }
+    }
+    assert_eq!(found.len(), 2, "the corpus has two distinct backgrounds");
+    found.iter().zip(1_u8..).fold(
+        TransparentBackgroundColors::empty(),
+        |list, (&rgb, slot)| {
+            let index = TransparentColorIndex::new(slot).expect("slots 1 and 2 exist");
+            let opacity = UnitOpacity::new(0.25).expect("0.25 is an opacity");
+            list.with(
+                index,
+                Some(TransparentBackgroundColor {
+                    rgb,
+                    opacity: TransparentOpacity::Fixed(opacity),
+                }),
+            )
+        },
+    )
+}
+
 // ---------------------------------------------------------------
 // bench_bg_instances_indexed / bench_fg_instances_indexed — same builders as
 // above, fed by a real emulator snapshot of indexed-colour (`38;5;N` /
@@ -2043,39 +2103,45 @@ fn bench_bg_instances_indexed(c: &mut Criterion) {
             extras: Vec::new(),
         };
 
-        group.bench_function(
-            BenchmarkId::new("build_bg_instances", format!("{width}x{height}")),
-            |b| {
+        // `build_bg_instances_transparent_colours` measures the same corpus in
+        // a translucent window with two of the corpus's own background colours
+        // listed as transparent, so the listed path (the colour match per run
+        // and the second instance range) is what is timed. `build_bg_instances`
+        // is the default path, with no listed colours.
+        let listed_colours = listed_corpus_backgrounds(&lines, &colors);
+        let translucent = Some(ListedBackgrounds::gate(&listed_colours, 0.5));
+        for (id, listed) in [
+            ("build_bg_instances", None),
+            ("build_bg_instances_transparent_colours", translucent),
+        ] {
+            group.bench_function(BenchmarkId::new(id, format!("{width}x{height}")), |b| {
                 let mut instances = Vec::new();
                 let mut deco = Vec::new();
                 b.iter(|| {
-                    let _cursor_range = build_background_instances(
-                        &BackgroundFrame {
-                            shaped_lines: &lines,
-                            cell_width,
-                            cell_height,
-                            ascent,
-                            underline_offset,
-                            strikeout_offset,
-                            stroke_size,
-                            cursor: &cursor,
-                            selection: None,
-                            selection_shape: SelectionShape::Linear,
-                            selected_blocks: &[],
-                            match_highlights: &[],
-                            command_block_hover_rows: None,
-                            term_width_cols: 0,
-                            colors: &colors,
-                            screen_inversion: ScreenInversion::Normal,
-                        },
-                        &mut instances,
-                        &mut deco,
-                    );
+                    let frame = BackgroundFrame {
+                        shaped_lines: &lines,
+                        cell_width,
+                        cell_height,
+                        ascent,
+                        underline_offset,
+                        strikeout_offset,
+                        stroke_size,
+                        cursor: &cursor,
+                        selection: None,
+                        selection_shape: SelectionShape::Linear,
+                        selected_blocks: &[],
+                        match_highlights: &[],
+                        command_block_hover_rows: None,
+                        term_width_cols: 0,
+                        colors: &colors,
+                        screen_inversion: ScreenInversion::Normal,
+                    };
+                    build_bg_with_listed(&frame, listed, &mut instances, &mut deco);
                     std::hint::black_box(instances.len());
                     std::hint::black_box(deco.len());
                 });
-            },
-        );
+            });
+        }
 
         // The whole grid selected with a cell-relative (dynamic) selection
         // background, over the coloured cells: every selected cell resolves

@@ -13,8 +13,10 @@ use super::color_stack::ColorStackEntry;
 use freminal_common::{
     buffer_states::modes::decscnm::ScreenInversion,
     colors::{
-        ColorPalette, ColorSetting, DynamicColorOverrides, DynamicColorSlot, DynamicContent,
-        ResolvedColors, default_palette_rgb,
+        BackgroundTransparency, ColorPalette, ColorSetting, DynamicColorOverrides,
+        DynamicColorSlot, DynamicContent, ResolvedColors, TransparentBackgroundColors,
+        TransparentColorIndex, TransparentColorOverrides, TransparentColorSetting,
+        default_palette_rgb,
     },
     themes::ThemePalette,
 };
@@ -58,6 +60,15 @@ pub(super) struct ColorState {
     /// refreshes before each OSC output, and it never affects
     /// [`ResolvedColors`].
     screen_inversion: ScreenInversion,
+    /// What a program set the transparent background colours to (OSC 21).
+    /// They never affect [`ResolvedColors`].
+    transparent: TransparentColorOverrides,
+    /// The colours the transparent slots take when a program has not changed
+    /// them. Empty until a configuration supplies some.
+    configured_transparent: TransparentBackgroundColors,
+    /// The window background opacity last delivered to this pane, in
+    /// `0.0..=1.0`. Host state: a terminal reset leaves it alone.
+    window_background_opacity: f32,
 }
 
 impl ColorState {
@@ -69,7 +80,69 @@ impl ColorState {
             dynamic: DynamicColorOverrides::default(),
             resolved: None,
             screen_inversion: ScreenInversion::Normal,
+            transparent: TransparentColorOverrides::default(),
+            configured_transparent: TransparentBackgroundColors::empty(),
+            window_background_opacity: 1.0,
         }
+    }
+
+    /// The setting of transparent background colour slot `index`.
+    ///
+    /// Only the tests read a bare setting; the handler reads the resolved
+    /// colours, so the accessor is compiled for tests alone.
+    #[cfg(test)]
+    pub(super) fn transparent_setting(
+        &self,
+        index: TransparentColorIndex,
+    ) -> TransparentColorSetting {
+        self.transparent.get(index)
+    }
+
+    /// Store `setting` for transparent background colour slot `index`.
+    /// Never invalidates the resolved colours.
+    pub(super) fn set_transparent_setting(
+        &mut self,
+        index: TransparentColorIndex,
+        setting: TransparentColorSetting,
+    ) {
+        self.transparent.set(index, setting);
+    }
+
+    /// Return transparent background colour slot `index` to its configured
+    /// colour.
+    pub(super) fn reset_transparent(&mut self, index: TransparentColorIndex) {
+        self.transparent.reset(index);
+    }
+
+    /// Return every transparent background colour slot to its configured
+    /// colour (RIS).
+    pub(super) fn reset_transparent_all(&mut self) {
+        self.transparent.reset_all();
+    }
+
+    /// The transparent background colours in effect: the program's settings
+    /// folded over the configured colours.
+    pub(super) fn transparent_background_colors(&self) -> TransparentBackgroundColors {
+        self.transparent.resolve(&self.configured_transparent)
+    }
+
+    /// Record the host's background transparency settings: the window
+    /// opacity, clamped to `0.0..=1.0` (a NaN is ignored and the previous
+    /// value stays), and the configured transparent colours, which replace the
+    /// previous ones. Never invalidates the resolved colours.
+    pub(super) const fn set_background_transparency(
+        &mut self,
+        transparency: BackgroundTransparency,
+    ) {
+        if !transparency.window_opacity.is_nan() {
+            self.window_background_opacity = transparency.window_opacity.clamp(0.0, 1.0);
+        }
+        self.configured_transparent = transparency.configured;
+    }
+
+    /// The window background opacity last delivered; `1.0` before any is.
+    pub(super) const fn window_background_opacity(&self) -> f32 {
+        self.window_background_opacity
     }
 
     /// The screen-wide reverse-video state last recorded for a colour query.
@@ -232,6 +305,7 @@ impl ColorState {
         ColorStackEntry {
             palette: self.palette.clone(),
             dynamic: self.dynamic,
+            transparent: self.transparent,
         }
     }
 
@@ -253,6 +327,7 @@ impl ColorState {
             self.palette.clone_from(&entry.palette);
         }
         self.dynamic = entry.dynamic;
+        self.transparent = entry.transparent;
         if palette_shows_change || self.content_contribution() != content_before {
             self.resolved = None;
         }
@@ -682,6 +757,90 @@ mod tests {
         assert!(changed_by(&mut s, |s| s.restore_overrides(&defaults)));
         s.set_dynamic(DynamicColorSlot::Foreground, (1, 2, 3));
         assert!(changed_by(&mut s, |s| s.restore_overrides(&defaults)));
+    }
+
+    fn slot(n: u8) -> TransparentColorIndex {
+        TransparentColorIndex::new(n).expect("slot in 1..=7")
+    }
+
+    #[test]
+    fn transparent_settings_are_stored_resolved_and_reset_without_touching_the_cache() {
+        use freminal_common::colors::{TransparentBackgroundColor, TransparentOpacity};
+
+        let mut s = state();
+        let color = TransparentBackgroundColor {
+            rgb: (1, 2, 3),
+            opacity: TransparentOpacity::Window,
+        };
+        assert_eq!(
+            s.transparent_setting(slot(2)),
+            TransparentColorSetting::Default
+        );
+        assert!(s.transparent_background_colors().is_empty());
+
+        assert!(!changed_by(&mut s, |s| {
+            s.set_transparent_setting(slot(2), TransparentColorSetting::Fixed(color));
+        }));
+        assert_eq!(s.transparent_background_colors().get(slot(2)), Some(color));
+
+        s.set_transparent_setting(slot(2), TransparentColorSetting::Unset);
+        assert!(s.transparent_background_colors().is_empty());
+
+        s.set_transparent_setting(slot(5), TransparentColorSetting::Fixed(color));
+        s.reset_transparent_all();
+        assert_eq!(
+            s.transparent_setting(slot(5)),
+            TransparentColorSetting::Default
+        );
+    }
+
+    #[test]
+    fn restore_overrides_brings_back_the_saved_transparent_settings() {
+        let mut s = state();
+        let saved = s.snapshot_overrides();
+        s.set_transparent_setting(slot(1), TransparentColorSetting::Unset);
+        s.restore_overrides(&saved);
+        assert_eq!(
+            s.transparent_setting(slot(1)),
+            TransparentColorSetting::Default
+        );
+    }
+
+    #[test]
+    fn window_background_opacity_defaults_to_opaque_clamps_and_ignores_nan() {
+        let mut s = state();
+        assert!((s.window_background_opacity() - 1.0).abs() < f32::EPSILON);
+        let with = |window_opacity: f32| BackgroundTransparency {
+            window_opacity,
+            configured: TransparentBackgroundColors::empty(),
+        };
+        s.set_background_transparency(with(0.3));
+        s.set_background_transparency(with(f32::NAN));
+        assert!((s.window_background_opacity() - 0.3).abs() < f32::EPSILON);
+        s.set_background_transparency(with(-1.0));
+        assert!(s.window_background_opacity().abs() < f32::EPSILON);
+        s.set_background_transparency(with(2.0));
+        assert!((s.window_background_opacity() - 1.0).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn delivered_configured_colours_replace_the_previous_list_and_survive_a_nan_opacity() {
+        use freminal_common::colors::{TransparentBackgroundColor, TransparentOpacity};
+
+        let mut s = state();
+        let color = TransparentBackgroundColor {
+            rgb: (9, 8, 7),
+            opacity: TransparentOpacity::Window,
+        };
+        s.set_background_transparency(BackgroundTransparency {
+            window_opacity: f32::NAN,
+            configured: TransparentBackgroundColors::empty().with(slot(3), Some(color)),
+        });
+        assert_eq!(s.transparent_background_colors().get(slot(3)), Some(color));
+        assert!((s.window_background_opacity() - 1.0).abs() < f32::EPSILON);
+
+        s.set_background_transparency(BackgroundTransparency::default());
+        assert!(s.transparent_background_colors().is_empty());
     }
 
     #[test]

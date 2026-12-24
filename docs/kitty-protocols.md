@@ -22,7 +22,7 @@ Each section links to the generated reference for the sequence, which lists the 
 | Text sizing (OSC 66)               | Works             |
 | File transfer (OSC 5113)           | Works with limits |
 | Clipboard (OSC 5522)               | Works with limits |
-| Colour control (OSC 21)            | Works with limits |
+| Colour control (OSC 21)            | Works             |
 | Multiple cursors                   | Works             |
 | Unscroll                           | Works             |
 | DECCARA                            | Works with limits |
@@ -362,7 +362,15 @@ Freminal answers a query with `rgb:rr/gg/bb`. A key without a single colour is a
 
 A full-screen program can save the user's colours and put them back when it exits, with kitty's [OSC 30001](/docs/vt/osc-30001/) and [OSC 30101](/docs/vt/osc-30101/) or xterm's [XTPUSHCOLORS](/docs/vt/csi-xtpushcolors/), [XTPOPCOLORS](/docs/vt/csi-xtpopcolors/) and [XTREPORTCOLORS](/docs/vt/csi-xtreportcolors/). The stack holds ten entries and is shared by a pane's main and alternate screens. It saves the changes a program made, so a colour you never changed follows your theme when it is restored. A push onto a full stack is ignored. XTREPORTCOLORS answers `CSI ? used ; last # Q`, as xterm does: `used` is the slot of the top entry (0 when empty) and `last` is the deepest the stack has been pushed. A push or pop that names a slot leaves `used` alone, where xterm's own code would move it. A full reset (RIS) clears the stack and every colour change. A soft reset (DECSTR) puts the palette back but keeps the other colour changes and the stack. A push or pop applies each number it is given, in order, and ignores a number above 10; a number that is not plain digits makes the whole sequence ignored.
 
-Limits: freminal does not draw `transparent_background_color1` to `transparent_background_color7`, so it answers them as unknown and does not save them. Kitty's own window-chrome keys such as `url_color` are answered as unknown too, and setting a palette entry to an empty value is ignored. A request is limited to 16 KiB and 512 fields.
+Programs can also name up to seven background colours that are drawn at their own opacity, with the keys `transparent_background_color1` to `transparent_background_color7`:
+
+```sh
+printf '\e]21;transparent_background_color1=#303030@0.6\e\\'
+```
+
+A cell whose background is exactly a listed colour is drawn at that opacity. A negative, missing or non-numeric opacity follows `background_opacity`, and spaces around it are ignored. The number may have leading zeros (`transparent_background_color07`). These colours show only while `background_opacity` is below `1`; at full opacity every background is opaque. While a background image, or an image placed below the text, is shown in the pane, listed cells are blended over whatever is beneath them instead of showing exactly their opacity. Reverse-video cells stay opaque, and a colour listed twice multiplies its opacities. You can list colours yourself with `transparent_background_colors = ["red@0.5", "#00ff00@0.3"]` under `[ui]` (also in the Settings window); a colour listed again there replaces the earlier entry's opacity in its slot, and an entry whose opacity is not a number is skipped with a warning. A query answers `rgb:rr/gg/bb@x.xxxx`, or nothing while the slot is empty. Unlike kitty, `key=` with an empty value clears the slot, which also hides a configured colour, and a bare key restores the configured one. If a listed colour is the default background, the whole pane background uses that opacity alone, where kitty also multiplies it by the window opacity. The colour stack saves and restores these slots.
+
+Limits: Kitty's own window-chrome keys such as `url_color` are answered as unknown, and setting a palette entry to an empty value is ignored. A request is limited to 16 KiB and 512 fields.
 
 ## Not supported
 

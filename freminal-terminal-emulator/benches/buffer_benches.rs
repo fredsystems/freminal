@@ -500,6 +500,8 @@ fn bench_parse_kitty_apc_chunks(c: &mut Criterion) {
 const OSC_HYPERLINK_LINES: usize = 2000;
 /// Number of shell prompt/command cycles in the `prompts` corpus.
 const OSC_PROMPT_CYCLES: usize = 500;
+/// Number of OSC 21 set/query/reset cycles in the `transparent_colours` corpus.
+const OSC_TRANSPARENT_CYCLES: usize = 500;
 
 /// `ls --hyperlink`-style output: each line wraps a file name in an OSC 8
 /// open/close pair, terminated with ST.
@@ -535,10 +537,37 @@ fn osc_prompts_payload() -> Vec<u8> {
     payload
 }
 
+/// Colour-control output: each cycle emits an OSC 21 that sets two
+/// transparent-background keys, one that queries one key and resets another,
+/// and one that sets a key with a negative opacity, cycling the key index
+/// over 1..=7, with ST and BEL terminators, between two short text lines.
+fn osc_transparent_colours_payload() -> Vec<u8> {
+    let mut payload = Vec::with_capacity(OSC_TRANSPARENT_CYCLES * 280);
+    for i in 0..OSC_TRANSPARENT_CYCLES {
+        let a = i % 7 + 1;
+        let b = (i + 1) % 7 + 1;
+        let c = (i + 2) % 7 + 1;
+        let set = format!(
+            "\x1b]21;transparent_background_color{a}=red@0.5;transparent_background_color{b}=#00ff00\x1b\\"
+        );
+        let query = format!(
+            "\x1b]21;transparent_background_color{a}=?;transparent_background_color{c}\x07"
+        );
+        let negative = format!("\x1b]21;transparent_background_color{c}=rgb:12/34/56@-1\x1b\\");
+        payload.extend_from_slice(set.as_bytes());
+        payload.extend_from_slice(b"first line of plain output\r\n");
+        payload.extend_from_slice(query.as_bytes());
+        payload.extend_from_slice(b"second line of plain output\r\n");
+        payload.extend_from_slice(negative.as_bytes());
+    }
+    payload
+}
+
 fn bench_parse_osc_heavy(c: &mut Criterion) {
     let corpora = [
         ("hyperlinks", osc_hyperlinks_payload()),
         ("prompts", osc_prompts_payload()),
+        ("transparent_colours", osc_transparent_colours_payload()),
     ];
 
     let mut group = c.benchmark_group("bench_parse_osc_heavy");

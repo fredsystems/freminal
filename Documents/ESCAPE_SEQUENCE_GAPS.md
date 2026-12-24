@@ -42,7 +42,6 @@ Every sequence freminal does not fully support, most important first, then in th
 | `OSC 15 ; spec ST`                            | Set or Query the Tektronix Foreground Color                 | osc       | stub    | low         | —       |
 | `OSC 16 ; spec ST`                            | Set or Query the Tektronix Background Color                 | osc       | stub    | low         | —       |
 | `OSC 18 ; spec ST`                            | Set or Query the Tektronix Cursor Color                     | osc       | stub    | low         | —       |
-| `OSC 21 ; key = value ; … ST`                 | Kitty Color Control                                         | osc       | partial | low         | v0.13.4 |
 | `OSC 72 ; … ST`                               | Kitty Drag and Drop                                         | osc       | missing | low         | v0.13.4 |
 | `OSC 777 ; notify ; title ; body ST`          | rxvt-unicode Extension Command (Desktop Notification)       | osc       | partial | low         | —       |
 | `APC Pt ST`                                   | Other APC Sub-command                                       | apc       | stub    | low         | —       |

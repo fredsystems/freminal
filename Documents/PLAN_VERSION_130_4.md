@@ -143,11 +143,11 @@ Why each lane is ordered as it is:
 | 216 | Website: Hide a Stale Nightly             | v0.13.4   | S     | Complete    | 19; Lane F, after 208–210          |
 | 217 | Nightly Fuzz Keeps Crash Details          | v0.13.4   | S     | Complete    | 165, 195; Lane F, first            |
 | 218 | Shell Tests Isolated From the Host's /etc | v0.13.4   | S     | Complete    | 145; Lane F, after 217             |
-| 219 | Bash Reads the System Startup Files       | v0.13.4   | M     | In progress | 218; Lane E, after 181             |
+| 219 | Bash Reads the System Startup Files       | v0.13.4   | M     | Complete    | 218; Lane E, after 181             |
 | 220 | Line-Size Controls With L/R Margins       | v0.13.4   | M     | Stub        | 194; Lane A after 193              |
 | 221 | Triple-Click Selects the Logical Line     | v0.13.4   | M     | Complete    | 203; Lane D, after 203             |
 | 241 | Clipboard Fuzz Oracle False Positive      | v0.13.4   | S     | Complete    | 195; Lane F                        |
-| 225 | Transparent Background Colours            | v0.13.4   | M     | Stub        | 144; Lane C, after 144             |
+| 225 | Transparent Background Colours            | v0.13.4   | M     | In progress | 144; Lane C, after 144             |
 | 234 | Finish Recordings on Fatal Exits          | v0.13.4   | S     | Stub        | 210                                |
 | 228 | Lib-Only Cross-Platform Check             | v0.13.4   | S     | Stub        | 201 (201.C25, 201.C26)             |
 | 242 | Typos Gate Clean on main                  | v0.13.4   | S     | Complete    | None; Lane F                       |
@@ -1949,7 +1949,7 @@ subtask.
     pinned decode table passes unedited.
   - **Status:** fixed (`fix: 144.C9-C15`).
 
-## Task 225 — Transparent Background Colours at Their Own Opacity (stub, v0.13.4)
+## Task 225 — Transparent Background Colours at Their Own Opacity (v0.13.4; activated 2026-12-22)
 
 **Goal.** Draw kitty's `transparent_background_color1..7` (OSC 21): a cell whose background
 is one of the listed colours is drawn at that colour's own opacity. A negative opacity means
@@ -1986,6 +1986,339 @@ straight after 144.
 - **Docs.** The `KITTY_PROTOCOL_REFERENCE.md` opacity bullets, `DESIGN_DECISIONS.md`
   ("Why instanced rendering", "OSC 11 draws a pane base fill"), and the OSC 21 `docs/vt`
   entry.
+
+### Task 225 — activation findings (2026-12-22, against `7963b351`)
+
+Branch `task-225/transparent-background-colours`, cut from Task 144's finished branch (not yet
+merged). Sources: kitty's color-stack page (the OSC 21 key table and "Color value encoding") and
+kitty.conf (`transparent_background_colors`, `background_opacity`). kitty master (`73261078`) was
+read for observable behaviour only (clean room).
+
+**What exists.**
+
+- **Parser.** `parse_key` (`ansi_components/osc_color_control.rs`) knows the seven dynamic slots
+  and palette keys; `transparent_background_colorN` falls to `ColorControlItem::Unknown`. `Set`
+  values go through `parse_color_spec_ignoring_alpha`, which drops anything after the first `@`.
+  The rgbi number grammar is the private `is_float_grammar` (`colors/spec.rs`).
+- **State.** `ColorState` (palette, dynamic overrides, resolved `Arc`) and `ColorStack` entries
+  `{ palette, dynamic }` are plain handler fields; RIS clears both, DECSTR keeps the overrides
+  and the stack (`reset_colors`).
+- **The PTY thread does not know `background_opacity`.** It lives in the GUI config and reaches
+  the widget as `bg_opacity` (stored per pane in `RenderState`).
+- **Draw.** Under a pane's paint callback lie the window clear (transparent below opacity 1) and
+  egui's `CentralPanel` fill (theme background at the window opacity). Inside it,
+  `draw_pane_layers` draws: base fill, background image, below-background images, cell
+  backgrounds (instanced), below-text images, decorations, glyphs, above-text images. Every pass
+  outputs premultiplied colour under egui_glow's blend state (`ONE, ONE_MINUS_SRC_ALPHA`);
+  freminal never changes blend state.
+- **The GL facade needs no new call.** `enable`/`disable` take a raw `u32`, so a replace draw is
+  `disable(BLEND)` … `enable(BLEND)`, and egui_glow re-runs `prepare_painting` after every
+  callback anyway.
+- **Matching.** `is_pane_base_color` compares the `TerminalColor` enum, not RGB; a faint cell's
+  background is drawn at half alpha (`internal_color_to_gl_core`).
+- **Snapshot.** `resolved_colors` is compared by `Arc::ptr_eq` and a change repaints the pane as
+  `PaneFrameDamage::Region(pane rect)`; `cursor_colors` is compared by value.
+
+**kitty's behaviour, read from its code.**
+
+- OSC 21 accepts indices 1–7 only; anything else is `unknown`.
+- Set: `colour@alpha`; an alpha that is not a number (or absent) is −1; an unparsable colour
+  does nothing; the stored opacity is clamped to [−1, 1]. Bare key: drop the override (the
+  configured value returns). Empty value: nothing (the colour does not parse).
+- Query: empty when unset, else `rgb:rr/gg/bb@x.xxxx` (4 decimals), a negative opacity replaced
+  by `background_opacity` and clamped to [0, 1].
+- The colour stack saves and restores the overrides; RIS clears them.
+- Matching is on the cell's resolved background RGB after SGR 7 and screen reversal. The default
+  background is entry 0 at the window opacity, and every matching entry's opacity multiplies in.
+  A cell with SGR 7, a selected cell and a block-cursor cell are opaque.
+- Without layers kitty draws every cell background with blending off (replace). With layers (a
+  background image, below-text images, a window logo) it draws default-background cells, then the
+  layer content, then the other cell backgrounds blended over it, so a listed cell blends over a
+  background image.
+- kitty asks for a translucent surface only when `background_opacity` < 1 (or dynamic opacity is
+  on); kitty.conf says the option "must" be used with `background_opacity` < 1.
+
+### Rulings (Task 225)
+
+Authority: the kitty spec governs; kitty's code breaks ties for kitty features.
+
+- **R225.1 (orchestrator, Q225.1 (b)).** Listed colours are translucent only while the window
+  opacity is below 1, kitty's documented precondition. At 1 they are drawn opaque, exactly as
+  today. A query still reports the stored value.
+- **R225.2 (orchestrator, Q225.2 (a)).** A new `InputEvent` carries the window background opacity
+  to every pane, at spawn, on Apply and hot reload, and on Settings preview, through the existing
+  input channel (never a shared read), within the `InputEvent` size guard. A query of a colour
+  whose opacity follows the window reports that opacity (kitty).
+- **R225.3 (maintainer, 2026-12-22, Q225.3 (a)).** Add `[ui] transparent_background_colors`: a
+  TOML string array in kitty's `color@opacity` syntax, at most 7 entries, a repeated colour
+  replacing the earlier one in its slot (kitty overwrites in place; 225.6 first moved it to the
+  end, corrected at review). A non-empty opacity that is not a number makes the entry invalid in
+  the config, as kitty's config parser rejects it (OSC 21 still follows the window). It gets the full `freminal-config-options` checklist
+  (`ConfigPartial` / `apply_partial`, Settings field, a `VisualPreview` field so Cancel reverts it,
+  the home-manager module, `config_example.toml`, a round-trip test, a changelog entry). It
+  reaches the PTY in the same event as the window opacity, as the configured layer a bare-key
+  OSC 21 reset returns to. An invalid entry is reported like other config errors and skipped,
+  never fatal. No `config_reference` row: Task 209's table is not on this base. 225.6 runs after
+  225.3–225.5.
+- **R225.4 (orchestrator).** With a background image (or a below-background image) in the pane,
+  a listed cell blends over it, as kitty does. Without either, it replaces what lies beneath.
+- **R225.5 — empty value unsets.** `transparent_background_colorN=` leaves the slot empty,
+  hiding any configured colour, as the spec's table says ("Unset"). kitty ignores it (differs
+  from kitty; accepted by the orchestrator).
+- **R225.6 — a listed default background uses the listed opacity.** The spec: "rendered with the
+  specified opacity in cells that have the specified background color". kitty multiplies it by
+  the window opacity (differs from kitty; accepted by the orchestrator).
+- **R225.7 — a missing or non-numeric alpha is −1 (follow the window).** The two kitty pages
+  disagree: the colour-encoding section gives an absent alpha 1.0, kitty.conf says an absent
+  opacity uses `background_opacity`. kitty's code uses −1, and breaks the tie (accepted by the
+  orchestrator). An alpha is a number only if it matches the rgbi grammar once surrounding ASCII
+  spaces are stripped (kitty's `parse_escape_code_float`; corrected at review, 225.10).
+- **R225.8 — tie-breakers from kitty's code, no ruling needed.**
+  - Index: ASCII digits whose value, leading zeros stripped, is 1–7 (`01`, `007` are slots 1
+    and 7, as in kitty's `parse_small_int`; the activation text said "exactly one digit", corrected
+    at review, 225.10); the key is echoed as sent.
+  - Opacity clamped to [−1, 1]; any negative value follows the window.
+  - Reply `rgb:rr/gg/bb@x.xxxx`, 4 decimals.
+  - Matching on the resolved RGB of the effective background; a colour listed twice multiplies.
+  - A cell with SGR 7 stays opaque. Selection and the block cursor already draw opaque quads over
+    the cell.
+  - The stack saves and restores the overrides; RIS clears them, DECSTR keeps them (as for the
+    other OSC 21 overrides, R144 "Reset").
+- **R225.9 — faint.** A faint listed cell keeps freminal's half-alpha rule: listed alpha × 0.5.
+- **R225.10 — R18 is fixed with the same replace draw.** The base fill is drawn with blending
+  off, so it shows its colour at exactly the pane's opacity, with no theme bleed.
+  - **Where output changes.** A base fill is drawn only when the pane's effective default
+    background differs from the theme's (an OSC 11 override, or DECSCNM); otherwise no GL call
+    is made for it. So the common translucent window (opacity below 1, theme background, no
+    list) is unchanged, with or without a background image, and so is every window at opacity
+    1 (source alpha 1 zeroes the destination term). A translucent pane with OSC 11 or DECSCNM
+    changes: it was `c·a + theme·a·(1−a)` with alpha `a·(2−a)`, and is now `c·a` with alpha
+    `a`. That is a user-visible fix, with its own changelog line (225.8), a before/after pixel
+    test, and a manual check.
+
+### Execution model (Task 225)
+
+Strictly sequential, one implementer at a time, in `/home/fred/GitHub/freminal-225`. Each subtask
+is committed with the suite green before the next starts. 225.0 lands first so the orchestrator
+has `main` and base figures for the new bench ID. Callgrind Ir against `main` is the
+orchestrator's gate; `Cell` and `Row` do not change.
+
+### Subtasks (Task 225)
+
+#### 225.0 — Bench IDs before the change
+
+**Done (2026-12-22).** Both IDs run on the base. The two identical `instanced_bg_indexed` cases
+share one loop (clippy `too_many_lines`).
+
+- **Scope:** `freminal/benches/render_loop_bench.rs`,
+  `freminal-terminal-emulator/benches/buffer_benches.rs`. The `freminal-bench-table` rows for the
+  new IDs are proposed as a cleanup entry (skills are not edited here).
+- **What:**
+  - `instanced_bg_indexed/build_bg_instances_transparent_colours/{80x24,200x50}`: the indexed
+    corpus with no list yet (225.5 adds two listed colours present in the corpus).
+  - `bench_parse_osc_heavy/transparent_colours`: OSC 21 sets and queries of the transparent keys
+    interleaved with text, through the parser (the group is parser-only; on the base the keys
+    parse as unknown).
+- **Verification:** `cargo bench --no-run --all`.
+
+#### 225.1 — Types and the alpha parser (freminal-common)
+
+**Done (2026-12-22).** As specified. A NaN opacity follows the window, and a zero opacity is
+stored as `+0.0` so a reply never prints `-0.0000`.
+
+- **Scope:** a new `freminal-common/src/colors/transparent.rs`, `colors/mod.rs`, `colors/spec.rs`.
+- **What:**
+  - `TransparentColorIndex` (1–7), `TransparentOpacity { Window, Fixed(f32) }` (`Fixed` in
+    0–1), `TransparentBackgroundColor { rgb, opacity }`.
+  - `TransparentColorSetting { Default, Fixed(TransparentBackgroundColor), Unset }` and
+    `TransparentColorOverrides` (`[_; 7]`: get, set, reset, reset_all, resolve over a configured
+    list).
+  - `TransparentBackgroundColors`, the resolved list (`[Option<_>; 7]`, `Copy`): `is_empty`, and
+    `alpha_for(rgb, window_opacity) -> Option<f32>`, multiplying every match.
+  - `parse_color_spec_with_alpha(&str) -> Result<((u8, u8, u8), TransparentOpacity), _>` per
+    R225.7, using `is_float_grammar`; conversions through `conv2`.
+- **Tests:** each grammar case (none, `@`, `@x`, `@1e999`, `@-0.5`, `@2`, `@.5`, spaces); resolve
+  for each setting; `alpha_for` with no match, one, a duplicate, and the window opacity.
+
+#### 225.2 — Parser
+
+**Done (2026-12-22).** As specified. The handler still answers the keys `unknown=` until 225.3.
+A fixed opacity is a `UnitOpacity` (0–1, never NaN), so `Eq` holds by construction for the
+types the parser's `Eq` items carry.
+
+- **Scope:** `freminal-common/src/buffer_states/osc_color_control.rs`,
+  `ansi_components/osc_color_control.rs`.
+- **What:** `ColorControlKey::TransparentBackground(TransparentColorIndex)` and
+  `ColorControlOp::SetTransparent(TransparentBackgroundColor)`; `key=` is `Dynamic`, the bare key
+  `Reset`, `?` `Query`. Suffixes other than one digit 1–7 stay `Unknown`.
+- **Tests:** each op; `0`, `8`, `10`, `01` unknown; alpha forms; an unparsable colour drops only
+  that field.
+
+#### 225.3 — Handler, stack, reset, reply and the opacity event
+
+**Done (2026-12-22).** As specified. Senders: the spawn seed (`PtyTabInitialState`), Settings
+preview (which also carries Cancel's revert) and `apply_config_state` (Apply, Reload Config),
+the last only when the value changed and including the window `update()` holds. The event is
+not a repaint today; 225.4 revisits that when the list enters the snapshot.
+
+- **Scope:** `terminal_handler/{color_state,color_control,color_stack,reset,mod}.rs`,
+  `io/mod.rs` (`InputEvent`), the PTY consumer that applies it, and the GUI senders (spawn,
+  Apply/hot reload, `apply_preview_background_opacity`). The event is
+  `BackgroundTransparencyChange(Box<BackgroundTransparency>)`: the window opacity and the
+  configured list (empty until 225.6), built by one GUI helper.
+- **What:** overrides and an (empty) configured list on `ColorState`; OSC 21 set, unset, reset
+  and query (R225.2, R225.8); the stack entry gains the overrides; RIS clears, DECSTR keeps; the
+  window opacity event (R225.2).
+- **Tests:** exact replies in 7-bit and 8-bit, before a following DA1; a `Window` opacity reports
+  the opacity last delivered; push/pop; RIS and DECSTR; the GUI sends the event at spawn, on
+  Apply and on preview.
+
+#### 225.4 — Snapshot transport and change detection
+
+**Done (2026-12-22).** As specified. A list change is pane content damage on the
+resolved-colours path (`Region(pane rect)`) and vetoes the cursor-only and bounded paths; the
+event is now a repaint so the GUI wakes for the published snapshot.
+
+- **Scope:** `snapshot.rs`, `interface.rs`, `gui/terminal/frame_dirty.rs`, `widget.rs`.
+- **What:** `TerminalSnapshot::transparent_background_colors` (the resolved list, by value). A
+  change is pane content damage on the resolved-colours path, `Region(pane rect)`
+  (BOUNDABLE-NOW at pane level; colours are baked per instance), never a window `Full`.
+- **Tests:** the field follows OSC 21 and pop; a change repaints the pane and not its siblings.
+
+#### 225.5 — Drawing
+
+**Done (2026-12-22).** As specified. The gate (`ListedBackgrounds`) is decided once per
+frame; off, the instance buffer is byte-identical and the GPU makes the same single draw. The
+base fill is always a replace draw (R225.10; no GL call when there is no fill). Instances carry
+the straight colour with the final alpha (the shader premultiplies). A `bg_opacity` change
+already rebuilds the pane (`bg_opacity_changed`). The R18 before/after pixel tests draw both
+results on the GPU. The listed scratch `Vec` allocates only when a listed cell exists.
+
+- **Scope:** `gui/renderer/vertex.rs`, `gui/renderer/gpu.rs`, `gui/renderer/headless*.rs`,
+  `gui/renderer/pixel_harness.rs`, `widget.rs`, the 225.0 bench.
+- **What:**
+  - With the window opacity below 1 and a non-empty list (else exactly today's path): a
+    non-default run whose effective background RGB is listed, and which is not SGR 7, is emitted
+    with its listed alpha (R225.9 for faint) into a second instance range after the opaque ones.
+  - A listed default background sets the base fill's opacity (R225.6); the fill is drawn when its
+    colour or its opacity differs from the panel's.
+  - The base fill is drawn with blending off (R225.10). The listed range is drawn in the cell
+    background pass: blending off when the pane has no background image and no below-background
+    image this frame, blended otherwise (R225.4).
+- **Tests:** vertex tests for each rule, a byte-identical default; pixel tests (`gl-pixel`) for a
+  colour more and less transparent than the window, at window opacity 1, over a background image,
+  faint, and R18's fill over a simulated panel fill.
+
+#### 225.6 — Config option (R225.3)
+
+**Done (2026-12-22).** As specified (raw `Vec<String>` like `osc99_filters`; dedupe last-wins,
+then the first 7). Bad entries and extra colours are config-load warnings (startup buffer, reload
+toast) and are skipped; the Settings field lists them inline. No NixOS-module mirror (it declares
+no `[ui]` options). The Settings box splits on spaces like kitty.conf, so a spaced X11 name is
+written without spaces (both forms are in the table; the help text says so).
+
+kitty's `transparent_background_colors` as the configured layer, with the full
+`freminal-config-options` and `freminal-pending-visual-preview` checklists. The GUI builds the
+`BackgroundTransparency` it sends (225.3) from the option; an invalid entry is reported and
+skipped (tested).
+
+#### 225.7 — Fuzz coverage
+
+**Done (2026-12-22).** 16 new seeds (`terminal_state` 6, `config_toml` 6, `ansi_parser` 2,
+`string_caps` 2), dictionary tokens, and a strict reply oracle for the transparent keys
+(break-checked in a scratch copy). `terminal_state` now delivers a `BackgroundTransparency`
+derived from header bytes it already reads (seed and column bytes at start, column and row bytes
+at the resize). No committed input decodes differently; committed inputs do now run under a
+non-default transparency state, which changes no reply for them (none uses the transparent
+keys); reported to the orchestrator.
+
+Seeds for the transparent keys in `ansi_parser`, `terminal_state` (reply oracle extended to the
+`@` form) and `string_caps`; dictionary tokens. Committed inputs keep their decoding.
+
+#### 225.8 — Docs and changelog
+
+**Done (2026-12-22).** Three fragments (two `added`, one `fixed` for R225.10), the unreleased
+`kitty-color-control` fragment's "not supported yet" sentence removed, `osc-21.toml` to `done`
+(COVERAGE/GAPS regenerated), `KITTY_PROTOCOL_REFERENCE.md`, `DESIGN_DECISIONS.md`,
+`docs/kitty-protocols.md`. `fuzz/README.md`'s target table re-aligned (MD060 after 225.7's edit;
+the hook disables MD060, `lint-markdown` does not).
+
+`osc-21.toml` (to `done` but for 225.6 if held), `KITTY_PROTOCOL_REFERENCE.md`, `DESIGN_DECISIONS.md`
+("Why instanced rendering", "OSC 11 draws a pane base fill"), `docs/kitty-protocols.md`, a
+changelog fragment. The fragment carries a separate `fixed` line for R225.10: a translucent pane
+whose background was changed by OSC 11 or reverse video no longer shows the theme background
+through it.
+
+#### 225.9 — Benchmarks
+
+**Done (2026-12-22).** Timed criterion passes (PSI-gated, three interleaved base/branch passes
+against the 225.0 commit) were unusable: the base binary alone varied 2x between back-to-back
+passes, and `psi_after` reached 27. Callgrind, inclusive Ir per call of the instance build on
+`instanced_bg_indexed/.../80x24`:
+
+| Path                           | Base (225.0) | Branch before fix | Branch           |
+|--------------------------------|--------------|-------------------|------------------|
+| Default (`build_bg_instances`) | 127,634      | 135,571 (+6.2%)   | 127,675 (+0.03%) |
+| Listed (two colours, 0.5)      | n/a          | 184,090           | 188,168          |
+
+The +6.2% was `emit_bg_cells` losing its inlining once it had a second caller. The builder is now
+generic over a private policy (`NoListed` / `Listed`); the default instantiation is the old loop,
+and listed frames use their own emitter (pinned bit-identical to the opaque one by a test). The
+orchestrator's Callgrind against `main` remains the gate.
+
+Callgrind and timed runs for the IDs in 225.0 plus `instanced_bg`, `instanced_bg_partial_dirty`
+and `bench_build_snapshot`, against the base.
+
+#### 225.10 — Reviews
+
+**Done (2026-12-22).** Spec-conformance review: 4 should-fix, 5 nits. Adversarial review: 4
+should-fix, 8 nits. All fixed in one pass except one recorded entry (225.C2):
+
+- kitty tie-breaks corrected: index leading zeros (R225.8), spaces around the alpha (R225.7),
+  config duplicate overwrites in place (R225.3), config non-numeric opacity invalid.
+- The Settings box no longer re-splits entries containing spaces.
+- A list change in an opaque window no longer rebuilds the pane.
+- `config_toml` fuzzes the resolver with an oracle.
+- A pixel test draws the listed range from a non-zero offset.
+- Doc, comment and test-name corrections.
+
+Break-checked in a scratch copy: in-place dedupe, leading zeros, effective-list damage.
+
+A spec-conformance review and an adversarial review; every finding fixed or a `225.C<n>`.
+
+### Cleanup entries (Task 225)
+
+- **225.C1 — `freminal-bench-table` lacks the new IDs.** Surface: the skill's catalog (agents may
+  not edit skills). Impact: a later change to the listed-colour path would not be pointed at its
+  bench. Fix: add rows naming `instanced_bg_indexed/build_bg_instances_transparent_colours`
+  (`freminal/benches/render_loop_bench.rs`; the listed-colour instance path, gate on) and
+  `bench_parse_osc_heavy/transparent_colours` (`freminal-terminal-emulator/benches/buffer_benches.rs`;
+  OSC 21 transparent keys, parser only). Proposed text: "Transparent background colours (OSC 21
+  `transparent_background_colorN`, `[ui] transparent_background_colors`): `render_loop_bench`
+  `instanced_bg_indexed/build_bg_instances_transparent_colours/{80x24,200x50}`; parser:
+  `buffer_benches` `bench_parse_osc_heavy/transparent_colours`." Verification: the skill names
+  both IDs. Scheduled: the orchestrator applies it when merging Task 225 (skill edits are the
+  maintainer's/orchestrator's).
+- **225.C2 — the pixel harness draws opaque frames with blending off.** Found fixing the adversarial
+  review's blend-precondition nit: production always enters the pane callback with blending on,
+  the harness only for translucent frames. Impact: alpha-edged content is checked under a
+  different blend state than production draws it with. 225.10 made the harness always set the
+  blend function; enabling blending everywhere fails three existing tests whose expectations were
+  derived with blending off, which is outside this task. Fix, verification and trigger: FUTURE_PLANS
+  B.46. Scheduled: B.46.
+- **225.C3 — the Settings field split multi-word colour names (PR #714 review, thread
+  5040379262).** `transparent_colors_from_text` split on whitespace, so editing the field turned
+  a configured `dark slate gray@0.5` (a valid X11 name) into three entries. Fixed: the Settings
+  form is one entry per line (a newline cannot occur in a colour spec); the TOML array is
+  unchanged. Round-trip tests for multi-word names, `oklch(...)` with spaces, CRLF and blank
+  lines, written failing first. Fixed in this task.
+- **225.C4 — listed cells outside a below-background image blend (PR #714 review, thread
+  5040379268).** Behaviour declined as a defect: R225.4 is per pane, as kitty is per OS window
+  (`needs_layers`; `draw_cells_with_layers` blends every cell background once any layer is
+  drawn), and the spec does not say what an uncovered cell composites over. The defect was the
+  code comment and the user docs, which claimed exactly the listed opacity with no exception;
+  both now state it, and a pixel test pins an uncovered listed cell blending while an image is in
+  the pane (and replacing without one). Fixed in this task.
 
 ## Task 145 — Kitty Shell-Integration Compatibility (activated 2026-12-21, v0.13.4)
 
