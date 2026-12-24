@@ -607,8 +607,7 @@ impl Buffer {
 
         for (old_row_idx, row) in old_rows.into_iter().enumerate() {
             if row.join == RowJoin::NewLogicalLine && !current_line.is_empty() {
-                logical_lines.push(current_line);
-                current_line = Vec::new();
+                logical_lines.push(std::mem::take(&mut current_line));
                 current_line_flat_len = 0;
             }
 
@@ -740,13 +739,12 @@ impl Buffer {
                             RowJoin::ContinueLogicalLine
                         };
 
-                        new_rows.push(new_row(origin, join, cur_cells));
+                        new_rows.push(new_row(origin, join, std::mem::take(&mut cur_cells)));
                         // The line wrapped here at the new width.
                         if let Some(wrapped) = new_rows.last_mut() {
                             wrapped.set_wrap_column(new_width.saturating_sub(1));
                         }
 
-                        cur_cells = Vec::new();
                         col = 0;
                         is_first_row_for_line = false;
                     }
@@ -780,13 +778,12 @@ impl Buffer {
                             RowJoin::ContinueLogicalLine
                         };
 
-                        new_rows.push(new_row(origin, join, cur_cells));
+                        new_rows.push(new_row(origin, join, std::mem::take(&mut cur_cells)));
                         // The line wrapped here at the new width.
                         if let Some(wrapped) = new_rows.last_mut() {
                             wrapped.set_wrap_column(new_width.saturating_sub(1));
                         }
 
-                        cur_cells = Vec::new();
                         col = 0;
                         is_first_row_for_line = false;
                     }

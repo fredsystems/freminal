@@ -12954,7 +12954,29 @@ After the fixes, `resolve_word_mid` is at +1.37 % (76,105,140 → 77,147,833 Ir)
 
 ### Cleanup entries (Task 244)
 
-None. Every finding was fixed in the task.
+Every finding in the task itself was fixed in the task. The entries below were found by CI on
+PR #722.
+
+- **244.C1 — Rust 1.101 clippy fails `main` on the stable toolchain.** Found by the
+  `Check * stable` jobs on PR #722: CI's stable toolchain moved to 1.101 while the dev shell's
+  `flake.lock` still resolves 1.100.1, and 1.101's new `clippy::new_instead_of_clear` rejects
+  three reassignments of a moved-from `Vec` in the reflow (`resize_and_alt.rs`). Pre-existing
+  code, so every pull request failed. `.clear()`, the lint's suggestion, cannot apply to a
+  moved-from value; the fix moves out with `std::mem::take`, which leaves the same empty,
+  unallocated `Vec` as before. CI stopped at the first failing crate, so the rest of the
+  workspace was checked with the 1.102 beta clippy (1.101 is not yet in rust-overlay), which
+  also flagged `unnecessary_to_owned`, `assert_is_empty`, `unnecessary_lazy_evaluations`,
+  `or_fun_call`, `empty_line_after_doc_comments`, `doc_markdown` and `ifs_as_logical_ops`;
+  all are fixed, each an identical-result rewrite, and only `placement.rs` and `interface.rs`
+  outside tests. The deliberate buffer releases in the ANSI parsers, the chunk assembler and
+  the multi-cursor store (`= Vec::new()` to free a capped buffer) are not flagged and are
+  unchanged. Verified: clippy `-D warnings` clean on 1.100.1 and on 1.102 beta, and the
+  stable CI jobs. Status: fixed in this task.
+- **244.C2 — The example-config limit test fails on Windows.** Found by `Test windows-latest`
+  on PR #722: `the_example_config_states_the_word_character_size_limit` split
+  `config_example.toml` on `"\n[selection]\n"`, which a CRLF checkout never contains. Fix:
+  normalise CRLF to LF before searching. Verified by the Windows CI job. Status: fixed in this
+  task.
 
 ---
 

@@ -317,7 +317,7 @@ impl DeferredChangeFlags {
     const fn resolve_for_frame(&mut self, skip_draw: bool, scroll_changed: bool) -> bool {
         let scroll = scroll_changed || self.scroll;
 
-        self.scroll = if skip_draw { scroll } else { false };
+        self.scroll = skip_draw && scroll;
 
         scroll
     }

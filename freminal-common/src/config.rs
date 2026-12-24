@@ -5573,7 +5573,10 @@ mode = "both"
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("..")
             .join("config_example.toml");
-        let text = std::fs::read_to_string(&path).expect("config_example.toml is readable");
+        // A Windows checkout may have CRLF line endings; compare on LF.
+        let text = std::fs::read_to_string(&path)
+            .expect("config_example.toml is readable")
+            .replace("\r\n", "\n");
         let section = text
             .split("\n[selection]\n")
             .nth(1)

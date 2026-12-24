@@ -3943,9 +3943,9 @@ mod wrapped_url_tests {
 
         let (_chars, tags, _row_offsets, url_indices) = buf.visible_as_tchars_and_tags(0);
         let urls = url_strings(&tags, &url_indices);
-        assert!(urls.contains(&url_a.to_string()), "got {urls:?}");
+        assert!(urls.iter().any(|u| u == url_a), "got {urls:?}");
         assert!(
-            urls.contains(&"https://b.example.com".to_string()),
+            urls.iter().any(|u| u == "https://b.example.com"),
             "got {urls:?}"
         );
         assert!(
