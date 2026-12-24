@@ -17,7 +17,10 @@
 use std::sync::atomic::Ordering;
 
 use crossbeam_channel::TrySendError;
-use freminal_common::{buffer_states::modes::s8c1t::S8c1t, pty_write::PtyWrite};
+use freminal_common::{
+    buffer_states::{modes::s8c1t::S8c1t, osc_terminator::OscTerminator},
+    pty_write::PtyWrite,
+};
 
 use crate::interface::MAX_QUEUED_REPLY_BYTES;
 use crate::io::{GuiReply, Osc99CloseTracking, WindowStateReport};
@@ -230,20 +233,33 @@ impl TerminalHandler {
 
     /// Write an OSC response to the PTY using the correct C1 encoding.
     ///
-    /// Sends `OSC {body} ST` where OSC and ST use 8-bit or 7-bit forms
-    /// depending on the current S8C1T mode.
-    pub(super) fn write_osc_response(&self, body: &str) {
+    /// Sends `OSC {body} {terminator}`: OSC is `0x9D` or `ESC ]` depending on
+    /// the current S8C1T mode, and `OscTerminator::Bel` ends with `0x07`
+    /// while `OscTerminator::St` ends with `0x9C` or `ESC \` by the same
+    /// mode.  A reply to a query passes the terminator the query ended with,
+    /// as xterm does; a reply that is not an answer to one query (a paced
+    /// stream, an unsolicited report) passes `St`.
+    pub(super) fn write_osc_response(&self, body: &str, terminator: OscTerminator) {
         let mut buf = Vec::with_capacity(4 + body.len());
         buf.extend_from_slice(self.osc_response());
         buf.extend_from_slice(body.as_bytes());
-        buf.extend_from_slice(self.st_response());
+        buf.extend_from_slice(self.osc_terminator_bytes(terminator));
         self.write_bytes_to_pty(&buf);
+    }
+
+    /// The bytes that end an OSC reply: `BEL`, or the S8C1T-aware ST.
+    const fn osc_terminator_bytes(&self, terminator: OscTerminator) -> &'static [u8] {
+        match terminator {
+            OscTerminator::Bel => b"\x07",
+            OscTerminator::St => self.st_response(),
+        }
     }
 
     /// Write one chunk of a paced reply stream as an OSC response, without
     /// ever dropping it.
     ///
-    /// Framed exactly like [`Self::write_osc_response`].  The chunk is admitted
+    /// Framed like [`Self::write_osc_response`] with an ST terminator: both
+    /// kitty protocols that use paced streams write their packets with ST.  The chunk is admitted
     /// only while the whole queue, ordinary replies included, holds no more
     /// than `PACED_REPLY_IN_FLIGHT_BYTES` of queued bytes once it is added (an
     /// empty queue admits any one chunk) and fewer than
@@ -319,23 +335,33 @@ impl TerminalHandler {
                 self.write_csi_response(&format!("5;{height};{width}t"));
             }
             GuiReply::IconLabel(label) => {
-                self.write_osc_response(&format!("L{}", sanitize_reported_text(label)));
+                self.write_osc_response(
+                    &format!("L{}", sanitize_reported_text(label)),
+                    OscTerminator::St,
+                );
             }
             GuiReply::WindowTitle(title) => {
-                self.write_osc_response(&format!("l{}", sanitize_reported_text(title)));
+                self.write_osc_response(
+                    &format!("l{}", sanitize_reported_text(title)),
+                    OscTerminator::St,
+                );
             }
             GuiReply::Clipboard {
                 selection,
                 base64_payload,
-            } => self.write_osc_response(&format!(
-                "52;{};{}",
-                sanitize_selection(selection),
-                checked_clipboard_payload(base64_payload)
-            )),
+                terminator,
+            } => self.write_osc_response(
+                &format!(
+                    "52;{};{}",
+                    sanitize_selection(selection),
+                    checked_clipboard_payload(base64_payload)
+                ),
+                *terminator,
+            ),
             GuiReply::Osc99Activation { id, button } => {
                 let id = osc99_reply_id(id.as_deref());
                 let button = sanitize_osc99_identifier(button.as_deref().unwrap_or(""));
-                self.write_osc_response(&format!("99;i={id};{button}"));
+                self.write_osc_response(&format!("99;i={id};{button}"), OscTerminator::St);
             }
             GuiReply::Osc99Closed { id, tracking } => {
                 let id = osc99_reply_id(id.as_deref());
@@ -343,7 +369,7 @@ impl TerminalHandler {
                     Osc99CloseTracking::Tracked => "",
                     Osc99CloseTracking::Untracked => "untracked",
                 };
-                self.write_osc_response(&format!("99;i={id}:p=close;{payload}"));
+                self.write_osc_response(&format!("99;i={id}:p=close;{payload}"), OscTerminator::St);
             }
             GuiReply::Osc99Alive {
                 request_id,
@@ -358,7 +384,7 @@ impl TerminalHandler {
                     .filter(|live| !live.is_empty())
                     .collect::<Vec<_>>()
                     .join(",");
-                self.write_osc_response(&format!("99;i={id}:p=alive;{list}"));
+                self.write_osc_response(&format!("99;i={id}:p=alive;{list}"), OscTerminator::St);
             }
             // A write answer is a status: it is queued with the pane's other
             // statuses so it is never dropped and never lands inside a stream,
@@ -463,7 +489,10 @@ fn checked_clipboard_payload(payload: &str) -> &str {
 
 #[cfg(test)]
 mod tests {
-    use freminal_common::{buffer_states::modes::s8c1t::S8c1t, pty_write::PtyWrite};
+    use freminal_common::{
+        buffer_states::{modes::s8c1t::S8c1t, osc_terminator::OscTerminator},
+        pty_write::PtyWrite,
+    };
 
     use crate::io::{GuiReply, Osc99CloseTracking, WindowStateReport};
     use crate::terminal_handler::TerminalHandler;
@@ -510,12 +539,73 @@ mod tests {
     #[test]
     fn write_osc_response_framing_seven_and_eight_bit() {
         let (handler, rx) = handler_with_rx(S8c1t::SevenBit);
-        handler.write_osc_response("11;rgb:00/00/00");
+        handler.write_osc_response("11;rgb:00/00/00", OscTerminator::St);
         assert_eq!(recv_bytes(&rx), b"\x1b]11;rgb:00/00/00\x1b\\".to_vec());
 
         let (handler, rx) = handler_with_rx(S8c1t::EightBit);
-        handler.write_osc_response("11;rgb:00/00/00");
+        handler.write_osc_response("11;rgb:00/00/00", OscTerminator::St);
         assert_eq!(recv_bytes(&rx), b"\x9d11;rgb:00/00/00\x9c".to_vec());
+    }
+
+    #[test]
+    fn write_osc_response_bel_terminator_in_both_framings() {
+        // BEL is a single byte in either mode; only the introducer changes.
+        let (handler, rx) = handler_with_rx(S8c1t::SevenBit);
+        handler.write_osc_response("11;rgb:00/00/00", OscTerminator::Bel);
+        assert_eq!(recv_bytes(&rx), b"\x1b]11;rgb:00/00/00\x07".to_vec());
+
+        let (handler, rx) = handler_with_rx(S8c1t::EightBit);
+        handler.write_osc_response("11;rgb:00/00/00", OscTerminator::Bel);
+        assert_eq!(recv_bytes(&rx), b"\x9d11;rgb:00/00/00\x07".to_vec());
+    }
+
+    #[test]
+    fn clipboard_reply_ends_with_the_terminator_it_carries() {
+        let reply = |terminator| GuiReply::Clipboard {
+            selection: "c".into(),
+            base64_payload: "aGk=".to_string(),
+            terminator,
+        };
+        let (handler, rx) = handler_with_rx(S8c1t::SevenBit);
+        handler.write_gui_reply(&reply(OscTerminator::Bel));
+        assert_eq!(recv_bytes(&rx), b"\x1b]52;c;aGk=\x07".to_vec());
+
+        let (handler, rx) = handler_with_rx(S8c1t::EightBit);
+        handler.write_gui_reply(&reply(OscTerminator::Bel));
+        assert_eq!(recv_bytes(&rx), b"\x9d52;c;aGk=\x07".to_vec());
+    }
+
+    #[test]
+    fn unsolicited_and_title_reports_keep_st() {
+        // Not answers to an OSC query: the activation, close and alive
+        // reports and the CSI-queried title and icon label.
+        let (handler, rx) = handler_with_rx(S8c1t::SevenBit);
+        handler.write_gui_reply(&GuiReply::Osc99Activation {
+            id: Some("7".to_string()),
+            button: None,
+        });
+        assert_eq!(recv_bytes(&rx), b"\x1b]99;i=7;\x1b\\".to_vec());
+        handler.write_gui_reply(&GuiReply::Osc99Closed {
+            id: Some("7".to_string()),
+            tracking: Osc99CloseTracking::Tracked,
+        });
+        assert_eq!(recv_bytes(&rx), b"\x1b]99;i=7:p=close;\x1b\\".to_vec());
+        handler.write_gui_reply(&GuiReply::Osc99Alive {
+            request_id: Some("7".to_string()),
+            live_ids: vec!["a".to_string()],
+        });
+        assert_eq!(recv_bytes(&rx), b"\x1b]99;i=7:p=alive;a\x1b\\".to_vec());
+    }
+
+    #[test]
+    fn paced_osc_chunk_ends_with_st_even_in_eight_bit_mode() {
+        let (handler, rx) = handler_with_rx(S8c1t::SevenBit);
+        assert_eq!(handler.write_paced_osc("5522;x"), super::PacedWrite::Queued);
+        assert_eq!(recv_bytes(&rx), b"\x1b]5522;x\x1b\\".to_vec());
+
+        let (handler, rx) = handler_with_rx(S8c1t::EightBit);
+        assert_eq!(handler.write_paced_osc("5522;x"), super::PacedWrite::Queued);
+        assert_eq!(recv_bytes(&rx), b"\x9d5522;x\x9c".to_vec());
     }
 
     #[test]
@@ -623,16 +713,18 @@ mod tests {
             },
             ReplyCase {
                 reply: GuiReply::Clipboard {
-                    selection: s("c"),
+                    selection: "c".into(),
                     base64_payload: s("aGk="),
+                    terminator: OscTerminator::St,
                 },
                 seven_bit: b"\x1b]52;c;aGk=\x1b\\",
                 eight_bit: b"\x9d52;c;aGk=\x9c",
             },
             ReplyCase {
                 reply: GuiReply::Clipboard {
-                    selection: s("c"),
+                    selection: "c".into(),
                     base64_payload: String::new(),
+                    terminator: OscTerminator::St,
                 },
                 seven_bit: b"\x1b]52;c;\x1b\\",
                 eight_bit: b"\x9d52;c;\x9c",
@@ -792,16 +884,18 @@ mod tests {
     fn clipboard_reply_keeps_only_selection_characters() {
         let (handler, rx) = handler_with_rx(S8c1t::SevenBit);
         handler.write_gui_reply(&GuiReply::Clipboard {
-            selection: "c\u{1b}[6n".to_string(),
+            selection: "c\u{1b}[6n".into(),
             base64_payload: "aGk=".to_string(),
+            terminator: OscTerminator::St,
         });
         // `6` is a valid `Pc` digit, so it survives; ESC, `[` and `n` do not.
         assert_eq!(recv_bytes(&rx), b"\x1b]52;c6;aGk=\x1b\\".to_vec());
 
         let (handler, rx) = handler_with_rx(S8c1t::EightBit);
         handler.write_gui_reply(&GuiReply::Clipboard {
-            selection: "c\u{1b}[Hn\u{9b}".to_string(),
+            selection: "c\u{1b}[Hn\u{9b}".into(),
             base64_payload: "aGk=".to_string(),
+            terminator: OscTerminator::St,
         });
         assert_eq!(recv_bytes(&rx), b"\x9d52;c;aGk=\x9c".to_vec());
     }
@@ -811,8 +905,9 @@ mod tests {
         for payload in ["", "aGk=", "YQ==", "YWJj", "a+b/Zm9v", "AAAA"] {
             let (handler, rx) = handler_with_rx(S8c1t::SevenBit);
             handler.write_gui_reply(&GuiReply::Clipboard {
-                selection: "c".to_string(),
+                selection: "c".into(),
                 base64_payload: payload.to_string(),
+                terminator: OscTerminator::St,
             });
             assert_eq!(
                 recv_bytes(&rx),
@@ -843,8 +938,9 @@ mod tests {
         for payload in malformed {
             let (handler, rx) = handler_with_rx(S8c1t::SevenBit);
             handler.write_gui_reply(&GuiReply::Clipboard {
-                selection: "c".to_string(),
+                selection: "c".into(),
                 base64_payload: payload.to_string(),
+                terminator: OscTerminator::St,
             });
             assert_eq!(
                 recv_bytes(&rx),
@@ -854,8 +950,9 @@ mod tests {
 
             let (handler, rx) = handler_with_rx(S8c1t::EightBit);
             handler.write_gui_reply(&GuiReply::Clipboard {
-                selection: "c".to_string(),
+                selection: "c".into(),
                 base64_payload: payload.to_string(),
+                terminator: OscTerminator::St,
             });
             assert_eq!(
                 recv_bytes(&rx),
@@ -869,8 +966,9 @@ mod tests {
     fn clipboard_reply_valid_selection_is_unchanged() {
         let (handler, rx) = handler_with_rx(S8c1t::SevenBit);
         handler.write_gui_reply(&GuiReply::Clipboard {
-            selection: "cps07".to_string(),
+            selection: "cps07".into(),
             base64_payload: String::new(),
+            terminator: OscTerminator::St,
         });
         assert_eq!(recv_bytes(&rx), b"\x1b]52;cps07;\x1b\\".to_vec());
     }
@@ -879,8 +977,9 @@ mod tests {
     fn clipboard_reply_empty_selection_stays_empty() {
         let (handler, rx) = handler_with_rx(S8c1t::SevenBit);
         handler.write_gui_reply(&GuiReply::Clipboard {
-            selection: String::new(),
+            selection: "".into(),
             base64_payload: "aGk=".to_string(),
+            terminator: OscTerminator::St,
         });
         assert_eq!(recv_bytes(&rx), b"\x1b]52;;aGk=\x1b\\".to_vec());
     }

@@ -12,6 +12,8 @@ foreground dynamic, each selected glyph is drawn in that cell's own background
 color (reverse video, when the selection background is dynamic too), and `?`
 reports the theme color because this reply has no way to say "no single
 color".
+
+The reply ends with the terminator the query ended with, BEL for BEL and ST for ST.
 '''
 
 [[reference]]

@@ -12,6 +12,8 @@ background dynamic, each selected cell takes that cell's own text color as its
 background (reverse video, when the selection foreground is dynamic too), and
 `?` reports the theme color because this reply has no way to say "no single
 color".
+
+The reply ends with the terminator the query ended with, BEL for BEL and ST for ST.
 '''
 
 [[reference]]

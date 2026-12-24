@@ -25,6 +25,7 @@ use freminal_common::{
         cursor::StateColors,
         modes::decscnm::ScreenInversion,
         osc_color_control::{ColorControlItem, ColorControlKey, ColorControlOp},
+        osc_terminator::OscTerminator,
     },
     colors::{ColorSetting, DynamicColorSlot, TransparentColorSetting},
 };
@@ -85,7 +86,11 @@ impl TerminalHandler {
     ///   the reply echoes as written, like a palette key.
     /// - An unrecognised key adds `unknown=<base64 of the key>`; the key is
     ///   never echoed raw.
-    pub(super) fn handle_osc_color_control(&mut self, items: &[ColorControlItem]) {
+    pub(super) fn handle_osc_color_control(
+        &mut self,
+        items: &[ColorControlItem],
+        terminator: OscTerminator,
+    ) {
         let ignored = items
             .iter()
             .filter(|item| is_dynamic_default_colour(item))
@@ -107,7 +112,7 @@ impl TerminalHandler {
             }
         }
         if !fields.is_empty() {
-            self.write_osc_response(&format!("21;{}", fields.join(";")));
+            self.write_osc_response(&format!("21;{}", fields.join(";")), terminator);
         }
     }
 
@@ -244,7 +249,10 @@ mod tests {
     use std::sync::Arc;
 
     use freminal_common::{
-        buffer_states::modes::{decscnm::ScreenInversion, s8c1t::S8c1t},
+        buffer_states::{
+            modes::{decscnm::ScreenInversion, s8c1t::S8c1t},
+            osc_terminator::OscTerminator,
+        },
         colors::{
             BackgroundTransparency, TransparentBackgroundColor, TransparentBackgroundColors,
             TransparentColorIndex, TransparentOpacity,
@@ -331,7 +339,7 @@ mod tests {
     fn reply_is_exact_eight_bit_bytes_under_s8c1t() {
         let (mut handler, rx) = handler_with_rx();
         handler.set_s8c1t_mode(S8c1t::EightBit);
-        feed(&mut handler, b"\x1b]21;foreground=red;foreground=?\x07");
+        feed(&mut handler, b"\x1b]21;foreground=red;foreground=?\x1b\\");
         assert_eq!(
             replies(&rx),
             vec![b"\x9d21;foreground=rgb:ff/00/00\x9c".to_vec()]
@@ -638,7 +646,7 @@ mod tests {
         handler.set_s8c1t_mode(S8c1t::EightBit);
         feed(
             &mut handler,
-            b"\x1b]21;transparent_background_color7=red@0.5;transparent_background_color7=?\x07",
+            b"\x1b]21;transparent_background_color7=red@0.5;transparent_background_color7=?\x1b\\",
         );
         assert_eq!(
             replies(&rx),
@@ -894,11 +902,14 @@ mod tests {
         // The key holds BEL, a C1 byte and DEL; ESC is the sequence terminator's
         // own byte, so it reaches the handler through a directly built item.
         let key: &[u8] = b"a\x07b\x9bc\x7fd\x1be";
-        handler.handle_osc_color_control(&[
-            freminal_common::buffer_states::osc_color_control::ColorControlItem::Unknown(
-                Box::from(key),
-            ),
-        ]);
+        handler.handle_osc_color_control(
+            &[
+                freminal_common::buffer_states::osc_color_control::ColorControlItem::Unknown(
+                    Box::from(key),
+                ),
+            ],
+            OscTerminator::St,
+        );
         let sent = replies(&rx);
         assert_eq!(sent.len(), 1);
         let body = &sent[0][2..sent[0].len() - 2];
@@ -1099,7 +1110,11 @@ mod tests {
     #[test]
     fn a_tmux_wrapped_osc_21_query_gets_one_plain_reply() {
         let (mut state, rx) = state_with_rx();
-        let sent = state_feed(&mut state, &rx, &tmux_wrapped(b"\x1b]21;foreground=?\x07"));
+        let sent = state_feed(
+            &mut state,
+            &rx,
+            &tmux_wrapped(b"\x1b]21;foreground=?\x1b\\"),
+        );
         assert_eq!(
             sent,
             vec![reply(&format!(
@@ -1123,7 +1138,7 @@ mod tests {
         let sent = state_feed(
             &mut state,
             &rx,
-            b"\x1b[31mX\x1b[D\x1b[?5h\x1bPtmux;\x1b\x1b]12;?\x07\x1b\\",
+            b"\x1b[31mX\x1b[D\x1b[?5h\x1bPtmux;\x1b\x1b]12;?\x1b\x1b\\\x1b\\",
         );
         assert_eq!(sent, vec![osc12(CATPPUCCIN_MOCHA.background)]);
     }
@@ -1135,7 +1150,7 @@ mod tests {
             &mut state,
             &rx,
             &tmux_wrapped(
-                b"\x1b]21;transparent_background_color1=red@0.5;transparent_background_color1=?\x07",
+                b"\x1b]21;transparent_background_color1=red@0.5;transparent_background_color1=?\x1b\\",
             ),
         );
         assert_eq!(

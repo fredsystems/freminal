@@ -20,6 +20,7 @@ use std::fmt;
 use std::sync::Arc;
 
 use freminal_common::buffer_states::kitty_clipboard::{ClipboardLocation, RequestTag};
+use freminal_common::buffer_states::osc_terminator::OscTerminator;
 
 /// Whether the window is minimized, as reported in answer to the `CSI 11 t`
 /// window-state query.
@@ -172,13 +173,19 @@ pub enum GuiReply {
     IconLabel(String),
     /// Window title report: `OSC l <title> ST`.
     WindowTitle(String),
-    /// OSC 52 clipboard query answer: `OSC 52 ; <selection> ; <payload> ST`.
+    /// OSC 52 clipboard query answer:
+    /// `OSC 52 ; <selection> ; <payload> <terminator>`.
     Clipboard {
         /// The selection parameter, echoed from the query (for example `c`).
-        selection: String,
+        /// Boxed so the reply, with its terminator, stays within the size
+        /// `InputEvent` is held to.
+        selection: Box<str>,
         /// The clipboard contents, base64-encoded; empty when the read was
         /// denied.
         base64_payload: String,
+        /// The terminator the query ended with, echoed so the answer ends
+        /// with the same one.
+        terminator: OscTerminator,
     },
     /// OSC 99 activation report: `OSC 99 ; i=<id> ; <button> ST`.
     Osc99Activation {

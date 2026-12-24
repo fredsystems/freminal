@@ -144,7 +144,14 @@ fn reply_body(reply: &[u8]) -> Result<(usize, &[u8]), ReplyViolation> {
     let body = if introducer == Introducer::Csi {
         rest
     } else if eight_bit {
+        // An OSC reply ends with the terminator the query used, so an 8-bit
+        // OSC reply may end in BEL as well as 0x9C.
         rest.strip_suffix(&[0x9c])
+            .or_else(|| {
+                (introducer == Introducer::Osc)
+                    .then(|| rest.strip_suffix(&[0x07]))
+                    .flatten()
+            })
             .ok_or(ReplyViolation::Unterminated)?
     } else if let Some(body) = rest.strip_suffix(b"\x1b\\") {
         body
@@ -325,6 +332,21 @@ mod tests {
             assert_eq!(check_reply_bytes(reply), Ok(()), "{reply:?}");
         }
         assert_eq!(check_reply_bytes(b"\x9dl\xe2\x81\x9c\x9c"), Ok(()));
+    }
+
+    #[test]
+    fn an_osc_reply_may_end_in_bel_in_either_framing_but_other_strings_may_not() {
+        // The reply to an OSC query ends with the query's terminator.
+        assert_eq!(check_reply_bytes(b"\x1b]11;rgb:00/00/00\x07"), Ok(()));
+        assert_eq!(check_reply_bytes(b"\x9d11;rgb:00/00/00\x07"), Ok(()));
+        assert_eq!(
+            check_reply_bytes(b"\x90>|XTerm\x07"),
+            Err(ReplyViolation::Unterminated)
+        );
+        assert_eq!(
+            check_reply_bytes(b"\x9fGi=1;OK\x07"),
+            Err(ReplyViolation::Unterminated)
+        );
     }
 
     #[test]

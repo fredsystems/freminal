@@ -48,6 +48,7 @@
 
 use freminal_common::buffer_states::osc::{AnsiOscType, OscNotifySource};
 use freminal_common::buffer_states::osc_notify_99::parse_osc_99;
+use freminal_common::buffer_states::osc_terminator::OscTerminator;
 use freminal_common::buffer_states::progress::ProgressUpdate;
 use freminal_common::buffer_states::terminal_output::TerminalOutput;
 
@@ -317,7 +318,13 @@ pub(super) fn handle_osc_notify_777(raw_params: &[u8], output: &mut Vec<Terminal
 /// application metadata, so the raw sequence must never be copied into logs
 /// (even at `debug`). Diagnostics below describe the failure without echoing
 /// the payload.
-pub(super) fn handle_osc_notify_99(raw_params: &[u8], output: &mut Vec<TerminalOutput>) {
+///
+/// `terminator` is how the chunk ended; a `p=?` query's reply ends with it.
+pub(super) fn handle_osc_notify_99(
+    raw_params: &[u8],
+    terminator: OscTerminator,
+    output: &mut Vec<TerminalOutput>,
+) {
     // Step 1: find the first `;`, separating "99" from the rest.
     let Some(first_semi) = raw_params.iter().position(|&b| b == b';') else {
         tracing::debug!("OSC 99: missing first `;` (malformed sequence)");
@@ -339,7 +346,9 @@ pub(super) fn handle_osc_notify_99(raw_params: &[u8], output: &mut Vec<TerminalO
 
     match parse_osc_99(metadata, payload) {
         Ok(cmd) => {
-            output.push(TerminalOutput::OscResponse(AnsiOscType::Notify99(cmd)));
+            output.push(TerminalOutput::OscResponse(AnsiOscType::Notify99(
+                cmd, terminator,
+            )));
         }
         Err(e) => {
             // `Osc99ParseError` is only ever a size-guard failure; its Display
@@ -401,6 +410,7 @@ mod tests {
         MAX_OSC99_METADATA_ITEMS, MAX_OSC99_SEQUENCE_BYTES, Osc99ChunkState, Osc99Command,
         Osc99PayloadEncoding, Osc99PayloadType, Osc99RejectedChunk,
     };
+    use freminal_common::buffer_states::osc_terminator::OscTerminator;
     use freminal_common::buffer_states::progress::ProgressUpdate;
     use freminal_common::buffer_states::terminal_output::TerminalOutput;
 
@@ -937,7 +947,7 @@ mod tests {
     fn expect_notify99(output: &[TerminalOutput]) -> &Osc99Command {
         assert_eq!(output.len(), 1, "expected one output, got: {output:?}");
         match &output[0] {
-            TerminalOutput::OscResponse(AnsiOscType::Notify99(cmd)) => cmd,
+            TerminalOutput::OscResponse(AnsiOscType::Notify99(cmd, _)) => cmd,
             other => panic!("expected Notify99, got: {other:?}"),
         }
     }
@@ -1028,7 +1038,7 @@ mod tests {
     fn osc99_direct_call_multi_byte_key_is_ignored() {
         // Direct-call test: a multi-char key is skipped, the rest still applies.
         let mut output = Vec::new();
-        super::handle_osc_notify_99(b"99;foo=bar:i=x;body", &mut output);
+        super::handle_osc_notify_99(b"99;foo=bar:i=x;body", OscTerminator::St, &mut output);
         let cmd = expect_notify99(&output);
         assert_eq!(cmd.id, Some("x".to_owned()));
         assert_eq!(cmd.payload, b"body");
@@ -1079,7 +1089,7 @@ mod tests {
         let mut raw = b"99;i=1:d=0:p=title;".to_vec();
         raw.extend(std::iter::repeat_n(b'x', MAX_OSC99_SEQUENCE_BYTES));
         let mut output = Vec::new();
-        super::handle_osc_notify_99(&raw, &mut output);
+        super::handle_osc_notify_99(&raw, OscTerminator::St, &mut output);
         let rejected = expect_notify99_rejected(&output);
         assert_eq!(rejected.id, Some("1".to_owned()));
         assert_eq!(rejected.chunk_state, Osc99ChunkState::More);

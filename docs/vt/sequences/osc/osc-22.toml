@@ -15,6 +15,8 @@ The shape only applies over terminal content — the command-block gutter, a
 fold placeholder and URL hover take precedence — and each screen (main and
 alternate) keeps its own stack, which persists across screen switches and is
 cleared by a full reset.
+
+The reply ends with the terminator the query ended with, BEL for BEL and ST for ST.
 '''
 
 [[reference]]

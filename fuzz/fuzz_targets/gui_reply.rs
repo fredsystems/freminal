@@ -44,6 +44,7 @@ use std::sync::Arc;
 use freminal_common::buffer_states::consent::{ConsentAnswer, ConsentDecision};
 use freminal_common::buffer_states::kitty_clipboard::{ClipboardLocation, RequestTag};
 use freminal_common::buffer_states::modes::s8c1t::S8c1t;
+use freminal_common::buffer_states::osc_terminator::OscTerminator;
 use freminal_common::buffer_states::window_manipulation::WindowManipulation;
 use freminal_common::config::KittyClipboardReadPolicy;
 use freminal_common::host_capabilities::{
@@ -115,8 +116,13 @@ fn build_reply(variant: u8, x: usize, y: usize, pieces: &[&[u8]]) -> GuiReply {
         4 => GuiReply::IconLabel(text(0)),
         5 => GuiReply::WindowTitle(text(0)),
         6 => GuiReply::Clipboard {
-            selection: text(0),
+            selection: text(0).into(),
             base64_payload: text(1),
+            terminator: if x % 2 == 0 {
+                OscTerminator::Bel
+            } else {
+                OscTerminator::St
+            },
         },
         7 => GuiReply::Osc99Activation {
             id: optional(0),

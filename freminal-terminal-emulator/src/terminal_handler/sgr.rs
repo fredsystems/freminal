@@ -425,13 +425,17 @@ mod tests {
 
     use super::*;
     use freminal_common::buffer_states::osc_color::{ColorRequest, PaletteColorOp};
+    use freminal_common::buffer_states::osc_terminator::OscTerminator;
 
     /// OSC 4 set of one palette entry.
     fn set_palette_osc(index: u8, r: u8, g: u8, b: u8) -> AnsiOscType {
-        AnsiOscType::PaletteColors(vec![PaletteColorOp {
-            index,
-            request: ColorRequest::Set((r, g, b)),
-        }])
+        AnsiOscType::PaletteColors(
+            vec![PaletteColorOp {
+                index,
+                request: ColorRequest::Set((r, g, b)),
+            }],
+            OscTerminator::St,
+        )
     }
 
     // ------------------------------------------------------------------

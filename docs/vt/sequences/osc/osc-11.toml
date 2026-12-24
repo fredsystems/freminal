@@ -9,6 +9,8 @@ A set overrides the theme's background, drawn as a pane-wide fill underneath
 the cells (so window background opacity still applies); `?` replies
 `OSC 11 ; rgb:RRRR/GGGG/BBBB ST` from the override, or the theme color when
 none is set. Further values chain onward into OSC 12 and later codes.
+
+The reply ends with the terminator the query ended with, BEL for BEL and ST for ST.
 '''
 
 [[reference]]

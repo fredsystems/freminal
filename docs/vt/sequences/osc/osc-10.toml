@@ -9,6 +9,8 @@ A set overrides the theme's foreground and re-renders; `?` replies
 `OSC 10 ; rgb:RRRR/GGGG/BBBB ST` from the override, or the theme color when
 none is set. Further values after the first chain onward into OSC 11 and
 OSC 12 (`OSC 10 ; fg ; bg ST` sets both in one sequence).
+
+The reply ends with the terminator the query ended with, BEL for BEL and ST for ST.
 '''
 
 [[reference]]

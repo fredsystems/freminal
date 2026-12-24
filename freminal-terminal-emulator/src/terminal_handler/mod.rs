@@ -2870,23 +2870,30 @@ mod tests {
     use super::*;
     use freminal_common::buffer_states::charset::{CharacterSet, CharsetSlot};
     use freminal_common::buffer_states::osc_color::{ColorRequest, PaletteColorOp, PaletteReset};
+    use freminal_common::buffer_states::osc_terminator::OscTerminator;
     use freminal_common::buffer_states::row_number::RowNumber;
     use freminal_common::buffer_states::window_manipulation::{Osc52Payload, Osc52Selection};
 
     /// OSC 4 set of one palette entry.
     fn set_palette_osc(index: u8, r: u8, g: u8, b: u8) -> AnsiOscType {
-        AnsiOscType::PaletteColors(vec![PaletteColorOp {
-            index,
-            request: ColorRequest::Set((r, g, b)),
-        }])
+        AnsiOscType::PaletteColors(
+            vec![PaletteColorOp {
+                index,
+                request: ColorRequest::Set((r, g, b)),
+            }],
+            OscTerminator::St,
+        )
     }
 
     /// OSC 4 query of one palette entry.
     fn query_palette_osc(index: u8) -> AnsiOscType {
-        AnsiOscType::PaletteColors(vec![PaletteColorOp {
-            index,
-            request: ColorRequest::Query,
-        }])
+        AnsiOscType::PaletteColors(
+            vec![PaletteColorOp {
+                index,
+                request: ColorRequest::Query,
+            }],
+            OscTerminator::St,
+        )
     }
 
     #[test]
@@ -3449,12 +3456,16 @@ mod tests {
             clipboard_read: ClipboardRead::Allowed,
             ..HostCapabilities::default()
         });
-        handler.handle_osc(&AnsiOscType::QueryClipboard(Osc52Selection::Clipboard));
+        handler.handle_osc(&AnsiOscType::QueryClipboard(
+            Osc52Selection::Clipboard,
+            OscTerminator::St,
+        ));
         let cmds = handler.take_window_commands();
         assert_eq!(
             cmds,
             vec![WindowManipulation::QueryClipboard(
-                Osc52Selection::Clipboard
+                Osc52Selection::Clipboard,
+                OscTerminator::St
             )]
         );
     }
@@ -3462,7 +3473,10 @@ mod tests {
     #[test]
     fn handle_osc_query_clipboard_is_denied_by_default_and_the_gui_is_only_notified() {
         let mut handler = TerminalHandler::new(80, 24);
-        handler.handle_osc(&AnsiOscType::QueryClipboard(Osc52Selection::Clipboard));
+        handler.handle_osc(&AnsiOscType::QueryClipboard(
+            Osc52Selection::Clipboard,
+            OscTerminator::St,
+        ));
         assert_eq!(
             handler.take_window_commands(),
             vec![WindowManipulation::ClipboardReadDenied]
@@ -3490,7 +3504,10 @@ mod tests {
             Osc52Selection::Clipboard,
             Osc52Payload::new(b"first".to_vec()),
         ));
-        handler.handle_osc(&AnsiOscType::QueryClipboard(Osc52Selection::Clipboard));
+        handler.handle_osc(&AnsiOscType::QueryClipboard(
+            Osc52Selection::Clipboard,
+            OscTerminator::St,
+        ));
         let cmds = handler.take_window_commands();
         assert_eq!(cmds.len(), 2);
 
@@ -3712,9 +3729,10 @@ mod tests {
     ) {
         use freminal_common::buffer_states::pointer_shape::{PointerShapeEntry, PointerShapeOp};
 
-        handler.handle_osc(&AnsiOscType::PointerShape(PointerShapeOp::Set(vec![
-            PointerShapeEntry::Shape(shape),
-        ])));
+        handler.handle_osc(&AnsiOscType::PointerShape(
+            PointerShapeOp::Set(vec![PointerShapeEntry::Shape(shape)]),
+            OscTerminator::St,
+        ));
     }
 
     #[test]
