@@ -8467,6 +8467,11 @@ What: `[shell_integration] click_to_move_cursor: bool`, default `true`, read liv
 
 ##### 211.4 — The click logic (GUI module)
 
+**Done (2026-12-23).** `WrapState` re-exported from `freminal-terminal-emulator` (the GUI does not
+depend on `freminal-buffer`); `collect_row_cells_at` used directly (`row_cells` is a private
+wrapper). Review added a test for a target numbered in the alternate namespace. The three items
+carry `expect(dead_code)` outside tests until 211.5 wires the call.
+
 Scope: new `freminal/src/gui/terminal/prompt_click.rs` (and its `mod` line); read-only use of
 `selection_unit.rs` helpers.
 
