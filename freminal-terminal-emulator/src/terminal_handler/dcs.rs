@@ -42,6 +42,14 @@ pub const MAX_XTGETTCAP_NAME_HEX_LEN: usize = 128;
 /// asterisk.
 const DECRQSS_SELECTOR_BYTES: &[u8] = b" \"*";
 
+/// Whether a DCS body is DECRSTS (`Ps $ p D...D`): zero or more ASCII digits,
+/// then `$p`. DEC STD 070 gives it one selective parameter, so a `;` anywhere
+/// before the `$p` is not DECRSTS.
+fn is_decrsts(inner: &[u8]) -> bool {
+    let digits = inner.iter().take_while(|b| b.is_ascii_digit()).count();
+    inner[digits..].starts_with(b"$p")
+}
+
 impl TerminalHandler {
     /// Handle a DCS (Device Control String) sequence.
     ///
@@ -73,6 +81,11 @@ impl TerminalHandler {
             self.restore_cursor_information(data);
         } else if let Some(data) = inner.strip_prefix(b"2$t") {
             self.restore_tab_stops(data);
+        } else if is_decrsts(inner) {
+            tracing::debug!(
+                "DECRSTS intentionally ignored ({} bytes): the terminal state report it restores has no defined format and freminal does not produce one",
+                inner.len()
+            );
         } else if let Some(pt) = inner.strip_prefix(b"$q") {
             self.handle_decrqss(pt);
         } else if let Some(hex_payload) = inner.strip_prefix(b"+q") {
@@ -1819,6 +1832,46 @@ mod tests {
             let mut state = TerminalState::default();
             state.handle_incoming_data(bytes);
         })
+    }
+
+    #[test]
+    fn decrsts_is_recognised_with_any_selective_parameter() {
+        for body in [&b"1$p..."[..], b"$p", b"0$p", b"12$p", b"1$pdata"] {
+            assert!(super::is_decrsts(body), "{}", String::from_utf8_lossy(body));
+        }
+        for body in [&b"1$q"[..], b"1;2$p", b"p", b"$", b"", b"1", b"x1$p"] {
+            assert!(
+                !super::is_decrsts(body),
+                "{}",
+                String::from_utf8_lossy(body)
+            );
+        }
+    }
+
+    #[test]
+    fn decrsts_changes_nothing_and_writes_nothing() {
+        let mut handler = TerminalHandler::new(80, 24);
+        let (tx, rx) = crossbeam_channel::unbounded::<PtyWrite>();
+        handler.set_write_tx(tx);
+        handler.handle_cursor_pos(Some(7), Some(5));
+        let before = handler.buffer.cursor_screen_pos();
+
+        let events = capture(|| {
+            handler.handle_device_control_string(&build_dcs_payload(b"1$pSECRETPAYLOAD"));
+        });
+
+        assert!(rx.try_recv().is_err(), "DECRSTS must not reply");
+        assert_eq!(handler.buffer.cursor_screen_pos(), before);
+        assert!(
+            warnings(&events).is_empty(),
+            "DECRSTS must not warn: {events:?}"
+        );
+        assert!(
+            events
+                .iter()
+                .all(|(_, text)| !text.contains("SECRETPAYLOAD")),
+            "the log must not carry the payload: {events:?}"
+        );
     }
 
     #[test]

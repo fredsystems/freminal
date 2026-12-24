@@ -14412,6 +14412,10 @@ DECRSPS, DECRQTSR, DECTSR and DECRSTS; DEC STD 070 §5.13.2 "Terminal State Inte
   from the bytes alone (position not checked against the grid: DECCOLM can change it inside a
   chunk), with unit tests that fire on hand-made violations; six dictionary entries; three seeds.
   Run: 120 s, about 173 exec/s, `cov` 30874, `ft` 131120, no findings.
+- **Done (256.6):** entries `csi-decrqpsr`, `dcs-decrsps` (done), `csi-decrqtsr`, `dcs-decrsts`
+  (stub, not planned); `csi-da1` names DECRQM, DECRQSS, DECRQPSR and DECRSPS behind 17. DECRSTS
+  was unrecognised (it hit the unknown-DCS warning), so `stub` needed a recognising arm:
+  `is_decrsts` in `dcs.rs` consumes `Ps $ p` quietly. One changelog fragment.
 - **256.5 — Fuzz reach.** Dictionary entries for `$w`, `$u`, `$t`; seeds for each report and each
   restore; record the target, rate and run.
 - **256.6 — Reference data and changelog.** New entries `csi-decrqpsr`, `dcs-decrsps`,
