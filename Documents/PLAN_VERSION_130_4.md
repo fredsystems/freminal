@@ -8656,6 +8656,10 @@ documented. R13 a text-sizing block's lower rows no longer count as glyphs.
 
 ##### 211.10 — Private move keys: option, target and send path
 
+**Done (2026-12-23).** Both freminal marker forms (`aid=freminal-…` and the legacy
+`freminal=1;fid=`) count as freminal's own; only the value `1` counts, and a later bad value
+does not cancel it. The handler needed no change. Review found nothing to send back.
+
 Scope: `freminal-common/src/buffer_states/{ftcs.rs,prompt_click.rs}`, the handler only if the
 request type change needs it, `freminal/src/gui/terminal/prompt_click.rs`, their tests,
 `fuzz/dict/ansi.dict`.
@@ -8715,8 +8719,9 @@ residuals; R211.9's script options as amended.
   provides the shells. Scope of fix: add `pkgs.bashInteractive` and `pkgs.zsh` (and `pkgs.fish`
   to `ci`) in `flake.nix`, which needs the maintainer's `nix develop` step
   (`flake-dev-shell-discipline`). Verification: the shell tests report no `SKIP:` in CI.
-  Scheduling: proposed to the orchestrator for Task 237 (zsh and fish integration parity), which
-  owns the shell tests next; not done here because a flake change stops the lane.
+  Scheduling: Task 237 (orchestrator, 2026-12-23), recorded in its stub; not done here because a
+  flake change stops the lane. Task 211's pty tests skip visibly (`SKIP:` lines) and were run
+  locally with every shell present.
 
 ---
 
@@ -11634,6 +11639,13 @@ changelog fragment; version marker bump (`freminal-shell-integration`).
 **Open at activation.** How zsh can honour a global `ZDOTDIR` choice (for example, the shipped
 `.zshenv` re-reads it after the global file, or the injection stops using `ZDOTDIR`); whether
 fish removes its entry from `XDG_DATA_DIRS` after loading or restores the original.
+
+**Carried in: 211.C3 (orchestrator, 2026-12-23).** The shell tests (the existing ones and Task
+211's pty tests) skip in CI and partly in the dev shell: the `ci` dev shell has no zsh or fish,
+and the `default` shell's `bash` is built without readline and has no zsh. This task adds
+`pkgs.bashInteractive`, `pkgs.zsh` and `pkgs.fish` to the `default` and `ci` dev shells in
+`flake.nix` (a maintainer `nix develop` step, `flake-dev-shell-discipline`), so the shell tests
+run in CI. Verification: the CI test job's shell tests report no `SKIP:`.
 
 Decomposed at activation.
 

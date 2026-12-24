@@ -17,14 +17,17 @@ use freminal_buffer::buffer::WrapState;
 use freminal_common::{
     buffer_states::{
         buffer_type::BufferType,
-        prompt_click::{ClickEventRows, PromptCell, PromptClickRequest, PromptClickTarget},
+        prompt_click::{
+            ClickEventRows, CursorKeySet, PromptCell, PromptClickRequest, PromptClickTarget,
+        },
         row_number::RowNumber,
     },
     pty_write::PtyWrite,
 };
 use freminal_terminal_emulator::{interface::TerminalEmulator, snapshot::TerminalSnapshot};
 
-const KEYS: PromptClickRequest = PromptClickRequest::CursorKeys;
+const KEYS: PromptClickRequest = PromptClickRequest::CursorKeys(CursorKeySet::Arrows);
+const PRIVATE: PromptClickRequest = PromptClickRequest::CursorKeys(CursorKeySet::FreminalPrivate);
 const EVENTS_ABS: PromptClickRequest = PromptClickRequest::ClickEvents(ClickEventRows::Absolute);
 
 /// `OSC 133 ; <body> ST`.
@@ -106,6 +109,24 @@ fn a_prompt_that_asks_for_nothing_clears_the_target() {
     marker(&mut emu, "A;aid=freminal-1");
 
     assert_eq!(target(&emu), None);
+}
+
+#[test]
+fn the_private_key_set_is_recorded_only_for_freminal_markers() {
+    let mut emu = emulator(40, 10, None);
+    marker(&mut emu, "A;aid=freminal-1;cl=line;freminal_move_keys=1");
+    assert_eq!(target(&emu).map(|t| t.request), Some(PRIVATE));
+
+    // A foreign marker never yields the private set, whether or not freminal's
+    // own integration has latched in the pane.
+    let mut unlatched = emulator(40, 10, None);
+    marker(&mut unlatched, "A;aid=other;cl=line;freminal_move_keys=1");
+    assert_eq!(target(&unlatched).map(|t| t.request), Some(KEYS));
+
+    let mut latched = emulator(40, 10, None);
+    marker(&mut latched, "A;aid=freminal-1");
+    marker(&mut latched, "A;aid=other;cl=line;freminal_move_keys=1");
+    assert_ne!(target(&latched).map(|t| t.request), Some(PRIVATE));
 }
 
 #[test]

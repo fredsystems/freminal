@@ -29,7 +29,7 @@ use std::fmt;
 
 use crate::key_value::{KeyValueItem, KeyValueSeparator, tokenize};
 
-use super::prompt_click::{ClickEventRows, PromptClickRequest};
+use super::prompt_click::{ClickEventRows, CursorKeySet, PromptClickRequest};
 
 /// Longest program-supplied identifier (`aid=` or `fid=` value) a marker may
 /// carry, in bytes.
@@ -247,7 +247,10 @@ fn write_kind(f: &mut fmt::Formatter<'_>, kind: PromptKind) -> fmt::Result {
 fn write_click(f: &mut fmt::Formatter<'_>, click: Option<PromptClickRequest>) -> fmt::Result {
     match click {
         None => Ok(()),
-        Some(PromptClickRequest::CursorKeys) => write!(f, ";cl=line"),
+        Some(PromptClickRequest::CursorKeys(CursorKeySet::Arrows)) => write!(f, ";cl=line"),
+        Some(PromptClickRequest::CursorKeys(CursorKeySet::FreminalPrivate)) => {
+            write!(f, ";cl=line;freminal_move_keys=1")
+        }
         Some(PromptClickRequest::ClickEvents(ClickEventRows::Absolute)) => {
             write!(f, ";click_events=1")
         }
@@ -352,7 +355,9 @@ struct FtcsFields<'a> {
     /// Kind from the last `k=` pair with a UTF-8 value.
     prompt_kind: Option<PromptKind>,
     /// Set when a `cl=` pair with a non-empty UTF-8 value was seen.
-    cursor_keys: Option<PromptClickRequest>,
+    cursor_keys: Option<CursorKeySet>,
+    /// Set when a `freminal_move_keys=1` pair was seen.
+    move_keys: Option<CursorKeySet>,
     /// Rows mode of the last `click_events=` pair whose value is `1` or `2`.
     click_events: Option<PromptClickRequest>,
     /// Item 1, when it is a bare, UTF-8 segment (the `D` exit code).
@@ -393,7 +398,12 @@ fn scan_ftcs_body(body: &[u8]) -> FtcsFields<'_> {
                     b"err" => fields.err = Some(value),
                     b"k" => fields.prompt_kind = Some(PromptKind::from_value(value)),
                     b"cl" if !value.is_empty() => {
-                        fields.cursor_keys = Some(PromptClickRequest::CursorKeys);
+                        fields.cursor_keys = Some(CursorKeySet::Arrows);
+                    }
+                    // Only `1` asks; any other value is ignored, so it does
+                    // not cancel an earlier `1`.
+                    b"freminal_move_keys" if value == "1" => {
+                        fields.move_keys = Some(CursorKeySet::FreminalPrivate);
                     }
                     b"click_events" => match value {
                         "1" => {
@@ -455,6 +465,12 @@ fn marker_key(fields: &FtcsFields<'_>) -> Option<MarkerKey> {
     ))
 }
 
+/// Whether the options name a marker as freminal's own, by the same rule
+/// [`marker_key`] applies.
+fn own_marker(fields: &FtcsFields<'_>) -> bool {
+    marker_key(fields).is_some_and(|key| key.origin == MarkerOrigin::Freminal)
+}
+
 /// The status a `D` marker reports, following the semantic-prompts proposal.
 ///
 /// An `err=` option takes precedence over the positional code: an empty value
@@ -503,7 +519,15 @@ pub fn parse_ftcs_params(body: &[u8]) -> Option<FtcsMarker> {
     let fields = scan_ftcs_body(body);
     let kind = || fields.prompt_kind.unwrap_or(PromptKind::Initial);
     // A shell that handles clicks itself wins over one that asks for keys.
-    let click = fields.click_events.or(fields.cursor_keys);
+    // The private key set is honoured only on freminal's own marker.
+    let click = fields.click_events.or_else(|| {
+        let set = match (fields.cursor_keys, fields.move_keys) {
+            (Some(_), Some(private)) if own_marker(&fields) => private,
+            (Some(arrows), _) => arrows,
+            (None, _) => return None,
+        };
+        Some(PromptClickRequest::CursorKeys(set))
+    });
 
     match fields.marker? {
         "A" => Some(FtcsMarker::PromptStart {
@@ -607,7 +631,9 @@ mod tests {
         }
     }
 
-    const KEYS: PromptClickRequest = PromptClickRequest::CursorKeys;
+    const KEYS: PromptClickRequest = PromptClickRequest::CursorKeys(CursorKeySet::Arrows);
+    const PRIVATE: PromptClickRequest =
+        PromptClickRequest::CursorKeys(CursorKeySet::FreminalPrivate);
     const EVENTS_ABS: PromptClickRequest =
         PromptClickRequest::ClickEvents(ClickEventRows::Absolute);
     const EVENTS_REL: PromptClickRequest =
@@ -1359,6 +1385,139 @@ mod tests {
         assert_eq!(
             parse_ftcs_params(b"A;freminal=1;fid=7;cl=line"),
             Some(start_click(fk("7"), KEYS))
+        );
+    }
+
+    #[test]
+    fn parse_move_keys_on_a_freminal_marker_with_cl() {
+        for body in [
+            "A;aid=freminal-1;cl=line;freminal_move_keys=1",
+            "A;aid=freminal-1;freminal_move_keys=1;cl=line",
+            "A;freminal_move_keys=1;cl=line;aid=freminal-1",
+        ] {
+            assert_eq!(
+                parse_ftcs_params(body.as_bytes()),
+                Some(start_click(fk("freminal-1"), PRIVATE)),
+                "{body}"
+            );
+        }
+        // The older identity form counts as freminal's too.
+        assert_eq!(
+            parse_ftcs_params(b"A;freminal=1;fid=7;cl=line;freminal_move_keys=1"),
+            Some(start_click(fk("7"), PRIVATE))
+        );
+        assert_eq!(
+            parse_ftcs_params(b"N;aid=freminal-2;cl=line;freminal_move_keys=1"),
+            Some(new_command(fk("freminal-2"), Some(PRIVATE)))
+        );
+    }
+
+    #[test]
+    fn parse_move_keys_on_a_foreign_marker_is_ignored() {
+        assert_eq!(
+            parse_ftcs_params(b"A;cl=line;freminal_move_keys=1"),
+            Some(start_click(foreign(None), KEYS))
+        );
+        assert_eq!(
+            parse_ftcs_params(b"A;aid=x;cl=line;freminal_move_keys=1"),
+            Some(start_click(foreign(Some("x")), KEYS))
+        );
+        // `freminal=1` without a `fid=` is not freminal's identity.
+        assert_eq!(
+            parse_ftcs_params(b"A;freminal=1;cl=line;freminal_move_keys=1"),
+            Some(start_click(foreign(None), KEYS))
+        );
+        assert_eq!(
+            parse_ftcs_params(b"N;aid=x;cl=line;freminal_move_keys=1"),
+            Some(new_command(foreign(Some("x")), Some(KEYS)))
+        );
+    }
+
+    #[test]
+    fn parse_move_keys_alone_asks_for_nothing() {
+        assert_eq!(
+            parse_ftcs_params(b"A;aid=freminal-1;freminal_move_keys=1"),
+            Some(start(fk("freminal-1")))
+        );
+        assert_eq!(
+            parse_ftcs_params(b"A;freminal_move_keys=1"),
+            Some(start(foreign(None)))
+        );
+        // `cl=` with an empty value asks for nothing, so neither does the pair.
+        assert_eq!(
+            parse_ftcs_params(b"A;aid=freminal-1;cl=;freminal_move_keys=1"),
+            Some(start(fk("freminal-1")))
+        );
+    }
+
+    #[test]
+    fn parse_move_keys_loses_to_click_events() {
+        assert_eq!(
+            parse_ftcs_params(b"A;aid=freminal-1;cl=line;freminal_move_keys=1;click_events=1"),
+            Some(start_click(fk("freminal-1"), EVENTS_ABS))
+        );
+        assert_eq!(
+            parse_ftcs_params(b"A;aid=freminal-1;click_events=2;cl=line;freminal_move_keys=1"),
+            Some(start_click(fk("freminal-1"), EVENTS_REL))
+        );
+    }
+
+    #[test]
+    fn parse_move_keys_other_values_are_ignored() {
+        for value in ["0", "2", "", "x", "11", "-1"] {
+            assert_eq!(
+                parse_ftcs_params(
+                    format!("A;aid=freminal-1;cl=line;freminal_move_keys={value}").as_bytes()
+                ),
+                Some(start_click(fk("freminal-1"), KEYS)),
+                "freminal_move_keys={value:?}"
+            );
+        }
+        assert_eq!(
+            parse_ftcs_params(b"A;aid=freminal-1;cl=line;freminal_move_keys=\xff"),
+            Some(start_click(fk("freminal-1"), KEYS))
+        );
+        // A later ignored value does not cancel an earlier `1`.
+        assert_eq!(
+            parse_ftcs_params(
+                b"A;aid=freminal-1;cl=line;freminal_move_keys=1;freminal_move_keys=0"
+            ),
+            Some(start_click(fk("freminal-1"), PRIVATE))
+        );
+    }
+
+    #[test]
+    fn parse_move_keys_past_the_item_cap_is_ignored() {
+        let mut body = b"A;aid=freminal-1;cl=line".to_vec();
+        for _ in 0..(MAX_FTCS_ITEMS - 3) {
+            body.extend_from_slice(b";x=1");
+        }
+        body.extend_from_slice(b";freminal_move_keys=1");
+        assert_eq!(
+            parse_ftcs_params(&body),
+            Some(start_click(fk("freminal-1"), KEYS))
+        );
+    }
+
+    #[test]
+    fn display_writes_move_keys_last_and_round_trips() {
+        let marker = FtcsMarker::PromptStart {
+            key: fk("freminal-1"),
+            kind: PromptKind::Secondary,
+            click: Some(PRIVATE),
+        };
+        assert_eq!(
+            marker.to_string(),
+            "A;aid=freminal-1;k=s;cl=line;freminal_move_keys=1"
+        );
+        assert_eq!(
+            parse_ftcs_params(marker.to_string().as_bytes()),
+            Some(marker)
+        );
+        let marker = new_command(fk("freminal-1"), Some(PRIVATE));
+        assert_eq!(
+            parse_ftcs_params(marker.to_string().as_bytes()),
+            Some(marker)
         );
     }
 

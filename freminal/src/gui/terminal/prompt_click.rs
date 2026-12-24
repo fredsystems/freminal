@@ -37,7 +37,7 @@ use egui::Modifiers;
 use freminal_common::buffer_states::{
     buffer_type::BufferType,
     modes::mouse::MouseTrack,
-    prompt_click::{ClickEventRows, PromptClickRequest, PromptClickTarget},
+    prompt_click::{ClickEventRows, CursorKeySet, PromptClickRequest, PromptClickTarget},
 };
 use freminal_common::config::ShellIntegrationConfig;
 use freminal_common::send_or_log;
@@ -56,6 +56,20 @@ use crate::gui::selection_unit::WindowUnit;
 use crate::gui::view_state::{
     FocusGrace, LogicalCell, PromptClickPress, ViewState, collect_row_cells_at,
 };
+
+/// One Left press of the private move pair (`CSI 64976 u`), which freminal's
+/// own shell integration scripts (bash, zsh and fish under `shell-integration/`)
+/// bind to a move-only backward-char action.
+///
+/// U+FDD0 is a Unicode noncharacter, so no keyboard layout produces it and no
+/// key encoding freminal has emits it, which keeps the pair from colliding
+/// with a real key. It is sent as raw 7-bit bytes whatever DECCKM, the kitty
+/// keyboard flags or S8C1T say, because the scripts bind these exact bytes.
+const PRIVATE_MOVE_LEFT: &[u8] = b"\x1b[64976u";
+
+/// One Right press of the private move pair (`CSI 64977 u`, U+FDD1); see
+/// [`PRIVATE_MOVE_LEFT`].
+const PRIVATE_MOVE_RIGHT: &[u8] = b"\x1b[64977u";
 
 /// Whether a click in a prompt may send the shell anything (config
 /// `[shell_integration] click_to_move_cursor`).
@@ -229,20 +243,38 @@ pub(super) fn prompt_click_input(
                 Introducer::Csi.frame(modes.s8c1t, body.as_bytes()),
             ))
         }
-        PromptClickRequest::CursorKeys => {
-            cursor_keys(snap, target, click, click_index, modes).map(PromptClickInput::CursorKeys)
-        }
+        PromptClickRequest::CursorKeys(set) => cursor_keys(snap, target, click, click_index)
+            .map(|(key, count)| {
+                let bytes = match set {
+                    CursorKeySet::Arrows => {
+                        let press = KeyEvent {
+                            key: KeyId::Functional(key),
+                            mods: KeyModifiers::NONE,
+                            event: KeyEventType::Press,
+                            text: None,
+                        };
+                        payload_bytes(press.encode(modes))
+                    }
+                    CursorKeySet::FreminalPrivate => match key {
+                        FunctionalKey::Left => PRIVATE_MOVE_LEFT.to_vec(),
+                        _ => PRIVATE_MOVE_RIGHT.to_vec(),
+                    },
+                };
+                (bytes, count)
+            })
+            .filter(|(bytes, _)| !bytes.is_empty())
+            .map(|(bytes, count)| PromptClickInput::CursorKeys(bytes.repeat(count))),
     }
 }
 
-/// The key presses that move the cursor to the click, if any.
+/// The key, and how many presses of it, that move the cursor to the click,
+/// if any.
 fn cursor_keys(
     snap: &TerminalSnapshot,
     target: PromptClickTarget,
     click: LogicalCell,
     click_index: usize,
-    modes: &EncodeModes,
-) -> Option<Vec<u8>> {
+) -> Option<(FunctionalKey, usize)> {
     let top = visible_window_start(snap);
     let flat_start = top.saturating_sub(snap.window_extra_rows);
     let cursor_index = cursor_buffer_row(snap);
@@ -334,14 +366,7 @@ fn cursor_keys(
         Ordering::Less => (FunctionalKey::Left, cursor_position - wanted),
         Ordering::Greater => (FunctionalKey::Right, wanted - cursor_position),
     };
-    let press = KeyEvent {
-        key: KeyId::Functional(key),
-        mods: KeyModifiers::NONE,
-        event: KeyEventType::Press,
-        text: None,
-    };
-    let bytes = payload_bytes(press.encode(modes));
-    (!bytes.is_empty()).then(|| bytes.repeat(count))
+    Some((key, count))
 }
 
 #[cfg(test)]
@@ -550,6 +575,59 @@ mod tests {
                 "{flags:?}"
             );
         }
+    }
+
+    /// A freminal-marked prompt that asked for the private key set.
+    fn private_prompt(input: &str, after: &str) -> TerminalSnapshot {
+        prompt("aid=freminal-1;cl=line;freminal_move_keys=1", input, after)
+    }
+
+    #[test]
+    fn a_private_prompt_sends_the_private_pair() {
+        let snap = private_prompt("hello", "");
+        assert_eq!(
+            click(&snap, 0, 4),
+            Some(keys(b"\x1b[64976u", 3)),
+            "Left of the cursor"
+        );
+        let snap = private_prompt("hello", "\x1b[3D");
+        assert_eq!(
+            click(&snap, 0, 6),
+            Some(keys(b"\x1b[64977u", 2)),
+            "right of the cursor"
+        );
+    }
+
+    #[test]
+    fn the_private_pair_ignores_decckm_kitty_flags_and_s8c1t() {
+        for after in [
+            "\x1b[?1h",
+            "\x1b[>1u",
+            "\x1b[>11u",
+            "\x1b G",
+            "\x1b[?1h\x1b G",
+        ] {
+            let snap = private_prompt("hello", after);
+            assert_eq!(
+                click(&snap, 0, 5),
+                Some(keys(b"\x1b[64976u", 2)),
+                "{after:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_foreign_cl_prompt_still_sends_arrows() {
+        let snap = prompt("aid=other;cl=line;freminal_move_keys=1", "hello", "");
+        assert_eq!(click(&snap, 0, 4), Some(keys(LEFT, 3)));
+        let snap = prompt("aid=other;cl=line", "hello", "\x1b[?1h");
+        assert_eq!(click(&snap, 0, 5), Some(keys(b"\x1bOD", 2)));
+    }
+
+    #[test]
+    fn a_private_prompt_with_no_difference_sends_nothing() {
+        let snap = private_prompt("hello", "");
+        assert_eq!(click(&snap, 0, 7), None);
     }
 
     #[test]

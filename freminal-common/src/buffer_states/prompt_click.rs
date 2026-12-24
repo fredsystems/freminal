@@ -23,6 +23,19 @@ pub enum ClickEventRows {
     PromptRelative,
 }
 
+/// Which key presses a `cl=` click is turned into.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CursorKeySet {
+    /// The pane's ordinary Left and Right keys, as its key encoder writes
+    /// them. What the semantic-prompts proposal specifies.
+    Arrows,
+    /// `freminal_move_keys=1`: a private Left/Right pair that freminal's own
+    /// shell integration binds to move-only cursor actions, so a click never
+    /// runs the user's own arrow-key bindings. Honoured only on a marker from
+    /// freminal's own shell integration.
+    FreminalPrivate,
+}
+
 /// What the shell that emitted a prompt marker wants a click in its prompt
 /// to do.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -30,7 +43,7 @@ pub enum PromptClickRequest {
     /// `cl=<value>` on the semantic-prompts proposal's `A` or `N` marker: the
     /// terminal turns the click into cursor-key presses. The proposal lets a
     /// terminal treat every value as `line`, so the value is not kept.
-    CursorKeys,
+    CursorKeys(CursorKeySet),
     /// `click_events=1|2` (kitty's "Notes for shell developers"): the shell
     /// handles the click itself, and the terminal sends it a click event.
     ClickEvents(ClickEventRows),
