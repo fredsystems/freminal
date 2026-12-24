@@ -1037,7 +1037,7 @@ Arabic. **Scope:** Small (three call sites, tests with the Hebrew test face).
 
 ---
 
-### B.76 — Chorded Drags Report the Lowest Held Button
+### B.77 — Chorded Drags Report the Lowest Held Button
 
 **Severity: Low** | **Reference: Task 243 (cleanup entry 243.C7)**
 

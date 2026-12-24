@@ -14468,7 +14468,7 @@ Entries 243.C3–243.C12 come from the branch reviews (spec and adversarial, 202
 - **243.C7 — Chorded drags lose the held button.** Pre-existing (spec review N2): the window
   keeps one held press, so releasing the last-pressed of two buttons makes later motion a
   hover, where xterm reports a drag of the lowest held button. Impact: rare chorded drags.
-  Scope: the held-button state becomes a per-button set. Scheduled: `FUTURE_PLANS.md` B.76,
+  Scope: the held-button state becomes a per-button set. Scheduled: `FUTURE_PLANS.md` B.77,
   because it reshapes window-owned state that Task 180 (tab bar revamp, in flight) also reads.
 - **243.C8 — Drag motion could reach a child that never got the press, or reach it before the
   press.** Spec review R2: the out-of-frame motion path did not consult `reported_presses`, so
