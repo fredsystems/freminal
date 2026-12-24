@@ -3119,8 +3119,8 @@ branch: it is activated in its own session, against the code as it then exists.
 ### 180 — Activation (2026-12-22)
 
 Activated on branch `task-180/tab-groups`, cut from Task 215's branch (215 → 214 → 201 → 202,
-none merged yet). Status: **rulings recorded (R180.n); the independent subtasks run first.** R180.1, R180.14
-and R180.15 are with the maintainer.
+none merged yet). Status: **all rulings recorded (R180.n).** The maintainer ruled R180.1, R180.14
+and R180.15 on 2026-12-23.
 
 #### 180 — Survey: the code as it is
 
@@ -3432,8 +3432,10 @@ Each question below gives the options, a recommendation, and the reason for it.
 
 #### 180 — Rulings (orchestrator, 2026-12-22)
 
-- **R180.1 (Q180.1) — pending with the maintainer.** Whether the pill look replaces the `Modern`
-  profile's tab bar. Nothing pill-shaped lands until it is ruled (180.13).
+- **R180.1 (Q180.1) — maintainer, 2026-12-23: yes, as recommended.** Pills become the `Modern`
+  profile's tab bar: inactive tabs are unfilled with a hover fill, the active tab is a filled pill
+  with 8 pt corners, tabs sit 4 pt apart, and the bar is shorter. `Retro` keeps square tabs. No
+  new option (180.13).
 - **R180.2 (Q180.2) — as recommended.** 180.0 measures the exact height reduction, and it is
   reported to the orchestrator before 180.13 lands.
 - **R180.3 (Q180.3) — as recommended,** plus a test that checks the 3:1 floor against every
@@ -3447,10 +3449,12 @@ Each question below gives the options, a recommendation, and the reason for it.
   confirmation through the existing close guard. The group-name field follows
   `freminal-modal-input-suppression`.
 - **R180.13 (Q180.13) — as recommended.**
-- **R180.14 (Q180.14) — pending with the maintainer.** Nothing in the layout format changes
-  until it is ruled (180.14).
-- **R180.15 (Q180.15) — pending with the maintainer.** No new docs page until it is ruled
-  (180.15).
+- **R180.14 (Q180.14) — maintainer, 2026-12-23: yes, as recommended.** Each window gains
+  `[[tab_groups]]` (`id`, `name`, `color`, `collapsed`) and each tab `group = "<id>"`, with the
+  validation as proposed. A session without groups saves exactly as today, old layouts load
+  unchanged, and `LAYOUT_FORMAT.md` is updated (180.14, 180.15).
+- **R180.15 (Q180.15) — maintainer, 2026-12-23: yes.** A new `docs/tabs.md` following
+  `freminal-user-docs` (180.15).
 - **R180.16.** The task-lead decisions above are accepted: the module and type placement, the
   `GroupCollapse` enum, and no new fuzz target.
 
@@ -3502,7 +3506,7 @@ Each is run as `cd /home/fred/GitHub/freminal-180 && nix develop . --command …
 | 180.1  | Types: `TabGroupColor`, `TabGroupId`, `TabGroup`, `GroupCollapse`, `Tab::group` | Done        |
 | 180.2  | Group operations on `TabManager`, pure helpers, property tests                  | Done        |
 | 180.3  | Colour resolver and the every-theme contrast test                               | Done        |
-| 180.4  | `TabBarSample` samples membership and groups                                    | Not started |
+| 180.4  | `TabBarSample` samples membership and groups                                    | Done        |
 | 180.5  | `layout_tab_strip` over chips and tabs                                          | Not started |
 | 180.6  | Chips and colour lines drawn with today's tab shapes; collapsed chips           | Not started |
 | 180.7  | `TabBarAction` group variants, dispatch, Close Group through the guard          | Not started |
@@ -3511,9 +3515,9 @@ Each is run as `cd /home/fred/GitHub/freminal-180 && nix develop . --command …
 | 180.10 | Drag: a tab joins and leaves groups across chips                                | Not started |
 | 180.11 | Drag: a chip carries its whole group                                            | Not started |
 | 180.12 | Grouped overflow dropdown; `tab_bar` bench gains group IDs                      | Not started |
-| 180.13 | Pill geometry and shorter `Modern` bar; `chrome_gallery` (waits on R180.1)      | Blocked     |
-| 180.14 | Groups in saved layouts; `layout_toml` seeds (waits on R180.14)                 | Blocked     |
-| 180.15 | Docs, `LAYOUT_FORMAT.md`, changelog, site data (page waits on R180.15)          | Blocked     |
+| 180.13 | Pill geometry and shorter `Modern` bar; `chrome_gallery` (R180.1)               | Not started |
+| 180.14 | Groups in saved layouts; `layout_toml` seeds (R180.14)                          | Not started |
+| 180.15 | `docs/tabs.md`, `LAYOUT_FORMAT.md`, changelog, site data (R180.15)              | Not started |
 | 180.16 | `DESIGN_DECISIONS.md`, final bench gate, final review                           | Not started |
 
 - **180.0 — Baseline and measurement.**
@@ -3665,6 +3669,32 @@ Each is run as `cd /home/fred/GitHub/freminal-180 && nix develop . --command …
     sample; an unchanged frame does not.
   - Classification: the same as the existing tab-bar sample (chrome `Changed`, presented in
     full).
+  - **Done (2026-12-24).** As built, the sample stores `TabGroup` itself (no separate sample
+    type) and refills it without allocating on a steady frame.
+    - `tab_groups` is empty when the window has no groups, because `TabManager` never lets a
+      tab name a missing group. Otherwise it holds one entry per tab.
+    - `still_shows` checks the group count, then the groups (`groups_still_shown`, only when
+      there are any), then main's unchanged tab walk in `tabs_still_shown`.
+    - `diff_tab_snapshots` folds group changes into `tab_title_changed`.
+    - `TabGroupId` wraps a `NonZeroU64`, so `Option<TabGroupId>` takes 8 bytes.
+  - **Gate (callgrind instructions per frame, timed `Bencher::iter` only), accepted at +2.1% by
+    the orchestrator:**
+    - `damage_decision/stage_chrome_steady_frame`: main `0a2edba3` 1492, the branch before
+      180.4 1492, 180.4 1524 (+32 Ir, +2.1%).
+    - `tab_bar/few_tabs/4`: 366,954 to 367,346 (+0.1%).
+    - The +32 Ir is all in `TabBarSample::still_shows`: one group-count comparison, and the
+      per-tab walk compiling slightly differently around it.
+  - **How the cost came down.**
+    - The first design, group membership in `TabBadges`, was +13.3%. The per-tab walk stopped
+      being inlined: about 186 Ir, plus 19 for the group-slice comparison.
+    - Splitting the tab check into `tabs_still_shown` brought it to +2.1%.
+  - **Variants tried and rejected:**
+    - groups checked after the tabs: 1542;
+    - `#[inline(never)]` on `groups_still_shown`: 1534;
+    - `#[cold]` on it: 1547.
+  - **Group-change counter rejected.** A counter on `TabManager` bumped by every group
+    operation would make the check one comparison. A single missed bump, though, would leave a
+    stale tab bar with no test failing.
 - **180.5 — Strip layout over items.**
   - Scope: `freminal/src/gui/tab_strip_layout.rs`.
   - `StripItem { Chip { width: f32 }, Tab }` and
@@ -3770,12 +3800,12 @@ Each is run as `cd /home/fred/GitHub/freminal-180 && nix develop . --command …
     `tab_bar/overflow_groups/40`. Their baseline is this commit.
   - The bench-table catalogue entry is updated by the orchestrator, because skills are not
     edited here.
-- **180.13 — Pill geometry (waits on R180.1 and the 180.0 report).** Q180.2 geometry on the
-  ruled profile, live-egui guard tests re-measured, and `chrome_gallery` drawing the real tab
+- **180.13 — Pill geometry (R180.1; lands after the 180.0 height report).** Q180.2 geometry on
+  the `Modern` profile only (`Retro` unchanged), live-egui guard tests re-measured, and `chrome_gallery` drawing the real tab
   frame and a chip.
-- **180.14 — Layout persistence (waits on R180.14).** Types, validation, save and apply, the
+- **180.14 — Layout persistence (R180.14).** Types, validation, save and apply, the
   documented compatibility, tests, and `layout_toml` seeds and dictionary entries.
-- **180.15 — Docs (the page waits on R180.15).** `docs/` (new page or section),
+- **180.15 — Docs (R180.15).** A new `docs/tabs.md`,
   `docs/layouts.md`, `LAYOUT_FORMAT.md`, a changelog fragment, and `cargo xtask site-data`.
 - **180.16 — Close-out.** A `DESIGN_DECISIONS.md` entry, the final bench gate against the 180.0
   baseline, and the final reviewer pass over the branch.

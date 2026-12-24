@@ -20,6 +20,7 @@
 //! - the active tab is not in a collapsed group;
 //! - group ids are unique.
 
+use std::num::NonZeroU64;
 use std::ops::Range;
 
 use freminal_common::tab_group::TabGroupColor;
@@ -30,28 +31,44 @@ use super::tabs::{RejectedTab, Tab, TabError, TabManager};
 ///
 /// Like [`super::tabs::TabId`], it identifies a group across reorders and
 /// closes without relying on positions, which shift as tabs move.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct TabGroupId(u64);
+///
+/// The id is stored as its raw value plus one in a [`NonZeroU64`], so
+/// `Option<TabGroupId>` is the size of a `u64`: every tab carries one in the
+/// tab-bar sample that is compared each frame. [`TabGroupId::raw`] returns the
+/// original value, and the first id is 0.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub struct TabGroupId(NonZeroU64);
+
+impl std::fmt::Debug for TabGroupId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("TabGroupId").field(&self.raw()).finish()
+    }
+}
 
 impl TabGroupId {
     /// The initial `TabGroupId`, used for the first group (id 0).
     #[must_use]
     pub const fn first() -> Self {
-        Self(0)
+        Self::from_raw(0)
     }
 
     /// Create a `TabGroupId` from a raw counter value.
     ///
-    /// Used by the tab manager to allocate ids from its own counter.
+    /// Used by the tab manager to allocate ids from its own counter. The
+    /// stored value is `n + 1`, saturating: `u64::MAX` is stored as itself, so
+    /// it shares an id with `u64::MAX - 1`. A counter cannot reach either.
     #[must_use]
     pub(super) const fn from_raw(n: u64) -> Self {
-        Self(n)
+        match NonZeroU64::new(n.saturating_add(1)) {
+            Some(stored) => Self(stored),
+            None => Self(NonZeroU64::MIN),
+        }
     }
 
     /// Return the raw numeric value of this `TabGroupId`.
     #[must_use]
     pub const fn raw(self) -> u64 {
-        self.0
+        self.0.get() - 1
     }
 }
 
@@ -653,6 +670,33 @@ mod tests {
     #[test]
     fn first_id_is_zero() {
         assert_eq!(TabGroupId::first().raw(), 0);
+    }
+
+    #[test]
+    fn raw_round_trips_and_debug_shows_the_raw_value() {
+        for n in [0, 1, 7, u64::MAX - 2] {
+            assert_eq!(TabGroupId::from_raw(n).raw(), n);
+        }
+        assert_eq!(format!("{:?}", g(5)), "TabGroupId(5)");
+    }
+
+    #[test]
+    fn the_largest_raw_value_saturates_without_panicking() {
+        // `u64::MAX` cannot be stored plus one, so it shares an id with
+        // `u64::MAX - 1`.
+        assert_eq!(TabGroupId::from_raw(u64::MAX).raw(), u64::MAX - 1);
+        assert_eq!(g(u64::MAX), g(u64::MAX - 1));
+        assert_ne!(g(u64::MAX - 2), g(u64::MAX - 1));
+    }
+
+    #[test]
+    fn an_optional_group_id_is_the_size_of_a_u64() {
+        // The id is carried per tab in the tab-bar sample that is compared
+        // every frame, so it must not grow that sample.
+        assert_eq!(
+            std::mem::size_of::<Option<TabGroupId>>(),
+            std::mem::size_of::<u64>()
+        );
     }
 
     // ---- pure helpers ----
