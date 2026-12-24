@@ -916,6 +916,27 @@ replays to the same written bytes).
 
 ---
 
+### B.70 — Notification Logging: Library Filters and a Capture Test
+
+**Severity: Low** | **Reference: Task 245 (cleanup entries 245.C1, 245.C4)**
+
+Two gaps left after Task 245 made `freminal-notify` log its errors by kind. First, the
+notification libraries log on their own: `tracing-subscriber`'s default `tracing-log` feature
+forwards the `log` crate into freminal's log, and on macOS `notify-rust` 4.19.1 logs the whole
+notification (title and body) at `log::trace!` when its handle drops. That shows under
+`RUST_LOG=trace` or `--show-all-debug`, which also lifts the `zbus=warn` silencer, and zbus's
+trace output can hold message contents. Second, no test fails if a later change logs an error's
+`Display` again at one of the notification backends' log calls.
+
+**Approach:** keep `notify_rust` and `zbus` at warn or above in both log layers' filters
+(`freminal/src/main.rs`) even with `--show-all-debug`, with a test of the filter; and add a
+log-capture test in `freminal-notify` (a capture layer as a dev-dependency) in which the fake
+notification daemon answers `Notify` with an error holding a marker, asserting the marker is not
+logged. **Trigger:** the next change to logging setup or to the notification backends.
+**Scope:** Small (two filter directives, one dev-dependency, two tests).
+
+---
+
 ### B.59 — Notification Backend Errors Logged by Kind
 
 **Severity: Low** | **Reference: Task 241 (cleanup entry 241.C3)**

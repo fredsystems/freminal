@@ -40,7 +40,7 @@ enum Detail {
     /// error's text is not kept.
     #[cfg(any(not(target_os = "macos"), test))]
     Io {
-        kind: std::io::ErrorKind,
+        io_kind: std::io::ErrorKind,
         os_code: Option<i32>,
     },
     /// A Windows `HRESULT`.
@@ -226,7 +226,7 @@ impl LoggedError {
         Self {
             kind,
             detail: Detail::Io {
-                kind: error.kind(),
+                io_kind: error.kind(),
                 os_code: error.raw_os_error(),
             },
         }
@@ -275,12 +275,12 @@ impl fmt::Display for LoggedError {
             Detail::None => write!(f, "{kind}"),
             #[cfg(any(not(target_os = "macos"), test))]
             Detail::Io {
-                kind: io_kind,
+                io_kind,
                 os_code: Some(code),
             } => write!(f, "{kind} (io {io_kind:?}, os error {code})"),
             #[cfg(any(not(target_os = "macos"), test))]
             Detail::Io {
-                kind: io_kind,
+                io_kind,
                 os_code: None,
             } => write!(f, "{kind} (io {io_kind:?})"),
             #[cfg(any(target_os = "windows", test))]
@@ -539,11 +539,72 @@ mod tests {
         }
 
         #[test]
-        fn kind_only_errors_log_only_their_kind() {
-            let mismatch = zbus::Error::SignatureMismatch(zbus::Signature::U8, MARKER.to_owned());
-            assert_eq!(logged(&mismatch), "SignatureMismatch");
-            assert_eq!(logged(&zbus::Error::InvalidReply), "InvalidReply");
-            assert_eq!(logged(&zbus::Error::NameTaken), "NameTaken");
+        fn kind_only_errors_log_only_their_kind() -> TestResult {
+            use std::str::FromStr;
+
+            let signature_error = zbus::Signature::from_str("(")
+                .err()
+                .ok_or("an unclosed structure parsed")?;
+            let invalid_bytes = vec![0xff_u8];
+            let utf8_error = std::str::from_utf8(&invalid_bytes)
+                .err()
+                .ok_or("0xff is UTF-8")?;
+            let interface = zbus::names::InterfaceName::from_static_str("org.example.Interface")?;
+            let path = zbus::ObjectPath::from_static_str("/org/example")?;
+            // `Handover` exists only under a zbus feature, so it falls to the
+            // catch-all arm and is not listed here.
+            let cases = [
+                (zbus::Error::IncorrectType, "IncorrectType"),
+                (zbus::Error::Utf8(utf8_error), "Utf8"),
+                (zbus::Error::PaddingNot0(7), "PaddingNot0"),
+                (zbus::Error::UnknownFd, "UnknownFd"),
+                (
+                    zbus::Error::SignatureMismatch(zbus::Signature::U8, MARKER.to_owned()),
+                    "SignatureMismatch",
+                ),
+                (zbus::Error::OutOfBounds, "OutOfBounds"),
+                (
+                    zbus::Error::MaxDepthExceeded(zbus::MaxDepthExceeded::Array),
+                    "MaxDepthExceeded",
+                ),
+                (
+                    zbus::Error::SignatureParse(signature_error),
+                    "SignatureParse",
+                ),
+                (zbus::Error::EmptyStructure, "EmptyStructure"),
+                (zbus::Error::InvalidObjectPath, "InvalidObjectPath"),
+                (zbus::Error::InvalidName("name"), "InvalidName"),
+                (
+                    zbus::Error::InvalidNameConversion {
+                        from: "UniqueName",
+                        to: "WellKnownName",
+                    },
+                    "InvalidNameConversion",
+                ),
+                (zbus::Error::InterfaceNotFound, "InterfaceNotFound"),
+                (zbus::Error::InvalidField, "InvalidField"),
+                (zbus::Error::ExcessData, "ExcessData"),
+                (zbus::Error::IncorrectEndian, "IncorrectEndian"),
+                (zbus::Error::InvalidReply, "InvalidReply"),
+                (zbus::Error::MissingField, "MissingField"),
+                (zbus::Error::InvalidGUID, "InvalidGUID"),
+                (zbus::Error::Unsupported, "Unsupported"),
+                (zbus::Error::NameTaken, "NameTaken"),
+                (zbus::Error::InvalidMatchRule, "InvalidMatchRule"),
+                (
+                    zbus::Error::MissingParameter("parameter"),
+                    "MissingParameter",
+                ),
+                (zbus::Error::InvalidSerial, "InvalidSerial"),
+                (
+                    zbus::Error::InterfaceExists(interface, path),
+                    "InterfaceExists",
+                ),
+            ];
+            for (error, kind) in cases {
+                assert_eq!(logged(&error), kind);
+            }
+            Ok(())
         }
 
         #[test]
@@ -642,5 +703,24 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// The `Io` arm of a Windows toast error.
+    ///
+    /// The `Os` arm is not tested here: building one needs
+    /// `windows::core::Error`, which this crate does not depend on and
+    /// `tauri-winrt-notification` does not re-export. Its formatting is the
+    /// `hresult` formatting, which `hresult_logs_the_code_as_unsigned_hex`
+    /// pins.
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn a_winrt_io_error_logs_its_kind_but_not_its_text() {
+        let error = tauri_winrt_notification::Error::from(std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            MARKER,
+        ));
+        let logged = LoggedError::winrt(&error).to_string();
+        assert_eq!(logged, "Io (io NotFound)");
+        assert!(!logged.contains(MARKER));
     }
 }

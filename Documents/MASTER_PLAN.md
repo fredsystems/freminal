@@ -330,7 +330,7 @@ into v0.14.0–v0.16.0 and v0.20.0) and remaining Category C housekeeping (Task 
 | 242 | Typos Gate Clean on main                    | `PLAN_VERSION_130_4.md` (Task 242)            | Complete    | None                          |
 | 234 | Finish Recordings on Fatal Exits            | `PLAN_VERSION_130_4.md` (Task 234)            | Stub        | Task 210                      |
 | 228 | Lib-Only Cross-Platform Check               | `PLAN_VERSION_130_4.md` (Task 228)            | Stub        | Task 201                      |
-| 245 | Notification Errors Logged by Kind          | `PLAN_VERSION_130_4.md` (Task 245)            | In progress | Task 241 (B.59)               |
+| 245 | Notification Errors Logged by Kind          | `PLAN_VERSION_130_4.md` (Task 245)            | In progress | None                          |
 | 206 | Spawn Error Details                         | See `DESIGN_DECISIONS.md`                     | Complete    | Task 198                      |
 | 146 | Kitty Clipboard (OSC 5522)                  | See `DESIGN_DECISIONS.md`                     | Complete    | Tasks 102.1-102.4, 133        |
 | 204 | Chunked Graphics Frame Hold                 | See `DESIGN_DECISIONS.md`                     | Complete    | Tasks 136, 187                |

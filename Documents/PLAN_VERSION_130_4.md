@@ -10675,8 +10675,9 @@ doc comment claimed "typos / codespell (separate hook)", which was wrong.
 notification daemon chooses, so a daemon that echoed a notification's title or body in either
 would put notification text in a freminal log line, against the payload-free-logs rule
 (`freminal-trust-boundary`). Promoted from `FUTURE_PLANS.md` B.59 (first recorded as cleanup
-entry 241.C3) by the maintainer on 2026-12-23; Lane F. Internal logging only: no user-visible
-behaviour changes, so there is no changelog fragment and the PR carries `no-changelog`.
+entry 241.C3) by the maintainer on 2026-12-23; Lane F. Warn-level log lines a user can read
+change (they lose the daemon's description), so the change carries a changelog fragment
+(245.C2).
 
 ### Rulings (Task 245)
 
@@ -10761,6 +10762,42 @@ The audit scope was approved by the orchestrator on 2026-12-23.
   review sent back an inaccurate module doc and inconsistent imports, both fixed. The
   macOS-only lines (a fixed kind) are not compiled by any gate, because `check-macos` excludes
   `freminal-notify`; they were checked by reading against `notify-rust` 4.19.1.
+
+### Cleanup entries (Task 245)
+
+- **245.C1 — Library logging can still carry notification text (final review R2).** Found by
+  the final review of the branch: `tracing-subscriber`'s default `tracing-log` feature
+  forwards the `log` crate into freminal's log (`freminal/src/main.rs`), and on macOS
+  `notify-rust` 4.19.1 logs the whole notification, title and body, at `log::trace!` when its
+  handle drops (`macos/nsusernotifications.rs`). It shows under `RUST_LOG=trace` or
+  `--show-all-debug`, which also lifts the `zbus=warn` silencer, and zbus's own trace output
+  can hold message contents. Impact: low (trace level, opt-in), but against the payload-free
+  rule at every level. Outside this task's audit, which covered `freminal-notify`'s own log
+  calls, and outside its crate. Fix: keep `notify_rust` and `zbus` at warn or above in both
+  log layers' filters even with `--show-all-debug`, with a test of the filter. Status:
+  scheduled to `FUTURE_PLANS.md` B.70.
+- **245.C2 — The change is user-visible in the log (final review R1).** The goal first said
+  no user-visible change and no fragment; warn-level lines such as `OSC 99: Notify failed:`
+  lose the daemon's description, and `freminal-changelog` says to write the fragment when in
+  doubt. Fix: `changelog.d/notification-errors-by-kind.toml` (`kind = "changed"`,
+  `area = "notifications"`). Status: fixed in this task.
+- **245.C3 — Review test gaps and a field name (final review R3, R6, R8).** `LoggedError::winrt`
+  had no test; only three of the kind-only zbus arms were tested; `Detail::Io`'s field
+  `kind` read like `LoggedError::kind`. Fix: a Windows-only test of `winrt`, a test over every
+  kind-only arm (all 25), and the field renamed `io_kind`. The Windows test covers the `Io`
+  arm; the `Os` arm needs a `windows::core::Error`, which `freminal-notify` does not depend on
+  and `tauri-winrt-notification` does not re-export, so its formatting is pinned by the
+  `hresult` test. The Windows test is compiled locally by `check-windows` (`--workspace
+  --all-targets`) and runs on Windows CI. Status: fixed in this task.
+- **245.C4 — No test guards the log calls themselves (final review R7).** The tests pin
+  `LoggedError` and `StartError`, but nothing fails if a later change logs `{e}` again at one
+  of the changed sites. A log-capture test needs `tracing-subscriber` (or a capture layer) as
+  a `freminal-notify` dev-dependency and the fake daemon answering with an error that holds a
+  marker. Status: scheduled to `FUTURE_PLANS.md` B.70, with 245.C1, since both are about what
+  reaches the log from the notification path.
+- **245.C5 — The dependency column disagreed (final review R5).** `MASTER_PLAN.md` gave
+  "Task 241 (B.59)" where the version plans give none; B.59 is the task's origin, not a
+  dependency. Fix: "None". Status: fixed in this task.
 
 ---
 
