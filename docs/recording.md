@@ -72,9 +72,11 @@ recording that you started with `--recording-path`, pressing the shortcut again 
 file in the recordings folder.
 
 If freminal cannot write a running recording, for example because the disk is full, it stops the
-recording, the entry reads Start Recording again, and a "Recording failed" toast shows the file
-path. The file is incomplete: the decoder reads it up to the last part written before the
-failure.
+recording, the entry reads Start Recording again, and a "Recording failed" toast says the file is
+incomplete. For a recording started from the menu or the shortcut, the toast also shows the file
+path. Stopping a recording that has already failed shows the same toast. The decoder reads the
+file up to the last part written before the failure; a recording that failed at its very start may
+hold nothing usable.
 
 To use another key, rebind the action in your config file. To silence the started, stopped and
 failed toasts, turn off the recording routing; a failed recording still stops. The options are
