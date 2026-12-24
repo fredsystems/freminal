@@ -11437,6 +11437,44 @@ Carried in: 194.C7 (220.1).
   - **Approach:** 220.6.
   - **Verification:** the 220.6 tests.
   - **Status:** fixed in 220.6.
+- **220.C9 — `reset_line_sizes` returns `()`** (PR #717 review, CodeRabbit thread 5042044110).
+  - **Surface:** `freminal-buffer/src/buffer/cursor.rs` `Buffer::reset_line_sizes`. The finding cites
+    the crate rule "all mutations return a structured description of what changed".
+  - **Finding on the code:** the crate's line-size and screen-wide mutations, which are
+    `reset_line_sizes`'s siblings, all return `()` and report what changed through each row's
+    `dirty` flag. That flag feeds the per-row content epoch, which the snapshot and damage path
+    read. The siblings: `set_cursor_line_width` (`cursor.rs`, DECDWL/DECDHL/DECSWL),
+    `screen_alignment_test` (`lines.rs`, DECALN), `erase_display`, `erase_line`,
+    `erase_chars`, `set_declrmm`, `set_left_right_margins` (`erase.rs`) and `set_column_mode`
+    (`resize_and_alt.rs`). Only specialised operations whose caller needs the result return an
+    outcome (`restore_rows_at_top`, `reclaim_clusters`, `compress_scrollback_block`,
+    `restore_column_mode`). No caller of `reset_line_sizes` would use a return value: the handler's
+    `?69h` arm, DECALN and DECCOLM all repaint through the epochs.
+    `resetting_line_sizes_bumps_exactly_the_rows_that_changed` (`flatten.rs`) already covers both
+    outcomes, changed rows and unchanged rows, at the level that consumes them.
+  - **Status:** declined. `reset_line_sizes` follows the convention its siblings use. Changing the
+    crate-wide convention would be its own task and belongs to the orchestrator.
+- **220.C10 — a `?3` restore that changes the width clears the screen before it reflows**
+  (PR #717 review, CodeRabbit thread 5042044114).
+  - **Surface:** `Buffer::restore_column_mode` (220.5) ran `erase_display`, then `set_size`. When
+    the top visible row continued a scrollback line, the cleared row kept its join, and the reflow
+    put it back into that line, so the tail of the history line showed on the screen.
+  - **Reproduced on the unchanged code:**
+    - widening: a 60-letter line at 10 columns, restored to 80, left row 0 showing 20 letters;
+    - narrowing: a 500-letter line at 100 columns, restored to 80, left row 0 full.
+  - **Impact:** after XTRESTORE of `?3` at another width, the screen showed old text instead of
+    being blank.
+  - **Scope of fix:** the width-change path of `restore_column_mode`. The same-width path is
+    unchanged. Plain `?3h`/`?3l` (`set_column_mode`) already resized before it cleared; a guard
+    test confirms it.
+  - **Approach:** home with the old margins and origin mode and record that position. Then
+    resize, clear, reset the margins and DECOM, and put the cursor at the recorded home, clamped
+    to the new width. xterm clears first, but xterm does not reflow, and its resize does not move
+    the cursor. The handler records the `ReflowRemap` after the buffer call, as before.
+  - **Verification:** three tests in `tests/deccolm_resets.rs`: a wider and a narrower restore,
+    each failing on the old order, and the `?3h` guard. The existing cursor assertion (2,0) still
+    holds.
+  - **Status:** fixed (commit below).
 
 ---
 

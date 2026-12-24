@@ -1674,17 +1674,29 @@ impl Buffer {
     /// margin and clears origin mode. DECLRMM is not touched, and line sizes
     /// are kept at the same width; a width change rebuilds the rows in the
     /// reflow, which loses them.
+    ///
+    /// On a width change the resize runs first and the clear after it. xterm
+    /// does not reflow, so clearing first is harmless there; here a cleared
+    /// row that continues a scrollback line would keep its join and the
+    /// reflow would regroup it into that line, showing its tail on the
+    /// screen. The home is computed before the resize, with the old margins
+    /// and origin mode in force, and applied after it, clamped to the new
+    /// width, because the resize does not move xterm's cursor.
     pub fn restore_column_mode(&mut self, columns: usize) -> ColumnRestore {
-        self.erase_display();
-        self.set_cursor_pos(Some(0), Some(0));
         if columns == self.width {
+            self.erase_display();
+            self.set_cursor_pos(Some(0), Some(0));
             return ColumnRestore::SameWidth;
         }
+        self.set_cursor_pos(Some(0), Some(0));
+        let home = self.cursor_screen_pos();
         let _ = self.set_size(columns, self.height, 0);
+        self.erase_display();
         self.scroll_region_top = 0;
         self.scroll_region_bottom = self.height.saturating_sub(1);
         self.reset_scroll_region_left_right();
         self.decom_enabled = Decom::NormalCursor;
+        self.set_cursor_pos(Some(home.x.min(columns.saturating_sub(1))), Some(home.y));
         ColumnRestore::Resized
     }
 

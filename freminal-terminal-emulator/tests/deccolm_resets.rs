@@ -215,6 +215,46 @@ fn a_restored_132_records_the_width_so_a_later_switch_back_returns_to_it() {
     assert_eq!(state.handler.buffer().terminal_width(), COLS);
 }
 
+/// A line of `len` letters that wraps past the top of a screen of `ROWS` rows,
+/// so the top visible row continues a row in the scrollback.
+fn straddling_line(len: usize) -> Vec<u8> {
+    (0..len)
+        .map(|i| b'a' + u8::try_from(i % 26).unwrap_or(0))
+        .collect()
+}
+
+fn assert_blank_and_homed(state: &TerminalState) {
+    for row in 0..ROWS {
+        assert_eq!(row_text(state, row).trim(), "", "row {row}");
+    }
+    let pos = state.handler.buffer().cursor_screen_pos();
+    assert_eq!((pos.x, pos.y), (0, 0));
+}
+
+#[test]
+fn restoring_a_wider_width_leaves_no_tail_of_a_line_that_straddled_the_scrollback() {
+    let mut stream = b"\x1b[?40h\x1b[?3s".to_vec();
+    stream.extend(straddling_line(60));
+    stream.extend_from_slice(b"\x1b[?3r");
+    assert_blank_and_homed(&run(&stream));
+}
+
+#[test]
+fn restoring_a_narrower_width_leaves_no_tail_of_a_line_that_straddled_the_scrollback() {
+    let mut stream = b"\x1b[?40h\x1b[?3s".to_vec();
+    stream.extend(straddling_line(500));
+    stream.extend_from_slice(b"\x1b[?3r");
+    assert_blank_and_homed(&run_at(100, &stream));
+}
+
+#[test]
+fn a_width_changing_switch_leaves_no_tail_of_a_line_that_straddled_the_scrollback() {
+    let mut stream = b"\x1b[?40h".to_vec();
+    stream.extend(straddling_line(60));
+    stream.extend_from_slice(b"\x1b[?3h");
+    assert_blank_and_homed(&run(&stream));
+}
+
 #[test]
 fn restoring_does_nothing_while_column_switching_is_not_allowed() {
     let stream = b"\x1b[?3s\x1b[?40l\x1b#6a\x1b[?3r".to_vec();
