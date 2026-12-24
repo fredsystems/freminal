@@ -11415,7 +11415,9 @@ Tasks cell of `MASTER_PLAN.md`'s roadmap and to its References line.
   spec allows the "closest possible approximation", so such an oracle would be flaky rather
   than a check. The mtime pick list is left unchanged, because changing its length would
   remap every committed seed, regression input and corpus entry. `i64::MIN` and the old nix
-  bounds are covered by the unit tests in `fs_metadata.rs`.
+  bounds are covered by the unit tests in `fs_metadata.rs`. Run on the fixed branch: 300 s of
+  `file_transfer_session` (sandboxed), 19,681 runs at about 65 exec/s, `cov` 11615, `ft`
+  47569, no findings. **Done** (2026-12-23).
 
 ### Audit (248.1, sender-reachable time and duration constructors)
 
