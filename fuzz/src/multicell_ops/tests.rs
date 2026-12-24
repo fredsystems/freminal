@@ -67,6 +67,13 @@ const SEED_FAMILIES: &[(&str, &str)] = &[
     ("splice_command_block", "CommandBlock"),
     ("splice_placement", "PlaceImage"),
     ("splice_placement_inside_clipped", "Unscroll"),
+    ("straddle_torn_after_compress", "CompressIdle"),
+    ("straddle_torn_by_delete_lines", "DeleteLines"),
+    ("straddle_torn_by_insert_lines", "InsertLines"),
+    ("straddle_torn_by_region_save_seam", "ScrollRegion"),
+    ("straddle_torn_by_reverse_index", "ReverseIndex"),
+    ("straddle_torn_by_scroll_down", "ScrollDown"),
+    ("straddle_torn_by_unscroll_under_margins", "Unscroll"),
     ("tabs_and_tab_stops", "TabForward"),
     ("text", "Text"),
     ("unscroll_after_region_saves_to_scrollback", "Unscroll"),
@@ -563,4 +570,100 @@ fn the_save_seed_clips_a_placement_inside_the_region_at_the_top_and_then_deletes
         placement_trace("save_splice_placement_inside", 2),
         [(1, 1), (0, 0)]
     );
+}
+
+/// Whether the buffer holds a block whose top row is in the scrollback and
+/// whose last row is on the screen.
+fn has_straddling_block(session: &Session) -> bool {
+    let buffer = session.buffer();
+    let window = buffer.rows().len().saturating_sub(buffer.terminal_height());
+    let block_rows: Vec<usize> = buffer
+        .rows()
+        .iter()
+        .enumerate()
+        .filter(|(_, row)| {
+            !row.is_evicted() && row.cells().iter().any(|cell| cell.multicell().is_some())
+        })
+        .map(|(index, _)| index)
+        .collect();
+    block_rows.first().is_some_and(|top| *top < window)
+        && block_rows.last().is_some_and(|last| *last >= window)
+}
+
+/// Whether any readable retained row holds a block cell.
+fn holds_block_cell(session: &Session) -> bool {
+    session
+        .buffer()
+        .rows()
+        .iter()
+        .filter(|row| !row.is_evicted())
+        .any(|row| row.cells().iter().any(|cell| cell.multicell().is_some()))
+}
+
+/// Each straddle seed builds a block that reaches into the scrollback and ends
+/// with the one operation that tears it.
+#[test]
+fn the_straddle_seeds_tear_a_block_reaching_into_the_scrollback_with_their_last_operation() {
+    let seeds = [
+        ("straddle_torn_after_compress", "ScrollDown"),
+        ("straddle_torn_by_delete_lines", "DeleteLines"),
+        ("straddle_torn_by_insert_lines", "InsertLines"),
+        ("straddle_torn_by_region_save_seam", "LineFeed"),
+        ("straddle_torn_by_reverse_index", "ReverseIndex"),
+        ("straddle_torn_by_scroll_down", "ScrollDown"),
+        ("straddle_torn_by_unscroll_under_margins", "Unscroll"),
+    ];
+    for (name, tearing) in seeds {
+        let bytes = crate::corpus_files::read(&corpus_dir("seeds").join(name));
+        let input = decode_input(&bytes);
+        let (last, before) = input.ops.split_last().expect("the seed has operations");
+        assert_eq!(family(last), tearing, "{name}: the last operation tears");
+        // The block is read before compaction packs its top row.
+        let packing = before
+            .iter()
+            .position(|op| family(op) == "CompactIdle")
+            .unwrap_or(before.len());
+        let mut session = Session::new(input.header);
+        assert_eq!(
+            session.run(&before[..packing], input.header.snapshot_spacing),
+            Ok(()),
+            "{name}"
+        );
+        assert!(
+            has_straddling_block(&session),
+            "{name}: the block reaches into the scrollback before the tear"
+        );
+        assert_eq!(
+            session.run(&before[packing..], input.header.snapshot_spacing),
+            Ok(()),
+            "{name}"
+        );
+        if name == "straddle_torn_after_compress" {
+            assert!(
+                compressed_rows(&session) > 0,
+                "{name}: the scrollback is packed"
+            );
+            // The block's one scrollback row is the last row above the window.
+            let buffer = session.buffer();
+            let window = buffer.rows().len() - buffer.terminal_height();
+            assert!(
+                buffer.rows()[window - 1].is_evicted(),
+                "{name}: the block's top row is packed before the tear"
+            );
+        }
+        let followed_before = session.straddling_blocks_followed();
+        assert_eq!(
+            session.run(std::slice::from_ref(last), input.header.snapshot_spacing),
+            Ok(()),
+            "{name}"
+        );
+        assert!(
+            session.straddling_blocks_followed() > followed_before,
+            "{name}: the oracle followed the block through the tear"
+        );
+        assert!(
+            !holds_block_cell(&session),
+            "{name}: the block is erased on every row"
+        );
+    }
 }

@@ -897,19 +897,8 @@ keep a double line double, on screen and in the scrollback. **Scope:** Small to 
 
 ### B.60 — Erase the Scrollback Rows of a Text-Sizing Block a Scroll Tears
 
-**Severity: Low** | **Reference: Task 142 (cleanup entry 142.C5)**
-
-When a scroll (SD, RI, or unscroll's plain-SD fallback) tears a multi-line text-sizing block
-that straddles the top of the visible window, freminal erases the block only on the screen's
-rows (`blank_tall_block` in `freminal-buffer/src/buffer/multicell/mod.rs` starts at
-`visible_window_start(0)`), so its rows in the scrollback stay as a remnant. kitty deletes a
-character a scroll would tear. Unscroll's splice already erases met blocks whole, scrollback
-rows included, through `blank_tall_block_from` after decompressing them.
-
-**Approach:** erase the scrollback rows too, by passing the block's top row as the first editable
-row (decompressing it first), and update `KITTY_PROTOCOL_REFERENCE.md`'s text-sizing scrolling
-notes. **Trigger:** a maintainer decision on the tear policy, or a user report of a stub.
-**Scope:** Small (`erase_blocks_torn_by_scroll`, a test, docs).
+**Promoted to Task 246** (maintainer, 2026-12-23). See `PLAN_VERSION_130_4.md`, Task 246.
+Cell edits and line-size changes, which the task leaves alone, are Task 249 (R246.5).
 
 ### B.65 — Marks and Blocks Follow Text Through a Rotating Scroll
 
@@ -990,6 +979,22 @@ because the shell would not be a login shell (`shopt login_shell` off, `logout` 
 principle. **Trigger:** user demand for integration in macOS's built-in bash, or a launch that
 makes Apple's bash a login shell while still loading the script. **Scope:** Small to medium
 (the launch choice, the script's login-file step for a non-login shell, macOS-only tests).
+
+---
+
+### B.74 — Refresh the Search Corpus After In-Place Edits
+
+**Severity: Low** | **Reference: Task 246 (cleanup entry 246.C3)**
+
+The GUI's search corpus is refreshed only when the buffer's extent changes
+(`freminal/src/gui/search.rs`), so while a search is open, a match on text that an in-place edit
+removed (an erase, an overwrite, or erasing a torn text-sizing block's scrollback rows) stays
+highlighted until something else triggers a refresh. Highlights only; nothing is written.
+
+**Approach:** refresh the corpus when rows it covers change content (for example through a
+content generation bumped by row edits), not only on an extent change, and check the cost with
+a large scrollback. **Trigger:** a user report of a stale match, or the next change to the
+search corpus. **Scope:** Small (the refresh trigger, a GUI test).
 
 ---
 
