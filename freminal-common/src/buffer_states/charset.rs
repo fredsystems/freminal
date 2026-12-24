@@ -201,6 +201,11 @@ impl CharsetState {
         self.single_shift = Some(slot);
     }
 
+    /// Drop a pending single shift without mapping a character through it.
+    pub const fn clear_single_shift(&mut self) {
+        self.single_shift = None;
+    }
+
     /// Map printable text through GL (or a pending single shift).
     ///
     /// Returns the input untouched, with no allocation, in the overwhelmingly
@@ -357,6 +362,14 @@ mod tests {
         state.designate(CharsetSlot::G2, CharacterSet::DecSpecialGraphics);
         state.set_single_shift(CharsetSlot::G2);
         assert_eq!(translated(&mut state, b"qqq"), "\u{2500}qq");
+        assert_eq!(state.single_shift(), None);
+    }
+
+    #[test]
+    fn clear_single_shift_drops_a_pending_shift() {
+        let mut state = CharsetState::default();
+        state.set_single_shift(CharsetSlot::G3);
+        state.clear_single_shift();
         assert_eq!(state.single_shift(), None);
     }
 

@@ -508,6 +508,39 @@ impl Buffer {
         self.debug_assert_invariants();
     }
 
+    /// Move the cursor to the absolute 0-indexed screen position `(x, y)`,
+    /// clamped to the screen, whatever DECOM and DECLRMM say.
+    ///
+    /// Unlike [`Self::set_cursor_pos`] neither coordinate is relative to the
+    /// scroll region or the margins. The cursor is placed, so any pending wrap
+    /// is settled.
+    pub fn set_cursor_screen_pos_absolute(&mut self, x: usize, y: usize) {
+        let new_buffer_y = self.visible_window_start(0) + y.min(self.height.saturating_sub(1));
+        while new_buffer_y >= self.rows.len() {
+            self.push_row(RowOrigin::ScrollFill, RowJoin::NewLogicalLine);
+        }
+        self.cursor.pos.x = x.min(self.width.saturating_sub(1));
+        self.cursor.pos.y = new_buffer_y;
+        self.settle_wrap();
+        self.debug_assert_invariants();
+    }
+
+    /// Mark the cursor as holding a pending wrap, but only when it is on the
+    /// column where a print leaves one (the last column of its line, as
+    /// [`Self::wrap_column_for_row`] computes it). On any other column nothing
+    /// changes.
+    ///
+    /// A buffer only ever holds a pending wrap on that column, so a caller
+    /// restoring saved state must not be able to create one elsewhere.
+    pub fn set_pending_wrap_at_wrap_column(&mut self) {
+        let last_column = self
+            .wrap_column_for_row(self.cursor.pos.y)
+            .saturating_sub(1);
+        if self.cursor.pos.x == last_column {
+            self.wrap_state = WrapState::Pending;
+        }
+    }
+
     /// The column a cursor forward (CUF) by `dx` lands on (xterm
     /// `CursorForward`): it stops at the right margin under `DECLRMM`, unless
     /// the cursor is already right of it, when at the last screen column;

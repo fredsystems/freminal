@@ -62,6 +62,14 @@ impl Buffer {
         }
     }
 
+    /// Set a tab stop at the 0-based column `col`. A column outside the
+    /// table (at or past the width) is ignored.
+    pub fn set_tab_stop_at_column(&mut self, col: usize) {
+        if let Some(stop) = self.tab_stops.get_mut(col) {
+            *stop = true;
+        }
+    }
+
     /// Clear the tab stop at the current cursor column (TBC Ps=0).
     pub fn clear_tab_stop_at_cursor(&mut self) {
         let col = self.cursor.pos.x;
@@ -289,6 +297,19 @@ mod tests {
         assert!(!buf.tab_stops()[0]);
         buf.clear_all_tab_stops();
         assert!(buf.tab_stops().iter().all(|&stop| !stop));
+    }
+
+    #[test]
+    fn set_tab_stop_at_column_sets_in_range_and_ignores_the_rest() {
+        let mut buf = Buffer::new(20, 5);
+        buf.clear_all_tab_stops();
+        buf.set_tab_stop_at_column(0);
+        buf.set_tab_stop_at_column(19);
+        buf.set_tab_stop_at_column(20);
+        buf.set_tab_stop_at_column(usize::MAX);
+        let set: Vec<usize> = (0..20).filter(|&c| buf.tab_stops()[c]).collect();
+        assert_eq!(set, vec![0, 19]);
+        assert_eq!(buf.tab_stops().len(), 20);
     }
 
     #[test]

@@ -156,6 +156,7 @@ mod placement_rescale;
 mod pointer_shape_stack;
 mod program_status;
 pub use program_status::{ProgramStatusRecord, ProgramStatusRecords};
+mod presentation_restore;
 mod presentation_state;
 mod prompt_click;
 mod prompt_restore;

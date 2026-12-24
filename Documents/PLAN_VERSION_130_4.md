@@ -14400,6 +14400,13 @@ DECRSPS, DECRQTSR, DECTSR and DECRSTS; DEC STD 070 §5.13.2 "Terminal State Inte
   `CharacterSet::designator_final` and `Buffer::tab_stops` added; `tests/decrqpsr.rs` (23 tests,
   including the 4000-column report as one reply through the byte-budgeted queue);
   `csi_dispatch_matrix.rs` counts the two new routes.
+- **Done (256.4):** `presentation_restore.rs` restores `1$t` and `2$t` (checked before sixel),
+  field by field as xterm, stopping at the first invalid field. Deviations from xterm, by
+  design: a pending wrap is restored only on the wrap column (the buffer holds it nowhere else);
+  tab restore accepts column 1 and every column of the width (xterm refuses column 1 and columns
+  past 1024), so freminal's own report round-trips. New buffer setters
+  `set_cursor_screen_pos_absolute`, `set_pending_wrap_at_wrap_column`, `set_tab_stop_at_column`,
+  and `CharsetState::clear_single_shift`; `tests/decrsps.rs` (39 tests).
 - **256.5 — Fuzz reach.** Dictionary entries for `$w`, `$u`, `$t`; seeds for each report and each
   restore; record the target, rate and run.
 - **256.6 — Reference data and changelog.** New entries `csi-decrqpsr`, `dcs-decrsps`,

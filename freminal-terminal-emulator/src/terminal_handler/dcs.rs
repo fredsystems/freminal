@@ -8,6 +8,7 @@
 //! This module contains all functions responsible for handling DCS sequences:
 //!
 //! - [`TerminalHandler::handle_device_control_string`] — main entry point
+//! - DECRSPS (`1 $ t`, `2 $ t`) — Restore Presentation State
 //! - DECRQSS (`$ q`) — Request Selection or Setting
 //! - XTGETTCAP (`+ q`) — xterm termcap/terminfo capability query
 //! - tmux DCS passthrough (`tmux;`) — un-doubles ESC bytes and queues the
@@ -66,7 +67,13 @@ impl TerminalHandler {
         // Strip leading 'P' and trailing ESC '\' to get inner content.
         let inner = Self::strip_dcs_envelope(dcs);
 
-        if let Some(pt) = inner.strip_prefix(b"$q") {
+        // DECRSPS: `Ps` is exactly one byte, 1 or 2. It is checked before the
+        // sixel test, and it is never answered.
+        if let Some(data) = inner.strip_prefix(b"1$t") {
+            self.restore_cursor_information(data);
+        } else if let Some(data) = inner.strip_prefix(b"2$t") {
+            self.restore_tab_stops(data);
+        } else if let Some(pt) = inner.strip_prefix(b"$q") {
             self.handle_decrqss(pt);
         } else if let Some(hex_payload) = inner.strip_prefix(b"+q") {
             self.handle_xtgettcap(hex_payload);
