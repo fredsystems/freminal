@@ -2945,11 +2945,16 @@ listed under "Documented differences from kitty (text cells)" below.
   grow it past that is discarded, so a cluster stops growing, and the cell keeps
   what it had.
 - **Cluster table.** Cell text longer than 14 bytes is stored once per pane in an
-  append-only, deduplicated cluster table shared by both screens; the cell holds an
-  id. The table never shrinks and RIS keeps it (snapshots taken before RIS still
-  hold ids). It refuses new entries past either of two caps: 1 MiB of cluster text,
-  or 65,536 entries. From then on every new long cluster in that pane is stored as
-  U+FFFD until the pane closes. The text cap alone would allow about 69,900 entries
+  deduplicated cluster table shared by both screens; the cell holds an id. RIS keeps
+  the table (snapshots taken before RIS still hold ids). Entries no row on either
+  screen or in scrollback holds are freed by a sweep on the PTY thread's idle tick
+  under pressure, and after a refusal; an id is never reissued, and a stale id
+  resolves to nothing. The table refuses new entries past either of two caps: 1 MiB
+  of cluster text, or 65,536 entries, counted over storage slots including retired
+  ones (a slot is retired only after about 8,000 reuses). While the caps are
+  full of text still in use, every new long cluster in that pane is stored as
+  U+FFFD, stored inline in the cell; a later sweep frees room for clusters written afterwards
+  but does not restore a cell already holding U+FFFD. The text cap alone would allow about 69,900 entries
   of the 15-byte minimum, so the entry cap binds for clusters of 15 or 16 bytes and
   the text cap for longer ones. At 65,536 short entries, with each entry's
   shared-string, list and map overhead, a full table costs roughly 5–7 MiB per pane. Each snapshot holds a read-only view of the table; the
@@ -3793,13 +3798,18 @@ Where freminal differs from kitty:
   kitty outlines one cell.
 - **Double-width lines.** Kitty has no DECDWL or DECDHL. Freminal ignores a scaled block written
   on a double-width line, and a double-width line erases blocks that touch it.
-- **A session limit on block text.** Block text longer than an inline cluster is stored in the
-  pane's cluster table, which has a 256 KiB budget for block text and never frees entries. Each
-  distinct text a session draws counts against the budget for good. A program that keeps
-  redrawing a block with changing text, such as a clock with an explicit width updating every
-  second, can use it up after a few hours. From then on, new long block texts are dropped,
-  while blocks already on screen keep drawing. Kitty has no such limit. Reclaiming unused
-  entries, for block text and ordinary clusters alike, is Task 193.
+- **A limit on block text held at once.** Block text longer than an inline cluster is stored in
+  the pane's cluster table, which has a 256 KiB budget for block text. Texts no row on either
+  screen or in scrollback holds any more are freed on the idle tick under pressure and after a
+  refusal, so a program that keeps redrawing a block with changing text, such as a clock with an
+  explicit width updating every second, does not use the budget up. Only when more distinct
+  block text than the budget is held on screen and in scrollback at once is a new long block
+  text refused for room. The block is then still placed: it keeps its width, rows, scale and
+  alignment, the cursor moves as for a stored block, and U+FFFD is drawn as its text, the
+  fallback an over-long grapheme cluster gets. The U+FFFD is stored in the cell, so freeing
+  room later does not restore it: only blocks drawn afterwards keep their text. A text refused for itself (over 4096 bytes, a C1
+  control, invalid UTF-8) is still discarded. Blocks already on screen keep drawing. Kitty has
+  no such limit.
 
 Where freminal follows kitty rather than the spec text:
 

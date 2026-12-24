@@ -801,6 +801,9 @@ the scrollback becomes a save splice (`splice_below_region`) of the deleted coun
 
 **Severity: Low** | **Reference: Task 142 (cleanup entry 142.C4)**
 
+**Status: absorbed into Task 193 as subtask 193.7 (R193.4, 2026-12-22).** Task 220 no longer
+carries it.
+
 The `multicell_ops` target's differential oracle follows row content and prompt marks through
 every remap a scroll splice records, but it has no operation that creates a command block or an
 image placement, so the splice's remap of those two is pinned only by the deterministic
@@ -846,6 +849,27 @@ rows); check kitty's rewrap of trailing coloured blanks for behaviour. DECCARA's
 mode stores blanks out to the rectangle's right edge, so it makes this easier to hit.
 **Verification:** the reproduction keeps its block through the narrowing. **Scope:** Small to
 medium (`freminal-buffer` reflow).
+
+### B.57 — Recover a Cluster Table Whose Slots Are All Retired
+
+**Severity: Low** | **Reference: Task 193 (ruling R193.7)**
+
+Each slot of a pane's cluster table can be reused 8,191 times; after that it is retired so a
+raw id is never issued twice. A hostile stream that interns and frees every slot repeatedly
+(about 8.6 GB of output) retires them all. From then on that pane shows long grapheme clusters
+and long text-sizing block text as U+FFFD (the block keeps its size), through the ordinary
+refusal path. Nothing
+crashes or leaks, other panes are unaffected, and a new pane recovers. RIS does not, because it
+keeps the table.
+
+**Approach:** rebuild the table once no published view can name an old id. For example, when
+every slot is retired and no `ClusterTableView` but the table's own is alive (an `Arc` count
+check on the PTY thread), re-intern the live entries into a fresh table, rewrite the ids in
+rows and block summaries (decompressing blocks that hold clusters), and start generations
+again. Alternatively widen the generation by taking bits from the width field, if a layout
+change is cheaper. **Trigger:** a maintainer decision, or a report of a pane that stopped
+drawing long clusters. **Scope:** Medium (`freminal-common` cluster table, `freminal-buffer`
+id rewrite, fuzzing).
 
 ### B.60 — Erase the Scrollback Rows of a Text-Sizing Block a Scroll Tears
 

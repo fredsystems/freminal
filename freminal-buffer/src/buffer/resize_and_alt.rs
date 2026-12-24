@@ -393,8 +393,8 @@ impl Buffer {
     ///
     /// `clusters` is the real buffer's cluster table. It is moved into the
     /// temporary buffer for the resize and moved back before this returns, so
-    /// nothing is copied and an id interned meanwhile stays valid (the table is
-    /// append-only).
+    /// nothing is copied and an id interned meanwhile stays valid (no sweep
+    /// runs during a resize).
     fn resize_parked_screen(
         parked: ParkedScreen,
         kind: BufferType,
@@ -466,6 +466,8 @@ impl Buffer {
             // table; an empty one would hide that row and let the drop remove
             // it.
             clusters: std::mem::take(clusters),
+            // No sweep runs on this throwaway buffer.
+            cluster_marks: None,
         };
 
         // A parked screen has no scroll offset: the view is not tied to it.

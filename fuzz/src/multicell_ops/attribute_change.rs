@@ -89,7 +89,10 @@ pub struct AttributeSnapshot {
     height: usize,
     /// Index among the retained rows of the first visible row.
     window_start: usize,
-    rows: Vec<(Vec<Cell>, LineWidth)>,
+    /// Every retained row's cells and line width; `None` for a scrollback row
+    /// packed into a compressed block, which an attribute change never
+    /// touches and which is not read here (reading it would decompress it).
+    rows: Vec<Option<(Vec<Cell>, LineWidth)>>,
 }
 
 /// A 1-based corner parameter resolved onto `min..=max` (`None` and 0 are
@@ -113,7 +116,7 @@ impl AttributeSnapshot {
         let rows = buffer
             .rows()
             .iter()
-            .map(|row| (row.cells().to_vec(), row.line_width))
+            .map(|row| (!row.is_evicted()).then(|| (row.cells().to_vec(), row.line_width)))
             .collect::<Vec<_>>();
         let origin_mode = buffer.is_decom_enabled();
         let columns = if origin_mode == Decom::OriginMode
@@ -193,8 +196,13 @@ impl AttributeSnapshot {
             return Err(OracleFailure::AttributeChangeRowCount);
         }
         for (index, row) in after.iter().enumerate() {
-            let before = self.rows.get(index);
             let y = index.checked_sub(self.window_start);
+            // A packed row is scrollback, which the attribute change leaves
+            // alone: nothing to read, and nothing on the screen is skipped.
+            if y.is_none() && row.is_evicted() {
+                continue;
+            }
+            let before = self.rows.get(index).and_then(Option::as_ref);
             let in_band = match (band, y) {
                 (Some((top, bottom)), Some(y)) => (top..=bottom).contains(&y),
                 _ => false,

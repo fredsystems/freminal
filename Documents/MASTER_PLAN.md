@@ -299,7 +299,7 @@ into v0.14.0–v0.16.0 and v0.20.0) and remaining Category C housekeeping (Task 
 | 190 | Kitty 1.0 Input Protocols (TENTATIVE)       | `PLAN_VERSION_130_4.md` (Task 190)            | Tentative   | kitty 1.0; Tasks 128–130, 141 |
 | 191 | Kitty 1.0 Text & Rendering (TENTATIVE)      | `PLAN_VERSION_130_4.md` (Task 191)            | Tentative   | kitty 1.0; Task 104           |
 | 192 | Kitty 1.0 Small Additions (TENTATIVE)       | `PLAN_VERSION_130_4.md` (Task 192)            | Tentative   | kitty 1.0; Tasks 105, 135     |
-| 193 | Cluster and Block-Text Table Reclamation    | `PLAN_VERSION_130_4.md` (Task 193)            | Stub        | Task 104                      |
+| 193 | Cluster and Block-Text Table Reclamation    | `PLAN_VERSION_130_4.md` (Task 193)            | Complete    | Task 104                      |
 | 194 | Pending-Wrap Cursor State                   | `PLAN_VERSION_130_4.md` (Task 194)            | Complete    | Task 104                      |
 | 195 | v0.13.3 Fuzz Coverage                       | See `DESIGN_DECISIONS.md`                     | Complete    | Tasks 102, 104, 146           |
 | 196 | OSC Parser Bulk Terminator Scan             | `PLAN_VERSION_130_4.md` (Task 196)            | Complete    | Task 102                      |
@@ -326,7 +326,7 @@ into v0.14.0–v0.16.0 and v0.20.0) and remaining Category C housekeeping (Task 
 | 220 | Line-Size Controls With L/R Margins         | `PLAN_VERSION_130_4.md` (Task 220)            | Stub        | Task 194                      |
 | 221 | Triple-Click Selects the Logical Line       | `PLAN_VERSION_130_4.md` (Task 221)            | Complete    | Task 203                      |
 | 241 | Clipboard Fuzz Oracle False Positive        | `PLAN_VERSION_130_4.md` (Task 241)            | Complete    | Task 195                      |
-| 225 | Transparent Background Colours              | `PLAN_VERSION_130_4.md` (Task 225)            | In progress | Task 144                      |
+| 225 | Transparent Background Colours              | `PLAN_VERSION_130_4.md` (Task 225)            | Complete    | Task 144                      |
 | 242 | Typos Gate Clean on main                    | `PLAN_VERSION_130_4.md` (Task 242)            | Complete    | None                          |
 | 234 | Finish Recordings on Fatal Exits            | `PLAN_VERSION_130_4.md` (Task 234)            | Stub        | Task 210                      |
 | 228 | Lib-Only Cross-Platform Check               | `PLAN_VERSION_130_4.md` (Task 228)            | Stub        | Task 201                      |
@@ -1040,7 +1040,8 @@ Update this section as tasks complete:
 | 214  | 2026-12-22 | 2026-12-23 | R214.1 ruled (`ColorScheme`); os_dark_mode bool replaced; merged via PR #711 (`fe5b377c`)                 |
 | 215  | 2026-12-22 | 2026-12-23 | R215.1-10; 215.1-215.6, C1-C15 (C1 B.61, C10 B.62); merged via PR #712 (`f9357e1d`)                       |
 | 219  | 2026-12-22 | 2026-12-23 | 219.1-219.11, C1-C22 (C11 maintainer, C12 to 237, C21 R219.5, B.70); PR #713 (`5395acb2`)                 |
-| 225  | 2026-12-22 |            | 225.1-225.9; Q225.3, R225.10 ruled; PR pending                                                            |
+| 225  | 2026-12-22 | 2026-12-23 | 225.1-225.9, C1-C4 (C4 declined, docs); Q225.3, R225.10; PR #714 (`aac3ad97`)                             |
+| 193  | 2026-12-22 | 2026-12-23 | 193.0-193.10, C1-C9 (C4 fixed in 142); R193.3 (b), R193.7; PR #715 (`190e1193`)                           |
 | 248  | 2026-12-23 |            | Activated 2026-12-23 from a CI fuzz-smoke crash (PR #715)                                                 |
 
 ---

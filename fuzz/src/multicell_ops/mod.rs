@@ -9,7 +9,10 @@
 //! straight to a small `Buffer`, skipping the parser: text sizing blocks of
 //! every sizing, text with combining marks and selectors, every editing
 //! control, scrolling regions and margins, line attributes, resizes and
-//! reflows, both alternate-screen entries, idle compaction and a full reset.
+//! reflows, both alternate-screen entries, idle compaction and compression,
+//! sweeps of the cluster table over text made of long grapheme clusters,
+//! command blocks opened and closed at the cursor, small image placements, and
+//! a full reset.
 //! The driver ([`Session`]) does what the terminal handler does around each
 //! call, so a block or a mark reaches the buffer the way it does from a real
 //! sequence. Reaching a state like "a 3-row block, cut by ICH, then
@@ -29,6 +32,11 @@
 //!   scrollback and partly on the screen (edits reach only the rows on the
 //!   screen, never history, so such a block can be torn), and a block that
 //!   was in that state earlier and has since scrolled wholly into history.
+//!   While any retained row is packed into a compressed block, the partial
+//!   blocks remembered from earlier checks are kept even when no cell of them
+//!   is seen: a block whose top row is packed is invisible to the scan, an edit
+//!   can erase its lower rows, and an unscroll can restore the top row on its
+//!   own. The memory is dropped again once no row is packed.
 //! - **Row marks cover the cells**: a row's block mark is at least what its
 //!   cells need.
 //! - **Wide glyphs are whole**: every filler cell directly follows a head,
@@ -45,6 +53,75 @@
 //!   is default blanks within the screen's width (see `attribute_change`).
 //! - **Compaction is lossless**: after an idle compaction every retained row
 //!   holds exactly what it held before.
+//! - **A cluster id never changes meaning** (`cluster_identity`): the first time
+//!   a raw cluster id is seen in a cell, the text it names is recorded; every
+//!   later sighting must name the same text, and a cell's id must resolve at
+//!   all. A freed slot's id is handed out again only with a new raw value, so
+//!   this catches an entry freed while a holder could still name it, and new
+//!   text taking its place. It reads the rows the buffer holds as cells after
+//!   every operation: the active screen's live and compact rows. Rows packed
+//!   into compressed blocks and the screen that is not showing are not read
+//!   there, because reading them would decompress them; they are covered at
+//!   each sweep, below.
+//! - **A sweep changes no cell's text** (`reclaim_text`): at an
+//!   `Op::ReclaimClusters` the operations before it are replayed on a fresh
+//!   buffer, and so are they and the sweep. Replays are disposable, so each is
+//!   read in full (scrollback decompressed, then the screen, then the other
+//!   screen after switching to it) without disturbing the run's own storage,
+//!   and the two readings must hold the same text, character for character.
+//!   The ids in the second reading go through the identity oracle, which is
+//!   what covers compressed rows and the parked screen. The run's buffer is
+//!   compared with the second replay (cluster table counters, retained row
+//!   count, visible cells) so a replay that is not the run is reported as a
+//!   harness fault, not a finding. A replay costs the operations before the
+//!   sweep, twice, so an input of `n` operations costs up to `n` squared in
+//!   operation applications; [`MAX_OPS`] keeps that small, and
+//!   `TWIN_COMPARISONS_PER_INPUT` caps how many sweeps per input are compared.
+//! - **A refused tall block changes nothing** (`refused_block`): when a block
+//!   more than one row tall draws nothing, the retained rows (cells, line
+//!   widths, origin and join), their count and first number, the cursor and
+//!   the pending wrap equal what they were before it; the buffer must refuse
+//!   a block before it wraps, scrolls or moves the cursor. Held only where
+//!   that is sound: the screen held no lower-row cell of a block beforehand
+//!   (a block that meets one is moved past it first, which moves the cursor
+//!   legitimately, and cannot be told from a first-fit refusal from outside),
+//!   and holds none afterwards (so nothing was drawn). Blocks one row tall
+//!   are not covered, since a discard for width may take a wrap on purpose.
+//!   Reads public accessors only; a row packed into a compressed block is
+//!   not decompressed. Operations that do not meet those conditions are not
+//!   checked, so a refusal that follows a tall block on screen goes unseen
+//!   until the screen is cleared. A block whose text the cluster table has no
+//!   room for is drawn (U+FFFD as its text, its size and place kept), so the
+//!   rule counts it as drawn. The fuzz input cannot hold the 256 KiB of live
+//!   block text that makes the table refuse, so that fallback is covered by a
+//!   unit test in `refused_block`, not by the target.
+//! - **Command blocks and placements follow the rows** (`row_holders`): after an
+//!   operation that moves rows and recorded a translation (a scroll in a region
+//!   that adjoins the scrollback, an unscroll), every command block whose prompt
+//!   row the translation keeps is still there, each of its rows the translation
+//!   keeps exactly (prompt, command, output, end) is on a row holding what the
+//!   old row held, and a block whose prompt row the translation removes is gone.
+//!   Placements follow kitty's scroll with margins. A splice that only takes
+//!   rows out (unscroll) or only puts rows in (a scroll that saves its top
+//!   lines), with rows below the scroll region, treats a placement by the rows
+//!   it showed before: one that straddles the region's bottom edge or the
+//!   window's top, or lies wholly below the region, keeps its screen rows; one
+//!   wholly inside moves with its text, loses the rows that leave through the
+//!   edge (the bottom after a removal, the top after a save) and is gone only
+//!   when none is left; one wholly in the scrollback follows its text. The
+//!   splice's kind and extent are read from the recorded translation and the
+//!   rows captured before, not from the buffer's placement code. With nothing
+//!   below the region, or a splice that does both, a placement follows its
+//!   text: it is still there, in its column, with its first row on the content
+//!   it was on, unless the translation keeps none of its rows. A block or
+//!   placement the translation has nothing left for may be gone. Rows that are
+//!   not expected to keep their content (part of a tall block) are skipped as
+//!   in the row oracle.
+//!   Only rows at or after the splice are renumbered, so the holders that
+//!   matter sit on or below the bottom of the region. Without a translation
+//!   (a scroll that rotates the screen's rows in place) nothing is checked.
+//! - The cluster table's own accounting (counters against slots, lookup map,
+//!   free list) is asserted by a debug assertion at the end of every sweep.
 //!
 //! After every snapshot (the flatten runs every few operations, as often as
 //! every one):
@@ -64,9 +141,13 @@
 //! Spec: <https://sw.kovidgoyal.net/kitty/text-sizing-protocol/>.
 
 mod attribute_change;
+mod cluster_identity;
 mod driver;
 mod ops;
 mod oracles;
+mod reclaim_text;
+mod refused_block;
+mod row_holders;
 #[cfg(test)]
 mod test_support;
 #[cfg(test)]
@@ -78,3 +159,4 @@ pub use ops::{
     SCROLLBACK_LIMITS, SNAPSHOT_SPACINGS, decode_input,
 };
 pub use oracles::{FlattenVector, OracleFailure};
+pub use refused_block::RefusedBlockChange;

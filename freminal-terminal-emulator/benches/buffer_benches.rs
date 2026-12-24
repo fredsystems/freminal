@@ -50,6 +50,7 @@ use freminal_terminal_emulator::{
     },
     interface::TerminalEmulator,
     state::internal::TerminalState,
+    terminal_handler::ReclaimTrigger,
 };
 use std::fmt::Write as _;
 use std::time::Duration;
@@ -2955,6 +2956,206 @@ fn bench_reply_path(c: &mut Criterion) {
 }
 
 // ---------------------------------------------------------------
+// bench_cluster_text — long grapheme clusters and text-sizing block text
+// ---------------------------------------------------------------
+//
+// Both workloads intern text in the per-pane cluster table. Every iteration
+// starts from a freshly built terminal in untimed setup, so the table is empty
+// at the start of each measurement: with a warm table, dedup and the table caps
+// would make later iterations measure something other than interning.
+//
+// IDs:
+//   distinct_clusters_4096  4096 distinct 20-byte clusters, each interned once
+//   repeated_cluster_4096   one 20-byte cluster 4096 times (dedup path)
+//   text_sizing_clock_1000  1000 redraws of a width-2 text-sizing block, each
+//                           with different 20-byte text, at a fixed position
+
+/// Combining marks used to build clusters: U+0300..=U+033F, 64 of them.
+const CLUSTER_MARK_BASE: u32 = 0x0300;
+const CLUSTER_MARK_RADIX: usize = 64;
+
+/// A 20-byte grapheme cluster: `é` (2 bytes) plus nine 2-byte combining marks.
+/// The first two marks encode `n` in base 64, so every `n` below 4096 gives a
+/// different cluster; the rest are fixed. 20 bytes exceeds the 14-byte inline
+/// limit, so the cluster is interned rather than stored in the cell.
+fn long_cluster(n: usize) -> String {
+    let mark = |i: usize| char::from_u32(CLUSTER_MARK_BASE + u32::try_from(i).unwrap()).unwrap();
+    let mut s = String::from("\u{e9}");
+    s.push(mark(n % CLUSTER_MARK_RADIX));
+    s.push(mark((n / CLUSTER_MARK_RADIX) % CLUSTER_MARK_RADIX));
+    for fixed in 0..7 {
+        s.push(mark(fixed));
+    }
+    s
+}
+
+/// `count` clusters laid out as text rows of 80, separated by CR LF.
+fn cluster_rows_payload(count: usize, cluster_for: impl Fn(usize) -> String) -> Vec<u8> {
+    const PER_ROW: usize = 80;
+    let mut out = String::new();
+    for n in 0..count {
+        if n > 0 && n % PER_ROW == 0 {
+            out.push_str("\r\n");
+        }
+        out.push_str(&cluster_for(n));
+    }
+    out.into_bytes()
+}
+
+/// One clock redraw: CUP to the home cell, then a width-2 text-sizing block
+/// whose text is exactly 20 bytes and different for every `tick`.
+fn clock_text(tick: usize) -> String {
+    format!("12:34:56 tick {tick:06}")
+}
+
+fn clock_redraws_payload(redraws: usize) -> Vec<u8> {
+    let mut out = String::new();
+    for tick in 1..=redraws {
+        write!(out, "\x1b[1;1H\x1b]66;w=2;{}\x1b\\", clock_text(tick)).unwrap();
+    }
+    out.into_bytes()
+}
+
+/// The text of the cell at the top-left of the visible screen.
+fn top_left_text(state: &TerminalState) -> String {
+    let buffer = state.handler.buffer();
+    buffer
+        .visible_rows(0)
+        .first()
+        .and_then(|row| row.cells().first())
+        .map_or_else(String::new, |cell| cell.into_utf8(buffer.clusters()))
+}
+
+fn bench_cluster_text(c: &mut Criterion) {
+    let distinct = cluster_rows_payload(4096, long_cluster);
+    let repeated = cluster_rows_payload(4096, |_| long_cluster(0));
+    let clock = clock_redraws_payload(1000);
+
+    // Outside timing: each workload does what its ID says.
+    {
+        let mut state = TerminalState::default();
+        state.handle_incoming_data(&distinct);
+        let entries = state.handler.buffer().clusters().len();
+        assert!(
+            entries >= 4096,
+            "distinct clusters must all be interned, table holds {entries}"
+        );
+
+        let mut state = TerminalState::default();
+        state.handle_incoming_data(&repeated);
+        assert_eq!(
+            state.handler.buffer().clusters().len(),
+            1,
+            "one repeated cluster is interned once"
+        );
+
+        let mut state = TerminalState::default();
+        state.handle_incoming_data(&clock);
+        assert_eq!(
+            top_left_text(&state),
+            clock_text(1000),
+            "the last redraw must be on screen"
+        );
+    }
+
+    let mut group = c.benchmark_group("bench_cluster_text");
+
+    for (id, payload) in [
+        ("distinct_clusters_4096", &distinct),
+        ("repeated_cluster_4096", &repeated),
+        ("text_sizing_clock_1000", &clock),
+    ] {
+        group.throughput(Throughput::Bytes(
+            u64::try_from(payload.len()).unwrap_or(u64::MAX),
+        ));
+        group.bench_function(id, |b| {
+            // By reference: the populated state is dropped by the harness
+            // after the timed region.
+            b.iter_batched_ref(
+                TerminalState::default,
+                |state| {
+                    state.handle_incoming_data(payload);
+                },
+                BatchSize::SmallInput,
+            );
+        });
+    }
+
+    group.finish();
+}
+
+/// Resident set size in KiB, from `/proc/self/status`. Linux only.
+#[cfg(target_os = "linux")]
+fn rss_kib() -> Option<usize> {
+    let status = std::fs::read_to_string("/proc/self/status").ok()?;
+    status
+        .lines()
+        .find_map(|line| line.strip_prefix("VmRSS:"))?
+        .split_whitespace()
+        .next()?
+        .parse()
+        .ok()
+}
+
+#[cfg(not(target_os = "linux"))]
+const fn rss_kib() -> Option<usize> {
+    None
+}
+
+fn rss_label() -> String {
+    rss_kib().map_or_else(|| "n/a".to_string(), |kib| kib.to_string())
+}
+
+/// Print how the cluster table fares under a long-running clock: 20 000
+/// redraws on one terminal. It asserts nothing: the numbers are a record of
+/// behaviour on a given build, not a ceiling. The probe runs at registration
+/// time, so it honours a Criterion name filter (any positional argument)
+/// rather than adding itself to every unrelated run.
+fn cluster_clock_probe(_c: &mut Criterion) {
+    const REDRAWS: usize = 20_000;
+    let filters: Vec<String> = std::env::args()
+        .skip(1)
+        .filter(|a| !a.starts_with('-'))
+        .collect();
+    if !(filters.is_empty() || filters.iter().any(|f| f.contains("cluster_clock_probe"))) {
+        return;
+    }
+
+    let mut state = TerminalState::default();
+    let rss_before = rss_label();
+    // Each redraw is its own call, and the idle tick a real once-a-second
+    // clock would get is stood in for by one check after each.
+    let mut sweeps = 0_usize;
+    for tick in 1..=REDRAWS {
+        let redraw = format!("\x1b[1;1H\x1b]66;w=2;{}\x1b\\", clock_text(tick));
+        state.handle_incoming_data(redraw.as_bytes());
+        if state
+            .handler
+            .reclaim_clusters_if_due(ReclaimTrigger::IdleTick)
+            .is_some()
+        {
+            sweeps += 1;
+        }
+    }
+    let rss_after = rss_label();
+
+    let clusters = state.handler.buffer().clusters();
+    let drawn = if top_left_text(&state) == clock_text(REDRAWS) {
+        "yes"
+    } else {
+        "no"
+    };
+    eprintln!(
+        "[cluster-table clock redraws={REDRAWS}] entries={} cluster_bytes={} \
+         multicell_bytes={} last_block_drawn={drawn} rss_kib_before={rss_before} \
+         rss_kib_after={rss_after} sweeps={sweeps}",
+        clusters.len(),
+        clusters.byte_len(),
+        clusters.multicell_byte_len(),
+    );
+}
+
+// ---------------------------------------------------------------
 // Criterion bootstrap
 // ---------------------------------------------------------------
 criterion_group!(
@@ -2992,6 +3193,8 @@ criterion_group!(
         bench_scrolled_back_output,
         bench_alt_screen_transition_e2e,
         bench_scrollback_memory_realworld,
+        bench_cluster_text,
+        cluster_clock_probe,
 );
 
 criterion_main!(benches);
