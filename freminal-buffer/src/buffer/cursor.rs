@@ -539,6 +539,8 @@ impl Buffer {
     ///
     /// Positive `dx` moves right; negative moves left. Positive `dy` moves down; negative moves
     /// up.  The cursor is clamped to the visible screen boundaries and never enters scrollback.
+    /// A vertical move also stops at the scroll region's margins when the cursor starts inside
+    /// the region (see [`Self::vertical_target`]).
     pub fn move_cursor_relative(&mut self, dx: i32, dy: i32) {
         // When DECLRMM is active and moving horizontally, clamp to the
         // left/right margins if the cursor is currently within the margin zone.
@@ -559,7 +561,7 @@ impl Buffer {
         };
 
         let current_screen_y = self.cursor_screen_y();
-        let new_screen_y = clamped_offset(current_screen_y, dy, 0, self.height.saturating_sub(1));
+        let new_screen_y = self.vertical_target(current_screen_y, dy);
 
         // PTY always operates at live bottom (scroll_offset = 0)
         let new_buffer_y = self.visible_window_start(0) + new_screen_y;
@@ -575,6 +577,32 @@ impl Buffer {
         // against an edge.
         self.settle_wrap();
         self.debug_assert_invariants();
+    }
+
+    /// The screen row a vertical relative move of `dy` from `screen_y` lands on.
+    ///
+    /// Follows xterm's `CursorDown` and `CursorUp`, which the VT510 CUD and CUU
+    /// descriptions match: a cursor inside the scroll region stops at its
+    /// bottom or top margin, a cursor below the region moving down stops at the
+    /// last row, and one above it moving up stops at the first. Whether DECOM
+    /// is set does not matter; only where the cursor is.
+    fn vertical_target(&self, screen_y: usize, dy: i32) -> usize {
+        let last_row = self.height.saturating_sub(1);
+        if dy > 0 {
+            let limit = if screen_y > self.scroll_region_bottom {
+                last_row
+            } else {
+                self.scroll_region_bottom.min(last_row)
+            };
+            clamped_offset(screen_y, dy, 0, limit)
+        } else {
+            let limit = if screen_y < self.scroll_region_top {
+                0
+            } else {
+                self.scroll_region_top
+            };
+            clamped_offset(screen_y, dy, limit, last_row)
+        }
     }
 
     /// Implements DECSC – Save Cursor.

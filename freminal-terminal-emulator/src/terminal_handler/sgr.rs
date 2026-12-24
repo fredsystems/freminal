@@ -10,8 +10,6 @@
 //!
 //! - [`apply_sgr`] — pure function: maps a single [`SelectGraphicRendition`]
 //!   variant onto a [`FormatTag`] in-place.
-//! - [`apply_deccara_sgr`] — the same mapping for DECCARA, where SGR 0 keeps
-//!   the cell's hyperlink.
 //! - [`TerminalHandler::handle_sgr`] — applies the SGR via [`apply_sgr`] and
 //!   propagates the format to the buffer (palette indices are kept, not
 //!   resolved).
@@ -201,26 +199,6 @@ impl TerminalHandler {
     }
 }
 
-/// Apply one SGR value to a cell's tag for DECCARA.
-///
-/// The same as [`apply_sgr`] except for `Reset`: that resets every
-/// SGR-controlled field to its default but keeps the tag's OSC 8 hyperlink and
-/// its `start` / `end` span. A hyperlink is not part of the rendition SGR 0
-/// controls, so xterm and kitty both leave it on the cells; `CSI m` never has
-/// to care because it acts on the tag of text not yet written.
-pub(super) fn apply_deccara_sgr(tag: &mut FormatTag, sgr: &SelectGraphicRendition) {
-    if matches!(sgr, SelectGraphicRendition::Reset) {
-        *tag = FormatTag {
-            start: tag.start,
-            end: tag.end,
-            url: tag.url.take(),
-            ..FormatTag::default()
-        };
-    } else {
-        apply_sgr(tag, sgr);
-    }
-}
-
 /// Apply a single `SelectGraphicRendition` value to a `FormatTag`, mutating it in-place.
 ///
 /// This is the central mapping between the parser's SGR enum and the buffer's format
@@ -230,9 +208,17 @@ pub(super) fn apply_deccara_sgr(tag: &mut FormatTag, sgr: &SelectGraphicRenditio
 #[allow(clippy::too_many_lines)]
 pub(super) fn apply_sgr(tag: &mut FormatTag, sgr: &SelectGraphicRendition) {
     match sgr {
-        // Reset: restore every field to its default value
+        // Reset: restore every SGR-controlled field to its default value. An
+        // OSC 8 hyperlink is not part of the rendition SGR 0 controls: it ends
+        // only at `OSC 8 ; ;`, so the tag keeps its `url` (and, for DECCARA,
+        // its `start` / `end` span).
         SelectGraphicRendition::Reset => {
-            *tag = FormatTag::default();
+            *tag = FormatTag {
+                start: tag.start,
+                end: tag.end,
+                url: tag.url.take(),
+                ..FormatTag::default()
+            };
         }
 
         // Font weight
@@ -481,11 +467,11 @@ mod tests {
     }
 
     #[test]
-    fn deccara_sgr_reset_clears_the_rendition_and_keeps_the_hyperlink_and_span() {
+    fn sgr_reset_clears_the_rendition_and_keeps_the_hyperlink_and_span() {
         let mut tag = linked_tag();
         let url = tag.url.clone();
 
-        apply_deccara_sgr(&mut tag, &SelectGraphicRendition::Reset);
+        apply_sgr(&mut tag, &SelectGraphicRendition::Reset);
 
         assert_eq!(
             tag,
@@ -496,34 +482,6 @@ mod tests {
                 ..FormatTag::default()
             }
         );
-    }
-
-    #[test]
-    fn deccara_sgr_matches_apply_sgr_for_everything_but_reset() {
-        for sgr in [
-            SelectGraphicRendition::Bold,
-            SelectGraphicRendition::NormalIntensity,
-            SelectGraphicRendition::Underline,
-            SelectGraphicRendition::NotBlinking,
-            SelectGraphicRendition::Foreground(TerminalColor::Custom(1, 2, 3)),
-            SelectGraphicRendition::UnderlineColor(TerminalColor::PaletteIndex(9)),
-            SelectGraphicRendition::Conceal,
-            SelectGraphicRendition::Framed,
-            SelectGraphicRendition::Encircled,
-            SelectGraphicRendition::Overlined,
-            SelectGraphicRendition::IdeogramDoubleOverline,
-            SelectGraphicRendition::IdeogramStress,
-            SelectGraphicRendition::IdeogramAttributes,
-            SelectGraphicRendition::Superscript,
-            SelectGraphicRendition::Subscript,
-            SelectGraphicRendition::NeitherSuperscriptNorSubscript,
-        ] {
-            let mut expected = linked_tag();
-            let mut actual = linked_tag();
-            apply_sgr(&mut expected, &sgr);
-            apply_deccara_sgr(&mut actual, &sgr);
-            assert_eq!(actual, expected, "{sgr:?}");
-        }
     }
 
     #[test]
@@ -841,15 +799,6 @@ mod tests {
         assert_eq!(tag.attributes.concealment(), Concealment::Concealed);
         apply_sgr(&mut tag, &SelectGraphicRendition::Revealed);
         assert_eq!(tag.colors.reverse_video, ReverseVideo::On);
-    }
-
-    #[test]
-    fn deccara_conceals_and_reveals_through_the_same_mapping() {
-        let mut tag = FormatTag::default();
-        apply_deccara_sgr(&mut tag, &SelectGraphicRendition::Conceal);
-        assert_eq!(tag.attributes.concealment(), Concealment::Concealed);
-        apply_deccara_sgr(&mut tag, &SelectGraphicRendition::Revealed);
-        assert_eq!(tag.attributes.concealment(), Concealment::Visible);
     }
 
     #[test]

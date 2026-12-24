@@ -7,6 +7,8 @@ summary = "Moves the cursor up Ps lines, then to column 1."
 description = '''
 Clears a pending wrap: the next printed character is written where the cursor is, with no wrap
 first. It moves up like CUU, then goes to the left margin like CR.
+It stops where CUU does: at the top margin when the cursor starts inside the scroll region or
+below it, and at the first row when it starts above the region.
 A count above 65535 is treated as 65535, as in xterm, so an oversized count still moves the cursor to the edge rather than being ignored.
 '''
 example = 'printf "\e[2F"'

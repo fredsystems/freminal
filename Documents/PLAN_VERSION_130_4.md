@@ -14085,6 +14085,11 @@ its entries updated and `cargo xtask vt render` run, before the next starts.
   touched the mode and still do not.
 - **254.10 — SGR 8/28 conceal and reveal (R254.4, R254.6, R254.7).** Attribute bit, SGR, DECRQSS,
   DECCARA, renderer, terminfo `invis` and the `sgr` capability, XTGETTCAP. Changelog fragment.
+  **Done** (`0b71bb69`): `Concealment` in `TextAttributes` bit 19; the compact row stores it in the
+  blink byte (visible rows serialise unchanged); `Cell` 64 and `Row` 128 unchanged; a conceal change
+  splits a shaping run; glyph and decoration skips in `vertex.rs`, `block_glyphs.rs` and
+  `decorations.rs`; DECRQSS reports 8 after 7; DECCARA applies 8 and 28, as xterm's
+  `ScrnMarkRectangle` does; XTGETTCAP does not answer `invis`, like `bold` and `blink`.
 - **254.12 — Explicit ignore arms (from 255.C2).** DECLL (`CSI Ps q`), DECSMBV (`CSI Ps SP u`) and
   `?1015` (urxvt mouse encoding, which warn-logs today) get debug-level "intentionally ignored"
   arms, and their entries become `stub` / `not-planned`. **Done** (`03fe8254`): DECLL and DECSMBV
@@ -14094,7 +14099,9 @@ its entries updated and `cargo xtask vt render` run, before the next starts.
   (`cursor.c`) stop at the top or bottom margin when the cursor is inside the region and at the
   screen edge otherwise; VT510 CUU/CUD say the same. freminal's `move_cursor_relative` clamps
   to the screen only (reported by Task 255; verify, then fix with tests; CNL and CPL share the
-  path).
+  path). **Done** (with 254.C1): `Buffer::vertical_target` applies xterm's formulas; CNL, CPL and
+  VT52 `ESC A` / `ESC B` (xterm's VT52 table routes them to `CASE_CUU` / `CASE_CUD`) follow; tests
+  in `tests/cursor_vertical_margins.rs`; no vttest golden output changed.
 - **254.14 — Reference data for this task's entries (handed over by Task 255).** Per-number
   xterm anchors on the replying OSC entries (4, 10–12, 17, 19, 52), following 255's `f25e8b64`;
   `osc-99` internal notes no longer point at the generated file; `osc-22`'s `?` reply
@@ -14114,7 +14121,9 @@ its entries updated and `cargo xtask vt render` run, before the next starts.
   VT52 paths keep the link. The OSC 8 specification does not mention SGR 0. **Ruled
   (maintainer, 2026-12-24):** SGR 0 keeps an open link; a link ends only at `OSC 8 ;;`. Fix: the
   `Reset` arm of `apply_sgr` keeps `url`, a test, and the `sgr-0` and `osc-8` entries.
-  Scheduled: in this task, after 254.10.
+  Scheduled: in this task, after 254.10. **Done** (with 254.13): the `Reset` arm of `apply_sgr`
+  keeps the link and its span; `apply_deccara_sgr` became redundant and was removed; DECSTR and RIS
+  still end a link; tests in `tests/sgr_hyperlink.rs`.
 - **254.C2 — SUB draws no error character.** Surface: the CAN/SUB model check. xterm draws
   U+2426 (VT220 and later) for SUB, as the VT220 manual describes; freminal draws nothing.
   **Ruled (maintainer, 2026-12-24):** SUB draws nothing and still cancels; the `c0-sub` entry

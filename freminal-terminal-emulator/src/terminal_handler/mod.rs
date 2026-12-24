@@ -2102,7 +2102,7 @@ impl TerminalHandler {
                 self.buffer
                     .change_attributes(*area, self.attribute_change_extent, &|tag| {
                         for sgr in attributes {
-                            sgr::apply_deccara_sgr(tag, sgr);
+                            sgr::apply_sgr(tag, sgr);
                         }
                     });
             }
