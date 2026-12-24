@@ -1103,28 +1103,8 @@ impl FreminalAnsiParser {
                             }
                         }
                     }
-                    ParserInner::DiscardString(parser) => {
-                        let outcome = if self.string_utf8.is_c1_st(b, self.s8c1t_mode) {
-                            ParserOutcome::Finished
-                        } else {
-                            parser.discard_string_inner(b)
-                        };
-                        // The body is program content and was never stored; the
-                        // trace holds it too, so it leaves the trace as the
-                        // string ends.
-                        self.redact_ended_string(StringLabel::Discarded, &outcome);
-                        match outcome {
-                            ParserOutcome::Finished => {
-                                self.inner = ParserInner::Empty;
-                            }
-                            ParserOutcome::FinishedAtEsc => {
-                                self.restart_escape_with(b, &mut data_output, &mut output);
-                            }
-                            // The discard parser never reports a failure.
-                            ParserOutcome::Continue
-                            | ParserOutcome::Invalid(_)
-                            | ParserOutcome::InvalidParserFailure(_) => (),
-                        }
+                    ParserInner::DiscardString(_) => {
+                        self.discard_string_step(b, &mut data_output, &mut output);
                     }
                     ParserInner::Csi(parser) => {
                         // ECMA-48 §5.5: C0 control characters received during a
@@ -1137,15 +1117,17 @@ impl FreminalAnsiParser {
                             self.inner = ParserInner::Escape;
                             continue;
                         }
-                        // CAN and SUB cancel the sequence: nothing is dispatched
-                        // (xterm `CASE_CAN` / `CASE_SUB`, DEC STD 070). Unlike
-                        // xterm, no error glyph is drawn for SUB.
-                        if matches!(b, 0x18 | 0x1A) {
-                            self.recycle_csi_buffers();
-                            self.inner = ParserInner::Empty;
-                            continue;
-                        }
                         if b < 0x20 {
+                            // CAN and SUB cancel the sequence: nothing is
+                            // dispatched (xterm `CASE_CAN` / `CASE_SUB`, DEC STD
+                            // 070). Unlike xterm, no error glyph is drawn for
+                            // SUB. They are tested only among the controls so
+                            // the common parameter and final bytes skip the check.
+                            if matches!(b, 0x18 | 0x1A) {
+                                self.recycle_csi_buffers();
+                                self.inner = ParserInner::Empty;
+                                continue;
+                            }
                             // Execute C0 control inline; CSI parsing continues.
                             let _ = self.ansi_parser_inner_empty(b, &mut data_output, &mut output);
                             continue;
@@ -1325,6 +1307,44 @@ impl FreminalAnsiParser {
         self.pending_data = data_output;
 
         (output, consumed)
+    }
+
+    /// Feed one byte to an open SOS or PM string, which is read up to its end
+    /// and discarded.
+    ///
+    /// Out of line because strings of this kind are rare, and keeping the
+    /// body out of `push_to_limit` keeps that function's hot dispatch small.
+    #[cold]
+    #[inline(never)]
+    fn discard_string_step(
+        &mut self,
+        b: u8,
+        data_output: &mut Vec<u8>,
+        output: &mut Vec<TerminalOutput>,
+    ) {
+        let ParserInner::DiscardString(parser) = &mut self.inner else {
+            return;
+        };
+        let outcome = if self.string_utf8.is_c1_st(b, self.s8c1t_mode) {
+            ParserOutcome::Finished
+        } else {
+            parser.discard_string_inner(b)
+        };
+        // The body is program content and was never stored; the trace holds it
+        // too, so it leaves the trace as the string ends.
+        self.redact_ended_string(StringLabel::Discarded, &outcome);
+        match outcome {
+            ParserOutcome::Finished => {
+                self.inner = ParserInner::Empty;
+            }
+            ParserOutcome::FinishedAtEsc => {
+                self.restart_escape_with(b, data_output, output);
+            }
+            // The discard parser never reports a failure.
+            ParserOutcome::Continue
+            | ParserOutcome::Invalid(_)
+            | ParserOutcome::InvalidParserFailure(_) => (),
+        }
     }
 
     /// Handle a single byte inside an ignored VT52 `ESC (`-style sequence.
