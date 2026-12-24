@@ -14398,9 +14398,43 @@ the maintainer on 2026-12-23; activated on 2026-12-24 against `7f8e9432`.
   describe only the coordinate format, so they are unchanged.
 - **243.7 — Fuzz and benchmark decisions.** Recorded below and in the PR description.
 
+  **Fuzzing decision (2026-12-24).** No fuzz target changes. The changed paths act on the
+  user's own pointer and keyboard events on the GUI thread (`write_input_to_terminal`, the
+  out-of-frame motion hook, the menu and deferred-action dispatch); no byte from the program or
+  a remote host reaches them. The program only chooses the tracking mode and encoding, through
+  the snapshot, and the encoder is a total function of (event, mode, encoding, position) with
+  exact-byte unit tests for every combination touched. No fuzz target drives GUI input. The new
+  config key `routing_held_pane_reset` is in `fuzz/dict/config_toml.dict`, so the
+  `config_toml` target can reach it. **Done** (2026-12-24).
+
+  **Benchmark decision (2026-12-24).** `freminal-bench-table` names no benchmark for pointer
+  button or motion reports, and none of the changed code is on the render, PTY, buffer, parser
+  or `build_snapshot` paths. Per event the change adds one slot write or read-and-clear of
+  `ReportedPresses`, one `PressOrigin` comparison on motion, one `published.pane_at` lookup per
+  button press (the same lookup pointer hover already does per move), and a different `match`
+  in the encoder. No before/after run; the orchestrator's callgrind pass covers the branch.
+  **Done** (2026-12-24).
+
 ### Cleanup entries (Task 243)
 
-(None yet.)
+- **243.C1 — The origin pane's child never gets the release when the gesture ends elsewhere.**
+  Found during 243.3. Surface: a press reported to pane A whose release lands outside A's
+  `terminal_rect`, arrives while A is inactive (a pane-focus key while the button is held), or
+  follows a window focus loss or a suppressed frame. A's record is dropped and A's child sees a
+  press with no release. Pre-existing; 243.3 only made the record follow it. xterm does the
+  same for a release outside its text area: `SendMousePosition` and `EditorButton` both start
+  with `ValidMouseEvent`, which rejects a button event whose position lies outside the screen
+  limits (`button.c` v1.686), so a press with no release is xterm behaviour too, and programs
+  already cope with it. The pane-switch case has no xterm counterpart. Recommended: no change.
+  Reporting a synthetic release at a clamped position would invent bytes xterm never sends.
+  Status: **awaiting the orchestrator's ruling before merge**. If ruled for a change, it
+  becomes a subtask of this task.
+- **243.C2 — `freminal-toast-options` lists six freminal toast categories.** Found in the 243.5
+  recon. The code had seven before this task (`KittyFileImages`) and has eight after it
+  (`HeldPaneReset`). Impact: a reader of the skill may miss categories when adding one. Scope:
+  the category list in `.opencode/skills/freminal-toast-options/SKILL.md`. Skills are outside
+  a task lead's scope, so this is scheduled to the orchestrator's skill pass at merge.
+  Verification: the skill names all eight variants.
 
 ---
 
