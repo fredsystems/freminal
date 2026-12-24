@@ -5614,8 +5614,9 @@ presents the cleared bar.
 A background tab with an unseen bell keeps the fill and the text colour of its state. Its mark is
 the bell icon, drawn in the text colour, and a thin underline in the warning colour along the
 bottom edge of the tab, inside its rect, so the bar does not reflow. Under pills the underline is
-inset by the corner radius; a tab in a group has it lifted above the group's colour line. The
-underline is painted beneath the tab's content, so the close button's round fill stays on top.
+inset by the corner radius. The group's colour line is below the tab, outside its frame, so the
+two never touch (see "The group line and the collapsed count"). The underline is painted beneath
+the tab's content, so the close button's round fill stays on top.
 
 An earlier design tinted the fill toward the warning colour and drew the text in it. That failed
 the 3:1 component floor in most bundled themes, and no tint weak enough to pass left a visible
@@ -5642,10 +5643,12 @@ existed. Loading never puts the active tab inside a collapsed group.
 - tabs sit 4 pt apart with no dividers;
 - an idle tab has no fill and a transparent 1 pt stroke, so no state change reflows the bar;
 - a hovered tab gets the hover fill, and the active tab is a filled pill with 8 pt corners;
-- the frame and panel margins are trimmed, which makes the bar 27 pt instead of 35.
+- the frame and panel margins are trimmed, which makes the tab row 27 pt instead of 35 (the bar
+  is 31 pt once the group-line band below is added).
 
-`Retro` keeps square tabs, dividers and its 37 pt bar. Making pills a separate option, or the look
-for both profiles, was rejected: the profile already is the style switch.
+`Retro` keeps square tabs, dividers and its 37 pt tab row (41 pt with the band). Making pills a
+separate option, or the look for both profiles, was rejected: the profile already is the style
+switch.
 
 Under `Modern` the close button shows only on the active tab, the tab under the pointer and a
 dragged tab. The button is a 22 pt slot with a 22 x 24 pt hit rectangle, and its cross is two
@@ -5661,6 +5664,48 @@ before it appeared belongs to the tab.
 Not building close buttons on idle tabs made the tab bar cheaper: the `tab_bar` benches fell
 30–35% against the commit before groups. `tab_bar/groups/12` and `tab_bar/overflow_groups/40`
 measure grouped windows.
+
+### The group line and the collapsed count
+
+The first design drew the group's colour line inside the tab frame. On the active tab that put it
+on the accent fill, and the default red group colour on the blue fill has almost no contrast, so
+the line was close to invisible exactly where it matters. The line now runs along the bar's
+background below the frames (`group_line_segments` in `tab_geometry.rs`), and nothing about it
+depends on the tab's fill, so hover and active states never change it.
+
+- **Gap: 2 pt** (`GROUP_LINE_GAP`), with the line 2 pt thick and its ends rounded by half that. At
+  1 pt, egui's anti-aliasing on the pill's rounded bottom edge and on the line's own edge leaves
+  less than one physical pixel of pure bar colour at a 1.25 scale factor, so the line would still
+  look as if it touched the active fill. 2 pt leaves at least two clear physical pixels at 1.0.
+- **A constant 4 pt band** (`GROUP_LINE_BAND`) is reserved below the tab row under both profiles,
+  whether or not the window has groups: the bar is 31 pt under `Modern` and 41 pt under `Retro`.
+  A band that exists only while groups do was rejected: it saves 4 pt in a window without groups,
+  but creating the first group or removing the last would move and reflow every pane. The terminal
+  moves once, on upgrade. The band is reserved without a widget, so it senses nothing; it is inside
+  the bar's panel, so the hover reach (see "Hover reach") grows from it and can only over-report.
+- **One segment per run** of consecutive drawn members of a group, from the left edge of its chip
+  (or first drawn tab) to the right edge of its last drawn tab, across the gaps between them, so a
+  group reads as one line. Ungrouped tabs have none.
+- **A collapsed chip has no line.** The chip is already filled with the group colour, and the line
+  marks which tabs belong to a group.
+- **A dragged tab** carries its own segment under it in its group's colour, never joined to its
+  neighbours', which stay joined at their animated places. A dragged chip block carries one
+  segment across the chip and its tabs.
+- **Contrast.** A test holds the line's colour against the bar background at 3:1 for every bundled
+  theme, group colour and profile. A failing combination is reported, not met by weakening the
+  threshold. No combination failed.
+- **Damage.** There is no new trigger and no new sampled state: the line is a function of what the
+  tab-bar sample already holds and of the head rects, so any change to it is already a full chrome
+  present.
+
+A collapsed chip's count was 11 pt beside a 13 pt name. It is now drawn at the name's size
+(`CHIP_TEXT_SIZE`) in a rounded pill filled with the chip's text colour, with the digits in the
+group colour: the name's own, already contrast-checked pair, swapped, so no new colour is
+introduced. The pill is `CHIP_COUNT_PADDING` wider than the digits each side and at least as wide
+as tall. The count is never cut; the name is cut first. The pill senses only hover, so a click on
+the digits still toggles the chip. A test draws a collapsed chip live for every theme, group colour
+and profile, reads back the painted pill and digit colours, checks the roles (so unswapping the
+colours fails it) and holds both pairs to 3:1.
 
 ---
 

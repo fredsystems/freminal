@@ -16102,7 +16102,7 @@ against the base build (`c0db8bac`) before the next one starts.
 | 257.0 | Bench baseline at the base commit                                     | Done        |
 | 257.1 | Group line below the tab frames, continuous per group (R257.1)        | Done        |
 | 257.2 | Collapsed chip count in an inverted pill (R257.2)                     | Done        |
-| 257.3 | `docs/tabs.md`, `DESIGN_DECISIONS.md`, changelog fragment, site data  | Planned     |
+| 257.3 | `docs/tabs.md`, `DESIGN_DECISIONS.md`, changelog fragment, site data  | Done        |
 | 257.4 | Hands-on build, gates, spec and adversarial reviews                   | Planned     |
 
 - **257.0 — Baseline.** Done (2026-12-24). The `tab_bar_bench` and `render_loop_bench` binaries
@@ -16188,6 +16188,13 @@ against the base build (`c0db8bac`) before the next one starts.
   `DESIGN_DECISIONS.md`, the unreleased `changelog.d/tab-groups.toml` fragment (the feature has
   not shipped in a tag, so the fragment is corrected rather than a new one added, per
   `freminal-changelog`), and `cargo xtask site-data`.
+  - **Done (2026-12-24).** `docs/tabs.md` describes the line below the tabs (none on a collapsed
+    group), the count's pill, the room the bars keep for the line, and the bell underline inside
+    the tab. `DESIGN_DECISIONS.md` gains "The group line and the collapsed count", and its bell
+    paragraph and bar heights are corrected. `changelog.d/tab-groups.toml` mentions the line and
+    the count. `lint-markdown`, `changelog check` and `site-data` (to `/tmp/opencode`) pass. The
+    task lead rewrapped long lines and replaced a ruling number in `DESIGN_DECISIONS.md` with a
+    section reference.
 - **257.4 — Close-out.** Hands-on build for the maintainer, the full gate list, a spec review
   and an adversarial review, with every finding fixed or recorded as a 257.C entry.
 
