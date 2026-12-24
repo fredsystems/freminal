@@ -217,6 +217,26 @@ impl Rig {
             .unwrap_or_else(PoisonError::into_inner) = strings(capabilities);
     }
 
+    /// Answer every `member` call from now on with an error reply of this
+    /// `error_name` and `description`, as a daemon that refuses it does.
+    pub(super) fn fail_calls(&self, member: &str, error_name: &str, description: &str) {
+        self.log
+            .error_replies
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(
+                member.to_owned(),
+                (error_name.to_owned(), description.to_owned()),
+            );
+    }
+
+    /// Write `bytes` onto the daemon's end of the socket, as a peer that
+    /// speaks no D-Bus would.
+    pub(super) fn write_raw_to_client(&self, bytes: &[u8]) -> std::io::Result<()> {
+        use std::io::Write;
+        (&self.raw_peer).write_all(bytes)
+    }
+
     /// Stamp every reply from now on as sent by `sender`.
     pub(super) fn reply_as(&self, sender: &str) {
         *self

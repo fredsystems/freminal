@@ -7,7 +7,7 @@ codes = "20"
 internal_notes = '''
 SGR.md note: "Rarely supported." Completion "not planned".
 `freminal-common/src/sgr.rs:99` (`20 => Self::FontFranktur`);
-`terminal_handler/sgr.rs:263` is the catch-all no-op arm.
+`apply_sgr` (`terminal_handler/sgr.rs`) ignores it in its catch-all no-op arm.
 '''
 
 [[reference]]

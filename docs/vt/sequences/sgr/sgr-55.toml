@@ -1,21 +1,21 @@
 family = "sgr"
 name = "Not Overlined"
 syntax = "CSI 55 m"
-status = "stub"
-summary = "Cancels overlined (SGR 53); freminal recognises this but overline already has no visual effect to cancel."
+status = "done"
+summary = "Cancels overlined (SGR 53)."
 codes = "55"
+concepts = ["sgr-decorations"]
+description = '''
+Clears the overline. It does not clear an overline drawn by the ideogram attributes (SGR 62 and 63); SGR 65 clears those.
+'''
 internal_notes = '''
-SGR.md completion "missing"; the code recognises and ignores it (not
-`Unknown`), so status follows the code (R183.6): `stub`.
-`freminal-common/src/sgr.rs:144` (`55 => Self::NotOverlined`);
-`terminal_handler/sgr.rs:269` is the catch-all no-op arm. Neither
-SGR.md nor GAPS.md marks this `not planned`, so importance is `low`
-per R183.8.
+Sets `Overline::Off`.
 '''
 
 [[reference]]
 source = "ecma-48"
 section = "8.3.117"
 
-[gap]
-importance = "low"
+[[reference]]
+source = "wezterm-escape-sequences"
+anchor = "graphic-rendition-sgr"

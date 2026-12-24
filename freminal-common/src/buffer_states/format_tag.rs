@@ -5,11 +5,7 @@
 
 use std::sync::Arc;
 
-use crate::buffer_states::{
-    cursor::StateColors,
-    fonts::{BlinkState, FontDecorationFlags, FontWeight},
-    url::Url,
-};
+use crate::buffer_states::{cursor::StateColors, text_attributes::TextAttributes, url::Url};
 
 /// A half-open character-index range `[start, end)` with its associated
 /// text format.
@@ -30,20 +26,13 @@ pub struct FormatTag {
     pub end: usize,
     /// Foreground and background colors for this range.
     pub colors: StateColors,
-    /// Font weight (normal or bold) for this range.
-    pub font_weight: FontWeight,
-    /// Active font decorations (underline, strikethrough, etc.) for this range.
-    ///
-    /// Stored as a compact bitfield — at most 4 decorations (italic, underline,
-    /// faint, strikethrough) — to avoid heap allocation on clone.
-    pub font_decorations: FontDecorationFlags,
+    /// Font weight, decorations and blink state for this range.
+    pub attributes: TextAttributes,
     /// OSC 8 hyperlink URL active for this range, if any.
     ///
     /// Wrapped in `Arc` so that cloning a `FormatTag` never allocates for
     /// the URL strings — it only bumps a reference count.
     pub url: Option<Arc<Url>>,
-    /// Text blink state (none, slow SGR 5, or fast SGR 6) for this range.
-    pub blink: BlinkState,
 }
 
 impl FormatTag {
@@ -60,23 +49,20 @@ impl FormatTag {
     #[must_use]
     pub fn is_visually_default(&self) -> bool {
         self.colors == StateColors::default()
-            && self.font_weight == FontWeight::Normal
-            && self.font_decorations == FontDecorationFlags::empty()
+            && self.attributes == TextAttributes::default()
             && self.url.is_none()
-            && self.blink == BlinkState::None
     }
 }
 
 impl Default for FormatTag {
+    #[inline]
     fn default() -> Self {
         Self {
             start: 0,
             end: usize::MAX,
             colors: StateColors::default(),
-            font_weight: FontWeight::Normal,
-            font_decorations: FontDecorationFlags::empty(),
+            attributes: TextAttributes::default(),
             url: None,
-            blink: BlinkState::None,
         }
     }
 }
@@ -84,24 +70,24 @@ impl Default for FormatTag {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::buffer_states::fonts::BlinkState;
+
+    fn tag_with_blink(blink: BlinkState) -> FormatTag {
+        let mut tag = FormatTag::default();
+        tag.attributes.set_blink(blink);
+        tag
+    }
 
     #[test]
     fn default_format_tag_has_no_blink() {
         let tag = FormatTag::default();
-        assert_eq!(tag.blink, BlinkState::None);
+        assert_eq!(tag.attributes.blink(), BlinkState::None);
     }
 
     #[test]
     fn format_tags_with_different_blink_are_not_equal() {
-        let tag_slow = FormatTag {
-            blink: BlinkState::Slow,
-            ..FormatTag::default()
-        };
-
-        let tag_fast = FormatTag {
-            blink: BlinkState::Fast,
-            ..FormatTag::default()
-        };
+        let tag_slow = tag_with_blink(BlinkState::Slow);
+        let tag_fast = tag_with_blink(BlinkState::Fast);
 
         let tag_none = FormatTag::default();
 
@@ -112,15 +98,8 @@ mod tests {
 
     #[test]
     fn format_tags_with_same_blink_are_equal() {
-        let tag_a = FormatTag {
-            blink: BlinkState::Slow,
-            ..FormatTag::default()
-        };
-
-        let tag_b = FormatTag {
-            blink: BlinkState::Slow,
-            ..FormatTag::default()
-        };
+        let tag_a = tag_with_blink(BlinkState::Slow);
+        let tag_b = tag_with_blink(BlinkState::Slow);
 
         assert_eq!(tag_a, tag_b);
     }

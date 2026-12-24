@@ -1,18 +1,17 @@
 family = "sgr"
 name = "Ideogram Double Overline, or Double Line on the Left Side"
 syntax = "CSI 63 m"
-status = "stub"
-summary = "Draws an ideogram double overline or double left-side line; freminal recognises this but does not render it."
+status = "done"
+summary = "Draws a double overline."
 codes = "63"
+concepts = ["sgr-decorations"]
+description = '''
+In horizontal text, ECMA-48 describes this as a double overline; freminal draws two lines along the top of the cell, spaced like a double underline. Horizontal writing only: freminal draws no side lines. The line uses the foreground color, not the underline color from SGR 58. SGR 65 and SGR 0 clear it. Last of SGR 62 and 63 wins.
+'''
 internal_notes = '''
-Completion "not planned" in SGR.md. `freminal-common/src/sgr.rs:155`
-(`63 => Self::IdeogramDoubleOverline`); `terminal_handler/sgr.rs:274`
-is the catch-all no-op arm.
+`IdeogramOverline::Double`; geometry shares `double_line_tops` with the double underline. Reported by DECRQSS as 63.
 '''
 
 [[reference]]
 source = "ecma-48"
 section = "8.3.117"
-
-[gap]
-importance = "not-planned"

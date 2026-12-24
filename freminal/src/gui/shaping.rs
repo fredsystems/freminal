@@ -22,6 +22,7 @@ use freminal_common::buffer_states::{
     format_tag::FormatTag,
     multicell_span::MulticellSpan,
     tchar::TChar,
+    text_attributes::TextAttributes,
     text_sizing::TextSizing,
     unicode_cells::{CodepointWidth, codepoint_width},
     unicode_placeholder::is_placeholder,
@@ -119,6 +120,96 @@ pub struct ShapedGlyph {
     /// renderer. `'\0'` when the source char is unavailable (e.g.
     /// ligature clusters spanning multiple chars, or placeholder glyphs).
     pub source_char: char,
+    /// The characters this glyph shows, for what is drawn per character
+    /// rather than per glyph (see [`GlyphCharacters`]).
+    pub characters: GlyphCharacters,
+}
+
+/// The characters a [`ShapedGlyph`] shows.
+///
+/// A character here is a cell: its first code point and the marks that follow
+/// it.  A glyph shows one character, except a ligature, which shows several
+/// whose columns together make up its `cell_width`.
+///
+/// One byte, in the padding the glyph already has: `ShapedGlyph` is copied
+/// for every glyph of every shaped run, so its size matters.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum GlyphCharacters {
+    /// One character, whose columns are the glyph's `cell_width`.
+    #[default]
+    One,
+    /// A ligature over several characters.
+    Ligature(LigatureWidths),
+}
+
+/// Which characters of a ligature are two columns wide: the other characters
+/// are one.  Tracks the first seven characters (no font ligature is longer);
+/// any further character counts as one column.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LigatureWidths(std::num::NonZeroU8);
+
+impl LigatureWidths {
+    /// The marker bit that keeps the value non-zero, so a ligature takes no
+    /// more room than "one character" does.
+    const MARKER: u8 = 0x80;
+
+    /// The ligature whose characters have the given column widths; a width
+    /// above 1 is wide.
+    fn new(widths: impl Iterator<Item = usize>) -> Self {
+        let mut bits = Self::MARKER;
+        for (index, width) in widths.take(7).enumerate() {
+            if width > 1 {
+                bits |= 1 << index;
+            }
+        }
+        Self(std::num::NonZeroU8::new(bits).unwrap_or(std::num::NonZeroU8::MIN))
+    }
+
+    /// Whether character `index` is two columns wide.
+    const fn is_wide(self, index: u32) -> bool {
+        index < 7 && (self.0.get() >> index) & 1 == 1
+    }
+}
+
+impl ShapedGlyph {
+    /// The columns of each character the glyph shows, in order.  They sum to
+    /// `cell_width`; a glyph that advances nothing (a mark) shows none.
+    pub fn character_widths(&self) -> impl Iterator<Item = usize> + use<> {
+        let characters = self.characters;
+        let total = self.cell_width;
+        let mut covered = 0;
+        let mut index = 0_u32;
+        std::iter::from_fn(move || {
+            if covered >= total {
+                return None;
+            }
+            let natural = match characters {
+                GlyphCharacters::One if index == 0 => total,
+                GlyphCharacters::One => 1,
+                GlyphCharacters::Ligature(widths) => 1 + usize::from(widths.is_wide(index)),
+            };
+            let width = natural.min(total - covered);
+            covered += width;
+            index += 1;
+            Some(width)
+        })
+    }
+}
+
+impl GlyphCharacters {
+    /// The characters of a glyph covering cells of the given widths (the
+    /// run's `char_widths` from the glyph's first cell up to the next glyph's;
+    /// a width of 0 is a mark, which belongs to the cell before it).
+    #[must_use]
+    pub fn of_cells(widths: &[usize]) -> Self {
+        let mut cells = widths.iter().copied().filter(|&width| width != 0);
+        let (Some(_), Some(_)) = (cells.next(), cells.next()) else {
+            return Self::One;
+        };
+        Self::Ligature(LigatureWidths::new(
+            widths.iter().copied().filter(|&width| width != 0),
+        ))
+    }
 }
 
 /// All shaped glyphs for a single [`TextRun`].
@@ -932,10 +1023,8 @@ fn hash_line(
         tag.start.hash(&mut hasher);
         tag.end.hash(&mut hasher);
         tag.colors.hash(&mut hasher);
-        tag.font_weight.hash(&mut hasher);
-        tag.font_decorations.hash(&mut hasher);
+        tag.attributes.hash(&mut hasher);
         tag.url.hash(&mut hasher);
-        tag.blink.hash(&mut hasher);
     }
 
     hasher.finish()
@@ -1018,10 +1107,12 @@ static DEFAULT_TAG: FormatTag = FormatTag {
         underline_color: freminal_common::colors::TerminalColor::DefaultUnderlineColor,
         reverse_video: freminal_common::buffer_states::cursor::ReverseVideo::Off,
     },
-    font_weight: FontWeight::Normal,
-    font_decorations: FontDecorationFlags::empty(),
+    attributes: TextAttributes::new(
+        FontWeight::Normal,
+        FontDecorationFlags::empty(),
+        freminal_common::buffer_states::fonts::BlinkState::None,
+    ),
     url: None,
-    blink: freminal_common::buffer_states::fonts::BlinkState::None,
 };
 
 /// Index of the first tag whose `end` is greater than `pos`.
@@ -1035,11 +1126,7 @@ fn first_tag_ending_after(tags: &[FormatTag], pos: usize) -> usize {
 /// Check if two tags have the same visual format (ignoring position).
 #[inline]
 fn same_format(a: &FormatTag, b: &FormatTag) -> bool {
-    a.font_weight == b.font_weight
-        && a.font_decorations == b.font_decorations
-        && a.colors == b.colors
-        && a.url == b.url
-        && a.blink == b.blink
+    a.attributes == b.attributes && a.colors == b.colors && a.url == b.url
 }
 
 /// Segment a single line into `TextRun`s based on format and face boundaries.
@@ -1079,7 +1166,10 @@ fn segment_line(
     let first_char = tchar_to_char(&line_chars[0], clusters);
     let mut tag_cursor = TagCursor::seek(tags, global_offset);
     let first_tag = tag_cursor.tag_at(global_offset);
-    let first_style = GlyphStyle::from_format(&first_tag.font_weight, first_tag.font_decorations);
+    let first_style = GlyphStyle::from_format(
+        &first_tag.attributes.font_weight(),
+        first_tag.attributes.decorations(),
+    );
     let (first_face, _) = font_manager.resolve_glyph(first_char, first_style);
     let first_width = span_at(0);
 
@@ -1101,7 +1191,8 @@ fn segment_line(
         let ch = tchar_to_char(tch, clusters);
         let gpos = global_offset + i;
         let tag = tag_cursor.tag_at(gpos);
-        let style = GlyphStyle::from_format(&tag.font_weight, tag.font_decorations);
+        let style =
+            GlyphStyle::from_format(&tag.attributes.font_weight(), tag.attributes.decorations());
         let (face, _) = font_manager.resolve_glyph(ch, style);
         let width = span_at(i);
 
@@ -1115,13 +1206,13 @@ fn segment_line(
                 col_count: run_col_count,
                 face_id: current_face,
                 style: current_style,
-                font_weight: current_tag.font_weight,
-                font_decorations: current_tag.font_decorations,
+                font_weight: current_tag.attributes.font_weight(),
+                font_decorations: current_tag.attributes.decorations(),
                 colors: current_tag.colors,
                 url: current_tag.url.clone(),
                 text: run_text.clone(),
                 char_widths: run_char_widths.clone(),
-                blink: current_tag.blink,
+                blink: current_tag.attributes.blink(),
                 block: None,
             });
 
@@ -1150,13 +1241,13 @@ fn segment_line(
             col_count: run_col_count,
             face_id: current_face,
             style: current_style,
-            font_weight: current_tag.font_weight,
-            font_decorations: current_tag.font_decorations,
+            font_weight: current_tag.attributes.font_weight(),
+            font_decorations: current_tag.attributes.decorations(),
             colors: current_tag.colors,
             url: current_tag.url.clone(),
             text: run_text,
             char_widths: run_char_widths,
-            blink: current_tag.blink,
+            blink: current_tag.attributes.blink(),
             block: None,
         });
     }
@@ -1561,7 +1652,11 @@ mod tests {
         FormatTag {
             start,
             end,
-            font_weight: FontWeight::Bold,
+            attributes: TextAttributes::new(
+                FontWeight::Bold,
+                FontDecorationFlags::empty(),
+                BlinkState::None,
+            ),
             ..FormatTag::default()
         }
     }
@@ -4095,13 +4190,13 @@ mod tests {
         let tags = [make_tag(0, 4), make_bold_tag(4, 10)];
         assert_eq!(
             hash_line(&chars, &widths, &tags, &table, 0),
-            6_189_504_119_589_881_388,
+            118_608_728_224_095_383,
             "the line hash key changed"
         );
         // A line that starts partway through the tags.
         assert_eq!(
             hash_line(&chars[4..], &widths[4..], &tags, &table, 4),
-            10_129_453_472_597_456_344,
+            16_849_087_469_419_126_945,
             "the offset line hash key changed"
         );
     }
@@ -5126,7 +5221,8 @@ mod tag_cursor {
                 ..FormatTag::default()
             };
             if index % 2 == 1 {
-                tag.font_weight = freminal_common::buffer_states::fonts::FontWeight::Bold;
+                tag.attributes
+                    .set_font_weight(freminal_common::buffer_states::fonts::FontWeight::Bold);
             }
             tags.push(tag);
             cursor = end;
@@ -5203,7 +5299,11 @@ mod tag_cursor {
             FormatTag {
                 start: 0,
                 end: 3,
-                font_weight: freminal_common::buffer_states::fonts::FontWeight::Bold,
+                attributes: freminal_common::buffer_states::text_attributes::TextAttributes::new(
+                    freminal_common::buffer_states::fonts::FontWeight::Bold,
+                    freminal_common::buffer_states::fonts::FontDecorationFlags::empty(),
+                    freminal_common::buffer_states::fonts::BlinkState::None,
+                ),
                 ..FormatTag::default()
             },
             FormatTag {
@@ -5215,7 +5315,7 @@ mod tag_cursor {
         let mut cursor = TagCursor::seek(&tags, 4);
         assert_eq!(cursor.tag_at(4).end, 5);
         assert_eq!(
-            cursor.tag_at(9).font_weight,
+            cursor.tag_at(9).attributes.font_weight(),
             freminal_common::buffer_states::fonts::FontWeight::Bold
         );
     }

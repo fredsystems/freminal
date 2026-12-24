@@ -225,10 +225,10 @@ fn bce_scroll_does_not_fill_new_row_with_current_bg() {
 #[test]
 fn bce_line_feed_new_row_ignores_active_bold() {
     // Bold, no color — visually inert on a blank cell.
-    let bold_tag = FormatTag {
-        font_weight: freminal_common::buffer_states::fonts::FontWeight::Bold,
-        ..FormatTag::default()
-    };
+    let mut bold_tag = FormatTag::default();
+    bold_tag
+        .attributes
+        .set_font_weight(freminal_common::buffer_states::fonts::FontWeight::Bold);
 
     let mut buf = Buffer::new(10, 3);
     buf.insert_text(&[ascii('A'), ascii('B')]);

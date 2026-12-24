@@ -18,7 +18,7 @@ is a single underline. Plain `4` is single. Extensions exist for Kitty,
 VTE, mintty, iTerm2 and Konsole." `freminal-common/src/buffer_states/fonts.rs`
 defines `UnderlineStyle`; `freminal-common/src/sgr.rs:83` parses plain
 `4` to `Self::Underline`, with the colon-subparam path producing
-`UnderlineWithStyle`; `terminal_handler/sgr.rs:200-205` applies both.
+`UnderlineWithStyle`; the `Underline` and `UnderlineWithStyle` arm of `apply_sgr` (`terminal_handler/sgr.rs`) applies both.
 '''
 
 [[reference]]

@@ -202,6 +202,12 @@ kind = "de-facto"
 url = "https://gitlab.freedesktop.org/Per_Bothner/specifications/-/blob/master/proposals/semantic-prompts.md"
 
 [[source]]
+id = "wezterm-escape-sequences"
+title = "WezTerm: escape sequences (graphic rendition, SGR 53, 55 and 73-75)"
+kind = "de-facto"
+url = "https://wezterm.org/escape-sequences.html"
+
+[[source]]
 id = "wezterm-shell-integration"
 title = "WezTerm: shell integration (OSC 7 working directory)"
 kind = "de-facto"

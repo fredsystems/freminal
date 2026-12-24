@@ -11,6 +11,9 @@ use super::visual_preview::{PreviewTrigger, VisualPreview};
 use egui::{self, ComboBox, DragValue, FontFamily, Panel, Slider, Ui};
 use freminal_common::buffer_states::modes::theme::ColorScheme;
 use freminal_common::buffer_states::word_characters::WordCharacterSet;
+use freminal_common::colors::{
+    resolve_transparent_background_colors, transparent_colors_from_text, transparent_colors_to_text,
+};
 use freminal_common::config::{
     self, BackgroundImageMode, Config, CursorShapeConfig, FileTransferPassword, GutterPosition,
     TabBarPosition, TabTitlePolicy, ThemeMode, UnfocusedCursorStyle,
@@ -260,6 +263,24 @@ pub struct SettingsModal {
     /// invalid, ready to display. Refreshed alongside the text.
     osc99_filters_errors: Vec<String>,
 
+    /// The text box behind `[ui] transparent_background_colors`: the entries
+    /// separated by spaces, exactly as typed. Kept apart from the draft's
+    /// `Vec<String>` so that spaces typed between entries survive.
+    /// [`Self::show_transparent_background_colors`] re-derives it whenever
+    /// the draft list differs from [`Self::transparent_colors_source`] (open,
+    /// reload, reset).
+    transparent_colors_text: String,
+
+    /// The draft list that `transparent_colors_text` was last derived from or
+    /// typed into. A draft that still equals it has not changed under the
+    /// box, so the text is left alone even when the text form would not
+    /// round-trip (an entry that holds spaces, or an empty one).
+    transparent_colors_source: Vec<String>,
+
+    /// Why each part of the draft's transparent colour list is not used,
+    /// ready to display. Refreshed alongside the text.
+    transparent_colors_issues: Vec<String>,
+
     /// The text box behind `[security] kitty_file_transfer_password`, exactly
     /// as typed (an empty box means no password). Kept apart from the draft's
     /// `Option` because an empty box and an unset password are the same
@@ -321,6 +342,9 @@ impl SettingsModal {
             pending_test_notification: false,
             osc99_filters_text: String::new(),
             osc99_filters_errors: Vec::new(),
+            transparent_colors_text: String::new(),
+            transparent_colors_source: Vec::new(),
+            transparent_colors_issues: Vec::new(),
             file_transfer_password_text: String::new(),
             word_characters_text: String::new(),
             word_characters_forward_text: String::new(),
@@ -1372,6 +1396,8 @@ impl SettingsModal {
             "On X11, requires a running compositor (e.g. picom).",
         );
 
+        self.show_transparent_background_colors(ui);
+
         ui.add_space(8.0);
         ui.separator();
         ui.add_space(4.0);
@@ -1391,6 +1417,90 @@ impl SettingsModal {
         self.show_ui_selection(ui);
         self.show_ui_background_image(ui);
         self.show_ui_shader(ui);
+    }
+
+    /// Render the `[ui] transparent_background_colors` field: one text box
+    /// with one entry per line, and the entries that are not used listed
+    /// beneath it.
+    fn show_transparent_background_colors(&mut self, ui: &mut Ui) {
+        self.sync_transparent_colors_text();
+
+        ui.add_space(8.0);
+        ui.label("Transparent background colours:");
+        let response = ui.add(
+            egui::TextEdit::multiline(&mut self.transparent_colors_text)
+                .desired_width(f32::INFINITY)
+                .desired_rows(4)
+                .font(egui::TextStyle::Monospace)
+                .hint_text("red@0.5\n#00ff00@0.3"),
+        );
+        if response.changed() {
+            self.apply_transparent_colors_text();
+        }
+
+        let error_color = ui.visuals().error_fg_color;
+        for issue in &self.transparent_colors_issues {
+            ui.colored_label(error_color, issue);
+        }
+
+        ui.add_space(4.0);
+        ui.colored_label(
+            ui.visuals().weak_text_color(),
+            "Up to 7 colours, one per line, each as color@opacity \
+             (the @opacity is optional and then follows the background \
+             opacity). A cell with exactly one of these backgrounds is drawn \
+             with that opacity, which only shows while the background \
+             opacity is below 1.0. Programs can change each slot at run \
+             time. Invalid entries are ignored, and a colour listed again \
+             replaces the earlier entry's opacity.",
+        );
+    }
+
+    /// Show the draft's list in the text box when the draft changed under it
+    /// (Settings opened, config reloaded, defaults restored).
+    ///
+    /// The draft is compared with the list the text came from, not with the
+    /// text split again, so a list the text form cannot hold (an entry with
+    /// a newline, or a blank one) is not rewritten until the user edits the
+    /// box.
+    fn sync_transparent_colors_text(&mut self) {
+        if self.draft.ui.transparent_background_colors != self.transparent_colors_source {
+            self.transparent_colors_source = self.draft.ui.transparent_background_colors.clone();
+            self.transparent_colors_text =
+                transparent_colors_to_text(&self.transparent_colors_source);
+            self.refresh_transparent_colors_issues();
+        }
+    }
+
+    /// The user edited the text box: the draft's list becomes what it says.
+    fn apply_transparent_colors_text(&mut self) {
+        self.draft.ui.transparent_background_colors =
+            transparent_colors_from_text(&self.transparent_colors_text);
+        self.transparent_colors_source = self.draft.ui.transparent_background_colors.clone();
+        self.refresh_transparent_colors_issues();
+    }
+
+    /// Recompute the messages about the draft's list: the entries that are
+    /// not used, and the entries the text box cannot show faithfully.
+    fn refresh_transparent_colors_issues(&mut self) {
+        let entries = &self.draft.ui.transparent_background_colors;
+        let mut issues: Vec<String> = resolve_transparent_background_colors(entries)
+            .issues
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        issues.extend(
+            entries
+                .iter()
+                .filter(|entry| entry.trim().is_empty() || entry.contains(['\n', '\r']))
+                .map(|entry| {
+                    format!(
+                        "entry {entry:?} is blank or spans lines, and this box holds one \
+                         entry per line: editing the box drops or splits it"
+                    )
+                }),
+        );
+        self.transparent_colors_issues = issues;
     }
 
     /// PRIMARY selection controls for the UI tab.
@@ -5142,6 +5252,157 @@ mod tests {
             VisualPreview::from_config(&modal.draft, modal.os_color_scheme),
             "the applied state is the new revert target"
         );
+    }
+
+    /// The transparent colour list is part of the previewed state: an edit
+    /// makes the draft dirty, differs from what the open session would revert
+    /// to, and becomes the new revert target once applied.
+    #[test]
+    fn transparent_background_colors_are_dirty_previewed_and_rebaselined_on_apply() {
+        let (mut modal, _dir) = modal_with_temp_config();
+        assert_eq!(
+            modal.committed_preview.transparent_background_colors,
+            Vec::<String>::new()
+        );
+
+        modal.draft.ui.transparent_background_colors = vec!["red@0.5".to_owned()];
+        assert!(modal.is_dirty());
+        let previewed = VisualPreview::from_config(&modal.draft, modal.os_color_scheme);
+        assert_eq!(
+            previewed
+                .diff_from(&modal.committed_preview)
+                .transparent_background_colors,
+            Some(vec!["red@0.5".to_owned()]),
+            "the edit is previewed against the committed state"
+        );
+
+        assert_eq!(modal.apply_without_dismissing(), SettingsAction::Applied);
+        assert_eq!(
+            modal.committed_preview.transparent_background_colors,
+            vec!["red@0.5".to_owned()],
+            "the applied list is the new revert target"
+        );
+    }
+
+    /// The text box is re-derived from the draft list, and the entries that
+    /// are not used are listed for the user.
+    #[test]
+    fn transparent_colors_issues_name_the_ignored_entries() {
+        let mut modal = SettingsModal::new(None);
+        modal.draft.ui.transparent_background_colors =
+            vec!["red@0.5".to_owned(), "notacolour".to_owned()];
+
+        modal.refresh_transparent_colors_issues();
+
+        assert_eq!(modal.transparent_colors_issues.len(), 1);
+        assert!(
+            modal.transparent_colors_issues[0].contains("notacolour"),
+            "{:?}",
+            modal.transparent_colors_issues
+        );
+    }
+
+    /// A list from the config file that the text form cannot hold (a blank
+    /// entry, one with a newline) is shown with a warning and is not rewritten
+    /// by showing it, however many frames draw it. Entries with spaces are
+    /// fine: the form is one entry per line.
+    #[test]
+    fn transparent_colors_the_form_cannot_hold_are_kept_and_warned_about_until_edited() {
+        let mut modal = SettingsModal::new(None);
+        let list = vec![
+            "dark slate gray@0.5".to_owned(),
+            String::new(),
+            "   ".to_owned(),
+            "red\n@0.5".to_owned(),
+            "blue".to_owned(),
+        ];
+        modal.draft.ui.transparent_background_colors = list.clone();
+
+        for _ in 0..3 {
+            modal.sync_transparent_colors_text();
+            assert_eq!(modal.draft.ui.transparent_background_colors, list);
+        }
+        for entry in ["\"\"", "\"   \"", "red\\n@0.5"] {
+            assert!(
+                modal
+                    .transparent_colors_issues
+                    .iter()
+                    .any(|issue| issue.contains(entry) && issue.contains("one entry per line")),
+                "{entry}: {:?}",
+                modal.transparent_colors_issues
+            );
+        }
+        assert!(
+            !modal
+                .transparent_colors_issues
+                .iter()
+                .any(|issue| issue.contains("one entry per line") && issue.contains("dark slate")),
+            "{:?}",
+            modal.transparent_colors_issues
+        );
+
+        // An edit is what turns the box back into the draft.
+        modal.transparent_colors_text = "dark slate gray@0.5\nblue".to_owned();
+        modal.apply_transparent_colors_text();
+        assert_eq!(
+            modal.draft.ui.transparent_background_colors,
+            vec!["dark slate gray@0.5".to_owned(), "blue".to_owned()]
+        );
+        assert_eq!(modal.transparent_colors_issues, Vec::<String>::new());
+        modal.sync_transparent_colors_text();
+        assert_eq!(modal.transparent_colors_text, "dark slate gray@0.5\nblue");
+    }
+
+    /// Editing one line must not split a multi-word entry on another line.
+    #[test]
+    fn editing_one_transparent_colour_line_keeps_a_multi_word_entry_intact() {
+        let mut modal = SettingsModal::new(None);
+        modal.draft.ui.transparent_background_colors = vec![
+            "dark slate gray@0.5".to_owned(),
+            "blue@0.3".to_owned(),
+            "oklch(0.7 0.1 200)@0.4".to_owned(),
+        ];
+        modal.sync_transparent_colors_text();
+        assert_eq!(
+            modal.transparent_colors_text,
+            "dark slate gray@0.5\nblue@0.3\noklch(0.7 0.1 200)@0.4"
+        );
+
+        modal.transparent_colors_text =
+            modal.transparent_colors_text.replace("blue@0.3", "red@0.9");
+        modal.apply_transparent_colors_text();
+        assert_eq!(
+            modal.draft.ui.transparent_background_colors,
+            vec![
+                "dark slate gray@0.5".to_owned(),
+                "red@0.9".to_owned(),
+                "oklch(0.7 0.1 200)@0.4".to_owned(),
+            ]
+        );
+        assert_eq!(modal.transparent_colors_issues, Vec::<String>::new());
+    }
+
+    /// A draft changed from outside (reload, defaults) replaces the text; the
+    /// user's own typing, blank lines included, does not.
+    #[test]
+    fn transparent_colors_text_follows_an_outside_change_but_not_its_own_edits() {
+        let mut modal = SettingsModal::new(None);
+        modal.draft.ui.transparent_background_colors = vec!["red@0.5".to_owned()];
+        modal.sync_transparent_colors_text();
+        assert_eq!(modal.transparent_colors_text, "red@0.5");
+
+        modal.transparent_colors_text = "red@0.5\n\n  blue \n".to_owned();
+        modal.apply_transparent_colors_text();
+        modal.sync_transparent_colors_text();
+        assert_eq!(modal.transparent_colors_text, "red@0.5\n\n  blue \n");
+
+        modal.draft.ui.transparent_background_colors = vec!["green".to_owned()];
+        modal.sync_transparent_colors_text();
+        assert_eq!(modal.transparent_colors_text, "green");
+
+        modal.draft.ui.transparent_background_colors = Vec::new();
+        modal.sync_transparent_colors_text();
+        assert_eq!(modal.transparent_colors_text, "");
     }
 
     /// Applying repeatedly is the expected workflow, and each commit

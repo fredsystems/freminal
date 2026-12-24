@@ -356,6 +356,11 @@ impl Buffer {
     /// A pending wrap is left as it is. A switch back to single width, a repeat
     /// of the current size, and a screen with left and right margins leave the
     /// cursor where it is.
+    ///
+    /// The terminal never calls this while left and right margin mode is set,
+    /// because the line-size controls are ignored then. The margins-set branch
+    /// keeps the primitive faithful to xterm's `repaint_line` for direct
+    /// callers.
     pub fn set_cursor_line_width(&mut self, lw: crate::row::LineWidth) {
         let row_idx = self.cursor.pos.y;
         if let Some(row) = self.rows.get_mut(row_idx)
@@ -371,6 +376,32 @@ impl Buffer {
             // back to a normal row changes nothing.
             if lw != crate::row::LineWidth::Normal {
                 self.erase_scaled_blocks_on_row(row_idx);
+            }
+        }
+    }
+
+    /// Make every row of the active screen single width, single height.
+    ///
+    /// The rows are the `height` rows of the live window, the ones the PTY
+    /// thread operates on. Scrollback rows and the parked other screen keep
+    /// their size, as in xterm's `xterm_ResetDouble` (`doublechr.c`), which
+    /// walks the current screen only. A row that changes is marked dirty, as
+    /// [`Self::set_cursor_line_width`] does. The cursor and its pending wrap
+    /// are not touched.
+    ///
+    /// The VT510 manual (DECLRMM) says setting left and right margin mode
+    /// sets "all line attributes" to single width, single height. xterm's
+    /// loop (`row < max_row`) skips the bottom row; this resets it too, as
+    /// the manual says.
+    pub fn reset_line_sizes(&mut self) {
+        let start = self.visible_window_start(0);
+        let end = (start + self.height).min(self.rows.len());
+        for row_idx in start..end {
+            if let Some(row) = self.rows.get_mut(row_idx)
+                && row.line_width != crate::row::LineWidth::Normal
+            {
+                row.line_width = crate::row::LineWidth::Normal;
+                row.dirty = true;
             }
         }
     }

@@ -175,6 +175,26 @@ limit = 10000
 #
 # background_image_opacity = 0.5
 
+# Background colours that are drawn semi-transparent, for interfaces with more
+# than one background colour (an editor's highlighted line or block, say).
+# Each entry is `color@opacity`, as in kitty; without `@opacity` the colour
+# follows background_opacity. A cell whose background is exactly one of these
+# colours is drawn with that opacity. At most 7 colours are used, filling
+# slots 1 to 7 in order; a colour listed again replaces the earlier entry's
+# opacity in its slot. An entry that is not a colour, or whose opacity is not
+# a number, is ignored with a warning.
+#
+# The colours are only translucent while background_opacity is below 1.0 (and,
+# on X11, a compositor is running). While a background image, or an image
+# placed below the text, is shown in the pane, listed cells are blended over
+# whatever is beneath them instead of showing exactly their opacity.
+# A program can change each slot at run time
+# with the kitty colour-control sequence (OSC 21, keys
+# transparent_background_color1 to transparent_background_color7).
+# Default: none
+#
+# transparent_background_colors = ["red@0.5", "#00ff00@0.3"]
+
 # Automatically detect plain URLs (http, https, file, ftp, mailto) in terminal
 # output and make them clickable, in addition to OSC 8 hyperlinks. When an
 # OSC 8 link covers the same cells as an auto-detected URL, the OSC 8 link

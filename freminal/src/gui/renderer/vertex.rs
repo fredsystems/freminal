@@ -12,7 +12,7 @@
 use conv2::{ApproxFrom, ConvUtil, ValueFrom};
 use freminal_common::buffer_states::fonts::{BlinkState, FontDecorationFlags, FontDecorations};
 use freminal_common::buffer_states::modes::decscnm::ScreenInversion;
-use freminal_common::colors::ResolvedColors;
+use freminal_common::colors::{ResolvedColors, TransparentBackgroundColors};
 use freminal_common::cursor::CursorVisualStyle;
 use freminal_terminal_emulator::LineWidth;
 use freminal_terminal_emulator::io::SelectionShape;
@@ -31,9 +31,12 @@ use super::super::{
 
 mod block_glyphs;
 mod cursor_block;
+mod glyph_cells;
 mod selected_blocks;
 
+pub(super) use block_glyphs::BlockDecorationGeometry;
 pub use cursor_block::{CursorBlockExtent, snapshot_cursor_block};
+pub(super) use glyph_cells::for_each_character;
 use selected_blocks::blocks_cover;
 pub use selected_blocks::{SelectedBlockRow, rows_with_blocks, selected_block_rows};
 
@@ -130,7 +133,8 @@ pub(super) const fn effective_fg(
 /// the reversed default background. The same at every opacity: the fill
 /// carries the opacity, so a cell whose effective background is this colour
 /// emits no instance (it would only draw over what already shows), and every
-/// other background is drawn opaque over the fill.
+/// other background is drawn over the fill (opaque, unless a program listed its
+/// colour as transparent).
 #[inline]
 pub(super) const fn pane_base_color(
     screen_inversion: ScreenInversion,
@@ -226,10 +230,94 @@ pub const CURSOR_QUAD_FLOATS: usize = VERTS_PER_QUAD * DECO_VERTEX_FLOATS;
 
 /// Per-instance data: `col, row, r, g, b, a` — 6 floats per cell instance.
 ///
-/// `a` is final: only non-default backgrounds are drawn, and they stay opaque
-/// at any `background_opacity` (a faint cell keeps its faint alpha). The
-/// instance shader uses it as is.
+/// `a` is final: only non-default backgrounds are drawn, and they are opaque
+/// at any `background_opacity` (a faint cell keeps its faint alpha) unless a
+/// program listed the colour as transparent, in which case `a` is the listed
+/// opacity (see [`ListedBackgrounds`]). The instance shader uses it as is and
+/// premultiplies the colour.
 pub(crate) const BG_INSTANCE_FLOATS: usize = 6;
+
+// ---------------------------------------------------------------------------
+//  Transparent background colours
+// ---------------------------------------------------------------------------
+
+/// Whether the backgrounds a program listed as transparent are drawn with their
+/// own opacity, and the colours and window opacity that decide it.
+///
+/// The listed colours only matter when the window itself is translucent: at
+/// full window opacity they are drawn exactly as every other background. The
+/// gate is decided once per frame by [`Self::gate`], so the default path (an
+/// opaque window, or no listed colours) never looks at a colour per cell.
+#[derive(Clone, Copy, Debug)]
+pub enum ListedBackgrounds<'a> {
+    /// Every cell background is opaque and the pane base fill follows the
+    /// window opacity.
+    Opaque,
+    /// A cell whose background is listed is drawn with the listed opacity.
+    Translucent {
+        /// The listed colours.
+        colors: &'a TransparentBackgroundColors,
+        /// The window background opacity, in `0.0..=1.0`, that a listed colour
+        /// following the window resolves to.
+        window_opacity: f32,
+    },
+}
+
+impl<'a> ListedBackgrounds<'a> {
+    /// [`Self::Translucent`] when the window opacity is below one and at least
+    /// one colour is listed; [`Self::Opaque`] otherwise (a NaN opacity
+    /// included).
+    #[must_use]
+    pub fn gate(colors: &'a TransparentBackgroundColors, window_opacity: f32) -> Self {
+        if window_opacity < 1.0 && !colors.is_empty() {
+            Self::Translucent {
+                colors,
+                window_opacity,
+            }
+        } else {
+            Self::Opaque
+        }
+    }
+
+    /// The listed colours that can change what is drawn: `colors` when the
+    /// gate is on, no colours otherwise. Two frames that agree on this and on
+    /// everything else draw identical backgrounds, so it is what a pane
+    /// compares to decide whether the list changed for it.
+    #[must_use]
+    pub fn effective_colors(
+        colors: &'a TransparentBackgroundColors,
+        window_opacity: f32,
+    ) -> TransparentBackgroundColors {
+        match Self::gate(colors, window_opacity) {
+            Self::Translucent { colors, .. } => *colors,
+            Self::Opaque => TransparentBackgroundColors::empty(),
+        }
+    }
+
+    /// The opacity a background of colour `rgb` is drawn with, or `None` when
+    /// the gate is off or the colour is not listed.
+    #[must_use]
+    pub fn alpha_for(self, rgb: (u8, u8, u8)) -> Option<f32> {
+        match self {
+            Self::Opaque => None,
+            Self::Translucent {
+                colors,
+                window_opacity,
+            } => colors.alpha_for(rgb, window_opacity),
+        }
+    }
+}
+
+/// What [`build_background_instances_listed`] produced besides the instance and
+/// decoration buffers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BackgroundBuild {
+    /// Where the cursor quads sit in the decoration buffer.
+    pub cursor: CursorVertRange,
+    /// How many floats at the **end** of the instance buffer are cells drawn
+    /// with a listed opacity. The floats before them are the opaque cells.
+    pub listed_floats: usize,
+}
 
 // ---------------------------------------------------------------------------
 //  Public vertex-builder types
@@ -784,7 +872,9 @@ pub struct BackgroundFrame<'a> {
 ///   instance is `(col, row, r, g, b, a)`.  Uploaded to the instance VBO and
 ///   drawn with `draw_arrays_instanced`.  `a` is final: a cell is drawn
 ///   only when its background is not the pane's default, and every such
-///   background is opaque at any `background_opacity`.
+///   background is opaque at any `background_opacity`. This entry point never
+///   makes a background translucent; [`build_background_instances_listed`] does
+///   for the colours a program listed as transparent.
 /// - `deco_verts`: flat `Vec<f32>` with `DECO_VERTEX_FLOATS` (6) floats per
 ///   vertex.  Contains underline, strikethrough, selection highlight, and
 ///   cursor quads.  Uploaded to the decoration VBO and drawn with a plain
@@ -807,15 +897,123 @@ pub struct BackgroundFrame<'a> {
 /// practice the bottom-most row's selection highlight quad, since selection
 /// quads are appended in top-to-bottom row order and the bottom row's is
 /// therefore always the last one pushed before the (absent) cursor quad.
-// All parameters are required geometric and style inputs for GPU instance data generation.
-// Inherently large: iterates all shaped lines, resolving background color for every cell.
-#[allow(clippy::too_many_lines)]
 #[must_use]
 pub fn build_background_instances(
     frame: &BackgroundFrame<'_>,
     instances: &mut Vec<f32>,
     deco: &mut Vec<f32>,
 ) -> CursorVertRange {
+    build_instances(frame, &NoListed, instances, deco).cursor
+}
+
+/// How the background builder treats listed transparent colours.
+///
+/// A policy is chosen once per frame and monomorphised into the builder, so
+/// the default policy leaves no trace in the per-run loop.
+trait ListedPolicy {
+    /// Whether any run can be drawn with a listed opacity. Code gated on it is
+    /// removed for a policy that sets it to `false`.
+    const ACTIVE: bool;
+
+    /// The opacity the run is drawn with, or `None` when it is drawn opaque.
+    fn alpha(
+        &self,
+        run: &super::super::shaping::ShapedRun,
+        background: freminal_common::colors::TerminalColor,
+        rgba: [f32; 4],
+        colors: &ResolvedColors,
+    ) -> Option<f32>;
+}
+
+/// No colour is listed: every run is drawn opaque.
+struct NoListed;
+
+impl ListedPolicy for NoListed {
+    const ACTIVE: bool = false;
+
+    #[inline]
+    fn alpha(
+        &self,
+        _run: &super::super::shaping::ShapedRun,
+        _background: freminal_common::colors::TerminalColor,
+        _rgba: [f32; 4],
+        _colors: &ResolvedColors,
+    ) -> Option<f32> {
+        None
+    }
+}
+
+/// Some colours are listed: a run on one of them gets the listed opacity.
+struct Listed<'a>(ListedBackgrounds<'a>);
+
+impl ListedPolicy for Listed<'_> {
+    const ACTIVE: bool = true;
+
+    #[inline]
+    fn alpha(
+        &self,
+        run: &super::super::shaping::ShapedRun,
+        background: freminal_common::colors::TerminalColor,
+        rgba: [f32; 4],
+        colors: &ResolvedColors,
+    ) -> Option<f32> {
+        listed_run_alpha(self.0, run, background, rgba, colors)
+    }
+}
+
+/// The opacity a run's background is drawn with when its colour is listed as
+/// transparent, or `None` when it is drawn opaque.
+///
+/// `rgba` is the run's converted background (its alpha is the faint factor, so
+/// a faint cell is drawn at half the listed opacity). A run with SGR 7 stays
+/// opaque: the program asked for the colours swapped, not for a see-through
+/// cell. Out of line: it runs only when the gate is on.
+#[inline(never)]
+fn listed_run_alpha(
+    listed: ListedBackgrounds<'_>,
+    run: &super::super::shaping::ShapedRun,
+    background: freminal_common::colors::TerminalColor,
+    rgba: [f32; 4],
+    colors: &ResolvedColors,
+) -> Option<f32> {
+    if run.colors.reverse_video == freminal_common::buffer_states::cursor::ReverseVideo::On {
+        return None;
+    }
+    let alpha = listed.alpha_for(colors.rgb(background))?;
+    Some(alpha * rgba[3])
+}
+
+/// [`build_background_instances`] with the listed transparent colours applied.
+///
+/// A cell whose background is listed is not drawn into the opaque instances:
+/// it goes into a second range appended after them, with the listed opacity as
+/// its alpha, and [`BackgroundBuild::listed_floats`] says how long that range
+/// is. With [`ListedBackgrounds::Opaque`] the instance buffer is exactly what
+/// [`build_background_instances`] has always produced and the range is empty.
+#[must_use]
+pub fn build_background_instances_listed(
+    frame: &BackgroundFrame<'_>,
+    listed: ListedBackgrounds<'_>,
+    instances: &mut Vec<f32>,
+    deco: &mut Vec<f32>,
+) -> BackgroundBuild {
+    match listed {
+        ListedBackgrounds::Opaque => build_instances(frame, &NoListed, instances, deco),
+        ListedBackgrounds::Translucent { .. } => {
+            build_instances(frame, &Listed(listed), instances, deco)
+        }
+    }
+}
+
+// All parameters are required geometric and style inputs for GPU instance data generation.
+// Inherently large: iterates all shaped lines, resolving background color for every cell.
+#[allow(clippy::too_many_lines)]
+fn build_instances<P: ListedPolicy>(
+    frame: &BackgroundFrame<'_>,
+    policy: &P,
+    instances: &mut Vec<f32>,
+    deco: &mut Vec<f32>,
+) -> BackgroundBuild {
     let shaped_lines = frame.shaped_lines;
     let cell_width = frame.cell_width;
     let cell_height = frame.cell_height;
@@ -833,6 +1031,12 @@ pub fn build_background_instances(
     // The most recent background colour converted for a drawn run: its
     // source colour, whether it was faint, and the converted RGBA.
     let mut last_bg: Option<(freminal_common::colors::TerminalColor, bool, [f32; 4])> = None;
+    // The cells drawn with a listed opacity, appended after the opaque
+    // instances below. A scratch Vec, allocated only when the gate is on and a
+    // cell matches: writing both ranges into `instances` would take a second
+    // pass over every run (or a position list, itself an allocation) on the
+    // default path's hot loop.
+    let mut listed_instances: Vec<f32> = Vec::new();
 
     for (row_idx, line) in shaped_lines.iter().enumerate() {
         let y_top = gl_f32(row_idx) * gl_f32_u32(cell_height);
@@ -876,18 +1080,41 @@ pub fn build_background_instances(
             // For double-width/height rows, each logical column is 2 physical
             // cells wide, so emit 2 adjacent instances per column.
             let col_count = run_col_count(run);
-            emit_bg_cells(instances, run.col_start, col_count, row_idx, scale, rgba);
-        }
-
-        // --- Underline and strikethrough decoration quads ---
-        for run in &line.runs {
-            let flags = run.font_decorations;
-            if flags.underline_style().is_active() || flags.contains(FontDecorations::Strikethrough)
-            {
-                super::decorations::push_run_decorations(deco, frame, run, y_top, lw);
+            if P::ACTIVE {
+                // A listed colour goes to the scratch range, every other run
+                // to the opaque one. Neither uses `emit_bg_cells`: it keeps a
+                // single caller, the default path, so it stays inlined there.
+                let alpha = policy.alpha(run, bg_color_raw, rgba, colors);
+                let [r, g, b, a] = rgba;
+                let (dest, color) = alpha.map_or((&mut *instances, [r, g, b, a]), |alpha| {
+                    (&mut listed_instances, [r, g, b, alpha])
+                });
+                emit_listed_bg_cells(dest, (run.col_start, col_count), row_idx, scale, color);
+            } else {
+                emit_bg_cells(instances, run.col_start, col_count, row_idx, scale, rgba);
             }
         }
+
+        // --- Underline, strikethrough, overline and ideogram line quads ---
+        let mut any_framing = false;
+        for run in &line.runs {
+            if run.font_decorations.has_line_decorations() {
+                super::decorations::push_run_decorations(deco, frame, run, y_top, lw);
+                any_framing |= run.font_decorations.has_framing();
+            }
+        }
+        if any_framing {
+            super::decorations::push_row_framing(deco, frame, line, y_top, lw);
+        }
     }
+
+    // The listed cells follow the opaque ones, contiguously.
+    let listed_floats = if P::ACTIVE {
+        instances.extend_from_slice(&listed_instances);
+        listed_instances.len()
+    } else {
+        0
+    };
 
     // --- Search match highlight quads (rendered first so selection overpaints) ---
     // Render non-current matches first, then current matches, so the focused
@@ -1002,9 +1229,12 @@ pub fn build_background_instances(
     // --- Cursor quads (always last in deco so cursor-only patches work) ---
     let start = deco.len();
     push_cursor_quads(frame.cursor, cell_width, cell_height, deco);
-    CursorVertRange {
-        start,
-        len: deco.len().saturating_sub(start),
+    BackgroundBuild {
+        cursor: CursorVertRange {
+            start,
+            len: deco.len().saturating_sub(start),
+        },
+        listed_floats,
     }
 }
 
@@ -1250,6 +1480,19 @@ fn build_foreground_pass(
         for run in &line.runs {
             if run.block.is_some() {
                 has_blocks = true;
+                continue;
+            }
+
+            // Superscript and subscript runs draw half-size glyphs placed in a
+            // half box of the cell, out of line.
+            if run.font_decorations.has_vertical_scaling() {
+                block_glyphs::emit_scaled_run(
+                    instances,
+                    run,
+                    (&mut *atlas, font_manager, &row_params),
+                    (row_idx, row_text),
+                    (opts, colors),
+                );
                 continue;
             }
 
@@ -1931,6 +2174,47 @@ fn emit_bg_cells(
     }
 }
 
+/// [`emit_bg_cells`] for a frame with listed colours.
+///
+/// A separate function so the opaque emitter keeps a single call site and is
+/// inlined into the default path's instance loop.
+fn emit_listed_bg_cells(
+    instances: &mut Vec<f32>,
+    cells: (usize, usize),
+    row_idx: usize,
+    scale: f32,
+    color: [f32; 4],
+) {
+    let row_f = gl_f32(row_idx);
+    let [r, g, b, a] = color;
+    for_each_bg_cell(cells.0, cells.1, scale, |col| {
+        instances.push(gl_f32(col));
+        instances.push(row_f);
+        instances.push(r);
+        instances.push(g);
+        instances.push(b);
+        instances.push(a);
+    });
+}
+
+/// Call `f` with the physical column of every instance a run's background
+/// needs: one per logical column, or two per column on a double-width row.
+fn for_each_bg_cell(col_start: usize, col_count: usize, scale: f32, mut f: impl FnMut(usize)) {
+    if scale > 1.5 {
+        // Double-width: each logical column produces 2 physical instances.
+        for c in 0..col_count {
+            let base = (col_start + c) * 2;
+            for phys in 0..2_usize {
+                f(base + phys);
+            }
+        }
+    } else {
+        for c in 0..col_count {
+            f(col_start + c);
+        }
+    }
+}
+
 pub(super) fn run_col_count(run: &super::super::shaping::ShapedRun) -> usize {
     if run.block.is_some() {
         return block_run_col_count(run);
@@ -2063,6 +2347,7 @@ pub(super) fn extract_atlas_rect(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::gui::shaping::GlyphCharacters;
     use freminal_common::buffer_states::cluster_table::ClusterTableView;
     use freminal_common::buffer_states::cursor::CursorPos;
     use freminal_common::buffer_states::fonts::FontDecorationFlags;
@@ -2077,7 +2362,8 @@ mod tests {
     use freminal_common::buffer_states::fonts::FontWeight;
     use freminal_common::colors::{
         CellRelativeColor, ColorPalette, ColorSetting, DynamicColorOverrides, DynamicColorSlot,
-        TerminalColor,
+        TerminalColor, TransparentBackgroundColor, TransparentColorIndex, TransparentOpacity,
+        UnitOpacity,
     };
 
     /// Resolved colours for the Catppuccin Mocha theme with no OSC 4 /
@@ -2114,6 +2400,7 @@ mod tests {
                 is_color: false,
                 cell_width: 1,
                 source_char: '\0',
+                characters: GlyphCharacters::One,
             })
             .collect();
         Arc::new(ShapedLine {
@@ -2279,6 +2566,299 @@ mod tests {
             &mut deco,
         );
         (instances, deco)
+    }
+
+    // -----------------------------------------------------------------------
+    //  Transparent background colours: the listed range
+    // -----------------------------------------------------------------------
+
+    /// A listed colour no other test cell uses.
+    const LISTED_RGB: (u8, u8, u8) = (10, 20, 30);
+    /// A colour that is never listed.
+    const UNLISTED_RGB: (u8, u8, u8) = (200, 100, 50);
+
+    /// A transparent-colour list with one slot per `(colour, opacity)`.
+    fn listed_colors(
+        entries: &[((u8, u8, u8), TransparentOpacity)],
+    ) -> TransparentBackgroundColors {
+        entries.iter().enumerate().fold(
+            TransparentBackgroundColors::empty(),
+            |list, (n, (rgb, opacity))| {
+                let slot = TransparentColorIndex::new(u8::try_from(n + 1).unwrap()).unwrap();
+                list.with(
+                    slot,
+                    Some(TransparentBackgroundColor {
+                        rgb: *rgb,
+                        opacity: *opacity,
+                    }),
+                )
+            },
+        )
+    }
+
+    /// A fixed opacity.
+    fn fixed(value: f32) -> TransparentOpacity {
+        TransparentOpacity::Fixed(UnitOpacity::new(value).unwrap())
+    }
+
+    /// One row whose single cell has background `rgb`.
+    fn row_with_background(rgb: (u8, u8, u8), decorations: FontDecorationFlags) -> Arc<ShapedLine> {
+        let colors =
+            default_colors().with_background_color(TerminalColor::Custom(rgb.0, rgb.1, rgb.2));
+        make_line(1, 8.0, colors, decorations)
+    }
+
+    /// Build `lines` with `listed` and return the instances and the build.
+    fn listed_build(
+        lines: &[Arc<ShapedLine>],
+        listed: ListedBackgrounds<'_>,
+        screen_inversion: ScreenInversion,
+    ) -> (Vec<f32>, BackgroundBuild) {
+        let mut instances = Vec::new();
+        let mut deco = Vec::new();
+        let build = build_background_instances_listed(
+            &BackgroundFrame {
+                shaped_lines: lines,
+                cell_width: 8,
+                cell_height: 16,
+                ascent: 14.0,
+                underline_offset: 13.0,
+                strikeout_offset: 8.0,
+                stroke_size: 1.0,
+                cursor: &hidden_cursor(),
+                selection: None,
+                selection_shape: SelectionShape::Linear,
+                selected_blocks: &[],
+                match_highlights: &[],
+                command_block_hover_rows: None,
+                term_width_cols: 0,
+                colors: &mocha_colors(),
+                screen_inversion,
+            },
+            listed,
+            &mut instances,
+            &mut deco,
+        );
+        (instances, build)
+    }
+
+    /// The `[r, g, b]` an opaque instance of `rgb` carries.
+    fn rgb_floats(rgb: (u8, u8, u8)) -> [f32; 3] {
+        let [r, g, b, _] = internal_color_to_gl(
+            TerminalColor::Custom(rgb.0, rgb.1, rgb.2),
+            false,
+            &mocha_colors(),
+        );
+        [r, g, b]
+    }
+
+    #[test]
+    fn listed_gate_is_on_only_for_a_translucent_window_with_a_non_empty_list() {
+        let list = listed_colors(&[(LISTED_RGB, fixed(0.25))]);
+        let empty = TransparentBackgroundColors::empty();
+
+        assert!(matches!(
+            ListedBackgrounds::gate(&list, 0.5),
+            ListedBackgrounds::Translucent { .. }
+        ));
+        assert!(matches!(
+            ListedBackgrounds::gate(&list, 1.0),
+            ListedBackgrounds::Opaque
+        ));
+        assert!(matches!(
+            ListedBackgrounds::gate(&empty, 0.5),
+            ListedBackgrounds::Opaque
+        ));
+        assert!(matches!(
+            ListedBackgrounds::gate(&list, f32::NAN),
+            ListedBackgrounds::Opaque
+        ));
+    }
+
+    /// With the gate off, the listed builder produces exactly what the opaque
+    /// builder does: the gate resolves to [`ListedBackgrounds::Opaque`] and
+    /// nothing is split off into a listed range. The baseline here is
+    /// `build_background_instances`, which is itself the listed builder with
+    /// the gate off, so this shows the gate's decision, not that the default
+    /// build is unchanged; that is guarded by the default-path tests
+    /// (`bg_explicit_backgrounds_are_final_opaque_alpha`,
+    /// `bg_a_faint_explicit_background_keeps_its_faint_alpha`,
+    /// `bg_decscnm_explicit_backgrounds_are_opaque`) and the pixel tests.
+    #[test]
+    fn listed_gate_off_gives_the_opaque_build() {
+        let lines = [
+            row_with_background(LISTED_RGB, FontDecorationFlags::empty()),
+            row_with_background(UNLISTED_RGB, FontDecorationFlags::empty()),
+        ];
+        let (baseline, _) = bg_instances_test_rev(&lines, ScreenInversion::Normal);
+        let list = listed_colors(&[(LISTED_RGB, fixed(0.25))]);
+        let empty = TransparentBackgroundColors::empty();
+
+        // A non-empty list at full window opacity, and an empty list in a
+        // translucent window: both draw exactly what no list would.
+        for (what, listed) in [
+            ("a list at opacity 1", ListedBackgrounds::gate(&list, 1.0)),
+            ("an empty list", ListedBackgrounds::gate(&empty, 0.5)),
+        ] {
+            let (instances, build) = listed_build(&lines, listed, ScreenInversion::Normal);
+            let bits = |v: &[f32]| v.iter().map(|f| f.to_bits()).collect::<Vec<_>>();
+            assert_eq!(bits(&instances), bits(&baseline), "{what}");
+            assert_eq!(build.listed_floats, 0, "{what}");
+        }
+    }
+
+    #[test]
+    fn a_listed_colour_goes_to_the_second_range_with_its_alpha() {
+        // The listed row comes first on screen, so its instance moving behind
+        // the opaque one proves the ranges are separated, not just tagged.
+        let lines = [
+            row_with_background(LISTED_RGB, FontDecorationFlags::empty()),
+            row_with_background(UNLISTED_RGB, FontDecorationFlags::empty()),
+        ];
+        let list = listed_colors(&[(LISTED_RGB, fixed(0.25))]);
+
+        let (instances, build) = listed_build(
+            &lines,
+            ListedBackgrounds::gate(&list, 0.5),
+            ScreenInversion::Normal,
+        );
+
+        assert_eq!(instances.len(), 2 * BG_INSTANCE_FLOATS);
+        assert_eq!(build.listed_floats, BG_INSTANCE_FLOATS);
+        let [r, g, b] = rgb_floats(UNLISTED_RGB);
+        assert_eq!(&instances[..BG_INSTANCE_FLOATS], &[0.0, 1.0, r, g, b, 1.0]);
+        // The instance carries the straight colour; the shader premultiplies it.
+        let [r, g, b] = rgb_floats(LISTED_RGB);
+        assert_eq!(&instances[BG_INSTANCE_FLOATS..], &[0.0, 0.0, r, g, b, 0.25]);
+    }
+
+    #[test]
+    fn a_listed_colour_following_the_window_uses_the_window_opacity() {
+        let lines = [row_with_background(
+            LISTED_RGB,
+            FontDecorationFlags::empty(),
+        )];
+        let list = listed_colors(&[(LISTED_RGB, TransparentOpacity::Window)]);
+
+        let (instances, build) = listed_build(
+            &lines,
+            ListedBackgrounds::gate(&list, 0.4),
+            ScreenInversion::Normal,
+        );
+
+        assert_eq!(build.listed_floats, BG_INSTANCE_FLOATS);
+        assert_eq!(instances[5], 0.4);
+    }
+
+    #[test]
+    fn a_colour_listed_twice_multiplies_its_opacities() {
+        let lines = [row_with_background(
+            LISTED_RGB,
+            FontDecorationFlags::empty(),
+        )];
+        let list = listed_colors(&[
+            (LISTED_RGB, fixed(0.5)),
+            (LISTED_RGB, TransparentOpacity::Window),
+        ]);
+
+        let (instances, _) = listed_build(
+            &lines,
+            ListedBackgrounds::gate(&list, 0.4),
+            ScreenInversion::Normal,
+        );
+
+        assert_eq!(instances[5], 0.5_f32 * 0.4_f32);
+    }
+
+    #[test]
+    fn an_sgr_7_cell_stays_opaque_even_when_its_colour_is_listed() {
+        // SGR 7 swaps the stored colours: the effective background is the
+        // stored foreground, which is the listed colour here.
+        let colors = default_colors()
+            .with_color(TerminalColor::Custom(
+                LISTED_RGB.0,
+                LISTED_RGB.1,
+                LISTED_RGB.2,
+            ))
+            .with_reverse_video(ReverseVideo::On);
+        let lines = [make_line(1, 8.0, colors, FontDecorationFlags::empty())];
+        let list = listed_colors(&[(LISTED_RGB, fixed(0.25))]);
+
+        let (instances, build) = listed_build(
+            &lines,
+            ListedBackgrounds::gate(&list, 0.5),
+            ScreenInversion::Normal,
+        );
+
+        assert_eq!(build.listed_floats, 0);
+        assert_eq!(instances.len(), BG_INSTANCE_FLOATS);
+        assert_eq!(instances[5], 1.0);
+    }
+
+    #[test]
+    fn a_faint_listed_cell_is_drawn_at_half_the_listed_opacity() {
+        let mut faint = FontDecorationFlags::empty();
+        faint.insert(FontDecorations::Faint);
+        let lines = [row_with_background(LISTED_RGB, faint)];
+        let list = listed_colors(&[(LISTED_RGB, fixed(0.5))]);
+
+        let (instances, build) = listed_build(
+            &lines,
+            ListedBackgrounds::gate(&list, 0.5),
+            ScreenInversion::Normal,
+        );
+
+        assert_eq!(build.listed_floats, BG_INSTANCE_FLOATS);
+        assert_eq!(instances[5], 0.25);
+    }
+
+    #[test]
+    fn an_unlisted_colour_is_unaffected_by_a_non_empty_list() {
+        let lines = [row_with_background(
+            UNLISTED_RGB,
+            FontDecorationFlags::empty(),
+        )];
+        let (baseline, _) = bg_instances_test_rev(&lines, ScreenInversion::Normal);
+        let list = listed_colors(&[(LISTED_RGB, fixed(0.25))]);
+
+        let (instances, build) = listed_build(
+            &lines,
+            ListedBackgrounds::gate(&list, 0.5),
+            ScreenInversion::Normal,
+        );
+
+        assert_eq!(instances, baseline);
+        assert_eq!(build.listed_floats, 0);
+    }
+
+    #[test]
+    fn the_range_split_counts_a_mix_of_listed_and_opaque_cells() {
+        let lines = [
+            row_with_background(LISTED_RGB, FontDecorationFlags::empty()),
+            row_with_background(UNLISTED_RGB, FontDecorationFlags::empty()),
+            row_with_background(LISTED_RGB, FontDecorationFlags::empty()),
+        ];
+        let list = listed_colors(&[(LISTED_RGB, fixed(0.25))]);
+
+        let (instances, build) = listed_build(
+            &lines,
+            ListedBackgrounds::gate(&list, 0.5),
+            ScreenInversion::Normal,
+        );
+
+        assert_eq!(instances.len(), 3 * BG_INSTANCE_FLOATS);
+        assert_eq!(build.listed_floats, 2 * BG_INSTANCE_FLOATS);
+        let opaque_floats = instances.len() - build.listed_floats;
+        assert!(
+            instances[..opaque_floats]
+                .chunks(BG_INSTANCE_FLOATS)
+                .all(|cell| cell[5].to_bits() == 1.0_f32.to_bits())
+        );
+        assert!(
+            instances[opaque_floats..]
+                .chunks(BG_INSTANCE_FLOATS)
+                .all(|cell| cell[5].to_bits() == 0.25_f32.to_bits())
+        );
     }
 
     // -----------------------------------------------------------------------
@@ -2481,6 +3061,7 @@ mod tests {
                         is_color: false,
                         cell_width: 1,
                         source_char: '\0',
+                        characters: GlyphCharacters::One,
                     })
                     .collect(),
                 col_start,
@@ -2666,6 +3247,7 @@ mod tests {
                         is_color: false,
                         cell_width: 1,
                         source_char: '\0',
+                        characters: GlyphCharacters::One,
                     }],
                     col_start: 0,
                     style: crate::gui::font_manager::GlyphStyle::new(false, false),
@@ -2685,6 +3267,7 @@ mod tests {
                         is_color: false,
                         cell_width: 1,
                         source_char: '\0',
+                        characters: GlyphCharacters::One,
                     }],
                     col_start: 1,
                     style: crate::gui::font_manager::GlyphStyle::new(false, false),
@@ -2737,6 +3320,7 @@ mod tests {
                         is_color: false,
                         cell_width: 1,
                         source_char: '\0',
+                        characters: GlyphCharacters::One,
                     }],
                     col_start: 0,
                     style: crate::gui::font_manager::GlyphStyle::new(false, false),
@@ -2756,6 +3340,7 @@ mod tests {
                         is_color: false,
                         cell_width: 1,
                         source_char: '\0',
+                        characters: GlyphCharacters::One,
                     }],
                     col_start: 1,
                     style: crate::gui::font_manager::GlyphStyle::new(false, false),
@@ -2899,6 +3484,7 @@ mod tests {
                     is_color: false,
                     cell_width: 1,
                     source_char: '\0',
+                    characters: GlyphCharacters::One,
                 }],
                 col_start: 0,
                 style: crate::gui::font_manager::GlyphStyle::new(false, false),
@@ -3726,7 +4312,11 @@ mod tests {
             colors: freminal_common::buffer_states::cursor::StateColors::default()
                 .with_color(fg)
                 .with_background_color(bg),
-            font_decorations: decorations,
+            attributes: freminal_common::buffer_states::text_attributes::TextAttributes::new(
+                freminal_common::buffer_states::fonts::FontWeight::Normal,
+                decorations,
+                freminal_common::buffer_states::fonts::BlinkState::None,
+            ),
             ..freminal_common::buffer_states::format_tag::FormatTag::default()
         }
     }
@@ -6233,6 +6823,7 @@ mod tests {
                 is_color: false,
                 cell_width: 1,
                 source_char: '\0',
+                characters: GlyphCharacters::One,
             })
             .collect();
         Arc::new(ShapedLine {
@@ -6342,6 +6933,21 @@ mod tests {
         assert!((instances[12] - 4.0).abs() < f32::EPSILON);
         // Fourth instance: physical col = (1+1)*2 + 1 = 5
         assert!((instances[18] - 5.0).abs() < f32::EPSILON);
+    }
+
+    /// The listed-frame emitter exists only to keep the opaque one inlined;
+    /// both must write exactly the same instances, at single and double width.
+    #[test]
+    fn emit_listed_bg_cells_writes_exactly_what_emit_bg_cells_writes() {
+        let color = [0.25, 0.5, 0.75, 0.4];
+        for (col_start, col_count, row_idx, scale) in [(0, 5, 0, 1.0), (3, 4, 7, 2.0)] {
+            let mut opaque = Vec::new();
+            emit_bg_cells(&mut opaque, col_start, col_count, row_idx, scale, color);
+            let mut listed = Vec::new();
+            emit_listed_bg_cells(&mut listed, (col_start, col_count), row_idx, scale, color);
+            let bits = |v: &[f32]| v.iter().map(|f| f.to_bits()).collect::<Vec<_>>();
+            assert_eq!(bits(&listed), bits(&opaque), "scale {scale}");
+        }
     }
 
     #[test]

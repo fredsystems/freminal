@@ -3856,6 +3856,50 @@ mod rsync_send {
     }
 
     #[test]
+    fn a_block_refused_while_held_still_recovers_table_room_when_it_is_resumed() {
+        use freminal_common::buffer_states::cluster_table::{
+            MAX_MULTICELL_TABLE_BYTES, MAX_MULTICELL_TEXT_BYTES,
+        };
+
+        let (mut rig, old, delta) = ready_to_copy_a_large_file();
+        rig.state.set_win_size(20, 4, 8, 16);
+        let block = |n: usize| {
+            let text = format!("{n:04}{}", "x".repeat(MAX_MULTICELL_TEXT_BYTES - 4));
+            format!("\x1b[H\x1b]66;w=1;{text}\x07")
+        };
+        // Fill the block-text budget with texts that overwrite one another, so
+        // all but the last are unused.
+        for n in 0..MAX_MULTICELL_TABLE_BYTES / MAX_MULTICELL_TEXT_BYTES {
+            rig.feed_bytes(block(n).as_bytes());
+        }
+        assert_eq!(
+            rig.state.handler.buffer().clusters().multicell_byte_len(),
+            MAX_MULTICELL_TABLE_BYTES,
+            "the budget is full before anything is held"
+        );
+
+        // One read: the packet that holds the output, then a block the full
+        // budget turns away once it is acted on.
+        let one_read = format!(
+            "\x1b]5113;{}\x1b\\{}",
+            end_data("s1", "f1", &delta),
+            block(1000)
+        );
+        rig.feed_bytes(one_read.as_bytes());
+        assert_eq!(rig.state.handler.file_transfer_hold(), InputHold::Held);
+
+        pump_until_flowing(&mut rig);
+        let _ = rig.drain();
+
+        assert!(
+            rig.state.handler.buffer().clusters().multicell_byte_len() < MAX_MULTICELL_TABLE_BYTES,
+            "the resumed output's refusal was followed by a sweep"
+        );
+        assert_eq!(finish(&mut rig), Vec::<Vec<u8>>::new());
+        assert_eq!(read(&rig, "large.bin"), old);
+    }
+
+    #[test]
     fn rows_scrolled_by_output_that_waited_behind_a_packet_reach_the_reflow_log() {
         use freminal_terminal_emulator::reflow_log::ReflowSince;
 

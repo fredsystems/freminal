@@ -10,7 +10,7 @@ use conv2::ValueFrom;
 use freminal_common::buffer_states::{
     buffer_type::BufferType,
     cell_width::CellWidth,
-    cluster_table::ClusterTable,
+    cluster_table::{ClusterMarks, ClusterTable},
     cursor::CursorState,
     format_tag::FormatTag,
     modes::{decawm::Decawm, declrmm::Declrmm, decom::Decom, lnm::Lnm},
@@ -41,6 +41,7 @@ pub use images::{ImagePlacementMode, PlaceImageRequest, PlaceImageResult, Placem
 pub use multicell::MulticellBlock;
 use multicell::WrapRule;
 pub use reflow_remap::{MappedCell, ReflowRemap};
+pub use resize_and_alt::ColumnRestore;
 pub use row_restore::{CapturedRows, RestoreOutcome};
 use row_store::RowStore;
 pub use selection_unit::{UnitCell, UnitExtent, UnitText};
@@ -66,6 +67,9 @@ mod attributes;
 mod attributes_tests;
 #[cfg(test)]
 mod block_url_tests;
+mod cluster_reclaim;
+#[cfg(test)]
+mod cluster_reclaim_tests;
 #[cfg(test)]
 mod cluster_table_tests;
 mod command_block_log;
@@ -612,12 +616,26 @@ pub struct Buffer {
     /// that moves between screens (or into compacted scrollback and back)
     /// keeps its id, and the id stays valid.
     ///
-    /// It is append-only and is deliberately *not* reset by
-    /// [`Buffer::full_reset`]: ids are also held outside the rows (the
-    /// snapshot-level flatten caches, published snapshots), which a reset
-    /// could not reach, and a reused index would then resolve to the wrong
-    /// text. The table is capped, so it cannot grow without bound.
+    /// Entries nobody holds are freed by [`Buffer::reclaim_clusters`], which
+    /// marks every id the rows of both screens and every compressed block
+    /// still hold. A freed slot is reused, but a raw id is never reissued (an
+    /// id carries the slot's generation), so an id held outside the rows (the
+    /// snapshot-level flatten caches, published snapshots) can never resolve
+    /// to other text.
+    ///
+    /// It is deliberately *not* reset by [`Buffer::full_reset`]: a reset
+    /// could not reach those outside holders. Keeping the table is safe for
+    /// the same reason a sweep is: the next sweep frees what the discarded
+    /// rows held, and no id is ever handed out twice. The table is capped, so
+    /// it cannot grow without bound between sweeps.
     pub(in crate::buffer) clusters: ClusterTable,
+
+    /// The slots a sweep marks (8 KiB), kept between sweeps so a sweep does
+    /// not allocate. `None` until the first sweep and only while a sweep has
+    /// it out. It lives here, not in the table, because the buffer is what
+    /// fills it (from its rows and blocks) and the table only reads it: the
+    /// table's API stays "free what this set does not mark".
+    pub(in crate::buffer) cluster_marks: Option<ClusterMarks>,
 }
 
 /// One screen's state, parked while the other screen is active.
@@ -1823,11 +1841,7 @@ impl Buffer {
 /// Compare two `FormatTag` values by their visual formatting only, ignoring
 /// the `start` and `end` byte-position fields.
 pub(in crate::buffer) fn tags_same_format(a: &FormatTag, b: &FormatTag) -> bool {
-    a.colors == b.colors
-        && a.font_weight == b.font_weight
-        && a.font_decorations == b.font_decorations
-        && a.url == b.url
-        && a.blink == b.blink
+    a.colors == b.colors && a.attributes == b.attributes && a.url == b.url
 }
 
 // ============================================================================
@@ -3270,10 +3284,12 @@ mod insert_space_tests {
         // Change tag via your actual API.
         // If you don't have color-changing yet, just clone + toggle an attribute.
         let mut new_tag = tag1.clone();
-        new_tag.font_weight = match new_tag.font_weight {
-            FontWeight::Normal => FontWeight::Bold,
-            FontWeight::Bold => FontWeight::Normal,
-        };
+        new_tag
+            .attributes
+            .set_font_weight(match new_tag.attributes.font_weight() {
+                FontWeight::Normal => FontWeight::Bold,
+                FontWeight::Bold => FontWeight::Normal,
+            });
         buf.current_tag = new_tag.clone();
 
         // Insert D E using new tag2
@@ -4335,7 +4351,7 @@ mod visible_as_tchars_and_tags_tests {
             "tags must not be empty for an empty buffer"
         );
         assert_eq!(
-            tags[0].font_weight,
+            tags[0].attributes.font_weight(),
             FontWeight::Normal,
             "default tag must have Normal weight"
         );
@@ -4386,8 +4402,10 @@ mod visible_as_tchars_and_tags_tests {
         // depends on newlines).  The key invariant is that no two consecutive
         // tags in the run covering A/B/C have different format.
         assert!(
-            tags.iter()
-                .any(|t| t.font_weight == FontWeight::Normal && t.font_decorations.is_empty()),
+            tags.iter().any(|t| {
+                t.attributes.font_weight() == FontWeight::Normal
+                    && t.attributes.decorations().is_empty()
+            }),
             "at least one default-format tag must cover A/B/C"
         );
     }
@@ -6207,22 +6225,22 @@ mod declrmm_tests {
     }
 
     #[test]
-    fn set_margins_invalid_left_ge_right_resets() {
+    fn set_margins_invalid_left_ge_right_changes_nothing() {
         let mut buf = Buffer::new(10, 5);
         buf.set_declrmm(Declrmm::Enabled);
         buf.set_left_right_margins(4, 8); // 0-based: 3..7
         assert_eq!(buf.left_right_margins(), (3, 7));
-        buf.set_left_right_margins(5, 5); // left == right → invalid
-        assert_eq!(buf.left_right_margins(), (0, 9));
+        buf.set_left_right_margins(5, 5); // left == right → ignored, as xterm does
+        assert_eq!(buf.left_right_margins(), (3, 7));
     }
 
     #[test]
-    fn set_margins_right_beyond_width_resets() {
+    fn set_margins_right_beyond_width_is_the_width() {
         let mut buf = Buffer::new(10, 5);
         buf.set_declrmm(Declrmm::Enabled);
         buf.set_left_right_margins(4, 8); // 0-based: 3..7
         assert_eq!(buf.left_right_margins(), (3, 7));
-        buf.set_left_right_margins(1, 11); // right >= width → invalid
+        buf.set_left_right_margins(1, 11); // right past the width → the width
         assert_eq!(buf.left_right_margins(), (0, 9));
     }
 
@@ -6921,6 +6939,161 @@ mod declrmm_tests {
 }
 
 // ---------------------------------------------------------------------------
+//  DECALN — what the screen alignment test resets
+// ---------------------------------------------------------------------------
+
+#[cfg(test)]
+mod decaln_reset_tests {
+    use super::*;
+
+    fn three_rows() -> Buffer {
+        let mut buf = Buffer::new(10, 3);
+        buf.handle_lf();
+        buf.handle_lf();
+        buf
+    }
+
+    #[test]
+    fn decaln_makes_every_screen_row_single_width() {
+        let mut buf = three_rows();
+        for (y, lw) in [
+            LineWidth::DoubleWidth,
+            LineWidth::DoubleHeightTop,
+            LineWidth::DoubleHeightBottom,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            buf.cursor.pos.y = y;
+            buf.set_cursor_line_width(lw);
+        }
+        buf.screen_alignment_test();
+        for y in 0..3 {
+            assert_eq!(buf.rows[y].line_width, LineWidth::Normal, "row {y}");
+        }
+    }
+
+    #[test]
+    fn decaln_resets_the_left_and_right_margins_and_keeps_declrmm() {
+        let mut buf = three_rows();
+        buf.set_declrmm(Declrmm::Enabled);
+        buf.set_left_right_margins(3, 6);
+        assert_eq!(buf.left_right_margins(), (2, 5));
+        buf.screen_alignment_test();
+        assert_eq!(buf.left_right_margins(), (0, 9));
+        assert_eq!(buf.is_declrmm_enabled(), Declrmm::Enabled);
+    }
+
+    #[test]
+    fn decaln_clears_origin_mode_and_homes_the_cursor_to_the_screen_top() {
+        let mut buf = three_rows();
+        buf.set_scroll_region(2, 3);
+        buf.set_decom(Decom::OriginMode);
+        buf.screen_alignment_test();
+        assert_eq!(buf.is_decom_enabled(), Decom::NormalCursor);
+        assert_eq!(buf.cursor_screen_pos(), CursorPos { x: 0, y: 0 });
+        buf.set_cursor_pos(Some(0), Some(0));
+        assert_eq!(buf.cursor_screen_pos(), CursorPos { x: 0, y: 0 });
+    }
+}
+
+// ---------------------------------------------------------------------------
+//  DECCOLM — what the column mode switch resets
+// ---------------------------------------------------------------------------
+
+#[cfg(test)]
+mod deccolm_reset_tests {
+    use super::*;
+
+    fn double_rows() -> Buffer {
+        let mut buf = Buffer::new(10, 3);
+        buf.handle_lf();
+        buf.handle_lf();
+        for (y, lw) in [
+            LineWidth::DoubleWidth,
+            LineWidth::DoubleHeightTop,
+            LineWidth::DoubleHeightBottom,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            buf.cursor.pos.y = y;
+            buf.cursor.pos.x = 0;
+            buf.set_cursor_line_width(lw);
+            buf.insert_text(&[TChar::Ascii(b'a')]);
+        }
+        buf
+    }
+
+    #[test]
+    fn set_column_mode_makes_every_screen_row_single_width_in_both_directions() {
+        for columns in [20, 8, 10] {
+            let mut buf = double_rows();
+            buf.set_column_mode(columns);
+            let start = buf.rows.len() - buf.height;
+            for y in 0..buf.height {
+                assert_eq!(
+                    buf.rows[start + y].line_width,
+                    LineWidth::Normal,
+                    "{columns} columns, row {y}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn set_column_mode_resets_the_margins_to_the_new_width_and_turns_declrmm_off() {
+        for columns in [20, 8, 10] {
+            let mut buf = double_rows();
+            buf.set_declrmm(Declrmm::Enabled);
+            buf.set_left_right_margins(3, 6);
+            buf.set_column_mode(columns);
+            assert_eq!(buf.left_right_margins(), (0, columns - 1), "{columns}");
+            assert_eq!(buf.is_declrmm_enabled(), Declrmm::Disabled);
+        }
+    }
+
+    #[test]
+    fn set_column_mode_clears_origin_mode_only_when_the_width_changes() {
+        let mut buf = double_rows();
+        buf.set_decom_without_homing(Decom::OriginMode);
+        buf.set_column_mode(10);
+        assert_eq!(buf.is_decom_enabled(), Decom::OriginMode);
+        assert_eq!(buf.cursor_screen_pos(), CursorPos { x: 0, y: 0 });
+        buf.set_column_mode(20);
+        assert_eq!(buf.is_decom_enabled(), Decom::NormalCursor);
+    }
+
+    #[test]
+    fn restore_column_mode_at_the_same_width_clears_and_homes_and_keeps_the_rest() {
+        let mut buf = double_rows();
+        buf.set_declrmm(Declrmm::Enabled);
+        buf.set_left_right_margins(3, 6);
+        buf.set_decom_without_homing(Decom::OriginMode);
+        buf.cursor.pos.y = 0;
+        buf.set_cursor_line_width(LineWidth::DoubleWidth);
+        assert_eq!(buf.restore_column_mode(10), ColumnRestore::SameWidth);
+        assert_eq!(buf.rows[0].line_width, LineWidth::DoubleWidth);
+        assert_eq!(buf.left_right_margins(), (2, 5));
+        assert_eq!(buf.is_declrmm_enabled(), Declrmm::Enabled);
+        assert_eq!(buf.is_decom_enabled(), Decom::OriginMode);
+        assert_eq!(buf.cursor_screen_pos(), CursorPos { x: 2, y: 0 });
+    }
+
+    #[test]
+    fn restore_column_mode_to_another_width_resets_the_margins_and_origin_mode() {
+        let mut buf = double_rows();
+        buf.set_declrmm(Declrmm::Enabled);
+        buf.set_left_right_margins(3, 6);
+        buf.set_decom_without_homing(Decom::OriginMode);
+        assert_eq!(buf.restore_column_mode(20), ColumnRestore::Resized);
+        assert_eq!(buf.left_right_margins(), (0, 19));
+        assert_eq!(buf.is_declrmm_enabled(), Declrmm::Enabled);
+        assert_eq!(buf.is_decom_enabled(), Decom::NormalCursor);
+    }
+}
+
+// ---------------------------------------------------------------------------
 //  DECDWL / DECDHL — set_cursor_line_width + visible_line_widths
 // ---------------------------------------------------------------------------
 
@@ -6973,6 +7146,54 @@ mod line_width_tests {
         // Other rows remain Normal.
         assert_eq!(buf.rows[0].line_width, LineWidth::Normal);
         assert_eq!(buf.rows[1].line_width, LineWidth::Normal);
+    }
+
+    #[test]
+    fn reset_line_sizes_makes_every_screen_row_normal_including_the_bottom() {
+        let mut buf = Buffer::new(10, 3);
+        buf.handle_lf();
+        buf.handle_lf();
+        for (y, lw) in [
+            LineWidth::DoubleWidth,
+            LineWidth::DoubleHeightTop,
+            LineWidth::DoubleHeightBottom,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            buf.cursor.pos.y = y;
+            buf.set_cursor_line_width(lw);
+        }
+        for row in &mut buf.rows {
+            row.dirty = false;
+        }
+        buf.reset_line_sizes();
+        for y in 0..3 {
+            assert_eq!(buf.rows[y].line_width, LineWidth::Normal, "row {y}");
+            assert!(buf.rows[y].dirty, "row {y} is marked dirty");
+        }
+    }
+
+    #[test]
+    fn reset_line_sizes_leaves_normal_rows_clean_and_the_cursor_alone() {
+        let mut buf = Buffer::new(10, 3);
+        buf.cursor.pos.x = 7;
+        buf.rows[0].dirty = false;
+        buf.reset_line_sizes();
+        assert!(!buf.rows[0].dirty, "a normal row is not touched");
+        assert_eq!(buf.cursor.pos.x, 7);
+    }
+
+    #[test]
+    fn reset_line_sizes_keeps_a_scrollback_row_double() {
+        let mut buf = Buffer::new(10, 3);
+        buf.set_cursor_line_width(LineWidth::DoubleWidth);
+        for _ in 0..5 {
+            buf.handle_lf();
+        }
+        assert!(buf.rows.len() > 3, "the first row is in scrollback");
+        buf.reset_line_sizes();
+        assert_eq!(buf.rows[0].line_width, LineWidth::DoubleWidth);
     }
 
     #[test]
@@ -8793,21 +9014,38 @@ mod column_scroll_and_misc_tests {
     }
 
     #[test]
-    fn set_left_right_margins_invalid_resets() {
+    fn set_left_right_margins_invalid_changes_nothing_and_does_not_home() {
         let mut buf = Buffer::new(10, 5);
         buf.set_declrmm(Declrmm::Enabled);
         buf.set_left_right_margins(3, 7);
+        buf.cursor.pos.x = 4;
 
-        // left >= right
+        // right <= left (xterm: nothing happens)
         buf.set_left_right_margins(5, 5);
-        assert_eq!(buf.scroll_region_left, 0);
-        assert_eq!(buf.scroll_region_right, 9);
+        buf.set_left_right_margins(7, 3);
+        assert_eq!(buf.left_right_margins(), (2, 6));
+        assert_eq!(buf.cursor.pos.x, 4);
+    }
 
-        // right >= width
+    #[test]
+    fn set_left_right_margins_clamps_a_right_past_the_width_and_keeps_the_left() {
+        let mut buf = Buffer::new(10, 5);
+        buf.set_declrmm(Declrmm::Enabled);
+        buf.set_left_right_margins(3, 20);
+        assert_eq!(buf.left_right_margins(), (2, 9));
+        buf.set_left_right_margins(4, usize::MAX);
+        assert_eq!(buf.left_right_margins(), (3, 9));
+        buf.set_left_right_margins(2, 0);
+        assert_eq!(buf.left_right_margins(), (1, 9));
+    }
+
+    #[test]
+    fn set_left_right_margins_homes_the_cursor_only_when_it_sets_them() {
+        let mut buf = Buffer::new(10, 5);
+        buf.set_declrmm(Declrmm::Enabled);
+        buf.cursor.pos.x = 4;
         buf.set_left_right_margins(3, 7);
-        buf.set_left_right_margins(1, 20);
-        assert_eq!(buf.scroll_region_left, 0);
-        assert_eq!(buf.scroll_region_right, 9);
+        assert_eq!(buf.cursor.pos.x, 0);
     }
 
     // ── visible_rows empty ──

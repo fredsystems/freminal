@@ -15,6 +15,7 @@ use thiserror::Error;
 use crate::base_dirs::BaseDirs;
 use crate::buffer_states::modes::theme::ColorScheme;
 use crate::buffer_states::word_characters::{WordCharacterSet, WordCharacters};
+use crate::colors::resolve_transparent_background_colors;
 use crate::config_write::{ConfigContents, write_config_file};
 use crate::keybindings::{BindingMap, KeyAction, KeyCombo};
 use crate::term_name::{TermPlatform, validate_term_name};
@@ -465,11 +466,48 @@ pub struct UiConfig {
     /// Opacity of the background image (0.0–1.0). Applied on top of the
     /// image itself; `background_opacity` then layers over that. Default: `0.5`.
     pub background_image_opacity: f32,
+    /// Background colours that are drawn semi-transparent, for interfaces
+    /// that use more than one background colour (a highlighted line or block
+    /// in an editor, for example). Each entry is a colour with an optional
+    /// opacity, written `color@opacity` as in kitty: `"red@0.5"` or
+    /// `"#00ff00@0.3"`. Without `@opacity` the colour follows
+    /// `background_opacity`. A cell whose background is exactly one of these
+    /// colours is drawn with that opacity.
+    ///
+    /// At most 7 colours are used, filling slots 1 to 7 in order; a colour
+    /// listed again replaces the earlier entry's opacity in its slot, and
+    /// anything beyond the seventh colour is ignored with a warning. An entry
+    /// that is not a valid colour, or whose opacity after the `@` is not a
+    /// number, is ignored with a warning and the rest still apply. Programs can
+    /// change each slot at run time with the kitty colour-control sequence.
+    /// The colours are only translucent while `background_opacity` is below
+    /// `1.0` and the window can show what is behind it. While a background
+    /// image, or an image placed below the text, is shown in the pane, listed
+    /// cells are blended over whatever is beneath them instead of showing
+    /// exactly their opacity. Default: none.
+    pub transparent_background_colors: Vec<String>,
     /// Automatically detect plain URLs (http/https/file/ftp/mailto) in
     /// terminal output and make them clickable, in addition to OSC 8
     /// hyperlinks. OSC 8 links always take precedence when they overlap
     /// with an auto-detected URL. Default: `true`.
     pub auto_detect_urls: bool,
+}
+
+impl UiConfig {
+    /// Push a warning for every part of `transparent_background_colors` that
+    /// is not used (an invalid colour or opacity, or more colours than there
+    /// are slots).
+    /// The list itself is left as written, so saving the config again does
+    /// not silently rewrite it.
+    fn warn_about_transparent_background_colors(&self, warnings: &mut Vec<String>) {
+        let resolved = resolve_transparent_background_colors(&self.transparent_background_colors);
+        warnings.extend(
+            resolved
+                .issues
+                .iter()
+                .map(|issue| format!("config key `[ui] transparent_background_colors`: {issue}")),
+        );
+    }
 }
 
 impl Default for UiConfig {
@@ -480,6 +518,7 @@ impl Default for UiConfig {
             background_image: None,
             background_image_mode: BackgroundImageMode::Cover,
             background_image_opacity: 0.5,
+            transparent_background_colors: Vec::new(),
             auto_detect_urls: true,
         }
     }
@@ -1343,6 +1382,22 @@ pub struct CommandBlocksConfig {
     /// thin strip on the left edge of the terminal area; `"off"` disables
     /// the gutter entirely.  Default: `"left"`.
     pub gutter: GutterPosition,
+}
+
+impl CommandBlocksConfig {
+    /// [`duration_threshold_secs`](Self::duration_threshold_secs) as a
+    /// [`Duration`](std::time::Duration).
+    ///
+    /// A negative or NaN value is zero, so every finished command is
+    /// labelled. An infinite value, or one too large for a `Duration`, is
+    /// [`Duration::MAX`](std::time::Duration::MAX), which no command reaches,
+    /// so no label is shown. The config file accepts such values, so the
+    /// conversion must not panic on them.
+    #[must_use]
+    pub fn duration_threshold(&self) -> std::time::Duration {
+        std::time::Duration::try_from_secs_f32(self.duration_threshold_secs.max(0.0))
+            .unwrap_or(std::time::Duration::MAX)
+    }
 }
 
 impl Default for CommandBlocksConfig {
@@ -2692,6 +2747,8 @@ pub fn load_config_layers(layers: &[PathBuf]) -> Result<(Config, Vec<String>), C
     }
 
     cfg.shell.sanitize_term(&mut warnings);
+    cfg.ui
+        .warn_about_transparent_background_colors(&mut warnings);
     cfg.validate()?;
     Ok((cfg, warnings))
 }
@@ -3357,6 +3414,47 @@ size = 14.0
         assert!(!parsed.command_blocks.show_duration);
         assert!((parsed.command_blocks.duration_threshold_secs - 5.5_f32).abs() < f32::EPSILON);
         assert_eq!(parsed.command_blocks.gutter, GutterPosition::Off);
+    }
+
+    fn threshold_of(secs: f32) -> std::time::Duration {
+        CommandBlocksConfig {
+            duration_threshold_secs: secs,
+            ..CommandBlocksConfig::default()
+        }
+        .duration_threshold()
+    }
+
+    #[test]
+    fn duration_threshold_converts_ordinary_values() {
+        use std::time::Duration;
+
+        assert_eq!(threshold_of(2.0), Duration::from_secs(2));
+        assert_eq!(threshold_of(0.0), Duration::ZERO);
+    }
+
+    #[test]
+    fn duration_threshold_of_a_negative_or_nan_value_is_zero() {
+        use std::time::Duration;
+
+        assert_eq!(threshold_of(-3.0), Duration::ZERO);
+        assert_eq!(threshold_of(f32::NEG_INFINITY), Duration::ZERO);
+        assert_eq!(threshold_of(f32::NAN), Duration::ZERO);
+    }
+
+    #[test]
+    fn duration_threshold_of_an_infinite_or_huge_value_is_the_maximum() {
+        use std::time::Duration;
+
+        assert_eq!(threshold_of(f32::INFINITY), Duration::MAX);
+        assert_eq!(threshold_of(f32::MAX), Duration::MAX);
+    }
+
+    #[test]
+    fn duration_threshold_infinity_parses_from_toml_and_does_not_panic() {
+        let parsed: CommandBlocksConfig =
+            toml::from_str("duration_threshold_secs = inf").expect("toml accepts inf");
+
+        assert_eq!(parsed.duration_threshold(), std::time::Duration::MAX);
     }
 
     #[test]
@@ -4165,6 +4263,115 @@ hide_menu_bar = false
     }
 
     // -----------------------------------------------------------------
+    //  transparent_background_colors
+    // -----------------------------------------------------------------
+
+    #[test]
+    fn transparent_background_colors_default_to_none() {
+        assert_eq!(
+            Config::default().ui.transparent_background_colors,
+            Vec::<String>::new()
+        );
+    }
+
+    #[test]
+    fn transparent_background_colors_round_trip_exactly() {
+        let mut cfg = Config::default();
+        cfg.ui.transparent_background_colors = vec![
+            "red@0.5".to_owned(),
+            "#00ff00@0.3".to_owned(),
+            "blue".to_owned(),
+        ];
+
+        let toml_str = toml::to_string_pretty(&cfg).expect("Config should serialize");
+        let loaded: Config = toml::from_str(&toml_str).expect("serialized TOML should parse");
+        assert_eq!(
+            loaded.ui.transparent_background_colors,
+            cfg.ui.transparent_background_colors
+        );
+
+        // Written again, the text is identical: nothing was normalised away.
+        let rewritten = toml::to_string_pretty(&loaded).expect("Config should serialize");
+        assert_eq!(rewritten, toml_str);
+    }
+
+    #[test]
+    fn a_partial_with_only_transparent_background_colors_applies_it() {
+        let toml_str = r##"
+[ui]
+transparent_background_colors = ["red@0.5", "#00ff00@0.3"]
+"##;
+        let partial: ConfigPartial = toml::from_str(toml_str).expect("valid TOML should parse");
+        let mut cfg = Config::default();
+        cfg.apply_partial(partial);
+        assert_eq!(
+            cfg.ui.transparent_background_colors,
+            vec!["red@0.5".to_owned(), "#00ff00@0.3".to_owned()]
+        );
+        // The other `[ui]` keys keep their defaults.
+        assert!((cfg.ui.background_opacity - 1.0).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn an_invalid_transparent_colour_is_reported_and_skipped_without_failing_the_load() {
+        let dir = crate::test_temp::tempdir().expect("failed to create temp dir");
+        let path = dir.path().join("config.toml");
+        std::fs::write(
+            &path,
+            "[font]\nsize = 18.0\n\n[ui]\nbackground_opacity = 0.6\n\
+             transparent_background_colors = [\"red@0.5\", \"notacolour@0.2\", \"blue\"]\n",
+        )
+        .expect("write config");
+
+        let (cfg, warnings) = load_config_layers(&[path]).expect("the config still loads");
+
+        assert!((cfg.font.size - 18.0).abs() < f32::EPSILON);
+        assert!((cfg.ui.background_opacity - 0.6).abs() < f32::EPSILON);
+        // The raw list is kept as written; the bad entry is skipped on resolution.
+        assert_eq!(cfg.ui.transparent_background_colors.len(), 3);
+        let resolved = resolve_transparent_background_colors(&cfg.ui.transparent_background_colors);
+        assert_eq!(resolved.colors.iter().count(), 2);
+        assert_eq!(warnings.len(), 1, "one warning expected: {warnings:?}");
+        assert!(
+            warnings[0].contains("transparent_background_colors")
+                && warnings[0].contains("notacolour@0.2"),
+            "the warning names the key and the entry: {warnings:?}"
+        );
+    }
+
+    #[test]
+    fn extra_transparent_colours_are_reported_when_loading() {
+        let dir = crate::test_temp::tempdir().expect("failed to create temp dir");
+        let path = dir.path().join("config.toml");
+        std::fs::write(
+            &path,
+            "[ui]\ntransparent_background_colors = [\"#000001\", \"#000002\", \"#000003\", \
+             \"#000004\", \"#000005\", \"#000006\", \"#000007\", \"#000008\"]\n",
+        )
+        .expect("write config");
+
+        let (_cfg, warnings) = load_config_layers(&[path]).expect("the config still loads");
+
+        assert_eq!(warnings.len(), 1, "one warning expected: {warnings:?}");
+        assert!(warnings[0].contains("at most 7"), "{warnings:?}");
+    }
+
+    #[test]
+    fn valid_transparent_colours_load_without_warnings() {
+        let dir = crate::test_temp::tempdir().expect("failed to create temp dir");
+        let path = dir.path().join("config.toml");
+        std::fs::write(
+            &path,
+            "[ui]\ntransparent_background_colors = [\"red@0.5\", \"#00ff00\"]\n",
+        )
+        .expect("write config");
+
+        let (_cfg, warnings) = load_config_layers(&[path]).expect("the config loads");
+
+        assert!(warnings.is_empty(), "{warnings:?}");
+    }
+
+    // -----------------------------------------------------------------
     //  keybindings
     // -----------------------------------------------------------------
 
@@ -4559,6 +4766,7 @@ mode = "none"
         original.logging.write_to_file = !Config::default().logging.write_to_file;
         original.scrollback.limit = 12_345;
         original.ui.hide_menu_bar = !Config::default().ui.hide_menu_bar;
+        original.ui.transparent_background_colors = vec!["red@0.5".to_owned()];
         original.shader.hot_reload = !Config::default().shader.hot_reload;
         original.tabs.show_single_tab = !Config::default().tabs.show_single_tab;
         original.tab_title.policy = TabTitlePolicy::OscWins;
@@ -4637,6 +4845,11 @@ mode = "none"
         assert_eq!(
             loaded.ui.hide_menu_bar, original.ui.hide_menu_bar,
             "ui section dropped"
+        );
+        assert_eq!(
+            loaded.ui.transparent_background_colors,
+            vec!["red@0.5".to_owned()],
+            "ui.transparent_background_colors dropped"
         );
         assert_eq!(
             loaded.shader.hot_reload, original.shader.hot_reload,

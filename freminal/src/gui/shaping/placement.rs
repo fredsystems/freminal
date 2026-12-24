@@ -17,7 +17,7 @@ use std::sync::Arc;
 
 use conv2::{ConvUtil, ValueFrom};
 
-use super::{ShapedGlyph, ShapedRun, TextRun};
+use super::{GlyphCharacters, ShapedGlyph, ShapedRun, TextRun};
 use crate::gui::font_manager::FaceId;
 
 /// Position-independent shaped-glyph template for one run, cached at the
@@ -543,6 +543,7 @@ fn place_single_code_point_cells(
             is_color,
             cell_width: cw,
             source_char,
+            characters: glyph_characters(char_widths, char_idx, next_char_idx),
         }));
     }
 
@@ -609,6 +610,7 @@ fn place_glyphs_by_cell(
                     is_color,
                     cell_width: 0,
                     source_char: '\0',
+                    characters: GlyphCharacters::One,
                 },
                 to_em(pen_before.saturating_add(position.x_offset)),
                 to_em(position.y_offset),
@@ -661,10 +663,24 @@ fn place_glyphs_by_cell(
             is_color,
             cell_width: cw,
             source_char,
+            characters: glyph_characters(char_widths, cell_idx, next_cell_idx),
         }));
     }
 
     glyphs
+}
+
+/// The characters of a glyph covering `char_widths[first..end]`.
+///
+/// A glyph over a single character (the common case) answers without looking
+/// at widths.
+fn glyph_characters(char_widths: &[usize], first: usize, end: usize) -> GlyphCharacters {
+    if end <= first + 1 {
+        return GlyphCharacters::One;
+    }
+    char_widths
+        .get(first..end)
+        .map_or(GlyphCharacters::One, GlyphCharacters::of_cells)
 }
 
 /// Produce tofu (glyph 0) glyphs when no face is available: one per cell,
@@ -689,6 +705,7 @@ pub(super) fn build_tofu_glyphs(
             is_color: false,
             cell_width: cw,
             source_char: '\0',
+            characters: GlyphCharacters::One,
         }));
 
         col += cw;
@@ -715,6 +732,7 @@ mod cell_placement_tests {
             is_color: false,
             cell_width,
             source_char: '\0',
+            characters: GlyphCharacters::One,
         }
     }
 
@@ -1059,6 +1077,71 @@ mod cell_placement_tests {
         assert_eq!(glyphs[0].glyph.source_char, 'A');
     }
 
+    /// What a glyph records of the characters it shows, which the columns
+    /// alone cannot tell: a ligature of two characters and a wide character
+    /// are both two columns.
+    #[test]
+    fn a_ligature_glyph_records_the_widths_of_its_characters() {
+        let one_glyph = |text: &str, widths: &[usize]| {
+            let glyphs = place(&[info(9, 0)], &[position(1200, 0, 0)], text, widths, 10.0);
+            assert_eq!(glyphs.len(), 1, "{text:?}");
+            glyphs[0].glyph.clone()
+        };
+        let widths = |glyph: &ShapedGlyph| glyph.character_widths().collect::<Vec<_>>();
+
+        let arrow = one_glyph("->", &[1, 1]);
+        assert_eq!(arrow.cell_width, 2);
+        assert_ne!(arrow.characters, GlyphCharacters::One);
+        assert_eq!(widths(&arrow), [1, 1]);
+
+        let mixed = one_glyph("a\u{4e2d}b", &[1, 2, 1]);
+        assert_eq!(mixed.cell_width, 4);
+        assert_eq!(widths(&mixed), [1, 2, 1]);
+
+        // A mark inside a ligature belongs to its cell: still two characters.
+        let marked = one_glyph("-\u{0301}>", &[1, 0, 1]);
+        assert_eq!(marked.cell_width, 2);
+        assert_eq!(widths(&marked), [1, 1]);
+
+        // One wide character, with and without a mark, is one character.
+        let wide = one_glyph("\u{4e2d}", &[2]);
+        assert_eq!(
+            (wide.cell_width, wide.characters),
+            (2, GlyphCharacters::One)
+        );
+        assert_eq!(widths(&wide), [2]);
+        let wide_marked = one_glyph("\u{4e2d}\u{0301}", &[2, 0]);
+        assert_eq!(
+            (wide_marked.cell_width, wide_marked.characters),
+            (2, GlyphCharacters::One)
+        );
+        assert_eq!(widths(&wide_marked), [2]);
+    }
+
+    /// A glyph that advances nothing shows no character, and the record costs
+    /// the glyph no room (the glyph is copied for every glyph of every run).
+    #[test]
+    fn a_mark_shows_no_character_and_the_record_is_one_byte() {
+        let mark = ShapedGlyph {
+            cell_width: 0,
+            ..glyph(1, 0, 0.0)
+        };
+        assert_eq!(mark.character_widths().count(), 0);
+        assert_eq!(core::mem::size_of::<GlyphCharacters>(), 1);
+        assert_eq!(core::mem::size_of::<ShapedGlyph>(), 40);
+    }
+
+    /// More characters than the record tracks: the rest count one column each
+    /// and the widths still add up to the glyph's columns.
+    #[test]
+    fn a_ligature_longer_than_the_record_still_adds_up() {
+        let text = "=".repeat(12);
+        let widths = vec![1; 12];
+        let glyphs = place(&[info(9, 0)], &[position(1200, 0, 0)], &text, &widths, 10.0);
+        let all: Vec<_> = glyphs[0].glyph.character_widths().collect();
+        assert_eq!(all, vec![1; 12]);
+    }
+
     // -- placement of the glyphs of one cell --
 
     /// `e` + U+0301 then `a`, with the shaper's default merged clusters (the
@@ -1341,6 +1424,13 @@ mod placement_paths_tests {
     use crate::gui::ligature_shaping::LigatureShaping;
     use crate::gui::shaping::{VisibleContent, VisibleRowKeys};
     use crate::gui::test_support::{natural_widths, test_font_manager, text_run};
+
+    fn bold_attributes() -> freminal_common::buffer_states::text_attributes::TextAttributes {
+        let mut attributes =
+            freminal_common::buffer_states::text_attributes::TextAttributes::default();
+        attributes.set_font_weight(freminal_common::buffer_states::fonts::FontWeight::Bold);
+        attributes
+    }
     use freminal_common::buffer_states::{
         cluster_table::ClusterTable,
         fonts::{FontDecorationFlags, FontWeight},
@@ -1650,7 +1740,7 @@ mod placement_paths_tests {
             FormatTag {
                 start: split,
                 end: chars.len(),
-                font_weight: FontWeight::Bold,
+                attributes: bold_attributes(),
                 ..FormatTag::default()
             },
         ];
@@ -1860,6 +1950,7 @@ mod placement_paths_tests {
                 is_color: false,
                 cell_width: 1,
                 source_char: 'a',
+                characters: GlyphCharacters::One,
             },
             0.0,
             0.0,
@@ -1910,6 +2001,7 @@ mod placement_paths_tests {
                 is_color: false,
                 cell_width: usize::from(confined.is_none()),
                 source_char: '\0',
+                characters: GlyphCharacters::One,
             },
             x_em,
             y_em,

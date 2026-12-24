@@ -81,6 +81,22 @@ const FRAGMENTS: [&str; 24] = [
     "\u{20}\u{20}",
 ];
 
+/// The base letters a long cluster starts with.
+const CLUSTER_BASES: [char; 8] = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h'];
+
+/// The combining marks a long cluster is made of, each two bytes in UTF-8.
+const CLUSTER_MARKS: [char; 16] = [
+    '\u{300}', '\u{301}', '\u{302}', '\u{303}', '\u{304}', '\u{305}', '\u{306}', '\u{307}',
+    '\u{308}', '\u{309}', '\u{30a}', '\u{30b}', '\u{30c}', '\u{30d}', '\u{30e}', '\u{30f}',
+];
+
+/// Most long clusters one [`Op::LongClusters`] carries.
+const MAX_LONG_CLUSTERS: usize = 4;
+
+/// The fewest marks a long cluster carries: a base letter and seven two-byte
+/// marks are 15 bytes, one past what a cell holds inline.
+const MIN_CLUSTER_MARKS: usize = 7;
+
 /// The grid and the pacing an input asks for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Header {
@@ -149,6 +165,23 @@ const BACKGROUNDS: [TerminalColor; 4] = [
     TerminalColor::Blue,
 ];
 
+/// Which marker of a command block an [`Op::CommandBlock`] sends.
+///
+/// Every block uses one identifier, so a step reaches the innermost open
+/// block and a close ends the innermost open one, as the shell integration's
+/// own markers do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BlockStep {
+    /// OSC 133 `A`: a block opens at the cursor's row.
+    Open,
+    /// OSC 133 `B`: the command starts at the cursor's row.
+    CommandStart,
+    /// OSC 133 `C`: the output starts at the cursor's row.
+    OutputStart,
+    /// OSC 133 `D`: the block ends at the cursor's row.
+    Close,
+}
+
 /// One thing the fuzzer asks of the buffer.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Op {
@@ -209,6 +242,15 @@ pub enum Op {
     LeaveAlternate,
     /// The idle compaction tick, for at most this many rows.
     CompactIdle(usize),
+    /// The idle compression tick, for at most this many rows: compact
+    /// scrollback is packed into compressed blocks.
+    CompressIdle(usize),
+    /// A sweep of the cluster table: every entry no row or compressed block
+    /// holds is freed.
+    ReclaimClusters,
+    /// Ordinary text made of long grapheme clusters, each too long to be
+    /// stored inline in a cell and so held in the cluster table.
+    LongClusters(String),
     /// RIS.
     FullReset,
     /// HT.
@@ -236,6 +278,17 @@ pub enum Op {
     Unscroll(usize),
     /// A prompt mark on the cursor's row (OSC 133 `A`).
     PromptMark,
+    /// One step of a command block at the cursor (OSC 133 `A`, `B`, `C`
+    /// and `D` with the same identifier).
+    CommandBlock(BlockStep),
+    /// A small image placed with its top-left cell at the cursor, which
+    /// neither moves the cursor nor stamps cells.
+    PlaceImage {
+        /// Width in cells, one or two.
+        columns: usize,
+        /// Height in cells, one to three.
+        rows: usize,
+    },
     /// DECCARA over the extent DECSACE selects. The corners are the raw
     /// 1-based parameters: absent, 0, inside the screen and past it.
     ChangeAttributes {
@@ -274,8 +327,10 @@ const FIRST_OP_FAMILIES: u8 = 31;
 const NEW_OPS_START: u8 = u8::MAX - (OP_FAMILIES - FIRST_OP_FAMILIES) + 1;
 
 /// The number of extended operations: `Unscroll` (selector 0), `PromptMark`
-/// (selector 1) and `ChangeAttributes` (selector 2).
-const EXTENDED_FAMILIES: u8 = 3;
+/// (selector 1), `ChangeAttributes` (selector 2), `CompressIdle` (selector 3),
+/// `ReclaimClusters` (selector 4), `LongClusters` (selector 5),
+/// `CommandBlock` (selector 6) and `PlaceImage` (selector 7).
+const EXTENDED_FAMILIES: u8 = 8;
 
 /// The tag byte that introduces an extended operation: the byte after it
 /// selects the operation.
@@ -332,6 +387,24 @@ impl Reader<'_> {
         (0..fragments)
             .map(|_| pick(&FRAGMENTS, self.byte()))
             .collect()
+    }
+
+    /// A run of long grapheme clusters. Each takes three bytes: the base
+    /// letter, the first mark and how many marks follow (seven to nine). The
+    /// three together make 384 distinct clusters, so a run mostly makes new
+    /// ones and sometimes repeats one.
+    fn long_clusters(&mut self) -> String {
+        let clusters = 1 + usize::from(self.byte()) % MAX_LONG_CLUSTERS;
+        let mut text = String::new();
+        for _ in 0..clusters {
+            text.push(pick(&CLUSTER_BASES, self.byte()));
+            let first = usize::from(self.byte());
+            let marks = MIN_CLUSTER_MARKS + usize::from(self.byte()) % 3;
+            for step in 0..marks {
+                text.push(CLUSTER_MARKS[(first + step) % CLUSTER_MARKS.len()]);
+            }
+        }
+        text
     }
 
     fn sizing(&mut self) -> TextSizing {
@@ -393,24 +466,42 @@ fn decode_extended_op(reader: &mut Reader<'_>) -> Op {
     match reader.byte() % EXTENDED_FAMILIES {
         0 => Op::Unscroll(reader.count()),
         1 => Op::PromptMark,
+        2 => decode_change_attributes(reader),
+        3 => Op::CompressIdle(reader.count()),
+        4 => Op::ReclaimClusters,
+        5 => Op::LongClusters(reader.long_clusters()),
+        6 => Op::CommandBlock(match reader.byte() % 4 {
+            0 => BlockStep::Open,
+            1 => BlockStep::CommandStart,
+            2 => BlockStep::OutputStart,
+            _ => BlockStep::Close,
+        }),
         _ => {
-            let area = reader.rectangle();
-            let extent = if reader.byte() & 1 == 1 {
-                AttributeChangeExtent::Rectangle
-            } else {
-                AttributeChangeExtent::Stream
-            };
-            let change = match reader.byte() % 6 {
-                0 => AttributeChoice::Reset,
-                1 => AttributeChoice::Bold,
-                value => AttributeChoice::Background(pick(&BACKGROUNDS, value)),
-            };
-            Op::ChangeAttributes {
-                area,
-                extent,
-                change,
+            let size = reader.byte();
+            Op::PlaceImage {
+                columns: 1 + usize::from(size & 1),
+                rows: 1 + usize::from(size >> 1) % 3,
             }
         }
+    }
+}
+
+fn decode_change_attributes(reader: &mut Reader<'_>) -> Op {
+    let area = reader.rectangle();
+    let extent = if reader.byte() & 1 == 1 {
+        AttributeChangeExtent::Rectangle
+    } else {
+        AttributeChangeExtent::Stream
+    };
+    let change = match reader.byte() % 6 {
+        0 => AttributeChoice::Reset,
+        1 => AttributeChoice::Bold,
+        value => AttributeChoice::Background(pick(&BACKGROUNDS, value)),
+    };
+    Op::ChangeAttributes {
+        area,
+        extent,
+        change,
     }
 }
 
@@ -634,11 +725,11 @@ mod tests {
     #[test]
     fn an_extended_prefix_selects_its_operation_and_wraps_past_the_last_extended_operation() {
         // Count byte 5 is COUNTS[5] = 3.
-        for selector in [0, 3, 9, 255] {
+        for selector in [0, 8, 16, 248] {
             let input = decode_input(&[0, 0, 0, 0, EXTENDED_PREFIX, selector, 5]);
             assert_eq!(input.ops, [Op::Unscroll(3)], "selector {selector}");
         }
-        for selector in [1, 4, 7, 253] {
+        for selector in [1, 9, 17, 249] {
             let input = decode_input(&[0, 0, 0, 0, EXTENDED_PREFIX, selector, 5]);
             assert_eq!(
                 input.ops,
@@ -758,6 +849,99 @@ mod tests {
         assert_eq!(
             families.len(),
             usize::from(OP_FAMILIES) - 2 + usize::from(EXTENDED_FAMILIES)
+        );
+    }
+
+    #[test]
+    fn the_command_block_and_placement_operations_decode_from_their_selectors() {
+        for (byte, step) in [
+            (0, BlockStep::Open),
+            (1, BlockStep::CommandStart),
+            (2, BlockStep::OutputStart),
+            (3, BlockStep::Close),
+            (7, BlockStep::Close),
+        ] {
+            assert_eq!(
+                decode_input(&[0, 0, 0, 0, EXTENDED_PREFIX, 6, byte]).ops,
+                [Op::CommandBlock(step)],
+                "step byte {byte}"
+            );
+        }
+        // The low bit of the size byte adds a column; the rest selects one to
+        // three rows.
+        for (byte, columns, rows) in [(0, 1, 1), (5, 2, 3), (3, 2, 2), (4, 1, 3)] {
+            assert_eq!(
+                decode_input(&[0, 0, 0, 0, EXTENDED_PREFIX, 7, byte]).ops,
+                [Op::PlaceImage { columns, rows }],
+                "size byte {byte}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_cluster_table_operations_decode_from_their_selectors() {
+        // Count byte 8 is COUNTS[8] = 8.
+        assert_eq!(
+            decode_input(&[0, 0, 0, 0, EXTENDED_PREFIX, 3, 8]).ops,
+            [Op::CompressIdle(8)]
+        );
+        assert_eq!(
+            decode_input(&[0, 0, 0, 0, EXTENDED_PREFIX, 4]).ops,
+            [Op::ReclaimClusters]
+        );
+    }
+
+    #[test]
+    fn a_long_cluster_run_is_whole_clusters_each_too_long_to_store_inline() {
+        // Two clusters: base 'c' with 8 marks from mark 1, base 'a' with 7
+        // marks from mark 15 (which wraps to mark 0 and on).
+        let input = decode_input(&[0, 0, 0, 0, EXTENDED_PREFIX, 5, 1, 2, 1, 1, 0, 15, 0]);
+        let [Op::LongClusters(text)] = input.ops.as_slice() else {
+            panic!("expected one long-cluster run, got {:?}", input.ops);
+        };
+        let clusters: Vec<&str> = {
+            let mut starts: Vec<usize> = text
+                .char_indices()
+                .filter(|(_, c)| CLUSTER_BASES.contains(c))
+                .map(|(at, _)| at)
+                .collect();
+            starts.push(text.len());
+            starts
+                .windows(2)
+                .map(|pair| &text[pair[0]..pair[1]])
+                .collect()
+        };
+        assert_eq!(clusters.len(), 2, "{text:?}");
+        assert!(clusters[0].starts_with('c') && clusters[1].starts_with('a'));
+        assert_eq!(clusters[0].chars().count(), 1 + 8);
+        assert_eq!(clusters[1].chars().count(), 1 + 7);
+        for cluster in clusters {
+            assert!(
+                cluster.len() > freminal_common::buffer_states::tchar::TCHAR_MAX_UTF8_LEN,
+                "{cluster:?} would be stored inline"
+            );
+        }
+    }
+
+    #[test]
+    fn different_long_cluster_bytes_make_different_clusters() {
+        let mut texts = std::collections::BTreeSet::new();
+        for base in 0..8 {
+            for first in 0..16 {
+                for marks in 0..3 {
+                    let input =
+                        decode_input(&[0, 0, 0, 0, EXTENDED_PREFIX, 5, 0, base, first, marks]);
+                    let [Op::LongClusters(text)] = input.ops.as_slice() else {
+                        panic!("expected one long-cluster run, got {:?}", input.ops);
+                    };
+                    texts.insert(text.clone());
+                }
+            }
+        }
+        assert_eq!(
+            texts.len(),
+            8 * 16 * 3,
+            "every combination is its own cluster"
         );
     }
 }

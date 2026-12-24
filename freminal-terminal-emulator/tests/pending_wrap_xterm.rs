@@ -143,7 +143,10 @@ fn a_settled_cursor_past_the_end_of_a_double_width_line_drops_a_block() {
 fn text_right_of_the_margins_on_a_double_width_line_keeps_running_to_the_edge() {
     // The line was already right of the (halved) right margin: the case the
     // drop above must not change.
-    let state = run(b"\x1b[?69h\x1b[6;8s\x1b#6\x1b[1;10Hab");
+    // Under the margin mode `ESC # 6` is ignored, so the line is made double
+    // on the alternate screen first and reached through `?47` once the mode is
+    // set.
+    let state = run(b"\x1b[?47h\x1b#6\x1b[?47l\x1b[?69h\x1b[6;8s\x1b[?47h\x1b[1;10Hab");
     assert_eq!(row_text(&state, 0).trim(), "");
     assert_eq!(row_text(&state, 1).trim(), "");
     assert_eq!(cursor(&state), (9, 0, WrapState::Settled));
@@ -247,10 +250,14 @@ fn a_single_width_line_does_not_move_the_cursor() {
 
 #[test]
 fn with_margins_a_double_width_line_does_not_move_the_cursor() {
-    // xterm ignores the control altogether with left and right margins set;
-    // here the line still changes size and the cursor stays.
+    // xterm ignores the control altogether with left and right margins set,
+    // as freminal does: the line stays single width and the cursor stays.
     let state = run(b"\x1b[?69h\x1b[1;9H\x1b#6");
     assert_eq!(cursor(&state), (8, 0, WrapState::Settled));
+    assert_eq!(
+        state.handler.buffer().rows()[0].line_width,
+        freminal_buffer::row::LineWidth::Normal
+    );
 }
 
 #[test]

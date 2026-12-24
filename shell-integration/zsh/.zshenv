@@ -1,4 +1,4 @@
-# freminal-shell-integration v6
+# freminal-shell-integration v7
 #
 # Freminal zsh `.zshenv` — loaded automatically when Freminal spawns zsh.
 #
@@ -28,12 +28,13 @@ else
 	unset ZDOTDIR
 fi
 
-# Step 2: source the user's real .zshenv if it exists.  Errors are silenced
-# so a broken user file does not abort our hook install.
+# Step 2: source the user's real .zshenv if it exists.  Its errors show, as
+# they would without freminal: zsh keeps going after a failing command in a
+# sourced file, so a broken user file does not stop our hook install.
 __freminal_user_zdotdir="${ZDOTDIR:-$HOME}"
 if [ -f "${__freminal_user_zdotdir}/.zshenv" ]; then
 	# shellcheck disable=SC1091
-	source "${__freminal_user_zdotdir}/.zshenv" 2>/dev/null
+	source "${__freminal_user_zdotdir}/.zshenv"
 fi
 
 # Step 3: source our integration script.  We locate it relative to the

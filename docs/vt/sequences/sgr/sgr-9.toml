@@ -7,7 +7,7 @@ codes = "9"
 internal_notes = '''
 SGR.md note: "Characters legible but marked as if for deletion. Not
 supported in Terminal.app." `freminal-common/src/sgr.rs:88`
-(`9 => Self::Strikethrough`); `terminal_handler/sgr.rs:211`.
+(`9 => Self::Strikethrough`); the `Strikethrough` arm of `apply_sgr` (`terminal_handler/sgr.rs`).
 '''
 
 [[reference]]

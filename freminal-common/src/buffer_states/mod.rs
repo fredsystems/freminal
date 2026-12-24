@@ -67,6 +67,8 @@ pub mod tchar;
 pub mod terminal_output;
 /// `TerminalSections` — a scrollback/visible pair of slices.
 pub mod terminal_sections;
+/// `TextAttributes` — a cell's weight, decorations and blink state packed into three bytes.
+pub mod text_attributes;
 /// Typed values of the kitty text sizing protocol (OSC 66).
 pub mod text_sizing;
 /// Unicode width tables and the cell-level Unicode decisions built on them.

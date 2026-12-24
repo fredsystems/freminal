@@ -404,6 +404,7 @@ pub const OPTION_REFERENCES: &[OptionReference] = &[
     row("ui.background_image_mode", UI, V0_5_0),
     row("ui.background_image_opacity", UI, V0_5_0),
     row("ui.auto_detect_urls", UI, V0_8_0),
+    row("ui.transparent_background_colors", UI, V0_13_4),
     row("shader.path", UI, V0_5_0),
     row("shader.hot_reload", UI, V0_5_0),
     row("tabs.show_single_tab", TABS, V0_3_0),
