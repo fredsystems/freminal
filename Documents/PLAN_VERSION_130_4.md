@@ -123,7 +123,7 @@ Why each lane is ordered as it is:
 | 143 | DECCARA / DECSACE                         | v0.13.4   | M     | Complete    | 128, 140                           |
 | 144 | Color Control (OSC 21) & Colour Stack     | v0.13.4   | L     | Complete    | 128, 129, 130, 132                 |
 | 145 | Kitty Shell-Integration Compatibility     | v0.13.4   | M     | Complete    | 129; R145.1, R145.2 ruled          |
-| 180 | Tab Groups and Tab Bar Revamp             | v0.13.4   | L     | In progress | 97                                 |
+| 180 | Tab Groups and Tab Bar Revamp             | v0.13.4   | L     | Complete    | 97                                 |
 | 181 | Shell Prompt After Reset Terminal         | v0.13.4   | S     | Complete    | 170                                |
 | 105 | Kitty Drag & Drop (OSC 72)                | v0.13.4   | XL    | Planned     | 102, 133; windowing DnD capability |
 | 189 | Kitty Keyboard: Lock-State Bits           | v0.13.4   | S     | Stub        | 137; winit lock state              |
@@ -164,9 +164,10 @@ Why each lane is ordered as it is:
 | 247 | Seeded Random Source for Clipboard Fuzz   | v0.13.4   | S     | Complete    | 241 (241.C8); R247.1 ruled         |
 | 244 | Double-Click Word Characters              | v0.13.4   | M     | Complete    | 221; R244.1–R244.5 ruled           |
 | 246 | Torn Text-Sizing Block's Scrollback Rows  | v0.13.4   | S     | Complete    | 142; Lane A after 220              |
-| 250 | Fuzz: Placement Dropped at Unscroll       | v0.13.4   | S     | Stub        | 142; Lane A after 246              |
+| 250 | Fuzz: Placement Dropped at Unscroll       | v0.13.4   | S     | In progress | 142; Lane A after 246              |
 | 251 | Fuzz: Text-Sizing Block Past the Bottom   | v0.13.4   | S     | Stub        | 104; Lane A after 250              |
 | 249 | Cell Edits Erase Torn Block's Scrollback  | v0.13.4   | S     | Stub        | 246; Lane A after 251              |
+| 253 | Unscroll Drops a Straddling Image         | v0.13.4   | S     | In progress | 142; fixes 250                     |
 
 ---
 
@@ -15684,6 +15685,114 @@ production code changes.
   fixed in this task.
 - **252.C2 — The completion row said "PR pending".** Raised in the same review. Fix: the row
   names PR #720. Status: fixed in this task.
+
+---
+
+## Task 253 — Unscroll Drops an Image Straddling the Window Top (v0.13.4; activated 2026-12-24)
+
+**Goal.** The `multicell_ops` fuzz target passes on the input the advisory "Fuzz smoke" job
+crashed on (PR #723, `fuzz_targets/multicell_ops.rs:36`, `RunFailure { op_index: 45, failure:
+PlacementDroppedWhileVisible }`), and the buffer and the oracle agree on what an unscroll does
+to an image whose screen position cannot be numbered. Added and activated by the orchestrator
+on 2026-12-24; reproduces on `main` (`dd62db30`). It also closes Task 250 (246.C2), the same
+failure found earlier on the `task-246` branch (253.4).
+
+### 253 — Findings (2026-12-24, against `dd62db30`)
+
+- **Minimised input.** `cargo fuzz tmin` takes the 116-byte crash to 13 bytes. Decoded (screen
+  10×5, scrollback 4): `PlaceImage { columns: 2, rows: 2 }` at row 0, `ScrollUp(1)` (the image
+  now shows row 0 in the scrollback and row 1 on the screen's top line, so it straddles the
+  window's top), `ScrollRegion { top: 1, bottom: 4 }` (one row below the region),
+  `Unscroll(1)`. After the unscroll the image is gone.
+- **Cause.** `Buffer::remap_placements_by_screen` (`freminal-buffer/src/buffer/images.rs`)
+  keeps a straddler on its screen rows by moving its origin by the splice's shift (−1 here).
+  The origin is row 0, so the new origin would be row −1; `RowNumber::checked_offset` returns
+  `None` and `stays_on_screen` turns that into `PlacementMove::Remove`. The image's second row
+  was on screen before and its screen row still exists after, so a visible image disappears.
+  It is not a reflow, eviction, ED 3, RIS, alternate-screen or compaction path, and the text
+  sizing blocks in the original input play no part.
+- **Reach.** Only an origin closer to row 0 than the unscroll's count: an image within the
+  first rows a session has ever numbered (the primary namespace starts at 0 and is never
+  reset), or a tall image whose origin is that early. A splice that puts rows in shifts
+  origins down and cannot hit it.
+- **Documented behaviour disagrees.** `KITTY_PROTOCOL_REFERENCE.md`, "How freminal handles
+  unscroll", says an image straddling the region's edge "(or the top of the screen) stays on
+  its screen rows", and lists no exception. Two neighbouring paths already document the same
+  limit as a choice: a reflow removes a placement "whose origin would be before row 0"
+  ("Reflow" bullet), and a put whose top row cannot be numbered falls back to the region's top
+  row ("kitty has no such case (its rows can be negative)").
+- **Oracle.** `row_holders.rs` classifies the image as `Fate::Straddles` and requires it kept,
+  at `first.offset(shift)`, which saturates at row 0 and so names no real position either. The
+  oracle is right against the documented behaviour; whether the documented behaviour or the
+  buffer moves is R253.1.
+
+### 253 — Rulings
+
+- **R253.1 — An unscroll straddler whose origin cannot be numbered.** Ruled by the maintainer
+  on 2026-12-24: **(c), represented properly later**, written up as `FUTURE_PLANS.md` B.76;
+  until then **(a)** now. Options as put:
+  - **(a)** Keep the removal and document it as a difference from kitty, as the reflow rule
+    does. The oracle excuses a screen-rows move whose new origin is before row 0
+    (`checked_offset` is `None`); a buffer test pins the removal; the unscroll section of
+    `KITTY_PROTOCOL_REFERENCE.md` and the doc comment of `remap_placements_by_screen` say so.
+  - **(b)** Keep it visible with a fallback, as the put does: origin row 0 and the rows that
+    no longer fit cut from the bottom, so the right screen rows show but the image's top part
+    shows instead of its lower part.
+  - **(c)** Make the position representable (a placement source-row offset, or a primary
+    namespace that does not start at 0). A data-model change; a `FUTURE_PLANS.md` entry rather
+    than this task.
+
+  Recommendation was (a): it matches the existing reflow rule, needs no data-model change, and
+  the case only arises in a session's first screenful or so. The maintainer wants the image
+  kept the way kitty keeps it, at all three sites that share the limit (unscroll, reflow,
+  placement fallback), so B.76 records that with the design left open.
+
+### 253 — Subtasks
+
+- **253.1 — Fix per R253.1, with the reproducer.** The minimised input goes into
+  `fuzz/regressions/multicell_ops/` (with its line in `decoded_corpus.golden`) in the same
+  commit as the fix, with a regression test in the owning crate. Done, per R253.1 (a): no
+  buffer logic changes. The removal is documented in `remap_placements_by_screen`'s doc
+  comment and as a difference from kitty in `KITTY_PROTOCOL_REFERENCE.md` (unscroll). The
+  oracle records each placement's origin and excuses a missing straddler or below-region
+  placement only when that origin moved by the window's shift cannot be numbered
+  (`checked_offset` is `None`). Tests: two buffer tests in `unscroll_tests.rs` (the origin-0
+  straddler is removed and its image freed; one whose shifted origin is exactly row 0 keeps its
+  screen rows) and two oracle tests (the excuse applies; a numberable origin is still reported).
+  The oracle test and the regression replay fail without the excuse. Reproducer:
+  `fuzz/regressions/multicell_ops/placement_straddling_window_top_origin_before_row_0`. It is
+  the `tmin` output with the extended selector byte `0xff` rewritten to `0x07`, the value it
+  decodes to, because committed inputs must not use an out-of-range selector. No changelog
+  fragment: unscroll has not shipped in a tag, and its unreleased fragment says nothing about
+  images. Keeping the image the way kitty does is `FUTURE_PLANS.md` B.76.
+- **253.2 — Sibling search.** `cargo xtask fuzz multicell_ops --time 600` after 253.1; record
+  time, exec/s, `cov`, `ft` and findings. Done: 600 s on the fix commit, 235,023 runs, 391
+  exec/s at the end (585 early), `cov` 14505, `ft` 77583, corpus 6442 inputs; no findings.
+- **253.3 — Final review findings.** The reviewer reported nothing blocking. Dispositions:
+  - R1: B.76 now covers the alternate screen's limit at `ALTERNATE_BASE` (reflow and
+    placement) and requires either design to cover both screens. Fixed.
+  - R2: one phrase for the cut-off (the origin, clipped or not, before the first row ever
+    numbered). Fixed.
+  - R3: a buffer test pins the below-region case (top clipped, origin before row 0 after the
+    unscroll). Fixed.
+  - R4: a buffer test checks that a placement relative to the removed straddler goes with it
+    and both images are freed. Fixed.
+  - R5: the claim now says where the image was placed (an origin on the first rows the
+    session numbered), not when. Fixed.
+  - R6: the branch touches `freminal-buffer/src/` (a doc comment), so the PR needs the
+    `no-changelog` label. No fragment is correct: unscroll is unreleased. For the PR.
+  - R7: the oracle's `covered` helper is one function again. Fixed.
+- **253.4 — Also closes Task 250 (246.C2).** Task 250 was allocated earlier on the unmerged
+  `task-246` branch for the same oracle failure, from two inputs:
+  `crash-307b3cb0b901b73aef7d4433ad55126419ad172b` (op 60, `Unscroll(1)`) and
+  `crash-750b09ea95ad23edf6a277733302372b9c53414e` (op 59). On this branch at `f7e40041`
+  both pass. With the oracle's excuse reverted, both fail with `PlacementDroppedWhileVisible`
+  at those same ops. Minimised with the excuse reverted, both reduce to the same 15-byte shape:
+  a 2×2 image at row 0, a line feed at the bottom that leaves it straddling the window's top
+  (scrollback limit 1), a region from row 1 to row 2 or 3, then `Unscroll(1)`. That is this
+  task's root cause, reached by a line feed rather than SU. Committed as
+  `fuzz/regressions/multicell_ops/placement_straddling_window_top_by_line_feed_region_1_2` and
+  `…_region_1_3`, with their golden lines. Done; Task 250 is fixed by this task.
 
 ---
 

@@ -27,7 +27,10 @@
 //! nothing is below the region, or the splice both takes rows out and puts
 //! rows in, every placement follows its text. The splice's kind and extent are
 //! read from the translation and the captured rows, never from the buffer's
-//! own placement code.
+//! own placement code. The one exception to "a straddler and a placement below
+//! are never lost" is an origin that, moved with the window, would be before
+//! row 0: the buffer cannot number it and removes the placement, as a reflow
+//! does, so that loss is excused.
 //!
 //! The expectation is the content of the rows, never the numbers the buffer
 //! computed, so a remap that is wrong in the same way twice (for the holder
@@ -77,6 +80,9 @@ struct HeldPlacement {
     first: RowNumber,
     last: RowNumber,
     column: u32,
+    /// The row the image's origin is on, which is above `first` when a scroll
+    /// has clipped the top of the image.
+    origin: RowNumber,
 }
 
 /// The command blocks and placements of the active screen, as they were
@@ -87,9 +93,10 @@ pub struct RowHolders {
 }
 
 /// Where a placement is, as the rows it still shows: the first and last row,
-/// after what a scroll has clipped from its top and bottom, and its origin
-/// column. `None` for a placement positioned from another.
-fn covered(placement: &Placement) -> Option<(RowNumber, RowNumber, u32)> {
+/// after what a scroll has clipped from its top and bottom, its origin
+/// column, and the row of its origin (above the first row when a scroll has
+/// clipped its top). `None` for a placement positioned from another.
+fn covered(placement: &Placement) -> Option<(RowNumber, RowNumber, u32, RowNumber)> {
     let PlacementAnchor::Absolute {
         origin_row,
         origin_col,
@@ -108,6 +115,7 @@ fn covered(placement: &Placement) -> Option<(RowNumber, RowNumber, u32)> {
         origin_row.saturating_add(clipped_top),
         origin_row.saturating_add(below_first),
         origin_col,
+        origin_row,
     ))
 }
 
@@ -300,12 +308,13 @@ impl RowHolders {
             .placements()
             .iter()
             .filter_map(|placement| {
-                let (first, last, column) = covered(placement)?;
+                let (first, last, column, origin) = covered(placement)?;
                 Some(HeldPlacement {
                     instance: placement.instance,
                     first,
                     last,
                     column,
+                    origin,
                 })
             })
             .collect();
@@ -397,6 +406,11 @@ impl RowHolders {
     /// held, and is gone only when none is left. Every survivor keeps its
     /// column.
     ///
+    /// The one excuse for a missing placement that keeps its screen rows: its
+    /// origin, moved by the window's shift, would be before row 0 and cannot
+    /// be numbered, so the buffer removes it as a reflow does. Every other
+    /// loss is an error.
+    ///
     /// Placements positioned from another are not held here, so those that go
     /// with a dropped parent are not checked.
     fn check_placements(
@@ -417,7 +431,7 @@ impl RowHolders {
                 .iter()
                 .find(|placement| placement.instance == held.instance)
                 .and_then(covered);
-            let Some((now_first, now_last, now_column)) = now else {
+            let Some((now_first, now_last, now_column, _)) = now else {
                 let kept = match fate {
                     Fate::FollowsText => {
                         let any_kept = (held.first.get()..=held.last.get()).any(|raw| {
@@ -431,7 +445,11 @@ impl RowHolders {
                         false
                     }
                     Fate::Clipped(None) => false,
-                    Fate::Straddles | Fate::Below | Fate::Clipped(Some(_)) => true,
+                    // Keeping the screen rows moves the origin by the window's
+                    // shift. An origin that cannot be numbered (before row 0)
+                    // is removed by the buffer's documented rule.
+                    Fate::Straddles | Fate::Below => held.origin.checked_offset(shift).is_some(),
+                    Fate::Clipped(Some(_)) => true,
                 };
                 if kept {
                     return Err(OracleFailure::PlacementDroppedWhileVisible);
@@ -586,7 +604,7 @@ mod tests {
             .iter()
             .next()
             .expect("one placement is left");
-        let (first, last, _) = covered(placement).expect("it is absolutely anchored");
+        let (first, last, _, _) = covered(placement).expect("it is absolutely anchored");
         let window = buffer.rows().len().saturating_sub(buffer.terminal_height());
         let at = |number: RowNumber| {
             buffer.row_index_of(number).expect("its rows are retained") - window
@@ -716,6 +734,50 @@ mod tests {
             "the unscroll leaves the straddler on its screen rows"
         );
         assert_eq!(holders.check(&rows, remap.as_ref(), run.buffer()), Ok(()));
+    }
+
+    /// An image two rows tall on the first row of a fresh screen, scrolled up
+    /// one so it straddles the window's top with its origin on row 0, in a
+    /// region that leaves the last row out.
+    fn straddling_the_window_top_from_row_zero() -> Session {
+        let mut run = Session::new(Header {
+            columns: 10,
+            rows: 5,
+            scrollback_limit: 4,
+            snapshot_spacing: 1,
+        });
+        run.apply(&Op::PlaceImage {
+            columns: 2,
+            rows: 2,
+        });
+        run.apply(&SCROLL);
+        run.apply(&Op::ScrollRegion { top: 1, bottom: 4 });
+        run
+    }
+
+    #[test]
+    fn a_straddler_whose_origin_would_be_before_row_zero_may_be_gone() {
+        let mut run = straddling_the_window_top_from_row_zero();
+        let (holders, rows, remap) = before_and_remap(&mut run, &Op::Unscroll(1));
+        assert_eq!(
+            run.buffer().placements().iter().count(),
+            0,
+            "the buffer cannot number the origin and removes the placement"
+        );
+        assert_eq!(holders.check(&rows, remap.as_ref(), run.buffer()), Ok(()));
+    }
+
+    #[test]
+    fn a_straddler_with_a_numberable_origin_that_the_buffer_lost_is_found() {
+        let mut run = straddling_the_window_top_from_row_zero();
+        let (mut holders, rows, remap) = before_and_remap(&mut run, &Op::Unscroll(1));
+        // Claim the origin was one row lower: the shifted origin is then row
+        // 0, which can be numbered, so the missing placement is a bug.
+        holders.placements[0].origin = holders.placements[0].origin.offset(1);
+        assert_eq!(
+            holders.check(&rows, remap.as_ref(), run.buffer()),
+            Err(OracleFailure::PlacementDroppedWhileVisible)
+        );
     }
 
     #[test]
