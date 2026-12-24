@@ -539,8 +539,9 @@ impl Buffer {
     ///
     /// Positive `dx` moves right; negative moves left. Positive `dy` moves down; negative moves
     /// up.  The cursor is clamped to the visible screen boundaries and never enters scrollback.
-    /// A vertical move also stops at the scroll region's margins when the cursor starts inside
-    /// the region (see [`Self::vertical_target`]).
+    /// A downward move also stops at the bottom margin unless the cursor starts below it, and an
+    /// upward move at the top margin unless the cursor starts above it, as xterm's `CursorDown`
+    /// and `CursorUp` do (see `vertical_target`).
     pub fn move_cursor_relative(&mut self, dx: i32, dy: i32) {
         // When DECLRMM is active and moving horizontally, clamp to the
         // left/right margins if the cursor is currently within the margin zone.
@@ -584,7 +585,9 @@ impl Buffer {
     /// Follows xterm's `CursorDown` and `CursorUp`, which the VT510 CUD and CUU
     /// descriptions match: a cursor inside the scroll region stops at its
     /// bottom or top margin, a cursor below the region moving down stops at the
-    /// last row, and one above it moving up stops at the first. Whether DECOM
+    /// last row, and one above it moving up stops at the first. A cursor above
+    /// the region moving down still stops at the bottom margin, and one below
+    /// it moving up at the top margin. Whether DECOM
     /// is set does not matter; only where the cursor is.
     fn vertical_target(&self, screen_y: usize, dy: i32) -> usize {
         let last_row = self.height.saturating_sub(1);

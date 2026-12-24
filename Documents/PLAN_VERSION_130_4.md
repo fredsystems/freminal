@@ -14116,7 +14116,22 @@ its entries updated and `cargo xtask vt render` run, before the next starts.
   listed SOS and PM as ignored, and now says they start a discarded string; `c0-in-sequences.md`
   covers every string state and VT52; the VT52 entries are on Task 255's branch (254.C4–C6).
 - **254.11 — Fuzz-coverage decision and benchmarks.** Record which targets reach 254.1, 254.2 and
-  254.8, the run, and the callgrind Ir deltas against `1fd15d4b`.
+  254.8, the run, and the callgrind Ir deltas against `1fd15d4b`. **Done** (`23732d93` and the
+  following commit). Fuzz: `ansi_parser` and `terminal_state` reach 254.1–254.4, 254.6, 254.7,
+  254.12 and 254.13 through the parser with no policy gate (dictionary `c1_sos`, `esc_sos`,
+  `c0_can`, `c0_sub`, `c1_pm`, `esc_pm`; seeds for SOS/PM and CAN/SUB inside a CSI);
+  `sgr_attributes` already listed SGR 8 and 28 and now exercises conceal through compaction; 254.8
+  is checked by the oracle of 254.C3 in `terminal_state` and `gui_reply`, and OSC 5522's ST by
+  `kitty_clipboard_session`. No new target or nightly minutes: every change is parser-reachable and
+  stateless beyond the existing targets. Run on the final code: `terminal_state` 300 s (79,018
+  runs), `ansi_parser` 180 s (90,521), `gui_reply` 120 s (664,058), no finding; `fuzz-replay`
+  passes. Callgrind (whole bench function, Ir) against `1fd15d4b`: the first measurement found
+  +2.0–2.9% on plain text, SGR, kitty APC and OSC heavy, all in `push_to_limit`'s own code (the
+  SOS/PM arm and the CSI CAN/SUB test in the hot match); moving the arm into a cold
+  `discard_string_step` and the CAN/SUB test under the C0 branch removed it. Final: plain_text
+  +0.08%, sgr_heavy +0.01%, sgr_indexed +0.20%, kitty_apc +0.06%, osc_heavy +0.72% (allocation in
+  the OSC parser), osc_bulk +0.16%, bursty +0.71%, handle_incoming_data +0.23%, build_snapshot
+  +0.77%, cursor_back −5.73%, cup_writes −1.87%, flood −1.63%; nothing above +1%.
 
 ### Cleanup entries (Task 254)
 
