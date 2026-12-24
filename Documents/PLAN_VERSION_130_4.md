@@ -161,9 +161,9 @@ Why each lane is ordered as it is:
 | 248 | File-Transfer Symlink mtime Panic         | v0.13.4   | S     | Complete    | 102                                |
 | 252 | Kitty Clipboard Debug Test Counter Flake  | v0.13.4   | S     | Complete    | 146                                |
 | 245 | Notification Errors Logged by Kind        | v0.13.4   | S     | Complete    | None; Lane F; R245.1–R245.3 ruled  |
-| 247 | Seeded Random Source for Clipboard Fuzz   | v0.13.4   | S     | In progress | 241 (241.C8); R247.1 ruled         |
+| 247 | Seeded Random Source for Clipboard Fuzz   | v0.13.4   | S     | Complete    | 241 (241.C8); R247.1 ruled         |
 | 244 | Double-Click Word Characters              | v0.13.4   | M     | Complete    | 221; R244.1–R244.5 ruled           |
-| 246 | Torn Text-Sizing Block's Scrollback Rows  | v0.13.4   | S     | In progress | 142; Lane A after 220              |
+| 246 | Torn Text-Sizing Block's Scrollback Rows  | v0.13.4   | S     | Complete    | 142; Lane A after 220              |
 | 250 | Fuzz: Placement Dropped at Unscroll       | v0.13.4   | S     | Stub        | 142; Lane A after 246              |
 | 251 | Fuzz: Text-Sizing Block Past the Bottom   | v0.13.4   | S     | Stub        | 104; Lane A after 250              |
 | 249 | Cell Edits Erase Torn Block's Scrollback  | v0.13.4   | S     | Stub        | 246; Lane A after 251              |

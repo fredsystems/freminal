@@ -335,8 +335,8 @@ into v0.14.0–v0.16.0 and v0.20.0) and remaining Category C housekeeping (Task 
 | 248 | File-Transfer Symlink mtime Panic           | `PLAN_VERSION_130_4.md` (Task 248)            | Complete    | Task 102                      |
 | 252 | Kitty Clipboard Debug Test Counter Flake    | `PLAN_VERSION_130_4.md` (Task 252)            | Complete    | Task 146                      |
 | 245 | Notification Errors Logged by Kind          | `PLAN_VERSION_130_4.md` (Task 245)            | Complete    | None                          |
-| 247 | Seeded Random Source for Clipboard Fuzz     | `PLAN_VERSION_130_4.md` (Task 247)            | In progress | Task 241 (241.C8); B.69       |
-| 246 | Torn Text-Sizing Block's Scrollback Rows    | `PLAN_VERSION_130_4.md` (Task 246)            | In progress | Task 142                      |
+| 247 | Seeded Random Source for Clipboard Fuzz     | `PLAN_VERSION_130_4.md` (Task 247)            | Complete    | Task 241 (241.C8); B.69       |
+| 246 | Torn Text-Sizing Block's Scrollback Rows    | `PLAN_VERSION_130_4.md` (Task 246)            | Complete    | Task 142                      |
 | 250 | Fuzz: Placement Dropped at Unscroll         | `PLAN_VERSION_130_4.md` (Task 250)            | Stub        | Task 142                      |
 | 251 | Fuzz: Text-Sizing Block Past the Bottom     | `PLAN_VERSION_130_4.md` (Task 251)            | Stub        | Task 104                      |
 | 249 | Cell Edits Erase Torn Block's Scrollback    | `PLAN_VERSION_130_4.md` (Task 249)            | Stub        | Task 246                      |
@@ -1055,10 +1055,11 @@ Update this section as tasks complete:
 | 200  | 2026-12-22 | 2026-12-24 | R200.1-R200.14; 200.0-200.10, C1-C12 (C4 B.46, C12 B.73); PR #718 (`0a2edba3`)                            |
 | 245  | 2026-12-23 | 2026-12-24 | R245.1-R245.5; 245.1-245.2, C1-C10 (C9 closed, B.72 retired); PR #719 (`078bdf0b`)                        |
 | 252  | 2026-12-24 | 2026-12-24 | 252.1, C1-C2; counter-proof Debug assertion (nixos#3469 build); PR #720                                   |
-| 247  | 2026-12-23 |            | R247.1 ruled; 247.1-247.3, C1-C6 (from B.69); PR pending                                                  |
+| 247  | 2026-12-23 | 2026-12-24 | R247.1; 247.1-247.3, C1-C6 (from B.69); PR #721 (`1431a7db`)                                              |
 | 244  | 2026-12-23 | 2026-12-24 | R244.1-R244.5; 244.1-244.5, C1-C4 (C1 Rust 1.101 lints); PR #722 (`dd62db30`)                             |
 | 211  | 2026-12-23 | 2026-12-24 | 211.1-211.12, C1-C11 (C1 B.71, C3 to 237); PR #723 (`1fd15d4b`)                                           |
-| 246  | 2026-12-23 |            | R246.1-R246.5; 246.1-246.5, C1-C4 (C1 Task 249, C2 Task 250, C3 B.74, C4 Task 251); PR pending            |
+| 246  | 2026-12-23 | 2026-12-24 | R246.1-R246.5; 246.1-246.5, C1-C5 (C1 Task 249, C2 Task 250, C4 Task 251); PR #724 (`7f8e9432`)           |
+| 180  | 2026-12-22 |            | 180.0-180.16, 180.13b-e, C1-C4 (C3 B.75); R180.1-R180.20; PR pending                                      |
 
 ---
 
