@@ -4,7 +4,7 @@
 // https://opensource.org/licenses/MIT.
 
 use crate::ansi::{ParserOutcome, parse_param_as};
-use crate::ansi_components::csi_commands::sgr::ansi_parser_inner_csi_finished_sgr;
+use crate::ansi_components::csi_commands::sgr::{UnknownColourType, parse_sgr_values};
 use crate::ansi_components::tracer::lossy_sequence_for_log_bounded;
 use freminal_common::buffer_states::terminal_output::{RectangleParams, TerminalOutput};
 use freminal_common::sgr::SelectGraphicRendition;
@@ -28,7 +28,14 @@ pub const MAX_DECCARA_PARAMS: usize = 256;
 /// screen by the buffer. The remaining values are SGR parameters, parsed by
 /// the SGR parser, so every attribute `CSI m` accepts works, colon forms
 /// included. Anything the SGR parser rejects is dropped and the rest still
-/// apply (VT510: DECCARA ignores other parameter values). Absent attributes
+/// apply (VT510: DECCARA ignores other parameter values). That includes a
+/// colour whose type is neither `2` nor `5`: only that colour is dropped, and
+/// the values after it still apply, unlike `CSI m`, where an unknown colour
+/// type ends the whole sequence. In semicolon form the dropped colour is the
+/// `38`/`48`/`58` and the type value after it (so `38;9;4` is just the `4`);
+/// in colon form it is the whole colon segment. xterm does the same: its
+/// `parse_extended_colors` consumes only those two values for an unknown type,
+/// and its DECCARA applies the rest. Absent attributes
 /// mean SGR 0 (VT510, kitty), so `CSI $ r` resets the whole screen's
 /// rendition.
 ///
@@ -96,7 +103,7 @@ fn is_digits(raw: &[u8]) -> bool {
 /// the SGR parser rejects emits no attribute.
 fn parse_attributes(rest: &[u8]) -> Vec<SelectGraphicRendition> {
     let mut parsed = Vec::new();
-    ansi_parser_inner_csi_finished_sgr(rest, &mut parsed);
+    parse_sgr_values(rest, &mut parsed, UnknownColourType::SkipColour);
     parsed
         .into_iter()
         .filter_map(|output| match output {
@@ -252,6 +259,50 @@ mod tests {
     fn deccara_drops_an_invalid_attribute_and_keeps_the_rest() {
         let output = parse(b"1;1;2;2;1;99999999999999999999;4$r");
         assert_eq!(attributes_of(&output), [Sgr::Bold, Sgr::Underline]);
+    }
+
+    #[test]
+    fn deccara_unknown_colour_type_drops_only_that_colour() {
+        for body in [
+            &b"1;1;2;2;1;38;9;4$r"[..],
+            b"1;1;2;2;1;48;9;4$r",
+            b"1;1;2;2;1;58;9;4$r",
+            b"1;1;2;2;1;38:9:1;4$r",
+            b"1;1;2;2;1;48:9;4$r",
+        ] {
+            let output = parse(body);
+            assert_eq!(
+                attributes_of(&output),
+                [Sgr::Bold, Sgr::Underline],
+                "body {body:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn deccara_unknown_colour_type_at_the_end_keeps_what_came_before() {
+        let output = parse(b"1;1;2;2;1;38;9$r");
+        assert_eq!(attributes_of(&output), [Sgr::Bold]);
+    }
+
+    #[test]
+    fn deccara_unknown_colour_type_consumes_only_its_type_value() {
+        // xterm skips `38;9` and reads `1;2;3` as three attributes.
+        let output = parse(b"1;1;2;2;38;9;1;4$r");
+        assert_eq!(attributes_of(&output), [Sgr::Bold, Sgr::Underline]);
+    }
+
+    #[test]
+    fn deccara_valid_colour_is_unchanged_by_an_unknown_one_rule() {
+        let output = parse(b"1;1;2;2;1;38;5;9;4$r");
+        assert_eq!(
+            attributes_of(&output),
+            [
+                Sgr::Bold,
+                Sgr::Foreground(TerminalColor::PaletteIndex(9)),
+                Sgr::Underline,
+            ]
+        );
     }
 
     #[test]

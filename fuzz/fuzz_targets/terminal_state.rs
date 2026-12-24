@@ -74,7 +74,13 @@
 //! snapshot is built with a scroll window requested (an offset and a number of
 //! extra rows above it, both derived from the chunk-length seed and the chunk
 //! index), so the scrolled and fold-extended flatten paths run too; the others
-//! are built at the live bottom.
+//! are built at the live bottom. Every other live-bottom snapshot also keeps
+//! the scroll request the GUI would build from it (the top row of a view, with
+//! the reflow generation and history it is numbered in); the next
+//! scroll-window snapshot applies that held request instead of a plain offset,
+//! after more input, a resize or a screen switch have made it stale. A stale
+//! request must still leave the offset within the maximum, and one from a
+//! replaced history must land on the live bottom.
 //!
 //! After every chunk the reply channel (DA, CPR, ...) and the pending window
 //! command queue are drained, so they cannot grow without bound across a long
@@ -105,9 +111,33 @@
 //! markers. The legacy path checks them too: the check only reads the
 //! snapshot, so it changes nothing that path does.
 //!
-//! Invariants asserted: every reply passes `check_reply_bytes`, every
-//! snapshot's command blocks pass `check_command_blocks`, and the target does
-//! not panic, hang or run out of memory.
+//! Every reply whose body starts with `21;` (kitty colour control, OSC 21; 7-
+//! or 8-bit framing) also passes `freminal_fuzz::color_control::
+//! check_color_control_reply`: printable ASCII only, and every field after
+//! `21` is `key=value` with a slot name, a decimal palette index (leading zeros allowed) or
+//! `unknown` as the key, and an empty value, an `rgb:rr/gg/bb` colour or
+//! (for `unknown`) a non-empty unpadded base64 string as the value, and the
+//! body is no longer than any sequence within the OSC 21 cap can draw. Every
+//! colour-stack report (`CSI ? used ; last # Q`, 7- or 8-bit) also passes
+//! `check_color_stack_report`: `used <= last <= COLOR_STACK_DEPTH`. Both
+//! oracles read the reply only. The legacy path checks them too.
+//!
+//! A transparent background colour key (`transparent_background_color1` to
+//! `7`) is answered with an empty value or `rgb:rr/gg/bb@x.xxxx` (an opacity
+//! in `0.0000..=1.0000` to four decimals); any other index is answered as an
+//! unknown key. Before the first byte the harness delivers the host's
+//! background transparency (the `BackgroundTransparencyChange` value: a window
+//! opacity, NaN and out-of-range values included, and a list of configured
+//! colours), derived from the seed and column bytes, and again at the
+//! mid-stream resize, derived from the column and row bytes. Both bytes are
+//! already part of the input, so no input decodes any differently. The legacy
+//! path delivers nothing, as before.
+//!
+//! Invariants asserted: every reply passes `check_reply_bytes`, every OSC 21
+//! reply passes `check_color_control_reply`, every colour-stack report passes
+//! `check_color_stack_report`, every snapshot's command blocks pass
+//! `check_command_blocks`, and the target does not panic, hang or run out of
+//! memory.
 
 #![no_main]
 
@@ -119,11 +149,17 @@ use freminal_common::host_capabilities::{
     Osc99IconSupport, Osc99SoundNames, Osc99Support, Osc99UrgencySupport, PrimarySelection,
 };
 use freminal_common::pty_write::PtyWrite;
+use freminal_fuzz::color_control::{
+    background_transparency, check_color_control_reply, check_color_stack_report,
+    is_color_control_reply, is_color_stack_report,
+};
 use freminal_fuzz::command_blocks::check_command_blocks;
 use freminal_fuzz::{
     check_reply_bytes, grid_size, legacy_grid_size, snapshot_spacing, split_chunks,
 };
 use freminal_terminal_emulator::interface::TerminalEmulator;
+use freminal_terminal_emulator::io::ScrollTarget;
+use freminal_terminal_emulator::snapshot::TerminalSnapshot;
 use libfuzzer_sys::fuzz_target;
 
 /// What the GUI feeds the emulator for the Reset Terminal action: CAN, CAN, then
@@ -198,12 +234,26 @@ fn check_replies(writes: impl Iterator<Item = PtyWrite>) {
                 Ok(()),
                 "reply violates the reply rules: {reply:?}"
             );
+            if is_color_control_reply(&reply) {
+                assert_eq!(
+                    check_color_control_reply(&reply),
+                    Ok(()),
+                    "OSC 21 reply violates its format: {reply:?}"
+                );
+            }
+            if is_color_stack_report(&reply) {
+                assert_eq!(
+                    check_color_stack_report(&reply),
+                    Ok(()),
+                    "colour-stack report violates its format: {reply:?}"
+                );
+            }
         }
     }
 }
 
 /// Build a snapshot and assert the command-block invariants on it.
-fn snapshot_and_check(emulator: &mut TerminalEmulator) {
+fn snapshot_and_check(emulator: &mut TerminalEmulator) -> TerminalSnapshot {
     let cap = emulator.internal.handler.buffer().scrollback_limit();
     let snapshot = emulator.build_snapshot();
     assert_eq!(
@@ -212,6 +262,27 @@ fn snapshot_and_check(emulator: &mut TerminalEmulator) {
         "command blocks violate their invariants: {:?}",
         snapshot.command_blocks
     );
+    snapshot
+}
+
+/// The scroll request the GUI builds for a view `offset` rows above the
+/// bottom of `snapshot`: the live bottom when nothing can scroll, otherwise
+/// the row at the top of that view with the generation and history it is
+/// numbered in.
+fn scroll_target_for(snapshot: &TerminalSnapshot, offset: usize) -> ScrollTarget {
+    let clamped = offset.min(snapshot.max_scroll_offset);
+    if clamped == 0 {
+        return ScrollTarget::LiveBottom;
+    }
+    let top_index = snapshot
+        .total_rows
+        .saturating_sub(snapshot.term_height)
+        .saturating_sub(clamped);
+    ScrollTarget::TopRow {
+        row: snapshot.row_base.saturating_add(top_index),
+        numbered_in: snapshot.reflow_latest,
+        history: snapshot.history_epoch,
+    }
 }
 
 /// Replay a legacy input the way it was committed: the old size mapping, the
@@ -262,6 +333,10 @@ fuzz_target!(|data: &[u8]| {
         .internal
         .handler
         .set_host_capabilities(HOST_CAPABILITIES);
+    emulator
+        .internal
+        .handler
+        .set_background_transparency(background_transparency(*seed, *cols_byte));
     if emulator
         .set_win_size(cols, rows, CELL_WIDTH_PX, CELL_HEIGHT_PX)
         .is_err()
@@ -279,8 +354,15 @@ fuzz_target!(|data: &[u8]| {
     };
     let spacing = snapshot_spacing(chunks.len(), MAX_SNAPSHOTS);
     let mut snapshots_built = 0usize;
+    let mut held: Option<ScrollTarget> = None;
     for (index, chunk) in chunks.into_iter().enumerate() {
         if index == resize_at {
+            // The GUI sends the transparency again when the window opacity or
+            // the configured colours change; here that happens at the resize.
+            emulator
+                .internal
+                .handler
+                .set_background_transparency(background_transparency(*cols_byte, *rows_byte));
             emulator.handle_resize_event(
                 resized_cols,
                 resized_rows,
@@ -318,8 +400,41 @@ fuzz_target!(|data: &[u8]| {
             } else {
                 (0, 0)
             };
-            emulator.set_requested_scroll_window(offset, extra_rows);
-            snapshot_and_check(&mut emulator);
+            // A request the GUI built from an earlier snapshot is applied
+            // after the input since, so its generation, history and row
+            // numbers may all be stale; it replaces the plain offset request.
+            let held_history = if let Some(held) = held.take() {
+                let history = match &held {
+                    ScrollTarget::TopRow { history, .. } => Some(*history),
+                    ScrollTarget::LiveBottom => None,
+                };
+                emulator.set_requested_scroll_target(held, extra_rows);
+                history
+            } else {
+                emulator.set_requested_scroll_window(offset, extra_rows);
+                None
+            };
+            let snapshot = snapshot_and_check(&mut emulator);
+            assert!(
+                snapshot.scroll_offset <= snapshot.max_scroll_offset,
+                "scroll offset {} exceeds the maximum {}",
+                snapshot.scroll_offset,
+                snapshot.max_scroll_offset
+            );
+            if let Some(history) = held_history
+                && history != snapshot.history_epoch
+            {
+                assert_eq!(
+                    snapshot.scroll_offset, 0,
+                    "a request from a replaced history must land on the live bottom"
+                );
+            }
+            if snapshots_built % 2 == 0 {
+                held = Some(scroll_target_for(
+                    &snapshot,
+                    (usize::from(*seed) + index) % SCROLL_OFFSET_RANGE,
+                ));
+            }
             snapshots_built += 1;
         }
     }

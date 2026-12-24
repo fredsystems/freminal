@@ -30,6 +30,31 @@ pub fn ansi_parser_inner_csi_finished_sgr(
     params: &[u8],
     output: &mut Vec<TerminalOutput>,
 ) -> ParserOutcome {
+    parse_sgr_values(params, output, UnknownColourType::StopSequence)
+}
+
+/// What an SGR value list does when a `38`/`48`/`58` names a colour type that
+/// is neither `2` nor `5`.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum UnknownColourType {
+    /// Drop every remaining value of the list. `CSI m` does this: the values
+    /// after the unknown type cannot be told apart from its operands.
+    StopSequence,
+    /// Drop only that colour and carry on with the values after it. In
+    /// semicolon form the colour is the `38`/`48`/`58` and its type value
+    /// (what xterm's `parse_extended_colors` consumes for an unknown type); in
+    /// colon form it is the whole colon segment.
+    SkipColour,
+}
+
+/// Parse a list of SGR values (`CSI m`'s parameters, or DECCARA's attributes)
+/// into `output`; `unknown` decides what an unknown colour type does to the
+/// values after it.
+pub(crate) fn parse_sgr_values(
+    params: &[u8],
+    output: &mut Vec<TerminalOutput>,
+    unknown: UnknownColourType,
+) -> ParserOutcome {
     // Split by semicolons first — each segment is a top-level SGR parameter
     // that may itself contain colon-delimited subparameters.
     let segments: Vec<&[u8]> = params.split(|b| *b == b';').collect();
@@ -46,7 +71,7 @@ pub fn ansi_parser_inner_csi_finished_sgr(
     let mut iter = parsed.iter();
 
     while let Some(val) = iter.next() {
-        if dispatch_sgr_value(val, &mut iter, output) == SgrFlow::Stop {
+        if dispatch_sgr_value(val, &mut iter, output, unknown) == SgrFlow::Stop {
             break;
         }
     }
@@ -100,14 +125,15 @@ fn dispatch_sgr_value(
     value: &SegmentValue,
     iter: &mut Iter<'_, SegmentValue>,
     output: &mut Vec<TerminalOutput>,
+    unknown: UnknownColourType,
 ) -> SgrFlow {
     match value {
-        SegmentValue::Colon(raw) => process_colon_segment(raw, output),
+        SegmentValue::Colon(raw) => process_colon_segment(raw, output, unknown),
         SegmentValue::Simple(None) => {
             output.push(TerminalOutput::Invalid);
             SgrFlow::Continue
         }
-        SegmentValue::Simple(Some(param)) => dispatch_simple_param(*param, iter, output),
+        SegmentValue::Simple(Some(param)) => dispatch_simple_param(*param, iter, output, unknown),
     }
 }
 
@@ -117,9 +143,10 @@ fn dispatch_simple_param(
     param: usize,
     iter: &mut Iter<'_, SegmentValue>,
     output: &mut Vec<TerminalOutput>,
+    unknown: UnknownColourType,
 ) -> SgrFlow {
     match param {
-        38 | 48 | 58 => handle_semicolon_color(param, iter, output),
+        38 | 48 | 58 => handle_semicolon_color(param, iter, output, unknown),
         _ => {
             output.push(TerminalOutput::Sgr(SelectGraphicRendition::from_usize(
                 param,
@@ -139,11 +166,13 @@ const MAX_SEMICOLON_COLOR_VALUES: usize = 4;
 /// Peeks up to [`MAX_SEMICOLON_COLOR_VALUES`] following `Simple` segments
 /// without consuming them, then consumes exactly the ones the colour used. An
 /// incomplete colour consumes everything it peeked and emits nothing. An
-/// unknown colour type emits nothing and stops the rest of the sequence.
+/// unknown colour type emits nothing; `unknown` decides whether it also stops
+/// the rest of the sequence or only consumes its type value.
 fn handle_semicolon_color(
     primary: usize,
     iter: &mut Iter<'_, SegmentValue>,
     output: &mut Vec<TerminalOutput>,
+    unknown: UnknownColourType,
 ) -> SgrFlow {
     let mut window = [None; MAX_SEMICOLON_COLOR_VALUES];
     let mut len = 0;
@@ -166,10 +195,21 @@ fn handle_semicolon_color(
             advance(iter, len);
             SgrFlow::Continue
         }
-        Err(SgrColorError::UnknownType(kind)) => {
-            warn!("Unhandled SGR color type: parsed SGR {primary};{kind}; dropping the rest");
-            SgrFlow::Stop
-        }
+        Err(SgrColorError::UnknownType(kind)) => match unknown {
+            UnknownColourType::StopSequence => {
+                warn!("Unhandled SGR color type: parsed SGR {primary};{kind}; dropping the rest");
+                SgrFlow::Stop
+            }
+            UnknownColourType::SkipColour => {
+                // One DECCARA can carry over a hundred of these, so they are
+                // logged at debug level rather than flooding the log.
+                tracing::debug!(
+                    "Unhandled SGR color type: parsed SGR {primary};{kind}; dropping the colour"
+                );
+                advance(iter, 1);
+                SgrFlow::Continue
+            }
+        },
     }
 }
 
@@ -204,7 +244,11 @@ const fn color_sgr(primary: usize, color: TerminalColor) -> TerminalOutput {
 /// - `48:2:...:R:G:B` — truecolor background
 /// - `58:2:...:R:G:B` — truecolor underline color
 /// - `38:5:IDX` / `48:5:IDX` / `58:5:IDX` — 256-color palette
-fn process_colon_segment(segment: &[u8], output: &mut Vec<TerminalOutput>) -> SgrFlow {
+fn process_colon_segment(
+    segment: &[u8],
+    output: &mut Vec<TerminalOutput>,
+    unknown: UnknownColourType,
+) -> SgrFlow {
     let Ok(parts) = parse_colon_parts(segment) else {
         output.push(TerminalOutput::Invalid);
         return SgrFlow::Continue;
@@ -217,7 +261,7 @@ fn process_colon_segment(segment: &[u8], output: &mut Vec<TerminalOutput>) -> Sg
 
     match primary {
         4 => handle_underline_subparam(&parts, output),
-        38 | 48 | 58 => return handle_colon_color(primary, &parts, output),
+        38 | 48 | 58 => return handle_colon_color(primary, &parts, output, unknown),
         _ => {
             // Unknown colon form — emit the primary as a plain SGR and warn.
             warn!(
@@ -261,12 +305,13 @@ fn parse_colon_parts(segment: &[u8]) -> Result<Vec<Option<usize>>, AnsiParseErro
 
 /// Extract a colon-form colour (`38:5:N`, `38:2:[CS:]R:G:B`, and the `48` /
 /// `58` equivalents). `parts` includes the leading `38`/`48`/`58`. An
-/// incomplete colour emits nothing; an unknown colour type emits nothing and
-/// stops the rest of the sequence.
+/// incomplete colour emits nothing; an unknown colour type emits nothing, and
+/// `unknown` decides whether it also stops the rest of the sequence.
 fn handle_colon_color(
     primary: usize,
     parts: &[Option<usize>],
     output: &mut Vec<TerminalOutput>,
+    unknown: UnknownColourType,
 ) -> SgrFlow {
     let values = parts.get(1..).unwrap_or_default();
     match parse_sgr_color(values, SgrColorForm::Colon) {
@@ -275,10 +320,20 @@ fn handle_colon_color(
             SgrFlow::Continue
         }
         Err(SgrColorError::Incomplete) => SgrFlow::Continue,
-        Err(SgrColorError::UnknownType(kind)) => {
-            warn!("Unhandled SGR color type: parsed SGR {primary}:{kind}; dropping the rest");
-            SgrFlow::Stop
-        }
+        Err(SgrColorError::UnknownType(kind)) => match unknown {
+            UnknownColourType::StopSequence => {
+                warn!("Unhandled SGR color type: parsed SGR {primary}:{kind}; dropping the rest");
+                SgrFlow::Stop
+            }
+            UnknownColourType::SkipColour => {
+                // One DECCARA can carry over a hundred of these, so they are
+                // logged at debug level rather than flooding the log.
+                tracing::debug!(
+                    "Unhandled SGR color type: parsed SGR {primary}:{kind}; dropping the colour"
+                );
+                SgrFlow::Continue
+            }
+        },
     }
 }
 

@@ -326,6 +326,8 @@ const V0_13_1: ReleaseVersion = ReleaseVersion::new(0, 13, 1);
 const V0_13_2: ReleaseVersion = ReleaseVersion::new(0, 13, 2);
 /// Release 0.13.3.
 const V0_13_3: ReleaseVersion = ReleaseVersion::new(0, 13, 3);
+/// Release 0.13.4.
+const V0_13_4: ReleaseVersion = ReleaseVersion::new(0, 13, 4);
 
 const FONT: SettingsControl = SettingsControl::Shown(&[SettingsLocation::Tab(SettingsTab::Font)]);
 const CURSOR: SettingsControl =
@@ -402,6 +404,7 @@ pub const OPTION_REFERENCES: &[OptionReference] = &[
     row("ui.background_image_mode", UI, V0_5_0),
     row("ui.background_image_opacity", UI, V0_5_0),
     row("ui.auto_detect_urls", UI, V0_8_0),
+    row("ui.transparent_background_colors", UI, V0_13_4),
     row("shader.path", UI, V0_5_0),
     row("shader.hot_reload", UI, V0_5_0),
     row("tabs.show_single_tab", TABS, V0_3_0),
@@ -465,6 +468,10 @@ pub const OPTION_REFERENCES: &[OptionReference] = &[
     row("notifications.routing_osc_text", ROUTING, V0_12_0),
     row("notifications.routing_osc99", ROUTING, V0_12_0),
     row("notifications.routing_command_finished", ROUTING, V0_9_0),
+    row("notifications.routing_program_blocked", ROUTING, V0_13_4),
+    row("notifications.routing_program_done", ROUTING, V0_13_4),
+    row("notifications.routing_program_error", ROUTING, V0_13_4),
+    row("notifications.program_status_attention", ROUTING, V0_13_4),
     row("notifications.routing_clipboard_copy", TOASTS, V0_12_0),
     row("notifications.routing_clipboard_remote", TOASTS, V0_12_0),
     row("notifications.show_resize_overlay", TOASTS, V0_12_0),
@@ -472,6 +479,7 @@ pub const OPTION_REFERENCES: &[OptionReference] = &[
     row("notifications.routing_recording", TOASTS, V0_12_0),
     row("notifications.routing_paste_blocked", TOASTS, V0_12_0),
     row("notifications.routing_config_reload", TOASTS, V0_12_0),
+    row("notifications.routing_kitty_file_images", TOASTS, V0_13_4),
     row("notifications.command_finished_template", TEMPLATE, V0_9_0),
     row("notifications.osc99_filters", OSC99_FILTERS, V0_13_0),
     row("chrome.profile", UI, V0_10_0),

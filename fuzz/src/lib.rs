@@ -5,11 +5,17 @@
 //! that needs unit tests (the fuzz binaries are `test = false`).
 
 pub mod ansi_parser;
+pub mod color_control;
 pub mod command_blocks;
 pub mod file_transfer_session;
+pub mod frec_blocks;
 pub mod host_media;
 pub mod kitty_clipboard_session;
+mod log_spellings;
 pub mod multicell_ops;
+pub mod string_caps;
+#[cfg(test)]
+mod string_caps_osc52;
 
 /// Reading the seed and regression directories in tests: an unreadable
 /// directory, entry or file fails the test with its path, rather than

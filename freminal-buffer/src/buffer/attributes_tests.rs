@@ -595,11 +595,53 @@ fn block_cells(buf: &Buffer) -> Vec<(u8, bool)> {
         .collect()
 }
 
-fn assert_block(buf: &Buffer, row0: bool, row1: bool) {
+/// Whether a row of the block took the attribute change.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum RowChange {
+    Changed,
+    Unchanged,
+}
+
+/// The expected result for each of the block's two rows.
+struct BlockRows {
+    top: RowChange,
+    bottom: RowChange,
+}
+
+impl BlockRows {
+    const TOP_ONLY: Self = Self {
+        top: RowChange::Changed,
+        bottom: RowChange::Unchanged,
+    };
+    const BOTTOM_ONLY: Self = Self {
+        top: RowChange::Unchanged,
+        bottom: RowChange::Changed,
+    };
+    const BOTH: Self = Self {
+        top: RowChange::Changed,
+        bottom: RowChange::Changed,
+    };
+    const NEITHER: Self = Self {
+        top: RowChange::Unchanged,
+        bottom: RowChange::Unchanged,
+    };
+}
+
+fn assert_block(buf: &Buffer, expected: &BlockRows) {
     let cells = block_cells(buf);
     assert_eq!(cells.len(), 4, "the block has four cells");
     for (dy, changed) in cells {
-        assert_eq!(changed, if dy == 0 { row0 } else { row1 }, "dy {dy}");
+        let want = if dy == 0 {
+            expected.top
+        } else {
+            expected.bottom
+        };
+        let got = if changed {
+            RowChange::Changed
+        } else {
+            RowChange::Unchanged
+        };
+        assert_eq!(got, want, "dy {dy}");
     }
 }
 
@@ -608,11 +650,11 @@ fn a_block_is_cut_horizontally_by_the_rows_of_the_extent() {
     for extent in [Rectangle, Stream] {
         let mut buf = blocked();
         paint(&mut buf, area(1, 1, 1, 10), extent);
-        assert_block(&buf, true, false);
+        assert_block(&buf, &BlockRows::TOP_ONLY);
 
         let mut buf = blocked();
         paint(&mut buf, area(2, 1, 2, 10), extent);
-        assert_block(&buf, false, true);
+        assert_block(&buf, &BlockRows::BOTTOM_ONLY);
     }
 }
 
@@ -625,7 +667,7 @@ fn a_block_row_changes_when_its_leftmost_cell_is_in_the_extent() {
         paint(&mut buf, area(1, 3, 2, 3), extent);
         // A stream's first row runs to the screen edge and its last from
         // column 1 to column 3: both rows hold the block's left cell.
-        assert_block(&buf, true, true);
+        assert_block(&buf, &BlockRows::BOTH);
     }
 }
 
@@ -634,13 +676,13 @@ fn a_block_row_is_unchanged_when_only_its_other_cells_are_in_the_extent() {
     for extent in [Rectangle, Stream] {
         let mut buf = blocked();
         paint(&mut buf, area(1, 4, 1, 4), extent);
-        assert_block(&buf, false, false);
+        assert_block(&buf, &BlockRows::NEITHER);
     }
     // A stream's second row runs from the screen edge to its right corner:
     // columns 1 and 2 hold only text, so the block row below is untouched.
     let mut buf = blocked();
     paint(&mut buf, area(1, 4, 2, 2), Stream);
-    assert_block(&buf, false, false);
+    assert_block(&buf, &BlockRows::NEITHER);
 }
 
 #[test]
@@ -649,11 +691,11 @@ fn a_block_keeps_the_per_row_result_through_reflow() {
     // The text on row 0 spans six columns, so every width below stays wide
     // enough that the row does not wrap.
     paint(&mut buf, area(1, 1, 1, 6), Rectangle);
-    assert_block(&buf, true, false);
+    assert_block(&buf, &BlockRows::TOP_ONLY);
 
     for width in [12, 6, 8, WIDTH] {
         let _ = buf.set_size(width, HEIGHT, 0);
-        assert_block(&buf, true, false);
+        assert_block(&buf, &BlockRows::TOP_ONLY);
     }
 }
 

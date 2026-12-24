@@ -409,9 +409,39 @@ pub enum ClipboardLocation {
     Primary,
 }
 
+/// Which kitty graphics medium an image-file request reads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ImageFileMedium {
+    /// A regular file (`t=f`).
+    File,
+    /// A temporary file, deleted after it is read (`t=t`).
+    TempFile,
+    /// A POSIX shared-memory object, removed after it is read (`t=s`).
+    SharedMemory,
+}
+
+impl ImageFileMedium {
+    /// Whether reading the image also removes the file or object.
+    #[must_use]
+    pub const fn deletes_after_reading(self) -> bool {
+        match self {
+            Self::File => false,
+            Self::TempFile | Self::SharedMemory => true,
+        }
+    }
+}
+
 /// What a protocol consent request asks permission for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ConsentProtocol {
+    /// A program asks the terminal to read an image from a file or a
+    /// shared-memory object.
+    ImageFile {
+        /// Which medium is read.
+        medium: ImageFileMedium,
+        /// The path or object name the program gave, shown as its claim.
+        shown: ShownPath,
+    },
     /// A file-transfer session.
     FileTransfer {
         /// Which way data moves.
@@ -472,6 +502,16 @@ impl ConsentProtocol {
         Self::file_receive_kinds(paths.into_iter().map(|path| (path, RequestedKind::File)))
     }
 
+    /// An image-file request for `path_or_name` read through `medium`; the
+    /// text is escaped and capped as a requested path is.
+    #[must_use]
+    pub fn image_file(medium: ImageFileMedium, path_or_name: &str) -> Self {
+        Self::ImageFile {
+            medium,
+            shown: ShownPath::new(path_or_name),
+        }
+    }
+
     /// A clipboard request; `name` is sanitised and capped.
     #[must_use]
     pub fn clipboard(
@@ -488,7 +528,7 @@ impl ConsentProtocol {
 
     /// Heap bytes the request holds while queued: its path and name text,
     /// including the resolved path of each path reached through a symbolic
-    /// link.
+    /// link, and an image-file request's shown path or object name.
     ///
     /// A receive request holds at most
     /// [`MAX_CONSENT_PATHS`] × 2 × ([`MAX_FT_PATH_BYTES`] + 3) bytes: up to
@@ -497,6 +537,7 @@ impl ConsentProtocol {
     #[must_use]
     pub fn payload_bytes(&self) -> usize {
         match self {
+            Self::ImageFile { shown, .. } => shown.as_str().len(),
             Self::FileTransfer {
                 direction: TransferDirection::Send,
             } => 0,
@@ -926,6 +967,57 @@ mod tests {
             None,
         );
         assert_eq!(unnamed.payload_bytes(), 0);
+    }
+
+    #[test]
+    fn a_marker_path_never_reaches_the_debug_output_of_an_image_file_request() {
+        for medium in [
+            ImageFileMedium::File,
+            ImageFileMedium::TempFile,
+            ImageFileMedium::SharedMemory,
+        ] {
+            let request = ConsentProtocol::image_file(medium, "/SECRET-MARKER-xyz/img.png");
+            let text = format!("{request:?}");
+            assert!(!text.contains("MARKER"), "{text}");
+            assert!(!text.contains("xyz"), "{text}");
+        }
+    }
+
+    #[test]
+    fn an_image_file_path_is_capped_and_escaped_like_a_receive_path() {
+        let long = "p".repeat(MAX_FT_PATH_BYTES + 10);
+        let ConsentProtocol::ImageFile { shown, .. } =
+            ConsentProtocol::image_file(ImageFileMedium::File, &long)
+        else {
+            unreachable!("image_file builds an ImageFile");
+        };
+        assert_eq!(shown.fit(), PathFit::Cut);
+        assert_eq!(
+            shown.as_str(),
+            format!("{}…", "p".repeat(MAX_FT_PATH_BYTES))
+        );
+
+        let ConsentProtocol::ImageFile { shown, .. } =
+            ConsentProtocol::image_file(ImageFileMedium::File, "/a\u{202E}b\u{7}c")
+        else {
+            unreachable!("image_file builds an ImageFile");
+        };
+        assert_eq!(shown.as_str(), "/a\\u{202E}b\\u{0007}c");
+    }
+
+    #[test]
+    fn an_image_file_request_counts_its_shown_text() {
+        let request = ConsentProtocol::image_file(ImageFileMedium::File, "/ab/c.png");
+        assert_eq!(request.payload_bytes(), 9);
+        let escaped = ConsentProtocol::image_file(ImageFileMedium::TempFile, "\u{202E}");
+        assert_eq!(escaped.payload_bytes(), "\\u{202E}".len());
+    }
+
+    #[test]
+    fn only_temp_files_and_shared_memory_delete_after_reading() {
+        assert!(!ImageFileMedium::File.deletes_after_reading());
+        assert!(ImageFileMedium::TempFile.deletes_after_reading());
+        assert!(ImageFileMedium::SharedMemory.deletes_after_reading());
     }
 
     #[test]

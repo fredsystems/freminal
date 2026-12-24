@@ -83,6 +83,9 @@ jobs:
       # SKIP=xtask-check: that hook (`cargo xtask pc`) runs the full test
       # suite, which the `test` matrix already runs on Linux. The rest of what
       # it covers runs explicitly after the hooks.
+      #
+      # `cargo xtask lint-typos`: the hooks run codespell, not typos, so this is
+      # the only place typos (and `typos.toml`) is checked in CI.
       - name: Run checks in devShell
         env:
           # Lets the lychee link check use the GitHub API for github.com links
@@ -94,6 +97,7 @@ jobs:
             set -euxo pipefail
             pre-commit run --all-files
             cargo xtask changelog check
+            cargo xtask lint-typos
             cargo xtask vt check
             cargo-machete
           '

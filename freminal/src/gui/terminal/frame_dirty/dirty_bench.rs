@@ -52,6 +52,7 @@ use super::{
     BackgroundImagePresence, BackgroundImageStyle, CursorFrameInputs, FrameDirtyContext,
     FrameDirtyGeometry, VertexRebuild, evaluate_frame_dirty_state,
 };
+use crate::gui::renderer::vertex::ListedBackgrounds;
 use crate::gui::renderer::{
     CursorBlinkPhase, CursorImageColors, CursorVertRange, WindowPostRenderer,
 };
@@ -168,6 +169,10 @@ impl DirtyFrame {
         let mut cache = PaneRenderCache::new();
         cache.previous_theme = Some(snap.theme);
         cache.previous_resolved_colors = Some(Arc::clone(&snap.resolved_colors));
+        cache.previous_transparent_background_colors = Some(ListedBackgrounds::effective_colors(
+            &snap.transparent_background_colors,
+            1.0,
+        ));
         cache.previous_screen_inversion = Some(snap.screen_inversion);
         cache.previous_bg_opacity = Some(1.0);
         cache.previous_bg_image = Some(image(scenario.recorded_image_opacity));
@@ -184,10 +189,11 @@ impl DirtyFrame {
         cache.previous_cursor_blink_phase = CursorBlinkPhase::from_blink_on(true);
         cache.previous_cursor_pos = snap.cursor_pos;
         cache.previous_cursor_appearance = appearance;
-        cache.previous_cursor_color_override = snap.cursor_color_override;
+        cache.previous_cursor_colors = snap.cursor_colors;
         cache.last_rebuild_cursor_colors = Some(CursorImageColors::of(
             snap.theme,
-            snap.cursor_color_override,
+            &snap.resolved_colors,
+            snap.cursor_colors,
         ));
         cache.previous_text_blink_slow_visible = true;
         cache.previous_text_blink_fast_visible = true;

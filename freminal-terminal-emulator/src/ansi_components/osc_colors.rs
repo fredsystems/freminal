@@ -33,6 +33,10 @@ use freminal_common::buffer_states::osc_color::{
 use freminal_common::buffer_states::terminal_output::TerminalOutput;
 use freminal_common::colors::{ColorSpecError, DynamicColorSlot, parse_color_spec};
 
+#[cfg(test)]
+use super::osc_skipped::MAX_LOGGED_REASONS;
+use super::osc_skipped::Skipped;
+
 /// The highest OSC code of the dynamic-colour range (OSC 10-19).
 const LAST_DYNAMIC_CODE: u16 = 19;
 
@@ -92,51 +96,6 @@ fn parse_color_request(field: &[u8]) -> Result<ColorRequest, SkipReason> {
         .map_err(SkipReason::Spec)
 }
 
-/// How many distinct skip reasons one sequence logs at most.
-const MAX_LOGGED_REASONS: usize = 4;
-
-/// The invalid values skipped in one sequence: a count, plus the first few
-/// distinct reasons (bounded, so a long malformed body cannot grow it).
-#[derive(Debug, Default)]
-struct Skipped {
-    count: usize,
-    reasons: Vec<SkipReason>,
-}
-
-impl Skipped {
-    /// Record one skipped value.
-    fn record(&mut self, reason: SkipReason) {
-        self.count += 1;
-        if self.reasons.len() < MAX_LOGGED_REASONS && !self.reasons.contains(&reason) {
-            self.reasons.push(reason);
-        }
-    }
-
-    /// Report the skipped values of one sequence.
-    ///
-    /// One payload-free `warn!` per sequence (never one per field, so a long
-    /// malformed body cannot flood the log) and one `debug!` with the reason
-    /// classes and the sequence's length. The body is not repeated: an
-    /// invalid colour value can be any text up to the OSC size cap. Nothing
-    /// is logged when no value was skipped.
-    fn log(&self, osc: &str, raw_params: &[u8]) {
-        if self.count == 0 {
-            return;
-        }
-        let reasons = self
-            .reasons
-            .iter()
-            .map(ToString::to_string)
-            .collect::<Vec<_>>()
-            .join("; ");
-        tracing::warn!("{osc}: {} invalid value(s) skipped", self.count);
-        tracing::debug!(
-            "{osc}: invalid value(s) skipped ({reasons}); sequence is {} bytes",
-            raw_params.len()
-        );
-    }
-}
-
 /// Handle OSC 4 (palette colour set / query).
 ///
 /// Format: `OSC 4 ; c1 ; spec1 ; c2 ; spec2 ... ST`. Each `spec` is `?` (query)
@@ -169,7 +128,7 @@ pub(super) fn handle_osc_palette_color(raw_params: &[u8], output: &mut Vec<Termi
             Err(reason) => skipped.record(reason),
         }
     }
-    skipped.log("OSC 4", raw_params);
+    skipped.log("OSC 4", "value(s)", raw_params);
 
     if !ops.is_empty() {
         output.push(TerminalOutput::OscResponse(AnsiOscType::PaletteColors(ops)));
@@ -199,7 +158,7 @@ pub(super) fn handle_osc_reset_palette(raw_params: &[u8], output: &mut Vec<Termi
             None => skipped.record(SkipReason::InvalidIndex),
         }
     }
-    skipped.log("OSC 104", raw_params);
+    skipped.log("OSC 104", "value(s)", raw_params);
 
     if !indices.is_empty() {
         output.push(TerminalOutput::OscResponse(
@@ -237,7 +196,7 @@ pub(super) fn handle_osc_dynamic_colors(
             Err(reason) => skipped.record(reason),
         }
     }
-    skipped.log("OSC 10-19", raw_params);
+    skipped.log("OSC 10-19", "value(s)", raw_params);
 
     if !ops.is_empty() {
         output.push(TerminalOutput::OscResponse(AnsiOscType::DynamicColors(ops)));

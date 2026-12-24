@@ -9,6 +9,10 @@ use super::icons::ChromeIcon;
 use super::osc99::Osc99Filter;
 use super::visual_preview::{PreviewTrigger, VisualPreview};
 use egui::{self, ComboBox, DragValue, FontFamily, Panel, Slider, Ui};
+use freminal_common::buffer_states::modes::theme::ColorScheme;
+use freminal_common::colors::{
+    resolve_transparent_background_colors, transparent_colors_from_text, transparent_colors_to_text,
+};
 use freminal_common::config::{
     self, BackgroundImageMode, Config, CursorShapeConfig, FileTransferPassword, GutterPosition,
     TabBarPosition, TabTitlePolicy, ThemeMode, UnfocusedCursorStyle,
@@ -195,11 +199,11 @@ pub struct SettingsModal {
     /// string is displayed as a banner explaining why editing is disabled.
     read_only_reason: Option<String>,
 
-    /// The OS dark/light preference at the time the modal was last opened or
+    /// The OS colour-scheme preference at the time the modal was last opened or
     /// `show()` / `show_standalone()` was called.  Used to resolve
     /// `ThemeMode::Auto` to the correct active slug when constructing a
     /// [`VisualPreview`].
-    os_dark_mode: bool,
+    os_color_scheme: ColorScheme,
 
     /// The [`VisualPreview`] matching the currently committed config —
     /// re-baselined by [`Self::open()`], [`Self::sync_from_config()`], and
@@ -258,6 +262,24 @@ pub struct SettingsModal {
     /// invalid, ready to display. Refreshed alongside the text.
     osc99_filters_errors: Vec<String>,
 
+    /// The text box behind `[ui] transparent_background_colors`: the entries
+    /// separated by spaces, exactly as typed. Kept apart from the draft's
+    /// `Vec<String>` so that spaces typed between entries survive.
+    /// [`Self::show_transparent_background_colors`] re-derives it whenever
+    /// the draft list differs from [`Self::transparent_colors_source`] (open,
+    /// reload, reset).
+    transparent_colors_text: String,
+
+    /// The draft list that `transparent_colors_text` was last derived from or
+    /// typed into. A draft that still equals it has not changed under the
+    /// box, so the text is left alone even when the text form would not
+    /// round-trip (an entry that holds spaces, or an empty one).
+    transparent_colors_source: Vec<String>,
+
+    /// Why each part of the draft's transparent colour list is not used,
+    /// ready to display. Refreshed alongside the text.
+    transparent_colors_issues: Vec<String>,
+
     /// The text box behind `[security] kitty_file_transfer_password`, exactly
     /// as typed (an empty box means no password). Kept apart from the draft's
     /// `Option` because an empty box and an unset password are the same
@@ -286,8 +308,8 @@ impl SettingsModal {
             config_path,
             log_dir_display: String::new(),
             read_only_reason: None,
-            os_dark_mode: false,
-            committed_preview: VisualPreview::from_config(&Config::default(), false),
+            os_color_scheme: ColorScheme::Light,
+            committed_preview: VisualPreview::from_config(&Config::default(), ColorScheme::Light),
             monospace_families: Vec::new(),
             key_recording: KeyRecordingState::Idle,
             discovered_layouts: Vec::new(),
@@ -297,6 +319,9 @@ impl SettingsModal {
             pending_test_notification: false,
             osc99_filters_text: String::new(),
             osc99_filters_errors: Vec::new(),
+            transparent_colors_text: String::new(),
+            transparent_colors_source: Vec::new(),
+            transparent_colors_issues: Vec::new(),
             file_transfer_password_text: String::new(),
             pending_test_paste: false,
         }
@@ -310,7 +335,7 @@ impl SettingsModal {
     /// Preserves the currently-selected tab and other transient UI state.
     pub(super) fn sync_from_config(&mut self, live_config: &Config) {
         self.draft = live_config.clone();
-        self.committed_preview = VisualPreview::from_config(live_config, self.os_dark_mode);
+        self.committed_preview = VisualPreview::from_config(live_config, self.os_color_scheme);
         self.baseline_toml = Self::serialize_for_baseline(live_config);
         self.pending_close = PendingClose::None;
     }
@@ -424,21 +449,21 @@ impl SettingsModal {
     /// `monospace_families` is the sorted, deduplicated list of the family names
     /// the font picker offers, as decided by `FontManager::enumerate_monospace_families`.
     ///
-    /// `os_dark_mode` reflects the current OS light/dark preference and is used to
+    /// `os_color_scheme` reflects the current OS light/dark preference and is used to
     /// resolve `ThemeMode::Auto` to the correct active slug for the committed
     /// `VisualPreview` baseline.
     pub fn open(
         &mut self,
         live_config: &Config,
         monospace_families: Vec<String>,
-        os_dark_mode: bool,
+        os_color_scheme: ColorScheme,
     ) {
         self.draft = live_config.clone();
         self.active_tab = SettingsTab::Font;
         self.status_message = None;
         self.monospace_families = monospace_families;
-        self.os_dark_mode = os_dark_mode;
-        self.committed_preview = VisualPreview::from_config(live_config, os_dark_mode);
+        self.os_color_scheme = os_color_scheme;
+        self.committed_preview = VisualPreview::from_config(live_config, os_color_scheme);
         self.log_dir_display = config::log_dir().map_or_else(
             || "(unable to determine log directory)".to_string(),
             |p| p.display().to_string(),
@@ -475,10 +500,10 @@ impl SettingsModal {
         &mut self,
         live_config: &Config,
         monospace_families: Vec<String>,
-        os_dark_mode: bool,
+        os_color_scheme: ColorScheme,
         tab: SettingsTab,
     ) {
-        self.open(live_config, monospace_families, os_dark_mode);
+        self.open(live_config, monospace_families, os_color_scheme);
         self.active_tab = tab;
     }
 
@@ -496,22 +521,26 @@ impl SettingsModal {
     ///   1. Replace its live config with `self.applied_config()`.
     ///   2. Hot-reload any settings that can change at runtime.
     ///
-    /// `os_dark_mode` is used to resolve `ThemeMode::Auto` for the
+    /// `os_color_scheme` is used to resolve `ThemeMode::Auto` for the
     /// `VisualPreview` snapshot.
     /// Render the settings UI as a standalone window (fills the entire egui context).
     ///
     /// Unlike `show()`, which creates a floating `egui::Window` inside a parent
     /// terminal window, this method renders directly into a `CentralPanel`.
     /// Used when the settings dialog is its own OS window.
-    pub fn show_standalone(&mut self, ctx: &egui::Context, os_dark_mode: bool) -> SettingsAction {
-        self.os_dark_mode = os_dark_mode;
+    pub fn show_standalone(
+        &mut self,
+        ctx: &egui::Context,
+        os_color_scheme: ColorScheme,
+    ) -> SettingsAction {
+        self.os_color_scheme = os_color_scheme;
         if !self.is_open {
             return SettingsAction::None;
         }
 
         let mut action = SettingsAction::None;
 
-        let preview_before = VisualPreview::from_config(&self.draft, self.os_dark_mode);
+        let preview_before = VisualPreview::from_config(&self.draft, self.os_color_scheme);
 
         let mut root_ui = egui::Ui::new(
             ctx.clone(),
@@ -620,7 +649,7 @@ impl SettingsModal {
             return action;
         }
 
-        let preview_after = VisualPreview::from_config(&self.draft, self.os_dark_mode);
+        let preview_after = VisualPreview::from_config(&self.draft, self.os_color_scheme);
         let edit_to_preview = (preview_after != *preview_before).then_some(preview_after);
 
         if edit_to_preview.is_none() || !self.has_pending_click() {
@@ -675,8 +704,8 @@ impl SettingsModal {
     // revert / dirty-state checks; splitting would scatter the apply-flow
     // logic across opaque helpers.
     #[allow(clippy::too_many_lines)]
-    pub fn show(&mut self, ctx: &egui::Context, os_dark_mode: bool) -> SettingsAction {
-        self.os_dark_mode = os_dark_mode;
+    pub fn show(&mut self, ctx: &egui::Context, os_color_scheme: ColorScheme) -> SettingsAction {
+        self.os_color_scheme = os_color_scheme;
         if !self.is_open {
             return SettingsAction::None;
         }
@@ -686,7 +715,7 @@ impl SettingsModal {
 
         // Snapshot the previewable state before rendering so we can detect
         // whether the user changed any of it this frame.
-        let preview_before = VisualPreview::from_config(&self.draft, self.os_dark_mode);
+        let preview_before = VisualPreview::from_config(&self.draft, self.os_color_scheme);
 
         // Build an opaque window frame so the settings modal is never
         // affected by background_opacity (which lowers window_fill alpha
@@ -792,20 +821,20 @@ impl SettingsModal {
     /// currently previewing instead of the committed config's theme. Without
     /// this the settings window keeps showing the old theme until Apply.
     #[must_use]
-    pub(super) fn draft_active_theme_slug(&self, os_dark_mode: bool) -> String {
-        self.draft.theme.active_slug(os_dark_mode).to_string()
+    pub(super) fn draft_active_theme_slug(&self, os_color_scheme: ColorScheme) -> String {
+        self.draft.theme.active_slug(os_color_scheme).to_string()
     }
 
-    /// The OS dark/light preference last observed by this modal (via
+    /// The OS colour-scheme preference last observed by this modal (via
     /// `open()` or the most recent `show()` / `show_standalone()` call).
     ///
     /// Used by callers that need to construct a [`VisualPreview`] reference
     /// outside of the preview flow itself -- e.g. after "Reload Config" --
-    /// with the same OS-dark reference the Settings window's own preview
+    /// with the same OS preference the Settings window's own preview
     /// snapshots use.
     #[must_use]
-    pub(super) const fn os_dark_mode(&self) -> bool {
-        self.os_dark_mode
+    pub(super) const fn os_color_scheme(&self) -> ColorScheme {
+        self.os_color_scheme
     }
 
     /// The draft `[paste_guard]` config, so the "Test Paste" button can preview
@@ -1327,6 +1356,8 @@ impl SettingsModal {
             "On X11, requires a running compositor (e.g. picom).",
         );
 
+        self.show_transparent_background_colors(ui);
+
         ui.add_space(8.0);
         ui.separator();
         ui.add_space(4.0);
@@ -1346,6 +1377,90 @@ impl SettingsModal {
         self.show_ui_selection(ui);
         self.show_ui_background_image(ui);
         self.show_ui_shader(ui);
+    }
+
+    /// Render the `[ui] transparent_background_colors` field: one text box
+    /// with one entry per line, and the entries that are not used listed
+    /// beneath it.
+    fn show_transparent_background_colors(&mut self, ui: &mut Ui) {
+        self.sync_transparent_colors_text();
+
+        ui.add_space(8.0);
+        ui.label("Transparent background colours:");
+        let response = ui.add(
+            egui::TextEdit::multiline(&mut self.transparent_colors_text)
+                .desired_width(f32::INFINITY)
+                .desired_rows(4)
+                .font(egui::TextStyle::Monospace)
+                .hint_text("red@0.5\n#00ff00@0.3"),
+        );
+        if response.changed() {
+            self.apply_transparent_colors_text();
+        }
+
+        let error_color = ui.visuals().error_fg_color;
+        for issue in &self.transparent_colors_issues {
+            ui.colored_label(error_color, issue);
+        }
+
+        ui.add_space(4.0);
+        ui.colored_label(
+            ui.visuals().weak_text_color(),
+            "Up to 7 colours, one per line, each as color@opacity \
+             (the @opacity is optional and then follows the background \
+             opacity). A cell with exactly one of these backgrounds is drawn \
+             with that opacity, which only shows while the background \
+             opacity is below 1.0. Programs can change each slot at run \
+             time. Invalid entries are ignored, and a colour listed again \
+             replaces the earlier entry's opacity.",
+        );
+    }
+
+    /// Show the draft's list in the text box when the draft changed under it
+    /// (Settings opened, config reloaded, defaults restored).
+    ///
+    /// The draft is compared with the list the text came from, not with the
+    /// text split again, so a list the text form cannot hold (an entry with
+    /// a newline, or a blank one) is not rewritten until the user edits the
+    /// box.
+    fn sync_transparent_colors_text(&mut self) {
+        if self.draft.ui.transparent_background_colors != self.transparent_colors_source {
+            self.transparent_colors_source = self.draft.ui.transparent_background_colors.clone();
+            self.transparent_colors_text =
+                transparent_colors_to_text(&self.transparent_colors_source);
+            self.refresh_transparent_colors_issues();
+        }
+    }
+
+    /// The user edited the text box: the draft's list becomes what it says.
+    fn apply_transparent_colors_text(&mut self) {
+        self.draft.ui.transparent_background_colors =
+            transparent_colors_from_text(&self.transparent_colors_text);
+        self.transparent_colors_source = self.draft.ui.transparent_background_colors.clone();
+        self.refresh_transparent_colors_issues();
+    }
+
+    /// Recompute the messages about the draft's list: the entries that are
+    /// not used, and the entries the text box cannot show faithfully.
+    fn refresh_transparent_colors_issues(&mut self) {
+        let entries = &self.draft.ui.transparent_background_colors;
+        let mut issues: Vec<String> = resolve_transparent_background_colors(entries)
+            .issues
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        issues.extend(
+            entries
+                .iter()
+                .filter(|entry| entry.trim().is_empty() || entry.contains(['\n', '\r']))
+                .map(|entry| {
+                    format!(
+                        "entry {entry:?} is blank or spans lines, and this box holds one \
+                         entry per line: editing the box drops or splits it"
+                    )
+                }),
+        );
+        self.transparent_colors_issues = issues;
     }
 
     /// PRIMARY selection controls for the UI tab.
@@ -2018,22 +2133,7 @@ impl SettingsModal {
         )
         .clickable();
 
-        ui.add_space(12.0);
-        ui.horizontal(|ui| {
-            ui.label("Command threshold:");
-            ui.add(
-                DragValue::new(&mut self.draft.notifications.command_finished_threshold_secs)
-                    .speed(0.1)
-                    .range(0.0_f32..=600.0_f32)
-                    .suffix(" s"),
-            );
-        });
-        ui.add_space(4.0);
-        ui.colored_label(
-            ui.visuals().weak_text_color(),
-            "Minimum command duration before a command-finished notification \
-             fires. Avoids spamming notifications for fast commands.",
-        );
+        self.show_command_threshold_setting(ui);
 
         ui.add_space(12.0);
         ui.heading(SettingsGroup::NotificationRouting.label());
@@ -2049,6 +2149,7 @@ impl SettingsModal {
             "Command finished",
             &mut self.draft.notifications.routing_command_finished,
         );
+        self.show_program_status_settings(ui);
         // After the last routing row: the editor opens its own heading, so
         // any row below it would read as a filter setting.
         self.show_osc99_filters_editor(ui);
@@ -2272,6 +2373,11 @@ impl SettingsModal {
             "Config reloaded",
             &mut self.draft.notifications.routing_config_reload,
         );
+        Self::freminal_toast_routing_row(
+            ui,
+            "Blocked image files",
+            &mut self.draft.notifications.routing_kitty_file_images,
+        );
         ui.add_space(4.0);
         ui.checkbox(
             &mut self.draft.notifications.show_resize_overlay,
@@ -2331,6 +2437,79 @@ impl SettingsModal {
         });
     }
 
+    /// Render the command-finished threshold drag value and its explanation.
+    fn show_command_threshold_setting(&mut self, ui: &mut Ui) {
+        ui.add_space(12.0);
+        ui.horizontal(|ui| {
+            ui.label("Command threshold:");
+            ui.add(
+                DragValue::new(&mut self.draft.notifications.command_finished_threshold_secs)
+                    .speed(0.1)
+                    .range(0.0_f32..=600.0_f32)
+                    .suffix(" s"),
+            );
+        });
+        ui.add_space(4.0);
+        ui.colored_label(
+            ui.visuals().weak_text_color(),
+            "Minimum command duration before a command-finished notification \
+             fires. Avoids spamming notifications for fast commands.",
+        );
+    }
+
+    /// Render the program-status routing rows and the
+    /// `[notifications] program_status_attention` combo box.
+    fn show_program_status_settings(&mut self, ui: &mut Ui) {
+        Self::notification_routing_row(
+            ui,
+            "Program blocked",
+            &mut self.draft.notifications.routing_program_blocked,
+        );
+        Self::notification_routing_row(
+            ui,
+            "Program done",
+            &mut self.draft.notifications.routing_program_done,
+        );
+        Self::notification_routing_row(
+            ui,
+            "Program failed",
+            &mut self.draft.notifications.routing_program_error,
+        );
+        ui.horizontal(|ui| {
+            ui.label("Window attention for programs");
+            ComboBox::from_id_salt("notif_program_status_attention")
+                .selected_text(program_status_urgency_label(
+                    self.draft.notifications.program_status_attention,
+                ))
+                .show_ui(ui, |ui| {
+                    for urgency in [
+                        config::ProgramStatusUrgency::Blocked,
+                        config::ProgramStatusUrgency::BlockedOrError,
+                        config::ProgramStatusUrgency::Off,
+                    ] {
+                        ui.selectable_value(
+                            &mut self.draft.notifications.program_status_attention,
+                            urgency,
+                            program_status_urgency_label(urgency),
+                        )
+                        .clickable();
+                    }
+                })
+                .response
+                .on_hover_text(
+                    "Ask the window manager for attention (a taskbar flash or \
+                     an urgent workspace marker) when a program running in \
+                     the terminal reports that it is blocked (or, with \
+                     \"Blocked or failed\", failed) while you are not looking \
+                     at its pane and the window is unfocused or minimised. At \
+                     most once every 10 seconds per pane, shared with that \
+                     pane's notifications. Does not depend on \"Enable \
+                     notifications\".",
+                )
+                .clickable();
+        });
+    }
+
     /// Render one labeled routing combo box for a freminal-derived toast
     /// category, whose only choices are an in-app toast or nothing
     /// ([`config::FreminalToastRouting`]). Mirrors
@@ -2361,6 +2540,46 @@ impl SettingsModal {
                 .response
                 .clickable();
         });
+    }
+
+    /// The `[security] allow_kitty_file_transfer` combo box and its warning.
+    fn show_kitty_file_transmission_setting(&mut self, ui: &mut Ui) {
+        ui.label("Kitty Image Files (t=f, t=t, t=s):");
+        ui.add_space(2.0);
+        ComboBox::from_id_salt("security_kitty_file_transmission")
+            .selected_text(kitty_file_transmission_label(
+                self.draft.security.allow_kitty_file_transfer,
+            ))
+            .show_ui(ui, |ui| {
+                for policy in [
+                    config::KittyFileTransmissionPolicy::Allow,
+                    config::KittyFileTransmissionPolicy::Ask,
+                    config::KittyFileTransmissionPolicy::Deny,
+                ] {
+                    ui.selectable_value(
+                        &mut self.draft.security.allow_kitty_file_transfer,
+                        policy,
+                        kitty_file_transmission_label(policy),
+                    )
+                    .clickable();
+                }
+            })
+            .response
+            .on_hover_text(
+                "Whether programs may make the terminal read image files and \
+                 shared memory objects through the kitty graphics protocol. \
+                 \"Allow\" reads them without asking; \"Ask\" asks before \
+                 reading one; \"Deny\" refuses every one. Images sent directly are never affected.",
+            )
+            .clickable();
+        ui.add_space(4.0);
+        ui.colored_label(
+            ui.visuals().weak_text_color(),
+            "With \"Allow\", anything writing to the terminal, including a \
+             remote host over ssh, can make the terminal read (and, for \
+             temporary files and shared memory, remove) a path of its \
+             choosing and probe the reply to learn whether it succeeded.",
+        );
     }
 
     /// The `[security] kitty_clipboard_read` combo box and its warning.
@@ -2463,27 +2682,7 @@ impl SettingsModal {
 
         ui.add_space(12.0);
 
-        ui.checkbox(
-            &mut self.draft.security.allow_kitty_file_transfer,
-            "Allow Kitty File Transfer (t=f, t=t, t=s)",
-        )
-        .on_hover_text(
-            "Lets programs make the terminal read local files and shared \
-             memory objects through the kitty graphics protocol. Anything \
-             writing to the terminal, including a remote host over ssh, can \
-             then read (and, for temporary files and shared memory, remove) \
-             a path of its choosing and probe the reply to learn whether it \
-             succeeded. Leave off unless you use a tool that needs it.",
-        )
-        .clickable();
-        ui.add_space(4.0);
-        ui.colored_label(
-            ui.visuals().weak_text_color(),
-            "When enabled, programs can make the terminal read local \
-             files and shared memory via the kitty graphics protocol.\n\
-             This is a potential security risk if untrusted programs run \
-             inside the terminal.",
-        );
+        self.show_kitty_file_transmission_setting(ui);
 
         ui.add_space(12.0);
 
@@ -3047,7 +3246,8 @@ impl SettingsModal {
             Ok(()) => {
                 self.status_message = None;
                 self.baseline_toml = Self::serialize_for_baseline(&self.draft);
-                self.committed_preview = VisualPreview::from_config(&self.draft, self.os_dark_mode);
+                self.committed_preview =
+                    VisualPreview::from_config(&self.draft, self.os_color_scheme);
                 self.pending_close = PendingClose::None;
                 SettingsAction::Applied
             }
@@ -3450,6 +3650,24 @@ const fn kitty_clipboard_read_label(policy: config::KittyClipboardReadPolicy) ->
     }
 }
 
+const fn kitty_file_transmission_label(
+    policy: config::KittyFileTransmissionPolicy,
+) -> &'static str {
+    match policy {
+        config::KittyFileTransmissionPolicy::Allow => "Allow",
+        config::KittyFileTransmissionPolicy::Ask => "Ask",
+        config::KittyFileTransmissionPolicy::Deny => "Deny",
+    }
+}
+
+const fn program_status_urgency_label(urgency: config::ProgramStatusUrgency) -> &'static str {
+    match urgency {
+        config::ProgramStatusUrgency::Blocked => "Blocked",
+        config::ProgramStatusUrgency::BlockedOrError => "Blocked or failed",
+        config::ProgramStatusUrgency::Off => "Off",
+    }
+}
+
 const fn freminal_toast_routing_label(routing: config::FreminalToastRouting) -> &'static str {
     match routing {
         config::FreminalToastRouting::Toast => "Toast",
@@ -3761,7 +3979,7 @@ mod tests {
         let mut live = Config::default();
         live.tab_title.policy = TabTitlePolicy::Suffix;
         live.tab_title.separator = String::from(" / ");
-        modal.open(&live, Vec::new(), false);
+        modal.open(&live, Vec::new(), ColorScheme::Light);
 
         assert_eq!(modal.draft.tab_title.policy, TabTitlePolicy::Suffix);
         assert_eq!(modal.draft.tab_title.separator, " / ");
@@ -3829,7 +4047,7 @@ mod tests {
         let mut live = Config::default();
         live.font.size = 20.0;
         live.scrollback.limit = 500;
-        modal.open(&live, Vec::new(), false);
+        modal.open(&live, Vec::new(), ColorScheme::Light);
 
         assert!(modal.is_open);
         assert!((modal.draft.font.size - 20.0).abs() < f32::EPSILON);
@@ -3841,7 +4059,7 @@ mod tests {
         let mut modal = SettingsModal::new(None);
         let mut live = Config::default();
         live.font.size = 42.0;
-        modal.open(&live, Vec::new(), false);
+        modal.open(&live, Vec::new(), ColorScheme::Light);
 
         modal.reset_draft_to_defaults();
         assert!((modal.draft.font.size - 12.0).abs() < f32::EPSILON);
@@ -3858,7 +4076,7 @@ mod tests {
         let mut live = Config::default();
         // Open with a non-default profile so a reset has something to change.
         live.chrome.profile = StyleProfile::Retro;
-        modal.open(&live, Vec::new(), false);
+        modal.open(&live, Vec::new(), ColorScheme::Light);
         assert_eq!(modal.draft.chrome.profile, StyleProfile::Retro);
 
         modal.reset_draft_to_defaults();
@@ -3889,7 +4107,12 @@ mod tests {
     fn open_to_tab_selects_requested_tab() {
         let mut modal = SettingsModal::new(None);
         let cfg = Config::default();
-        modal.open_to_tab(&cfg, Vec::new(), false, SettingsTab::Keybindings);
+        modal.open_to_tab(
+            &cfg,
+            Vec::new(),
+            ColorScheme::Light,
+            SettingsTab::Keybindings,
+        );
         assert!(modal.is_open);
         assert_eq!(modal.active_tab, SettingsTab::Keybindings);
     }
@@ -3898,7 +4121,7 @@ mod tests {
     fn set_active_tab_switches_without_reopening() {
         let mut modal = SettingsModal::new(None);
         let cfg = Config::default();
-        modal.open(&cfg, Vec::new(), false);
+        modal.open(&cfg, Vec::new(), ColorScheme::Light);
         assert_eq!(modal.active_tab, SettingsTab::Font);
         modal.set_active_tab(SettingsTab::Keybindings);
         assert_eq!(modal.active_tab, SettingsTab::Keybindings);
@@ -3954,7 +4177,7 @@ mod tests {
         let mut modal = SettingsModal::new(None);
         let mut cfg = Config::default();
         cfg.command_blocks.gutter = GutterPosition::Off;
-        modal.open(&cfg, Vec::new(), false);
+        modal.open(&cfg, Vec::new(), ColorScheme::Light);
         assert_eq!(modal.draft.command_blocks.gutter, GutterPosition::Off);
         modal.draft.command_blocks.gutter = GutterPosition::Left;
         let applied = modal.draft.clone();
@@ -4031,6 +4254,38 @@ mod tests {
     }
 
     #[test]
+    fn kitty_file_transmission_label_covers_every_variant() {
+        assert_eq!(
+            kitty_file_transmission_label(config::KittyFileTransmissionPolicy::Allow),
+            "Allow"
+        );
+        assert_eq!(
+            kitty_file_transmission_label(config::KittyFileTransmissionPolicy::Ask),
+            "Ask"
+        );
+        assert_eq!(
+            kitty_file_transmission_label(config::KittyFileTransmissionPolicy::Deny),
+            "Deny"
+        );
+    }
+
+    #[test]
+    fn program_status_urgency_label_covers_every_variant() {
+        assert_eq!(
+            program_status_urgency_label(config::ProgramStatusUrgency::Blocked),
+            "Blocked"
+        );
+        assert_eq!(
+            program_status_urgency_label(config::ProgramStatusUrgency::BlockedOrError),
+            "Blocked or failed"
+        );
+        assert_eq!(
+            program_status_urgency_label(config::ProgramStatusUrgency::Off),
+            "Off"
+        );
+    }
+
+    #[test]
     fn freminal_toast_routing_label_covers_both_variants() {
         assert_eq!(
             freminal_toast_routing_label(config::FreminalToastRouting::Toast),
@@ -4046,7 +4301,7 @@ mod tests {
     fn notification_settings_persist_through_draft() {
         let mut modal = SettingsModal::new(None);
         let cfg = Config::default();
-        modal.open(&cfg, Vec::new(), false);
+        modal.open(&cfg, Vec::new(), ColorScheme::Light);
         modal.draft.notifications.enabled = true;
         modal.draft.notifications.command_finished_template = "{command}".to_owned();
         modal.draft.bell.on_command_finished = true;
@@ -4128,7 +4383,7 @@ mod tests {
     fn progress_enabled_persists_through_draft() {
         let mut modal = SettingsModal::new(None);
         let cfg = Config::default();
-        modal.open(&cfg, Vec::new(), false);
+        modal.open(&cfg, Vec::new(), ColorScheme::Light);
         assert!(modal.draft.progress.enabled, "default is enabled");
         modal.draft.progress.enabled = false;
         let applied = modal.draft.clone();
@@ -4139,7 +4394,7 @@ mod tests {
     fn test_notification_button_sets_pending_flag() {
         let mut modal = SettingsModal::new(None);
         let cfg = Config::default();
-        modal.open(&cfg, Vec::new(), false);
+        modal.open(&cfg, Vec::new(), ColorScheme::Light);
         assert!(!modal.pending_test_notification);
         // Simulate the button click side-effect.
         modal.pending_test_notification = true;
@@ -4155,15 +4410,15 @@ mod tests {
     #[test]
     fn edit_and_test_paste_click_in_one_frame_previews_the_edit() {
         let mut modal = SettingsModal::new(None);
-        modal.open(&Config::default(), Vec::new(), false);
+        modal.open(&Config::default(), Vec::new(), ColorScheme::Light);
 
-        let preview_before = VisualPreview::from_config(&modal.draft, modal.os_dark_mode);
+        let preview_before = VisualPreview::from_config(&modal.draft, modal.os_color_scheme);
         modal.draft.ui.background_opacity =
             (modal.draft.ui.background_opacity - 0.25).clamp(0.0, 1.0);
         modal.pending_test_paste = true;
 
         let first = modal.resolve_frame_action(SettingsAction::None, &preview_before);
-        let expected = VisualPreview::from_config(&modal.draft, modal.os_dark_mode);
+        let expected = VisualPreview::from_config(&modal.draft, modal.os_color_scheme);
         assert_eq!(
             first,
             SettingsAction::Preview(expected, PreviewTrigger::Edit)
@@ -4171,7 +4426,7 @@ mod tests {
         assert!(modal.has_pending_click(), "the click must not be dropped");
 
         // Next frame samples its baseline from the already-edited draft.
-        let preview_before = VisualPreview::from_config(&modal.draft, modal.os_dark_mode);
+        let preview_before = VisualPreview::from_config(&modal.draft, modal.os_color_scheme);
         let second = modal.resolve_frame_action(SettingsAction::None, &preview_before);
         assert_eq!(second, SettingsAction::TestPaste);
         assert!(!modal.has_pending_click());
@@ -4180,9 +4435,9 @@ mod tests {
     #[test]
     fn edit_and_test_notification_click_in_one_frame_previews_the_edit() {
         let mut modal = SettingsModal::new(None);
-        modal.open(&Config::default(), Vec::new(), false);
+        modal.open(&Config::default(), Vec::new(), ColorScheme::Light);
 
-        let preview_before = VisualPreview::from_config(&modal.draft, modal.os_dark_mode);
+        let preview_before = VisualPreview::from_config(&modal.draft, modal.os_color_scheme);
         modal.draft.ui.background_opacity =
             (modal.draft.ui.background_opacity - 0.25).clamp(0.0, 1.0);
         modal.pending_test_notification = true;
@@ -4191,7 +4446,7 @@ mod tests {
             modal.resolve_frame_action(SettingsAction::None, &preview_before),
             SettingsAction::Preview(_, PreviewTrigger::Edit)
         ));
-        let preview_before = VisualPreview::from_config(&modal.draft, modal.os_dark_mode);
+        let preview_before = VisualPreview::from_config(&modal.draft, modal.os_color_scheme);
         assert_eq!(
             modal.resolve_frame_action(SettingsAction::None, &preview_before),
             SettingsAction::TestNotification
@@ -4201,10 +4456,10 @@ mod tests {
     #[test]
     fn edit_and_delete_layout_click_in_one_frame_previews_the_edit() {
         let mut modal = SettingsModal::new(None);
-        modal.open(&Config::default(), Vec::new(), false);
+        modal.open(&Config::default(), Vec::new(), ColorScheme::Light);
 
         let path = std::path::PathBuf::from("layout.toml");
-        let preview_before = VisualPreview::from_config(&modal.draft, modal.os_dark_mode);
+        let preview_before = VisualPreview::from_config(&modal.draft, modal.os_color_scheme);
         modal.draft.ui.background_opacity =
             (modal.draft.ui.background_opacity - 0.25).clamp(0.0, 1.0);
         modal.pending_delete_layout = Some(path.clone());
@@ -4213,7 +4468,7 @@ mod tests {
             modal.resolve_frame_action(SettingsAction::None, &preview_before),
             SettingsAction::Preview(_, PreviewTrigger::Edit)
         ));
-        let preview_before = VisualPreview::from_config(&modal.draft, modal.os_dark_mode);
+        let preview_before = VisualPreview::from_config(&modal.draft, modal.os_color_scheme);
         assert_eq!(
             modal.resolve_frame_action(SettingsAction::None, &preview_before),
             SettingsAction::DeleteLayout(path)
@@ -4225,9 +4480,9 @@ mod tests {
     #[test]
     fn closing_in_the_frame_of_an_edit_and_a_click_reverts_and_drops_the_click() {
         let mut modal = SettingsModal::new(None);
-        modal.open(&Config::default(), Vec::new(), false);
+        modal.open(&Config::default(), Vec::new(), ColorScheme::Light);
 
-        let preview_before = VisualPreview::from_config(&modal.draft, modal.os_dark_mode);
+        let preview_before = VisualPreview::from_config(&modal.draft, modal.os_color_scheme);
         modal.draft.ui.background_opacity =
             (modal.draft.ui.background_opacity - 0.25).clamp(0.0, 1.0);
         modal.pending_test_notification = true;
@@ -4250,8 +4505,8 @@ mod tests {
     #[test]
     fn apply_and_a_click_in_one_frame_returns_applied_then_the_click() {
         let mut modal = SettingsModal::new(None);
-        modal.open(&Config::default(), Vec::new(), false);
-        let preview_before = VisualPreview::from_config(&modal.draft, modal.os_dark_mode);
+        modal.open(&Config::default(), Vec::new(), ColorScheme::Light);
+        let preview_before = VisualPreview::from_config(&modal.draft, modal.os_color_scheme);
         modal.pending_test_notification = true;
 
         assert_eq!(
@@ -4272,8 +4527,8 @@ mod tests {
     #[test]
     fn apply_that_closes_the_session_returns_applied_and_drops_the_click() {
         let mut modal = SettingsModal::new(None);
-        modal.open(&Config::default(), Vec::new(), false);
-        let preview_before = VisualPreview::from_config(&modal.draft, modal.os_dark_mode);
+        modal.open(&Config::default(), Vec::new(), ColorScheme::Light);
+        let preview_before = VisualPreview::from_config(&modal.draft, modal.os_color_scheme);
         modal.pending_delete_layout = Some(std::path::PathBuf::from("layout.toml"));
         modal.pending_test_paste = true;
         modal.is_open = false;
@@ -4289,9 +4544,9 @@ mod tests {
     #[test]
     fn click_without_edit_is_delivered_immediately() {
         let mut modal = SettingsModal::new(None);
-        modal.open(&Config::default(), Vec::new(), false);
+        modal.open(&Config::default(), Vec::new(), ColorScheme::Light);
 
-        let preview_before = VisualPreview::from_config(&modal.draft, modal.os_dark_mode);
+        let preview_before = VisualPreview::from_config(&modal.draft, modal.os_color_scheme);
         modal.pending_test_paste = true;
         assert_eq!(
             modal.resolve_frame_action(SettingsAction::None, &preview_before),
@@ -4303,11 +4558,11 @@ mod tests {
     #[test]
     fn open_discards_a_held_back_click() {
         let mut modal = SettingsModal::new(None);
-        modal.open(&Config::default(), Vec::new(), false);
+        modal.open(&Config::default(), Vec::new(), ColorScheme::Light);
         modal.pending_test_paste = true;
         modal.pending_test_notification = true;
         modal.pending_delete_layout = Some(std::path::PathBuf::from("layout.toml"));
-        modal.open(&Config::default(), Vec::new(), false);
+        modal.open(&Config::default(), Vec::new(), ColorScheme::Light);
         assert!(!modal.has_pending_click());
     }
 
@@ -4315,7 +4570,7 @@ mod tests {
     fn test_paste_button_sets_pending_flag() {
         let mut modal = SettingsModal::new(None);
         let cfg = Config::default();
-        modal.open(&cfg, Vec::new(), false);
+        modal.open(&cfg, Vec::new(), ColorScheme::Light);
         assert!(!modal.pending_test_paste);
         // Simulate the button click side-effect.
         modal.pending_test_paste = true;
@@ -4330,7 +4585,7 @@ mod tests {
     fn draft_paste_guard_reflects_edits() {
         let mut modal = SettingsModal::new(None);
         let cfg = Config::default();
-        modal.open(&cfg, Vec::new(), false);
+        modal.open(&cfg, Vec::new(), ColorScheme::Light);
         assert!(modal.draft_paste_guard().enabled);
         // Edits to the draft are visible through the accessor used by the
         // "Test Paste" dispatch.
@@ -4347,29 +4602,41 @@ mod tests {
     fn draft_active_theme_slug_follows_draft_edits() {
         // The settings window styles its own chrome from this accessor so a
         // theme picked in the dropdown previews live (before Apply). It must
-        // reflect unsaved draft edits, honour the mode, and the OS-dark arg.
+        // reflect unsaved draft edits, honour the mode, and the OS colour-scheme arg.
         let mut modal = SettingsModal::new(None);
         let cfg = Config::default();
-        modal.open(&cfg, Vec::new(), true);
+        modal.open(&cfg, Vec::new(), ColorScheme::Dark);
 
         // Defaults: dark mode in light/dark resolves to the dark/light name.
         assert_eq!(modal.draft.theme.mode, ThemeMode::Dark);
-        assert_eq!(modal.draft_active_theme_slug(true), "catppuccin-mocha");
+        assert_eq!(
+            modal.draft_active_theme_slug(ColorScheme::Dark),
+            "catppuccin-mocha"
+        );
 
         // Editing the draft dark theme is reflected immediately.
         modal.draft.theme.dark_name = "dracula".to_string();
-        assert_eq!(modal.draft_active_theme_slug(true), "dracula");
+        assert_eq!(modal.draft_active_theme_slug(ColorScheme::Dark), "dracula");
 
-        // In Light mode the light name wins regardless of the OS-dark arg.
+        // In Light mode the light name wins regardless of the OS colour-scheme arg.
         modal.draft.theme.mode = ThemeMode::Light;
         modal.draft.theme.light_name = "catppuccin-latte".to_string();
-        assert_eq!(modal.draft_active_theme_slug(true), "catppuccin-latte");
-        assert_eq!(modal.draft_active_theme_slug(false), "catppuccin-latte");
+        assert_eq!(
+            modal.draft_active_theme_slug(ColorScheme::Dark),
+            "catppuccin-latte"
+        );
+        assert_eq!(
+            modal.draft_active_theme_slug(ColorScheme::Light),
+            "catppuccin-latte"
+        );
 
-        // In Auto mode the OS-dark arg selects the dark vs light name.
+        // In Auto mode the OS colour-scheme arg selects the dark vs light name.
         modal.draft.theme.mode = ThemeMode::Auto;
-        assert_eq!(modal.draft_active_theme_slug(true), "dracula");
-        assert_eq!(modal.draft_active_theme_slug(false), "catppuccin-latte");
+        assert_eq!(modal.draft_active_theme_slug(ColorScheme::Dark), "dracula");
+        assert_eq!(
+            modal.draft_active_theme_slug(ColorScheme::Light),
+            "catppuccin-latte"
+        );
     }
 
     #[test]
@@ -4379,7 +4646,7 @@ mod tests {
             managed_by: Some("home-manager".to_string()),
             ..Config::default()
         };
-        modal.open(&live, Vec::new(), false);
+        modal.open(&live, Vec::new(), ColorScheme::Light);
 
         assert!(modal.is_open);
         assert!(modal.read_only_reason.is_some());
@@ -4400,7 +4667,7 @@ mod tests {
 
         let mut modal = SettingsModal::new(Some(path));
         let live = Config::default();
-        modal.open(&live, Vec::new(), false);
+        modal.open(&live, Vec::new(), ColorScheme::Light);
 
         assert!(modal.is_open);
         assert!(
@@ -4421,7 +4688,7 @@ mod tests {
 
         let mut modal = SettingsModal::new(Some(path));
         let live = Config::default();
-        modal.open(&live, Vec::new(), false);
+        modal.open(&live, Vec::new(), ColorScheme::Light);
 
         assert!(modal.is_open);
         assert!(
@@ -4444,7 +4711,7 @@ mod tests {
             "Fira Code".to_string(),
             "JetBrains Mono".to_string(),
         ];
-        modal.open(&live, families.clone(), false);
+        modal.open(&live, families.clone(), ColorScheme::Light);
 
         assert_eq!(modal.monospace_families, families);
     }
@@ -4452,10 +4719,10 @@ mod tests {
     #[test]
     fn sync_from_config_updates_draft_and_committed_preview() {
         let mut modal = SettingsModal::new(None);
-        // Seed the modal with an initial config via open() so os_dark_mode
+        // Seed the modal with an initial config via open() so os_color_scheme
         // and committed_preview are initialised.
         let initial = Config::default();
-        modal.open(&initial, Vec::new(), false);
+        modal.open(&initial, Vec::new(), ColorScheme::Light);
         let initial_opacity = modal.committed_preview.background_opacity;
 
         // Build a mutated config and sync.  Use a distinguishable opacity
@@ -4470,7 +4737,7 @@ mod tests {
         );
         assert_eq!(
             modal.committed_preview,
-            VisualPreview::from_config(&reloaded, modal.os_dark_mode)
+            VisualPreview::from_config(&reloaded, modal.os_color_scheme)
         );
     }
 
@@ -4478,7 +4745,7 @@ mod tests {
     fn is_dirty_false_after_open_and_true_after_edit() {
         let mut modal = SettingsModal::new(None);
         let live = Config::default();
-        modal.open(&live, Vec::new(), false);
+        modal.open(&live, Vec::new(), ColorScheme::Light);
 
         assert!(
             !modal.is_dirty(),
@@ -4499,7 +4766,7 @@ mod tests {
         let dir = freminal_common::test_temp::tempdir().expect("tempdir");
         let path = dir.path().join("config.toml");
         let mut modal = SettingsModal::new(Some(path));
-        modal.open(&Config::default(), Vec::new(), false);
+        modal.open(&Config::default(), Vec::new(), ColorScheme::Light);
         modal.read_only_reason = None;
         (modal, dir)
     }
@@ -4553,9 +4820,160 @@ mod tests {
         );
         assert_eq!(
             modal.committed_preview,
-            VisualPreview::from_config(&modal.draft, modal.os_dark_mode),
+            VisualPreview::from_config(&modal.draft, modal.os_color_scheme),
             "the applied state is the new revert target"
         );
+    }
+
+    /// The transparent colour list is part of the previewed state: an edit
+    /// makes the draft dirty, differs from what the open session would revert
+    /// to, and becomes the new revert target once applied.
+    #[test]
+    fn transparent_background_colors_are_dirty_previewed_and_rebaselined_on_apply() {
+        let (mut modal, _dir) = modal_with_temp_config();
+        assert_eq!(
+            modal.committed_preview.transparent_background_colors,
+            Vec::<String>::new()
+        );
+
+        modal.draft.ui.transparent_background_colors = vec!["red@0.5".to_owned()];
+        assert!(modal.is_dirty());
+        let previewed = VisualPreview::from_config(&modal.draft, modal.os_color_scheme);
+        assert_eq!(
+            previewed
+                .diff_from(&modal.committed_preview)
+                .transparent_background_colors,
+            Some(vec!["red@0.5".to_owned()]),
+            "the edit is previewed against the committed state"
+        );
+
+        assert_eq!(modal.apply_without_dismissing(), SettingsAction::Applied);
+        assert_eq!(
+            modal.committed_preview.transparent_background_colors,
+            vec!["red@0.5".to_owned()],
+            "the applied list is the new revert target"
+        );
+    }
+
+    /// The text box is re-derived from the draft list, and the entries that
+    /// are not used are listed for the user.
+    #[test]
+    fn transparent_colors_issues_name_the_ignored_entries() {
+        let mut modal = SettingsModal::new(None);
+        modal.draft.ui.transparent_background_colors =
+            vec!["red@0.5".to_owned(), "notacolour".to_owned()];
+
+        modal.refresh_transparent_colors_issues();
+
+        assert_eq!(modal.transparent_colors_issues.len(), 1);
+        assert!(
+            modal.transparent_colors_issues[0].contains("notacolour"),
+            "{:?}",
+            modal.transparent_colors_issues
+        );
+    }
+
+    /// A list from the config file that the text form cannot hold (a blank
+    /// entry, one with a newline) is shown with a warning and is not rewritten
+    /// by showing it, however many frames draw it. Entries with spaces are
+    /// fine: the form is one entry per line.
+    #[test]
+    fn transparent_colors_the_form_cannot_hold_are_kept_and_warned_about_until_edited() {
+        let mut modal = SettingsModal::new(None);
+        let list = vec![
+            "dark slate gray@0.5".to_owned(),
+            String::new(),
+            "   ".to_owned(),
+            "red\n@0.5".to_owned(),
+            "blue".to_owned(),
+        ];
+        modal.draft.ui.transparent_background_colors = list.clone();
+
+        for _ in 0..3 {
+            modal.sync_transparent_colors_text();
+            assert_eq!(modal.draft.ui.transparent_background_colors, list);
+        }
+        for entry in ["\"\"", "\"   \"", "red\\n@0.5"] {
+            assert!(
+                modal
+                    .transparent_colors_issues
+                    .iter()
+                    .any(|issue| issue.contains(entry) && issue.contains("one entry per line")),
+                "{entry}: {:?}",
+                modal.transparent_colors_issues
+            );
+        }
+        assert!(
+            !modal
+                .transparent_colors_issues
+                .iter()
+                .any(|issue| issue.contains("one entry per line") && issue.contains("dark slate")),
+            "{:?}",
+            modal.transparent_colors_issues
+        );
+
+        // An edit is what turns the box back into the draft.
+        modal.transparent_colors_text = "dark slate gray@0.5\nblue".to_owned();
+        modal.apply_transparent_colors_text();
+        assert_eq!(
+            modal.draft.ui.transparent_background_colors,
+            vec!["dark slate gray@0.5".to_owned(), "blue".to_owned()]
+        );
+        assert_eq!(modal.transparent_colors_issues, Vec::<String>::new());
+        modal.sync_transparent_colors_text();
+        assert_eq!(modal.transparent_colors_text, "dark slate gray@0.5\nblue");
+    }
+
+    /// Editing one line must not split a multi-word entry on another line.
+    #[test]
+    fn editing_one_transparent_colour_line_keeps_a_multi_word_entry_intact() {
+        let mut modal = SettingsModal::new(None);
+        modal.draft.ui.transparent_background_colors = vec![
+            "dark slate gray@0.5".to_owned(),
+            "blue@0.3".to_owned(),
+            "oklch(0.7 0.1 200)@0.4".to_owned(),
+        ];
+        modal.sync_transparent_colors_text();
+        assert_eq!(
+            modal.transparent_colors_text,
+            "dark slate gray@0.5\nblue@0.3\noklch(0.7 0.1 200)@0.4"
+        );
+
+        modal.transparent_colors_text =
+            modal.transparent_colors_text.replace("blue@0.3", "red@0.9");
+        modal.apply_transparent_colors_text();
+        assert_eq!(
+            modal.draft.ui.transparent_background_colors,
+            vec![
+                "dark slate gray@0.5".to_owned(),
+                "red@0.9".to_owned(),
+                "oklch(0.7 0.1 200)@0.4".to_owned(),
+            ]
+        );
+        assert_eq!(modal.transparent_colors_issues, Vec::<String>::new());
+    }
+
+    /// A draft changed from outside (reload, defaults) replaces the text; the
+    /// user's own typing, blank lines included, does not.
+    #[test]
+    fn transparent_colors_text_follows_an_outside_change_but_not_its_own_edits() {
+        let mut modal = SettingsModal::new(None);
+        modal.draft.ui.transparent_background_colors = vec!["red@0.5".to_owned()];
+        modal.sync_transparent_colors_text();
+        assert_eq!(modal.transparent_colors_text, "red@0.5");
+
+        modal.transparent_colors_text = "red@0.5\n\n  blue \n".to_owned();
+        modal.apply_transparent_colors_text();
+        modal.sync_transparent_colors_text();
+        assert_eq!(modal.transparent_colors_text, "red@0.5\n\n  blue \n");
+
+        modal.draft.ui.transparent_background_colors = vec!["green".to_owned()];
+        modal.sync_transparent_colors_text();
+        assert_eq!(modal.transparent_colors_text, "green");
+
+        modal.draft.ui.transparent_background_colors = Vec::new();
+        modal.sync_transparent_colors_text();
+        assert_eq!(modal.transparent_colors_text, "");
     }
 
     /// Applying repeatedly is the expected workflow, and each commit
@@ -4582,7 +5000,7 @@ mod tests {
         let path = dir.path().join("unwritable");
         std::fs::create_dir(&path).expect("create blocking dir");
         let mut modal = SettingsModal::new(Some(path));
-        modal.open(&Config::default(), Vec::new(), false);
+        modal.open(&Config::default(), Vec::new(), ColorScheme::Light);
         modal.read_only_reason = None;
 
         modal.draft.ui.background_opacity = 0.5;
@@ -4605,7 +5023,7 @@ mod tests {
     fn request_close_closes_when_clean_and_defers_when_dirty() {
         let mut modal = SettingsModal::new(None);
         let live = Config::default();
-        modal.open(&live, Vec::new(), false);
+        modal.open(&live, Vec::new(), ColorScheme::Light);
         // Force writable state: on some CI environments the default config
         // path is not writable, which would otherwise short-circuit the
         // guard into read-only mode.
@@ -4616,7 +5034,7 @@ mod tests {
         assert!(!modal.is_open);
 
         // Dirty modal defers and sets the Asking state.
-        modal.open(&live, Vec::new(), false);
+        modal.open(&live, Vec::new(), ColorScheme::Light);
         modal.read_only_reason = None;
         modal.draft.ui.background_opacity =
             (modal.draft.ui.background_opacity - 0.25).clamp(0.0, 1.0);
@@ -4629,7 +5047,7 @@ mod tests {
     fn request_close_bypasses_guard_in_read_only_mode() {
         let mut modal = SettingsModal::new(None);
         let live = Config::default();
-        modal.open(&live, Vec::new(), false);
+        modal.open(&live, Vec::new(), ColorScheme::Light);
         // Force read-only and dirty.  Even when the draft differs, read-only
         // mode cannot apply anyway, so closing without a prompt is correct.
         modal.read_only_reason = Some("test: read-only".to_string());
@@ -4647,7 +5065,7 @@ mod tests {
         // Never opened.
         assert!(!modal.has_unsaved_changes());
 
-        modal.open(&live, Vec::new(), false);
+        modal.open(&live, Vec::new(), ColorScheme::Light);
         modal.read_only_reason = None;
 
         // Open but clean.
@@ -4669,7 +5087,7 @@ mod tests {
     fn has_unsaved_changes_false_after_close() {
         let mut modal = SettingsModal::new(None);
         let live = Config::default();
-        modal.open(&live, Vec::new(), false);
+        modal.open(&live, Vec::new(), ColorScheme::Light);
         modal.read_only_reason = None;
         modal.draft.ui.background_opacity =
             (modal.draft.ui.background_opacity - 0.25).clamp(0.0, 1.0);

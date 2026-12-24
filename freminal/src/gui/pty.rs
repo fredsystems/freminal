@@ -29,7 +29,7 @@ use freminal_common::config::ShellIntegrationConfig;
 use freminal_common::pty_write::FreminalTerminalSize;
 use freminal_common::send_or_log;
 use freminal_common::term_name::TermName;
-use freminal_terminal_emulator::interface::TerminalEmulator;
+use freminal_terminal_emulator::interface::{TerminalEmulator, ViewMove};
 use freminal_terminal_emulator::io::{
     ChildExitStatus, GuiReply, InputEvent, KittyClipboardReadOutcome, KittyClipboardStatus,
     PaneProgram, PaneSpawnEnv, PtyRead, SearchCorpus, SudoTerminfo, TermProgramEnv, WindowCommand,
@@ -135,6 +135,10 @@ pub(crate) fn forward_command_events(
 /// At the reader thread's 4096-byte read buffer, 64 chunks is ~256 KiB of
 /// output per batch — comfortably more than any single interactive redraw,
 /// while bounding worst-case input-handling latency to one batch of parses.
+///
+/// The channel the batch is drained from holds `PTY_READ_QUEUE_CAPACITY` (256)
+/// reads, just under four batches of 65 (the read waited for plus these 64),
+/// so a full batch is always available without waiting for the reader.
 const MAX_PTY_READ_BATCH: usize = 64;
 
 /// The channel carrying `ExtractSelection` replies to the GUI.
@@ -171,18 +175,21 @@ fn send_clipboard_reply(clipboard_tx: &crossbeam_channel::Sender<String>, text: 
 ///
 /// Classification (verified by review):
 ///
-/// - `NoRepaint`: `Key`, `FocusChange` (child-fd writes only, no emulator state
-///   change — the echo arrives later via `pty_read_rx`, which requests its own
-///   repaint); `HostCapabilitiesChange` (updates a handler field no snapshot
-///   carries); `FileTransferBypassChange` (likewise a handler field no
-///   snapshot carries); `Reply` (a GUI-originated reply serialised to the child fd; no
+/// - `NoRepaint`: `Key`, `PointerInput`, `FocusChange` (child-fd writes only, no
+///   emulator state change — the echo arrives later via `pty_read_rx`, which
+///   requests its own repaint; a `Key` that returns a scrolled-back view to the
+///   live bottom is promoted to `Repaint` by the handler);
+///   `HostCapabilitiesChange` (updates a handler field no snapshot carries);
+///   `FileTransferBypassChange` (likewise a handler field no snapshot
+///   carries); `Reply` (a GUI-originated reply serialised to the child fd; no
 ///   emulator state change); `ColorSchemeUpdate` (updates a mode field no
 ///   snapshot carries, and may write a report to the child fd);
 ///   `ReflowApplied` (prunes the reflow log, which nothing on screen depends
 ///   on).
-/// - `Repaint`: `Resize`, `ScrollOffset`, `ThemeChange`, `CursorConfigChange`,
+/// - `Repaint`: `Resize`, `ScrollView`, `ThemeChange`, `CursorConfigChange`,
 ///   `AutoDetectUrls`, `ClearScrollback` (all mutate
-///   snapshot-visible state), and `RequestSearchBuffer` / `ExtractSelection`
+///   snapshot-visible state), `ResolveSelectionUnit` (it stores the answer the
+///   next snapshot publishes), and `RequestSearchBuffer` / `ExtractSelection`
 ///   (read-only, but the GUI POLLS `search_buffer_rx` / `clipboard_rx` on a
 ///   LATER frame, so each needs a guaranteed wake or the result can stall while
 ///   the terminal is idle and the cursor-blink wake is suppressed).
@@ -204,9 +211,11 @@ enum InputOutcome {
 /// this predicate.
 ///
 /// `false` (no repaint needed):
-/// - `Key` / `FocusChange`: pure child-fd writes; they mutate no emulator
-///   state. The visible change (the echo) arrives later via `pty_read_rx`,
-///   which requests its own repaint.
+/// - `Key` / `PointerInput` / `FocusChange`: pure child-fd writes; they mutate
+///   no emulator state. The visible change (the echo) arrives later via
+///   `pty_read_rx`, which requests its own repaint. The one exception, a `Key`
+///   that returns a scrolled-back view to the live bottom, is decided by the
+///   handler from the view move, which this pure predicate cannot see.
 /// - `HostCapabilitiesChange`: updates a handler field that no snapshot
 ///   carries; it only changes how later protocol queries are answered.
 /// - `FileTransferBypassChange`: stores the file-transfer bypass password in a
@@ -221,9 +230,12 @@ enum InputOutcome {
 ///   GUI has already applied what it acknowledges.
 ///
 /// `true` (repaint needed):
-/// - `Resize`, `ScrollOffset`, `ThemeChange`, `CursorConfigChange`,
+/// - `Resize`, `ScrollView`, `ThemeChange`, `CursorConfigChange`,
 ///   `AutoDetectUrls`, `ClearScrollback`, `ResetTerminal`:
 ///   all mutate snapshot-visible state.
+/// - `BackgroundTransparencyChange`: the configured transparent colours feed
+///   the resolved list the snapshot carries, so the pane must be woken to draw
+///   the new list.
 /// - `RequestSearchBuffer` / `ExtractSelection`: read-only, BUT the GUI POLLS
 ///   `search_buffer_rx` / `clipboard_rx` on a LATER frame (never a blocking
 ///   recv), so each needs a guaranteed wake or the result can stall while the
@@ -233,6 +245,8 @@ enum InputOutcome {
 const fn input_event_needs_repaint(event: &InputEvent) -> bool {
     match event {
         InputEvent::Key(_)
+        | InputEvent::KeyReport(_)
+        | InputEvent::PointerInput(_)
         | InputEvent::FocusChange(_)
         | InputEvent::HostCapabilitiesChange(_)
         | InputEvent::FileTransferBypassChange(_)
@@ -240,11 +254,13 @@ const fn input_event_needs_repaint(event: &InputEvent) -> bool {
         | InputEvent::ColorSchemeUpdate(_)
         | InputEvent::Consent { .. }
         | InputEvent::ReflowApplied(_) => false,
-        InputEvent::Resize(..)
-        | InputEvent::ScrollOffset { .. }
+        InputEvent::BackgroundTransparencyChange(_)
+        | InputEvent::Resize(..)
+        | InputEvent::ScrollView { .. }
         | InputEvent::ThemeChange(_)
         | InputEvent::RequestSearchBuffer
         | InputEvent::ExtractSelection { .. }
+        | InputEvent::ResolveSelectionUnit { .. }
         | InputEvent::AutoDetectUrls(_)
         | InputEvent::ClearScrollback
         // A held pane ignores the reset (`reset_terminal`), but this
@@ -252,6 +268,112 @@ const fn input_event_needs_repaint(event: &InputEvent) -> bool {
         // extra repaint is harmless.
         | InputEvent::ResetTerminal
         | InputEvent::CursorConfigChange(_) => true,
+    }
+}
+
+/// What an input event does to a scrolled-back view before the thread handles
+/// it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum InputViewEffect {
+    /// The event is typing: the view returns to the live bottom, where the
+    /// cursor is, before the bytes reach the child.
+    ReturnToBottom,
+    /// The event leaves the view where it is.
+    Keep,
+}
+
+/// How an input event treats a scrolled-back view.
+///
+/// Only typed keys and pasted or inserted text ([`InputEvent::Key`]) return the
+/// view to the live bottom, and so does a paste reported to a program as a
+/// paste event (a [`GuiReply::KittyPasteEvent`] reply, which stands in for the
+/// text a plain paste would have sent). Everything else keeps it:
+/// pointer-produced bytes, key releases and modifier keys on their own
+/// ([`InputEvent::KeyReport`]), focus reports and terminal-generated replies
+/// are not typing, and the events that move the view do so by their own effect
+/// (`ClearScrollback` and `ResetTerminal` end at the live bottom already;
+/// `ScrollView` is the view request itself).
+///
+/// A broadcast key is an `InputEvent::Key` on every receiving pane's own
+/// input channel, so each pane's thread applies this to itself.
+///
+/// Total (no wildcard arm over `InputEvent` or `GuiReply`), so a future
+/// variant of either forces an explicit decision here.
+const fn input_event_view_effect(event: &InputEvent) -> InputViewEffect {
+    match event {
+        InputEvent::Key(_) => InputViewEffect::ReturnToBottom,
+        InputEvent::Reply(reply) => gui_reply_view_effect(reply),
+        InputEvent::KeyReport(_)
+        | InputEvent::PointerInput(_)
+        | InputEvent::Resize(..)
+        | InputEvent::FocusChange(_)
+        | InputEvent::ScrollView { .. }
+        | InputEvent::ThemeChange(_)
+        | InputEvent::CursorConfigChange(_)
+        | InputEvent::HostCapabilitiesChange(_)
+        | InputEvent::FileTransferBypassChange(_)
+        | InputEvent::AutoDetectUrls(_)
+        | InputEvent::ColorSchemeUpdate(_)
+        | InputEvent::BackgroundTransparencyChange(_)
+        | InputEvent::ExtractSelection { .. }
+        | InputEvent::ResolveSelectionUnit { .. }
+        | InputEvent::Consent { .. }
+        | InputEvent::ReflowApplied(_)
+        | InputEvent::RequestSearchBuffer
+        | InputEvent::ClearScrollback
+        | InputEvent::ResetTerminal => InputViewEffect::Keep,
+    }
+}
+
+/// How a GUI reply treats a scrolled-back view.
+///
+/// A paste reported as a paste event is the user's paste, so it returns the
+/// view like the text it replaces. Every other reply answers a query or reports
+/// a GUI state change: the user did not type it.
+///
+/// Total (no wildcard arm), so a new reply kind must be classified here.
+const fn gui_reply_view_effect(reply: &GuiReply) -> InputViewEffect {
+    match reply {
+        GuiReply::KittyPasteEvent { .. } => InputViewEffect::ReturnToBottom,
+        GuiReply::WindowState(_)
+        | GuiReply::WindowPosition { .. }
+        | GuiReply::WindowSizePixels { .. }
+        | GuiReply::ScreenSizePixels { .. }
+        | GuiReply::IconLabel(_)
+        | GuiReply::WindowTitle(_)
+        | GuiReply::Clipboard { .. }
+        | GuiReply::Osc99Activation { .. }
+        | GuiReply::Osc99Closed { .. }
+        | GuiReply::Osc99Alive { .. }
+        | GuiReply::KittyClipboardWrite { .. }
+        | GuiReply::KittyClipboardData { .. } => InputViewEffect::Keep,
+    }
+}
+
+/// Apply [`input_event_view_effect`] to the emulator's view, and decide
+/// whether the event needs a repaint.
+///
+/// A key the ended child will never read is dropped by the handler, so it
+/// leaves the view alone. A view move leaves the published snapshot out of
+/// date, and [`input_event_needs_repaint`] cannot see it (it is pure over the
+/// event), so a move requests the repaint here: with the echo off, or no echo
+/// at all, nothing else would publish the new view. Typing at the live bottom
+/// (the common case) moves nothing and keeps the classifier's answer.
+fn input_outcome(
+    emulator: &mut TerminalEmulator,
+    event: &InputEvent,
+    child_life: ChildLife,
+) -> InputOutcome {
+    let moved = match (child_life, input_event_view_effect(event)) {
+        (ChildLife::Running, InputViewEffect::ReturnToBottom) => emulator.return_to_live_bottom(),
+        (ChildLife::Ended, InputViewEffect::ReturnToBottom) | (_, InputViewEffect::Keep) => {
+            ViewMove::Unchanged
+        }
+    };
+    if moved == ViewMove::Moved || input_event_needs_repaint(event) {
+        InputOutcome::Repaint
+    } else {
+        InputOutcome::NoRepaint
     }
 }
 
@@ -609,8 +731,9 @@ enum CompactionBacklog {
 ///
 /// The wake is the earliest of the compaction cadence (only while a backlog
 /// remains) and the exact remaining time of each pending time-driven deadline:
-/// OSC 9;4 progress staleness, the `?2026` synchronized-update timeout and the
-/// chunked graphics transfer hold's limit. `None` for a deadline means "nothing
+/// OSC 9;4 progress staleness, the `?2026` synchronized-update timeout, the
+/// chunked graphics transfer hold's limit and the time a waiting image-file
+/// request has left to be answered. `None` for a deadline means "nothing
 /// pending", never "fire now".
 fn idle_wake_delay(
     backlog: CompactionBacklog,
@@ -618,11 +741,17 @@ fn idle_wake_delay(
     progress_deadline: Option<std::time::Duration>,
     sync_deadline: Option<std::time::Duration>,
     graphics_deadline: Option<std::time::Duration>,
+    image_consent_deadline: Option<std::time::Duration>,
 ) -> Option<std::time::Duration> {
-    let time_driven = [progress_deadline, sync_deadline, graphics_deadline]
-        .into_iter()
-        .flatten()
-        .min();
+    let time_driven = [
+        progress_deadline,
+        sync_deadline,
+        graphics_deadline,
+        image_consent_deadline,
+    ]
+    .into_iter()
+    .flatten()
+    .min();
     match backlog {
         CompactionBacklog::Pending => Some(time_driven.map_or(compaction_interval, |deadline| {
             deadline.min(compaction_interval)
@@ -650,8 +779,8 @@ const fn backlog_with_cluster_sweep(
 }
 
 /// The idle-arm timer for the emulator's current state: [`idle_wake_delay`]
-/// applied to the live progress, synchronized-update and graphics-hold
-/// deadlines, with the backlog raised by [`backlog_with_cluster_sweep`].
+/// applied to the live progress, synchronized-update, graphics-hold and
+/// image-consent deadlines, with the backlog raised by [`backlog_with_cluster_sweep`].
 fn idle_deadline_for(
     emulator: &TerminalEmulator,
     backlog: CompactionBacklog,
@@ -663,6 +792,7 @@ fn idle_deadline_for(
         emulator.internal.handler.time_until_progress_stale(),
         emulator.time_until_sync_updates_timeout(),
         emulator.time_until_graphics_hold_expires(),
+        emulator.time_until_image_consent_expires(),
     )
     .map_or_else(crossbeam_channel::never, crossbeam_channel::after)
 }
@@ -719,15 +849,20 @@ fn run_paced_retry(
 
 /// The receiver the PTY-read arm of the consumer loop waits on.
 ///
-/// While a file-transfer packet is partly applied the loop does not read the
-/// program's output (it would only be kept back), so the pump's next step and
-/// the GUI's input are served first; `idle` is a receiver that never yields.
+/// While a file-transfer packet is partly applied, or an image-file request
+/// waits for the user, the loop does not read the program's output (it would
+/// only be kept back), so the pump's next step and the GUI's input are served
+/// first; `idle` is a receiver that never yields. Not receiving is what
+/// stalls the program: the reader thread's channel is bounded, so it fills, the
+/// reader blocks in `send`, the kernel's buffer fills and the program blocks in
+/// `write`. The pane's close must therefore drop `reads` (it is dropped when
+/// the consumer thread ends), which is what ends a reader blocked that way.
 fn read_arm_for<'a>(
     emulator: &TerminalEmulator,
     reads: &'a Receiver<PtyRead>,
     idle: &'a Receiver<PtyRead>,
 ) -> &'a Receiver<PtyRead> {
-    match emulator.internal.handler.file_transfer_hold() {
+    match emulator.internal.handler.input_hold() {
         InputHold::Held => idle,
         InputHold::Flowing => reads,
     }
@@ -1037,8 +1172,11 @@ enum ScrollbackTouch {
 const fn input_event_scrollback_touch(event: &InputEvent) -> ScrollbackTouch {
     match event {
         InputEvent::Key(_)
+        | InputEvent::KeyReport(_)
+        | InputEvent::PointerInput(_)
         | InputEvent::FocusChange(_)
         | InputEvent::HostCapabilitiesChange(_)
+        | InputEvent::BackgroundTransparencyChange(_)
         | InputEvent::FileTransferBypassChange(_)
         | InputEvent::Reply(_)
         | InputEvent::ReflowApplied(_)
@@ -1052,9 +1190,10 @@ const fn input_event_scrollback_touch(event: &InputEvent) -> ScrollbackTouch {
         InputEvent::Resize(..) | InputEvent::ClearScrollback | InputEvent::ResetTerminal => {
             ScrollbackTouch::Reshaped
         }
-        InputEvent::ScrollOffset { .. }
+        InputEvent::ScrollView { .. }
         | InputEvent::RequestSearchBuffer
-        | InputEvent::ExtractSelection { .. } => ScrollbackTouch::Read,
+        | InputEvent::ExtractSelection { .. }
+        | InputEvent::ResolveSelectionUnit { .. } => ScrollbackTouch::Read,
     }
 }
 
@@ -1514,6 +1653,9 @@ const fn classify_window_command(cmd: WindowManipulation) -> WindowCommand {
         // handler answers a second `EBUSY`), so it needs no class of its own.
         | WindowManipulation::ReadClipboardContent { .. }
         | WindowManipulation::RequestConsent { .. }
+        // The notice that image files were refused is a Report too: it
+        // travels in order with the consent requests it follows.
+        | WindowManipulation::KittyFileImagesRefused(_)
         | WindowManipulation::WithdrawConsent(_) => {
             WindowCommand::Report(cmd)
         }
@@ -1654,6 +1796,22 @@ impl WindowCommandBudget {
         CommandAdmission::Admitted
     }
 
+    /// Count the notice that image files were refused, without the cap check.
+    ///
+    /// The emulator raises it once for the pane's whole lifetime and will not
+    /// raise it again, so dropping it at the cap would silence it for good: a
+    /// program that fills the Report budget first could keep the user from
+    /// ever being told. Letting it through is bounded because the Report
+    /// counter can stand above `MAX_OUTSTANDING_REPORTS` by at most one per
+    /// pane for this. The counter is still incremented, so the GUI's
+    /// unconditional [`release`](Self::release) of the drained command stays
+    /// symmetric. The notice carries no payload bytes.
+    fn admit_latched_notice(&self) -> CommandAdmission {
+        // Counted before the send, so the GUI cannot release it before it is added.
+        self.reports.fetch_add(1, Ordering::Relaxed);
+        CommandAdmission::Admitted
+    }
+
     /// Release one outstanding command of `command`'s class and its payload
     /// bytes; the GUI calls this once per command it drains.  Saturates at zero
     /// so a mismatch can never wrap a counter.
@@ -1758,6 +1916,9 @@ enum ConsentHeld {
 /// [`WindowCommandBudget::admit_matched_withdrawal`]). Each admitted request
 /// earns one such withdrawal, so withdrawals cannot flood; any other
 /// withdrawal takes the capped path like every other command.
+///
+/// The once-per-pane refusal notice is let through the same way (see
+/// [`WindowCommandBudget::admit_latched_notice`]).
 fn admit_window_command(
     budget: &WindowCommandBudget,
     admitted: &mut AdmittedConsents,
@@ -1767,6 +1928,12 @@ fn admit_window_command(
         && admitted.take(*id) == ConsentHeld::Held
     {
         return budget.admit_matched_withdrawal();
+    }
+    if matches!(
+        wc,
+        WindowCommand::Report(WindowManipulation::KittyFileImagesRefused(_))
+    ) {
+        return budget.admit_latched_notice();
     }
     let admission = budget.admit(wc);
     if admission == CommandAdmission::Admitted
@@ -1902,6 +2069,11 @@ pub struct PtyTabInitialState {
     /// (`InputEvent::FileTransferBypassChange` is the live-apply equivalent).
     /// Kept apart from [`Self::host_capabilities`], which is `Copy` and logged.
     pub file_transfer_password: Option<freminal_common::config::FileTransferPassword>,
+    /// The background transparency settings: the window opacity from
+    /// `[ui] background_opacity` and the configured transparent colours
+    /// (`InputEvent::BackgroundTransparencyChange` is the live-apply
+    /// equivalent).
+    pub background_transparency: freminal_common::colors::BackgroundTransparency,
     /// The effective colour scheme (`InputEvent::ColorSchemeUpdate` is the
     /// live-apply equivalent).
     pub color_scheme: ColorScheme,
@@ -1933,6 +2105,11 @@ fn apply_initial_state(handler: &mut TerminalHandler, initial_state: PtyTabIniti
     handler.set_host_capabilities(initial_state.host_capabilities);
 
     handler.set_file_transfer_password(initial_state.file_transfer_password);
+
+    // Seed the background transparency so a transparent background colour
+    // that follows the window reports its opacity, and a reset slot its
+    // configured colour, from the first query.
+    handler.set_background_transparency(initial_state.background_transparency);
 }
 
 /// Per-pane configuration forwarded to the PTY child process.
@@ -2475,21 +2652,24 @@ fn spawn_pty_consumer_thread(
                         return InputOutcome::Closed;
                     };
 
-                    // Single source of truth for the repaint decision: the pure,
-                    // unit-tested classifier. The side-effecting arms below never
-                    // re-decide it, so they cannot drift from the tested spec.
-                    let outcome = if input_event_needs_repaint(&event) {
-                        InputOutcome::Repaint
-                    } else {
-                        InputOutcome::NoRepaint
-                    };
+                    // Single source of truth for the repaint decision: the
+                    // unit-tested `input_outcome`. The side-effecting arms below
+                    // never re-decide it, so they cannot drift from the tested
+                    // spec. It also returns a scrolled-back view to the live
+                    // bottom for typing, before the bytes below are written, so
+                    // the echo lands there.
+                    let outcome = input_outcome(emulator, &event, child_life);
 
                     match event {
                         // The child has ended: nothing reads these, and the
                         // GUI already closes the pane on input meant for it,
                         // so one that still arrives is dropped without a PTY
                         // write or an error.
-                        InputEvent::Key(_) | InputEvent::Reply(_) | InputEvent::FocusChange(_)
+                        InputEvent::Key(_)
+                        | InputEvent::KeyReport(_)
+                        | InputEvent::PointerInput(_)
+                        | InputEvent::Reply(_)
+                        | InputEvent::FocusChange(_)
                             if child_life == ChildLife::Ended => {}
                         InputEvent::Resize(w, h, pw, ph) => {
                             // Only ever the last of a run of queued resizes
@@ -2504,7 +2684,9 @@ fn spawn_pty_consumer_thread(
                             }
                             emulator.handle_resize_event(w, h, pw, ph);
                         }
-                        InputEvent::Key(bytes) => {
+                        InputEvent::Key(bytes)
+                        | InputEvent::KeyReport(bytes)
+                        | InputEvent::PointerInput(bytes) => {
                             // Pure child-fd write: `write_raw_bytes` only enqueues
                             // a `PtyWrite::Write` to the writer thread and mutates
                             // no emulator state. The visible change (the echo)
@@ -2531,8 +2713,8 @@ fn spawn_pty_consumer_thread(
                             // change, nothing for the GUI to render (NoRepaint).
                             emulator.internal.send_focus_event(focused);
                         }
-                        InputEvent::ScrollOffset { offset, extra_rows } => {
-                            emulator.set_requested_scroll_window(offset, extra_rows);
+                        InputEvent::ScrollView { target, extra_rows } => {
+                            emulator.set_requested_scroll_target(target, extra_rows);
                         }
                         InputEvent::ThemeChange(theme) => {
                             emulator.internal.handler.set_theme(theme);
@@ -2545,6 +2727,12 @@ fn spawn_pty_consumer_thread(
                         }
                         InputEvent::HostCapabilitiesChange(caps) => {
                             emulator.internal.handler.set_host_capabilities(caps);
+                        }
+                        InputEvent::BackgroundTransparencyChange(transparency) => {
+                            emulator
+                                .internal
+                                .handler
+                                .set_background_transparency(*transparency);
                         }
                         InputEvent::FileTransferBypassChange(password) => {
                             emulator
@@ -2587,6 +2775,21 @@ fn spawn_pty_consumer_thread(
                                 reflow, start_row, start_col, end_row, end_col, shape,
                             );
                             send_clipboard_reply(clipboard_tx, text);
+                        }
+                        InputEvent::ResolveSelectionUnit {
+                            request,
+                            slot,
+                            kind,
+                            row,
+                            col,
+                            reflow,
+                        } => {
+                            // Read-only. The answer rides the next snapshot
+                            // (published by the trailing `post_event`, which
+                            // this event's Repaint classification wakes the
+                            // GUI for); the cell is carried through any
+                            // reflow that landed after the GUI numbered it.
+                            emulator.resolve_selection_unit(request, slot, kind, row, col, reflow);
                         }
                         InputEvent::Consent { id, answer } => {
                             // The answer to a consent request. The handler has
@@ -2851,10 +3054,11 @@ fn spawn_pty_consumer_thread(
                             // idle/battery goal. `continue` at the bottom still
                             // skips the trailing unconditional `post_event` call.
                             //
-                            // Three further, independent reasons for this arm to
+                            // Four further, independent reasons for this arm to
                             // fire: OSC 9;4 progress staleness expiry, the
-                            // `?2026` synchronized-update timeout and the
-                            // chunked graphics transfer hold's limit (all
+                            // `?2026` synchronized-update timeout, the
+                            // chunked graphics transfer hold's limit and an
+                            // unanswered image-file request (all
                             // below), which — unlike compaction/compression —
                             // CAN change what the GUI renders (the progress bar
                             // disappearing, drawing resuming), so they are
@@ -2925,7 +3129,22 @@ fn spawn_pty_consumer_thread(
                             let graphics_hold_due = emulator.time_until_graphics_hold_expires()
                                 == Some(std::time::Duration::ZERO);
 
-                            if progress_became_inactive || sync_timeout_due || graphics_hold_due {
+                            // An image-file request nobody answered in time:
+                            // refused like a denial of that request alone, its
+                            // prompt taken back and the output held behind it
+                            // applied. Both change what the GUI shows, so this
+                            // publishes too.
+                            let image_consent_due = emulator.time_until_image_consent_expires()
+                                == Some(std::time::Duration::ZERO);
+                            if image_consent_due {
+                                emulator.expire_image_consent();
+                            }
+
+                            if progress_became_inactive
+                                || sync_timeout_due
+                                || graphics_hold_due
+                                || image_consent_due
+                            {
                                 // The cases this arm publishes: staleness expiry,
                                 // the synchronized-update timeout or the
                                 // graphics hold's limit actually
@@ -3083,7 +3302,12 @@ mod tests {
     };
     use freminal_common::pty_write::PtyWrite;
     use freminal_terminal_emulator::ReflowGeneration;
-    use freminal_terminal_emulator::io::{SelectionShape, WindowStateReport};
+    use freminal_terminal_emulator::io::{
+        ScrollTarget, SelectionShape, SelectionUnitKind, UnitRequestId, UnitRequestSlot,
+        WindowStateReport,
+    };
+    use freminal_terminal_emulator::snapshot::UnitResolution;
+    use freminal_terminal_emulator::{UnitCell, UnitExtent, UnitText};
 
     /// Helper: build a fresh `CommandBlock` with the given fid.
     fn block_with_fid(fid: &str) -> CommandBlock {
@@ -3303,6 +3527,18 @@ mod tests {
             ..HostCapabilities::default()
         };
 
+        let seeded_slot =
+            freminal_common::colors::TransparentColorIndex::new(4).expect("slot 4 exists");
+        let seeded_color = freminal_common::colors::TransparentBackgroundColor {
+            rgb: (1, 2, 3),
+            opacity: freminal_common::colors::TransparentOpacity::Window,
+        };
+        let seeded_transparency = freminal_common::colors::BackgroundTransparency {
+            window_opacity: 0.8,
+            configured: freminal_common::colors::TransparentBackgroundColors::empty()
+                .with(seeded_slot, Some(seeded_color)),
+        };
+
         apply_initial_state(
             &mut handler,
             PtyTabInitialState {
@@ -3311,8 +3547,19 @@ mod tests {
                 cursor_style: CursorVisualStyle::VerticalLineCursorBlink,
                 host_capabilities: seeded_host_capabilities,
                 file_transfer_password: FileTransferPassword::new("seed-pw".to_owned()),
+                background_transparency: seeded_transparency,
                 color_scheme: ColorScheme::Light,
             },
+        );
+
+        assert!(
+            (handler.window_background_opacity() - 0.8).abs() < f32::EPSILON,
+            "the spawn seed carries the window background opacity"
+        );
+        assert_eq!(
+            handler.transparent_background_colors().get(seeded_slot),
+            Some(seeded_color),
+            "the spawn seed carries the configured transparent colours"
         );
 
         assert_eq!(
@@ -3374,8 +3621,11 @@ mod tests {
         use freminal_common::cursor::CursorVisualStyle;
         use freminal_common::themes::DRACULA;
 
-        // NoRepaint: pure child-fd writes (Key/FocusChange).
+        // NoRepaint: pure child-fd writes (Key/PointerInput/FocusChange).
         assert!(!input_event_needs_repaint(&InputEvent::Key(vec![b'a'])));
+        assert!(!input_event_needs_repaint(&InputEvent::PointerInput(vec![
+            b'a'
+        ])));
         assert!(!input_event_needs_repaint(&InputEvent::FocusChange(true)));
         assert!(!input_event_needs_repaint(&InputEvent::FocusChange(false)));
         // HostCapabilitiesChange only updates a handler field no snapshot
@@ -3402,14 +3652,29 @@ mod tests {
         assert!(input_event_needs_repaint(&InputEvent::Resize(
             80, 24, 8, 16
         )));
-        assert!(input_event_needs_repaint(&InputEvent::ScrollOffset {
-            offset: 5,
+        assert!(input_event_needs_repaint(&InputEvent::ScrollView {
+            target: ScrollTarget::LiveBottom,
             extra_rows: 0,
         }));
         assert!(input_event_needs_repaint(&InputEvent::ThemeChange(
             &DRACULA
         )));
+        // The configured transparent colours feed the resolved list the
+        // snapshot carries.
+        assert!(input_event_needs_repaint(
+            &InputEvent::BackgroundTransparencyChange(Box::default())
+        ));
         assert!(input_event_needs_repaint(&InputEvent::RequestSearchBuffer));
+        assert!(input_event_needs_repaint(
+            &InputEvent::ResolveSelectionUnit {
+                request: UnitRequestId::FIRST,
+                slot: UnitRequestSlot::ClickedUnit,
+                kind: SelectionUnitKind::Word,
+                row: RowNumber::ZERO,
+                col: 0,
+                reflow: ReflowGeneration::ZERO,
+            }
+        ));
         assert!(input_event_needs_repaint(&InputEvent::ExtractSelection {
             start_row: RowNumber::ZERO,
             start_col: 0,
@@ -3429,6 +3694,385 @@ mod tests {
         assert!(input_event_needs_repaint(&InputEvent::CursorConfigChange(
             CursorVisualStyle::VerticalLineCursorBlink,
         )));
+    }
+
+    /// Every `InputEvent` variant, one each. The match is exhaustive (no
+    /// wildcard), so adding a variant fails to compile here until it is listed,
+    /// and so is classified by the tests that use this list.
+    fn every_input_event() -> Vec<InputEvent> {
+        use freminal_common::cursor::CursorVisualStyle;
+        use freminal_common::themes::DRACULA;
+
+        let events = vec![
+            InputEvent::Key(b"a".to_vec()),
+            InputEvent::KeyReport(b"\x1b[97;1:3u".to_vec()),
+            InputEvent::PointerInput(b"\x1b[<0;1;1M".to_vec()),
+            InputEvent::Resize(20, 4, 8, 16),
+            InputEvent::FocusChange(true),
+            InputEvent::ScrollView {
+                target: ScrollTarget::LiveBottom,
+                extra_rows: 0,
+            },
+            InputEvent::ThemeChange(&DRACULA),
+            InputEvent::CursorConfigChange(CursorVisualStyle::VerticalLineCursorBlink),
+            InputEvent::HostCapabilitiesChange(HostCapabilities::default()),
+            InputEvent::FileTransferBypassChange(None),
+            InputEvent::Reply(GuiReply::WindowState(WindowStateReport::Normal)),
+            InputEvent::AutoDetectUrls(true),
+            InputEvent::ColorSchemeUpdate(ColorScheme::Light),
+            InputEvent::BackgroundTransparencyChange(Box::default()),
+            InputEvent::ExtractSelection {
+                start_row: RowNumber::ZERO,
+                start_col: 0,
+                end_row: RowNumber::new(1),
+                end_col: 1,
+                reflow: ReflowGeneration::ZERO,
+                shape: SelectionShape::Linear,
+            },
+            InputEvent::ResolveSelectionUnit {
+                request: UnitRequestId::FIRST,
+                slot: UnitRequestSlot::ClickedUnit,
+                kind: SelectionUnitKind::Word,
+                row: RowNumber::ZERO,
+                col: 0,
+                reflow: ReflowGeneration::ZERO,
+            },
+            InputEvent::Consent {
+                id: ConsentId::new(1),
+                answer: ConsentAnswer::NotAsked(ConsentNotAsked::ReportBudgetFull),
+            },
+            InputEvent::ReflowApplied(ReflowGeneration::ZERO.next()),
+            InputEvent::RequestSearchBuffer,
+            InputEvent::ClearScrollback,
+            InputEvent::ResetTerminal,
+        ];
+        for event in &events {
+            match event {
+                InputEvent::Key(_)
+                | InputEvent::KeyReport(_)
+                | InputEvent::PointerInput(_)
+                | InputEvent::Resize(..)
+                | InputEvent::FocusChange(_)
+                | InputEvent::ScrollView { .. }
+                | InputEvent::ThemeChange(_)
+                | InputEvent::CursorConfigChange(_)
+                | InputEvent::HostCapabilitiesChange(_)
+                | InputEvent::FileTransferBypassChange(_)
+                | InputEvent::Reply(_)
+                | InputEvent::AutoDetectUrls(_)
+                | InputEvent::ColorSchemeUpdate(_)
+                | InputEvent::BackgroundTransparencyChange(_)
+                | InputEvent::ExtractSelection { .. }
+                | InputEvent::ResolveSelectionUnit { .. }
+                | InputEvent::Consent { .. }
+                | InputEvent::ReflowApplied(_)
+                | InputEvent::RequestSearchBuffer
+                | InputEvent::ClearScrollback
+                | InputEvent::ResetTerminal => {}
+            }
+        }
+        events
+    }
+
+    /// The reply that reports the user's paste as a paste event.
+    fn paste_event_reply() -> GuiReply {
+        GuiReply::KittyPasteEvent {
+            location: freminal_common::buffer_states::kitty_clipboard::ClipboardLocation::Clipboard,
+            listing: freminal_terminal_emulator::io::KittyMimeListing::new(vec![
+                "text/plain".to_owned(),
+            ]),
+        }
+    }
+
+    /// Every `GuiReply` kind, one each. The match is exhaustive (no wildcard),
+    /// so adding a kind fails to compile here until it is listed.
+    fn every_gui_reply() -> Vec<GuiReply> {
+        use freminal_common::buffer_states::kitty_clipboard::RequestTag;
+        use freminal_terminal_emulator::io::Osc99CloseTracking;
+
+        let replies = vec![
+            GuiReply::WindowState(WindowStateReport::Normal),
+            GuiReply::WindowPosition { x: 1, y: 2 },
+            GuiReply::WindowSizePixels {
+                height: 3,
+                width: 4,
+            },
+            GuiReply::ScreenSizePixels {
+                height: 5,
+                width: 6,
+            },
+            GuiReply::IconLabel("icon".to_owned()),
+            GuiReply::WindowTitle("title".to_owned()),
+            GuiReply::Clipboard {
+                selection: "c".to_owned(),
+                base64_payload: String::new(),
+            },
+            GuiReply::Osc99Activation {
+                id: None,
+                button: None,
+            },
+            GuiReply::Osc99Closed {
+                id: None,
+                tracking: Osc99CloseTracking::Tracked,
+            },
+            GuiReply::Osc99Alive {
+                request_id: None,
+                live_ids: Vec::new(),
+            },
+            GuiReply::KittyClipboardWrite {
+                tag: RequestTag::sanitise(b"w"),
+                status: KittyClipboardStatus::Done,
+            },
+            GuiReply::KittyClipboardData {
+                tag: RequestTag::sanitise(b"r"),
+                outcome: KittyClipboardReadOutcome::List(Vec::new()),
+            },
+            paste_event_reply(),
+        ];
+        for reply in &replies {
+            match reply {
+                GuiReply::WindowState(_)
+                | GuiReply::WindowPosition { .. }
+                | GuiReply::WindowSizePixels { .. }
+                | GuiReply::ScreenSizePixels { .. }
+                | GuiReply::IconLabel(_)
+                | GuiReply::WindowTitle(_)
+                | GuiReply::Clipboard { .. }
+                | GuiReply::Osc99Activation { .. }
+                | GuiReply::Osc99Closed { .. }
+                | GuiReply::Osc99Alive { .. }
+                | GuiReply::KittyClipboardWrite { .. }
+                | GuiReply::KittyClipboardData { .. }
+                | GuiReply::KittyPasteEvent { .. } => {}
+            }
+        }
+        replies
+    }
+
+    /// A paste reported as a paste event returns the view like pasted text
+    /// would; every other reply keeps it.
+    #[test]
+    fn only_the_paste_event_reply_returns_a_scrolled_back_view() {
+        for reply in every_gui_reply() {
+            let expected = if matches!(reply, GuiReply::KittyPasteEvent { .. }) {
+                InputViewEffect::ReturnToBottom
+            } else {
+                InputViewEffect::Keep
+            };
+            let event = InputEvent::Reply(reply);
+            assert_eq!(input_event_view_effect(&event), expected, "{event:?}");
+        }
+    }
+
+    #[test]
+    fn a_paste_event_returns_a_scrolled_back_view_and_requests_a_repaint() {
+        let (mut emu, _write_rx) = scrolled_back_emulator(10);
+
+        let outcome = input_outcome(
+            &mut emu,
+            &InputEvent::Reply(paste_event_reply()),
+            ChildLife::Running,
+        );
+
+        assert!(matches!(outcome, InputOutcome::Repaint));
+        assert_eq!(emu.build_snapshot().scroll_offset, 0);
+    }
+
+    #[test]
+    fn every_other_reply_leaves_a_scrolled_back_view_alone() {
+        for reply in every_gui_reply() {
+            if matches!(reply, GuiReply::KittyPasteEvent { .. }) {
+                continue;
+            }
+            let (mut emu, _write_rx) = scrolled_back_emulator(10);
+            let event = InputEvent::Reply(reply);
+
+            let outcome = input_outcome(&mut emu, &event, ChildLife::Running);
+
+            assert!(matches!(outcome, InputOutcome::NoRepaint), "{event:?}");
+            assert_eq!(emu.build_snapshot().scroll_offset, 10, "{event:?}");
+        }
+    }
+
+    /// Releasing a key, or pressing a modifier on its own, is reported to the
+    /// program but is not typing: the view stays where the user left it.
+    #[test]
+    fn a_key_report_leaves_a_scrolled_back_view_alone() {
+        let (mut emu, _write_rx) = scrolled_back_emulator(10);
+
+        let outcome = input_outcome(
+            &mut emu,
+            &InputEvent::KeyReport(b"\x1b[57441;1:3u".to_vec()),
+            ChildLife::Running,
+        );
+
+        assert!(matches!(outcome, InputOutcome::NoRepaint));
+        assert_eq!(emu.build_snapshot().scroll_offset, 10);
+    }
+
+    /// Only typed keys and pasted or inserted text return a scrolled-back view
+    /// to the live bottom; every other event, pointer bytes, key reports and
+    /// terminal-generated replies included, keeps it.
+    #[test]
+    fn input_event_view_effect_classification() {
+        for event in every_input_event() {
+            let expected = if matches!(event, InputEvent::Key(_)) {
+                InputViewEffect::ReturnToBottom
+            } else {
+                InputViewEffect::Keep
+            };
+            assert_eq!(input_event_view_effect(&event), expected, "{event:?}");
+        }
+    }
+
+    /// A 20x4 emulator whose view sits `offset` rows back in its scrollback.
+    fn scrolled_back_emulator(
+        offset: usize,
+    ) -> (TerminalEmulator, crossbeam_channel::Receiver<PtyWrite>) {
+        let (mut emu, _arming, write_rx) = settled_emulator();
+        feed_lines(&mut emu, 40);
+        emu.set_requested_scroll_offset(offset);
+        assert_eq!(emu.build_snapshot().scroll_offset, offset, "setup");
+        (emu, write_rx)
+    }
+
+    #[test]
+    fn a_typed_key_returns_a_scrolled_back_view_and_requests_a_repaint() {
+        let (mut emu, _write_rx) = scrolled_back_emulator(10);
+
+        let outcome = input_outcome(
+            &mut emu,
+            &InputEvent::Key(b"a".to_vec()),
+            ChildLife::Running,
+        );
+
+        assert!(matches!(outcome, InputOutcome::Repaint));
+        assert_eq!(emu.build_snapshot().scroll_offset, 0);
+    }
+
+    #[test]
+    fn a_typed_key_at_the_live_bottom_requests_no_repaint() {
+        let (mut emu, _arming, _write_rx) = settled_emulator();
+        feed_lines(&mut emu, 40);
+
+        let outcome = input_outcome(
+            &mut emu,
+            &InputEvent::Key(b"a".to_vec()),
+            ChildLife::Running,
+        );
+
+        assert!(matches!(outcome, InputOutcome::NoRepaint));
+    }
+
+    /// Everything but a typed key leaves the view where it is, and none of it
+    /// asks for a repaint on account of the view.
+    #[test]
+    fn events_that_are_not_typing_leave_a_scrolled_back_view_alone() {
+        for event in every_input_event() {
+            if matches!(event, InputEvent::Key(_)) {
+                continue;
+            }
+            let (mut emu, _write_rx) = scrolled_back_emulator(10);
+            let wanted = input_event_needs_repaint(&event);
+
+            let outcome = input_outcome(&mut emu, &event, ChildLife::Running);
+
+            assert_eq!(
+                matches!(outcome, InputOutcome::Repaint),
+                wanted,
+                "{event:?}"
+            );
+            assert_eq!(emu.build_snapshot().scroll_offset, 10, "{event:?}");
+        }
+    }
+
+    /// A key the ended child will never read is dropped by the handler, so it
+    /// must not move the view either.
+    #[test]
+    fn a_key_for_an_ended_child_leaves_the_view_alone() {
+        let (mut emu, _write_rx) = scrolled_back_emulator(10);
+
+        let outcome = input_outcome(&mut emu, &InputEvent::Key(b"a".to_vec()), ChildLife::Ended);
+
+        assert!(matches!(outcome, InputOutcome::NoRepaint));
+        assert_eq!(emu.build_snapshot().scroll_offset, 10);
+    }
+
+    /// Through the real consumer thread: a typed key returns the view to the
+    /// live bottom and still reaches the child; pointer bytes sent afterwards
+    /// are written without moving it. A broadcast key arrives as the same
+    /// `Key` on each receiving pane's own channel, so this holds per pane.
+    #[test]
+    fn the_consumer_thread_returns_a_scrolled_back_view_for_typing() {
+        let h = exit_harness(PaneExitPolicy::Close);
+        h.input_tx.send(resize(20)).unwrap();
+        let output = "line\r\n".repeat(80);
+        h.pty_read_tx.send(pty_read(&output)).unwrap();
+        let live = wait_for_snapshot(&h, |snap| snap.max_scroll_offset > 10);
+
+        let back = crate::gui::terminal::input::scroll_event(&live, &HashSet::new(), 5);
+        h.input_tx.send(back).unwrap();
+        let scrolled = wait_for_snapshot(&h, |snap| snap.scroll_offset > 0).scroll_offset;
+
+        let mut written = Vec::new();
+        let next_write = |h: &ExitHarness| loop {
+            match h.write_rx.recv_timeout(EXIT_WAIT) {
+                Ok(PtyWrite::Write(bytes)) => break bytes,
+                Ok(_) => {}
+                Err(e) => panic!("the bytes never reached the child: {e:?}"),
+            }
+        };
+
+        h.input_tx
+            .send(InputEvent::PointerInput(b"\x1b[<0;1;1M".to_vec()))
+            .unwrap();
+        // The pointer bytes reaching the child means the thread has handled
+        // the event. One more line of output then publishes a snapshot that
+        // can only still be scrolled back (one row further) if the pointer
+        // event left the view alone: at the live bottom it would stay at 0.
+        written.push(next_write(&h));
+        h.pty_read_tx.send(pty_read("one more\r\n")).unwrap();
+        wait_for_snapshot(&h, |snap| snap.scroll_offset == scrolled + 1);
+
+        h.input_tx.send(InputEvent::Key(b"k".to_vec())).unwrap();
+        wait_for_snapshot(&h, |snap| snap.scroll_offset == 0);
+        written.push(next_write(&h));
+
+        assert_eq!(
+            written,
+            vec![b"\x1b[<0;1;1M".to_vec(), b"k".to_vec()],
+            "both reach the child, in order"
+        );
+    }
+
+    /// Through the real consumer thread: clearing the scrollback returns the
+    /// view to the live bottom, and a scroll request the GUI built from an
+    /// earlier snapshot, arriving after the clear and later output, cannot
+    /// put the view back into history that no longer exists.
+    #[test]
+    fn the_consumer_thread_returns_to_the_bottom_when_the_scrollback_is_cleared() {
+        let h = exit_harness(PaneExitPolicy::Close);
+        h.input_tx.send(resize(20)).unwrap();
+        let output = "line\r\n".repeat(80);
+        h.pty_read_tx.send(pty_read(&output)).unwrap();
+        let live = wait_for_snapshot(&h, |snap| snap.max_scroll_offset > 10);
+
+        let back = crate::gui::terminal::input::scroll_event(&live, &HashSet::new(), 5);
+        h.input_tx.send(back.clone()).unwrap();
+        wait_for_snapshot(&h, |snap| snap.scroll_offset > 0);
+
+        h.input_tx.send(InputEvent::ClearScrollback).unwrap();
+        let cleared = wait_for_snapshot(&h, |snap| snap.max_scroll_offset == 0);
+        assert_eq!(cleared.scroll_offset, 0);
+
+        // The request built before the clear, behind new output.
+        h.pty_read_tx.send(pty_read(&output)).unwrap();
+        wait_for_snapshot(&h, |snap| snap.max_scroll_offset > 10);
+        h.input_tx.send(back).unwrap();
+        // A later event the thread handles after the stale request.
+        h.input_tx.send(resize(21)).unwrap();
+        let after = wait_for_snapshot(&h, |snap| snap.term_width == 21);
+        assert_eq!(after.scroll_offset, 0, "the stale request names nothing");
     }
 
     /// The DECRPM status digit (`1` set, `2` reset) the emulator reports for
@@ -3904,7 +4548,7 @@ mod tests {
         echo_off: Arc<AtomicBool>,
     ) -> Vec<ChildSaw> {
         let (terminal, write_rx) = TerminalEmulator::new_headless(None);
-        let (pty_read_tx, pty_read_rx) = unbounded::<PtyRead>();
+        let (pty_read_tx, pty_read_rx) = freminal_terminal_emulator::io::pty_read_channel();
         let (input_tx, input_rx) = unbounded::<InputEvent>();
         let (window_cmd_tx, _window_cmd_rx) = unbounded::<WindowCommand>();
         let (clipboard_tx, _clipboard_rx) = crossbeam_channel::bounded::<String>(1);
@@ -4103,7 +4747,7 @@ mod tests {
     /// Start a headless consumer thread with a fake child-exit channel.
     fn exit_harness(exit_policy: PaneExitPolicy) -> ExitHarness {
         let (terminal, write_rx) = TerminalEmulator::new_headless(None);
-        let (pty_read_tx, pty_read_rx) = unbounded::<PtyRead>();
+        let (pty_read_tx, pty_read_rx) = freminal_terminal_emulator::io::pty_read_channel();
         let (input_tx, input_rx) = unbounded::<InputEvent>();
         let (window_cmd_tx, _window_cmd_rx) = unbounded::<WindowCommand>();
         let (clipboard_tx, _clipboard_rx) = crossbeam_channel::bounded::<String>(1);
@@ -4198,6 +4842,79 @@ mod tests {
         drop(pty_read_tx);
         assert_eq!(pty_dead_rx.recv_timeout(EXIT_WAIT), Ok(PaneDeath::Held));
         assert!(reader_shutdown.load(Ordering::Acquire));
+    }
+
+    /// A program that keeps writing while the pane's output is held for the
+    /// user fills the bounded read channel and blocks its reader in `send`.
+    /// When the child then exits, the consumer's exit path must end that
+    /// blocked `send` (by dropping the receiver, or by replacing it), or the
+    /// reader would never see the pane close.
+    fn assert_a_blocked_sender_is_ended_by_the_exit_path(
+        policy: PaneExitPolicy,
+        expected: PaneDeath,
+    ) {
+        use freminal_common::host_capabilities::{HostCapabilities, KittyFileTransmission};
+
+        let h = exit_harness(policy);
+        h.input_tx
+            .send(InputEvent::HostCapabilitiesChange(HostCapabilities {
+                kitty_file_transmission: KittyFileTransmission::Ask,
+                ..HostCapabilities::default()
+            }))
+            .unwrap();
+
+        // The reader: an image-file request that holds the output, then reads
+        // for as long as the channel takes them. It ends only when a send fails.
+        let request = format!(
+            "\x1b_Ga=T,t=f,f=32,s=1,v=1,i=7;{}\x1b\\",
+            freminal_common::base64::encode(b"/nonexistent/image.png")
+        );
+        let reader_tx = h.pty_read_tx.clone();
+        let (reader_done_tx, reader_done_rx) = crossbeam_channel::bounded::<()>(1);
+        let reader = std::thread::spawn(move || {
+            let mut next = pty_read(&request);
+            let failed = loop {
+                if let Err(failed) = reader_tx.send(next) {
+                    break failed;
+                }
+                next = pty_read("x");
+            };
+            let _ = reader_done_tx.send(());
+            failed
+        });
+
+        // Held output means the consumer stops receiving, so the channel fills
+        // to its bound and the reader is blocked in its next `send`. It cannot
+        // fill otherwise, because the consumer would be taking the reads.
+        let capacity = freminal_terminal_emulator::io::PTY_READ_QUEUE_CAPACITY;
+        let deadline = std::time::Instant::now() + EXIT_WAIT;
+        while h.pty_read_tx.len() < capacity {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the channel never filled: the output was not held"
+            );
+            std::thread::yield_now();
+        }
+
+        h.child_exit_tx.send(ChildExitStatus::Exited(0)).unwrap();
+        assert_eq!(h.pty_dead_rx.recv_timeout(EXIT_WAIT), Ok(expected));
+        // A hang guard: only a failed `send` ends the reader.
+        assert_eq!(
+            reader_done_rx.recv_timeout(EXIT_WAIT),
+            Ok(()),
+            "the blocked reader was not ended by the exit path"
+        );
+        reader.join().unwrap();
+    }
+
+    #[test]
+    fn a_child_exit_ends_a_reader_blocked_on_the_full_channel_with_close() {
+        assert_a_blocked_sender_is_ended_by_the_exit_path(PaneExitPolicy::Close, PaneDeath::Closed);
+    }
+
+    #[test]
+    fn a_child_exit_ends_a_reader_blocked_on_the_full_channel_with_hold() {
+        assert_a_blocked_sender_is_ended_by_the_exit_path(PaneExitPolicy::Hold, PaneDeath::Held);
     }
 
     /// A background job that keeps writing to the terminal, more often than
@@ -4329,6 +5046,78 @@ mod tests {
         );
     }
 
+    /// The next bytes the pane writes to the child, skipping resize traffic.
+    fn next_child_write(h: &ExitHarness) -> Vec<u8> {
+        loop {
+            match h.write_rx.recv_timeout(EXIT_WAIT) {
+                Ok(PtyWrite::Write(bytes)) => return bytes,
+                Ok(PtyWrite::Resize(_) | PtyWrite::ApplyPendingResize) => {}
+                other => panic!("expected a write to the child: {other:?}"),
+            }
+        }
+    }
+
+    /// The consumer thread applies a delivered `BackgroundTransparencyChange`
+    /// before the output behind it: the window opacity and the configured
+    /// colour both reach the next `OSC 21` query's reply.
+    #[test]
+    fn a_delivered_background_transparency_answers_the_next_osc_21_query() {
+        use freminal_common::colors::{
+            BackgroundTransparency, TransparentBackgroundColor, TransparentBackgroundColors,
+            TransparentColorIndex, TransparentOpacity,
+        };
+
+        let h = exit_harness(PaneExitPolicy::Close);
+        let slot = TransparentColorIndex::new(1).expect("slot 1 exists");
+        let configured = TransparentBackgroundColors::empty().with(
+            slot,
+            Some(TransparentBackgroundColor {
+                rgb: (0x10, 0x20, 0x30),
+                opacity: TransparentOpacity::Window,
+            }),
+        );
+        h.input_tx
+            .send(InputEvent::BackgroundTransparencyChange(Box::new(
+                BackgroundTransparency {
+                    window_opacity: 0.5,
+                    configured,
+                },
+            )))
+            .unwrap();
+        // The delivered list reaches a published snapshot, which is what the
+        // GUI draws from.
+        let published =
+            wait_for_snapshot(&h, |snap| snap.transparent_background_colors == configured);
+        assert_eq!(published.transparent_background_colors, configured);
+        // The key is written to the child only once every event queued before
+        // it has been applied, so it orders the delivery before the query.
+        h.input_tx.send(InputEvent::Key(b"sync".to_vec())).unwrap();
+        assert_eq!(next_child_write(&h), b"sync".to_vec());
+
+        h.pty_read_tx
+            .send(pty_read("\x1b]21;transparent_background_color1=?\x1b\\"))
+            .unwrap();
+        assert_eq!(
+            next_child_write(&h),
+            b"\x1b]21;transparent_background_color1=rgb:10/20/30@0.5000\x1b\\".to_vec()
+        );
+
+        // A second delivery replaces both.
+        h.input_tx
+            .send(InputEvent::BackgroundTransparencyChange(Box::default()))
+            .unwrap();
+        wait_for_snapshot(&h, |snap| snap.transparent_background_colors.is_empty());
+        h.input_tx.send(InputEvent::Key(b"sync".to_vec())).unwrap();
+        assert_eq!(next_child_write(&h), b"sync".to_vec());
+        h.pty_read_tx
+            .send(pty_read("\x1b]21;transparent_background_color1=?\x1b\\"))
+            .unwrap();
+        assert_eq!(
+            next_child_write(&h),
+            b"\x1b]21;transparent_background_color1=\x1b\\".to_vec()
+        );
+    }
+
     /// Wait until the published snapshot satisfies `done`, returning it.
     fn wait_for_snapshot(
         h: &ExitHarness,
@@ -4365,6 +5154,53 @@ mod tests {
         wait_for_snapshot(h, |snap| {
             snap.term_width == 40 && snap.reflow_latest > ReflowGeneration::ZERO
         })
+    }
+
+    /// A selection-unit request travels the whole PTY-side path: the event goes
+    /// in, the consumer thread resolves it against its buffer, and the next
+    /// snapshot it publishes carries the answer with the request's id.
+    #[test]
+    fn a_selection_unit_request_is_answered_in_the_next_snapshot() {
+        let h = exit_harness(PaneExitPolicy::Close);
+        h.input_tx.send(resize(40)).unwrap();
+        h.pty_read_tx
+            .send(pty_read(&format!("{}\r\nZ", "x".repeat(60))))
+            .unwrap();
+        let shown = wait_for_snapshot(&h, |snap| {
+            snap.term_width == 40 && visible_text(snap).ends_with('Z')
+        });
+        let first_row = shown.row_base;
+        let request = UnitRequestId::FIRST.next();
+
+        // Clicked on the second of the line's two rows.
+        h.input_tx
+            .send(InputEvent::ResolveSelectionUnit {
+                request,
+                slot: UnitRequestSlot::ClickedUnit,
+                kind: SelectionUnitKind::Line,
+                row: RowNumber::new(first_row.get() + 1),
+                col: 3,
+                reflow: shown.reflow_latest,
+            })
+            .unwrap();
+        let answered = wait_for_snapshot(&h, |snap| snap.resolved_units.clicked_unit.is_some());
+        let answer = answered.resolved_units.clicked_unit.unwrap();
+        assert_eq!(answer.request, request);
+        assert_eq!(answer.kind, SelectionUnitKind::Line);
+        assert_eq!(
+            answer.resolution,
+            UnitResolution::Resolved(UnitExtent {
+                start: UnitCell {
+                    row: first_row,
+                    col: 0
+                },
+                end: UnitCell {
+                    row: RowNumber::new(first_row.get() + 1),
+                    col: 19
+                },
+                text: UnitText::Present
+            })
+        );
     }
 
     /// The GUI's acknowledgement reaches the emulator and the snapshot the
@@ -4894,6 +5730,23 @@ mod tests {
     }
 
     #[test]
+    fn the_image_refusal_notice_is_a_report_with_no_payload() {
+        use freminal_common::buffer_states::window_manipulation::ImageRefusalNotice;
+        for notice in [
+            ImageRefusalNotice::Blocked,
+            ImageRefusalNotice::UserDenied,
+            ImageRefusalNotice::TimedOut,
+        ] {
+            let command = WindowManipulation::KittyFileImagesRefused(notice);
+            assert_eq!(payload_bytes(&command), 0);
+            assert!(matches!(
+                classify_window_command(command),
+                WindowCommand::Report(_)
+            ));
+        }
+    }
+
+    #[test]
     fn consent_requests_and_withdrawals_are_reports() {
         use freminal_common::buffer_states::consent::ConsentId;
         assert!(matches!(
@@ -5191,6 +6044,49 @@ mod tests {
         assert_eq!(
             budget.admit(&WindowCommand::Report(consent_request(9999))),
             CommandAdmission::Admitted
+        );
+    }
+
+    #[test]
+    fn the_refusal_notice_is_admitted_over_the_report_cap_and_released_symmetrically() {
+        use freminal_common::buffer_states::window_manipulation::ImageRefusalNotice;
+        let budget = WindowCommandBudget::default();
+        let mut admitted = AdmittedConsents::default();
+        for id in 0..MAX_OUTSTANDING_REPORTS {
+            let id = u64::try_from(id).unwrap_or(0);
+            assert_eq!(
+                admit_window_command(
+                    &budget,
+                    &mut admitted,
+                    &WindowCommand::Report(consent_request(id))
+                ),
+                CommandAdmission::Admitted
+            );
+        }
+        let other = WindowCommand::Report(consent_request(9999));
+        assert_eq!(
+            admit_window_command(&budget, &mut admitted, &other),
+            CommandAdmission::Dropped,
+            "any other Report is still dropped at the cap"
+        );
+
+        let notice = WindowCommand::Report(WindowManipulation::KittyFileImagesRefused(
+            ImageRefusalNotice::Blocked,
+        ));
+        assert_eq!(
+            admit_window_command(&budget, &mut admitted, &notice),
+            CommandAdmission::Admitted,
+            "the once-per-pane notice cannot be dropped by a full budget"
+        );
+        assert_eq!(
+            budget.outstanding(CommandClass::Report),
+            MAX_OUTSTANDING_REPORTS + 1
+        );
+        budget.release(&notice);
+        assert_eq!(
+            budget.outstanding(CommandClass::Report),
+            MAX_OUTSTANDING_REPORTS,
+            "the GUI's release of the drained notice balances its admission"
         );
     }
 
@@ -5844,7 +6740,7 @@ mod tests {
     #[test]
     fn idle_wake_delay_disarms_with_nothing_pending() {
         assert_eq!(
-            idle_wake_delay(CompactionBacklog::Drained, MS_100, None, None, None),
+            idle_wake_delay(CompactionBacklog::Drained, MS_100, None, None, None, None),
             None,
             "no backlog and no deadline must keep the idle arm disarmed"
         );
@@ -5853,7 +6749,7 @@ mod tests {
     #[test]
     fn idle_wake_delay_uses_the_compaction_cadence_while_a_backlog_remains() {
         assert_eq!(
-            idle_wake_delay(CompactionBacklog::Pending, MS_100, None, None, None),
+            idle_wake_delay(CompactionBacklog::Pending, MS_100, None, None, None, None),
             Some(MS_100)
         );
         // Deadlines farther out than the next slice do not delay the drain.
@@ -5863,7 +6759,8 @@ mod tests {
                 MS_100,
                 Some(SEC_15),
                 Some(MS_200),
-                Some(MS_200)
+                Some(MS_200),
+                None
             ),
             Some(MS_100)
         );
@@ -5872,7 +6769,14 @@ mod tests {
     #[test]
     fn idle_wake_delay_arms_for_the_sync_deadline_alone() {
         assert_eq!(
-            idle_wake_delay(CompactionBacklog::Drained, MS_100, None, Some(MS_50), None),
+            idle_wake_delay(
+                CompactionBacklog::Drained,
+                MS_100,
+                None,
+                Some(MS_50),
+                None,
+                None
+            ),
             Some(MS_50)
         );
     }
@@ -5880,7 +6784,14 @@ mod tests {
     #[test]
     fn idle_wake_delay_arms_for_the_progress_deadline_alone() {
         assert_eq!(
-            idle_wake_delay(CompactionBacklog::Drained, MS_100, Some(SEC_15), None, None),
+            idle_wake_delay(
+                CompactionBacklog::Drained,
+                MS_100,
+                Some(SEC_15),
+                None,
+                None,
+                None
+            ),
             Some(SEC_15)
         );
     }
@@ -5893,6 +6804,7 @@ mod tests {
                 MS_100,
                 Some(SEC_15),
                 Some(MS_200),
+                None,
                 None
             ),
             Some(MS_200),
@@ -5904,6 +6816,7 @@ mod tests {
                 MS_100,
                 Some(MS_50),
                 Some(MS_200),
+                None,
                 None
             ),
             Some(MS_50),
@@ -5915,6 +6828,7 @@ mod tests {
                 MS_100,
                 Some(MS_200),
                 Some(MS_50),
+                None,
                 None
             ),
             Some(MS_50),
@@ -5925,7 +6839,14 @@ mod tests {
     #[test]
     fn idle_wake_delay_arms_for_the_graphics_deadline_alone() {
         assert_eq!(
-            idle_wake_delay(CompactionBacklog::Drained, MS_100, None, None, Some(MS_50)),
+            idle_wake_delay(
+                CompactionBacklog::Drained,
+                MS_100,
+                None,
+                None,
+                Some(MS_50),
+                None
+            ),
             Some(MS_50)
         );
     }
@@ -5938,7 +6859,8 @@ mod tests {
                 MS_100,
                 Some(SEC_15),
                 Some(MS_200),
-                Some(MS_50)
+                Some(MS_50),
+                None
             ),
             Some(MS_50),
             "the graphics limit is sooner than both other deadlines"
@@ -5949,7 +6871,8 @@ mod tests {
                 MS_100,
                 Some(SEC_15),
                 Some(MS_50),
-                Some(MS_200)
+                Some(MS_200),
+                None
             ),
             Some(MS_50),
             "a later graphics limit does not delay an earlier deadline"
@@ -5960,6 +6883,7 @@ mod tests {
                 MS_100,
                 Some(SEC_15),
                 Some(MS_200),
+                None,
                 None
             ),
             Some(MS_200),
@@ -5975,6 +6899,7 @@ mod tests {
                 MS_100,
                 None,
                 Some(std::time::Duration::ZERO),
+                None,
                 None
             ),
             Some(std::time::Duration::ZERO),
@@ -7001,8 +7926,8 @@ mod tests {
         let (emu, mut arming, _write_rx) = settled_emulator();
 
         for event in [
-            InputEvent::ScrollOffset {
-                offset: 3,
+            InputEvent::ScrollView {
+                target: ScrollTarget::LiveBottom,
                 extra_rows: 0,
             },
             InputEvent::RequestSearchBuffer,
@@ -7013,6 +7938,14 @@ mod tests {
                 end_col: 1,
                 reflow: ReflowGeneration::ZERO,
                 shape: SelectionShape::Linear,
+            },
+            InputEvent::ResolveSelectionUnit {
+                request: UnitRequestId::FIRST,
+                slot: UnitRequestSlot::ClickedUnit,
+                kind: SelectionUnitKind::Line,
+                row: RowNumber::ZERO,
+                col: 0,
+                reflow: ReflowGeneration::ZERO,
             },
         ] {
             arming.ticked(CompactionBacklog::Drained);
@@ -7035,6 +7968,7 @@ mod tests {
             InputEvent::Key(vec![b'a']),
             InputEvent::FocusChange(true),
             InputEvent::HostCapabilitiesChange(HostCapabilities::default()),
+            InputEvent::BackgroundTransparencyChange(Box::default()),
             InputEvent::Reply(GuiReply::WindowState(WindowStateReport::Normal)),
             InputEvent::ReflowApplied(ReflowGeneration::ZERO.next()),
             InputEvent::ThemeChange(&DRACULA),
@@ -7285,6 +8219,7 @@ mod tests {
                 MS_100,
                 progress,
                 Some(aged),
+                None,
                 None
             ),
             Some(aged)
@@ -7387,6 +8322,154 @@ mod tests {
     }
 
     #[test]
+    fn idle_wake_delay_arms_for_the_image_consent_deadline_alone() {
+        assert_eq!(
+            idle_wake_delay(
+                CompactionBacklog::Drained,
+                MS_100,
+                None,
+                None,
+                None,
+                Some(MS_50)
+            ),
+            Some(MS_50)
+        );
+        assert_eq!(
+            idle_wake_delay(
+                CompactionBacklog::Drained,
+                MS_100,
+                Some(SEC_15),
+                Some(MS_200),
+                Some(MS_200),
+                Some(MS_50)
+            ),
+            Some(MS_50),
+            "the image request's limit is sooner than every other deadline"
+        );
+        assert_eq!(
+            idle_wake_delay(
+                CompactionBacklog::Drained,
+                MS_100,
+                None,
+                Some(MS_50),
+                None,
+                Some(MS_200)
+            ),
+            Some(MS_50),
+            "a later image deadline does not delay an earlier one"
+        );
+    }
+
+    /// An emulator under the `ask` policy that has been sent a `t=f` image
+    /// command, followed by `Z`, so a request waits and `Z` is held behind it.
+    fn emulator_with_a_waiting_image_request() -> (
+        TerminalEmulator,
+        ConsentId,
+        crossbeam_channel::Receiver<PtyWrite>,
+    ) {
+        use freminal_common::host_capabilities::{HostCapabilities, KittyFileTransmission};
+
+        let (mut emu, write_rx) = TerminalEmulator::new_headless(None);
+        emu.internal
+            .handler
+            .set_host_capabilities(HostCapabilities {
+                kitty_file_transmission: KittyFileTransmission::Ask,
+                ..HostCapabilities::default()
+            });
+        let path = freminal_common::base64::encode(b"/nonexistent/image.png");
+        emu.handle_incoming_data(format!("\x1b_Ga=T,t=f,f=100,i=7,q=2;{path}\x1b\\Z").as_bytes());
+        let id = std::mem::take(&mut emu.internal.window_commands)
+            .into_iter()
+            .find_map(|command| match command {
+                WindowManipulation::RequestConsent { id, .. } => Some(id),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("the command did not ask the user"));
+        (emu, id, write_rx)
+    }
+
+    #[test]
+    fn a_waiting_image_request_stops_the_read_arm_and_arms_the_idle_deadline() {
+        let (mut emu, id, _write_rx) = emulator_with_a_waiting_image_request();
+        let reads = unbounded::<PtyRead>().1;
+        let idle = crossbeam_channel::never::<PtyRead>();
+        assert_eq!(emu.internal.handler.input_hold(), InputHold::Held);
+        assert_eq!(
+            emu.internal.handler.file_transfer_hold(),
+            InputHold::Flowing,
+            "the hold is the image request's, not a transfer's"
+        );
+        assert!(
+            std::ptr::eq(read_arm_for(&emu, &reads, &idle), &raw const idle),
+            "while the user is asked, the output is not read"
+        );
+        assert_eq!(
+            emu.time_until_paced_retry(),
+            None,
+            "the paced retry timer must not spin on the image hold"
+        );
+        let remaining = emu
+            .time_until_image_consent_expires()
+            .unwrap_or_else(|| panic!("a waiting request has a deadline"));
+        assert!(remaining > SEC_15, "about thirty seconds remain");
+        assert_eq!(
+            idle_deadline_for(&emu, CompactionBacklog::Drained, MS_100).capacity(),
+            Some(1),
+            "a pane with nothing else to do must still wake for the timeout"
+        );
+
+        let _receipt = apply_consent_answer(
+            &mut emu,
+            id,
+            ConsentAnswer::Decided(
+                freminal_common::buffer_states::consent::ConsentDecision::Denied,
+            ),
+        );
+        let _ = emu.pump_paced_replies(PumpTrigger::Activity);
+
+        assert!(
+            std::ptr::eq(read_arm_for(&emu, &reads, &idle), &raw const reads),
+            "once answered, the output is read again"
+        );
+        assert_eq!(emu.time_until_image_consent_expires(), None);
+        assert_eq!(
+            idle_deadline_for(&emu, CompactionBacklog::Drained, MS_100).capacity(),
+            Some(0),
+            "nothing left to wake for"
+        );
+    }
+
+    #[test]
+    fn the_end_of_the_program_drops_a_waiting_image_request_and_applies_the_output_behind_it() {
+        let (mut emu, _id, _write_rx) = emulator_with_a_waiting_image_request();
+        assert_eq!(emu.internal.handler.cursor_pos().x, 0, "Z is held back");
+
+        finish_before_pane_ends(&mut emu);
+
+        assert_eq!(emu.internal.handler.input_hold(), InputHold::Flowing);
+        assert_eq!(emu.internal.handler.cursor_pos().x, 1, "Z was applied");
+        assert_eq!(emu.time_until_image_consent_expires(), None);
+        assert!(
+            emu.internal
+                .window_commands
+                .iter()
+                .any(|command| matches!(command, WindowManipulation::WithdrawConsent(_))),
+            "the prompt is taken back"
+        );
+    }
+
+    #[test]
+    fn an_expired_image_request_makes_the_idle_deadline_fire_and_frees_the_output() {
+        let (mut emu, _id, _write_rx) = emulator_with_a_waiting_image_request();
+
+        emu.expire_image_consent_at(std::time::Instant::now() + std::time::Duration::from_secs(31));
+
+        assert_eq!(emu.internal.handler.input_hold(), InputHold::Flowing);
+        assert_eq!(emu.internal.handler.cursor_pos().x, 1, "Z was applied");
+        assert_eq!(emu.time_until_image_consent_expires(), None);
+    }
+
+    #[test]
     fn no_repaint_publish_after_the_graphics_limit_wakes_and_draws() {
         let (mut emu, _rx) = mid_transfer_emulator();
         let arc_swap = ArcSwap::from_pointee(emu.build_snapshot());
@@ -7477,6 +8560,7 @@ mod tests {
                 cursor_style: freminal_common::cursor::CursorVisualStyle::default(),
                 host_capabilities: HostCapabilities::default(),
                 file_transfer_password: None,
+                background_transparency: freminal_common::colors::BackgroundTransparency::default(),
                 color_scheme: ColorScheme::Dark,
             },
             &Arc::new(OnceLock::new()),
@@ -7556,6 +8640,7 @@ mod tests {
                 cursor_style: freminal_common::cursor::CursorVisualStyle::default(),
                 host_capabilities: HostCapabilities::default(),
                 file_transfer_password: None,
+                background_transparency: freminal_common::colors::BackgroundTransparency::default(),
                 color_scheme: ColorScheme::Dark,
             },
             &Arc::new(OnceLock::new()),
@@ -8120,6 +9205,91 @@ mod tests {
             visible_text(&snap).contains("hidden"),
             "the earlier output is still on screen"
         );
+    }
+
+    /// Run `script` as a pane's program under the production consumer (the
+    /// real reader thread, the real consumer loop, a snapshot per batch) and
+    /// return the wall time from spawn until the pane reports its end, which is
+    /// after the output has been read and parsed.
+    #[cfg(unix)]
+    fn flood_wall_time(script: &str) -> std::time::Duration {
+        let command = [
+            String::from("/bin/sh"),
+            String::from("-c"),
+            script.to_owned(),
+        ];
+        let cwd = std::env::temp_dir();
+        let args = <Args as clap::Parser>::parse_from(["freminal"]);
+        let started = std::time::Instant::now();
+        let channels = spawn_pty_tab(
+            &args,
+            10_000,
+            PtyTabInitialState {
+                theme: &freminal_common::themes::CATPPUCCIN_MOCHA,
+                auto_detect_urls: false,
+                cursor_style: freminal_common::cursor::CursorVisualStyle::default(),
+                host_capabilities: HostCapabilities::default(),
+                file_transfer_password: None,
+                color_scheme: ColorScheme::Dark,
+                background_transparency: freminal_common::colors::BackgroundTransparency::default(),
+            },
+            &Arc::new(OnceLock::new()),
+            SpawnSize {
+                terminal: FreminalTerminalSize {
+                    width: 124,
+                    height: 31,
+                    pixel_width: 124 * 7,
+                    pixel_height: 31 * 15,
+                },
+                cell_px: (7, 15),
+            },
+            PtyTabConfig {
+                spawn: PaneSpawnChoice {
+                    program: PaneProgram::Command(&command),
+                    exit_policy: PaneExitPolicy::Close,
+                },
+                cwd: Some(&cwd),
+                shell_override: None,
+                extra_env: None,
+                recording_swap: RecordingSwap::default(),
+                recording_pane_id: 0,
+                term_program: TermProgramEnv::Omit,
+                sudo_terminfo: SudoTerminfo::Unchanged,
+                term: TermName::default(),
+            },
+        )
+        .expect("spawn a PTY child");
+        let death = channels
+            .pty_dead_rx
+            .recv_timeout(std::time::Duration::from_secs(300))
+            .expect("the pane ends once its output is parsed");
+        let elapsed = started.elapsed();
+        assert_eq!(death, PaneDeath::Closed);
+        elapsed
+    }
+
+    /// End-to-end flood: `seq 1 3000000` through a real PTY child, the real
+    /// reader thread and the production consumer loop, with no window. Prints
+    /// `flood_wall_ms=<n>`. It is the gate for the PTY read channel (its size
+    /// and its `send`), measured in alternation against a base build on a quiet
+    /// machine. Run with
+    /// `cargo test --release -p freminal -- --ignored --nocapture flood_seq`.
+    #[cfg(unix)]
+    #[test]
+    #[ignore = "a timing measurement; run by hand"]
+    fn flood_seq() {
+        let elapsed = flood_wall_time("seq 1 3000000");
+        println!("flood_wall_ms={}", elapsed.as_millis());
+    }
+
+    /// End-to-end flood of 64 MiB of one letter with no line breaks. Prints
+    /// `flood_wall_ms=<n>`. Run like `flood_seq`, with the filter `flood_zeros`.
+    #[cfg(unix)]
+    #[test]
+    #[ignore = "a timing measurement; run by hand"]
+    fn flood_zeros() {
+        let elapsed = flood_wall_time("head -c 67108864 /dev/zero | tr '\\0' 'a'");
+        println!("flood_wall_ms={}", elapsed.as_millis());
     }
 
     const PROMPT_AID: &str = "freminal-7";

@@ -273,7 +273,7 @@ impl Osc99Instance {
     fn log_forgotten(&self, why: &'static str) {
         tracing::trace!(
             instance = self.instance.get(),
-            id = ?self.id,
+            id_len = ?self.id.as_deref().map(str::len),
             origin = ?self.origin,
             activation_focus = ?self.activation_focus,
             shown_legs = ?self.shown_legs,
@@ -3763,5 +3763,36 @@ mod tests {
         assert_eq!(reports.len(), 1);
         assert!(is_tracked_close(&reports[0], "n"));
         assert!(registry.instances().is_empty());
+    }
+
+    #[test]
+    fn forgetting_an_instance_logs_the_id_length_never_the_id() {
+        let (a, _b) = two_panes();
+        let mut registry = Osc99Registry::default();
+        let secret = "secret-id-7f3a";
+        register(&mut registry, &a, Some(secret));
+
+        let logged = freminal_terminal_emulator::log_capture::capture(|| {
+            // Same id again: the first instance is replaced and forgotten.
+            register(&mut registry, &a, Some(secret));
+        });
+
+        let forgetting: Vec<_> = logged
+            .iter()
+            .filter(|(_, text)| text.contains("forgetting OSC 99 instance"))
+            .collect();
+        assert!(!forgetting.is_empty(), "the trace line is emitted");
+        for (level, text) in &logged {
+            assert!(
+                !text.contains("secret-id-7f3a"),
+                "the id leaked into a {level} log line: {text}"
+            );
+        }
+        assert!(
+            forgetting
+                .iter()
+                .all(|(_, text)| text.contains("id_len=Some(14)")),
+            "the id's byte length is logged: {forgetting:?}"
+        );
     }
 }

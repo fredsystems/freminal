@@ -5,7 +5,7 @@
 
 use conv2::ConvUtil;
 use egui::Color32;
-use freminal_common::colors::{ResolvedColors, TerminalColor};
+use freminal_common::colors::{CellRelativeColor, ColorSetting, ResolvedColors, TerminalColor};
 use freminal_common::themes::ThemePalette;
 
 /// Convert an `(r, g, b)` tuple to a `Color32`.
@@ -16,7 +16,7 @@ pub const fn rgb_to_color32(rgb: (u8, u8, u8)) -> Color32 {
 
 /// Convert an `(r, g, b)` tuple to `[f32; 4]` RGBA with alpha 1.0.
 #[must_use]
-const fn rgb_to_f32(rgb: (u8, u8, u8)) -> [f32; 4] {
+pub(crate) const fn rgb_to_f32(rgb: (u8, u8, u8)) -> [f32; 4] {
     [
         rgb.0 as f32 / 255.0,
         rgb.1 as f32 / 255.0,
@@ -33,25 +33,71 @@ const fn rgb_to_f32(rgb: (u8, u8, u8)) -> [f32; 4] {
 /// [`ResolvedColors`] (theme value or OSC 17 override).
 #[must_use]
 pub const fn selection_bg_f(colors: &ResolvedColors) -> [f32; 4] {
-    rgb_to_f32(colors.selection_background)
+    rgb_to_f32(
+        colors
+            .selection_background
+            .resolve(colors.foreground, colors.background),
+    )
 }
 
 /// Selection foreground color as `[f32; 4]`, resolved from the pane's
 /// [`ResolvedColors`] (theme value or OSC 19 override).
 #[must_use]
 pub const fn selection_fg_f(colors: &ResolvedColors) -> [f32; 4] {
-    rgb_to_f32(colors.selection_foreground)
+    rgb_to_f32(
+        colors
+            .selection_foreground
+            .resolve(colors.foreground, colors.background),
+    )
 }
 
-/// Cursor color as `[f32; 4]` from the active theme, with optional override.
+/// Cursor color as `[f32; 4]`: the explicit colour when the cursor is
+/// [`ColorSetting::Fixed`], else the active theme's cursor colour.
+///
+/// A [`ColorSetting::Dynamic`] cursor takes its colour from the cell it is on,
+/// which this function has no access to; it shows the theme colour here. The
+/// main cursor does not go through this for `Dynamic`: it reads its cell
+/// (`frame_dirty::main_cursor_color`).
 #[must_use]
-pub const fn cursor_f(
-    theme: &ThemePalette,
-    cursor_color_override: Option<(u8, u8, u8)>,
+pub const fn cursor_f(theme: &ThemePalette, cursor: ColorSetting) -> [f32; 4] {
+    match cursor {
+        ColorSetting::Fixed(rgb) => rgb_to_f32(rgb),
+        ColorSetting::Default | ColorSetting::Dynamic => rgb_to_f32(theme.cursor),
+    }
+}
+
+/// Selection background for one cell.
+///
+/// `cell_foreground` and `cell_background` are the cell's effective colours,
+/// SGR 7 and DECSCNM composed. An explicit selection colour wins; a
+/// cell-relative one takes the cell's own foreground or background, which is
+/// reverse video.
+#[must_use]
+pub const fn selection_bg_cell_f(
+    colors: &ResolvedColors,
+    cell_foreground: (u8, u8, u8),
+    cell_background: (u8, u8, u8),
 ) -> [f32; 4] {
-    match cursor_color_override {
-        Some(rgb) => rgb_to_f32(rgb),
-        None => rgb_to_f32(theme.cursor),
+    rgb_to_f32(
+        colors
+            .selection_background
+            .resolve(cell_foreground, cell_background),
+    )
+}
+
+/// Text colour of a selected glyph: the explicit selection foreground, or the
+/// glyph's own `cell_foreground` / the cell's background (`cell_background`,
+/// evaluated only then) when the setting is cell-relative.
+#[must_use]
+pub fn selection_text_f(
+    colors: &ResolvedColors,
+    cell_foreground: [f32; 4],
+    cell_background: impl FnOnce() -> [f32; 4],
+) -> [f32; 4] {
+    match colors.selection_foreground {
+        CellRelativeColor::Fixed(rgb) => rgb_to_f32(rgb),
+        CellRelativeColor::CellForeground => cell_foreground,
+        CellRelativeColor::CellBackground => cell_background(),
     }
 }
 
@@ -78,13 +124,21 @@ pub const fn search_current_bg_f() -> [f32; 4] {
 /// Background tint for the OSC 133 command block currently under the
 /// mouse cursor, as `[f32; 4]`.
 ///
+/// A tint over whole rows has no single cell to take a cell-relative
+/// selection colour from, so it resolves one against the pane's default
+/// foreground and background.
+///
 /// Derived from the resolved selection color at reduced alpha (≈25%) so
 /// the hover indicator is visually distinct from a real selection while
 /// still using a color the user has implicitly approved. The lower
 /// alpha also keeps the underlying text readable.
 #[must_use]
 pub const fn command_block_hover_bg_f(colors: &ResolvedColors) -> [f32; 4] {
-    let [r, g, b, _] = rgb_to_f32(colors.selection_background);
+    let [r, g, b, _] = rgb_to_f32(
+        colors
+            .selection_background
+            .resolve(colors.foreground, colors.background),
+    );
     [r, g, b, 0.25]
 }
 
@@ -216,7 +270,9 @@ pub(super) fn internal_color_to_gl_core(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use freminal_common::colors::{ColorPalette, DynamicColorOverrides, DynamicColorSlot};
+    use freminal_common::colors::{
+        ColorPalette, ColorSetting, DynamicColorOverrides, DynamicColorSlot,
+    };
     use freminal_common::themes;
 
     const THEME: &ThemePalette = &themes::CATPPUCCIN_MOCHA;
@@ -405,7 +461,7 @@ mod tests {
             "selection_fg_f mismatch"
         );
 
-        let cur = cursor_f(THEME, None);
+        let cur = cursor_f(THEME, ColorSetting::Default);
         let expected = f4(THEME.cursor);
         assert!(
             cur.iter()
@@ -486,8 +542,8 @@ mod tests {
     #[test]
     fn gl_follows_dynamic_fg_bg_override() {
         let mut dynamic = DynamicColorOverrides::default();
-        dynamic.set(DynamicColorSlot::Foreground, (1, 2, 3));
-        dynamic.set(DynamicColorSlot::Background, (4, 5, 6));
+        dynamic.set(DynamicColorSlot::Foreground, ColorSetting::Fixed((1, 2, 3)));
+        dynamic.set(DynamicColorSlot::Background, ColorSetting::Fixed((4, 5, 6)));
         let colors = ResolvedColors::resolve(THEME, &ColorPalette::default(), &dynamic);
         assert_gl_eq(
             internal_color_to_gl(TerminalColor::Default, false, &colors),
@@ -510,8 +566,14 @@ mod tests {
     #[test]
     fn selection_accessors_follow_dynamic_overrides() {
         let mut dynamic = DynamicColorOverrides::default();
-        dynamic.set(DynamicColorSlot::SelectionBackground, (7, 8, 9));
-        dynamic.set(DynamicColorSlot::SelectionForeground, (10, 11, 12));
+        dynamic.set(
+            DynamicColorSlot::SelectionBackground,
+            ColorSetting::Fixed((7, 8, 9)),
+        );
+        dynamic.set(
+            DynamicColorSlot::SelectionForeground,
+            ColorSetting::Fixed((10, 11, 12)),
+        );
         let colors = ResolvedColors::resolve(THEME, &ColorPalette::default(), &dynamic);
         assert_gl_eq(selection_bg_f(&colors), f4((7, 8, 9)), "selection_bg_f");
         assert_gl_eq(selection_fg_f(&colors), f4((10, 11, 12)), "selection_fg_f");

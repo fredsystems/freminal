@@ -7,6 +7,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use egui;
 use freminal_common::buffer_states::modes::theme::ColorScheme;
+use freminal_common::colors::BackgroundTransparency;
 use freminal_common::config::{ThemeConfig, ThemeMode};
 use freminal_common::send_or_log;
 use freminal_common::themes::ThemePalette;
@@ -301,8 +302,9 @@ pub(super) struct PerWindowState {
     /// Last title string sent to the OS window via `ViewportCommand::Title`.
     pub(super) last_window_title: String,
 
-    /// Cached OS dark/light preference for this window.
-    pub(super) os_dark_mode: bool,
+    /// Cached OS colour-scheme preference for this window (what
+    /// `[theme] mode = "auto"` follows).
+    pub(super) os_color_scheme: ColorScheme,
 
     /// Cached egui style inputs — prevents redundant `global_style_mut` calls.
     ///
@@ -710,6 +712,12 @@ pub(super) struct PerWindowState {
     /// detect focus in/out. `false` before the first frame.
     pub(super) prev_window_focused: bool,
 
+    /// The focus the attention commands last saw, whichever pass saw it. It
+    /// is separate from [`Self::prev_window_focused`], which only the frame
+    /// updates, so a focus change seen by a frameless pass is not lost to
+    /// the next frame.
+    pub(super) attention_focus: super::frame_drain::AttentionFocusTracker,
+
     /// Frames rendered since this window was created, saturating at
     /// [`super::chrome_damage::WARMUP_FRAMES`]. While
     /// below that count, `ChromeSignals::warming_up` is `true`,
@@ -764,25 +772,15 @@ pub(super) struct PerWindowState {
 }
 
 impl PerWindowState {
-    /// The operating system's colour-scheme preference, as this window last
-    /// saw it.
-    pub(super) const fn os_color_scheme(&self) -> ColorScheme {
-        if self.os_dark_mode {
-            ColorScheme::Dark
-        } else {
-            ColorScheme::Light
-        }
-    }
-
     /// The effective colour scheme of this window under `mode`: the mode's
     /// own scheme, or this window's last-seen OS preference for `auto`.
     pub(super) const fn color_scheme(&self, mode: ThemeMode) -> ColorScheme {
-        mode.color_scheme(self.os_color_scheme())
+        mode.color_scheme(self.os_color_scheme)
     }
 
     /// The palette and colour scheme this window shows under `theme`.
     pub(super) fn effective_theme(&self, theme: &ThemeConfig) -> EffectiveTheme {
-        EffectiveTheme::resolve(theme, self.os_color_scheme())
+        EffectiveTheme::resolve(theme, self.os_color_scheme)
     }
 
     /// Send `event` (built per pane) to every pane in every tab.
@@ -806,6 +804,14 @@ impl PerWindowState {
     pub(super) fn send_color_scheme(&self, mode: ThemeMode) {
         let scheme = self.color_scheme(mode);
         self.send_to_every_pane(|| InputEvent::ColorSchemeUpdate(scheme));
+    }
+
+    /// Push the background transparency settings to every pane in every tab,
+    /// so an `OSC 21` query of a transparent colour is answered from them.
+    pub(super) fn send_background_transparency(&self, transparency: BackgroundTransparency) {
+        self.send_to_every_pane(|| {
+            InputEvent::BackgroundTransparencyChange(Box::new(transparency))
+        });
     }
 
     /// Push `palette` to every pane in every tab.
@@ -852,17 +858,22 @@ impl PerWindowState {
     /// which is equivalent to resampling and comparing), a fresh sample would
     /// equal it, so nothing is sampled. Otherwise the spare snapshot's tab bar
     /// is sampled in place, as every frame once did.
+    ///
+    /// The tabs' program-status badges are read from the records `look` proves
+    /// were loaded this frame.
     pub(super) fn begin_chrome_snapshot(
         &mut self,
         title_policy: freminal_common::config::TabTitlePolicy,
         title_separator: &str,
         indicator: super::chrome_damage::PasswordIndicator,
+        look: &super::program_status_watch::ProgramStatusLook,
     ) -> ChromeSnapshotStart {
         if self.prev_chrome_tab_snapshot.tab_bar.still_shows(
             &self.tabs,
             title_policy,
             title_separator,
             indicator,
+            look,
         ) {
             return ChromeSnapshotStart::TabBarUnchanged;
         }
@@ -871,6 +882,7 @@ impl PerWindowState {
             title_policy,
             title_separator,
             indicator,
+            look,
         );
         ChromeSnapshotStart::TabBarSampledIntoSpare
     }
@@ -2348,8 +2360,8 @@ mod color_scheme_tests {
             .get_mut(&WindowId::for_test(1))
             .unwrap_or_else(|| panic!("the fixture has window 1"));
 
-        for (os_dark_mode, os_scheme) in [(true, ColorScheme::Dark), (false, ColorScheme::Light)] {
-            win.os_dark_mode = os_dark_mode;
+        for os_scheme in [ColorScheme::Dark, ColorScheme::Light] {
+            win.os_color_scheme = os_scheme;
             assert_eq!(win.color_scheme(ThemeMode::Dark), ColorScheme::Dark);
             assert_eq!(win.color_scheme(ThemeMode::Light), ColorScheme::Light);
             assert_eq!(win.color_scheme(ThemeMode::Auto), os_scheme);

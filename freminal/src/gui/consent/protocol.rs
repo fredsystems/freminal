@@ -23,6 +23,7 @@ use freminal_terminal_emulator::io::InputEvent;
 
 use super::Decision;
 use super::arming::Arming;
+use super::claim;
 use crate::gui::panes::PaneId;
 
 /// The widest the prompt body may grow.
@@ -36,6 +37,17 @@ pub(super) const CANCEL_LABEL: &str = "Deny";
 
 /// The label of the session button, shown only when the request offers it.
 const SESSION_LABEL: &str = "Allow for this session";
+
+/// The label of the session button of an image-file request: the grant lasts
+/// as long as the pane does.
+const IMAGE_FILE_SESSION_LABEL: &str = "Allow for this pane";
+
+/// The hover text of the session button of an image-file request.
+const IMAGE_FILE_SESSION_HOVER: &str = "Allow image files from this pane until it closes";
+
+/// The hover text of the cancel button of an image-file request.
+const IMAGE_FILE_CANCEL_HOVER: &str =
+    "Refuse this image and any further image-file requests from this pane until it closes";
 
 /// The pane a request came from. The tab is whichever tab holds that pane
 /// when the prompt is drawn: tabs close and panes move while a prompt waits.
@@ -180,6 +192,33 @@ impl ProtocolPrompt {
         match self.arrival.protocol {
             ConsentProtocol::FileTransfer { .. } => "File Transfer Request",
             ConsentProtocol::Clipboard { .. } => "Clipboard Request",
+            ConsentProtocol::ImageFile { .. } => "Image File Request",
+        }
+    }
+
+    /// The label of the session button.
+    pub(super) const fn session_label(&self) -> &'static str {
+        match self.arrival.protocol {
+            ConsentProtocol::ImageFile { .. } => IMAGE_FILE_SESSION_LABEL,
+            ConsentProtocol::FileTransfer { .. } | ConsentProtocol::Clipboard { .. } => {
+                SESSION_LABEL
+            }
+        }
+    }
+
+    /// The hover text of the session button, for the requests that have one.
+    pub(super) const fn session_hover(&self) -> Option<&'static str> {
+        match self.arrival.protocol {
+            ConsentProtocol::ImageFile { .. } => Some(IMAGE_FILE_SESSION_HOVER),
+            ConsentProtocol::FileTransfer { .. } | ConsentProtocol::Clipboard { .. } => None,
+        }
+    }
+
+    /// The hover text of the cancel button, for the requests that have one.
+    pub(super) const fn cancel_hover(&self) -> Option<&'static str> {
+        match self.arrival.protocol {
+            ConsentProtocol::ImageFile { .. } => Some(IMAGE_FILE_CANCEL_HOVER),
+            ConsentProtocol::FileTransfer { .. } | ConsentProtocol::Clipboard { .. } => None,
         }
     }
 
@@ -187,6 +226,14 @@ impl ProtocolPrompt {
     pub(super) fn heading(&self) -> String {
         let who = self.who();
         match &self.arrival.protocol {
+            ConsentProtocol::ImageFile { medium, .. } => {
+                let and_delete = if medium.deletes_after_reading() {
+                    " and delete it after reading"
+                } else {
+                    ""
+                };
+                format!("A program in {who} wants to read an image from this computer{and_delete}:")
+            }
             ConsentProtocol::FileTransfer {
                 direction: TransferDirection::Send,
             } => format!("A program in {who} wants to send files to this computer."),
@@ -240,6 +287,18 @@ impl ProtocolPrompt {
             ui.colored_label(ui.visuals().weak_text_color(), line);
         }
         match &self.arrival.protocol {
+            ConsentProtocol::ImageFile { shown, .. } => {
+                ui.add_space(8.0);
+                let claim = claim::view(shown);
+                ui.add(egui::Label::new(egui::RichText::new(&claim.line).monospace()).wrap());
+                if claim.parent == claim::ParentComponent::Present {
+                    ui.colored_label(ui.visuals().warn_fg_color, claim::PARENT_COMPONENT_WARNING);
+                }
+                ui.colored_label(
+                    ui.visuals().weak_text_color(),
+                    "(the program's claim, not checked)",
+                );
+            }
             ConsentProtocol::FileTransfer {
                 direction: TransferDirection::Receive(requested),
             } => {
@@ -268,12 +327,16 @@ impl ProtocolPrompt {
     /// Draw "Allow for this session" after the confirm button when the request
     /// offers it. Clicking it resolves the prompt.
     pub(super) fn session_button(&self, ui: &mut egui::Ui, arming: Arming) -> Option<Decision> {
-        let button = egui::Button::new(SESSION_LABEL);
+        let button = egui::Button::new(self.session_label());
         match self.arrival.session {
-            SessionChoice::Offered if ui.add_enabled(arming == Arming::Armed, button).clicked() => {
-                Some(Decision::ConfirmForSession)
+            SessionChoice::Offered => {
+                let mut response = ui.add_enabled(arming == Arming::Armed, button);
+                if let Some(hover) = self.session_hover() {
+                    response = response.on_hover_text(hover);
+                }
+                response.clicked().then_some(Decision::ConfirmForSession)
             }
-            SessionChoice::Offered | SessionChoice::NotOffered => None,
+            SessionChoice::NotOffered => None,
         }
     }
 
@@ -348,7 +411,7 @@ fn receive_list(ui: &mut egui::Ui, requested: &RequestedPaths) {
 mod tests {
     use super::*;
     use crossbeam_channel::Receiver;
-    use freminal_common::buffer_states::consent::{ClaimedText, RequestedPath};
+    use freminal_common::buffer_states::consent::{ClaimedText, ImageFileMedium, RequestedPath};
 
     fn arrival_on(
         protocol: ConsentProtocol,
@@ -612,6 +675,92 @@ mod tests {
             None,
         ));
         assert_eq!(clip.title(), "Clipboard Request");
+    }
+
+    fn image_prompt(medium: ImageFileMedium, path: &str) -> ProtocolPrompt {
+        prompt(ConsentProtocol::image_file(medium, path))
+    }
+
+    #[test]
+    fn an_image_file_prompt_has_its_own_title_and_heading_per_medium() {
+        let file = image_prompt(ImageFileMedium::File, "/a.png");
+        assert_eq!(file.title(), "Image File Request");
+        assert_eq!(
+            file.heading(),
+            "A program in tab 2, pane 3 wants to read an image from this computer:"
+        );
+        for medium in [ImageFileMedium::TempFile, ImageFileMedium::SharedMemory] {
+            assert_eq!(
+                image_prompt(medium, "/x").heading(),
+                "A program in tab 2, pane 3 wants to read an image from this computer \
+                 and delete it after reading:"
+            );
+        }
+    }
+
+    #[test]
+    fn an_image_file_body_shows_the_escaped_claim() {
+        let p = image_prompt(ImageFileMedium::File, "/a\u{202E}b.png");
+        let (texts, _) = render_body(&p);
+        let all = texts.join("\n");
+        assert!(all.contains("/a\\u{202E}b.png"), "{all}");
+        assert!(!all.contains('\u{202E}'), "{all}");
+        assert!(all.contains("the program's claim"), "{all}");
+    }
+
+    #[test]
+    fn a_padded_image_file_claim_shows_its_end_and_the_warning_in_a_bounded_body() {
+        let raw = format!("/home/u/Pictures/{}../.ssh/id_rsa", "./".repeat(2000));
+        let long = image_prompt(ImageFileMedium::File, &raw);
+        let (texts, height) = render_body(&long);
+        let all = texts.join("\n");
+        assert!(all.contains("../.ssh/id_rsa (4031 bytes)"), "{all}");
+        assert!(all.contains(claim::PARENT_COMPONENT_WARNING), "{all}");
+        assert!(
+            !all.contains("/home/u/Pictures"),
+            "the padded start is not shown: {all}"
+        );
+
+        let (_, short_height) = render_body(&image_prompt(ImageFileMedium::File, "/a.png"));
+        assert!(
+            height < short_height + 200.0,
+            "the body must stay short enough to keep the buttons on screen: {height} vs {short_height}"
+        );
+    }
+
+    #[test]
+    fn a_short_image_file_claim_without_dots_has_no_warning() {
+        let (texts, _) = render_body(&image_prompt(ImageFileMedium::File, "/a/b..c.png"));
+        let all = texts.join("\n");
+        assert!(!all.contains(claim::PARENT_COMPONENT_WARNING), "{all}");
+        assert!(all.contains("/a/b..c.png"), "{all}");
+    }
+
+    #[test]
+    fn the_session_button_and_hovers_follow_the_protocol() {
+        let image = image_prompt(ImageFileMedium::File, "/a.png");
+        assert_eq!(image.session_label(), "Allow for this pane");
+        assert_eq!(
+            image.session_hover(),
+            Some("Allow image files from this pane until it closes")
+        );
+        assert!(
+            image
+                .cancel_hover()
+                .is_some_and(|hover| hover.contains("any further image-file requests"))
+        );
+        for other in [
+            prompt(ConsentProtocol::file_send()),
+            prompt(ConsentProtocol::clipboard(
+                ClipboardOperation::Read,
+                ClipboardLocation::Clipboard,
+                None,
+            )),
+        ] {
+            assert_eq!(other.session_label(), "Allow for this session");
+            assert_eq!(other.session_hover(), None);
+            assert_eq!(other.cancel_hover(), None);
+        }
     }
 
     #[test]

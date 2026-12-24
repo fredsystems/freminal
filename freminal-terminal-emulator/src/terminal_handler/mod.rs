@@ -36,6 +36,7 @@ use freminal_common::{
         modes::decnrcm::Decnrcm,
         modes::decom::Decom,
         modes::decsclm::Decsclm,
+        modes::decscnm::ScreenInversion,
         modes::decsdm::Decsdm,
         modes::dectcem::Dectcem,
         modes::grapheme::GraphemeClustering,
@@ -63,7 +64,10 @@ use freminal_common::{
         unicode_cells::{self, Cluster},
         window_manipulation::WindowManipulation,
     },
-    colors::{ColorPalette, DynamicColorSlot, ResolvedColors},
+    colors::{
+        BackgroundTransparency, ColorPalette, ColorSetting, CursorColors, DynamicColorSlot,
+        ResolvedColors, TransparentBackgroundColors,
+    },
     config::FileTransferPassword,
     cursor::CursorVisualStyle,
     host_capabilities::{FileTransferPolicy, HostCapabilities, Osc99Support},
@@ -90,6 +94,9 @@ mod chunk_assembler;
 use chunk_assembler::BoundedChunkAssembler;
 mod cluster_reclaim_work;
 use cluster_reclaim_work::{ReclaimWork, WorkBound};
+mod color_control;
+mod color_stack;
+use color_stack::ColorStack;
 mod color_state;
 use color_state::ColorState;
 mod consent_requests;
@@ -103,6 +110,7 @@ pub use file_transfer::{InputHold, MAX_FT_RECEIVE_SPECS, MAX_FT_SESSIONS_PER_DIR
 // The rsync core is pure; the fuzz harness drives it directly.
 #[cfg(any(test, feature = "test-utils"))]
 pub use file_transfer::rsync;
+mod graphics_consent;
 mod graphics_iterm2;
 mod graphics_kitty;
 mod graphics_sixel;
@@ -443,6 +451,9 @@ pub struct TerminalHandler {
     /// The theme, the OSC 4 palette overrides, the OSC 10/11/12/17/19 dynamic
     /// overrides and the cached [`ResolvedColors`] derived from them.
     color_state: ColorState,
+    /// The saved colour overrides (`XTPUSHCOLORS`, `OSC 30001`), shared by the
+    /// primary and the alternate screen.
+    color_stack: ColorStack,
     /// Whether DECCOLM (132-column mode switching) is allowed.
     /// Controlled by `CSI?40h` / `CSI?40l` (`AllowColumnModeSwitch`).
     allow_column_mode_switch: AllowColumnModeSwitch,
@@ -680,6 +691,15 @@ pub struct TerminalHandler {
     /// they leave the consent request and paced stream it rests on, and the
     /// allow-list is never cleared by a reset or persisted.
     kitty_clipboard_reads: KittyClipboardReads,
+    /// What the user decided about kitty graphics commands that read a host
+    /// file or shared-memory object, and the one such command waiting for an
+    /// answer, if any.
+    ///
+    /// Terminal-scoped and not reset: the pane's grant or denial survives RIS
+    /// and DECSTR, and so does a waiting request (a reset in the output cannot
+    /// run while one waits, because that output is held behind it; one the
+    /// user asks for from the GUI leaves the prompt up).
+    image_consent: graphics_consent::ImageConsent,
 }
 
 impl TerminalHandler {
@@ -731,6 +751,14 @@ impl TerminalHandler {
                 owner: ProtocolOwner::KittyClipboard(key),
                 reason,
             } => self.settle_kitty_clipboard_consent(key, ConsentAnswer::NotAsked(reason)),
+            ConsentReceipt::Delivered {
+                owner: ProtocolOwner::KittyGraphicsFile,
+                decision,
+            } => self.settle_image_consent(id, ConsentAnswer::Decided(decision)),
+            ConsentReceipt::NotAsked {
+                owner: ProtocolOwner::KittyGraphicsFile,
+                reason,
+            } => self.settle_image_consent(id, ConsentAnswer::NotAsked(reason)),
             ConsentReceipt::Delivered { .. }
             | ConsentReceipt::NotAsked { .. }
             | ConsentReceipt::Ignored => {}
@@ -770,6 +798,7 @@ impl TerminalHandler {
             ftcs_state: FtcsState::default(),
             last_exit_code: None,
             color_state: ColorState::new(&freminal_common::themes::CATPPUCCIN_MOCHA),
+            color_stack: ColorStack::default(),
             allow_column_mode_switch: AllowColumnModeSwitch::AllowColumnModeSwitch,
             allow_alt_screen: AllowAltScreen::Allow,
             pre_deccolm_width: None,
@@ -811,6 +840,7 @@ impl TerminalHandler {
             file_transfers: FileTransfers::default(),
             kitty_clipboard_write: KittyClipboardWrite::default(),
             kitty_clipboard_reads: KittyClipboardReads::default(),
+            image_consent: graphics_consent::ImageConsent::default(),
         }
     }
 
@@ -877,12 +907,16 @@ impl TerminalHandler {
         if matches!(host_capabilities.osc99, Osc99Support::Unsupported) {
             self.pending_osc99.clear();
         }
+        let image_policy_was = self.host_capabilities.kitty_file_transmission;
         self.host_capabilities = host_capabilities;
         // Turning the policy off ends transfers already running, not only
         // those not yet started.
         if matches!(host_capabilities.file_transfer, FileTransferPolicy::Refused) {
             self.end_file_transfers_disabled();
         }
+        // A change of the image-file policy clears the pane's grant and denial
+        // and settles a request that is waiting.
+        self.image_consent_policy_changed(image_policy_was);
     }
 
     /// Set the file-transfer bypass password (`None` clears it).
@@ -892,6 +926,31 @@ impl TerminalHandler {
     /// not terminal state. The value is never logged.
     pub fn set_file_transfer_password(&mut self, password: Option<FileTransferPassword>) {
         self.file_transfer_password = password;
+    }
+
+    /// Record the host's background transparency settings: the window
+    /// opacity (`[ui] background_opacity`) and the configured transparent
+    /// background colours.
+    ///
+    /// Called with the GUI's value at pane spawn and again whenever it
+    /// changes. The opacity is clamped to `0.0..=1.0` and a NaN is ignored.
+    /// Not touched by a terminal reset: it is host state, not terminal state.
+    pub const fn set_background_transparency(&mut self, transparency: BackgroundTransparency) {
+        self.color_state.set_background_transparency(transparency);
+    }
+
+    /// The window background opacity last delivered, in `0.0..=1.0`; `1.0`
+    /// before any is delivered.
+    #[must_use]
+    pub const fn window_background_opacity(&self) -> f32 {
+        self.color_state.window_background_opacity()
+    }
+
+    /// The transparent background colours in effect: the program's settings
+    /// folded over the configured colours.
+    #[must_use]
+    pub fn transparent_background_colors(&self) -> TransparentBackgroundColors {
+        self.color_state.transparent_background_colors()
     }
 
     /// The file-transfer bypass password, if one is configured. For the
@@ -926,12 +985,29 @@ impl TerminalHandler {
         self.s8c1t_mode = mode;
     }
 
-    /// Get the dynamic cursor color override (set via OSC 12).
-    ///
-    /// Returns `None` when the theme default should be used.
+    /// The main cursor's colour (OSC 12, OSC 21 `cursor`) and the colour of
+    /// the text under it (OSC 21 `cursor_text`).
     #[must_use]
-    pub const fn cursor_color_override(&self) -> Option<(u8, u8, u8)> {
-        self.color_state.dynamic(DynamicColorSlot::Cursor)
+    pub const fn cursor_colors(&self) -> CursorColors {
+        CursorColors {
+            cursor: self.color_state.setting(DynamicColorSlot::Cursor),
+            text: self.color_state.setting(DynamicColorSlot::CursorText),
+        }
+    }
+
+    /// The visual-bell flash colour (OSC 21 `visual_bell`).
+    #[must_use]
+    pub const fn visual_bell_color(&self) -> ColorSetting {
+        self.color_state.setting(DynamicColorSlot::VisualBell)
+    }
+
+    /// Record the current DECSCNM state, as of the OSC output about to be
+    /// processed, so a colour query that depends on what is drawn can answer.
+    ///
+    /// `TerminalState` owns the mode; the handler keeps this copy only for
+    /// those queries.
+    pub(crate) const fn set_screen_inversion(&mut self, inversion: ScreenInversion) {
+        self.color_state.set_screen_inversion(inversion);
     }
 
     /// The fully resolved content colours (theme + OSC 4 + OSC 10/11/17/19).
@@ -2681,6 +2757,9 @@ impl TerminalHandler {
             TerminalOutput::ModifyOtherKeys(level) => {
                 self.modify_other_keys_level = *level;
             }
+            TerminalOutput::PushColors(index) => self.push_colors(*index),
+            TerminalOutput::PopColors(index) => self.pop_colors(*index),
+            TerminalOutput::ReportColorStack => self.report_color_stack(),
             TerminalOutput::Enq => {
                 // ENQ — transmit answerback message.
                 // Most modern terminals send an empty string; we do the same.
@@ -5658,9 +5737,10 @@ mod tests {
     }
 
     #[test]
-    fn cursor_color_override_accessor() {
+    fn cursor_colors_and_visual_bell_accessors_default() {
         let handler = TerminalHandler::new(80, 24);
-        assert!(handler.cursor_color_override().is_none());
+        assert_eq!(handler.cursor_colors(), CursorColors::default());
+        assert_eq!(handler.visual_bell_color(), ColorSetting::Default);
     }
 
     #[test]

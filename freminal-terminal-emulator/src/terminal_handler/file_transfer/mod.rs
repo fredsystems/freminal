@@ -110,6 +110,13 @@ pub const FT_IDLE_EXPIRY: Duration = Duration::from_secs(600);
 /// output that follows it must not be acted on, since it may be the next
 /// packet of the same file or a command that cancels it: it is read and kept,
 /// and acted on, in order, once the packet is done.
+///
+/// The consumer takes no further output while the hold lasts. The channel the
+/// reader thread fills is bounded, so the reader then stops reading the
+/// terminal, the kernel's buffer fills and the program blocks in `write`: the
+/// hold stalls the program rather than queueing its output without a bound
+/// (see `PTY_READ_QUEUE_CAPACITY`). The same hold serves an image-file request
+/// that waits for the user.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum InputHold {
     /// Output is acted on as it arrives.

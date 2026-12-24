@@ -202,11 +202,28 @@ fn test_reset_scroll_offset() {
 
 // ─── handle_incoming_data auto-reset ─────────────────────────────────────────
 
-/// When the user is scrolled back and new PTY data arrives,
-/// `handle_incoming_data` resets `requested_scroll_offset` to 0; the subsequent
-/// snapshot reports `scroll_offset == 0`.
+/// The text of the first row a snapshot shows, trailing blanks trimmed.
+fn top_row_text(snap: &freminal_terminal_emulator::snapshot::TerminalSnapshot) -> String {
+    use freminal_common::buffer_states::tchar::TChar;
+
+    snap.visible_chars
+        .iter()
+        .take_while(|c| !matches!(c, TChar::NewLine))
+        .map(|c| match c {
+            TChar::Ascii(b) => char::from(*b),
+            TChar::Space => ' ',
+            _ => '?',
+        })
+        .collect::<String>()
+        .trim_end()
+        .to_string()
+}
+
+/// When the user is scrolled back and new PTY data arrives, the view stays on
+/// the same text: the snapshot shows the same first row, and `scroll_offset`
+/// has grown by the number of rows the output added.
 #[test]
-fn test_handle_incoming_data_resets_scroll() {
+fn test_handle_incoming_data_keeps_a_scrolled_back_view_on_its_text() {
     let (mut emu, _rx) = make_emulator();
 
     fill_scrollback(&mut emu, 150);
@@ -219,13 +236,19 @@ fn test_handle_incoming_data_resets_scroll() {
         scrolled.scroll_offset, 5,
         "offset must be 5 before new data"
     );
+    let top_before = top_row_text(&scrolled);
+    assert!(!top_before.is_empty(), "precondition: the top row has text");
 
-    // New data arriving while scrolled back must auto-scroll to bottom.
-    emu.handle_incoming_data(b"fresh output\r\n");
+    emu.handle_incoming_data(b"fresh output\r\nmore output\r\n");
     let after = emu.build_snapshot();
     assert_eq!(
-        after.scroll_offset, 0,
-        "new PTY data must reset scroll_offset to 0 (auto-scroll to bottom)"
+        top_row_text(&after),
+        top_before,
+        "output must not move a scrolled-back view off its text"
+    );
+    assert_eq!(
+        after.scroll_offset, 7,
+        "the offset grows by the two rows the output added"
     );
 }
 
@@ -502,9 +525,10 @@ fn test_sync_updates_content_change_survives_many_skipped_frames() {
 /// coverage.
 ///
 /// The block is left via the 200 ms auto-resume rather than `?2026l`, because
-/// `?2026l` is itself PTY output and new output auto-resets the scroll offset
-/// to the live bottom -- which manufactures a fresh, genuine scroll edge and
-/// would let this pass with the deferral removed.
+/// `?2026l` is itself PTY output, and output while scrolled back moves the
+/// offset (it grows to keep the view on its text) -- which manufactures a
+/// fresh, genuine scroll edge and would let this pass with the deferral
+/// removed.
 #[test]
 fn test_sync_updates_scroll_change_survives_skipped_frame() {
     use std::time::Duration;

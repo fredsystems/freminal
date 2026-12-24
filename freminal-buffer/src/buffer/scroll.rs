@@ -1110,6 +1110,9 @@ impl Buffer {
     pub fn erase_scrollback(&mut self) {
         if self.kind == BufferType::Primary {
             self.erase_scrollback_rows();
+            // The rows go for good; a view noted before is not an eviction
+            // victim to pin at the oldest row.
+            self.history_epoch.advance();
         }
         self.drop_real_placements();
         self.free_images_without_placements();

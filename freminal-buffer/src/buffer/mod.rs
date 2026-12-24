@@ -35,12 +35,14 @@ use compression::BlockSlot;
 pub use cursor::WrapState;
 pub(in crate::buffer) use flatten::MergeCache;
 pub use flatten::{ArcFlattenResult, AutoUrlRange, RowCacheEntry};
+pub use history_epoch::HistoryEpoch;
 pub use images::{ImagePlacementMode, PlaceImageRequest, PlaceImageResult, PlacementCursor};
 pub use multicell::MulticellBlock;
 use multicell::WrapRule;
 pub use reflow_remap::{MappedCell, ReflowRemap};
 pub use row_restore::{CapturedRows, RestoreOutcome};
 use row_store::RowStore;
+pub use selection_unit::{UnitCell, UnitExtent, UnitText};
 
 // Named only by intra-doc links on `BlockId`, `BlockRowRef` and the block
 // fields; the code itself reaches blocks through `BlockSlot::block`.
@@ -76,6 +78,7 @@ mod erase;
 mod erase_to_scrollback_tests;
 mod eviction;
 mod flatten;
+mod history_epoch;
 #[cfg(test)]
 mod image_alt_screen_tests;
 #[cfg(test)]
@@ -142,6 +145,7 @@ mod saved_cursor_resize_tests;
 #[cfg(test)]
 mod screen_switch_tests;
 mod scroll;
+mod selection_unit;
 #[cfg(test)]
 mod sixel_overwrite_tests;
 #[cfg(test)]
@@ -464,6 +468,11 @@ pub struct Buffer {
     /// never re-issued (a mark or placement left over from an earlier screen
     /// can never alias a row of a later one).
     pub(in crate::buffer) next_alt_base: RowNumber,
+
+    /// Which history of the primary screen is current. Advances when the
+    /// scrollback is erased, on a full reset and on every change of active
+    /// screen; see [`HistoryEpoch`]. Never reset.
+    pub(in crate::buffer) history_epoch: HistoryEpoch,
 
     /// Row translation produced by reflows, and by drops of blank rows from
     /// the bottom of the primary screen, since the last
@@ -1897,10 +1906,10 @@ mod basic_tests {
     #[test]
     fn primary_insert_text_does_not_auto_reset_offset() {
         // scroll_offset is now owned by ViewState; insert_text no longer resets it.
-        // `TerminalEmulator::handle_incoming_data` is what resets the scroll
-        // offset back to the live bottom when new output arrives while the user
-        // is scrolled back; the next snapshot then carries scroll_offset = 0 and
-        // the GUI's ViewState is synced from it.
+        // `TerminalEmulator::handle_incoming_data` is what keeps a scrolled-back
+        // view on the same rows when new output arrives, by recomputing the
+        // offset from the row at the top of the view; the next snapshot carries
+        // the new scroll_offset and the GUI's ViewState is synced from it.
         let mut buf = Buffer::new(10, 5);
 
         // Just verify insert_text doesn't panic and content is written correctly.

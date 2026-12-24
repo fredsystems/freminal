@@ -759,6 +759,26 @@ clipboard throughput becoming a user-visible limit, or the next pass over `base6
 
 ---
 
+### B.46 — Pixel Harness Opaque Frames Blend Like Production
+
+**Severity: Low** | **Reference: Task 225 (cleanup entry 225.C2)**
+
+The `gl-pixel` harness draws opaque frames with blending off (`set_blend_for` in
+`freminal/src/gui/renderer/pixel_harness.rs`), but production always enters a pane's paint
+callback with blending on (egui_glow's `prepare_painting`: `ONE, ONE_MINUS_SRC_ALPHA` for colour).
+Content with fractional alpha (glyph edges, images with alpha, decorations) is therefore checked
+under a different blend state than it is drawn with. Task 225 made the harness always set the
+blend function, but enabling blending for opaque frames too fails three existing tests (an
+image-below-text golden, a Region-versus-Full comparison and a decoration-buffer reuse check),
+whose expectations were derived with blending off.
+
+**Approach:** enable blending for every harness frame, then re-derive the affected goldens and
+expectations one by one, confirming each new value is what production draws (a translucent and an
+opaque window at the same pixel). **Trigger:** the next change to the renderer's blend handling or
+to those three tests. **Scope:** Small (`pixel_harness.rs` and the three tests' expectations).
+
+---
+
 ### B.44 — Should DL at the Top of the Screen Save to the Scrollback (xterm)
 
 **Severity: Low** | **Reference: Task 142 (cleanup entry 142.C2)**
@@ -900,6 +920,195 @@ fresh than it could be.
 every stage is a splice (rows shift; removed rows drop out), and drop it only on a reflow or a
 gap. **Trigger:** search that visibly lags during a status-line application's streaming output.
 **Scope:** Small (the corpus reply path and its tests).
+
+### B.68 — SGR: an Unknown 38/48 Colour Type Consumes Like xterm Instead of Stopping
+
+**Severity: Low** | **Reference: Task 143 (cleanup entry 143.C9)**
+
+freminal's `CSI m` stops at an unknown extended colour type: `CSI 1;38;9;4 m` applies bold and
+drops the trailing underline (`handle_semicolon_color` / `handle_colon_color` return
+`SgrFlow::Stop`, `freminal-terminal-emulator/src/ansi_components/csi_commands/sgr.rs`). xterm
+415 consumes only the `38`/`48` and its type value and carries on: in `parse_extended_colors`
+(`charproc.c`), an unknown type gives `need = 0`, so `next` is the type's own index, and the
+SGR loop's `++item` resumes after it; the colon form consumes the code's sub-parameters.
+
+**Approach:** switch `CSI m` to the skip mode DECCARA already uses: the SGR parser takes a
+named mode for an unknown colour type (stop the sequence, or skip only the colour), so the
+change is one line at `CSI m`'s call plus its tests (`sgr_unknown_color_type_drops_rest_of_sequence`,
+`csi_unknown_colour_type_emits_nothing_and_drops_rest` invert), the `sgr` VT entry and a
+changelog fragment. **Trigger:** an application relying on xterm's behaviour, or the next SGR
+conformance pass. **Scope:** Small.
+
+---
+
+### B.69 — Seeded Random Source for the Clipboard Fuzz Harness
+
+**Severity: Low** | **Reference: Task 241 (cleanup entry 241.C8)**
+
+The `kitty_clipboard_session` harness gets its paste passwords from the OS random source
+(`freminal-terminal-emulator/src/terminal_handler/kitty_paste_event.rs`), so an input with a
+paste event does not replay byte-identically: the issued-password needles and the replies
+differ per run. A nightly finding that involves a paste event may then not reproduce, and a
+replay that does not crash cannot show that the bug is fixed.
+
+**Approach:** give the harness a seeded random source, so a finding replays identically. Doing
+it behind the `test-utils` feature is a production API change (the emulator's paste-password
+source becomes injectable), so it needs the maintainer's ruling at activation. **Trigger:** the
+next nightly finding that involves a paste event, or the next change to the harness.
+**Scope:** Small (the paste-password source, the harness, and a test that the same input
+replays to the same written bytes).
+
+---
+
+### B.70 — Shell Integration for macOS's Built-in Bash as a Login Shell
+
+**Severity: Low** | **Reference: Task 219 (cleanup entry 219.C21, ruling R219.5)**
+
+Apple's `/bin/bash` (bash 3.2, `bash-144`) never reads `$ENV` when started as `bash --posix`:
+Apple's `run_startup_files` shadows `posixly_correct` with a local `0` around the interactive
+branch, so `$ENV` is read only when the shell is invoked as `sh`. freminal's login launch
+therefore cannot load the integration into it, and since Task 219 freminal starts that bash
+exactly as without integration. A user gets integration there only by naming `/bin/bash`
+explicitly (the non-login `--rcfile` launch).
+
+**Approach:** give Apple's bash the `--rcfile` launch with the script reading the login files
+itself (`/etc/profile`, then the first personal login file). It was declined for Task 219
+because the shell would not be a login shell (`shopt login_shell` off, `logout` refused,
+`~/.bash_logout` not run), breaking the "same kind of shell as without integration"
+principle. **Trigger:** user demand for integration in macOS's built-in bash, or a launch that
+makes Apple's bash a login shell while still loading the script. **Scope:** Small to medium
+(the launch choice, the script's login-file step for a non-login shell, macOS-only tests).
+
+---
+
+### B.59 — Notification Backend Errors Logged by Kind
+
+**Severity: Low** | **Reference: Task 241 (cleanup entry 241.C3)**
+
+`freminal-notify` logs the `Display` of errors from `notify-rust` and `zbus`
+(`untracked.rs`, `plain_worker.rs`, `linux/plain.rs`, `linux/mod.rs`, for example
+`Notify failed: {e}`). A D-Bus method error carries the notification daemon's own
+description string, so a daemon that echoed a notification's title or body in an error would
+put notification text in a freminal log line. No daemon is known to do this, and the daemon
+is a local service rather than a program in the terminal, but the payload-free-logs rule
+(`freminal-trust-boundary`) holds at every level. The D-Bus error _name_ is not safe either:
+the daemon chooses it (for example `org.example.Error.SecretTitle`), and the D-Bus
+specification only restricts its syntax.
+
+**Approach:** log the error's variant rather than its `Display`, through one helper in
+`freminal-notify`. Log a D-Bus error name only when it is on an allowlist of well-known names
+(`org.freedesktop.DBus.Error.*`, plus any `org.freedesktop.Notifications.*` names the Desktop
+Notifications specification defines, checked at activation); log a fixed fallback for any
+other name, and keep the description behind a length. **Trigger:** the next change to the notification backends, or a report of a
+daemon whose errors echo content. **Scope:** Small (the backends' error log calls; a unit test
+per helper arm). The trade-off is diagnostic value: a daemon's description is often the only
+clue to why a notification failed, which is why this was not changed in Task 241.
+
+---
+
+### B.48 — Program-Status Notifications: Click to Focus and Withdrawal
+
+**Severity: Low** | **Reference: Task 201 (rulings R201.9, R201.10)**
+
+A program-status notification (OSC 7501 `blocked`, `done` or `error`) is a plain notification:
+freminal keeps no handle to it. So clicking the desktop notification or the toast does nothing,
+and a notification stays up after its record has cleared or the user has looked at the pane.
+Only OSC 99 notifications are tracked today (the OSC 99 registry, with activation on the
+Linux/BSD D-Bus leg).
+
+**Approach:** track program-status notifications per pane and record `id`, as the OSC 99
+registry does. A click focuses the window, tab and pane. The notification is withdrawn when the
+record leaves the state that raised it, or when the user acknowledges it under R186.3's model,
+on every platform whose backend can close a notification. Toasts gain the same click and
+withdrawal. With more than one window open, "In tab N, pane M" does not say which window, and
+the toast stack is shared by every window. The tracked notification should name the window, and
+its toast should show in it (cleanup entry 201.C11). **Trigger:** a user asking to jump to the
+waiting program, or the next notification task. **Scope:** Medium (the notification backends'
+close and activation paths, a registry in the GUI, tests per backend).
+
+---
+
+### B.49 — Program Text Shown Outside the Grid: Combining Marks and Layout
+
+**Severity: Low** | **Reference: Task 201 (cleanup entry 201.C7)**
+
+Program-status `title` and `msg` text is sanitised before freminal shows it in the tab tooltip
+or a notification: control, format and invisible characters are removed. But a grapheme can
+still carry a long stack of combining marks, which draws over the lines around it. And a
+200-character message can wrap so that its end looks like the notification's own
+`In tab N, pane M` line.
+
+**Approach:** cap combining marks per grapheme in `sanitize_for_display`, for the tooltip and for
+notifications. Ask the maintainer whether the location line should come first in the body,
+since R201.7 ruled it last. **Trigger:** a report of a misleading or garbled program-status
+notification, or B.48. **Scope:** Small (the sanitiser, its tests and the notice body).
+
+---
+
+### B.61 — Bound the Scrollbar's Hover and Visibility Damage
+
+**Severity: Low** | **Reference: Task 215 (cleanup entries 215.C1, 215.C15)**
+
+A thumb that moves while shown (a scrolled-back view keeping its rows while output grows the
+scrollback) is bounded damage since Task 215: `scrollbar_damage_decision`
+(`freminal/src/gui/terminal/widget.rs`) returns `ThumbMoved`, and the old and new rects are merged
+into the pane's region through `rect_damage_relative_to_terminal`. The thumb appearing, vanishing
+or changing its hover alpha still forces a full present. Those are the pointer-exit and
+drag-release paths, where the full clear is what keeps a ghosted thumb from being left behind.
+
+**Approach:** bound those cases by the thumb's rect the same way, after a pixel-harness check
+(`gl-pixel`) that a scissored clear of only that rect leaves no ghost on pointer exit or drag
+release (`freminal-damage-model`: old and new extents, one region for clip, clear, draw and
+present). **Trigger:** a profile showing present cost on scrollbar hover, or the next damage-model
+task. **Scope:** Small (the decision, two damage tests and the pixel check).
+
+---
+
+### B.62 — Fold Extension While a Held View Is Pinned at the Oldest Row
+
+**Severity: Low** | **Reference: Task 215 (cleanup entry 215.C10)**
+
+A scrolled-back view keeps its rows through output. Once those rows are evicted, the view is held
+at the oldest row retained and the history slides under it. The GUI computes the extra rows a
+folded command block needs (`extra_flatten_rows`, sent with a scroll request) only on fold and
+scroll actions, so while the text slides the extension is not recomputed. The effective count
+clamps to 0 at the top, so nothing draws wrong, but a fold that slides into view can leave blank
+rows at the bottom of the pane until the next scroll or fold action.
+
+**Approach:** recompute the extension when a published snapshot shows the window's first row
+changed while the offset did not (the pinned case), in the same place the GUI resends it after a
+fold action. **Trigger:** a report of blank rows below a fold while output streams into a full
+scrollback, or the next change to fold rendering. **Scope:** Small (one resend condition and a
+test with a fold, a full scrollback and a pinned view).
+
+---
+
+### B.56 — Double-Click Word Class
+
+**Severity: Low** | **Reference: Task 221 (cleanup entry 221.C1)**
+
+freminal's double-click word is a run of `TChar::is_selection_word_char` cells
+(`freminal-common/src/buffer_states/tchar.rs`): ASCII letters, digits and `_`, and any
+non-ASCII grapheme. Everything else, whitespace and punctuation alike, is a word of one cell.
+Since Task 221 the same predicate decides words on both the GUI and the PTY side, including
+words continued over a soft wrap. Both references select more:
+
+- **xterm** (`button.c`, `ComputeSelect` `Select_WORD`, `CClassOf` / `CClassSelects`) selects
+  the run of cells in the clicked cell's _character class_. Whitespace is a class of its own,
+  so a double-click on a gap selects the whole run of spaces; the classes come from the
+  `charClass` resource.
+- **kitty** (`screen.c`, `is_opt_word_char` and the word arm of `screen_update_selection`)
+  treats alphanumerics plus the characters of its `select_by_word_characters` option as word
+  characters (default `@-./_~?&=%+#`, from `kitty/options/definition.py`, so a path or most of
+  a URL selects whole; `:` is not in the default, so `https://` breaks the word), with a
+  separate `select_by_word_characters_forward` list for extending forward.
+
+**Open decision (maintainer):** which behaviour freminal follows (xterm's classes, kitty's word
+characters, or a mix), and whether it becomes a configuration option (a `[selection]` key,
+wired per `freminal-config-options`). **Trigger:** a user report, or the next selection task.
+**Scope:** Small to medium: the predicate, possibly a config key and its Settings entry,
+handler tests per class on both sides (`freminal/src/gui/selection_unit.rs`,
+`freminal-buffer/src/buffer/selection_unit.rs`).
 
 ---
 

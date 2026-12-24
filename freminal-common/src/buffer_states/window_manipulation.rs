@@ -23,6 +23,13 @@ pub enum NotificationKind {
     CommandFinished,
     /// An error-category notification.
     Error,
+    /// A program reported that it cannot continue until the user acts
+    /// (a permission, a question, a sign-in).
+    ProgramBlocked,
+    /// A program reported that it finished.
+    ProgramDone,
+    /// A program reported that it failed.
+    ProgramError,
 }
 
 /// Which window labels a title-stack save or restore (`CSI 22 ; Ps t` /
@@ -530,6 +537,25 @@ pub enum WindowManipulation {
     /// or a newer request replaced it). The GUI removes the prompt, queued or
     /// shown, without answering it and without a toast.
     WithdrawConsent(ConsentId),
+    /// A program's request to have the terminal read an image from a file or
+    /// shared-memory object was refused, and the pane has not yet told the
+    /// user so. Raised at most once per pane; the GUI shows a toast. Carries
+    /// no path or other program-supplied text.
+    KittyFileImagesRefused(ImageRefusalNotice),
+}
+
+/// Why the user is told that a pane's image-from-file requests were refused.
+///
+/// One pane raises one notice for its lifetime, whichever of these it is first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ImageRefusalNotice {
+    /// The `deny` policy stopped the request.
+    Blocked,
+    /// The user chose Deny at the prompt (the refusal of that request, or of a
+    /// later one by the pane's sticky denial).
+    UserDenied,
+    /// The user did not answer the prompt in time.
+    TimedOut,
 }
 
 impl TryFrom<(usize, usize, usize)> for WindowManipulation {

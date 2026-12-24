@@ -27,11 +27,15 @@
 //!   the corners are resolved against the margins (the scroll region's rows; the
 //!   left and right margins when DECLRMM is enabled, the full width otherwise).
 //!   A wide glyph's halves keep their own tags, so they need not end up equal.
-//! - **Padding is bounded.** Only the rectangle stores cells, only on rows of
-//!   the band, only default blanks (changed when their column is in the extent,
-//!   as the choice applied to a default tag), and no row grows past the screen's width;
-//!   the buffer holds no more rows than before unless it was younger than the
-//!   screen, and then no more than the screen's height.
+//! - **Stored extent is exact.** Only the rectangle stores cells, only on rows
+//!   of the band, only default blanks (changed when their column is in the
+//!   extent, as the choice applied to a default tag). A rectangle row of the
+//!   band stores exactly `max(old length, right + 1)` cells, `right` being the
+//!   resolved right column; every other row, and every row of a stream, keeps
+//!   its length. A stream makes no rows; a rectangle that names something
+//!   leaves exactly `max(old rows, window start + bottom + 1)` rows, which is
+//!   the old count on a screen that is already full and only the missing
+//!   screen rows, never more than the screen's height, on a young one.
 //!
 //! This is checked after every operation on every row, so a cell that should
 //! have changed and did not is reported as surely as one that changed and
@@ -83,7 +87,6 @@ pub struct AttributeSnapshot {
     /// under origin mode with DECLRMM enabled, the full width otherwise.
     columns: (usize, usize),
     height: usize,
-    width: usize,
     /// Index among the retained rows of the first visible row.
     window_start: usize,
     /// Every retained row's cells and line width; `None` for a scrollback row
@@ -131,7 +134,6 @@ impl AttributeSnapshot {
             region: buffer.scroll_region(),
             columns,
             height: buffer.terminal_height(),
-            width: buffer.terminal_width(),
             window_start: rows.len() - buffer.visible_rows(0).len(),
             rows,
         }
@@ -189,15 +191,10 @@ impl AttributeSnapshot {
     /// Returns the first rule broken, with the retained-row index and column.
     pub fn check(&self, buffer: &Buffer) -> Result<(), OracleFailure> {
         let after = buffer.rows();
-        let grown = after.len().saturating_sub(self.rows.len());
-        if after.len() < self.rows.len()
-            || (grown > 0
-                && (self.extent == AttributeChangeExtent::Stream
-                    || after.len() > self.height.max(self.rows.len())))
-        {
+        let band = self.band();
+        if after.len() != self.expected_row_count(band) {
             return Err(OracleFailure::AttributeChangeRowCount);
         }
-        let band = self.band();
         for (index, row) in after.iter().enumerate() {
             let y = index.checked_sub(self.window_start);
             // A packed row is scrollback, which the attribute change leaves
@@ -230,9 +227,13 @@ impl AttributeSnapshot {
         in_band: bool,
         y: Option<usize>,
     ) -> Result<(), OracleFailure> {
-        let grew = now.len() > old.len();
-        if now.len() < old.len() || (grew && (!in_band || now.len() > self.width.max(old.len()))) {
-            return Err(OracleFailure::AttributeChangeRowCount);
+        let expected = self.expected_stored_len(old.len(), in_band);
+        if now.len() != expected {
+            return Err(OracleFailure::AttributeChangeStoredExtent {
+                row: index,
+                stored: now.len(),
+                expected,
+            });
         }
         for (column, cell) in now.iter().enumerate() {
             let Some(was) = old.get(column) else {
@@ -272,6 +273,35 @@ impl AttributeSnapshot {
             }
         }
         Ok(())
+    }
+
+    /// How many rows the buffer holds afterwards. A stream makes none. A
+    /// rectangle that names something makes the screen rows down to its bottom
+    /// that do not exist yet: production pushes rows while the count is at most
+    /// the window's first row plus the bottom row, so a screen that already
+    /// holds that many rows (any screen past its first fill) gains none, and a
+    /// young primary screen gains rows up to the bottom and never past the
+    /// screen's height.
+    fn expected_row_count(&self, band: Option<(usize, usize)>) -> usize {
+        match (self.extent, band) {
+            (AttributeChangeExtent::Rectangle, Some((_, bottom))) => {
+                self.rows.len().max(self.window_start + bottom + 1)
+            }
+            _ => self.rows.len(),
+        }
+    }
+
+    /// How many cells a row stores afterwards, from how many it stored before.
+    /// A rectangle stores a default blank at every undrawn column up to its
+    /// right column on each row of the band, so such a row is exactly as long
+    /// as the longer of its old length and `right + 1`. Every other row, and
+    /// every row of a stream, stores no more or fewer than it did.
+    fn expected_stored_len(&self, old: usize, in_band: bool) -> usize {
+        if in_band && self.extent == AttributeChangeExtent::Rectangle {
+            old.max(self.corner_columns().1 + 1)
+        } else {
+            old
+        }
     }
 
     /// The tag a cell must have afterwards: the choice applied to `was` when
@@ -359,6 +389,106 @@ mod tests {
             AttributeSnapshot::capture(&buffer, rectangle, AttributeChangeExtent::Rectangle, RED);
         red(&mut buffer, rectangle, AttributeChangeExtent::Rectangle);
         assert_eq!(before.check(&buffer), Ok(()));
+    }
+
+    /// Five rows on a ten-column screen, each holding only `abc`.
+    fn short_rows() -> Buffer {
+        let mut buffer = Buffer::new(10, 5);
+        for row in 0..5 {
+            buffer.set_cursor_pos(Some(0), Some(row));
+            buffer.insert_text(&[TChar::Ascii(b'a'), TChar::Ascii(b'b'), TChar::Ascii(b'c')]);
+        }
+        buffer
+    }
+
+    #[test]
+    fn a_rectangle_that_pads_every_row_to_its_right_column_passes() {
+        let mut buffer = short_rows();
+        let rectangle = area(1, 2, 5, 8);
+        let before =
+            AttributeSnapshot::capture(&buffer, rectangle, AttributeChangeExtent::Rectangle, RED);
+        red(&mut buffer, rectangle, AttributeChangeExtent::Rectangle);
+        assert_eq!(buffer.rows()[0].cells().len(), 8);
+        assert_eq!(before.check(&buffer), Ok(()));
+    }
+
+    #[test]
+    fn a_rectangle_result_missing_the_padding_is_reported() {
+        let mut buffer = short_rows();
+        let declared = area(1, 1, 5, 10);
+        let before =
+            AttributeSnapshot::capture(&buffer, declared, AttributeChangeExtent::Rectangle, RED);
+        // Padded to column 6 only, not to the declared column 10.
+        red(
+            &mut buffer,
+            area(1, 1, 5, 6),
+            AttributeChangeExtent::Rectangle,
+        );
+        assert_eq!(
+            before.check(&buffer),
+            Err(OracleFailure::AttributeChangeStoredExtent {
+                row: 0,
+                stored: 6,
+                expected: 10
+            })
+        );
+    }
+
+    #[test]
+    fn a_rectangle_result_missing_the_rows_is_reported() {
+        let mut buffer = filled();
+        let declared = area(1, 1, 5, 10);
+        let before =
+            AttributeSnapshot::capture(&buffer, declared, AttributeChangeExtent::Rectangle, RED);
+        // `filled` holds four rows; the declared rectangle needs the fifth.
+        red(
+            &mut buffer,
+            area(1, 1, 4, 10),
+            AttributeChangeExtent::Rectangle,
+        );
+        assert_eq!(
+            before.check(&buffer),
+            Err(OracleFailure::AttributeChangeRowCount)
+        );
+    }
+
+    #[test]
+    fn a_stream_result_that_stored_undrawn_blanks_is_reported() {
+        let mut buffer = short_rows();
+        let declared = area(1, 1, 2, 10);
+        let before =
+            AttributeSnapshot::capture(&buffer, declared, AttributeChangeExtent::Stream, RED);
+        // A rectangle over the same corners pads the rows; a stream must not.
+        red(&mut buffer, declared, AttributeChangeExtent::Rectangle);
+        assert_eq!(
+            before.check(&buffer),
+            Err(OracleFailure::AttributeChangeStoredExtent {
+                row: 0,
+                stored: 10,
+                expected: 3
+            })
+        );
+    }
+
+    #[test]
+    fn a_rectangle_row_outside_the_band_that_gained_blanks_is_reported() {
+        let mut buffer = short_rows();
+        let declared = area(1, 1, 1, 10);
+        let before =
+            AttributeSnapshot::capture(&buffer, declared, AttributeChangeExtent::Rectangle, RED);
+        red(
+            &mut buffer,
+            area(1, 1, 2, 10),
+            AttributeChangeExtent::Rectangle,
+        );
+        assert_eq!(
+            before.check(&buffer),
+            Err(OracleFailure::AttributeChangeStoredExtent {
+                row: 1,
+                stored: 10,
+                expected: 3
+            })
+        );
     }
 
     #[test]
@@ -464,6 +594,14 @@ mod tests {
         buffer
     }
 
+    /// [`red_glyph`] with text out to the screen's last column, so a
+    /// rectangle to column 10 stores nothing more.
+    fn red_glyph_full_row() -> Buffer {
+        let mut buffer = red_glyph();
+        buffer.insert_text(&[TChar::Ascii(b'c'); 6]);
+        buffer
+    }
+
     #[test]
     fn a_wide_glyph_whose_halves_end_up_with_different_tags_passes() {
         let mut buffer = red_glyph();
@@ -496,7 +634,7 @@ mod tests {
 
     #[test]
     fn a_continuation_changed_without_its_head_in_the_extent_is_reported() {
-        let mut buffer = red_glyph();
+        let mut buffer = red_glyph_full_row();
         let declared = area(1, 4, 1, 10);
         let before =
             AttributeSnapshot::capture(&buffer, declared, AttributeChangeExtent::Rectangle, RED);
@@ -630,7 +768,7 @@ mod tests {
     fn a_continuation_left_unchanged_under_a_changed_head_is_reported() {
         // The head and its continuation share a deciding column; a continuation
         // that kept its old tag where the head's column is in the extent fails.
-        let mut buffer = red_glyph();
+        let mut buffer = red_glyph_full_row();
         let rectangle = area(1, 1, 1, 10);
         let before =
             AttributeSnapshot::capture(&buffer, rectangle, AttributeChangeExtent::Rectangle, RED);

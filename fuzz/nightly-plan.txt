@@ -24,10 +24,14 @@
 # edges on the first night with the newest code, and is the slowest per input.
 # Still the largest entry, trimmed to make room for the session targets, which
 # reach the protocols it cannot (their capabilities are closed here).
-terminal_state 34
-# The host-media paths of terminal_state, against a private fixture. Trimmed
-# for the file-transfer session target, which shares its fixture model.
-terminal_state_host_media 6
+terminal_state 32
+# The host-media paths of terminal_state, against a private fixture, and now
+# whole image-consent sessions under the `ask` policy against a fake GUI (every
+# answer, late and stale answers, lapses, policy changes, resets, the program
+# ending). A 300 s run does about 640 exec/s and still gained coverage through
+# its end (cov 6042 to 6226, ft 19630 to 21012), so it takes two minutes from
+# terminal_state, whose capabilities are closed to this path.
+terminal_state_host_media 8
 # Whole OSC 5522 sessions against a fake GUI. Runs at about 74 exec/s (every
 # input is a program of up to 256 operations through the real emulator) and
 # was still gaining coverage at the end of a 300 s run (cov 6656, ft 31850), so
@@ -49,7 +53,14 @@ multicell_ops 4
 # Local-file parsers: slow, steady growth and low risk (their input is a file
 # the user loads, not terminal output), so a modest top-up each; trimmed to pay
 # for the session target and again for the multicell target.
-frec_parse 3
+frec_parse 1
+# The structured recording target builds a whole version 3 file around its
+# input, so it reaches the record parser inside compressed blocks and the
+# framing checks that random bytes (rarely a valid zlib stream) almost never
+# reach; frec_parse keeps one minute for the bytes-level cases, taking two of
+# its three minutes here so the total stays 90. Measured over 300 s: about
+# 1,400 exec/s here against about 36,000 for frec_parse.
+frec_blocks 2
 config_toml 2
 layout_toml 2
 # Flat until the newest code arrived, then growing again.

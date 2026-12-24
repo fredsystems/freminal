@@ -22,10 +22,10 @@ Each section links to the generated reference for the sequence, which lists the 
 | Text sizing (OSC 66)               | Works             |
 | File transfer (OSC 5113)           | Works with limits |
 | Clipboard (OSC 5522)               | Works with limits |
-| Colour control (OSC 21)            | Not supported     |
+| Colour control (OSC 21)            | Works             |
 | Multiple cursors                   | Works             |
 | Unscroll                           | Works             |
-| DECCARA                            | Works             |
+| DECCARA                            | Works with limits |
 | Drag and drop (OSC 72)             | Not supported     |
 | Kitty shell integration            | Not supported     |
 
@@ -41,14 +41,29 @@ kitten icat picture.png
 
 Freminal supports the PNG format and raw 24-bit and 32-bit pixel data, relative placements, Unicode placeholders, layering above and below text, and images that scroll with their text. A placement follows its text through scrolling and window resizes. Details are on the [kitty graphics](/docs/vt/apc-kitty-graphics/) reference page, and the [APC string limits](vt/concepts/dcs-apc-limits.md) apply. When a program replaces an image by sending it in pieces, freminal usually waits for the last piece before redrawing, and only for a moment, so images a program updates many times a second do not flicker.
 
-Reading an image from a file or shared memory on your machine is off by default, because a program, including one on a remote host, could otherwise make the terminal read paths of its choosing. Images sent directly through the terminal always work, so `kitten icat --transfer-mode=stream` is unaffected. To let programs ask the terminal to read local files, set this in your config:
+### Images from files
+
+Some programs do not send the image through the terminal. Instead they ask the terminal to read it from a file or a shared-memory object on your machine. Image viewers and editor image plugins (for example in Neovim) often do this. Freminal asks you before it reads such an image, because a program, including one on a remote host, could otherwise make the terminal read paths of its choosing. Images sent directly through the terminal never need your permission, so `kitten icat --transfer-mode=stream` always works.
+
+When a program asks to read an image file, freminal shows a prompt naming the tab, the pane and the path the program gave. A very long path is shown as its end with its length, and a path containing `..` gets a warning line. The pane's output pauses until you answer:
+
+- **Allow** reads this one image.
+- **Allow for this pane** reads this image and every later one from the same pane, without asking, until the pane closes.
+- **Deny** refuses this image and every later one from the same pane, without asking again, until the pane closes.
+
+If you do not answer within 30 seconds, that image is refused and the pane carries on; the next image asks again. A refused image gets the same failure reply as an unreadable file, so the program cannot tell a refusal from a missing file. The first time a pane refuses an image, a toast says so and why: you chose Deny, the request went unanswered, or the setting below refuses such images; `routing_kitty_file_images` in the `[notifications]` section turns that toast off.
+
+The setting is `allow_kitty_file_transfer` in the `[security]` section:
 
 ```toml
 [security]
-allow_kitty_file_transfer = true
+# "ask" (the default), "allow" to read image files without asking, or "deny" to refuse them all.
+allow_kitty_file_transfer = "ask"
 ```
 
-While it is off, a program that asks for a file read gets a generic failure reply and nothing is read, deleted or probed. On OpenBSD, reading from shared memory is always refused, even with this setting on, because the system's shared-memory call can be made to hang the terminal; send images directly or as files there. See [configuration](configuration.md) for how config files work, and the [config reference](/docs/config/) for the option.
+An older config that sets it to `true` or `false` keeps working: `true` means `"allow"` and `false` means `"deny"`. Changing the setting clears every pane's earlier Allow or Deny answer. You can also change it in the Settings window, on the Security tab.
+
+A program that first checks whether file transmission works gets "no" until the pane is allowed, and then usually sends its images directly instead, with no prompt. On OpenBSD, reading from shared memory is always refused, even when allowed, because the system's shared-memory call can be made to hang the terminal; send images directly or as files there. See [configuration](configuration.md) for how config files work, and the [config reference](/docs/config/) for the option.
 
 ## Keyboard
 
@@ -116,9 +131,36 @@ printf '\e]7501;state=working:app=backup:progress=40\e\\'
 printf '\e]7501;state=done:app=backup:msg=%s\e\\' "$(printf 'Backup finished' | base64)"
 ```
 
-Each tab shows a badge for the most urgent status reported in its active pane: an error first, then blocked, working and done. A working badge shows its percentage when the program gave one. Hover the badge to see the program name, title and message as plain text. The badge appears on every tab, including background tabs, so you can see which of them needs you.
+Each tab shows a badge for the most urgent status reported in any of its panes: an error first, then blocked, working and done. When two panes are equally urgent, the active pane wins. A working badge shows its percentage when the program gave one, and a blocked badge shows what the program is waiting for: a question mark for a question, a shield for a permission request, a padlock for signing in, and a hand when the program did not say. Hover the badge to see the program name, title and message as plain text. The badge appears on every tab, including background tabs, so you can see which of them needs you.
 
-A `done` or `error` badge goes away when you switch to that tab, move focus to that pane, or type in it. A `working` or `blocked` status goes away when the shell exits or a new shell prompt starts, which needs [shell integration](shell-integration.md) or another tool that marks prompts with OSC 133. Freminal does not show desktop notifications for status changes, and the separate `OSC 9;4` progress bar is unaffected by this protocol.
+A `done` or `error` badge goes away when you switch to that tab, move focus to that pane, or type in it. Switching to a tab counts only for its active pane, so a `done` in a split next to it stays until you focus or type in that pane. A `working` or `blocked` status goes away when the shell exits or a new shell prompt starts, which needs [shell integration](shell-integration.md) or another tool that marks prompts with OSC 133. The separate `OSC 9;4` progress bar is unaffected by this protocol.
+
+### Notifications
+
+When a program becomes blocked, finishes or fails while you are not looking at its pane, freminal can notify you. You count as looking only when the pane has keyboard focus in a window that is focused and not minimised, so a pane you can see in a split is still one you are not looking at. A report that repeats the state a program is already in does not notify, and neither does a change you were watching when it happened. Each pane notifies at most once every 10 seconds, and when several changes arrive together the most urgent one is shown: blocked, then failed, then done. A change that would show nothing, because its kind is turned off, does not count towards that limit.
+
+Notifications are off until you turn them on, and then each kind has its own routing:
+
+```toml
+[notifications]
+enabled = true
+routing_program_blocked = "system_when_unfocused"
+routing_program_done = "disabled"
+routing_program_error = "system_when_unfocused"
+```
+
+The values shown are the defaults for the three routing keys; `enabled` defaults to `false`. A routing key takes `toast`, `system`, `both`, `system_when_unfocused` or `disabled`. The notification names the program and what it is doing, such as `cargo: waiting for permission`, followed by the program's title and message and the place it came from, such as `In tab 2, pane 1`. A failure asks a Linux or BSD notification daemon for critical urgency. Clicking a notification does nothing, and a notification is not withdrawn when the program clears its status.
+
+### Asking for window attention
+
+Separately from notifications, freminal can ask the window manager to draw your attention to the window when a program becomes blocked while the window is unfocused or minimised. This works even when the window is on another workspace, and it does not need `enabled = true`:
+
+```toml
+[notifications]
+program_status_attention = "blocked"
+```
+
+The values are `blocked` (the default), `blocked_or_error` and `off`. It shares the 10-second limit with the notifications. What you see depends on the system: on macOS the Dock icon bounces once, on Windows the taskbar button flashes until you focus the window, and on X11 the window manager decides how to mark the window. On X11 freminal withdraws the request when you focus the window. On Wayland the request goes through the compositor's activation protocol, and whether it shows as a highlighted window or an urgent workspace is up to the compositor. All of these options are listed in the [configuration reference](/docs/config/).
 
 A program can ask whether freminal supports the protocol with `OSC 7501 ; ? ST`, and freminal answers with the same sequence. The reply never contains anything a program reported, and a program cannot read its records back. A report that is too long, has invalid base64 or has control characters in its text is ignored whole. Freminal keeps up to 256 records per pane. The identifier limit is the specification's 128 bytes; kitty accepts longer ones. See [OSC 7501](/docs/vt/osc-7501/).
 
@@ -259,7 +301,7 @@ Scrolling at the bottom of a region that starts at the first row, whether by a l
 printf '\e[2*x\e[2;5;4;20;48;2;40;40;90$r\e[*x'
 ```
 
-`CSI Ps * x` (DECSACE) chooses what the area means: `2` is an exact rectangle, and anything else is a stream of cells from the start position to the end position, wrapping at the screen edge. A stream leaves alone the empty cells after the last character on a row, so a background colour shows only behind text; a rectangle changes empty cells too. Only the visible screen changes, never the scrollback, and the cursor and the current colours stay as they were. With no attribute, or `CSI $ r` alone, the area is reset to the default style, except for links. While origin mode is on, rows and columns count from the scroll region and are limited by its margins, including left and right margins.
+`CSI Ps * x` (DECSACE) chooses what the area means: `2` is an exact rectangle, and anything else is a stream of cells from the start position to the end position, wrapping at the screen edge. A stream leaves alone the part of a row past the last cell anything was written to, so a background colour shows only where the row holds something; blank cells that were written, such as those an erase with a background colour leaves, change too. A rectangle changes every cell in it, including the never-written ones. Only the visible screen changes, never the scrollback, and the cursor and the current colours stay as they were. With no attribute, or `CSI $ r` alone, the area is reset to the default style, except for links. While origin mode is on, rows and columns count from the scroll region and are limited by its margins, including left and right margins.
 
 Where kitty and the original terminals differ, freminal follows the original terminals. For example, kitty changes every cell of a stream, ignores left and right margins, runs a multi-row stream whose left column is right of its right column (freminal changes nothing), and resets DECSACE on a soft reset, which freminal does not. A program can ask which extent is set with `DCS $ q * x ST`; freminal answers 2 for the rectangle where kitty answers 1. At most 256 values are read from one sequence, where kitty ignores a sequence with more than 256; later values are ignored here and the rest still apply. DECRARA, which toggles attributes in a rectangle, is not supported. See [DECCARA](/docs/vt/csi-deccara/) and [DECSACE](/docs/vt/csi-decsace/).
 
@@ -308,13 +350,31 @@ A program can ask to be told about pastes instead of receiving the pasted text (
 
 Where only text can be reached, a program that writes another type is told the clipboard cannot hold it, and a read leaves non-text types out. A program that asks for the PRIMARY selection where there is none is told it is not supported. The macOS and Windows backends have not been run on those systems by the freminal developers yet; if something does not behave as described, please [open an issue](https://github.com/fredsystems/freminal/issues).
 
+## Colour control
+
+Programs can set, reset and query freminal's colours with [OSC 21](/docs/vt/osc-21/), one sequence that names the colours instead of numbering them. The keys are palette entries `0` to `255`, `foreground`, `background`, `selection_background`, `selection_foreground`, `cursor`, `cursor_text` and `visual_bell`:
+
+```sh
+printf '\e]21;foreground=?;cursor_text=#101010\e\\'
+```
+
+Freminal answers a query with `rgb:rr/gg/bb`. A key without a single colour is answered with nothing after the equals sign, and a key freminal does not know comes back as `unknown=` followed by its name in base64. An empty value (`selection_background=`) makes the colour dynamic: selected text is drawn in reverse video, the cursor takes the colour of the text under it, and the text under the cursor takes the cell's background. A dynamic `visual_bell` keeps the usual flash, and a colour you set tints it. The text under the cursor changes colour only while the cursor is a focused, visible, solid block: a bar or underline cursor, an unfocused cursor, a blinking cursor in its off phase, and a cursor over scaled text leave it alone. With no `cursor_text` set, the text keeps its own colour.
+
+A full-screen program can save the user's colours and put them back when it exits, with kitty's [OSC 30001](/docs/vt/osc-30001/) and [OSC 30101](/docs/vt/osc-30101/) or xterm's [XTPUSHCOLORS](/docs/vt/csi-xtpushcolors/), [XTPOPCOLORS](/docs/vt/csi-xtpopcolors/) and [XTREPORTCOLORS](/docs/vt/csi-xtreportcolors/). The stack holds ten entries and is shared by a pane's main and alternate screens. It saves the changes a program made, so a colour you never changed follows your theme when it is restored. A push onto a full stack is ignored. XTREPORTCOLORS answers `CSI ? used ; last # Q`, as xterm does: `used` is the slot of the top entry (0 when empty) and `last` is the deepest the stack has been pushed. A push or pop that names a slot leaves `used` alone, where xterm's own code would move it. A full reset (RIS) clears the stack and every colour change. A soft reset (DECSTR) puts the palette back but keeps the other colour changes and the stack. A push or pop applies each number it is given, in order, and ignores a number above 10; a number that is not plain digits makes the whole sequence ignored.
+
+Programs can also name up to seven background colours that are drawn at their own opacity, with the keys `transparent_background_color1` to `transparent_background_color7`:
+
+```sh
+printf '\e]21;transparent_background_color1=#303030@0.6\e\\'
+```
+
+A cell whose background is exactly a listed colour is drawn at that opacity. A negative, missing or non-numeric opacity follows `background_opacity`, and spaces around it are ignored. The number may have leading zeros (`transparent_background_color07`). These colours show only while `background_opacity` is below `1`; at full opacity every background is opaque. While a background image, or an image placed below the text, is shown in the pane, listed cells are blended over whatever is beneath them instead of showing exactly their opacity. Reverse-video cells stay opaque, and a colour listed twice multiplies its opacities. You can list colours yourself with `transparent_background_colors = ["red@0.5", "#00ff00@0.3"]` under `[ui]` (also in the Settings window); a colour listed again there replaces the earlier entry's opacity in its slot, and an entry whose opacity is not a number is skipped with a warning. A query answers `rgb:rr/gg/bb@x.xxxx`, or nothing while the slot is empty. Unlike kitty, `key=` with an empty value clears the slot, which also hides a configured colour, and a bare key restores the configured one. If a listed colour is the default background, the whole pane background uses that opacity alone, where kitty also multiplies it by the window opacity. The colour stack saves and restores these slots.
+
+Limits: Kitty's own window-chrome keys such as `url_color` are answered as unknown, and setting a palette entry to an empty value is ignored. A request is limited to 16 KiB and 512 fields.
+
 ## Not supported
 
 For each protocol below, freminal does not act on the sequence: it is consumed, and nothing is shown or replied.
-
-### Colour control (OSC 21) and the colour stack
-
-Setting or querying named colours with OSC 21 has no effect, and neither does kitty's colour stack ([OSC 30001](/docs/vt/osc-30001/), [OSC 30101](/docs/vt/osc-30101/) and [XTPUSHCOLORS](/docs/vt/csi-xtpushcolors/)). The ordinary xterm colour sequences, such as [OSC 4](/docs/vt/osc-4/) and [OSC 10](/docs/vt/osc-10/), work. See [OSC 21](/docs/vt/osc-21/).
 
 ### Drag and drop (OSC 72)
 

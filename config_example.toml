@@ -175,6 +175,26 @@ limit = 10000
 #
 # background_image_opacity = 0.5
 
+# Background colours that are drawn semi-transparent, for interfaces with more
+# than one background colour (an editor's highlighted line or block, say).
+# Each entry is `color@opacity`, as in kitty; without `@opacity` the colour
+# follows background_opacity. A cell whose background is exactly one of these
+# colours is drawn with that opacity. At most 7 colours are used, filling
+# slots 1 to 7 in order; a colour listed again replaces the earlier entry's
+# opacity in its slot. An entry that is not a colour, or whose opacity is not
+# a number, is ignored with a warning.
+#
+# The colours are only translucent while background_opacity is below 1.0 (and,
+# on X11, a compositor is running). While a background image, or an image
+# placed below the text, is shown in the pane, listed cells are blended over
+# whatever is beneath them instead of showing exactly their opacity.
+# A program can change each slot at run time
+# with the kitty colour-control sequence (OSC 21, keys
+# transparent_background_color1 to transparent_background_color7).
+# Default: none
+#
+# transparent_background_colors = ["red@0.5", "#00ff00@0.3"]
+
 # Automatically detect plain URLs (http, https, file, ftp, mailto) in terminal
 # output and make them clickable, in addition to OSC 8 hyperlinks. When an
 # OSC 8 link covers the same cells as an auto-detected URL, the OSC 8 link
@@ -323,16 +343,22 @@ limit = 10000
 # Default: "ask".
 # kitty_clipboard_read = "ask"
 
-# Allow applications to make the terminal read local files and shared memory
+# Whether programs may make the terminal read image files and shared memory
 # objects via the kitty graphics protocol (t=f, t=t and t=s transmission).
-# Default: false (such transmissions are refused with the same reply as an
-# unreadable file; nothing is opened, read or deleted).
-# When true, any program writing to the terminal -- including a remote host
-# over ssh, or untrusted `cat` output -- can make the terminal read (and, for
-# t=t temporary files and t=s shared memory, remove) a path of its choosing,
-# and can probe the reply to learn whether it succeeded. Direct transmission
-# (t=d) is unaffected. On OpenBSD, t=s is always refused.
-# allow_kitty_file_transfer = false
+#   "allow" -- read them without asking
+#   "ask"   -- ask before reading one (default); you can allow one image,
+#              allow the pane until it closes, or deny the pane
+#   "deny"  -- refuse every one
+# A refused image gets the same reply as an unreadable file; nothing is
+# opened, read or deleted. With "allow", any program writing to the terminal
+# -- including a remote host over ssh, or untrusted `cat` output -- can make
+# the terminal read (and, for t=t temporary files and t=s shared memory,
+# remove) a path of its choosing, and can probe the reply to learn whether it
+# succeeded. The old values true and false are still accepted and mean "allow"
+# and "deny". Direct transmission (t=d) is never affected. On OpenBSD, t=s is
+# always refused. Separate from kitty_file_transfer (OSC 5113) below.
+# Default: "ask".
+# allow_kitty_file_transfer = "ask"
 
 # Whether programs may copy files to or from this machine with the kitty
 # file-transfer protocol (OSC 5113). This is separate from
@@ -572,6 +598,32 @@ limit = 10000
 # routing_recording = "toast"
 # routing_paste_blocked = "toast"
 # routing_config_reload = "toast"
+# Images a program sent as files or shared memory were blocked in a pane.
+# routing_kitty_file_images = "toast"
+
+# Routing for notifications about a program running in the terminal that
+# reports its status (OSC 7501): that it is blocked waiting for you, done, or
+# failed. They fire only while you are not looking at the program's pane (it is
+# not the keyboard-focused pane of a focused window), obey `enabled` above, and
+# a pane's notification is shown at most once every 10 seconds.
+# Values are the same as the routing values above.
+# Defaults: blocked = "system_when_unfocused", done = "disabled",
+#           error = "system_when_unfocused".
+# routing_program_blocked = "system_when_unfocused"
+# routing_program_done = "disabled"
+# routing_program_error = "system_when_unfocused"
+
+# Ask the window manager for attention (a taskbar flash or an urgent workspace
+# marker) when a program running in the terminal reports that it is blocked
+# (or, with "blocked_or_error", failed) while you are not looking at its pane
+# and the window is unfocused or minimised. At most once every 10 seconds per
+# pane, shared with that pane's notifications. Does not depend on `enabled`.
+# One of:
+#   "blocked"           - for programs that report they are blocked
+#   "blocked_or_error"  - also for programs that report they failed
+#   "off"               - never
+# Default: "blocked".
+# program_status_attention = "blocked"
 
 # Show a transient overlay with the terminal's new size (cols×rows) while the
 # OS window is being resized (not on split-border / pane-border drags).

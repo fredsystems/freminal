@@ -6,8 +6,10 @@ status = "done"
 summary = "Resets a subset of terminal modes, margins and attributes to their power-on defaults."
 description = """
 Unlike RIS (`ESC c`), DECSTR does not clear screen content, scrollback,
-images, the palette, the window title, tab stops, or the alternate-screen
-flag, and it does not move the live cursor. `CSI ! p` takes no parameters; a
+images, the window title, tab stops, or the alternate-screen flag, and it does
+not move the live cursor. It resets the palette changed by OSC 4, but keeps the
+default, selection and cursor colors set by OSC 10 to 19 and OSC 21, and keeps
+the color stack. `CSI ! p` takes no parameters; a
 parameter string alongside the `!` intermediate is rejected as invalid.
 
 A pending wrap on the live cursor survives it: the next printed character still wraps first. The
@@ -21,8 +23,10 @@ pending single shift; Task 147.20), SGR, and DECSC per Table 5-9 (VT510);
 `TerminalState` also resets DECCKM and DECNKM. DECAWM goes back on, not off
 as Table 5-9 literally reads -- a deliberate deviation shared by xterm, kitty,
 Ghostty and WezTerm (Task 131.8). Beyond Table 5-9 it also resets
-`modifyOtherKeys`, the OSC 4 palette (the OSC 10/11/12/17/19 dynamic colour
-overrides are kept, since DECSTR has no row for them), the cursor style (to
+`modifyOtherKeys`, the OSC 4 palette (`reset_colors` in `terminal_handler/reset.rs`
+resets the palette on a soft reset but keeps every dynamic colour override,
+including `cursor_text` and `visual_bell`, and the colour stack, since DECSTR
+has no row for them; kitty clears them), the cursor style (to
 the configured style), `?45` and `?1045`, `?1036`/`?1039` (to their defaults,
 Task 147.24), both OSC 22 pointer-shape stacks, and both kitty keyboard
 stacks (kitty `do_screen_reset`; see the `CSI > u` entry). The DECSC reset

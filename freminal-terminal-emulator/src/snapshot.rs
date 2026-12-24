@@ -18,10 +18,13 @@ use std::{
     sync::{Arc, LazyLock},
 };
 
+use crate::io::{SelectionUnitKind, UnitRequestId, UnitRequestSlot};
 use crate::reflow_log::{ReflowGeneration, ReflowLog, ReflowSince};
 use freminal_buffer::{
+    buffer::{HistoryEpoch, UnitExtent},
     image_store::InlineImage,
     placement_store::{PlaceholderRun, ResolvedPlacement},
+    row::RowJoin,
 };
 use freminal_common::{
     buffer_states::{
@@ -55,7 +58,10 @@ use freminal_common::{
         row_number::RowNumber,
         tchar::TChar,
     },
-    colors::{ColorPalette, DynamicColorOverrides, ResolvedColors},
+    colors::{
+        ColorPalette, ColorSetting, CursorColors, DynamicColorOverrides, ResolvedColors,
+        TransparentBackgroundColors,
+    },
     cursor::CursorVisualStyle,
     themes::ThemePalette,
 };
@@ -147,6 +153,70 @@ pub struct ProgramStatusEntry {
     pub updated: u64,
 }
 
+/// What resolving a clicked cell into its whole line or word found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UnitResolution {
+    /// The unit's extent, in the rows' numbers as of
+    /// [`ResolvedSelectionUnit::reflow`].
+    Resolved(UnitExtent),
+    /// The cell no longer names text: its row was evicted or dropped, the
+    /// screen it was on is not the active one, or the reflow log no longer
+    /// reaches back to the generation the request was numbered in. The
+    /// consumer keeps what it has.
+    Gone,
+}
+
+/// The answer to one [`InputEvent::ResolveSelectionUnit`] request.
+///
+/// [`InputEvent::ResolveSelectionUnit`]: crate::io::InputEvent::ResolveSelectionUnit
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ResolvedSelectionUnit {
+    /// The request this answers.
+    pub request: UnitRequestId,
+    /// The slot the request named, and so the slot this answer is kept in.
+    pub slot: UnitRequestSlot,
+    /// Whether it resolved a word or a line.
+    pub kind: SelectionUnitKind,
+    /// The reflow generation the rows of [`Self::resolution`] are numbered in.
+    /// A consumer holding a later generation carries them through
+    /// [`TerminalSnapshot::reflow_since`] like any anchor of its own.
+    pub reflow: ReflowGeneration,
+    /// The unit found, or why none was.
+    pub resolution: UnitResolution,
+}
+
+/// The newest answer of each [`UnitRequestSlot`].
+///
+/// Each slot keeps its own answer, so the answer to a request of one slot is
+/// never lost to a request of the other, whichever were resolved between two
+/// snapshots.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct ResolvedUnits {
+    /// The newest answer to a [`UnitRequestSlot::ClickedUnit`] request.
+    pub clicked_unit: Option<ResolvedSelectionUnit>,
+    /// The newest answer to a [`UnitRequestSlot::MovingEdge`] request.
+    pub moving_edge: Option<ResolvedSelectionUnit>,
+}
+
+impl ResolvedUnits {
+    /// The answer kept for `slot`.
+    #[must_use]
+    pub const fn get(&self, slot: UnitRequestSlot) -> Option<ResolvedSelectionUnit> {
+        match slot {
+            UnitRequestSlot::ClickedUnit => self.clicked_unit,
+            UnitRequestSlot::MovingEdge => self.moving_edge,
+        }
+    }
+
+    /// Keep `answer` in its slot, replacing that slot's older answer.
+    pub const fn set(&mut self, answer: ResolvedSelectionUnit) {
+        match answer.slot {
+            UnitRequestSlot::ClickedUnit => self.clicked_unit = Some(answer),
+            UnitRequestSlot::MovingEdge => self.moving_edge = Some(answer),
+        }
+    }
+}
+
 /// A point-in-time snapshot of the terminal state, ready for the GUI to render.
 ///
 /// All expensive work (flattening rows → `Vec<TChar>` / `Vec<FormatTag>`) is
@@ -192,9 +262,12 @@ pub struct TerminalSnapshot {
 
     /// Current scroll offset (rows from the bottom, 0 = live view).
     ///
-    /// The GUI reads this to stay in sync with the PTY thread's view.  When
-    /// the PTY thread auto-scrolls to bottom on new output, this will be 0
-    /// even if the GUI previously sent a non-zero offset.
+    /// The GUI reads this to stay in sync with the PTY thread's view.  New
+    /// output keeps a scrolled-back view on the same rows, so the value grows
+    /// as output arrives. It drops to 0, whatever the GUI last sent, when the
+    /// view returns to the bottom: on the alternate screen, after ED 3, RIS
+    /// or Clear Scrollback, when typing or pasting sends bytes to the child
+    /// (a key press that sends bytes, a paste), or at the GUI's request.
     pub scroll_offset: usize,
 
     /// Maximum valid scroll offset (total scrollback rows above the visible
@@ -517,14 +590,26 @@ pub struct TerminalSnapshot {
     /// The `Arc` is shared between snapshots until a content colour actually
     /// changes, so the GUI detects a change with `Arc::ptr_eq`. The cursor
     /// colour (OSC 12) is not part of this value; it travels separately in
-    /// [`Self::cursor_color_override`].
+    /// [`Self::cursor_colors`].
     pub resolved_colors: Arc<ResolvedColors>,
 
-    /// Dynamic cursor color override (set via OSC 12; reset via OSC 112).
+    /// The main cursor's colour (OSC 12 / OSC 21 `cursor`) and the colour of
+    /// the text under it (OSC 21 `cursor_text`), as settings.
+    pub cursor_colors: CursorColors,
+
+    /// The visual-bell flash colour (OSC 21 `visual_bell`).
     ///
-    /// When `Some`, the cursor should be rendered in this color instead of
-    /// the theme's `cursor` field.
-    pub cursor_color_override: Option<(u8, u8, u8)>,
+    /// [`ColorSetting::Default`] and [`ColorSetting::Dynamic`] both mean the
+    /// automatic flash.
+    pub visual_bell: ColorSetting,
+
+    /// The resolved `transparent_background_color1..7` slots: OSC 21
+    /// overrides layered over the configured list the GUI delivered.
+    ///
+    /// Cells whose background matches a slot are drawn with that slot's
+    /// alpha. The value is small and `Copy`, so the GUI detects a change by
+    /// comparing it with the value its last full rebuild baked.
+    pub transparent_background_colors: TransparentBackgroundColors,
 
     /// Pointer (mouse cursor) shape requested by the application via OSC 22:
     /// the top entry of the active screen's pointer-shape stack.
@@ -626,6 +711,30 @@ pub struct TerminalSnapshot {
     /// both dimensions (with top/bottom clipping) for DECDHL rows.
     pub visible_line_widths: Arc<Vec<freminal_buffer::row::LineWidth>>,
 
+    /// Per-row soft-wrap state for the visible window.
+    ///
+    /// One entry per window row, parallel to `row_offsets` and
+    /// `visible_line_widths` (so including [`Self::window_extra_rows`]); each
+    /// is the row's own join: [`RowJoin::ContinueLogicalLine`] when the row
+    /// is a soft-wrap continuation of the row above it. Rebuilt for every
+    /// snapshot: a change of join alone does not change a row's epoch.
+    pub row_joins: Arc<[RowJoin]>,
+
+    /// The join of the retained row directly after the flattened window:
+    /// [`RowJoin::ContinueLogicalLine`] when the window's bottom row soft-wraps
+    /// onto it. [`RowJoin::NewLogicalLine`] when there is no such row and on
+    /// the alternate screen. Together with `row_joins[0]` it tells a consumer
+    /// whether a line or word it found inside the window reaches past it.
+    pub join_below_window: RowJoin,
+
+    /// The answers to the newest [`InputEvent::ResolveSelectionUnit`] of each
+    /// [`UnitRequestSlot`], carried by every snapshot until a newer request of
+    /// the same slot replaces them. A consumer applies a slot's answer only
+    /// when its `request` is the one it is still waiting for in that slot.
+    ///
+    /// [`InputEvent::ResolveSelectionUnit`]: crate::io::InputEvent::ResolveSelectionUnit
+    pub resolved_units: ResolvedUnits,
+
     /// The generation of the newest reflow (or reset of the row numbers) as
     /// of this snapshot; [`ReflowGeneration::ZERO`] if there has been none.
     ///
@@ -658,6 +767,16 @@ pub struct TerminalSnapshot {
     /// in between holds the same allocation. When `None`, a snapshot carries
     /// no allocation and no reference count at all.
     pub reflow_log: Option<Arc<ReflowLog>>,
+
+    /// Which history of the primary screen the rows of this snapshot belong
+    /// to. Changes when the scrollback is erased, on a reset and whenever the
+    /// active screen changes; not on eviction, scrolling or reflow.
+    ///
+    /// A scroll request that names a row carries this value, so the emulator
+    /// can tell a row that was evicted (the view goes to the oldest retained
+    /// row) from one whose history is gone (the view goes to the live
+    /// bottom).
+    pub history_epoch: HistoryEpoch,
 }
 
 impl TerminalSnapshot {
@@ -806,9 +925,15 @@ impl TerminalSnapshot {
             multicells: None,
             image_placeholder_runs: None,
             visible_line_widths: Arc::new(Vec::new()),
+            row_joins: Arc::from([]),
+            join_below_window: RowJoin::NewLogicalLine,
+            resolved_units: ResolvedUnits::default(),
             reflow_latest: ReflowGeneration::ZERO,
             reflow_log: None,
-            cursor_color_override: None,
+            history_epoch: HistoryEpoch::default(),
+            cursor_colors: CursorColors::default(),
+            visual_bell: ColorSetting::Default,
+            transparent_background_colors: TransparentBackgroundColors::empty(),
             pointer_shape: PointerShape::Default,
             progress: ProgressReport::default(),
             program_status: Arc::from([]),
@@ -944,8 +1069,11 @@ mod tests {
     }
 
     #[test]
-    fn empty_cursor_color_override_is_none() {
-        assert!(TerminalSnapshot::empty().cursor_color_override.is_none());
+    fn empty_cursor_colors_and_visual_bell_are_default() {
+        let snap = TerminalSnapshot::empty();
+        assert_eq!(snap.cursor_colors, CursorColors::default());
+        assert_eq!(snap.visual_bell, ColorSetting::Default);
+        assert!(snap.transparent_background_colors.is_empty());
     }
 
     #[test]
@@ -1062,5 +1190,450 @@ mod tests {
         assert_eq!(progress.state(), ProgressState::Inactive);
         assert_eq!(progress.percent(), 0);
         assert!(!progress.is_active());
+    }
+}
+
+/// The soft-wrap data of a snapshot and the on-demand unit answer, read from a
+/// real headless emulator.
+#[cfg(test)]
+mod wrap_tests {
+    use super::*;
+    use crate::interface::TerminalEmulator;
+    use crate::io::SelectionShape;
+    use freminal_buffer::buffer::{UnitCell, UnitText};
+
+    /// A 10-column, 3-row emulator holding `lines` joined by CR LF.
+    fn emulator_with(lines: &[&str]) -> TerminalEmulator {
+        let (mut emu, _rx) = TerminalEmulator::new_headless(None);
+        let _ = emu.set_win_size(10, 3, 8, 16);
+        emu.handle_incoming_data(lines.join("\r\n").as_bytes());
+        emu
+    }
+
+    /// `Z`, a 25-character line that wraps over three rows, then `Y`.
+    /// Retained rows: `Z`, `abcdefghij`, `klmnopqrst`, `uvwxy`, `Y`.
+    fn wrapped_line_between_hard_lines() -> TerminalEmulator {
+        emulator_with(&["Z", "abcdefghijklmnopqrstuvwxy", "Y"])
+    }
+
+    fn row(snap: &TerminalSnapshot, index: u64) -> RowNumber {
+        RowNumber::new(snap.row_base.get() + index)
+    }
+
+    fn cell(snap: &TerminalSnapshot, index: u64, col: usize) -> UnitCell {
+        UnitCell {
+            row: row(snap, index),
+            col,
+        }
+    }
+
+    const REQUEST: UnitRequestId = UnitRequestId::FIRST;
+
+    /// Resolve `kind` around `(index, col)` of the current rows, then publish.
+    fn resolve(
+        emu: &mut TerminalEmulator,
+        kind: SelectionUnitKind,
+        index: u64,
+        col: usize,
+    ) -> ResolvedSelectionUnit {
+        let snap = emu.build_snapshot();
+        emu.resolve_selection_unit(
+            REQUEST,
+            UnitRequestSlot::ClickedUnit,
+            kind,
+            row(&snap, index),
+            col,
+            snap.reflow_latest,
+        );
+        emu.build_snapshot()
+            .resolved_units
+            .clicked_unit
+            .expect("an answer was stored")
+    }
+
+    // ── Joins ───────────────────────────────────────────────────────────
+
+    #[test]
+    fn row_joins_match_each_window_rows_join() {
+        let mut emu = wrapped_line_between_hard_lines();
+        let snap = emu.build_snapshot();
+        assert_eq!(snap.row_joins.len(), snap.row_offsets.len());
+        // The live window holds `klmnopqrst`, `uvwxy` and `Y`: the first two
+        // continue the line above them, the last starts a new one.
+        assert_eq!(
+            &snap.row_joins[..],
+            &[
+                RowJoin::ContinueLogicalLine,
+                RowJoin::ContinueLogicalLine,
+                RowJoin::NewLogicalLine
+            ]
+        );
+    }
+
+    #[test]
+    fn row_joins_include_the_extra_rows_above_the_window() {
+        let mut emu = wrapped_line_between_hard_lines();
+        emu.set_requested_scroll_window(0, 2);
+        let snap = emu.build_snapshot();
+        assert_eq!(snap.window_extra_rows, 2);
+        assert_eq!(snap.row_joins.len(), snap.row_offsets.len());
+        assert_eq!(
+            &snap.row_joins[..],
+            &[
+                RowJoin::NewLogicalLine,
+                RowJoin::NewLogicalLine,
+                RowJoin::ContinueLogicalLine,
+                RowJoin::ContinueLogicalLine,
+                RowJoin::NewLogicalLine
+            ]
+        );
+    }
+
+    #[test]
+    fn join_below_window_follows_the_scroll_offset() {
+        let mut emu = wrapped_line_between_hard_lines();
+        // Live: nothing is below the window.
+        assert_eq!(
+            emu.build_snapshot().join_below_window,
+            RowJoin::NewLogicalLine
+        );
+        // Scrolled back by two the window is `Z`, `abcdefghij`, `klmnopqrst`
+        // and the line continues in `uvwxy` below it.
+        emu.set_requested_scroll_offset(2);
+        let back = emu.build_snapshot();
+        assert_eq!(back.scroll_offset, 2);
+        assert_eq!(back.join_below_window, RowJoin::ContinueLogicalLine);
+        // Scrolled back by one the row below is `Y`.
+        emu.set_requested_scroll_offset(1);
+        assert_eq!(
+            emu.build_snapshot().join_below_window,
+            RowJoin::NewLogicalLine
+        );
+    }
+
+    #[test]
+    fn join_below_window_is_a_new_line_on_the_alternate_screen() {
+        let (mut emu, _rx) = TerminalEmulator::new_headless(None);
+        let _ = emu.set_win_size(10, 3, 8, 16);
+        emu.handle_incoming_data(b"\x1b[?1049h");
+        emu.handle_incoming_data(b"abcdefghijklmnopqrstuvwxy");
+        let snap = emu.build_snapshot();
+        assert_eq!(snap.active_screen, BufferType::Alternate);
+        assert!(snap.row_joins.contains(&RowJoin::ContinueLogicalLine));
+        assert_eq!(snap.join_below_window, RowJoin::NewLogicalLine);
+    }
+
+    #[test]
+    fn clean_snapshots_share_the_row_joins_allocation() {
+        let mut emu = wrapped_line_between_hard_lines();
+        let first = emu.build_snapshot();
+        let second = emu.build_snapshot();
+        assert!(Arc::ptr_eq(&first.row_joins, &second.row_joins));
+    }
+
+    #[test]
+    fn row_joins_follow_a_change_of_the_joins() {
+        let mut emu = wrapped_line_between_hard_lines();
+        let before = emu.build_snapshot();
+        assert!(before.row_joins.contains(&RowJoin::ContinueLogicalLine));
+
+        // Three more lines scroll the wrapped line out of the window.
+        emu.handle_incoming_data(b"\r\nA\r\nB\r\nC");
+        let after = emu.build_snapshot();
+
+        assert!(!Arc::ptr_eq(&before.row_joins, &after.row_joins));
+        let expected: Vec<RowJoin> = emu
+            .internal
+            .handler
+            .buffer()
+            .window_row_joins(after.scroll_offset, after.window_extra_rows)
+            .collect();
+        assert_eq!(&after.row_joins[..], &expected[..]);
+        assert_ne!(&after.row_joins[..], &before.row_joins[..]);
+    }
+
+    #[test]
+    fn row_joins_follow_scrolling_extra_rows_and_a_screen_switch() {
+        let mut emu = wrapped_line_between_hard_lines();
+        let live = emu.build_snapshot();
+
+        emu.set_requested_scroll_window(0, 2);
+        let extended = emu.build_snapshot();
+        assert_eq!(extended.row_joins.len(), live.row_joins.len() + 2);
+        assert_eq!(&extended.row_joins[2..], &live.row_joins[..]);
+
+        emu.set_requested_scroll_window(2, 0);
+        let back = emu.build_snapshot();
+        assert_eq!(
+            &back.row_joins[..],
+            &[
+                RowJoin::NewLogicalLine,
+                RowJoin::NewLogicalLine,
+                RowJoin::ContinueLogicalLine
+            ]
+        );
+
+        emu.set_requested_scroll_window(0, 0);
+        emu.handle_incoming_data(b"\x1b[?1049h");
+        let alternate = emu.build_snapshot();
+        assert_eq!(alternate.active_screen, BufferType::Alternate);
+        assert!(
+            alternate
+                .row_joins
+                .iter()
+                .all(|join| *join == RowJoin::NewLogicalLine)
+        );
+    }
+
+    // ── The on-demand answer ────────────────────────────────────────────
+
+    #[test]
+    fn no_answer_is_published_until_one_is_asked_for() {
+        let mut emu = wrapped_line_between_hard_lines();
+        assert_eq!(
+            emu.build_snapshot().resolved_units,
+            ResolvedUnits::default()
+        );
+    }
+
+    #[test]
+    fn a_line_that_starts_in_scrollback_resolves_whole_and_carries_the_request_id() {
+        let mut emu = wrapped_line_between_hard_lines();
+        let snap = emu.build_snapshot();
+        let request = UnitRequestId::FIRST.next().next();
+        // Clicked on `klmnopqrst`, the window's top row: the line starts in
+        // scrollback above the window.
+        emu.resolve_selection_unit(
+            request,
+            UnitRequestSlot::ClickedUnit,
+            SelectionUnitKind::Line,
+            row(&snap, 2),
+            3,
+            snap.reflow_latest,
+        );
+        let answer = emu
+            .build_snapshot()
+            .resolved_units
+            .clicked_unit
+            .expect("answered");
+        assert_eq!(answer.request, request);
+        assert_eq!(answer.kind, SelectionUnitKind::Line);
+        assert_eq!(answer.reflow, snap.reflow_latest);
+        assert_eq!(
+            answer.resolution,
+            UnitResolution::Resolved(UnitExtent {
+                start: cell(&snap, 1, 0),
+                end: cell(&snap, 3, 4),
+                text: UnitText::Present
+            })
+        );
+    }
+
+    #[test]
+    fn a_line_running_below_a_scrolled_back_window_resolves_whole() {
+        let mut emu = wrapped_line_between_hard_lines();
+        emu.set_requested_scroll_offset(2);
+        let snap = emu.build_snapshot();
+        let answer = resolve(&mut emu, SelectionUnitKind::Line, 1, 4);
+        assert_eq!(
+            answer.resolution,
+            UnitResolution::Resolved(UnitExtent {
+                start: cell(&snap, 1, 0),
+                end: cell(&snap, 3, 4),
+                text: UnitText::Present
+            })
+        );
+    }
+
+    #[test]
+    fn a_word_resolves_over_the_wraps_the_window_does_not_hold() {
+        let mut emu = wrapped_line_between_hard_lines();
+        let snap = emu.build_snapshot();
+        let answer = resolve(&mut emu, SelectionUnitKind::Word, 2, 3);
+        assert_eq!(answer.kind, SelectionUnitKind::Word);
+        assert_eq!(
+            answer.resolution,
+            UnitResolution::Resolved(UnitExtent {
+                start: cell(&snap, 1, 0),
+                end: cell(&snap, 3, 4),
+                text: UnitText::Present
+            })
+        );
+    }
+
+    #[test]
+    fn a_unit_wholly_inside_the_window_resolves_inside_it() {
+        let mut emu = emulator_with(&["abc def", "x"]);
+        let snap = emu.build_snapshot();
+        let answer = resolve(&mut emu, SelectionUnitKind::Word, 0, 5);
+        assert_eq!(
+            answer.resolution,
+            UnitResolution::Resolved(UnitExtent {
+                start: cell(&snap, 0, 4),
+                end: cell(&snap, 0, 6),
+                text: UnitText::Present
+            })
+        );
+    }
+
+    #[test]
+    fn a_request_of_each_slot_resolved_before_one_snapshot_publishes_both_answers() {
+        let mut emu = wrapped_line_between_hard_lines();
+        let snap = emu.build_snapshot();
+        let clicked = UnitRequestId::FIRST;
+        let edge = clicked.next();
+        emu.resolve_selection_unit(
+            clicked,
+            UnitRequestSlot::ClickedUnit,
+            SelectionUnitKind::Line,
+            row(&snap, 2),
+            0,
+            snap.reflow_latest,
+        );
+        emu.resolve_selection_unit(
+            edge,
+            UnitRequestSlot::MovingEdge,
+            SelectionUnitKind::Line,
+            row(&snap, 0),
+            0,
+            snap.reflow_latest,
+        );
+
+        let units = emu.build_snapshot().resolved_units;
+        let clicked_answer = units.clicked_unit.expect("clicked answer kept");
+        let edge_answer = units.moving_edge.expect("edge answer kept");
+        assert_eq!(clicked_answer.request, clicked);
+        assert_eq!(clicked_answer.slot, UnitRequestSlot::ClickedUnit);
+        assert_eq!(edge_answer.request, edge);
+        assert_eq!(edge_answer.slot, UnitRequestSlot::MovingEdge);
+    }
+
+    #[test]
+    fn the_answer_survives_snapshots_until_a_newer_one_replaces_it() {
+        let mut emu = wrapped_line_between_hard_lines();
+        let first = resolve(&mut emu, SelectionUnitKind::Line, 2, 0);
+        // A clean snapshot, then one after more output, still carry it.
+        assert_eq!(
+            emu.build_snapshot().resolved_units.clicked_unit,
+            Some(first)
+        );
+        emu.handle_incoming_data(b"\r\nQ");
+        assert_eq!(
+            emu.build_snapshot().resolved_units.clicked_unit,
+            Some(first)
+        );
+
+        let snap = emu.build_snapshot();
+        let newer = UnitRequestId::FIRST.next();
+        emu.resolve_selection_unit(
+            newer,
+            UnitRequestSlot::ClickedUnit,
+            SelectionUnitKind::Word,
+            row(&snap, 0),
+            0,
+            snap.reflow_latest,
+        );
+        let replaced = emu
+            .build_snapshot()
+            .resolved_units
+            .clicked_unit
+            .expect("answered");
+        assert_eq!(replaced.request, newer);
+        assert_ne!(replaced, first);
+    }
+
+    #[test]
+    fn a_request_numbered_before_a_reflow_resolves_the_same_text() {
+        let mut emu = wrapped_line_between_hard_lines();
+        let before = emu.build_snapshot();
+        // Narrower: the 25-character line now wraps over five rows.
+        let _ = emu.set_win_size(5, 3, 8, 16);
+        emu.resolve_selection_unit(
+            REQUEST,
+            UnitRequestSlot::ClickedUnit,
+            SelectionUnitKind::Line,
+            row(&before, 2),
+            3,
+            before.reflow_latest,
+        );
+        let after = emu.build_snapshot();
+        let answer = after.resolved_units.clicked_unit.expect("answered");
+        assert_eq!(answer.reflow, after.reflow_latest);
+        assert!(answer.reflow > before.reflow_latest, "setup: it reflowed");
+        let UnitResolution::Resolved(extent) = answer.resolution else {
+            panic!("the cell survives the reflow: {answer:?}");
+        };
+        assert_eq!(
+            emu.extract_selection_text(
+                extent.start.row,
+                extent.start.col,
+                extent.end.row,
+                extent.end.col,
+                SelectionShape::Linear,
+            ),
+            "abcdefghijklmnopqrstuvwxy"
+        );
+    }
+
+    #[test]
+    fn a_request_whose_row_was_erased_is_answered_as_gone() {
+        let mut emu = wrapped_line_between_hard_lines();
+        let snap = emu.build_snapshot();
+        emu.handle_incoming_data(b"\x1b[3J");
+        emu.resolve_selection_unit(
+            REQUEST,
+            UnitRequestSlot::ClickedUnit,
+            SelectionUnitKind::Line,
+            row(&snap, 0),
+            0,
+            snap.reflow_latest,
+        );
+        let answer = emu
+            .build_snapshot()
+            .resolved_units
+            .clicked_unit
+            .expect("answered");
+        assert_eq!(answer.request, REQUEST);
+        assert_eq!(answer.resolution, UnitResolution::Gone);
+    }
+
+    #[test]
+    fn a_request_numbered_in_a_generation_the_log_forgot_is_answered_as_gone() {
+        let mut emu = wrapped_line_between_hard_lines();
+        let before = emu.build_snapshot();
+        let _ = emu.set_win_size(5, 3, 8, 16);
+        let after = emu.build_snapshot();
+        emu.acknowledge_reflow(after.reflow_latest);
+        // A row that exists now, claimed to be numbered in the generation the
+        // acknowledged log no longer reaches back to: it names unknown text.
+        emu.resolve_selection_unit(
+            REQUEST,
+            UnitRequestSlot::ClickedUnit,
+            SelectionUnitKind::Line,
+            row(&after, 2),
+            0,
+            before.reflow_latest,
+        );
+        let answer = emu
+            .build_snapshot()
+            .resolved_units
+            .clicked_unit
+            .expect("answered");
+        assert_eq!(answer.resolution, UnitResolution::Gone);
+    }
+
+    #[test]
+    fn an_all_blank_line_resolves_to_its_first_cell() {
+        let mut emu = emulator_with(&["x", "          ", "y"]);
+        let snap = emu.build_snapshot();
+        let answer = resolve(&mut emu, SelectionUnitKind::Line, 1, 4);
+        assert_eq!(
+            answer.resolution,
+            UnitResolution::Resolved(UnitExtent {
+                start: cell(&snap, 1, 0),
+                end: cell(&snap, 1, 0),
+                text: UnitText::Blank
+            })
+        );
     }
 }

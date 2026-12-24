@@ -24,7 +24,8 @@ overwriting the top-left cell erases it, overwriting another cell of its top
 row turns it into spaces, and text meeting a lower row skips past the block.
 Insert, delete and erase controls (ICH, DCH, ECH, EL, ED, IL, DL) and scrolling
 inside margins erase the blocks they would split. Copying a selection copies a
-block's text once, and a search finds it once. A window resize keeps a block
+block's text once, and the columns a wrapped block left empty at the end of the
+line above are not copied as spaces. A search finds a block once. A window resize keeps a block
 only if every row of it keeps its columns.
 
 Text wider than its `w` cells is shrunk to fit and centred vertically. When the cursor is on any cell
