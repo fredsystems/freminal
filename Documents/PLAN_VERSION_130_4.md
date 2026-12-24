@@ -10716,6 +10716,11 @@ change (they lose the daemon's description), so the change carries a changelog f
   for `CloseNotification` it says only that "an empty D-Bus Error message is sent back". So
   the allowlist holds no `org.freedesktop.Notifications.*` name, and dunst's
   `org.freedesktop.Notifications.Error` logs the fixed fallback.
+- **R245.4 (orchestrator, 2026-12-23): the notification libraries' own log records are
+  capped.** The same rule, notification text in the log at any level, covers what the
+  libraries log themselves through `tracing-log`. Fixed in this task (245.C6) rather than
+  scheduled: the log filter caps their records at a level that cannot carry a notification,
+  under any `RUST_LOG` and with `--show-all-debug`.
 
 ### Audit (Task 245)
 
@@ -10770,12 +10775,8 @@ The audit scope was approved by the orchestrator on 2026-12-23.
   forwards the `log` crate into freminal's log (`freminal/src/main.rs`), and on macOS
   `notify-rust` 4.19.1 logs the whole notification, title and body, at `log::trace!` when its
   handle drops (`macos/nsusernotifications.rs`). It shows under `RUST_LOG=trace` or
-  `--show-all-debug`, which also lifts the `zbus=warn` silencer, and zbus's own trace output
-  can hold message contents. Impact: low (trace level, opt-in), but against the payload-free
-  rule at every level. Outside this task's audit, which covered `freminal-notify`'s own log
-  calls, and outside its crate. Fix: keep `notify_rust` and `zbus` at warn or above in both
-  log layers' filters even with `--show-all-debug`, with a test of the filter. Status:
-  scheduled to `FUTURE_PLANS.md` B.70.
+  `--show-all-debug`. First scheduled to `FUTURE_PLANS.md`; pulled into this task by R245.4.
+  Status: fixed in this task as 245.C6.
 - **245.C2 — The change is user-visible in the log (final review R1).** The goal first said
   no user-visible change and no fragment; warn-level lines such as `OSC 99: Notify failed:`
   lose the daemon's description, and `freminal-changelog` says to write the fragment when in
@@ -10793,11 +10794,38 @@ The audit scope was approved by the orchestrator on 2026-12-23.
   `LoggedError` and `StartError`, but nothing fails if a later change logs `{e}` again at one
   of the changed sites. A log-capture test needs `tracing-subscriber` (or a capture layer) as
   a `freminal-notify` dev-dependency and the fake daemon answering with an error that holds a
-  marker. Status: scheduled to `FUTURE_PLANS.md` B.70, with 245.C1, since both are about what
-  reaches the log from the notification path.
+  marker. Status: scheduled to `FUTURE_PLANS.md` B.72.
 - **245.C5 — The dependency column disagreed (final review R5).** `MASTER_PLAN.md` gave
   "Task 241 (B.59)" where the version plans give none; B.59 is the task's origin, not a
   dependency. Fix: "None". Status: fixed in this task.
+- **245.C6 — The notification libraries' own records are capped (R245.4, from 245.C1).** What
+  they log, read in source on 2026-12-23:
+  - `notify-rust` 4.19.1 is built on macOS only, with no features. It logs at trace the whole
+    notification when its handle drops and the system's response. Its one warn record is
+    fixed text, and its `error!` calls are behind `preview-macos-un`, which is off.
+  - `mac-notification-sys` 0.6.16 logs at trace and debug only, including the response,
+    which can carry an action button's label.
+  - zbus prints messages through `Message`'s `Debug`, which shows the body's signature, not
+    its contents. So zbus keeps its existing silencer, unchanged.
+  - `tracing-log` 0.2 checks a forwarded record with its real `log` target
+    (`notify_rust::macos::…`) before dispatching it, so a metadata-target filter sees it.
+
+  Fix: `freminal/src/notification_log_cap.rs` holds `notification_library_cap()`. It is a
+  per-layer filter that drops `notify_rust` and `mac_notification_sys` records (and their
+  submodules') below warn. `freminal/src/main.rs` combines it with both layers' `EnvFilter`s
+  in every branch. The framework silencers stay as they were: noise controls that
+  `--show-all-debug` lifts. The cap is deliberately different, a trust-boundary rule that is
+  never lifted. It is a separate filter rather than an `EnvFilter` directive, because a
+  `RUST_LOG` directive with a more specific target (`notify_rust::macos=trace`) would
+  override an added `notify_rust=warn`.
+
+  Verification: unit tests of the predicate (both targets bare and with a submodule, every
+  level, and a prefix-only target), and two tests that send events through a scoped
+  subscriber into an in-memory writer. One uses `EnvFilter::new("trace")`, the other
+  `trace,notify_rust::macos=trace`. Both drop the marker, keep the warn record and keep an
+  unrelated trace record. The `log` forwarding path itself is not exercised, since neither
+  `log` nor `tracing-log` is a dependency of `freminal`; it was checked in the `tracing-log`
+  source. Status: fixed in this task.
 
 ---
 
