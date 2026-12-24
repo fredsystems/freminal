@@ -1319,7 +1319,7 @@ in
           );
           default = null;
           description = ''
-            Routing for the recording started/stopped toast: "toast"
+            Routing for the recording started/stopped/failed toast: "toast"
             (in-app only) or "disabled" (suppress).
             Null uses the default ("toast").
           '';

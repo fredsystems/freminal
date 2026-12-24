@@ -14435,6 +14435,7 @@ target are untouched.
   unreleased `recording-finished-on-quit.toml` to cover the fatal exits, and add
   `recording-failure-notice.toml` (`kind = "fixed"`, `area = "recording"`). Verification:
   `cargo xtask changelog check`, `cargo xtask lint-markdown`, `cargo xtask site-data`.
+  **Done** (2026-12-24): `config_example.toml` only lists the key, so it is unchanged.
 - **234.6 — Branch reviews.** A spec review and an adversarial review of the whole branch;
   every finding fixed or recorded as a 234.C entry.
 
