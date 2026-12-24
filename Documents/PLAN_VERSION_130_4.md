@@ -14407,6 +14407,11 @@ DECRSPS, DECRQTSR, DECTSR and DECRSTS; DEC STD 070 §5.13.2 "Terminal State Inte
   past 1024), so freminal's own report round-trips. New buffer setters
   `set_cursor_screen_pos_absolute`, `set_pending_wrap_at_wrap_column`, `set_tab_stop_at_column`,
   and `CharsetState::clear_single_shift`; `tests/decrsps.rs` (39 tests).
+- **Done (256.5):** `terminal_state` reaches the change (no policy gate closes it); new oracle
+  `fuzz/src/presentation_state.rs` checks every DECCIR and DECTABSR reply against its grammar
+  from the bytes alone (position not checked against the grid: DECCOLM can change it inside a
+  chunk), with unit tests that fire on hand-made violations; six dictionary entries; three seeds.
+  Run: 120 s, about 173 exec/s, `cov` 30874, `ft` 131120, no findings.
 - **256.5 — Fuzz reach.** Dictionary entries for `$w`, `$u`, `$t`; seeds for each report and each
   restore; record the target, rate and run.
 - **256.6 — Reference data and changelog.** New entries `csi-decrqpsr`, `dcs-decrsps`,

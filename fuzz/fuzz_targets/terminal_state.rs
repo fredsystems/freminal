@@ -122,6 +122,15 @@
 //! `check_color_stack_report`: `used <= last <= COLOR_STACK_DEPTH`. Both
 //! oracles read the reply only. The legacy path checks them too.
 //!
+//! Every cursor information report (DECCIR, `DCS 1 $ u`) matches
+//! `Pr;Pc;1;R;@;F;g;h;@;DDDD` exactly and every tab stop report (DECTABSR,
+//! `DCS 2 $ u`) is empty or strictly increasing columns joined by `/`; see
+//! `freminal_fuzz::presentation_state`. The row and column are checked as
+//! positive decimals without a leading zero, not against the grid, because
+//! DECCOLM can change the width inside a chunk. A restore (DECRSPS) and a
+//! state-table request (DECRQTSR) write nothing, so the framing check on
+//! every reply is all they need.
+//!
 //! A transparent background colour key (`transparent_background_color1` to
 //! `7`) is answered with an empty value or `rgb:rr/gg/bb@x.xxxx` (an opacity
 //! in `0.0000..=1.0000` to four decimals); any other index is answered as an
@@ -154,6 +163,10 @@ use freminal_fuzz::color_control::{
     is_color_control_reply, is_color_stack_report,
 };
 use freminal_fuzz::command_blocks::check_command_blocks;
+use freminal_fuzz::presentation_state::{
+    check_cursor_information_report, check_tab_stop_report, is_cursor_information_report,
+    is_tab_stop_report,
+};
 use freminal_fuzz::{
     BelFed, check_reply_bytes, check_unrequested_bel, grid_size, legacy_grid_size,
     snapshot_spacing, split_chunks,
@@ -258,6 +271,20 @@ fn check_replies(bel: BelFed, writes: impl Iterator<Item = PtyWrite>) {
                     check_color_stack_report(&reply),
                     Ok(()),
                     "colour-stack report violates its format: {reply:?}"
+                );
+            }
+            if is_cursor_information_report(&reply) {
+                assert_eq!(
+                    check_cursor_information_report(&reply),
+                    Ok(()),
+                    "cursor information report violates its format: {reply:?}"
+                );
+            }
+            if is_tab_stop_report(&reply) {
+                assert_eq!(
+                    check_tab_stop_report(&reply),
+                    Ok(()),
+                    "tab stop report violates its format: {reply:?}"
                 );
             }
         }
