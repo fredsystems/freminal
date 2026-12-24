@@ -636,19 +636,9 @@ with `FREC_FORMAT.md` and `sequence_decoder.py` updated. **Trigger:** v0.14.0 ac
 
 ### B.37 — Mouse Reporting Edge Cases
 
-**Severity: Low** | **Reference: Tasks 97, 170**
-
-- A press on chrome that opens no overlay (a toast, an empty part of the menu bar), released inside
-  the terminal, sends the application a release with no press. Candidate fix: track per pane which
-  presses were reported and report a release only for those. Needs a maintainer ruling on whether
-  that is wanted.
-- Under all-motion tracking with SGR encoding, motion with no button held is sent as
-  `CSI < 32 ; x ; y m`; xterm is believed to send `CSI < 35 ; x ; y M` (button 3 plus the motion
-  bit). Check xterm's ctlseqs and source first, then a failing test and the fix if it differs.
-- A held pane (child exited) that ignores Reset Terminal gives only a debug log. Needs a
-  maintainer ruling on whether a toast (`freminal-toast-options`) is wanted.
-
-**Trigger:** the next mouse-protocol or input task. **Scope:** Small per item.
+**Status: promoted to Task 243** (`PLAN_VERSION_130_4.md`, maintainer, 2026-12-23). Unpaired
+releases, the encoding of motion with no button held, and the held-pane Reset Terminal toast are
+tracked there, with rulings R243.1 and R243.2.
 
 ---
 

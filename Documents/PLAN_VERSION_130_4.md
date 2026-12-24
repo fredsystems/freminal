@@ -167,6 +167,7 @@ Why each lane is ordered as it is:
 | 250 | Fuzz: Placement Dropped at Unscroll       | v0.13.4   | S     | Stub        | 142; Lane A after 246              |
 | 251 | Fuzz: Text-Sizing Block Past the Bottom   | v0.13.4   | S     | Stub        | 104; Lane A after 250              |
 | 249 | Cell Edits Erase Torn Block's Scrollback  | v0.13.4   | S     | Stub        | 246; Lane A after 251              |
+| 243 | Mouse Reporting Edge Cases                | v0.13.4   | S     | In progress | 97, 170; R243.1, R243.2 ruled      |
 
 ---
 
@@ -14281,6 +14282,97 @@ production code changes.
   fixed in this task.
 - **252.C2 — The completion row said "PR pending".** Raised in the same review. Fix: the row
   names PR #720. Status: fixed in this task.
+
+---
+
+## Task 243 — Mouse Reporting Edge Cases (v0.13.4; activated 2026-12-24)
+
+**Goal.** Close the three mouse-reporting gaps `FUTURE_PLANS.md` B.37 collected: a release the
+application never saw pressed, the encoding of `?1003` motion with no button held, and a held
+pane that ignores Reset Terminal without telling the user. Promoted from B.37 to Task 243 by
+the maintainer on 2026-12-23; activated on 2026-12-24 against `7f8e9432`.
+
+### Rulings (maintainer, 2026-12-24)
+
+- **R243.1 — Pair releases with presses.** A press on chrome that opens nothing (a toast, an
+  empty part of the menu bar), released inside the terminal, must not send the application a
+  release. Track per pane which presses were reported, and report a release only for those.
+  Cover the per-button case, the pane switching mid-press, and drag motion.
+- **R243.2 — Toast for a held pane.** Reset Terminal on a held pane (its program has exited)
+  shows a freminal UI toast saying so, routed Toast/Disabled through its own
+  `FreminalToastCategory` and config option (`freminal-toast-options`,
+  `freminal-config-options`).
+
+### Activation findings (2026-12-24, against `7f8e9432`)
+
+- **Release reporting.** The only press/release emit site is the `Event::PointerButton` arm of
+  `write_input_to_terminal` (`freminal/src/gui/terminal/input.rs`). Every pane receives the
+  same egui events; the arm drops a release outside the pane's `terminal_rect` but reports any
+  release inside it, whatever happened to the press. Unpaired releases reach the child when the
+  press began on chrome over the terminal (a toast), on the menu bar or tab bar, during a
+  suppressed frame (a modal or the context menu), in another pane (the pane switched
+  mid-press), while the pane was scrolled back, before tracking was turned on, or as a
+  Shift+right-click (the context-menu escape hatch suppresses the press only).
+  `ViewState::override_presses` (`terminal/shift_override.rs`) is the model: a per-pane,
+  per-button record cleared on the release, on focus loss and on a suppressed frame.
+- **Drag motion.** Out-of-frame motion (`terminal/pty_mouse_report.rs`) already drops a drag
+  whose press began on chrome (toasts included, `PressOrigin::Chrome`) or that the Shift
+  override owns. The remaining gap is the pane switching mid-press: the window-owned
+  `HeldPress` does not say which pane the press began in, so a drag that began in pane A is
+  reported to pane B once B is active.
+- **No-button motion (verified).** xterm `button.c` (`$XTermId: button.c,v 1.686`),
+  `EditorButton`: a `MotionNotify` emits `EMIT_BUTTON(FirstBitN(screen->mouse_button))`, which
+  is `-1` with no button held; `BtnCode` adds 3 for a negative button and 32 for a motion
+  event, and the final byte stays `M` (only a `ButtonRelease` sets `m`). `EmitButtonCode`
+  subtracts the 32 padding for SGR and SGR-pixel. So xterm sends `CSI < 35 ; x ; y M` (plus
+  modifier bits) under `?1006`/`?1016`, and `CSI M` with `Cb` = 67 (`C`) under the default
+  encoding and `?1005` (one byte, below 128). ctlseqs ("Any-event tracking") only says motion
+  is reported with no button down; the source settles the bytes. freminal sent
+  `CSI < 32 ; x ; y m` (the last button's identity, released) under SGR and SGR-pixel; its
+  `CSI M` encodings were already right. urxvt `?1015` is ignored, so it has no such case.
+- **Held pane.** `PaneLife::Held` (`panes/pane_life.rs`) is the GUI's record; the PTY consumer
+  (`freminal/src/gui/pty.rs`, `reset_terminal`) ignores the request with a debug log. The
+  bound key (`dispatch_binding_action`) and the Edit menu (`dispatch_menu_action`) both call
+  `request_terminal_reset`; neither can raise a toast (no `FreminalGui`, no window id), but
+  `apply_deferred_action` can. Pattern to mirror: `routing_kitty_file_images`
+  (`KittyFileImages`, pane-centered).
+
+### Subtasks (Task 243)
+
+- **243.1 — Verify the no-button motion encoding.** Audit, findings above. **Done**
+  (2026-12-24).
+- **243.2 — No-button motion encoded as xterm encodes it.** `freminal/src/gui/mouse.rs`:
+  motion with no button held carries button code 3 in every encoding and final byte `M` in the
+  SGR encodings; button-held motion, press and release encodings are unchanged. Tests: exact
+  bytes for SGR, SGR-pixel, default and `?1005`, after each previous button, with modifiers and
+  in 8-bit mode; the tests fail on the old code. Changelog fragment (`fixed`, `mouse`).
+- **243.3 — Report a release only for a press the pane reported (R243.1).** A per-pane,
+  per-button record of reported presses on `ViewState`, set when the `PointerButton` arm sends
+  a press report and cleared by that button's release wherever it lands (inside, outside, or
+  while the pane is inactive), on focus loss, on a suppressed frame and on pointer loss. A
+  release is encoded and sent only when its button is recorded. Tests through
+  `write_input_to_terminal`: chrome press then release over the terminal sends nothing; each
+  button pairs independently; a press in pane A and release in pane B sends nothing to B; the
+  Shift+right-click release, a scrolled-back press and a press before tracking was enabled send
+  no release; ordinary press/release still pair. Changelog fragment.
+- **243.4 — Drag motion only in the pane the press began in (R243.1).** `HeldPress` records
+  the pane under the pointer at the press; out-of-frame drag motion is reported only to that
+  pane. Tests in `pty_mouse_report.rs` and the `next_held_pointer_button` tests.
+- **243.5 — Toast when Reset Terminal meets a held pane (R243.2).** `request_terminal_reset`
+  returns whether it sent the request; for a held pane it does not, and both callers defer
+  `KeyAction::ResetTerminal`, whose `apply_deferred_action` arm raises a pane-centered toast
+  through a new `FreminalToastCategory::HeldPaneReset` and `routing_held_pane_reset`, wired per
+  `freminal-config-options` (Default, `config_example.toml`, Nix module, Settings row,
+  `config_reference.rs`, round-trip test, fuzz dictionary). The PTY-side guard stays. Changelog
+  fragment.
+- **243.6 — Escape-sequence reference.** Note the no-button motion encoding on the
+  `dec-mode-1003` entry (and `-1006`/`-1016` where they describe the report), then `vt render`
+  and `vt check`.
+- **243.7 — Fuzz and benchmark decisions.** Recorded below and in the PR description.
+
+### Cleanup entries (Task 243)
+
+(None yet.)
 
 ---
 
