@@ -135,7 +135,7 @@ Why each lane is ordered as it is:
 | 208 | Nix Binary Cache (Cachix)                 | v0.13.4   | S     | Stub        | None                               |
 | 209 | Website Config Reference (freminal side)  | v0.13.4   | M     | Complete    | 19                                 |
 | 210 | FREC Compression                          | v0.13.4   | M     | Complete    | 59                                 |
-| 211 | Click to Move the Cursor at a Prompt      | v0.13.4   | M     | Stub        | 145                                |
+| 211 | Click to Move the Cursor at a Prompt      | v0.13.4   | M     | In progress | 145                                |
 | 212 | macOS Option-as-Alt Check (137.C17)       | v0.13.4   | S     | Stub        | 137, 152; maintainer macOS run     |
 | 213 | DECLRMM Full-Width Region Scroll          | v0.13.4   | M     | Complete    | 117, 177; Lane A after 207         |
 | 214 | OS Dark-Mode Preference as an Enum        | v0.13.4   | S     | Complete    | 52, 183                            |
@@ -8197,7 +8197,7 @@ fixes. All are fixed in the PR #704 review commit unless marked declined.
 
 ---
 
-## Task 211 — Click to Move the Cursor at a Prompt (stub, v0.13.4)
+## Task 211 — Click to Move the Cursor at a Prompt (v0.13.4; activated 2026-12-23)
 
 **Goal.** Clicking within the shell's prompt line moves the shell's cursor to the clicked
 position. Added on 2026-12-21 (maintainer), split out of Task 145's audit. Depends on Task 145,
@@ -8221,7 +8221,297 @@ whose command-block model it uses to know where the prompt and its input are.
   (`freminal-kitty-protocol-work`).
 - Which key sequences move the cursor, and how multi-line and wide-character input is handled.
 
-Decomposed at activation.
+Decomposed at activation (below).
+
+### 211 — Activation (2026-12-23)
+
+Branch `task-211/click-to-move-cursor` from `main` at `5395acb2` (Tasks 145, 203, 215, 219 and 221
+merged), worktree `/home/fred/GitHub/freminal-211`. Lane E, after 219. Task 243 (mouse reporting
+edge cases) follows in the same lane and also edits `input.rs`, so the click logic lives in its own
+module and `input.rs` gains one call site.
+
+#### 211 — What the sources say (read 2026-12-23)
+
+**The semantic-prompts proposal** (`proposals/semantic-prompts.md`, read in full through the
+GitLab files API, unchanged since 2019):
+
+- **`cl=<value>`** is defined for `A` and `N`. It asks the terminal to turn clicks in the input
+  area into cursor movement. The terminal may ignore it, **or treat any value as `line`**. Values:
+  `line` (left/right within one input line), `m` (left/right across lines of the group), `v`/`w`
+  (also up/down; `v` moves to the start of the line, then up/down, then right). The value may be a
+  comma-separated list.
+- **`move-keys=<left>,<right>[,<up>,<down>]`** overrides the keys (default `CSI D` / `CSI C`). The
+  proposal itself notes the value cannot hold control characters, so the default keys cannot be
+  written in it.
+- **The click** ("Cursor motion from mouse clicks"): a button-1 click with no modifiers, in the
+  input line containing the cursor. A click in the left prompt counts as the first character of
+  the input; a click right of the input (background or right prompt) counts as just after it. The
+  terminal sends (click position − cursor position) right keys, or that many left keys when
+  negative. **Character position is like column position, but a double-width character counts
+  once.**
+- The terminal cannot tell typed trailing spaces from background without a special input style,
+  which the proposal leaves optional ("Input vs background").
+
+**kitty** ("Notes for shell developers", documentation only):
+
+- **`click_events=1|2`** on `A`: the shell handles clicks itself. kitty sends it a click event,
+  "encoded in the SGR encoding from xterm", when the user clicks in the prompt; without the option,
+  kitty "generate[s] a number of fake key events" instead. `1` gives absolute y, `2` gives y
+  relative to the top line of the current prompt (the secondary prompt when it is at or above the
+  pointer, else the primary one).
+- **`special_key=1`**: kitty sends a special key instead of arrows; kitty's own scripts bind it.
+- The feature list says "Click with the mouse anywhere in the current command to move the cursor
+  there" (shell integration on, which in kitty means kitty's own scripts or any marking shell).
+
+**kitty's terminal side** (read as the tie-breaker for the click-event bytes and the gating, which
+the documentation leaves open; behaviour only, nothing copied):
+
+- The click event is a single SGR **press** of the left button, `CSI < 0 ; <col> ; <row> M`, 1-based;
+  no release is sent. In relative mode the row is (pointer row − prompt row) + 1.
+- It acts only when the main screen is active, the cursor is visible, the nearest prompt mark at
+  or above the cursor is a prompt start (primary or secondary) rather than an output start, and the
+  pointer is on or below that prompt row. It acts for every marked prompt; `click_events` only
+  chooses events over keys. `A` resets the prompt options each time it arrives.
+- Its fake keys are its ordinary encoding of an unmodified Left/Right press (so DECCKM gives
+  `SS3 D`), one per cell group, a wide character counting once; it counts across rows from the
+  pointer to the cursor.
+- It ignores a prompt click within 1.5 double-click intervals after the window gained focus, and
+  ignores bells for one second after it sent keys.
+- It is mapped to the left button's **click** (press and release, no drag), after selection
+  handling: a click that ends a selection does not move the cursor.
+
+**fish** (fishshell.com "Terminal compatibility", and the fish changelog): fish emits
+`133;A;click_events=1` itself. Since **fish 4.1.0** (released 2025-09-27) it moves its cursor (and
+selects pager items) on such a click, and locates its prompt with a cursor position report
+(`CSI 6 n`).
+
+**freminal on `main`** (`5395acb2`):
+
+- `scan_ftcs_body` (`freminal-common/src/buffer_states/ftcs.rs`) ignores `cl=`, `click_events=`,
+  `special_key=` and `move-keys=` (145 left them as ignored options).
+- `handle_osc_ftcs` (`terminal_handler/osc.rs`) ignores every foreign marker once freminal's latch
+  is `Active`, so fish's native `A;click_events=1` never acts in a pane running freminal's fish
+  integration. A repeated `A` and `A;k=s` are no-ops for command blocks.
+- `CommandBlock` stores rows only, no column, so the `B` position (where the input starts) is not
+  kept anywhere.
+- The snapshot's `cursor_pos` is the cell the cursor is drawn on; the pending-wrap state
+  (`freminal-buffer` `WrapState`) is not published, so a cursor that has just written the last
+  column of its row is indistinguishable from one on that column.
+- A single left click with mouse reporting off starts a point selection on press, and
+  `finalize_selection_drag` clears it on release when it did not move (`input.rs`). A click that
+  dismisses an existing selection returns before starting one. Left clicks open nothing (links
+  open from the context menu).
+- freminal's bash and zsh `A` is emitted from `PS1` / `PROMPT` right before the prompt text, and
+  `B` right after it. freminal's fish `A` and `B` are both emitted from the `fish_prompt` event,
+  **before** fish draws the prompt, so in fish the `B` position is the prompt's start, not the
+  input's.
+- The shell scripts are at `freminal-shell-integration v7`.
+
+#### 211 — Rulings (lead)
+
+- **R211.1 — Two click modes, chosen by the prompt's own `A` or `N`.** `cl=<any non-empty value>`
+  asks for cursor keys; `click_events=1` or `click_events=2` asks for a click event. When both are
+  present, `click_events` wins (the shell handles clicks itself). An `A` or `N` carrying neither
+  asks for nothing, and an empty `cl=` or any other `click_events` value is ignored.
+- **R211.2 — Every `cl=` value is treated as `line`**, as the proposal allows: keys move only
+  within the cursor's logical line (rows joined by soft wraps). `m`, `v`, `w` and up/down keys are
+  not implemented; `move-keys=` is ignored (its value cannot carry the control bytes the keys
+  need) and `special_key=1` is ignored (it needs kitty's own key binding in the shell). Each is a
+  documented difference.
+- **R211.3 — The click.** A left press and release on the same cell, with no modifier at either,
+  that did not dismiss a selection and is not part of a double or triple click (the first click of
+  a double click may already have moved the cursor, which is harmless; nothing is deferred). The
+  pane is active and its child running, mouse reporting is off for it (the existing effective
+  tracking, which is also off while scrolled back), the view is at the live bottom, the primary
+  screen is active, the cursor is shown, and the pane's prompt target is present (R211.5). A click
+  that does not qualify behaves exactly as today.
+- **R211.4 — Cursor keys (`cl=`).** The click acts only when it is on the cursor's logical line.
+  Positions count glyphs on that line: each cell that starts a glyph counts one (a wide character,
+  a grapheme cluster and a text-sizing span each count once; the proposal's rule, extended to
+  clusters as the cell model draws them). The click's position is clamped to the input: not before
+  the `B` position when `B` is on this logical line, and not after the later of the cursor and the
+  cell after the line's last non-blank glyph. A cursor holding a pending wrap is after its cell.
+  The difference is sent as that many unmodified Left or Right presses, encoded by the pane's own
+  key encoder under its current modes (DECCKM, the kitty keyboard flags, S8C1T), as one
+  `InputEvent::Key`. Nothing is sent for a difference of zero. They are not broadcast to other
+  panes (a click is never mirrored), are recorded like other input, and pass the pane's input gate.
+- **R211.5 — The prompt target lives on the PTY thread.** `TerminalHandler` holds
+  `prompt_click: Option<PromptClickTarget>` for the emitter whose markers act in the pane (the
+  latch decides which):
+  - An `A` or `N` whose kind is primary, secondary or continuation replaces the target with its
+    own request and its row as the prompt row, or clears it when it asks for nothing (kitty resets
+    the options on every `A`). A repeated `A` (a no-op for blocks) still does this, so a redrawn
+    prompt updates the row. `k=r` leaves the target alone.
+  - `B`/`I` records the cursor cell as the input start. `C`, `D`, RIS and the latch turning on
+    clear it; DECSTR keeps it.
+  - It is translated through every row remap the handler takes (reflow, blank-row drop, splice),
+    and cleared when its prompt row is gone. The GUI resolves its rows against the snapshot and
+    ignores a target whose prompt row is not retained (ED 3, eviction) or not on the primary screen.
+  - It is published in the snapshot as a `Copy` value, with the cursor's `WrapState`.
+- **R211.6 — Click events (`click_events=`).** The click acts when it is on or below the target's
+  prompt row. One SGR press, `CSI < 0 ; <col+1> ; <row+1> M`, through `Introducer::Csi` (S8C1T),
+  as `InputEvent::PointerInput`; `<row>` is the screen row, or (with `2`) the screen row minus the
+  target's prompt row. Sent whatever the pane's mouse encoding, as kitty does.
+- **R211.7 — No click right after the window gains focus** (kitty's tie-breaker): a press within
+  1.5 × `DOUBLE_CLICK_TIMEOUT` of the window gaining focus does not move the cursor.
+- **R211.8 — No bell suppression.** kitty mutes bells for a second because its count can overshoot;
+  freminal clamps to the input instead. The clamp cannot see a right prompt (zsh `RPROMPT`), so a
+  click between the input and a right prompt can overshoot to the end of the input, where the
+  shell may beep: recorded as 211.C1.
+- **R211.9 — freminal's scripts opt in, version marker v8.** bash and zsh add `cl=line` to their
+  `A`. fish adds `click_events=1` when `$version` is 4.1 or later (fish then places the cursor
+  itself, which is robust to its `B` being before the prompt text) and `cl=line` otherwise. All
+  three keep emitting `aid=freminal-<pid>` first.
+- **R211.10 — Fuzzing.** The new options are fixed tokens parsed by the shared tokenizer under the
+  existing `MAX_FTCS_ITEMS` cap, and the target is a `Copy` value with no allocation, so no new
+  cap. The OSC parser targets reach the options; the stateful emulator target reaches the handler
+  lifecycle (`fuzz/` seeds gain `A;cl=line`, `A;click_events=2`, `B`, `C`). The GUI click logic is
+  not reachable by a fuzzer and is covered by unit tests over real snapshots.
+
+#### 211 — Questions for the maintainer
+
+- **Q211.1 — Which prompts get click-to-move.** (a) Only prompts whose `A`/`N` asks for it
+  (`cl=` or `click_events=`), as the proposal specifies; freminal's own scripts ask (R211.9), fish
+  4.1+ asks natively, other integrations get it only if they ask. (b) As (a), plus every prompt
+  of freminal's own integration even without an option. (c) Every marked prompt from any emitter,
+  as kitty does, sending keys where nothing asked. **Recommendation: (a).** It is the spec; (c)
+  sends keystrokes to programs that never said arrows move their cursor (a REPL that uses OSC 133
+  and maps arrows to history), and (b) adds nothing over (a) once the scripts emit `cl=line`.
+  Under (a) freminal differs from kitty for unflagged prompts, documented as a difference.
+- **Q211.2 — A setting to turn it off.** (a) A new `[shell_integration] click_to_move_cursor`
+  (default `true`), applied live, checked by the GUI before it sends anything, covering every
+  emitter (fish's native request included). (b) No setting; users who dislike it turn shell
+  integration off or use a modifier. **Recommendation: (a).** The click sends keystrokes the user
+  did not type; kitty lets users remove it (`mouse_map`), and a missed click on a selection
+  attempt is the obvious complaint.
+
+#### 211 — Subtasks
+
+Strictly sequential; each leaves `cargo xtask test` green. 211.3 depends on Q211.2.
+
+##### 211.1 — Click options: types and parser
+
+Scope: new `freminal-common/src/buffer_states/prompt_click.rs` (and its `mod` line in
+`buffer_states/mod.rs`); `freminal-common/src/buffer_states/ftcs.rs`; every constructor of
+`FtcsMarker::PromptStart` / `NewCommand` in the workspace's tests and benches (mechanical
+`click: None`).
+
+What: `pub enum PromptClickRequest { CursorKeys, ClickEvents(ClickEventRows) }` and
+`pub enum ClickEventRows { Absolute, PromptRelative }` (both `Copy`, `Eq`, `Debug`), with doc
+comments citing the proposal and kitty's notes. `FtcsMarker::PromptStart` and `NewCommand` gain
+`click: Option<PromptClickRequest>`. `scan_ftcs_body` records the last `cl` pair with a non-empty
+UTF-8 value and the last `click_events` pair whose value is `1` or `2`; `parse_ftcs_params`
+combines them per R211.1. `Display` writes `;click_events=1|2` or `;cl=line` after `aid`/`k`.
+
+Deliverable: parser tests for every R211.1 case (each option alone, both, order, empty `cl=`,
+`click_events=0|3|x`, non-UTF-8 values, on `A` and `N`, on a foreign and a freminal marker, past
+`MAX_FTCS_ITEMS`), a `Display` round trip, and the existing tests unchanged in substance.
+
+Verification: `cargo xtask test`; clippy `-D warnings`.
+
+##### 211.2 — The prompt target on the PTY thread and in the snapshot
+
+Scope: `freminal-common/src/buffer_states/prompt_click.rs`; `freminal-terminal-emulator/src/`
+`terminal_handler/{mod.rs,osc.rs,reset.rs}` and a new `terminal_handler/prompt_click.rs` for the
+lifecycle and remap helpers; `freminal-terminal-emulator/src/snapshot.rs` and the snapshot builder;
+tests under `freminal-terminal-emulator/tests/` (new `prompt_click.rs`).
+
+What: `pub struct PromptClickTarget { pub request: PromptClickRequest, pub prompt_row: RowNumber,
+pub input_start: Option<PromptCell> }` with `pub struct PromptCell { pub row: RowNumber, pub col:
+usize }` (in `prompt_click.rs`, `Copy`). Handler field and lifecycle per R211.5, the remap in
+`record_reflow_remap` and `record_scroll_reflow_remap` through `ReflowRemap::map_cell` (gone →
+`None`), RIS classified in the exhaustive `reset()` table (cleared; DECSTR kept). Snapshot fields
+`prompt_click: Option<PromptClickTarget>` and `cursor_wrap: WrapState`, both documented.
+
+Deliverable: handler tests for each lifecycle rule (A/N/repeated A/`k=s`/`k=r`/B/C/D/RIS/DECSTR,
+latch on and foreign markers ignored while latched, the foreign target replaced when the latch
+turns on), the target surviving a narrowing and a widening reflow that moves the prompt, eviction
+at full scrollback, ED 3 and the alternate screen, and the snapshot carrying `cursor_wrap` Pending
+after a print to the last column.
+
+Verification: `cargo xtask test`; clippy; callgrind (211.7).
+
+##### 211.3 — The setting (only if Q211.2 is ruled (a))
+
+Scope: per `freminal-config-options` (config struct, `ConfigPartial`/`apply_partial`,
+`config_example.toml`, Settings, Nix modules, site data, tests).
+
+What: `[shell_integration] click_to_move_cursor: bool`, default `true`, read live by the GUI.
+
+##### 211.4 — The click logic (GUI module)
+
+Scope: new `freminal/src/gui/terminal/prompt_click.rs` (and its `mod` line); read-only use of
+`selection_unit.rs` helpers.
+
+What: `pub(super) enum PromptClickInput { CursorKeys(Vec<u8>), ClickReport(Vec<u8>) }` and
+`pub(super) fn prompt_click_input(snap: &TerminalSnapshot, click: LogicalCell, modes:
+&EncodeModes) -> Option<PromptClickInput>` implementing R211.4 and R211.6 over the snapshot (glyph
+heads via the existing `row_cells`, logical lines via `row_joins`), with no knowledge of events or
+`ViewState`.
+
+Deliverable: unit tests over snapshots from a headless emulator fed real bytes: left and right
+moves, zero difference, clicks in the prompt and past the input clamped, a click on another logical
+line ignored for keys and accepted below the prompt for events, soft-wrapped input across rows, a
+wide character and a cluster counting once, pending wrap, DECCKM (`SS3 D`), S8C1T, the kitty
+keyboard flags, `click_events=1` and `2` bytes, and every R211.3 snapshot-side precondition
+(alternate screen, hidden cursor, no target, evicted prompt row).
+
+##### 211.5 — Wiring the click into the input path
+
+Scope: `freminal/src/gui/terminal/input.rs` (one call at the single-click release),
+`freminal/src/gui/view_state.rs` (the window-focus time for R211.7), and their tests.
+
+What: at the in-rect primary release that collapsed a single click (no selection kept, anchor ==
+end, `click_count == 1`, no modifiers at press or release), check the event-side preconditions of
+R211.3 and R211.7, call `prompt_click_input`, and send `CursorKeys` through the key path's input
+gate as `InputEvent::Key` or `ClickReport` as `InputEvent::PointerInput`, recording either.
+
+Deliverable: `ShowHarness`-style tests: a click sends the bytes; a drag, a double click, a
+modified click, a dismissing click, mouse reporting on, a scrolled-back view, an inactive pane, a
+held pane, and a click right after focus send nothing; broadcast targets receive nothing.
+
+##### 211.6 — Shell scripts opt in (v8)
+
+Scope: `shell-integration/{bash/freminal-init.bash,zsh/freminal-integration,fish/vendor_conf.d/`
+`freminal.fish,README.md}`, `freminal/src/shell_integration.rs` (version constant) and the script
+tests.
+
+What: R211.9 in the marker strings and the prompt-start functions of all three shells; version
+marker and constant to 8.
+
+Deliverable: the per-shell marker tests assert the new `A`; fish's version branch tested with a
+stubbed `$version` both ways; shellcheck clean.
+
+##### 211.7 — Benchmark gate
+
+`build_snapshot` gains two `Copy` fields: callgrind on the emulator's snapshot benches
+(`freminal-bench-table`) against a base built from `/home/fred/GitHub/freminal-irbase`. Over +2%
+is explained; +5% stops the task.
+
+##### 211.8 — Documentation and changelog
+
+Scope: `docs/vt/sequences/osc/osc-133-a.toml` and `osc-133-n.toml` (the options, freminal's
+behaviour, the differences) then `cargo xtask vt check`; `Documents/KITTY_PROTOCOL_REFERENCE.md`
+(the roadmap row for shell integration and a short section with the differences: unflagged prompts
+under Q211.1 (a), `special_key`, `move-keys`, `cl` as `line`, no bell suppression);
+`docs/shell-integration.md`; `shell-integration/README.md`; a `changelog.d/` fragment; and
+`Documents/DESIGN_DECISIONS.md` "The OSC 133 marker convention" for the new `A` options; the
+`FUTURE_PLANS.md` B.71 entry for 211.C1.
+
+##### 211.9 — Final review
+
+A `reviewer` over the whole branch diff against this section; every finding fixed or scheduled.
+
+#### 211 — Cleanup entries
+
+- **211.C1 — Right prompts defeat the end clamp.** Found at activation (R211.8). Surface: the click
+  clamp in 211.4. Impact: with zsh `RPROMPT` (or fish's right prompt under `cl=line`), a click
+  between the input and the right prompt sends extra Right keys; the shell stops at the end of the
+  input and may beep. Scope of fix: freminal's zsh script marks the right prompt (`OSC 133 ; P ;
+  k=r`), the target records its start, and the clamp stops before it. Verification: a zsh test with
+  `RPROMPT` and a GUI test whose click in the gap sends exactly the keys to the end. Scheduling:
+  `FUTURE_PLANS.md` B.71, written in 211.8, because wrapping `RPROMPT` interacts with prompt themes
+  that set it after freminal's script runs, which wants its own design pass.
 
 ---
 

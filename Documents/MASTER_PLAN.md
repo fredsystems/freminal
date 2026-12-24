@@ -314,7 +314,7 @@ into v0.14.0–v0.16.0 and v0.20.0) and remaining Category C housekeeping (Task 
 | 208 | Nix Binary Cache (Cachix)                   | `PLAN_VERSION_130_4.md` (Task 208)            | Stub        | None                          |
 | 209 | Website Config Reference (freminal side)    | `PLAN_VERSION_130_4.md` (Task 209)            | Complete    | Task 19                       |
 | 210 | FREC Compression                            | `PLAN_VERSION_130_4.md` (Task 210)            | Complete    | Task 59                       |
-| 211 | Click to Move the Cursor at a Prompt        | `PLAN_VERSION_130_4.md` (Task 211)            | Stub        | Task 145                      |
+| 211 | Click to Move the Cursor at a Prompt        | `PLAN_VERSION_130_4.md` (Task 211)            | In progress | Task 145                      |
 | 212 | macOS Option-as-Alt Check (137.C17)         | `PLAN_VERSION_130_4.md` (Task 212)            | Stub        | Tasks 137, 152; macOS run     |
 | 213 | DECLRMM Full-Width Region Scroll            | `PLAN_VERSION_130_4.md` (Task 213)            | Complete    | Tasks 117, 177                |
 | 214 | OS Dark-Mode Preference as an Enum          | `PLAN_VERSION_130_4.md` (Task 214)            | Complete    | Tasks 52, 183                 |
@@ -1039,6 +1039,7 @@ Update this section as tasks complete:
 | 214  | 2026-12-22 | 2026-12-23 | R214.1 ruled (`ColorScheme`); os_dark_mode bool replaced; merged via PR #711 (`fe5b377c`)                 |
 | 215  | 2026-12-22 | 2026-12-23 | R215.1-10; 215.1-215.6, C1-C15 (C1 B.61, C10 B.62); merged via PR #712 (`f9357e1d`)                       |
 | 219  | 2026-12-22 |            | 219.1-219.9, C1-C11, C13-C15 (C11 ruled by maintainer, C12 to 237); PR pending                            |
+| 211  | 2026-12-23 |            | Activated 2026-12-23; R211.1-R211.10; Q211.1-Q211.2 to the maintainer                                     |
 
 ---
 
