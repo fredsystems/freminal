@@ -14017,10 +14017,19 @@ cannot be checked is left out and listed in the subtask's note.
   `dec-mode-1006` internal notes (`mouse_encoding`); `csi-xtsmgraphics` (sets fail; the status
   codes); `csi-xtmodkeys` (`CSI > m` with no resource); the `?1006` / `?1016` reset behaviour;
   `osc-9-4` (a soft reset clears it too); `dcs-decrqss` (DECSACE in the summary);
-  `dcs-xtgettcap` (hex-encoded name and value).
+  `dcs-xtgettcap` (hex-encoded name and value). **Done** (2026-12-24, `12152858`): every claim
+  checked against its symbol; ED 2 and ED 22 also clear the multiple-cursor extras, so the
+  `csi-ed` text says so. The `?1005` entry got the same reset sentence. Unverified xterm
+  comparisons (S8C1T reception, `CSI > m`) were left out. The `esc-s8c1t` list of ignored
+  8-bit bytes still includes PM and SOS; Task 254 updates it when it consumes those strings.
 - **255.2 — The `osc-parsing` concept page.** List every per-number cap (OSC 21, 52, 66,
   1337, 5113, 5522, 7501) and correct "nothing is written back" for an over-cap OSC 5113
-  packet.
+  packet. **Done** (2026-12-24): a table of the seven caps, each traced to its constant in
+  `ansi_components/osc.rs` (OSC 66 in `osc_text_sizing.rs`), with how the 52, 66 and 7501 values
+  are built. An over-cap OSC 5113 packet fails every open file (`EINVAL:Packet too large`), and
+  an over-cap OSC 5522 packet answers a write in flight once with `EINVAL`. Reply terminators are
+  not described (Task 254). Whether the 5522 status is paced through the status queue was not
+  traced, so the page says only that it is answered.
 - **255.3 — Demotions and gap text.** OSC 13–16, 18 and 113–116, 118 and `apc-other` to
   `not-planned`; the `csi-da2-sp-intermediate` routing text; the `csi-decsca` note on the
   B.54 conflict and the spare attribute bits.
