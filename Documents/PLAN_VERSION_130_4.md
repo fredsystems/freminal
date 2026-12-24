@@ -16100,7 +16100,7 @@ against the base build (`c0db8bac`) before the next one starts.
 | #     | Subtask                                                               | Status      |
 |-------|-----------------------------------------------------------------------|-------------|
 | 257.0 | Bench baseline at the base commit                                     | Done        |
-| 257.1 | Group line below the tab frames, continuous per group (R257.1)        | Planned     |
+| 257.1 | Group line below the tab frames, continuous per group (R257.1)        | Done        |
 | 257.2 | Collapsed chip count in an inverted pill (R257.2)                     | Planned     |
 | 257.3 | `docs/tabs.md`, `DESIGN_DECISIONS.md`, changelog fragment, site data  | Planned     |
 | 257.4 | Hands-on build, gates, spec and adversarial reviews                   | Planned     |
@@ -16136,6 +16136,22 @@ against the base build (`c0db8bac`) before the next one starts.
     - the line's colour against the bar background is at least 3:1 for every bundled theme and
       group colour, under both profiles.
   - `chrome_gallery` shows a group, its chip and two tabs, one of them active, with the line.
+  - **Done (2026-12-24).**
+    - `group_line_segments` (`tab_geometry.rs`) is a pure function over the drawn frames
+      (`LineEntry`: group and colour, frame, `LineFloat::{Placed, Floating}`). Both strips collect
+      the frames of a grouped window; `show_group_line` reserves the 4 pt band from the row's own
+      rect with `advance_cursor_after_rect` (no widget) and paints the segments.
+    - Heights: `Modern` 31 pt (frames 26, row 27, band 4), `Retro` 41 pt, with and without groups.
+    - The bell underline lost its `lift`. `TabFacts` no longer carries the group ink.
+    - The line's colour against `panel_fill` is at least 3:1 for every theme, colour and profile:
+      no combination failed.
+    - Two R180.20 hover-reach tests are re-anchored to the tab frame: egui's own reach starts at
+      the frame, the window's at the panel (band included), so the window over-reports by the
+      band, never under-reports.
+    - Review sent back: the band was reserved with a hover-sensing `allocate_rect`.
+    - Gate (callgrind Ir per call against `c0db8bac`): `few_tabs/4` +0.10%, `overflow/40` +0.15%,
+      `groups/12` −0.37%, `overflow_groups/40` −5.76%, `long_titles/8` +0.10%, `mid_drag/8`
+      +0.04%; `stage_chrome_steady_frame` 517 → 522 (+1.0%; the line is not on its path).
 - **257.2 — Collapsed chip count (R257.2).**
   - Scope: `freminal/src/gui/menu.rs`, `freminal/src/gui/tab_strip_entries.rs` (only if the
     count's type or width calculation needs it), `freminal/src/gui/chrome_preview.rs`,

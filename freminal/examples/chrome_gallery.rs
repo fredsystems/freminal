@@ -27,7 +27,7 @@
 //! [`StyleProfile::defaults`] (in `freminal-common`) and record them in
 //! `Documents/DESIGN_DECISIONS.md`, "UI Chrome Styling and Bundled Assets".
 
-use freminal::gui::chrome_preview::{GalleryTabState, gallery_chip, gallery_tab};
+use freminal::gui::chrome_preview::{GalleryTabState, gallery_chip, gallery_group, gallery_tab};
 use freminal::gui::chrome_style::build_visuals;
 use freminal_common::gui_theme::{GuiTheme, StyleProfile};
 use freminal_common::tab_group::TabGroupColor;
@@ -213,6 +213,16 @@ impl ChromeGallery {
                     let _ = gallery_tab(ui, profile, GalleryTabState::Belled, "Bell tab");
                     let _ = gallery_chip(ui, profile, self.palette(), TabGroupColor::Blue, "Group");
                 });
+                ui.add_space(6.0);
+                ui.label("Group (chip, tabs and the line under them)");
+                let _ = gallery_group(
+                    ui,
+                    profile,
+                    self.palette(),
+                    TabGroupColor::Red,
+                    "Work",
+                    ["Active tab", "Inactive tab"],
+                );
 
                 ui.add_space(6.0);
                 ui.label("Bordered panel (corner radius + stroke)");

@@ -15,6 +15,8 @@
 
 use freminal_common::gui_theme::StyleProfile;
 
+use super::tab_groups::TabGroupId;
+
 /// The gap between neighbouring pills, in points.
 pub(super) const PILL_GAP: f32 = 4.0;
 
@@ -118,6 +120,133 @@ pub(super) const CLOSE_RESTING_GLYPH_STRENGTH: f32 = 0.85;
 /// The thickness of the underline that marks an unseen bell, in points.
 pub(super) const BELL_UNDERLINE_THICKNESS: f32 = 2.0;
 
+/// The gap of bar background between the bottom edge of a tab's frame and the
+/// group line under it, in points.
+///
+/// One point is not enough: egui feathers the anti-aliased edge of a rounded
+/// frame and of the line itself by about a physical pixel each, so at a scale
+/// factor of 1.25 a 1 pt gap leaves less than one physical pixel of pure bar
+/// colour and the line still looks like it touches the active tab's fill. At
+/// 2 pt at least two physical pixels stay clear at 1.0, and 2.5 at 1.25.
+pub(super) const GROUP_LINE_GAP: f32 = 2.0;
+
+/// The thickness of the group line, in points.
+pub(super) const GROUP_LINE_THICKNESS: f32 = 2.0;
+
+/// The corner radius of the group line's ends: half its thickness.
+pub(super) const GROUP_LINE_RADIUS: u8 = 1;
+
+/// The height the bar reserves below its row of tabs for the group line and
+/// its gap, in points. It is reserved whether or not the window has groups,
+/// so making the first group or removing the last never moves or reflows the
+/// terminal area.
+pub(super) const GROUP_LINE_BAND: f32 = GROUP_LINE_GAP + GROUP_LINE_THICKNESS;
+
+/// Whether a frame in the strip sits in its slot or floats with the pointer
+/// while it is dragged.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum LineFloat {
+    /// The frame is in its place in the strip.
+    Placed,
+    /// The frame is picked up and follows the pointer.
+    Floating,
+}
+
+/// The group a frame belongs to, and the colour its line is drawn in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct LineMember {
+    /// The group.
+    pub(super) group: TabGroupId,
+    /// The group's colour.
+    pub(super) fill: egui::Color32,
+}
+
+/// One frame the strip drew, as the group line sees it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct LineEntry {
+    /// The group the frame carries a line for: `None` for a tab outside every
+    /// group and for a collapsed chip, which both break a run.
+    pub(super) member: Option<LineMember>,
+    /// The frame's outer rect.
+    pub(super) frame: egui::Rect,
+    /// Whether the frame is in its slot or floating.
+    pub(super) float: LineFloat,
+}
+
+/// One drawn piece of group line: `rect` is its place, in the colour `fill`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct GroupLineSegment {
+    /// Where the line is, in the band under the frames.
+    pub(super) rect: egui::Rect,
+    /// The group's colour.
+    pub(super) fill: egui::Color32,
+}
+
+/// The run of one group's frames a segment is being built from.
+struct LineRun {
+    member: LineMember,
+    left: f32,
+    right: f32,
+    bottom: f32,
+}
+
+impl LineRun {
+    fn start(member: LineMember, frame: egui::Rect) -> Self {
+        Self {
+            member,
+            left: frame.left(),
+            right: frame.right(),
+            bottom: frame.bottom(),
+        }
+    }
+
+    fn segment(&self) -> GroupLineSegment {
+        let top = self.bottom + GROUP_LINE_GAP;
+        GroupLineSegment {
+            rect: egui::Rect::from_min_max(
+                egui::pos2(self.left, top),
+                egui::pos2(self.right, top + GROUP_LINE_THICKNESS),
+            ),
+            fill: self.member.fill,
+        }
+    }
+}
+
+/// Where the group line is drawn for the frames `entries` (in paint order).
+///
+/// There is one segment for each run of consecutive frames of one group, from
+/// the left edge of the first to the right edge of the last, across the gaps
+/// between them. A frame without a group, or of another group, ends the run.
+/// Placed and floating frames are separate sequences: a floating frame
+/// carries a segment of its own, never joined to the frames that stayed, and
+/// a lifted block (a chip and its tabs) is one run among the floating ones.
+pub(super) fn group_line_segments(entries: &[LineEntry]) -> Vec<GroupLineSegment> {
+    let mut segments = Vec::new();
+    for float in [LineFloat::Placed, LineFloat::Floating] {
+        let mut run: Option<LineRun> = None;
+        for entry in entries.iter().filter(|entry| entry.float == float) {
+            run = match (run.take(), entry.member) {
+                (Some(mut held), Some(member)) if held.member.group == member.group => {
+                    held.left = held.left.min(entry.frame.left());
+                    held.right = held.right.max(entry.frame.right());
+                    held.bottom = held.bottom.max(entry.frame.bottom());
+                    Some(held)
+                }
+                (held, Some(member)) => {
+                    segments.extend(held.as_ref().map(LineRun::segment));
+                    Some(LineRun::start(member, entry.frame))
+                }
+                (held, None) => {
+                    segments.extend(held.as_ref().map(LineRun::segment));
+                    None
+                }
+            };
+        }
+        segments.extend(run.as_ref().map(LineRun::segment));
+    }
+    segments
+}
+
 /// Whether a tab's close button is drawn, or its room is only kept.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum CloseButton {
@@ -203,8 +332,8 @@ impl TabGeometry {
         }
     }
 
-    /// How far the colour line under a grouped tab is kept in from each side
-    /// of the frame, so that it stays inside round corners.
+    /// How far the bell underline is kept in from each side of the frame, so
+    /// that it stays inside round corners.
     pub(super) fn line_inset(self) -> f32 {
         match self.shape {
             TabShape::Pill => f32::from(PILL_CORNER_RADIUS),
@@ -213,17 +342,11 @@ impl TabGeometry {
     }
 
     /// Where the bell underline of a tab whose frame is `frame` goes: along
-    /// the bottom edge inside the frame's stroke, `lift` above it, and kept in
-    /// from each side by the stroke and [`Self::line_inset`], so that it
-    /// stays clear of a pill's round corners. Its thickness is
-    /// [`BELL_UNDERLINE_THICKNESS`].
-    pub(super) fn bell_underline(
-        self,
-        frame: egui::Rect,
-        stroke_width: f32,
-        lift: f32,
-    ) -> egui::Rect {
-        let bottom = frame.bottom() - stroke_width - lift;
+    /// the bottom edge inside the frame's stroke, and kept in from each side
+    /// by the stroke and [`Self::line_inset`], so that it stays clear of a
+    /// pill's round corners. Its thickness is [`BELL_UNDERLINE_THICKNESS`].
+    pub(super) fn bell_underline(self, frame: egui::Rect, stroke_width: f32) -> egui::Rect {
+        let bottom = frame.bottom() - stroke_width;
         let side = stroke_width + self.line_inset();
         egui::Rect::from_min_max(
             egui::pos2(frame.left() + side, bottom - BELL_UNDERLINE_THICKNESS),
@@ -406,7 +529,7 @@ mod tests {
         let frame = egui::Rect::from_min_size(egui::pos2(100.3, 4.1), egui::vec2(120.0, 27.0));
         for profile in [StyleProfile::Modern, StyleProfile::Retro] {
             let geometry = TabGeometry::of(profile);
-            let line = geometry.bell_underline(frame, 1.0, 0.0);
+            let line = geometry.bell_underline(frame, 1.0);
             assert!(frame.contains_rect(line), "{profile:?}");
             assert!((line.height() - BELL_UNDERLINE_THICKNESS).abs() < 1e-4);
             assert!((line.bottom() - (frame.bottom() - 1.0)).abs() < 1e-4);
@@ -420,13 +543,160 @@ mod tests {
     }
 
     #[test]
-    fn a_lifted_bell_underline_clears_what_it_is_lifted_over() {
+    fn the_bell_underline_stays_inside_the_frame_even_with_a_group_line_under_it() {
+        // The group line is outside the frame, so the underline needs no
+        // room made for it: it sits on the frame's bottom edge, and the
+        // group line starts a whole gap below that edge.
         let frame = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(100.0, 27.0));
         let geometry = TabGeometry::of(StyleProfile::Modern);
-        let lift = 2.0;
-        let low = geometry.bell_underline(frame, 1.0, 0.0);
-        let high = geometry.bell_underline(frame, 1.0, lift);
-        assert!((low.bottom() - high.bottom() - lift).abs() < 1e-4);
-        assert!(high.bottom() <= low.top());
+        let underline = geometry.bell_underline(frame, 1.0);
+        let member = LineMember {
+            group: TabGroupId::first(),
+            fill: egui::Color32::RED,
+        };
+        let line = group_line_segments(&[LineEntry {
+            member: Some(member),
+            frame,
+            float: LineFloat::Placed,
+        }])[0]
+            .rect;
+        assert!(frame.contains_rect(underline));
+        assert!(line.top() - underline.bottom() >= GROUP_LINE_GAP);
+    }
+
+    #[test]
+    fn the_group_lines_rounded_ends_are_half_its_thickness() {
+        assert!((f32::from(GROUP_LINE_RADIUS) - GROUP_LINE_THICKNESS / 2.0).abs() < 1e-4);
+        assert!((GROUP_LINE_BAND - GROUP_LINE_GAP - GROUP_LINE_THICKNESS).abs() < 1e-4);
+    }
+
+    fn group_id(raw: u64) -> TabGroupId {
+        TabGroupId::from_raw(raw)
+    }
+
+    fn member(raw: u64) -> LineMember {
+        LineMember {
+            group: group_id(raw),
+            fill: egui::Color32::from_rgb(u8::try_from(raw).unwrap_or(0), 0, 0),
+        }
+    }
+
+    /// A frame from `left` to `right`, 27 tall, at the top of the screen.
+    fn entry(member: Option<LineMember>, (left, right): (f32, f32), float: LineFloat) -> LineEntry {
+        LineEntry {
+            member,
+            frame: egui::Rect::from_min_max(egui::pos2(left, 0.0), egui::pos2(right, 27.0)),
+            float,
+        }
+    }
+
+    fn placed(raw: Option<u64>, span: (f32, f32)) -> LineEntry {
+        entry(raw.map(member), span, LineFloat::Placed)
+    }
+
+    #[test]
+    fn consecutive_frames_of_a_group_are_one_segment_across_the_gaps() {
+        let segments = group_line_segments(&[
+            placed(Some(1), (0.0, 40.0)),
+            placed(Some(1), (44.0, 140.0)),
+            placed(Some(1), (144.0, 240.0)),
+        ]);
+        assert_eq!(segments.len(), 1);
+        let rect = segments[0].rect;
+        assert!((rect.left() - 0.0).abs() < 1e-4);
+        assert!((rect.right() - 240.0).abs() < 1e-4);
+        assert!((rect.top() - (27.0 + GROUP_LINE_GAP)).abs() < 1e-4);
+        assert!((rect.height() - GROUP_LINE_THICKNESS).abs() < 1e-4);
+    }
+
+    #[test]
+    fn two_adjacent_groups_are_two_segments_even_when_their_frames_touch() {
+        let segments = group_line_segments(&[
+            placed(Some(1), (0.0, 100.0)),
+            placed(Some(2), (100.0, 200.0)),
+        ]);
+        assert_eq!(segments.len(), 2);
+        assert!((segments[0].rect.right() - 100.0).abs() < 1e-4);
+        assert!((segments[1].rect.left() - 100.0).abs() < 1e-4);
+        assert_ne!(segments[0].fill, segments[1].fill);
+    }
+
+    #[test]
+    fn a_frame_without_a_group_ends_a_run_and_has_no_segment_of_its_own() {
+        // A tab outside every group, and a collapsed chip, are both
+        // `member: None`.
+        let segments = group_line_segments(&[
+            placed(None, (0.0, 100.0)),
+            placed(Some(1), (104.0, 200.0)),
+            placed(None, (204.0, 300.0)),
+            placed(Some(1), (304.0, 400.0)),
+        ]);
+        assert_eq!(segments.len(), 2, "the same group twice, apart");
+        assert!((segments[0].rect.left() - 104.0).abs() < 1e-4);
+        assert!((segments[0].rect.right() - 200.0).abs() < 1e-4);
+        assert!((segments[1].rect.left() - 304.0).abs() < 1e-4);
+        assert_eq!(group_line_segments(&[placed(None, (0.0, 50.0))]), []);
+        assert_eq!(group_line_segments(&[]), []);
+    }
+
+    #[test]
+    fn a_floating_frame_carries_a_segment_of_its_own_and_the_placed_ones_join_around_it() {
+        let floating = entry(Some(member(1)), (60.0, 160.0), LineFloat::Floating);
+        let segments = group_line_segments(&[
+            placed(Some(1), (0.0, 50.0)),
+            placed(Some(1), (150.0, 250.0)),
+            floating,
+        ]);
+        assert_eq!(segments.len(), 2);
+        let spans: Vec<(f32, f32)> = segments
+            .iter()
+            .map(|segment| (segment.rect.left(), segment.rect.right()))
+            .collect();
+        assert!(
+            spans.contains(&(0.0, 250.0)),
+            "the placed ones join: {spans:?}"
+        );
+        assert!(
+            spans.contains(&(60.0, 160.0)),
+            "the floating one's own: {spans:?}"
+        );
+    }
+
+    #[test]
+    fn a_floating_block_is_one_segment_across_its_chip_and_tabs() {
+        let segments = group_line_segments(&[
+            placed(None, (0.0, 50.0)),
+            entry(Some(member(1)), (60.0, 100.0), LineFloat::Floating),
+            entry(Some(member(1)), (104.0, 200.0), LineFloat::Floating),
+            entry(Some(member(1)), (204.0, 300.0), LineFloat::Floating),
+        ]);
+        assert_eq!(segments.len(), 1);
+        assert!((segments[0].rect.left() - 60.0).abs() < 1e-4);
+        assert!((segments[0].rect.right() - 300.0).abs() < 1e-4);
+    }
+
+    /// The colour of the group line against the bar's own background, which
+    /// is all it sits on: it is outside every frame, and the band under the
+    /// frames is the panel's fill.
+    #[test]
+    fn the_group_line_reaches_three_to_one_on_the_bar_in_every_theme_and_colour() {
+        use freminal_common::tab_group::TabGroupColor;
+
+        let mut failing = Vec::new();
+        for profile in [StyleProfile::Modern, StyleProfile::Retro] {
+            let gui_theme = profile.defaults();
+            for theme in all_themes() {
+                let bar = rgb(build_visuals(&gui_theme, theme, 1.0).panel_fill);
+                for color in TabGroupColor::ALL {
+                    let colors = theme.tab_group_colors(color);
+                    let fill = crate::gui::colors::rgb_to_color32(colors.fill);
+                    let ratio = contrast(rgb(fill), bar);
+                    if ratio < COMPONENT_CONTRAST {
+                        failing.push(format!("{} {profile:?} {color:?}: {ratio:.2}", theme.slug));
+                    }
+                }
+            }
+        }
+        assert!(failing.is_empty(), "below 3:1: {failing:#?}");
     }
 }
