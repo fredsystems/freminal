@@ -14398,7 +14398,9 @@ target are untouched.
   finish; a header failure, a block failure (writer still running), a finalize failure and a
   panic each give `Failed`; a wake registered before the failure runs exactly once; one
   registered after the failure runs at once and exactly once; a new recording after a failed
-  one is `Writing`. Verification: the gate list.
+  one is `Writing`. Verification: the gate list. **Done** (2026-12-24): the health state is
+  marked through `BlockWriter::enter_failed_state` (header, block, finalize) and the
+  registration guard (panic); ten tests, all on real writer threads without sleeps.
 - **234.3 — Finish recordings before a fatal exit.** Scope: `freminal/src/recording_exit.rs`,
   `freminal/src/main.rs`, `freminal/src/gui/app_impl.rs`,
   `freminal/src/gui/terminal/widget.rs`. Add `register_exit_swap` and `exit_fatally` per
