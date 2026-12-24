@@ -720,6 +720,13 @@ impl FreminalAnsiParser {
             return;
         }
 
+        // CAN and SUB cancel the escape: nothing is dispatched, not even an
+        // `Invalid`.
+        if matches!(b, 0x18 | 0x1A) {
+            self.inner = ParserInner::Empty;
+            return;
+        }
+
         push_data_if_non_empty(data_output, output);
 
         match b {
@@ -987,6 +994,12 @@ impl FreminalAnsiParser {
                         self.ansiparser_inner_escape(b, &mut data_output, &mut output);
                     }
                     ParserInner::Standard(parser) => {
+                        // CAN and SUB abandon an ESC-intermediate sequence
+                        // silently.
+                        if matches!(b, 0x18 | 0x1A) {
+                            self.inner = ParserInner::Empty;
+                            continue;
+                        }
                         match parser.standard_parser_inner(b, &mut output) {
                             ParserOutcome::Finished => {
                                 self.inner = ParserInner::Empty;
@@ -1122,6 +1135,14 @@ impl FreminalAnsiParser {
                         if b == 0x1B {
                             self.recycle_csi_buffers();
                             self.inner = ParserInner::Escape;
+                            continue;
+                        }
+                        // CAN and SUB cancel the sequence: nothing is dispatched
+                        // (xterm `CASE_CAN` / `CASE_SUB`, DEC STD 070). Unlike
+                        // xterm, no error glyph is drawn for SUB.
+                        if matches!(b, 0x18 | 0x1A) {
+                            self.recycle_csi_buffers();
+                            self.inner = ParserInner::Empty;
                             continue;
                         }
                         if b < 0x20 {
@@ -3104,6 +3125,73 @@ mod tests {
             })
             .flatten()
             .collect()
+    }
+
+    #[test]
+    fn can_and_sub_cancel_a_csi_with_nothing_dispatched() {
+        let cases: [&[u8]; 4] = [
+            // inside the parameters
+            b"\x1b[3\x18" as &[u8],
+            // after a private prefix
+            b"\x1b[?\x1a",
+            // between an intermediate and the final byte
+            b"\x1b[1 \x18",
+            // inside the parameters, after a separator
+            b"\x1b[1;\x1a",
+        ];
+        for prefix in cases {
+            let mut p = FreminalAnsiParser::new();
+            let mut input = prefix.to_vec();
+            input.extend_from_slice(b"1mX");
+            let result = p.push(&input);
+            assert_eq!(
+                result,
+                vec![TerminalOutput::Data(b"1mX".to_vec())],
+                "{prefix:?}"
+            );
+            assert_eq!(p.inner, ParserInner::Empty);
+        }
+    }
+
+    #[test]
+    fn can_and_sub_cancel_an_eight_bit_csi_under_s8c1t() {
+        for cancel in [0x18_u8, 0x1A] {
+            let mut p = FreminalAnsiParser::new();
+            p.s8c1t_mode = S8c1t::EightBit;
+            let result = p.push(&[0x9B, b'3', cancel, b'1', b'm']);
+            assert_eq!(result, vec![TerminalOutput::Data(b"1m".to_vec())]);
+            assert_eq!(p.inner, ParserInner::Empty);
+        }
+    }
+
+    #[test]
+    fn can_and_sub_cancel_an_escape_without_an_invalid() {
+        for cancel in [0x18_u8, 0x1A] {
+            // Right after ESC.
+            let mut p = FreminalAnsiParser::new();
+            let result = p.push(&[0x1b, cancel, b'x']);
+            assert_eq!(result, vec![TerminalOutput::Data(b"x".to_vec())]);
+            // Inside an ESC-intermediate sequence (`ESC (`).
+            let mut p = FreminalAnsiParser::new();
+            let result = p.push(&[0x1b, b'(', cancel, b'x']);
+            assert_eq!(result, vec![TerminalOutput::Data(b"x".to_vec())]);
+            assert_eq!(p.inner, ParserInner::Empty);
+        }
+    }
+
+    #[test]
+    fn other_c0_inside_a_csi_still_executes_and_the_csi_completes() {
+        let mut p = FreminalAnsiParser::new();
+        let result = p.push(b"\x1b[3\r1mX");
+        assert!(
+            result.contains(&TerminalOutput::CarriageReturn),
+            "{result:?}"
+        );
+        assert!(
+            result.iter().any(|o| matches!(o, TerminalOutput::Sgr(_))),
+            "{result:?}"
+        );
+        assert_eq!(data_of(&result), b"X");
     }
 
     #[test]

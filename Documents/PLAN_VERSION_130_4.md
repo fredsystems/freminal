@@ -13995,7 +13995,7 @@ which runs in parallel and does not touch the entries this task changes. Worktre
 - **R254.4:** implement SGR 8/28 (conceal/reveal), with terminfo `invis`, in a spare
   `TextAttributes` bit. Any growth of `Cell` or `Row` is a hard stop.
 
-**Task-lead decisions (2026-12-24, recorded for the orchestrator's review).**
+**Task-lead decisions (2026-12-24; accepted by the maintainer the same day).**
 
 - **R254.5 (`?1007`):** xterm's `alternateScroll` and Ghostty's `mouse-alternate-scroll` exist so
   that wheel-to-arrows on the alternate screen can be switched off. freminal translates
@@ -14042,7 +14042,11 @@ its entries updated and `cargo xtask vt render` run, before the next starts.
   nothing, so it needs no cap; it ends at `ESC \`, at C1 ST under S8C1T, at a bare ESC (which
   restarts an escape, as APC does) and at CAN or SUB (cancel). BEL is not a terminator, as for
   APC. Entries `c1-sos`, `c1-pm` become `stub` / `not-planned` ("consumed and ignored"). Fuzz:
-  add `\x98` and `ESC X` to `ansi.dict`; seeds for 7-bit and 8-bit SOS and PM.
+  add `\x98` and `ESC X` to `ansi.dict`; seeds for 7-bit and 8-bit SOS and PM. **Done**
+  (`24b49c13`): `ansi_components/discard_string.rs` (`DiscardStringParser`, one byte of state);
+  unit tests in it and `ansi.rs`, end-to-end tests in `tests/sos_pm_discard.rs` (7-bit, 8-bit
+  under S8C1T, no S8C1T, bare ESC, CAN/SUB, BEL, a 4 MiB body); the trace redacts the body as
+  `SOS/PM`; three seeds each for `ansi_parser` and `terminal_state`.
 - **254.2 — CAN and SUB cancel a CSI.** In the CSI state CAN and SUB end the sequence with
   nothing dispatched. The concept page and `c0-can` / `c0-sub` are updated; a seed for CAN and
   SUB inside a CSI.
@@ -14069,16 +14073,16 @@ its entries updated and `cargo xtask vt render` run, before the next starts.
 
 ### Cleanup entries (Task 254)
 
-- **254.C1 — SGR 0 and an open OSC 8 hyperlink (ORCHESTRATOR ACTION NEEDED).** Surface: the
-  254.0 spec check. `CSI 0 m` clears `current_format.url`, so text after it is no longer linked;
-  VTE, freminal's DECCARA and VT52 paths keep the link. The OSC 8 specification does not mention
-  SGR 0. Recommendation: keep the link across SGR 0 (one arm in `apply_sgr`, a test, `sgr-0`
-  entry). Scheduled: in this task once the orchestrator rules; otherwise the `sgr-0` entry
-  documents the current behaviour.
-- **254.C2 — SUB draws no error character (ORCHESTRATOR ACTION NEEDED).** Surface: the CAN/SUB
-  model check. xterm draws U+2426 (VT220 and later) for SUB, as the VT220 manual describes;
-  freminal draws nothing, which its entries already say. Product question; scheduled for a ruling
-  before this task reports.
+- **254.C1 — SGR 0 and an open OSC 8 hyperlink.** Surface: the 254.0 spec check. `CSI 0 m`
+  clears `current_format.url`, so text after it is no longer linked; VTE, freminal's DECCARA and
+  VT52 paths keep the link. The OSC 8 specification does not mention SGR 0. **Ruled
+  (maintainer, 2026-12-24):** SGR 0 keeps an open link; a link ends only at `OSC 8 ;;`. Fix: the
+  `Reset` arm of `apply_sgr` keeps `url`, a test, and the `sgr-0` and `osc-8` entries.
+  Scheduled: in this task, after 254.10.
+- **254.C2 — SUB draws no error character.** Surface: the CAN/SUB model check. xterm draws
+  U+2426 (VT220 and later) for SUB, as the VT220 manual describes; freminal draws nothing.
+  **Ruled (maintainer, 2026-12-24):** SUB draws nothing and still cancels; the `c0-sub` entry
+  records this as a deliberate difference from xterm. Done in 254.2.
 
 ---
 

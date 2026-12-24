@@ -1,0 +1,7 @@
+kind = "fixed"
+area = "terminal"
+summary = "A control sequence interrupted by CAN or SUB is now discarded instead of being applied."
+details = """
+`CSI 3 CAN 1 m` no longer sets a colour: the sequence is cancelled and the text after the cancel
+byte is printed, as in xterm. No error character is drawn for SUB.
+"""
