@@ -774,6 +774,9 @@ impl FreminalGui {
         ));
 
         let notify_wake = notify_wake::NotifyWake::default();
+        if let Some(recording) = recording_swap.load_full() {
+            recording.wake_on_failure(notify_wake.waker());
+        }
 
         let app = Self {
             windows: HashMap::new(),

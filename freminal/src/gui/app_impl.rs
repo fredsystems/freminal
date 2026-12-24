@@ -1898,6 +1898,8 @@ impl freminal_windowing::App for FreminalGui {
         #[cfg(feature = "frame-profiling")]
         let update_start = std::time::Instant::now();
 
+        self.poll_recording_health();
+
         // Focus the panes activated OSC 99 notifications asked for, before any
         // window state is read this frame.
         self.drain_osc99_focus_requests(handle);

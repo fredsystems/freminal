@@ -14424,7 +14424,9 @@ target are untouched.
   and pushes one error toast in the recording category; a second poll pushes nothing; with
   `routing_recording = "disabled"` the toggle still turns off and no toast is pushed; a
   healthy recording is left running; a swap that already holds a newer handle is not
-  cleared. Verification: the gate list.
+  cleared. Verification: the gate list. **Done** (2026-12-24): the poll runs right after the
+  frame-profiling start in `update()`; the failure handling is `handle_recording_failure`,
+  cleared by `compare_and_swap`; five tests, waiting on the writer's wake through a channel.
 - **234.5 — Documentation and changelog.** Scope: `Documents/FREC_FORMAT.md` (the
   "Fatal-error exit" bullet now describes the finish), `docs/recording.md` (fatal exits
   finish the file; a failure shows a toast and stops the recording), the `routing_recording`
