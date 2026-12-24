@@ -14153,6 +14153,18 @@ tears it, and its oracles excuse every straddling block (`Exemption::StraddlesHi
   operation, fix it, and commit the reproducer under `fuzz/regressions/multicell_ops/` with the
   fix. Verification: `fuzz-replay` with the reproducer; a regression test in
   `freminal-buffer`. Status: allocated as Task 251 (Lane A, after Task 250).
+- **246.C5 — The straddling oracle dropped a carried block that shared its top row with
+  another.** Surface: PR review (CodeRabbit, `straddling_tear.rs` `absorb`). Impact: `absorb`
+  matched carried blocks by origin row alone, against a list it was growing, so when one packed
+  row held the top-left cells of two blocks (scale-2 `ab`), only the first stayed followed and
+  a tear of the second escaped the oracle (a false negative; production code unaffected).
+  Scope of fix: `absorb` only. Approach: identify a block by its top-left cell, origin row and
+  column. Verification: `two_blocks_sharing_a_packed_top_row_are_both_carried` (fails with the
+  origin-only match) and `absorbing_the_same_block_again_keeps_one_entry` (fails with no
+  dedup); fuzz crate tests, `fuzz-replay`, `cargo xtask test`, clippy; 300 s fork-mode
+  `multicell_ops` (CPU `avg10` 1.71 at start): about 60,500 runs, `cov` 15075, `ft` 82546, no
+  new finding. Status: fixed in this
+  task.
 
 ---
 

@@ -220,10 +220,13 @@ impl StraddlingBlocks {
     /// Also follow the blocks `earlier` followed that this capture could not
     /// read, because rows packed since have hidden them. Only sound while
     /// nothing but compaction and compression happened in between, which
-    /// change no row's content and move none.
+    /// change no row's content and move none. A block is identified by its
+    /// top-left cell, its row and its column: two blocks can share a row.
     pub fn absorb(&mut self, earlier: Self) {
         for block in earlier.followed {
-            if !self.followed.iter().any(|kept| kept.origin == block.origin) {
+            if !self.followed.iter().any(|kept| {
+                kept.origin == block.origin && kept.signature.column == block.signature.column
+            }) {
                 self.followed.push(block);
             }
         }
@@ -566,5 +569,67 @@ mod tests {
             "setup: B's rows were decompressed"
         );
         assert_eq!(followed.check(None, session.buffer()), Ok(()));
+    }
+
+    /// Two 2x2 blocks side by side on one row ("ab" at scale 2), straddling
+    /// the window top.
+    fn straddling_side_by_side() -> Session {
+        let mut session = Session::new(header());
+        session.apply(&Op::CursorPosition { x: 0, y: 3 });
+        session.apply(&Op::Block {
+            sizing: TextSizing {
+                scale: TextScale::clamped(2),
+                ..TextSizing::default()
+            },
+            text: "ab".to_owned(),
+        });
+        for _ in 0..8 {
+            if StraddlingBlocks::capture(session.buffer()).followed() == 2 {
+                return session;
+            }
+            session.apply(&Op::LineFeed);
+        }
+        panic!("setup: the blocks never straddled the top of the window");
+    }
+
+    #[test]
+    fn two_blocks_sharing_a_packed_top_row_are_both_carried() {
+        let mut session = straddling_side_by_side();
+        let earlier = StraddlingBlocks::capture(session.buffer());
+        session.apply(&Op::CompactIdle(300));
+        session.apply(&Op::CompressIdle(300));
+        let mut now = StraddlingBlocks::capture(session.buffer());
+        assert_eq!(now.followed(), 0, "setup: the packed row cannot be read");
+        now.absorb(earlier);
+        assert_eq!(now.followed(), 2);
+        // ECH over the second block's screen row erases that block there and
+        // leaves its packed top row: only the second block is torn.
+        session.apply(&Op::CursorPosition { x: 2, y: 0 });
+        session.apply(&Op::EraseChars(2));
+        let old_origin_number = now.followed[1].origin.get();
+        assert_eq!(
+            now.check(None, session.buffer()),
+            Err(OracleFailure::TornBlockRemnant { old_origin_number })
+        );
+    }
+
+    #[test]
+    fn absorbing_the_same_block_again_keeps_one_entry() {
+        let mut session = straddling(2);
+        let mut blocks = StraddlingBlocks::capture(session.buffer());
+        blocks.absorb(StraddlingBlocks::capture(session.buffer()));
+        assert_eq!(blocks.followed(), 1);
+        let earlier = StraddlingBlocks::capture(session.buffer());
+        let earlier_again = StraddlingBlocks::capture(session.buffer());
+        session.apply(&Op::CompactIdle(300));
+        session.apply(&Op::CompressIdle(300));
+        let mut packed = StraddlingBlocks::capture(session.buffer());
+        assert_eq!(packed.followed(), 0, "setup: the packed row cannot be read");
+        packed.absorb(earlier);
+        packed.absorb(earlier_again);
+        packed.absorb(StraddlingBlocks {
+            followed: Vec::new(),
+        });
+        assert_eq!(packed.followed(), 1);
     }
 }
